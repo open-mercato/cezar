@@ -71,7 +71,7 @@ const splitQuestion = (action: { runId?: string | undefined; title: string }) =>
   action.runId ? `Move “${action.title}” out of this goal?` : 'Where should this go?'
 
 /** The quiet line where a question was asked; its choices sit in the reply line (prototype `msgHTML` `dec`). */
-const decisionQuestion = (decision: Decision) => decision.kind === 'assistant'
+export const decisionQuestion = (decision: Decision) => decision.kind === 'assistant'
   ? decision.ask?.questions[0]?.question ?? 'A question'
   : decision.action.type === 'merge-pr'
     ? `Merge ${decision.action.title ? `“${decision.action.title}”` : `#${decision.action.number}`}?`

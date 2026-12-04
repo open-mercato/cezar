@@ -26,11 +26,14 @@ import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manager-approval'
 import { useManagerActivityActions } from '@/routes/manager/manager-activity'
+import { ChatJumpControl, ChatJumpStrip } from '@/components/my-messages/chat-jump-control'
+import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-chat-my-messages'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
 import { reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
+import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
 import { backLabel, goalMemoryPath, goalPath, goalTaskPath, workspaceMemoryPath, workspacePath, type TaskFrom } from '../paths'
 import { questionStackWorkspace } from '../phone-navigation'
@@ -179,7 +182,21 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
       }
     } else node.scrollTop = node.scrollHeight
   }, [history.length, decisions.length, hash, visible, scrollPosition])
+  // The task page's "your messages" control (item-131d7d): your messages and the questions asked you.
+  const scroll = useChatAway(box)
+  const navItems = useMemo(() => {
+    const skip = new Set<string>()
+    for (const row of rows) {
+      if ('reports' in row || row.kind === 'user') continue
+      const said = row.kind === 'assistant' && Boolean(row.text.trim() || row.commands.length || row.stackedAsks?.length)
+      // The decision in the reply box and a receipt without words have no row to land on.
+      if ((row.id === inReplyBox || (row.kind === 'assistant' && row.reviewPublishReceipt)) && !said) skip.add(row.id)
+    }
+    return chatNavItems(rows, { open, skip })
+  }, [rows, open, inReplyBox])
+  const nav = useChatMyMessages({ items: navItems, scrollRef: box, away: scroll.away, revealAt: scroll.revealAt })
   return (
+    <>
     <section ref={box} onScroll={(event) => {
       if (visible) scrollPosition.current = { hash, top: event.currentTarget.scrollTop }
     }} aria-label={`Conversation about ${goal.title}`} tabIndex={0} data-slot="goal-transcript" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain outline-none">
@@ -225,6 +242,10 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
         })}
       </div>
     </section>
+    <ChatJumpStrip slot="goal-chat-floating">
+      {visible && scroll.away ? <ChatJumpControl nav={nav} onLatest={scroll.jump} latestSlot="goal-chat-scroll-bottom" /> : null}
+    </ChatJumpStrip>
+    </>
   )
 }
 
