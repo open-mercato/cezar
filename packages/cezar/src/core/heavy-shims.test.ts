@@ -338,9 +338,11 @@ describe('runHeavyCommand (`cez heavy`)', () => {
     expect(lines[1]).toContain('running anyway');
   });
 
-  it('runs a single quoted argument as a shell command line', async () => {
-    const code = await runHeavyCommand(['test', '--', 'exit 4'], { env: { PATH: process.env.PATH }, limit: 1, slot: { ...quiet, dir: slots } });
-    expect(code).toBe(4);
+  it('never hands argv to a shell itself: a caller wanting one says `sh -c` (CodeQL indirect injection)', async () => {
+    const opts = { env: { PATH: process.env.PATH }, limit: 1, slot: { ...quiet, dir: slots } };
+    expect(await runHeavyCommand(['test', '--', 'sh', '-c', 'exit 4'], opts)).toBe(4);
+    // One string with spaces is a program name, not shell source: nothing by that name runs.
+    expect(await runHeavyCommand(['test', '--', 'exit 4'], opts)).not.toBe(4);
   });
 
   it('forwards SIGTERM to the command and releases the slot when it dies of it', async () => {

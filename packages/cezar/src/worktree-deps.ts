@@ -380,8 +380,12 @@ async function cloneDirsInto(
     for (const rel of landed) rmSync(join(worktree, rel, 'node_modules'), { recursive: true, force: true });
     for (const { temp } of staged) rmSync(temp, { recursive: true, force: true });
     // A failed pass leaves the tree as it found it, partial trees included (PR #2657 re-review nit).
-    for (const { dest, aside } of parked) { try { renameSync(aside, dest); } catch { rmSync(aside, { recursive: true, force: true }); } }
-    return { failed: error instanceof Error && error.message === 'time budget exhausted' ? '' : join(current, 'node_modules') };
+    // A copy that cannot go back stays set aside and is reported, never deleted here.
+    const stranded: string[] = [];
+    for (const { dest, aside } of parked) { try { renameSync(aside, dest); } catch { stranded.push(aside); } }
+    const failed = error instanceof Error && error.message === 'time budget exhausted' ? '' : join(current, 'node_modules');
+    if (stranded.length) process.stderr.write(`cezar: could not put back node_modules in ${worktree}; kept at ${stranded.join(', ')}\n`);
+    return { failed: stranded.length ? `${failed || 'clone'} (previous node_modules kept at ${stranded.join(', ')})` : failed };
   }
 }
 
@@ -454,8 +458,8 @@ function trustableBranch(name: string | undefined): boolean {
 }
 
 /**
- * Fully qualified refs of the project's base branch, freshest first: `refs/remotes/<base remote>/<b>`,
- * then `refs/heads/<b>`. Only the configured base or the base remote's default branch is trusted —
+ * The fully qualified ref of the project's base branch: `refs/remotes/<base remote>/<b>`, or
+ * `refs/heads/<b>` when the project has no remote. Only the configured base or the base remote's default branch is trusted —
  * never a run's fork point (a PR head sha, a parent task's branch; PR #2657 re-review).
  */
 async function baseRefs(worktree: string, trustedBase: string | undefined): Promise<string[]> {
@@ -472,7 +476,8 @@ async function baseRefs(worktree: string, trustedBase: string | undefined): Prom
     branch = head.ok && head.stdout.trim().startsWith(`${remote}/`) ? head.stdout.trim().slice(remote.length + 1) : '';
   }
   const names = trustableBranch(branch) ? [branch] : ['main', 'master'];
-  return names.flatMap((name) => [...(remote ? [`refs/remotes/${remote}/${name}`] : []), `refs/heads/${name}`]).filter(isSafeGitRef);
+  // The local branch only without a remote: any same-user process can commit onto local `main`.
+  return names.map((name) => (remote ? `refs/remotes/${remote}/${name}` : `refs/heads/${name}`)).filter(isSafeGitRef);
 }
 
 /**

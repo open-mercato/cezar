@@ -3,7 +3,7 @@
 // Removal is allowed only when nothing in the tree is the user's work; when in doubt it stays and
 // only regenerable output is slimmed (`runs/worktree-slim.ts`, same allowlist). Never throws.
 import { execFile } from './core/process-launch.ts';
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isSafeGitRef } from './git-refs.ts';
 import { holderOf, worktreeHolders, type WorktreeHolder } from './worktree-in-use.ts';
@@ -107,15 +107,22 @@ const COMPARE_MAX_BYTES = 1 << 20;
 
 /** Same bytes at the same path in the main checkout (a seeded personal file, a copied `.env`). */
 function identicalInRepoRoot(repoRoot: string, worktreePath: string, rel: string): boolean {
+  // One descriptor per file, so what is compared is what was checked (no stat-then-read race).
+  let a: number | undefined;
+  let b: number | undefined;
   try {
-    const mine = join(worktreePath, rel);
-    const theirs = join(repoRoot, rel);
-    const a = statSync(mine);
-    const b = statSync(theirs);
-    if (!a.isFile() || !b.isFile() || a.size !== b.size || a.size > COMPARE_MAX_BYTES) return false;
-    return readFileSync(mine).equals(readFileSync(theirs));
+    // Non-blocking: a FIFO named like a user file must not hang the sweep.
+    a = openSync(join(worktreePath, rel), fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+    b = openSync(join(repoRoot, rel), fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+    const sa = fstatSync(a);
+    const sb = fstatSync(b);
+    if (!sa.isFile() || !sb.isFile() || sa.size !== sb.size || sa.size > COMPARE_MAX_BYTES) return false;
+    return readFileSync(a).equals(readFileSync(b));
   } catch {
     return false;
+  } finally {
+    if (a !== undefined) closeSync(a);
+    if (b !== undefined) closeSync(b);
   }
 }
 

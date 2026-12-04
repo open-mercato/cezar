@@ -153,6 +153,22 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
     expect(installs).toEqual([]);
   });
 
+  it('with a remote, only the remote-tracking base is trusted: a commit on local main installs nothing', async () => {
+    const { root, worktree, installs, opts } = setup();
+    const bare = temp('cez-deps-remote-');
+    gitIn(bare, 'init', '-q', '--bare');
+    gitIn(root, 'remote', 'add', 'origin', bare);
+    gitIn(root, 'push', '-q', 'origin', 'main');
+    gitIn(root, 'fetch', '-q', 'origin');
+    // A same-user agent commits a lockfile onto the local base branch; the remote never saw it.
+    writeFileSync(join(root, 'package-lock.json'), '{"lockfileVersion":3,"local":true}');
+    gitIn(root, 'commit', '-qam', 'local only');
+    const a = worktree('a');
+    expect(await cloneWorktreeDeps(a, { ...opts, trustedBase: 'main' })).not.toHaveProperty('installing');
+    expect(await waitForDepsInstalls()).toEqual([]);
+    expect(installs).toEqual([]);
+  });
+
   it('a pull-request-head run never installs, even when its inputs match the base branch', async () => {
     const { worktree, installs, opts } = setup();
     const pr = worktree('pr-same-deps');

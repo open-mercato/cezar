@@ -25,6 +25,24 @@ describe('acquireHeavySlot (spec 2026-12-04-machine-resource-caps)', () => {
     expect(inheritableHolderPids(2, dir)).toEqual([]);
   });
 
+  it('markInheritable waits for a contended lock mutex without blocking the event loop', async () => {
+    const server = await acquireHeavySlot({ ...fast, dir, limit: 1, label: 'check' });
+    const mx = join(dir, 'slot-0.lock.mx');
+    writeFileSync(mx, String(process.pid)); // a live peer holds the mutex
+    let ticks = 0;
+    const timer = setInterval(() => { ticks += 1; }, 5);
+    const started = Date.now();
+    const marked = server.markInheritable(4242);
+    expect(Date.now() - started).toBeLessThan(50); // returns at once instead of sleeping
+    await new Promise((r) => setTimeout(r, 60));
+    expect(ticks).toBeGreaterThan(3); // timers kept firing while it waited
+    rmSync(mx);
+    await marked;
+    clearInterval(timer);
+    expect(inheritableHolderPids(1, dir)).toEqual([4242]);
+    server.release();
+  });
+
   it('lets `limit` runs hold a slot at once and queues the next until one is released', async () => {
     const a = await acquireHeavySlot({ ...fast, dir, limit: 2, label: 'a' });
     const b = await acquireHeavySlot({ ...fast, dir, limit: 2, label: 'b' });

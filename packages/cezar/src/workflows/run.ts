@@ -12301,7 +12301,7 @@ export class RunManager {
         // The step already holds (or gave up on) a slot: its own npm/vitest must not wait again.
         const child = spawnCheck(command, state.cwd, { ...env, CEZ_HEAVY_HELD: '1', CEZAR_HEAVY_HELD: '1' });
         // Also for a script that clears its env: only this child's subtree shares the slot, never an agent.
-        if (child.pid) slot.markInheritable(child.pid);
+        if (child.pid) void slot.markInheritable(child.pid);
         state.interrupt = () => signalCheck(child, 'SIGTERM');
 
         let output = '';

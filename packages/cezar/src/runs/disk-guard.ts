@@ -115,8 +115,8 @@ export interface DiskGuardDeps {
   volume?: (path: string) => string | undefined;
   /** Cached size of a directory, awaiting one `du` only when nothing is cached. */
   size?: (dir: string) => Promise<number | undefined>;
-  /** Reclaim these runs' trees; returns the ids reclaimed. Defaults to `reclaimSelectedWorktrees`. */
-  /** `diskShort`: the candidate's volume is below its floor (not merely over `maxWorktreesGb`). */
+  /** Reclaim these runs' trees; returns the ids reclaimed. Defaults to `reclaimSelectedWorktrees`.
+   *  `diskShort`: the candidate's volume is below its floor (not merely over `maxWorktreesGb`). */
   reclaim?: (project: GuardProject, ids: readonly string[], opts: { diskShort: boolean }) => Promise<string[]>;
   /** Tell the cached sizes a tree of `bytes` under `worktreesDir` is gone. */
   reclaimed?: (worktreesDir: string, worktreePath: string, bytes: number | undefined) => void;

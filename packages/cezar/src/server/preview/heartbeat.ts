@@ -4,8 +4,8 @@ import { isLoopbackHostHeader } from '../capabilities.ts';
  * Loopback ports the cockpit's plain Preview tab reported showing (`POST /api/v1/preview/heartbeat`).
  * Plain Preview frames the dev server directly, so neither the Design Mode mirror nor an
  * ESTABLISHED socket proves it is on screen; the heartbeat does (PR #2657 review, finding 2).
- * Keyed by (runId, port): only the previewed task's server is spared; an older cockpit sends no
- * runId, and its beat spares the port for every task, as before.
+ * Keyed by (runId, port): only the previewed task's server is spared. A beat without a runId (the
+ * project workspace's Preview, which shows no task) spares no task's server.
  */
 
 /** Entries remembered at once: a handful of Preview tabs, never a growing map. */
@@ -41,7 +41,7 @@ export function recordPreviewHeartbeat(raw: string, now = Date.now(), runId?: st
 
 /**
  * Ports heartbeated within `withinMs`; older entries are dropped on the way. With `runId`, only
- * the ports that run's Preview (or a runId-less beat) reported; without it, every port.
+ * the ports that run's own Preview reported; without it, every port.
  */
 export function heartbeatPorts(withinMs: number, now = Date.now(), runId?: string): number[] {
   const out = new Set<number>();
@@ -52,7 +52,7 @@ export function heartbeatPorts(withinMs: number, now = Date.now(), runId?: strin
     }
     const split = k.lastIndexOf('\n');
     const owner = k.slice(0, split);
-    if (runId === undefined || owner === '' || owner === runId) out.add(Number(k.slice(split + 1)));
+    if (runId === undefined || owner === runId) out.add(Number(k.slice(split + 1)));
   }
   return [...out];
 }

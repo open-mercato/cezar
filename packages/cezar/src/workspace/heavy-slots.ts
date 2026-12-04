@@ -46,7 +46,7 @@ export interface HeavySlot {
    * Lets `pid`'s process subtree count as holding this slot — a check step's own child, which an
    * agent never descends from — so a nested command whose env was scrubbed does not wait on it.
    */
-  markInheritable(pid: number): void;
+  markInheritable(pid: number): Promise<void>;
 }
 
 /** `inherit`: the holder's own descendants share the slot; `inheritRoot`: that pid's descendants do. */
@@ -205,11 +205,16 @@ export function heavySlotsInUse(limit: number, dir = heavySlotsDir(), staleAfter
   return count;
 }
 
-/** Rewrite our own lock in place (same token) with `inheritRoot`; false when it is no longer ours. */
-function setInheritRoot(path: string, body: LockBody, pid: number): boolean {
+/**
+ * Rewrite our own lock in place (same token) with `inheritRoot`; false when it is no longer ours.
+ * Runs on the server: an uncontended mutex finishes synchronously, a contended one is retried with
+ * timers, never a blocking sleep (PR #2657 re-review).
+ */
+async function setInheritRoot(path: string, body: LockBody, pid: number, stillHeld: () => boolean): Promise<boolean> {
   let unlock = lockMutex(path);
   for (let i = 0; !unlock && i < 50; i += 1) {
-    sleepSync(10);
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    if (!stillHeld()) return false;
     unlock = lockMutex(path);
   }
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
@@ -240,7 +245,7 @@ export function inheritableHolderPids(limit: number, dir = heavySlotsDir(), stal
   return pids;
 }
 
-const free = (outcome: HeavySlot['outcome'], waited: boolean): HeavySlot => ({ outcome, waited, release: () => undefined, markInheritable: () => undefined });
+const free = (outcome: HeavySlot['outcome'], waited: boolean): HeavySlot => ({ outcome, waited, release: () => undefined, markInheritable: async () => undefined });
 
 export async function acquireHeavySlot(options: HeavySlotOptions): Promise<HeavySlot> {
   const dir = options.dir ?? heavySlotsDir();
@@ -287,8 +292,8 @@ export async function acquireHeavySlot(options: HeavySlotOptions): Promise<Heavy
           releaseLock(path, body.token);
           released.emit('release');
         },
-        markInheritable: (pid: number) => {
-          if (!done && Number.isInteger(pid) && pid > 1) setInheritRoot(path, body, pid);
+        markInheritable: async (pid: number) => {
+          if (!done && Number.isInteger(pid) && pid > 1) await setInheritRoot(path, body, pid, () => !done);
         },
       };
     }

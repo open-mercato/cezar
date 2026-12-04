@@ -15,7 +15,7 @@
  */
 // Light on purpose: `heavy-entry.ts` runs this per heavy command, so no zod-backed config load here.
 import { execFileSync, spawn } from './process-launch.ts';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { cezarHomeDir, cezBinPath, workspaceConfigPath } from '../paths.ts';
@@ -232,13 +232,14 @@ export function heavyShimEnv(options: { runId?: string; env?: NodeJS.ProcessEnv;
     const file = join(envDir, `${options.runId.replace(/[^A-Za-z0-9._-]/g, '_')}.sh`);
     try {
       mkdirSync(envDir, { recursive: true });
-      if (existsSync(file)) {
+      try {
         // Each session start marks it live, so the prune below never takes a resumed run's file.
         const now = new Date();
         utimesSync(file, now, now);
-      } else {
+      } catch {
         pruneEnvFiles(envDir);
-        writeFileSync(file, claudeEnvScript(dir));
+        // `wx`: never truncate a file another session created meanwhile (no check-then-write race).
+        try { writeFileSync(file, claudeEnvScript(dir), { flag: 'wx' }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
       }
       out.CLAUDE_ENV_FILE = file;
     } catch { /* PATH alone still covers every runner that keeps it */ }
@@ -356,14 +357,11 @@ export async function runHeavyCommand(argv: string[], deps: HeavyCommandDeps = {
   }
 
   const childEnv = { ...env, [HEAVY_HELD_ENV]: '1', [LEGACY_HEAVY_HELD_ENV]: '1' };
-  const shell = command.length === 1 && /\s/.test(command[0]!);
   return await new Promise<number>((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = shell
-        // An explicit shell: the process-launch boundary never forwards `shell: true`.
-        ? spawn(process.platform === 'win32' ? (process.env.ComSpec ?? 'cmd.exe') : '/bin/sh', process.platform === 'win32' ? ['/d', '/s', '/c', command[0]!] : ['-c', command[0]!], { cwd: deps.cwd, env: childEnv, stdio: 'inherit' })
-        : spawn(command[0]!, command.slice(1), { cwd: deps.cwd, env: childEnv, stdio: 'inherit' });
+      // argv as given, never through a shell: a caller that wants one passes `sh -c '…'` itself.
+      child = spawn(command[0]!, command.slice(1), { cwd: deps.cwd, env: childEnv, stdio: 'inherit' });
     } catch (error) {
       release();
       stderr(`cezar heavy: ${(error as Error).message}`);
