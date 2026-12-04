@@ -11,7 +11,7 @@
  * failure degrades to "found nothing" — this must never affect a run.
  */
 
-import { execFile } from 'node:child_process';
+import { execFile } from './process-launch.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';

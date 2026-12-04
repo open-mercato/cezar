@@ -1,4 +1,5 @@
-import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn as nodeSpawn } from './process-launch.ts';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { installHintCommand } from './agent-install.ts';
 import { realpathSync } from 'node:fs';
 import { createServer } from 'node:net';

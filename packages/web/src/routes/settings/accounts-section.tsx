@@ -3,7 +3,7 @@ import { ExternalLinkIcon, IdCardIcon } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
 
-import { ApiError, putWorkspaceConfig, signOutApiKeyAccount } from '@/api/client'
+import { ApiError, putWorkspaceConfig, recheckApiKeyAccount, signOutApiKeyAccount } from '@/api/client'
 
 import {
   useAgentAccountDetails,
@@ -46,6 +46,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -58,7 +59,7 @@ import { DefaultAgentPicker, agentPickerRows } from '@/components/default-agent-
 import { LoadingState, SettingsSkeleton } from '@/components/loading-state'
 import { modelCatalogStatus, modelsForRunner, RUNNERS } from '@/routes/new-task-form'
 import { useAddAccount } from '@/components/add-account/add-account-host'
-import { endpointHost } from '@/components/add-account/api-key-form'
+import { ApiKeyProbeModelField, apiKeyProbeCost, apiKeyProblemCopy, endpointHost } from '@/components/add-account/api-key-form'
 import { CursorConnection } from './cursor-connection'
 import { CardNote, FormRow, SavedIndicator, SettingsCard, useSavedFlash } from './form-row'
 import { AccountPlanUsage } from './account-plan-usage'
@@ -556,6 +557,7 @@ function DefaultsForNewProjects({ profiles }: { profiles: AgentProfilesResponse 
 function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; hostPaths: boolean; onRemove: () => void }) {
   const addAccount = useAddAccount()
   const [showDetails, setShowDetails] = useState(false)
+  const [showKeyCheck, setShowKeyCheck] = useState(false)
   const routeId = agentAccountRouteId(account)
   const connect = useConnectAgentAccount()
   const recheck = useRecheckAgentAccount()
@@ -564,6 +566,11 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
   const probed = useAgentAccountStatus(routeId, account.status === undefined)
   const status = account.status ?? probed.data?.status
   const apiKey = account.apiKey
+  const heldKeyCheckLabel = apiKey?.state === 'no-credit' ? 'Check credit'
+    : apiKey?.state === 'key-rejected' ? 'Check API key' : undefined
+  const inferenceRequired = apiKey?.state === 'connected' && recheck.data?.inferenceRequired === true
+  const modelRefreshProblem = apiKey?.state === 'connected' ? recheck.data?.modelRefreshProblem : undefined
+  const keyCheckLabel = heldKeyCheckLabel ?? (inferenceRequired ? 'Check with a model' : undefined)
   const keyLabel = apiKey && ({
     connected: 'Signed in · API key',
     'no-credit': 'No credit',
@@ -623,10 +630,17 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
               {status.hint}
             </p>
           ) : null}
+          {inferenceRequired ? (
+            <p role="status" className="mt-1 text-label text-muted-foreground">The endpoint didn’t return a model list.</p>
+          ) : null}
+          {modelRefreshProblem ? (
+            <p role="status" className="mt-1 text-label text-muted-foreground">
+              {modelRefreshProblem === 'invalid-key' ? 'The model catalog rejected this key.' : 'The model catalog reported no credit.'}
+            </p>
+          ) : null}
         </div>
 
-        {/* The collapsed row is a READING surface. Connect and Check again are the two
-            exceptions, deliberately: they are how an account becomes usable at all. */}
+        {/* Keep sign-in and connection checks available without expanding account details. */}
         <div className="flex shrink-0 items-center gap-2">
           {/* No Connect for a CLI that is not installed: the login it opens cannot run, and the
               server only answers its install hint (telemetry 23976d8d) — the row shows that. */}
@@ -665,7 +679,7 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
               Connect
             </Button>
           ) : null}
-          {apiKey?.state !== 'signed-out' ? <Button
+          {!heldKeyCheckLabel && apiKey?.state !== 'signed-out' ? <Button
             type="button"
             variant="ghost"
             size="sm"
@@ -680,8 +694,12 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
               })
             }
           >
-            {account.provider === 'cursor' ? (recheck.isPending ? 'Verifying…' : 'Verify connection') : 'Check again'}
+            {apiKey ? (recheck.isPending ? 'Refreshing…' : 'Refresh models')
+              : account.provider === 'cursor' ? (recheck.isPending ? 'Verifying…' : 'Verify connection') : 'Check again'}
           </Button> : null}
+          {keyCheckLabel ? (
+            <Button type="button" variant="ghost" size="sm" onClick={() => setShowKeyCheck(true)}>{keyCheckLabel}</Button>
+          ) : null}
           {/* Identity is opt-in: nothing is requested until this is pressed, so an email is absent
               from the page rather than merely unrendered. */}
           <Button
@@ -698,11 +716,53 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
       </div>
 
       {account.provider === 'cursor' ? <CursorConnection status={status} installCommand={PROVIDER_INSTALL.cursor} /> : null}
+      {showKeyCheck && keyCheckLabel ? <ApiKeyRecheckDialog account={account} label={keyCheckLabel} onClose={() => setShowKeyCheck(false)} /> : null}
 
       {showDetails ? (
         <AccountDetails account={account} routeId={routeId} hostPaths={hostPaths} onRemove={onRemove} />
       ) : null}
     </div>
+  )
+}
+
+function ApiKeyRecheckDialog({ account, label, onClose }: { account: AgentProfile; label: string; onClose: () => void }) {
+  const query = useQueryClient()
+  const routeId = agentAccountRouteId(account)
+  const check = useMutation({
+    mutationFn: (model: string) => recheckApiKeyAccount(account.id, { allowInference: true, ...(model ? { model } : {}) }),
+    onSuccess: (result) => {
+      if ('problem' in result) return
+      void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentProfiles })
+      void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentAccountStatus(routeId) })
+      void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentAccountDetails(routeId) })
+      onClose()
+    },
+  })
+  const problem = check.data && 'problem' in check.data ? check.data.problem : undefined
+  const error = problem === 'no-credit' ? 'The endpoint is out of credit.'
+    : problem === 'invalid-key' ? 'The endpoint rejected the saved key. Close this check and choose Replace key.'
+    : problem ? apiKeyProblemCopy[problem] : check.error?.message
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !check.isPending) onClose() }}>
+      <DialogContent showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle>{label} for {account.label}</DialogTitle>
+          <DialogDescription>{apiKeyProbeCost(account.provider)}</DialogDescription>
+        </DialogHeader>
+        <form className="flex flex-col gap-3" onSubmit={(event) => {
+          event.preventDefault()
+          if (check.isPending) return
+          check.mutate(String(new FormData(event.currentTarget).get('model') ?? '').trim())
+        }}>
+          <ApiKeyProbeModelField models={account.apiKey?.models ?? []} required={problem === 'model-required'} disabled={check.isPending} />
+          {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={check.isPending} onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={check.isPending}>{check.isPending ? 'Checking…' : 'Run billable check'}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -724,8 +784,9 @@ function AccountDetails({
   const [confirmSignOut, setConfirmSignOut] = useState(false)
   const signOut = useMutation({
     mutationFn: () => signOutApiKeyAccount(account.id),
-    onSuccess: () => {
+    onSuccess: (result) => {
       setConfirmSignOut(false)
+      if (result.warning) toast(result.warning)
       void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentProfiles })
       void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentAccountStatus(routeId) })
       void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentAccountDetails(routeId) })

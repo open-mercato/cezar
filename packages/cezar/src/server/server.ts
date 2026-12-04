@@ -175,6 +175,7 @@ import {
   updateProjectInputSchema,
 } from '@open-mercato/cezar-contract';
 import { dispatchInputSchema, dispatchReportSchema } from '@open-mercato/cezar-contract';
+import { dispatchCredentialRefusal } from '../dispatch/engine.ts';
 import { phoneDeviceParamSchema, phonePairingParamSchema, renamePhoneInputSchema, setComputerNameInputSchema, setPhonePushGrantInputSchema, setRelayAccountInputSchema, setRelayAddressInputSchema, setRelayKeepAwakeInputSchema, testRelayAddressInputSchema, type PhonePairingEvent, type PhonePushState, type PhoneSignalEvent, type RelayAccountError } from '@open-mercato/cezar-contract';
 import { detectEnvironment } from '../core/backend-detect.ts';
 import { LatestVersions } from '../core/agent-cli-versions.ts';
@@ -184,6 +185,7 @@ import { hostUsageSampler, type HostSampler } from '../core/host-usage.ts';
 import { RUNNER_IDS, type RunnerId } from '../core/agent-runner.ts';
 import type { ContentBlock } from '../core/agent-runner.ts';
 import { AGENT_MODELS_LOCKED_ERROR, agentModelsLocked } from '../core/agent-model-policy.ts';
+import { canEnforceReadOnly } from '../core/runner-factory.ts';
 import { discoverClaudeModels } from '../core/claude-model-catalog.ts';
 import { discoverCodexModels } from '../core/codex-model-catalog.ts';
 import { discoverCursorModels } from '../core/cursor-model-catalog.ts';
@@ -214,9 +216,9 @@ import { currentUsage, currentTimedUsage, onUsage } from '../core/process-usage.
 import { DashboardReader } from '../workspace/dashboard.ts';
 import { dashboardRoutes } from './dashboard.ts';
 import { planUsageRoutes } from './plan-usage.ts';
-import { apiKeyConnectionInputSchema, apiKeyProviderSchema, createApiKeyAccountSchema } from '@open-mercato/cezar-contract';
+import { apiKeyConnectionInputSchema, apiKeyProviderSchema, apiKeyRecheckInputSchema, createApiKeyAccountSchema } from '@open-mercato/cezar-contract';
 import { checkApiKeyEndpoint } from '../core/api-key-endpoint.ts';
-import { apiKeyAccountInfo, apiKeyProviderStatus, recheckApiKeyAccount, removeApiKeyAccount, saveApiKeyAccount, signOutApiKeyAccount } from '../workspace/agent-api-keys.ts';
+import { apiKeyAccountInfo, apiKeyAccountState, apiKeyProviderStatus, recheckApiKeyAccount, removeApiKeyAccount, replaceApiKeyAccount, saveApiKeyAccount, signOutApiKeyAccount } from '../workspace/agent-api-keys.ts';
 import { managerAccountLimit } from '../managers/account-limit.ts';
 
 /** Authenticates the manager engine's in-process calls that assign or switch a task's agent. */
@@ -262,9 +264,10 @@ import { BUILD_HEADER, readWebBuildId } from './build-identity.ts';
 import { StarCountReader } from './star-count.ts';
 import { DesignProxies } from './preview/design-proxy.ts';
 import { getTeamSkillsCached, isSafeRef, refreshTeamSkills, safeRemoteFor, waitForTeamSkills } from '../skills-remote.ts';
-import { appendHandoffHeartbeat, handoffProgressExcerpt, readHandoff } from '../handoff.ts';
+import { appendHandoffHeartbeat, handoffProgressExcerpt } from '../handoff.ts';
 import { markStarted, onTodosChanged, readTodos, removeTodo, todoTaskText, type TodoItem } from '../todos.ts';
-import type { RunEvent, RunRecord, RunStatus, RunStore } from '../runs/store.ts';
+import { publicRunRecord, type RunEvent, type RunRecord, type RunStatus, type RunStore } from '../runs/store.ts';
+import { runAccountBinding } from '../runs/agent-selection.ts';
 import { artifactsDir, authParkForAccount, isIdleParked } from '../runs/store.ts';
 import { artifactsCdnEnabled, existingVersionDir, findArtifact, scanArtifacts } from '../runs/artifacts.ts';
 import {
@@ -341,7 +344,7 @@ import { configuredReclaimCandidates, enforceWorktreeRetention, isIdleReclaimabl
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
 import { runTagsRoutes, taskTagError, taskTagsWorkspaceRoutes } from './task-tags.ts';
-import { resolveTagRefs } from '../workspace/task-tags.ts';
+import { resolveTagRefs, TaskTagError } from '../workspace/task-tags.ts';
 import { readLifecycleConfigOrDefault, readLifecycleConfigRaw, lifecycleConfigFromRaw, withLifecycleConfigLock, applyLifecycleConfigUpdate, isLifecycleConfigTracked, LifecycleConfigError, TRACKED_CONFIG_ERROR } from '../worktree-lifecycle/config.ts';
 import { atomicLifecycleWrite, LifecycleStoreError } from '../worktree-lifecycle/store.ts';
 import { validateLifecycleCommand } from '../worktree-lifecycle/templates.ts';
@@ -399,6 +402,7 @@ import {
   resolveProfileEnvForRoot,
   resolveStoredProfile,
   sameProfileDir,
+  selectProfile,
   type ResolvedAgentProfile,
 } from '../workspace/agent-profiles.ts';
 import { PROFILE_CAPABLE_PROVIDERS, profileEnv, supportsProfiles } from '../core/agent-profiles.ts';
@@ -417,11 +421,16 @@ import {
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import {
   candidateKey,
+  eligibleFallbackCandidates,
   FallbackPolicyBusyError,
   FallbackPolicyInputError,
+  fallbackConsentCurrent,
   getAgentFallbackPolicy,
+  getAgentFallbackPolicySync,
+  loadFallbackAccounts,
   putAgentFallbackPolicy,
   setManagerTaskAccountsLookup,
+  type AgentFallbackCandidate,
 } from '../workspace/agent-fallback.ts';
 import { mergeWriteWorkspaceUiState, readWorkspaceUiState } from '../workspace/ui-state.ts';
 import { checkoutRepo, type CloneRunner } from './checkout.ts';
@@ -2428,6 +2437,12 @@ export function createAppParts(deps: ServerDeps) {
     return { profile: resolveStoredProfile(stored) };
   };
 
+  const taskAdmissionProfile = async (repoRoot: string, provider: ProviderId, profileId?: string) => {
+    if (profileId !== undefined) return resolveWorkspaceProfile(provider, profileId);
+    const accounts = await loadFallbackAccounts();
+    return { profile: accounts ? selectProfile(accounts, { provider, repoRoot }) : defaultAgentProfile(provider) };
+  };
+
   /**
    * The environment a terminal handoff must carry so the CLI lands on the right account.
    *
@@ -2439,12 +2454,20 @@ export function createAppParts(deps: ServerDeps) {
   const handoffEnv = async (
     provider: ProviderId,
     profileId: string | undefined,
+    /** A fresh CLI follows the current project selection. A resume uses the recorded id. */
+    repoRoot?: string,
   ): Promise<{ env: Record<string, string> } | { error: string }> => {
-    const resolved = await resolveWorkspaceProfile(provider, profileId);
+    const accounts = repoRoot === undefined ? undefined : await loadAgentAccounts().catch(() => undefined);
+    const resolved = accounts
+      ? { profile: selectProfile(accounts, { provider, repoRoot }) }
+      : await resolveWorkspaceProfile(provider, profileId);
     if ('error' in resolved) {
       return { error: `this session belongs to an account that no longer exists (${profileId})` };
     }
     const { profile } = resolved;
+    // Terminal handoff serializes env values into shell source. A config directory alone
+    // could also let a resume pick up ambient credentials for the managed endpoint.
+    if (profile.apiKeyAccount) return { error: 'API-key accounts run in the cockpit. Continue the task here.' };
     return { env: profile.isDefault ? {} : profileEnv(provider, profile.path) };
   };
 
@@ -2833,7 +2856,9 @@ export function createAppParts(deps: ServerDeps) {
       // SPREAD, not `status: maybeUndefined`: hono would type the key as always-present while
       // `JSON.stringify` drops it, which is exactly the drift `contract-parity` catches (AGENTS.md
       // names this as one of the two recurring mismatches).
-      ...(apiKey ? { apiKey, status: await apiKeyProviderStatus(profile.provider, profile.id, apiKey.state) } : (() => {
+      ...(apiKey ? {
+        apiKey, endpointModels: apiKey.models, status: await apiKeyProviderStatus(profile, apiKey.state),
+      } : (() => {
         const cached = profile.isDefault
           ? providerAuth.peekStatus()?.providers.find((row) => row.provider === profile.provider)
           : providerAuth.peekProfileStatus(profile.provider, profile.id);
@@ -3010,37 +3035,36 @@ export function createAppParts(deps: ServerDeps) {
       const checked = await checkApiKeyEndpoint(input.provider, input);
       if ('problem' in checked) return c.json(checked, 422);
       let dir: string | undefined;
-      let id: string | undefined;
+      let account: AgentAccount;
       try {
         const taken = (await loadAgentAccounts()).accounts.map((account) => account.id);
+        let id = allocateAgentProfileId(input.label || input.provider, taken);
         for (let attempt = 0; dir === undefined; attempt++) {
-          id = allocateAgentProfileId(input.label || input.provider, taken);
           try {
             dir = await createManagedAccountDir(input.provider, id);
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 20) throw error;
             taken.push(id);
+            id = allocateAgentProfileId(input.label || input.provider, taken);
           }
         }
-        if (id === undefined) throw new Error('Account ID unavailable.');
-        const account: AgentAccount = {
+        const apiKeyIncarnation = randomUUID();
+        account = {
           id, provider: input.provider, configDir: dir, label: input.label || id,
-          addedAt: new Date().toISOString(), managed: true, apiKeyAccount: true,
+          addedAt: new Date().toISOString(), managed: true, apiKeyAccount: true, apiKeyIncarnation,
         };
-        await saveApiKeyAccount({ provider: input.provider, id: account.id, path: dir }, input, checked);
-        const profile = await agentProfileBody(resolveStoredProfile(account), { hostPaths: !inRelayScope() });
-        await mergeWriteAgentAccounts((store) => {
-          if (store.accounts.some((entry) => entry.id === account.id)) throw new Error('Account ID already exists.');
-          store.accounts.push(account);
+        await saveApiKeyAccount({ provider: input.provider, id, path: dir, addedAt: account.addedAt, apiKeyIncarnation }, input, checked, async () => {
+          await mergeWriteAgentAccounts((store) => {
+            if (store.accounts.some((entry) => entry.id === id)) throw new Error('Account ID already exists.');
+            store.accounts.push(account);
+          });
         });
-        return c.json({ profile }, 201);
       } catch {
-        if (dir && id) {
-          await removeApiKeyAccount({ provider: input.provider, id }).catch(() => undefined);
-          await removeManagedAccountDir(dir).catch(() => false);
-        }
+        if (dir) await removeManagedAccountDir(dir).catch(() => false);
         return c.json({ error: 'Could not save the API-key account.' }, 500);
       }
+      const profile = await agentProfileBody(resolveStoredProfile(account), { hostPaths: !inRelayScope() });
+      return c.json({ profile }, 201);
     })
     .put('/workspace/agent-profiles/:id/api-key', paramZodValidator(z.object({ id: z.string() })),
       jsonZodValidator(apiKeyConnectionInputSchema, { message: 'Enter an endpoint URL and API key.' }), async (c) => {
@@ -3049,30 +3073,52 @@ export function createAppParts(deps: ServerDeps) {
         const provider = apiKeyProviderSchema.safeParse(account?.provider);
         if (!account?.apiKeyAccount || !provider.success) return c.json({ error: 'API-key account not found.' }, 404);
         if (!await isManagedAccountDir(account)) return c.json({ error: 'The account folder is unavailable.' }, 409);
-        const input = c.req.valid('json');
-        const checked = await checkApiKeyEndpoint(provider.data, { ...input, saveWithoutCredit: false });
-        if ('problem' in checked) return c.json(checked, 422);
         try {
-          await saveApiKeyAccount({ ...account, provider: provider.data }, input, checked);
+          const problem = await replaceApiKeyAccount({ ...account, provider: provider.data }, c.req.valid('json'));
+          if (problem) return c.json({ problem } as const, 422);
         } catch {
           return c.json({ error: 'Could not save the API key.' }, 500);
         }
         providerAuth.forgetProfile(account.provider, account.id);
+        void deps.semaphore?.release();
         void loginSessions.accountConnected(account.provider, account.id);
-        return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }) });
+        return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }) }, 200);
+      })
+    .post('/workspace/agent-profiles/:id/api-key/recheck', paramZodValidator(z.object({ id: z.string() })),
+      jsonZodValidator(apiKeyRecheckInputSchema, { message: 'Confirm the inference check.' }), async (c) => {
+        if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
+        const account = await accountById(c.req.valid('param').id);
+        const provider = apiKeyProviderSchema.safeParse(account?.provider);
+        if (!account?.apiKeyAccount || !provider.success) return c.json({ error: 'API-key account not found.' }, 404);
+        if (!await isManagedAccountDir(account)) return c.json({ error: 'The account folder is unavailable.' }, 409);
+        try {
+          const problem = await recheckApiKeyAccount({ ...account, provider: provider.data }, c.req.valid('json'));
+          if (problem) return c.json({ problem } as const, 422);
+        } catch {
+          return c.json({ error: 'Could not verify the API key with the endpoint.' }, 500);
+        }
+        providerAuth.forgetProfile(account.provider, account.id);
+        const profile = await agentProfileBody(account, { hostPaths: !inRelayScope() });
+        if ('apiKey' in profile && profile.apiKey?.state === 'connected') {
+          void deps.semaphore?.release();
+          if (await blockedOnAccount(account.provider, account.id)) void loginSessions.accountConnected(account.provider, account.id);
+        }
+        return c.json({ profile }, 200);
       })
     .delete('/workspace/agent-profiles/:id/api-key', paramZodValidator(z.object({ id: z.string() })), async (c) => {
       if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
       const account = await accountById(c.req.valid('param').id);
       if (!account?.apiKeyAccount) return c.json({ error: 'API-key account not found.' }, 404);
-      if (!await isManagedAccountDir(account)) return c.json({ error: 'The account folder is unavailable.' }, 409);
       try {
-        await signOutApiKeyAccount(account);
+        const result = await signOutApiKeyAccount(account, {
+          cleanupConfig: await isManagedAccountDir(account).catch(() => false),
+        });
+        providerAuth.forgetProfile(account.provider, account.id);
+        void deps.semaphore?.release();
+        return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }), ...result }, 200);
       } catch {
         return c.json({ error: 'Could not sign out of the API-key account.' }, 500);
       }
-      providerAuth.forgetProfile(account.provider, account.id);
-      return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }) });
     })
 
     .post('/workspace/agent-profiles', jsonZodValidator(() => createAgentProfileSchema), async (c) => {
@@ -3201,17 +3247,24 @@ export function createAppParts(deps: ServerDeps) {
           if (conflict !== null) return c.json({ error: conflict }, 409);
         }
 
+        const accountChanged = new Error('The account changed. Try again.');
         let updated: AgentAccount | undefined;
         try {
           await mergeWriteAgentAccounts((store) => {
             const entry = store.accounts.find((a) => a.id === id);
             if (!entry) return; // lost a race with a concurrent delete — answered below
+            if ((entry.apiKeyAccount && configDir !== undefined) || entry.provider !== current.provider
+              || entry.addedAt !== current.addedAt || entry.configDir !== current.configDir
+              || entry.apiKeyAccount !== current.apiKeyAccount || entry.apiKeyIncarnation !== current.apiKeyIncarnation) {
+              throw accountChanged;
+            }
             // Mutated in place so `.passthrough()` keys on the row survive.
             if (label !== undefined) entry.label = label.trim() || entry.id;
             if (configDir !== undefined) entry.configDir = configDir;
             updated = entry;
           });
         } catch (err) {
+          if (err === accountChanged) return c.json({ error: accountChanged.message }, 409);
           return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
         }
         if (!updated) return c.json({ error: `unknown account: ${id}` }, 404);
@@ -3264,27 +3317,29 @@ export function createAppParts(deps: ServerDeps) {
           }
           return c.json({ status: row ?? { provider: account.provider, status: 'unknown' as const } });
         }
+        if (account.apiKeyAccount) {
+          const provider = apiKeyProviderSchema.parse(account.provider);
+          const accountStatus = () => apiKeyProviderStatus(account);
+          if (recheck) {
+            const problem = await recheckApiKeyAccount({ ...account, provider }).catch(() => 'check-failed' as const);
+            if (problem === 'no-models') {
+              return c.json({ status: await accountStatus(), inferenceRequired: true as const }, 200);
+            }
+            if (problem === 'no-credit' || problem === 'invalid-key') {
+              return c.json({ status: await accountStatus(), modelRefreshProblem: problem }, 200);
+            }
+            if (problem) {
+              return c.json({ error: 'Could not refresh the endpoint’s model list.' }, 409);
+            }
+          }
+          return c.json({ status: await accountStatus() });
+        }
         // "Check again" re-probes THIS account only — the other accounts' warm answers are not
         // invalidated by asking about this one. Only `recheck` (the pane's button) may lift a dead
         // login; New task's verify-before-refuse re-probes with `refresh` alone (telemetry 9e4a95db).
         if (refresh) providerAuth.forgetProfileStatus(account.provider, account.id);
         const hadIncident = recheck && providerAuth.peekProfileStatus(account.provider, account.id)?.authFailureId !== undefined;
         if (recheck) providerAuth.recheckProfileAuthFailure(account.provider, account.id);
-        if (account.apiKeyAccount) {
-          const provider = apiKeyProviderSchema.parse(account.provider);
-          if (recheck) {
-            const problem = await recheckApiKeyAccount({ ...account, provider }).catch(() => 'check-failed' as const);
-            if (!problem) {
-              providerAuth.forgetProfile(provider, account.id);
-              if ((await apiKeyProviderStatus(provider, account.id)).status === 'connected' && await blockedOnAccount(provider, account.id)) {
-                void loginSessions.accountConnected(provider, account.id);
-              }
-            } else if (problem !== 'no-credit' && problem !== 'invalid-key') {
-              return c.json({ error: 'Could not verify the API key with the endpoint.' }, 409);
-            }
-          }
-          return c.json({ status: await apiKeyProviderStatus(provider, account.id) });
-        }
         const status = await providerAuth.profileStatus(account.provider, {
           id: account.id,
           configDir: account.path,
@@ -3455,27 +3510,26 @@ export function createAppParts(deps: ServerDeps) {
         }
         // The flag alone is hand-editable: a managed row must also live under agent-homes/.
         const managed = target?.managed === true && await isManagedAccountDir(target);
-        // A phone removes only accounts cezar made; anything else names a host folder.
-        if (!accountsEnabled() && !managed) return c.json(hostedProfileRefusal, 409);
-        // Log out first, so a Keychain item tied to the folder does not outlive it.
-        if (target && managed) {
-          loginSessions.cancelAccount?.(target.provider, target.id);
-          if (target.apiKeyAccount) {
-            try { await removeApiKeyAccount(target); }
-            catch { return c.json({ error: 'Could not remove the stored API key.' }, 500); }
-          } else if (process.env.CEZ_DRY_RUN !== '1') await logoutManagedAccount(target);
-        }
+        // A phone can revoke an app-managed key even when its folder cannot be verified.
+        // Folder cleanup still needs the same proof of ownership as a native account.
+        const managedKey = target?.managed === true && target.apiKeyAccount;
+        if (!accountsEnabled() && !managed && !managedKey) return c.json(hostedProfileRefusal, 409);
+        if (target && (managed || target.apiKeyAccount)) loginSessions.cancelAccount?.(target.provider, target.id);
+        if (target && managed && !target.apiKeyAccount && process.env.CEZ_DRY_RUN !== '1') await logoutManagedAccount(target);
         let removed = false;
         // Captured inside the mutator, because after the write there is nothing left to ask which
         // provider this account belonged to — and the eviction below is keyed by it.
         let removedProvider: ProviderId | undefined;
-        try {
+        const removeProfile = async () => {
           await mergeWriteAgentAccounts((store) => {
-            const before = store.accounts.length;
-            removedProvider = store.accounts.find((a) => a.id === id)?.provider;
+            const current = store.accounts.find((entry) => entry.id === id);
+            if (!current || !target || current.apiKeyAccount !== target.apiKeyAccount) return;
+            if (current.apiKeyAccount && (current.provider !== target.provider || current.addedAt !== target.addedAt
+              || current.apiKeyIncarnation !== target.apiKeyIncarnation || current.configDir !== target.configDir)) return;
+            removedProvider = current.provider;
             store.accounts = store.accounts.filter((a) => a.id !== id);
-            removed = store.accounts.length < before;
-            if (!removed) return;
+            removed = true;
+            if (store.defaults[current.provider] === id) delete store.defaults[current.provider];
             // Scrub every reference IN THE SAME MUTATOR — the reason selections share this file.
             // A two-call delete-then-scrub can be observed mid-way by another cezar process on
             // this machine, which would then resolve a dangling id; harmless today (it degrades
@@ -3487,15 +3541,28 @@ export function createAppParts(deps: ServerDeps) {
               if (Object.keys(selection).length === 0) delete store.selections[root];
             }
           });
+        };
+        try {
+          // Keep the registry removal inside vault revocation so a concurrent reconnect
+          // cannot install a key between the two. A verified folder is only needed for native logout.
+          if (target?.apiKeyAccount) {
+            const profile = target;
+            await removeApiKeyAccount(resolveStoredProfile(profile), async () => {
+              if (managed && await isManagedAccountDir(profile).catch(() => false)) {
+                await removeManagedAccountDir(profile.configDir).catch(() => false);
+              }
+              await removeProfile();
+            });
+          } else await removeProfile();
         } catch (err) {
-          return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+          return c.json({ error: target?.apiKeyAccount ? 'Could not remove the API-key account.' : err instanceof Error ? err.message : String(err) }, 500);
         }
         if (!removed) return c.json({ error: `unknown account: ${id}` }, 404);
         // Only this account's answer: it is about to stop existing, and holding it would let a
         // re-added account with the same id read the deleted one's state — its incident included.
         if (removedProvider) providerAuth.forgetProfile(removedProvider, id);
         else providerAuth.forgetProfileStatus(removedProvider, id);
-        if (target && managed) await removeManagedAccountDir(target.configDir).catch(() => false);
+        if (target && managed && !target.apiKeyAccount) await removeManagedAccountDir(target.configDir).catch(() => false);
         return c.json({ removed: true as const, id });
       },
     );
@@ -5629,10 +5696,16 @@ export function createAppParts(deps: ServerDeps) {
      *  reason — the same text the parent's transcript notes. */
     .post('/runs/:id/dispatch', jsonZodValidator(dispatchInputSchema), async (c) => {
       const { manager, store, automationStore } = c.get('project');
+      const parentId = c.req.param('id');
       const input = c.req.valid('json');
+      const publication = store.publicationForRun(parentId);
+      const publish = (value: string) => publication?.redactText(value) ?? value;
+      const credentialRefusal = dispatchCredentialRefusal(input, publication);
+      if (credentialRefusal) return c.json({ error: credentialRefusal }, 409);
+
       // An explicit account is checked like POST /runs checks one (#1497): unknown = refusal.
       if (input.account !== undefined) {
-        const parent = store.getRun(c.req.param('id'));
+        const parent = store.getRun(parentId);
         const root = parent && store.getRun(parent.dispatch?.rootRunId ?? parent.id);
         const runner = input.runner ?? root?.dispatch?.intent?.runner ?? parent?.runner ?? 'claude';
         const account = await resolveWorkspaceProfile(runner, input.account);
@@ -5640,14 +5713,17 @@ export function createAppParts(deps: ServerDeps) {
       }
       let tags: RunTag[] = [];
       if (input.tags && input.tags.length > 0) {
-        if (!store.getRun(c.req.param('id'))) return c.json({ error: `no such run: ${c.req.param('id')}` }, 409);
+        if (!store.getRun(parentId)) return c.json({ error: `no such run: ${parentId}` }, 409);
         try {
-          tags = (await resolveTagRefs(input.tags, c.get('project').root)).tags;
+          tags = (await resolveTagRefs(input.tags, c.get('project').root, undefined, (resolved) => {
+            const refusal = dispatchCredentialRefusal({ tags: resolved }, publication);
+            if (refusal) throw new TaskTagError(409, refusal);
+          })).tags;
         } catch (error) {
-          return taskTagError(c, error);
+          return taskTagError(c, error, publish);
         }
       }
-      const outcome = manager.dispatch(c.req.param('id'), input, {
+      const outcome = manager.dispatch(parentId, input, {
         automationPaused: (id) => pauseHoldsDispatch(automationStore.get(id)),
         ...(tags.length > 0 ? { tags } : {}),
       });
@@ -5659,7 +5735,7 @@ export function createAppParts(deps: ServerDeps) {
     .post('/runs/:id/report', jsonZodValidator(dispatchReportSchema), (c) => {
       const { manager } = c.get('project');
       const recorded = manager.recordReport(c.req.param('id'), c.req.valid('json'));
-      if (!recorded) return c.json({ error: 'run is not part of a dispatch tree' }, 404);
+      if (!recorded) return c.json({ error: 'run is not accepting a dispatch report' }, 404);
       return c.json({ ok: true as const });
     });
 
@@ -5668,9 +5744,10 @@ export function createAppParts(deps: ServerDeps) {
   // Additive `usage` field (#348): the latest CPU/RSS/proc-count sample of the
   // run's live process tree — absent for finished runs and when `ps` yields
   // nothing. The stored record itself is never touched.
-  const withUsage = (run: RunRecord): RunRecord & { usage?: ReturnType<typeof currentUsage> } => {
+  const withUsage = (run: RunRecord): ReturnType<typeof publicRunRecord> & { usage?: ReturnType<typeof currentUsage> } => {
     const usage = currentUsage(run.id);
-    return usage ? { ...run, usage } : run;
+    const record = publicRunRecord(run);
+    return usage ? { ...record, usage } : record;
   };
 
   // The inbox half of a composer launch (#374). Since the cockpit's "▶ Run"
@@ -5849,7 +5926,7 @@ export function createAppParts(deps: ServerDeps) {
       const run = parsed.data.archived !== false ? archiveRun(c.get('project'), id) : store.setArchived(id, false);
       // Labelled with the button that did it.
       if (run) track(parsed.data.archived !== false ? 'task_archived' : 'task_unarchived', { label: parsed.data.surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // Pin one task to the top of this project's list, or unpin it (#935). The archive route's
@@ -5862,7 +5939,7 @@ export function createAppParts(deps: ServerDeps) {
       const pinned = pin !== false;
       const run = store.setPinned(c.req.param('id'), pinned);
       if (run) track(pinned ? 'task_pinned' : 'task_unpinned', { label: surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // The per-task off switch for that resume (the workspace setting is Settings → Resources).
@@ -5880,7 +5957,7 @@ export function createAppParts(deps: ServerDeps) {
       // No body: opening a thread marks it read, full stop. Stamps `seenAt = now` and
       // returns the updated record (which also rides the `run` SSE via `touch`).
       const run = c.get('project').store.setRead(c.req.param('id'));
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     .post('/runs/:id/unread', (c) => {
@@ -5888,7 +5965,7 @@ export function createAppParts(deps: ServerDeps) {
       // receipt is the whole action, so there is nothing to say about it. Sits under
       // `/runs/:id/`, so the `read-all` registration-order caveat above does not apply.
       const run = c.get('project').store.setUnread(c.req.param('id'));
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     .post('/runs', jsonZodValidator(createRunInputSchema), async (c) => {
@@ -5930,19 +6007,55 @@ export function createAppParts(deps: ServerDeps) {
           if (refusal) return c.json({ error: refusal }, 400);
         }
       }
+      const admitted = await taskAdmissionProfile(repoRoot, fallback, parsed.data.agentProfile);
+      const initialProfile = 'profile' in admitted ? admitted.profile : undefined;
+      let selectedProfile = parsed.data.agentProfile !== undefined || (initialProfile?.apiKeyAccount && requiredProviders.includes(fallback))
+        ? initialProfile : undefined;
       const blocked = await providerActionError(requiredProviders, {
         repoRoot,
-        profileFor: (provider) => (provider === fallback ? parsed.data.agentProfile : undefined),
+        profileFor: (provider) => (provider === fallback ? selectedProfile?.id ?? parsed.data.agentProfile : undefined),
       });
-      if (blocked) return c.json({ error: blocked }, 409);
-      // A composer override names an account the user just picked, so a stale id (deleted since
-      // the page loaded) is answered honestly instead of quietly running on the default — the
-      // opposite of how RESOLUTION treats a dangling reference, and deliberately so: a run
-      // replaying a stored id has no better answer than the default, a user does.
-      if (parsed.data.agentProfile !== undefined) {
-        const account = await resolveWorkspaceProfile(fallback, parsed.data.agentProfile);
-        if ('error' in account) return c.json({ error: account.error }, 400);
+      let replacement: AgentFallbackCandidate | undefined;
+      let replacementPolicy: Awaited<ReturnType<typeof getAgentFallbackPolicy>> | undefined;
+      let startupFallback: { from: string; to: string } | undefined;
+      if (blocked && parsed.data.agentProfile === undefined && !parsed.data.startedByManager && requiredProviders.includes(fallback)) {
+        const policy = await getAgentFallbackPolicy(repoRoot);
+        const accounts = policy.enabled ? await loadFallbackAccounts() : null;
+        const primary = initialProfile;
+        const state = primary?.apiKeyAccount ? await apiKeyAccountState(primary) : undefined;
+        if (accounts && primary && (state === 'no-credit' || state === 'key-rejected')) {
+          const attempted = new Set([candidateKey({ provider: fallback, profileId: primary.id })]);
+          const { eligible } = eligibleFallbackCandidates(policy, attempted, manager.accountHolds().deadline, accounts, repoRoot, fallback);
+          for (const candidate of eligible) {
+            const selected = await resolveWorkspaceProfile(candidate.provider, candidate.profileId);
+            if ('error' in selected) continue;
+            if (parsed.data.enforceReadOnly && !canEnforceReadOnly(candidate.provider)) continue;
+            const providers = providersRequiredByWorkflow(workflow, candidate.provider);
+            if (!providers.includes(candidate.provider)) continue;
+            const checked = workflow.graph?.nodes.some((node) => node.type === 'workflow')
+              ? [...new Set([...providers, candidate.provider])]
+              : providers;
+            if (!parsed.data.enforceReadOnly && checked.some((provider) => readOnlyWorkflowRefusal(workflow, provider, workflowCatalog))) continue;
+            const refusal = await providerActionError(providers, {
+              repoRoot,
+              profileFor: (provider) => provider === candidate.provider ? candidate.profileId : undefined,
+            });
+            if (!fallbackConsentCurrent(policy, getAgentFallbackPolicySync(repoRoot))) break;
+            if (!refusal) {
+              replacement = candidate;
+              replacementPolicy = policy;
+              selectedProfile = selected.profile;
+              startupFallback = {
+                from: `${fallback} · ${primary.label}`,
+                to: `${candidate.provider} · ${selected.profile.label}`,
+              };
+              break;
+            }
+          }
+        }
       }
+      if (blocked && !replacement) return c.json({ error: blocked }, 409);
+      if ('error' in admitted) return c.json({ error: admitted.error }, 400);
       const variants = parsed.data.variants ?? 1;
       if (variants > 1) {
         // Variants require git worktrees to isolate their changes.
@@ -5971,10 +6084,12 @@ export function createAppParts(deps: ServerDeps) {
       const input = {
         ...(tags.length > 0 ? { tags } : {}),
         task: parsed.data.task,
-        model: parsed.data.model,
-        reasoningEffort: parsed.data.reasoningEffort,
-        runner: parsed.data.runner,
-        agentProfile: parsed.data.agentProfile,
+        model: replacement ? replacement.model : parsed.data.model,
+        reasoningEffort: replacement ? undefined : parsed.data.reasoningEffort,
+        runner: replacement?.provider ?? (selectedProfile ? fallback : parsed.data.runner),
+        agentProfile: selectedProfile?.id,
+        ...runAccountBinding(selectedProfile),
+        ...(startupFallback ? { startupFallback } : {}),
         images,
         systemPrompt: parsed.data.systemPrompt,
         ...(parsed.data.startedByManager ? { startedByManager: parsed.data.startedByManager } : {}),
@@ -5994,16 +6109,22 @@ export function createAppParts(deps: ServerDeps) {
         ...(parsed.data.dispatch && capabilities().dispatch ? { dispatchIntent: parsed.data.dispatch } : {}),
         deviceSid: deviceSid(c.req.header('x-cezar-sid')),
       };
+      if (blocked && replacementPolicy) {
+        const currentPolicy = getAgentFallbackPolicySync(repoRoot);
+        if (currentPolicy.revision !== replacementPolicy.revision || !fallbackConsentCurrent(replacementPolicy, currentPolicy)) {
+          return c.json({ error: blocked }, 409);
+        }
+      }
       if (variants > 1) {
         const runs = manager.startVariants(workflow, input, variants);
         // The entry points at the first variant — the thread the composer navigates to.
         const first = runs[0];
         if (parsed.data.todoId && first) await noteTodoStarted(dataDir, parsed.data.todoId, first.id);
-        return c.json({ runs }, 201);
+        return c.json({ runs: runs.map(publicRunRecord) }, 201);
       }
       const run = manager.startRun(workflow, input);
       if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
-      return c.json(store.getRun(run.id) ?? run, 201);
+      return c.json(publicRunRecord(store.getRun(run.id) ?? run), 201);
     })
 
     .get('/runs/:id', (c) => {
@@ -6099,7 +6220,8 @@ export function createAppParts(deps: ServerDeps) {
           titleOrigin: 'user',
         });
       }
-      return c.json(store.getRun(id));
+      const updated = store.getRun(id);
+      return c.json(updated && publicRunRecord(updated));
     })
 
     .post('/runs/:id/cancel', jsonZodValidator(cancelRunInputSchema, { absent: ({}) }), (c) => {
@@ -6124,7 +6246,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       if (!manager.promote(id)) return c.json({ error: 'run is not queued' }, 409);
       const run = store.getRun(id);
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // "Start now": jump a queued run past the `maxParallel` cap.
@@ -6134,7 +6256,7 @@ export function createAppParts(deps: ServerDeps) {
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       const outcome = await manager.startNow(id);
       if (outcome === 'not-queued') return c.json({ error: 'run is not queued' }, 409);
-      if (outcome === 'held') return c.json({ error: 'the agent account is held by a usage limit' }, 409);
+      if (outcome === 'held') return c.json({ error: 'the agent account is on hold' }, 409);
       return c.json({ started: true as const });
     })
 
@@ -6285,14 +6407,16 @@ export function createAppParts(deps: ServerDeps) {
       const run = store.getRun(id);
       if (!run) return c.json({ error: 'not found' }, 404);
       const input = c.req.valid('json');
-      const account = input.agentProfile === undefined
-        ? await resolveProfileEnvForRoot(repoRoot, input.runner)
-        : await resolveWorkspaceProfile(input.runner, input.agentProfile);
+      const account = await taskAdmissionProfile(repoRoot, input.runner, input.agentProfile);
       if ('error' in account) return c.json({ error: account.error }, 400);
       const blocked = await providerActionError([input.runner], { repoRoot, profileFor: () => account.profile.id });
       if (blocked) return c.json({ error: blocked }, 409);
       const defaultRunner = run.runner ?? (await loadConfig(repoRoot)).defaultRunner;
-      const switched = manager.switchAgent(id, { ...input, agentProfile: account.profile.id }, defaultRunner);
+      const switched = manager.switchAgent(id, {
+        ...input,
+        agentProfile: account.profile.id,
+        ...runAccountBinding(account.profile),
+      }, defaultRunner);
       return 'error' in switched ? c.json({ error: switched.error }, 409) : c.json(switched);
     })
 
@@ -6330,22 +6454,21 @@ export function createAppParts(deps: ServerDeps) {
         if (agentModelsLocked(repoRoot) && (parsed.data.model?.trim() || parsed.data.reasoningEffort?.trim())) {
           return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
         }
-        const blocked = await providerActionError([providerForExistingRun(run, parsed.data.runner)], {
+        const provider = providerForExistingRun(run, parsed.data.runner);
+        const sameRunner = provider === (run.runner ?? 'claude');
+        const inheritedProfile = sameRunner ? run.agentProfile : undefined;
+        const followsSession = sameRunner && !parsed.data.freshContext && parsed.data.agentProfile === undefined;
+        const recordedProfile = followsSession ? recordedProfileFor(run, provider) : undefined;
+        const admitted = parsed.data.agentProfile !== undefined || (inheritedProfile === undefined && recordedProfile === undefined)
+          ? await taskAdmissionProfile(repoRoot, provider, parsed.data.agentProfile) : undefined;
+        const profile = admitted && 'profile' in admitted ? admitted.profile : undefined;
+        const selectedProfile = parsed.data.agentProfile !== undefined || profile?.apiKeyAccount ? profile : undefined;
+        const blocked = await providerActionError([provider], {
           repoRoot,
-          // A runner switch drops the run's account (`continueRun`), so only the same runner inherits it.
-          profileFor: (provider) => parsed.data.agentProfile
-            ?? (provider === (run.runner ?? 'claude') ? recordedProfileFor(run, provider) : undefined),
+          profileFor: () => selectedProfile?.id ?? parsed.data.agentProfile ?? recordedProfile ?? inheritedProfile,
         });
         if (blocked) return c.json({ error: blocked }, 409);
-        // The follow-up pill names an account the user just picked, so an id that has been deleted
-        // since the thread loaded is answered honestly — the same asymmetry `POST /runs` keeps: a
-        // USER can act on "unknown account", and reopening the session on another login silently
-        // would cross the very billing boundary accounts exist to draw.
-        if (parsed.data.agentProfile !== undefined) {
-          const provider = providerForExistingRun(run, parsed.data.runner);
-          const account = await resolveWorkspaceProfile(provider, parsed.data.agentProfile);
-          if ('error' in account) return c.json({ error: account.error }, 400);
-        }
+        if (admitted && 'error' in admitted) return c.json({ error: admitted.error }, 400);
         const images = resolveAttachments(parsed.data.images);
         if (typeof images === 'string') return c.json({ error: images }, 400);
         const result = manager.continueRun(id, {
@@ -6354,7 +6477,8 @@ export function createAppParts(deps: ServerDeps) {
           runner: parsed.data.runner,
           model: parsed.data.model,
           reasoningEffort: parsed.data.reasoningEffort,
-          agentProfile: parsed.data.agentProfile,
+          agentProfile: selectedProfile?.id,
+          ...runAccountBinding(selectedProfile),
           ...(parsed.data.freshContext ? { freshContext: true } : {}),
           // The user's own Continue: answers its card, or flags open cards as replied in chat.
           reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
@@ -6388,6 +6512,7 @@ export function createAppParts(deps: ServerDeps) {
       const sessionStep = [...run.steps].reverse().find((s) => s.sessionId);
       const sessionId = sessionStep?.sessionId;
       if (!sessionId) return c.json({ error: 'no agent session to resume' }, 409);
+      if (sessionStep?.publicSessionId) return c.json({ error: 'Use Continue to open this session in cezar.' }, 409);
       // Gate the account `handoffEnv` launches on below: the session's own, default when it recorded none.
       const blocked = await providerActionError([providerForExistingRun(run)], {
         repoRoot,
@@ -6505,7 +6630,7 @@ export function createAppParts(deps: ServerDeps) {
         const sessionId = sessionStep?.sessionId;
         // An id resumeCommand refuses (#431) degrades to a fresh CLI in the worktree,
         // exactly like a run that never recorded a session.
-        const resume = sessionId && cliRunner === (run.runner ?? 'claude') ? resumeCommand(cliRunner, sessionId) : null;
+        const resume = sessionId && !sessionStep?.publicSessionId && cliRunner === (run.runner ?? 'claude') ? resumeCommand(cliRunner, sessionId) : null;
         // Gate the account the terminal opens on below: the session's for a resume, the project's otherwise.
         const blocked = await providerActionError([cliRunner], {
           repoRoot,
@@ -6522,7 +6647,7 @@ export function createAppParts(deps: ServerDeps) {
         // hands the user a different subscription than every task in the same project uses.
         const account = resume
           ? await handoffEnv(cliRunner, sessionStep?.profileId)
-          : { env: (await resolveProfileEnvForRoot(repoRoot, cliRunner)).env };
+          : await handoffEnv(cliRunner, undefined, repoRoot);
         if ('error' in account) return c.json({ error: account.error }, 409);
         const fallback = handoffFallbackCommand(dir, command, account.env);
         if (fallback === null) {
@@ -6545,10 +6670,10 @@ export function createAppParts(deps: ServerDeps) {
     // Handoff journal (spec 007): the per-task handoff.md as markdown. 404 only
     // when the task is unknown; a task without a (yet) seeded file returns ''.
     .get('/runs/:id/handoff', (c) => {
-      const { dataDir, store } = c.get('project');
+      const { store } = c.get('project');
       const run = store.getRun(c.req.param('id'));
       if (!run) return c.json({ error: 'not found' }, 404);
-      return c.text(readHandoff(dataDir, run.id), 200, {
+      return c.text(store.readPublishedHandoff(run.id), 200, {
         'content-type': 'text/markdown; charset=utf-8',
       });
     })
@@ -6671,23 +6796,24 @@ export function createAppParts(deps: ServerDeps) {
       if (agentModelsLocked(repoRoot) && body.model?.trim()) return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
       const workflow = (await loadWorkflows(repoRoot)).workflows.find((w) => w.name === ASSESS_IMPACT_WORKFLOW.name) ?? ASSESS_IMPACT_WORKFLOW;
       const fallback = body.runner ?? (await loadConfig(repoRoot)).defaultRunner;
+      const admitted = await taskAdmissionProfile(repoRoot, fallback, body.agentProfile);
+      const profile = 'profile' in admitted ? admitted.profile : undefined;
+      const selectedProfile = body.agentProfile !== undefined || profile?.apiKeyAccount ? profile : undefined;
       const blocked = await providerActionError(providersRequiredByWorkflow(workflow, fallback), {
         repoRoot,
-        profileFor: (provider) => (provider === fallback ? body.agentProfile : undefined),
+        profileFor: (provider) => (provider === fallback ? selectedProfile?.id ?? body.agentProfile : undefined),
       });
       if (blocked) return c.json({ error: blocked }, 409);
-      if (body.agentProfile !== undefined) {
-        const account = await resolveWorkspaceProfile(fallback, body.agentProfile);
-        if ('error' in account) return c.json({ error: account.error }, 400);
-      }
+      if ('error' in admitted) return c.json({ error: admitted.error }, 400);
       const resolved = await resolveImpactSubject(repoRoot, body.subject);
       if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status);
       const { launch } = resolved;
       const run = manager.startRun(workflow, {
         task: launch.task,
         model: body.model,
-        runner: body.runner,
-        agentProfile: body.agentProfile,
+        runner: selectedProfile ? fallback : body.runner,
+        agentProfile: selectedProfile?.id,
+        ...runAccountBinding(selectedProfile),
         subject: launch.subject,
         ...(launch.forkRef ? { forkRef: launch.forkRef } : {}),
         deviceSid: deviceSid(c.req.header('x-cezar-sid')),
@@ -6942,7 +7068,7 @@ export function createAppParts(deps: ServerDeps) {
         const branch = run.branch;
         publish = (async () => {
           const outcome = await withWorktreeMutation(c.get('project'), id, () =>
-            createDraftPr({ repoRoot, run, handoffText: readHandoff(dataDir, id), draft }),
+            createDraftPr({ repoRoot, run: { ...run, task: store.redactRunText(id, run.task) }, handoffText: store.readPublishedHandoff(id), draft }),
           );
           if (!outcome.ok) return outcome;
           // A number the cockpit asked about BEFORE the pull request existed is cached as "this
@@ -7191,7 +7317,7 @@ export function createAppParts(deps: ServerDeps) {
   // ---- chained family: variant groups (project-scoped) ----
   const groupsRoutes = new Hono<ProjectApiEnv>()
     .get('/groups/:groupId', async (c) => {
-      const { dataDir, store } = c.get('project');
+      const { store } = c.get('project');
       const runs = groupRuns(store, c.req.param('groupId'));
       if (runs.length === 0) return c.json({ error: 'not found' }, 404);
       const detailed = await Promise.all(
@@ -7209,7 +7335,7 @@ export function createAppParts(deps: ServerDeps) {
             r.worktreePath && existsSync(r.worktreePath)
               ? await worktreeDiffStat(r.worktreePath, r.baseBranch ?? 'HEAD')
               : '',
-          handoffExcerpt: handoffProgressExcerpt(readHandoff(dataDir, r.id)),
+          handoffExcerpt: handoffProgressExcerpt(store.readPublishedHandoff(r.id)),
         })),
       );
       return c.json({
@@ -7529,7 +7655,7 @@ export function createAppParts(deps: ServerDeps) {
           deviceSid: deviceSid(c.req.header('x-cezar-sid')),
         });
         await markStarted(dataDir, id, run.id);
-        return c.json({ run }, 201);
+        return c.json({ run: publicRunRecord(run) }, 201);
       },
     );
 
@@ -7615,7 +7741,7 @@ export function createAppParts(deps: ServerDeps) {
           if (event.seq > maxSeq) await writeEvent(event);
         }
         const run = store.getRun(id);
-        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(run) });
+        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRunRecord(run)) });
 
         while (!stream.aborted) {
           await stream.writeSSE({ event: 'ping', data: '' });

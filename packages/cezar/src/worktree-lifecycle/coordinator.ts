@@ -1,5 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { promisify } from 'node:util';
 import { existsSync, realpathSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';

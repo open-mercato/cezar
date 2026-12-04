@@ -9,7 +9,7 @@ import { webhooksEnabled } from './webhooks/service.ts';
 import { allocateProjectSlug, listProjects, shouldRegisterProject } from './workspace/projects.ts';
 import { listServerInstances as webhookServerInstances } from './server-install/state.ts';
 import { parseArgs } from 'node:util';
-import { spawn, execFileSync } from 'node:child_process';
+import { readLoginShellPath, spawn, windowsStartCommand } from './core/process-launch.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -87,6 +87,7 @@ import {
 } from './runtime/cockpit-runtime.ts';
 import { handoffMarkerLine, handoffProject } from './runtime/cockpit-handoff.ts';
 import { bootMark, bootTimingLine } from './boot-timing.ts';
+import { inheritedEndpointEnvFilter } from './core/agent-env.ts';
 
 const HELP = `cezar — local cockpit for AI agent tasks in your repo
 
@@ -161,6 +162,12 @@ Skills live in .ai/skills/, .ai/cezar/skills/ and your team skills repo
 workflows in .ai/cezar/workflows/.`;
 
 async function main(): Promise<void> {
+  // A cezar started from an agent process is a new cockpit or CLI client.
+  // Provider runners receive their own selected account through the launch spec.
+  const inheritedEndpointVar = inheritedEndpointEnvFilter(process.env);
+  for (const name of Object.keys(process.env)) {
+    if (inheritedEndpointVar(name)) delete process.env[name];
+  }
   const restartPredecessor = takeRestartPredecessor();
   setRestartHandoff(restartPredecessor);
   if (process.argv[2] === 'tracker') {
@@ -942,7 +949,7 @@ async function runCommand(
  */
 function augmentPathFromLoginShell(): void {
   try {
-    const out = execFileSync('bash', ['-lc', 'printf %s "$PATH"'], { timeout: 5000, encoding: 'utf8' });
+    const out = readLoginShellPath();
     const loginPath = out.split('\n').map((s) => s.trim()).filter(Boolean).pop() ?? '';
     if (!loginPath) return;
     const seen = new Set<string>();
@@ -1148,11 +1155,11 @@ function readOwnVersion(): string {
 }
 
 function openUrl(url: string): void {
-  const cmd =
-    process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
-  const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
   try {
-    const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
+    const [cmd, args, options] = process.platform === 'win32'
+      ? windowsStartCommand(url)
+      : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { stdio: 'ignore', detached: true }] as const;
+    const child = spawn(cmd, args, options);
     // A missing opener (e.g. no `xdg-open` on a headless Linux VPS) surfaces
     // asynchronously as an 'error' event, NOT a synchronous throw — without a
     // listener Node promotes it to an unhandled error and hard-crashes the whole
