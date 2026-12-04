@@ -10,6 +10,7 @@ import { stepCanImplement } from '../dispatch/engine.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { stepKind } from '../workflows/types.ts';
+import type { GoalsStore } from './goals-store.ts';
 import { goalItemRunPrs, goalPrOf, goalRunBranch, goalRunTaskState, goalTaskPr, itemFlowsIntoGoalPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs, type GoalRunPr, type GoalRunsByProject } from './goal-prs.ts';
 
 export function taskChecklistOutcome(run: RunRecord, number?: number): string | undefined {
@@ -320,6 +321,7 @@ export async function childLandedInParent(
 /** Test seam: forget cached checks. */
 export function clearChildLandedCache(): void {
   checked.clear();
+  trailers.clear();
 }
 
 export interface FixedItem {
@@ -329,12 +331,16 @@ export interface FixedItem {
   at?: string;
   /** Set when the work was pushed into the goal PR rather than landed (#2616). */
   goalPr?: { projectId: string; number: number };
+  /** A saved in-goal-PR stamp with no item-specific proof: drop it (`clearItemFixed`, item-1ff524). */
+  clear?: true;
 }
 
 /**
- * Items with proof of the dispatched child's own landed changes, or of work pushed onto the open
- * goal PR's head (the lead's own commits, or a child its parent integrated). Review and merge gates
- * never tick from the goal PR. Read-only; the caller persists what it finds (`markItemFixed`).
+ * Items with proof of the dispatched child's own landed changes, or of item-specific work pushed onto
+ * the open goal PR's head: a child its parent integrated, or a `Goal-Item:` trailer. The lead's own
+ * commits never tick an item merely linked to it (item-1ff524), and a saved lead stamp without that
+ * proof comes back as `clear`. Review and merge gates never tick from the goal PR. Read-only; the
+ * caller persists what it finds (`applyDetectedFixes`).
  */
 export async function detectFixedItems(
   goal: Goal,
@@ -347,15 +353,24 @@ export async function detectFixedItems(
   const goalPr = goalPrOf(goal, runsByProject, context);
   const openGoalPr = goalPr && goalPr.status !== 'merged' && goalPr.status !== 'closed' ? goalPr : undefined;
   for (const item of goal.checklist?.mine ?? []) {
-    if (!item.task || item.done || item.fixedIn || item.reopened) continue;
+    if (!item.task || item.done || item.reopened) continue;
     const runs = runsByProject.get(item.task.projectId);
     const run = runs?.get(item.task.runId);
     const source = context?.get(item.task.projectId);
     if (!run || !canFixChecklistItem(run)) continue;
+    if (item.fixedIn) {
+      // Re-check only what the old rule stamped from the lead's own commits.
+      if (!item.fixedIn.goalPr || !openGoalPr || run.id !== openGoalPr.runId || !isGoalPrRef(openGoalPr, item.fixedIn.goalPr)) continue;
+      const gate = goalChecklistFinalRole(item);
+      const proof = gate === 'review' || gate === 'merge' ? undefined : await goalItemTrailer(cwdOf(item.task.projectId), openGoalPr.pushedSha, goal.id, item.id, git);
+      // `null`: git could not tell, so keep the stamp until it can.
+      if (proof === undefined) found.push({ itemId: item.id, runId: run.id, clear: true });
+      continue;
+    }
     if (openGoalPr && itemFlowsIntoGoalPr(item, openGoalPr, runsByProject, context)) {
       const gate = goalChecklistFinalRole(item);
       if (gate === 'review' || gate === 'merge') continue;
-      const fix = await pushedIntoGoalPr(item.id, run, runs, source, cwdOf(item.task.projectId), openGoalPr, git);
+      const fix = await pushedIntoGoalPr(goal.id, item.id, run, runs, source, cwdOf(item.task.projectId), openGoalPr, git);
       if (fix) found.push(fix);
       continue;
     }
@@ -382,8 +397,16 @@ export async function detectFixedItems(
   return found;
 }
 
-/** The run's own commits (the lead's) or its integration commit (a child's) are on the pushed goal PR head. */
+function isGoalPrRef(goalPr: { projectId: string; number: number }, ref: { projectId: string; number: number }): boolean {
+  return goalPr.projectId === ref.projectId && goalPr.number === ref.number;
+}
+
+/**
+ * An item's own fix on the pushed goal PR head: a `Goal-Item:` trailer naming it, or, for a worker
+ * other than the lead, its integration merge. The lead's untagged commits are not this item's fix.
+ */
 async function pushedIntoGoalPr(
+  goalId: string,
   itemId: string,
   run: RunRecord,
   runs: ReadonlyMap<string, RunRecord> | undefined,
@@ -393,19 +416,69 @@ async function pushedIntoGoalPr(
   git: GitRunner,
 ): Promise<FixedItem | undefined> {
   const pushed = goalPr.pushedSha;
-  const branch = goalRunBranch(run, source);
-  const ref = branch && headRef(branch);
-  if (!cwd || !ref || !pushed || !COMMIT_RE.test(pushed)) return;
+  if (!cwd || !pushed || !COMMIT_RE.test(pushed)) return;
   const into = { projectId: goalPr.projectId, number: goalPr.number };
-  if (run.id === goalPr.runId) {
-    return await childFixingWork(cwd, ref, pushed, git, run.createdAt) ? { itemId, runId: run.id, sha: pushed, goalPr: into } : undefined;
-  }
+  const tagged = await goalItemTrailer(cwd, pushed, goalId, itemId, git);
+  if (typeof tagged === 'string') return { itemId, runId: run.id, sha: tagged, goalPr: into };
+  if (run.id === goalPr.runId) return;
+  const branch = goalRunBranch(run, source);
   const parentId = run.dispatch?.parentRunId;
-  if (!parentId || deriveTaskState(run) !== 'done') return;
+  if (!branch || !headRef(branch) || !parentId || deriveTaskState(run) !== 'done') return;
   const parentBranch = goalRunBranch(runs?.get(parentId) ?? run, source);
   if (!parentBranch || parentBranch === branch) return;
   const result = await childLandedInParent(cwd, branch, parentBranch, git, undefined, run.createdAt);
   if (!result.landed || !result.sha) return;
   if (!(await git(cwd, ['merge-base', '--is-ancestor', result.sha, pushed])).ok) return;
   return { itemId, runId: run.id, sha: result.sha, goalPr: into };
+}
+
+const TRAILER_SCAN = 500;
+/** Trailer values on a pushed head, keyed by `cwd\0sha`: a commit's history never changes. */
+const trailers = new Map<string, Map<string, string>>();
+
+/**
+ * The oldest commit reachable from `head` whose message carries `Goal-Item: <goalId>/<itemId>` (or
+ * `Goal-Item: <itemId>`); `undefined` without one, `null` when git could not tell.
+ */
+async function goalItemTrailer(cwd: string | undefined, head: string | undefined, goalId: string, itemId: string, git: GitRunner): Promise<string | undefined | null> {
+  if (!cwd || !head || !COMMIT_RE.test(head)) return null;
+  const key = `${cwd}\0${head}`;
+  let values = trailers.get(key);
+  if (!values) {
+    const log = await git(cwd, ['log', '--regexp-ignore-case', '--extended-regexp', '--grep=^Goal-Item:', `-n${TRAILER_SCAN}`, '--format=%H%x1f%B%x1e', head, '--']);
+    if (!log.ok) return null;
+    values = new Map();
+    for (const record of log.stdout.split('\x1e')) {
+      const [sha, body = ''] = record.trim().split('\x1f', 2);
+      if (!sha || !COMMIT_RE.test(sha)) continue;
+      // Newest first: the last write is the oldest commit naming the item.
+      for (const match of body.matchAll(/^Goal-Item:[ \t]*(\S+)[ \t]*$/gim)) values.set(match[1]!, sha);
+    }
+    trailers.set(key, values);
+    if (trailers.size > 200) trailers.delete(trailers.keys().next().value!);
+  }
+  return values.get(`${goalId}/${itemId}`) ?? values.get(itemId);
+}
+
+/**
+ * Persists `detectFixedItems`: stamps new proof and drops in-goal-PR stamps that lost it. Answers
+ * the goal as stored after the writes.
+ */
+export async function applyDetectedFixes(
+  goalsStore: Pick<GoalsStore, 'markItemFixed' | 'clearItemFixed' | 'get'>,
+  managerId: string,
+  goal: Goal,
+  runsByProject: GoalRunsByProject,
+  cwdOf: (projectId: string) => string | undefined,
+  at: string,
+  context?: GoalPrContext,
+  git: GitRunner = runGit,
+): Promise<Goal> {
+  let changed = false;
+  for (const fix of await detectFixedItems(goal, runsByProject, cwdOf, git, context)) {
+    changed = (fix.clear
+      ? goalsStore.clearItemFixed(managerId, goal.id, fix.itemId, fix.runId, at)
+      : goalsStore.markItemFixed(managerId, goal.id, fix.itemId, { ...(fix.sha ? { sha: fix.sha } : {}), at: fix.at ?? at, ...(fix.goalPr ? { goalPr: fix.goalPr } : {}) }, fix.runId, at)) || changed;
+  }
+  return changed ? goalsStore.get(managerId, goal.id) ?? goal : goal;
 }

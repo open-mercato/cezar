@@ -760,6 +760,26 @@ export class GoalsStore {
     return marked;
   }
 
+  /**
+   * Drops an in-goal-PR `fixedIn` stamp that no longer has item-specific proof (item-1ff524). The
+   * item stays open but not `reopened`, so real proof (a `Goal-Item:` trailer, a merged child) can tick it.
+   */
+  clearItemFixed(managerId: string, goalId: string, itemId: string, runId: string, updatedAt: string): boolean {
+    let cleared = false;
+    this.mutate(managerId, (goals) =>
+      goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        const mine = goal.checklist?.mine ?? [];
+        const current = mine.find((item) => item.id === itemId);
+        if (!current?.fixedIn?.goalPr || current.done || current.task?.runId !== runId) return goal;
+        cleared = true;
+        const { fixedIn: _wrong, ...item } = current;
+        return { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt };
+      }),
+    );
+    return cleared;
+  }
+
   /** Drops one item; `null` when the goal has no such item. */
   removeChecklistItem(managerId: string, goalId: string, itemId: string, at: string): Goal | null | undefined {
     let result: Goal | null | undefined;
