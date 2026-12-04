@@ -1,6 +1,6 @@
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
-import { BotIcon, ChevronLeftIcon, ChevronRightIcon, CircleDotIcon, EllipsisIcon, ListChecksIcon, PlusIcon } from 'lucide-react'
-import { createContext, Suspense, useContext, useEffect, useRef, useState, type ContextType } from 'react'
+import { BotIcon, ChevronLeftIcon, ChevronRightIcon, CircleDotIcon, EllipsisIcon, ListChecksIcon } from 'lucide-react'
+import { createContext, useContext, useEffect, useRef, type ContextType } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
 import { useAttention } from '@/api/attention'
@@ -10,7 +10,6 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { useKeyboardOpen } from '@/lib/keyboard-inset'
 import { cn } from '@/lib/utils'
 
-import { briefRoute } from './cold-routes'
 import { useQuestionCursor } from './goal/question-nav'
 import { doneGoalsPath, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, rememberedWorkspace, routinesPath, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
 import { currentTab, managerTabHref, type PhoneTabId } from './phone-navigation'
@@ -60,25 +59,7 @@ function WorkspaceMenu({ active, all }: NonNullable<ContextType<typeof PhoneWork
   )
 }
 
-const Brief = briefRoute.Route
-
-export function PhoneSay({ workspace }: { workspace: ManagerSummary }) {
-  const [activated, setActivated] = useState(false)
-  const keyboardOpen = useKeyboardOpen()
-  return (
-    <div hidden={keyboardOpen} className="border-t border-border bg-background px-4 py-2 text-center" data-slot="new-view-phone-say">
-      {activated ? (
-        <Suspense fallback={<Button disabled className="min-h-11 w-full max-w-64">Opening composer…</Button>}>
-          <Brief workspace={workspace} inPhoneSheet />
-        </Suspense>
-      ) : (
-        <Button className="min-h-11 w-full max-w-64" onClick={() => setActivated(true)}>
-          <PlusIcon aria-hidden="true" /> Say something
-        </Button>
-      )}
-    </div>
-  )
-}
+export { PhoneSay } from './phone-say'
 
 export function PhoneQuestionPager({ workspace }: { workspace: ManagerSummary }) {
   const { cards } = usePhoneQuestions(workspace)

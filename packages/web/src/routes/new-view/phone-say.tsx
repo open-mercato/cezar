@@ -1,0 +1,375 @@
+import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { AttachmentEntry, ManagerSummary, SayTarget } from '@open-mercato/cezar-api-client'
+import { CheckIcon, ChevronDownIcon, PlusIcon } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
+
+import { ApiError } from '@/api/client'
+import { getGoals, goalQueryKeys, sendGoalMessage } from '@/api/goals'
+import { sendManagerMessage, useCreateManager, useManagers, useSetManagerActive } from '@/api/managers'
+import { routeSay } from '@/api/say-route'
+import { Composer } from '@/components/composer/composer'
+import type { AttachmentsChangeReason, PendingAttachment } from '@/components/composer/composer-attachments'
+import { useChatDraft } from '@/components/composer/held-draft'
+import { Button } from '@/components/ui/button'
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { useKeyboardOpen } from '@/lib/keyboard-inset'
+
+import { workspacePath } from './paths'
+import { atQuery, pickerGroups, sameTarget, sayLine, stripAtQuery, targetHref, targetParts, type PhoneSayLine, type PickerWorkspace } from './phone-say-target'
+import { SAY_SOMETHING_LABEL, SAY_SOMETHING_UNDO_MS } from './say-something'
+
+const LINK = 'text-muted-foreground underline decoration-foreground/30 underline-offset-2 hover:text-foreground'
+const LINE = 'flex flex-wrap items-baseline gap-x-2 gap-y-1 px-1 text-meta text-muted-foreground'
+const DRAFT_KEY = 'phone-say'
+const ROUTE_DEBOUNCE_MS = 300
+const FIRST_WORKSPACE = { name: 'All projects', instructions: '', projects: 'all' as const }
+
+type Receipt = { text: string; to: string; paused?: SayTarget }
+type Phase = 'queued' | 'sending' | null
+
+/**
+ * The phone's global composer (item-7d3375): what you write goes to any workspace, as on desktop.
+ * The sheet unmounts on close, so the chosen destination resets each time; draft and files stay.
+ */
+export function PhoneSay({ workspace }: { workspace?: ManagerSummary | undefined }) {
+  const keyboardOpen = useKeyboardOpen()
+  const [activated, setActivated] = useState(false)
+  // Nothing loads until the first tap; afterwards it stays mounted so a queued send survives closing.
+  return (
+    <div hidden={keyboardOpen} className="border-t border-border bg-background px-4 py-2 text-center" data-slot="new-view-phone-say">
+      {activated ? <PhoneSayComposer workspace={workspace} /> : (
+        <Button className="min-h-11 w-full max-w-64" onClick={() => setActivated(true)}>
+          <PlusIcon aria-hidden="true" /> {SAY_SOMETHING_LABEL}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+function PhoneSayComposer({ workspace }: { workspace: ManagerSummary | undefined }) {
+  const queryClient = useQueryClient()
+  const createManager = useCreateManager()
+  const [open, setOpen] = useState(true)
+  const [text, setText] = useChatDraft(DRAFT_KEY)
+  const [images, setImages] = useState<PendingAttachment[]>([])
+  const imagesRef = useRef(images)
+  imagesRef.current = images
+  const textRef = useRef(text)
+  textRef.current = text
+  // The composer clears the box before it calls onSubmit: keep the exact draft for Undo.
+  const submitted = useRef<{ text: string; images: PendingAttachment[] }>({ text: '', images: [] })
+  const undo = useRef<(() => void) | null>(null)
+  const [phase, setPhase] = useState<Phase>(null)
+  const [receipt, setReceipt] = useState<Receipt | null>(null)
+  const [blocked, setBlocked] = useState<SayTarget | null>(null)
+
+  useEffect(() => () => undo.current?.(), [])
+
+  const onImagesChange = (next: PendingAttachment[], reason: AttachmentsChangeReason) => {
+    if (reason === 'submit') submitted.current = { text: textRef.current, images: imagesRef.current }
+    setImages(next)
+  }
+
+  const deliver = async (body: string, wire: AttachmentEntry[], line: PhoneSayLine | null): Promise<Receipt> => {
+    let target = line ? line.target : undefined
+    if (target === undefined) {
+      // Sent before the line came back: ask now, else the workspace on screen.
+      target = await routeSay(body, workspace?.id).then((route) => route.target, () => null)
+      if (!target && workspace) target = { workspaceId: workspace.id, workspaceName: workspace.name, paused: Boolean(workspace.inactive) }
+    }
+    if (!target) {
+      const created = await createManager.mutateAsync(FIRST_WORKSPACE)
+      await sendManagerMessage(created.id, body, wire, undefined, { propose: true })
+      return { text: `Sent to ${created.name}, your first workspace`, to: workspacePath(created.id) }
+    }
+    try {
+      // No `reactivate`: a paused workspace is never woken by a message (user decision, item-7d3375).
+      if (target.goalId) {
+        await sendGoalMessage(target.workspaceId, target.goalId, { text: body, ...(wire.length ? { images: wire } : {}), idempotencyKey: crypto.randomUUID() })
+      } else {
+        await sendManagerMessage(target.workspaceId, body, wire, undefined, { propose: true })
+      }
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409 && /inactive/i.test(failure.message)) {
+        setBlocked(target)
+        throw new Error(`${target.workspaceName} is paused. Resume it to deliver this.`)
+      }
+      throw failure
+    }
+    void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(target.workspaceId), exact: true })
+    const { workspace: name, rest } = targetParts(target)
+    return { text: `Sent to ${name} › ${rest}`, to: targetHref(target), ...(target.paused ? { paused: target } : {}) }
+  }
+
+  const submit = async (body: string, wire: AttachmentEntry[], line: PhoneSayLine | null) => {
+    const draft = submitted.current
+    submitted.current = { text: '', images: [] }
+    setBlocked(null)
+    setReceipt(null)
+    setPhase('queued')
+    const undone = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), SAY_SOMETHING_UNDO_MS)
+      undo.current = () => {
+        clearTimeout(timer)
+        resolve(true)
+      }
+    })
+    undo.current = null
+    if (undone) {
+      setPhase(null)
+      if (!textRef.current.trim()) setText(draft.text || body)
+      if (imagesRef.current.length === 0) setImages(draft.images)
+      return
+    }
+    setPhase('sending')
+    try {
+      setReceipt(await deliver(body, wire, line))
+    } finally {
+      setPhase(null)
+    }
+  }
+  const status = <PhaseLine phase={phase} onUndo={() => undo.current?.()} />
+  return (
+    <>
+      {open ? null : status}
+      <Sheet open={open} onOpenChange={(next) => {
+        setOpen(next)
+        if (!next) setReceipt(null)
+      }}>
+        <SheetTrigger asChild>
+          <Button className="min-h-11 w-full max-w-64"><PlusIcon aria-hidden="true" /> {SAY_SOMETHING_LABEL}</Button>
+        </SheetTrigger>
+        <SheetContent side="bottom" aria-describedby={undefined} className="max-h-[85dvh] gap-0 rounded-t-2xl" data-slot="phone-say-sheet">
+          <SheetHeader><SheetTitle>{SAY_SOMETHING_LABEL}</SheetTitle></SheetHeader>
+          <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto px-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-left" onClick={(event) => {
+            if (event.target instanceof Element && event.target.closest('a[href^="/"]')) setOpen(false)
+          }}>
+            {receipt ? (
+              <SayReceipt receipt={receipt} onAnother={() => setReceipt(null)} />
+            ) : (
+              <SayBody
+                current={workspace}
+                text={text}
+                onText={setText}
+                images={images}
+                onImagesChange={onImagesChange}
+                busy={phase !== null}
+                status={status}
+                blocked={blocked}
+                onSubmit={submit}
+              />
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
+    </>
+  )
+}
+
+function PhaseLine({ phase, onUndo }: { phase: Phase; onUndo: () => void }) {
+  if (phase === 'queued') {
+    return (
+      <p className={LINE} data-slot="phone-say-pending">
+        <span role="status">Sending shortly…</span>
+        <button type="button" className={LINK} onClick={onUndo}>Undo</button>
+      </p>
+    )
+  }
+  return phase === 'sending' ? <p className={LINE} role="status">Sending…</p> : null
+}
+
+function SayBody({ current, text, onText, images, onImagesChange, busy, status, blocked, onSubmit }: {
+  current: ManagerSummary | undefined
+  text: string
+  onText: (text: string) => void
+  images: PendingAttachment[]
+  onImagesChange: (images: PendingAttachment[], reason: AttachmentsChangeReason) => void
+  busy: boolean
+  status: ReactNode
+  blocked: SayTarget | null
+  onSubmit: (body: string, wire: AttachmentEntry[], line: PhoneSayLine | null) => Promise<void>
+}) {
+  const managers = useManagers().data?.managers
+  const [override, setOverride] = useState<SayTarget | null>(null)
+  const [picker, setPicker] = useState<{ query: string; fromAt: boolean } | null>(null)
+  const [routed, setRouted] = useState(text.trim())
+  useEffect(() => {
+    const timer = setTimeout(() => setRouted(text.trim()), ROUTE_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [text])
+  const noWorkspaces = managers !== undefined && managers.length === 0
+  const route = useQuery({
+    queryKey: ['workspace', 'say-route', routed, current?.id ?? null],
+    queryFn: () => routeSay(routed, current?.id),
+    enabled: routed !== '' && !override && !noWorkspaces,
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+  })
+  const line = noWorkspaces ? { target: null, pinned: false, guess: false, alternative: null } : sayLine(text.trim() ? route.data : undefined, override)
+  const lineRef = useRef(line)
+  lineRef.current = line
+
+  const changeText = (next: string) => {
+    onText(next)
+    const query = atQuery(next)
+    if (query !== null) setPicker({ query, fromAt: true })
+    else if (picker?.fromAt) setPicker(null)
+  }
+  const choose = (target: SayTarget) => {
+    setOverride(target)
+    if (picker?.fromAt) onText(stripAtQuery(text))
+    setPicker(null)
+  }
+
+  return (
+    <>
+      <Composer
+        compact
+        autoFocus
+        dictation={false}
+        autocompleteSkills={false}
+        draftKey={DRAFT_KEY}
+        value={text}
+        onValueChange={changeText}
+        images={images}
+        onImagesChange={onImagesChange}
+        submitDisabled={busy}
+        onSubmit={(body, wire) => onSubmit(body, wire, lineRef.current)}
+        placeholder="What do you want done?"
+        ariaLabel="What do you want done?"
+        sendShortcut="↵"
+      />
+      {picker ? (
+        <SayPicker
+          workspaces={managers ?? []}
+          query={picker.query}
+          onQuery={(query) => setPicker({ query, fromAt: false })}
+          current={line?.target ?? null}
+          onPick={choose}
+          onClose={() => setPicker(null)}
+        />
+      ) : (
+        <TargetLine line={line} hasText={text.trim() !== '' || images.length > 0} onPicker={() => setPicker({ query: '', fromAt: false })} onPin={setOverride} onUnpin={() => setOverride(null)} />
+      )}
+      {status}
+      {blocked ? <PausedLine target={blocked} /> : null}
+    </>
+  )
+}
+
+function TargetLine({ line, hasText, onPicker, onPin, onUnpin }: {
+  line: PhoneSayLine | null
+  hasText: boolean
+  onPicker: () => void
+  onPin: (target: SayTarget) => void
+  onUnpin: () => void
+}) {
+  if (line && !line.target) return <p className={LINE} data-slot="phone-say-route">Sending creates your first workspace.</p>
+  if (!line?.target || (!hasText && !line.pinned)) {
+    return (
+      <p className={LINE} data-slot="phone-say-route">
+        <span>cezar picks the workspace and goal from what you write. Type <b className="text-foreground">@</b> or <button type="button" className={LINK} onClick={onPicker}>choose</button>.</span>
+      </p>
+    )
+  }
+  const { workspace, rest } = targetParts(line.target)
+  return (
+    <div className={LINE} data-slot="phone-say-route">
+      <span>Goes to</span>
+      <button type="button" data-slot="phone-say-dest" aria-haspopup="listbox" onClick={onPicker}
+        className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-md border border-border bg-card px-2 text-ui font-medium text-foreground">
+        <span className="truncate">{workspace}</span>
+        <span className="text-soft-foreground">›</span>
+        <span className="truncate">{rest}</span>
+        <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden="true" />
+      </button>
+      {line.pinned ? <button type="button" className={LINK} onClick={onUnpin}>Let cezar choose</button>
+        : line.guess ? <span>best guess</span> : null}
+      {line.alternative ? (
+        <span>or <button type="button" className={LINK} onClick={() => onPin(line.alternative!)}>{targetParts(line.alternative).workspace}{line.alternative.goalTitle ? ` › ${line.alternative.goalTitle}` : ''}</button></span>
+      ) : null}
+      {line.target.paused ? <PausedLine target={line.target} inline /> : null}
+    </div>
+  )
+}
+
+function PausedLine({ target, inline = false }: { target: SayTarget; inline?: boolean }) {
+  const setActive = useSetManagerActive()
+  const [resumed, setResumed] = useState(false)
+  const body = resumed ? <span>Resumed.</span> : (
+    <>
+      <span>{inline ? 'Paused.' : `${target.workspaceName} is paused.`}</span>
+      <button type="button" className={LINK} disabled={setActive.isPending}
+        onClick={() => setActive.mutate({ id: target.workspaceId, active: true }, { onSuccess: () => setResumed(true) })}>Resume</button>
+    </>
+  )
+  return inline ? <span className="inline-flex gap-2" data-slot="phone-say-paused">{body}</span> : <p className={LINE} data-slot="phone-say-paused">{body}</p>
+}
+
+function SayPicker({ workspaces, query, onQuery, current, onPick, onClose }: {
+  workspaces: readonly ManagerSummary[]
+  query: string
+  onQuery: (query: string) => void
+  current: SayTarget | null
+  onPick: (target: SayTarget) => void
+  onClose: () => void
+}) {
+  const goals = useQueries({
+    queries: workspaces.map((workspace) => ({
+      queryKey: goalQueryKeys.list(workspace.id),
+      queryFn: ({ signal }: { signal: AbortSignal }) => getGoals(workspace.id, { signal }),
+    })),
+  })
+  const rows: PickerWorkspace[] = workspaces.map((workspace, index) => ({
+    id: workspace.id,
+    name: workspace.name,
+    paused: Boolean(workspace.inactive),
+    closed: Boolean(workspace.closed),
+    goals: goals[index]?.data?.goals ?? [],
+  }))
+  const groups = pickerGroups(rows, query)
+  return (
+    <div data-slot="phone-say-picker" className="flex flex-col gap-1 rounded-xl border border-border bg-card p-2">
+      <div className="flex items-center gap-2">
+        <input aria-label="Filter destinations" placeholder="Workspace or goal…" value={query} onChange={(event) => onQuery(event.target.value)}
+          className="h-10 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-base outline-none" />
+        <Button type="button" variant="ghost" size="sm" className="min-h-10" onClick={onClose}>Close</Button>
+      </div>
+      <div role="listbox" aria-label="Choose where it goes" className="max-h-[40dvh] overflow-y-auto">
+        {groups.length === 0 ? <p className="px-2 py-2 text-meta text-muted-foreground">No match.</p> : groups.map(({ workspace, entries }) => (
+          <div key={workspace.id}>
+            <p className="px-2 pt-2 text-meta font-semibold text-muted-foreground">
+              {workspace.name}{workspace.closed ? ' (closed)' : workspace.paused ? ' (paused)' : ''}
+            </p>
+            {entries.map((entry) => {
+              const selected = sameTarget(entry, current)
+              return (
+                <button key={entry.goalId ?? 'chat'} type="button" role="option" aria-selected={selected} onClick={() => onPick(entry)}
+                  className="flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-ui hover:bg-muted aria-selected:font-semibold">
+                  <span className="min-w-0 flex-1 truncate">{entry.goalTitle ?? 'Workspace chat'}</span>
+                  <span className="text-meta text-soft-foreground">{entry.goalId ? 'goal' : 'question'}</span>
+                  {selected ? <CheckIcon className="size-4" aria-hidden="true" /> : null}
+                </button>
+              )
+            })}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function SayReceipt({ receipt, onAnother }: { receipt: Receipt; onAnother: () => void }) {
+  return (
+    <div data-slot="phone-say-done" className="flex flex-col gap-2 py-2">
+      <p className="flex items-center gap-2 text-ui">
+        <CheckIcon className="size-4 shrink-0 text-success" aria-hidden="true" />
+        <span role="status" className="min-w-0 flex-1 wrap-anywhere">{receipt.text}</span>
+        <Link to={receipt.to} className={LINK}>Open</Link>
+      </p>
+      {receipt.paused ? <PausedLine target={receipt.paused} /> : null}
+      <p className={LINE}><button type="button" className={LINK} onClick={onAnother}>{SAY_SOMETHING_LABEL} else</button></p>
+    </div>
+  )
+}
