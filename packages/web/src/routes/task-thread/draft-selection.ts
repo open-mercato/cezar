@@ -1,4 +1,4 @@
-import { formatPreviewKept, githubReviewPrRef, hasReviewDraftBody, previewItemIds, REVIEW_DRAFT_EDITS_PREFIX, REVIEW_THREADS_INSTRUCTION, REVIEW_THREADS_PREFIX, type QuestionPreview, type QuestionPreviewItem, type QuestionReviewBodyChoice, type QuestionReviewState, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
+import { formatPreviewKept, githubReviewPrRef, hasReviewDraftBody, previewItemIds, reviewDraftPrKey, REVIEW_DRAFT_EDITS_PREFIX, REVIEW_THREADS_INSTRUCTION, REVIEW_THREADS_PREFIX, type QuestionPreview, type QuestionPreviewItem, type QuestionReviewBodyChoice, type QuestionReviewState, type ReviewThreadSelection } from '@open-mercato/cezar-api-client'
 
 import { previewFingerprint } from './publish-revise'
 
@@ -22,9 +22,14 @@ export function reviewDraftVersion(preview: QuestionPreview): string {
   })
 }
 
-/** Local choice identity, separate from the numbered ids older answers use on the wire. */
-export function draftItemIdentity({ id, file, line, side, body, hunk }: QuestionPreviewItem): string {
-  return JSON.stringify([id, file, line, side, body, hunk])
+export function reviewSelectionTarget(preview: Pick<QuestionPreview, 'report' | 'prUrl' | 'reviewHeadSha'>): string {
+  return JSON.stringify([preview.report, reviewDraftPrKey(preview.prUrl), preview.reviewHeadSha?.toLowerCase()])
+}
+
+/** Recovered legacy drafts get synthetic wire ids. Their exact content still identifies the draft. */
+export function draftItemIdentity({ id, file, line, side, body, hunk }: QuestionPreviewItem, recovered?: boolean): string {
+  const generated = recovered && id && /^draft-[0-9a-f]{32}(?:-\d+)?$/.test(id)
+  return JSON.stringify([generated ? undefined : id, file, line, side, body, hunk])
 }
 
 /** Match the answer to the drafts the user saw, even if the stored report has since changed. */
