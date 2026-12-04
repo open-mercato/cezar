@@ -1,12 +1,51 @@
+import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { ChecklistQuickChips } from './goal-checklist-quick-chips'
 import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
+import type { WhatsLeftItem } from './goal-whats-left'
 
 afterEach(cleanup)
 
 const item = { id: 'release-notes', title: 'Update the release notes for the new checkout flow', done: false, href: '/notes', gapId: 'notes' }
+
+const linkedPr = { projectId: 'acme', number: 22948, url: 'https://github.com/acme/widget/pull/22948' }
+const taskTitle = 'review plugin debug mode'
+const prTitle = 'plugin debug mode'
+
+function renderRow(row: WhatsLeftItem, expanded = false) {
+  return render(
+    <StrictMode>
+      <MemoryRouter>
+        <ChecklistSidebarItem
+          item={row}
+          expanded={expanded}
+          onExpand={vi.fn()}
+          onRequestRemoval={vi.fn()}
+          detail={null}
+          startingGap={false}
+          chips={(detailId) => (
+            <ChecklistQuickChips
+              title={row.title}
+              pr={linkedPr}
+              prStatus="open"
+              remaining={1}
+              expanded={expanded}
+              detailId={detailId}
+              onShowAll={vi.fn()}
+            />
+          )}
+        />
+      </MemoryRouter>
+    </StrictMode>,
+  )
+}
+
+function titleNodes(container: HTMLElement) {
+  return [...container.querySelectorAll('[data-slot="checklist-item-expand"]')]
+}
 
 describe('ChecklistSidebarItem', () => {
   it('keeps the complete title and lets chips act independently of expansion', () => {
@@ -139,4 +178,201 @@ describe('ChecklistSidebarItem', () => {
     expect(screen.getByRole('img', { name: 'Done' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Start task' })).toBeNull()
   })
+
+  it('paints exactly one title on a row with no status line whose item title and PR title differ', () => {
+    const row: WhatsLeftItem = { id: 'mine-debug', title: taskTitle, done: false, mine: true }
+    const { container, rerender } = renderRow(row)
+
+    expect(container.querySelector('[data-slot="goal-routine-item-state"]')).toBeNull()
+    expect(container.querySelector('[data-slot="checklist-item-attention"]')).toBeNull()
+    expect(titleNodes(container)).toHaveLength(1)
+    expect(container.querySelectorAll('[data-slot="checklist-item-title"]')).toHaveLength(1)
+    const expand = titleNodes(container)[0]!
+    expect(expand.className).toContain("after:content-['']")
+    expect(expand.className).toContain('relative')
+    expect(expand.textContent).toBe(taskTitle)
+    expect(expand.getAttribute('title')).toBe(taskTitle)
+    expect(screen.getByRole('link').textContent).toBe('#22948')
+
+    rerender(
+      <StrictMode>
+        <MemoryRouter>
+          <ChecklistSidebarItem
+            item={{ ...row, title: prTitle }}
+            expanded={false}
+            onExpand={vi.fn()}
+            onRequestRemoval={vi.fn()}
+            detail={null}
+            startingGap={false}
+            chips={(detailId) => (
+              <ChecklistQuickChips
+                title={prTitle}
+                pr={linkedPr}
+                prStatus="open"
+                remaining={1}
+                expanded={false}
+                detailId={detailId}
+                onShowAll={vi.fn()}
+              />
+            )}
+          />
+        </MemoryRouter>
+      </StrictMode>,
+    )
+    expect(titleNodes(container)).toHaveLength(1)
+    expect(container.querySelectorAll('[data-slot="checklist-item-title"]')).toHaveLength(1)
+    expect(titleNodes(container)[0]?.textContent).toBe(prTitle)
+    expect(screen.queryByText(taskTitle)).toBeNull()
+  })
+
+  it('keeps a single title after a goal switch replaces the row', () => {
+    const first: WhatsLeftItem = { id: 'a', title: 'Review PR 23632: bump OpenAI', done: false }
+    const { container, rerender } = renderRow(first)
+    expect(titleNodes(container)[0]?.textContent).toBe(first.title)
+
+    const next: WhatsLeftItem = { id: 'b', title: taskTitle, done: false, mine: true }
+    rerender(
+      <StrictMode>
+        <MemoryRouter>
+          <ChecklistSidebarItem
+            item={next}
+            expanded={false}
+            onExpand={vi.fn()}
+            onRequestRemoval={vi.fn()}
+            detail={null}
+            startingGap={false}
+          />
+        </MemoryRouter>
+      </StrictMode>,
+    )
+    expect(titleNodes(container)).toHaveLength(1)
+    expect(titleNodes(container)[0]?.textContent).toBe(taskTitle)
+    expect(screen.queryByText(first.title)).toBeNull()
+  })
 })
+
+describe('checklist title layout (headless Chromium)', () => {
+  it('keeps one non-overlapping title per row at desktop and phone sizes', async () => {
+    const { spawnSync } = await import('node:child_process')
+    const { mkdirSync, writeFileSync, existsSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const artifacts = process.env.CEZ_ARTIFACTS_DIR
+    expect(artifacts).toBeTruthy()
+    mkdirSync(artifacts!, { recursive: true })
+    const htmlPath = join(artifacts!, 'checklist-title-fixture.html')
+    writeFileSync(htmlPath, checklistTitleFixtureHtml())
+    const chrome = [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/usr/bin/google-chrome',
+      '/usr/bin/chromium',
+    ].find((bin) => existsSync(bin))
+    expect(chrome).toBeTruthy()
+
+    for (const [name, width, height] of [['desktop', 1440, 900], ['phone', 390, 844]] as const) {
+      const shot = join(artifacts!, `checklist-titles-${name}.png`)
+      const ran = spawnSync(chrome!, [
+        '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
+        `--window-size=${width},${height}`,
+        `--screenshot=${shot}`,
+        '--virtual-time-budget=4000',
+        '--dump-dom',
+        `file://${htmlPath}`,
+      ], { encoding: 'utf8', timeout: 30_000 })
+      expect(ran.status, ran.stderr).toBe(0)
+      const report = /data-title-check="([^"]+)"/.exec(ran.stdout)?.[1]
+      expect(report, ran.stdout.slice(-1500)).toBe('ok')
+      expect(existsSync(shot)).toBe(true)
+    }
+  }, 60_000)
+})
+
+function checklistTitleFixtureHtml(): string {
+  const rows = [
+    { id: '1', title: 'Review PR 23632: bump OpenAI SDK', status: 'Review pending', chip: '#23632' },
+    { id: '2', title: 'Review PR 2930: check that permissions', status: 'Approved', chip: '#2930' },
+    { id: '3', title: 'How should I handle the re-review?', status: 'Awaiting you', chip: '#23632', decision: true },
+    { id: '4', title: 'How should I post your review on PR 2930?', status: 'Awaiting you', chip: '#2930', decision: true },
+    { id: '5', from: 'review shared customer authentication', title: 'Add shared customer authentication helpers', chip: '#22426' },
+    { id: '6', from: 'review plugin debug mode', title: 'plugin debug mode', chip: '#22948' },
+    { id: '7', from: 'review deprecated override warnings', title: 'warn extensions whose override is deprecated', chip: '#23331' },
+    { id: '8', from: 'review webhook enqueue', title: 'stop the webhook enqueue from dropping', chip: '#23579' },
+  ]
+  const rowHtml = rows.map((row) => `
+    <div data-slot="whats-left-item-${row.id}" class="row">
+      <div class="card">
+        <div class="title-line" data-slot="checklist-item-title-line">
+          <span class="dot"></span>
+          <button type="button" data-slot="checklist-item-expand" class="expand" title="${escapeHtml(row.title)}">
+            <span data-slot="checklist-item-title" class="title">${escapeHtml(row.title)}</span>
+          </button>
+        </div>
+        ${row.status ? `<div class="status" data-slot="goal-routine-item-state">${escapeHtml(row.status)}${row.decision ? ' <a class="decision" href="#">Open decision</a>' : ''}</div>` : ''}
+        <div class="chips" data-slot="goal-checklist-quick-chips"><a class="chip" href="#">${escapeHtml(row.chip)}</a>+1</div>
+      </div>
+    </div>`).join('')
+  return `<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<title>TODO Checklist</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #141414; color: #f4f4f5; font: 14px/1.4 ui-sans-serif, system-ui, sans-serif; }
+  .list { width: 320px; padding: 16px; }
+  h3 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: #a1a1aa; }
+  .row { margin: 0 0 4px; }
+  .card { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 6px 8px 6px 0; }
+  .title-line { display: flex; min-width: 0; align-items: center; gap: 6px; }
+  .dot { width: 12px; height: 12px; margin: 9px; border: 2px solid #71717a; border-radius: 99px; flex: none; }
+  .expand {
+    position: relative; min-width: 0; flex: 1; margin: 0; padding: 0; border: 0;
+    background: transparent; color: inherit; font: inherit; text-align: left; line-height: 20px;
+  }
+  .expand::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
+  .title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status { position: relative; z-index: 10; margin-left: 36px; color: #a1a1aa; font-size: 12px; }
+  .decision { color: inherit; }
+  .chips { position: relative; z-index: 10; margin-left: 36px; display: flex; align-items: center; gap: 4px; font-size: 12px; color: #a1a1aa; }
+  .chip { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border: 1px solid #3f3f46; border-radius: 999px; color: inherit; text-decoration: none; font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+  <div class="list">
+    <h3>TODO Checklist <span>8 left</span></h3>
+    ${rowHtml}
+  </div>
+  <script>
+    const rows = ${JSON.stringify(rows)};
+    // Same update the live row does: task/prompt title is replaced by the PR title.
+    for (const row of rows) {
+      if (!row.from) continue;
+      const node = document.querySelector('[data-slot="whats-left-item-' + row.id + '"] [data-slot="checklist-item-title"]');
+      if (node) node.textContent = row.title;
+    }
+    const problems = [];
+    for (const row of document.querySelectorAll('[data-slot^="whats-left-item-"]')) {
+      const expands = row.querySelectorAll('[data-slot="checklist-item-expand"]');
+      const titles = row.querySelectorAll('[data-slot="checklist-item-title"]');
+      if (expands.length !== 1 || titles.length !== 1) {
+        problems.push(row.getAttribute('data-slot') + ' titles=' + titles.length + ' expands=' + expands.length);
+        continue;
+      }
+      const after = getComputedStyle(expands[0], '::after').content;
+      if (after && after !== '""' && after !== "''" && after !== 'none') {
+        problems.push(row.getAttribute('data-slot') + ' after=' + after);
+      }
+      const box = titles[0].getBoundingClientRect();
+      const others = [...document.querySelectorAll('[data-slot="checklist-item-title"]')].filter((node) => node !== titles[0]);
+      for (const other of others) {
+        const b = other.getBoundingClientRect();
+        const overlap = !(box.right <= b.left || box.left >= b.right || box.bottom <= b.top || box.top >= b.bottom);
+        if (overlap) problems.push(row.getAttribute('data-slot') + ' overlaps ' + other.textContent);
+      }
+    }
+    document.body.dataset.titleCheck = problems.length ? problems.join('|') : 'ok';
+  </script>
+</body></html>`
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')
+}

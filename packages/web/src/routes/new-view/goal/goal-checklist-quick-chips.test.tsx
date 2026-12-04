@@ -91,4 +91,19 @@ describe('ChecklistQuickChips', () => {
     rerender(quickChips({ pr: undefined, remaining: 0 }))
     expect(container.firstElementChild).toBeNull()
   })
+
+  it('does not paint the item title or a distinct PR title as a second title node', () => {
+    const prTitle = 'plugin debug mode'
+    const { container } = render(
+      quickChips({ title: 'review plugin debug mode' }),
+      { wrapper: MemoryRouter },
+    )
+    const line = container.querySelector('[data-slot="goal-checklist-quick-chips"]')!
+    expect(screen.getByRole('link').textContent).toBe('#42')
+    expect(line.textContent).toMatch(/^#42/)
+    expect(line.textContent).not.toMatch(/review plugin/)
+    expect(line.querySelector('[data-slot="checklist-item-title"]')).toBeNull()
+    expect(line.querySelector('[data-slot="checklist-item-expand"]')).toBeNull()
+    expect(screen.queryByText(prTitle)).toBeNull()
+  })
 })
