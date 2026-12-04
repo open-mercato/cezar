@@ -274,7 +274,8 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
 
   const send = useCallback(async (text: string, attachments: AttachmentEntry[] = []) => {
     await sendManagerMessage(workspace.id, text, attachments, undefined, { propose: true, ...(workspace.inactive ? { reactivate: true } : {}) })
-    await refresh()
+    // Delivered: held questions come back now, not after the chat re-reads.
+    void refresh()
   }, [refresh, workspace.id, workspace.inactive])
 
   const pick = (card: GoalProposalCard) => (choice: GoalProposalPick) =>
