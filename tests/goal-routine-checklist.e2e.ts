@@ -297,6 +297,7 @@ test('goal rail preserves title gestures, reorder controls, and native link cont
       const title = document.querySelector(selector)!
       title.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' }))
       title.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+      return null
     }, selector)
     await expect(manual).toHaveAttribute('aria-expanded', 'false')
     const actions = screen.getByRole('button', `Actions for ${manualTitle}`)

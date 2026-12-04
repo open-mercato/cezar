@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { QuestionPreview } from '@open-mercato/cezar-api-client'
 
 import { formatDraftSelection, reviewDraftVersion, withTaskReport } from './draft-selection'
-import { useReviewDraftDecisions } from './review-draft-decisions'
+import { useReviewDraftDecisions, type ReviewDraftDecision } from './review-draft-decisions'
 
 const taskUrl = 'https://github.com/fixture/widget/pull/42'
 const referencedUrl = 'https://github.com/fixture/widget/pull/43'
@@ -47,17 +47,18 @@ describe('review draft selection', () => {
 
   it('keeps only the current target choices through remounts and switches without edits', () => {
     const preview: QuestionPreview = { kind: 'review', report: 'fixture/remount', items }
-    const linked = { ...preview, prUrl: taskUrl }
+    const linked: QuestionPreview = { ...preview, prUrl: taskUrl }
     const third = { id: 'third', body: 'New comment' }
-    let hook = renderHook(useReviewDraftDecisions, { initialProps: preview })
+    const mount = (initialProps: QuestionPreview) => renderHook(useReviewDraftDecisions, { initialProps })
+    let hook = mount(preview)
     act(() => hook.result.current.update(new Map([['first', { status: 'dismissed' }]])))
     hook.rerender(linked)
     const edited = { status: 'accepted', body: 'Exact edit.\n\nSecond paragraph.  ' } as const
-    act(() => hook.result.current.update(new Map([
+    act(() => hook.result.current.update(new Map<string, ReviewDraftDecision>([
       ['first', edited], ['second', { status: 'dismissed' }],
     ])))
     hook.unmount()
-    hook = renderHook(useReviewDraftDecisions, { initialProps: { ...linked, items: [items[1]!, third] } })
+    hook = mount({ ...linked, items: [items[1]!, third] })
     expect([...hook.result.current.decisions]).toEqual([
       ['second', { status: 'dismissed' }], ['third', { status: 'pending' }],
     ])
@@ -66,7 +67,7 @@ describe('review draft selection', () => {
     hook.rerender({ ...linked, prUrl: referencedUrl })
     // Visiting another target invalidates the first target even without a user edit.
     hook.unmount()
-    hook = renderHook(useReviewDraftDecisions, { initialProps: linked })
+    hook = mount(linked)
     expect([...hook.result.current.decisions.values()]).toEqual([{ status: 'pending' }, { status: 'pending' }])
     hook.rerender(preview)
     expect(hook.result.current.decisions.get('first')).toEqual({ status: 'pending' })

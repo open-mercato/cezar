@@ -507,7 +507,7 @@ request().catch(() => { process.exitCode = 1 })
         }, { path: mergePath, body: sample.goal
           ? { method: 'squash', expectedHeadSha: headSha, url: prUrl(githubTabPr) }
           : { decision: 'approve', mergeMethod: 'squash', mergeHeadSha: headSha, mergePrUrl: prUrl(actionPr) } });
-        if (sample.goal) assert.deepEqual(result, { status: 200, body: { merged: true, method: 'squash', number: githubTabPr, url: prUrl(githubTabPr), mergeCommitSha: 'b'.repeat(40) } });
+        if (sample.goal) assert.deepEqual(result, { status: 200, body: { outcome: 'merged', merged: true, method: 'squash', number: githubTabPr, url: prUrl(githubTabPr), mergeCommitSha: 'b'.repeat(40) } });
         else assert.deepEqual(result, { status: 200, body: { ok: true } });
         assert.equal(mergeCalls.get(sample.goal ? githubTabPr : actionPr), 1);
         console.log(`Pass ${sample.goal ? 'GitHub tab' : 'manager action'} merge API through the local browser at ${sample.width}x${sample.height}`);
