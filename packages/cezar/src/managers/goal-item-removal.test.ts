@@ -65,6 +65,7 @@ describe('goal checklist removal intake and scoped manager turn', () => {
       await Promise.resolve();
       beforeCancel?.();
       if (input.onlyRun && !mayCancelGoalItemRun('demo', run)) return Response.json({ error: 'Link changed' }, { status: 409 });
+      if (run.status === 'done') return Response.json({ cancelled: false });
       run.status = 'cancelled';
       if (!input.onlyRun) {
         for (const child of runs.filter((entry) => entry.dispatch?.parentRunId === run.id)) child.status = 'cancelled';
@@ -115,6 +116,15 @@ describe('goal checklist removal intake and scoped manager turn', () => {
       detail: async () => (await app.request(`${base}/${goal.id}`)).json(),
       users: (): Array<Extract<ManagerMessage, { kind: 'user' }>> =>
         goals.allMessages(id, goal.id).filter((message) => message.kind === 'user'),
+      watchTaskQuestion: () => {
+        const askId = randomUUID();
+        store.persistMessage(id, {
+          kind: 'assistant', id: askId, seq: store.nextSeq(id), at, turn: 'chat', streaming: false, commands: [],
+          text: 'What should happen to [[task:demo/linked-worker]]?',
+          ask: { questions: [{ header: 'Next', question: 'What should happen?', options: [{ label: 'Keep' }, { label: 'Stop' }] }] },
+        });
+        return () => store.message(id, askId);
+      },
     };
   }
 
@@ -150,6 +160,7 @@ describe('goal checklist removal intake and scoped manager turn', () => {
     expect((await fixture.complete(message.id, token, fixture.other.id)).status).toBe(403);
     expect(await fixture.manager.cancelTask(fixture.id, unrelated, token)).toMatchObject({ status: 403 });
 
+    const ask = fixture.watchTaskQuestion();
     const completed = await fixture.complete(message.id, token);
     expect(completed.status).toBe(200);
     expect(await completed.json()).toEqual({ ok: true });
@@ -157,6 +168,7 @@ describe('goal checklist removal intake and scoped manager turn', () => {
       ['/api/v1/p/demo/runs/linked-worker/cancel', expect.objectContaining({ body: expect.stringContaining('"onlyRun":true') })],
     ]);
     expect(fixture.runs.map((run) => run.status)).toEqual(['cancelled', 'running']);
+    expect(ask()).toMatchObject({ askStale: { why: 'manager-acted', detail: 'you cancelled that task since' } });
     expect(fixture.goals.get(fixture.id, fixture.goal.id)?.checklist?.mine).toEqual([]);
     expect(fixture.goals.get(fixture.id, fixture.other.id)).toEqual(fixture.other);
     expect((await fixture.request()).status).toBe(200);
@@ -264,6 +276,7 @@ describe('goal checklist removal intake and scoped manager turn', () => {
 
   it('rechecks the link inside the cancellation route after the project has loaded', async () => {
     const fixture = await setup();
+    const ask = fixture.watchTaskQuestion();
     expect((await fixture.request()).status).toBe(200);
     await vi.waitFor(() => expect(fixture.turns).toHaveLength(1));
     fixture.onCancel(() => {
@@ -271,8 +284,25 @@ describe('goal checklist removal intake and scoped manager turn', () => {
     });
     const refused = await fixture.complete(fixture.users()[0]!.id, fixture.turns[0]!.env?.CEZ_MANAGER_TURN_TOKEN);
     expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'Link changed' });
+    expect(ask()).not.toHaveProperty('askStale');
     expect(fixture.runs.map((run) => run.status)).toEqual(['running', 'running']);
     expect(fixture.goals.get(fixture.id, fixture.goal.id)?.checklist?.mine?.[0]?.task).toEqual(unrelated);
+  });
+
+  it('does not record a cancellation when the linked task settles during forwarding', async () => {
+    const fixture = await setup();
+    const ask = fixture.watchTaskQuestion();
+    expect((await fixture.request()).status).toBe(200);
+    await vi.waitFor(() => expect(fixture.turns).toHaveLength(1));
+    fixture.onCancel(() => { fixture.runs[0]!.status = 'done'; });
+
+    const completed = await fixture.complete(fixture.users()[0]!.id, fixture.turns[0]!.env?.CEZ_MANAGER_TURN_TOKEN);
+    expect(completed.status).toBe(200);
+    expect(fixture.forward.mock.calls.some(([path]) => path.endsWith('/cancel'))).toBe(true);
+    expect(fixture.runs[0]?.status).toBe('done');
+    expect(ask()).not.toHaveProperty('askStale');
+    expect(fixture.goals.get(fixture.id, fixture.goal.id)?.checklist?.mine).toEqual([]);
   });
 
   it('refuses work relinked while the manager turn waited', async () => {

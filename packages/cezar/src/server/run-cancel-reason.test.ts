@@ -1,7 +1,11 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentRunResult, AgentRunSpec, AgentRunner } from '../core/agent-runner.ts';
+import type { ManagerEngine } from '../managers/engine.ts';
+import * as goalItemRemoval from '../managers/goal-item-removal.ts';
+import { GoalsStore } from '../managers/goals-store.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { createApp } from './server.ts';
@@ -66,6 +70,63 @@ describe('POST /runs/:id/cancel reason', () => {
     const id = running();
     expect((await cancel(id, { onlyRun: true })).status).toBe(403);
     expect(store.getRun(id)?.status).toBe('running');
+  });
+
+  it('returns the scoped cancellation conflict when authorization changes during forwarding', async () => {
+    vi.stubEnv('CEZ_HOME', join(repoRoot, 'home'));
+    vi.stubEnv('CEZ_DRY_RUN', '1');
+    let engine!: ManagerEngine;
+    let turn: AgentRunSpec | undefined;
+    const runner: AgentRunner = {
+      backend: 'claude',
+      async run() { return { text: '', toolCalls: [], tokensUsed: 0 }; },
+      async interrupt() {},
+      startSession(spec) {
+        turn = spec;
+        let end!: () => void;
+        const result = new Promise<AgentRunResult>((resolve) => {
+          end = () => resolve({ text: '', toolCalls: [], tokensUsed: 0 });
+        });
+        return { open: true, end, interrupt: end, sendMessage: () => false, result };
+      },
+    };
+    const disposers: Array<() => void> = [];
+    createApp({
+      repoRoot, store, manager, version: '0.0.0-test', bootProjectId: 'demo',
+      onManagerEngine: (built) => { engine = built; },
+      managerRunnerFor: () => runner,
+      onDispose: (dispose) => { disposers.push(dispose); },
+    });
+    const authorized = vi.spyOn(goalItemRemoval, 'mayCancelGoalItemRun').mockReturnValueOnce(false);
+    try {
+      const owner = await engine.create({ instructions: 'Maintain goal', projects: 'all', cronMinutes: 0 });
+      if ('error' in owner) throw new Error(owner.error);
+      const id = running();
+      store.updateRun(id, { startedByManager: { id: owner.id, name: owner.name } });
+      const goals = new GoalsStore(() => {});
+      const at = new Date().toISOString();
+      const goal = goals.create(owner.id, { title: 'Verify the callback' }, at);
+      const added = goals.addChecklistItem(owner.id, goal.id, {
+        title: 'Check the fixture', addedBy: 'user', task: { projectId: 'demo', runId: id },
+      }, at);
+      if (!added || 'error' in added) throw new Error('checklist fixture unavailable');
+      const request = await engine.requestGoalItemRemoval(owner.id, goal.id, added.item.id);
+      if ('error' in request) throw new Error(request.error);
+      await vi.waitFor(() => expect(turn?.env?.CEZ_MANAGER_TURN_TOKEN).toBeTruthy());
+
+      const message = goals.allMessages(owner.id, goal.id).find((entry) => entry.kind === 'user');
+      if (!message) throw new Error('removal request message unavailable');
+      const result = await engine.completeGoalItemRemoval(owner.id, goal.id, message.id, turn?.env?.CEZ_MANAGER_TURN_TOKEN);
+      expect(authorized).toHaveBeenCalledOnce();
+      expect(result).toEqual({ error: 'The checklist item or its authorization changed.', status: 409 });
+      expect(store.getRun(id)).toMatchObject({ status: 'running' });
+      expect(store.getRun(id)?.cancelReason).toBeUndefined();
+    } finally {
+      authorized.mockRestore();
+      await engine.shutdown();
+      for (const dispose of disposers) dispose();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('refuses a body that is not the schema', async () => {

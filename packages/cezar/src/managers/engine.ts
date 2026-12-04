@@ -53,6 +53,7 @@ import {
   type ManagerTaskMessageResponse,
   type ManagerTurnKind,
   type ManagerJobRunResponse,
+  type CancelResponse,
   type SwitchRunAgentResponse,
   type QuestionClosed,
   type QuestionStale,
@@ -4805,8 +4806,10 @@ export class ManagerEngine {
     };
     const response = await (stillAuthorized ? forwardGoalItemCancellation(input, canCancelNow, forward) : forward());
     if (!response.ok) return ManagerEngine.refusalOf(response);
-    const { cancelled } = (await response.json()) as { cancelled: boolean };
-    this.managerActed(id, { tasks: [followKey(input.projectId, run.id)] }, 'you cancelled that task since');
+    const { cancelled } = (await response.json()) as CancelResponse;
+    if (cancelled === true) {
+      this.managerActed(id, { tasks: [followKey(input.projectId, run.id)] }, 'you cancelled that task since');
+    }
     const after = new Map((source?.runs() ?? []).map((candidate) => [candidate.id, candidate.status]));
     return {
       runId: run.id,
