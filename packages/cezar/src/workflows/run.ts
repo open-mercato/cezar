@@ -195,6 +195,7 @@ import {
 import { DEFAULT_IDLE_TIMEOUT_MINUTES } from '../workspace/config.ts';
 import { WorkspaceSemaphore, type AccountHolds } from '../workspace/semaphore.ts';
 import { acquireHeavySlot, type HeavySlot } from '../workspace/heavy-slots.ts';
+import { heavyShimEnv } from '../core/heavy-shims.ts';
 import { SecretStore } from '../workspace/secrets.ts';
 import { loadWorkspaceConfig, PROJECT_ID_RE } from '../workspace/config.ts';
 import type { ProviderId } from '../core/provider-auth.ts';
@@ -2211,6 +2212,8 @@ export class RunManager {
       CEZ_BIN: cezBinPath(),
       // The tree directory — brief, notes, inbox — for a run in a dispatch tree only.
       ...(tree ? { CEZ_TREE_DIR: tree } : {}),
+      // Installs, builds and test runners an agent starts wait for a machine-wide heavy slot.
+      ...heavyShimEnv({ runId }),
     };
   }
 
@@ -12182,7 +12185,8 @@ export class RunManager {
     try {
       return await new Promise<{ ok: boolean; output: string; exitCode: number; recordedTests: string }>((resolve) => {
         // Check steps run in the same cwd as the agent steps — the worktree.
-        const child = spawnCheck(command, state.cwd, env);
+        // The step already holds (or gave up on) a slot: its own npm/vitest must not wait again.
+        const child = spawnCheck(command, state.cwd, { ...env, CEZ_HEAVY_HELD: '1' });
         state.interrupt = () => signalCheck(child, 'SIGTERM');
 
         let output = '';

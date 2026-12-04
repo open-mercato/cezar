@@ -1,8 +1,10 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { acquireHeavySlot, heavySlotsInUse } from './heavy-slots.ts';
+import { acquireHeavySlot, heavySlotsInUse, reclaimStaleLock, releaseLock } from './heavy-slots.ts';
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'heavy-slots-')); });
@@ -64,5 +66,60 @@ describe('acquireHeavySlot (spec 2026-12-04-machine-resource-caps)', () => {
     writeFileSync(file, '');
     const slot = await acquireHeavySlot({ ...fast, dir: join(file, 'slots'), limit: 1, label: 'a' });
     expect(slot.outcome).toBe('unguarded');
+  });
+
+  const dead = (token: string) => JSON.stringify({ pid: 2 ** 22 + 12345, token, label: 'crashed', startedAt: new Date().toISOString() });
+
+  it('a reclaimer that read the stale lock late never removes the fresh lock another run took', async () => {
+    const path = join(dir, 'slot-0.lock');
+    writeFileSync(path, dead('dead'));
+    const seenByLateReclaimer = readFileSync(path, 'utf8');
+    // The first reclaimer wins the stale slot and holds it now.
+    const winner = await acquireHeavySlot({ ...fast, dir, limit: 1, label: 'winner' });
+    expect(winner.outcome).toBe('slot');
+    const fresh = readFileSync(path, 'utf8');
+    expect(reclaimStaleLock(path, seenByLateReclaimer, 60_000)).toBe(false);
+    expect(readFileSync(path, 'utf8')).toBe(fresh);
+    winner.release();
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('two processes reclaiming the same stale slot at once: exactly one wins', async () => {
+    writeFileSync(join(dir, 'slot-0.lock'), dead('dead'));
+    const script = join(dir, '..', `race-${Date.now()}.mjs`);
+    writeFileSync(script, `
+      const { acquireHeavySlot } = await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'heavy-slots.ts')).href)});
+      const [dir, at] = process.argv.slice(2);
+      while (Date.now() < Number(at)) {}
+      const slot = await acquireHeavySlot({ dir, limit: 1, label: String(process.pid), pollMs: 20, maxWaitMs: 300 });
+      console.log(slot.outcome);
+      if (slot.outcome === 'slot') setTimeout(() => slot.release(), 800);
+    `);
+    try {
+      const at = Date.now() + 1_500;
+      const outcomes = await Promise.all([0, 1, 2, 3].map(() => new Promise<string>((resolve) => {
+        const child = spawn(process.execPath, [script, dir, String(at)], { stdio: ['ignore', 'pipe', 'inherit'] });
+        let out = '';
+        child.stdout.on('data', (chunk) => { out += chunk; });
+        child.on('close', () => resolve(out.trim()));
+      })));
+      expect(outcomes.sort()).toEqual(['slot', 'timeout', 'timeout', 'timeout']);
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      rmSync(script, { force: true });
+    }
+  }, 15_000);
+
+  it('release never unlinks a lock that another run now holds', async () => {
+    const path = join(dir, 'slot-0.lock');
+    const mine = await acquireHeavySlot({ ...fast, dir, limit: 1, label: 'mine' });
+    // Our lock was reclaimed (say, after a long sleep) and someone else holds the slot now.
+    const theirs = JSON.stringify({ pid: process.pid, token: 'theirs', label: 'other', startedAt: '' });
+    writeFileSync(path, theirs);
+    mine.release();
+    expect(readFileSync(path, 'utf8')).toBe(theirs);
+    expect(releaseLock(path, 'not-theirs')).toBe(false);
+    expect(releaseLock(path, 'theirs')).toBe(true);
+    expect(readdirSync(dir)).toEqual([]);
   });
 });
