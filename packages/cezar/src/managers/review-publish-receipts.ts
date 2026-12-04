@@ -272,7 +272,9 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
         ? item : undefined,
     ))).filter((item) => item !== undefined) : candidates;
     const candidate = linkedCandidates.length === 1 ? linkedCandidates[0] : undefined;
-    if (!candidate && (taskQuestionKey || linked)) {
+    // Discard can settle the displayed card even when its implicit task link has gone stale.
+    // An explicitly selected task draft still needs to match before we can close it.
+    if (!candidate && (taskQuestionKey || (linked && choice.action !== 'discard'))) {
       return candidates.length && linked
         ? { error: 'This card points to a different review. Open the latest card.', status: 409 }
         : { error: 'The review draft was replaced or closed. Open the latest card.', status: 409 };
