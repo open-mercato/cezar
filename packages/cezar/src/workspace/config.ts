@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, promises as fsp, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fsyncSync, mkdirSync, promises as fsp, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { z } from 'zod';
-import { readFileWithRetry, renameSyncWithRetry, renameWithRetry } from '../fs-rename.ts';
+import { openSyncWithRetry, openWithRetry, readFileWithRetry, renameSyncWithRetry, renameWithRetry } from '../fs-rename.ts';
 // Contract VALUES, like `workspaceUiStateSchema` in workspace/migrations.ts: the tag bounds this
 // file must not `.catch` away are the same constants the PATCH route validates against, so they
 // are imported rather than repeated.
@@ -441,7 +441,7 @@ export function atomicWriteJsonSync(path: string, value: unknown): void {
   const tmp = atomicTmpPath(path);
   let fd = -1;
   try {
-    fd = openSync(tmp, 'w', 0o600);
+    fd = openSyncWithRetry(tmp, 'w', 0o600);
     writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8' });
     fsyncSync(fd);
     closeSync(fd);
@@ -477,7 +477,7 @@ export async function atomicWriteJson(path: string, value: unknown): Promise<voi
   await fsp.mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = atomicTmpPath(path);
   try {
-    const handle = await fsp.open(tmp, 'w', 0o600);
+    const handle = await openWithRetry(tmp, 'w', 0o600);
     try {
       await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8' });
       await handle.sync();
