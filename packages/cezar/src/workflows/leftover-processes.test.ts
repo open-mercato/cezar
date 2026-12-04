@@ -265,7 +265,7 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     }
   };
   type Fake = { manager: RunManager; id: string; session: number; server: number; plain: number; sent: string[][] };
-  type Preview = { port: number; mirrored: () => Iterable<number> };
+  type Preview = { port: number; mirrored: (runId: string) => Iterable<number> };
   const liveSession = async (preview?: Preview): Promise<Fake> => {
     const id = makeRun('running');
     // The "agent session" and two leftovers, all started by this cezar process.
@@ -402,12 +402,26 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
   }, 30_000);
 
   // Plain Preview frames a server that may hold no socket open (no keep-alive): the cockpit's
-  // heartbeat is what keeps it, through the same `mirroredPorts()` run.ts asks by default.
-  it.runIf(process.platform === 'darwin' || process.platform === 'linux')('keeps the server plain Preview heartbeats, and stops it once the heartbeats stop', async () => {
+  // heartbeat is what keeps it, through the same `mirroredPorts(…, runId)` run.ts asks by default.
+  it.runIf(process.platform === 'darwin' || process.platform === 'linux')('stops the server another task\'s Preview heartbeats on the same port', async () => {
     const port = await freePort();
     resetPreviewHeartbeats();
-    recordPreviewHeartbeat(`http://localhost:${port}/`);
-    const run = await liveSession({ port, mirrored: () => mirroredPorts() });
+    recordPreviewHeartbeat(`http://localhost:${port}/`, Date.now(), 'another-run');
+    const run = await liveSession({ port, mirrored: (runId) => mirroredPorts(undefined, undefined, runId) });
+    await connected(port).then((s) => s.destroy());
+    store.updateRun(run.id, { status: 'waiting' });
+
+    // Another task's Preview showing the same port does not spare this task's server (nit 3).
+    expect(await until(async () => !alive(run.server))).toBe(true);
+    expect(alive(run.session)).toBe(true);
+    run.manager.dispose();
+  }, 30_000);
+
+  it.runIf(process.platform === 'darwin' || process.platform === 'linux')('keeps the server its own Preview heartbeats, and stops it once the heartbeats stop', async () => {
+    const port = await freePort();
+    resetPreviewHeartbeats();
+    const run = await liveSession({ port, mirrored: (runId) => mirroredPorts(undefined, undefined, runId) });
+    recordPreviewHeartbeat(`http://localhost:${port}/`, Date.now(), run.id);
     await connected(port).then((s) => s.destroy());
     store.updateRun(run.id, { status: 'waiting' });
 

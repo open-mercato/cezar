@@ -47,6 +47,13 @@ describe('the preview heartbeat API', () => {
     expect(heartbeatPorts(60_000)).toEqual([5173]);
   });
 
+  it("records a run's beat for that run only", async () => {
+    expect((await post({ url: 'http://localhost:5173/', runId: 'run-a' })).status).toBe(200);
+    expect(heartbeatPorts(60_000, Date.now(), 'run-a')).toEqual([5173]);
+    expect(heartbeatPorts(60_000, Date.now(), 'run-b')).toEqual([]);
+    expect((await post({ url: 'http://localhost:5173/', runId: '' })).status).toBe(400);
+  });
+
   it('refuses a non-loopback or non-http address and records nothing', async () => {
     for (const url of ['http://example.com:5173/', 'https://localhost:5173/', 'nonsense']) {
       const res = await post({ url });

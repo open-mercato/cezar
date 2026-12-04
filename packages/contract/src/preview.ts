@@ -51,11 +51,13 @@ export type PickerScriptQuery = z.infer<typeof pickerScriptQuerySchema>;
 
 /**
  * `POST /api/v1/preview/heartbeat` — the task Preview tab is showing `url`, a loopback `http://`
- * address. The idle process stop spares the task server on that port while heartbeats keep
- * arriving (PR #2657 review, finding 2). Fire-and-forget: the answer carries nothing.
+ * address. The idle process stop spares the server on that port of task `runId` while heartbeats
+ * keep arriving (PR #2657 review, finding 2); without `runId` (an older cockpit) it spares that port
+ * for every task. Fire-and-forget: the answer carries nothing.
  */
 export const previewHeartbeatRequestSchema = z.object({
   url: z.string().min(1).max(2048),
+  runId: z.string().min(1).max(128).optional(),
 });
 export type PreviewHeartbeatRequest = z.infer<typeof previewHeartbeatRequestSchema>;
 

@@ -29,6 +29,16 @@ describe('the Preview heartbeat registry', () => {
     expect(ports).not.toContain(3000);
   });
 
+  it("spares a run-keyed beat's port for that run only, and a runId-less beat's for every run", () => {
+    recordPreviewHeartbeat('http://localhost:5173/', 1_000, 'run-a');
+    recordPreviewHeartbeat('http://localhost:4000/', 1_000); // an older cockpit
+    expect(heartbeatPorts(60_000, 1_000, 'run-a').sort((a, b) => a - b)).toEqual([4000, 5173]);
+    expect(heartbeatPorts(60_000, 1_000, 'run-b')).toEqual([4000]);
+    expect(heartbeatPorts(60_000, 1_000).sort((a, b) => a - b)).toEqual([4000, 5173]);
+    expect(mirroredPorts(60_000, 1_000, 'run-b').has(5173)).toBe(false);
+    expect(mirroredPorts(60_000, 1_000, 'run-a').has(5173)).toBe(true);
+  });
+
   it('is part of what the idle process stop asks for', () => {
     recordPreviewHeartbeat('http://localhost:5173/');
     expect(mirroredPorts().has(5173)).toBe(true);

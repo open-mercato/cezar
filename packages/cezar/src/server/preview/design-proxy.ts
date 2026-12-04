@@ -151,11 +151,12 @@ export const MIRROR_RECENT_MS = 5 * 60_000;
 
 /**
  * Loopback ports on screen now — Design Mode mirrors them (a live socket or a request within
- * `withinMs`) or plain Preview heartbeated them within `withinMs`. The idle stop spares the task
- * process serving one (PR #2657 review, finding 2).
+ * `withinMs`) or plain Preview heartbeated them within `withinMs` (with `runId`, only that run's
+ * Preview beats count; mirrors stay port-keyed). The idle stop spares the task process serving one
+ * (PR #2657 review, finding 2).
  */
-export function mirroredPorts(withinMs = MIRROR_RECENT_MS, now = Date.now()): Set<number> {
-  const out = new Set<number>(heartbeatPorts(withinMs, now));
+export function mirroredPorts(withinMs = MIRROR_RECENT_MS, now = Date.now(), runId?: string): Set<number> {
+  const out = new Set<number>(heartbeatPorts(withinMs, now, runId));
   for (const proxies of LIVE) for (const port of proxies.mirroredPorts(withinMs, now)) out.add(port);
   return out;
 }
