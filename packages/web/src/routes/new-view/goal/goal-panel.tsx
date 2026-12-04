@@ -5,6 +5,8 @@ import { Link } from 'react-router'
 import { ReferenceChip } from '@/components/reference-chip'
 import { Button } from '@/components/ui/button'
 import { shortAge } from '@/lib/format'
+import { hasReferenceMarker, inlineReferenceText } from '@/lib/managers'
+import { ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { cn } from '@/lib/utils'
 import { TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 
@@ -165,7 +167,7 @@ function GoalPrChip({ pr, title }: { pr: GoalPrReference; title: string }) {
   const statuses = useContext(GoalPrStatusesContext)
   const lookupStatus = pr.lookupStatus !== false
   const status = pr.status ?? (lookupStatus ? statuses.get(goalPrKey({ projectId: pr.projectId, prNumber: pr.number })) : undefined)
-  return <ReferenceChip reference={{ kind: 'PR', number: pr.number, ...(pr.url ? { url: pr.url } : {}) }} taskTitle={title} projectId={pr.projectId} lookupStatus={lookupStatus} {...(status ? { status } : {})} />
+  return <ReferenceChip reference={{ kind: 'PR', number: pr.number, ...(pr.url ? { url: pr.url } : {}) }} taskTitle={inlineReferenceText(title)} projectId={pr.projectId} lookupStatus={lookupStatus} {...(status ? { status } : {})} />
 }
 
 function PrStackLink({ base }: { base: NonNullable<GoalTask['prBase']> }) {
@@ -371,6 +373,9 @@ function DatedListRow({ row, expanded, onToggle }: { row: GoalDatedListRow; expa
   const hasRelated = related.length > 1
   const wrapMetadata = hasRelated || Boolean((row.pr || row.prChip) && row.actions)
   const metadata = [row.statusText, age].filter(Boolean).join(' · ')
+  // Routine follow-ups carry `[[pr:…]]`/`[[task:…]]` markers: paint them as the chat's chips.
+  const marked = hasReferenceMarker(row.title)
+  const plainTitle = inlineReferenceText(row.title)
 
   return (
     <div data-slot={row.slot} className={row.className}>
@@ -379,12 +384,18 @@ function DatedListRow({ row, expanded, onToggle }: { row: GoalDatedListRow; expa
         wrapMetadata && 'max-sm:grid max-sm:grid-cols-[auto_minmax(0,1fr)_auto] max-sm:gap-y-1',
       )}>
         <span className="relative z-10 flex"><TaskStateDot state={row.state} {...(row.statusLabel ? { label: row.statusLabel } : {})} /></span>
-        {to ? (
+        {to && marked ? (
+          <>
+            {/* A link can't hold the chips' own links: it stays the row's overlay, the chips sit above it. */}
+            <Link to={to} state={row.task ? taskOrigin : undefined} aria-label={plainTitle} data-slot="goal-list-row-link" className="absolute inset-0 rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" />
+            <span title={plainTitle} data-slot="goal-list-row-title" className="min-w-0 flex-1 truncate text-ui"><ManagerReferenceText text={row.title} /></span>
+          </>
+        ) : to ? (
           <Link to={to} state={row.task ? taskOrigin : undefined} title={row.title} data-slot="goal-list-row-title" className={cn(rowLinkClass, 'text-ui')}>
             {row.title}
           </Link>
         ) : (
-          <span title={row.title} data-slot="goal-list-row-title" className="min-w-0 flex-1 truncate text-ui">{row.title}</span>
+          <span title={plainTitle} data-slot="goal-list-row-title" className="min-w-0 flex-1 truncate text-ui"><ManagerReferenceText text={row.title} /></span>
         )}
         <div className={cn('flex shrink-0 items-center gap-2', wrapMetadata && 'max-sm:col-span-2 max-sm:col-start-2 max-sm:row-start-2 max-sm:flex-wrap')}>
           <span className="relative z-10 flex items-center gap-1 empty:hidden">
@@ -405,7 +416,7 @@ function DatedListRow({ row, expanded, onToggle }: { row: GoalDatedListRow; expa
           {related.map((task) => (
             <div key={taskKey(task)} className="relative flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-muted">
               <span className="relative z-10 flex"><TaskStateDot state={task.taskState} /></span>
-              <Link to={href(task)} state={taskOrigin} className={cn(rowLinkClass, 'text-meta text-foreground')}>{task.title}</Link>
+              <Link to={href(task)} state={taskOrigin} className={cn(rowLinkClass, 'text-meta text-foreground')}>{inlineReferenceText(task.title)}</Link>
               <span className="shrink-0 text-meta text-muted-foreground">{shortAge(task.lastActivityAt)}</span>
             </div>
           ))}

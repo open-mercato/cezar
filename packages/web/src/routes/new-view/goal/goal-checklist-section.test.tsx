@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { GoalItemRemoval, ReferenceStatus } from '@open-mercato/cezar-api-client'
 
+import { workspaceQueryKeys } from '@/api/queries'
 import { managerFixture } from '@/routes/manager/manager-fixtures'
 
 import { GoalChecklistSection } from './goal-checklist-section'
@@ -38,7 +39,8 @@ vi.mock('@/api/queries', async (importOriginal) => ({
     mocks.prStatus[`${ref.projectId}#${ref.number}`] ? { state: 'ready', status: mocks.prStatus[`${ref.projectId}#${ref.number}`] } : { state: 'idle' },
 }))
 
-vi.mock('@/api/new-view-runs', () => ({
+vi.mock('@/api/new-view-runs', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   runReferenceQuery: (projectId: string, target: { runId: string }) => ({
     queryKey: ['run-reference', projectId, target.runId],
     queryFn: async () => ({ runs: mocks.runs }),
@@ -127,6 +129,33 @@ function removalAction(title: string) {
 }
 
 describe('GoalChecklistSection', () => {
+  it('paints [[pr:…]] and [[task:…]] markers in open and Done row titles as chips, never raw text', () => {
+    const title = 'Follow up on [[pr:shop/466]] after [[task:shop/run-abc12345]]'
+    const goal = baseGoal({ checklist: { mine: [
+      mine('open', title, false),
+      mine('done', title, true, { fromMessageId: 'm1', doneAt: '2026-11-10T00:00:00.000Z' }),
+    ] } })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+    client.setQueryData(workspaceQueryKeys.projects, { projects: [{ id: 'shop', name: 'Shop', repoUrl: 'https://github.com/o/shop' }], bootProject: null, projectsDir: '' })
+    const mount = (mode: 'sidebar' | 'done') => render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <GoalChecklistSection manager={managerFixture({ id: 'ws', connectedProjectIds: ['shop'] })} goal={goal} view={{ tasks: [], prStatuses: new Map() }} scope={{ workspaceId: 'ws', goalId: goal.id }} mode={mode} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    for (const [mode, slot] of [['sidebar', 'whats-left-item-open'], ['done', 'whats-left-item-done']] as const) {
+      const { container, unmount } = mount(mode)
+      const row = container.querySelector(`[data-slot="${slot}"]`)!
+      expect(row.textContent).not.toMatch(/\[\[(pr|task):/)
+      expect(row.querySelector('[data-slot="pr-chip"]')?.getAttribute('href')).toBe('https://github.com/o/shop/pull/466')
+      expect(row.querySelector('[data-slot="task-marker"]')).toBeTruthy()
+      // The chips' links never sit inside the row's own link or button.
+      expect(row.querySelector('a [data-slot="pr-chip"], button [data-slot="pr-chip"]')).toBeNull()
+      unmount()
+    }
+  })
+
   it('selects and scrolls to the item a chat TODO chip opened, open or done', async () => {
     const scrolled: string[] = []
     const scroll = vi.fn(function (this: HTMLElement) { scrolled.push(this.getAttribute('data-slot')!) })
