@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
+import { resetAskSelections } from '@/routes/task-thread/ask-selections'
 
 vi.mock('@/components/ui/toaster', () => ({ toast: vi.fn() }))
 
@@ -33,20 +34,21 @@ const ask = (id: string) => ({
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {})))
   localStorage.clear()
+  resetAskSelections()
 })
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
 })
 
-function renderLine(decision: Decision, phone = true) {
+function renderLine(decision: Decision, phone = true, onAnswerAsk = vi.fn((_question: unknown, _text: string) => Promise.resolve())) {
   const client = createQueryClient()
   const element = (next: Decision) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <NewViewPhoneProvider value={phone}>
           <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
-            <GoalReplyLine key={next.id} decision={next} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn(() => Promise.resolve())} onSend={vi.fn(() => Promise.resolve())} />
+            <GoalReplyLine key={next.id} decision={next} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSend={vi.fn(() => Promise.resolve())} />
           </GoalScopeContext.Provider>
         </NewViewPhoneProvider>
       </MemoryRouter>
@@ -132,5 +134,94 @@ describe('folding the phone question card (item-f45f3b)', () => {
     expect(screen.queryByRole('button', { name: 'Fold the question' })).toBeNull()
     swipe(card(), 120)
     expect(card().hasAttribute('data-folded')).toBe(false)
+  })
+})
+
+const single = (id: string) => ({
+  ...ask(id),
+  ask: { questions: [{ header: 'Variant', question: 'Which variant?', options: [{ label: 'Centered modal' }, { label: 'Command palette' }] }] },
+}) as unknown as Decision
+const foldedBox = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' })
+const reload = (view: { unmount: () => void }) => {
+  view.unmount()
+  resetAskSelections({ reload: true })
+}
+
+describe('the folded card keeps its reply line (item-42de31)', () => {
+  it('offers the free-text box under the bar; one question answers as its Other… would', async () => {
+    const answer = vi.fn((_question: unknown, _text: string) => Promise.resolve())
+    renderLine(single('q1'), true, answer)
+    fold()
+    expect(document.querySelector('[data-slot="goal-reply-folded-input"]')).not.toBeNull()
+    expect(screen.getAllByRole('textbox', { name: 'Answer: Needs your answer' })).toHaveLength(1)
+    fireEvent.change(foldedBox(), { target: { value: 'Neither,\n a sheet' } })
+    await act(async () => fireEvent.keyDown(foldedBox(), { key: 'Enter' }))
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Variant: Neither, a sheet')
+    expect(foldedBox().value).toBe('')
+  })
+
+  it('a card of several questions takes the words as they are', async () => {
+    const answer = vi.fn((_question: unknown, _text: string) => Promise.resolve())
+    renderLine(ask('q1'), true, answer)
+    fold()
+    fireEvent.change(foldedBox(), { target: { value: 'Build both, no shortcut' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Build both, no shortcut')
+  })
+
+  it('half-typed words move with the box between the bar and the open card', () => {
+    renderLine(ask('q1'))
+    fold()
+    fireEvent.change(foldedBox(), { target: { value: 'half a thought' } })
+    fireEvent.click(unfoldBar())
+    expect(document.querySelector('[data-slot="goal-reply-folded-input"]')).toBeNull()
+    expect(foldedBox().value).toBe('half a thought')
+    fold()
+    expect(foldedBox().value).toBe('half a thought')
+  })
+})
+
+describe('picks survive a reload (item-42de31)', () => {
+  const pick = () => screen.getByRole('button', { name: /Command palette/ })
+
+  it.each([['phone', true], ['desktop', false]] as const)('%s: picked options come back after a reload', (_name, phone) => {
+    const first = renderLine(ask('q1'), phone)
+    fireEvent.click(pick())
+    reload(first.view)
+    renderLine(ask('q1'), phone)
+    expect(pick().getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: /Centered modal/ }).getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('a folded card brings them back on unfold after a reload', () => {
+    const first = renderLine(ask('q1'))
+    fireEvent.click(pick())
+    fold()
+    reload(first.view)
+    renderLine(ask('q1'))
+    fireEvent.click(unfoldBar())
+    expect(pick().getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('answered in words, the picks are spent', async () => {
+    const first = renderLine(ask('q1'))
+    fireEvent.click(pick())
+    fold()
+    fireEvent.change(foldedBox(), { target: { value: 'Never mind' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
+    reload(first.view)
+    renderLine(ask('q1'))
+    fireEvent.click(unfoldBar())
+    expect(pick().getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('answered by its Send answer, the picks are spent', async () => {
+    const first = renderLine(ask('q1'), false)
+    fireEvent.click(pick())
+    fireEvent.click(screen.getByRole('button', { name: /Yes, N/ }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send answer' })))
+    reload(first.view)
+    renderLine(ask('q1'), false)
+    expect(pick().getAttribute('aria-pressed')).toBe('false')
   })
 })

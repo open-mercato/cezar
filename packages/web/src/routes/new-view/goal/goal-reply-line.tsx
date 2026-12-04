@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { reviewReceiptError } from '@/api/review-receipts'
 import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-react'
-import { useContext, useMemo, useRef, useState, type ReactNode, type TouchEvent } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type TouchEvent } from 'react'
 import { Link } from 'react-router'
 
 import { updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
@@ -17,7 +17,8 @@ import { cn } from '@/lib/utils'
 import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/managers'
 import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
-import { AskForm } from '@/routes/task-thread/ask-card'
+import { AskForm, otherAnswerText } from '@/routes/task-thread/ask-card'
+import { forgetAskPicks } from '@/routes/task-thread/ask-selections'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
 import { newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewPublishChoice, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
@@ -88,14 +89,19 @@ export function AskedLine({ decision, held = false }: { decision: Decision; held
 }
 
 /** The reply line's own input: your words answer the question (prototype `.compose.in`). */
-function ReplyInput({ placeholder, label, onSend, draftKey, locked = false }: {
+type Draft = readonly [string, (text: string) => void]
+
+function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = false }: {
   placeholder: string
   label: string
   onSend: (text: string) => Promise<unknown>
   draftKey: string | undefined
+  /** The card's words, held above the input so they move with it between the card and its folded bar. */
+  draft?: Draft | undefined
   locked?: boolean
 }) {
-  const [text, setText] = useChatDraft(draftKey)
+  const own = useChatDraft(draft ? undefined : draftKey)
+  const [text, setText] = draft ?? own
   const latest = useRef(text)
   latest.current = text
   const [busy, setBusy] = useState(false)
@@ -236,7 +242,7 @@ export const answeredInTask = (task: { projectId: string; runId: string }, answe
  * own words and Skip stay live; the drafts request is a quiet line that survives leaving the page;
  * and the drafting task's re-asked card, with its preview, takes this card's place as soon as it lands.
  */
-function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager, onSkip, draftKey }: {
+function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager, onSkip, draftKey, draft, folded, freeSend }: {
   decision: Assistant
   ask: NonNullable<Assistant['ask']>
   ownerId: string
@@ -244,6 +250,10 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
   onAskManager: (text: string) => Promise<unknown>
   onSkip?: ((question: Assistant) => void | Promise<unknown>) | undefined
   draftKey: string | undefined
+  draft: Draft
+  /** Folded: its own words go through the folded bar's input, via `freeSend`. */
+  folded: boolean
+  freeSend: MutableRefObject<((text: string) => Promise<unknown>) | undefined>
 }) {
   const queryClient = useQueryClient()
   const drafts = useDraftsRequest({ decisionId: decision.id, askedSince: decision.at, ask })
@@ -275,6 +285,9 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
     settleQuestion(queryClient, await answerQuestion(reasked.key, text))
     await closeRelayed(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
   }
+  useEffect(() => {
+    freeSend.current = answerReasked
+  })
   const deliver = (answer: (text: string) => Promise<unknown>) => ({
     mode: 'live' as const,
     isPending: false,
@@ -323,12 +336,15 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
         </>
       )}
       {onSkip ? <div className="mb-2.5 flex flex-wrap items-center gap-2"><SkipAsk decision={decision} onSkip={onSkip} /></div> : null}
-      <ReplyInput
-        draftKey={draftKey}
-        placeholder="Or answer in your own words…"
-        label="Answer: Needs your answer"
-        onSend={answerReasked}
-      />
+      {folded ? null : (
+        <ReplyInput
+          draftKey={draftKey}
+          draft={draft}
+          placeholder="Or answer in your own words…"
+          label="Answer: Needs your answer"
+          onSend={answerReasked}
+        />
+      )}
     </>
   )
 }
@@ -575,6 +591,8 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   const [folded, setFolded] = useQuestionFold(decision.id, phone)
   const content = useRef<HTMLElement>(null)
   const foldSwipe = useFoldSwipe(phone, folded, setFolded, () => content.current)
+  const draft = useChatDraft(draftKey)
+  const blindSend = useRef<(text: string) => Promise<unknown>>(undefined)
   const touch = {
     onTouchStart: (event: TouchEvent) => { swipe.onTouchStart?.(event); foldSwipe.onTouchStart?.(event) },
     onTouchEnd: (event: TouchEvent) => { swipe.onTouchEnd?.(event); foldSwipe.onTouchEnd?.(event) },
@@ -586,16 +604,30 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   let send: (text: string) => Promise<unknown> = onSend
   let input: ReactNode = undefined
   let skip: ReactNode = null
+  // What the folded bar's input sends: the card's free-text answer, as its "Other…" would.
+  let freeSend: ((text: string) => Promise<unknown>) | undefined
   if (decision.kind === 'assistant' && decision.ask) {
     const ask = decision.ask
-    send = (text) => onAnswerAsk(decision, text)
+    // Answered in words: the card's picks are spent too, so a reload never brings them back.
+    const spent = <T,>(answer: Promise<T>) => answer.then((result) => {
+      forgetAskPicks(ownerId, { id: decision.id, questions: ask.questions })
+      return result
+    })
+    send = (text) => spent(onAnswerAsk(decision, text))
+    const only = ask.questions.length === 1 && !hasPublishDrafts(ask.preview) ? ask.questions[0] : undefined
+    freeSend = only ? (text) => send(otherAnswerText(only, text)) : send
     // A card asked before previews existed: never a lock, only its blind picks wait (#2616).
     if (receipt && scope) {
       buttons = <GoalReviewReceipt decision={decision} showNext />
       input = null
+      freeSend = undefined
     } else if (publishesBlind(ask)) {
-      buttons = <BlindAsk decision={decision} ask={ask} ownerId={ownerId} onAnswerAsk={onAnswerAsk} onAskManager={onSend} onSkip={onSkipAsk} draftKey={draftKey} />
+      buttons = <BlindAsk decision={decision} ask={ask} ownerId={ownerId} onAnswerAsk={onAnswerAsk} onAskManager={onSend} onSkip={onSkipAsk} draftKey={draftKey} draft={draft} folded={folded} freeSend={blindSend} />
       input = null
+      freeSend = (text) => {
+        const answer = blindSend.current
+        return answer ? spent(answer(text)) : Promise.reject(new Error('Open the question to answer it'))
+      }
     } else {
       buttons = <PublishAsk decision={decision} ownerId={ownerId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={onAnswerAsk} onAskManager={onSend} />
       if (onSkipAsk) skip = <SkipAsk decision={decision} onSkip={onSkipAsk} />
@@ -641,11 +673,23 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       buttons = <ApprovalButtons decision={decision} onDecide={onDecide} />
     }
   }
+  if (decision.kind === 'action') freeSend = input === null ? undefined : send
+  const locked = completion?.busy ?? false
   const publish = Boolean(receipt) || (decision.kind === 'assistant' && hasPublishDrafts(decision.ask?.preview))
   const body = (
     <div ref={box} {...(phone ? touch : swipe)} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} data-folded={folded || undefined} className="flex min-h-0 w-full min-w-0 max-md:max-w-[100vw] flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
       {phone ? (
-        folded ? <FoldedBar decision={decision} label={label} onUnfold={() => setFolded(false)} /> : (
+        folded ? (
+          <>
+            <FoldedBar decision={decision} label={label} onUnfold={() => setFolded(false)} />
+            {/* The reply line stays while folded: words typed here answer the card (item-42de31). */}
+            {freeSend ? (
+              <div data-slot="goal-reply-folded-input" className="px-3.5 pb-2.5">
+                <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} />
+              </div>
+            ) : null}
+          </>
+        ) : (
           <button type="button" data-slot="goal-reply-fold" aria-expanded="true" aria-label="Fold the question" title="Fold the question (or swipe down)" onClick={() => setFolded(true)} className="flex h-5 w-full shrink-0 items-end justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-6">
             <span aria-hidden="true" className="h-1 w-9 rounded-full bg-[color-mix(in_srgb,var(--foreground)_28%,transparent)]" />
           </button>
@@ -682,7 +726,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
           <>
             <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
             {skip ? <div className="mb-2.5 flex flex-wrap items-center gap-2">{skip}</div> : null}
-            <ReplyInput draftKey={draftKey} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={completion?.busy ?? false} />
+            {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} />}
           </>
         )}
       </section>
