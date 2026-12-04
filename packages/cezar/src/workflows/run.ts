@@ -2691,11 +2691,10 @@ export class RunManager {
 
   /**
    * Task worktrees this manager holds open with a live session — the machine-wide worktree gate
-   * (spec 2026-12-04-machine-resource-caps). Only sessions running a turn count: a waiting or
-   * monitoring session is idle (its leftover processes are reaped on their own), and counting it
-   * made a gate whose only exit, with idle timeout off, was a human. Every turn end pumps the queue,
-   * so a worktree-slot wait always has an automatic exit; a parent parked on its own dispatch is
-   * exempt, or a tree would wait on itself.
+   * (spec 2026-12-04-machine-resource-caps). Unlike `busySlots`, waiting and monitoring sessions
+   * count: their tree, dev servers and watchers are still there. A finished task, an idle-closed
+   * session and an in-place run hold none, so ending or idling out is this gate's exit; a parent
+   * parked on its own dispatch is exempt, as in `busySlots`, or a tree would wait on itself.
    */
   private repoIsGit: boolean | undefined;
   private activeWorktrees(): number {
@@ -2703,7 +2702,7 @@ export class RunManager {
     if (this.repoIsGit === false) return 0;
     let count = 0;
     for (const id of new Set([...this.active.keys(), ...this.starting])) {
-      if (this.unitParents.has(id) || this.waiting.has(id)) continue;
+      if (this.unitParents.has(id)) continue;
       const run = this.store.getRun(id);
       // Counted from the start, not from when `prepare` lands, so a burst cannot slip past the cap.
       if (!run || run.worktree === false || isIdleParked(run)) continue;

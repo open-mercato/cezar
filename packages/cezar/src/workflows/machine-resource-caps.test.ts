@@ -114,38 +114,6 @@ describe('machine-wide worktree and heavy-run caps', () => {
     await waitFor(() => store.getRun(run.id)?.status === 'done', 'the forced run to finish');
   });
 
-  it('counts only sessions running a turn: waiting, monitoring, idle-closed and dispatch-parked parents hold no worktree slot', () => {
-    const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 4, maxActiveWorktrees: 2 } });
-    const { store, manager } = project(semaphore);
-    const internals = manager as unknown as {
-      active: Map<string, unknown>; waiting: Set<string>; monitoring: Set<string>; unitParents: Set<string>;
-    };
-    const make = (title: string, patch: Parameters<RunStore['updateRun']>[1], worktree?: false) => {
-      const run = store.createRun({ title, workflow: 'quick-task', task: title, steps: [], ...(worktree === false ? { worktree } : {}) });
-      store.updateRun(run.id, patch);
-      internals.active.set(run.id, {});
-      return run.id;
-    };
-    make('running', { status: 'running' });
-    expect(semaphore.activeWorktrees()).toBe(1);
-
-    const waiting = make('waiting on the user', { status: 'waiting' });
-    internals.waiting.add(waiting);
-    const monitoring = make('monitoring CI', { status: 'waiting' });
-    internals.waiting.add(monitoring);
-    internals.monitoring.add(monitoring);
-    // An idle-closed session has left `active`; only its record says waiting.
-    const idle = make('idle-closed', { status: 'waiting', idleClosedAt: new Date().toISOString() });
-    internals.active.delete(idle);
-    const parent = make('parked on its children', { status: 'running' });
-    internals.unitParents.add(parent);
-    make('in place', { status: 'running' }, false);
-    // Six waiting sessions used to fill a cap of six forever with idle timeout off (review of #2657).
-    expect(semaphore.activeWorktrees()).toBe(1);
-    internals.active.clear(); internals.waiting.clear(); internals.monitoring.clear(); internals.unitParents.clear();
-    for (const run of store.listRuns()) store.updateRun(run.id, { status: 'done' });
-  });
-
   it('runs at most maxHeavyRuns check steps at once and shows the wait on the task', async () => {
     const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 4, maxActiveWorktrees: 8, maxHeavyRuns: 1 } });
     const a = project(semaphore);
