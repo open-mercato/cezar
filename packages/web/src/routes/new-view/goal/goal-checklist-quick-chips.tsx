@@ -2,6 +2,7 @@ import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 import { CircleMinusIcon, TriangleAlertIcon } from 'lucide-react'
 
 import { ReferenceChip } from '@/components/reference-chip'
+import { inlineReferenceText } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 
 import type { GoalTask } from './goal-data'
@@ -51,7 +52,7 @@ export function ChecklistPrChip({ pr, status, title, compact = false }: {
       reference={{ kind: 'PR', number: pr.number, ...(pr.url ? { url: pr.url } : {}) }}
       projectId={pr.projectId}
       lookupStatus={pr.routineStatus === undefined}
-      taskTitle={title}
+      taskTitle={inlineReferenceText(title)}
       {...(status ? { status } : {})}
       compact={compact}
       statusIcons={checklistPrIcons}

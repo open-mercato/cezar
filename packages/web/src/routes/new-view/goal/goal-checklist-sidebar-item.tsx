@@ -3,8 +3,10 @@ import { Link } from 'react-router'
 
 import { TaskStateDot } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
+import { hasReferenceMarker, inlineReferenceText } from '@/lib/managers'
 import { PRESSABLE_CLASS, useLongPress } from '@/lib/use-long-press'
 import { cn } from '@/lib/utils'
+import { ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { goalChecklistDueState, type GoalChecklistDueState, type GoalRoutineItem, type TaskState } from '@open-mercato/cezar-api-client'
 
 import { GoalChecklistRemovalControl } from './goal-checklist-removal'
@@ -98,6 +100,8 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   const sourceHref = !item.done ? item.sourceHref : undefined
   // A brief's item says when it is due instead of a bare "Open".
   const routineLabel = item.routine && !((due || sourceHref) && item.routine.state === 'open') ? routineChecklistStatusText(item.routine) : undefined
+  const marked = hasReferenceMarker(item.title)
+  const plainTitle = inlineReferenceText(item.title)
   const press = useLongPress({ onLongPress: () => onToggleReordering?.(), onClick: onExpand, touchOnly: true, holdOnly: true, haptic: true })
   const gripVisibility = working || reordering
     ? '[--checklist-grip-opacity:1] [--checklist-grip-events:auto]'
@@ -133,25 +137,45 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             ) : null}
             <span id={statusId} hidden>{statusLabel}</span>
           </span>
-          <button
-            type="button"
-            aria-expanded={expanded}
-            aria-controls={expanded ? detailId : undefined}
-            aria-describedby={statusId}
-            data-slot="checklist-item-expand"
-            {...(onToggleReordering ? press : { onClick: onExpand })}
-            title={item.title}
-            className={cn(
-              // `after:content-['']` is required: every `after:` utility sets content to
-              // var(--tw-content). Leaving it unspecified lets a leftover title string paint
-              // on top of the span, which is the overlapping pair in the screenshot.
-              'relative min-w-0 flex-1 text-left text-ui leading-5 text-foreground outline-none after:absolute after:inset-0 after:rounded-lg after:content-[\'\'] focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50',
-              onToggleReordering && PRESSABLE_CLASS,
-              item.done && 'text-muted-foreground line-through',
-            )}
-          >
-            <span data-slot="checklist-item-title" className={expanded ? 'block wrap-anywhere' : 'block truncate'}>{item.title}</span>
-          </button>
+          {marked ? (
+            // A button can't hold the chips' own links: it stays the title's overlay, the chips sit above it.
+            <div className={cn('relative min-w-0 flex-1 text-ui leading-5 text-foreground', item.done && 'text-muted-foreground line-through')}>
+              <button
+                type="button"
+                aria-expanded={expanded}
+                aria-controls={expanded ? detailId : undefined}
+                aria-describedby={statusId}
+                aria-label={plainTitle}
+                data-slot="checklist-item-expand"
+                {...(onToggleReordering ? press : { onClick: onExpand })}
+                title={plainTitle}
+                className={cn('absolute inset-0 rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', onToggleReordering && PRESSABLE_CLASS)}
+              />
+              <span data-slot="checklist-item-title" className={expanded ? 'block wrap-anywhere' : 'block truncate'}>
+                <ManagerReferenceText text={item.title} />
+              </span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-controls={expanded ? detailId : undefined}
+              aria-describedby={statusId}
+              data-slot="checklist-item-expand"
+              {...(onToggleReordering ? press : { onClick: onExpand })}
+              title={plainTitle}
+              className={cn(
+                // `after:content-['']` is required: every `after:` utility sets content to
+                // var(--tw-content). Leaving it unspecified lets a leftover title string paint
+                // on top of the span, which is the overlapping pair in the screenshot.
+                'relative min-w-0 flex-1 text-left text-ui leading-5 text-foreground outline-none after:absolute after:inset-0 after:rounded-lg after:content-[\'\'] focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50',
+                onToggleReordering && PRESSABLE_CLASS,
+                item.done && 'text-muted-foreground line-through',
+              )}
+            >
+              <span data-slot="checklist-item-title" className={expanded ? 'block wrap-anywhere' : 'block truncate'}>{plainTitle}</span>
+            </button>
+          )}
           <div className="relative z-10 flex shrink-0 items-center gap-0.5">
             <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} {...(reordering ? { reordering } : {})} onToggleReordering={onToggleReordering} />
           </div>

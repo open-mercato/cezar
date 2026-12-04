@@ -9,6 +9,7 @@ import { createWorkspaceTask } from '@/api/managers'
 import { useReferenceStatuses, workspaceQueryKeys } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
+import { inlineReferenceText } from '@/lib/managers'
 import { scopeTo } from '@/lib/project-router'
 import { taskState } from '@/lib/task-state'
 import { runTitle } from '@/lib/task-groups'
@@ -131,7 +132,7 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
       next.gaps = (next.gaps ?? []).map((g) => (g.id === item.gapId ? { ...g, taskRef: { projectId, runId, linkedAt } } : g))
       await updateGoal.mutateAsync({ checklist: next })
       await queryClient.invalidateQueries({ queryKey: goalQueryKeys.detail(manager.id, goal.id), exact: true })
-      toast(continued ? `Continued existing ${prTask!.kind} task for PR #${prTask!.prNumber}.` : `Started a task for “${item.title}”.`)
+      toast(continued ? `Continued existing ${prTask!.kind} task for PR #${prTask!.prNumber}.` : `Started a task for “${inlineReferenceText(item.title)}”.`)
     } catch (cause) {
       toast(cause instanceof Error ? cause.message : 'Could not start task.', { tone: 'danger' })
     } finally {
@@ -197,7 +198,7 @@ function ItemStatusDetail({ item, scope, tasks, prs, primary, statusOfPr }: {
       ) : null}
       {prs.length ? (
         <div data-slot="goal-checklist-preview-prs" className="flex flex-wrap gap-1">
-          {prs.map((pr) => <ChecklistPrChip key={itemPrKey(pr)} pr={pr} status={statusOfPr(pr)} title={`#${pr.number} (${item.title})`} />)}
+          {prs.map((pr) => <ChecklistPrChip key={itemPrKey(pr)} pr={pr} status={statusOfPr(pr)} title={`#${pr.number} (${inlineReferenceText(item.title)})`} />)}
         </div>
       ) : null}
       <ItemRaisedInChat item={item} scope={scope} />
