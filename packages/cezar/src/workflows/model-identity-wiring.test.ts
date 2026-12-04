@@ -52,7 +52,7 @@ describe('model identity wiring (dry run)', () => {
     store = RunStore.open(join(repoRoot, '.ai/cezar'));
     // Each Continue below leaves a live `waiting` session; this suite is about model identity, not
     // the machine-wide worktree cap (spec 2026-12-04-machine-resource-caps), so lift that cap.
-    manager = new RunManager(store, repoRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxActiveWorktrees: 64 }, load: async () => ({ maxParallel: 2, maxActiveWorktrees: 64 }) }) });
+    manager = new RunManager(store, repoRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxActiveWorktrees: 64 }, load: async () => ({ maxParallel: 2, maxActiveWorktrees: 64, memoryLimitMb: null }) }) });
   });
 
   afterAll(() => {
