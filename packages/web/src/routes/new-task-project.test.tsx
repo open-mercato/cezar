@@ -445,7 +445,7 @@ describe('switching project', () => {
       mediaType: 'image/png',
       data: 'shop',
       preview: 'shop',
-      name: 'shop.png',
+      label: 'shop.png',
       isImage: true,
     }], OTHER)
 

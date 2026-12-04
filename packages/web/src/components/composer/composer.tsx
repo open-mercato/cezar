@@ -560,7 +560,7 @@ export function Composer({
             if (!next) dropped.push(a)
             return next ?? list
           }, messageImages)
-          for (const a of dropped) toast(`“${a.name}” removed — the restored message fills the attachment limit`, { tone: 'danger' })
+          for (const a of dropped) toast(`“${a.label}” removed — the restored message fills the attachment limit`, { tone: 'danger' })
           setImages(restored)
         }
       } finally {
@@ -927,10 +927,10 @@ export function Composer({
               {draftItems}
               {images.map((attachment, index) => (
                 <button
-                  key={`${attachment.name}-${index}`}
+                  key={`${attachment.label}-${index}`}
                   type="button"
                   data-slot="composer-thumb"
-                  aria-label={`Remove ${attachment.name}`}
+                  aria-label={`Remove ${attachment.label}`}
                   title="Remove"
                   className={cn(
                     'group relative overflow-hidden rounded-md border border-border',
@@ -947,7 +947,7 @@ export function Composer({
                   ) : (
                     <>
                       <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                      <span className="truncate">{attachment.name}</span>
+                      <span className="truncate">{attachment.label}</span>
                     </>
                   )}
                   <span className="absolute inset-0 hidden items-center justify-center bg-background/70 group-hover:flex group-focus-visible:flex no-hover:group-hover:hidden">

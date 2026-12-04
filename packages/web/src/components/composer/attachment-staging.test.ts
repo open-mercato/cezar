@@ -24,7 +24,7 @@ import type { PendingAttachment } from './composer-attachments'
 const attachment = (data: string, originalName?: string): PendingAttachment => ({
   mediaType: 'image/png',
   data,
-  name: originalName ?? 'pasted image',
+  label: originalName ?? 'pasted image',
   ...(originalName ? { originalName } : {}),
   isImage: true,
 })
