@@ -812,15 +812,18 @@ describe('GoalPage your-messages navigator (item-131d7d)', () => {
       assistantMessage(4, { text: 'One thing first.', ask: { questions: [{ header: 'Ship', question: 'Ship it now?', options: [{ label: 'Yes' }, { label: 'No' }] }] } }),
       userMessage(5, 'Third ask'),
     ].map((message, index) => ({ ...message, at: `2026-10-31T09:1${index}:00.000Z` }))
-    render(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+    const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+    const tree = () => (
+      <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
           <Routes>
             <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
           </Routes>
         </MemoryRouter>
-      </QueryClientProvider>,
+      </QueryClientProvider>
     )
+    const view = render(tree())
+    rerenderPage = () => view.rerender(tree())
     const box = document.querySelector<HTMLElement>('[data-slot="goal-transcript"]')!
     Object.defineProperty(box, 'scrollHeight', { value: 3000, configurable: true })
     Object.defineProperty(box, 'clientHeight', { value: 500, configurable: true })
@@ -837,6 +840,15 @@ describe('GoalPage your-messages navigator (item-131d7d)', () => {
     fireEvent.scroll(box)
   }
   const pill = () => document.querySelector('[data-slot="my-messages"]')
+  let rerenderPage = () => {}
+  const arrive = (box: HTMLElement, text: string, user = false) => {
+    Object.defineProperty(box, 'scrollHeight', { value: box.scrollHeight + 400, configurable: true })
+    const seq = mocks.messages.length + 1
+    const message = user ? userMessage(seq, text) : assistantMessage(seq, { text })
+    mocks.messages = [...mocks.messages, { ...message, at: `2026-10-31T09:2${seq}:00.000Z` }]
+    rerenderPage()
+  }
+  const latest = () => document.querySelector<HTMLElement>('[data-slot="goal-chat-scroll-bottom"]')
 
   afterEach(() => vi.restoreAllMocks())
 
@@ -878,5 +890,29 @@ describe('GoalPage your-messages navigator (item-131d7d)', () => {
     fireEvent.click(document.querySelector<HTMLElement>('[data-slot="goal-chat-scroll-bottom"]')!)
     expect(box.scrollTop).toBe(3000)
     await waitFor(() => expect(pill()).toBeNull())
+  })
+  it('stays put when a message arrives while scrolled up, and Latest says New message', async () => {
+    const box = renderChat()
+    await waitFor(() => expect(box.querySelector('[data-message-id="m5"]')).toBeTruthy())
+    scrollTo(box, 1000)
+    await waitFor(() => expect(pill()).toBeTruthy())
+    arrive(box, 'Tests are green.')
+    await waitFor(() => expect(box.querySelector('[data-message-id="m6"]')).toBeTruthy())
+    expect(box.scrollTop).toBe(1000)
+    await waitFor(() => expect(latest()?.dataset.fresh).toBe('1'))
+    expect(latest()!.getAttribute('aria-label')).toBe('Scroll to bottom, New message')
+    fireEvent.click(latest()!)
+    expect(box.scrollTop).toBe(3400)
+    await waitFor(() => expect(pill()).toBeNull())
+  })
+
+  it('follows a message that arrives at the bottom', async () => {
+    const box = renderChat()
+    await waitFor(() => expect(box.querySelector('[data-message-id="m5"]')).toBeTruthy())
+    scrollTo(box, 2500)
+    arrive(box, 'Tests are green.')
+    await waitFor(() => expect(box.querySelector('[data-message-id="m6"]')).toBeTruthy())
+    expect(box.scrollTop).toBe(3400)
+    expect(pill()).toBeNull()
   })
 })

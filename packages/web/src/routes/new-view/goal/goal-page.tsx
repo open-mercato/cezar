@@ -158,11 +158,17 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
   const pendingMerges = useMemo(() => visible ? merges.filter((merge) => merge.status === 'pending') : [], [merges, visible])
   useDismissStaleMerges(pendingMerges, decide)
   const wasVisible = useRef(false)
+  // Follow the tail only from the tail: a reader scrolled up stays put and the control counts what arrived.
+  const scroll = useChatAway(box, goal.id)
+  const tail = useMemo(() => stream.map((message) => ({ id: message.id, mine: message.kind === 'user' })), [stream])
+  const { settle } = scroll
   useLayoutEffect(() => {
     const node = box.current
     const returning = visible && !wasVisible.current
     wasVisible.current = visible
-    if (!node || !visible) return
+    if (!node) return
+    const follow = settle(tail)
+    if (!visible) return
     if (returning && scrollPosition.current?.hash === hash) {
       node.scrollTop = scrollPosition.current.top
       return
@@ -180,10 +186,9 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
         target.classList.add(...ring)
         window.setTimeout(() => target.classList.remove(...ring), 2200)
       }
-    } else node.scrollTop = node.scrollHeight
-  }, [history.length, decisions.length, hash, visible, scrollPosition])
+    } else if (follow || returning) node.scrollTop = node.scrollHeight
+  }, [tail, settle, hash, visible, scrollPosition])
   // The task page's "your messages" control (item-131d7d): your messages and the questions asked you.
-  const scroll = useChatAway(box)
   const navItems = useMemo(() => {
     const skip = new Set<string>()
     for (const row of rows) {
@@ -243,7 +248,7 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
       </div>
     </section>
     <ChatJumpStrip slot="goal-chat-floating">
-      {visible && scroll.away ? <ChatJumpControl nav={nav} onLatest={scroll.jump} latestSlot="goal-chat-scroll-bottom" /> : null}
+      {visible && scroll.away ? <ChatJumpControl nav={nav} onLatest={scroll.jump} latestSlot="goal-chat-scroll-bottom" fresh={scroll.fresh} /> : null}
     </ChatJumpStrip>
     </>
   )

@@ -86,30 +86,72 @@ export function useChatMyMessages({
   return useMyMessagesNav(adapter, away)
 }
 
+/** A chat row as `settle` sees it: `mine` when the reader sent it. */
+export type ChatTailRow = { id: string; mine?: boolean }
+
 /**
  * Whether a chat that follows its own tail is scrolled away from it, for a chat without the
  * manager chat's scroll keeper. `jump` returns to the tail; `revealAt` parks a row for a jump.
+ * `settle` runs in the chat's layout effect: true when rows changed and the reader is at the tail
+ * (or sent one); rows that arrived while scrolled up count as `fresh` instead of yanking them down.
+ * A new `scope` (another chat in the same mount) starts pinned again.
  */
-export function useChatAway(ref: RefObject<HTMLElement | null>) {
+export function useChatAway(ref: RefObject<HTMLElement | null>, scope?: string) {
   const [away, setAway] = useState(false)
+  const [fresh, setFresh] = useState(0)
+  const pinned = useRef(true)
+  const seen = useRef<{ scope: string | undefined; ids: string[] }>({ scope, ids: [] })
+  const mark = useCallback((box: HTMLElement) => {
+    const atTail = isNearBottom(box, 80)
+    pinned.current = atTail
+    setAway(!atTail)
+    if (atTail) setFresh(0)
+  }, [])
   useEffect(() => {
     const box = ref.current
     if (!box) return undefined
-    const read = () => setAway(!isNearBottom(box, 80))
+    const read = () => mark(box)
     box.addEventListener('scroll', read, { passive: true })
     return () => box.removeEventListener('scroll', read)
-  }, [ref])
+  }, [ref, mark])
   const jump = useCallback(() => {
     const box = ref.current
     if (!box) return
     box.scrollTop = box.scrollHeight
+    pinned.current = true
     setAway(false)
+    setFresh(0)
   }, [ref])
   const revealAt = useCallback((row: HTMLElement, inset: number) => {
     const box = ref.current
     if (!box) return
     box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - inset
-    setAway(!isNearBottom(box, 80))
-  }, [ref])
-  return { away, jump, revealAt }
+    mark(box)
+  }, [ref, mark])
+  const settle = useCallback((rows: readonly ChatTailRow[]): boolean => {
+    const before = seen.current
+    if (before.scope !== scope) {
+      pinned.current = true
+      setFresh(0)
+    }
+    const known = before.scope === scope ? new Set(before.ids) : new Set<string>()
+    const ids = rows.map((row) => row.id)
+    seen.current = { scope, ids }
+    // The same rows again (a refetch, a re-render) move nothing: a restored position stays.
+    if (before.scope === scope && ids.length === before.ids.length && ids.every((id, index) => id === before.ids[index])) return false
+    // Only rows after the newest one already shown arrived; an older page loads above it.
+    let last = -1
+    rows.forEach((row, index) => { if (known.has(row.id)) last = index })
+    const arrived = known.size === 0 ? [] : rows.slice(last + 1).filter((row) => !known.has(row.id))
+    if (arrived.some((row) => row.mine)) pinned.current = true
+    if (pinned.current) {
+      setFresh(0)
+      return true
+    }
+    if (arrived.length > 0) setFresh((count) => count + arrived.length)
+    return false
+  }, [scope])
+  /** Whether the reader was at the tail when last measured. */
+  const atTail = useCallback(() => pinned.current, [])
+  return { away, fresh, jump, revealAt, settle, atTail }
 }

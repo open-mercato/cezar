@@ -294,9 +294,14 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
     }
   }, [decisionId, fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, messages])
 
+  // Follow the tail only from the tail: a reader scrolled up stays put and the control counts what arrived.
+  const scroll = useChatAway(box, workspace.id)
+  const tail = useMemo(() => stream.map((message) => ({ id: message.id, mine: message.kind === 'user' })), [stream])
+  const { settle, atTail } = scroll
   useLayoutEffect(() => {
     const node = box.current
     if (!node) return
+    settle(tail)
     if (target && navigationKey && jumped.current !== navigationKey) {
       const card = target === 'needs-you' && !linkedProposal
         ? node.querySelector('[data-slot="manager-ask"][data-resolved="false"], [data-slot="manager-action"][data-status="pending"]')
@@ -307,11 +312,11 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
         return
       }
     }
-    node.scrollTop = node.scrollHeight
-  }, [linkedProposal, navigationKey, messages.length, open?.id, target])
+    // The reply line changing height keeps a pinned reader at the tail too.
+    if (atTail()) node.scrollTop = node.scrollHeight
+  }, [linkedProposal, navigationKey, tail, settle, atTail, open?.id, target])
 
   // The task page's "your messages" control (item-131d7d): your messages and the questions asked you.
-  const scroll = useChatAway(box)
   const navItems = useMemo(() => chatNavItems(stream), [stream])
   const nav = useChatMyMessages({ items: navItems, scrollRef: box, away: scroll.away, revealAt: scroll.revealAt })
 
@@ -341,7 +346,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
         </div>
       </section>
       <ChatJumpStrip slot="wc-floating">
-        {scroll.away ? <ChatJumpControl nav={nav} onLatest={scroll.jump} latestSlot="wc-scroll-bottom" /> : null}
+        {scroll.away ? <ChatJumpControl nav={nav} onLatest={scroll.jump} latestSlot="wc-scroll-bottom" fresh={scroll.fresh} /> : null}
       </ChatJumpStrip>
       <div className="mx-auto w-full min-w-0 max-w-[860px] overflow-x-hidden px-4 pt-2 pb-4 md:px-6" data-slot="wc-reply">
         {open && !held ? (
