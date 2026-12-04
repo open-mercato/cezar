@@ -266,7 +266,7 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
           <PublishAsk
             decision={decision}
             ownerId={ownerId}
-            card={{ id: decision.id, questions: ask.questions, preview: known.preview }}
+            card={{ id: decision.id, questions: ask.questions, preview: known.preview, ...(ask.prEnded ? { prEnded: ask.prEnded } : {}) }}
             task={known.task}
             taskCard={known.source?.kind === 'task' ? known.source.card : undefined}
             draftMessageId={known.source?.kind === 'manager' ? known.source.messageId : undefined}
@@ -283,7 +283,7 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
             {safe.length === 0 ? <p data-slot="goal-blind-question" className="mb-1.5 text-body"><ManagerReferenceText text={ask.questions.map((question) => question.question).join(' ')} /></p> : null}
             {safe.length > 0 ? (
               <AskForm
-                ask={{ id: decision.id, questions: safe }}
+                ask={{ id: decision.id, questions: safe, ...(ask.prEnded ? { prEnded: ask.prEnded } : {}) }}
                 ownerId={ownerId}
                 delivery={deliver((text) => answerDecision(decision, text))}
                 asker="Your decision"
@@ -324,7 +324,14 @@ function SkipAsk({ decision, onSkip }: { decision: Assistant; onSkip: (question:
 }
 
 type TaskRef = { projectId: string; runId: string }
-type ShownCard = { id?: string | undefined; key?: string; cardId?: string | undefined; questions: NonNullable<Assistant['ask']>['questions']; preview?: QuestionPreview | undefined }
+type ShownCard = {
+  id?: string | undefined
+  key?: string
+  cardId?: string | undefined
+  questions: NonNullable<Assistant['ask']>['questions']
+  preview?: QuestionPreview | undefined
+  prEnded?: NonNullable<Assistant['ask']>['prEnded']
+}
 
 /**
  * EVERY publishing card in the reply box: the decision's own drafts, drafts cezar already holds from
@@ -360,6 +367,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   const via = newer ?? taskCard
   const shown: ShownCard = newer ?? card
   const preview = shown.preview
+  const prEnded = via?.prEnded ?? shown.prEnded ?? decision.ask?.prEnded
   const [pending, setPending] = useState(false)
   const send = async (text: string) => {
     const publishingReview = scope && normalizeReviewPreview(preview)?.kind === 'review' && reviewPublishChoice(text)
@@ -400,7 +408,12 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   return (
     <ManagerAskText ask={shown}>
       <AskForm
-        ask={{ id: via ? via.cardId ?? via.key : shown.id ?? decision.id, questions: shown.questions, ...(preview ? { preview } : {}) }}
+        ask={{
+          id: via ? via.cardId ?? via.key : shown.id ?? decision.id,
+          questions: shown.questions,
+          ...(preview ? { preview } : {}),
+          ...(prEnded ? { prEnded } : {}),
+        }}
         ownerId={ownerId}
         delivery={{ mode: 'live', isPending: pending, send }}
         asker="Your decision"

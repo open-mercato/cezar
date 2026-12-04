@@ -4,7 +4,7 @@ import { GitMergeIcon, GitPullRequestClosedIcon } from 'lucide-react'
 import { StaticChip } from '@/components/chip'
 import { Button } from '@/components/ui/button'
 
-import { DONT_POST_ANSWER } from './ask-card'
+import { DONT_POST_ANSWER } from './dont-post-answer'
 
 /** The answer Discard sends: the card's existing no-post choice, so no forge write and no agent turn. */
 export function prEndedDiscardAnswer(questions: ReadonlyArray<{ header: string }>): string {

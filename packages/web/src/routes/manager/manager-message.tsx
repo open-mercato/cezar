@@ -137,7 +137,12 @@ function ManagerQuestions({
   const [localAnswer, setLocalAnswer] = useState<string | undefined>()
   const effectiveAnswer = answer ?? localAnswer
   const effectiveAnswerOnCard = answerOnCard || localAnswer !== undefined
-  const card = useMemo(() => ({ id: messageId, questions: ask.questions, ...(ask.preview ? { preview: ask.preview } : {}) }), [messageId, ask])
+  const card = useMemo(() => ({
+    id: messageId,
+    questions: ask.questions,
+    ...(ask.preview ? { preview: ask.preview } : {}),
+    ...(ask.prEnded ? { prEnded: ask.prEnded } : {}),
+  }), [messageId, ask])
   const answered = useRef<HTMLDivElement>(null)
   // Answered from this card: its chips unmount, so focus lands on what replaced them.
   const sentHere = useRef(false)

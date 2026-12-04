@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, Loader2Icon } from 'lucide-react'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
+import { githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
 import { updateTaskReviewReceipt } from '@/api/client'
 import { markAnswering, questionKeys, scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { queryKeys, useGithubPrMergeState } from '@/api/queries'
@@ -47,8 +47,10 @@ import {
 } from './ask-selections'
 import type { ThreadAsk } from './thread-state'
 import type { UiAskQuestion } from '@open-mercato/cezar-api-client'
+import { AskPrEnded } from './ask-pr-ended'
+import { DONT_POST_ANSWER } from './dont-post-answer'
 
-export { ASK_MORE_INFO_ANSWER }
+export { ASK_MORE_INFO_ANSWER, DONT_POST_ANSWER }
 
 const EMPTY_ANSWER: AskQuestionAnswer = { labels: [] }
 
@@ -257,7 +259,7 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
 const onlyMoreInfo = (answers: readonly AskQuestionAnswer[]) => answers.every((answer) => answer.moreInfo === true)
 
 type AskFormProps = {
-  ask: Pick<ThreadAsk, 'id' | 'questions'> & { preview?: QuestionPreview | undefined }
+  ask: Pick<ThreadAsk, 'id' | 'questions'> & { preview?: QuestionPreview | undefined; prEnded?: QuestionPrEnded | undefined }
   /** Keys the held picks, so they outlive a virtualized row. */
   ownerId: string
   delivery: Pick<AskAnswerDelivery, 'mode' | 'blockedBy' | 'reason' | 'isPending' | 'error' | 'send'>
@@ -656,6 +658,12 @@ function AskFormBody({
           ) : null}
         </div>
       ) : null}
+      <AskPrEnded
+        prEnded={ask.prEnded}
+        questions={questions}
+        disabled={delivery.isPending || blocked || posting || Boolean(older)}
+        onDecline={(answer) => submitPublication(answer)}
+      />
       {ask.preview && (publish || !phone) ? reviseLine : null}
       {ask.preview && !publish && !phone ? previewBlock : null}
       <div className="flex flex-col gap-4">
@@ -924,9 +932,6 @@ function AskQuestionBlock({
     </div>
   )
 }
-
-/** Keep this answer for older posting tasks, independent of the visible discard label. */
-export const DONT_POST_ANSWER = 'Don’t post. Publish nothing; keep the drafts local.'
 
 const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }> = [
   { value: 'comment', label: 'Comment' },

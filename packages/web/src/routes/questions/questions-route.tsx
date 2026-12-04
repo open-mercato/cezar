@@ -518,7 +518,12 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
   const queryClient = useQueryClient()
   const [isPending, setPending] = useState(false)
   const [error, setError] = useState<string>()
-  const card = useMemo(() => ({ id: item.key, questions: item.questions, ...(item.preview ? { preview: item.preview } : {}) }), [item.key, item.questions, item.preview])
+  const card = useMemo(() => ({
+    id: item.key,
+    questions: item.questions,
+    ...(item.preview ? { preview: item.preview } : {}),
+    ...(item.prEnded ? { prEnded: item.prEnded } : {}),
+  }), [item.key, item.questions, item.preview, item.prEnded])
   const key = parseQuestionKey(item.key)
   const root = useRef<HTMLDivElement>(null)
   // Focus was inside when the chips or the Undo it sat on unmounted: hand it to what replaced them.

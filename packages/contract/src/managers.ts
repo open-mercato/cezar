@@ -648,7 +648,7 @@ export const managerAskSchema = z.object({
   /** Read-time only, never stored: the reviewed PR was confirmed merged or closed (#2616). */
   prEnded: questionPrEndedSchema.optional(),
 });
-export type ManagerAsk =z.infer<typeof managerAskSchema>;
+export type ManagerAsk = z.infer<typeof managerAskSchema>;
 
 /** A file the user sent, served by `GET …/attachments/:file`. */
 export const managerAttachmentSchema = z.object({

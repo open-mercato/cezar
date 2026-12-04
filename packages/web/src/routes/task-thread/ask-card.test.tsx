@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api/client'
 import { questionKeys, resetDismissals } from '@/api/questions'
 import { deriveAttention } from '@/lib/attention'
-import { AskCard, AskForm, latestOpenAskCard, revealAskCard } from './ask-card'
+import { AskCard, AskForm, DONT_POST_ANSWER, latestOpenAskCard, revealAskCard } from './ask-card'
 import { readAskSelections, resetAskSelections } from './ask-selections'
 import { isRereviewingAskId, resetPublishRevise, rereviewRequest, staleReviewHeadLine } from './publish-revise'
 import type { ThreadAsk } from './thread-state'
@@ -953,6 +953,23 @@ describe('Re-review on an unanswered review publish card', () => {
     expect(screen.getByRole('button', { name: 'Discard review (post nothing)' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Revise item 1' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Redo review on the new head' })).toBeNull()
+  })
+
+  it('shows one ended-PR chip and its Discard sends the no-post answer', () => {
+    const send = vi.fn().mockResolvedValue(undefined)
+    render(wrap(
+      <AskForm
+        ask={{ ...reviewAsk, prEnded: { state: 'merged' } }}
+        ownerId="r1"
+        delivery={{ mode: 'live', isPending: false, send }}
+        asker="The agent is asking"
+      />,
+    ))
+    const chip = document.querySelector('[data-slot="ask-pr-ended"]')
+    expect(chip?.textContent).toContain('PR merged')
+    expect(document.querySelectorAll('[data-slot="ask-pr-ended"]')).toHaveLength(1)
+    fireEvent.click(document.querySelector('[data-slot="ask-pr-ended-discard"]')!)
+    expect(send).toHaveBeenCalledWith(`Library: ${DONT_POST_ANSWER}`)
   })
 })
 

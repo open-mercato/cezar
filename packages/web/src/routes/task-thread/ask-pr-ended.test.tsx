@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { DONT_POST_ANSWER } from './ask-card'
+import { DONT_POST_ANSWER } from './dont-post-answer'
 import { AskPrEnded } from './ask-pr-ended'
 
 const questions = [{ header: 'Review' }]
