@@ -731,6 +731,7 @@ function WorkspaceView({
         case 'browser':
           return (
             <BrowserView
+              runId={run.id}
               state={column.browser ?? emptyBrowserState()}
               onChange={(browser) => setColumnBrowser(index, browser)}
               onPickElement={addDraft}

@@ -3,7 +3,7 @@ import { connect, type AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { allowFramingBy, DesignProxies, injectPicker, parseDesignTarget } from './design-proxy.ts';
+import { allowFramingBy, DesignProxies, injectPicker, mirroredPorts, parseDesignTarget } from './design-proxy.ts';
 import { PICKER_PATH, pickerScript } from './picker-script.ts';
 
 /**
@@ -206,6 +206,17 @@ describe('the Design Mode proxy', () => {
     proxies.closeAll();
     expect(proxies.size).toBe(0);
     await expect(get(`${first}/`)).rejects.toThrow();
+  });
+
+  // The idle process stop asks this so it never stops a server Design Mode is showing (PR #2657).
+  it('reports the mirrored port while it was used recently, and forgets it once closed', async () => {
+    const port = (upstream.address() as AddressInfo).port;
+    expect(mirroredPorts().has(port)).toBe(false);
+    await get(`${await open()}/`);
+    expect(mirroredPorts().has(port)).toBe(true);
+    expect(mirroredPorts(60_000, Date.now() + 120_000).has(port)).toBe(false);
+    proxies.closeAll();
+    expect(mirroredPorts().has(port)).toBe(false);
   });
 
   it('evicts the least recently used listener at the cap', async () => {
