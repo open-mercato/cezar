@@ -461,7 +461,7 @@ export function buildWorkspaceRoutines(params: {
   /** Now only needs the outcome of the latest check for an enabled routine. */
   latestEnabledOnly?: boolean;
   /** Derive scoped summaries from the ordered runs before the visible history cap. */
-  onRuns?: (routine: Routine, runs: readonly RoutineRun[]) => void;
+  onRuns?: (routine: Routine, runs: readonly RoutineRun[], reportManagerId?: string) => void;
 }): Routine[] {
   const { manager, goals, messages, projects, filterGoalId, latestEnabledOnly, onRuns } = params;
   const nowMs = (params.now ?? new Date()).getTime();
@@ -663,7 +663,7 @@ export function buildWorkspaceRoutines(params: {
         week: weekWithResults(allRuns, nowMs, results),
       };
       routines.push(routine);
-      onRuns?.(routine, allRuns);
+      onRuns?.(routine, allRuns, def.report?.managerId);
     }
   }
 

@@ -10,12 +10,17 @@ const workspaceId = 'paper-studio'
 const projectId = 'paper'
 const managerPath = `/workspace/managers/${workspaceId}`
 const workspacePath = `/ws/${workspaceId}`
-const at = new Date().toISOString()
+const at = '2026-12-03T11:30:00.000Z'
+const landingAt = '2026-12-03T10:45:00.000Z'
+const routineAt = '2026-12-03T09:00:00.000Z'
+const freshAt = '2026-12-03T11:15:00.000Z'
+const prUrl = 'https://github.com/example/paper/pull/42'
 const workspace = {
   id: workspaceId, name: 'Paper Studio', avatar: 0, instructions: '', projects: [projectId],
   connectedProjectIds: [projectId], cronMinutes: 0, jobs: [], createdAt: at, updatedAt: at,
   status: 'idle', unread: 2, important: 0, pendingQuestions: 0, pendingActions: 0, costUsd: 0, followedTasks: [],
 }
+const other = { ...workspace, id: 'back-room', name: 'Back room', unread: 0 }
 const goal = (id, title) => ({
   id, managerId: workspaceId, title, kind: 'once', status: 'active', createdAt: at, updatedAt: at,
   activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0, taskCount: 0,
@@ -48,10 +53,36 @@ const reads = new Map([
   ['/workspace/config', { resources: {}, branding: { name: 'Cockpit', logoUrl: null } }],
   ['/workspace/ui-state', { view: 'new' }],
   ['/workspace/attention', attention],
-  ['/workspace/managers', { managers: [workspace] }],
-  [`${managerPath}/routines`, { routines: [], enabledCount: 0, needsAttention: 0 }],
+  ['/workspace/managers', { managers: [workspace, other] }],
+  [managerPath, workspace],
+  ['/workspace/managers/back-room', other],
+  ['/workspace/managers/back-room/goals', { goals: [] }],
+  [`${managerPath}/routines`, { routines: [{
+    id: 'job:nightly', managerId: workspaceId, name: 'Nightly check', goalId: null, enabled: true, pausedWithGoal: false,
+    source: { kind: 'manager-job', managerId: workspaceId, jobId: 'nightly' },
+    trigger: { kind: 'interval', everyMinutes: 1440, label: 'Every day' },
+    target: { kind: 'ask-manager', prompt: 'Check the trays' }, reportMode: 'every', runs: [],
+    week: { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 },
+  }] }],
   [`${managerPath}/messages`, { messages: [], hasMore: false }],
 ])
+
+const routine = (runId, summary, outcome, time) => ({
+  kind: 'routine', routineId: 'job:nightly', runId, goalId: paper.id, goalTitle: paper.title,
+  name: 'Nightly check', summary, outcome, at: time,
+  destination: { kind: 'message', label: 'Posted in Paper samples', managerId: workspaceId, goalId: paper.id, messageId: runId },
+})
+const landing = {
+  kind: 'task', projectId, runId: 'rolled-out', title: 'Paper feed fix', taskState: 'landed', at: landingAt,
+  goalId: paper.id, goalTitle: paper.title, prNumber: 42, prUrl,
+}
+const history = [
+  landing,
+  routine('passed', 'All trays passed', 'done', routineAt),
+  { ...routine('failed', 'Test tray jammed', 'failed', '2026-12-03T08:00:00.000Z'), goalTitle: undefined, goalId: null, destination: { kind: 'none', label: 'Nothing posted' } },
+  { ...landing, runId: 'old', title: 'Yesterday only', at: '2026-12-02T10:00:00.000Z' },
+]
+const fresh = routine('fresh', 'Alignment verified', 'done', freshAt)
 
 const cases = [
   { width: 1440, height: 900, phone: false },
@@ -60,9 +91,11 @@ const cases = [
 const browser = await chromium.launch({ headless: true })
 try {
   for (const { width, height, phone } of cases) {
-    const context = await browser.newContext({ viewport: { width, height }, hasTouch: phone, isMobile: phone, serviceWorkers: 'block' })
+    const context = await browser.newContext({ viewport: { width, height }, hasTouch: phone, isMobile: phone, serviceWorkers: 'block', timezoneId: 'UTC' })
     try {
       const writes = []
+      const readCutoffs = []
+      let includeFresh = false
       const goals = [paper, finished]
       await context.addInitScript(() => localStorage.setItem('cez-view', 'new'))
       await context.routeWebSocket('**/*', (socket) => socket.close())
@@ -73,6 +106,18 @@ try {
         if (!url.pathname.startsWith('/api/')) return route.continue()
         const path = url.pathname.slice('/api/v1'.length)
         if (request.method() === 'GET') {
+          if (path.endsWith('/brief-runs')) {
+            const since = url.searchParams.get('since')
+            assert(Number.isFinite(Date.parse(since)))
+            const isCurrent = path === `${managerPath}/brief-runs`
+            readCutoffs.push({ isCurrent, since })
+            const available = !isCurrent ? [] : includeFresh ? [fresh, ...history] : history
+            const changes = available.filter((change) => Date.parse(change.at) > Date.parse(since))
+            return route.fulfill({ json: {
+              changes, candidates: [], enabledRoutineCount: 1, failedRoutines: [], failedRoutineCount: 0, goalDecisions: [], goalDecisionCount: 0,
+              changeCounts: { landed: changes.filter((change) => change.kind === 'task').length, routine: changes.filter((change) => change.kind === 'routine').length, done: 0, failed: 0, in_progress: 0, waiting_on_you: 0 },
+            } })
+          }
           const json = path === `${managerPath}/goals` ? { goals } : reads.get(path)
           return route.fulfill(json ? { json } : { status: 404, json: { error: 'Unimplemented fixture read' } })
         }
@@ -96,7 +141,67 @@ try {
       })
       const page = await context.newPage()
       page.setDefaultTimeout(10_000)
+      await page.clock.setFixedTime(new Date(at))
       await page.goto(origin + workspacePath)
+      assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight]), [width, height])
+      const line = page.locator('[data-slot="ws-changed"]')
+      const sheet = page.getByRole('dialog', { name: 'What changed' })
+      const summary = line.getByRole('button', { name: 'One change landed, routines reported 2 times', exact: true })
+      const seen = () => page.evaluate((id) => localStorage.getItem(`cez-new-view-seen:${id}`), workspaceId)
+      if (phone) {
+        await page.getByRole('heading', { name: 'Active and recent goals' }).waitFor()
+        await page.getByRole('link', { name: 'Questions 1', exact: true }).waitFor()
+        await page.locator('[data-slot="new-view-phone-say"]').waitFor()
+      }
+      await summary.click()
+      await sheet.waitFor()
+      const rows = sheet.getByRole('listitem')
+      assert.equal(await rows.count(), 3)
+      assert.equal(await rows.nth(0).getByRole('link', { name: /Paper feed fix/ }).getAttribute('href'), `${workspacePath}/goals/${paper.id}/tasks/${projectId}/rolled-out`)
+      assert.equal(await sheet.getByRole('link', { name: 'Open pull request #42' }).getAttribute('href'), prUrl)
+      assert.equal(await rows.nth(1).getByRole('link', { name: /All trays passed/ }).getAttribute('href'), `${workspacePath}/goals/${paper.id}#message-passed`)
+      assert.equal(await rows.nth(2).getByRole('link', { name: /Test tray jammed/ }).getAttribute('href'), `${workspacePath}/routines?routine=job%3Anightly`)
+      assert.equal(await sheet.getByText('Yesterday only').count(), 0)
+      await sheet.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
+      const bounds = await sheet.boundingBox()
+      assert(bounds && bounds.x >= -1 && bounds.y >= -1 && bounds.x + bounds.width <= width + 1 && bounds.y + bounds.height <= height + 1, JSON.stringify(bounds))
+      if (process.env.CEZ_ARTIFACTS_DIR) await page.screenshot({ path: join(process.env.CEZ_ARTIFACTS_DIR, `workspace-brief-activity-${width}x${height}.png`), animations: 'disabled' })
+      await rows.nth(2).getByRole('link', { name: /Test tray jammed/ }).click()
+      await page.getByRole('dialog', { name: 'Nightly check' }).waitFor()
+      await page.goBack()
+      await summary.click()
+      await sheet.getByRole('button', { name: 'Close', exact: true }).click()
+      await sheet.waitFor({ state: 'hidden' })
+      assert.equal(await seen(), null)
+      await summary.click()
+      await sheet.getByRole('button', { name: 'Mark as seen', exact: true }).click()
+      await sheet.getByText('Nothing new.', { exact: true }).waitFor()
+      assert.equal(await seen(), landingAt)
+      await sheet.getByRole('button', { name: 'Close', exact: true }).click()
+      await sheet.waitFor({ state: 'hidden' })
+      await page.reload()
+      await line.getByText('Nothing new.', { exact: true }).waitFor()
+      if (phone) {
+        await page.getByRole('button', { name: 'Workspace menu' }).click()
+        await page.getByRole('menuitem', { name: other.name, exact: true }).click()
+      } else {
+        await page.getByRole('link', { name: other.name, exact: true }).click()
+      }
+      await line.getByText('Today', { exact: true }).waitFor()
+      await line.getByText('Nothing new.', { exact: true }).waitFor()
+      assert(readCutoffs.some((read) => !read.isCurrent && read.since === '2026-12-03T00:00:00.000Z'))
+      includeFresh = true
+      await page.goto(origin + workspacePath)
+      await line.getByRole('button', { name: 'Routines reported once' }).click()
+      await sheet.getByRole('link', { name: /Alignment verified/ }).waitFor()
+      assert.equal(await sheet.getByRole('listitem').count(), 1)
+      assert.equal(await seen(), landingAt)
+      await sheet.getByRole('button', { name: 'Close', exact: true }).click()
+      await line.getByRole('button', { name: 'Mark as seen' }).click()
+      await line.getByText('Nothing new.', { exact: true }).waitFor()
+      assert.equal(await seen(), freshAt)
+      assert.equal(writes.length, 0)
+
       if (phone) await page.getByRole('button', { name: 'Say something' }).click()
       const brief = page.locator('[data-slot="workspace-brief"]')
       const composer = brief.locator('[data-slot="ws-say"]')
@@ -109,7 +214,6 @@ try {
       } else {
         await waiting.waitFor()
         assert.equal(await waiting.getAttribute('href'), `${workspacePath}/goals/paper-samples`)
-        assert.equal((await brief.textContent()).trim(), '1 question waiting · open')
         await page.getByRole('link', { name: /^Chat/ }).waitFor()
         await page.getByRole('link', { name: 'Settings for Paper Studio' }).waitFor()
       }
@@ -136,8 +240,6 @@ try {
       } else {
         assert(Math.abs((dimensions.top + dimensions.bottom) / 2 - dimensions.bodyMidY) < 30)
         assert(dimensions.width >= 560)
-        await page.getByRole('link', { name: /^Done/ }).waitFor()
-        await page.getByRole('link', { name: /^Routines/ }).waitFor()
       }
 
       if (process.env.CEZ_ARTIFACTS_DIR) await page.screenshot({ path: join(process.env.CEZ_ARTIFACTS_DIR, `workspace-brief-${width}x${height}.png`) })
@@ -168,7 +270,7 @@ try {
       assert.equal(await receipt.getByRole('link', { name: 'Open' }).getAttribute('href'), `${workspacePath}/goals/new-trays`)
       assert.equal(writes.filter(({ path }) => path === `${managerPath}/goals`).length, 1)
       assert.equal(writes.filter(({ path }) => path === `${managerPath}/goals/new-trays/messages`).length, 1)
-      console.log(`${width}x${height}: composer ${dimensions.width}×${dimensions.height}; ${phone ? 'focused in a sheet' : 'centered with waiting card'}; Undo, Change, goal routing and new goal passed`)
+      console.log(`${width}x${height}: landed and routine links, close without marking, mark/reload, workspace isolation, fresh activity and Say (Undo, Change, existing and new goal) passed`)
     } finally {
       await context.close()
     }

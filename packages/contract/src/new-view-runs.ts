@@ -48,6 +48,7 @@ const briefTaskChangeSchema = z.object({
   title: z.string(),
   at: z.string(),
   prNumber: z.number().optional(),
+  prUrl: z.url({ protocol: /^https?$/ }).optional(),
   taskState: z.enum(['landed', 'done', 'waiting_on_you', 'failed', 'in_progress']),
 });
 const briefRoutineChangeSchema = z.object({
@@ -55,6 +56,7 @@ const briefRoutineChangeSchema = z.object({
   routineId: id,
   runId: z.string(),
   goalId: id.nullable(),
+  goalTitle: z.string().optional(),
   name: z.string(),
   at: z.string(),
   outcome: z.enum(['done', 'failed', 'cancelled']),
@@ -75,6 +77,7 @@ const briefGoalDecisionSchema = z.object({
   at: z.string(),
 });
 export type BriefGoalDecision = z.infer<typeof briefGoalDecisionSchema>;
+export type BriefTaskChange = z.infer<typeof briefTaskChangeSchema>;
 export type BriefRoutineChange = z.infer<typeof briefRoutineChangeSchema>;
 export type BriefFailedRoutine = z.infer<typeof briefFailedRoutineSchema>;
 export const briefHintRunSchema = z.object({
