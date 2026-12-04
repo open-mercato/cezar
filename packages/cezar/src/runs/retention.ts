@@ -680,31 +680,79 @@ export function selectManualReclaim(
   return null;
 }
 
-/** What the configured retention (count + age) would reclaim now — a dry run of
- *  `enforceWorktreeRetention`, before the in-use and unpreserved-work checks. */
-export async function configuredReclaimCandidates(
+/**
+ * The dry run of "Reclaim now" (`enforceWorktreeRetention` with `graceMs: 0`): the same passes in
+ * the same order — landed, count, age, archived — each previewed through the removal verdict, so
+ * it lists the ids the real pass would return. A removal a lifecycle hook gates is left out, as the
+ * real pass leaves it out of its result; the coordinator only queues it and stamps the run later,
+ * so that tree still counts toward `keep` in the count pass. Writes nothing (no kept flags or notes).
+ */
+export async function previewConfiguredReclaim(
   repoRoot: string,
   store: RetentionStore,
   isLive: (runId: string) => boolean,
-  now = Date.now(),
+  opts: Pick<ReclaimOptions, 'holders' | 'verdict' | 'nowMs' | 'lifecycle'> & { landing?: typeof worktreeLanding } = {},
 ): Promise<string[]> {
-  const runs = store.listRuns();
   const keep = await resolveWorktreeRetention(repoRoot).catch(() => DEFAULT_WORKTREE_RETENTION);
+  if (!Number.isFinite(keep) || keep <= 0) return []; // never-reclaim: the real pass removes nothing
+  const gone = new Set<string>();
+  const take = async (ids: readonly string[]) => {
+    const left = ids.filter((id) => !gone.has(id));
+    const removable = await previewRemovable(repoRoot, store, left, { ...opts, graceMs: 0 });
+    for (const id of await withoutGated(removable, opts.lifecycle)) gone.add(id);
+  };
+  const runs = store.listRuns();
+  const byId = new Map(runs.map((run) => [run.id, run]));
+  // Landed: pushed or merged work (as `reclaimLandedWorktrees`, minus its kept flags).
+  const landing = opts.landing ?? worktreeLanding;
+  const landed: string[] = [];
+  for (const run of runs.filter((r) => landedCandidate(r, isLive) && existsSync(r.worktreePath!))) {
+    const parent = run.dispatch?.parentRunId ? byId.get(run.dispatch.parentRunId) : undefined;
+    const ended = FINISHED.has(run.status);
+    const into = ended ? [parent?.branch, run.baseBranch] : [parent?.branch ?? run.baseBranch];
+    if ((await landing(repoRoot, run, into, { remotes: ended }).catch(() => ({ safe: false }))).safe) landed.push(run.id);
+  }
+  await take(landed);
+  // Count: a tree the landed pass removed (not merely handed to a hook) no longer counts toward `keep`.
+  const afterLanded = runs.filter((run) => !gone.has(run.id));
+  const over = afterLanded.filter(isReclaimable).length > keep;
+  const inUse = over ? await worktreesInUse(afterLanded.filter(isReclaimable), opts.holders) : new Map<string, string>();
+  await take(selectReclaimableWorktrees(afterLanded, keep, new Set(inUse.keys())));
   const days = await resolveWorktreeIdleDays(repoRoot).catch(() => 0);
-  const byCount = selectReclaimableWorktrees(runs, keep);
-  const byAge = selectIdleWorktrees(runs.filter((run) => !isLive(run.id)), days, now, storeActivity(store));
-  return [...new Set([...byCount, ...byAge])];
+  const idle = runs.filter((run) => !gone.has(run.id) && isIdleReclaimable(run) && !isLive(run.id));
+  await take(selectIdleWorktrees(idle, days, (opts.nowMs ?? Date.now)(), storeActivity(store)));
+  await take(runs.filter((run) => run.archived && isIdleReclaimable(run) && !isLive(run.id)).map((run) => run.id));
+  return [...gone];
+}
+
+/** The real pass hands a gated removal to the lifecycle coordinator and does not report it. */
+async function withoutGated(ids: readonly string[], lifecycle: ReclaimOptions['lifecycle']): Promise<string[]> {
+  if (!lifecycle) return [...ids];
+  const out: string[] = [];
+  for (const id of ids) if (!await lifecycle.requiresGate(id).catch(() => true)) out.push(id);
+  return out;
 }
 
 /**
- * The dry run of a reclaim: of `candidates`, the ids the real pass would remove now — the same
- * removal verdict (grace unless `explicit`, in use, user work, unpushed commits) and never-reclaim.
+ * The dry run of a reclaim: of `candidates`, the ids the real pass would return now — the same
+ * removal verdict (grace unless `explicit`, in use, user work, unpushed commits), never-reclaim,
+ * resume claims, reclaims in flight and lifecycle gates.
  */
 export async function previewReclaim(
   repoRoot: string,
   store: RetentionStore,
   candidates: readonly string[],
-  opts: Pick<ReclaimOptions, 'explicit' | 'holders' | 'verdict' | 'graceMs' | 'nowMs'> = {},
+  opts: Pick<ReclaimOptions, 'explicit' | 'holders' | 'verdict' | 'graceMs' | 'nowMs' | 'lifecycle'> = {},
+): Promise<string[]> {
+  return withoutGated(await previewRemovable(repoRoot, store, candidates, opts), opts.lifecycle);
+}
+
+/** Of `candidates`, the trees `reclaimRunWorktrees` would remove (or hand to a lifecycle hook). */
+async function previewRemovable(
+  repoRoot: string,
+  store: RetentionStore,
+  candidates: readonly string[],
+  opts: Pick<ReclaimOptions, 'explicit' | 'holders' | 'verdict' | 'graceMs' | 'nowMs'>,
 ): Promise<string[]> {
   if (candidates.length === 0) return [];
   if (!opts.explicit && !await worktreeAutoReclaimEnabled(repoRoot)) return [];
@@ -715,13 +763,15 @@ export async function previewReclaim(
   const out: string[] = [];
   for (const id of candidates) {
     const run = runs.find((r) => r.id === id);
-    if (!run?.worktreePath) continue;
+    // As `reclaimRunWorktrees`: a tree a resume claimed or another pass is removing is skipped.
+    if (!run?.worktreePath || run.worktreeReclaimedAt || claimedForResume(id) || reclaimsInFlight.has(id)) continue;
     const parent = run.dispatch?.parentRunId ? runs.find((r) => r.id === run.dispatch!.parentRunId) : undefined;
     const verdict = await (opts.verdict ?? worktreeRemovalVerdict)(run.worktreePath, {
       repoRoot,
       branch: run.branch ?? branchFor(id),
       branchKept: true,
       into: [parent?.branch, run.baseBranch ?? 'HEAD'],
+      remotes: true, // the verdict's default too; spelled out as the real pass does
       lastActivityMs: Date.parse(activity(run)),
       graceMs,
       ...(opts.nowMs ? { nowMs: opts.nowMs() } : {}),

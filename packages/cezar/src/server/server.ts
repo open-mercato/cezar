@@ -342,7 +342,7 @@ import { diskHealth } from './disk-health.ts';
 import { DiskGuard, type DiskGuardStatus } from '../runs/disk-guard.ts';
 import { workspaceDiskGuardDeps } from '../runs/disk-guard-workspace.ts';
 import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, pruneOrphans, removeWorktree, worktreeDiff, worktreeDiffStat, worktreeSizeBytes } from '../git-worktree.ts';
-import { configuredReclaimCandidates, enforceWorktreeRetention, isIdleReclaimable, previewReclaim, reclaimSelectedWorktrees, selectManualReclaim, storeActivity, worktreesInUse } from '../runs/retention.ts';
+import { enforceWorktreeRetention, isIdleReclaimable, previewConfiguredReclaim, previewReclaim, reclaimSelectedWorktrees, selectManualReclaim, storeActivity, worktreesInUse } from '../runs/retention.ts';
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
 import { runTagsRoutes, taskTagError, taskTagsWorkspaceRoutes } from './task-tags.ts';
@@ -7551,9 +7551,11 @@ export function createAppParts(deps: ServerDeps) {
       // An empty body is "Reclaim now": the configured retention, count then age. Best-effort, 200 always.
       const targets = selectManualReclaim(store.listRuns(), body, isLive, storeActivity(store));
       if (body.dryRun) {
-        const candidates = targets ?? await configuredReclaimCandidates(repoRoot, store, isLive);
-        // The real pass's removal verdict (worktree-removal.ts); the preview must not list a kept tree.
-        return c.json({ reclaimed: await previewReclaim(repoRoot, store, candidates, { explicit: targets !== null }), dryRun: true });
+        // The ids the real pass below would return: same passes, verdict, zero grace and hook gates.
+        const reclaimed = targets === null
+          ? await previewConfiguredReclaim(repoRoot, store, isLive, { lifecycle: manager.lifecycle })
+          : await previewReclaim(repoRoot, store, targets, { explicit: true, lifecycle: manager.lifecycle });
+        return c.json({ reclaimed, dryRun: true });
       }
       // "Reclaim now" is the user's own ask: no grace period; never-reclaim and content checks hold.
       const reclaimed = targets === null

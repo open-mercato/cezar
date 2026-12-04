@@ -380,12 +380,14 @@ async function cloneDirsInto(
     for (const rel of landed) rmSync(join(worktree, rel, 'node_modules'), { recursive: true, force: true });
     for (const { temp } of staged) rmSync(temp, { recursive: true, force: true });
     // A failed pass leaves the tree as it found it, partial trees included (PR #2657 re-review nit).
-    // A copy that cannot go back stays set aside and is reported, never deleted here.
+    // A copy that cannot go back is not deleted here, but it sits in staging, which the next sweep
+    // clears (`sweepStaleDepsStaging`): say so rather than promise it is kept. It is regenerable.
     const stranded: string[] = [];
     for (const { dest, aside } of parked) { try { renameSync(aside, dest); } catch { stranded.push(aside); } }
     const failed = error instanceof Error && error.message === 'time budget exhausted' ? '' : join(current, 'node_modules');
-    if (stranded.length) process.stderr.write(`cezar: could not put back node_modules in ${worktree}; kept at ${stranded.join(', ')}\n`);
-    return { failed: stranded.length ? `${failed || 'clone'} (previous node_modules kept at ${stranded.join(', ')})` : failed };
+    const note = `previous node_modules could not be put back; reinstall to restore it (left in cezar's staging at ${stranded.join(', ')} until the next sweep deletes it)`;
+    if (stranded.length) process.stderr.write(`cezar: ${worktree}: ${note}\n`);
+    return { failed: stranded.length ? `${failed || 'clone'} (${note})` : failed };
   }
 }
 
