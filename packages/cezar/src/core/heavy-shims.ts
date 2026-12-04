@@ -11,7 +11,7 @@
  * heavy command inside a heavy one never waits on itself; a slot wait gives up and runs anyway.
  * `CEZ_HEAVY_SHIMS=0` leaves PATH alone.
  */
-import { spawn } from 'node:child_process';
+import { spawn } from './process-launch.ts';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -274,7 +274,8 @@ export async function runHeavyCommand(argv: string[], deps: HeavyCommandDeps = {
     let child: ReturnType<typeof spawn>;
     try {
       child = shell
-        ? spawn(command[0]!, { cwd: deps.cwd, env: childEnv, stdio: 'inherit', shell: true })
+        // An explicit shell: the process-launch boundary never forwards `shell: true`.
+        ? spawn(process.platform === 'win32' ? (process.env.ComSpec ?? 'cmd.exe') : '/bin/sh', process.platform === 'win32' ? ['/d', '/s', '/c', command[0]!] : ['-c', command[0]!], { cwd: deps.cwd, env: childEnv, stdio: 'inherit' })
         : spawn(command[0]!, command.slice(1), { cwd: deps.cwd, env: childEnv, stdio: 'inherit' });
     } catch (error) {
       release();

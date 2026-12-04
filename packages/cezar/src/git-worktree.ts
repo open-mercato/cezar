@@ -8,7 +8,7 @@ import { resolveTaskDiffBase } from './git-diff-base.ts';
 import { isSafeGitRef } from './git-refs.ts';
 import { resolveTaskRemotes, splitRemoteRef, type TaskRemotes } from './git-remotes.ts';
 import { excludeWorktreeFromSpotlight } from './spotlight-exclusion.ts';
-import { cloneWorktreeDeps, type DepsCloneOutcome } from './worktree-deps.ts';
+import { cloneWorktreeDeps, isStaleDepsStage, removeStaleDepsStage, type DepsCloneOutcome } from './worktree-deps.ts';
 import { worktreeInUse } from './worktree-in-use.ts';
 import { worktreeRemovalVerdict, type WorktreeKeepReason } from './worktree-removal.ts';
 
@@ -1013,7 +1013,10 @@ export async function pruneOrphans(
   } catch {
     return []; // no worktrees dir yet
   }
-  const orphans = entries.filter((entry) => entry.isDirectory() && !validIds.has(entry.name));
+  // Dot-prefixed entries are cezar's own, never a run id: a crashed `.cez-deps-*` clone stage goes
+  // quietly once its owner is gone, and nothing else there is ever reported as a removed task.
+  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
+  const orphans = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !validIds.has(entry.name));
   if (orphans.length === 0) return [];
   // Lazy: config.ts reaches the agent runners, which must not load with this module.
   const config = (opts.autoReclaim === undefined || opts.graceMs === undefined) ? await import('./config.ts') : undefined;

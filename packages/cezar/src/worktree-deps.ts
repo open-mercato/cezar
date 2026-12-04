@@ -16,7 +16,7 @@
 // `<cache>/.staging/` and is renamed into place only when complete; a killed process leaves its
 // staging there (never in a worktree), swept by `sweepStaleDepsStaging`. Best-effort: any miss or
 // failure leaves the worktree a plain checkout and the agent installs as before.
-import { execFile } from 'node:child_process';
+import { execFile } from './core/process-launch.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -114,6 +114,18 @@ function exists(path: string): boolean {
 
 function canonical(path: string): string {
   try { return realpathSync(path); } catch { return resolve(path); }
+}
+
+/** Is `name` a crashed `.cez-deps-<worktree>-<pid>-<hex>` clone stage (the #2657 layout, staged
+ *  beside the worktrees) whose owner is gone? `pruneOrphans` removes those quietly. */
+export function isStaleDepsStage(name: string, isAlive: (pid: number) => boolean = alive): boolean {
+  const match = /^\.cez-deps-.+-(\d+)-[0-9a-f]{8}$/.exec(name);
+  return !!match && !isAlive(Number(match[1]));
+}
+
+/** Remove such a stage. Never throws. */
+export function removeStaleDepsStage(path: string): void {
+  try { rmSync(path, { recursive: true, force: true }); } catch { /* retried on the next pass */ }
 }
 
 function alive(pid: number): boolean {

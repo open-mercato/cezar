@@ -25,6 +25,8 @@ Project settings → Worktrees → Reclaim now
 
 > **Good to know**: Reclaim keeps branches. Delete removes both the directory and its branch.
 
+> **Good to know**: A finished task (done, failed or cancelled), or a dispatched child whose work landed in its parent, loses its worktree as soon as it settles. This happens when nothing in it is uncommitted and its branch is pushed, merged or has no commits of its own. Gitignored files in the worktree go with it: build output, but also a local `.env` or notes. Only the branch is kept, and Continue recreates the worktree from it. A worktree with uncommitted changes or unpushed commits stays and the task says why.
+
 > **Good to know**: A worktree a running cezar uses is marked **Protected** with the reason — the desktop app's selected version (a `cezar link` of that worktree), a cezar server or other `node` process started from inside it. Retention skips it without counting it toward the limit, and Delete is refused. It becomes eligible again once nothing runs from it.
 
 > **Good to know**: A pinned task's worktree is never reclaimed automatically and does not count toward the limit. Unpin (or archive) the task to make it eligible again.
