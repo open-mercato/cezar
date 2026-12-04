@@ -14,7 +14,7 @@ import { taskState } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
 import { useQuestionCursor } from './goal/question-nav'
-import { doneGoalsPath, NEW_VIEW_MORE, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, routinesPath, workspaceChatPath, workspaceSettingsPath } from './paths'
+import { doneGoalsPath, NEW_VIEW_MORE, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, routinesPath, workspaceChatPath, workspaceIdOf, workspaceSettingsPath } from './paths'
 import { usePhoneTabs, type PhoneTabTapState } from './phone-back'
 import { emptyPhoneTabs, phoneGoalContext, phoneTabHref, phoneWorkspaceContext, type PhoneTabId } from './phone-navigation'
 import { usePhoneQuestions, type PhoneQuestion } from './phone-questions'
@@ -37,8 +37,10 @@ export function PhoneWorkspaceMenu() {
  * The ⋯ in every phone header (prototype B `menu()`): what the More tab held, Classic first, plus
  * the workspace's own pages while one is open.
  */
-function WorkspaceMenu({ active }: NonNullable<ContextType<typeof PhoneWorkspacesContext>>) {
+function WorkspaceMenu({ active: fallback }: NonNullable<ContextType<typeof PhoneWorkspacesContext>>) {
   const switchView = useSwitchView()
+  // Only a workspace's own pages offer its chat, routines and settings; the tab roots span them all.
+  const active = workspaceIdOf(useLocation().pathname) === fallback?.id ? fallback : undefined
   const phonePairing = useHealth().data?.capabilities.phonePairing === true
   const paired = (usePhones(phonePairing).data?.phones.length ?? 0) > 0
   return (
@@ -170,7 +172,7 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
           onClick={onSay}
           aria-label={SAY_SOMETHING_LABEL}
           data-slot="new-view-tab-say"
-          className="grid size-12 place-items-center rounded-2xl bg-primary text-primary-foreground shadow-[0_6px_18px] shadow-primary/25 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="grid size-12 place-items-center rounded-[16px] bg-primary text-primary-foreground shadow-[0_6px_18px] shadow-primary/25 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
           <PlusIcon className="size-[22px]" strokeWidth={2.2} aria-hidden="true" />
         </button>

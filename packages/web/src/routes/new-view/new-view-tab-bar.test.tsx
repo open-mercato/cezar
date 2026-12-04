@@ -192,6 +192,17 @@ describe('NewViewTabBar', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Switch to Classic view' }))
     expect(mocks.switchView).toHaveBeenCalledWith('classic')
   })
+
+  it('offers a workspace’s chat and routines in ⋯ only on that workspace’s pages', () => {
+    const open = () => fireEvent.pointerDown(within(document.querySelector('[data-slot="new-view-header"]')!).getByRole('button', { name: 'More' }), { button: 0, ctrlKey: false })
+    renderShell('/w/workspaces', createElement(NewViewPage, { title: 'Workspaces' }))
+    open()
+    expect(screen.queryByRole('menuitem', { name: 'Workspace chat' })).toBeNull()
+    cleanup()
+    renderShell('/ws/m1', createElement(NewViewPage, { title: 'cezar' }))
+    open()
+    expect(screen.getByRole('menuitem', { name: 'Workspace chat' }).getAttribute('href')).toBe('/ws/m1/chat')
+  })
   it('sets --phone-bar on the phone shell and keeps main from scrolling sideways', () => {
     renderShell('/ws/m1')
     const shell = document.querySelector<HTMLElement>('[data-slot="new-view-shell"]')!
