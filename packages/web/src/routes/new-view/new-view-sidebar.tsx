@@ -56,6 +56,7 @@ import { useWorkspaceGoals, type ShellGoal } from './goals-source'
 import { GoalAttentionDot } from './goal-attention-dot'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
+import { SaySomethingButton, useSayFlashClass } from './say-something-button'
 import { doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, subRowSize, workspaceNeedsCount } from './sidebar-density'
@@ -118,7 +119,10 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
         <BrandLockup name={branding?.name ?? 'cezar'} logoUrl={branding?.logoUrl ?? null} />
         <NewViewPill className="ml-auto" />
       </div>
-      <div className="px-2.5 pt-1 pb-2.5">
+      <div className="px-2.5 pt-0.5 pb-2">
+        <SaySomethingButton />
+      </div>
+      <div className="px-2.5 pb-1.5">
         <button
           type="button"
           onClick={() => openCommandPalette()}
@@ -179,6 +183,7 @@ function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavig
   const home = workspacePath(workspace.id)
   const preview = workspace.closed ? `Closed · ${workspace.closed.reason}` : managerRowPreview(workspace)
   const needsCount = workspaceNeedsCount(workspace)
+  const flash = useSayFlashClass(workspace.id, undefined, current)
   return (
     <div data-slot="new-view-workspace" data-current={current || undefined} data-closed={workspace.closed ? 'true' : undefined} data-dense={dense || undefined}>
       <div {...menu.press} className={cn('group/row relative', menu.press.className)}>
@@ -193,6 +198,7 @@ function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavig
           'gap-2.5 rounded-[9px] px-2',
           dense ? 'min-h-[30px] py-1' : 'min-h-[38px] py-[7px]',
           current && 'bg-muted',
+          flash,
         )}
       >
         <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={Boolean(workspace.closed) || isInactive(workspace)} className="size-[22px]" sizes="22px" />
@@ -239,6 +245,7 @@ function WorkspaceGoalsNav({ workspace, pathname, onNavigate }: { workspace: Man
 export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: { goal: ShellGoal; workspaceId: string; to: string; current: boolean; dense: boolean; onNavigate?: (() => void) | undefined }) {
   const menu = useRowMenu()
   const navigate = useNavigate()
+  const flash = useSayFlashClass(workspaceId, goal.id)
   return (
     <div {...menu.press} className={cn('group/row relative', menu.press.className)}>
       <IconTooltip label={goal.attentionReason ?? `${goal.title} · ${goal.kind === 'recurring' ? 'recurring' : 'one-off'}`} side="right">
@@ -248,7 +255,7 @@ export function GoalRow({ goal, workspaceId, to, current, dense, onNavigate }: {
           aria-current={current ? 'page' : undefined}
           aria-description={goal.attentionReason ?? undefined}
           data-slot="new-view-goal"
-          className={cn(SUB_ROW, subRowSize(dense).row, 'pr-8', current && 'bg-muted', goal.hasOpenCard ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
+          className={cn(SUB_ROW, subRowSize(dense).row, 'pr-8', current && 'bg-muted', flash, goal.hasOpenCard ? 'font-[650] text-foreground' : current ? 'text-foreground' : 'text-muted-foreground')}
         >
           <GoalIcon kind={goal.kind} color={goal.color} className="size-3" tone="text-soft-foreground" label={goal.kind === 'recurring' ? 'Recurring' : 'One-off'} />
           <span className="flex min-w-0 items-center gap-1.5">

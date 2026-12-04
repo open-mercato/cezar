@@ -18,6 +18,7 @@ import { NEW_VIEW_MORE, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberNewViewPage, r
 import { PhoneHistory, usePhoneBack } from './phone-back'
 import { activePhoneWorkspace, questionStackWorkspace, showPhoneSay } from './phone-navigation'
 import { NewViewTabBar, PhoneQuestionPager, PhoneSay, PhoneSetupMenu, PhoneWorkspaceMenu, PhoneWorkspacesContext } from './phone-workspace-chrome'
+import { SaySomethingHost } from './say-something-button'
 
 /** True when mounted inside `NewViewShell` (including shared routes like settings or workflow graph). */
 const InNewViewShellContext = createContext(false)
@@ -146,6 +147,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
             {phoneChrome ? <NewViewTabBar /> : null}
           </div>
         </div>
+        {phone ? null : <SaySomethingHost />}
       </div>
     </PhoneWorkspacesContext.Provider>
     </PhoneHistory>
