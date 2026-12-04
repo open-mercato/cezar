@@ -28,6 +28,7 @@ const goal = {
   checklist: { mine: [{ id: 'user-item', title: 'Read the release notes', done: false }] },
   createdAt: opened, updatedAt: opened,
 } satisfies Goal;
+type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>;
 const run = (id: string, patch: Partial<RunRecord> = {}): RunRecord => ({
   id, status: 'done', title: 'Review PR 42: Agent sign-in', workflow: 'review-pr',
   archived: false, steps: [], createdAt: opened, finishedAt: drafted,
@@ -165,6 +166,53 @@ describe('goal routine checklist', () => {
     // A task that opened its own PR stays a merge item, outside the routine.
     const work = run('hand-review', { createdAt: rerun, workflow: 'quick-task', subject: undefined, referencedPullRequestUrl: undefined, pullRequestUrl: prUrl, title: 'Fix sign-in' });
     expect(project([work], current).routine.tasks).toEqual([]);
+  });
+
+  it('closes a review settled with Don’t post only when its verdict was approve or no changes', () => {
+    const hand = { ...task('hand-review'), linkedAt: rerun };
+    const current = { ...goal, taskRefs: [hand] };
+    const review = run('hand-review', { createdAt: rerun, subject: undefined, graphState: { loops: {}, taken: [], outputs: { checkout: { number: 42, head: headSha } } } } as Partial<RunRecord>);
+    const at = '2026-12-01T10:06:00.000Z';
+    const options = (recommended: string) => [{ header: 'Post', question: 'How should it go out?', options: [
+      { label: recommended, description: '' }, { label: 'Don’t post', description: '' }] }];
+    const card = (state: 'approve' | 'comment' | 'request-changes' | undefined, questions = ask.questions, extra: Partial<Assistant> = {}) => ({
+      id: 'chat-card', seq: 4, at, kind: 'assistant', streaming: false, turn: 'chat', text: '', commands: [],
+      ask: { about: [{ pr: 42 }], preview: { kind: 'review', prUrl, items: [{ body: 'Nit' }], ...(state ? { recommendation: { state, reason: 'Read it' } } : {}) }, questions },
+      askAnswer: 'Publish: Don’t post. Publish nothing; keep the drafts local.',
+      reviewPublishReceipt: { status: 'discarded', prNumber: 42, prUrl },
+      ...extra,
+    }) satisfies ManagerMessage;
+    const item = (message: ManagerMessage, runs = [review]) => project(runs, current, [message]).routine.items[0];
+    const nothing = { state: 'done', reviewNotPosted: 'nothing-to-post', doneAt: at };
+    const open = { state: 'open', reviewNotPosted: 'needs-decision' };
+
+    expect(item(card('approve'))).toMatchObject(nothing);
+    expect(item(card('approve'))?.resultUrl).toBeUndefined();
+    expect(goalRoutineItemSchema.parse(item(card('approve')))).toMatchObject(nothing);
+    expect(item(card(undefined, options('No changes needed (recommended)')))).toMatchObject(nothing);
+    expect(item(card('comment'))).toMatchObject(open);
+    expect(item(card('request-changes'))).toMatchObject(open);
+    // The user's real card had no state, only its recommended option.
+    expect(item(card(undefined, options('Request changes (recommended)')))).toMatchObject(open);
+    expect(item(card(undefined))).toMatchObject(open);
+    // A job's review stays on the list until its PR ends.
+    const byJob = { ...goal, taskRefs: [linked('review')] };
+    expect(project([run('review')], byJob, [card('request-changes')]).routine.items[0]).toMatchObject(open);
+    expect(project([run('review')], byJob, [card('approve')]).routine.items[0]).toMatchObject(nothing);
+    expect(project([run('review', { prEnded: { number: 42, state: 'merged', at: rerun } })], byJob, [card('request-changes')]).routine.items).toEqual([]);
+    // An older card answered with no items, no state and no body wrote no receipt.
+    const older = card('approve', ask.questions, { reviewPublishReceipt: undefined, askAnswer: 'Publish: Post selected\nPost items: none · body: skip' });
+    expect(item(older)).toMatchObject(nothing);
+    // The task's own card keeps its publication after it closes.
+    const answer = 'Publish: Don’t post. Publish nothing; keep the drafts local.';
+    const closedAsk = (state: 'approve' | 'request-changes') => ({
+      requestId, askedAt: at, questions: ask.questions, closed: { reason: 'answered' as const, at, answer },
+      reviewPublication: { answer, preview: { kind: 'review' as const, prUrl, recommendation: { state, reason: 'Read it' } }, receipt: { status: 'discarded' as const, prNumber: 42 } },
+    });
+    const viaTask = (state: 'approve' | 'request-changes') =>
+      project([{ ...review, asks: [closedAsk(state)] }], current).routine.items[0];
+    expect(viaTask('approve')).toMatchObject(nothing);
+    expect(viaTask('request-changes')).toMatchObject(open);
   });
 
   it('ticks exact forge endings even after a re-review and leaves number-only task stamps unconfirmed', () => {

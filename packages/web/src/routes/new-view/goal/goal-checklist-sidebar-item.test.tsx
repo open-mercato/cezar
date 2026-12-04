@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ChecklistQuickChips } from './goal-checklist-quick-chips'
 import { dueFirst } from './goal-checklist-order'
-import { ChecklistDueChip, ChecklistSidebarItem } from './goal-checklist-sidebar-item'
+import { ChecklistDueChip, ChecklistSidebarItem, routineChecklistStatusText } from './goal-checklist-sidebar-item'
 import { deriveWhatsLeftItems, type WhatsLeftItem } from './goal-whats-left'
 
 afterEach(cleanup)
@@ -84,6 +84,17 @@ describe('ChecklistSidebarItem', () => {
     expect(screen.getByText(props.detail)).toBeTruthy()
     // The detail carries the item's one action (item-57061c): the row adds no Open link of its own.
     expect(screen.queryByRole('link', { name: 'Open' })).toBeNull()
+  })
+
+  it('says on the row whether a review left unposted is closed or still needs a decision', () => {
+    const routine = (reviewNotPosted: 'nothing-to-post' | 'needs-decision', state: 'done' | 'open', prOutcome?: 'review-pending') => ({
+      id: 'routine:pr:1', title: 'Review PR 42', done: state === 'done', task: { projectId: 'acme', runId: 'r' },
+      routine: { id: 'routine:pr:1', title: 'Review PR 42', state, reviewNotPosted, subject: { kind: 'pr' as const, number: 42 }, ...(prOutcome ? { prOutcome } : {}) },
+    }) satisfies WhatsLeftItem
+    expect(routineChecklistStatusText(routine('nothing-to-post', 'done').routine)).toBe('Reviewed, nothing to post')
+    expect(routineChecklistStatusText(routine('needs-decision', 'open', 'review-pending').routine)).toBe('Not posted, still needs a decision')
+    const { container } = renderRow(routine('needs-decision', 'open', 'review-pending'))
+    expect(container.querySelector('[data-slot="goal-routine-item-state"]')?.textContent).toBe('Not posted, still needs a decision')
   })
 
   it('places the reorder handle before the read-only status and its associated title', () => {
