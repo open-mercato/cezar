@@ -10675,6 +10675,7 @@ export function createAppParts(deps: ServerDeps) {
   const reviewReceipts = createReviewPublishReceipts({
     goalMessage: ({ managerId, goalId, messageId }) => goalsStore.message(managerId, goalId, messageId),
     workspaceMessage: ({ managerId, messageId }) => managerStore.message(managerId, messageId),
+    chat: ({ managerId, goalId }) => goalId ? goalsStore.allMessages(managerId, goalId) : managerStore.messages(managerId),
     workspaceGoalMatches: async ({ managerId, goalId }, message) => {
       const [sources, [decorated]] = await Promise.all([
         workspaceProjectSources(), managerEngine.withStoredDrafts(managerId, [message]),

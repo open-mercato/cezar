@@ -3,13 +3,16 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ApiError } from '@/api/client'
 import { createQueryClient } from '@/api/query-client'
+import { REVIEW_DRAFTS_CHANGED, REVIEW_DRAFTS_MISSING } from '@open-mercato/cezar-api-client'
 
 const api = vi.hoisted(() => ({
   continueRun: vi.fn(async () => undefined),
   runs: [] as Array<{ projectId: string; id: string; status: string; lastActivityAt?: string }>,
   open: [] as unknown[],
   closed: [] as unknown[],
+  goalMessages: [] as unknown[],
   answer: vi.fn(async (key: string) => ({ key, closed: { reason: 'answered' } })),
   goalReceipt: vi.fn(async (_client: unknown, _workspaceId: string, _goalId: string, messageId: string) => ({
     message: { id: messageId, seq: 1, at: '2026-12-04T00:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [] },
@@ -35,6 +38,7 @@ vi.mock('@/api/questions', async (load) => ({
 vi.mock('@/api/goals', async (load) => ({
   ...(await load<object>()),
   updateGoalReviewReceipt: api.goalReceipt,
+  useGoalMessages: () => ({ data: { messages: api.goalMessages, hasMore: false } }),
 }))
 vi.mock('@/api/managers', async (load) => ({
   ...(await load<object>()),
@@ -51,6 +55,7 @@ beforeEach(() => {
   api.runs = [{ projectId: 'p', id: 'r1', status: 'done', lastActivityAt: '2026-12-01T09:00:00.000Z' }]
   api.open = []
   api.closed = []
+  api.goalMessages = []
   api.continueRun.mockClear()
   api.answer.mockClear()
   api.goalReceipt.mockClear()
@@ -608,5 +613,41 @@ describe('Post selected on a stacked review card (#4009d7)', () => {
     ))
     expect(api.goalReceipt).not.toHaveBeenCalled()
     expect(api.answer).not.toHaveBeenCalled()
+  })
+})
+
+describe('publish card next steps (#2616 item-d38193)', () => {
+  const card = (id: string, seq: number) => ({
+    id, seq, at: '2026-12-04T13:10:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+    ask: {
+      id: 'pr-23632-post',
+      questions: [{ header: '23632 post', question: 'How should I post your review?', options: [{ label: 'Comment' }, { label: "Don't post" }] }],
+      preview: { recommendation: { reason: 'Needs a comment.' }, prUrl: 'https://github.com/acme/shop/pull/23632', items: [{ file: 'a.ts', line: 1, body: 'One' }] },
+    },
+  })
+
+  it('an older card a newer one replaced links the newer card instead of posting', () => {
+    const older = card('m-older', 22)
+    api.goalMessages = [older, card('m-newer', 48)]
+    renderLine(older as unknown as Decision)
+    const link = screen.getByRole('link', { name: 'open the newer card' })
+    expect(link.getAttribute('href')).toBe('#decision-m-newer')
+    expect(document.querySelector('[data-slot="publish-replaced"]')?.textContent).toBe('Replaced, open the newer card')
+    expect(screen.queryByRole('button', { name: 'Post selected' })).toBeNull()
+  })
+
+  it('a refusal names its next step: Retry for changed drafts, Redo review for missing ones', async () => {
+    const newest = card('m-newest', 48)
+    api.goalMessages = [newest]
+    api.goalReceipt.mockRejectedValueOnce(new ApiError(409, REVIEW_DRAFTS_CHANGED))
+    renderLine(newest as unknown as Decision)
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy()
+    expect(screen.getByText(REVIEW_DRAFTS_CHANGED)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    api.goalReceipt.mockRejectedValueOnce(new ApiError(409, REVIEW_DRAFTS_MISSING))
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(await screen.findByRole('button', { name: 'Redo review' })).toBeTruthy()
+    expect(screen.queryByText('The review draft is no longer available.')).toBeNull()
   })
 })
