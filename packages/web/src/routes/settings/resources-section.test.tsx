@@ -46,11 +46,13 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
     resources: {
       maxParallel: 2,
       maxMonitoringSessions: 2,
+      maxActiveWorktrees: 6,
+      maxHeavyRuns: 2,
       idleTimeoutMinutes: 15,
       monitoringWakeIntervalMinutes: null,
       autoResumeOnUsageLimit: true,
       memoryLimitMb: null,
-      worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
+      worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, worktreeRemoveGraceHours: 24, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       ...resources,
     },
   }
@@ -171,6 +173,29 @@ describe('Settings → Behaviour (the old Resources page)', () => {
     fireEvent.blur(monitoringSelect()!)
     await waitFor(() => expect(puts()).toHaveLength(1))
     expect(puts()[0]?.body).toEqual({ resources: { maxMonitoringSessions: 3 } })
+  })
+
+  it('renders and saves the machine-wide worktree and heavy-run caps (spec 2026-12-04-machine-resource-caps)', async () => {
+    serve({ maxActiveWorktrees: 6, maxHeavyRuns: 2 })
+    renderResources()
+    const worktrees = () => document.querySelector<HTMLInputElement>('[data-slot="resources-max-active-worktrees"]')
+    const heavy = () => document.querySelector<HTMLInputElement>('[data-slot="resources-max-heavy-runs"]')
+    await waitFor(() => expect(worktrees()).not.toBeNull())
+    expect(worktrees()!.value).toBe('6')
+    expect(heavy()!.value).toBe('2')
+    fireEvent.change(worktrees()!, { target: { value: '4' } })
+    fireEvent.blur(worktrees()!)
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { maxActiveWorktrees: 4 } })
+    fireEvent.change(heavy()!, { target: { value: '1' } })
+    fireEvent.blur(heavy()!)
+    await waitFor(() => expect(puts()).toHaveLength(2))
+    expect(puts()[1]?.body).toEqual({ resources: { maxHeavyRuns: 1 } })
+    // Past the server bound: refused inline, nothing PUT.
+    fireEvent.change(heavy()!, { target: { value: '17' } })
+    fireEvent.blur(heavy()!)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(puts()).toHaveLength(2)
   })
 
   it('saves the waiting-session idle timeout and allows disabling it', async () => {
@@ -388,6 +413,18 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
     await waitFor(() => expect(puts()).toHaveLength(1))
     expect(puts()[0]?.body).toEqual({ resources: { archivedTaskDeleteDaysDefault: 0 } })
     await waitFor(() => expect(screen.getByText(/0 = never\. Never\./)).not.toBeNull())
+  })
+
+  it('renders and saves the worktree removal grace, 0 included (immediate)', async () => {
+    serve({ worktreeRemoveGraceHours: 48 })
+    renderResources()
+    await waitFor(() => expect(field('resources-worktree-remove-grace-hours')).not.toBeNull())
+    expect(field('resources-worktree-remove-grace-hours')!.value).toBe('48')
+    expect(screen.getByText(/Currently 48 hours/)).not.toBeNull()
+    commit(field('resources-worktree-remove-grace-hours')!, '0')
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { worktreeRemoveGraceHours: 0 } })
+    await waitFor(() => expect(screen.getByText(/Immediate\./)).not.toBeNull())
   })
 
   it('refuses an archived-task lifetime past the server bound (3650)', async () => {
