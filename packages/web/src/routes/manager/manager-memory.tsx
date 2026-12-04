@@ -16,7 +16,7 @@ import { useManagerMemory, useManagerMemoryWrite } from '@/api/managers'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
@@ -33,6 +33,9 @@ const KIND_LABEL: Record<ManagerMemoryKind, string> = {
 interface Draft { key: string; kind: ManagerMemoryKind; text: string; why: string; isNew: boolean }
 
 const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64).replace(/-+$/, '')
+
+/** Radix refuses `''` as an item value, so workspace scope rides this sentinel. */
+const WORKSPACE_SCOPE = '__workspace__'
 
 function EntryForm({ draft, onChange, onCancel, onSave, saving, taken = [] }: {
   draft: Draft
@@ -283,21 +286,26 @@ export function MemoryDialog({ manager, open, onOpenChange, onCloseAutoFocus }: 
               : `Rules shared across ${manager.name}.`}
           </DialogDescription>
           {availableGoals.length > 0 ? (
-            <label className="flex min-w-0 flex-col gap-1 text-xs font-medium">
+            <div className="flex min-w-0 flex-col gap-1 text-xs font-medium">
               Memory scope
-              <select
-                className="h-8 w-full truncate rounded-md border bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring"
-                value={selection?.id ?? ''}
-                onChange={(event) => setPickedGoal(event.target.value)}
+              <Select
+                value={selection?.id ?? WORKSPACE_SCOPE}
+                onValueChange={(value) => setPickedGoal(value === WORKSPACE_SCOPE ? '' : value)}
               >
-                <option value="">Workspace</option>
-                <optgroup label="Goals">
-                  {availableGoals.map(({ id, title, status }) => (
-                    <option key={id} value={id}>{title}{status === 'done' ? ' (done)' : ''}</option>
-                  ))}
-                </optgroup>
-              </select>
-            </label>
+                <SelectTrigger aria-label="Memory scope" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={WORKSPACE_SCOPE}>Workspace</SelectItem>
+                  <SelectGroup>
+                    <SelectLabel>Goals</SelectLabel>
+                    {availableGoals.map(({ id, title, status }) => (
+                      <SelectItem key={id} value={id}>{title}{status === 'done' ? ' (done)' : ''}</SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
           ) : null}
           {goalsQuery.isError ? <p role="alert" className="text-xs text-danger">Goals unavailable.</p> : null}
         </DialogHeader>

@@ -31,7 +31,15 @@ function renderDialog() {
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
+  Element.prototype.hasPointerCapture = vi.fn(() => false)
+  Element.prototype.releasePointerCapture = vi.fn()
 })
+
+/** Radix Select in jsdom: open from the keyboard, then click the option (there is no real pointer). */
+async function pick(trigger: HTMLElement, option: string) {
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+  fireEvent.click(await screen.findByRole('option', { name: option }))
+}
 
 afterEach(() => {
   cleanup()
@@ -114,7 +122,11 @@ describe('MemoryDialog (spec 2026-11-21-manager-short-sessions-and-memory § 2.1
     renderDialog()
     await screen.findByText(entry.text)
     const picker = await screen.findByRole('combobox', { name: 'Memory scope' })
-    fireEvent.change(picker, { target: { value: 'samples' } })
+    expect(picker.textContent).toContain('Workspace')
+    fireEvent.keyDown(picker, { key: 'ArrowDown' })
+    expect(await screen.findByRole('option', { name: 'Workspace' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'Goals' })).toBeTruthy()
+    fireEvent.click(await screen.findByRole('option', { name: 'Update samples (done)' }))
     await screen.findByText('Use amber markers')
     expect(screen.getByText('Goal memory full')).toBeTruthy()
     expect(screen.getByText(/Archived memory/)).toBeTruthy()
@@ -122,7 +134,7 @@ describe('MemoryDialog (spec 2026-11-21-manager-short-sessions-and-memory § 2.1
     fireEvent.click(screen.getByRole('button', { name: 'Delete sample' }))
     await waitFor(() => expect(fetchMemory).toHaveBeenCalledWith(`${base}/goals/samples/memory/sample`, expect.objectContaining({ method: 'DELETE' })))
     await screen.findByText(/Nothing yet/)
-    fireEvent.change(picker, { target: { value: '' } })
+    await pick(picker, 'Workspace')
     await screen.findByText(entry.text)
     expect(screen.queryByText('Goal memory full')).toBeNull()
   })
