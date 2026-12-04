@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
 import { RunStore } from '../runs/store.ts';
+import { heavySlotsDir } from '../workspace/heavy-slots.ts';
 import { RunManager } from './run.ts';
 
 const run = promisify(execFile);
@@ -78,9 +79,9 @@ describe('a running task that goes silent (live run 78b662fd)', () => {
     rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
-  async function busyRun(): Promise<string> {
-    const worktreePath = join(repoRoot, '.ai/cezar/worktrees/wt');
-    await run('git', ['worktree', 'add', '-q', '-b', 'cez/wt', worktreePath], { cwd: repoRoot });
+  async function doneRun(name = 'wt'): Promise<string> {
+    const worktreePath = join(repoRoot, `.ai/cezar/worktrees/${name}`);
+    await run('git', ['worktree', 'add', '-q', '-b', `cez/${name}`, worktreePath], { cwd: repoRoot });
     const record = store.createRun({
       title: 't',
       workflow: 'legacy',
@@ -88,12 +89,26 @@ describe('a running task that goes silent (live run 78b662fd)', () => {
       runner: 'claude',
       steps: [{ id: 'work', name: 'work', kind: 'agent' as const }],
     });
-    store.updateRun(record.id, { status: 'done', finishedAt: new Date().toISOString(), worktreePath, branch: 'cez/wt' });
-    store.updateStep(record.id, 'work', { status: 'done', sessionId: 'sess-1', backend: 'claude' });
-    expect(manager!.continueRun(record.id, { text: 'first' })).toEqual({ ok: true });
-    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(1);
-    await expect.poll(() => store.getRun(record.id)?.status, { timeout: 15_000 }).toBe('running');
+    store.updateRun(record.id, { status: 'done', finishedAt: new Date().toISOString(), worktreePath, branch: `cez/${name}` });
+    store.updateStep(record.id, 'work', { status: 'done', sessionId: `sess-${name}`, backend: 'claude' });
     return record.id;
+  }
+
+  async function busyRun(name = 'wt', setup?: (runId: string) => void): Promise<string> {
+    const id = await doneRun(name);
+    setup?.(id);
+    const before = agent.specs.length;
+    expect(manager!.continueRun(id, { text: 'first' })).toEqual({ ok: true });
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(before + 1);
+    await expect.poll(() => store.getRun(id)?.status, { timeout: 15_000 }).toBe('running');
+    return id;
+  }
+
+  /** A dispatched child record under `parentId`, in `status`, with no session of its own. */
+  function childOf(parentId: string, status: 'running' | 'waiting'): string {
+    const child = store.createRun({ title: 'c', workflow: 'legacy', task: 'sub', runner: 'claude', steps: [{ id: 'work', name: 'work', kind: 'agent' as const }] });
+    store.updateRun(child.id, { status, dispatch: { rootRunId: parentId, parentRunId: parentId } });
+    return child.id;
   }
 
   const text = (t: string) => [{ type: 'text' as const, text: t }];
@@ -151,5 +166,57 @@ describe('a running task that goes silent (live run 78b662fd)', () => {
     manager!.checkStalls(t0 + 60 * MIN);
     expect(store.getRun(runId)?.stalledAt).toBeUndefined();
     expect(agent.specs).toHaveLength(1);
+  });
+
+  it('checks a parent whose only children wait on a human, but not one with a progressing child', async () => {
+    const parentId = await busyRun('wt', (id) => store.updateRun(id, { dispatch: { rootRunId: id } }));
+    const working = childOf(parentId, 'running');
+    const t0 = Date.now();
+    manager!.checkStalls(t0);
+    manager!.checkStalls(t0 + 11 * MIN);
+    expect(store.getRun(parentId)?.stalledAt).toBeUndefined();
+
+    // A child parked on its user (a stall park included) is not progress the parent waits on.
+    store.updateRun(working, { status: 'waiting' });
+    childOf(parentId, 'waiting');
+    manager!.checkStalls(t0 + 12 * MIN);
+    manager!.checkStalls(t0 + 23 * MIN);
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+    expect(store.getRun(parentId)?.stalledAt).toBeDefined();
+  });
+
+  it('reopens an idle-parked parent with the notice that its child stalled', async () => {
+    const parentId = await doneRun('parent');
+    store.updateRun(parentId, { status: 'waiting', dispatch: { rootRunId: parentId } });
+    store.updateRun(parentId, { idleClosedAt: new Date().toISOString() });
+    const childId = await busyRun('child', (id) => store.updateRun(id, { title: 'the child', dispatch: { rootRunId: parentId, parentRunId: parentId } }));
+    store.updateRun(childId, { stalledAt: new Date().toISOString() });
+    const t0 = Date.now();
+    manager!.checkStalls(t0);
+    manager!.checkStalls(t0 + 11 * MIN);
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+    expect(agent.specs[1]?.userPrompt).toContain(`Child task "the child" (${childId}) needs you: stalled`);
+    expect(store.getRun(childId)?.status).toBe('waiting');
+  });
+
+  it('does not count time a task spends waiting for a heavy-run slot', async () => {
+    const runId = await busyRun();
+    const dir = heavySlotsDir();
+    mkdirSync(dir, { recursive: true });
+    const marker = join(dir, `wait-${process.pid}-test.json`);
+    writeFileSync(marker, JSON.stringify({ pid: process.pid, taskId: runId }));
+    const t0 = Date.now();
+    try {
+      manager!.checkStalls(t0);
+      manager!.checkStalls(t0 + 25 * MIN);
+      expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+    } finally {
+      unlinkSync(marker);
+    }
+    // The window restarts when the wait ends: silence is judged from there, not from the launch.
+    manager!.checkStalls(t0 + 30 * MIN);
+    expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+    manager!.checkStalls(t0 + 36 * MIN);
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
   });
 });

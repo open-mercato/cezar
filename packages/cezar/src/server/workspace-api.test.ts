@@ -110,6 +110,7 @@ describe('the workspace settings API (step 2.7)', () => {
         maxActiveWorktrees: 6,
         maxHeavyRuns: 2,
         idleTimeoutMinutes: 15,
+        stallTimeoutMinutes: 10,
         monitoringWakeIntervalMinutes: 5,
         autoResumeOnUsageLimit: true,
         memoryLimitMb: null,
@@ -299,6 +300,7 @@ describe('the workspace settings API (step 2.7)', () => {
         maxActiveWorktrees: 9,
         maxHeavyRuns: 1,
         idleTimeoutMinutes: 15,
+        stallTimeoutMinutes: 10,
         monitoringWakeIntervalMinutes: 5,
         autoResumeOnUsageLimit: false,
         memoryLimitMb: 2048,
@@ -326,6 +328,7 @@ describe('the workspace settings API (step 2.7)', () => {
         maxActiveWorktrees: 9,
         maxHeavyRuns: 1,
         idleTimeoutMinutes: 15,
+        stallTimeoutMinutes: 10,
         monitoringWakeIntervalMinutes: 5,
         autoResumeOnUsageLimit: false,
         memoryLimitMb: 2048,
@@ -372,6 +375,15 @@ describe('the workspace settings API (step 2.7)', () => {
     expect(semaphore.idleTimeoutMinutes()).toBeNull();
   });
 
+  it('#2670 PUT stall timeout persists and reaches the live semaphore; 0 turns the watchdog off', async () => {
+    expect(semaphore.stallTimeoutMinutes()).toBe(10);
+    const res = await putConfig({ resources: { stallTimeoutMinutes: 0 } });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as WorkspaceConfigResponse).resources.stallTimeoutMinutes).toBe(0);
+    expect((rawConfig().resources as Record<string, unknown>).stallTimeoutMinutes).toBe(0);
+    expect(semaphore.stallTimeoutMinutes()).toBe(0);
+  });
+
   /** #810 — the cadence now ships ON, so the write worth pinning is the one that turns it
    *  OFF. `null` must survive the round-trip and reach the semaphore as `null`; re-defaulting
    *  it to 5 would silently overrule an operator who chose "Park until resumed". */
@@ -396,6 +408,7 @@ describe('the workspace settings API (step 2.7)', () => {
       maxActiveWorktrees: 6,
       maxHeavyRuns: 2,
       idleTimeoutMinutes: 15,
+      stallTimeoutMinutes: 10,
       monitoringWakeIntervalMinutes: 5,
       autoResumeOnUsageLimit: true,
       memoryLimitMb: null,

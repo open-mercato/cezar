@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { acquireHeavySlot, inheritableHolderPids, reclaimStaleLock, releaseLock } from './heavy-slots.ts';
+import { acquireHeavySlot, heavySlotWaiterTaskIds, inheritableHolderPids, reclaimStaleLock, releaseLock } from './heavy-slots.ts';
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'heavy-slots-')); });
@@ -13,6 +13,19 @@ afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 const fast = { pollMs: 10, maxWaitMs: 5_000 };
 
 describe('acquireHeavySlot (spec 2026-12-04-machine-resource-caps)', () => {
+  it('names the waiting task only while it waits, so the stall watchdog can skip that time (#2670)', async () => {
+    const holder = await acquireHeavySlot({ ...fast, dir, limit: 1, label: 'held' });
+    const waiting = acquireHeavySlot({ ...fast, dir, limit: 1, label: 'next', waiterTaskId: 'task-1' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(heavySlotWaiterTaskIds(dir)).toEqual(new Set(['task-1']));
+    holder.release();
+    const slot = await waiting;
+    expect(slot.outcome).toBe('slot');
+    expect(heavySlotWaiterTaskIds(dir)).toEqual(new Set());
+    slot.release();
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
   it('markInheritable hands the slot to one subtree only, keeps the lock ours, and ends with release (#2657 nit 4)', async () => {
     const server = await acquireHeavySlot({ ...fast, dir, limit: 2, label: 'check' });
     expect(inheritableHolderPids(2, dir)).toEqual([]);

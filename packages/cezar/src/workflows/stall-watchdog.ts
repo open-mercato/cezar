@@ -6,8 +6,8 @@ import type { AgentEvent } from '../core/agent-runner.ts';
  * Live run 78b662fd sat `running` for over an hour twice with a silent Cursor turn and no children.
  */
 
-/** A tool call still open (a long build or test) is the agent working: it gets this many windows. */
-export const OPEN_TOOL_STALL_FACTOR = 3;
+/** A tool call still open (a long build, test or silent command) is the agent working: it gets this many windows. */
+export const OPEN_TOOL_STALL_FACTOR = 6;
 /** How often the engine looks. Coarse on purpose: the window is minutes, and a scan is cheap. */
 export const STALL_CHECK_INTERVAL_MS = 60_000;
 

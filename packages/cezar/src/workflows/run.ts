@@ -312,6 +312,7 @@ import {
   stalledNote,
   type AgentOutputTracker,
 } from './stall-watchdog.ts';
+import { heavySlotWaiterTaskIds } from '../workspace/heavy-slots.ts';
 
 const CHECK_OUTPUT_CAP = 20_000;
 
@@ -12165,6 +12166,7 @@ export class RunManager {
     const minutes = this.semaphore.stallTimeoutMinutes();
     if (!minutes) return;
     const limitMs = minutes * 60_000;
+    let heavyWaiters: Set<string> | undefined;
     for (const [runId, state] of [...this.active]) {
       const run = this.store.getRun(runId);
       const runningTurn = run?.status === 'running' && run.activity !== 'monitoring'
@@ -12176,10 +12178,14 @@ export class RunManager {
         continue;
       }
       state.stallEligibleSince ??= now;
+      // Time queued for a machine-wide heavy slot is not silence (`cez heavy` waits up to 30m).
+      if (heavyWaiters === undefined) heavyWaiters = heavySlotWaiterTaskIds();
+      if (heavyWaiters.has(runId)) state.lastOutputAt = now;
       const stalled = isStalled({
         runningTurn,
         sessionLive,
-        inFlightChildren: this.hasInFlightChildren(runId),
+        // `waiting` children are parked on a human (a stall park included): the parent is not waiting on them.
+        inFlightChildren: progressingChildren(this.store.listRuns(), runId).length > 0,
         checkInProgress: state.checkInProgress,
         lastOutputAt: Math.max(state.lastOutputAt ?? 0, state.stallEligibleSince),
         openToolCalls: state.openToolCalls?.size ?? 0,
@@ -12232,8 +12238,28 @@ export class RunManager {
     const run = this.store.getRun(runId);
     const parentId = run?.dispatch?.parentRunId;
     if (parentId && this.store.getRun(parentId)) {
-      const blocks: PastedContent[] = [{ type: 'text', text: `Child task "${run.title}" (${runId}) ${stalledNeedsYouNote(minutes)}` }];
-      if (!this.deliverMessage(parentId, blocks, false)) this.deferMessage(parentId, blocks);
+      this.tellParentChildStalled(parentId, run, minutes);
+    }
+  }
+
+  /**
+   * The stalled child stays `waiting`, so `reportSettledChildToParent` never fires: deliver the
+   * notice like a report would — live session, held, or reopening an idle-parked parent — and
+   * leave it in the parent's inbox when none of those take it.
+   */
+  private tellParentChildStalled(parentId: string, child: RunRecord, minutes: number): void {
+    const text = `Child task "${child.title}" (${child.id}) ${stalledNeedsYouNote(minutes)}`;
+    const blocks: PastedContent[] = [{ type: 'text', text }];
+    if (this.deliverMessage(parentId, blocks, false) || this.enqueueMessage(parentId, blocks) || this.deferMessage(parentId, blocks)) return;
+    const parent = this.store.getRun(parentId);
+    if (parent && (['done', 'failed', 'review'].includes(parent.status) || isIdleParked(parent)) && this.continueRun(parentId, { text }, true).ok) return;
+    const rootRunId = child.dispatch?.rootRunId ?? parent?.dispatch?.rootRunId;
+    if (!rootRunId) return;
+    try {
+      writeInboxMessage(this.dataDir, rootRunId, inboxName(parentId, rootRunId), { from: child.id, subject: `Task "${child.title}" stalled`, body: text });
+      this.notifyTreeInboxes(rootRunId, child.id);
+    } catch {
+      // written state, never required
     }
   }
 
