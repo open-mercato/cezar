@@ -7,6 +7,14 @@ type Match = MatchedRoutineRun & { subject?: GoalRoutineItem['subject'] };
 type Job = { routineId: string; message: Assistant; name: string };
 type Origin = Pick<GoalRoutineItem, 'routineId' | 'task' | 'messageId'>;
 type Observation = { launch: string; at: string; source: string; item: GoalRoutineItem; resolves?: true };
+export type FollowUpQuestionState = {
+  /** The still-open card a `replaced` card's chain ends at. */
+  liveCard?: (message: Assistant) => Assistant | undefined;
+  /** Cards another checklist row already waits on. */
+  held?: ReadonlySet<string>;
+  /** The run's PR has merged or closed. */
+  prEnded?: (match: Match) => boolean;
+};
 
 function itemId(routineId: string | undefined, ...parts: string[]) {
   return `routine:follow-up:${createHash('sha256').update(JSON.stringify([routineId, ...parts])).digest('hex')}`;
@@ -27,8 +35,28 @@ export function projectRoutineFollowUps(
   jobs: readonly Job[],
   chatAsks: readonly Assistant[],
   linksAsk: (message: Assistant, match: Match) => boolean,
+  questions: FollowUpQuestionState = {},
 ): GoalRoutineItem[] {
   const observations: Observation[] = [];
+  // Rows that point at a newer card than their own: one row per live card (#2616).
+  const retargeted = new Map<string, string>();
+  /** A chat card's row: answered or closed is done, replaced follows the live card or leaves the list. */
+  const chatQuestion = (launch: string, message: Assistant, origin: Origin, id: string, ended = false) => {
+    const ask = message.ask!;
+    if (message.askClosed?.reason === 'replaced') {
+      const live = questions.liveCard?.(message);
+      if (!live || ended) return;
+      retargeted.set(id, live.id);
+      add(launch, live.at, live.id, { ...origin, id, title: questionTitle(live.ask!.questions), state: 'awaiting-you', decision: { kind: 'goal-message', messageId: live.id } });
+      return;
+    }
+    const done = message.askAnswer !== undefined || message.askClosed !== undefined || ended;
+    const at = message.askClosed?.at ?? message.at;
+    add(launch, at, message.id, {
+      ...origin, id, title: questionTitle(ask.questions), state: done ? 'done' : 'awaiting-you',
+      ...(done ? { doneAt: at } : { decision: { kind: 'goal-message', messageId: message.id } }),
+    });
+  };
   const add = (launch: string, at: string, source: string, item: GoalRoutineItem, resolves?: true) => {
     observations.push({ launch, at, source, item, ...(resolves ? { resolves } : {}) });
   };
@@ -45,15 +73,7 @@ export function projectRoutineFollowUps(
     if (message.streaming || message.cutOff) continue;
     const origin = { routineId, messageId: message.id };
     const ask = message.ask;
-    if (ask && (message.askClosed?.reason !== 'replaced')) {
-      const id = itemId(routineId, 'job-question', questionIdentity(ask.id, ask.questions));
-      const done = message.askAnswer !== undefined || message.askClosed !== undefined;
-      const at = message.askClosed?.at ?? message.at;
-      add(message.at, at, message.id, {
-        ...origin, id, title: questionTitle(ask.questions), state: done ? 'done' : 'awaiting-you',
-        ...(done ? { doneAt: at } : { decision: { kind: 'goal-message', messageId: message.id } }),
-      });
-    }
+    if (ask) chatQuestion(message.at, message, origin, itemId(routineId, 'job-question', questionIdentity(ask.id, ask.questions)));
     const id = itemId(routineId, 'job-failure');
     const title = `Resolve the failure in ${name}`.slice(0, 200);
     if (message.resumeAt || message.stopped) continue;
@@ -72,6 +92,7 @@ export function projectRoutineFollowUps(
     const subjectKey = subject?.url?.toLowerCase() ?? (subject?.kind === 'pr' ? `pr:${subject.number}` : subject?.label) ?? '';
     const settledAt = run.finishedAt ?? run.createdAt;
     const state = deriveTaskState(run);
+    const prEnded = questions.prEnded?.(match) ?? false;
     const success = run.status === 'done' || run.status === 'review';
     const id = itemId(routineId, 'run-failure', ref.projectId, subjectKey);
     const title = subject?.kind === 'pr' ? `Resolve the routine failure on PR ${subject.number}`
@@ -89,27 +110,22 @@ export function projectRoutineFollowUps(
       if (ask.closed?.reason === 'replaced' || (!ask.closed && (run.archived || state === 'cancelled'))) continue;
       const id = itemId(routineId, 'task-question', ref.projectId, subjectKey, questionIdentity(ask.cardId, ask.questions));
       const at = ask.closed?.at ?? ask.askedAt;
+      const done = Boolean(ask.closed) || prEnded;
       add(requestedAt, at, runKey, {
-        ...origin, id, title: questionTitle(ask.questions), state: ask.closed ? 'done' : 'awaiting-you',
-        ...(ask.closed ? { doneAt: at } : { decision: { kind: 'task-question', requestId: ask.requestId } }),
+        ...origin, id, title: questionTitle(ask.questions), state: done ? 'done' : 'awaiting-you',
+        ...(done ? { doneAt: at } : { decision: { kind: 'task-question', requestId: ask.requestId } }),
       });
     }
     const waiting = run.awaitingAnswerSince ?? (run.askParked ? run.waitingSince : undefined);
-    if (waiting && state === 'waiting_on_you' && !run.archived && !run.asks?.some((ask) => !ask.closed)) {
+    if (waiting && state === 'waiting_on_you' && !run.archived && !prEnded && !run.asks?.some((ask) => !ask.closed)) {
       const id = itemId(routineId, 'task-reply', runKey);
       add(requestedAt, waiting, runKey, { ...origin, id, title: 'Reply to the routine task', state: 'awaiting-you', decision: { kind: 'task-reply' } });
     }
     for (const message of chatAsks) {
       const ask = message.ask;
-      if (!ask || ask.preview?.kind === 'review' || message.streaming || message.askClosed?.reason === 'replaced' ||
+      if (!ask || ask.preview?.kind === 'review' || message.streaming ||
         Date.parse(message.at) < Date.parse(requestedAt) || !linksAsk(message, match)) continue;
-      const id = itemId(routineId, 'goal-question', ref.projectId, subjectKey, questionIdentity(ask.id, ask.questions));
-      const done = message.askAnswer !== undefined || message.askClosed !== undefined;
-      const at = message.askClosed?.at ?? message.at;
-      add(requestedAt, at, message.id, {
-        ...origin, id, title: questionTitle(ask.questions), state: done ? 'done' : 'awaiting-you',
-        ...(done ? { doneAt: at } : { decision: { kind: 'goal-message', messageId: message.id } }),
-      });
+      chatQuestion(requestedAt, message, origin, itemId(routineId, 'goal-question', ref.projectId, subjectKey, questionIdentity(ask.id, ask.questions)), prEnded);
     }
   }
 
@@ -120,5 +136,15 @@ export function projectRoutineFollowUps(
     if (!resolves) items.set(item.id, item);
     else if (previous?.state !== 'done' && previous) items.set(item.id, { ...item, title: previous.title });
   }
-  return [...items.values()].reverse();
+  const newest = [...items.values()].reverse();
+  const claimed = new Set([...questions.held ?? [], ...newest.flatMap((item) =>
+    item.state === 'awaiting-you' && item.decision?.kind === 'goal-message' && retargeted.get(item.id) !== item.decision.messageId
+      ? [item.decision.messageId] : [])]);
+  return newest.filter((item) => {
+    const target = item.state === 'awaiting-you' && item.decision?.kind === 'goal-message' ? item.decision.messageId : undefined;
+    if (!target || retargeted.get(item.id) !== target) return true;
+    if (claimed.has(target)) return false;
+    claimed.add(target);
+    return true;
+  });
 }
