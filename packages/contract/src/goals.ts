@@ -6,6 +6,7 @@ import {
   managerMessageSchema,
   type ManagerMessage,
   mergeProposalsModeSchema,
+  sayTaskDefaultsSchema,
   workspaceAutonomySchema,
   workspaceNotifyModeSchema,
 } from './managers.ts';
@@ -611,6 +612,7 @@ export const sendGoalMessageInputSchema = z.object({
   idempotencyKey: z.string().uuid().optional(),
   // Sent to a paused workspace: stored and held for Resume, never resuming it (item-7d3375).
   hold: z.literal(true).optional(),
+  taskDefaults: sayTaskDefaultsSchema.optional(),
 }).refine((input) => input.text !== '' || (input.images?.length ?? 0) > 0, {
   message: 'write a message or attach a file',
   path: ['text'],

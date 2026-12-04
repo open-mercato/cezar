@@ -1,16 +1,19 @@
 import { describe, expect, it } from 'vitest'
 
-import { flatSayPicker, sayAtQuery, sayDestination, sayPickerGroups, sayTargetLabel, stripSayAt } from './say-target'
+import { flatSayPicker, sameSayTarget, sayAtQuery, sayDestination, sayPickerGroups, sayTargetHref, sayTargetLabel, stripSayAt } from './say-target'
 
 const alpha = { workspaceId: 'alpha', workspaceName: 'Alpha', goalId: 'login', goalTitle: 'Login flow', paused: false }
 const beta = { workspaceId: 'beta', workspaceName: 'Beta', paused: true }
 
 describe('say target', () => {
   it('lets a pin win over the route, and offers the alternative only when guessing', () => {
-    expect(sayDestination({ target: alpha, sure: false, alternative: beta }, null)).toEqual({ target: alpha, pinned: false, guess: true, alternative: beta })
-    expect(sayDestination({ target: alpha, sure: true, alternative: beta }, null)?.alternative).toBeNull()
-    expect(sayDestination({ target: alpha, sure: false, alternative: beta }, beta)).toEqual({ target: beta, pinned: true, guess: false, alternative: null })
+    const why = 'the workspace decides · best guess: the workspace you are in'
+    expect(sayDestination({ target: alpha, sure: false, alternative: beta, reason: why }, null)).toEqual({ target: alpha, pinned: false, guess: true, alternative: beta, reason: why })
+    expect(sayDestination({ target: alpha, sure: true, alternative: beta, reason: '' }, null)?.alternative).toBeNull()
+    expect(sayDestination({ target: alpha, sure: false, alternative: { ...alpha }, reason: '' }, null)?.alternative).toBeNull()
+    expect(sayDestination({ target: alpha, sure: false, alternative: beta, reason: why }, beta)).toEqual({ target: beta, pinned: true, guess: false, alternative: null, reason: '' })
     expect(sayDestination(null, null)).toBeNull()
+    expect(sayDestination(undefined, null)).toBeNull()
   })
 
   it('labels a goal, a workspace chat and the first run', () => {
@@ -19,9 +22,17 @@ describe('say target', () => {
     expect(sayTargetLabel(null)).toEqual({ workspace: 'New workspace', rest: 'New goal' })
   })
 
+  it('links a goal or the workspace chat, and compares targets by workspace and goal', () => {
+    expect(sayTargetHref(alpha)).toBe('/ws/alpha/goals/login')
+    expect(sayTargetHref(beta)).toBe('/ws/beta/chat')
+    expect(sameSayTarget(alpha, { ...alpha, goalTitle: 'Renamed' })).toBe(true)
+    expect(sameSayTarget(alpha, { ...alpha, goalId: undefined })).toBe(false)
+  })
+
   it('reads and strips the @word before the caret', () => {
     expect(sayAtQuery('fix it @sto')).toBe('sto')
     expect(sayAtQuery('mail me@home')).toBeNull()
+    expect(sayAtQuery('@')).toBe('')
     expect(sayAtQuery('@ab rest', 3)).toBe('ab')
     expect(stripSayAt('fix @sto later', 8)).toEqual({ text: 'fix  later', caret: 4 })
   })

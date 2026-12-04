@@ -9,7 +9,13 @@ export interface SayWorkspace {
   lastUsedAt: string;
 }
 
-type Choice = { workspace: SayWorkspace; goal?: Goal };
+type Choice = { workspace: SayWorkspace; goal?: Goal; hit?: string };
+
+// The route line's reason (prototype Variant A): what it goes as, then why, kept short.
+const REASON_MAX = 200;
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const reasonOf = (choice: Choice | undefined, why: string, sure: boolean): string =>
+  clip(`${choice?.goal ? 'as a message' : 'the workspace decides'} · ${sure ? '' : 'best guess: '}${why}`, REASON_MAX);
 
 // Generic title words that would match half the goals (the prototype's `matchGoal` skip list, widened).
 const COMMON = new Set(['keep', 'current', 'ship', 'make', 'with', 'from', 'that', 'this', 'into', 'over', 'more', 'less', 'some', 'when', 'what', 'goal', 'work', 'task', 'tasks', 'have', 'should', 'please']);
@@ -36,12 +42,13 @@ function ruleMatches(text: string, pool: readonly SayWorkspace[]): Choice[] {
   const goals = pool.flatMap((workspace) => workspace.goals.filter(routable).map((goal) => ({ workspace, goal })));
   if (instruction.goalAddress) {
     const { matches } = goalsNamed(instruction.goalAddress, goals);
-    if (matches.length) return matches;
+    if (matches.length) return matches.map((match) => ({ ...match, hit: `you named “${clip(match.goal.title, 60)}”` }));
   }
   const tasks = instruction.references.filter((ref) => ref.kind === 'task');
   if (tasks.length !== 1) return [];
   const [task] = tasks;
-  return goals.filter(({ goal }) => goal.taskRefs.some((ref) => ref.projectId === task!.projectId && ref.runId === task!.runId));
+  return goals.filter(({ goal }) => goal.taskRefs.some((ref) => ref.projectId === task!.projectId && ref.runId === task!.runId))
+    .map((match) => ({ ...match, hit: 'it tracks that task' }));
 }
 
 function atMatches(text: string, pool: readonly SayWorkspace[]): SayWorkspace[] {
@@ -51,12 +58,14 @@ function atMatches(text: string, pool: readonly SayWorkspace[]): SayWorkspace[] 
   return exact.length ? exact : pool.filter(({ manager }) => manager.name.toLowerCase().replace(/\s+/g, '').startsWith(at) || manager.id.startsWith(at));
 }
 
-/** A workspace that names the project wins over one connected to every project. */
-function projectMatches(text: string, pool: readonly SayWorkspace[], projectNames: ReadonlyMap<string, string>): SayWorkspace[] {
-  const named = [...projectNames].filter(([id, name]) => mentions(text, id) || mentions(text, name)).map(([id]) => id);
-  if (!named.length) return [];
-  const listing = pool.filter(({ manager }) => manager.projects !== 'all' && manager.projects.some((id) => named.includes(id)));
-  return listing.length ? listing : pool.filter(({ manager }) => manager.projects === 'all');
+/** A workspace that names the project wins over one connected to every project. `name`: the first project named. */
+function projectMatches(text: string, pool: readonly SayWorkspace[], projectNames: ReadonlyMap<string, string>): { workspaces: SayWorkspace[]; name?: string } {
+  const named = [...projectNames].filter(([id, name]) => mentions(text, id) || mentions(text, name));
+  if (!named.length) return { workspaces: [] };
+  const ids = named.map(([id]) => id);
+  const listing = pool.filter(({ manager }) => manager.projects !== 'all' && manager.projects.some((id) => ids.includes(id)));
+  const [id, name] = named[0]!;
+  return { workspaces: listing.length ? listing : pool.filter(({ manager }) => manager.projects === 'all'), name: mentions(text, name) ? name : id };
 }
 
 /** Words of an open goal's title in the text: the whole title, or at least two of its words. */
@@ -67,12 +76,13 @@ function goalMatches(text: string, pool: readonly SayWorkspace[]): Choice[] {
   for (const workspace of pool) {
     for (const goal of workspace.goals.filter(routable)) {
       const titleWords = [...new Set(words(goal.title))];
-      const hits = titleWords.filter((word) => said.has(word)).length;
-      const score = mentions(text, goal.title) ? 100 + hits : hits;
+      const hitWords = titleWords.filter((word) => said.has(word));
+      const whole = mentions(text, goal.title);
+      const score = whole ? 100 + hitWords.length : hitWords.length;
       if (score < 2 || score < best) continue;
       if (score > best) picks = [];
       best = score;
-      picks.push({ workspace, goal });
+      picks.push({ workspace, goal, hit: `matches “${clip(whole ? goal.title : hitWords.join(' '), 60)}”` });
     }
   }
   return picks;
@@ -91,27 +101,30 @@ export function routeSay(
   projectNames: ReadonlyMap<string, string> = new Map(),
 ): SayRouteResponse {
   const pool = workspaces.filter(({ manager }) => !manager.closed).sort(recent);
-  if (!pool.length) return { target: null, sure: true, alternative: null };
+  if (!pool.length) return { target: null, sure: true, alternative: null, reason: 'a new workspace for the repository cezar runs in' };
   const current = pool.find(({ manager }) => manager.id === currentWorkspaceId);
 
   // Ties go to the workspace in view, then to the one used last (the pool is newest first).
-  const decide = (picks: readonly Choice[]): SayRouteResponse => {
+  const decide = (picks: readonly Choice[], why?: string): SayRouteResponse => {
     const ordered = [...picks].sort((a, b) => Number(b.workspace === current) - Number(a.workspace === current));
     const [first, second] = ordered;
-    return { target: target(first!), sure: !second, alternative: second ? target(second) : null };
+    return { target: target(first!), sure: !second, alternative: second ? target(second) : null, reason: reasonOf(first, first!.hit ?? why ?? 'it fits', !second) };
   };
 
   const ruled = ruleMatches(text, pool);
   if (ruled.length) return decide(ruled);
-  const named = atMatches(text, pool);
-  const scoped = named.length ? named : projectMatches(text, pool, projectNames);
+  const at = atMatches(text, pool);
+  const project = at.length ? undefined : projectMatches(text, pool, projectNames);
+  const scoped = at.length ? at : project!.workspaces;
+  const scopeWhy = at.length ? `you wrote @${clip(/(?:^|\s)@([\p{L}\p{N}_-]+)/u.exec(text)?.[1] ?? '', 40)}` : project?.name ? `mentions ${clip(project.name, 60)}` : undefined;
   const goals = goalMatches(text, scoped.length ? scoped : pool);
   if (goals.length) return decide(goals);
-  if (scoped.length) return decide(scoped.map((workspace) => ({ workspace })));
+  if (scoped.length) return decide(scoped.map((workspace) => ({ workspace })), scopeWhy);
 
   // A guess: paused workspaces are left out unless in view or nothing else is left.
   const active = pool.filter(({ manager }) => !manager.inactive);
   const guess = current ?? active[0] ?? pool[0]!;
   const other = active.find((workspace) => workspace !== guess) ?? pool.find((workspace) => workspace !== guess);
-  return { target: target({ workspace: guess }), sure: !other, alternative: other ? target({ workspace: other }) : null };
+  const why = current ? 'the workspace you are in' : other ? 'the last workspace you used' : 'your only workspace';
+  return { target: target({ workspace: guess }), sure: !other, alternative: other ? target({ workspace: other }) : null, reason: reasonOf(undefined, why, !other) };
 }

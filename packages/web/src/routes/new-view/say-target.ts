@@ -1,8 +1,11 @@
 import type { SayRouteResponse, SayTarget } from '@open-mercato/cezar-api-client'
 
+import { goalPath, workspaceChatPath } from './paths'
+
 /**
  * The Say something composer's "Goes to" line (item-7d3375, prototype Variant A), with no React and
- * no DOM so the phone composer can share it: what cezar routed, what the user pinned, and the picker.
+ * no DOM: the desktop modal and the phone sheet share it. What cezar routed, what the user pinned,
+ * and the picker.
  */
 
 /** What the line shows. `pinned`: the user chose it, so more typing never moves it. */
@@ -12,13 +15,21 @@ export interface SayDestination {
   /** cezar is guessing: the line says so and offers `alternative`. */
   guess: boolean
   alternative: SayTarget | null
+  /** Why cezar routed it there ("as a message · matches …"); empty when pinned or an older server. */
+  reason: string
 }
 
 /** A pin wins; else the route's answer; null route (still asking, or nothing typed) shows nothing yet. */
-export function sayDestination(routed: SayRouteResponse | null, pinned: SayTarget | null): SayDestination | null {
-  if (pinned) return { target: pinned, pinned: true, guess: false, alternative: null }
+export function sayDestination(routed: SayRouteResponse | null | undefined, pinned: SayTarget | null): SayDestination | null {
+  if (pinned) return { target: pinned, pinned: true, guess: false, alternative: null, reason: '' }
   if (!routed) return null
-  return { target: routed.target, pinned: false, guess: routed.target !== null && !routed.sure, alternative: routed.sure ? null : routed.alternative }
+  const alternative = !routed.sure && routed.alternative && !sameSayTarget(routed.alternative, routed.target) ? routed.alternative : null
+  return { target: routed.target, pinned: false, guess: routed.target !== null && !routed.sure, alternative, reason: routed.reason ?? '' }
+}
+
+/** Where a sent message can be opened: the goal's chat, else the workspace chat. */
+export function sayTargetHref(target: SayTarget): string {
+  return target.goalId ? goalPath(target.workspaceId, target.goalId) : workspaceChatPath(target.workspaceId)
 }
 
 /** "Workspace › Goal". No goal: the workspace's own chat takes it. No workspace: the first one is made. */

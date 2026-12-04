@@ -4,8 +4,7 @@ import { CheckIcon, ChevronDownIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { ApiError } from '@/api/client'
-import { getGoals, goalQueryKeys, sendGoalMessage } from '@/api/goals'
+import { getGoals, goalQueryKeys } from '@/api/goals'
 import { sendManagerMessage, useCreateManager, useManagers, useSetManagerActive } from '@/api/managers'
 import { routeSay } from '@/api/say-route'
 import { Composer } from '@/components/composer/composer'
@@ -16,8 +15,10 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/co
 import { useKeyboardOpen } from '@/lib/keyboard-inset'
 
 import { workspacePath } from './paths'
-import { atQuery, pickerGroups, sameTarget, sayLine, stripAtQuery, targetHref, targetParts, type PhoneSayLine, type PickerWorkspace } from './phone-say-target'
+import { SayOptionsRow, sayOptionsSummary } from './say-options'
+import { deliverSay, NO_SAY_OPTIONS, SayPausedError, sayTaskDefaults, type SayOptions } from './say-send'
 import { SAY_SOMETHING_LABEL, SAY_SOMETHING_UNDO_MS } from './say-something'
+import { sameSayTarget, sayAtQuery, sayDestination, sayPickerGroups, sayTargetHref, sayTargetLabel, stripSayAt, type SayDestination } from './say-target'
 
 const LINK = 'text-muted-foreground underline decoration-foreground/30 underline-offset-2 hover:text-foreground'
 const LINE = 'flex flex-wrap items-baseline gap-x-2 gap-y-1 px-1 text-meta text-muted-foreground'
@@ -92,7 +93,7 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
     setImages(next)
   }
 
-  const deliver = async (body: string, wire: AttachmentEntry[], line: PhoneSayLine | null): Promise<Receipt> => {
+  const deliver = async (body: string, wire: AttachmentEntry[], line: SayDestination | null, options: SayOptions): Promise<Receipt> => {
     let target = line ? line.target : undefined
     if (target === undefined) {
       // Sent before the line came back: ask now, else the workspace on screen.
@@ -101,30 +102,24 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
     }
     if (!target) {
       const created = await createManager.mutateAsync(FIRST_WORKSPACE)
-      await sendManagerMessage(created.id, body, wire, undefined, { propose: true })
+      await sendManagerMessage(created.id, body, wire, undefined, { propose: true, taskDefaults: sayTaskDefaults(options) })
       return { text: `Sent to ${created.name}, your first workspace`, to: workspacePath(created.id) }
     }
     try {
-      // No `reactivate`: a paused workspace holds the message until Resume (user decision, item-7d3375).
-      const hold = target.paused ? { hold: true as const } : {}
-      if (target.goalId) {
-        await sendGoalMessage(target.workspaceId, target.goalId, { text: body, ...(wire.length ? { images: wire } : {}), idempotencyKey: crypto.randomUUID(), ...hold })
-      } else {
-        await sendManagerMessage(target.workspaceId, body, wire, undefined, { propose: true, ...hold })
-      }
+      await deliverSay(target, body, wire, options)
     } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 409 && /inactive/i.test(failure.message)) {
+      if (failure instanceof SayPausedError) {
         setBlocked(target)
         throw new Error(`${target.workspaceName} is paused. Resume it to deliver this.`)
       }
       throw failure
     }
     void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(target.workspaceId), exact: true })
-    const { workspace: name, rest } = targetParts(target)
-    return { text: `Sent to ${name} › ${rest}`, to: targetHref(target), ...(target.paused ? { paused: target } : {}) }
+    const { workspace: name, rest } = sayTargetLabel(target)
+    return { text: `Sent to ${name} › ${rest}`, to: sayTargetHref(target), ...(target.paused ? { paused: target } : {}) }
   }
 
-  const submit = async (body: string, wire: AttachmentEntry[], line: PhoneSayLine | null) => {
+  const submit = async (body: string, wire: AttachmentEntry[], line: SayDestination | null, options: SayOptions) => {
     const draft = submitted.current
     submitted.current = { text: '', images: [] }
     setBlocked(null)
@@ -146,7 +141,7 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
     }
     setPhase('sending')
     try {
-      setReceipt(await deliver(body, wire, line))
+      setReceipt(await deliver(body, wire, line, options))
     } finally {
       setPhase(null)
     }
@@ -212,10 +207,15 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
   busy: boolean
   status: ReactNode
   blocked: SayTarget | null
-  onSubmit: (body: string, wire: AttachmentEntry[], line: PhoneSayLine | null) => Promise<void>
+  onSubmit: (body: string, wire: AttachmentEntry[], line: SayDestination | null, options: SayOptions) => Promise<void>
 }) {
   const managers = useManagers().data?.managers
   const [override, setOverride] = useState<SayTarget | null>(null)
+  // Options reset on every open (the user's decision): this body unmounts with the sheet.
+  const [options, setOptions] = useState<SayOptions>(NO_SAY_OPTIONS)
+  const [optionsOpen, setOptionsOpen] = useState(false)
+  const optionsRef = useRef(options)
+  optionsRef.current = options
   const [picker, setPicker] = useState<{ query: string; fromAt: boolean } | null>(null)
   const [routed, setRouted] = useState(text.trim())
   useEffect(() => {
@@ -230,19 +230,20 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
     placeholderData: keepPreviousData,
     staleTime: 30_000,
   })
-  const line = noWorkspaces ? { target: null, pinned: false, guess: false, alternative: null } : sayLine(text.trim() ? route.data : undefined, override)
+  const line = noWorkspaces ? { target: null, pinned: false, guess: false, alternative: null, reason: '' } : sayDestination(text.trim() ? route.data : undefined, override)
+  const custom = sayOptionsSummary(options)
   const lineRef = useRef(line)
   lineRef.current = line
 
   const changeText = (next: string) => {
     onText(next)
-    const query = atQuery(next)
+    const query = sayAtQuery(next)
     if (query !== null) setPicker({ query, fromAt: true })
     else if (picker?.fromAt) setPicker(null)
   }
   const choose = (target: SayTarget) => {
     setOverride(target)
-    if (picker?.fromAt) onText(stripAtQuery(text))
+    if (picker?.fromAt) onText(stripSayAt(text).text)
     setPicker(null)
   }
 
@@ -259,7 +260,7 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
         images={images}
         onImagesChange={onImagesChange}
         submitDisabled={busy}
-        onSubmit={(body, wire) => onSubmit(body, wire, lineRef.current)}
+        onSubmit={(body, wire) => onSubmit(body, wire, lineRef.current, optionsRef.current)}
         placeholder="What do you want done?"
         ariaLabel="What do you want done?"
         sendShortcut="↵"
@@ -278,12 +279,20 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
       )}
       {status}
       {blocked ? <PausedLine target={blocked} /> : null}
+      <p className={LINE}>
+        <button type="button" aria-expanded={optionsOpen} onClick={() => setOptionsOpen((value) => !value)} className={LINK}>
+          Options{custom.length ? <span className="no-underline"> · {custom.join(' · ')}</span> : null}
+        </button>
+      </p>
+      {optionsOpen ? (
+        <SayOptionsRow compact options={options} onChange={setOptions} workspace={managers?.find((entry) => entry.id === line?.target?.workspaceId) ?? current} />
+      ) : null}
     </>
   )
 }
 
 function TargetLine({ line, hasText, onPicker, onPin, onUnpin }: {
-  line: PhoneSayLine | null
+  line: SayDestination | null
   hasText: boolean
   onPicker: () => void
   onPin: (target: SayTarget) => void
@@ -297,7 +306,7 @@ function TargetLine({ line, hasText, onPicker, onPin, onUnpin }: {
       </p>
     )
   }
-  const { workspace, rest } = targetParts(line.target)
+  const { workspace, rest } = sayTargetLabel(line.target)
   return (
     <div className={LINE} data-slot="phone-say-route">
       <span>Goes to</span>
@@ -309,9 +318,10 @@ function TargetLine({ line, hasText, onPicker, onPin, onUnpin }: {
         <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden="true" />
       </button>
       {line.pinned ? <button type="button" className={LINK} onClick={onUnpin}>Let cezar choose</button>
+        : line.reason ? <span data-slot="phone-say-reason" className="text-soft-foreground">{line.reason}</span>
         : line.guess ? <span>best guess</span> : null}
       {line.alternative ? (
-        <span>or <button type="button" className={LINK} onClick={() => onPin(line.alternative!)}>{targetParts(line.alternative).workspace}{line.alternative.goalTitle ? ` › ${line.alternative.goalTitle}` : ''}</button></span>
+        <span>or <button type="button" className={LINK} onClick={() => onPin(line.alternative!)}>{sayTargetLabel(line.alternative).workspace}{line.alternative.goalTitle ? ` › ${line.alternative.goalTitle}` : ''}</button></span>
       ) : null}
       {line.target.paused ? <PausedLine target={line.target} inline /> : null}
     </div>
@@ -345,14 +355,12 @@ function SayPicker({ workspaces, query, onQuery, current, onPick, onClose }: {
       queryFn: ({ signal }: { signal: AbortSignal }) => getGoals(workspace.id, { signal }),
     })),
   })
-  const rows: PickerWorkspace[] = workspaces.map((workspace, index) => ({
-    id: workspace.id,
-    name: workspace.name,
-    paused: Boolean(workspace.inactive),
-    closed: Boolean(workspace.closed),
-    goals: goals[index]?.data?.goals ?? [],
-  }))
-  const groups = pickerGroups(rows, query)
+  const goalsOf = (workspaceId: string) => {
+    const index = workspaces.findIndex((workspace) => workspace.id === workspaceId)
+    return (goals[index]?.data?.goals ?? []).filter((goal) => goal.status !== 'done').map((goal) => ({ id: goal.id, title: goal.title }))
+  }
+  const rows = workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name, paused: Boolean(workspace.inactive), closed: Boolean(workspace.closed) }))
+  const groups = sayPickerGroups(rows, goalsOf, query)
   return (
     <div data-slot="phone-say-picker" className="flex flex-col gap-1 rounded-xl border border-border bg-card p-2">
       <div className="flex items-center gap-2">
@@ -364,15 +372,15 @@ function SayPicker({ workspaces, query, onQuery, current, onPick, onClose }: {
         {groups.length === 0 ? <p className="px-2 py-2 text-meta text-muted-foreground">No match.</p> : groups.map(({ workspace, entries }) => (
           <div key={workspace.id}>
             <p className="px-2 pt-2 text-meta font-semibold text-muted-foreground">
-              {workspace.name}{workspace.closed ? ' (closed)' : workspace.paused ? ' (paused)' : ''}
+              {workspace.name}{workspace.paused ? ' (paused)' : ''}
             </p>
             {entries.map((entry) => {
-              const selected = sameTarget(entry, current)
+              const selected = sameSayTarget(entry.target, current)
               return (
-                <button key={entry.goalId ?? 'chat'} type="button" role="option" aria-selected={selected} onClick={() => onPick(entry)}
+                <button key={entry.target.goalId ?? 'chat'} type="button" role="option" aria-selected={selected} onClick={() => onPick(entry.target)}
                   className="flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-ui hover:bg-muted aria-selected:font-semibold">
-                  <span className="min-w-0 flex-1 truncate">{entry.goalTitle ?? 'Workspace chat'}</span>
-                  <span className="text-meta text-soft-foreground">{entry.goalId ? 'goal' : 'question'}</span>
+                  <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                  <span className="text-meta text-soft-foreground">{entry.hint}</span>
                   {selected ? <CheckIcon className="size-4" aria-hidden="true" /> : null}
                 </button>
               )
