@@ -378,7 +378,7 @@ export function NoteLine({ note }: { note: ThreadNote }) {
       data-slot="note-line"
       data-tone={note.tone}
       className={cn(
-        'px-0.5 text-label',
+        'min-w-0 px-0.5 text-label wrap-anywhere',
         note.tone === 'danger' ? 'text-danger' : note.tone === 'info' ? 'text-foreground' : 'text-soft-foreground',
       )}
     >
@@ -1024,7 +1024,7 @@ export function NoteGroup({ group, cacheKey }: { group: NoteGroupBlock; cacheKey
           aria-hidden
           className="size-3.5 shrink-0 transition-transform group-data-[state=open]/notes:rotate-90"
         />
-        <span data-slot="note-group-summary" className="min-w-0 truncate">{group.summary}</span>
+        <span data-slot="note-group-summary" className="min-w-0 wrap-anywhere">{group.summary}</span>
         <span className="sr-only">{`, ${group.notes.length} notes`}</span>
       </CollapsibleTrigger>
       {!open && group.warnings.length > 0 ? (

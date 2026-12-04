@@ -778,7 +778,7 @@ function WorkspaceView({
   )
 
   return (
-    <div data-route="task-workspace" data-run-id={run.id} className="flex h-full min-h-0 flex-col">
+    <div data-route="task-workspace" data-run-id={run.id} className="flex h-full min-h-0 min-w-0 flex-col">
       <RunHeader run={run} tab={headerTab} onMarkedUnread={markedUnread} tabs={tabs} headerActions={headerActions} wide />
       {layouts.loadFailed ? (
         <div
@@ -807,7 +807,7 @@ function WorkspaceView({
             data-maximized={cover.covering ? '' : undefined}
             style={cover.style}
             className={cn(
-              'relative flex min-h-0 flex-1 flex-col',
+              'relative flex min-h-0 min-w-0 flex-1 flex-col',
               cover.covering && 'fixed z-40 overflow-hidden bg-background md:rounded-xl md:border md:border-border/70',
             )}
           >
@@ -942,7 +942,7 @@ function KeptLayout({
   // Hidden, its effects are cleaned up — queries stop polling, sockets close — and its state stays.
   return (
     <Activity mode={active ? 'visible' : 'hidden'}>
-      <div data-slot="workspace-layout" data-active={active ? '' : undefined} className="flex min-h-0 flex-1 flex-col">
+      <div data-slot="workspace-layout" data-active={active ? '' : undefined} className="flex min-h-0 min-w-0 flex-1 flex-col">
         <WorkspaceColumns
           columns={layout.columns}
           actions={actions}

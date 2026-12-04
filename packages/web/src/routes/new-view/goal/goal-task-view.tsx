@@ -54,8 +54,8 @@ export function GoalTaskView({
   const backContents = <><ArrowLeftIcon aria-hidden="true" className="size-3.5" />{phone && !onBack ? phoneBack.label : backText}</>
   const goBack = onBack ?? (phone ? phoneBack.action : undefined)
   return (
-    <div data-slot="goal-task-view" className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-2 border-b border-border px-4 py-1.5 md:px-6">
+    <div data-slot="goal-task-view" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
+      <div className="flex min-w-0 items-center gap-2 border-b border-border px-4 py-1.5 md:px-6">
         {goBack ? (
           <Button type="button" variant="ghost" size="sm" className="-ml-2 h-8 gap-1 px-2 text-meta text-muted-foreground" data-slot="goal-task-back" onClick={goBack}>
             {backContents}
@@ -81,7 +81,9 @@ export function GoalTaskView({
         {phone ? <PhoneWorkspaceMenu /> : null}
       </div>
       {!projects.data && !projects.isError ? <LoadingState label="Loading task…" /> : (
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        // overflow-clip, not overflow-y-auto: pairing would make this a page-wide horizontal
+        // scroller. The workspace columns own vertical scroll.
+        <div className="min-h-0 min-w-0 flex-1 overflow-clip">
           <ProjectScopeProvider projectId={scopeId}>
             <LinkScope projectId={projectId}>
               <Suspense fallback={<LoadingState label="Loading task…" />}>
