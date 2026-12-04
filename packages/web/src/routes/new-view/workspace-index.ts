@@ -2,7 +2,7 @@ import { useQueries } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
 import { getGoals, getWorkspaceRoutines, goalQueryKeys } from '@/api/goals'
-import type { GoalSummary, ManagerSummary, Routine, RunIndexEntry } from '@open-mercato/cezar-api-client'
+import type { GoalListResponse, GoalSummary, GoalTaskEntry, ManagerSummary, Routine, RunIndexEntry } from '@open-mercato/cezar-api-client'
 
 import { useWorkspaces } from './new-view-sidebar'
 
@@ -15,6 +15,8 @@ export interface WorkspaceIndex {
   workspaces: readonly ManagerSummary[]
   goals: ReadonlyMap<string, readonly GoalSummary[]>
   routines: ReadonlyMap<string, readonly Routine[]>
+  /** Per workspace, per goal id: the tasks its checklist derives PR and live-task rows from. */
+  checklistTasks?: ReadonlyMap<string, Readonly<Record<string, readonly GoalTaskEntry[]>>>
   loading: boolean
   confirmedEmpty: boolean
 }
@@ -22,12 +24,12 @@ export interface WorkspaceIndex {
 export function useWorkspaceIndex({ routines = false }: { routines?: boolean } = {}): WorkspaceIndex {
   const { workspaces, loading, confirmedEmpty } = useWorkspaces()
   // `combine` keeps each map's identity until a query's data changes, so callers can memo on it.
-  const goals = useQueries({
+  const lists = useQueries({
     queries: workspaces.map((workspace) => ({
       queryKey: goalQueryKeys.list(workspace.id),
       queryFn: ({ signal }: { signal: AbortSignal }) => getGoals(workspace.id, { signal }),
     })),
-    combine: (results) => results.map((result) => result.data?.goals),
+    combine: (results) => results.map((result) => result.data),
   })
   const routineLists = useQueries({
     queries: (routines ? workspaces : []).map((workspace) => ({
@@ -36,9 +38,14 @@ export function useWorkspaceIndex({ routines = false }: { routines?: boolean } =
     })),
     combine: (results) => results.map((result) => result.data?.routines),
   })
-  const goalMap = useMemo(() => byWorkspace(workspaces, goals), [workspaces, goals])
+  const goalMap = useMemo(() => byWorkspace(workspaces, lists.map((list) => list?.goals)), [workspaces, lists])
+  const taskMap = useMemo(() => checklistTasksByWorkspace(workspaces, lists), [workspaces, lists])
   const routineMap = useMemo(() => byWorkspace(routines ? workspaces : [], routineLists), [routines, workspaces, routineLists])
-  return useMemo(() => ({ workspaces, goals: goalMap, routines: routineMap, loading, confirmedEmpty }), [workspaces, goalMap, routineMap, loading, confirmedEmpty])
+  return useMemo(() => ({ workspaces, goals: goalMap, routines: routineMap, checklistTasks: taskMap, loading, confirmedEmpty }), [workspaces, goalMap, routineMap, taskMap, loading, confirmedEmpty])
+}
+
+function checklistTasksByWorkspace(workspaces: readonly ManagerSummary[], lists: readonly (GoalListResponse | undefined)[]) {
+  return new Map(workspaces.map((workspace, position) => [workspace.id, lists[position]?.checklistTasks ?? {}]))
 }
 
 /** Pairs each workspace with its query's list, in the order the queries were built. */

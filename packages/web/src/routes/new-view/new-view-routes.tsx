@@ -16,7 +16,7 @@ import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shel
 import { useWorkspaces } from './new-view-sidebar'
 import { PhoneMore } from './phone-more'
 import { PhoneWorkspaces } from './phone-workspaces'
-import { activePhoneWorkspace, phoneNowDestination } from './phone-navigation'
+import { activePhoneWorkspace, newViewHomeTarget, phoneNowDestination } from './phone-navigation'
 import { PhoneHome } from './phone-home'
 import { SayFirstRun } from './say-first-run'
 import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
@@ -124,7 +124,7 @@ function ActiveWorkspaceChat() {
   return <Navigate to={workspace ? workspaceChatPath(workspace.id) : NEW_VIEW_HOME} replace />
 }
 
-/** `/w` opens the active workspace. */
+/** `/w` opens To-dos on a phone and the remembered workspace on desktop. */
 function NewViewHome() {
   const phone = useNewViewPhone()
   const { workspaces, loading } = useWorkspaces()
@@ -152,13 +152,7 @@ function NewViewHome() {
       />
     )
   }
-  if (!phone) {
-    const remembered = rememberedWorkspace()
-    const target = workspaces.find((workspace) => workspace.id === remembered) ?? workspaces[0]!
-    return <Navigate to={workspacePath(target.id)} replace />
-  }
-  const active = activePhoneWorkspace(workspaces)
-  return <Navigate to={active ? workspacePath(active.id) : NEW_VIEW_WELCOME} replace />
+  return <Navigate to={newViewHomeTarget(phone, workspaces)} replace />
 }
 
 type WorkspacePage = 'chat' | 'brief' | 'new-goal' | 'goal' | 'goal-settings' | 'goal-todo' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'

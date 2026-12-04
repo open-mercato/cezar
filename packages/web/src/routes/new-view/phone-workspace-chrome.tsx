@@ -15,7 +15,7 @@ import { usePhoneTabs, type PhoneTabTapState } from './phone-back'
 import { emptyPhoneTabs, phoneGoalContext, type PhoneMoreState, phoneTabHref, phoneWorkspaceContext, type PhoneTabId } from './phone-navigation'
 import { usePhoneQuestions, type PhoneQuestion } from './phone-questions'
 import { SAY_SOMETHING_LABEL } from './say-something'
-import { goalTodoItems, openTodoCount, openTodoGroups } from './todos-model'
+import { checklistTasksOf, goalTodoItems, openTodoCount, openTodoGroups } from './todos-model'
 import type { WorkspaceIndex } from './workspace-index'
 
 export const PhoneWorkspacesContext = createContext<{
@@ -91,6 +91,9 @@ export function PhoneSetupMenu() {
   )
 }
 
+/** The current tab's icon pill: prototype B's neutral #2a2d3d / #c9d2ff, a neutral grey in the light theme. */
+export const TAB_PILL = 'bg-[#2a2d3d] text-[#c9d2ff] [.light_&]:bg-[#e6e7ee] [.light_&]:text-foreground'
+
 const TAB =
   'relative flex h-[58px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl text-micro font-medium text-muted-foreground outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
@@ -113,7 +116,7 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
   const goal = goalAt ? index.goals.get(goalAt.workspaceId)?.find((candidate) => candidate.id === goalAt.goalId) : undefined
   const todos = openTodoCount(groups)
   const needsYou = groups.some((group) => group.goals.some((entry) => entry.rows.some((row) => row.needsYou)))
-  const goalOpen = goal && workspace ? goalTodoItems(workspace, goal).filter((item) => !item.done).length : 0
+  const goalOpen = goal && workspace ? goalTodoItems(workspace, goal, checklistTasksOf(index, workspace.id, goal.id)).filter((item) => !item.done && !item.closedPrHistory).length : 0
   const running = runs?.filter((run) => taskState(run) === 'in_progress').length ?? 0
   const item = (id: PhoneTabId, label: string, Icon: typeof ClockIcon, count: number, opts: { strong?: boolean; context?: boolean; wide?: boolean; unit: string }) => {
     const current = tabs.tab === id
@@ -126,10 +129,10 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
         data-slot={`new-view-tab-${id}`}
         className={cn(TAB, opts.wide && 'flex-[1.7]', current && 'font-[650] text-foreground')}
       >
-        <Icon aria-hidden="true" className={cn('h-7 w-[52px] rounded-full px-3.5 py-[3px]', current && 'bg-primary/15 text-primary')} />
+        <Icon aria-hidden="true" className={cn('h-7 w-[52px] rounded-full px-3.5 py-[3px]', current && TAB_PILL)} />
         <span className="flex max-w-full items-center px-1">
           <span className={cn('truncate', opts.strong && 'font-bold text-foreground', opts.context && 'text-foreground')}>{label}</span>
-          {count ? <span className="ml-[3px] tabular-nums text-soft-foreground" data-slot="new-view-tab-count">{count}</span> : null}
+          {count ? <span className={cn('ml-[3px] tabular-nums', current ? 'text-muted-foreground' : 'text-soft-foreground')} data-slot="new-view-tab-count">{count}</span> : null}
         </span>
       </Link>
     )

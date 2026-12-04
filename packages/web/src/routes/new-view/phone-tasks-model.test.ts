@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GoalChecklistUserItem, GoalSummary, ManagerSummary, RunIndexEntry } from '@open-mercato/cezar-api-client'
 
-import { goalOpenCount, goalTaskCounts, goalTodoPath, goalTodoRows, liveTasks, NEW_VIEW_PHONE_TASKS, phoneTasksTab } from './phone-tasks-model'
+import { goalOpenCount, goalTaskCounts, goalTodoPath, goalTodoRows, liveTaskNote, liveTasks, NEW_VIEW_PHONE_TASKS, phoneTasksTab } from './phone-tasks-model'
 
 const ws = (id: string) => ({ id, name: id, projects: 'all', followedTasks: [] }) as unknown as ManagerSummary
 const mine = (id: string, extra: Partial<GoalChecklistUserItem> = {}): GoalChecklistUserItem => ({ id, title: id, done: false, ...extra })
@@ -31,6 +31,26 @@ describe('liveTasks', () => {
     ], { workspaces: [], goals: new Map() })
     expect(running.map((row) => row.run.id)).toEqual(['r-new', 'r-old'])
     expect(queued.map((row) => row.run.id)).toEqual(['q-old', 'q-new'])
+  })
+})
+
+describe('liveTaskNote', () => {
+  const running = (extra: Partial<RunIndexEntry> = {}) => ({ run: run('r', 'running', extra), state: 'in_progress' as const })
+  const queued = { run: run('q', 'queued'), state: 'queued' as const }
+
+  it('names the step a running task is on, "Running checks" on a check step', () => {
+    expect(liveTaskNote(running({ currentStep: { name: 'tests', kind: 'check', index: 2, total: 3 } }))).toBe('Running checks')
+    expect(liveTaskNote(running({ currentStep: { name: 'review', kind: 'agent', index: 3, total: 3 } }))).toBe('Review')
+    expect(liveTaskNote(running({ currentStep: { name: 'task', kind: 'agent', index: 1, total: 1 } }))).toBe('Working')
+    expect(liveTaskNote(running({ activity: 'monitoring' }))).toBe('Watching checks')
+    // An older server sends no step.
+    expect(liveTaskNote(running())).toBe('Working')
+  })
+
+  it('counts the slots while every one is busy', () => {
+    expect(liveTaskNote(queued, { busy: 4, total: 4 })).toBe('Waits for a free slot (4 of 4 busy)')
+    expect(liveTaskNote(queued, { busy: 2, total: 4 })).toBe('Waits for a free slot')
+    expect(liveTaskNote(queued)).toBe('Waits for a free slot')
   })
 })
 

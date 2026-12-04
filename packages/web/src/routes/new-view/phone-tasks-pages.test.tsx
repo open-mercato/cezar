@@ -2,16 +2,17 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { GoalChecklistUserItem, GoalSummary, ManagerSummary, RunIndexEntry } from '@open-mercato/cezar-api-client'
+import type { GoalChecklistUserItem, GoalSummary, GoalTaskEntry, ManagerSummary, RunIndexEntry } from '@open-mercato/cezar-api-client'
 
 const mocks = vi.hoisted(() => ({
-  index: { workspaces: [] as ManagerSummary[], goals: new Map<string, GoalSummary[]>(), routines: new Map(), loading: false, confirmedEmpty: false },
+  index: { workspaces: [] as ManagerSummary[], goals: new Map<string, GoalSummary[]>(), routines: new Map(), checklistTasks: undefined as Map<string, Record<string, GoalTaskEntry[]>> | undefined, loading: false, confirmedEmpty: false },
   runs: [] as RunIndexEntry[],
+  slots: undefined as { busy: number; total: number } | undefined,
 }))
 
 vi.mock('./workspace-index', async (original) => ({ ...(await original<typeof import('./workspace-index')>()), useWorkspaceIndex: () => mocks.index }))
 vi.mock('@/api/queries', () => ({
-  useRunsIndex: () => ({ data: { runs: mocks.runs }, isPending: false, isError: false }),
+  useRunsIndex: () => ({ data: { runs: mocks.runs, slots: mocks.slots }, isPending: false, isError: false }),
   useProjects: () => ({ data: { projects: [{ id: 'p', name: 'cezar-repo' }] } }),
 }))
 vi.mock('./new-view-shell', () => ({
@@ -49,6 +50,17 @@ describe('PhoneTasksPage', () => {
     expect(rows()).toHaveLength(1)
     expect(within(rows()[0]!).getByText('Waits for a free slot')).toBeTruthy()
     expect(screen.getByRole('link', { name: /All tasks, finished included/ }).getAttribute('href')).toBe('/w/tasks')
+  })
+
+  it('says the step a task runs and how many slots are busy (prototype B)', () => {
+    mocks.runs = [run('Merge prep', 'running', { currentStep: { name: 'checks', kind: 'check', index: 2, total: 2 } }), run('Composer', 'queued')]
+    mocks.slots = { busy: 4, total: 4 }
+    tasks()
+    const status = () => document.querySelector('[data-slot="phone-task-status"]')!.textContent
+    expect(status()).toMatch(/^Running checks · /)
+    fireEvent.click(screen.getByRole('button', { name: 'Queued 1' }))
+    expect(status()).toBe('Waits for a free slot (4 of 4 busy)')
+    mocks.slots = undefined
   })
 
   it('says nothing runs and offers the queue when only queued tasks wait', () => {
@@ -94,6 +106,26 @@ describe('GoalTodoPage', () => {
     expect(screen.getByText('Shipped')).toBeTruthy()
     expect(screen.getByText('1 running · 1 queued · 0 finished')).toBeTruthy()
     expect(screen.getByRole('link', { name: /Running and queued everywhere/ }).getAttribute('href')).toBe('/w/running')
+  })
+
+  it('lists the goal’s PR and running task like the goal page does', () => {
+    const task = { projectId: 'p', linkedAt: '2026-12-04T10:00:00.000Z', workflow: 'quick-task', lastActivityAt: '2026-12-04T10:00:00.000Z', createdAt: '2026-12-04T10:00:00.000Z' }
+    mocks.index = {
+      ...mocks.index,
+      workspaces: [ws('cezar')],
+      goals: new Map([['cezar', [goal('Phones', [mine('Fix paging')])]]]),
+      checklistTasks: new Map([['cezar', { Phones: [
+        { ...task, runId: 'r1', title: 'Tab bar', status: 'done', taskState: 'done', prNumber: 2616, prStatus: 'checks-pending' },
+        { ...task, runId: 'r2', title: 'Composer sheet', status: 'running', taskState: 'in_progress' },
+      ] as GoalTaskEntry[] }]]),
+    }
+    mocks.runs = []
+    todo()
+    const open = screen.getByRole('region', { name: 'Open 3' })
+    expect(within(open).getByText('Fix paging')).toBeTruthy()
+    expect(within(open).getByText('Composer sheet')).toBeTruthy()
+    expect(within(open).getAllByRole('link').map((link) => link.getAttribute('href'))).toContain('/ws/cezar/goals/Phones/tasks/p/r2')
+    mocks.index = { ...mocks.index, checklistTasks: undefined }
   })
 
   it('says when a goal has no to-dos yet', () => {

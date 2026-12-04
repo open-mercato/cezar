@@ -5,6 +5,7 @@ import {
   emptyPhoneTabs,
   NEW_VIEW_PHONE_TASKS,
   NEW_VIEW_WORKSPACES,
+  newViewHomeTarget,
   phoneGoalContext,
   phoneGoalTodoPath,
   phoneStackBack,
@@ -18,6 +19,16 @@ import {
 
 const walk = (steps: [string, PhoneVisit?][], from: PhoneTabState = emptyPhoneTabs()) =>
   steps.reduce((state, [url, how]) => visitPhoneTab(state, url, how ?? 'push'), from)
+
+describe('newViewHomeTarget', () => {
+  const workspaces = [{ id: 'm1' }, { id: 'm2' }] as unknown as Parameters<typeof newViewHomeTarget>[1]
+
+  it('opens To-dos on a phone, the remembered workspace on desktop', () => {
+    expect(newViewHomeTarget(true, workspaces, 'm2')).toBe('/w/todos')
+    expect(newViewHomeTarget(false, workspaces, 'm2')).toBe('/ws/m2')
+    expect(newViewHomeTarget(false, workspaces, 'gone')).toBe('/ws/m1')
+  })
+})
 
 describe('currentTab', () => {
   it.each([

@@ -184,6 +184,16 @@ export function isNewViewPhoneViewport(): boolean {
   return isCezarShell() || window.innerWidth < DESKTOP_NAV_MIN_WIDTH
 }
 
+/**
+ * Where `/w` lands once there is a workspace: To-dos on a phone (spec 2026-12-04-phone-bottom-nav,
+ * the bar's first tab), the remembered workspace on desktop.
+ */
+export function newViewHomeTarget(phone: boolean, workspaces: readonly ManagerSummary[], remembered = rememberedWorkspace()): string {
+  if (phone) return NEW_VIEW_TODOS
+  const target = workspaces.find((workspace) => workspace.id === remembered) ?? workspaces[0]
+  return target ? workspacePath(target.id) : NEW_VIEW_HOME
+}
+
 export function activePhoneWorkspace(workspaces: readonly ManagerSummary[]) {
   const remembered = rememberedWorkspace()
   return workspaces.find((workspace) => workspace.id === remembered && !workspace.closed)
