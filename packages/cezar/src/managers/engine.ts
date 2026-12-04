@@ -3034,7 +3034,7 @@ export class ManagerEngine {
         this.postDirect(id, {
           messageId,
           turn: 'watch',
-          text: `${card} ${TASK_STATE_LINE[event.state].toLowerCase()}: the update is in the goal chat "${goal.title}".`,
+          text: `"${title}" ${TASK_STATE_LINE[event.state].toLowerCase()}: the update is in the goal chat "${goal.title}".`,
           headline,
           fields: { taskReport: { ...taskReport, goal: { id: goal.id, title: goal.title } } },
           attentionKeys: event.attentionKeys,
