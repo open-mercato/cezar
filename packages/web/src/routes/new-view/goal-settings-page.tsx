@@ -177,7 +177,7 @@ function GoalSettingsBody({
   onClose: () => void
 }) {
   const navigate = useNavigate()
-  const { hash } = useLocation()
+  const { hash, state } = useLocation()
   const queryClient = useQueryClient()
   const detailQuery = useGoalDetail(workspace.id, open ? goalId : undefined)
   const goal = detailQuery.data?.goal
@@ -467,15 +467,10 @@ function GoalSettingsBody({
         />
       </PopoverSection>
 
-      <PopoverSection id="memory" title="Memory">
-        <div className="flex flex-wrap gap-2">
-          <Button asChild variant="outline" size="sm">
-            <Link to={`${goalPath(workspace.id, goalId)}/settings#memory`}>Open goal memory</Link>
-          </Button>
-          <Button asChild variant="ghost" size="sm">
-            <Link to={`${workspaceSettingsPath(workspace.id)}#memory`}>Manage shared memory</Link>
-          </Button>
-        </div>
+      <PopoverSection title="Memory" description="Rules for this goal and its workspace.">
+        <Button asChild variant="outline" size="sm" className="self-start">
+          <Link to={`${goalPath(workspace.id, goalId)}/settings#memory`} replace state={state}>Open goal memory</Link>
+        </Button>
       </PopoverSection>
 
       {/* Status & lifecycle */}

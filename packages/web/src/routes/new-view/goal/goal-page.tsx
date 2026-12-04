@@ -30,7 +30,7 @@ import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply
 import { reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
-import { backLabel, goalPath, goalTaskPath, workspacePath, type TaskFrom } from '../paths'
+import { backLabel, goalPath, goalTaskPath, workspacePath, workspaceSettingsPath, type TaskFrom } from '../paths'
 import { questionStackWorkspace } from '../phone-navigation'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { GoalTaskView } from './goal-task-view'
@@ -66,7 +66,7 @@ import { checklistTaskRefs, GoalPrStatusesContext, isItemLinkedTask, useGoalTask
 import { deriveWhatsLeftItems, GoalWhatsLeftControl } from './goal-whats-left'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
-import { MemoryDialog } from '@/routes/manager/manager-memory'
+import { GoalMemoryDialog } from '@/routes/manager/manager-memory'
 
 const safeDecode = (value: string) => {
   try {
@@ -765,13 +765,11 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         )}
       />
       {memoryOpen ? (
-        <MemoryDialog
+        <GoalMemoryDialog
           manager={manager}
           goal={goal}
-          open
-          onOpenChange={(open) => {
-            if (!open) closeGoalSettings()
-          }}
+          sharedMemoryHref={`${workspaceSettingsPath(manager.id)}#memory`}
+          onClose={closeGoalSettings}
           onCloseAutoFocus={(event) => {
             event.preventDefault()
             moreButton.current?.focus()

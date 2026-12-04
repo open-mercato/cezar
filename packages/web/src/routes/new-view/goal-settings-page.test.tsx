@@ -55,14 +55,13 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it.each([false, true])('links to the two memory scopes without loading them (phone=%s)', async (phone) => {
+it.each([false, true])('links to the combined memory without loading it (phone=%s)', async (phone) => {
   const fetchMemory = vi.fn(async () => { throw new Error('Memory must load in its own dialog') })
   vi.stubGlobal('fetch', fetchMemory)
   const showSettings = renderSettings(phone)
   showSettings(true)
   expect(screen.getByRole('link', { name: 'Open goal memory' }).getAttribute('href'))
     .toBe('/ws/delivery/goals/alpha/settings#memory')
-  expect(screen.getByRole('link', { name: 'Manage shared memory' }).getAttribute('href'))
-    .toBe('/ws/delivery/settings#memory')
+  expect(screen.queryByRole('link', { name: 'Manage shared memory' })).toBeNull()
   expect(fetchMemory).not.toHaveBeenCalled()
 })

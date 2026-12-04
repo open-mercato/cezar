@@ -112,10 +112,66 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       request(`${scope}/memory/${key}`, 'PUT', { kind: 'preference', text, source: 'manager', why, retryToken })
     const rule = 'Use amber markers.'
     const reason = 'The sample legend needs a distinct marker.'
-    expect((await put(workspace, 'date', 'Use UTC dates.')).status).toBe(200)
+    expect((await put(workspace, 'marker', 'Use UTC dates.')).status).toBe(200)
     expect((await put(siblingApi, 'chart', 'Show archived chart labels.')).status).toBe(200)
     expect((await request(`${siblingApi}/done`, 'POST', {})).status).toBe(200)
     expect((await put(goalApi, 'marker', rule, reason)).status).toBe(200)
+
+    await browser.setViewport(viewport)
+    const goalPath = `/ws/${id}/goals/${goal}`
+    const memoryPath = `${goalPath}/settings#memory`
+    await app.open(goalPath)
+    const checklist = screen.getByRole('dialog', 'TODO checklist')
+    if (viewport.width < 768) {
+      await screen.getByRole('button', 'Checklist', { exact: true }).click()
+      await checklist.getByRole('button', 'Goal settings').click()
+    } else {
+      await screen.getByRole('button', 'Goal settings').click()
+    }
+    await screen.getByRole('link', 'Open goal memory').click()
+    await expect(browser).toHaveURL(memoryPath)
+    const memory = screen.getByRole('dialog', 'Goal memory')
+    await expect(memory.getByText('Use UTC dates.')).toBeVisible()
+    const own = memory.getByRole('region', 'What this goal remembers')
+    const shared = memory.getByRole('region', 'Shared with Example guides')
+    await expect(own.getByText(rule)).toBeVisible()
+    await expect(shared.getByText('Use UTC dates.')).toBeVisible()
+    await expect(shared.getByRole('button')).toHaveCount(0)
+    await expect(memory.getByText('Show archived chart labels.')).toHaveCount(0)
+    await browser.evaluate(async () => {
+      const panel = document.querySelector('[data-slot="manager-memory"]')!
+      await Promise.all(panel.getAnimations().map((animation) => animation.finished))
+    })
+    await app.screenshot(`goal-and-shared-memory-${size}`)
+
+    await own.getByRole('button', 'Add').click()
+    await own.getByLabel('What to remember').fill('Use small map labels.')
+    await own.getByRole('button', 'Save').click()
+    await expect(own.getByText('Use small map labels.')).toBeVisible()
+    expect((await (await request(`${goalApi}/memory`)).json()).entries.map(({ text }: { text: string }) => text))
+      .toContain('Use small map labels.')
+    expect((await (await request(`${workspace}/memory`)).json()).entries.map(({ text }: { text: string }) => text))
+      .toEqual(['Use UTC dates.'])
+    await own.getByRole('button', 'Delete use-small-map-labels').click()
+    await expect(own.getByText('Use small map labels.')).toHaveCount(0)
+    await memory.getByRole('button', 'Close').click()
+    await expect(browser).toHaveURL(goalPath)
+    if (viewport.width < 768) await expect(checklist).toBeVisible()
+
+    await app.open(memoryPath)
+    await expect(shared.getByText('Use UTC dates.')).toBeVisible()
+    await shared.getByRole('link', 'Manage shared memory').click()
+    await expect(browser).toHaveURL(`/ws/${id}/settings#memory`)
+    await screen.getByRole('button', 'Open shared memory').click()
+    const settings = screen.getByRole('dialog', 'Memory')
+    await settings.getByRole('button', 'Edit marker').click()
+    await settings.getByLabel('What to remember').fill('Use ISO dates.')
+    await settings.getByRole('button', 'Save').click()
+    await expect(settings.getByText('Use ISO dates.')).toBeVisible()
+    expect((await (await request(`${workspace}/memory`)).json()).entries[0].text).toBe('Use ISO dates.')
+    expect((await (await request(`${goalApi}/memory`)).json()).entries[0].text).toBe(rule)
+    await settings.getByRole('button', 'Close').click()
+
     for (let i = 0; i < 39; i++) {
       expect((await put(goalApi, `sample-${i}`, `Check map example ${i}.`)).status).toBe(200)
     }
@@ -124,27 +180,24 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     expect(review.retry.key).toBe('legend')
     expect((await put(goalApi, 'legend', 'Use a short legend.', undefined, review.retry.token)).status).toBe(409)
 
-    await browser.setViewport(viewport)
-    await app.open(`/ws/${id}/settings#memory`)
     await screen.getByRole('button', 'Open shared memory').click()
-    const settings = screen.getByRole('dialog', 'Memory')
-    await expect(settings.getByText('Use UTC dates.')).toBeVisible()
+    await expect(settings.getByText('Use ISO dates.')).toBeVisible()
     await expect(settings.getByText('Goal memory full')).toHaveCount(0)
     const scope = settings.getByRole('combobox', 'Memory scope')
     await scope.selectOption({ value: goal })
     await expect(settings.getByText(rule)).toBeVisible()
     await expect(settings.getByText('Goal memory full')).toBeVisible()
-    await expect(settings.getByText('Use UTC dates.')).toHaveCount(0)
+    await expect(settings.getByText('Use ISO dates.')).toHaveCount(0)
     await scope.selectOption({ value: sibling })
     await expect(settings.getByText('Show archived chart labels.')).toBeVisible()
     await expect(settings.getByText(/Archived memory/)).toBeVisible()
     await expect(settings.getByText('Goal memory full')).toHaveCount(0)
     await settings.getByRole('button', 'Close').click()
 
-    await app.open(`/ws/${id}/goals/${goal}`)
+    await app.open(goalPath)
+    if (viewport.width < 768) await screen.getByRole('button', 'Checklist', { exact: true }).click()
     await screen.getByRole('button', 'More for this goal').click()
     await screen.getByRole('menuitem', 'Goal memory').click()
-    const memory = screen.getByRole('dialog', 'Goal memory')
     await expect(memory.getByText(rule)).toBeVisible()
     await expect(memory.getByText('Goal memory full')).toBeVisible()
     await expect(memory.getByText(/40 of 40 entries/)).toBeVisible()
@@ -159,6 +212,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await memory.getByRole('button', 'Delete marker').click()
     await expect(memory.getByText('Use orange markers.')).toHaveCount(0)
     await expect(memory.getByText('Goal memory full')).toHaveCount(0)
+    await expect(shared.getByText('Use ISO dates.')).toBeVisible()
     const fits = await browser.evaluate(() => {
       const dialog = document.querySelector('[data-slot="manager-memory"]')!
       const bounds = dialog.getBoundingClientRect()
