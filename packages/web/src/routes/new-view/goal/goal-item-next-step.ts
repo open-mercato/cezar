@@ -1,4 +1,4 @@
-import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
+import type { GoalRoutineItem, ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { goalTaskPath } from '../paths'
 import type { GoalScope } from './goal-panel'
@@ -12,6 +12,12 @@ export interface ItemNextStep {
 }
 
 const LIVE = new Set(['queued', 'in_progress', 'working', 'failed'])
+
+/** A review card settled with Don't post: the verdict decides whether anything is left (OPEN-QUESTIONS). */
+export const REVIEW_NOT_POSTED_TEXT: Record<NonNullable<GoalRoutineItem['reviewNotPosted']>, string> = {
+  'nothing-to-post': 'Reviewed, nothing to post',
+  'needs-decision': 'Not posted, still needs a decision',
+}
 
 /**
  * What an expanded checklist item needs now and the one place to act on it (item-57061c,
@@ -32,12 +38,14 @@ export function itemNextStep(item: WhatsLeftItem, pr: ItemPr | undefined, prStat
   const text = item.done
     ? merged ? 'Merged'
       : closed ? 'Closed without merging'
+        : routine?.reviewNotPosted === 'nothing-to-post' ? REVIEW_NOT_POSTED_TEXT['nothing-to-post']
         : routine?.resultUrl && subject ? 'Review posted'
           : itemStatusText(item.work ?? { state: 'done' }, item)
     : item.decisionHref || phase === 'awaiting-you' || phase === 'waiting' || phase === 'waiting_on_you' ? 'Waiting on you'
       : phase === 'failed' ? 'Failed · open the task to retry or drop it'
         : phase === 'working' || phase === 'in_progress' ? 'Being worked on'
           : phase === 'queued' ? 'Queued'
+            : routine?.reviewNotPosted === 'needs-decision' ? REVIEW_NOT_POSTED_TEXT['needs-decision']
             : outcome === 'changes-requested' || prStatus === 'changes-requested' ? 'Waiting on the author'
               : outcome === 'approved' || prStatus === 'ready' ? 'Approved · waiting to merge'
                 : phase === 'unconfirmed' ? 'Posted, not confirmed by GitHub yet'

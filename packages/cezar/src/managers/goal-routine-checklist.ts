@@ -4,7 +4,9 @@ import {
   deriveTaskState,
   githubReviewPrRef,
   goalChecklistOutcome,
+  parsePreviewKept,
   parseQuestionKey,
+  reviewPublishChoice,
   reviewRunPrPin,
   routineIdOf,
   supersededAskIds,
@@ -14,6 +16,8 @@ import {
   type GoalTaskRef,
   type Manager,
   type ManagerMessage,
+  type QuestionPreview,
+  type ReviewPublishReceipt,
 } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
 import { isGithubHost } from '../github-hosts.ts';
@@ -334,6 +338,30 @@ function verifiedPost(receipt: NonNullable<ReturnType<typeof receiptFor>>, match
   return result.href.toLowerCase() === subject.url.toLowerCase() ? receipt.reviewUrl : undefined;
 }
 
+type ReviewVerdict = 'approve' | 'no-changes' | 'comment' | 'request-changes';
+type CardQuestions = ReadonlyArray<{ readonly options: ReadonlyArray<{ readonly label: string }> }>;
+type ReceiptEntry = { receipt: ReviewPublishReceipt; at: string; verdict?: ReviewVerdict | undefined };
+
+/** A review card's verdict: its recommended state, else the option it marked "(recommended)". */
+export function reviewCardVerdict(preview: QuestionPreview | undefined, questions: CardQuestions | undefined): ReviewVerdict | undefined {
+  const state = preview?.recommendation?.state;
+  if (state) return state;
+  const label = questions?.flatMap((question) => question.options).find((option) => /\(recommended\)/i.test(option.label))?.label;
+  if (!label) return undefined;
+  if (/request[\s-]*changes/i.test(label)) return 'request-changes';
+  if (/approve/i.test(label)) return 'approve';
+  if (/no[\s-]*changes|nothing to post|don['’]?t post|do not post/i.test(label)) return 'no-changes';
+  return /comment/i.test(label) ? 'comment' : undefined;
+}
+
+/** Settled without posting: the discard control, or an older card's "Post items: none" with no state and no body. */
+function settledWithoutPosting(answer: string | undefined): boolean {
+  if (!answer) return false;
+  if (reviewPublishChoice(answer)?.action === 'discard' || answer.startsWith('Discard review')) return true;
+  const kept = parsePreviewKept(answer);
+  return kept !== undefined && kept.kept.length === 0 && !kept.state && kept.body !== 'keep';
+}
+
 interface VerifiedOutcome {
   resultUrl?: string;
   doneAt?: string;
@@ -483,20 +511,41 @@ export function projectGoalRoutineWork(
 
     const asks = run.asks?.filter((ask) => ask.preview?.kind === 'review' && after(ask.askedAt, requestedAt)) ?? [];
     const goalAsks = chatAsks.filter((message) => message.ask?.preview?.kind === 'review' && after(message.at, requestedAt) && matchesAsk(message, ref, subject));
-    const receipts = receiptMessages.flatMap((message) => {
-      const receipt = receiptFor(message, match, subject);
-      return receipt ? [{ receipt, at: receipt.status === 'discarded' ? message.at : receipt.startedAt }] : [];
-    }).filter(({ at }) => after(at, requestedAt)).sort((a, b) => b.at.localeCompare(a.at));
+    const notPosted = (at: string, preview: QuestionPreview | undefined, questions: CardQuestions | undefined, receipt: ReviewPublishReceipt = { status: 'discarded' }): ReceiptEntry =>
+      ({ receipt, at, verdict: reviewCardVerdict(preview, questions) });
+    const receipts: ReceiptEntry[] = [
+      ...receiptMessages.flatMap((message): ReceiptEntry[] => {
+        const receipt = receiptFor(message, match, subject);
+        if (!receipt) return [];
+        const card = message.kind === 'assistant' ? message.ask : undefined;
+        return [receipt.status === 'discarded' ? notPosted(message.at, card?.preview, card?.questions, receipt) : { receipt, at: receipt.startedAt }];
+      }),
+      // An older card answered "Post items: none" without a state wrote no receipt.
+      ...(review ? goalAsks.filter((message) => !message.reviewPublishReceipt && message.askAnswer !== undefined && settledWithoutPosting(message.askAnswer))
+        .map((message) => notPosted(message.at, message.ask?.preview, message.ask?.questions)) : []),
+      // A task's own card keeps its publication after it closes.
+      ...(review && subject?.kind === 'pr' ? run.asks?.flatMap((ask): ReceiptEntry[] => {
+        const receipt = ask.reviewPublication?.receipt;
+        if (receipt?.status !== 'discarded' || (receipt.prNumber ?? subject.number) !== subject.number) return [];
+        return [notPosted(ask.closed?.at ?? ask.askedAt, ask.reviewPublication?.preview ?? ask.preview, ask.questions, receipt)];
+      }) ?? [] : []),
+    ].filter(({ at }) => after(at, requestedAt)).sort((a, b) => b.at.localeCompare(a.at));
     const newestDraft = [...asks.filter((ask) => ask.preview?.kind === 'review').map((ask) => ask.askedAt),
       ...goalAsks.filter((message) => message.ask?.preview?.kind === 'review').map((message) => message.at)].sort().at(-1);
-    const latest = receipts.find(({ at }) => !newestDraft || after(at, newestDraft))?.receipt;
+    const latestEntry = receipts.find(({ at }) => !newestDraft || after(at, newestDraft));
+    const latest = latestEntry?.receipt;
     const posted = latest && verifiedPost(latest, match, subject);
+    // Settled with Don't post: an approve or no-changes verdict has nothing left to post (OPEN-QUESTIONS, review not posted).
+    const reviewNotPosted = review && latest?.status === 'discarded'
+      ? latestEntry?.verdict === 'approve' || latestEntry?.verdict === 'no-changes' ? 'nothing-to-post' as const : 'needs-decision' as const
+      : undefined;
     const semiAuto = Boolean(latest || asks.some((ask) => ask.preview?.kind === 'review') || goalAsks.some((message) => message.ask?.preview?.kind === 'review'));
     const postedResult = posted ? run.routineResults?.find((entry) =>
       entry.kind === 'review-posted' && entry.url === posted && after(entry.at, requestedAt)) : undefined;
     const doneAt = latest?.status === 'posted' ? latest.submittedAt ?? postedResult?.at : undefined;
     const receiptOutcome = posted ? { resultUrl: posted, ...(doneAt ? { doneAt } : {}) }
-      : semiAuto ? undefined : verifiedReviewResult(match, subject);
+      : reviewNotPosted === 'nothing-to-post' ? { doneAt: latestEntry!.at }
+        : semiAuto ? undefined : verifiedReviewResult(match, subject);
     const outcome: VerifiedOutcome | undefined = ended && exact
       ? { resultUrl: receiptOutcome?.resultUrl ?? superseded?.url ?? exact.url, ...(evidence.endedAt && Number.isFinite(Date.parse(evidence.endedAt)) ? { doneAt: evidence.endedAt } : {}) }
       // An open PR still closes a review item once its review is posted (item-57061c).
@@ -512,7 +561,9 @@ export function projectGoalRoutineWork(
     const decision: Decision | undefined = chatDecision ? { kind: 'goal-message', messageId: chatDecision.id }
       : taskAsk ? { kind: 'task-question', requestId: taskAsk.requestId } : undefined;
     const unverifiedDraft = review && Boolean(latest && latest.status !== 'discarded') && !receiptOutcome;
-    if (!owned && !match.linked && !outcome && !decision && !unverifiedDraft && !receiptOutcome) continue;
+    // A review left unposted still needs a decision, unless its PR has since ended.
+    const undecided = reviewNotPosted === 'needs-decision' && !run.prEnded && !ended;
+    if (!owned && !match.linked && !outcome && !decision && !unverifiedDraft && !receiptOutcome && !undecided) continue;
     const state = outcome ? 'done' : decision ? 'awaiting-you'
       : latest?.status === 'posting' ? 'working'
         : latest?.status === 'failed' ? 'failed'
@@ -527,6 +578,7 @@ export function projectGoalRoutineWork(
       ...(state === 'awaiting-you' && decision ? { decision } : {}),
       ...(outcome?.resultUrl ? { resultUrl: outcome.resultUrl } : {}),
       ...(outcome?.doneAt ? { doneAt: outcome.doneAt } : {}),
+      ...(reviewNotPosted ? { reviewNotPosted } : {}),
     });
   }
   const byId = new Map([...input.workspaceMessages, ...input.goalMessages].map((message) => [message.id, message]));

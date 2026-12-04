@@ -867,3 +867,12 @@ User report: "In phone version context menu is not working". Cards were named in
 - from: cez/new-view (task eb8e214b, item-d346a7)
 - status: decided
 A goal shipped as one PR ticks linked items "done, in goal PR" once their work is on that PR's pushed head. Review and merge gates never tick from this.
+
+## nv-review-not-posted · What does Don't post on a routine review card do to its checklist item?
+- decision: Decided by the user. When the verdict was approve or no changes, the PR item closes with "Reviewed, nothing to post". When it was request changes or comment, the item stays open with "Not posted, still needs a decision". A card with no state reads its "(recommended)" option. With no verdict, the item stays open.
+- default: as decided
+- options: Close on approve or no changes, else keep open | Always close | Never close
+- scenario: full
+- from: cez/new-view (task 9a5f3e62)
+- status: decided
+Settled means a discarded receipt, on the goal chat card or the task's own card, or an older card's "Post items: none" with no state and no body. An unposted review whose PR has since ended leaves the list as before.

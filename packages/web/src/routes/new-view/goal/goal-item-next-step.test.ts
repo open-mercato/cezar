@@ -20,6 +20,15 @@ describe('an expanded checklist item’s next step (item-57061c)', () => {
       .toEqual({ text: 'Review posted', action: { label: 'Open PR', href: review, external: true } })
   })
 
+  it('says a review settled with Don’t post had nothing to post, or still needs a decision', () => {
+    expect(itemNextStep(routineItem({ state: 'done', reviewNotPosted: 'nothing-to-post' }), undefined, undefined, scope))
+      .toEqual({ text: 'Reviewed, nothing to post', action: { label: 'Open PR', href: prUrl, external: true } })
+    expect(itemNextStep(routineItem({ state: 'open', reviewNotPosted: 'needs-decision' }), undefined, 'review-required', scope))
+      .toEqual({ text: 'Not posted, still needs a decision', action: { label: 'Open PR', href: prUrl, external: true } })
+    // A PR that merged since says so.
+    expect(itemNextStep(routineItem({ state: 'done', reviewNotPosted: 'nothing-to-post', prOutcome: 'merged' }), undefined, undefined, scope).text).toBe('Merged')
+  })
+
   it('points a waiting item at its decision', () => {
     const decisionHref = '/ws/ws/goals/reviews#decision-card'
     expect(itemNextStep(routineItem({ state: 'awaiting-you' }, { decisionHref }), undefined, undefined, scope))

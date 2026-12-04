@@ -239,6 +239,8 @@ export const goalRoutineItemSchema = z.object({
   ]).optional(),
   resultUrl: z.url({ protocol: /^https?$/ }).optional(),
   doneAt: z.string().optional(),
+  /** Its review card was settled without posting: an approve/no-changes verdict closes it, any other stays open. */
+  reviewNotPosted: z.enum(['nothing-to-post', 'needs-decision']).optional(),
   /** A brief's action item (item-ebb93d): its calendar due date, owner and where it lives, e.g. a note path. */
   due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   owner: z.string().optional(),

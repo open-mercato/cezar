@@ -11,6 +11,7 @@ import { goalChecklistDueState, type GoalChecklistDueState, type GoalRoutineItem
 
 import { GoalChecklistRemovalControl } from './goal-checklist-removal'
 import { ChecklistGripIcon, localDay } from './goal-checklist-order'
+import { REVIEW_NOT_POSTED_TEXT } from './goal-item-next-step'
 import type { WhatsLeftItem } from './goal-whats-left'
 
 const routineStateText: Record<GoalRoutineItem['state'], string> = {
@@ -39,6 +40,8 @@ const routinePrStateText: Record<NonNullable<GoalRoutineItem['prOutcome']>, stri
 
 export function routineChecklistStatusText(item: GoalRoutineItem): string {
   if (item.prOutcome === 'folded' && item.supersededBy) return `Folded into #${item.supersededBy.number}`
+  const ended = item.prOutcome === 'merged' || item.prOutcome === 'closed' || item.prOutcome === 'folded'
+  if (item.reviewNotPosted && !ended && (item.state === 'done' || item.state === 'open')) return REVIEW_NOT_POSTED_TEXT[item.reviewNotPosted]
   return item.prOutcome ? routinePrStateText[item.prOutcome] : routineStateText[item.state]
 }
 
