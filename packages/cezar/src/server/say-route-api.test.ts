@@ -1,0 +1,112 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sayRouteResponseSchema } from '@open-mercato/cezar-contract';
+import type { ManagerEngine } from '../managers/engine.ts';
+import { RunStore } from '../runs/store.ts';
+import type { RunManager } from '../workflows/run.ts';
+import { createApp } from './server.ts';
+
+const JSON_HEADERS = { 'content-type': 'application/json', host: '127.0.0.1' };
+const MANAGERS = '/api/v1/workspace/managers';
+const ROUTE = '/api/v1/workspace/say/route';
+
+describe('POST /api/v1/workspace/say/route', () => {
+  let root: string;
+  let home: string;
+  let store: RunStore;
+  let engine: ManagerEngine;
+  let app: ReturnType<typeof createApp>;
+  const saved = { CEZ_HOME: process.env.CEZ_HOME, CEZ_DRY_RUN: process.env.CEZ_DRY_RUN, CEZ_MANAGERS: process.env.CEZ_MANAGERS };
+
+  const request = (path: string, method: string, body?: unknown) => app.request(path, {
+    method, headers: JSON_HEADERS, ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const route = async (body: unknown) => {
+    const response = await request(ROUTE, 'POST', body);
+    expect(response.status).toBe(200);
+    return sayRouteResponseSchema.parse(await response.json());
+  };
+  const workspace = async (name: string) => {
+    const response = await request(MANAGERS, 'POST', { name, instructions: 'Watch', projects: 'all' });
+    expect(response.status).toBe(201);
+    return ((await response.json()) as { id: string }).id;
+  };
+  const goal = async (managerId: string, title: string) => {
+    const response = await request(`${MANAGERS}/${managerId}/goals`, 'POST', { title, kind: 'ongoing' });
+    expect(response.status).toBe(201);
+    return ((await response.json()) as { goal: { id: string } }).goal.id;
+  };
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'cez-say-route-'));
+    home = mkdtempSync(join(tmpdir(), 'cez-say-route-home-'));
+    process.env.CEZ_HOME = home;
+    process.env.CEZ_DRY_RUN = '1';
+    delete process.env.CEZ_MANAGERS;
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+    store = RunStore.open(join(root, '.ai/cezar'));
+    app = createApp({
+      repoRoot: root,
+      version: 'test',
+      store,
+      manager: { startRun: vi.fn(), isActive: () => false } as unknown as RunManager,
+      onManagerEngine: (built) => { engine = built; },
+    });
+  });
+
+  afterEach(async () => {
+    await engine.shutdown();
+    store.flush();
+    Object.assign(process.env, saved);
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key];
+    rmSync(root, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it('answers no target before any workspace exists', async () => {
+    expect(await route({ text: 'Set up the release notes' })).toEqual({ target: null, sure: true, alternative: null });
+  });
+
+  it('is sure of the workspace and goal whose title the text names', async () => {
+    const shop = await workspace('Storefront');
+    const notes = await workspace('Notes');
+    const checkout = await goal(shop, 'Ship checkout redesign');
+    const answer = await route({ text: 'The checkout redesign needs a coupon field', currentWorkspaceId: notes });
+    expect(answer).toEqual({
+      target: { workspaceId: shop, workspaceName: 'Storefront', goalId: checkout, goalTitle: 'Ship checkout redesign', paused: false },
+      sure: true,
+      alternative: null,
+    });
+  });
+
+  it('guesses the workspace in view, offers one alternative, and breaks a tie with it', async () => {
+    const shop = await workspace('Storefront');
+    const notes = await workspace('Notes');
+    const guess = await route({ text: 'Make it nicer', currentWorkspaceId: shop });
+    expect(guess.sure).toBe(false);
+    expect(guess.target?.workspaceId).toBe(shop);
+    expect(guess.alternative?.workspaceId).toBe(notes);
+
+    const a = await goal(shop, 'Faster search results');
+    const b = await goal(notes, 'Faster search results');
+    const tie = await route({ text: 'faster search results please', currentWorkspaceId: notes });
+    expect(tie).toMatchObject({ target: { workspaceId: notes, goalId: b }, sure: false, alternative: { workspaceId: shop, goalId: a } });
+  });
+
+  it('flags a paused workspace instead of resuming it', async () => {
+    const shop = await workspace('Storefront');
+    expect((await request(`${MANAGERS}/${shop}`, 'PATCH', { active: false })).status).toBe(200);
+    const answer = await route({ text: '@storefront tidy the header' });
+    expect(answer.target).toEqual({ workspaceId: shop, workspaceName: 'Storefront', paused: true });
+    expect(((await (await request(`${MANAGERS}/${shop}`, 'GET')).json()) as { inactive?: unknown }).inactive).toBeDefined();
+  });
+
+  it('validates the body and is off under CEZ_MANAGERS=0', async () => {
+    expect((await request(ROUTE, 'POST', { text: 'x', extra: 1 })).status).toBe(400);
+    process.env.CEZ_MANAGERS = '0';
+    expect((await request(ROUTE, 'POST', { text: 'x' })).status).toBe(409);
+  });
+});

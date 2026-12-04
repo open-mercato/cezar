@@ -153,14 +153,19 @@ export function canRouteToGoal(origin: Manager, { manager, goal }: WorkGoal): bo
     && (managerAccessOf(origin, id) === 'write' || managerAccessOf(manager, id) === 'read'));
 }
 
-function resolveNamedGoal(rawAddress: string, origin: Manager, goals: readonly WorkGoal[]): WorkResolution | undefined {
+/** Goals whose title the address names; `explicit` when it said "goal …", so no match is still an answer. */
+export function goalsNamed<T extends { goal: Goal }>(rawAddress: string, goals: readonly T[]): { matches: T[]; explicit: boolean } {
   const address = rawAddress.trim();
   const titleOf = (value: string) => normalizeGoalTitle(value.trim().replace(TITLE_QUOTES, '$1$2$3$4$5'));
   const exact = titleOf(address);
   const explicit = GOAL_PREFIX.test(address);
   const target = titleOf(address.replace(GOAL_PREFIX, ''));
   const named = goals.filter(({ goal }) => normalizeGoalTitle(goal.title) === exact);
-  const matches = named.length || !explicit ? named : goals.filter(({ goal }) => normalizeGoalTitle(goal.title) === target);
+  return { matches: named.length || !explicit ? named : goals.filter(({ goal }) => normalizeGoalTitle(goal.title) === target), explicit };
+}
+
+function resolveNamedGoal(rawAddress: string, origin: Manager, goals: readonly WorkGoal[]): WorkResolution | undefined {
+  const { matches, explicit } = goalsNamed(rawAddress, goals);
   if (!matches.length && !explicit) return undefined;
   const available = matches.filter((match) => canRouteToGoal(origin, match));
   const first = available[0];

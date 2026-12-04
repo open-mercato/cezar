@@ -77,6 +77,8 @@ import {
   type Manager,
   updateManagerInputSchema,
   managerActivityInputSchema,
+  sayRouteInputSchema,
+  type SayRouteResponse,
   mergeWorkspaceInputSchema,
   undoMergeWorkspaceInputSchema,
   type MergeWorkspaceResponse,
@@ -89,6 +91,7 @@ import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps
 import { cachedColdRunsReader, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
+import { routeSay } from '../managers/say-route.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
 import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewApprovalError, REVIEW_COCKPIT_ERROR } from './review-approval.ts';
@@ -10373,12 +10376,25 @@ export function createAppParts(deps: ServerDeps) {
   const managersRoutes = new Hono()
     .use('/workspace/managers', requireManagers)
     .use('/workspace/managers/*', requireManagers)
+    .use('/workspace/say/*', requireManagers)
     // `needsYou`: what Now still lists per manager (not dismissed, snoozed or probably done; a muted
     // manager's included), so the notch and the heads show what Now shows.
     .get('/workspace/managers', async (c) => {
       const [managers, list] = await Promise.all([managerEngine.list(), attention.list().catch(() => undefined)]);
       const items: typeof managers = list ? managers.map((manager) => ({ ...manager, needsYou: managerNeedsYou(list.items, manager.id) })) : managers;
       return c.json({ managers: items });
+    })
+    // The Say something composer's destination across every workspace; reads only, no model call.
+    .post('/workspace/say/route', jsonZodValidator(sayRouteInputSchema), async (c) => {
+      const projectNames = new Map((await listProjects().catch(() => [])).map((project) => [project.id, project.name] as const));
+      const workspaces = managerStore.list().map((manager) => {
+        const goals = goalsStore.list(manager.id);
+        const lastUsedAt = [manager.updatedAt, managerStore.messages(manager.id).at(-1)?.at ?? '', ...goals.map((goal) => goal.updatedAt)]
+          .reduce((a, b) => (b > a ? b : a));
+        return { manager, goals, lastUsedAt };
+      });
+      const body: SayRouteResponse = routeSay(c.req.valid('json'), workspaces, projectNames);
+      return c.json(body);
     })
     // Deactivate or reactivate every manager (spec 2026-11-19-manager-deactivate). Cockpit-only: `cez manager` never calls it.
     .post('/workspace/managers/activity', jsonZodValidator(managerActivityInputSchema), async (c) =>
