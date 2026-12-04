@@ -147,8 +147,10 @@ function defaultReclaimed(worktreesDir: string, worktreePath: string, bytes: num
 }
 
 function defaultReclaim(project: GuardProject, ids: readonly string[]): Promise<string[]> {
+  // Called only while the disk is short: no grace period, but every content and in-use check holds.
   return reclaimSelectedWorktrees(project.root, project.store, ids, {
     isLive: project.isLive,
+    graceMs: 0,
     activity: storeActivity(project.store),
     ...(project.lifecycle ? { lifecycle: project.lifecycle } : {}),
   });

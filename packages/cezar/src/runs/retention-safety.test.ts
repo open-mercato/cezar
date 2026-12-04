@@ -68,12 +68,31 @@ describe('automatic worktree removal keeps the user\'s work', () => {
     expect(notes(run.id).some((m) => m.includes('.env'))).toBe(true);
   });
 
-  it('keeps commits that are not pushed or merged, even though the branch would survive', async () => {
+  it('removes a tree whose unpushed commits are on its kept branch (PR #2657 finding 1)', async () => {
     const run = await seed('failed');
     await commit(run.worktreePath!, 'feature.txt');
-    expect(await reclaimIdleWorktrees(repo, store, 7, idle)).toEqual([]);
-    expect(existsSync(run.worktreePath!)).toBe(true);
-    expect(store.getRun(run.id)?.worktreeKeptReason).toBe('unpushed');
+    const tip = (await exec('git', ['rev-parse', run.branch!], { cwd: repo })).stdout.trim();
+    expect(await reclaimIdleWorktrees(repo, store, 7, idle)).toEqual([run.id]);
+    expect(existsSync(run.worktreePath!)).toBe(false);
+    expect((await exec('git', ['rev-parse', run.branch!], { cwd: repo })).stdout.trim()).toBe(tip);
+  });
+
+  it('slimming claims the run: a Continue meanwhile waits for it (PR #2657 finding 5)', async () => {
+    const run = await seed('done', 60 * 60_000); // inside the 24 h grace: kept, so slimmed
+    let release!: () => void;
+    let slimStarted!: () => void;
+    const started = new Promise<void>((resolve) => { slimStarted = resolve; });
+    const slim = () => { slimStarted(); return new Promise<string[]>((resolve) => { release = () => resolve([]); }); };
+    const sweep = sweepWorktreeBacklog(repo, store, { ...idle, graceMs: DAY, slim, slimIdleMs: 0, log: () => undefined, platform: 'linux' });
+    await started;
+    let resumed = false;
+    const resume = rematerializeReclaimedWorktree(repo, store, run.id).then(() => { resumed = true; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(resumed).toBe(false);
+    release();
+    await resume;
+    await sweep;
+    expect(resumed).toBe(true);
   });
 
   it('keeps a tree with a stash made on its branch', async () => {

@@ -105,6 +105,16 @@ describe('worktreeRemovalVerdict', () => {
     }
   });
 
+  it('branchKept: commits on the kept branch are preserved, a HEAD that left it is not', async () => {
+    const wt = await tree();
+    await commit(wt.path, 'feature.txt');
+    expect((await verdict(wt.path, wt.branch)).reasons).toEqual(['unpushed']);
+    expect((await verdict(wt.path, wt.branch, { branchKept: true })).remove).toBe(true);
+    await exec('git', ['checkout', '-q', '--detach'], { cwd: wt.path });
+    await commit(wt.path, 'detached.txt');
+    expect((await verdict(wt.path, wt.branch, { branchKept: true })).reasons).toEqual(['unpushed']);
+  });
+
   it('waits out the grace period; an unknown activity stamp counts as recent', async () => {
     const wt = await tree();
     const now = Date.now();
