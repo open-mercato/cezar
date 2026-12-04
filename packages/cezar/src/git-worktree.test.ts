@@ -236,7 +236,7 @@ describe('pruneOrphans (spec 2026-10-11-branch-naming-instructions, real git)', 
     const repo = await fixtureRepo('cez-prune-named-');
     const runId = '88888888-8888-4888-8888-888888888888';
     await createWorktree(repo, runId, 'main', { branch: 'feature/orphaned' });
-    const removed = await pruneOrphans(repo, new Set());
+    const removed = await pruneOrphans(repo, new Set(), undefined, { graceMs: 0 });
     expect(removed).toEqual([runId]);
     await expect(run('git', ['show-ref', '--verify', '--quiet', 'refs/heads/feature/orphaned'], { cwd: repo })).rejects.toMatchObject({
       code: 1,

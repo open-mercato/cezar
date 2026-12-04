@@ -87,6 +87,9 @@ export const DEFAULT_IDLE_TIMEOUT_MINUTES = 15;
 /** Days without activity before a non-active task's worktree is reclaimed (age retention). */
 export const DEFAULT_WORKTREE_IDLE_DAYS = 7;
 
+/** Hours a task's worktree waits after the task ends before automatic removal (0 = immediate). */
+export const DEFAULT_WORKTREE_REMOVE_GRACE_HOURS = 24;
+
 /** Days an archived task is kept before it is deleted. */
 export const DEFAULT_ARCHIVED_TASK_DELETE_DAYS = 90;
 
@@ -158,6 +161,9 @@ const resourcesSchema = z
     /** Reclaim a non-active task's worktree after this many days without activity (branch kept,
      *  Continue restores it); 0 = off. Seeds projects that set no `worktreeIdleDays`. */
     worktreeIdleDaysDefault: z.number().int().min(0).max(365).default(DEFAULT_WORKTREE_IDLE_DAYS).catch(DEFAULT_WORKTREE_IDLE_DAYS),
+    /** Hours after a task ends before any automatic pass may remove its worktree; 0 = immediate.
+     *  Slimming regenerable output keeps its own shorter delay. */
+    worktreeRemoveGraceHours: z.number().int().min(0).max(720).default(DEFAULT_WORKTREE_REMOVE_GRACE_HOURS).catch(DEFAULT_WORKTREE_REMOVE_GRACE_HOURS),
     /** Delete archived tasks after this many days (record, files, worktree and a branch holding
      *  nothing unique); 0 = never. Seeds projects that set no `archivedTaskDeleteDays`. */
     archivedTaskDeleteDaysDefault: z.number().int().min(0).max(3650).default(DEFAULT_ARCHIVED_TASK_DELETE_DAYS).catch(DEFAULT_ARCHIVED_TASK_DELETE_DAYS),

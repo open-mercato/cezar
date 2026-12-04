@@ -8,11 +8,11 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { DEPENDENCY_DIRS, REGENERABLE_OUTPUT_DIRS } from '../worktree-removal.ts';
 
-/** Directory names that are regenerable output wherever they sit (when git ignores them). */
-export const SLIM_DIR_NAMES: ReadonlySet<string> = new Set([
-  'dist', 'build', '.next', 'coverage', 'test-results', 'playwright-report', '.turbo', '.vite', '.cache',
-]);
+/** Directory names that are regenerable output wherever they sit (when git ignores them) — the
+ *  same allowlist the removal verdict treats as not the user's work (`worktree-removal.ts`). */
+export const SLIM_DIR_NAMES: ReadonlySet<string> = REGENERABLE_OUTPUT_DIRS;
 
 /** May this tree's `node_modules` go too? True only when it can be re-cloned cheaply (a sibling's
  *  lockfile-keyed cache decides; wired by the caller). */
@@ -61,7 +61,7 @@ export async function slimCandidates(worktreePath: string, opts: SlimOptions = {
     const rel = raw.slice(0, -1);
     const parts = rel.split('/');
     const name = parts[parts.length - 1] ?? '';
-    if (parts.slice(0, -1).includes('node_modules')) continue; // a package's own files
+    if (parts.slice(0, -1).some((part) => DEPENDENCY_DIRS.has(part))) continue; // a package's own files
     if (name === 'node_modules') out.push(reclone ? rel : `${rel}/.cache`);
     else if (SLIM_DIR_NAMES.has(name)) out.push(rel);
   }

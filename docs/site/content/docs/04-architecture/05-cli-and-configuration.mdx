@@ -114,6 +114,7 @@ Each task worktree is a full checkout. Reclaiming one removes the directory only
 | `worktreeRetention` | project | 10 | Keep the last N done, failed or cancelled worktrees. `0` = unlimited. |
 | `worktreeIdleDays` | project | inherits | Reclaim a worktree of a task in review, waiting, done, failed or cancelled after N days without activity. `0` = off. Unset inherits the global default. |
 | `resources.worktreeIdleDaysDefault` | global | 7 | Age limit for projects that set none. |
+| `resources.worktreeRemoveGraceHours` | global | 24 | Wait after a task last did anything before automatic worktree removal; 0 = immediate. |
 | `resources.diskGuard.minFreePercent` | global | 10 | The guard acts below the smaller of this percentage and `minFreeGb` of free space. `0` = off. |
 | `resources.diskGuard.minFreeGb` | global | 5 | See above. `0` = off. |
 | `resources.diskGuard.maxWorktreesGb` | global | 20 | The guard acts when worktrees of every project total more than this. `0` = off. |

@@ -1105,6 +1105,7 @@ restores it, a tree with uncommitted changes is skipped):
 | `worktreeRetention` | repo `.ai/cezar/config.json` | `10` | Keep the last N done/failed/cancelled worktrees; `0` = unlimited — a settled tree is then never reclaimed when its work lands or slimmed (age reclaim follows `worktreeIdleDays`; archive still frees it). |
 | `worktreeIdleDays` | repo `.ai/cezar/config.json` | inherits | Reclaim a review/waiting/done/failed/cancelled task's tree after N days without activity; `0` = off. Absent (or `null` through the API) inherits the workspace default. |
 | `resources.worktreeIdleDaysDefault` | `~/.cezar/config.json` | `7` | The age limit for every repo that sets none. |
+| `resources.worktreeRemoveGraceHours` | `~/.cezar/config.json` | `24` | Hours after a task last did anything before any automatic pass may remove its worktree; 0 = as soon as it is safe. |
 | `resources.diskGuard.minFreePercent` | `~/.cezar/config.json` | `10` | Guard triggers when free space on the worktrees' volume is below the smaller of this percentage and `minFreeGb`; `0` = off. |
 | `resources.diskGuard.minFreeGb` | `~/.cezar/config.json` | `5` | See above; `0` = off. |
 | `resources.diskGuard.maxWorktreesGb` | `~/.cezar/config.json` | `20` | Guard triggers when task worktrees across all projects total more than this; `0` = off. |

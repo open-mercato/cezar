@@ -339,8 +339,8 @@ import { deleteUpload, readUpload, writeUpload } from '../uploads.ts';
 import { diskHealth } from './disk-health.ts';
 import { DiskGuard, type DiskGuardStatus } from '../runs/disk-guard.ts';
 import { workspaceDiskGuardDeps } from '../runs/disk-guard-workspace.ts';
-import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, pruneOrphans, removeWorktree, worktreeDiff, worktreeDiffStat, worktreeHasUnpreservedWork, worktreeSizeBytes } from '../git-worktree.ts';
-import { configuredReclaimCandidates, enforceWorktreeRetention, isIdleReclaimable, reclaimSelectedWorktrees, selectManualReclaim, storeActivity, worktreesInUse } from '../runs/retention.ts';
+import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, pruneOrphans, removeWorktree, worktreeDiff, worktreeDiffStat, worktreeSizeBytes } from '../git-worktree.ts';
+import { configuredReclaimCandidates, enforceWorktreeRetention, isIdleReclaimable, previewReclaim, reclaimSelectedWorktrees, selectManualReclaim, storeActivity, worktreesInUse } from '../runs/retention.ts';
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
 import { runTagsRoutes, taskTagError, taskTagsWorkspaceRoutes } from './task-tags.ts';
@@ -4381,6 +4381,7 @@ export function createAppParts(deps: ServerDeps) {
       worktreeRetentionDefault: config.resources.worktreeRetentionDefault,
       worktreeIdleDaysDefault: config.resources.worktreeIdleDaysDefault,
       archivedTaskDeleteDaysDefault: config.resources.archivedTaskDeleteDaysDefault,
+      worktreeRemoveGraceHours: config.resources.worktreeRemoveGraceHours,
       diskGuard: {
         minFreePercent: config.resources.diskGuard.minFreePercent,
         minFreeGb: config.resources.diskGuard.minFreeGb,
@@ -4514,6 +4515,9 @@ export function createAppParts(deps: ServerDeps) {
           }
           if (resources?.archivedTaskDeleteDaysDefault !== undefined) {
             config.resources.archivedTaskDeleteDaysDefault = resources.archivedTaskDeleteDaysDefault;
+          }
+          if (resources?.worktreeRemoveGraceHours !== undefined) {
+            config.resources.worktreeRemoveGraceHours = resources.worktreeRemoveGraceHours;
           }
           if (resources?.diskGuard) {
             for (const key of ['minFreePercent', 'minFreeGb', 'maxWorktreesGb'] as const) {
@@ -7534,16 +7538,12 @@ export function createAppParts(deps: ServerDeps) {
       const targets = selectManualReclaim(store.listRuns(), body, isLive, storeActivity(store));
       if (body.dryRun) {
         const candidates = targets ?? await configuredReclaimCandidates(repoRoot, store, isLive);
-        const runs = store.listRuns().filter((r) => candidates.includes(r.id));
-        const inUse = await worktreesInUse(runs);
-        // The real pass keeps a tree with uncommitted work (#2215); the preview must not list it.
-        const dirty = new Set<string>();
-        for (const run of runs) if (run.worktreePath && await worktreeHasUnpreservedWork(run.worktreePath)) dirty.add(run.id);
-        return c.json({ reclaimed: candidates.filter((id) => !inUse.has(id) && !dirty.has(id)), dryRun: true });
+        // The real pass's removal verdict (worktree-removal.ts); the preview must not list a kept tree.
+        return c.json({ reclaimed: await previewReclaim(repoRoot, store, candidates, { explicit: targets !== null }), dryRun: true });
       }
       const reclaimed = targets === null
         ? await enforceWorktreeRetention(repoRoot, store, opts)
-        : await reclaimSelectedWorktrees(repoRoot, store, targets, opts);
+        : await reclaimSelectedWorktrees(repoRoot, store, targets, { ...opts, explicit: true });
       return c.json({ reclaimed });
     })
 
@@ -7551,7 +7551,8 @@ export function createAppParts(deps: ServerDeps) {
     .post('/worktrees/prune', async (c) => {
       const { root: repoRoot, store, manager } = c.get('project');
       const ids = new Set(store.listRuns().map((r) => r.id));
-      const removed = await pruneOrphans(repoRoot, ids, (id) => manager.lifecycle.allowOrphanPrune(id)).catch(() => [] as string[]);
+      // Explicit: no grace period; content checks and never-reclaim still apply.
+      const removed = await pruneOrphans(repoRoot, ids, (id) => manager.lifecycle.allowOrphanPrune(id), { graceMs: 0 }).catch(() => [] as string[]);
       return c.json({ removed });
     });
 

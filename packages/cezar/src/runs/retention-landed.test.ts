@@ -45,7 +45,7 @@ describe('reclaimLandedWorktrees', () => {
     return store.updateRun(run.id, { status, finishedAt: at, worktreePath: wt.path, branch: wt.branch, baseBranch: base, ...extra })!;
   }
 
-  const opts = { isLive: () => false, holders: async () => [] };
+  const opts = { isLive: () => false, holders: async () => [], graceMs: 0 };
   const notes = (id: string) => store.readEvents(id).filter((e) => e.type === 'note').map((e) => String((e as { message?: string }).message));
 
   it('reclaims a child whose work landed in its parent, and Continue brings its tree back', async () => {

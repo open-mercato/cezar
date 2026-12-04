@@ -50,7 +50,7 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
       monitoringWakeIntervalMinutes: null,
       autoResumeOnUsageLimit: true,
       memoryLimitMb: null,
-      worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
+      worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, worktreeRemoveGraceHours: 24, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       ...resources,
     },
   }
@@ -411,6 +411,18 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
     await waitFor(() => expect(puts()).toHaveLength(1))
     expect(puts()[0]?.body).toEqual({ resources: { archivedTaskDeleteDaysDefault: 0 } })
     await waitFor(() => expect(screen.getByText(/0 = never\. Never\./)).not.toBeNull())
+  })
+
+  it('renders and saves the worktree removal grace, 0 included (immediate)', async () => {
+    serve({ worktreeRemoveGraceHours: 48 })
+    renderResources()
+    await waitFor(() => expect(field('resources-worktree-remove-grace-hours')).not.toBeNull())
+    expect(field('resources-worktree-remove-grace-hours')!.value).toBe('48')
+    expect(screen.getByText(/Currently 48 hours/)).not.toBeNull()
+    commit(field('resources-worktree-remove-grace-hours')!, '0')
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { worktreeRemoveGraceHours: 0 } })
+    await waitFor(() => expect(screen.getByText(/Immediate\./)).not.toBeNull())
   })
 
   it('refuses an archived-task lifetime past the server bound (3650)', async () => {

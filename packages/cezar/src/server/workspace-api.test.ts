@@ -116,6 +116,7 @@ describe('the workspace settings API (step 2.7)', () => {
         worktreeRetentionDefault: 10,
         worktreeIdleDaysDefault: 7,
         archivedTaskDeleteDaysDefault: 90,
+        worktreeRemoveGraceHours: 24,
         diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       },
       // Machine-wide agent defaults (spec 2026-07-29-agent-profiles). EMPTY, not populated: absent
@@ -331,6 +332,7 @@ describe('the workspace settings API (step 2.7)', () => {
         worktreeRetentionDefault: 10,
         worktreeIdleDaysDefault: 7,
         archivedTaskDeleteDaysDefault: 90,
+        worktreeRemoveGraceHours: 24,
         diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       },
       // Untouched by a resources write, and still empty — the two live in the same file but answer
@@ -400,6 +402,7 @@ describe('the workspace settings API (step 2.7)', () => {
       worktreeRetentionDefault: 3,
       worktreeIdleDaysDefault: 7,
       archivedTaskDeleteDaysDefault: 90,
+      worktreeRemoveGraceHours: 24,
       diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
     });
   });

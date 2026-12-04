@@ -9,13 +9,15 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync 
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { branchFor, createWorktree, localBranchExists, pruneOrphans, removeWorktree, worktreeHasUnpreservedWork, WORKTREES_DIR, type OrphanKeptReason } from '../git-worktree.ts';
+import { CONTENT_KEEP_REASONS, describeKeep, worktreeRemovalVerdict, type WorktreeRemovalVerdict } from '../worktree-removal.ts';
 import { excludeWorktreeFromSpotlight, SPOTLIGHT_MARKER } from '../spotlight-exclusion.ts';
 import { slimWorktree, type CanRecloneNodeModules } from './worktree-slim.ts';
 import { sweepStaleDepsStaging } from '../worktree-deps.ts';
 import { prunePrHeadRefs } from '../automations/pr-head.ts';
 import { holderOf, worktreeHolders, type WorktreeHolder } from '../worktree-in-use.ts';
 import type { RunRecord, RunStatus } from './store.ts';
-import { DEFAULT_WORKTREE_RETENTION, resolveWorktreeIdleDays, resolveWorktreeRetention } from '../config.ts';
+import { DEFAULT_WORKTREE_RETENTION, resolveWorktreeIdleDays, resolveWorktreeRemoveGraceMs, resolveWorktreeRetention } from '../config.ts';
+import { DEFAULT_WORKTREE_REMOVE_GRACE_HOURS } from '../workspace/config.ts';
 
 /** The "finished" status set — mirrors `RunStore.archiveFinished`. A run at the
  *  `review` gate is deliberately excluded: it still needs its worktree to render
@@ -154,10 +156,21 @@ export interface ReclaimOptions {
    *  Injectable so tests can exercise the "removal failed" branch without brittle
    *  filesystem-permission tricks. */
   remove?: (repoRoot: string, worktreePath: string) => Promise<void>;
-  /** Does this tree hold uncommitted content? Defaults to a real `git status`; injectable for tests. */
+  /** Extra veto: does this tree hold uncommitted content? The removal verdict checks this too. */
   hasUnpreservedWork?: (path: string) => Promise<boolean>;
   /** What runs from which path — defaults to the live probe (`worktree-in-use.ts`). */
   holders?: () => Promise<readonly WorktreeHolder[]>;
+  /** The safe-to-remove decision (`worktree-removal.ts`) — injectable for tests. */
+  verdict?: typeof worktreeRemovalVerdict;
+  /** Wait after a run's last activity before its tree may go; default Settings' grace (24 h). */
+  graceMs?: number;
+  /** Last-activity stamp per run — the store's event-log mtime when available. */
+  activity?: (run: RunRecord) => string;
+  /** Wall clock — injectable for tests. */
+  nowMs?: () => number;
+  /** The user asked for exactly this now (`cez worktrees reclaim`, Reclaim now): no grace period and
+   *  allowed under never-reclaim. Every content and in-use check still applies. */
+  explicit?: boolean;
 }
 
 /** The finished worktrees a running process uses right now, run id → reason. Only probes when
@@ -191,9 +204,12 @@ export async function reclaimWorktrees(
   return reclaimed;
 }
 
-/** Runs whose worktree age retention and the disk guard may reclaim: every settled status,
- *  `review` and `waiting` included — Continue restores the tree from the kept branch. */
-const IDLE_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>(['review', 'waiting', 'done', 'failed', 'cancelled']);
+/** Runs whose worktree age retention and the disk guard may reclaim or slim: settled statuses,
+ *  `review` included — Continue restores the tree from the kept branch. A `waiting` task (it asked
+ *  the user something) is never touched: the answer resumes it in that tree (safety audit 676767d5). */
+const IDLE_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>(['review', 'done', 'failed', 'cancelled']);
+/** A PR review export is a copy, not the task's tree: a waiting run's may go too. */
+const PR_EXPORT_IDLE_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>([...IDLE_STATUSES, 'waiting']);
 
 /**
  * When this run last did anything: the latest of its record timestamps and, when given, its event
@@ -243,10 +259,6 @@ export interface IdleReclaimOptions extends ReclaimOptions {
   /** True while the manager owns the run (queued, starting, live or parked session). Required:
    *  a parked `waiting` session still runs from its tree. */
   isLive: (runId: string) => boolean;
-  /** Last-activity stamp per run — the store's event-log mtime when available. */
-  activity?: (run: RunRecord) => string;
-  /** Wall clock — injectable for tests. */
-  nowMs?: () => number;
 }
 
 /**
@@ -304,28 +316,50 @@ export async function reclaimRunWorktrees(
   eligible: (run: RunRecord) => boolean,
   opts: ReclaimOptions = {},
 ): Promise<string[]> {
+  if (ids.length === 0) return [];
+  // Never-reclaim (`worktreeRetention: 0`) stops every automatic removal; only an explicit ask goes on.
+  if (!opts.explicit && !await worktreeAutoReclaimEnabled(repoRoot)) return [];
   const now = opts.now ?? (() => new Date().toISOString());
   const remove = opts.remove ?? ((root, path) => removeWorktree(root, path)); // branch kept
+  const graceMs = opts.explicit ? 0
+    : opts.graceMs ?? await resolveWorktreeRemoveGraceMs().catch(() => DEFAULT_WORKTREE_REMOVE_GRACE_HOURS * 3_600_000);
+  const activity = opts.activity ?? storeActivity(store);
+  const verdictOf = opts.verdict ?? worktreeRemovalVerdict;
   const reclaimed: string[] = [];
   for (const id of ids) {
     // A snapshot taken by the caller is seconds old by now; a run Continued since must keep its tree.
-    const run = store.listRuns().find((candidate) => candidate.id === id);
+    const runs = store.listRuns();
+    const run = runs.find((candidate) => candidate.id === id);
     if (!run?.worktreePath || run.worktreeReclaimedAt || !eligible(run) || claimedForResume(id)) continue;
     // Another pass (guard, sweep, archive, CLI) is already reclaiming this tree.
     if (reclaimsInFlight.has(id)) continue;
     let settle!: () => void;
     reclaimsInFlight.set(id, new Promise<void>((resolve) => { settle = resolve; }));
     try {
-      // Retention keeps the branch, which restores only committed work. A tree the final autosave
-      // refused or failed to commit (or whose state git cannot read) stays on disk (#2215).
-      if (await (opts.hasUnpreservedWork ?? worktreeHasUnpreservedWork)(run.worktreePath)) continue;
+      // Retention keeps the branch, which restores only committed work (#2215); the verdict also
+      // keeps a tree in its grace period, in use, or holding stashes, user files or unpushed commits.
+      if (opts.hasUnpreservedWork && await opts.hasUnpreservedWork(run.worktreePath)) continue;
+      const parent = run.dispatch?.parentRunId ? runs.find((r) => r.id === run.dispatch!.parentRunId) : undefined;
+      const verdict = await verdictOf(run.worktreePath, {
+        repoRoot,
+        ...(run.branch ? { branch: run.branch } : {}),
+        into: [parent?.branch, run.baseBranch ?? 'HEAD'],
+        remotes: true,
+        lastActivityMs: Date.parse(activity(run)),
+        graceMs,
+        ...(opts.nowMs ? { nowMs: opts.nowMs() } : {}),
+        ...(opts.holders ? { holders: opts.holders } : {}),
+      });
+      if (!verdict.remove) { flagKept(store, run, verdict); continue; }
+      const branch = run.branch ?? branchFor(id);
       if (opts.lifecycle && await opts.lifecycle.requiresGate(id)) {
-        await opts.lifecycle.reclaim(id);
+        await opts.lifecycle.reclaim(id); // the coordinator removes it and records the operation
         continue;
       }
       await remove(repoRoot, run.worktreePath);
       if (existsSync(run.worktreePath)) continue; // reclaim failed; retry next pass
       store.updateRun(id, { worktreeReclaimedAt: now(), ...(run.worktreeKeptReason ? { worktreeKeptReason: undefined } : {}) });
+      store.appendEvent?.(id, { type: 'note', message: `worktree removed to free disk — branch ${branch} keeps its commits; Continue recreates the tree from it` });
       reclaimed.push(id);
     } catch {
       // best-effort: never let retention crash a terminal transition or startup.
@@ -335,6 +369,17 @@ export async function reclaimRunWorktrees(
     }
   }
   return reclaimed;
+}
+
+/** An ended task whose tree stays because of the user's work says so once (flag + note). */
+function flagKept(store: RetentionStore, run: RunRecord, verdict: WorktreeRemovalVerdict): void {
+  if (!FINISHED.has(run.status)) return;
+  const content = verdict.reasons.filter((r) => CONTENT_KEEP_REASONS.has(r));
+  if (content.length === 0) return; // grace or in use: timing, not the user's work
+  const reason: WorktreeKeptReason = content.every((r) => r === 'unpushed') ? 'unpushed' : 'uncommitted';
+  if (run.worktreeKeptReason === reason) return;
+  store.updateRun(run.id, { worktreeKeptReason: reason });
+  store.appendEvent?.(run.id, { type: 'note', message: `${KEPT_NOTE[reason]} (${describeKeep(verdict)})` });
 }
 
 async function sweepPrHeadRefs(repoRoot: string, store: RetentionStore): Promise<void> {
@@ -353,7 +398,7 @@ async function sweepPrHeadRefs(repoRoot: string, store: RetentionStore): Promise
 
 /** Whether a run's PR review export may go now: idle, not pinned, not about to resume, not live. */
 function prCheckoutReclaimable(run: RunRecord, isLive: (runId: string) => boolean): boolean {
-  return IDLE_STATUSES.has(run.status) && !run.pinned && !run.autoResumeAt && !run.monitoringWakeAt
+  return PR_EXPORT_IDLE_STATUSES.has(run.status) && !run.pinned && !run.autoResumeAt && !run.monitoringWakeAt
     && !isLive(run.id) && !claimedForResume(run.id);
 }
 
@@ -431,7 +476,7 @@ export function storeActivity(store: RetentionStore): (run: RunRecord) => string
 export type WorktreeKeptReason = 'uncommitted' | 'unpushed';
 
 const KEPT_NOTE: Record<WorktreeKeptReason, string> = {
-  uncommitted: 'worktree kept: it has uncommitted changes — commit or discard them and it is removed automatically',
+  uncommitted: 'worktree kept: it holds uncommitted work (changes, untracked or ignored user files, or a stash) — commit, push or discard it and it is removed automatically',
   unpushed: 'worktree kept: its branch has commits that are not pushed or merged — push or land them and it is removed automatically',
 };
 
@@ -548,9 +593,9 @@ export async function reclaimLandedWorktrees(
 }
 
 /**
- * The never-reclaim opt-out: `worktreeRetention: 0` ("unlimited") keeps every settled tree whole —
- * no landed reclaim, no count reclaim, no slimming. Age reclaim follows `worktreeIdleDays` alone
- * (0 = off); archive and a manual reclaim are explicit asks and still free trees.
+ * The never-reclaim opt-out: `worktreeRetention: 0` ("unlimited") keeps every tree whole — no
+ * landed, count, age, archive or disk-guard removal, no slimming, orphans only reported. Only an
+ * explicit manual reclaim (`explicit`) and deleting the task still free a tree.
  */
 async function worktreeAutoReclaimEnabled(repoRoot: string): Promise<boolean> {
   const keep = await resolveWorktreeRetention(repoRoot).catch(() => DEFAULT_WORKTREE_RETENTION);
@@ -641,6 +686,41 @@ export async function configuredReclaimCandidates(
   return [...new Set([...byCount, ...byAge])];
 }
 
+/**
+ * The dry run of a reclaim: of `candidates`, the ids the real pass would remove now — the same
+ * removal verdict (grace unless `explicit`, in use, user work, unpushed commits) and never-reclaim.
+ */
+export async function previewReclaim(
+  repoRoot: string,
+  store: RetentionStore,
+  candidates: readonly string[],
+  opts: Pick<ReclaimOptions, 'explicit' | 'holders' | 'verdict' | 'graceMs' | 'nowMs'> = {},
+): Promise<string[]> {
+  if (candidates.length === 0) return [];
+  if (!opts.explicit && !await worktreeAutoReclaimEnabled(repoRoot)) return [];
+  const graceMs = opts.explicit ? 0
+    : opts.graceMs ?? await resolveWorktreeRemoveGraceMs().catch(() => DEFAULT_WORKTREE_REMOVE_GRACE_HOURS * 3_600_000);
+  const activity = storeActivity(store);
+  const runs = store.listRuns();
+  const out: string[] = [];
+  for (const id of candidates) {
+    const run = runs.find((r) => r.id === id);
+    if (!run?.worktreePath) continue;
+    const parent = run.dispatch?.parentRunId ? runs.find((r) => r.id === run.dispatch!.parentRunId) : undefined;
+    const verdict = await (opts.verdict ?? worktreeRemovalVerdict)(run.worktreePath, {
+      repoRoot,
+      ...(run.branch ? { branch: run.branch } : {}),
+      into: [parent?.branch, run.baseBranch ?? 'HEAD'],
+      lastActivityMs: Date.parse(activity(run)),
+      graceMs,
+      ...(opts.nowMs ? { nowMs: opts.nowMs() } : {}),
+      ...(opts.holders ? { holders: opts.holders } : {}),
+    }).catch(() => null);
+    if (verdict?.remove) out.push(id);
+  }
+  return out;
+}
+
 /** Inputs of the periodic backlog sweep. */
 export interface BacklogSweepOptions extends ReclaimOptions {
   isLive: (runId: string) => boolean;
@@ -680,6 +760,17 @@ function orphanSettled(repoRoot: string, runId: string, now: number, minAgeMs: n
     return false;
   }
 }
+const ORPHAN_KEPT_LOG: Record<OrphanKeptReason, string> = {
+  'never-reclaim': 'automatic removal is off (keep finished worktrees: unlimited)',
+  grace: 'touched within the grace period',
+  'in-use': 'a process runs from it',
+  unreadable: 'git could not read its state',
+  uncommitted: 'it has uncommitted changes',
+  untracked: 'it has untracked files',
+  'ignored-user-files': 'it has ignored files that are not build output (.env, notes)',
+  stash: 'a stash was made on its branch',
+  unpushed: 'it has commits not pushed or merged',
+};
 const sweepsInFlight = new Set<string>();
 /** Last activity stamp each run was slimmed at — an unchanged tree is not walked again. */
 const slimmedAt = new Map<string, string>();
@@ -711,17 +802,17 @@ export async function sweepWorktreeBacklog(
       known(),
       async (id) => !known().has(id) && orphanSettled(repoRoot, id, now, opts.orphanMinAgeMs ?? ORPHAN_MIN_AGE_MS)
         && (await opts.lifecycle?.allowOrphanPrune?.(id) ?? true),
-      { onKept: (runId, reason) => result.keptOrphans.push({ runId, reason }) },
+      { onKept: (runId, reason) => result.keptOrphans.push({ runId, reason }), ...(opts.graceMs !== undefined ? { graceMs: opts.graceMs } : {}), nowMs: now },
     ).catch(() => [] as string[]);
     if (result.orphans.length > 0) log(`  cleaned ${result.orphans.length} orphaned worktree(s): ${result.orphans.map((id) => id.slice(0, 8)).join(', ')}`);
     for (const { runId, reason } of result.keptOrphans) {
-      if (keptLogged.has(runId)) continue;
-      keptLogged.add(runId);
-      log(`  kept orphaned worktree ${runId.slice(0, 8)}: it has ${reason === 'uncommitted' ? 'uncommitted changes' : 'commits not pushed or merged'}`);
+      if (keptLogged.has(`${runId}:${reason}`)) continue;
+      keptLogged.add(`${runId}:${reason}`);
+      log(`  kept orphaned worktree ${runId.slice(0, 8)}: ${ORPHAN_KEPT_LOG[reason]}`);
     }
     result.reclaimed = await enforceWorktreeRetention(repoRoot, store, opts).catch(() => [] as string[]);
     result.marked = await markWorktreesNeverIndex(repoRoot, opts.platform);
-    // Orphans (no run record) are pruned above whatever the setting; slimming is retention.
+    // Under never-reclaim orphans are only reported (pruneOrphans) and nothing is slimmed.
     if (await worktreeAutoReclaimEnabled(repoRoot)) result.slimmed = await slimSettledWorktrees(store, opts);
   } catch {
     // best effort: the next pass retries
