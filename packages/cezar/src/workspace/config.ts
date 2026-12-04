@@ -90,6 +90,12 @@ export const DEFAULT_WORKTREE_IDLE_DAYS = 7;
 /** Days an archived task is kept before it is deleted. */
 export const DEFAULT_ARCHIVED_TASK_DELETE_DAYS = 90;
 
+/** Machine-wide cap on task worktrees with a live agent session (spec 2026-12-04-machine-resource-caps). */
+export const DEFAULT_MAX_ACTIVE_WORKTREES = 6;
+
+/** Machine-wide cap on concurrent heavy runs — workflow check steps (spec 2026-12-04-machine-resource-caps). */
+export const DEFAULT_MAX_HEAVY_RUNS = 2;
+
 /** The disk guard's shipped thresholds: act when free space drops below the SMALLER of
  *  `minFreePercent` of the volume and `minFreeGb`, or when task worktrees exceed `maxWorktreesGb`. */
 export const DEFAULT_DISK_GUARD = { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 } as const;
@@ -108,6 +114,10 @@ const resourcesSchema = z
     maxParallel: z.number().int().min(1).max(16).default(2).catch(2),
     /** Extra durable `CEZ:MONITORING` sessions exempt from the active-task cap. */
     maxMonitoringSessions: z.number().int().min(0).max(16).default(2).catch(2),
+    /** Task worktrees with a live session, across every project; a fresh start beyond it queues. */
+    maxActiveWorktrees: z.number().int().min(1).max(64).default(DEFAULT_MAX_ACTIVE_WORKTREES).catch(DEFAULT_MAX_ACTIVE_WORKTREES),
+    /** Check steps running at once on this machine (every cezar process sharing `~/.cezar`). */
+    maxHeavyRuns: z.number().int().min(1).max(16).default(DEFAULT_MAX_HEAVY_RUNS).catch(DEFAULT_MAX_HEAVY_RUNS),
     /** Plain `waiting`/`CEZ:ASK` session idle timeout; null or 0 disables this safeguard. */
     idleTimeoutMinutes: z.number().int().min(0).max(1440).nullable().default(DEFAULT_IDLE_TIMEOUT_MINUTES).catch(DEFAULT_IDLE_TIMEOUT_MINUTES),
     /**

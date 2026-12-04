@@ -25,3 +25,8 @@ it('uses the server zone carried with a reset reason at both default call sites'
 it('names the wait for a free account (spec 2026-11-25-manager-task-routing)', () => {
   expect(queueWaitLabel({ kind: 'account-busy' })).toBe('Waiting for a free account: every account its manager may use is busy')
 })
+
+it('names the machine-wide worktree and heavy-run waits (spec 2026-12-04-machine-resource-caps)', () => {
+  expect(queueWaitLabel({ kind: 'worktree-slot', limit: 6 })).toBe('Waiting for a worktree slot: 6 active on this computer')
+  expect(queueWaitLabel({ kind: 'heavy-slot', limit: 2 })).toBe('Waiting for a heavy-run slot: 2 at a time on this computer')
+})

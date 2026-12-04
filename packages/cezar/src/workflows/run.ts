@@ -190,6 +190,7 @@ import {
 } from '../workspace/agent-fallback.ts';
 import { DEFAULT_IDLE_TIMEOUT_MINUTES } from '../workspace/config.ts';
 import { WorkspaceSemaphore, type AccountHolds } from '../workspace/semaphore.ts';
+import { acquireHeavySlot, type HeavySlot } from '../workspace/heavy-slots.ts';
 import { SecretStore } from '../workspace/secrets.ts';
 import { loadWorkspaceConfig, PROJECT_ID_RE } from '../workspace/config.ts';
 import type { ProviderId } from '../core/provider-auth.ts';
@@ -1914,6 +1915,7 @@ export class RunManager {
     this.semaphore = options.semaphore ?? new WorkspaceSemaphore();
     this.offSemaphore = this.semaphore.register({
       busySlots: () => this.busySlots(),
+      activeWorktrees: () => this.activeWorktrees(),
       pump: () => this.pump(),
       oldestQueuedAt: () => this.oldestQueuedAt(),
       newestPromotionAt: () => this.newestPromotionAt(),
@@ -2551,6 +2553,28 @@ export class RunManager {
   }
 
   /**
+   * Task worktrees this manager holds open with a live session — the machine-wide worktree gate
+   * (spec 2026-12-04-machine-resource-caps). Unlike `busySlots`, waiting and monitoring sessions
+   * count: their tree, dev servers and watchers are still there. A finished task, an idle-closed
+   * session and an in-place run hold none, so ending or idling out is this gate's exit; a parent
+   * parked on its own dispatch is exempt, as in `busySlots`, or a tree would wait on itself.
+   */
+  private repoIsGit: boolean | undefined;
+  private activeWorktrees(): number {
+    // A non-git root never makes a worktree (spec 006 degradation); the pump records which it is.
+    if (this.repoIsGit === false) return 0;
+    let count = 0;
+    for (const id of new Set([...this.active.keys(), ...this.starting])) {
+      if (this.unitParents.has(id)) continue;
+      const run = this.store.getRun(id);
+      // Counted from the start, not from when `prepare` lands, so a burst cannot slip past the cap.
+      if (!run || run.worktree === false || isIdleParked(run)) continue;
+      count += 1;
+    }
+    return count;
+  }
+
+  /**
    * Runs a restart would cut off mid-work, by title. Unlike `busySlots`, a run monitoring its CI
    * or its children counts — it is still working — and so does every queued run the pending
    * restart does not hold. A run waiting on the user does not: boot resumes it as it was.
@@ -2725,6 +2749,7 @@ export class RunManager {
       do {
         this.pumpAgain = false;
         const repo = await getRepoInfo(this.repoRoot);
+        this.repoIsGit = repo !== null;
         const maxParallel = this.semaphore.maxParallel();
         // Per-project ceiling (spec 2026-07-22-per-project-concurrency): this
         // project never runs more than its own configured `maxParallel`; absent
@@ -2737,6 +2762,12 @@ export class RunManager {
           this.semaphore.busy() < maxParallel &&
           this.busySlots() < projectMax &&
           (repo !== null || this.busySlots() < 1);
+        // The second, machine-wide gate (spec 2026-12-04-machine-resource-caps): a start that would
+        // materialize one more live worktree waits while the cap is full. Only a git root makes one.
+        const worktreeRoom = (run: RunRecord | undefined) =>
+          repo === null || run?.worktree === false
+          || this.semaphore.activeWorktrees() < this.semaphore.maxActiveWorktrees();
+        const worktreeBlocked = new Set<string>();
         // The usage-limit hold (spec 2026-08-03-auto-resume-after-usage-limit).
         //
         // A limit closes an ACCOUNT, not a run — so starting the next queued task walks it into
@@ -2771,7 +2802,13 @@ export class RunManager {
           if (queued && anyHold && accountHeldFor(queued, holds, defaultRunner ?? 'claude', this.askingAccounts(), this.pendingJobs.get(id)?.workflow)) return false;
           // "Start now" goes over `maxParallel` on purpose, but a non-git root still runs one at a time.
           if (this.startNowRequested.has(id)) return repo !== null || this.busySlots() < 1;
-          return capacity();
+          if (!capacity()) return false;
+          if (!worktreeRoom(queued)) {
+            worktreeBlocked.add(id);
+            return false;
+          }
+          worktreeBlocked.delete(id);
+          return true;
         };
         // The catalog as it is NOW (#1078), read once per sweep and only when a fresh run can
         // actually start — never inside the loop, whose dequeue must stay in one synchronous tick.
@@ -2832,9 +2869,28 @@ export class RunManager {
             if (state && !state.cancelled) this.dropActive(runId, state);
           });
         }
+        this.markWorktreeWaits(worktreeBlocked);
       } while (this.pumpAgain);
     } finally {
       this.pumping = false;
+    }
+  }
+
+  /** The queued-reason half of the worktree gate: the pump alone knows which runs wait on it. */
+  private markWorktreeWaits(blocked: ReadonlySet<string>): void {
+    for (const id of this.queue) {
+      const run = this.store.getRun(id);
+      if (!run) continue;
+      const kind = run.queueWaitReason?.kind;
+      if (blocked.has(id)) {
+        if (kind === undefined) this.store.updateRun(id, { queueWaitReason: { kind: 'worktree-slot', limit: this.semaphore.maxActiveWorktrees() } });
+      } else if (kind === 'worktree-slot') {
+        this.store.updateRun(id, { queueWaitReason: undefined });
+      }
+    }
+    // A run that just left the queue keeps no stale reason.
+    for (const id of this.starting) {
+      if (this.store.getRun(id)?.queueWaitReason?.kind === 'worktree-slot') this.store.updateRun(id, { queueWaitReason: undefined });
     }
   }
 
@@ -4993,11 +5049,13 @@ export class RunManager {
     for (const run of this.store.listRuns()) {
       const key = runAccountKey(run, defaultRunner, this.askingAccounts());
       const until = holds.deadlines?.get(key);
-      const reason: RunRecord['queueWaitReason'] = run.status !== 'queued' ? undefined
+      const reason: RunRecord['queueWaitReason'] = run.status !== 'queued'
+        // A running check waiting on a heavy-run slot owns its reason (`runCheckStep`).
+        ? (run.queueWaitReason?.kind === 'heavy-slot' && this.heavyWaits.has(run.id) ? run.queueWaitReason : undefined)
         : until !== undefined ? { kind: 'usage-reset', until: new Date(until).toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
         : holds.inFlight.has(key) && !resumeInFlight(run) ? { kind: 'account-resume' }
-        // The pump owns this one: it alone knows the task waits for a free account.
-        : run.queueWaitReason?.kind === 'account-busy' ? run.queueWaitReason : undefined;
+        // The pump owns these: it alone knows the task waits for a free account or worktree slot.
+        : run.queueWaitReason?.kind === 'account-busy' || run.queueWaitReason?.kind === 'worktree-slot' ? run.queueWaitReason : undefined;
       if (JSON.stringify(reason) !== JSON.stringify(run.queueWaitReason)) this.store.updateRun(run.id, { queueWaitReason: reason });
     }
   }
@@ -11787,37 +11845,82 @@ export class RunManager {
     emit({ type: 'note', stepId: step.id, message: `$ ${command}` });
     // A cancel that landed during the read had no child to interrupt; do not spawn one now.
     if (state.cancelled) return { ok: false, output: 'cancelled', exitCode: -1, recordedTests };
-    return new Promise((resolve) => {
-      // Check steps run in the same cwd as the agent steps — the worktree.
-      const child = spawnCheck(command, state.cwd, env);
-      state.interrupt = () => signalCheck(child, 'SIGTERM');
+    const slot = await this.takeHeavySlot(runId, state, step.id, emit);
+    if (slot.outcome === 'aborted' || state.cancelled) {
+      slot.release();
+      return { ok: false, output: 'cancelled', exitCode: -1, recordedTests };
+    }
+    try {
+      return await new Promise<{ ok: boolean; output: string; exitCode: number; recordedTests: string }>((resolve) => {
+        // Check steps run in the same cwd as the agent steps — the worktree.
+        const child = spawnCheck(command, state.cwd, env);
+        state.interrupt = () => signalCheck(child, 'SIGTERM');
 
-      let output = '';
-      const collect = (chunk: Buffer) => {
-        if (output.length < CHECK_OUTPUT_CAP) {
-          output += chunk.toString('utf8');
-          if (output.length >= CHECK_OUTPUT_CAP) output += '\n… (output truncated)';
-        }
-      };
-      child.stdout.on('data', collect);
-      child.stderr.on('data', collect);
-      child.on('error', (err) => {
-        state.interrupt = () => undefined;
-        const message = `failed to spawn: ${err.message}`;
-        emit({ type: 'check-output', stepId: step.id, command, text: message, exitCode: -1 });
-        resolve({ ok: false, output: message, exitCode: -1, recordedTests });
+        let output = '';
+        const collect = (chunk: Buffer) => {
+          if (output.length < CHECK_OUTPUT_CAP) {
+            output += chunk.toString('utf8');
+            if (output.length >= CHECK_OUTPUT_CAP) output += '\n… (output truncated)';
+          }
+        };
+        child.stdout.on('data', collect);
+        child.stderr.on('data', collect);
+        child.on('error', (err) => {
+          state.interrupt = () => undefined;
+          const message = `failed to spawn: ${err.message}`;
+          emit({ type: 'check-output', stepId: step.id, command, text: message, exitCode: -1 });
+          resolve({ ok: false, output: message, exitCode: -1, recordedTests });
+        });
+        child.on('close', (code) => {
+          state.interrupt = () => undefined;
+          const trimmed = preface + (output.trim() || '(no output)');
+          // `code` is null when a signal killed the child; -1 then, the same value an
+          // unspawnable command reports, and one no `retryOn` list can name — neither
+          // is a verdict on the diff, so neither buys the agent another attempt.
+          const exitCode = code ?? -1;
+          emit({ type: 'check-output', stepId: step.id, command, text: trimmed, exitCode });
+          resolve({ ok: code === 0, output: trimmed, exitCode, recordedTests });
+        });
       });
-      child.on('close', (code) => {
-        state.interrupt = () => undefined;
-        const trimmed = preface + (output.trim() || '(no output)');
-        // `code` is null when a signal killed the child; -1 then, the same value an
-        // unspawnable command reports, and one no `retryOn` list can name — neither
-        // is a verdict on the diff, so neither buys the agent another attempt.
-        const exitCode = code ?? -1;
-        emit({ type: 'check-output', stepId: step.id, command, text: trimmed, exitCode });
-        resolve({ ok: code === 0, output: trimmed, exitCode, recordedTests });
+    } finally {
+      slot.release();
+    }
+  }
+
+  /** Runs whose check step is waiting on a heavy-run slot; their `heavy-slot` reason is theirs. */
+  private readonly heavyWaits = new Set<string>();
+
+  /**
+   * The machine-wide heavy-run gate (spec 2026-12-04-machine-resource-caps): a check step takes a
+   * slot shared by every project and cezar process, and shows the wait as the task's queued reason.
+   * Cancel aborts the wait; after the lock's own limit it runs anyway rather than wedge the task.
+   */
+  private async takeHeavySlot(
+    runId: string,
+    state: ActiveRun,
+    stepId: string,
+    emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
+  ): Promise<HeavySlot> {
+    const limit = this.semaphore.maxHeavyRuns();
+    const controller = new AbortController();
+    state.interrupt = () => controller.abort();
+    try {
+      const slot = await acquireHeavySlot({
+        limit,
+        label: `${runId} ${stepId}`,
+        signal: controller.signal,
+        onWait: () => {
+          this.heavyWaits.add(runId);
+          this.store.updateRun(runId, { queueWaitReason: { kind: 'heavy-slot', limit } });
+          emit({ type: 'note', stepId, message: `waiting for a heavy-run slot (${limit} at a time on this machine)` });
+        },
       });
-    });
+      if (slot.outcome === 'timeout') emit({ type: 'note', stepId, message: 'still no free heavy-run slot — running the check anyway' });
+      return slot;
+    } finally {
+      state.interrupt = () => undefined;
+      if (this.heavyWaits.delete(runId)) this.store.updateRun(runId, { queueWaitReason: undefined });
+    }
   }
 
   /** A fork's head never steers its own checks (Phase 3): its file names are untrusted input. */
