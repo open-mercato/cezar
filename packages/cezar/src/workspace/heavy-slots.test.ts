@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { acquireHeavySlot, inheritableHolderPids, reclaimStaleLock, releaseLock } from './heavy-slots.ts';
+import { acquireHeavySlot, heavySlotWaiterTaskIds, inheritableHolderPids, reclaimStaleLock, releaseLock } from './heavy-slots.ts';
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'heavy-slots-')); });
@@ -13,6 +13,34 @@ afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 const fast = { pollMs: 10, maxWaitMs: 5_000 };
 
 describe('acquireHeavySlot (spec 2026-12-04-machine-resource-caps)', () => {
+  it('removes the marker of a waiter that died or stopped touching it, and keeps a live one (#2670)', () => {
+    const marker = (name: string, pid: number, taskId: string) => {
+      const path = join(dir, `wait-${name}.json`);
+      writeFileSync(path, JSON.stringify({ pid, taskId }));
+      return path;
+    };
+    marker('live', process.pid, 'live-task');
+    marker('dead', 999_999, 'dead-task'); // no such pid: a SIGKILLed waiter
+    const stalePath = marker('stale', process.pid, 'stale-task');
+    const old = new Date(Date.now() - 3 * 60_000);
+    utimesSync(stalePath, old, old);
+    expect(heavySlotWaiterTaskIds(dir)).toEqual(new Set(['live-task']));
+    expect(readdirSync(dir)).toEqual(['wait-live.json']);
+  });
+
+  it('names the waiting task only while it waits, so the stall watchdog can skip that time (#2670)', async () => {
+    const holder = await acquireHeavySlot({ ...fast, dir, limit: 1, label: 'held' });
+    const waiting = acquireHeavySlot({ ...fast, dir, limit: 1, label: 'next', waiterTaskId: 'task-1' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(heavySlotWaiterTaskIds(dir)).toEqual(new Set(['task-1']));
+    holder.release();
+    const slot = await waiting;
+    expect(slot.outcome).toBe('slot');
+    expect(heavySlotWaiterTaskIds(dir)).toEqual(new Set());
+    slot.release();
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
   it('markInheritable hands the slot to one subtree only, keeps the lock ours, and ends with release (#2657 nit 4)', async () => {
     const server = await acquireHeavySlot({ ...fast, dir, limit: 2, label: 'check' });
     expect(inheritableHolderPids(2, dir)).toEqual([]);

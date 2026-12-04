@@ -303,6 +303,16 @@ const IDLE_CLOSED_LIFECYCLE = 'run closed after inactivity — nobody replied; C
 const NODE_SUMMARY_CAP = 4_000;
 import { freshContinuationContext } from './continuation-context.ts';
 import { laterInstructions, resumeWithContext } from './resume-prompt.ts';
+import {
+  isStalled,
+  noteAgentOutput,
+  STALL_CHECK_INTERVAL_MS,
+  STALL_RESUME_PROMPT,
+  stalledNeedsYouNote,
+  stalledNote,
+  type AgentOutputTracker,
+} from './stall-watchdog.ts';
+import { heavySlotWaiterTaskIds } from '../workspace/heavy-slots.ts';
 
 const CHECK_OUTPUT_CAP = 20_000;
 
@@ -653,7 +663,11 @@ type QueueAccountWait = ManagerQueueWait | { kind: 'usage-hold' };
 type ManagerQueueRoute = { kind: 'stay'; key?: string } | { kind: 'wait'; reason: ManagerQueueWait }
   | ({ kind: 'move'; key: string; from: string; ownAvailable: boolean; reason: ManagerQueueWait } & AgentHandoff);
 
-interface ActiveRun {
+interface ActiveRun extends AgentOutputTracker {
+  /** When the stall watchdog first saw this owner in a running turn (`checkStalls`). */
+  stallEligibleSince?: number;
+  /** The watchdog parked this owner for its user after a second stall (`parkStalled`). */
+  stallParked?: true;
   /** `instructedCheckCommand`'s answers this session; lazily created, so neither construction site has to know. */
   checkResolutions?: Map<string, CheckCommandResolution>;
   /** The actual definition this owner is walking, including the dequeue-time refresh. */
@@ -1897,6 +1911,8 @@ export class RunManager {
 
   /** The stalled-queue watchdog (see `rescueStalledQueue`). */
   private readonly queueWatchdog: ReturnType<typeof setInterval>;
+  /** The stall watchdog's scan (`checkStalls`). */
+  private readonly stallWatchdog: ReturnType<typeof setInterval>;
   /** Hourly retention sweep (age retention); cleared by dispose(). */
   private readonly retentionTimer: ReturnType<typeof setInterval>;
 
@@ -2058,6 +2074,8 @@ export class RunManager {
     };
     this.queueWatchdog = setInterval(() => void this.rescueStalledQueue(), QUEUE_WATCHDOG_MS);
     this.queueWatchdog.unref?.();
+    this.stallWatchdog = setInterval(() => this.checkStalls(), STALL_CHECK_INTERVAL_MS);
+    this.stallWatchdog.unref?.();
     // Age retention has no terminal transition to ride: an idle `review` run ages on its own.
     this.retentionTimer = setInterval(() => this.scheduleRetention(true), RETENTION_SWEEP_MS);
     this.retentionTimer.unref?.();
@@ -2089,6 +2107,7 @@ export class RunManager {
     this.offStoreLifecycle();
     this.offSemaphore();
     clearInterval(this.queueWatchdog);
+    clearInterval(this.stallWatchdog);
     clearInterval(this.retentionTimer);
     for (const runId of [...this.idleStops.keys()]) this.clearIdleProcessStop(runId);
     for (const [runId, state] of this.active) {
@@ -6369,8 +6388,12 @@ export class RunManager {
     // through the settle tail, but `dropActive` resumes with the message (telemetry 2a1bd85a).
     const sessionGap = state !== undefined && !state.cancelled && !state.session?.open
       && (!this.waiting.has(runId) || state.turnSettled === true) && !this.lifecycle.isBlocked(runId);
+    // A one-shot turn (Cursor print mode) is busy, not closed: hold the message for its end, which
+    // resumes the run with it (`redeliverDeferred`). Without this a busy Cursor task 409'd it.
+    const busyOneShot = state !== undefined && !state.cancelled && state.session?.open === true
+      && state.session.acceptsMessages === false && !this.lifecycle.isBlocked(runId);
     const switching = (state?.switchingAgent || this.cancelledStarting.has(runId)) && this.store.getRun(runId)?.status === 'queued';
-    if (!startingUp && !sessionGap && !switching) return false;
+    if (!startingUp && !sessionGap && !switching && !busyOneShot) return false;
     this.setDeferred(runId, [...(this.deferredMessages.get(runId) ?? []), content]);
     // Accepted is the reply's moment; the later flush must not count it twice.
     if (!options.replyNoted && (options.userReply || options.askRequestId)) this.noteAskReply(runId, messageText(content), options.askRequestId);
@@ -6452,6 +6475,9 @@ export class RunManager {
       return true;
     }
     if (!state?.session?.open || state.cancelled) return false;
+    // A one-shot turn cannot take it: refuse BEFORE the bubble, so `deferMessage` holds it for the
+    // turn's end instead of the thread showing a message nothing delivered (live run 78b662fd).
+    if (state.session.acceptsMessages === false) return false;
     // Acceptance and execution are separate when an in-place task has yielded the repository
     // lease. Persist the user's message at acceptance time so the thread acknowledges it at once,
     // even if another task holds the tree for minutes. The prepared payload travels through the
@@ -6709,7 +6735,13 @@ export class RunManager {
   }
 
   /** Switch the queued job or hand the live run over after its current owner releases the tree. */
-  switchAgent(runId: string, input: SwitchRunAgentInput & AgentHandoff, defaultRunner?: RunnerId): { summary: string } | { error: string } {
+  switchAgent(
+    runId: string,
+    input: SwitchRunAgentInput & AgentHandoff,
+    defaultRunner?: RunnerId,
+    /** The stall watchdog's restart reuses this handoff with its own opening and lifecycle line. */
+    handoff?: { prompt: string; summary: string },
+  ): { summary: string } | { error: string } {
     const run = this.store.getRun(runId);
     if (!run) return { error: 'task not found' };
     if (input.agentProfileAddedAt === undefined && input.agentProfileIncarnation === undefined) {
@@ -6744,7 +6776,7 @@ export class RunManager {
     };
     const from = [current.actualModel || current.model || 'auto', current.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID];
     const to = [selection.model || 'auto', input.agentProfile];
-    const summary = `Switched from ${current.runner} (${from.join(', ')}) to ${input.runner} (${to.join(', ')}) by ${input.changedBy}`;
+    const summary = handoff?.summary ?? `Switched from ${current.runner} (${from.join(', ')}) to ${input.runner} (${to.join(', ')}) by ${input.changedBy}`;
     const job = this.pendingJobs.get(runId);
     const previousContinuation = this.pendingContinuations.get(runId) ?? this.openingContinuations.get(runId);
     const walk = run.graphState;
@@ -6817,7 +6849,7 @@ export class RunManager {
       }
       const stoppedSteps = state || this.starting.has(runId) ? run.steps.filter((step) =>
         step.status === 'running' || step.status === 'waiting' || (step.status === 'pending' && step.id.startsWith('continue-'))) : [];
-      const result = this.queueAgentHandoff(runId, selection, SWITCH_AGENT_PROMPT, { summary, previousContinuation });
+      const result = this.queueAgentHandoff(runId, selection, handoff?.prompt ?? SWITCH_AGENT_PROMPT, { summary, previousContinuation });
       if (!result.ok) return { error: result.error ?? 'could not switch agent' };
       for (const step of stoppedSteps) {
         if (step.id === previousContinuation?.stepId) continue;
@@ -7876,7 +7908,7 @@ export class RunManager {
           resume,
           timeoutMs: 0,
         },
-        (event) => { planUsage?.event(event); onEvent(event); },
+        (event) => { noteAgentOutput(state, event); planUsage?.event(event); onEvent(event); },
         {
           onResumeSession: ({ sessionId }) => { resumeHandle = sessionId; },
           onUiEvent: (event) => {
@@ -7888,6 +7920,8 @@ export class RunManager {
       );
       state.session = resume ? resumeGuard.track(started) : started;
       state.sessionEverOpened = true;
+      state.lastOutputAt = Date.now();
+      state.openToolCalls = undefined;
       // Set before the flush: `session.started` arrives later, and a buffered `/command` picks its variant by it.
       state.sessionBackend = continueBackend;
       this.flushDeferred(runId);
@@ -10540,7 +10574,7 @@ export class RunManager {
           // the `askPark` branch in `execute`), never as a run stuck `waiting`.
           timeoutMs: interactive ? 0 : undefined,
         },
-        (event) => { planUsage?.event(event); onEvent(event); },
+        (event) => { noteAgentOutput(state, event); planUsage?.event(event); onEvent(event); },
         {
           // Ordinary intermediate sessions are closed explicitly at turn-end
           // instead (with the same delay the runners apply). That is what lets
@@ -10558,6 +10592,8 @@ export class RunManager {
     const attach = (started: AgentSession, resume: boolean): AgentSession => {
       state.session = resume ? resumeGuard.track(started) : started;
       state.sessionEverOpened = true;
+      state.lastOutputAt = Date.now();
+      state.openToolCalls = undefined;
       // A Finish pressed on an earlier step's session is not a repeat of one on this session.
       state.finishRequested = undefined;
       state.acceptReviewOnDrop = undefined;
@@ -10868,6 +10904,8 @@ export class RunManager {
       const run = this.store.getRun(runId);
       if (!run) return;
       if (owner && this.active.get(runId) !== owner) return;
+      // A completed turn is activity, and the proof a watchdog restart worked.
+      this.store.updateRun(runId, { lastTurnAt: new Date().toISOString(), stalledAt: undefined });
       this.applyTurnMarkers(runId, run, turnText);
       // Titles are the namer's job (task auto-naming spec) — turn text is
       // deliberately NEVER a title source; see maybeRefreshTitle below. The
@@ -11455,7 +11493,9 @@ export class RunManager {
    * parent waits for a report that only a settled child sends.
    */
   private idleParks(runId: string, state: ActiveRun): boolean {
-    return state.idleClosed === true && !state.cancelled && this.store.getRun(runId)?.dispatch?.parentRunId === undefined;
+    // A stall park stays a park even on a child: settling would report a failure (`parkStalled`).
+    return state.idleClosed === true && !state.cancelled
+      && (state.stallParked === true || this.store.getRun(runId)?.dispatch?.parentRunId === undefined);
   }
 
   /** The record keeps its status, steps and question; only the "no process" fact is stamped. */
@@ -12112,6 +12152,115 @@ export class RunManager {
 
   private hasInFlightChildren(runId: string): boolean {
     return inFlightChildren(this.store.listRuns(), runId).length > 0;
+  }
+
+  /**
+   * The stall watchdog (live run 78b662fd): a `running` turn with no agent output for the window,
+   * no children in flight and no check running is restarted once on the same agent; a second stall
+   * before any turn completes parks it `waiting` ("needs you: stalled") — never `failed`. Silence
+   * counts from the later of the last output and the moment the run became eligible, so a run that
+   * just left a `waiting` park is not judged on the time it spent there.
+   */
+  checkStalls(now: number = Date.now()): void {
+    if (this.disposed) return;
+    const minutes = this.semaphore.stallTimeoutMinutes();
+    if (!minutes) return;
+    const limitMs = minutes * 60_000;
+    let heavyWaiters: Set<string> | undefined;
+    for (const [runId, state] of [...this.active]) {
+      const run = this.store.getRun(runId);
+      const runningTurn = run?.status === 'running' && run.activity !== 'monitoring'
+        && !this.waiting.has(runId) && !this.monitoring.has(runId);
+      const sessionLive = state.session !== undefined && state.sessionEverOpened === true && !state.turnSettled
+        && !state.cancelled && !state.switchingAgent && !state.repoRootParked;
+      if (!runningTurn || !sessionLive) {
+        state.stallEligibleSince = undefined;
+        continue;
+      }
+      state.stallEligibleSince ??= now;
+      // Time queued for a machine-wide heavy slot is not silence (`cez heavy` waits up to 30m).
+      if (heavyWaiters === undefined) heavyWaiters = heavySlotWaiterTaskIds();
+      if (heavyWaiters.has(runId)) state.lastOutputAt = now;
+      const stalled = isStalled({
+        runningTurn,
+        sessionLive,
+        // `waiting` children are parked on a human (a stall park included): the parent is not waiting on them.
+        inFlightChildren: progressingChildren(this.store.listRuns(), runId).length > 0,
+        checkInProgress: state.checkInProgress,
+        lastOutputAt: Math.max(state.lastOutputAt ?? 0, state.stallEligibleSince),
+        openToolCalls: state.openToolCalls?.size ?? 0,
+      }, limitMs, now);
+      if (!stalled) continue;
+      state.stallEligibleSince = undefined;
+      if (run.stalledAt === undefined && this.restartStalled(runId, run, minutes)) continue;
+      this.parkStalled(runId, state, minutes);
+    }
+  }
+
+  /** Restart the stalled agent through the agent-switch handoff, same agent and account. */
+  private restartStalled(runId: string, run: RunRecord, minutes: number): boolean {
+    const current = taskAgentSelection(run);
+    this.store.appendEvent(runId, { type: 'lifecycle', tone: 'info', message: stalledNote(minutes) });
+    const restarted = this.switchAgent(runId, {
+      runner: current.runner,
+      agentProfile: current.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID,
+      agentProfileAddedAt: current.agentProfileAddedAt,
+      agentProfileIncarnation: current.agentProfileIncarnation,
+      model: current.model,
+      reasoningEffort: current.reasoningEffort,
+      changedBy: 'the stall watchdog',
+    }, run.runner, { prompt: STALL_RESUME_PROMPT, summary: `Restarted ${current.runner} after it stalled` });
+    if ('error' in restarted) {
+      this.store.appendEvent(runId, { type: 'lifecycle', message: `the stalled agent could not be restarted — ${restarted.error}` });
+      return false;
+    }
+    this.store.updateRun(runId, { stalledAt: new Date().toISOString() });
+    return true;
+  }
+
+  /**
+   * Hand a stalled run to its owner: `waiting` with attention (a manager sees "needs you", the
+   * cockpit raises it) and the stuck session closed, so the next message reopens it as an idle park.
+   */
+  private parkStalled(runId: string, state: ActiveRun, minutes: number): void {
+    const at = new Date().toISOString();
+    this.store.updateRun(runId, { status: 'waiting', activity: undefined, stalledAt: this.store.getRun(runId)?.stalledAt ?? at });
+    if (state.currentStepId) this.store.updateStep(runId, state.currentStepId, { status: 'waiting' });
+    this.store.appendEvent(runId, { type: 'lifecycle', message: stalledNeedsYouNote(minutes) });
+    this.waiting.add(runId);
+    this.releaseSlot();
+    // Closed as an idle park (`idleParks`): no process, and the next message reopens it.
+    state.idleClosed = true;
+    state.stallParked = true;
+    // Like the idle timer's close; `end()` escalates to SIGKILL on a process that ignores it.
+    try { state.session?.end(); } catch { /* the settle path still runs on exit */ }
+    // A child's owner is its parent, which would otherwise keep waiting on it in silence.
+    const run = this.store.getRun(runId);
+    const parentId = run?.dispatch?.parentRunId;
+    if (parentId && this.store.getRun(parentId)) {
+      this.tellParentChildStalled(parentId, run, minutes);
+    }
+  }
+
+  /**
+   * The stalled child stays `waiting`, so `reportSettledChildToParent` never fires: deliver the
+   * notice like a report would — live session, held, or reopening an idle-parked parent — and
+   * leave it in the parent's inbox when none of those take it.
+   */
+  private tellParentChildStalled(parentId: string, child: RunRecord, minutes: number): void {
+    const text = `Child task "${child.title}" (${child.id}) ${stalledNeedsYouNote(minutes)}`;
+    const blocks: PastedContent[] = [{ type: 'text', text }];
+    if (this.deliverMessage(parentId, blocks, false) || this.enqueueMessage(parentId, blocks) || this.deferMessage(parentId, blocks)) return;
+    const parent = this.store.getRun(parentId);
+    if (parent && (['done', 'failed', 'review'].includes(parent.status) || isIdleParked(parent)) && this.continueRun(parentId, { text }, true).ok) return;
+    const rootRunId = child.dispatch?.rootRunId ?? parent?.dispatch?.rootRunId;
+    if (!rootRunId) return;
+    try {
+      writeInboxMessage(this.dataDir, rootRunId, inboxName(parentId, rootRunId), { from: child.id, subject: `Task "${child.title}" stalled`, body: text });
+      this.notifyTreeInboxes(rootRunId, child.id);
+    } catch {
+      // written state, never required
+    }
   }
 
   /**

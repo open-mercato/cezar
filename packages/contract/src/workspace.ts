@@ -62,6 +62,8 @@ export const workspaceConfigResponseSchema = z.object({
     /** Check steps running at once on this machine. */
     maxHeavyRuns: z.number(),
     idleTimeoutMinutes: z.number().nullable(),
+    /** Stall watchdog window (minutes of agent silence); 0 or null = off. */
+    stallTimeoutMinutes: z.number().nullable(),
     monitoringWakeIntervalMinutes: z.number().nullable(),
     /** Resume a run a provider usage limit stopped, once the limit resets. Default `true`. */
     autoResumeOnUsageLimit: z.boolean(),
@@ -135,6 +137,7 @@ export const setWorkspaceConfigInputSchema = z.object({
       maxActiveWorktrees: z.number().int().min(1).max(64).optional(),
       maxHeavyRuns: z.number().int().min(1).max(16).optional(),
       idleTimeoutMinutes: z.number().int().min(0).max(1440).nullable().optional(),
+      stallTimeoutMinutes: z.number().int().min(0).max(1440).nullable().optional(),
       monitoringWakeIntervalMinutes: z.number().int().min(1).max(60).nullable().optional(),
       autoResumeOnUsageLimit: z.boolean().optional(),
       memoryLimitMb: z.number().int().min(0).max(1_048_576).nullable().optional(),

@@ -389,6 +389,12 @@ export const runRecordSchema = z.object({
    * it on a `failed` run. Only a `waiting` or `failed` run carries it.
    */
   idleClosedAt: z.string().datetime().optional().catch(undefined),
+  /** The last turn the agent finished inside a session. Steps stamp only their start, so a long
+   *  Continue step otherwise reads idle since it opened (`lastActivityAt`, live run 78b662fd). */
+  lastTurnAt: z.string().datetime().optional().catch(undefined),
+  /** When the stall watchdog restarted this run on its own; a completed turn clears it, and a
+   *  second stall while it is set parks the run for the user instead (`RunManager.checkStalls`). */
+  stalledAt: z.string().datetime().optional().catch(undefined),
   /** The manager whose `task create` started this run (spec 2026-10-31-managers). */
   startedByManager: z.object({ id: z.string(), name: z.string() }).optional().catch(undefined),
   /** Why a `cancelled` run was stopped and who stopped it, when the canceller said (`POST /runs/:id/cancel`). */

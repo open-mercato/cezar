@@ -47,6 +47,7 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
       maxActiveWorktrees: 6,
       maxHeavyRuns: 2,
       idleTimeoutMinutes: 15,
+      stallTimeoutMinutes: 10,
       monitoringWakeIntervalMinutes: null,
       autoResumeOnUsageLimit: true,
       memoryLimitMb: null,
@@ -108,6 +109,7 @@ const memoryInput = () =>
 const puts = () => requests.filter((r) => r.method === 'PUT' && r.url === '/api/v1/workspace/config')
 const monitoringSelect = () => document.querySelector<HTMLInputElement>('[data-slot="resources-max-monitoring"]')
 const idleTimeout = () => document.querySelector<HTMLInputElement>('[data-slot="resources-idle-timeout"]')
+const stallTimeout = () => document.querySelector<HTMLInputElement>('[data-slot="resources-stall-timeout"]')
 const wakeMode = () => document.querySelector<HTMLButtonElement>('[data-slot="resources-monitoring-wake-mode"]')
 const wakeInterval = () => document.querySelector<HTMLInputElement>('[data-slot="resources-monitoring-wake-interval"]')
 
@@ -205,6 +207,17 @@ describe('Settings → Behaviour (the old Resources page)', () => {
     fireEvent.blur(idleTimeout()!)
     await waitFor(() => expect(puts()).toHaveLength(1))
     expect(puts()[0]?.body).toEqual({ resources: { idleTimeoutMinutes: 0 } })
+  })
+
+  it('saves the stalled-task timeout and allows turning the watchdog off', async () => {
+    serve({ stallTimeoutMinutes: 10 })
+    renderResources()
+    await waitFor(() => expect(stallTimeout()).not.toBeNull())
+    expect(stallTimeout()!.value).toBe('10')
+    fireEvent.change(stallTimeout()!, { target: { value: '0' } })
+    fireEvent.blur(stallTimeout()!)
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { stallTimeoutMinutes: 0 } })
   })
 
   it('is a typed integer field with arrows, not a dropdown — stepping saves once', async () => {
