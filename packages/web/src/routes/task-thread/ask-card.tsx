@@ -1,9 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, Loader2Icon } from 'lucide-react'
-import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { REVIEW_CHAT_REQUIRED, hasReviewDraftBody, isReviewPreview, parseQuestionKey, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, splitQuestionText, type ApiRun, type QuestionPreview, type QuestionReviewState } from '@open-mercato/cezar-api-client'
-import { scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
+import { hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
+import { updateTaskReviewReceipt } from '@/api/client'
+import { questionKeys, scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
+import { queryKeys } from '@/api/queries'
+import { reviewReceiptError } from '@/api/review-receipts'
+import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -105,6 +109,8 @@ function AskCardBody({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
       forgetAskDraftSelections(run.id, ask, taskAskVersionKey(run, ask.id))
     }
   }, [ask, run])
+  const publication = run.asks?.find((record) => record.requestId === ask.id)?.reviewPublication
+  if (publication) return <PendingAsk ask={ask} run={run} publication={publication} />
   // An answered card is a static summary — split so the delivery hook (two mutations and a
   // provider-status subscription) only mounts for a question that can still be answered.
   // Threads accumulate asks; every resolved one would otherwise carry live machinery for a
@@ -184,7 +190,7 @@ function useTaskQuestionKey(run: ApiRun, requestId: string): string | undefined 
 }
 
 /** The unanswered card: option chips wired to whichever delivery seam the run's state allows. */
-function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
+function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; publication?: TaskReviewPublication }) {
   const delivery = useAskAnswer(run, undefined, 'ask_answer', ask.id)
   const queryClient = useQueryClient()
   const key = useTaskQuestionKey(run, ask.id)
@@ -195,28 +201,50 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
   const questions = useQuestions(isReviewPreview(ask.preview) || (!ask.preview && /\breview\b/i.test(`${run.workflow} ${run.titleSummary ?? run.title}`))).data
   const listed = key ? questions?.open.find((item) => item.key === key || item.linked?.key === key) : undefined
   const preview = ask.preview ?? listed?.preview
-  const managerQuestion = listed?.source.kind === 'manager' ? listed : listed?.linked
-  const reviewChat = managerQuestion && parseQuestionKey(managerQuestion.key)
-  const reviewRefusal = reviewChat?.kind === 'manager' ? (
-    <>Publish this review from its card in <Link to={`/manager/${encodeURIComponent(reviewChat.managerId)}#decision-${encodeURIComponent(reviewChat.messageId)}`} className="underline underline-offset-2">manager chat</Link>.</>
-  ) : REVIEW_CHAT_REQUIRED
+  const [submitted, setSubmitted] = useState<TaskReviewPublication>()
+  const [editing, setEditing] = useState<string>()
+  const saved = submitted ?? publication
+  const receipt = saved?.receipt
+  const operate = useCallback(async (input: GoalReviewReceiptInput) => {
+    const result = await updateTaskReviewReceipt(run.id, ask.id, input, projectId ?? undefined)
+    setSubmitted(result.publication)
+    if (result.publication.receipt.status !== 'posting') {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runs.detail(run.id) })
+      void queryClient.invalidateQueries({ queryKey: questionKeys.all })
+    }
+  }, [ask.id, projectId, queryClient, run.id])
+  const reviewSubmit = async (answer: string, preview: QuestionPreview) => {
+    try {
+      await operate({ operation: 'submit', answer, preview,
+        ...(editing ? { replaceAttemptId: editing } : {}) })
+      setEditing(undefined)
+      return undefined
+    } catch (error) {
+      return reviewReceiptError(error)
+    }
+  }
   // The card's own id survives a re-ask, so a revised card is the next version of this one.
   const cardId = run.asks?.find((record) => record.requestId === ask.id)?.cardId ?? ask.id
   if (key && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
+  const draft = saved?.preview ?? (preview && withTaskReport(preview, projectId, run))
+  const canEdit = receipt?.status === 'failed' && receipt.retryable && !ask.closed
   return (
     <>
       {stale && key ? (
         <StaleNote detail={stale.detail} disabled={delivery.isPending} onDismiss={() => scheduleDismiss(queryClient, key, ask.questions[0]?.header ?? 'Question')} />
       ) : null}
-      <AskForm
-        ask={preview ? { ...ask, preview: withTaskReport(preview, projectId, run) } : ask}
+      {receipt ? <ReviewPublishReceiptLine id={ask.id} receipt={receipt} taskOperation={operate}
+        onEdit={canEdit ? () => setEditing(receipt.attemptId) : undefined} /> : null}
+      {!receipt || (canEdit && editing === receipt.attemptId) ? <AskForm
+        ask={draft ? { ...ask, preview: draft } : ask}
         ownerId={run.id}
         delivery={delivery}
         asker={ask.fromWorkflow ? 'The workflow is asking' : 'The agent is asking'}
         versionKey={isReviewPreview(preview) ? taskAskVersionKey(run, ask.id) : cardId !== ask.id ? `${run.id}:${cardId}` : undefined}
-        reviewPublishRefusal={reviewRefusal}
+        reviewSubmit={reviewSubmit}
+        initialReviewAnswer={saved?.answer}
         {...(projectId && !ask.fromWorkflow ? { revise: { askId: cardId, send: (text: string) => continueExistingPrRun(projectId, run.id, text) } } : {})}
-      />
+      /> : null}
     </>
   )
 }
@@ -242,6 +270,7 @@ type AskFormProps = {
   reviseTarget?: ReactNode
   initialReviewAnswer?: string | undefined
   reviewPublishRefusal?: ReactNode
+  reviewSubmit?: (answer: string, preview: QuestionPreview) => Promise<string | undefined>
 }
 
 /**
@@ -269,6 +298,7 @@ function AskFormBody({
   reviseTarget,
   initialReviewAnswer,
   reviewPublishRefusal,
+  reviewSubmit,
   transition,
 }: AskFormProps & { transition: ReviewDraftReset | undefined }) {
   const blocked = delivery.blockedBy !== undefined
@@ -391,7 +421,9 @@ function AskFormBody({
   }
   // The mark goes only once the answer is delivered: a failed send keeps the card revising.
   const answer = async (text: string) => {
-    const failed = await delivery.send(text)
+    const failed = review && preview && reviewSubmit && reviewPublishChoice(text)
+      ? await reviewSubmit(text, preview)
+      : await delivery.send(text)
     if (publish && failed === undefined) {
       if (review && reviewPublishChoice(text)) earlier.clear()
       if (draftVersionKey) forgetAskDraftSelections(ownerId, ask, draftVersionKey)
@@ -469,15 +501,15 @@ function AskFormBody({
   const [posting, setPosting] = useState(false)
   const selection = preview && publish ? formatDraftSelection(preview, kept, reviewState ? state : undefined, bodyKept ? 'keep' : 'skip', edits, earlier.selection) : undefined
   const postText = selection ? `${questions[0]!.header}: Post selected\n${selection}` : undefined
-  const post = () => {
-    if (older || posting || !postText) return
-    if (postText.length > 100_000) {
+  const submitPublication = (text: string | undefined) => {
+    if (older || posting || !text) return
+    if (text.length > 100_000) {
       setPublishError('The selected edits exceed the message limit. Shorten an edit or select fewer comments.')
       return
     }
     setPublishError(undefined)
     if (review) setPosting(true)
-    void answer(postText)
+    void answer(text)
       .then((error) => { if (error) setPublishError(error) })
       .finally(() => { if (review) setPosting(false) })
   }
@@ -492,13 +524,10 @@ function AskFormBody({
       body={review ? reviewBody && bodyKept : Boolean(preview.body?.trim())}
       total={itemIds.length}
       threadCount={earlier.selected.length}
-      disabled={posting || delivery.isPending || blocked || Boolean(older)}
+      disabled={posting || (!(review && reviewSubmit) && (delivery.isPending || blocked)) || Boolean(older)}
       posting={posting}
-      onPost={post}
-      onDecline={() => {
-        setPublishError(undefined)
-        void answer(`${questions[0]!.header}: ${DONT_POST_ANSWER}`).then(setPublishError)
-      }}
+      onPost={() => submitPublication(postText)}
+      onDecline={() => submitPublication(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
     />
   ) : undefined
 

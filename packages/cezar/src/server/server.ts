@@ -47,6 +47,7 @@ import {
   managerAccessOf,
   goalReviewReceiptInputSchema,
   managerReviewReceiptParamSchema,
+  taskReviewReceiptParamSchema,
   REVIEW_CHAT_REQUIRED,
   reviewChoiceNeedsChat,
   reviewPublishChoice,
@@ -55,6 +56,7 @@ import {
   reviewCardMatchesGoal,
   githubReviewPrRef,
   type GoalReviewReceiptResponse,
+  type TaskReviewReceiptResponse,
   managerMemoryParamSchema,
   putManagerMemoryInputSchema,
   managerJobParamSchema,
@@ -93,8 +95,9 @@ import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListene
 import { createReviewPublishReceipts, type ApprovedReview, type ReviewReceiptScope } from '../managers/review-publish-receipts.ts';
 import {
   createReviewPublishTask, hasReviewPublishRemote, matchingReviewers, matchesReviewPublishState,
-  resolveReviewPublishTarget, type PrepareReviewWrite,
+  resolveReviewPublishTarget, reviewRemoteTargets, type PrepareReviewWrite,
 } from './forge/review-publish-task.ts';
+import { createTaskReviewReceipts } from './forge/task-review-receipts.ts';
 import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
 import { createReviewQuestionLifecycle } from './review-question-lifecycle.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
@@ -6451,6 +6454,27 @@ export function createAppParts(deps: ServerDeps) {
       return c.json({ started: true as const });
     })
 
+    .post('/runs/:id/review-receipts/:requestId', paramZodValidator(taskReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
+      const authorize = await reviewApproval.authority(c);
+      if (!authorize) return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
+      const input = c.req.valid('json');
+      const refusal = reviewApprovalError(authorize, input);
+      if (refusal) return c.json({ error: refusal }, 403);
+      const project = c.get('project');
+      const projectId = project === bootContext ? await resolveBootProject() : project.id;
+      let service = taskReviewReceipts.get(project);
+      if (!service || service.projectId !== projectId) {
+        service = { projectId, mutate: createTaskReviewReceipts(project, projectId, reviewPostingTask,
+          () => forgeProjectApproval(projectId, project.root), closeReviewTaskQuestion) };
+        taskReviewReceipts.set(project, service);
+      }
+      const { id, requestId } = c.req.valid('param');
+      const result = await service.mutate(id, requestId, input, authorize);
+      if ('error' in result) return c.json({ error: result.error }, result.status);
+      const body: TaskReviewReceiptResponse = result;
+      return c.json(body, 200);
+    })
+
     // Live-session participation (spec 002): deliver a user message (text +
     // pasted screenshots) into the run's open claude session.
     .post('/runs/:id/messages', jsonZodValidator(messageSchema), async (c) => {
@@ -10584,6 +10608,9 @@ export function createAppParts(deps: ServerDeps) {
   const reviewPostingTask = deps.reviewPublishTask ?? createReviewPublishTask(
     undefined, undefined, undefined, () => isLocalReviewTrial() && /^[a-f0-9]{64}$/.test(deps.devReviewSecret ?? ''),
   );
+  const taskReviewReceipts = new WeakMap<ProjectContext, { projectId: string; mutate: ReturnType<typeof createTaskReviewReceipts> }>();
+  const closeReviewTaskQuestion = (key: string) => reviewTaskQuestions.close(key,
+    { reason: 'answered', at: new Date().toISOString() }, { durable: true });
   const reviewProjectAccess = (managerId: string, projectId: string, requireWrite = true) => {
     const manager = managerStore.get(managerId);
     return !!manager && (manager.projects === 'all' || manager.projects.includes(projectId))
@@ -10634,11 +10661,12 @@ export function createAppParts(deps: ServerDeps) {
         || current.run.createdAt !== task.run.createdAt) return undefined;
       const projectStillMatches = forgeProjectApproval(current.projectId, current.root);
       const resolved = await resolveReviewPublishTarget(current, receipt.prNumber, receipt.prUrl);
-      if ('error' in resolved || resolved.headSha.toLowerCase() !== receipt.headSha?.toLowerCase()) return undefined;
+      if ('error' in resolved || !receipt.headSha
+        || (resolved.headSha && (receipt.liveHead || resolved.headSha.toLowerCase() !== receipt.headSha.toLowerCase()))) return undefined;
       return () => {
         if (!exactApproval() || !projectStillMatches()
           || !reviewScopeAccess(scope, current.projectId)) return false;
-        return matchesReviewPublishState(current.currentRuns(), task.run, resolved.target, resolved.headSha, requestId);
+        return matchesReviewPublishState(current.currentRuns(), task.run, resolved.target, receipt.headSha!, requestId, !resolved.headSha);
       };
     } };
   };
@@ -10687,29 +10715,32 @@ export function createAppParts(deps: ServerDeps) {
     closeWorkspace: ({ managerId, messageId }) => {
       managerEngine.closeAsk(managerId, messageId, { reason: 'answered', at: new Date().toISOString() });
     },
-    closeTask: (key) => reviewTaskQuestions.close(key, { reason: 'answered', at: new Date().toISOString() }, { durable: true }),
-    pin: async (scope, report, prNumber, prUrl) => {
+    closeTask: closeReviewTaskQuestion,
+    pin: async (scope, report, hint) => {
       const task = await reviewTask(scope.managerId, report);
       if (!task) return { error: 'The review task is unavailable.', missingTask: true };
       if (!reviewScopeAccess(scope, task.projectId)) return { error: 'The review’s project is unavailable or read-only.' };
-      const target = await resolveReviewPublishTarget(task, prNumber, prUrl);
-      return 'error' in target ? { error: target.error } : {
-        prUrl: target.target.url, headSha: target.headSha, projectId: task.projectId,
-      };
+      return reviewPostingTask.bindTask(task, hint);
     },
-    locate: async (scope, preview, prNumber, projectHint) => {
-      const target = githubReviewPrRef(preview.prUrl);
-      const headSha = preview.reviewHeadSha;
-      if (!target || target.number !== prNumber || !headSha) {
-        return { error: 'This card has no verified pull request and commit. Open the latest card.' };
-      }
+    locate: async (scope, hint, projectHint) => {
+      let target = githubReviewPrRef(hint.url);
+      if (!target && !hint.number) return { error: 'This review card does not identify a GitHub pull request.' };
       const candidates = (await workspaceProjectSources()).filter((project) => project.available
         && (!projectHint || projectHint === project.id) && reviewScopeAccess(scope, project.id));
+      if (!target) {
+        const remotes = (await Promise.all(candidates.map((project) => reviewRemoteTargets(project.root, hint.number!)))).flat();
+        const distinct = new Map(remotes.map((ref) => [ref.url.toLowerCase(), ref]));
+        if (distinct.size > 1) return { error: 'This pull request number matches more than one GitHub repository. The card needs a repository link.' };
+        target = distinct.values().next().value;
+      }
+      if (!target) return { error: 'This pull request does not match a writable project in this chat.' };
+      const exactTarget = target;
       const matches = (await Promise.all(candidates.map(async (project) =>
-        await hasReviewPublishRemote(project.root, target) ? project : undefined,
+        await hasReviewPublishRemote(project.root, exactTarget) ? project : undefined,
       ))).filter((project) => project !== undefined);
-      const reviewers = matches.flatMap((project) => matchingReviewers(project.runs(), target, headSha)
-        .slice(0, 1).map((run) => ({ project, run })));
+      const headSha = hint.headSha;
+      const reviewers = headSha ? matches.flatMap((project) => matchingReviewers(project.runs(), exactTarget, headSha)
+        .slice(0, 1).map((run) => ({ project, run }))) : [];
       const owner = matches.length === 1 ? matches[0] : reviewers.length === 1 ? reviewers[0]?.project : undefined;
       if (!owner) {
         return { error: matches.length
@@ -10717,13 +10748,16 @@ export function createAppParts(deps: ServerDeps) {
           : 'This pull request does not match a writable project in this chat.' };
       }
       const reviewer = reviewers.find(({ project }) => project.id === owner.id)?.run;
-      return { prUrl: target.url, headSha, projectId: owner.id, ...(reviewer ? { reviewer: `${owner.id}/${reviewer.id}` } : {}) };
+      const binding = headSha ? { headSha } : await reviewPostingTask.bindLiveHead(exactTarget);
+      return 'error' in binding ? { error: binding.error } : {
+        ...binding, prUrl: exactTarget.url, projectId: owner.id, ...(reviewer ? { reviewer: `${owner.id}/${reviewer.id}` } : {}),
+      };
     },
     publish: async (scope, approval, receiptStillMatches) => {
       const exactApproval = () => receiptStillMatches() && relayApprovalCurrent();
       const { receipt } = approval;
       const report = receipt.report ?? receipt.reviewer;
-      if (report && (!receipt.projectId || receipt.taskQuestionKey || parseReviewThreadSelection(approval.answer))) {
+      if (report && (receipt.report || !receipt.projectId || receipt.taskQuestionKey || parseReviewThreadSelection(approval.answer))) {
         const task = await reviewTask(scope.managerId, report);
         if (!task || (receipt.projectId && task.projectId !== receipt.projectId) || !reviewScopeAccess(scope, task.projectId)) {
           return { error: 'The review’s project is unavailable or read-only.', retryable: true };

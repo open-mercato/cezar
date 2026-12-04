@@ -32,8 +32,8 @@ const fixtureCookie = randomBytes(16).toString('hex');
 const githubTabPr = 91;
 const actionPr = 92;
 const scenarios = [
-  { managerId: 'goal-local-browser', goal: true, width: 1440, height: 900, authority: 'local', empty: true },
-  { managerId: 'manager-local-browser', goal: false, width: 390, height: 844, authority: 'local', empty: true },
+  { managerId: 'goal-local-browser', goal: true, width: 1440, height: 900, authority: 'local', empty: true, unpinned: true },
+  { managerId: 'manager-local-browser', goal: false, width: 390, height: 844, authority: 'local', empty: true, unpinned: true },
   { managerId: 'goal-local-preview', goal: true, width: 1440, height: 900, authority: 'preview', empty: true },
   { managerId: 'manager-local-preview', goal: false, width: 390, height: 844, authority: 'preview', empty: true },
   { managerId: 'goal-local-comment', goal: true, width: 1440, height: 900, authority: 'preview', empty: false, six: true, linked: true },
@@ -63,7 +63,8 @@ const draft = (sample: typeof scenarios[number]): Extract<ManagerMessage, { kind
     questions: [{ header: 'Publish', question: `Post the review on PR ${sample.pr}?`, options: [{ label: 'Post' }, { label: 'Discard' }] }],
     about: [{ pr: sample.pr }, ...(sample.linked ? [{ task: `${projectId}/review-${sample.pr}` }] : [])],
     preview: {
-      kind: 'review', prUrl: prUrl(sample.pr), reviewHeadSha: headSha, body: 'Exact synthetic summary.',
+      kind: 'review', prUrl: prUrl(sample.pr), body: 'Exact synthetic summary.',
+      ...(sample.unpinned ? {} : { reviewHeadSha: headSha }),
       ...(sample.linked ? { report: `${projectId}/review-${sample.pr}` } : {}),
       recommendation: { state: 'request-changes', reason: 'Two synthetic findings.' },
       items: sample.six ? sixComments : [

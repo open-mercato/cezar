@@ -29,7 +29,7 @@ export const reactRuntimeChunk = {
 // before `/api`; GET-only, so the origin guard's Host check (loopback) is all that applies.
 export const artifactsProxyKey = '^/api/v1/(?:p/[^/]+/)?runs/[^/]+/artifacts/'
 
-const forgeActionPath = /^\/api\/v1\/(?:workspace\/managers\/[^/]+\/(?:(?:goals\/[^/]+\/)?review-receipts\/[^/?]+|actions\/[^/]+\/decision)|(?:p\/[^/]+\/)?github\/prs\/\d+\/merge)$/
+const forgeActionPath = /^\/api\/v1\/(?:workspace\/managers\/[^/]+\/(?:(?:goals\/[^/]+\/)?review-receipts\/[^/?]+|actions\/[^/]+\/decision)|(?:p\/[^/]+\/)?(?:runs\/[^/]+\/review-receipts\/[^/?]+|github\/prs\/\d+\/merge))$/
 const loopbackAddress = (address?: string | null) => address === '::1'
   || /^(?:::ffff:)?127\.\d+\.\d+\.\d+$/.test(address ?? '')
 

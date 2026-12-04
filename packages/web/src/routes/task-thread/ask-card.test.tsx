@@ -682,13 +682,12 @@ describe('the ask card wears the attention tone for "waiting on a person" (redes
   })
 })
 
-it('shows the chat alternative for native review drafts without offering to publish in the task', () => {
+it('offers to publish a native review draft even after the read-only agent session ends', () => {
   renderAsk({
     ...singleAsk,
     preview: { kind: 'review', body: 'Exact synthetic review.' },
-  }, { ...activeRun, workflow: 'review-pr', enforceReadOnly: true })
-  expect(screen.getByText(/Publish this review from its card in goal or manager chat/)).toBeTruthy()
-  expect(screen.queryByRole('button', { name: /Comment with summary/ })).toBeNull()
+  }, { ...closedRun, workflow: 'review-pr', enforceReadOnly: true })
+  expect((screen.getByRole('button', { name: 'Comment with summary' }) as HTMLButtonElement).disabled).toBe(false)
   expect(mutateAsync).not.toHaveBeenCalled()
   expect(continueAsync).not.toHaveBeenCalled()
 })

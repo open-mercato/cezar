@@ -18,7 +18,7 @@ import {
   type ReviewPublishThreads,
   type ReviewThreadSelection,
 } from '@open-mercato/cezar-contract';
-import { parsePrUrl } from '../workflows/pr-checkout.ts';
+import { parsePrUrls } from '../workflows/pr-checkout.ts';
 import type { QuestionResult } from '../questions/types.ts';
 import { taskDraftReference } from '../runs/task-drafts.ts';
 import { openAsk } from './questions.ts';
@@ -45,6 +45,8 @@ export type ApprovedReview = { receipt: Attempt; answer: string; preview: Questi
 /** Approves just this saved draft and answer. A string is a refusal shown on the receipt. */
 export type AuthorizeReview = ((approved: ApprovedReview) => Promise<string | undefined>) & { queued?: true };
 export const REVIEW_SESSION_UNAVAILABLE = 'Your computer is unavailable to publish this review. Your selection is still on this card.';
+export type ReviewTargetHint = { number?: number | undefined; url?: string | undefined; headSha?: string | undefined };
+export type ReviewBinding = { prUrl: string; headSha: string; projectId?: string | undefined; reviewer?: string; liveHead?: true };
 
 export interface ReviewPublishDeps {
   goalMessage(scope: Scope & { goalId: string }): ManagerMessage | undefined;
@@ -57,10 +59,8 @@ export interface ReviewPublishDeps {
   persist(scope: Scope, message: Assistant): ManagerMessage;
   closeWorkspace(scope: Scope): void;
   closeTask(key: string): Promise<QuestionResult>;
-  pin?(scope: Scope, report: string, prNumber: number, prUrl?: string): Promise<{ prUrl: string; headSha: string; projectId?: string } | { error: string; missingTask?: true }>;
-  locate?(scope: Scope, preview: QuestionPreview, prNumber: number, projectHint?: string): Promise<{
-    prUrl: string; headSha: string; projectId: string; reviewer?: string;
-  } | { error: string }>;
+  pin?(scope: Scope, report: string, hint: ReviewTargetHint): Promise<ReviewBinding | { error: string; missingTask?: true }>;
+  locate?(scope: Scope, hint: ReviewTargetHint, projectHint?: string): Promise<ReviewBinding | { error: string }>;
   publish?(scope: Scope, approved: ApprovedReview, exactApproval: () => boolean): Promise<ReviewPostingOutcome>;
   reconcile?(scope: Scope, receipt: Attempt): Promise<ReviewPostingOutcome | undefined>;
   redo?(scope: Scope, receipt: Failed, exactApproval: () => boolean): Promise<{ headSha: string } | { error: string }>;
@@ -291,7 +291,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       }
       borrowed = (await deps.decorate(scope.managerId, donor)).ask?.preview;
       const report = `${draftTask.projectId}/${draftTask.runId}`;
-      if (borrowed?.report !== report || !borrowed.prUrl || !borrowed.reviewHeadSha) {
+      if (borrowed?.report !== report) {
         return { error: 'The saved review draft changed. Open the latest card.', status: 409 };
       }
       if (linked && (!candidate?.preview || !exactDraft(candidate.preview, borrowed))) {
@@ -316,6 +316,12 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       }
     }
     if (choice.action !== 'discard') {
+      if (choice.selection.body === 'keep' && !hasReviewDraftBody(preview)) {
+        return { error: 'The selected summary is missing from the saved draft.', status: 409 };
+      }
+      if (choice.action !== 'approve' && !choice.selection.kept.length && (choice.selection.body === 'skip' || !hasReviewDraftBody(preview))) {
+        return { error: 'Select the review summary or at least one comment to submit this review.', status: 409 };
+      }
       const ids = new Set(previewItemIds(preview));
       const kept = new Set(choice.selection.kept);
       if (kept.size !== choice.selection.kept.length || [...kept].some((id) => !ids.has(id))) {
@@ -346,7 +352,9 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (recovered && JSON.stringify(latest) !== JSON.stringify(source)) return QUESTION_CLOSED;
 
     const subjects = (candidate?.questions ?? ask.questions).map((question) => question.question).join('\n');
-    const pr = parsePrUrl(preview.prUrl ?? candidate?.preview?.prUrl ?? subjects);
+    const savedUrls = [preview.prUrl, candidate?.preview?.prUrl].filter((url): url is string => url !== undefined);
+    const targets = (savedUrls.length ? savedUrls : parsePrUrls(subjects).map(({ url }) => url)).map(githubReviewPrRef);
+    const pr = targets[0];
     const aboutPr = [...(candidate?.about ?? []), ...(ask.about ?? [])].find((ref) => 'pr' in ref);
     const mentioned = subjects.match(/\[\[pr:[^\]\s]+\/(\d+)\]\]|\bPR\s+#?(\d+)\b/i);
     const prNumber = pr?.number ?? aboutPr?.pr ?? (mentioned ? Number(mentioned[1] ?? mentioned[2]) : undefined);
@@ -384,8 +392,10 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
         return { error: 'The selected threads do not match the review’s pull request.', status: 409 };
       }
     }
-    const receiptPr = prNumber ?? threadPr?.number;
-    if (!receiptPr) return { error: 'This draft is missing its pull request. Open the latest card.', status: 409 };
+    const declaredNumber = prNumber ?? threadPr?.number;
+    if (targets.some((target) => !target || target.url.toLowerCase() !== pr?.url.toLowerCase())) {
+      return { error: 'This review card names conflicting or invalid GitHub pull request links.', status: 409 };
+    }
     const candidateRef = candidate?.source.kind === 'task' ? `${candidate.source.projectId}/${candidate.source.runId}` : undefined;
     const refs = new Set([
       preview.report, candidateRef,
@@ -399,28 +409,41 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const declaredPrs = [...(candidate?.about ?? []), ...(ask.about ?? [])].flatMap((ref) => 'pr' in ref ? [ref.pr] : []);
     const prMarkers = [...subjects.matchAll(/\[\[pr:([^/\]\s]+)\/(\d+)\]\]/g)];
     const projectId = report?.split('/')[0];
-    if (declaredPrs.some((number) => number !== receiptPr)
-      || prMarkers.some(([, project, number]) => Number(number) !== receiptPr || (projectId && project !== projectId))) {
-      return { error: 'This card names more than one pull request. Open the latest card.', status: 409 };
+    if (declaredPrs.some((number) => number !== declaredNumber)
+      || prMarkers.some(([, project, number]) => Number(number) !== declaredNumber || (projectId && project !== projectId))) {
+      return { error: 'This card names more than one pull request.', status: 409 };
     }
     const proposedUrl = pr?.url ?? threadPr?.url;
     const hintedProjects = new Set(prMarkers.map(([, project]) => project!));
     if (hintedProjects.size > 1) return { error: 'This card names more than one project. Open the latest card.', status: 409 };
     // The task may provide evidence of the exact reviewed commit. When it no
     // longer exists, an independent saved draft can still pin its own commit.
-    const taskPin = report ? await deps.pin?.(scope, report, receiptPr, proposedUrl) : undefined;
+    // A number in prose can check a recorded target but only a saved reference can select one.
+    const number = pr?.number ?? aboutPr?.pr ?? (prMarkers.length ? declaredNumber : threadPr?.number);
+    const hint = { number, url: proposedUrl, headSha: preview.reviewHeadSha };
+    const taskPin = report ? await deps.pin?.(scope, report, hint) : undefined;
     const fallback = !report || (taskPin && 'error' in taskPin && taskPin.missingTask && !taskQuestionKey && !linked && !threads && !authorize?.queued);
     const pinned = fallback && deps.locate
-      ? await deps.locate(scope, preview, receiptPr, projectId ?? [...hintedProjects][0])
+      ? await deps.locate(scope, hint, projectId ?? [...hintedProjects][0])
       : taskPin;
     if (deps.publish && !pinned && !report) {
-      return { error: 'This card has no verified pull request and commit. Open the latest review card.', status: 409 };
+      return { error: 'This review card does not identify a GitHub pull request.', status: 409 };
     }
     if (pinned && 'error' in pinned) return { error: pinned.error, status: 409 };
-    if (pinned && preview.reviewHeadSha?.toLowerCase() !== pinned.headSha.toLowerCase()) {
-      return { error: 'The reviewed commit changed or was missing. Open the latest review card to approve it.', status: 409 };
+    if (pinned && preview.reviewHeadSha && preview.reviewHeadSha.toLowerCase() !== pinned.headSha.toLowerCase()) {
+      return { error: 'The reviewed commit changed since these drafts were saved.', status: 409 };
     }
-    if (editing && pinned && (pinned.headSha !== editing.headSha || (editing.projectId && pinned.projectId !== editing.projectId))) return QUESTION_CLOSED;
+    const boundPr = githubReviewPrRef(pinned?.prUrl);
+    const receiptPr = boundPr?.number ?? declaredNumber;
+    if (!receiptPr) return { error: 'This review card does not identify a GitHub pull request.', status: 409 };
+    if ((declaredNumber !== undefined && declaredNumber !== receiptPr)
+      || (proposedUrl && boundPr && boundPr.url.toLowerCase() !== githubReviewPrRef(proposedUrl)?.url.toLowerCase())) {
+      return { error: 'The saved review and its task identify different pull requests.', status: 409 };
+    }
+    if (editing && pinned && (pinned.headSha.toLowerCase() !== editing.headSha?.toLowerCase()
+      || reviewDraftPrKey(pinned.prUrl) !== reviewDraftPrKey(editing.prUrl) || (editing.projectId && pinned.projectId !== editing.projectId))) {
+      return { error: 'The pull request or its commit changed since the previous posting attempt.', status: 409 };
+    }
     if (workspace && !(await belongsToGoal(scope))) return { error: 'Review question not found in this goal.', status: 404 };
     if (JSON.stringify(stored(scope)) !== JSON.stringify(latest)) return QUESTION_CLOSED;
     if (donorScope && JSON.stringify(deps.workspaceMessage(donorScope)) !== JSON.stringify(donor)) {

@@ -1,6 +1,7 @@
 import { apiKeyProblemResponseSchema, type ApiKeyConnectionInput, type ApiKeyRecheckInput, type CreateApiKeyAccountInput, type SignOutApiKeyAccountResponse } from '@open-mercato/cezar-api-client'
 import type { GithubAssetResponse, GithubMergeInput } from '@open-mercato/cezar-api-client'
-import { desktopForgeOptions } from './review-receipts'
+import { desktopForgeOptions, desktopReviewReceiptOptions } from './review-receipts'
+import type { GoalReviewReceiptInput, TaskReviewReceiptResponse } from '@open-mercato/cezar-api-client'
 import type { z } from 'zod'
 import type {
   lifecycleListResponseSchema, lifecycleDetailResponseSchema, lifecycleOperationResponseSchema,
@@ -3488,6 +3489,14 @@ export async function getGithubAsset(url: string, opts?: ReadOptions, projectSco
   return unwrap(await cez.api.v1.p[':projectId'].github.asset.$post({
     param: { projectId: projectScope }, json: { url },
   }, init(opts)), '/github/asset')
+}
+
+export async function updateTaskReviewReceipt(
+  id: string, requestId: string, input: GoalReviewReceiptInput, projectId = queryScope(),
+): Promise<TaskReviewReceiptResponse> {
+  return unwrap(await cez.api.v1.p[':projectId'].runs[':id']['review-receipts'][':requestId'].$post({
+    param: { projectId, id, requestId }, json: input,
+  }, desktopReviewReceiptOptions(input)), `/runs/${id}/review-receipts/${requestId}`)
 }
 
 // ---- task tags (spec 2026-11-23-task-tags) ------------------------------------------------

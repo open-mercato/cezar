@@ -80,7 +80,7 @@ describe('askRequestId on POST /runs/:id/messages and /continue', () => {
     expect((await post(`/api/v1/runs/${run.id}/messages`, { text: 'x', askRequestId: 'graph-ask' })).status).toBe(200);
   });
 
-  it('refuses review decisions on both native task routes with the chat alternative', async () => {
+  it('keeps review decisions off the task routes that invoke agents', async () => {
     const run = store.createRun({ title: 'Review fixture', workflow: 'review-pr', task: 'Review a fixture', steps: [] });
     store.updateRun(run.id, { status: 'waiting', enforceReadOnly: true });
     store.recordTaskAsk(run.id, {

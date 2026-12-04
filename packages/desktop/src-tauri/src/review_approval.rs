@@ -123,6 +123,12 @@ fn review_receipt_path(path: &str) -> bool {
         ["", "api", "v1", "workspace", "managers", manager, "actions", action, "decision"] => {
             safe_id(manager) && safe_id(action)
         }
+        ["", "api", "v1", "p", project, "runs", run, "review-receipts", request] => {
+            safe_id(project) && safe_id(run) && safe_id(request)
+        }
+        ["", "api", "v1", "runs", run, "review-receipts", request] => {
+            safe_id(run) && safe_id(request)
+        }
         ["", "api", "v1", "p", project, "github", "prs", pr, "merge"] => {
             safe_id(project) && number(pr)
         }
