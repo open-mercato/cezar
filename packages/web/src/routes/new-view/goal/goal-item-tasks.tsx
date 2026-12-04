@@ -1,12 +1,8 @@
-import { useContext } from 'react'
 import { Link } from 'react-router'
 
-import { TaskStateDot } from '@/components/task-state-dot'
-import { taskStateText } from '@/lib/task-state'
-
-import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
+import { goalPath } from '../paths'
 import type { GoalTask, TaskState } from './goal-data'
-import { GoalTaskListOriginContext, type GoalScope } from './goal-panel'
+import type { GoalScope } from './goal-panel'
 import { goalPrKey } from './goal-tasks'
 import type { WhatsLeftItem } from './goal-whats-left'
 
@@ -55,64 +51,19 @@ export function itemTasks(item: WhatsLeftItem, tasks: readonly GoalTask[]): Goal
   return [...out.values()]
 }
 
-/** One task under an item, opening it in the goal. */
-function ItemTaskLink({ task, scope }: { task: GoalTask; scope?: GoalScope | null | undefined }) {
-  const taskOrigin = useContext(GoalTaskListOriginContext)
-  const href = scope ? goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId) : newViewTaskPath(task.projectId, task.runId)
-  // The dot is decorative inside a link; its state word rides the link's name and tooltip.
-  const state = taskStateText(task.taskState, task)
-  const label = `${task.title} · ${state}`
+/**
+ * Where an expanded checklist item was raised. The panel lists no tasks (prototype `leftPop`,
+ * item-416b02): they stay behind See all tasks, the item's own Open link and the chat.
+ */
+export function ItemRaisedInChat({ item, scope }: { item: WhatsLeftItem; scope?: GoalScope | null }) {
+  if (!item.fromMessageId || !scope) return null
   return (
     <Link
-      to={href}
-      state={scope ? taskOrigin : undefined}
-      title={label}
-      aria-label={label}
-      data-slot="goal-item-task"
-      className="flex min-w-0 items-start gap-1.5 rounded-md px-1.5 py-1 text-label text-foreground hover:bg-muted"
+      to={`${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}`}
+      data-slot="whats-left-item-message"
+      className="self-start text-label text-soft-foreground underline-offset-2 hover:text-foreground hover:underline"
     >
-      <TaskStateDot state={task.taskState} decorative className="mt-1" />
-      <span className="flex min-w-0 flex-col">
-        <span className="truncate">{task.title}</span>
-        <span className="text-soft-foreground">{state}</span>
-      </span>
+      Raised in the chat
     </Link>
-  )
-}
-
-/**
- * The expanded checklist item's tasks and the chat message that raised it.
- */
-export function GoalItemTasks({
-  item,
-  tasks,
-  scope,
-}: {
-  item: WhatsLeftItem
-  tasks: readonly GoalTask[]
-  scope?: GoalScope | null
-}) {
-  // A gap offers its own "Start task"; saying "No task yet" beside it would repeat it.
-  const noTask = tasks.length === 0 && !item.gap
-  if (tasks.length === 0 && !noTask && !(item.fromMessageId && scope)) return null
-  return (
-    <div
-      data-slot="goal-item-tasks"
-      className="flex min-w-0 flex-col gap-0.5 text-label text-muted-foreground"
-    >
-      {tasks.map((task) => (
-        <ItemTaskLink key={keyOf(task)} task={task} scope={scope} />
-      ))}
-      {noTask ? <span data-slot="goal-item-no-task" className="text-soft-foreground">No task yet</span> : null}
-      {item.fromMessageId && scope ? (
-        <Link
-          to={`${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}`}
-          data-slot="whats-left-item-message"
-          className="self-start px-0.5 text-soft-foreground underline-offset-2 hover:text-foreground hover:underline"
-        >
-          Raised in the chat
-        </Link>
-      ) : null}
-    </div>
   )
 }

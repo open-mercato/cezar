@@ -23,7 +23,7 @@ import { GoalChecklistOrderList } from './goal-checklist-order'
 import { useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { GoalChecklistRemovalControl, useRequestChecklistRemoval } from './goal-checklist-removal'
 import { ChecklistSidebarItem, routineChecklistStatusText } from './goal-checklist-sidebar-item'
-import { GoalItemTasks, itemTasks } from './goal-item-tasks'
+import { ItemRaisedInChat, itemTasks } from './goal-item-tasks'
 import { goalPath } from '../paths'
 import { GoalDatedList, GoalListView, GoalScopeContext, type GoalDatedListRow, type GoalScope } from './goal-panel'
 import { goalPrKey, type GoalTasksView } from './goal-tasks'
@@ -192,7 +192,7 @@ function ItemStatusDetail({ item, scope, tasks, prs, primary, statusOfPr }: {
           {prs.map((pr) => <ChecklistPrChip key={itemPrKey(pr)} pr={pr} status={statusOfPr(pr)} title={`#${pr.number} (${item.title})`} />)}
         </div>
       ) : null}
-      <GoalItemTasks item={item} tasks={tasks} scope={scope} />
+      <ItemRaisedInChat item={item} scope={scope} />
     </>
   )
 }
@@ -238,7 +238,6 @@ function DoneChecklistList({ checklist, scope, focused }: { checklist: ReturnTyp
       at: item.doneAt,
       ...(task ? { task } : { to: item.href ?? raisedInChat }),
       ...(pr ? { prChip: <ChecklistPrChip pr={pr} status={status} title={item.title} /> } : {}),
-      relatedTasks: tasks,
       actions: (
         <div className="flex items-center gap-1">
           {isHttpUrl(result) ? <a href={result} target="_blank" rel="noreferrer" className="text-meta text-muted-foreground underline">View result</a> : null}
@@ -391,7 +390,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
             title={item.title}
             pr={pr}
             prStatus={pr && checklist.statusOfPr(pr)}
-            remaining={tasks.length + prs.length - (pr ? 1 : 0)}
+            remaining={prs.length - (pr ? 1 : 0)}
             expanded={open}
             detailId={detailId}
             onShowAll={() => { if (!open) toggleExpand(item.id) }}
