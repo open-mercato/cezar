@@ -1,3 +1,4 @@
+import type { BriefRunsSelection } from '@open-mercato/cezar-api-client'
 import { useQuery } from '@tanstack/react-query'
 import { createContext } from 'react'
 
@@ -10,7 +11,8 @@ export const newViewRunKeys = {
   now: ['workspace', 'new-view-runs', 'now'] as const,
   briefs: ['workspace', 'new-view-runs', 'brief'] as const,
   briefWorkspace: (id: string) => ['workspace', 'new-view-runs', 'brief', id] as const,
-  brief: (id: string, since: string) => ['workspace', 'new-view-runs', 'brief', id, since] as const,
+  brief: (id: string, since: string, selection: BriefRunsSelection | null) =>
+    ['workspace', 'new-view-runs', 'brief', id, since, selection] as const,
   references: ['workspace', 'new-view-runs', 'reference'] as const,
 }
 
@@ -26,13 +28,19 @@ export function useNowRuns() {
   return useQuery(nowRunsQuery)
 }
 
-export function useBriefRuns(id: string, since: string) {
+export function useBriefRuns(id: string, since: string, selection: BriefRunsSelection | null) {
   return useQuery({
-    queryKey: newViewRunKeys.brief(id, since),
-    queryFn: async ({ signal }) => unwrap(
-      await cez.api.v1.workspace.managers[':id']['brief-runs'].$get({ param: { id }, query: { since } }, { init: { signal } }),
-      '/workspace/managers/:id/brief-runs',
-    ),
+    queryKey: newViewRunKeys.brief(id, since, selection),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    queryFn: async ({ signal }) => {
+      const brief = cez.api.v1.workspace.managers[':id']['brief-runs']
+      const options = { init: { signal } }
+      const res = selection
+        ? await brief.$post({ param: { id }, json: selection }, options)
+        : await brief.$get({ param: { id }, query: { since } }, options)
+      return unwrap(res, '/workspace/managers/:id/brief-runs')
+    },
   })
 }
 

@@ -330,7 +330,7 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
     <div data-slot="workspace-brief" className={`flex flex-1 flex-col items-center ${compact ? '' : 'justify-center'}`}>
       <div className="flex w-full max-w-[640px] flex-col gap-2.5">
         {status ? <p className={LINE}>{status}</p> : null}
-        {inPhoneSheet ? null : <WorkspaceBriefActivity workspaceId={workspace.id} />}
+        {inPhoneSheet ? null : <WorkspaceBriefActivity key={workspace.id} workspaceId={workspace.id} />}
         {firstMessage.pending ? (
           <GoalFirstMessageRecovery message={firstMessage.pending} busy={firstMessage.busy} onRetry={async () => {
             const delivered = await firstMessage.retry()

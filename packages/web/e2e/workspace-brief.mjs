@@ -1,5 +1,6 @@
 // Run against a standalone loopback Vite server. All API traffic is fulfilled by this fixture.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 
@@ -11,6 +12,10 @@ const projectId = 'paper'
 const managerPath = `/workspace/managers/${workspaceId}`
 const workspacePath = `/ws/${workspaceId}`
 const at = '2026-12-03T11:30:00.000Z'
+const secondClickAt = '2026-12-03T11:35:00.000Z'
+const midnight = '2026-12-03T00:00:00.000Z'
+const overnight = '2026-12-04T00:02:00.000Z'
+const nextMidnight = '2026-12-04T00:00:00.000Z'
 const landingAt = '2026-12-03T10:45:00.000Z'
 const routineAt = '2026-12-03T09:00:00.000Z'
 const freshAt = '2026-12-03T11:15:00.000Z'
@@ -83,6 +88,26 @@ const history = [
   { ...landing, runId: 'old', title: 'Yesterday only', at: '2026-12-02T10:00:00.000Z' },
 ]
 const fresh = routine('fresh', 'Alignment verified', 'done', freshAt)
+const lateLanding = { ...landing, runId: 'late-cache', title: 'Paper guide fix', at: '2026-12-03T10:00:00.000Z', prNumber: 23, prUrl: 'https://github.com/example/paper/pull/23' }
+const eventPr = 'https://github.example.com/paper/source/pull/73'
+const eventIssue = 'https://tracker.example.com/browse/PAPER-28'
+const eventOutcomes = [
+  {
+    ...routine('dispatch', 'Guide check from pull request', 'done', '2026-12-03T07:45:00.000Z'),
+    routineId: 'automation:paper:guides', name: 'Check the guides',
+    destination: { kind: 'task', label: 'Task', projectId: 'paper-lab', runId: 'guide-task', goalId: paper.id },
+    subject: { kind: 'pr', label: '#73', url: eventPr },
+  },
+  {
+    ...routine('issue', 'The issue could not be checked', 'failed', '2026-12-03T07:40:00.000Z'),
+    destination: { kind: 'issue', label: 'PAPER-28', url: eventIssue },
+  },
+  {
+    ...routine('unsafe', 'Unusable destination', 'failed', '2026-12-03T07:30:00.000Z'),
+    destination: { kind: 'issue', label: 'Bad issue', url: 'https://user:pass@tracker.example.com/browse/PAPER-29' },
+  },
+]
+const factId = (change) => createHash('sha256').update(change.runId).digest().subarray(0, 16).toString('base64url')
 
 const cases = [
   { width: 1440, height: 900, phone: false },
@@ -105,19 +130,23 @@ try {
         if (url.origin !== origin) return route.abort()
         if (!url.pathname.startsWith('/api/')) return route.continue()
         const path = url.pathname.slice('/api/v1'.length)
+        if (path.endsWith('/brief-runs')) {
+          const selection = request.method() === 'POST' ? request.postDataJSON() : { since: url.searchParams.get('since'), seenFacts: [] }
+          const { since, seenFacts } = selection
+          assert(Number.isFinite(Date.parse(since)))
+          const isCurrent = path === `${managerPath}/brief-runs`
+          readCutoffs.push({ isCurrent, ...selection })
+          const initial = [...history, ...eventOutcomes]
+          const available = !isCurrent ? [landing] : includeFresh ? [fresh, ...initial, lateLanding] : initial
+          const changes = available.filter((change) => Date.parse(change.at) > Date.parse(since) && !seenFacts.includes(factId(change)))
+            .sort((a, b) => b.at.localeCompare(a.at))
+          return route.fulfill({ json: {
+            changes, newFactIds: changes.map(factId), candidates: [], enabledRoutineCount: 1,
+            failedRoutines: [], failedRoutineCount: 0, goalDecisions: [], goalDecisionCount: 0,
+            changeCounts: { landed: changes.filter((change) => change.kind === 'task').length, routine: changes.filter((change) => change.kind === 'routine').length, done: 0, failed: 0, in_progress: 0, waiting_on_you: 0 },
+          } })
+        }
         if (request.method() === 'GET') {
-          if (path.endsWith('/brief-runs')) {
-            const since = url.searchParams.get('since')
-            assert(Number.isFinite(Date.parse(since)))
-            const isCurrent = path === `${managerPath}/brief-runs`
-            readCutoffs.push({ isCurrent, since })
-            const available = !isCurrent ? [] : includeFresh ? [fresh, ...history] : history
-            const changes = available.filter((change) => Date.parse(change.at) > Date.parse(since))
-            return route.fulfill({ json: {
-              changes, candidates: [], enabledRoutineCount: 1, failedRoutines: [], failedRoutineCount: 0, goalDecisions: [], goalDecisionCount: 0,
-              changeCounts: { landed: changes.filter((change) => change.kind === 'task').length, routine: changes.filter((change) => change.kind === 'routine').length, done: 0, failed: 0, in_progress: 0, waiting_on_you: 0 },
-            } })
-          }
           const json = path === `${managerPath}/goals` ? { goals } : reads.get(path)
           return route.fulfill(json ? { json } : { status: 404, json: { error: 'Unimplemented fixture read' } })
         }
@@ -146,8 +175,8 @@ try {
       assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight]), [width, height])
       const line = page.locator('[data-slot="ws-changed"]')
       const sheet = page.getByRole('dialog', { name: 'What changed' })
-      const summary = line.getByRole('button', { name: 'One change landed, routines reported 2 times', exact: true })
-      const seen = () => page.evaluate((id) => localStorage.getItem(`cez-new-view-seen:${id}`), workspaceId)
+      const summary = line.getByRole('button', { name: 'One change landed, routines reported 5 times', exact: true })
+      const seen = (id = workspaceId) => page.evaluate((key) => JSON.parse(localStorage.getItem(`cez-new-view-seen:${key}`)), id)
       if (phone) {
         await page.getByRole('heading', { name: 'Active and recent goals' }).waitFor()
         await page.getByRole('link', { name: 'Questions 1', exact: true }).waitFor()
@@ -156,12 +185,25 @@ try {
       await summary.click()
       await sheet.waitFor()
       const rows = sheet.getByRole('listitem')
-      assert.equal(await rows.count(), 3)
+      assert.equal(await rows.count(), 6)
       assert.equal(await rows.nth(0).getByRole('link', { name: /Paper feed fix/ }).getAttribute('href'), `${workspacePath}/goals/${paper.id}/tasks/${projectId}/rolled-out`)
       assert.equal(await sheet.getByRole('link', { name: 'Open pull request #42' }).getAttribute('href'), prUrl)
       assert.equal(await rows.nth(1).getByRole('link', { name: /All trays passed/ }).getAttribute('href'), `${workspacePath}/goals/${paper.id}#message-passed`)
       assert.equal(await rows.nth(2).getByRole('link', { name: /Test tray jammed/ }).getAttribute('href'), `${workspacePath}/routines?routine=job%3Anightly`)
+      assert.equal(await sheet.getByRole('link', { name: /Guide check from pull request/ }).getAttribute('href'), `${workspacePath}/goals/${paper.id}/tasks/paper-lab/guide-task`)
+      assert.equal(await sheet.getByRole('link', { name: 'Open pull request #73' }).getAttribute('href'), eventPr)
+      const issue = sheet.getByRole('link', { name: /The issue could not be checked/ })
+      assert.equal(await issue.getAttribute('href'), eventIssue)
+      assert.equal(await issue.getAttribute('target'), '_blank')
+      assert.equal(await sheet.getByRole('link', { name: /Unusable destination/ }).getAttribute('href'), `${workspacePath}/routines?routine=job%3Anightly`)
       assert.equal(await sheet.getByText('Yesterday only').count(), 0)
+      await page.clock.setFixedTime(new Date(overnight))
+      await sheet.getByRole('button', { name: 'Close', exact: true }).click()
+      await sheet.waitFor({ state: 'hidden' })
+      await summary.click()
+      await sheet.getByRole('link', { name: /Paper feed fix/ }).waitFor()
+      assert(!readCutoffs.some((read) => read.isCurrent && read.since !== midnight))
+      await page.clock.setFixedTime(new Date(at))
       await sheet.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
       const bounds = await sheet.boundingBox()
       assert(bounds && bounds.x >= -1 && bounds.y >= -1 && bounds.x + bounds.width <= width + 1 && bounds.y + bounds.height <= height + 1, JSON.stringify(bounds))
@@ -176,7 +218,7 @@ try {
       await summary.click()
       await sheet.getByRole('button', { name: 'Mark as seen', exact: true }).click()
       await sheet.getByText('Nothing new.', { exact: true }).waitFor()
-      assert.equal(await seen(), landingAt)
+      assert.deepEqual(await seen(), { since: midnight, seenAt: at, seenFacts: [landing, ...history.slice(1, 3), ...eventOutcomes].map(factId) })
       await sheet.getByRole('button', { name: 'Close', exact: true }).click()
       await sheet.waitFor({ state: 'hidden' })
       await page.reload()
@@ -188,18 +230,27 @@ try {
         await page.getByRole('link', { name: other.name, exact: true }).click()
       }
       await line.getByText('Today', { exact: true }).waitFor()
+      await line.getByRole('button', { name: 'One change landed', exact: true }).waitFor()
+      assert.equal(await seen(other.id), null)
+      assert(readCutoffs.some((read) => !read.isCurrent && read.since === midnight))
+      await page.clock.setFixedTime(new Date(overnight))
+      await page.reload()
       await line.getByText('Nothing new.', { exact: true }).waitFor()
-      assert(readCutoffs.some((read) => !read.isCurrent && read.since === '2026-12-03T00:00:00.000Z'))
+      assert(readCutoffs.some((read) => !read.isCurrent && read.since === nextMidnight))
+      await page.clock.setFixedTime(new Date(secondClickAt))
       includeFresh = true
       await page.goto(origin + workspacePath)
-      await line.getByRole('button', { name: 'Routines reported once' }).click()
+      await line.getByRole('button', { name: 'One change landed, routines reported once' }).click()
       await sheet.getByRole('link', { name: /Alignment verified/ }).waitFor()
-      assert.equal(await sheet.getByRole('listitem').count(), 1)
-      assert.equal(await seen(), landingAt)
+      await sheet.getByRole('link', { name: /Paper guide fix/ }).waitFor()
+      assert.equal(await sheet.getByRole('listitem').count(), 2)
+      assert.equal((await seen()).seenAt, at)
       await sheet.getByRole('button', { name: 'Close', exact: true }).click()
       await line.getByRole('button', { name: 'Mark as seen' }).click()
       await line.getByText('Nothing new.', { exact: true }).waitFor()
-      assert.equal(await seen(), freshAt)
+      assert.equal((await seen()).seenAt, secondClickAt)
+      await page.reload()
+      await line.getByText('Nothing new.', { exact: true }).waitFor()
       assert.equal(writes.length, 0)
 
       if (phone) await page.getByRole('button', { name: 'Say something' }).click()
@@ -270,7 +321,7 @@ try {
       assert.equal(await receipt.getByRole('link', { name: 'Open' }).getAttribute('href'), `${workspacePath}/goals/new-trays`)
       assert.equal(writes.filter(({ path }) => path === `${managerPath}/goals`).length, 1)
       assert.equal(writes.filter(({ path }) => path === `${managerPath}/goals/new-trays/messages`).length, 1)
-      console.log(`${width}x${height}: landed and routine links, close without marking, mark/reload, workspace isolation, fresh activity and Say (Undo, Change, existing and new goal) passed`)
+      console.log(`${width}x${height}: safe routine links and scoped task, midnight visit, click-time acknowledgment, late facts, reload/isolation and Say routing passed`)
     } finally {
       await context.close()
     }

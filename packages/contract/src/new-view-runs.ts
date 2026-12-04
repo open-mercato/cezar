@@ -39,6 +39,12 @@ export type NowSignInRun = z.infer<typeof nowSignInRunSchema>;
 export type NowRunsResponse = z.infer<typeof nowRunsResponseSchema>;
 
 export const briefRunsQuerySchema = z.object({ since: z.iso.datetime() });
+const briefFactIdSchema = z.string().regex(/^[A-Za-z0-9_-]{22}$/);
+export const briefRunsSelectionSchema = briefRunsQuerySchema.extend({
+  seenAt: z.iso.datetime(),
+  seenFacts: z.array(briefFactIdSchema),
+});
+export type BriefRunsSelection = z.infer<typeof briefRunsSelectionSchema>;
 const briefTaskChangeSchema = z.object({
   kind: z.literal('task'),
   projectId: id,
@@ -61,7 +67,14 @@ const briefRoutineChangeSchema = z.object({
   at: z.string(),
   outcome: z.enum(['done', 'failed', 'cancelled']),
   summary: z.string(),
-  destination: routineRunDestinationSchema.omit({ refs: true }),
+  destination: routineRunDestinationSchema.omit({ refs: true, url: true }).extend({
+    url: z.url({ protocol: /^https?$/ }).optional(),
+  }),
+  subject: z.object({
+    kind: z.enum(['pr', 'issue']),
+    label: z.string(),
+    url: z.url({ protocol: /^https?$/ }),
+  }).optional(),
 });
 export const briefChangeSchema = z.discriminatedUnion('kind', [briefTaskChangeSchema, briefRoutineChangeSchema]);
 const briefFailedRoutineSchema = briefRoutineChangeSchema.extend({
@@ -94,6 +107,8 @@ export const briefRunsResponseSchema = z.object({
   tidy: setupPlanResponseSchema.shape.tidy,
   candidates: z.array(briefHintRunSchema).max(BRIEF_RUN_LIMIT),
   changes: z.array(briefChangeSchema).max(BRIEF_CHANGE_LIMIT),
+  /** Unseen landing and routine facts, including those outside the visible row cap. */
+  newFactIds: z.array(briefFactIdSchema),
   enabledRoutineCount: z.number().int().nonnegative(),
   failedRoutines: z.array(briefFailedRoutineSchema).max(BRIEF_FAILED_ROUTINE_LIMIT),
   failedRoutineCount: z.number().int().nonnegative(),
