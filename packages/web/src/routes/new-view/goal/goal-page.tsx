@@ -892,7 +892,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       <GoalPrStatusesContext.Provider value={taskView.prStatuses}>
       {/* The rail's PR chips read conflicts and the status card from here, as the tasks list's do. */}
       <ReferenceStatusProvider requests={taskView.tasks.flatMap((task) => (task.prNumber !== undefined ? [{ projectId: task.projectId, kind: 'PR' as const, number: task.prNumber }] : []))}>
-      <div ref={goalLayout} data-slot="goal-page" className="relative flex min-h-0 flex-1" onClickCapture={rememberListScroll} onScrollCapture={rememberListScroll}>
+      <div ref={goalLayout} data-slot="goal-page" className="relative isolate flex min-h-0 flex-1 overflow-hidden" onClickCapture={rememberListScroll} onScrollCapture={rememberListScroll}>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {retainedList ? (
               <div hidden={Boolean(openTask)} className="flex min-h-0 flex-1 flex-col">
@@ -919,7 +919,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 moving={moveTask.isPending}
               />
             ) : null}
-            <div hidden={!chatVisible} className="flex min-h-0 flex-1 flex-col">
+            {/* The chat keeps a readable strip under any card: a sliver would show half a line of the card above. */}
+            <div hidden={!chatVisible} data-slot="goal-chat-column" className="flex min-h-28 flex-1 flex-col">
               {chatVisible && !done ? <ReplySelection key={chat.key} scope={{ within: transcript }} {...replyQuotes} /> : null}
               {chatVisible && !done && !inQuestionStack ? <GoalAttentionBar workspaceId={manager.id} goalId={goalId} /> : null}
               <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} />
@@ -929,8 +930,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 <MergeWaitsNote merge={openMerge} task={taskOfMerge(tasks, openMerge)} href={decisionHref(manager.id, goalId, openMerge.id)} />
               </div>
             ) : null}
-            {/* An open task has its own composer. A publish card shares the column height with the transcript. */}
-            <div className={cn('mx-auto flex min-h-0 w-full max-w-[860px] flex-col px-3 pb-3 has-[[data-publish-card]]:max-h-[65%] md:px-6', openTask && 'hidden')}>
+            {/* An open task has its own composer. A card takes what the chat leaves and scrolls inside (item-937413). */}
+            <div data-slot="goal-composer" className={cn('mx-auto flex min-h-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6', openTask && 'hidden')}>
               <GoalHandoffs goal={goal} />
               {!done && replying && !held ? (
                 <GoalReplyLine

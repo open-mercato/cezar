@@ -119,7 +119,8 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
           </div>
           <SidebarModeContext.Provider value={setRequested}>
             <NewViewPhoneContext.Provider value={phone}>
-              <main data-slot="main" className="row-start-2 min-h-0 overflow-y-auto overscroll-contain">{children}</main>
+              {/* A fill page owns its scrolling: main clips instead of scrolling, so it can never be a third scroll owner. */}
+              <main data-slot="main" className="row-start-2 min-h-0 overflow-y-auto overscroll-contain has-[[data-fill-page]]:overflow-clip">{children}</main>
             </NewViewPhoneContext.Provider>
           </SidebarModeContext.Provider>
           {bare && !phone ? (
@@ -220,10 +221,10 @@ export function NewViewPage({
   const showBack = phone && (back || pathname === NEW_VIEW_MORE || slot === 'new-view-tasks-tab')
   const backClass = '-ml-1 inline-flex h-11 shrink-0 items-center gap-0.5 rounded-md pr-1 text-ui font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
   return (
-    <div data-slot={slot ?? 'new-view-page'} className={cn('flex flex-col', fill ? 'h-full' : 'min-h-full')}>
+    <div data-slot={slot ?? 'new-view-page'} data-fill-page={fill || undefined} className={cn('flex flex-col', fill ? 'h-full' : 'min-h-full')}>
       {hideHeader ? null : <header
         data-slot="new-view-header"
-        className={cn('sticky top-0 z-10 flex items-center border-b border-border bg-background', phone ? 'min-h-[58px] gap-2 px-3 pt-3 pb-2.5' : 'min-h-[62px] gap-3 px-[22px] py-3')}
+        className={cn('sticky top-0 z-20 flex items-center border-b border-border bg-background', phone ? 'min-h-[58px] gap-2 px-3 pt-3 pb-2.5' : 'min-h-[62px] gap-3 px-[22px] py-3')}
       >
         {showBack ? (
           phoneBack.action
@@ -239,7 +240,7 @@ export function NewViewPage({
           <h1 className={cn('truncate leading-[1.3]', phone ? 'text-base font-[650]' : 'text-lead font-semibold')}>{title}</h1>
           {subtitle ? <p className={cn('truncate text-soft-foreground', phone ? 'text-label' : 'text-label')}>{subtitle}</p> : null}
         </div>
-        {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
+        {actions ? <div data-slot="new-view-header-actions" className="flex shrink-0 items-center gap-1">{actions}</div> : null}
         {phone ? <PhoneWorkspaceMenu /> : null}
       </header>}
       <div data-slot="new-view-body" className={cn('flex w-full flex-1 flex-col', fill ? 'min-h-0' : cn('mx-auto max-w-3xl', phone ? 'px-4 py-4' : 'px-[30px] py-[22px]'))}>

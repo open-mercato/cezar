@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { cleanup, render } from '@testing-library/react'
+import { createElement } from 'react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, describe, expect, it } from 'vitest'
 
-import { resolveSidebarMode } from './new-view-shell'
+import { NewViewPage, resolveSidebarMode } from './new-view-shell'
+
+afterEach(cleanup)
 import { phoneManagerDestination, phoneNowDestination } from './phone-navigation'
 
 describe('phone new-view navigation', () => {
@@ -45,3 +50,24 @@ describe('resolveSidebarMode', () => {
   })
 })
 
+
+describe('NewViewPage fill (item-937413)', () => {
+  const page = (fill: boolean) => render(createElement(MemoryRouter, null, createElement(NewViewPage, { title: 'Goal', fill, actions: createElement('button', null, 'Mark goal as done') }, 'body')))
+
+  it('marks a fill page so main clips instead of becoming a third scroll owner', () => {
+    const { container } = page(true)
+    const root = container.firstElementChild as HTMLElement
+    expect(root.dataset.fillPage).toBe('true')
+    expect(root.className).toContain('h-full')
+  })
+
+  it('leaves an ordinary page scrolling in main', () => {
+    const { container } = page(false)
+    expect((container.firstElementChild as HTMLElement).dataset.fillPage).toBeUndefined()
+  })
+
+  it('stacks the sticky header above the page content (rail chips are z-10)', () => {
+    const { container } = page(true)
+    expect(container.querySelector('[data-slot="new-view-header"]')!.className).toContain('z-20')
+  })
+})

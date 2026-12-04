@@ -400,11 +400,13 @@ export function GoalWhatsLeftControl({
         variant={openCount === 0 ? 'primary' : 'ghost'}
         size="sm"
         data-slot="goal-mark-done"
+        title="Mark goal as done"
         disabled={markingDone}
         onClick={() => onMarkDone(openCount > 0 ? openItems.map((item) => item.title) : undefined)}
       >
         <CheckIcon aria-hidden="true" />
-        Mark goal as done
+        {/* A narrow window keeps the header one row: the label folds to the icon (item-937413). */}
+        <span className="max-lg:sr-only">Mark goal as done</span>
       </Button>
       <Button
         type="button"

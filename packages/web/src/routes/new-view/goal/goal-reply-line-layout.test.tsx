@@ -72,3 +72,21 @@ it('keeps the pager outside the keyboard scroll region and the review controls i
   fireEvent.click(pager)
   expect(next).toHaveBeenCalledOnce()
 })
+
+it('has one scroll owner: an uncapped card that scrolls only inside its details (item-937413)', () => {
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter>
+        <GoalReplyLine decision={review} position={1} total={1} tasks={[]} ownerId="layout-test" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  const card = document.querySelector('[data-slot="goal-reply"]') as HTMLElement
+  // A viewport cap clipped the card at 60% of a tall window and nested a second scrollbar in it.
+  expect(card.className).not.toMatch(/max-h-/)
+  expect(card.className).toContain('min-h-0')
+  expect(card.className).toContain('overflow-hidden')
+  const region = screen.getByRole('region', { name: 'Decision details' })
+  expect(region.className).toContain('overflow-y-auto')
+  expect(region.className).toContain('min-h-0')
+})
