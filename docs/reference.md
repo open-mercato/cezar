@@ -72,7 +72,7 @@ Five moves that make the cockpit worth the browser tab:
 - 🧹 **Bounded worktree disk.** Each task runs in its own full checkout, so a busy
   cockpit would otherwise grow without limit. cezar keeps only the last
   `worktreeRetention` **finished** worktrees on disk (default **10**; `0` =
-  unlimited), reclaims any non-running task's tree after `worktreeIdleDays`
+  unlimited and never auto-reclaims: no landed reclaim, no slimming), reclaims any non-running task's tree after `worktreeIdleDays`
   days without activity (default **7**, review and waiting included), frees a
   task's tree when you archive it, and runs a disk guard when free space or the
   worktrees' total crosses a threshold. Reclaiming removes the directory only:
@@ -1102,7 +1102,7 @@ restores it, a tree with uncommitted changes is skipped):
 
 | Key | File | Default | Meaning |
 | --- | --- | --- | --- |
-| `worktreeRetention` | repo `.ai/cezar/config.json` | `10` | Keep the last N done/failed/cancelled worktrees; `0` = unlimited. |
+| `worktreeRetention` | repo `.ai/cezar/config.json` | `10` | Keep the last N done/failed/cancelled worktrees; `0` = unlimited — a settled tree is then never reclaimed when its work lands or slimmed (age reclaim follows `worktreeIdleDays`; archive still frees it). |
 | `worktreeIdleDays` | repo `.ai/cezar/config.json` | inherits | Reclaim a review/waiting/done/failed/cancelled task's tree after N days without activity; `0` = off. Absent (or `null` through the API) inherits the workspace default. |
 | `resources.worktreeIdleDaysDefault` | `~/.cezar/config.json` | `7` | The age limit for every repo that sets none. |
 | `resources.diskGuard.minFreePercent` | `~/.cezar/config.json` | `10` | Guard triggers when free space on the worktrees' volume is below the smaller of this percentage and `minFreeGb`; `0` = off. |
