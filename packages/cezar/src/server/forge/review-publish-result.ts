@@ -29,8 +29,9 @@ export async function readPublishedReview(
     return stdout;
   },
   expectedCommit?: string,
+  allowTrialReadback = false,
 ): Promise<{ reviewUrl: string; submittedAt: string } | undefined> {
-  if (process.env.CEZ_DRY_RUN === '1') return undefined;
+  if (process.env.CEZ_DRY_RUN === '1' && !allowTrialReadback) return undefined;
   const match = REVIEW_LINK.exec(url);
   const target = match ? parsePrUrl(url) : undefined;
   if (!target || target.number !== receipt.prNumber) return undefined;

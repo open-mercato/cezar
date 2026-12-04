@@ -42,6 +42,7 @@ export type ReviewPostingOutcome = { reviewUrl: string; submittedAt?: string; th
 export type ApprovedReview = { receipt: Attempt; answer: string; preview: QuestionPreview };
 /** Approves just this saved draft and answer. A string is a refusal shown on the receipt. */
 export type AuthorizeReview = (approved: ApprovedReview) => Promise<string | undefined>;
+export const REVIEW_SESSION_UNAVAILABLE = 'Publishing is unavailable in this session. Your selection is still on this card.';
 
 export interface ReviewPublishDeps {
   goalMessage(scope: Scope & { goalId: string }): ManagerMessage | undefined;
@@ -161,7 +162,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
         if (!exactApproval()) return { error: 'This review approval expired. Open the latest card.', retryable: false };
         const authorityFailure = receipt.publication === 'pr-comment' ? { failure: 'closed' as const, canPostComment: true as const }
           : { failure: 'refused' as const };
-        if (!authorize) return { error: 'Approve this review from the desktop app or a signed-in cockpit.', retryable: true, ...authorityFailure };
+        if (!authorize) return { error: REVIEW_SESSION_UNAVAILABLE, retryable: true, ...authorityFailure };
         const refusal = await authorize(approved);
         if (refusal) return { error: refusal, retryable: true, ...authorityFailure };
         if (!exactApproval()) return { error: 'This review approval expired. Open the latest card.', retryable: false };

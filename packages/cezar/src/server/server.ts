@@ -574,7 +574,9 @@ export interface ServerDeps {
   /** Private token from the `0600` runtime lease; authorizes same-user CLI project delivery. */
   runtimeHandoffToken?: string;
   desktopReviewSecret?: string;
-  reviewIngressSecret?: string;
+  reviewIngressSecret?: string | undefined;
+  /** Private launch proof shared only with the loopback Vite server. */
+  devReviewSecret?: string | undefined;
   /** Mutable holder for the async npm-registry update check (#368) —
    *  `latest` appears once the registry answers with a newer version. */
   update?: { latest?: string };
@@ -1994,6 +1996,8 @@ export function createAppParts(deps: ServerDeps) {
   // what check 1 stops.
   const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
   const isHostedMode = () => !capabilities().localHandoff;
+  const isLocalReviewTrial = () => trialMode() && process.env.CEZ_DRY_RUN === '1'
+    && resolveCapabilities(process.env, bindHost).localHandoff;
   const isManagerRequest = (c: Context) =>
     c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || c.req.header(MANAGER_AGENT_HEADER) !== undefined;
   const reviewApproval = createReviewApproval(isManagerRequest, (c, url) => {
@@ -2001,7 +2005,13 @@ export function createAppParts(deps: ServerDeps) {
     return Boolean(authorityOfHost(host)) && authorityOfOrigin(url) === authorityOfHost(host)
       || (!isHostedMode() && c.req.header('sec-fetch-site') === 'same-origin'
         && isLoopbackHostHeader(hostnameOfOrigin(url) ?? '') && isLoopbackHostHeader(hostnameOfHost(host)));
-  }, { desktopSecret: deps.desktopReviewSecret, ingressSecret: deps.reviewIngressSecret, hosted: isHostedMode });
+  }, {
+    desktopSecret: deps.desktopReviewSecret,
+    ingressSecret: deps.reviewIngressSecret,
+    previewSecret: deps.devReviewSecret,
+    previewOnly: isLocalReviewTrial,
+    hosted: isHostedMode,
+  });
 
   app.use('/api/*', async (c, next) => {
     const hostName = hostnameOfHost(c.req.header('host'));
@@ -10443,7 +10453,9 @@ export function createAppParts(deps: ServerDeps) {
   };
 
   const reviewTaskQuestions = deps.questionProviders?.task ?? taskQuestions;
-  const reviewPostingTask = deps.reviewPublishTask ?? createReviewPublishTask();
+  const reviewPostingTask = deps.reviewPublishTask ?? createReviewPublishTask(
+    undefined, undefined, undefined, () => isLocalReviewTrial() && /^[a-f0-9]{64}$/.test(deps.devReviewSecret ?? ''),
+  );
   const reviewProjectAccess = (managerId: string, projectId: string, requireWrite = true) => {
     const manager = managerStore.get(managerId);
     return !!manager && (manager.projects === 'all' || manager.projects.includes(projectId))
