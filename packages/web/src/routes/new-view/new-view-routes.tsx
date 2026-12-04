@@ -17,6 +17,7 @@ import { useWorkspaces } from './new-view-sidebar'
 import { PhoneMore } from './phone-more'
 import { activePhoneWorkspace, phoneNowDestination } from './phone-navigation'
 import { PhoneHome } from './phone-home'
+import { SayFirstRun } from './say-first-run'
 import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 
@@ -117,6 +118,8 @@ function NewViewHome() {
   if (loading || (setup.isPending && setup.fetchStatus !== 'idle')) return <ScreenLoading label="Loading workspaces…" />
   // Onboarding has its own URLs, so finishing it (a workspace appears) cannot yank it away mid-step.
   if (setup.data?.status === 'pending') return <Navigate to={NEW_VIEW_SETUP} replace />
+  // Desktop has no home page (item-7d3375): one sentence and the Say something button.
+  if (workspaces.length === 0 && !phone) return <SayFirstRun />
   if (workspaces.length === 0 && setup.data) return <Navigate to={NEW_VIEW_WELCOME} replace />
   if (workspaces.length === 0) {
     return (
