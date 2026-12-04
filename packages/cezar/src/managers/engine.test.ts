@@ -6378,6 +6378,95 @@ describe('ManagerEngine', () => {
       expect(store.state(id).followups).toEqual([]);
     });
 
+    describe('a goal task reports in the goal chat (item-f3b833)', () => {
+      const goalCards = (goals: GoalsStore, id: string, goalId: string) =>
+        goals.allMessages(id, goalId).filter((message): message is Extract<ManagerMessage, { kind: 'assistant' }> => message.kind === 'assistant' && message.taskReport !== undefined);
+      const goalSetup = async () => {
+        const goals = new GoalsStore(() => {});
+        const engine = followedEngine({ goalsStore: goals });
+        const id = await create(engine, 0);
+        const goal = goals.create(id, { title: 'Ship the parser' }, '2026-12-01T10:00:00.000Z');
+        return { goals, engine, id, goal };
+      };
+
+      it('posts the card in the goal chat, nothing in the main chat, and follows up in the goal thread', async () => {
+        const { goals, engine, id, goal } = await goalSetup();
+        expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix the parser', goalId: goal.id })).toMatchObject({ goal: { id: goal.id } });
+        finalMessage('new-run', 'Fixed the parser.');
+        const done = run({ id: 'new-run', title: 'Fix the parser', status: 'review', finishedAt: later(1) });
+        runs = [done];
+        backend.scripts.push(say('Reviewing it next.'));
+        engine.taskChanged('alpha', dataDir(), done, () => undefined);
+
+        expect(goalCards(goals, id, goal.id)).toEqual([expect.objectContaining({
+          turn: 'watch',
+          text: '[[task:alpha/new-run]]\n\n**Finished, ready for review.**\n\nFixed the parser.',
+          taskReport: { projectId: 'alpha', runId: 'new-run', state: 'review', title: 'Fix the parser' },
+        })]);
+        expect(assistants(id)).toEqual([]);
+        expect(Object.keys(store.state(id).reported)).toContain(`task-review:alpha:new-run:${done.finishedAt}`);
+        // Delivered again (reconcile, a second listener): still one card.
+        engine.taskChanged('alpha', dataDir(), done, () => undefined);
+        expect(goalCards(goals, id, goal.id)).toHaveLength(1);
+
+        await vi.waitFor(() => expect(backend.specs).toHaveLength(1), { timeout: 5_000 });
+        await settled(engine);
+        expect(backend.specs[0]?.env?.CEZ_GOAL_ID).toBe(goal.id);
+        expect(goals.allMessages(id, goal.id).at(-1)).toMatchObject({ kind: 'assistant', text: 'Reviewing it next.' });
+        expect(assistants(id)).toEqual([]);
+      });
+
+      it('a failure is an important card in the goal chat and one short pointer in the main chat', async () => {
+        const { goals, engine, id, goal } = await goalSetup();
+        await engine.update(id, { followUp: false });
+        await engine.createTask(id, { projectId: 'alpha', task: 'Fix the parser', goalId: goal.id });
+        const failed = run({ id: 'new-run', title: 'Fix the parser', status: 'failed', finishedAt: later(1), error: 'tests failed' });
+        runs = [failed];
+        engine.taskChanged('alpha', dataDir(), failed, () => undefined);
+
+        expect(goalCards(goals, id, goal.id)).toEqual([expect.objectContaining({ important: true, taskReport: { projectId: 'alpha', runId: 'new-run', state: 'failed', title: 'Fix the parser' } })]);
+        expect(cards(id)).toEqual([expect.objectContaining({
+          important: true,
+          text: expect.stringContaining('the update is in the goal chat "Ship the parser"'),
+          taskReport: { projectId: 'alpha', runId: 'new-run', state: 'failed', title: 'Fix the parser', goal: { id: goal.id, title: 'Ship the parser' } },
+        })]);
+        expect(cards(id)[0]?.text).not.toContain('tests failed\n');
+      });
+
+      it('a dispatched child of a goal task waiting on the user reports in the goal chat', async () => {
+        const { goals, engine, id, goal } = await goalSetup();
+        await engine.update(id, { followUp: false });
+        await engine.createTask(id, { projectId: 'alpha', task: 'Fix the parser', goalId: goal.id });
+        const root = run({ id: 'new-run', title: 'Fix the parser' });
+        const child = run({ id: 'child', title: 'Write the tests', status: 'waiting', waitingSince: later(1), dispatch: { parentRunId: 'new-run', rootRunId: 'new-run' } } as Partial<RunRecord> & { id: string });
+        runs = [root, child];
+        engine.taskChanged('alpha', dataDir(), child, (runId) => runs.find((candidate) => candidate.id === runId));
+
+        expect(goalCards(goals, id, goal.id)).toEqual([expect.objectContaining({ taskReport: { projectId: 'alpha', runId: 'child', state: 'needs-you', rootRunId: 'new-run', title: 'Write the tests' } })]);
+        expect(cards(id)).toEqual([expect.objectContaining({ taskReport: expect.objectContaining({ runId: 'child', goal: { id: goal.id, title: 'Ship the parser' } }) })]);
+      });
+
+      it('a task a checklist item links reports in that goal chat from its next change on', async () => {
+        const { goals, engine, id, goal } = await goalSetup();
+        await engine.update(id, { followUp: false });
+        // Settled before anything linked it: history, never reported.
+        const old = run({ id: 'old-run', status: 'review', finishedAt: later(-60) });
+        goals.addChecklistItem(id, goal.id, { title: 'Old work', task: { projectId: 'alpha', runId: 'old-run' } }, '2026-12-01T10:00:00.000Z');
+        goals.addChecklistItem(id, goal.id, { title: 'Fix the lexer', task: { projectId: 'alpha', runId: 'linked' } }, '2026-12-01T10:00:00.000Z');
+        const working = run({ id: 'linked', title: 'Fix the lexer' });
+        runs = [old, working];
+        engine.reconcileProject('alpha', dataDir(), runs);
+        expect(store.state(id).follows['alpha/linked']).toBeDefined();
+        expect(store.state(id).follows['alpha/old-run']).toBeUndefined();
+
+        const done = run({ id: 'linked', title: 'Fix the lexer', status: 'review', finishedAt: later(1) });
+        runs = [old, done];
+        engine.taskChanged('alpha', dataDir(), done, () => undefined);
+        expect(goalCards(goals, id, goal.id)).toEqual([expect.objectContaining({ taskReport: { projectId: 'alpha', runId: 'linked', state: 'review', title: 'Fix the lexer' } })]);
+        expect(assistants(id)).toEqual([]);
+      });
+    });
+
     it('hands a waiting task\'s own words to the follow-up, which asks them on a question card', async () => {
       const engine = followedEngine();
       const id = await started(engine);

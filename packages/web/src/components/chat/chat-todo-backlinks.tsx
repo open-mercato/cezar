@@ -1,5 +1,5 @@
 import { CheckCheckIcon, CheckIcon, CircleIcon } from 'lucide-react'
-import { createContext, useContext, useMemo, useState } from 'react'
+import { createContext, Fragment, useContext, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { useGoals, type GoalSummary } from '@/api/goals'
@@ -40,6 +40,9 @@ export function todoBacklinkHref(link: TodoBacklink): string {
   return `${goalPath(link.workspaceId, link.goalId)}?${link.status === 'open' ? item : `checklist=done&${item}`}`
 }
 
+/** The one quiet chip under a chat message: TODO backlinks and goal task updates (item-f3b833). */
+export const CHAT_CHIP_CLASS = 'inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border border-border bg-background px-2 text-label text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
+
 const STATUS: Record<TodoBacklinkStatus, { label: string; Icon: typeof CircleIcon; tone: string }> = {
   open: { label: 'Open', Icon: CircleIcon, tone: 'text-muted-foreground' },
   done: { label: 'Done', Icon: CheckIcon, tone: 'text-success-strong' },
@@ -60,7 +63,7 @@ function TodoChip({ link }: { link: TodoBacklink }) {
       data-status={link.status}
       title={`TODO item raised from this message · ${label}`}
       aria-label={`TODO: ${link.title} (${label})`}
-      className="inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border border-border bg-background px-2 text-label text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      className={CHAT_CHIP_CLASS}
     >
       <Icon aria-hidden="true" className={cn('size-3 shrink-0', tone)} />
       <span className="shrink-0">→ TODO:</span>
@@ -69,20 +72,27 @@ function TodoChip({ link }: { link: TodoBacklink }) {
   )
 }
 
-/** One chip per item; three or more collapse behind "+N". */
-export function TodoBacklinkChips({ links }: { links: readonly TodoBacklink[] | undefined }) {
+/** One chip per entry; three or more collapse behind "+N". */
+export function ChatChipRow<T>({ items, keyOf, render, slot, moreLabel, align = 'end' }: {
+  items: readonly T[]
+  keyOf: (item: T) => string
+  render: (item: T) => ReactNode
+  slot: string
+  moreLabel: (hidden: number) => string
+  align?: 'start' | 'end'
+}) {
   const [all, setAll] = useState(false)
-  if (!links?.length) return null
-  const shown = all || links.length <= 2 ? links : links.slice(0, 1)
-  const hidden = links.length - shown.length
+  if (!items.length) return null
+  const shown = all || items.length <= 2 ? items : items.slice(0, 1)
+  const hidden = items.length - shown.length
   return (
-    <div data-slot="chat-todo-backlinks" className="mt-1.5 flex min-w-0 flex-wrap justify-end gap-1">
-      {shown.map((link) => <TodoChip key={`${link.goalId}/${link.itemId}`} link={link} />)}
+    <div data-slot={slot} className={cn('mt-1.5 flex min-w-0 flex-wrap gap-1', align === 'end' ? 'justify-end' : 'justify-start')}>
+      {shown.map((item) => <Fragment key={keyOf(item)}>{render(item)}</Fragment>)}
       {hidden > 0 ? (
         <button
           type="button"
-          data-slot="chat-todo-backlinks-more"
-          aria-label={`Show ${hidden} more TODO items`}
+          data-slot={`${slot}-more`}
+          aria-label={moreLabel(hidden)}
           onClick={() => setAll(true)}
           className="inline-flex h-6 items-center rounded-full border border-border bg-background px-2 text-label text-muted-foreground tabular-nums hover:bg-muted hover:text-foreground"
         >
@@ -90,6 +100,19 @@ export function TodoBacklinkChips({ links }: { links: readonly TodoBacklink[] | 
         </button>
       ) : null}
     </div>
+  )
+}
+
+export function TodoBacklinkChips({ links }: { links: readonly TodoBacklink[] | undefined }) {
+  if (!links?.length) return null
+  return (
+    <ChatChipRow
+      items={links}
+      keyOf={(link) => `${link.goalId}/${link.itemId}`}
+      render={(link) => <TodoChip link={link} />}
+      slot="chat-todo-backlinks"
+      moreLabel={(hidden) => `Show ${hidden} more TODO items`}
+    />
   )
 }
 

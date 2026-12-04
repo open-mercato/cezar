@@ -783,6 +783,10 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
       state: managerTaskReportStateSchema,
       /** Set when the run is a dispatched child: the followed root it belongs to. */
       rootRunId: z.string().optional(),
+      /** The task's title when it reported: a goal chat's chip names it (item-f3b833). */
+      title: z.string().max(200).optional(),
+      /** On a main-chat pointer only: the goal whose chat holds the card (item-f3b833). */
+      goal: z.object({ id: splitGoalId, title: z.string().max(160) }).optional(),
     }).optional(),
   }),
   z.object({

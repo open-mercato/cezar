@@ -10,6 +10,7 @@ import { scheduleDismiss, undoDismiss, usePendingDismissals } from '@/api/questi
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
 import { ChatAttachments } from '@/components/chat/chat-attachments'
+import { CHAT_CHIP_CLASS } from '@/components/chat/chat-todo-backlinks'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
@@ -25,6 +26,7 @@ import {
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
+import { goalPath } from '@/routes/new-view/paths'
 import { hasPublishDrafts, normalizeReviewPreview } from '@/routes/task-thread/draft-selection'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { isRereviewingAskId, useRereviewTick } from '@/routes/task-thread/publish-revise'
@@ -379,6 +381,18 @@ function AssistantMessage({
       <ClampedBody clamp={message.taskReport !== undefined && isLong(message.text)}>
         <ChatMessageBody text={message.text} commands={message.commands} streaming={message.streaming === true} />
       </ClampedBody>
+      {message.taskReport?.goal ? (
+        // The card lives in the goal's chat (item-f3b833): this is only the way there.
+        <Link
+          to={`${goalPath(origin.id, message.taskReport.goal.id)}#message-${encodeURIComponent(message.id)}`}
+          data-slot="manager-task-report-goal"
+          aria-label={`Open the update in the goal chat ${message.taskReport.goal.title}`}
+          className={cn(CHAT_CHIP_CLASS, 'mt-1.5')}
+        >
+          <span className="shrink-0">→ Goal:</span>
+          <span className="min-w-0 truncate">{message.taskReport.goal.title}</span>
+        </Link>
+      ) : null}
       {message.stackedAsks?.map((stacked, index) => (
         // Recovered by the server from an old reply's text: read-only, never a live form.
         <div key={`stacked-${index}`} data-slot="manager-stacked-ask" className="mt-3 min-w-0 w-full max-w-2xl">
