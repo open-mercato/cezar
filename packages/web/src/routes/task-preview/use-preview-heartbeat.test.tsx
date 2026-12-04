@@ -7,8 +7,8 @@ vi.mock('@/api/client', () => ({ sendPreviewHeartbeat }))
 const { PREVIEW_HEARTBEAT_MS, usePreviewHeartbeat } = await import('./use-preview-heartbeat')
 
 /** Plain Preview's heartbeat keeps the idle process stop off the framed dev server (PR #2657). */
-function Probe({ url }: { url: string | null }) {
-  usePreviewHeartbeat(url)
+function Probe({ url, runId }: { url: string | null; runId?: string }) {
+  usePreviewHeartbeat(url, runId)
   return null
 }
 
@@ -46,6 +46,12 @@ describe('usePreviewHeartbeat', () => {
     unmount()
     await act(async () => vi.advanceTimersByTime(PREVIEW_HEARTBEAT_MS * 3))
     expect(sendPreviewHeartbeat).toHaveBeenCalledTimes(3)
+  })
+
+  it("names the task whose Preview it is", async () => {
+    render(<Probe url="http://localhost:5173/" runId="run-a" />)
+    await flush()
+    expect(sendPreviewHeartbeat).toHaveBeenLastCalledWith({ url: 'http://localhost:5173/', runId: 'run-a' })
   })
 
   it('skips beats while the tab is hidden and beats again when it shows', async () => {

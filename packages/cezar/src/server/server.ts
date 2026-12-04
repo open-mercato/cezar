@@ -4242,9 +4242,9 @@ export function createAppParts(deps: ServerDeps) {
     // Plain Preview's "still on screen" signal for the idle process stop (PR #2657 review, finding 2).
     // A hosted or phone cockpit's loopback is the viewer's machine, so it is acknowledged, not recorded.
     .post('/preview/heartbeat', jsonZodValidator(previewHeartbeatRequestSchema), (c) => {
-      const { url } = c.req.valid('json');
+      const { url, runId } = c.req.valid('json');
       if (heartbeatPort(url) === null) return c.json({ error: 'expected a local http:// address' }, 400);
-      if (capabilities().localHandoff) recordPreviewHeartbeat(url);
+      if (capabilities().localHandoff) recordPreviewHeartbeat(url, Date.now(), runId);
       return c.json({ ok: true as const });
     })
     .get('/preview/picker.js', queryZodValidator(pickerScriptQuerySchema), (c) => {

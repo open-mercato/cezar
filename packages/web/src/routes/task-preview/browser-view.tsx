@@ -71,6 +71,7 @@ export function BrowserView({
   onDesignEscape,
   designTray,
   renderEmpty,
+  runId,
 }: {
   state: BrowserState
   /** Called only for changes worth keeping — a successful load, a tab opened or closed — never
@@ -103,6 +104,8 @@ export function BrowserView({
   /** What an empty tab shows instead of the bare hint — the task's "Run the app". Handed the
    *  same `open` the address bar uses. Only on a cockpit that can frame a local address. */
   renderEmpty?: (open: (url: string) => void) => React.ReactNode
+  /** The task this Preview belongs to; its heartbeat spares only that task's dev server. */
+  runId?: string
 }) {
   const tabs = state.tabs.length > 0 ? state.tabs : ['']
   const active = Math.min(state.active, tabs.length - 1)
@@ -188,7 +191,7 @@ export function BrowserView({
   const [tunneled, setTunneled] = useState<ReadonlySet<string>>(() => new Set())
   const refused = target !== '' && !canPreview && isLoopback(target) && !tunneled.has(originOf(target) ?? '')
   // Plain Preview frames the dev server directly; this keeps the idle process stop off it.
-  usePreviewHeartbeat(canPreview && target !== '' && isLoopback(target) ? target : null)
+  usePreviewHeartbeat(canPreview && target !== '' && isLoopback(target) ? target : null, runId)
 
   /**
    * Design Mode.

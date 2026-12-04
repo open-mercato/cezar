@@ -1893,7 +1893,7 @@ export class RunManager {
    *  once that rest was swept, until the run leaves it. */
   private readonly idleStops = new Map<string, { kind: IdleStopKind; timer?: NodeJS.Timeout; done?: true }>();
   private readonly idleProcessStopMs: Record<IdleStopKind, number>;
-  private readonly previewedPorts: () => Iterable<number>;
+  private readonly previewedPorts: (runId: string) => Iterable<number>;
 
   /** The stalled-queue watchdog (see `rescueStalledQueue`). */
   private readonly queueWatchdog: ReturnType<typeof setInterval>;
@@ -1972,12 +1972,12 @@ export class RunManager {
       /** Idle-stop grace per rest kind; tests shorten it. */
       idleProcessStopMs?: Partial<Record<IdleStopKind, number>>;
       /** Ports the cockpit mirrors (Design Mode); the idle stop spares the server behind one. */
-      previewedPorts?: () => Iterable<number>;
+      previewedPorts?: (runId: string) => Iterable<number>;
     } = {},
   ) {
     this.dataDir = join(repoRoot, '.ai/cezar');
     this.idleProcessStopMs = { ...IDLE_PROCESS_STOP_MS, ...options.idleProcessStopMs };
-    this.previewedPorts = options.previewedPorts ?? (() => mirroredPorts());
+    this.previewedPorts = options.previewedPorts ?? ((runId) => mirroredPorts(undefined, undefined, runId));
     this.hosted = options.hosted ?? (() => false);
     this.parkOnAuth = options.parkOnAuth ?? true;
     this.branchNameWaitMs = options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS;
@@ -3735,7 +3735,7 @@ export class RunManager {
         const picked = selectIdleLeftovers(owned, all, table, { sessionPid, orphans: kind === 'waiting' });
         if (picked.length === 0) return picked;
         // Never take down a server the cockpit's Preview or Design Mode is showing (PR #2657 review).
-        const keep = await previewedProcesses(runId, all, table, { ports: this.previewedPorts() });
+        const keep = await previewedProcesses(runId, all, table, { ports: this.previewedPorts(runId) });
         spared = picked.some((p) => keep.has(p.pid));
         return picked.filter((p) => !keep.has(p.pid));
       },
