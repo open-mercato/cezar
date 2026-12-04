@@ -109,6 +109,8 @@ describe('the workspace settings API (step 2.7)', () => {
       resources: {
         maxParallel: 2,
         maxMonitoringSessions: 2,
+        maxActiveWorktrees: 6,
+        maxHeavyRuns: 2,
         idleTimeoutMinutes: 15,
         monitoringWakeIntervalMinutes: 5,
         autoResumeOnUsageLimit: true,
@@ -116,6 +118,7 @@ describe('the workspace settings API (step 2.7)', () => {
         worktreeRetentionDefault: 10,
         worktreeIdleDaysDefault: 7,
         archivedTaskDeleteDaysDefault: 90,
+        worktreeRemoveGraceHours: 24,
         diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       },
       // Machine-wide agent defaults (spec 2026-07-29-agent-profiles). EMPTY, not populated: absent
@@ -295,6 +298,8 @@ describe('the workspace settings API (step 2.7)', () => {
       resources: {
         maxParallel: 5,
         maxMonitoringSessions: 3,
+        maxActiveWorktrees: 9,
+        maxHeavyRuns: 1,
         idleTimeoutMinutes: 15,
         monitoringWakeIntervalMinutes: 5,
         autoResumeOnUsageLimit: false,
@@ -322,6 +327,8 @@ describe('the workspace settings API (step 2.7)', () => {
       resources: {
         maxParallel: 5,
         maxMonitoringSessions: 3,
+        maxActiveWorktrees: 9,
+        maxHeavyRuns: 1,
         idleTimeoutMinutes: 15,
         monitoringWakeIntervalMinutes: 5,
         autoResumeOnUsageLimit: false,
@@ -329,6 +336,7 @@ describe('the workspace settings API (step 2.7)', () => {
         worktreeRetentionDefault: 10,
         worktreeIdleDaysDefault: 7,
         archivedTaskDeleteDaysDefault: 90,
+        worktreeRemoveGraceHours: 24,
         diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       },
       // Untouched by a resources write, and still empty — the two live in the same file but answer
@@ -341,6 +349,9 @@ describe('the workspace settings API (step 2.7)', () => {
     // The step-2.5 hook fired: the new cap applies WITHOUT a restart.
     expect(semaphore.maxParallel()).toBe(5);
     expect(semaphore.maxMonitoringSessions()).toBe(3);
+    expect(semaphore.maxActiveWorktrees()).toBe(9);
+    expect(semaphore.maxHeavyRuns()).toBe(1);
+    expect((rawConfig().resources as Record<string, unknown>).maxActiveWorktrees).toBe(9);
     expect(semaphore.monitoringWakeIntervalMinutes()).toBe(5);
     // Default-ON, so the write worth pinning is the one that turns it OFF (spec
     // 2026-08-03-auto-resume-after-usage-limit) — and it reaches the shared cache the engine
@@ -386,6 +397,8 @@ describe('the workspace settings API (step 2.7)', () => {
     expect(((await (await getConfig()).json()) as WorkspaceConfigResponse).resources).toEqual({
       maxParallel: 5,
       maxMonitoringSessions: 2,
+      maxActiveWorktrees: 6,
+      maxHeavyRuns: 2,
       idleTimeoutMinutes: 15,
       monitoringWakeIntervalMinutes: 5,
       autoResumeOnUsageLimit: true,
@@ -393,6 +406,7 @@ describe('the workspace settings API (step 2.7)', () => {
       worktreeRetentionDefault: 3,
       worktreeIdleDaysDefault: 7,
       archivedTaskDeleteDaysDefault: 90,
+      worktreeRemoveGraceHours: 24,
       diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
     });
   });
@@ -463,7 +477,7 @@ describe('the workspace settings API (step 2.7)', () => {
   });
 
   it('rejects out-of-bounds resources with 400 and writes nothing', async () => {
-    for (const resources of [{ maxParallel: 0 }, { maxParallel: 17 }, { memoryLimitMb: -1 }]) {
+    for (const resources of [{ maxParallel: 0 }, { maxParallel: 17 }, { memoryLimitMb: -1 }, { maxActiveWorktrees: 0 }, { maxHeavyRuns: 17 }]) {
       const res = await putConfig({ resources });
       expect(res.status, JSON.stringify(resources)).toBe(400);
       expect((await res.json()) as { error: string }).toHaveProperty('error');

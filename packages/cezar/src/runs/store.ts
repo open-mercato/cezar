@@ -18,6 +18,7 @@ import {
   readlinkSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -556,6 +557,15 @@ export const runRecordSchema = z.object({
    *  dir gone, recoverable via `git worktree add`"; it excludes the run from the
    *  retention budget until the dir is re-materialized (resume clears it). */
   worktreeReclaimedAt: z.string().optional(),
+  /** Why an ended task's tree was KEPT by the landed reclaim (uncommitted or unpushed work);
+   *  cleared once it is reclaimed or the run is active again. */
+  worktreeKeptReason: z.enum(['uncommitted', 'unpushed']).optional().catch(undefined),
+  /** Leftover processes cezar stopped while the task had no turn running (dev servers, watchers,
+   *  browsers); the next turn is told so it restarts only what it needs, then this is cleared. */
+  stoppedProcesses: z.object({
+    at: z.string(),
+    processes: z.array(z.object({ command: z.string(), cwd: z.string().optional() })),
+  }).optional().catch(undefined),
   /** Parallel variants (spec 010): tasks sharing a groupId are one group. */
   groupId: z.string().optional(),
   /** Variant letter within the group — 'A' | 'B' | 'C' (kept as a string). */
@@ -2630,6 +2640,11 @@ export class RunStore extends EventEmitter {
   /** The event log's mtime in ms, or undefined when it has none — age retention's activity clock. */
   eventsMtimeMs(runId: string): number | undefined {
     try { return statSync(this.eventsPath(runId)).mtimeMs; } catch { return undefined; }
+  }
+
+  /** Restore the event log's mtime after a note that is not task activity (retention's kept note). */
+  setEventsMtimeMs(runId: string, ms: number): void {
+    try { const at = new Date(ms); utimesSync(this.eventsPath(runId), at, at); } catch { /* best-effort */ }
   }
 
   private eventsPath(runId: string): string {

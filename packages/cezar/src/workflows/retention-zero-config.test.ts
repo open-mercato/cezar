@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -44,12 +44,16 @@ describe('retention on a finished transition outside dropActive (#2003)', () => 
     for (let i = 0; i < 11; i++) {
       const rec = store.createRun({ title: `t${i}`, workflow: 'w', task: 't', steps: [] });
       const wt = await createWorktree(repoRoot, rec.id, 'main');
+      const at = `2026-07-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`;
+      // A July task's activity is July: past the 24 h removal grace (PR #2657 safety rules).
       store.updateRun(rec.id, {
         status: i === 10 ? 'review' : 'done',
-        finishedAt: `2026-07-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`,
+        createdAt: at,
+        finishedAt: at,
         worktreePath: wt.path,
         branch: wt.branch,
       });
+      backdateEvents(repoRoot, rec.id, at);
       seeded.push({ id: rec.id, path: wt.path, branch: wt.branch });
     }
     manager = new RunManager(store, repoRoot);
@@ -112,3 +116,9 @@ describe('retention on a finished transition outside dropActive (#2003)', () => 
     expect(store.getRun(oldest.id)?.worktreeReclaimedAt).toBeUndefined();
   }, 60_000);
 });
+
+/** Stamp a seeded run's events file with its own time, so only the record's dates count. */
+function backdateEvents(repoRoot: string, id: string, iso: string): void {
+  const file = join(repoRoot, '.ai/cezar/runs', `${id}.ndjson`);
+  if (existsSync(file)) utimesSync(file, new Date(iso), new Date(iso));
+}

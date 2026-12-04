@@ -7,7 +7,10 @@ import { diskFloorRefusal } from './disk-space.ts';
 import { resolveTaskDiffBase } from './git-diff-base.ts';
 import { isSafeGitRef } from './git-refs.ts';
 import { resolveTaskRemotes, splitRemoteRef, type TaskRemotes } from './git-remotes.ts';
+import { excludeWorktreeFromSpotlight } from './spotlight-exclusion.ts';
+import { cloneWorktreeDeps, isStaleDepsStage, removeStaleDepsStage, type DepsCloneOutcome } from './worktree-deps.ts';
 import { worktreeInUse } from './worktree-in-use.ts';
+import { worktreeRemovalVerdict, type WorktreeKeepReason } from './worktree-removal.ts';
 
 /**
  * Git worktree per task (spec 006). Each run gets its own branch
@@ -237,6 +240,8 @@ export interface WorktreeInfo {
   branch: string;
   /** Branch name the worktree was forked from (commit sha when HEAD was detached). */
   baseBranch: string;
+  /** Present only when a fresh checkout got `node_modules` cloned in (worktree-deps.ts). */
+  deps?: Extract<DepsCloneOutcome, { status: 'cloned' }>;
 }
 
 /** Parse `git worktree list --porcelain` without assuming paths contain no spaces. */
@@ -332,7 +337,7 @@ export async function createWorktree(
   repoRoot: string,
   runId: string,
   baseBranch: string,
-  opts: { branch?: string } = {},
+  opts: { branch?: string; depsInstall?: boolean } = {},
 ): Promise<WorktreeInfo> {
   const {materialized: _materialized, ...info} = await createWorktreeWithOutcome(repoRoot, runId, baseBranch, opts);
   return info;
@@ -343,7 +348,20 @@ export async function createWorktreeWithOutcome(
   repoRoot: string,
   runId: string,
   baseBranch: string,
-  opts: { branch?: string } = {},
+  opts: { branch?: string; depsInstall?: boolean } = {},
+): Promise<WorktreeInfo & { materialized: boolean }> {
+  const result = await materializeWorktree(repoRoot, runId, baseBranch, opts);
+  await excludeWorktreeFromSpotlight(result.path, join(canonicalPath(repoRoot), WORKTREES_DIR));
+  const deps = result.materialized ? await cloneWorktreeDeps(result.path, opts.depsInstall === false ? { allowInstall: false } : {}) : undefined;
+  if (deps?.status === 'cloned') result.deps = deps;
+  return result;
+}
+
+async function materializeWorktree(
+  repoRoot: string,
+  runId: string,
+  baseBranch: string,
+  opts: { branch?: string },
 ): Promise<WorktreeInfo & { materialized: boolean }> {
   let base = baseBranch;
   if (!base || base === 'HEAD') {
@@ -978,15 +996,45 @@ export async function worktreeShortstat(
   return { ...parseShortstat(res.stdout), ...(repointedHead ? { repointed: true } : {}) };
 }
 
+/** Why an orphaned worktree stays (`worktree-removal.ts`): its work, timing, or never-reclaim. */
+export type OrphanKeptReason = WorktreeKeepReason;
+
+/** When an orphan was last touched: the newest of its directory, `.git` link and per-worktree git
+ *  state (HEAD, index, reflog) — a commit or checkout there moves these. */
+async function orphanLastTouchMs(repoRoot: string, path: string, gitdirName: string): Promise<number | undefined> {
+  const candidates = [path, join(path, '.git')];
+  const gitdir = join(repoRoot, '.git', 'worktrees', gitdirName);
+  for (const name of ['HEAD', 'index', join('logs', 'HEAD')]) candidates.push(join(gitdir, name));
+  let latest: number | undefined;
+  for (const candidate of candidates) {
+    const at = await stat(candidate).then((st) => st.mtimeMs, () => undefined);
+    if (at !== undefined && (latest === undefined || at > latest)) latest = at;
+  }
+  return latest;
+}
+
+export interface PruneOrphansOptions {
+  onKept?: (runId: string, reason: OrphanKeptReason) => void;
+  /** Wait after an orphan was last touched; default Settings' grace (`worktreeRemoveGraceHours`). */
+  graceMs?: number;
+  /** False under never-reclaim (`worktreeRetention: 0`): orphans are only reported. Default: resolved. */
+  autoReclaim?: boolean;
+  nowMs?: number;
+}
+
 /**
  * Startup reconcile: `git worktree prune` + remove every directory under
  * `.ai/cezar/worktrees/` whose run id is no longer in the store (and its
- * branch). Returns the removed run ids for the boot log. Never throws.
+ * branch) — only when `worktreeRemovalVerdict` finds nothing to lose: clean, no
+ * user files, no stash, every commit pushed or on another branch, past the grace
+ * period, unused. Everything else stays and is reported (`onKept`); under
+ * never-reclaim every orphan is only reported. Returns the removed run ids. Never throws.
  */
 export async function pruneOrphans(
   repoRoot: string,
   validIds: ReadonlySet<string>,
   canRemove?: (runId: string) => Promise<boolean>,
+  opts: PruneOrphansOptions = {},
 ): Promise<string[]> {
   await git(repoRoot, ['worktree', 'prune']);
   let entries: Dirent[];
@@ -995,16 +1043,35 @@ export async function pruneOrphans(
   } catch {
     return []; // no worktrees dir yet
   }
+  // Dot-prefixed entries are cezar's own, never a run id: a crashed `.cez-deps-*` clone stage goes
+  // quietly once its owner is gone, and nothing else there is ever reported as a removed task.
+  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
+  const orphans = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !validIds.has(entry.name));
+  if (orphans.length === 0) return [];
+  // Lazy: config.ts reaches the agent runners, which must not load with this module.
+  const config = (opts.autoReclaim === undefined || opts.graceMs === undefined) ? await import('./config.ts') : undefined;
+  const autoReclaim = opts.autoReclaim ?? await config!.resolveWorktreeRetention(repoRoot).then((keep) => keep > 0, () => true);
+  const graceMs = opts.graceMs ?? await config!.resolveWorktreeRemoveGraceMs().catch(() => 24 * 3_600_000);
   const removed: string[] = [];
   const registered = await registeredWorktrees(repoRoot);
-  for (const entry of entries) {
-    if (!entry.isDirectory() || validIds.has(entry.name)) continue;
+  for (const entry of orphans) {
     if (canRemove && !await canRemove(entry.name).catch(() => false)) continue;
+    if (!autoReclaim) { opts.onKept?.(entry.name, 'never-reclaim'); continue; }
     const path = worktreePathFor(repoRoot, entry.name);
     // An orphan has no record, so its branch is whatever the worktree has checked out — a
     // named branch (spec 2026-10-11-branch-naming-instructions) is not derivable from the id.
     const checkedOut = registered.find((item) => canonicalPath(item.path) === canonicalPath(path))?.branch;
     const branch = checkedOut?.startsWith('refs/heads/') ? checkedOut.slice('refs/heads/'.length) : branchFor(entry.name);
+    const verdict = await worktreeRemovalVerdict(path, {
+      repoRoot,
+      ...(isSafeGitRef(branch) ? { branch } : {}),
+      remotes: true,
+      otherLocalBranches: true,
+      lastActivityMs: await orphanLastTouchMs(repoRoot, path, entry.name),
+      graceMs,
+      ...(opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
+    });
+    if (!verdict.remove) { opts.onKept?.(entry.name, verdict.reasons[0] ?? 'unreadable'); continue; }
     await removeWorktree(repoRoot, path, branch);
     if (!existsSync(path)) removed.push(entry.name); // a worktree in use stays (worktree-in-use.ts)
   }
