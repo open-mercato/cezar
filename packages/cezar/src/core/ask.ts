@@ -22,6 +22,7 @@ import {
   questionPreviewSchema,
   type QuestionPreview,
   type QuestionPreviewItem,
+  type QuestionReviewState,
 } from '@open-mercato/cezar-contract';
 
 /**
@@ -296,11 +297,26 @@ function hasOwn(record: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(record, key);
 }
 
+/** GitHub's own spellings of a review state (`request_changes`, `REQUEST_CHANGES`, `CHANGES_REQUESTED`).
+ *  Dropping them left a request-changes card with no recommended state, so it posted as a comment. */
+const REVIEW_STATE_ALIASES: Record<string, QuestionReviewState> = {
+  'comment': 'comment', 'commented': 'comment',
+  'approve': 'approve', 'approved': 'approve',
+  'request-changes': 'request-changes', 'changes-requested': 'request-changes',
+};
+
+function normalizeRecommendation(value: unknown): unknown {
+  if (!isRecord(value) || !isRecord(value.recommendation) || typeof value.recommendation.state !== 'string') return value;
+  const state = REVIEW_STATE_ALIASES[value.recommendation.state.trim().toLowerCase().replace(/[\s_]+/g, '-')];
+  return state && state !== value.recommendation.state ? { ...value, recommendation: { ...value.recommendation, state } } : value;
+}
+
 /**
  * A preview with every field that validates on its own, and every item that does: an empty `body`,
  * an over-long severity or one bad item drops only that part. `undefined` when nothing survives.
  */
-export function salvagePreview(value: unknown): QuestionPreview | undefined {
+export function salvagePreview(raw: unknown): QuestionPreview | undefined {
+  const value = normalizeRecommendation(raw);
   const whole = questionPreviewSchema.safeParse(value);
   if (whole.success) return whole.data.items ? { ...whole.data, items: pinItemIds(whole.data.items) } : whole.data;
   if (!isRecord(value)) return undefined;
