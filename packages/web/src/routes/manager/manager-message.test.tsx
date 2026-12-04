@@ -553,6 +553,24 @@ describe('ManagerMessageRow', () => {
       expect(document.querySelector('[data-slot="ask-preview-versions"]')).not.toBeNull()
     })
 
+    it('offers Revise on a drafts card and sends the notes to the review task that drafted it (#2616 walk)', async () => {
+      localStorage.clear()
+      const ask = {
+        id: 'pr-9-post',
+        questions: [{ header: '9 POST', question: 'Post these?', options: [{ label: 'Comment' }, { label: 'Don’t post' }] }],
+        preview: { kind: 'review' as const, report: 'alpha/run-9', summary: 'One pass.', items: [{ id: 'a', file: 'a.ts', line: 3, body: 'Off by one.' }] },
+      }
+      renderMessage(assistantMessage(2, { text: 'Drafts.', ask }), vi.fn(), projects)
+      const sent = () => vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
+      vi.mocked(fetch).mockResolvedValue(new Response('{}', { status: 200 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Revise item a' }))
+      fireEvent.change(screen.getByRole('textbox', { name: /revision|what should change/i }), { target: { value: 'Shorter.' } })
+      fireEvent.click(document.querySelector('[data-slot="ask-preview-revise-send"]')!)
+      await waitFor(() => expect(sent()).toHaveLength(1))
+      expect(String(sent()[0]![0])).toContain('run-9')
+      expect(String((sent()[0]![1] as RequestInit).body)).toContain('SAME card id \\"pr-9-post\\"')
+    })
+
     it('resolves a bare #N against the only connected project, never a plain number', () => {
       const ask = { questions: [{ header: 'Merge', question: 'Merge PR #2897 now? It closes 2896.', options: [{ label: 'Yes' }, { label: 'No' }] }] }
       renderMessage(assistantMessage(2, { text: 'One PR.', ask }), vi.fn(), projects)

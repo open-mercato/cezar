@@ -28,6 +28,7 @@ import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
 import { goalPath } from '@/routes/new-view/paths'
+import { continueFromReviewReport } from '@/routes/new-view/pr-task-reuse'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { isRereviewingAskId, useRereviewTick } from '@/routes/task-thread/publish-revise'
@@ -268,6 +269,11 @@ function ManagerQuestions({
     }
   }
   if (!receipt && effectiveAnswer === undefined && !closed && isRereviewingAskId(ask.id, ask.preview)) return null
+  // Revise notes go where the drafts came from: the review task that drafted them, else the manager.
+  const revise = !receipt && ask.id && hasPublishDrafts(ask.preview) ? {
+    askId: ask.id,
+    send: (text: string) => (ask.preview?.report ? continueFromReviewReport(ask.preview, text) : sendManagerMessage(managerId, text)),
+  } : undefined
   if (newerCardHref && !receipt && hasPublishDrafts(ask.preview)) {
     return (
       <p data-slot="publish-replaced" className="min-w-0 wrap-anywhere text-ui text-muted-foreground">
@@ -322,6 +328,7 @@ function ManagerQuestions({
           questionKey={key}
           inboxKeys={[key]}
           rereviewAskId={ask.id}
+          {...(revise ? { revise, reviseTarget: ask.preview?.report ? 'the review task' : 'the manager' } : {})}
           // A re-ask is a new message on the same card id: key versions by the id, as the goal does.
           {...(ask.id ? { versionKey: `${managerId}:${ask.id}` } : {})}
           newerCardHref={newerCardHref}
