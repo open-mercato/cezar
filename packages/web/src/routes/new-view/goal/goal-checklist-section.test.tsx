@@ -293,7 +293,7 @@ describe('GoalChecklistSection', () => {
     }
   })
 
-  it('expands an item to its status, its task and where it was raised', () => {
+  it('expands an item to its status and where it was raised, never to its tasks (item-416b02)', () => {
     mocks.runs = [{ id: 'child-1', projectId: 'shop', title: 'Fix the drafts card', task: 't', workflow: 'quick-task', status: 'running', createdAt: '2026-11-10T00:00:00.000Z', lastActivityAt: '2026-11-10T00:00:00.000Z' }]
     renderSection({
       goal: baseGoal({
@@ -304,12 +304,14 @@ describe('GoalChecklistSection', () => {
     expect(row.querySelector('[data-slot="checklist-item-detail"]')).toBeNull()
     expect(row.querySelector('[data-slot="goal-item-task"]')).toBeNull()
     expect(row.querySelector('[data-slot="goal-checklist-project"]')).toBeNull()
-    expect(row.querySelector('[data-slot="goal-checklist-more"]')?.textContent).toBe('+1')
+    // Its one task is not "more work" the row can open: the panel lists no tasks.
+    expect(row.querySelector('[data-slot="goal-checklist-more"]')).toBeNull()
     const expand = row.querySelector('[data-slot="checklist-item-expand"]')!
     fireEvent.click(expand)
     expect(expand.getAttribute('aria-expanded')).toBe('true')
     expect(row.querySelector('[data-slot="whats-left-item-status-text"]')!.textContent).toBe('Being worked on')
-    expect(row.querySelector('[data-slot="goal-item-task"]')!.getAttribute('href')).toMatch(/\/goals\/g1\/tasks\/shop\/child-1$/)
+    expect(row.querySelector('[data-slot="goal-item-task"]')).toBeNull()
+    expect(within(row as HTMLElement).queryByRole('link', { name: /Fix the drafts card/ })).toBeNull()
     expect(within(row as HTMLElement).getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
     const message = row.querySelector('[data-slot="whats-left-item-message"]')!
     expect(message.getAttribute('href')).toMatch(/\/goals\/g1#message-msg%201$/)
@@ -327,6 +329,27 @@ describe('GoalChecklistSection', () => {
     expect(expand.getAttribute('aria-expanded')).toBe('true')
   })
 
+  it('lists no task rows anywhere in the panel checklist, with every item expanded (item-416b02)', () => {
+    const lead = task({ runId: 'lead', title: 'Lead task title', prNumber: 70, taskState: 'in_progress', status: 'running', viaItem: true })
+    const child = task({ runId: 'child', title: 'Child task title', viaItem: true })
+    const prTask = task({ runId: 'pr-task', title: 'PR task title', prNumber: 81 })
+    const loose = task({ runId: 'loose', title: 'Loose task title', taskState: 'in_progress', status: 'running' })
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'Item with work', false, { task: { projectId: 'shop', runId: 'lead' } })] },
+        itemWork: { a: { state: 'working', prs: [{ projectId: 'shop', number: 70 }], children: [child] } },
+      }),
+      tasks: [lead, child, prTask, loose],
+    })
+    for (const expand of document.querySelectorAll<HTMLElement>('[data-slot="checklist-item-expand"]')) fireEvent.click(expand)
+    expect(document.querySelectorAll('[data-slot="checklist-item-detail"]').length).toBeGreaterThan(1)
+    expect(document.querySelector('[data-slot="goal-item-task"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-checklist-more"]')).toBeNull()
+    for (const title of ['Lead task title', 'Child task title', 'PR task title', 'Loose task title']) {
+      expect(screen.queryByRole('link', { name: new RegExp(title) })).toBeNull()
+    }
+  })
+
   it('shows the batched PR status even when the checklist PR has no goal task', () => {
     const url = 'https://github.com/acme/checkout/pull/42'
     mocks.prStatus['shop#42'] = 'merged'
@@ -342,7 +365,7 @@ describe('GoalChecklistSection', () => {
     expect(document.querySelector('[data-slot="goal-checklist-preview-prs"]')?.querySelectorAll(`a[href="${url}"]`)).toHaveLength(1)
   })
 
-  it('shows only the latest unmerged PR plus the distinct remaining work, with every link in the same preview', () => {
+  it('shows only the latest unmerged PR plus the other PRs, never the item\u2019s tasks', () => {
     const url = (number: number) => `https://github.com/acme/checkout/pull/${number}`
     const pr = (number: number) => ({ projectId: 'shop', number, url: url(number) })
     const title = 'Badge overlaps the long checkout title and presses against the compact row actions'
@@ -362,8 +385,8 @@ describe('GoalChecklistSection', () => {
     expect(button.getAttribute('title')).toBe(title)
     expect(primary.getAttribute('href')).toBe(url(72))
     expect(primary.getAttribute('data-status')).toBe('draft')
-    const more = within(row).getByRole('button', { name: /4 more/ })
-    expect(more.textContent).toBe('+4')
+    const more = within(row).getByRole('button', { name: /2 more/ })
+    expect(more.textContent).toBe('+2')
     expect(within(row).queryByText('In progress')).toBeNull()
     expect(button.closest('[data-slot="checklist-item-title-line"]')?.nextElementSibling?.contains(primary)).toBe(true)
 
@@ -373,8 +396,7 @@ describe('GoalChecklistSection', () => {
     expect(button.getAttribute('aria-expanded')).toBe('true')
     expect([...details.querySelectorAll('[data-slot="pr-chip"]')].map((link) => link.getAttribute('href'))).toEqual([url(73), url(72), url(71)])
     expect(within(details).getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
-    expect(within(details).getByRole('link', { name: 'Update checkout · In progress' }).getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead')
-    expect(within(details).getByRole('link', { name: 'Review checkout · Done' }).getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/review')
+    expect(within(details).queryByRole('link', { name: /Update checkout|Review checkout/ })).toBeNull()
     expect(within(details).queryByText('#70')).toBeNull()
     fireEvent.click(button)
     expect(more.getAttribute('aria-expanded')).toBe('false')
@@ -440,9 +462,9 @@ describe('GoalChecklistSection', () => {
       return
     }
     fireEvent.click(primary)
-    expect(screen.getByRole('link', { name: 'Change checkout · Done' }).getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead')
+    expect(screen.queryByRole('link', { name: /Change checkout/ })).toBeNull()
     expect(screen.getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
-    expect(screen.getByText('Re-review PR #2641 after CI')).toBeTruthy()
+    expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
   })
 
   it('keeps a closed PR chip on a stored item with explicit PR work', () => {

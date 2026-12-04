@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { GoalTask } from './goal-data'
-import { GoalItemTasks, itemTasks } from './goal-item-tasks'
+import { ItemRaisedInChat, itemTasks } from './goal-item-tasks'
 import type { WhatsLeftItem } from './goal-whats-left'
 
 afterEach(cleanup)
@@ -28,16 +28,6 @@ const child = (runId: string, over: Partial<GoalTask> = {}) => {
 
 const item = (over: Partial<WhatsLeftItem> = {}): WhatsLeftItem => ({ id: 'i1', title: 'Fix the widget', done: false, mine: true, ...over })
 const scope = { workspaceId: 'ws', goalId: 'g1' }
-
-function renderRow(props: Parameters<typeof GoalItemTasks>[0]) {
-  render(
-    <MemoryRouter>
-      <GoalItemTasks {...props} />
-    </MemoryRouter>,
-  )
-  return document.querySelector('[data-slot="goal-item-tasks"]')
-}
-const taskLabels = () => [...document.querySelectorAll('[data-slot="goal-item-task"]')].map((el) => el.getAttribute('aria-label'))
 
 describe('itemTasks', () => {
   it('lists the linked task first, then the tasks it dispatched, once each', () => {
@@ -64,38 +54,20 @@ describe('itemTasks', () => {
   })
 })
 
-describe('GoalItemTasks', () => {
-  it('shows the task title and state with a link to the goal task', () => {
-    renderRow({ item: item({ task: { projectId: 'acme', runId: 'lead' } }), tasks: [task('lead', { title: 'Widget lead', taskState: 'waiting_on_you' })], scope })
-    const chip = document.querySelector('[data-slot="goal-item-task"]')!
-    expect(chip.textContent).toContain('Waiting on you')
-    expect(chip.getAttribute('href')).toMatch(/\/goals\/g1\/tasks\/acme\/lead$/)
-    expect(chip.getAttribute('aria-label')).toBe('Widget lead · Waiting on you')
-    expect(chip.querySelector('[data-slot="task-state-dot"]')!.getAttribute('data-task-state')).toBe('waiting_on_you')
-    expect(document.querySelector('[data-slot="goal-item-no-task"]')).toBeNull()
-  })
+describe('ItemRaisedInChat', () => {
+  const renderLink = (props: Parameters<typeof ItemRaisedInChat>[0]) => {
+    render(<MemoryRouter><ItemRaisedInChat {...props} /></MemoryRouter>)
+    return document.querySelector('[data-slot="whats-left-item-message"]')
+  }
 
-  it('lists every supplied task in the preview without a second overflow', () => {
-    const tasks = [task('lead'), task('c1'), task('c2'), task('c3', { taskState: 'queued', status: 'queued' })]
-    renderRow({ item: item(), tasks, scope })
-    expect(taskLabels()).toEqual(['Task lead · In progress', 'Task c1 · In progress', 'Task c2 · In progress', 'Task c3 · Queued'])
-    expect(document.querySelector('[data-slot="goal-item-tasks-more"]')).toBeNull()
-  })
-
-  it('says "No task yet" when nothing works on the item, and keeps "Raised in the chat"', () => {
-    const row = renderRow({ item: item({ fromMessageId: 'msg 1' }), tasks: [], scope })!
-    expect(row.querySelector('[data-slot="goal-item-no-task"]')!.textContent).toBe('No task yet')
-    const raised = row.querySelector('[data-slot="whats-left-item-message"]')!
+  it('links the chat message that raised the item, and nothing else', () => {
+    const raised = renderLink({ item: item({ fromMessageId: 'msg 1' }), scope })!
     expect(raised.textContent).toBe('Raised in the chat')
     expect(raised.getAttribute('href')).toMatch(/\/goals\/g1#message-msg%201$/)
   })
 
-  it('still shows a done item’s tasks and their actual task states', () => {
-    renderRow({ item: item({ done: true }), tasks: [task('lead')], scope })
-    expect(taskLabels()).toEqual(['Task lead · In progress'])
-  })
-
-  it('leaves a gap item to its own "Start task" instead of "No task yet"', () => {
-    expect(renderRow({ item: item({ id: 'gap:g', gap: true, mine: false }), tasks: [], scope })).toBeNull()
+  it('renders nothing without a message or a goal scope', () => {
+    expect(renderLink({ item: item(), scope })).toBeNull()
+    expect(renderLink({ item: item({ fromMessageId: 'm' }), scope: null })).toBeNull()
   })
 })
