@@ -3416,6 +3416,9 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
         return answer(routes.core ?? (() => corePr));
       }
       if (argv[0] === 'api' && argv[1] === 'graphql') {
+        if (argv.some((arg) => arg.includes('isInMergeQueue'))) {
+          return answer(() => { throw notAccessible('gh api graphql (queue membership)'); });
+        }
         return answer(routes.aggregate ?? (() => { throw notAccessible('gh api graphql'); }));
       }
       if (argv[0] === 'api' && (argv[1] ?? '').includes('/protection/required_pull_request_reviews')) {
@@ -3553,7 +3556,7 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
 
     await fetchPrMergeState('/repo/no-wasted-call', repoRef, 353);
 
-    expect(calls.some((c) => c.startsWith('api graphql'))).toBe(false);
+    expect(calls.some((c) => c.startsWith('api graphql') && c.includes('statusCheckRollup'))).toBe(false);
   });
 
   describe('reading the base branch rules', () => {

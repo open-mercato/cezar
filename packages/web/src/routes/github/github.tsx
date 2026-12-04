@@ -1175,8 +1175,15 @@ function GithubMergeBox({ number }: { number: number }) {
         url: state.url,
       })
     },
-    onSuccess: () => {
-      toast(`Pull request #${number} merged`)
+    onSuccess: (result) => {
+      if (result.outcome === 'queued') {
+        toast(`Pull request #${number} is in GitHub’s merge queue`)
+        if (state) queryClient.setQueryData(queryKeys.githubMergeState(number), {
+          available: true, mergeState: { ...state, eligibility: 'queued', canMerge: false, blockers: [] },
+        })
+        return
+      }
+      toast(`Pull request #${number} ${result.outcome === 'already-merged' ? 'was already merged' : 'merged'}`)
       void queryClient.invalidateQueries({ queryKey: queryKeys.githubMergeState(number) })
       // A merged PR drops out of the first page on the next paged fetch.
       void queryClient.invalidateQueries({ queryKey: queryKeys.githubPages(LIST_LIMIT) })
@@ -1202,13 +1209,15 @@ function GithubMergeBox({ number }: { number: number }) {
     )
   }
 
+  const queued = state.eligibility === 'queued'
   const title =
     state.state === 'merged' ? 'Merged'
       : state.state === 'closed' ? 'Closed'
-        : state.isDraft ? 'Draft'
-          : state.mergeable === 'conflicting' ? 'Conflicts must be resolved'
-            : state.canMerge ? 'Ready to merge'
-              : 'Merge blocked'
+        : queued ? 'Queued to merge'
+          : state.isDraft ? 'Draft'
+            : state.mergeable === 'conflicting' ? 'Conflicts must be resolved'
+              : state.canMerge ? 'Ready to merge'
+                : 'Merge blocked'
   const reviewState: MergeRequirementState =
     state.reviewDecision === 'approved' || state.reviewDecision === 'not-required' ? 'passing'
       : state.reviewDecision === 'unknown' ? 'unknown'
@@ -1222,7 +1231,9 @@ function GithubMergeBox({ number }: { number: number }) {
   return (
     <section data-slot="gh-merge-box" aria-live="polite" className="mt-6 rounded-lg border border-border bg-card p-4">
       <div className="flex items-start gap-3">
-        {state.canMerge ? (
+        {queued ? (
+          <GitPullRequestIcon aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
+        ) : state.canMerge ? (
           <CheckIcon aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-success" />
         ) : (
           <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-warning" />
@@ -1282,7 +1293,7 @@ function GithubMergeBox({ number }: { number: number }) {
               .filter((blocker) => !(blocker.code === 'checks-unknown' && state.checksTier === 'none'))
               .map((blocker) => <li key={blocker.code} className="text-soft-foreground">{blocker.message}</li>)}
           </ul>
-          {state.state === 'open' && state.methods.length > 0 ? (
+          {state.state === 'open' && !queued && state.methods.length > 0 ? (
             <div className="mt-4 flex flex-col gap-2 sm:flex-row">
               {/* The cockpit select (native `<select>` is retired); same h-9 as the button beside it. */}
               <Select value={selectedMethod ?? undefined} onValueChange={(next) => setMethod(next as GithubMergeMethod)}>

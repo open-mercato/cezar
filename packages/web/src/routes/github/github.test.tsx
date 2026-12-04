@@ -1027,6 +1027,7 @@ describe('the GitHub detail pane', () => {
         },
       }),
       'POST /api/v1/github/prs/137/merge': () => jsonResponse({
+        outcome: 'merged',
         merged: true,
         number: 137,
         url: PR_137.url,
@@ -1049,6 +1050,32 @@ describe('the GitHub detail pane', () => {
       expectedHeadSha: '0123456789abcdef0123456789abcdef01234567',
       url: PR_137.url,
     }))
+  })
+
+  it.each([true, false])('shows an open queued PR in progress (known before clicking: %s)', async (alreadyQueued) => {
+    let queued = alreadyQueued
+    const sent = stubFetch({
+      'GET /api/v1/github/prs/137/merge-state': () => jsonResponse({
+        available: true,
+        mergeState: {
+          number: 137, title: PR_137.title, url: PR_137.url, state: 'open', isDraft: false,
+          headRef: 'feat/sse', baseRef: 'main', headSha: '0123456789abcdef0123456789abcdef01234567',
+          mergeable: 'mergeable', reviewDecision: 'approved', checks: [], checksTier: 'detailed',
+          methods: ['squash'], defaultMethod: 'squash', eligibility: queued ? 'queued' : 'ready',
+          blockers: [], canMerge: !queued, canOverride: false,
+        },
+      }),
+      'POST /api/v1/github/prs/137/merge': () => {
+        queued = true
+        return jsonResponse({ outcome: 'queued', merged: false, number: 137, url: PR_137.url })
+      },
+    })
+    renderAt('/github/prs/137')
+    if (!alreadyQueued) fireEvent.click(await screen.findByRole('button', { name: 'Squash and merge' }))
+    await screen.findByRole('heading', { name: 'Queued to merge' })
+    expect(screen.queryByRole('heading', { name: /^(Merged|Merge blocked)$/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Squash and merge' })).toBeNull()
+    expect(sent.filter((request) => request.method === 'POST')).toHaveLength(alreadyQueued ? 0 : 1)
   })
 
   it('shows the actual blocker and has no override', async () => {

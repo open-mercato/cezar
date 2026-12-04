@@ -1,4 +1,4 @@
-import type { GithubMergeInput, GithubMergeMethod } from '@open-mercato/cezar-contract';
+import type { GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeStateResponse } from '@open-mercato/cezar-contract';
 import type { ForgeMergeResult } from '../server/forge/types.ts';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
@@ -5456,7 +5456,8 @@ export class ManagerEngine {
     if (type) this.deps.telemetry?.track('manager_action_decided', `${type}:${decision}`, ctx);
     const proposedAt = Date.parse(message.at);
     if (type && Number.isFinite(proposedAt)) this.deps.telemetry?.timing('manager_action_decision', Math.max(0, this.now() - proposedAt), { operation: type, target: decision, outcome: 'ok' });
-    const settle = (status: ManagerActionStatus, result: string) => this.settleAction(id, message, status, result);
+    const settle = (status: ManagerActionStatus, result: string, mergeOutcome?: GithubMergeOutcome) =>
+      this.settleAction(id, { ...message, ...(mergeOutcome ? { mergeOutcome } : {}) }, status, result);
     if (decision === 'reject') {
       // A split's reject is its "Keep it here".
       settle('rejected', message.action.type === 'split' ? 'Kept it here' : message.action.type === 'goal-proposal' ? goalProposalKept(message.action) : message.action.type === 'handoff' ? 'Not now: kept it here' : 'Rejected');
@@ -5465,7 +5466,7 @@ export class ManagerEngine {
     }
     this.publish(id, { ...message, status: 'running' }, true);
     const projectId = actionProject(message.action);
-    let outcome: { ok: boolean; result: string; dismissed?: boolean; action?: GoalProposalAction | HandoffAction };
+    let outcome: { ok: boolean; result: string; dismissed?: boolean; action?: GoalProposalAction | HandoffAction; mergeOutcome?: GithubMergeOutcome };
     try {
       const connected = projectId === undefined || (await this.sources(manager)).some((source) => source.id === projectId);
       // Read fresh: access may have been lowered while the card waited.
@@ -5484,7 +5485,7 @@ export class ManagerEngine {
     }
     const stamped = outcome.action;
     if (stamped) this.settleAction(id, { ...message, action: stamped }, outcome.ok ? 'done' : 'failed', outcome.result);
-    else settle(outcome.dismissed ? 'dismissed' : outcome.ok ? 'done' : 'failed', outcome.result);
+    else settle(outcome.dismissed ? 'dismissed' : outcome.ok ? 'done' : 'failed', outcome.result, outcome.mergeOutcome);
     return { ok: true as const };
   }
 
@@ -5581,7 +5582,7 @@ export class ManagerEngine {
     }
   }
 
-  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' }>, mergeMethod?: GithubMergeMethod): Promise<{ ok: boolean; result: string; dismissed?: boolean }> {
+  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' }>, mergeMethod?: GithubMergeMethod): Promise<{ ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome }> {
     if (action.type === 'connector-call') return this.callConnector(id, action);
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
@@ -5599,10 +5600,19 @@ export class ManagerEngine {
       return { ok: false, result: (await ManagerEngine.refusalOf(response)).error };
     }
     const state = await this.forward(`${prefix}/github/prs/${action.number}/merge-state?refresh=1`);
-    const body = (await state.json().catch(() => ({}))) as { available?: boolean; reason?: string; mergeState?: { state?: string; headSha: string; defaultMethod: 'merge' | 'squash' | 'rebase' | null; methods: Array<'merge' | 'squash' | 'rebase'> } };
-    if (!body.available || !body.mergeState) return { ok: false, result: body.reason ?? 'GitHub merge is unavailable' };
+    const body = (await state.json().catch(() => ({}))) as Partial<GithubPrMergeStateResponse>;
+    if (!body.available || !body.mergeState) {
+      return { ok: false, result: ('reason' in body ? body.reason : undefined) ?? 'GitHub merge is unavailable' };
+    }
+    const settled = (mergeOutcome: GithubMergeOutcome) => {
+      if (mergeOutcome === 'queued') return { ok: true, mergeOutcome, result: `#${action.number} is in GitHub’s merge queue` };
+      if (mergeOutcome === 'already-merged') return { ok: true, dismissed: true, mergeOutcome, result: `#${action.number} was already merged` };
+      return { ok: true, mergeOutcome, result: `Merged #${action.number}` };
+    };
     const prState = body.mergeState.state;
-    if (prState === 'merged' || prState === 'closed') return { ok: false, dismissed: true, result: `#${action.number} was already ${prState}` };
+    if (prState === 'merged') return settled('already-merged');
+    if (prState === 'closed') return { ok: false, dismissed: true, result: `#${action.number} was already closed` };
+    if (body.mergeState.eligibility === 'queued') return settled('queued');
     const method = mergeMethod ?? action.method ?? body.mergeState.defaultMethod ?? body.mergeState.methods[0];
     if (!method) return { ok: false, result: 'This repository allows no merge method.' };
     // The head the user was shown: a push after the proposal refuses instead of merging unseen code.
@@ -5615,14 +5625,19 @@ export class ManagerEngine {
         const owner = this.deps.store.get(id);
         return !!owner && (owner.projects === 'all' || owner.projects.includes(action.projectId)) && !accessRefusal(owner, action);
       });
-      return { ok: merged.merged, result: merged.merged ? `Merged #${action.number}` : merged.error };
+      return 'outcome' in merged ? settled(merged.outcome) : { ok: false, result: merged.error };
     }
     // Standalone engine consumers can supply the cockpit's project route as their executor.
     const merged = await this.forward(`${prefix}/github/prs/${action.number}/merge`, {
       method: 'POST',
       body: input,
     });
-    if (merged.ok) return { ok: true, result: `Merged #${action.number}` };
+    if (merged.ok) {
+      const { outcome, merged: wasMerged } = await merged.json().catch(() => ({})) as { outcome?: GithubMergeOutcome; merged?: boolean };
+      if (outcome === 'queued' || outcome === 'already-merged' || outcome === 'merged') return settled(outcome);
+      if (wasMerged === true) return settled('merged');
+      return { ok: false, result: 'GitHub did not confirm the merge.' };
+    }
     return { ok: false, result: (await ManagerEngine.refusalOf(merged)).error };
   }
 

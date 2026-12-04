@@ -32,7 +32,7 @@ import { trackerTaskContext, executeTrackerOperation } from './tracker/task-acce
 import { TrackerAgentBindingError } from './tracker/agent-credentials.ts';
 import { TrackerWatches } from './tracker/watch.ts';
 import { readTrackerAssociation, writeTrackerAssociation, clearTrackerAssociation } from '../tracker-association.ts';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import {
   detectedUrlsSchema, discoveredCommandsSchema, projectTerminalSessionParamsSchema,
   startAppSetSchema, startAppStateSchema, terminalCreateSchema, terminalInputSchema, terminalOutputQuerySchema, terminalOutputSchema,
@@ -1622,6 +1622,14 @@ export function createAppParts(deps: ServerDeps) {
   // handler body would silently pin it to the boot project, which the rename
   // turns into a compile error instead.
   const bootRoot = deps.repoRoot;
+  const projectFilesystemIdentity = (root: string): string | undefined => {
+    try {
+      // stat follows symlinks and lets the filesystem resolve case variants.
+      const entry = statSync(root, { bigint: true });
+      if (entry.isDirectory()) return entry.ino ? `${entry.dev}:${entry.ino}` : realpathSync.native(root);
+    } catch { /* Missing or inaccessible during approval. */ }
+  };
+  const bootRootIdentity = projectFilesystemIdentity(bootRoot);
   const bootDataDir = join(bootRoot, '.ai/cezar');
   const modelCatalog = deps.modelCatalog ?? new RunnerModelCatalog({
     adapters: {
@@ -1755,7 +1763,8 @@ export function createAppParts(deps: ServerDeps) {
     try {
       registry = projects ?? (await loadWorkspaceConfig()).projects;
       const real = await realpath(bootRoot).catch(() => bootRoot);
-      const match = registry.find((p) => p.root === real || p.root === bootRoot);
+      const match = registry.find((p) => p.root === real || p.root === bootRoot
+        || (bootRootIdentity !== undefined && projectFilesystemIdentity(p.root) === bootRootIdentity));
       if (match) bootProjectCache = match.id;
       else if (bootProjectFallback !== undefined
         && registry.some((project) => project.id === bootProjectFallback)) {
@@ -2016,11 +2025,7 @@ export function createAppParts(deps: ServerDeps) {
     hosted: () => !isLocallyDeployed(),
   });
 
-  // Recheck the approved project's mapping just before dispatch. Workspace preferences
-  // and registrations for other projects can change while GitHub answers the preflight.
-  const forgeProjectStillMatches = (id: string, root: string) => {
-    const bootId = bootProjectCache ?? bootProjectFallback;
-    if (!existsSync(root) || (capabilities().singleProject && id !== bootId)) return false;
+  const readForgeProjectRegistration = (id: string) => {
     const configPath = workspaceConfigPath();
     const projectsAt = (path: string) => {
       try {
@@ -2029,9 +2034,19 @@ export function createAppParts(deps: ServerDeps) {
         return undefined;
       }
     };
-    const projects = projectsAt(configPath) ?? projectsAt(workspaceConfigBackupPath(configPath));
-    const registered = projects?.find((project) => project.id === id);
-    return registered ? registered.root === root : id === bootId && root === bootRoot;
+    return (projectsAt(configPath) ?? projectsAt(workspaceConfigBackupPath(configPath)))?.find((project) => project.id === id);
+  };
+  // Pin the directory before preflight. Recheck the project's registration and scope immediately before dispatch.
+  const forgeProjectApproval = (id: string, root: string) => {
+    const identity = projectFilesystemIdentity(root);
+    const wasRegistered = readForgeProjectRegistration(id) !== undefined;
+    return () => {
+      const bootId = bootProjectCache ?? bootProjectFallback;
+      if (!identity || (capabilities().singleProject && id !== bootId)
+        || (id === bootId && identity !== bootRootIdentity) || projectFilesystemIdentity(root) !== identity) return false;
+      const registered = readForgeProjectRegistration(id);
+      return registered ? projectFilesystemIdentity(registered.root) === identity : !wasRegistered && id === bootId;
+    };
   };
 
   app.use('/api/*', async (c, next) => {
@@ -8611,19 +8626,20 @@ export function createAppParts(deps: ServerDeps) {
         const repoRoot = project.root;
         const parsedNumber = { data: c.req.valid('param') };
         const body = { data: c.req.valid('json') };
+        const projectId = project === bootContext ? await resolveBootProject() : project.id;
+        const projectStillMatches = forgeProjectApproval(projectId, repoRoot);
         const forge = await mergeForge(repoRoot);
         if (!forge?.mergePR) return c.json({ error: 'GitHub merge is unavailable' }, 409);
-        const projectId = project === bootContext ? await resolveBootProject() : project.id;
         const result = await forge.mergePR(parsedNumber.data.number, body.data,
-          () => relayApprovalCurrent() && forgeProjectStillMatches(projectId, repoRoot));
+          () => relayApprovalCurrent() && projectStillMatches());
         if (result.merged) {
           // We just changed this pull request, so what the ref-status cache holds about it is now
           // known-stale — and its TTL would keep every chip showing the PRE-merge status for up to
           // a minute after the user watched this server merge it. Forget it; the next reader asks
           // the forge, gets `merged`, and then stops polling it at all.
           forgetRefStatus(repoRoot, parsedNumber.data.number);
-          return c.json(result);
         }
+        if ('outcome' in result) return c.json(result);
         return c.json(
           {
             error: result.error,
@@ -9942,10 +9958,11 @@ export function createAppParts(deps: ServerDeps) {
       if (!project || (capabilities().singleProject && projectId !== await resolveBootProject())) {
         return { merged: false, status: 404, error: 'The pull request’s project is unavailable.' };
       }
+      const projectStillMatches = forgeProjectApproval(projectId, project.root);
       const forge = await mergeForge(project.root);
       if (!forge?.mergePR) return { merged: false, status: 409, error: 'GitHub merge is unavailable.' };
       const result = await forge.mergePR(number, input,
-        () => stillApproved() && relayApprovalCurrent() && forgeProjectStillMatches(projectId, project.root));
+        () => stillApproved() && relayApprovalCurrent() && projectStillMatches());
       if (result.merged) forgetRefStatus(project.root, number);
       return result;
     },
@@ -10553,10 +10570,11 @@ export function createAppParts(deps: ServerDeps) {
       const current = await reviewTask(scope.managerId, receipt.report ?? receipt.reviewer);
       if (!current || current.root !== task.root || current.dataDir !== task.dataDir
         || current.run.createdAt !== task.run.createdAt) return undefined;
+      const projectStillMatches = forgeProjectApproval(current.projectId, current.root);
       const resolved = await resolveReviewPublishTarget(current, receipt.prNumber, receipt.prUrl);
       if ('error' in resolved || resolved.headSha.toLowerCase() !== receipt.headSha?.toLowerCase()) return undefined;
       return () => {
-        if (!exactApproval() || !forgeProjectStillMatches(current.projectId, current.root)
+        if (!exactApproval() || !projectStillMatches()
           || !reviewScopeAccess(scope, current.projectId)) return false;
         return matchesReviewPublishState(current.currentRuns(), task.run, resolved.target, resolved.headSha, requestId);
       };
@@ -10661,9 +10679,10 @@ export function createAppParts(deps: ServerDeps) {
       return reviewPostingTask.run(project, approval, async () => {
         if (!exactApproval()) return undefined;
         const current = await reviewProject(scope, projectId);
-        if (!current || current.root !== project.root || current.dataDir !== project.dataDir
-          || !await hasReviewPublishRemote(current.root, target)) return undefined;
-        return () => exactApproval() && forgeProjectStillMatches(projectId, current.root)
+        if (!current || current.root !== project.root || current.dataDir !== project.dataDir) return undefined;
+        const projectStillMatches = forgeProjectApproval(projectId, current.root);
+        if (!await hasReviewPublishRemote(current.root, target)) return undefined;
+        return () => exactApproval() && projectStillMatches()
           && reviewScopeAccess(scope, projectId);
       });
     },

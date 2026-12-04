@@ -4498,6 +4498,38 @@ describe('ManagerEngine', () => {
       expect(store.state(id).notes[0]).toContain('Merged #7');
     });
 
+    it('records an already queued PR without dispatching', async () => {
+      const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>();
+      const engine = makeEngine({
+        merge: executor,
+        request: async (path) => Response.json({ available: true, mergeState: {
+          title: 'Ship', state: 'open', headSha: 'sha-at-proposal', defaultMethod: 'squash', methods: ['squash'],
+          eligibility: path.endsWith('?refresh=1') ? 'queued' : 'ready',
+        } }),
+      });
+      const id = await create(engine);
+      const proposed = await engine.propose(id, { action: merge });
+      if ('error' in proposed) throw proposed;
+      expect(await engine.decide(id, proposed.actionId, 'approve')).toEqual({ ok: true });
+      expect(actions(id)[0]).toMatchObject({ status: 'done', mergeOutcome: 'queued', result: '#7 is in GitHub’s merge queue' });
+      expect(executor).not.toHaveBeenCalled();
+    });
+
+    it.each(['queued', 'already-merged'] as const)('records a truthful %s outcome after dispatch', async (outcome) => {
+      const engine = makeEngine({
+        merge: async () => outcome === 'queued'
+          ? { outcome, merged: false, number: 7, url: 'https://github.com/fixture-owner/fixture-repo/pull/7' }
+          : { outcome, merged: true, number: 7, url: 'https://github.com/fixture-owner/fixture-repo/pull/7' },
+      });
+      const id = await create(engine);
+      const proposed = await engine.propose(id, { action: merge });
+      if ('error' in proposed) throw proposed;
+      expect(await engine.decide(id, proposed.actionId, 'approve')).toEqual({ ok: true });
+      expect(actions(id)[0]).toMatchObject({ mergeOutcome: outcome, ...(outcome === 'queued'
+        ? { status: 'done', result: '#7 is in GitHub’s merge queue' }
+        : { status: 'dismissed', result: '#7 was already merged' }) });
+    });
+
     it('an agent cannot pre-stamp the head it wants merged', async () => {
       const engine = makeEngine();
       const id = await create(engine);

@@ -2,7 +2,7 @@ import { execFile } from '../../core/process-launch.ts';
 import { ghEnv } from '../../core/gh-env.ts';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
-import { link, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
@@ -25,6 +25,7 @@ import type {
   ForgeItem,
   ForgeMergeInput,
   ForgeMergeMethod,
+  ForgeMergeRefusal,
   ForgeMergeResult,
   ForgePrCheck,
   ForgePrMergeState,
@@ -311,6 +312,9 @@ const mergeReadbackSchema = mergePrSchema.pick({ number: true, url: true, state:
   mergeCommit: z.object({ oid: z.string().regex(/^[0-9a-f]{40}$/) }).nullable(),
 });
 const mergeClaimSchema = z.object({ head: mergePrSchema.shape.headRefOid, method: z.enum(['squash', 'merge', 'rebase']) });
+const mergeQueueStatusSchema = z.object({
+  data: z.object({ resource: mergeReadbackSchema.omit({ mergeCommit: true }).extend({ isInMergeQueue: z.boolean() }).nullable() }),
+});
 
 /** Exported for unit tests (#400) — collapses a zod-validated `statusCheckRollup` array down to
  *  the single enum the GitHub tab (list rows + detail badge) renders. */
@@ -350,16 +354,20 @@ async function enterpriseHost(repoRoot: string): Promise<string | null> {
   return host;
 }
 
-async function gh(repoRoot: string, args: string[], timeout = 15_000, stillApproved?: () => boolean): Promise<string> {
+async function runGh(repoRoot: string, args: string[], timeout = 15_000, stillApproved?: () => boolean) {
   const host = await enterpriseHost(repoRoot);
   if (stillApproved && !stillApproved()) throw new Error('Merge approval expired.');
-  const { stdout } = await exec('gh', args, {
+  return exec('gh', args, {
     cwd: repoRoot,
+    encoding: 'utf8',
     timeout,
     maxBuffer: 50 * 1024 * 1024,
     env: { ...ghEnv(), ...(host ? { GH_HOST: host } : {}), ...(stillApproved ? { GH_PROMPT_DISABLED: '1' } : {}) },
   });
-  return stdout;
+}
+
+async function gh(repoRoot: string, args: string[], timeout?: number): Promise<string> {
+  return (await runGh(repoRoot, args, timeout)).stdout;
 }
 
 // ---- comment counts (#499 Phase 1) -----------------------------------------
@@ -3560,6 +3568,23 @@ export function detectGithubCached(repoRoot: string): ForgeAvailability | null {
 const mergeStateCache = new Map<string, { at: number; value: ForgePrMergeStateResult }>();
 const mergeInflight = new Set<string>();
 const MERGE_CACHE_MS = 15_000;
+// Longer than the CLI's dispatch timeout. The claim's mtime also dates legacy claims and survives a crash.
+const MERGE_CLAIM_GRACE_MS = 30_000;
+
+async function isQueuedForMerge(repoRoot: string, url: string, number: number, head: string): Promise<boolean> {
+  const target = githubReviewPrRef(url);
+  if (!target || target.number !== number) return false;
+  const query = 'query($url: URI!) { resource(url: $url) { ... on PullRequest { number url state headRefOid isInMergeQueue } } }';
+  try {
+    const out = await gh(repoRoot, ['api', 'graphql', '--hostname', new URL(target.url).hostname, '-f', `query=${query}`, '-f', `url=${target.url}`], 5_000);
+    const pr = mergeQueueStatusSchema.parse(JSON.parse(out)).data.resource;
+    return pr?.number === number && githubReviewPrRef(pr.url)?.url.toLowerCase() === target.url.toLowerCase()
+      && pr.state === 'OPEN' && pr.headRefOid === head && pr.isInMergeQueue;
+  } catch {
+    // Older enterprise schemas and some tokens cannot read queue membership.
+    return false;
+  }
+}
 
 function mergeCheckState(check: z.infer<typeof mergeCheckSchema>): ForgePrCheck['state'] {
   const value = (check.conclusion || check.state || check.status || '').toUpperCase();
@@ -3586,6 +3611,7 @@ export function normalizeMergeState(
     requiredChecks: [],
   },
   checkTier: { tier: ForgePrMergeState['checksTier']; reason?: string } = { tier: 'detailed' },
+  queued = false,
 ): ForgePrMergeState {
   const pr = mergePrSchema.parse(raw);
   const policy = repoMergePolicySchema.parse(policyRaw);
@@ -3638,6 +3664,8 @@ export function normalizeMergeState(
   if (state !== 'open') {
     eligibility = 'terminal';
     blockers.push({ code: 'terminal', message: state === 'merged' ? 'This pull request is merged.' : 'This pull request is closed.' });
+  } else if (queued) {
+    eligibility = 'queued';
   } else if (pr.isDraft) {
     eligibility = 'blocked';
     blockers.push({ code: 'draft', message: 'Mark the pull request ready for review before merging.' });
@@ -3925,18 +3953,25 @@ export async function fetchPrMergeState(
       'number,title,url,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision',
     ]);
     const parsedPr = mergePrSchema.parse(JSON.parse(prOut));
-    const [policyOut, requirements, checks] = await Promise.all([
-      gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}`, '--hostname', repoRef.host ?? GITHUB_COM]),
+    const target = `https://${repoRef.host ?? GITHUB_COM}/${repoRef.owner}/${repoRef.repo}/pull/${number}`;
+    const [policyOut, requirements, checks, queued] = await Promise.all([
+      gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}`, '--hostname', repoRef.host ?? GITHUB_COM])
+        .then((out) => ({ out })).catch((error: unknown) => ({ error })),
       fetchMergeRequirements(repoRoot, repoRef, parsedPr.baseRefName),
       fetchMergeChecks(repoRoot, repoRef, number),
+      parsedPr.state === 'OPEN' && parsedPr.number === number
+        && githubReviewPrRef(parsedPr.url)?.url.toLowerCase() === target.toLowerCase()
+        ? isQueuedForMerge(repoRoot, target, number, parsedPr.headRefOid) : false,
     ]);
+    if ('error' in policyOut && !queued) throw policyOut.error;
     const value: ForgePrMergeStateResult = {
       available: true,
       mergeState: normalizeMergeState(
         { ...parsedPr, statusCheckRollup: checks.rollup },
-        JSON.parse(policyOut),
+        'out' in policyOut ? JSON.parse(policyOut.out) : {},
         requirements,
         { tier: checks.tier, ...(checks.reason ? { reason: checks.reason } : {}) },
+        queued,
       ),
     };
     mergeStateCache.set(key, { at: Date.now(), value });
@@ -4040,7 +4075,7 @@ const ghApiErrorBodySchema = z.object({ message: z.string(), status: z.union([z.
  * Node's `Command failed: gh api …` line — the argv — so every refusal (rules, reviews, method,
  * a moved head) came out as one 502. GitHub's body is on stdout, `gh: <why> (HTTP n)` on stderr.
  */
-export function ghMergeFailure(error: unknown): Extract<ForgeMergeResult, { merged: false }> {
+export function ghMergeFailure(error: unknown): ForgeMergeRefusal {
   const io = (error ?? {}) as { stdout?: unknown; stderr?: unknown; message?: unknown };
   const stdout = typeof io.stdout === 'string' ? io.stdout : '';
   const stderr = ghStderr(error) ?? '';
@@ -4073,9 +4108,10 @@ export function ghMergeFailure(error: unknown): Extract<ForgeMergeResult, { merg
 
 const mergeConnectionFailure = /^(?:Get|Post) "https:\/\/[^"]+": dial tcp[ :].* (?:i\/o timeout|connection refused|network is unreachable|no such host)/im;
 const mergeRateLimited = /^HTTP 429(?:: | \()/m;
+const mergeAlreadyQueued = /^(?:GraphQL:\s*|[!⚠]\s+)?(?:(?:this )?pull request(?: (\S+#\d+))? is )?already (?:queued to merge|in (?:the )?merge queue)[.!]?(?: \([\w.]+\))?$/im;
 
 /** A definitive refusal from `gh pr merge`, which uses GraphQL and CLI preflight checks. */
-function mergeCliRefusal(error: unknown): Extract<ForgeMergeResult, { merged: false }> | undefined {
+function mergeCliRefusal(error: unknown): ForgeMergeRefusal | undefined {
   const stderr = ghStderr(error) ?? '';
   const headMoved = /head (?:branch|commit) (?:was |has (?:been )?)?(?:modified|changed)|expected head (?:commit|oid|sha)|head commit does not match/i;
   const http = /^HTTP (401|403|404|405|409|422|429)(?:: (.+?))? \(https:\/\/[^\s)]+\)/m.exec(stderr);
@@ -4089,23 +4125,22 @@ function mergeCliRefusal(error: unknown): Extract<ForgeMergeResult, { merged: fa
     return { merged: false, status: 409, code: 'github-blocked', error: detail ?? 'GitHub refused the merge.' };
   }
   const reason = stderr.split('\n').map((line) => line.trim()).find((line) =>
-    /^GraphQL: | is not mergeable: | is already queued to merge| is already in (?:the )?merge queue/i.test(line));
+    /^GraphQL: | is not mergeable: /i.test(line));
   if (reason) {
     const detail = reason.replace(/^GraphQL:\s*/i, '').replace(/\s*\([\w.]+\)$/, '').slice(0, 500);
+    // Transport and internal errors can't tell us whether the mutation ran.
+    if (/something went wrong|internal (?:server )?error|(?:temporarily |service )unavailable|timed? out|timeout|try again later|unable to process/i.test(detail)) return undefined;
     if (headMoved.test(detail)) {
       return { merged: false, status: 409, code: 'stale-head', error: detail };
     }
-    if (/merge queue|already queued to merge/i.test(detail)) {
+    if (/merge queue/i.test(detail)) {
       return { merged: false, status: 409, code: 'merge-queue', error: detail };
     }
     if (/resource not accessible|permission|not authorized|forbidden/i.test(detail)) {
       return { merged: false, status: 403, error: detail };
     }
     if (/could not resolve to|not found/i.test(detail)) return { merged: false, status: 404, error: detail };
-    // Transport and internal errors can't tell us whether the mutation ran.
-    if (!/something went wrong|internal (?:server )?error|(?:temporarily |service )unavailable|timed? out|timeout|try again later|unable to process/i.test(detail)) {
-      return { merged: false, status: 409, code: 'github-blocked', error: detail };
-    }
+    return { merged: false, status: 409, code: 'github-blocked', error: detail };
   }
   if (mergeConnectionFailure.test(stderr)
     || /^(?:To get started with GitHub CLI, please run:\s+gh auth login|gh: To use GitHub CLI in a GitHub Actions workflow)/m.test(stderr)
@@ -4147,19 +4182,35 @@ async function mergePullRequest(
         // A failed readback cannot establish the result of a write.
       }
     };
-    const confirmedMerge = (pr: Awaited<ReturnType<typeof readback>>): ForgeMergeResult | undefined => {
-      if (pr?.state !== 'MERGED' || pr.headRefOid !== approval.head || !pr.mergeCommit) return undefined;
+    const alreadyMerged = (mergeCommitSha?: string): ForgeMergeResult => {
       evictGithubProjectCaches(repoRoot);
-      return { merged: true, number, url: target.url, method: input.method, mergeCommitSha: pr.mergeCommit.oid };
+      return { outcome: 'already-merged', merged: true, number, url: target.url, ...(mergeCommitSha ? { mergeCommitSha } : {}) };
+    };
+    const queued = (): ForgeMergeResult => {
+      evictGithubProjectCaches(repoRoot);
+      return { outcome: 'queued', merged: false, number, url: target.url };
     };
     const ambiguous = (detail?: string): ForgeMergeResult => ({
       merged: false, status: 409, code: 'merge-unconfirmed',
-      error: ['GitHub has not confirmed the earlier merge. Check the pull request on GitHub.', detail].filter(Boolean).join(' '),
+      error: ['GitHub has not confirmed the earlier merge. Check the pull request on GitHub and try again shortly if it is still open.', detail].filter(Boolean).join(' '),
     });
     const releaseClaim = () => rm(path, { force: true });
     const closed = async (): Promise<ForgeMergeResult> => {
       await releaseClaim();
       return { merged: false, status: 409, error: 'The pull request is closed.' };
+    };
+    const observed = async (
+      pr: Awaited<ReturnType<typeof readback>>,
+      method?: ForgeMergeMethod,
+    ): Promise<ForgeMergeResult | undefined> => {
+      if (pr?.state === 'MERGED') {
+        // A read alone cannot attribute a merge to this attempt or prove its method.
+        if (!method || pr.headRefOid !== approval.head || !pr.mergeCommit) return alreadyMerged(pr.mergeCommit?.oid);
+        evictGithubProjectCaches(repoRoot);
+        return { outcome: 'merged', merged: true, number, url: target.url, method, mergeCommitSha: pr.mergeCommit.oid };
+      }
+      if (pr?.state === 'CLOSED') return closed();
+      if (pr && await isQueuedForMerge(repoRoot, target.url, number, pr.headRefOid)) return queued();
     };
 
     const perform = async (retries = 0): Promise<ForgeMergeResult> => {
@@ -4175,17 +4226,14 @@ async function mergePullRequest(
           } catch {
             return ambiguous();
           }
+          const graceElapsed = Date.now() - (await stat(path)).mtimeMs >= MERGE_CLAIM_GRACE_MS;
           const pr = await readback();
           if (!pr) return ambiguous();
-          if (previous.head === approval.head && previous.method === approval.method) {
-            const merged = confirmedMerge(pr);
-            if (merged) return merged;
-          }
-          if (pr.state === 'CLOSED') return closed();
-          // A timeout can leave a mutation running on GitHub. An open PR at the
-          // same head does not prove it was never sent. A different head makes
-          // that expected-head write obsolete and requires a fresh approval.
-          if (pr.state !== 'OPEN' || pr.headRefOid === previous.head) return ambiguous();
+          const settled = await observed(pr);
+          if (settled) return settled;
+          // Wait for a fresh read taken after the grace before reusing the same head.
+          // A different head immediately makes the earlier expected-head write obsolete.
+          if (pr.headRefOid === previous.head && !graceElapsed) return ambiguous();
           await releaseClaim();
         }
       }
@@ -4195,6 +4243,8 @@ async function mergePullRequest(
       if (!dryRun && (current.number !== number || !matchesUrl(current.url))) {
         return { merged: false, status: 409, error: 'GitHub returned a different pull request.' };
       }
+      if (current.state === 'merged') return alreadyMerged();
+      if (current.eligibility === 'queued') return queued();
       if (current.headSha !== input.expectedHeadSha) {
         return { merged: false, status: 409, error: 'The pull request head changed. Review the new commits before merging.', code: 'stale-head', current };
       }
@@ -4206,7 +4256,7 @@ async function mergePullRequest(
       }
       if (dryRun) {
         evictGithubProjectCaches(repoRoot);
-        return { merged: true, number, url: current.url, method: input.method, mergeCommitSha: 'abcdef0123456789abcdef0123456789abcdef01' };
+        return { outcome: 'merged', merged: true, number, url: current.url, method: input.method, mergeCommitSha: 'abcdef0123456789abcdef0123456789abcdef01' };
       }
       const temp = `${path}.${randomUUID()}.tmp`;
       try {
@@ -4218,17 +4268,28 @@ async function mergePullRequest(
       } finally {
         await rm(temp, { force: true }).catch(() => undefined);
       }
+      let dispatchedMethod: ForgeMergeMethod | undefined;
       try {
-        await gh(repoRoot, ['pr', 'merge', target.url, `--${input.method}`, '--match-head-commit', input.expectedHeadSha], 15_000, stillApproved);
+        const { stderr } = await runGh(repoRoot, ['pr', 'merge', target.url, `--${input.method}`, '--match-head-commit', input.expectedHeadSha], 15_000, stillApproved);
+        // gh can exit zero without sending the selected merge (an already merged PR or a queue race).
+        if (!/was already merged|merge strategy for .* is set by the merge queue/i.test(stderr)) dispatchedMethod = input.method;
       } catch (error) {
         if (error instanceof Error && error.message === 'Merge approval expired.') {
           await releaseClaim();
           return { merged: false, status: 409, error: error.message };
         }
+        const stderr = ghStderr(error) ?? '';
+        const queueNotice = mergeAlreadyQueued.exec(stderr);
+        if (queueNotice && (!queueNotice[1] || queueNotice[1].toLowerCase() === `${repoRef.owner}/${repoRef.repo}#${number}`.toLowerCase())) {
+          const pr = await readback();
+          if (pr?.state === 'MERGED') return alreadyMerged(pr.mergeCommit?.oid);
+          if (pr?.state === 'CLOSED') return closed();
+          await releaseClaim();
+          return queued();
+        }
         const refusal = mergeCliRefusal(error);
         if (refusal) {
           await releaseClaim();
-          const stderr = ghStderr(error) ?? '';
           if (retries < 2 && (mergeConnectionFailure.test(stderr) || mergeRateLimited.test(stderr))) {
             await delay(500 * 2 ** retries);
             return perform(retries + 1);
@@ -4236,18 +4297,15 @@ async function mergePullRequest(
           return refusal;
         }
         const pr = await readback();
-        const merged = confirmedMerge(pr);
-        if (merged) return merged;
-        if (pr?.state === 'CLOSED') return closed();
+        const settled = await observed(pr);
+        if (settled) return settled;
         if (pr?.state === 'OPEN' && pr.headRefOid !== approval.head) {
           await releaseClaim();
           return { merged: false, status: 409, code: 'stale-head', error: 'The pull request head changed. Review the new commits before merging.' };
         }
         return ambiguous(ghStderr(error) && ghMergeFailure(error).error);
       }
-      const pr = await readback();
-      if (pr?.state === 'CLOSED') return closed();
-      return confirmedMerge(pr) ?? ambiguous();
+      return await observed(await readback(), dispatchedMethod) ?? ambiguous();
     };
     return dryRun ? await perform() : await withLifecycleFileLock(`${path}.lock`, perform, { wait: false });
   } catch (error) {

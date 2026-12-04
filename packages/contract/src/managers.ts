@@ -4,7 +4,7 @@ import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
 import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
 import { taskStateSchema } from './task-state.ts';
-import { githubMergeMethodSchema } from './github.ts';
+import { githubMergeMethodSchema, githubMergeOutcomeSchema } from './github.ts';
 
 /**
  * Managers (spec `.ai/specs/2026-10-31-managers.md`): global, long-lived agents the user talks to
@@ -790,6 +790,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     status: managerActionStatusSchema,
     /** The outcome sentence once it left `pending`. */
     result: z.string().optional(),
+    /** GitHub's outcome for a merge approval, independently of the action's completion. */
+    mergeOutcome: githubMergeOutcomeSchema.optional(),
   }),
   /** A quiet system line: "Connected to meblohand", "Merged #12". */
   z.object({

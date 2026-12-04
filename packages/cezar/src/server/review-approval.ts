@@ -30,8 +30,9 @@ function directLoopback(c: Context) {
     name === 'forwarded' || name === 'via' || name === 'x-real-ip' || name.startsWith('x-forwarded-'));
 }
 
-/** Same-origin browser writes on the local listener use the local GitHub CLI.
- * The read-only trial permits the synthetic preview path through its launch proof. */
+/** A direct loopback browser uses the local user's GitHub CLI authority. Origin and Fetch
+ * Metadata defend against browser CSRF. Local processes under that user can set those headers
+ * and already have the same authority through `gh`. The trial uses its own launch proof. */
 export function createReviewApproval(
   isManager: (c: Context) => boolean,
   sameCockpitOrigin: (c: Context, url: string) => boolean,

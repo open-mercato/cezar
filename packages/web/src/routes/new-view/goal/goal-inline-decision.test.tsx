@@ -91,11 +91,11 @@ describe('the Propose merge question in the reply line', () => {
 })
 
 describe('a merge as one line', () => {
-  const line = (status: string) => {
+  const line = (status: typeof merge.status, mergeOutcome?: typeof merge.mergeOutcome) => {
     render(
       <QueryClientProvider client={createQueryClient()}>
         <MemoryRouter>
-          <MergeLine decision={{ ...merge, status } as typeof merge} task={task} settingsHref="/settings#merges" />
+          <MergeLine decision={{ ...merge, status, mergeOutcome }} task={task} settingsHref="/settings#merges" />
         </MemoryRouter>
       </QueryClientProvider>,
     )
@@ -108,6 +108,14 @@ describe('a merge as one line', () => {
   it('says what became of a settled one', () => {
     line('rejected')
     expect(screen.getByText('You chose not to merge')).toBeTruthy()
+  })
+  it.each([
+    ['done', 'queued', 'Queued to merge'],
+    ['dismissed', 'already-merged', 'Already merged'],
+  ] as const)('shows the %s approval’s %s forge outcome', (status, outcome, label) => {
+    line(status, outcome)
+    expect(screen.getByText(label)).toBeTruthy()
+    expect(screen.queryByText('Merged')).toBeNull()
   })
 })
 

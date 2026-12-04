@@ -143,10 +143,12 @@ export function MergeLine({ decision, task, settingsHref }: { decision: MergeAct
   const { projectId, number, title } = decision.action
   const chip = <ReferenceChip reference={{ kind: 'PR', number, ...(task?.prUrl ? { url: task.prUrl } : {}) }} taskTitle={title ?? `#${number}`} projectId={projectId} />
   const pending = decision.status === 'pending'
-  const text = pending ? 'Ready to merge' : MERGE_OUTCOME[decision.status] ?? decision.result ?? 'Closed'
+  const queued = decision.mergeOutcome === 'queued'
+  const text = pending ? 'Ready to merge' : queued ? 'Queued to merge'
+    : decision.mergeOutcome === 'already-merged' ? 'Already merged' : MERGE_OUTCOME[decision.status] ?? decision.result ?? 'Closed'
   return (
     <p data-slot={pending ? 'goal-merge-ready' : 'goal-merge-outcome'} data-decision={decision.id} className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
-      {pending ? <GitMergeIcon aria-hidden="true" className="size-3.5" /> : decision.status === 'done' ? <CheckCircle2Icon aria-hidden="true" className="size-3.5 text-success" /> : <XIcon aria-hidden="true" className="size-3.5" />}
+      {pending || queued ? <GitMergeIcon aria-hidden="true" className="size-3.5" /> : decision.status === 'done' || decision.mergeOutcome === 'already-merged' ? <CheckCircle2Icon aria-hidden="true" className="size-3.5 text-success" /> : <XIcon aria-hidden="true" className="size-3.5" />}
       {chip}
       <span className={pending ? 'text-foreground' : undefined}>{text}</span>
       {pending ? <span>· merge proposals are off in <Link to={settingsHref} className="underline underline-offset-2 hover:text-foreground">settings</Link></span> : null}

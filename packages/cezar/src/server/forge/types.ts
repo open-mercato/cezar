@@ -1,5 +1,5 @@
 import type { RunRecord } from '../../runs/store.ts';
-import type { GithubItem } from '@open-mercato/cezar-contract';
+import type { GithubItem, GithubMergeResponse, GithubPrMergeState } from '@open-mercato/cezar-contract';
 
 /**
  * Forge-driver seam (cockpit-ui redesign spec §"Forge-driver seam"): every
@@ -190,7 +190,7 @@ export interface ForgePrMergeState {
   checksReason?: string;
   methods: ForgeMergeMethod[];
   defaultMethod: ForgeMergeMethod | null;
-  eligibility: 'ready' | 'blocked' | 'pending' | 'unauthorized' | 'terminal' | 'unknown';
+  eligibility: GithubPrMergeState['eligibility'];
   blockers: Array<{ code: string; message: string }>;
   canMerge: boolean;
   canOverride: boolean;
@@ -206,21 +206,15 @@ export interface ForgeMergeInput {
   url?: string | undefined;
 }
 
-export type ForgeMergeResult =
-  | {
-      merged: true;
-      number: number;
-      url: string;
-      method: ForgeMergeMethod;
-      mergeCommitSha?: string;
-    }
-  | {
-      merged: false;
-      status: 403 | 404 | 409 | 502;
-      error: string;
-      code?: string;
-      current?: ForgePrMergeState;
-    };
+export type ForgeMergeRefusal = {
+  merged: false;
+  status: 403 | 404 | 409 | 502;
+  error: string;
+  code?: string;
+  current?: ForgePrMergeState;
+};
+
+export type ForgeMergeResult = GithubMergeResponse | ForgeMergeRefusal;
 
 export interface ForgePrChange {
   path: string;

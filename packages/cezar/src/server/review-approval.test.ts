@@ -73,6 +73,14 @@ describe('review approval principal', () => {
     expect(post).toHaveBeenCalledExactlyOnceWith(approved);
   });
 
+  it('uses origin and Fetch Metadata as CSRF checks on a direct loopback socket', async () => {
+    const { confirm, post } = fixture(localOrigin, {});
+    expect((await confirm({ ...localHeaders, origin: 'http://127.0.0.1:5051' }, submit, localSocket)).status).toBe(403);
+    expect((await confirm({ ...localHeaders, 'sec-fetch-site': 'cross-site' }, submit, localSocket)).status).toBe(403);
+    expect((await confirm({ origin: localOrigin }, submit, localSocket)).status).toBe(403);
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it.each([localOrigin, hostedOrigin])('refuses browser metadata without an eligible transport at %s', async (origin) => {
     const { post, mutate, read, confirm } = fixture(origin);
     expect((await read()).headers.get('set-cookie')).toBeNull();
@@ -157,8 +165,11 @@ describe('review approval principal', () => {
     const local = fixture(localOrigin);
     expect((await hosted.confirm(localHeaders, submit, localSocket)).status).toBe(403);
     expect((await hosted.confirm({ ...localHeaders, 'x-cezar-dev-review': previewSecret }, submit, localSocket)).status).toBe(403);
-    expect((await local.confirm({ ...localHeaders, 'x-forwarded-host': localHeaders.host }, submit, localSocket)).status).toBe(403);
+    for (const header of ['forwarded', 'via', 'x-real-ip', 'x-forwarded-host']) {
+      expect((await local.confirm({ ...localHeaders, [header]: localHeaders.host }, submit, localSocket)).status).toBe(403);
+    }
     expect((await local.confirm(localHeaders, submit, { ...localSocket, remoteAddress: '192.0.2.1' })).status).toBe(403);
+    expect((await paired(() => hosted.confirm())).status).toBe(403);
     expect(hosted.post).not.toHaveBeenCalled();
     expect(local.post).not.toHaveBeenCalled();
   });
@@ -182,7 +193,7 @@ describe('review approval principal', () => {
   it.each(managerHeaders)('refuses %s even on a paired relay', async (header) => {
     const { post, confirm } = fixture();
     expect((await paired(() => confirm({ [header]: 'fixture-agent' }))).status).toBe(403);
-    expect((await confirm({ ...browserHeaders(localOrigin), [header]: 'fixture-agent' })).status).toBe(403);
+    expect((await confirm({ ...localHeaders, [header]: 'fixture-agent' }, submit, localSocket)).status).toBe(403);
     expect(post).not.toHaveBeenCalled();
   });
 
