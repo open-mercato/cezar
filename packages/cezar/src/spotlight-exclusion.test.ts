@@ -25,14 +25,16 @@ describe('excludeWorktreeFromSpotlight', () => {
     expect(existsSync(join(root, SPOTLIGHT_MARKER))).toBe(false);
   });
 
-  it.runIf(process.platform === 'darwin')('marks a new worktree and its parent, and keeps the marker out of git status', async () => {
+  it('marks a worktree and its parent, and keeps the marker out of git status (platform injected, so Linux CI runs it)', async () => {
     const root = repo();
     const info = await createWorktree(root, 'run-spotlight-1', 'main');
+    const parent = join(root, '.ai/cezar/worktrees');
+    await excludeWorktreeFromSpotlight(info.path, parent, 'darwin');
     expect(existsSync(join(info.path, SPOTLIGHT_MARKER))).toBe(true);
-    expect(existsSync(join(root, '.ai/cezar/worktrees', SPOTLIGHT_MARKER))).toBe(true);
+    expect(existsSync(join(parent, SPOTLIGHT_MARKER))).toBe(true);
     expect(execFileSync('git', ['status', '--porcelain'], { cwd: info.path, encoding: 'utf8' })).toBe('');
     // Idempotent: a second pass leaves one exclude line.
-    await excludeWorktreeFromSpotlight(info.path, join(root, '.ai/cezar/worktrees'));
+    await excludeWorktreeFromSpotlight(info.path, parent, 'darwin');
     const exclude = readFileSync(join(root, '.git/info/exclude'), 'utf8');
     expect(exclude.split('\n').filter((l) => l === `/${SPOTLIGHT_MARKER}`)).toHaveLength(1);
   });
