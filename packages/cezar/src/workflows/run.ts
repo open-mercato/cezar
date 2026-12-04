@@ -12298,7 +12298,7 @@ export class RunManager {
       return await new Promise<{ ok: boolean; output: string; exitCode: number; recordedTests: string }>((resolve) => {
         // Check steps run in the same cwd as the agent steps — the worktree.
         // The step already holds (or gave up on) a slot: its own npm/vitest must not wait again.
-        const child = spawnCheck(command, state.cwd, { ...env, CEZ_HEAVY_HELD: '1' });
+        const child = spawnCheck(command, state.cwd, { ...env, CEZ_HEAVY_HELD: '1', CEZAR_HEAVY_HELD: '1' });
         state.interrupt = () => signalCheck(child, 'SIGTERM');
 
         let output = '';
