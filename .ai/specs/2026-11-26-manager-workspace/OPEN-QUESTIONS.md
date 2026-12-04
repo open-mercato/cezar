@@ -858,3 +858,12 @@ User report: goal "Shepherd telemetry PRs into the merge queue" listed four merg
 - from: cez/new-view (task 7f7fe77c)
 - status: open
 User report: "In phone version context menu is not working". Cards were named in the request, but there was no existing menu to reuse, and the brief said not to build a second one.
+
+## nv-goal-pr · Which PR is the goal PR when a checklist has several merge-gate PRs?
+- decision: The merge-gate PR most checklist items' dispatched work flows into (stacked PRs that base on another candidate are excluded). A tie means there is no goal PR, so those items keep the merge-into-main rule. Legacy `fixedIn` stamps without `goalPr` still read "done, work landed".
+- default: as decided
+- options: The PR most items flow into; a tie has none | Always the lead task's PR | Always the first merge-gate row
+- scenario: full
+- from: cez/new-view (task eb8e214b, item-d346a7)
+- status: decided
+A goal shipped as one PR ticks linked items "done, in goal PR" once their work is on that PR's pushed head. Review and merge gates never tick from this.
