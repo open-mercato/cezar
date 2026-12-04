@@ -88,7 +88,7 @@ const blind = {
   },
 } as unknown as Decision
 
-function renderLine(decision: Decision = blind) {
+function renderLine(decision: Decision = blind, onDecide = vi.fn(() => Promise.resolve())) {
   const onAnswerAsk = vi.fn(() => Promise.resolve())
   const onSkipAsk = vi.fn(() => Promise.resolve())
   const onSend = vi.fn(() => Promise.resolve())
@@ -100,13 +100,13 @@ function renderLine(decision: Decision = blind) {
         {/* The rest of the view: a sidebar goal must stay reachable while the card waits. */}
         <button type="button" onClick={elsewhere}>Sidebar goal</button>
         <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
-          <GoalReplyLine decision={decision} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSkipAsk={onSkipAsk} onSend={onSend} />
+          <GoalReplyLine decision={decision} position={1} total={1} tasks={[]} ownerId="ws" onDecide={onDecide} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSkipAsk={onSkipAsk} onSend={onSend} />
         </GoalScopeContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>
   )
   const view = render(element())
-  return { onAnswerAsk, onSkipAsk, onSend, elsewhere, view, rerender: (next = decision) => {
+  return { onAnswerAsk, onSkipAsk, onSend, onDecide, elsewhere, view, rerender: (next = decision) => {
     decision = next
     view.rerender(element())
   } }
@@ -649,5 +649,61 @@ describe('publish card next steps (#2616 item-d38193)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
     expect(await screen.findByRole('button', { name: 'Redo review' })).toBeTruthy()
     expect(screen.queryByText('The review draft is no longer available.')).toBeNull()
+  })
+})
+
+describe('merge proposal card (#2616 item-168879)', () => {
+  const merge = {
+    id: 'merge-1',
+    seq: 1,
+    at: '2026-12-04T08:00:00.000Z',
+    kind: 'action',
+    status: 'pending',
+    action: {
+      type: 'merge-pr',
+      projectId: 'p',
+      number: 42,
+      title: 'Fix overflow',
+      method: 'squash',
+      headSha: 'a'.repeat(40),
+    },
+  } as unknown as Decision
+
+  it('wraps the merge question so a phone does not clip it', () => {
+    renderLine(merge)
+    const question = document.querySelector('[data-slot="goal-reply-question"]') as HTMLElement
+    expect(question.className).toContain('wrap-anywhere')
+    expect(question.className).toContain('min-w-0')
+  })
+
+  it('approve-and-merge is one click, Don’t merge declines, a double tap posts once', async () => {
+    let settle = () => {}
+    const onDecide = vi.fn(() => new Promise<void>((resolve) => { settle = resolve }))
+    renderLine(merge, onDecide)
+    const approve = screen.getByRole('button', { name: 'Approve and merge' })
+    fireEvent.click(approve)
+    fireEvent.click(approve)
+    expect(onDecide).toHaveBeenCalledTimes(1)
+    expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'squash' }))
+    expect(screen.getByRole('button', { name: 'Merging…' })).toBeTruthy()
+    settle()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    await waitFor(() => expect(onDecide).toHaveBeenCalledWith('merge-1', 'reject', undefined))
+  })
+
+  it('names the missing method and writes a failing merge on the card', async () => {
+    const onDecide = vi.fn().mockRejectedValueOnce(new Error('Pull request is not mergeable'))
+    const open = {
+      ...merge,
+      action: { type: 'merge-pr', projectId: 'p', number: 42, title: 'Fix overflow' },
+    } as unknown as Decision
+    renderLine(open, onDecide)
+    expect((screen.getByRole('button', { name: 'Approve and merge' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('Choose a merge method first.')).toBeTruthy()
+    cleanup()
+    renderLine(merge, onDecide)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('Pull request is not mergeable')
   })
 })

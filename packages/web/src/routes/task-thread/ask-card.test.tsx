@@ -673,7 +673,9 @@ describe('AskForm — phones, screen readers and a pending send', () => {
     const delivery = { mode: 'live' as const, isPending: false, send: vi.fn() }
     const { rerender } = render(wrap(<AskForm ask={singleAsk} ownerId="m1" delivery={delivery} asker="Your decision" framed={false} />))
     const card = document.querySelector<HTMLElement>('[data-slot="ask-card"]')!
-    expect(card.className).toBe('')
+    expect(card.className).toContain('overflow-x-hidden')
+    expect(card.className).not.toContain('rounded-lg')
+    expect(card.className).not.toContain('border-info')
     expect(card.querySelector('[data-slot="status-dot"]')).toBeNull()
     expect(card.querySelector('[data-slot="ask-asker"]')).toBeNull()
     rerender(wrap(<AskForm ask={singleAsk} ownerId="m1" delivery={{ ...delivery, isPending: true }} asker="Your decision" framed={false} />))
@@ -1045,6 +1047,73 @@ describe('Post selected on an inline review card (#4009d7)', () => {
       expect.objectContaining({ items: expect.any(Array) }),
     ))
     expect(send).not.toHaveBeenCalled()
+  })
+
+  it('a double tap on Post selected submits once', async () => {
+    let settle = () => {}
+    const reviewSubmit = vi.fn(() => new Promise<undefined>((resolve) => { settle = () => resolve(undefined) }))
+    const send = vi.fn().mockResolvedValue(undefined)
+    queryClient = new QueryClient()
+    render(wrap(
+      <AskForm ask={ask} ownerId="r1" delivery={{ mode: 'live', isPending: false, send }} asker="The agent is asking" reviewSubmit={reviewSubmit} />,
+    ))
+    const post = screen.getByRole('button', { name: 'Post selected' })
+    fireEvent.click(post)
+    fireEvent.click(post)
+    expect(reviewSubmit).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Posting…' })).toBeTruthy()
+    settle()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy())
+  })
+
+  it('contains long drafts: wrap on the card, stack actions on a phone, scroll only inside a hunk (item-bc2f94)', () => {
+    queryClient = new QueryClient()
+    render(wrap(
+      <AskForm
+        ask={{
+          ...ask,
+          preview: {
+            ...ask.preview,
+            items: [{
+              id: 'path',
+              file: 'src/Core/Framework/Api/Controller/SalesChannelProxyController.php',
+              line: 12,
+              body: 'finding',
+              hunk: '@@ -12,2 +12,2 @@\n-old\n+new',
+            }],
+          },
+        }}
+        ownerId="r1"
+        delivery={{ mode: 'live', isPending: false, send: vi.fn() }}
+        asker="The agent is asking"
+        reviewSubmit={vi.fn()}
+      />,
+    ))
+    const card = document.querySelector('[data-slot="ask-card"]') as HTMLElement
+    expect(card.className).toContain('overflow-x-hidden')
+    expect(card.className).toContain('wrap-anywhere')
+    expect(card.className).toContain('min-w-0')
+    expect(card.className).toContain('max-md:max-w-[100vw]')
+    expect(card.className).toContain('ask-preview-hunk')
+    expect(document.querySelector('[data-slot="ask-publish-buttons"]')?.className).toContain('max-md:flex-col')
+    expect(screen.getByRole('button', { name: 'Post selected' }).className).toContain('max-md:w-full')
+    expect(screen.getByRole('button', { name: 'Post selected' }).className).toContain('max-md:justify-start')
+    expect(screen.getByRole('button', { name: 'Don’t post' }).className).toContain('max-md:w-full')
+    expect(document.querySelector('[data-slot="ask-question"]')?.className).toContain('wrap-anywhere')
+    expect(document.querySelector('[data-slot="ask-question"]')?.className).toContain('overflow-x-hidden')
+  })
+
+  it('sticks the publish footer only on a framed task-thread card', () => {
+    queryClient = new QueryClient()
+    const { unmount } = render(wrap(
+      <AskForm ask={ask} ownerId="r1" delivery={{ mode: 'live', isPending: false, send: vi.fn() }} asker="The agent is asking" />,
+    ))
+    expect(document.querySelector('[data-slot="ask-publish-footer"]')?.className).toContain('sticky')
+    unmount()
+    render(wrap(
+      <AskForm ask={ask} ownerId="r1" delivery={{ mode: 'live', isPending: false, send: vi.fn() }} asker="The agent is asking" framed={false} />,
+    ))
+    expect(document.querySelector('[data-slot="ask-publish-footer"]')?.className).not.toContain('sticky')
   })
 })
 

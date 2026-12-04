@@ -65,7 +65,7 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
           : 'Review publish failed'
 
   return (
-    <div id={`decision-${id}`} data-slot="goal-review-receipt" data-message-id={id} data-status={receipt.status} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border bg-card px-3 py-2 text-ui">
+    <div id={`decision-${id}`} data-slot="goal-review-receipt" data-message-id={id} data-status={receipt.status} className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 overflow-x-hidden wrap-anywhere rounded-xl border bg-card px-3 py-2 text-ui">
       <div role={receipt.status === 'failed' ? 'alert' : 'status'} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         {receipt.status === 'posting' ? <LoaderCircleIcon aria-hidden="true" className="size-4 shrink-0 animate-spin" /> : null}
         <strong className="font-semibold">{status}</strong>

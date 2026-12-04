@@ -1513,7 +1513,7 @@ describe('/manager/:id', () => {
     server.messages = [actionMessage(3), actionMessage(4)]
     renderAt('/manager/global')
     vi.mocked(fetch).mockImplementationOnce(() => new Promise(() => {}))
-    const rejects = await screen.findAllByRole('button', { name: 'Reject' }) as HTMLButtonElement[]
+    const rejects = await screen.findAllByRole('button', { name: 'Don’t merge' }) as HTMLButtonElement[]
     fireEvent.click(rejects[0]!)
     expect(rejects[0]!.disabled).toBe(true)
     expect(rejects[1]!.disabled).toBe(false)

@@ -56,7 +56,7 @@ describe('the Propose merge question in the reply line', () => {
 
   it('merges on the first press with the selected method and keeps rejection', async () => {
     const { onDecide } = renderCard()
-    fireEvent.click(screen.getByRole('button', { name: /^Merge$/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
     expect(onDecide).toHaveBeenCalledWith('a1', 'approve', { mergeMethod: 'squash' })
     expect(screen.queryByRole('dialog')).toBeNull()
     await waitFor(() => expect((screen.getByRole('button', { name: 'Don’t merge' }) as HTMLButtonElement).disabled).toBe(false))
@@ -86,7 +86,7 @@ describe('the Propose merge question in the reply line', () => {
 
   it('offers Merge on GitHub when the pull request is known', () => {
     renderCard(true)
-    expect(screen.getByRole('link', { name: 'Merge on GitHub' }).getAttribute('href')).toBe(task.prUrl)
+    expect(screen.getByRole('link', { name: 'Open on GitHub' }).getAttribute('href')).toBe(task.prUrl)
   })
 })
 
@@ -164,7 +164,11 @@ describe('the reply line for the rest', () => {
 
   it('leaves a quiet marker in the stream', () => {
     render(<AskedLine decision={merge} />)
-    expect(screen.getByText(/Asked you:/).textContent).toContain('Merge “Checkout v2 summary step”? · in the reply box')
+    const asked = screen.getByText(/Asked you:/)
+    expect(asked.textContent).toContain('Merge “Checkout v2 summary step”? · in the reply box')
+    expect(asked.className).toContain('wrap-anywhere')
+    expect(asked.className).toContain('min-w-0')
+    expect(asked.className).toContain('max-md:text-left')
   })
 })
 

@@ -155,7 +155,7 @@ function ProposalReplyLine({ card, position, total, onPrev, onNext, onPick, chil
     void onPick(choice).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
   }
   return (
-    <div ref={box} {...swipe} data-slot="wc-proposal" data-kind={card.action.proposalKind} className="flex flex-col rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5">
+    <div ref={box} {...swipe} data-slot="wc-proposal" data-kind={card.action.proposalKind} className="flex min-w-0 max-w-full flex-col overflow-x-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card px-3.5 pt-[13px] pb-2.5">
       <div className="mb-[3px] flex min-w-0 items-center gap-1">
         <p data-slot="wc-proposal-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{goalProposalLabel(card.action)}{canMove ? ` · ${position} of ${total}` : ''}</p>
         {canMove ? <QuestionNav onPrev={onPrev} onNext={onNext} /> : null}
@@ -309,8 +309,8 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
     <PrTitlesContext.Provider value={prTitles}>
     <div data-slot="workspace-chat" className="flex min-h-0 flex-1 flex-col">
       <ReplySelection key={chat.key} scope={{ within: box }} {...replyQuotes} />
-      <section ref={box} aria-label={`Conversation with ${workspace.name}`} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none">
-        <div className="mx-auto flex w-full max-w-[860px] flex-col gap-4 px-4 py-6 md:px-6">
+      <section ref={box} aria-label={`Conversation with ${workspace.name}`} tabIndex={0} className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain outline-none">
+        <div className="mx-auto flex w-full min-w-0 max-w-[860px] max-md:max-w-[100vw] flex-col gap-4 px-4 py-6 md:px-6">
           {!isLoading && stream.length === 0 ? (
             <p className="py-8 text-center text-ui text-muted-foreground">Say what you need. I file it under a goal, start or close one, after you agree.</p>
           ) : null}
@@ -319,7 +319,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
             const found = message.kind === 'assistant' ? message.found : undefined
             const row = found && message.kind === 'assistant' ? { ...message, text: findLead(message.text, found) } : message
             return (
-              <div key={message.id} className="flex flex-col gap-1">
+              <div key={message.id} className="flex min-w-0 flex-col gap-1">
                 <ManagerMessageRow message={row} origin={origin} onDecide={decide} superseded={superseded.has(message.id)} />
                 {found ? <FindResults found={found} workspaceId={workspace.id} /> : null}
                 {outcomes.map((outcome, index) => <OutcomeLine key={index} outcome={outcome} workspaceId={workspace.id} />)}
@@ -328,7 +328,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
           })}
         </div>
       </section>
-      <div className="mx-auto w-full max-w-[860px] px-4 pt-2 pb-4 md:px-6" data-slot="wc-reply">
+      <div className="mx-auto w-full min-w-0 max-w-[860px] overflow-x-hidden px-4 pt-2 pb-4 md:px-6" data-slot="wc-reply">
         {open && !held ? (
           <>
             <ProposalReplyLine key={open.id} card={open} position={inQuestionStack ? 1 : cursor.index + 1} total={inQuestionStack ? 1 : proposals.length} onPrev={cursor.prev} onNext={cursor.next} onPick={pick(open)}>

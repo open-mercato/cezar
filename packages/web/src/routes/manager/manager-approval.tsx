@@ -36,10 +36,10 @@ export function mergeChoice(action: Extract<ManagerActionRequest, { type: 'merge
   }
 }
 
-export function MergeMethodSelect({ method, onChange, disabled }: { method: GithubMergeMethod | undefined; onChange: (method: GithubMergeMethod) => void; disabled: boolean }) {
+export function MergeMethodSelect({ method, onChange, disabled, className }: { method: GithubMergeMethod | undefined; onChange: (method: GithubMergeMethod) => void; disabled: boolean; className?: string }) {
   return (
     <Select value={method} onValueChange={(value) => onChange(value as GithubMergeMethod)} disabled={disabled}>
-      <SelectTrigger aria-label="Merge method"><SelectValue placeholder="Choose merge method" /></SelectTrigger>
+      <SelectTrigger aria-label="Merge method" className={cn('max-w-full min-w-0', className)}><SelectValue placeholder="Choose merge method" /></SelectTrigger>
       <SelectContent>
         <SelectItem value="merge">Create a merge commit</SelectItem>
         <SelectItem value="squash">Squash and merge</SelectItem>
@@ -424,7 +424,7 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
   const projectId = 'projectId' in action ? action.projectId : undefined
   const projectName = useProjects().data?.projects.find((entry) => entry.id === projectId)?.name ?? projectId
   const [sheetOpen, setSheetOpen] = useState(false)
-  const [deciding, setDeciding] = useState(false)
+  const [deciding, setDeciding] = useState<'approve' | 'reject' | 'dismiss' | false>(false)
   const [refusal, setRefusal] = useState<string>()
   // State only disables the buttons on the next render; a double tap lands before it.
   const inFlight = useRef(false)
@@ -449,12 +449,12 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
 
   const decide = async (decision: 'approve' | 'reject' | 'dismiss') => {
     if (inFlight.current) return
+    if (isMerge && decision === 'approve' && !selectedMethod) return
     inFlight.current = true
-    setDeciding(true)
+    setDeciding(decision)
     setRefusal(undefined)
     try {
       if (isMerge && decision === 'approve') {
-        if (!selectedMethod) return
         await onDecide(message.id, decision, mergeChoice(action, selectedMethod))
       } else {
         await onDecide(message.id, decision)
@@ -486,21 +486,25 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
       icon={<Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
       title={CARD_TITLE[action.type] ?? 'Approve an action'}
       status={<><StatusDot tone={status.tone} pulse={message.status === 'running'} />{status.label}</>}
+      className="min-w-0 max-md:max-w-[100vw]"
       actions={message.status === 'pending' ? (
-        <>
-          {isMerge ? <MergeMethodSelect method={selectedMethod} onChange={setMergeMethod} disabled={deciding} /> : null}
-          <Button
-            ref={approveButton}
-            className="max-md:h-10 max-md:flex-1"
-            disabled={deciding || (isMerge && !selectedMethod)}
-            onClick={() => (!isMerge && actionConfirms(setting, action.type) ? openSheet() : void decide('approve'))}
-          >
-            {isMerge ? 'Merge' : 'Approve'}
-          </Button>
-          <Button variant="outline" className="max-md:h-10 max-md:flex-1" disabled={deciding} onClick={() => void decide('reject')}>Reject</Button>
-          {/* Neither yes nor no: the proposal is moot, e.g. its PR was merged elsewhere. */}
-          <Button variant="ghost" className="ml-auto max-md:h-10" disabled={deciding} onClick={() => void decide('dismiss')}>Dismiss</Button>
-        </>
+        <div data-slot="manager-action-buttons" className="flex min-w-0 w-full flex-col gap-2">
+          {isMerge ? <MergeMethodSelect method={selectedMethod} onChange={setMergeMethod} disabled={Boolean(deciding)} className="max-md:w-full" /> : null}
+          <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
+            <Button
+              ref={approveButton}
+              className="max-md:h-10 max-md:w-full max-md:justify-start"
+              disabled={Boolean(deciding) || (isMerge && !selectedMethod)}
+              onClick={() => (!isMerge && actionConfirms(setting, action.type) ? openSheet() : void decide('approve'))}
+            >
+              {isMerge ? (deciding === 'approve' ? 'Merging…' : 'Merge') : 'Approve'}
+            </Button>
+            <Button variant="outline" className="max-md:h-10 max-md:w-full max-md:justify-start" disabled={Boolean(deciding)} onClick={() => void decide('reject')}>{isMerge ? 'Don’t merge' : 'Reject'}</Button>
+            {/* Neither yes nor no: the proposal is moot, e.g. its PR was merged elsewhere. */}
+            <Button variant="ghost" className="ml-auto max-md:ml-0 max-md:h-10 max-md:w-full" disabled={Boolean(deciding)} onClick={() => void decide('dismiss')}>Dismiss</Button>
+          </div>
+          {isMerge && !selectedMethod ? <p data-slot="manager-merge-method-hint" className="text-meta text-muted-foreground">Choose a merge method first.</p> : null}
+        </div>
       ) : undefined}
     >
       <DecisionSources message={message} origin={origin} />
