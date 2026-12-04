@@ -1,6 +1,6 @@
 import { test } from '@e2e-dev/web'
 import { expect } from 'e2e'
-import type { GoalDetailResponse, GoalRoutineItem, GoalSummary, GoalTaskEntry, HealthResponse, ManagerMessage, ManagerSummary, ProjectsResponse } from '@open-mercato/cezar-contract'
+import type { GoalDetailResponse, GoalRoutineItem, GoalSummary, GoalTaskEntry, HealthResponse, ManagerMessage, ManagerSummary, ProjectsResponse, Routine } from '@open-mercato/cezar-contract'
 
 const at = '2026-12-01T10:00:00.000Z'
 const projectId = 'sample'
@@ -14,6 +14,14 @@ const rome = { id: 'rome', name: 'Rome' }
 const prUrl = 'https://github.com/example/sample/pull/42'
 const reviewTitle = 'Review PR 42: Agent sign-in'
 const manualTitle = 'Read the release notes'
+const fallbackTaskTitle = 'Update the confirmation copy'
+const routine = {
+  id: 'job:check-docs', managerId, goalId, name: 'Check the documentation', enabled: true, pausedWithGoal: false,
+  source: { kind: 'manager-job', managerId, jobId: 'check-docs' },
+  trigger: { kind: 'interval', everyMinutes: 240, label: 'Every 4 hours' },
+  target: { kind: 'ask-manager', prompt: 'Check the documentation' },
+  reportMode: 'every', runs: [], week: { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 },
+} satisfies Routine
 const manager = {
   id: managerId, name: 'Sample workspace', instructions: '', avatar: 0, projects: [projectId, rome.id],
   cronMinutes: 0, jobs: [], createdAt: at, updatedAt: at, status: 'idle',
@@ -104,6 +112,11 @@ function fixture(phase: Phase): GoalDetailResponse {
     tasks: [
       { ...historical, runId: draft.task.runId, title: reviewTitle, prNumber: 42, prUrl, lastActivityAt: '2026-12-01T11:00:00.000Z' },
       historical,
+      ...(phase === 'posting' ? [{
+        projectId, runId: 'confirmation-copy', title: fallbackTaskTitle, prNumber: 43,
+        linkedAt: at, lastActivityAt: at, createdAt: at, workflow: 'quick-task',
+        status: 'running' as const, taskState: 'in_progress' as const,
+      }] : []),
     ],
     routines: [],
     checklistPriorities: [],
@@ -112,12 +125,18 @@ function fixture(phase: Phase): GoalDetailResponse {
 
 test('recurring goals show the checklist, the prior task, and the verified review result', async ({ app, browser, screen }) => {
   let phase: Phase = 'empty'
+  let routineRuns = 0
   let recover!: () => void
   const recovered = new Promise<void>((resolve) => { recover = resolve })
   const origin = new URL(app.baseUrl!).origin
   await browser.route(/^https?:\/\//, async (route) => {
     const url = new URL(route.request.url)
-    if (url.origin !== origin || route.request.method !== 'GET') return route.abort()
+    if (url.origin !== origin) return route.abort()
+    if (url.pathname === `/api/v1${managerApi}/jobs/check-docs/run` && route.request.method === 'POST') {
+      routineRuns++
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, queued: false }) })
+    }
+    if (route.request.method !== 'GET') return route.abort()
     if (!url.pathname.startsWith('/api/')) return route.continue()
     const detail = fixture(phase)
     const path = url.pathname.replace(/^\/api\/v1(?:\/p\/[^/]+)?/, '')
@@ -140,7 +159,7 @@ test('recurring goals show the checklist, the prior task, and the verified revie
       [goalApi]: detail,
       [`${goalApi}/messages`]: { messages: phase === 'draft' ? [question] : [], hasMore: false },
       [`${managerApi}/messages`]: { messages: [], hasMore: false },
-      [`${managerApi}/routines`]: { routines: [] },
+      [`${managerApi}/routines`]: { routines: [routine] },
       '/telemetry/consent': { enabled: false, asked: true, state: 'disabled', policyVersion: 1 },
       '/github/ref-status': { prs: {}, issues: {} },
     }
@@ -175,8 +194,47 @@ test('recurring goals show the checklist, the prior task, and the verified revie
 
   phase = 'posting'
   await openChecklist()
-  await expect(row.getByRole('image', 'Working')).toBeVisible()
+  const phone = await browser.evaluate(() => innerWidth < 768)
+  const activitySlot = phone ? 'goal-checklist-working-indicator' : 'goal-checklist-order-handle'
+  await expect(browser.locator(`[data-slot="whats-left-item-${draft.id}"] [data-slot="${activitySlot}"]`)).toBeVisible()
+  expect(await browser.evaluate((selector) => {
+    const icon = document.querySelector(selector)!
+    return getComputedStyle(icon).animationName
+  }, `[data-slot="whats-left-item-${draft.id}"] [data-slot="${activitySlot}"] svg`)).toBe('pulse')
   await expect(phaseText).toHaveText('Working')
+
+  const fallbackPr = `https://github.com/example/${projectId}/pull/43`
+  const railPr = browser.locator('[data-slot="pr-group-43"]')
+  await expect(railPr.getByRole('link', new RegExp(`Open the pull request for ${fallbackTaskTitle}`))).toHaveAttribute('href', fallbackPr)
+  expect(await browser.evaluate(({ taskTitle, routineTitle }) => {
+    window.open = (url) => {
+      document.documentElement.dataset.openedLink = String(url)
+      return null
+    }
+    const links = Array.from(document.querySelectorAll('[data-slot="pr-group-43"] a, [data-slot="goal-panel-routine"] a'))
+    const subjectLinks = [
+      links.find((link) => link.textContent === taskTitle),
+      links.find((link) => link.getAttribute('aria-label')?.startsWith(`Open the pull request for ${taskTitle}`)),
+      links.find((link) => link.textContent === routineTitle),
+    ]
+    return subjectLinks.map((link) => link?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })) ?? false)
+  }, { taskTitle: fallbackTaskTitle, routineTitle: routine.name })).toEqual([true, true, true])
+  await expect(browser.locator('[data-slot="row-menu"]')).toHaveCount(0)
+
+  const openRowMenu = async (title: string) => {
+    const trigger = screen.getByRole('button', `More for “${title}”`)
+    if (phone) await trigger.tap()
+    else {
+      await trigger.focus()
+      await browser.keyboard.press('Enter')
+    }
+  }
+  await openRowMenu(fallbackTaskTitle)
+  await screen.getByRole('menuitem', 'Open pull request #43').tap()
+  await expect.poll(() => browser.evaluate(() => document.documentElement.dataset.openedLink)).toBe(fallbackPr)
+  await openRowMenu(routine.name)
+  await screen.getByRole('menuitem', 'Run now').tap()
+  await expect.poll(() => routineRuns).toBe(1)
 
   phase = 'unconfirmed'
   await openChecklist()

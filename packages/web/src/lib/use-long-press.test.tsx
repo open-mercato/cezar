@@ -40,7 +40,7 @@ describe('useLongPress', () => {
 
     // The browser sends pointerup then click after a hold — neither may toggle.
     fireEvent.pointerUp(button())
-    fireEvent.click(button())
+    fireEvent.click(button(), { detail: 1 })
     expect(onClick).not.toHaveBeenCalled()
 
     // The NEXT tap is an ordinary tap again: the swallow is per press, not sticky.
@@ -156,8 +156,16 @@ describe('useLongPress with a portaled menu', () => {
     fireEvent.pointerDown(screen.getByText('open'), { button: 0, pointerType: 'touch' })
     act(() => vi.advanceTimersByTime(450))
     expect(onHold).toHaveBeenCalledTimes(1)
-    fireEvent.click(screen.getByRole('button', { name: 'Workspace settings' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Workspace settings' }), { detail: 1 })
     expect(onPick).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not start a hold from a portaled menu item', () => {
+    const onHold = vi.fn()
+    render(<RowWithMenu onLongPress={onHold} onPick={vi.fn()} touchOnly />)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Workspace settings' }), { button: 0, pointerType: 'touch' })
+    act(() => vi.advanceTimersByTime(450))
+    expect(onHold).not.toHaveBeenCalled()
   })
 })
 
@@ -178,7 +186,7 @@ describe('useLongPress on a row', () => {
     act(() => vi.advanceTimersByTime(450))
     expect(onRowLongPress).toHaveBeenCalledTimes(1)
     fireEvent.pointerUp(link(), { pointerType: 'touch' })
-    const click = fireEvent.click(link())
+    const click = fireEvent.click(link(), { detail: 1 })
     expect(click).toBe(false) // the anchor's own navigation is cancelled too
     expect(onNavigate).not.toHaveBeenCalled()
 
@@ -198,6 +206,28 @@ describe('useLongPress on a row', () => {
     fireEvent.scroll(document.body)
     act(() => vi.advanceTimersByTime(1_000))
     expect(onRowLongPress).not.toHaveBeenCalled()
+  })
+
+  it('allows keyboard or assistive activation when a hold releases outside the row', () => {
+    render(<Row onLongPress={onRowLongPress} onNavigate={onNavigate} touchOnly />)
+    fireEvent.pointerDown(link(), { button: 0, pointerType: 'touch' })
+    act(() => vi.advanceTimersByTime(450))
+    fireEvent.pointerUp(document.body, { pointerType: 'touch' })
+    fireEvent.click(document.body, { detail: 1 })
+    expect(onRowLongPress).toHaveBeenCalledOnce()
+
+    fireEvent.click(link(), { detail: 0 })
+    expect(onNavigate).toHaveBeenCalledOnce()
+  })
+
+  it('leaves a link context click to the browser and still handles touch context events', () => {
+    render(<Row onLongPress={onRowLongPress} onNavigate={onNavigate} touchOnly nativeLinkMenu />)
+    expect(fireEvent.contextMenu(link(), { button: 2 })).toBe(true)
+    expect(onRowLongPress).not.toHaveBeenCalled()
+    fireEvent.pointerDown(link(), { button: 0, pointerType: 'touch' })
+    expect(fireEvent.contextMenu(link())).toBe(false)
+    act(() => vi.advanceTimersByTime(450))
+    expect(onRowLongPress).toHaveBeenCalledOnce()
   })
 
   it('touchOnly: a mouse hold is not a long-press, a right-click still opens the menu', () => {

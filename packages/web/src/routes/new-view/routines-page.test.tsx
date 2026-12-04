@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { ManagerSummary, Routine as ReadModelRoutine } from '@open-mercato/cezar-api-client'
 
-import { plainLine, RoutineLine, RowButtons } from './routines-page'
+import { plainLine, RoutineLine, routineMenuItems, RowButtons } from './routines-page'
 import { routineFromReadModel, type RoutineActions } from './routines-source'
 
 const workspace = { id: 'm1', name: 'Personal', jobs: [], connectedProjectIds: ['notes'] } as unknown as ManagerSummary
@@ -67,6 +67,18 @@ describe('row Run now', () => {
     return runNow
   }
   const job = () => brief({ id: 'job:j1', source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' }, target: { kind: 'ask-manager', prompt: 'check' }, trigger: { kind: 'interval', everyMinutes: 240, label: 'every 4 hours' } })
+
+  it('offers the first run in the menu and uses the routine’s run action', () => {
+    const routine = job()
+    const runNow = vi.fn(async () => {})
+    const actions = { ...actionsWith(), runNow }
+    const items = routineMenuItems(routine, actions, vi.fn(), vi.fn())
+    const start = items.find((item) => item.label === 'Run now')
+    expect(start?.disabled).toBe(false)
+    start?.onSelect()
+    expect(runNow).toHaveBeenCalledWith(routine)
+    expect(routineMenuItems({ ...routine, pending: true }, actions, vi.fn(), vi.fn()).some((item) => item.label === 'Run now')).toBe(false)
+  })
 
   it('offers Run now on a manager job that never ran, on desktop and phone', async () => {
     const runNow = row(job(), false)

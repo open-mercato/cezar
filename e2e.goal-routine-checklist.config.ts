@@ -11,6 +11,7 @@ const app = origin ? { url: origin } : {
   command: {
     executable: process.execPath,
     args: ['node_modules/vite/bin/vite.js', '--config', 'packages/web/vite.config.ts', '--host', '127.0.0.1', '--port', '{port}', '--strictPort'],
+    env: { CEZ_API_PORT: '9' },
   },
 }
 

@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { workspaceQueryKeys } from '@/api/queries'
+
 import { TASK_STATE_META, type GoalTask } from './goal-data'
 import { checklistTaskRefs, GoalPrStatusesContext, isItemLinkedTask } from './goal-tasks'
 import { AllTasksView, GoalPanel, GoalScopeContext, goalRailSections, groupCodeChanges, taskHref } from './goal-panel'
@@ -181,7 +183,7 @@ describe('a rail task\'s menu', () => {
       fireEvent.pointerDown(link, { button: 0, pointerType: 'touch', clientX: 10, clientY: 10 })
       act(() => vi.advanceTimersByTime(450))
       fireEvent.pointerUp(link, { pointerType: 'touch' })
-      fireEvent.click(link)
+      fireEvent.click(link, { detail: 1 })
       expect(screen.getByTestId('where').textContent).toBe('/')
       const menu = document.querySelector('[data-slot="row-menu"]')
       expect(menu?.textContent).toContain('Open task')
@@ -194,6 +196,33 @@ describe('a rail task\'s menu', () => {
       expect(screen.getByTestId('where').textContent).toContain(one.runId)
     } finally {
       vi.useRealTimers()
+    }
+  })
+  it('keeps native context menus on task and PR links and uses the chip’s fallback URL', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+    client.setQueryData(workspaceQueryKeys.projects, { projects: [{ id: 'alpha', repoUrl: 'https://github.com/example/sample/' }] })
+    const one = task({ title: 'Update the guide', taskState: 'in_progress', prNumber: 9 })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <GoalPanel tasks={[one]} allOpen={false} onToggleAll={vi.fn()} onHide={vi.fn()} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const link = screen.getByRole('link', { name: one.title })
+    const chip = screen.getByRole('link', { name: /Open the pull request for Update the guide/ })
+    expect(fireEvent.contextMenu(link, { button: 2 })).toBe(true)
+    expect(fireEvent.contextMenu(chip, { button: 2 })).toBe(true)
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    expect(fireEvent.contextMenu(link.closest('[data-slot="goal-panel-task"]')!, { button: 2 })).toBe(false)
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    try {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Open pull request #9' }))
+      expect(chip.getAttribute('href')).toBe('https://github.com/example/sample/pull/9')
+      expect(open).toHaveBeenCalledWith(chip.getAttribute('href'), '_blank', 'noreferrer')
+    } finally {
+      open.mockRestore()
     }
   })
 })

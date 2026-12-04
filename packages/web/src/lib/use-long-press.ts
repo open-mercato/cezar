@@ -36,6 +36,8 @@ export interface LongPressOptions {
   touchOnly?: boolean
   /** A short tick when the hold fires (`pressHaptic`). */
   haptic?: boolean
+  /** Let browsers open their link context menu for a right-click or the Menu key. */
+  nativeLinkMenu?: boolean
 }
 
 export interface LongPressHandlers {
@@ -57,6 +59,10 @@ export const LONG_PRESS_MOVE_TOLERANCE_PX = 8
 /** No text selection or iOS link callout while a finger holds a pressable row. */
 export const PRESSABLE_CLASS = 'pointer-coarse:select-none [-webkit-touch-callout:none]'
 
+// React bubbles portal events through the row even though their targets are outside its DOM.
+const isInside = (event: { currentTarget: HTMLElement; target: EventTarget }) =>
+  event.target instanceof Node && event.currentTarget.contains(event.target)
+
 /** A short tick the moment a hold opens something: the native shells by `cezar://haptic`, Android Chrome by vibrate. */
 export function pressHaptic(): void {
   if (isCezarShell()) shellRequest.open('cezar://haptic')
@@ -70,6 +76,7 @@ export function useLongPress({
   moveTolerance = LONG_PRESS_MOVE_TOLERANCE_PX,
   touchOnly = false,
   haptic = false,
+  nativeLinkMenu = false,
 }: LongPressOptions): LongPressHandlers {
   const latest = useRef({ onLongPress, onClick })
   latest.current = { onLongPress, onClick }
@@ -95,6 +102,7 @@ export function useLongPress({
 
   const onPointerDown = useCallback(
     (event: PointerEvent<HTMLElement>) => {
+      if (!isInside(event)) return
       fired.current = false
       cancel()
       // Only the primary button holds; a right-button press reaches us as `contextmenu`.
@@ -130,9 +138,13 @@ export function useLongPress({
 
   const onContextMenu = useCallback(
     (event: MouseEvent<HTMLElement>) => {
-      event.preventDefault()
+      if (!isInside(event)) return
       // A touch press still holding may leave a click behind; a right-click or the Menu key never does.
       const holding = timer.current !== null
+      const pointerType = (event.nativeEvent as Partial<globalThis.PointerEvent>).pointerType
+      if (nativeLinkMenu && !holding && pointerType !== 'touch' && pointerType !== 'pen'
+        && event.target instanceof Element && event.target.closest('a[href]')) return
+      event.preventDefault()
       cancel()
       // The hold timer may already have opened it (Android sends contextmenu AFTER the hold);
       // once per press is enough.
@@ -140,15 +152,15 @@ export function useLongPress({
       if (holding) fired.current = true
       latest.current.onLongPress()
     },
-    [cancel],
+    [cancel, nativeLinkMenu],
   )
 
-  /** Only the click a hold leaves on the row itself, never one from the portaled menu, which React
-   *  bubbles through this row. */
+  // Keyboard and assistive activation have detail 0, even when a previous hold ended elsewhere.
   const swallows = (event: MouseEvent<HTMLElement>) =>
-    fired.current && event.currentTarget.contains(event.target as Node)
+    fired.current && event.detail > 0
 
   const onClickHandler = useCallback((event: MouseEvent<HTMLElement>) => {
+    if (!isInside(event)) return
     if (swallows(event)) {
       fired.current = false
       event.preventDefault()
@@ -158,7 +170,7 @@ export function useLongPress({
   }, [])
 
   const onClickCapture = useCallback((event: MouseEvent<HTMLElement>) => {
-    if (!swallows(event)) return
+    if (!isInside(event) || !swallows(event)) return
     fired.current = false
     // Both: the router's handler never runs, and the anchor's native navigation is cancelled.
     event.preventDefault()
@@ -166,6 +178,7 @@ export function useLongPress({
   }, [])
 
   const onKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
+    if (!isInside(event)) return
     if (event.key === 'ArrowDown' || (event.key === 'Enter' && event.shiftKey)) {
       event.preventDefault()
       latest.current.onLongPress()

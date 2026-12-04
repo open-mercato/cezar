@@ -388,8 +388,16 @@ export function routineMenuItems(routine: Routine, actions: RoutineActions, onOp
   const openRun = acts?.failed ? acts.openRun : null
   if (openRun?.to) items.push({ key: 'run', label: 'Open failed run', icon: ExternalLinkIcon, slot: 'routine-menu-failed-run', onSelect: () => navigate(openRun.to!) })
   else if (openRun?.href) items.push({ key: 'run', label: 'Open failed run', icon: ExternalLinkIcon, slot: 'routine-menu-failed-run', onSelect: () => window.open(openRun.href, '_blank', 'noreferrer') })
-  if (acts?.rerun) {
-    items.push({ key: 'rerun', label: acts.failed ? 'Rerun' : 'Run again', icon: RotateCwIcon, slot: 'routine-menu-rerun', disabled: actions.busy, onSelect: run(() => actions.runNow(routine), `Running “${routine.title}” again. It reports as it is set to.`, 'Could not start a run') })
+  const firstRun = !routine.pending && routine.canRunNow && routine.runs.length === 0
+  if (firstRun || acts?.rerun) {
+    items.push({
+      key: 'rerun',
+      label: firstRun ? 'Run now' : acts?.failed ? 'Rerun' : 'Run again',
+      icon: firstRun ? PlayIcon : RotateCwIcon,
+      slot: firstRun ? 'routine-menu-run-now' : 'routine-menu-rerun',
+      disabled: actions.busy,
+      onSelect: run(() => actions.runNow(routine), `Running “${routine.title}”${firstRun ? '' : ' again'}. It reports as it is set to.`, 'Could not start a run'),
+    })
   }
   if (!routine.pending && !routine.pausedWithGoal) {
     items.push(routine.on
