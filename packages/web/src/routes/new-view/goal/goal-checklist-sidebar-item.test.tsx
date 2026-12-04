@@ -4,8 +4,9 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ChecklistQuickChips } from './goal-checklist-quick-chips'
-import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
-import type { WhatsLeftItem } from './goal-whats-left'
+import { dueFirst } from './goal-checklist-order'
+import { ChecklistDueChip, ChecklistSidebarItem } from './goal-checklist-sidebar-item'
+import { deriveWhatsLeftItems, type WhatsLeftItem } from './goal-whats-left'
 
 afterEach(cleanup)
 
@@ -248,6 +249,53 @@ describe('ChecklistSidebarItem', () => {
     expect(titleNodes(container)).toHaveLength(1)
     expect(titleNodes(container)[0]?.textContent).toBe(taskTitle)
     expect(screen.queryByText(first.title)).toBeNull()
+  })
+
+  describe('a brief’s action items (#2616 item-ebb93d)', () => {
+    const scope = { workspaceId: 'ws', goalId: 'notes' }
+    const brief = (id: string, title: string, due: string | undefined, state: 'open' | 'done' = 'open') => ({
+      id, title, state, routineId: 'job:brief', messageId: 'brief-2', evidence: 'Listed unchecked',
+      ...(due ? { due } : {}), source: 'notes/2026-11-28.md', owner: 'me',
+      ...(state === 'done' ? { doneAt: '2026-12-03T07:45:00.000Z' } : {}),
+    })
+    const goal = (routineItems: ReturnType<typeof brief>[]) => ({ title: 'Track personal tasks with daily briefs', routineItems })
+
+    it('keeps the checklist open while the brief lists open items', () => {
+      const items = deriveWhatsLeftItems(goal([
+        brief('a', 'Finish the API contract tests', '2026-12-03'),
+        brief('b', 'Renew the library card', undefined, 'done'),
+      ]), [], undefined, scope)
+      expect(items.filter((entry) => !entry.done).map((entry) => entry.title)).toEqual(['Finish the API contract tests'])
+      expect(items[0]?.sourceHref).toBe('/ws/ws/goals/notes#message-brief-2')
+    })
+
+    it('renders one title, the due or overdue chip and a source link', () => {
+      const [row] = deriveWhatsLeftItems(goal([brief('a', 'Finish the API contract tests', '2000-01-01')]), [], undefined, scope)
+      render(<ChecklistSidebarItem item={row!} expanded={false} onExpand={vi.fn()} onRequestRemoval={vi.fn()} detail={null} startingGap={false} />, { wrapper: MemoryRouter })
+      expect(screen.getAllByText('Finish the API contract tests')).toHaveLength(1)
+      const chip = document.querySelector('[data-slot="goal-checklist-due"]')!
+      expect(chip.getAttribute('data-due')).toBe('overdue')
+      expect(chip.textContent).toMatch(/^Overdue · /)
+      expect(chip.parentElement!.textContent).not.toMatch(/\bOpen\b/)
+      const source = screen.getByRole('link', { name: 'Source' })
+      expect(source.getAttribute('href')).toBe('/ws/ws/goals/notes#message-brief-2')
+      expect(source.getAttribute('title')).toBe('notes/2026-11-28.md')
+      cleanup()
+      render(<ChecklistDueChip due="2026-12-04" today="2026-12-04" />)
+      expect(screen.getByText('Due today').getAttribute('data-due')).toBe('today')
+    })
+
+    it('puts overdue, then due today, first and leaves a placed row where the user put it', () => {
+      const rows = [
+        { id: 'mine', title: 'Mine' },
+        { id: 'later', title: 'Later', routine: { due: '2026-12-20' } },
+        { id: 'today', title: 'Today', routine: { due: '2026-12-04' } },
+        { id: 'late', title: 'Late', routine: { due: '2026-11-11' } },
+        { id: 'placed', title: 'Placed late', routine: { due: '2026-11-01' } },
+      ]
+      expect(dueFirst(rows, undefined, '2026-12-04').map((row) => row.id)).toEqual(['placed', 'late', 'today', 'mine', 'later'])
+      expect(dueFirst(rows, ['mine', 'placed'], '2026-12-04').map((row) => row.id)).toEqual(['late', 'today', 'mine', 'later', 'placed'])
+    })
   })
 })
 

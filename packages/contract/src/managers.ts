@@ -1,4 +1,4 @@
-import { routineFollowUpSchema } from './routine-follow-up.ts';
+import { ROUTINE_FOLLOW_UPS_MAX, routineFollowUpSchema } from './routine-follow-up.ts';
 import { z } from 'zod';
 import { goalItemRemovalMailboxSchema } from './goal-item-removal.ts';
 import { attachmentListSchema } from './runs.ts';
@@ -710,7 +710,7 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     jobId: z.string().optional(),
     /** Tasks successfully created by this job turn, recorded by the server. */
     jobStartedTasks: z.array(managerTaskSourceSchema).optional(),
-    routineFollowUps: z.array(routineFollowUpSchema).max(20).optional().catch(undefined),
+    routineFollowUps: z.array(routineFollowUpSchema).max(ROUTINE_FOLLOW_UPS_MAX).optional().catch(undefined),
     /** A job turn queued by Run now (the routine's button or `cez manager job run`). */
     manual: z.boolean().optional(),
     streaming: z.boolean(),

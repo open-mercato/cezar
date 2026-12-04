@@ -7,7 +7,7 @@ import { taskStateText } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, isQuickTasksGoal, type GoalItemRemoval, type GoalChecklistFinalRole, type GoalItemWork, type GoalRoutineItem, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
 
-import { goalDecisionPath, goalTaskPath } from '../paths'
+import { goalDecisionPath, goalPath, goalTaskPath } from '../paths'
 import type { GoalSummary, GoalTask } from './goal-data'
 import { groupCodeChanges, taskHref, type GoalScope } from './goal-panel'
 import type { GoalTasksView } from './goal-tasks'
@@ -40,6 +40,8 @@ export interface WhatsLeftItem {
   doneBy?: 'user' | 'manager' | 'landed' | 'goal-pr'
   routine?: GoalRoutineItem
   decisionHref?: string
+  /** A brief's action item: the run or chat message that reported it (item-ebb93d). */
+  sourceHref?: string
 }
 
 export type ItemWorker = NonNullable<GoalItemWork['worker']>
@@ -293,6 +295,8 @@ export function deriveWhatsLeftItems(
     const decisionHref = !scope || !decision ? undefined
       : decision.kind === 'goal-message' ? goalDecisionPath(scope.workspaceId, scope.goalId, decision.messageId)
         : taskPath ? `${taskPath}${decision.kind === 'task-question' ? `#ask-${encodeURIComponent(decision.requestId)}` : '#reply'}` : undefined
+    const sourceHref = !scope || !(routine.due || routine.source) ? undefined
+      : taskPath || (messageId ? `${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(messageId)}` : undefined)
     items.push({
       id: routine.id,
       title: routine.title,
@@ -302,6 +306,7 @@ export function deriveWhatsLeftItems(
       routine,
       ...(messageId ? { fromMessageId: messageId } : {}),
       ...(decisionHref ? { decisionHref } : {}),
+      ...(sourceHref ? { sourceHref } : {}),
       ...(task && subject?.kind === 'pr' ? { pr: {
         projectId: task.projectId, number: subject.number, ...(subject.url ? { url: subject.url } : {}),
         routineStatus: prOutcome ? routinePrChipStatus[prOutcome] : null,
