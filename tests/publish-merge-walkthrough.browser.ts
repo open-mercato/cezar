@@ -8,7 +8,8 @@
  *
  * Run: node --import tsx tests/publish-merge-walkthrough.browser.ts
  *   WALK_PHASE=before|after (default after) — shots go to <artifacts>/<phase>/, walkthrough.html
- *   pairs the phases. WALK_ONLY=<flow,flow> and WALK_SURFACES / WALK_SIZES narrow a run.
+ *   pairs the phases. WALK_ONLY=<flow,flow> and WALK_SURFACES / WALK_SIZES narrow a run;
+ *   WALK_RESUME=1 skips the walks the phase already finished.
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -841,8 +842,19 @@ function mergeFlows(): Flow[] {
 /* ---------------------------------------------------------------- main */
 
 async function main() {
-  rmSync(shotsDir, { recursive: true, force: true });
+  // WALK_RESUME keeps the phase's finished walks and runs only the rest (a cockpit restart kills long runs).
+  const done = new Set<string>();
+  const log = join(shotsDir, 'steps.json');
+  if (process.env.WALK_RESUME && existsSync(log)) {
+    const kept = JSON.parse(readFileSync(log, 'utf8')) as { steps: Step[]; failures: string[]; walked?: string[] };
+    steps.push(...kept.steps);
+    failures.push(...kept.failures);
+    for (const walked of kept.walked ?? []) done.add(walked);
+  } else {
+    rmSync(shotsDir, { recursive: true, force: true });
+  }
   mkdirSync(shotsDir, { recursive: true });
+  const saveLog = () => writeFileSync(log, JSON.stringify({ steps, failures, walked: [...done], flows: flows.map(({ name, title }) => ({ name, title })) }, null, 2));
   resetFakes();
   writeSeed({ goalChat: [], managerChat: [], prRuns: [] });
 
@@ -884,6 +896,8 @@ async function main() {
         if (!surfacesWanted.includes(surface)) continue;
         for (const size of sizes) {
           const pr = ++prCounter;
+          const id = `${flow.name} · ${surface} · ${size.width}x${size.height}`;
+          if (done.has(id)) continue;
           resetFakes();
           const context = await browser.newContext({ viewport: size, isMobile: size.width < 500, hasTouch: size.width < 500, serviceWorkers: 'block' });
           context.setDefaultTimeout(15_000);
@@ -910,6 +924,8 @@ async function main() {
             await stopServer();
           }
           console.log(`${failures.some((line) => line.startsWith(`${flow.name} · ${surface} · ${walk.tag}`)) ? 'FAIL' : 'ok  '} ${flow.name} · ${surface} · ${walk.tag}`);
+          done.add(id);
+          saveLog();
         }
       }
     }
@@ -920,7 +936,7 @@ async function main() {
     if ('closeAllConnections' in preview.httpServer) preview.httpServer.closeAllConnections();
     preview.httpServer.close();
   }
-  writeFileSync(join(shotsDir, 'steps.json'), JSON.stringify({ steps, failures, flows: flows.map(({ name, title }) => ({ name, title })) }, null, 2));
+  saveLog();
   writeFileSync(join(artifacts, 'walkthrough.html'), renderHtml());
   if (failures.length) {
     console.error(`\n${failures.length} failing walk(s):\n${failures.join('\n')}`);
