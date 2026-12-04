@@ -12,6 +12,9 @@ const projectId = 'paper'
 const managerPath = `/workspace/managers/${workspaceId}`
 const workspacePath = `/ws/${workspaceId}`
 const at = '2026-12-03T11:30:00.000Z'
+const firstReadAt = '2026-12-03T11:00:00.000Z'
+const secondReadAt = '2026-12-03T11:10:00.000Z'
+const lastReadAt = '2026-12-03T11:20:00.000Z'
 const secondClickAt = '2026-12-03T11:35:00.000Z'
 const midnight = '2026-12-03T00:00:00.000Z'
 const overnight = '2026-12-04T00:02:00.000Z'
@@ -88,6 +91,7 @@ const history = [
   { ...landing, runId: 'old', title: 'Yesterday only', at: '2026-12-02T10:00:00.000Z' },
 ]
 const fresh = routine('fresh', 'Alignment verified', 'done', freshAt)
+const transition = { kind: 'task', projectId, runId: 'alignment', title: 'Align the feeder', taskState: 'done', at: '2026-12-03T11:05:00.000Z' }
 const lateLanding = { ...landing, runId: 'late-cache', title: 'Paper guide fix', at: '2026-12-03T10:00:00.000Z', prNumber: 23, prUrl: 'https://github.com/example/paper/pull/23' }
 const eventPr = 'https://github.example.com/paper/source/pull/73'
 const eventIssue = 'https://tracker.example.com/browse/PAPER-28'
@@ -108,6 +112,8 @@ const eventOutcomes = [
   },
 ]
 const factId = (change) => createHash('sha256').update(change.runId).digest().subarray(0, 16).toString('base64url')
+const isFact = (change) => change.kind === 'routine' || change.taskState === 'landed'
+const factReceipt = (change) => ({ id: factId(change), at: change.at })
 
 const cases = [
   { width: 1440, height: 900, phone: false },
@@ -121,6 +127,7 @@ try {
       const writes = []
       const readCutoffs = []
       let includeFresh = false
+      let transitionFinished = false
       const goals = [paper, finished]
       await context.addInitScript(() => localStorage.setItem('cez-view', 'new'))
       await context.routeWebSocket('**/*', (socket) => socket.close())
@@ -132,18 +139,22 @@ try {
         const path = url.pathname.slice('/api/v1'.length)
         if (path.endsWith('/brief-runs')) {
           const selection = request.method() === 'POST' ? request.postDataJSON() : { since: url.searchParams.get('since'), seenFacts: [] }
-          const { since, seenFacts } = selection
+          const { since, seenFacts, tasksSeenThrough } = selection
           assert(Number.isFinite(Date.parse(since)))
           const isCurrent = path === `${managerPath}/brief-runs`
           readCutoffs.push({ isCurrent, ...selection })
           const initial = [...history, ...eventOutcomes]
-          const available = !isCurrent ? [landing] : includeFresh ? [fresh, ...initial, lateLanding] : initial
-          const changes = available.filter((change) => Date.parse(change.at) > Date.parse(since) && !seenFacts.includes(factId(change)))
+          const asOf = !isCurrent || includeFresh ? lastReadAt : transitionFinished ? secondReadAt : firstReadAt
+          const available = !isCurrent ? [landing] : [
+            ...initial, ...(transitionFinished ? [transition] : []), ...(includeFresh ? [fresh, lateLanding] : []),
+          ]
+          const changes = available.filter((change) => change.at > since && change.at <= asOf && (isFact(change)
+            ? !seenFacts.includes(factId(change)) : change.at > (tasksSeenThrough ?? since)))
             .sort((a, b) => b.at.localeCompare(a.at))
           return route.fulfill({ json: {
-            changes, newFactIds: changes.map(factId), candidates: [], enabledRoutineCount: 1,
+            since, asOf, changes, newFacts: changes.filter(isFact).map(factReceipt), candidates: [], enabledRoutineCount: 1,
             failedRoutines: [], failedRoutineCount: 0, goalDecisions: [], goalDecisionCount: 0,
-            changeCounts: { landed: changes.filter((change) => change.kind === 'task').length, routine: changes.filter((change) => change.kind === 'routine').length, done: 0, failed: 0, in_progress: 0, waiting_on_you: 0 },
+            changeCounts: { landed: changes.filter((change) => change.taskState === 'landed').length, routine: changes.filter((change) => change.kind === 'routine').length, done: changes.filter((change) => change.taskState === 'done').length, failed: 0, in_progress: 0, waiting_on_you: 0 },
           } })
         }
         if (request.method() === 'GET') {
@@ -197,7 +208,7 @@ try {
       assert.equal(await issue.getAttribute('target'), '_blank')
       assert.equal(await sheet.getByRole('link', { name: /Unusable destination/ }).getAttribute('href'), `${workspacePath}/routines?routine=job%3Anightly`)
       assert.equal(await sheet.getByText('Yesterday only').count(), 0)
-      await page.clock.setFixedTime(new Date(overnight))
+      await page.clock.setFixedTime(new Date(secondClickAt))
       await sheet.getByRole('button', { name: 'Close', exact: true }).click()
       await sheet.waitFor({ state: 'hidden' })
       await summary.click()
@@ -216,9 +227,13 @@ try {
       await sheet.waitFor({ state: 'hidden' })
       assert.equal(await seen(), null)
       await summary.click()
+      transitionFinished = true
+      await sheet.getByRole('button', { name: 'Mark as seen', exact: true }).click()
+      await sheet.getByRole('link', { name: /Align the feeder/ }).waitFor()
+      assert.deepEqual(await seen(), { since: midnight, seenAt: at, tasksSeenThrough: firstReadAt, seenFacts: [landing, ...history.slice(1, 3), ...eventOutcomes].map(factReceipt) })
+      assert(readCutoffs.some((read) => read.isCurrent && read.tasksSeenThrough === firstReadAt && !('seenAt' in read)))
       await sheet.getByRole('button', { name: 'Mark as seen', exact: true }).click()
       await sheet.getByText('Nothing new.', { exact: true }).waitFor()
-      assert.deepEqual(await seen(), { since: midnight, seenAt: at, seenFacts: [landing, ...history.slice(1, 3), ...eventOutcomes].map(factId) })
       await sheet.getByRole('button', { name: 'Close', exact: true }).click()
       await sheet.waitFor({ state: 'hidden' })
       await page.reload()
@@ -233,10 +248,24 @@ try {
       await line.getByRole('button', { name: 'One change landed', exact: true }).waitFor()
       assert.equal(await seen(other.id), null)
       assert(readCutoffs.some((read) => !read.isCurrent && read.since === midnight))
-      await page.clock.setFixedTime(new Date(overnight))
-      await page.reload()
-      await line.getByText('Nothing new.', { exact: true }).waitFor()
+      const rollover = await context.newPage()
+      rollover.setDefaultTimeout(10_000)
+      await rollover.clock.install({ time: new Date('2026-12-03T23:59:30.000Z') })
+      await rollover.goto(origin + `/ws/${other.id}`)
+      const rolloverLine = rollover.locator('[data-slot="ws-changed"]')
+      await rolloverLine.getByRole('button', { name: 'One change landed', exact: true }).waitFor()
+      await rollover.clock.runFor(30_001)
+      await rolloverLine.getByText('Nothing new.', { exact: true }).waitFor()
       assert(readCutoffs.some((read) => !read.isCurrent && read.since === nextMidnight))
+      await rollover.clock.setSystemTime(new Date('2026-12-05T12:00:00.000Z'))
+      const resumed = rollover.waitForResponse((response) => response.url().includes('since=2026-12-05'))
+      await rollover.evaluate(() => window.dispatchEvent(new Event('pageshow')))
+      await resumed
+      await rollover.close()
+      await page.clock.setFixedTime(new Date(overnight))
+      await page.goto(origin + workspacePath)
+      await line.getByText('Nothing new.', { exact: true }).waitFor()
+      assert(readCutoffs.filter((read) => read.isCurrent).every((read) => read.since === midnight))
       await page.clock.setFixedTime(new Date(secondClickAt))
       includeFresh = true
       await page.goto(origin + workspacePath)
@@ -321,7 +350,7 @@ try {
       assert.equal(await receipt.getByRole('link', { name: 'Open' }).getAttribute('href'), `${workspacePath}/goals/new-trays`)
       assert.equal(writes.filter(({ path }) => path === `${managerPath}/goals`).length, 1)
       assert.equal(writes.filter(({ path }) => path === `${managerPath}/goals/new-trays/messages`).length, 1)
-      console.log(`${width}x${height}: safe routine links and scoped task, midnight visit, click-time acknowledgment, late facts, reload/isolation and Say routing passed`)
+      console.log(`${width}x${height}: safe routine links and scoped task, midnight timer and resume, marked flow, skewed click, late facts, reload/isolation and Say routing passed`)
     } finally {
       await context.close()
     }

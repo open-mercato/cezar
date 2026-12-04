@@ -1,10 +1,12 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   BRIEF_CHANGE_LIMIT,
+  BRIEF_FACT_LIMIT,
+  BRIEF_RETENTION_MS,
   BRIEF_RUN_LIMIT,
   briefRunsResponseSchema,
   goalSchema,
@@ -19,7 +21,12 @@ import { readCachedPrStatus } from './forge/github.ts';
 import { newViewRunRoutes } from './new-view-run-routes.ts';
 
 vi.mock(import('./forge/github.ts'), async (original) => ({ ...await original(), readCachedPrStatus: vi.fn() }));
-afterEach(() => vi.mocked(readCachedPrStatus).mockReset());
+const snapshot = '2026-12-03T12:00:00.000Z';
+beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(Date.parse(snapshot)); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.mocked(readCachedPrStatus).mockReset();
+});
 
 const at = '2026-12-03T08:00:00.000Z';
 const prior = '2026-12-02T08:00:00.000Z';
@@ -138,7 +145,7 @@ describe('new-view run reads', () => {
     expect(brief.candidates).toHaveLength(BRIEF_RUN_LIMIT);
     expect(brief.candidates.every((candidate) => candidate.id !== 'archived' && (candidate.projectId === 'local' || candidate.id === 'followed'))).toBe(true);
     expect(brief.changes).toHaveLength(BRIEF_CHANGE_LIMIT);
-    expect(brief.newFactIds).toHaveLength(116);
+    expect(brief.newFacts).toHaveLength(116);
     expect(brief.changes).toEqual(expect.arrayContaining([
       { kind: 'task', projectId: 'local', runId: 'same', goalId: 'goal', goalTitle: 'Ship the change', title: 'same', at, taskState: 'done' },
       { kind: 'task', projectId: 'local', runId: 'same-merge', goalId: 'goal', goalTitle: 'Ship the change', title: 'same-merge', at, taskState: 'landed', prNumber: 52, prUrl: mergedUrl },
@@ -168,41 +175,107 @@ describe('new-view run reads', () => {
   it('keeps a late cached merge at its true time and shows it until that fact is acknowledged', async () => {
     const { app, local, external } = setup();
     const since = '2026-12-03T00:00:00.000Z';
-    const seenAt = '2026-12-03T10:03:00.000Z';
+    const readAt = '2026-12-03T10:03:00.000Z';
     const mergedAt = '2026-12-03T10:00:00.000Z';
     const finishedAt = '2026-12-03T10:02:00.000Z';
     const prUrl = 'https://github.com/example/local/pull/81';
-    const olderPr = run('older-cache', { createdAt: prior, pullRequestUrl: prUrl, finishedAt: prior });
+    const olderPr = run('older-cache', { createdAt: '2026-09-01T08:00:00.000Z', pullRequestUrl: prUrl, finishedAt: '2026-09-02T08:00:00.000Z' });
     const ongoing = run('ongoing', { status: 'running', createdAt: prior, startedAt: at });
     local.mockReturnValue([olderPr, ongoing]);
     external.mockReturnValue([run('followed', { finishedAt })]);
     const path = '/workspace/managers/manager/brief-runs';
-    const select = async (seenFacts: string[]) => {
+    const select = async (tasksSeenThrough: string, seenFacts: string[]) => {
       const res = await app.request(path, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ since, seenAt, seenFacts }),
+        body: JSON.stringify({ since, tasksSeenThrough, seenFacts }),
       });
       expect(res.status).toBe(200);
       return briefRunsResponseSchema.strict().parse(await res.json());
     };
 
+    vi.mocked(Date.now).mockReturnValue(Date.parse(readAt));
     const initially = briefRunsResponseSchema.parse(await (await app.request(`${path}?since=${since}`)).json());
     expect(initially.changes[0]).toMatchObject({ runId: 'followed', at: finishedAt });
     expect(initially.changes.some((change) => change.runId === 'older-cache')).toBe(false);
-    expect((await select(initially.newFactIds)).changes).toEqual([]);
+    const seenFacts = initially.newFacts.map(({ id }) => id);
+    expect((await select(initially.asOf, seenFacts)).changes).toEqual([]);
 
     vi.mocked(readCachedPrStatus).mockImplementation((_root, number) => number === 81
       ? { status: 'merged', endedAt: mergedAt, checkedAt: Date.parse('2026-12-03T10:05:00.000Z') }
       : undefined);
-    const late = await select(initially.newFactIds);
+    vi.mocked(Date.now).mockReturnValue(Date.parse(snapshot));
+    const late = await select(initially.asOf, seenFacts);
     expect(late.changes).toEqual([expect.objectContaining({ runId: 'older-cache', taskState: 'landed', at: mergedAt, prUrl })]);
-    expect(late.newFactIds).toHaveLength(1);
-    expect((await select([...initially.newFactIds, ...late.newFactIds])).changes).toEqual([]);
+    expect(late.newFacts).toEqual([{ id: expect.any(String), at: mergedAt }]);
+    expect((await select(late.asOf, [...seenFacts, ...late.newFacts.map(({ id }) => id)])).changes).toEqual([]);
+    const separateRead = briefRunsResponseSchema.parse(await (await app.request(`${path}?since=${since}`)).json());
+    expect(separateRead.changes).toContainEqual(expect.objectContaining({ runId: 'older-cache', taskState: 'landed' }));
+  });
+
+  it('uses the fetched server watermark when a task changes before a skewed browser clicks', async () => {
+    const { app, local, external } = setup();
+    const since = '2026-12-03T00:00:00.000Z';
+    const path = '/workspace/managers/manager/brief-runs';
+    local.mockReturnValue([]);
+    external.mockReturnValue([run('followed', { status: 'running', startedAt: at })]);
+    const before = briefRunsResponseSchema.parse(await (await app.request(`${path}?since=${since}`)).json());
+    expect(before.asOf).toBe(snapshot);
+    expect(before.changes).toContainEqual(expect.objectContaining({ runId: 'followed', taskState: 'in_progress' }));
+
+    const finishedAt = '2026-12-03T12:03:00.000Z';
+    external.mockReturnValue([run('followed', { status: 'done', finishedAt })]);
+    vi.mocked(Date.now).mockReturnValue(Date.parse('2026-12-03T12:05:00.000Z'));
+    const res = await app.request(path, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ since: before.since, tasksSeenThrough: before.asOf, seenAt: '2026-12-04T12:05:00.000Z',
+        seenFacts: before.newFacts.map(({ id }) => id) }),
+    });
+    expect(res.status).toBe(200);
+    expect(briefRunsResponseSchema.parse(await res.json()).changes).toEqual([
+      expect.objectContaining({ runId: 'followed', taskState: 'done', at: finishedAt }),
+    ]);
+  });
+
+  it('bounds facts and advances the effective history floor for old cursors and bursts', async () => {
+    const { app, local, external } = setup();
+    const path = '/workspace/managers/manager/brief-runs';
+    const since = '2026-09-01T00:00:00.000Z';
+    const now = Date.parse(snapshot);
+    const floor = new Date(now - BRIEF_RETENTION_MS).toISOString();
+    const old = run('expired', { createdAt: prior, landing: { status: 'landed', at: prior } });
+    const serverTime = '2026-12-20T12:00:00.000Z';
+    vi.mocked(Date.now).mockReturnValue(Date.parse(serverTime));
+    external.mockReturnValue([]);
+    local.mockReturnValue([old]);
+    const filtered = briefRunsResponseSchema.parse(await (await app.request(`${path}?since=${since}`)).json());
+    expect(filtered.since).toBe(new Date(Date.parse(serverTime) - BRIEF_RETENTION_MS).toISOString());
+    expect(filtered.changes).toEqual([]);
+    expect(filtered.newFacts).toEqual([]);
+    expect(filtered.failedRoutines).toEqual([expect.objectContaining({ routineId: 'job:failed', at })]);
+
+    vi.mocked(Date.now).mockReturnValue(now);
+    const landed = Array.from({ length: BRIEF_FACT_LIMIT + 1 }, (_, index) => run(`landing-${index}`, {
+      createdAt: floor, landing: { status: 'landed', at: new Date(now - index).toISOString() },
+    }));
+    // Omit job activity in this sub-window, leaving exactly one fact past capacity.
+    local.mockReturnValue(landed);
+    const recent = '2026-12-03T11:00:00.000Z';
+    const burst = briefRunsResponseSchema.parse(await (await app.request(`${path}?since=${recent}`)).json());
+    expect(burst.since).toBe(landed.at(-1)?.landing?.at);
+    expect(burst.changes).toHaveLength(BRIEF_CHANGE_LIMIT);
+    expect(burst.newFacts).toHaveLength(BRIEF_FACT_LIMIT);
+    const select = (seenFacts: string[]) => app.request(path, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ since: burst.since, tasksSeenThrough: burst.asOf, seenFacts }),
+    });
+    const ids = burst.newFacts.map(({ id }) => id);
+    expect((await select([...ids, 'x'.repeat(22)])).status).toBe(400);
+    expect(briefRunsResponseSchema.parse(await (await select(ids)).json()).changes).toEqual([]);
   });
 
   it('ignores running-step chatter and reports a new wait alongside the original landing', async () => {
     const { app, local, external } = setup();
-    const seenAt = '2026-12-03T08:30:00.000Z';
+    const tasksSeenThrough = '2026-12-03T08:30:00.000Z';
     const since = '2026-12-03T00:00:00.000Z';
     const step: RunRecord['steps'][number] = {
       id: 'check', name: 'Check the fixtures', kind: 'check', status: 'running', startedAt: after, iterations: 1, tokensUsed: 0,
@@ -224,7 +297,7 @@ describe('new-view run reads', () => {
     ]));
     const res = await app.request(path, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ since, seenAt, seenFacts: initial.newFactIds }),
+      body: JSON.stringify({ since, tasksSeenThrough, seenFacts: initial.newFacts.map(({ id }) => id) }),
     });
     expect(briefRunsResponseSchema.parse(await res.json()).changes).toEqual([
       expect.objectContaining({ runId: 'landed-and-continued', taskState: 'waiting_on_you', at: after }),

@@ -1,5 +1,8 @@
-import { briefRunsSelectionSchema, type BriefRunsSelection } from '@open-mercato/cezar-api-client'
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import {
+  BRIEF_FACT_LIMIT, boundBriefFacts, briefFactIdSchema, briefFactSchema, briefRunsQuerySchema,
+  briefRunsSelectionSchema, type BriefRunsResponse,
+} from '@open-mercato/cezar-api-client'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 
 const prefix = 'cez-new-view-seen:'
 const key = (workspaceId: string) => `${prefix}${workspaceId}`
@@ -17,18 +20,43 @@ function read(workspaceId: string): string | null {
   }
 }
 
-function cursor(raw: string | null): BriefRunsSelection | null {
+const cursorHeaderSchema = briefRunsSelectionSchema.omit({ seenFacts: true }).extend({ seenAt: briefRunsQuerySchema.shape.since })
+
+function cursor(raw: string | null) {
   if (!raw) return null
-  try {
-    const saved = briefRunsSelectionSchema.safeParse(JSON.parse(raw))
-    if (saved.success) return saved.data
-  } catch {
-    // Older versions stored the cutoff as a plain ISO timestamp.
+  const legacyTime = Date.parse(raw)
+  if (Number.isFinite(legacyTime)) {
+    const seenAt = new Date(legacyTime).toISOString()
+    return { since: seenAt, seenAt, seenFacts: [], tasksSeenThrough: undefined }
   }
-  const time = Date.parse(raw)
-  if (!Number.isFinite(time)) return null
-  const since = new Date(time).toISOString()
-  return { since, seenAt: since, seenFacts: [] }
+  try {
+    const saved = JSON.parse(raw)
+    const header = cursorHeaderSchema.safeParse(saved)
+    if (!header.success || !Array.isArray(saved.seenFacts)) return null
+    const { since, seenAt, tasksSeenThrough } = header.data
+    // Older builds stored bare IDs in acknowledgment order. Keep the newest ones and
+    // conservatively age them from the old click, since their occurrence times are unknown.
+    const seenFacts = saved.seenFacts.slice(-BRIEF_FACT_LIMIT).flatMap((value: unknown) => {
+      const oldId = briefFactIdSchema.safeParse(value)
+      if (oldId.success) return [{ id: oldId.data, at: seenAt }]
+      const fact = briefFactSchema.safeParse(value)
+      return fact.success ? [fact.data] : []
+    })
+    // A legacy click is useful for the label. Only a server snapshot can cover task changes.
+    return { since: new Date(since).toISOString(), seenAt, tasksSeenThrough, seenFacts }
+  } catch {
+    return null
+  }
+}
+
+function save(workspaceId: string, value: string) {
+  try {
+    localStorage.setItem(key(workspaceId), value)
+    fallback.delete(workspaceId)
+  } catch {
+    fallback.set(workspaceId, value)
+  }
+  for (const listener of listeners) listener()
 }
 
 function subscribe(listener: () => void): () => void {
@@ -46,21 +74,25 @@ function subscribe(listener: () => void): () => void {
 export function useSeenAt(workspaceId: string) {
   const raw = useSyncExternalStore(subscribe, () => read(workspaceId), () => null)
   const selection = useMemo(() => cursor(raw), [raw])
-  const markSeen = useCallback((since: string, newFactIds: readonly string[]) => {
+  useEffect(() => {
+    if (!selection) return
+    const normalized = JSON.stringify(selection)
+    if (normalized !== raw && read(workspaceId) === raw) save(workspaceId, normalized)
+  }, [raw, selection, workspaceId])
+  const markSeen = useCallback((brief: Pick<BriefRunsResponse, 'since' | 'asOf' | 'newFacts'>) => {
     const current = cursor(read(workspaceId))
-    const seenAt = new Date().toISOString()
-    const value = JSON.stringify({
-      since: current?.since ?? since,
-      seenAt: current && current.seenAt > seenAt ? current.seenAt : seenAt,
-      seenFacts: [...new Set([...(current?.seenFacts ?? []), ...newFactIds])],
-    } satisfies BriefRunsSelection)
-    try {
-      localStorage.setItem(key(workspaceId), value)
-      fallback.delete(workspaceId)
-    } catch {
-      fallback.set(workspaceId, value)
+    const since = current?.tasksSeenThrough && current.since > brief.since ? current.since : brief.since
+    const tasksSeenThrough = current?.tasksSeenThrough && current.tasksSeenThrough > brief.asOf ? current.tasksSeenThrough : brief.asOf
+    const acknowledged = new Map(brief.newFacts.map((fact) => [fact.id, fact]))
+    for (const fact of current?.seenFacts ?? []) {
+      // The old browser clock may be ahead of the first server snapshot after migration.
+      const at = !current?.tasksSeenThrough && fact.at > brief.asOf ? brief.asOf : fact.at
+      if (at > (acknowledged.get(fact.id)?.at ?? since)) acknowledged.set(fact.id, { id: fact.id, at })
     }
-    for (const listener of listeners) listener()
+    const retained = boundBriefFacts(since, [...acknowledged.values()])
+    save(workspaceId, JSON.stringify({
+      since: retained.since, seenAt: new Date().toISOString(), tasksSeenThrough, seenFacts: retained.facts,
+    }))
   }, [workspaceId])
   return [selection, markSeen] as const
 }

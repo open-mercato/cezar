@@ -1,6 +1,6 @@
 import type { BriefChange, BriefRunsResponse, BriefRoutineChange } from '@open-mercato/cezar-api-client'
 import { GitCommitHorizontalIcon, RepeatIcon } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { useBriefRuns } from '@/api/new-view-runs'
@@ -34,6 +34,42 @@ function changesSentence({ done, failed, in_progress, landed, routine, waiting_o
 function clock(date: Date) {
   const time = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
   return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`
+}
+
+function localMidnight(now: Date) {
+  const midnight = new Date(now)
+  midnight.setHours(0, 0, 0, 0)
+  return midnight
+}
+
+function useLocalDay() {
+  const [today, setToday] = useState(() => localMidnight(new Date()).toISOString())
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+    const refresh = () => {
+      clearTimeout(timer)
+      const now = new Date()
+      const midnight = localMidnight(now)
+      setToday(midnight.toISOString())
+      const next = new Date(now)
+      next.setDate(next.getDate() + 1)
+      timer = setTimeout(refresh, localMidnight(next).getTime() - now.getTime())
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    refresh()
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('pageshow', refresh)
+    window.addEventListener('focus', refresh)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('pageshow', refresh)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [])
+  return today
 }
 
 function httpDestination(raw: string | undefined) {
@@ -110,20 +146,20 @@ export function WorkspaceBriefActivity({ workspaceId, phone = false }: { workspa
   const [open, setOpen] = useState(false)
   const line = useRef<HTMLDivElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
-  const [today] = useState(() => {
-    const midnight = new Date()
-    midnight.setHours(0, 0, 0, 0)
-    return midnight.toISOString()
-  })
+  const today = useLocalDay()
   const since = selection?.since ?? today
-  const brief = useBriefRuns(workspaceId, since, selection)
+  const brief = useBriefRuns(workspaceId, since, selection && {
+    since,
+    tasksSeenThrough: selection.tasksSeenThrough,
+    seenFacts: selection.seenFacts.map(({ id }) => id),
+  })
   const changes = brief.data?.changes ?? []
   const latest = changes[0]
   const counts = brief.data?.changeCounts
   const total = counts ? Object.values(counts).reduce((sum, n) => sum + n, 0) : 0
   const sinceLabel = selection ? `Since you looked at ${clock(new Date(selection.seenAt))}` : 'Today'
   const acknowledge = (inSheet: boolean) => {
-    if (latest && brief.data) markSeen(since, brief.data.newFactIds)
+    if (latest && brief.data) markSeen(brief.data)
     if (inSheet) heading.current?.focus()
     else line.current?.focus()
   }
