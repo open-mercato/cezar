@@ -943,7 +943,7 @@ describe('Re-review on an unanswered review publish card', () => {
     continueExisting.mockRejectedValueOnce(new Error('session closed'))
     renderReview()
     fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('session closed')
+    expect((await screen.findByRole('alert')).textContent).toContain('session closed')
     expect(isRereviewingAskId('review-12')).toBe(false)
     expect((screen.getByRole('button', { name: 'Re-review at the current PR head' }) as HTMLButtonElement).disabled).toBe(false)
   })
