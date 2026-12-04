@@ -10,6 +10,8 @@ export type GoalAction = {
   kind: 'question' | 'approval' | 'failure' | 'merge'
   title: string
   href: string
+  /** A goal chat card: opening it unfolds a folded phone card (item-f45f3b). */
+  decisionId?: string
 }
 
 const runKey = (projectId: string, runId: string) => JSON.stringify([projectId, runId])
@@ -26,7 +28,7 @@ export function goalActions(
   const actions = new Map<string, GoalAction>()
   const addDecision = (messageId: string, kind: 'question' | 'approval', title: string) => {
     const href = goalDecisionPath(workspaceId, goal.id, messageId)
-    actions.set(href, { kind, title, href })
+    actions.set(href, { kind, title, href, decisionId: messageId })
   }
   for (const decision of decisions) addDecision(decision.messageId, decision.kind, decision.title)
   for (const item of items) {
