@@ -680,20 +680,46 @@ export function selectManualReclaim(
   return null;
 }
 
-/** What the configured retention (count + age) would reclaim now — a dry run of
- *  `enforceWorktreeRetention`, before the in-use and unpreserved-work checks. */
-export async function configuredReclaimCandidates(
+/**
+ * The dry run of "Reclaim now" (`enforceWorktreeRetention` with `graceMs: 0`): the same passes in
+ * the same order — landed, count, age, archived — each previewed through the removal verdict, so
+ * it lists exactly the trees the real pass would remove. Writes nothing (no kept flags or notes).
+ */
+export async function previewConfiguredReclaim(
   repoRoot: string,
   store: RetentionStore,
   isLive: (runId: string) => boolean,
-  now = Date.now(),
+  opts: Pick<ReclaimOptions, 'holders' | 'verdict' | 'nowMs'> & { landing?: typeof worktreeLanding } = {},
 ): Promise<string[]> {
-  const runs = store.listRuns();
   const keep = await resolveWorktreeRetention(repoRoot).catch(() => DEFAULT_WORKTREE_RETENTION);
+  if (!Number.isFinite(keep) || keep <= 0) return []; // never-reclaim: the real pass removes nothing
+  const gone = new Set<string>();
+  const take = async (ids: readonly string[]) => {
+    const left = ids.filter((id) => !gone.has(id));
+    for (const id of await previewReclaim(repoRoot, store, left, { ...opts, graceMs: 0 })) gone.add(id);
+  };
+  const runs = store.listRuns();
+  const byId = new Map(runs.map((run) => [run.id, run]));
+  // Landed: pushed or merged work (as `reclaimLandedWorktrees`, minus its kept flags).
+  const landing = opts.landing ?? worktreeLanding;
+  const landed: string[] = [];
+  for (const run of runs.filter((r) => landedCandidate(r, isLive) && existsSync(r.worktreePath!))) {
+    const parent = run.dispatch?.parentRunId ? byId.get(run.dispatch.parentRunId) : undefined;
+    const ended = FINISHED.has(run.status);
+    const into = ended ? [parent?.branch, run.baseBranch] : [parent?.branch ?? run.baseBranch];
+    if ((await landing(repoRoot, run, into, { remotes: ended }).catch(() => ({ safe: false }))).safe) landed.push(run.id);
+  }
+  await take(landed);
+  // Count: a tree the landed pass removed no longer counts toward `keep`.
+  const afterLanded = runs.filter((run) => !gone.has(run.id));
+  const over = afterLanded.filter(isReclaimable).length > keep;
+  const inUse = over ? await worktreesInUse(afterLanded.filter(isReclaimable), opts.holders) : new Map<string, string>();
+  await take(selectReclaimableWorktrees(afterLanded, keep, new Set(inUse.keys())));
   const days = await resolveWorktreeIdleDays(repoRoot).catch(() => 0);
-  const byCount = selectReclaimableWorktrees(runs, keep);
-  const byAge = selectIdleWorktrees(runs.filter((run) => !isLive(run.id)), days, now, storeActivity(store));
-  return [...new Set([...byCount, ...byAge])];
+  const idle = runs.filter((run) => !gone.has(run.id) && isIdleReclaimable(run) && !isLive(run.id));
+  await take(selectIdleWorktrees(idle, days, (opts.nowMs ?? Date.now)(), storeActivity(store)));
+  await take(runs.filter((run) => run.archived && isIdleReclaimable(run) && !isLive(run.id)).map((run) => run.id));
+  return [...gone];
 }
 
 /**
@@ -722,6 +748,7 @@ export async function previewReclaim(
       branch: run.branch ?? branchFor(id),
       branchKept: true,
       into: [parent?.branch, run.baseBranch ?? 'HEAD'],
+      remotes: true, // as the real pass: pushed commits are preserved
       lastActivityMs: Date.parse(activity(run)),
       graceMs,
       ...(opts.nowMs ? { nowMs: opts.nowMs() } : {}),

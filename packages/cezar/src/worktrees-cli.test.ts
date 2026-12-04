@@ -95,6 +95,22 @@ describe('cez worktrees', () => {
       }
     });
 
+    it('reclaim with no selector skips the grace period, as the cockpit\'s Reclaim now, and the dry run agrees', async () => {
+      writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ worktreeRetention: 1 }), 'utf8');
+      const recent = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+      const older = await seed('done', { finishedAt: recent(30) });
+      const newer = await seed('done', { finishedAt: recent(10) });
+      expect(await runWorktreesCommand(['reclaim', '--dry-run'], io())).toBe(0);
+      expect(out.join('\n')).toContain(older.slice(0, 8));
+      out = [];
+      expect(await runWorktreesCommand(['reclaim'], io())).toBe(0);
+      expect(out.join('\n')).toContain(older.slice(0, 8));
+      const after = reread();
+      expect(after.getRun(older)!.worktreeReclaimedAt).toBeTruthy();
+      expect(existsSync(after.getRun(older)!.worktreePath!)).toBe(false);
+      expect(existsSync(after.getRun(newer)!.worktreePath!)).toBe(true);
+    });
+
     it('reclaim --older-than picks only trees idle that long and keeps their branches', async () => {
       const old = await seed('review');
       const running = await seed('running');

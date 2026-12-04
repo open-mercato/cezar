@@ -137,6 +137,24 @@ describe('the worktrees API', () => {
     expect(body.worktrees.map((w) => w.runId)).not.toContain(oldId);
   });
 
+  it('the Reclaim now dry run lists exactly what the real pass removes, fresh and archived trees included', async () => {
+    writeFileSync(join(repoRoot, '.ai/cezar/config.json'), JSON.stringify({ worktreeRetention: 1 }), 'utf8');
+    // Finished minutes ago: inside the default 24 h grace, which Reclaim now skips.
+    const recent = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const oldId = await seed('66666666-6666-4666-8666-666666666666', 'done', recent(30));
+    await seed('77777777-7777-4777-8777-777777777777', 'done', recent(10));
+    const archivedId = await seed('88888888-8888-4888-8888-888888888888', 'review', recent(20));
+    store.updateRun(archivedId, { archived: true, archivedAt: recent(5) });
+    const post = async (body: object) => (await (await apiRequest(app, '/api/v1/worktrees/reclaim', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })).json()) as { reclaimed: string[] };
+
+    const preview = await post({ dryRun: true });
+    const real = await post({});
+    expect(real.reclaimed.sort()).toEqual([oldId, archivedId].sort());
+    expect(preview.reclaimed.sort()).toEqual(real.reclaimed.sort());
+  });
+
   it('POST /reclaim is a 200 no-op on empty state', async () => {
     const res = await apiRequest(app, '/api/v1/worktrees/reclaim', { method: 'POST' });
     expect(res.status).toBe(200);

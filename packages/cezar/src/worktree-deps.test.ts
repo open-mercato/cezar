@@ -2,13 +2,27 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWorktreeWithOutcome, WORKTREES_DIR } from './git-worktree.ts';
 import { slimWorktree } from './runs/worktree-slim.ts';
 import { cloneWorktreeDeps, depsCloneNote, hasCachedDeps, populateDepsCache, sweepStaleDepsStaging, waitForDepsInstalls, type CloneDepsOptions, type DepsInstallFn } from './worktree-deps.ts';
 
+// Lets a test refuse the rollback's rename of a parked tree back into the worktree.
+const fsHooks = vi.hoisted(() => ({ refuseRestore: false }));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs,
+    renameSync: (from: import('node:fs').PathLike, to: import('node:fs').PathLike) => {
+      if (fsHooks.refuseRestore && String(from).includes('replaced')) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      fs.renameSync(from, to);
+    },
+  };
+});
+
 const dirs: string[] = [];
 afterEach(async () => {
+  fsHooks.refuseRestore = false;
   await waitForDepsInstalls();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
@@ -198,6 +212,33 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
     expect(await cloneWorktreeDeps(a, { ...opts, clone })).toMatchObject({ status: 'skipped' });
     expect(existsSync(join(a, 'node_modules/.package-lock.json'))).toBe(true);
     expect(existsSync(join(a, 'node_modules/left-pad'))).toBe(false);
+  });
+
+  it('a parked tree that cannot go back is reported as swept, never as kept', async () => {
+    const { cacheDir, worktree, opts } = setup();
+    await populateDepsCache(worktree('seed'), 'HEAD', opts);
+    const a = worktree('a');
+    expect(await cloneWorktreeDeps(a, opts)).toMatchObject({ status: 'cloned' });
+    rmSync(join(a, 'node_modules/left-pad'), { recursive: true });
+    rmSync(join(a, 'packages/app/node_modules'), { recursive: true });
+    const clone = async (src: string, dest: string) => {
+      execFileSync('cp', ['-R', src, dest]);
+      if (src.includes('packages/app')) mkdirSync(join(a, 'packages/app/node_modules'));
+    };
+    fsHooks.refuseRestore = true;
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const result = await cloneWorktreeDeps(a, { ...opts, clone });
+    const written = stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
+    stderr.mockRestore();
+    expect(result).toMatchObject({ status: 'skipped' });
+    const reason = 'reason' in result ? String(result.reason) : '';
+    for (const text of [reason, written]) {
+      expect(text).not.toMatch(/kept at/);
+      expect(text).toMatch(/reinstall to restore it/);
+      expect(text).toMatch(/until the next sweep deletes it/);
+    }
+    // The set-aside copy really is in staging, where the sweep will take it.
+    expect(readdirSync(join(cacheDir, '.staging')).some((n) => n.includes('replaced'))).toBe(true);
   });
 
   it('a clone failure in one package leaves no node_modules anywhere in the tree', async () => {
