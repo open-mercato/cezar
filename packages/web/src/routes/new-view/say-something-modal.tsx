@@ -90,6 +90,7 @@ function SayModalBody() {
   const [error, setError] = useState<string>()
   const [refused, setRefused] = useState<SayTarget | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [resumed, setResumed] = useState<ReadonlySet<string>>(() => new Set())
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const filePick = useRef<HTMLInputElement>(null)
@@ -237,13 +238,14 @@ function SayModalBody() {
   }
 
   const resume = (target: SayTarget) => setActive.mutate({ id: target.workspaceId, active: true }, {
+    onSuccess: () => setResumed((ids) => new Set(ids).add(target.workspaceId)),
     onError: (failure) => toast(failure.message, { tone: 'danger' }),
   })
-  const resumed = (target: SayTarget) => byId.get(target.workspaceId)?.inactive === false
+  const isResumed = (target: SayTarget) => resumed.has(target.workspaceId)
   const pausedLine = (target: SayTarget, sent: boolean) => (
     <span data-slot="say-paused" className="text-muted-foreground">
       {sent ? `${target.workspaceName} is paused: it reads this when you resume it.` : `${target.workspaceName} is paused, so it did not take this yet.`}{' '}
-      {resumed(target)
+      {isResumed(target)
         ? <span>Resumed.</span>
         : <button type="button" className={LINK} disabled={setActive.isPending} onClick={() => resume(target)}>Resume</button>}
     </span>
@@ -284,7 +286,7 @@ function SayModalBody() {
         ) : null}
         {header}
         {receipt ? (
-          <div data-slot="say-done" className="flex flex-col gap-2.5 px-4 py-3.5">
+          <div data-slot="say-done" className="flex flex-col gap-2.5 px-4 py-3.5 text-ui">
             <div className="flex flex-wrap items-baseline gap-2.5">
               <span className="flex size-[18px] shrink-0 translate-y-[3px] items-center justify-center rounded-full bg-success/20 text-success"><CheckIcon className="size-[11px]" aria-hidden="true" /></span>
               <span role="status" className="min-w-0 flex-1 wrap-anywhere">{receipt.text}</span>

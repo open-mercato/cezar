@@ -185,7 +185,7 @@ describe('SaySomethingModal', () => {
 
   it('delivers to a paused workspace without resuming it, then offers Resume', async () => {
     routeTo({ target: { ...beta, paused: true }, sure: true, alternative: null })
-    api.workspaces = [ws('alpha', 'Alpha'), ws('beta', 'Beta', { inactive: true } as Partial<ManagerSummary>)]
+    api.workspaces = [ws('alpha', 'Alpha'), ws('beta', 'Beta', { inactive: { since: '2026-12-01T00:00:00.000Z' } })]
     renderModal()
     await open()
     await type('Check the search index')
@@ -209,6 +209,8 @@ describe('SaySomethingModal', () => {
     expect(screen.getByRole('alert').textContent).toContain('Beta is paused, so it did not take this yet.')
     expect(input().value).toBe('Check the search index')
     expect(api.setActive).not.toHaveBeenCalled()
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Resume' }))
+    expect(api.setActive).toHaveBeenCalledTimes(1)
   })
 
   it('resets Options on every open', async () => {
