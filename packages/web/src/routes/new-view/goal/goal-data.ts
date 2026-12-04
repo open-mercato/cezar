@@ -6,7 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 import type { DecideGoalCompletionInput, GoalResponse, ManagerMessagesResponse, ManagerSplitChoice, ReorderGoalChecklistInput, SendGoalMessageInput } from '@open-mercato/cezar-api-client'
 
-import { decideManagerAction, managerKeys } from '@/api/managers'
+import { decideManagerAction, managerKeys, refreshManagerChat } from '@/api/managers'
 import type { DecideAction } from '@/routes/manager/manager-approval'
 
 import {
@@ -67,6 +67,8 @@ export function useGoalDecide(managerId: string, goalId: string) {
       return await decideManagerAction(managerId, actionId, decision, opts)
     } finally {
       await Promise.allSettled([
+        // Merge cards come from the workspace chat, which only the stream keeps current otherwise.
+        refreshManagerChat(client, managerId),
         client.invalidateQueries({ queryKey: goalQueryKeys.messages(managerId, goalId), exact: true }),
         // A merge changes its task's state: refresh the panel now, not on the next poll.
         client.invalidateQueries({ queryKey: goalQueryKeys.detail(managerId, goalId), exact: true }),

@@ -12,6 +12,7 @@ import {
   managerChat,
   managerKeys,
   markManagerRead,
+  refreshManagerChat,
   sendManagerMessage,
   stopManager,
   trimManagerChat,
@@ -614,7 +615,18 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     update.mutate(patch, { onError: (error) => toast(error.message, { tone: 'danger' }) })
   }, [update])
 
-  const onDecide = useCallback<DecideAction>((actionId, decision, opts) => decideManagerAction(id, actionId, decision, opts), [id])
+  // Re-read after any decision: without the stream the card would keep its pending state.
+  const onDecide = useCallback<DecideAction>(async (actionId, decision, opts) => {
+    try {
+      return await decideManagerAction(id, actionId, decision, opts)
+    } finally {
+      await Promise.allSettled([
+        refreshManagerChat(queryClient, id),
+        queryClient.invalidateQueries({ queryKey: managerKeys.approvals(id) }),
+        queryClient.invalidateQueries({ queryKey: managerKeys.list }),
+      ])
+    }
+  }, [id, queryClient])
   useDismissStaleMerges(chat.messages, onDecide)
   const needsYou = useNeedsYouJump(manager, chat, scroll)
   const floating = useFloatingOverlap()
