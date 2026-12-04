@@ -6391,7 +6391,7 @@ export function createAppParts(deps: ServerDeps) {
           return c.json({ error: 'Single-run cancellation is only available to the goal manager’s removal tool.' }, 403);
         }
         if (!mayCancelGoalItemRun(projectId, run)) {
-          return c.json({ error: 'The checklist item or its authorization changed.', status: 409 });
+          return c.json({ error: 'The checklist item or its authorization changed.' }, 409);
         }
       }
       const cancelled = onlyRun ? manager.cancel(id, { onlyRun }) : manager.cancel(id);

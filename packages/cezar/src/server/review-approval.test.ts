@@ -57,7 +57,7 @@ function fixture(origin = localOrigin, sessions: NonNullable<Parameters<typeof c
     return c.json({ ok: true });
   });
   const read = () => app.request('/read', { headers: { referer: `${origin}/manager/fixture` } });
-  const confirm = (headers: HeadersInit = {}, input: GoalReviewReceiptInput = submit, socket?: {
+  const confirm = (headers: RequestInit['headers'] = {}, input: GoalReviewReceiptInput = submit, socket?: {
     localAddress: string; remoteAddress: string; localPort: number;
   }) => app.request('/confirm', { method: 'POST', headers, body: JSON.stringify(input) }, socket && { incoming: { socket } });
   return { post, mutate, read, confirm };

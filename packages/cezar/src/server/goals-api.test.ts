@@ -108,7 +108,10 @@ describe('goalsRoutinesRoutes HTTP API', () => {
         return true;
       },
       goalWriteRefusal,
-      reviewApproval: { authority: async () => relayDeviceId() ? async () => undefined : undefined },
+      reviewApproval: {
+        authority: async () => relayDeviceId() ? async () => undefined : undefined,
+        canWrite: async () => Boolean(relayDeviceId()),
+      },
       reviewReceipts: createReviewPublishReceipts({
         goalMessage: ({ managerId, goalId, messageId }) => goalsStore.message(managerId, goalId, messageId),
         workspaceMessage: ({ managerId, messageId }) => managerStore.message(managerId, messageId),

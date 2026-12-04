@@ -73,6 +73,7 @@ describe('src/contract/runs.ts matches the runs routes exactly', () => {
   type BulkArchive200 = InferResponseType<Runs['bulk-archive']['$post'], 200>;
   type BulkDelete200 = InferResponseType<Runs['bulk-delete']['$post'], 200>;
   type Cancel200 = InferResponseType<Run['cancel']['$post'], 200>;
+  type Cancel409 = InferResponseType<Run['cancel']['$post'], 409>;
   type Message200 = InferResponseType<Run['messages']['$post'], 200>;
   type QueuedPatch200 = InferResponseType<Run['queued-messages'][':msgId']['$patch'], 200>;
   type QueuedDelete200 = InferResponseType<Run['queued-messages'][':msgId']['$delete'], 200>;
@@ -123,6 +124,7 @@ describe('src/contract/runs.ts matches the runs routes exactly', () => {
     Assert<Exact<z.infer<typeof bulkRunsResponseSchema>, BulkArchive200>>,
     Assert<Exact<z.infer<typeof bulkRunsResponseSchema>, BulkDelete200>>,
     Assert<Exact<z.infer<typeof cancelResponseSchema>, Cancel200>>,
+    Assert<Exact<{ error: string }, Cancel409>>,
     Assert<Exact<z.infer<typeof finishResponseSchema>, Finish200>>,
     Assert<Exact<z.infer<typeof startNowResponseSchema>, StartNow200>>,
     Assert<Exact<z.infer<typeof landResponseSchema>, Land200>>,
