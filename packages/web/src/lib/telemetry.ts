@@ -334,13 +334,38 @@ export function isForeignError(
 ): boolean {
   const message = event.message ?? ''
   if (message === 'Script error.' && !event.filename && !event.error) return true
-  if (isExtensionError(event.error)) return true
+  if (isExtensionError(event.error) || isInlineScriptError(event.error)) return true
   // The thrown error's own words where there is one; the event's message adds an engine prefix.
   const text = event.error instanceof Error ? `${event.error.name}: ${event.error.message}` : message
   if (/\bwindow\.ethereum\b/.test(text)) return true
   return (
     /\btranslated-(ltr|rtl)\b/.test(root.className) &&
     /NotFoundError: (Failed to execute '(removeChild|insertBefore)' on 'Node'|Node\.(removeChild|insertBefore):)/.test(text)
+  ) || isWebKitDetachedNode(event.error, text)
+}
+
+/** WebKit's wording of React losing a DOM node (iOS Safari translation, reader or extensions
+ *  rewrite the tree): the message names no method, so the native top frame is the signature
+ *  (598e7390, 44b19e24). */
+function isWebKitDetachedNode(error: unknown, text: string): boolean {
+  if (!/^NotFoundError: The object can not be found here\.?$/.test(text)) return false
+  const stack = error instanceof Error ? error.stack : undefined
+  return /^(insertBefore|removeChild)@\[native code\]/.test((stack ?? '').trimStart())
+}
+
+/** An error whose every stack frame sits in the HTML document itself — an inline script. cezar's
+ *  bundle only ever runs from a script file, so these frames belong to something injected into
+ *  the page, e.g. an iOS Safari extension (604fe9c6, c5d4be31). */
+export function isInlineScriptError(error: unknown): boolean {
+  const stack = error instanceof Error ? error.stack : undefined
+  if (!stack) return false
+  const frames = stack.split('\n').filter((line) => STACK_FRAME.test(line))
+  return (
+    frames.length > 0 &&
+    frames.every((frame) => {
+      const url = frame.replace(/^\s+at\s+(?:.*\()?/, '').replace(/^[^\s@]*@/, '').replace(/\)?\s*$/, '')
+      return !/\[native code\]/.test(url) && !/\.(?:m?js|tsx?)(?::\d+){0,2}$/.test(url) && /:\d+:\d+$/.test(url)
+    })
   )
 }
 
