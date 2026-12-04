@@ -408,6 +408,11 @@ export const runRecordSchema = z.object({
    * manager reports it once. Additive and optional (BACKWARD_COMPATIBILITY §3).
    */
   waitingSince: z.string().datetime().optional().catch(undefined),
+  /** When the user opened an informational (markerless, question-free) `waiting` turn and so saw it
+   *  (#690). It means "seen", not "closed": the session stays resumable. Honoured only while it is
+   *  not older than `waitingSince`, so a new wait epoch asks again; cleared when the wait ends.
+   *  Additive and optional (BACKWARD_COMPATIBILITY §3). */
+  attentionAcknowledgedAt: z.string().datetime().optional().catch(undefined),
   /**
    * A run a `checkout: 'pr-head'` automation launched on a pull request's head (spec
    * 2026-10-06-agentic-e2e-checks Phase 3). `headSha` is what was fetched and tested — also the
@@ -1161,6 +1166,7 @@ export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }
   if (run.status !== 'failed' && run.status !== 'waiting') run.idleClosedAt = undefined;
   if (run.status !== 'waiting') run.parked = undefined;
   if (run.status !== 'waiting' && run.awaitingAnswerSince === undefined) run.waitingSince = undefined;
+  if (run.status !== 'waiting') run.attentionAcknowledgedAt = undefined;
   // The wake counter is intentionally process-local, so a restarted process
   // starts a fresh epoch instead of displaying a stale cap.
   run.monitoringWakeCapReached = undefined;
@@ -1702,10 +1708,12 @@ export class RunStore extends EventEmitter {
       const requestId = 'attentionRequest' in normalized ? normalized.attentionRequest?.requestId : run.attentionRequest?.requestId;
       if (run.status !== 'waiting' || run.waitingSince === undefined || requestId !== run.attentionRequest?.requestId) {
         normalized.waitingSince = new Date().toISOString();
+        normalized.attentionAcknowledgedAt = undefined; // a new wait asks again (#690)
       }
     } else if (('awaitingAnswerSince' in normalized ? normalized.awaitingAnswerSince : run.awaitingAnswerSince) === undefined) {
       normalized.waitingSince = undefined;
     }
+    if (resultingStatus !== 'waiting') normalized.attentionAcknowledgedAt = undefined;
     // Seed the list from the old values BEFORE applying a patch. Callers that update a scalar
     // projection often provide the replacement URL/number in the same patch; seeding afterward
     // would make the historical association unrecoverable.
@@ -1974,6 +1982,29 @@ export class RunStore extends EventEmitter {
     run.seenAt = new Date().toISOString();
     this.touch(run);
     return run;
+  }
+
+  /** Acknowledge an informational `waiting` turn (#690): the user has seen it, so it stops asking
+   *  for them. Only a wait that asks for nothing qualifies — a question, a park, a budget stop or a
+   *  worktree problem stays actionable. Idempotent; the session is untouched. */
+  acknowledgeAttention(id: string): { run: RunRecord } | { error: 'not-found' | 'not-informational' } {
+    const run = this.runs.get(id);
+    if (!run) return { error: 'not-found' };
+    const informational =
+      run.status === 'waiting' &&
+      run.attentionRequest === undefined &&
+      run.askParked !== true &&
+      run.parked === undefined &&
+      run.activity === undefined &&
+      !run.dispatch?.overBudget &&
+      !run.worktreeLifecycle?.needsAttention;
+    if (!informational) return { error: 'not-informational' };
+    if (run.attentionAcknowledgedAt !== undefined && (run.waitingSince === undefined || run.attentionAcknowledgedAt >= run.waitingSince)) {
+      return { run };
+    }
+    run.attentionAcknowledgedAt = new Date().toISOString();
+    this.touch(run);
+    return { run };
   }
 
   /** Mark one run as UNread (#775): drop the read receipt so the run rejoins the unread

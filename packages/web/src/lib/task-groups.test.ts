@@ -724,3 +724,14 @@ describe('compareIsoDesc', () => {
     expect(Number.isNaN(compareIsoDesc('not-a-date', '2026-07-14T10:00:00Z'))).toBe(false)
   })
 })
+
+describe('acknowledged waits (#690)', () => {
+  it('leave Needs you and the waiting count, and return when a new wait starts', () => {
+    const base = { ...run(), status: 'waiting' as const, waitingSince: '2026-07-14T10:00:00.000Z' }
+    const acked = { ...base, attentionAcknowledgedAt: '2026-07-14T10:05:00.000Z' }
+    expect(bucketOf(base, 'active')).toBe('Needs you')
+    expect(bucketOf(acked, 'active')).toBe('Recent')
+    expect(listCounts([acked]).waiting).toBe(0)
+    expect(bucketOf({ ...acked, waitingSince: '2026-07-14T11:00:00.000Z' }, 'active')).toBe('Needs you')
+  })
+})

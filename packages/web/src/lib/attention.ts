@@ -88,6 +88,9 @@ export type AttentionInput = Pick<
   | 'costUsd'
   | 'worktreeLifecycle'
   | 'parked'
+  | 'attentionRequest'
+  | 'waitingSince'
+  | 'attentionAcknowledgedAt'
 >
 
 export type BudgetStop = {
@@ -156,8 +159,46 @@ export function signInAccountKey(run: Pick<RunRecord, 'status' | 'parked'>): str
   return run.status === 'waiting' && run.parked?.kind === 'auth' ? `${run.parked.provider}:${run.parked.profileId}` : undefined
 }
 
+/**
+ * A `waiting` run whose user already opened it (#690): the turn asked for nothing, so the open is
+ * the acknowledgement. A question, a park, a budget stop or a worktree problem is never
+ * acknowledged, and a stamp older than the current wait (`waitingSince`) is stale.
+ */
+export function isAcknowledgedWait(
+  run: Pick<RunRecord, 'status' | 'attentionRequest' | 'parked' | 'dispatch' | 'costUsd' | 'worktreeLifecycle' | 'waitingSince' | 'attentionAcknowledgedAt'>,
+): boolean {
+  const at = run.attentionAcknowledgedAt
+  return (
+    run.status === 'waiting' &&
+    at !== undefined &&
+    run.attentionRequest === undefined &&
+    run.parked === undefined &&
+    !run.worktreeLifecycle?.needsAttention &&
+    budgetStop(run) === undefined &&
+    (run.waitingSince === undefined || at >= run.waitingSince)
+  )
+}
+
+/** Whether opening this run should acknowledge it: an informational wait not yet acknowledged. */
+export function canAcknowledgeWait(
+  run: Pick<RunRecord, 'status' | 'attentionRequest' | 'parked' | 'dispatch' | 'costUsd' | 'worktreeLifecycle' | 'waitingSince' | 'attentionAcknowledgedAt' | 'activity'>,
+): boolean {
+  return (
+    run.status === 'waiting' &&
+    run.attentionRequest === undefined &&
+    run.parked === undefined &&
+    run.activity === undefined &&
+    !run.worktreeLifecycle?.needsAttention &&
+    budgetStop(run) === undefined &&
+    !isAcknowledgedWait(run)
+  )
+}
+
 /** The runs a "needs you" list keeps: waiting, in review, or awaiting an answer. */
-export function isNeedsYouStatus(run: Pick<RunRecord, 'status' | 'awaitingAnswerSince' | 'worktreeLifecycle'>): boolean {
+export function isNeedsYouStatus(
+  run: Pick<RunRecord, 'status' | 'awaitingAnswerSince' | 'worktreeLifecycle'> & Partial<Parameters<typeof isAcknowledgedWait>[0]>,
+): boolean {
+  if (!run.worktreeLifecycle?.needsAttention && run.status === 'waiting' && isAcknowledgedWait(run as Parameters<typeof isAcknowledgedWait>[0])) return false
   return !!run.worktreeLifecycle?.needsAttention || run.status === 'waiting' || run.status === 'review' || isAwaitingAnswer(run)
 }
 
@@ -209,6 +250,10 @@ export function deriveAttention(run: AttentionInput): Attention {
   // for a sign-in, not a reply — amber, like the "Needs sign-in" chip.
   if (run.status === 'waiting' && run.parked?.kind === 'auth') {
     return { bucket: 'waiting', tone: 'pending', pulse: false, label: 'sign-in needed' }
+  }
+  // Opened and acknowledged (#690): seen, not closed — neutral, no notification, composer intact.
+  if (isAcknowledgedWait(run)) {
+    return { bucket: 'none', tone: 'neutral', pulse: false, label: 'seen' }
   }
   if (run.status === 'waiting') {
     return {
