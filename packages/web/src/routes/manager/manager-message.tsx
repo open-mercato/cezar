@@ -10,6 +10,7 @@ import { scheduleDismiss, undoDismiss, usePendingDismissals } from '@/api/questi
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
 import { ChatAttachments } from '@/components/chat/chat-attachments'
+import { CollapsibleMessage } from '@/components/chat/collapsible-message'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
@@ -599,8 +600,10 @@ function MessageBody({
       return (
         <div data-slot="manager-user" data-message-id={message.id} className="flex flex-col items-end gap-2">
           {message.text ? (
-            <div data-slot="manager-user-bubble" className="min-w-0 max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm break-words">
-              <ChatMessageBody text={message.text} user messageId={message.id} />
+            <div data-slot="manager-user-bubble" className="min-w-0 max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm wrap-anywhere md:max-w-[75%]">
+              <CollapsibleMessage text={message.text}>
+                <ChatMessageBody text={message.text} user messageId={message.id} />
+              </CollapsibleMessage>
             </div>
           ) : null}
           {message.attachments ? (
