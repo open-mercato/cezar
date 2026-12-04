@@ -238,7 +238,6 @@ function DoneChecklistList({ checklist, scope, focused }: { checklist: ReturnTyp
       at: item.doneAt,
       ...(task ? { task } : { to: item.href ?? raisedInChat }),
       ...(pr ? { prChip: <ChecklistPrChip pr={pr} status={status} title={item.title} /> } : {}),
-      relatedTasks: tasks,
       actions: (
         <div className="flex items-center gap-1">
           {isHttpUrl(result) ? <a href={result} target="_blank" rel="noreferrer" className="text-meta text-muted-foreground underline">View result</a> : null}

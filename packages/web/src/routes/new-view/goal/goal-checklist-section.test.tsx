@@ -350,6 +350,23 @@ describe('GoalChecklistSection', () => {
     }
   })
 
+  it('lists no task fold on Done rows, as in the prototype (item-416b02)', () => {
+    const lead = task({ runId: 'lead', title: 'Lead task title', viaItem: true })
+    const child = task({ runId: 'child', title: 'Child task title', viaItem: true })
+    renderSection({
+      mode: 'done',
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'Shipped item', true, { doneAt: '2026-11-10T00:00:00.000Z', task: { projectId: 'shop', runId: 'lead' } })] },
+        itemWork: { a: { state: 'fixed', prs: [], children: [child] } },
+      }),
+      tasks: [lead, child],
+    })
+    const list = screen.getByRole('region', { name: 'Done checklist items' })
+    expect(within(list).getByText('Shipped item')).toBeTruthy()
+    expect(within(list).queryByRole('button', { name: /\d+ tasks/ })).toBeNull()
+    expect(within(list).queryByText('Child task title')).toBeNull()
+  })
+
   it('shows the batched PR status even when the checklist PR has no goal task', () => {
     const url = 'https://github.com/acme/checkout/pull/42'
     mocks.prStatus['shop#42'] = 'merged'
