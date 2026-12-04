@@ -95,7 +95,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
       orderControl && gripVisibility,
       highlighted ? 'bg-primary/10 ring-1 ring-primary/25' : expanded && 'bg-muted/50',
     )}>
-      <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg px-2 py-1.5 hover:bg-muted/50">
+      <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg py-1.5 pr-2 hover:bg-muted/50">
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
           <span data-slot="checklist-item-status" className="relative z-10 flex size-(--checklist-status-size) shrink-0 items-center justify-center">
             {orderControl}
@@ -141,7 +141,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
         {chips?.(detailId)}
       </div>
       {expanded ? (
-        <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-[calc(--spacing(2)+var(--checklist-title-indent))] flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
+        <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-(--checklist-title-indent) flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
           {detail}
           {item.routine?.resultUrl ? (
             <a href={item.routine.resultUrl} target="_blank" rel="noreferrer" className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">View result</a>
