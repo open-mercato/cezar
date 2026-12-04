@@ -18,6 +18,7 @@ import {
   type GoalHandedFrom,
   type GoalHandoff,
   type GoalRoutineRef,
+  type GoalRoutineItem,
   type GoalTaskRef,
   type LinkGoalRoutineInput,
   type LinkGoalTaskInput,
@@ -292,6 +293,35 @@ export class GoalsStore {
       entry.id === goalId ? withRoutineChecklistIds(entry, aliases) : entry));
   }
 
+  migrateRoutineChecklist(goal: Goal, legacy: readonly GoalRoutineItem[], at: string): Goal {
+    if (goal.routineChecklistHistory) return goal;
+    const { managerId, id } = goal;
+    const archived = new Map(legacy.map((item) => [item.id, item]));
+    return this.mutate(managerId, (goals) => goals.map((entry) => {
+      if (entry.id !== id || entry.routineChecklistHistory ||
+        !isDeepStrictEqual(entry.taskRefs, goal.taskRefs) || !isDeepStrictEqual(entry.routineRefs, goal.routineRefs)) return entry;
+      const checklist = entry.checklist;
+      const mine = checklist?.mine?.map((item) => {
+        const row = archived.get(item.id);
+        if (!row?.task || !item.task || row.task.runId !== item.task.runId || row.task.projectId !== item.task.projectId) return item;
+        // A person can give a linked row its own identity, origin or completion. Keep that item as entered.
+        archived.delete(item.id);
+        if (item.addedBy || item.fromMessageId || item.doneBy === 'user' || item.doneBy === 'manager' || item.reopened || item.done) return item;
+        return { ...item, done: true, doneAt: item.doneAt ?? row.doneAt ?? at };
+      });
+      return {
+        ...entry,
+        ...(mine ? { checklist: { ...checklist, mine } } : {}),
+        routineChecklistHistory: {
+          version: 1,
+          items: [...archived.values()].map((item) => ({
+            ...item, doneAt: entry.checklist?.tickedAt?.[item.id] ?? item.doneAt ?? at,
+          })),
+        },
+      };
+    })).find((entry) => entry.id === id) ?? goal;
+  }
+
   observeChecklistTicks(managerId: string, goal: Goal, visible: Goal, runs: GoalRunsByProject, at: string): void {
     if (visible.checklist?.mine?.length) {
       this.recordTickHistory(managerId, goal, observedTickChecks(goal, visible, runs, at));
@@ -340,6 +370,7 @@ export class GoalsStore {
         ...(input.settings ? { settings: input.settings } : {}),
         taskRefs: [],
         routineRefs: [],
+        routineChecklistHistory: { version: 1, items: [] },
         createdAt: at,
         updatedAt: at,
       };

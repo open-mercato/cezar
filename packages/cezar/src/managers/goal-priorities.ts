@@ -73,7 +73,7 @@ function checklistRows(
     rows.push({ id, title: gap.title, done: ticked[id] ?? done, kind: 'gap', ...(gap.taskRef ? { task: { projectId: gap.taskRef.projectId, runId: gap.taskRef.runId } } : {}) });
   }
   const routineRows: GoalChecklistPriorityItem[] = routineItems.map((item) => ({
-    id: item.id, title: item.title, done: item.state === 'done', task: item.task,
+    id: item.id, title: item.title, done: item.state === 'done' || ticked[item.id] === true, ...(item.task ? { task: item.task } : {}),
   }));
   const allRows: GoalChecklistPriorityItem[] = [...rows, ...mine, ...routineRows];
   return allRows.filter((row) => !dismissed[row.id]).map((row) => {

@@ -56,7 +56,7 @@ export function projectGoalAttention(
     routine?.tasks.map(({ projectId, runId }) => [`${projectId}/${runId}`, null]),
   );
   for (const item of routine?.items ?? []) {
-    if (item.state === 'awaiting-you' && item.decision?.kind === 'task-question') {
+    if (item.task && item.state === 'awaiting-you' && item.decision?.kind === 'task-question') {
       routineQuestions.set(`${item.task.projectId}/${item.task.runId}`, item.decision.requestId);
     }
   }

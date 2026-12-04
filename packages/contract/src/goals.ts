@@ -194,6 +194,31 @@ export const goalHandedFromSchema = z.object({
 });
 export type GoalHandedFrom = z.infer<typeof goalHandedFromSchema>;
 
+export const goalRoutineItemSchema = z.object({
+  id: goalChecklistRowIdSchema,
+  title: z.string(),
+  task: goalChecklistItemTaskSchema.optional(),
+  routineId: z.string().optional(),
+  /** Goal chat evidence for jobs that did their work without creating a task. */
+  messageId: z.string().optional(),
+  evidence: z.string().optional(),
+  state: z.enum(['open', 'queued', 'working', 'awaiting-you', 'unconfirmed', 'done', 'failed']),
+  subject: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('pr'), number: z.number().int().positive(), url: z.url({ protocol: /^https?$/ }).optional() }),
+    z.object({ kind: z.literal('issue'), label: z.string(), url: z.url({ protocol: /^https?$/ }).optional() }),
+  ]).optional(),
+  prOutcome: z.enum(['merged', 'closed', 'folded', 'review-pending', 'changes-requested', 'approved', 'ci-failing', 'ci-pending', 'draft', 'open', 'checking']).optional(),
+  supersededBy: z.object({ number: z.number().int().positive(), url: z.url({ protocol: /^https$/ }) }).optional(),
+  decision: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('goal-message'), messageId: z.string() }),
+    z.object({ kind: z.literal('task-question'), requestId: z.string() }),
+    z.object({ kind: z.literal('task-reply') }),
+  ]).optional(),
+  resultUrl: z.url({ protocol: /^https?$/ }).optional(),
+  doneAt: z.string().optional(),
+});
+export type GoalRoutineItem = z.infer<typeof goalRoutineItemSchema>;
+
 export const goalSchema = z.object({
   id: goalIdSchema,
   managerId: managerIdParam,
@@ -211,6 +236,8 @@ export const goalSchema = z.object({
   checklist: goalChecklistSchema.optional(),
   /** Ranks checklist row ids independently of the rows and their completion state. */
   checklistOrder: goalChecklistOrderSchema.optional().catch(undefined),
+  /** One-time archive of generated checklist rows from before routine follow-up was explicit. */
+  routineChecklistHistory: z.object({ version: z.literal(1), items: z.array(goalRoutineItemSchema) }).optional().catch(undefined),
   taskRefs: z.array(goalTaskRefSchema).max(2000),
   routineRefs: z.array(goalRoutineRefSchema).max(500),
   /** Fixes this goal handed to another workspace; shown as handed off until their task finishes. */
@@ -253,29 +280,8 @@ export const goalItemWorkSchema = z.object({
 });
 export type GoalItemWork = z.infer<typeof goalItemWorkSchema>;
 
-export const goalRoutineItemSchema = z.object({
-  id: goalChecklistRowIdSchema,
-  title: z.string(),
-  task: goalChecklistItemTaskSchema,
-  state: z.enum(['open', 'queued', 'working', 'awaiting-you', 'unconfirmed', 'done', 'failed']),
-  subject: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('pr'), number: z.number().int().positive(), url: z.url({ protocol: /^https?$/ }).optional() }),
-    z.object({ kind: z.literal('issue'), label: z.string(), url: z.url({ protocol: /^https?$/ }).optional() }),
-  ]).optional(),
-  prOutcome: z.enum(['merged', 'closed', 'folded', 'review-pending', 'changes-requested', 'approved', 'ci-failing', 'ci-pending', 'draft', 'open', 'checking']).optional(),
-  supersededBy: z.object({ number: z.number().int().positive(), url: z.url({ protocol: /^https$/ }) }).optional(),
-  decision: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('goal-message'), messageId: z.string() }),
-    z.object({ kind: z.literal('task-question'), requestId: z.string() }),
-    z.object({ kind: z.literal('task-reply') }),
-  ]).optional(),
-  resultUrl: z.url({ protocol: /^https?$/ }).optional(),
-  doneAt: z.string().optional(),
-});
-export type GoalRoutineItem = z.infer<typeof goalRoutineItemSchema>;
-
 /** A goal plus derived counts and effective settings for lists and headers. */
-export const goalSummarySchema = goalSchema.extend({
+export const goalSummarySchema = goalSchema.omit({ routineChecklistHistory: true }).extend({
   checklistRemovals: z.array(goalItemRemovalSchema).optional(),
   taskCount: z.number().int().min(0),
   activeTaskCount: z.number().int().min(0),

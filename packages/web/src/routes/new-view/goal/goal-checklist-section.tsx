@@ -170,6 +170,7 @@ function ItemStatusDetail({ item, scope, tasks, prs, primary, statusOfPr }: {
           <span data-slot="whats-left-item-status-text">{status}</span>
         </div>
       ) : null}
+      {item.routine?.evidence ? <p className="text-label text-muted-foreground">{item.routine.evidence}</p> : null}
       {projectId ? (
         <Link
           to={scopeTo(projectId, '/tasks')}
