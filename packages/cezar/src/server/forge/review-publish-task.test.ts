@@ -397,6 +397,35 @@ describe('user-approved review posting action', () => {
     expect(matchesReviewPublishState([live, undefined], task.run, target, head, 'original')).toBe(false);
   });
 
+  it('resolves an unpinned task to the live head and posts a bodyless approval', async () => {
+    const { task, authorized, request, posting, posts } = fixture();
+    const unpinned = { ...task, run: { ...task.run, graphState: undefined, referencedPullRequestUrl: prUrl, prNumber: 42 } };
+    request.mockImplementation(async (_host, method, path) => {
+      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
+      if (method === 'POST' && path === `${endpoint}/reviews`) return JSON.stringify({ id: 88 });
+      if (method === 'GET' && path === `${endpoint}/reviews/88`) return JSON.stringify({
+        id: 88, state: 'APPROVED', commit_id: head, body: null, submitted_at: startedAt, html_url: reviewUrl,
+      });
+      if (method === 'GET' && path === `${endpoint}/reviews/88/comments?per_page=100`) return '[]';
+      throw new Error(`Unexpected forge request ${method} ${path}`);
+    });
+    await expect(resolveReviewPublishTarget(unpinned, 42, prUrl)).resolves.toEqual({ target: githubReviewPrRef(prUrl) });
+    await expect(posting.bindTask(unpinned, { number: 42, url: prUrl })).resolves.toEqual({
+      prUrl, headSha: head, liveHead: true, projectId: undefined,
+    });
+    const standalone = {
+      ...approval,
+      receipt: {
+        ...approval.receipt, action: 'approve', projectId: 'review-project', commentCount: 0, report: undefined,
+        liveHead: true as const,
+      },
+      answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip',
+    } satisfies ApprovedReview;
+    await expect(posting.run({ ...unpinned, projectId: 'review-project' }, standalone, authorized))
+      .resolves.toEqual({ reviewUrl, submittedAt: startedAt });
+    expect(posts()).toEqual([['github.com', 'POST', `${endpoint}/reviews`, { commit_id: head, event: 'APPROVE' }]]);
+  });
+
   it('refuses another repository, reviewed head or thread ID before any write', async () => {
     const { task, authorized, posting, posts } = fixture();
     await expect(resolveReviewPublishTarget(task, 42, prUrl.replace('review-fixture', 'different-fixture'))).resolves.toHaveProperty('error');
@@ -449,6 +478,40 @@ describe('moved and closed pull requests', () => {
     }
     await posting.run(task, movedApproval, authorized);
     expect(posts()).toHaveLength(1);
+  });
+
+  it('preflights live-head inline comments against the current diff and refuses a moved head', async () => {
+    const { task, authorized, request, posting, posts } = fixture();
+    const unpinned = { ...task, run: { ...task.run, graphState: undefined, referencedPullRequestUrl: prUrl, prNumber: 42 } };
+    const live = {
+      ...approval,
+      receipt: { ...approval.receipt, liveHead: true as const, report: undefined, projectId: 'review-project' },
+      answer: approval.answer.replace(`\nResolve review threads: ${JSON.stringify({ report, prUrl, headSha: head, ids: [threadId] })}`, ''),
+    };
+    request.mockImplementation(async (_host, method, path) => {
+      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
+      if (method === 'GET' && path.startsWith(`${endpoint}/files`)) {
+        return JSON.stringify([{ filename: 'sample.ts', patch: '@@ -7,3 +7,3 @@\n unchanged\n-old\n+Exact edited body.' }]);
+      }
+      throw new Error(`Unexpected forge request ${method} ${path}`);
+    });
+    await expect(posting.run({ ...unpinned, projectId: 'review-project' }, live, authorized))
+      .resolves.toMatchObject({ error: expect.stringContaining('sample.ts:9'), failure: 'refused' });
+    expect(posts()).toHaveLength(0);
+    let views = 0;
+    request.mockImplementation(async (_host, method, path) => {
+      if (method === 'GET' && path === endpoint) {
+        views += 1;
+        return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: views > 1 ? newHead : head } });
+      }
+      if (method === 'GET' && path.startsWith(`${endpoint}/files`)) {
+        return JSON.stringify([{ filename: 'sample.ts', patch: '@@ -9,1 +9,1 @@\n-old\n+Exact edited body.' }]);
+      }
+      throw new Error(`Unexpected forge request ${method} ${path}`);
+    });
+    await expect(posting.run({ ...unpinned, projectId: 'review-project' }, live, authorized))
+      .resolves.toMatchObject({ failure: 'moved', error: expect.stringContaining('changed while preparing the reviewed diff') });
+    expect(posts()).toHaveLength(0);
   });
 
   it('surfaces an inline refusal without moving selected comments into the body', async () => {

@@ -31,6 +31,8 @@ import type {
   startNowResponseSchema,
   switchRunAgentInputSchema,
   switchRunAgentResponseSchema,
+  goalReviewReceiptInputSchema,
+  taskReviewReceiptResponseSchema,
 } from '@open-mercato/cezar-contract';
 import type { AppType } from './app-type.ts';
 
@@ -136,6 +138,8 @@ describe('src/contract/runs.ts matches the runs routes exactly', () => {
     Assert<Exact<z.infer<typeof adoptPrResponseSchema>, AdoptPr200>>,
     // the queued prompt stack (#472)
     Assert<Exact<z.infer<typeof messageResponseSchema>, Message200>>,
+    Assert<Exact<z.infer<typeof taskReviewReceiptResponseSchema>, InferResponseType<Run['review-receipts'][':requestId']['$post'], 200>>>,
+    Assert<Exact<z.input<typeof goalReviewReceiptInputSchema>, InferRequestType<Run['review-receipts'][':requestId']['$post']>['json']>>,
     Assert<Exact<z.infer<typeof editQueuedMessageResponseSchema>, QueuedPatch200>>,
     Assert<Exact<z.infer<typeof removeQueuedMessageResponseSchema>, QueuedDelete200>>,
     // artifacts + local handoff

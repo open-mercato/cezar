@@ -11,15 +11,14 @@ import { Button } from '@/components/ui/button'
 const ACTION = { approve: 'Approve', comment: 'Comment', 'request-changes': 'Request changes' }
 const POSTED = { approve: 'Approved', comment: 'Commented', 'request-changes': 'Requested changes' }
 
-export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNext, onEdit, showNext }: {
+export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNext, onEdit, showNext, taskOperation }: {
   id: string
-  managerId: string
-  goalId?: string | undefined
   receipt: ReviewPublishReceipt
   showNext?: boolean
   onNext?: () => void
   onEdit?: (() => void) | undefined
-}) {
+} & ({ managerId: string; goalId?: string | undefined; taskOperation?: never }
+  | { managerId?: never; goalId?: never; taskOperation: (input: GoalReviewReceiptInput) => Promise<void> })) {
   const client = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -29,19 +28,21 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
     if (goalId || !attempt) return
     let cancelled = false
     const poll = async () => {
-      await updateManagerReviewReceipt(client, managerId, id, { operation: 'check', attemptId: attempt }).catch(() => undefined)
+      const input = { operation: 'check', attemptId: attempt } as const
+      await (taskOperation ? taskOperation(input) : updateManagerReviewReceipt(client, managerId!, id, input)).catch(() => undefined)
       if (!cancelled) timer = window.setTimeout(poll, 3_000)
     }
     let timer = window.setTimeout(poll, 3_000)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [attempt, client, goalId, id, managerId])
+  }, [attempt, client, goalId, id, managerId, taskOperation])
   const operation = async (input: GoalReviewReceiptInput) => {
     if (busy) return
     setBusy(true)
     setError(undefined)
     try {
-      if (goalId) await updateGoalReviewReceipt(client, managerId, goalId, id, input)
-      else await updateManagerReviewReceipt(client, managerId, id, input)
+      if (taskOperation) await taskOperation(input)
+      else if (goalId) await updateGoalReviewReceipt(client, managerId!, goalId, id, input)
+      else await updateManagerReviewReceipt(client, managerId!, id, input)
       if (input.operation === 'next') onNext?.()
     } catch (failure) {
       setError(reviewReceiptError(failure))
@@ -94,7 +95,7 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
       ) : null}
       {receipt.status === 'failed' ? (
         <>
-          {receipt.redoHeadSha ? <Button size="sm" type="button" disabled={busy}
+          {receipt.redoHeadSha && !taskOperation ? <Button size="sm" type="button" disabled={busy}
             onClick={() => void operation({ operation: 'redo', attemptId: receipt.attemptId })}>Redo review on the new head</Button> : null}
           {receipt.canPostComment ? <Button size="sm" variant="outline" type="button" disabled={busy}
             onClick={() => void operation({ operation: 'post-comment', attemptId: receipt.attemptId })}>Post anyway as a comment</Button> : null}

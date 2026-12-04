@@ -99,6 +99,8 @@ const reviewPublishBase = {
   /** A reviewer found by the server, independent of the card's task-question link. */
   reviewer: z.string().max(300).optional(),
   headSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
+  /** Bound to the live head at approval because the saved draft had no reviewed commit. */
+  liveHead: z.literal(true).optional(),
   /** One identifier per delivery attempt. Stale Retry clicks and late results use this same fence. */
   attemptId: z.uuid(),
   startedAt: z.string(),
@@ -205,7 +207,7 @@ export const questionPreviewSchema = z.object({
   recoveredItems: z.literal(true).optional(),
   /** The pull request the content goes to; the card links its diff. */
   prUrl: previewUrlSchema.optional(),
-  /** Reviewed commit shown with this draft and required for a publish approval. */
+  /** Reviewed commit shown with this draft, when the source recorded one. */
   reviewHeadSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
   /** `<projectId>/<runId>` of the task whose report backs the content; the card links it. */
   report: z.string().min(3).max(300).regex(/^[^/\s]+\/[^/\s]+$/).optional(),
@@ -213,7 +215,7 @@ export const questionPreviewSchema = z.object({
 });
 export type QuestionPreview = z.infer<typeof questionPreviewSchema>;
 
-export const REVIEW_CHAT_REQUIRED = 'Publish this review from its card in goal or manager chat. Ask the workspace manager to show this task’s review drafts if the card is missing.';
+export const REVIEW_CHAT_REQUIRED = 'Use the review card’s post or discard controls.';
 
 export function isReviewPreview(preview: QuestionPreview | undefined): boolean {
   return preview?.kind === 'review' || (preview?.kind === undefined && preview?.recommendation?.state !== undefined);
@@ -348,6 +350,13 @@ export type AnswerQuestionInput = z.infer<typeof answerQuestionInputSchema>;
 export const questionMutationResponseSchema = z.object({ ok: z.literal(true), item: questionItemSchema });
 export type QuestionMutationResponse = z.infer<typeof questionMutationResponseSchema>;
 
+export const taskReviewPublicationSchema = z.object({
+  answer: z.string().max(100_000),
+  preview: questionPreviewSchema.optional(),
+  receipt: reviewPublishReceiptSchema,
+});
+export type TaskReviewPublication = z.infer<typeof taskReviewPublicationSchema>;
+
 /** The run record's own copy of a task's question (`RunRecord.asks`). Bodies are bounded like the card. */
 export const taskAskRecordSchema = z.object({
   requestId: z.string(),
@@ -357,6 +366,7 @@ export const taskAskRecordSchema = z.object({
   questions: z.array(questionQuestionSchema).max(20),
   /** Dropped once the card closes: runs.json keeps no drafts nobody can act on. */
   preview: questionPreviewSchema.optional(),
+  reviewPublication: taskReviewPublicationSchema.optional().catch(undefined),
   closed: questionClosedSchema.optional(),
   stale: questionStaleSchema.optional(),
 });

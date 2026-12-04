@@ -3,7 +3,7 @@ import { CheckIcon, ChevronRightIcon, MessageCircleQuestionIcon, PauseIcon, Squa
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { ApiError, putWorkspaceUiState } from '@/api/client'
+import { ApiError, putWorkspaceUiState, updateTaskReviewReceipt } from '@/api/client'
 import { managerKeys, refreshManagerChat, useManagers } from '@/api/managers'
 import { useHealth, useProjects, workspaceQueryKeys } from '@/api/queries'
 import {
@@ -43,9 +43,12 @@ import { useActivityConfirm } from '@/routes/manager/manager-activity'
 import { ManagerAskText, ManagerProjectsContext, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { taskPath } from '@/routes/manager/manager-session-card'
 import { AskForm } from '@/routes/task-thread/ask-card'
+import { updateManagerReviewReceipt } from '@/api/managers'
+import { reviewReceiptError } from '@/api/review-receipts'
 
 import { DismissingNote, QuestionDetails, StaleNote } from './question-states'
 import {
+  isReviewPreview,
   parseQuestionKey,
   questionSummary,
   QUESTIONS_OLDER_DEFAULT_DAYS,
@@ -54,6 +57,7 @@ import {
   type ManagerListResponse,
   type ManagerSummary,
   type QuestionClosed,
+  type QuestionPreview,
   REVIEW_CHAT_REQUIRED,
   type QuestionItem,
   type QuestionSource,
@@ -569,7 +573,24 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
   const linked = item.linked
   const linkedManager = linked?.source.kind === 'manager' ? linked.source : undefined
   const reviewChat = item.source.kind === 'manager' ? item : linkedManager && linked ? linked : undefined
-  const reviewRefusal = reviewChat ? (
+  const reviewSubmit = isReviewPreview(item.preview) && (key?.kind === 'task' || key?.kind === 'manager')
+    ? async (text: string, preview: QuestionPreview) => {
+      try {
+        if (key.kind === 'task') {
+          await updateTaskReviewReceipt(key.runId, key.requestId, { operation: 'submit', answer: text, preview }, key.projectId)
+        } else {
+          await updateManagerReviewReceipt(queryClient, key.managerId, key.messageId, {
+            operation: 'submit', answer: text, preview,
+          })
+        }
+        void queryClient.invalidateQueries({ queryKey: questionKeys.all })
+        return undefined
+      } catch (failure) {
+        return reviewReceiptError(failure)
+      }
+    }
+    : undefined
+  const reviewRefusal = reviewSubmit ? undefined : reviewChat ? (
     <>Publish this review from its card in <Link to={questionContextHref(reviewChat)} className="underline underline-offset-2">manager chat</Link>.</>
   ) : REVIEW_CHAT_REQUIRED
 
@@ -634,7 +655,7 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
       <div>
         <QuestionText item={item} managerById={managerById} ask={card}>
           {state.kind === 'open' ? (
-            <AskForm ask={card} ownerId="questions" delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }} asker="Your decision" composerBelow={false} framed={false} reviewPublishRefusal={reviewRefusal} />
+            <AskForm ask={card} ownerId="questions" delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }} asker="Your decision" composerBelow={false} framed={false} reviewSubmit={reviewSubmit} reviewPublishRefusal={reviewRefusal} />
           ) : (
             <LockedQuestion item={item}>
               {state.kind === 'dismissing' ? (

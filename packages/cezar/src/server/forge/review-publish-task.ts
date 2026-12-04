@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { access, link, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import {
   githubReviewPrRef, hasReviewDraftBody, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, reviewPublishChoice, reviewPublishThreadsSchema, reviewRunPrPin,
@@ -11,10 +12,12 @@ import { ghEnv } from '../../core/gh-env.ts';
 import { execFile } from '../../core/process-launch.ts';
 import { reviewPublishDir } from '../../runs/store.ts';
 import { isGithubHost } from '../../github-hosts.ts';
+import { parseRemote } from '../../git-remotes.ts';
 import { isReviewRun } from '../../managers/existing-work.ts';
 import { parsePrUrls, prRemoteMatch } from '../../workflows/pr-checkout.ts';
-import type { ApprovedReview, ReviewPostingOutcome } from '../../managers/review-publish-receipts.ts';
+import type { ApprovedReview, ReviewBinding, ReviewPostingOutcome, ReviewTargetHint } from '../../managers/review-publish-receipts.ts';
 import { fetchGithubReviewThreads, reviewThreadTarget } from './github-review-threads.ts';
+import { fetchPrFilePages } from './github.ts';
 import { readPublishedReview } from './review-publish-result.ts';
 
 type ForgeRequest = (host: string, method: 'GET' | 'POST', endpoint: string, body?: object) => Promise<string>;
@@ -281,11 +284,12 @@ async function readJournal(path: string) {
   }
 }
 
-function recordedReviewUrls(run: RunRecord, number: number) {
-  const recordedUrl = run.referencedPullRequestUrl ?? run.pullRequestUrl;
+function recordedReviewUrls(run: RunRecord, number?: number) {
+  const checkoutUrl = run.workflow === 'review-pr' ? run.graphState?.outputs?.checkout?.reviewedPrUrl : undefined;
+  const recordedUrl = (typeof checkoutUrl === 'string' ? checkoutUrl : undefined) ?? run.referencedPullRequestUrl ?? run.pullRequestUrl;
   return recordedUrl ? [recordedUrl] : [
-    ...(run.prRefs ?? []).flatMap((ref) => ref.number === number && ref.url ? [ref.url] : []),
-    ...parsePrUrls(run.task).filter((ref) => ref.number === number).map((ref) => ref.url),
+    ...(run.prRefs ?? []).flatMap((ref) => (number === undefined || ref.number === number) && ref.url ? [ref.url] : []),
+    ...parsePrUrls(run.task).filter((ref) => number === undefined || ref.number === number).map((ref) => ref.url),
   ];
 }
 
@@ -299,11 +303,17 @@ function matchesReviewPublishPin(run: RunRecord, target: Target, headSha: string
 
 /** Both the resident and durable views must still agree with the accepted approval. */
 export function matchesReviewPublishState(
-  views: readonly (RunRecord | undefined)[], task: RunRecord, target: Target, headSha: string, requestId?: string,
+  views: readonly (RunRecord | undefined)[], task: RunRecord, target: Target, headSha: string, requestId?: string, legacy = false,
 ): boolean {
+  const identity = (run: RunRecord) => JSON.stringify([run.prNumber, reviewRunPrPin(run), recordedReviewUrls(run, target.number)]);
+  const ask = (run: RunRecord) => {
+    const row = run.asks?.find((row) => row.requestId === requestId && !row.closed);
+    return row && JSON.parse(JSON.stringify(row));
+  };
+  const expected = ask(task);
   return views.length > 0 && views.every((run) => run?.id === task.id && run.createdAt === task.createdAt
-    && matchesReviewPublishPin(run, target, headSha)
-    && (requestId === undefined || run.asks?.some((ask) => ask.requestId === requestId && !ask.closed) === true));
+    && (legacy ? !run.archived && identity(run) === identity(task) : matchesReviewPublishPin(run, target, headSha))
+    && (requestId === undefined || (ask(run) !== undefined && (!expected || isDeepStrictEqual(ask(run), expected)))));
 }
 
 export function matchingReviewers(runs: readonly RunRecord[], target: Target, headSha: string) {
@@ -318,16 +328,51 @@ export async function hasReviewPublishRemote(root: string, target: Target): Prom
   return !!remote && !remote.viaAlias;
 }
 
-export async function resolveReviewPublishTarget(task: ReviewTask, number: number, requestedUrl?: string): Promise<
-  { target: Target; headSha: string } | { error: string }
-> {
-  const pin = reviewRunPrPin(task.run);
-  if (!pin || !/^[a-f0-9]{40}$/i.test(pin.headSha) || pin.number !== number) {
-    return { error: 'The review task has no matching reviewed commit. Refresh the review drafts.' };
+/** A numeric card identifies a repository only when all configured GitHub remotes agree. */
+export async function reviewRemoteTargets(root: string, number: number): Promise<Target[]> {
+  const urls = await new Promise<string[]>((resolve) => {
+    execFile('git', ['config', '--get-regexp', '^remote\\..*\\.url$'], { cwd: root, timeout: 5000 }, (error, stdout) => {
+      resolve(error ? [] : stdout.trim().split('\n').map((line) => line.replace(/^\S+\s+/, '')));
+    });
+  });
+  const targets = new Map<string, Target>();
+  for (const url of urls) {
+    const remote = parseRemote(url);
+    if (!remote || !isGithubHost(remote.host)) continue;
+    const target = githubReviewPrRef(`https://${remote.host}/${remote.owner}/${remote.repo}/pull/${number}`);
+    if (target) targets.set(target.url.toLowerCase(), target);
   }
-  const exact = await reviewThreadTarget(task.root, task.run, requestedUrl ?? recordedReviewUrls(task.run, number)[0]);
+  return [...targets.values()];
+}
+
+export async function resolveReviewPublishTarget(task: ReviewTask, number?: number, requestedUrl?: string): Promise<
+  { target: Target; headSha?: string } | { error: string }
+> {
+  const { run } = task;
+  if (run.archived) return { error: 'The review task is archived.' };
+  const pin = reviewRunPrPin(run);
+  const knownNumber = pin?.number ?? run.prNumber;
+  const known = recordedReviewUrls(run, knownNumber ?? number).map(githubReviewPrRef);
+  const requested = githubReviewPrRef(requestedUrl);
+  let target = requested ?? known[0];
+  if ((requestedUrl && !requested) || known.some((ref) => !ref || ref.url.toLowerCase() !== target?.url.toLowerCase())
+    || (number !== undefined && knownNumber !== undefined && number !== knownNumber)) {
+    return { error: 'The review card and task identify different or ambiguous pull requests.' };
+  }
+  if (!target && (knownNumber ?? number)) {
+    const candidates = await reviewRemoteTargets(task.root, (knownNumber ?? number)!);
+    if (candidates.length > 1) return { error: 'The review task’s pull request number matches more than one GitHub repository.' };
+    target = candidates[0];
+  }
+  if (!target) return { error: 'The review task does not identify a GitHub pull request.' };
+  if (target.number !== (knownNumber ?? target.number) || target.number !== (number ?? target.number)) {
+    return { error: 'The review card and task identify different pull requests.' };
+  }
+  if (!pin) return await hasReviewPublishRemote(task.root, target)
+    ? { target } : { error: 'The review’s GitHub repository does not match a remote in this project.' };
+  const exact = await reviewThreadTarget(task.root, run, target.url);
   if (!exact.available) return { error: exact.reason };
-  if (!matchesReviewPublishPin(task.run, exact.target, pin.headSha)) {
+  if (!sha.safeParse(pin.headSha).success || !matchesReviewPublishPin(run, exact.target, pin.headSha)) {
     return { error: 'The review task is pinned to a different or ambiguous pull request.' };
   }
   return { target: exact.target, headSha: pin.headSha };
@@ -353,6 +398,17 @@ export function createReviewPublishTask(
       throw new ReviewPreflightRefusal('GitHub did not verify the exact pull request.');
     }
     return live.data;
+  }
+
+  const reviewFile = z.object({ filename: z.string(), patch: z.string().optional() });
+  async function checkLocations(target: Target, comments: Draft['comments']) {
+    const files = z.array(reviewFile).parse(await fetchPrFilePages((page) => retry(() => request(target.host, 'GET',
+      `${pullEndpoint(target)}/files?per_page=100&page=${page}`), true)));
+    const patches = new Map(files.map(({ filename, patch }) => [filename, patch]));
+    const missing = comments.find(({ path, line, side }) => !hasPatchLine(patches.get(path), line, side));
+    if (missing) throw new ReviewPreflightRefusal(
+      `GitHub could not verify the selected comment at ${missing.path}:${missing.line} (${missing.side}) in the current diff. Deselect it or refresh the drafts.`, 'refused',
+    );
   }
 
   async function verify(receipt: Receipt, journal: Journal) {
@@ -424,7 +480,25 @@ export function createReviewPublishTask(
     return { ...verified, ...(journal.threads ? { threads: journal.threads } : {}) };
   }
 
+  async function bindLiveHead(target: Target): Promise<{ headSha: string; liveHead: true } | { error: string }> {
+    if (publishingDisabled()) return { error: 'Review publishing is unavailable in dry-run mode.' };
+    try {
+      const live = await livePullRequest(target);
+      return { headSha: live.head.sha, liveHead: true };
+    } catch (error) {
+      return { error: forgeReason(error) };
+    }
+  }
+
   return {
+    bindLiveHead,
+    async bindTask(task: ReviewTask, hint: ReviewTargetHint): Promise<ReviewBinding | { error: string }> {
+      const resolved = await resolveReviewPublishTarget(task, hint.number, hint.url);
+      if ('error' in resolved) return resolved;
+      const pinned = resolved.headSha ?? hint.headSha;
+      const binding = pinned ? { headSha: pinned } : await bindLiveHead(resolved.target);
+      return 'error' in binding ? binding : { ...binding, prUrl: resolved.target.url, projectId: task.projectId };
+    },
     reconcile,
     async redo(
       task: ReviewTask, receipt: Failed, prepareWrite: PrepareReviewWrite,
@@ -435,7 +509,7 @@ export function createReviewPublishTask(
       const resolved = await resolveReviewPublishTarget(task, receipt.prNumber, receipt.prUrl);
       if ('error' in resolved) return resolved;
       const { target, headSha } = resolved;
-      if (receipt.headSha?.toLowerCase() !== headSha.toLowerCase()) return { error: 'The review task changed. Open the latest card.' };
+      if (!headSha || receipt.headSha?.toLowerCase() !== headSha.toLowerCase()) return { error: 'The reviewed commit changed.' };
       const path = journalPath(task, receipt)!;
       const directory = journalDirectory(task, receipt)!;
       const journal: Journal = { attemptId: receipt.attemptId, kind: 'redo' };
@@ -474,13 +548,15 @@ export function createReviewPublishTask(
       const target = githubReviewPrRef(receipt.prUrl);
       const headSha = receipt.headSha;
       if (!target || target.number !== receipt.prNumber || !headSha || !sha.safeParse(headSha).success) {
-        return fail('This card has no verified pull request and commit. Open the latest card.');
+        return fail('The review’s GitHub pull request or commit could not be verified.');
       }
       const { run } = project;
       if (run) {
         const resolved = await resolveReviewPublishTarget({ ...project, run }, receipt.prNumber, target.url);
         if ('error' in resolved) return fail(resolved.error);
-        if (resolved.headSha.toLowerCase() !== headSha.toLowerCase()) return fail('The reviewed commit changed. Open the latest card.');
+        if (resolved.headSha && resolved.headSha.toLowerCase() !== headSha.toLowerCase()) {
+          return fail('The reviewed commit changed.');
+        }
       } else if (!receipt.projectId || !await hasReviewPublishRemote(project.root, target)) {
         return fail('This pull request does not match the project’s GitHub repository.');
       }
@@ -536,7 +612,8 @@ export function createReviewPublishTask(
           if (state === 'merged') throw new ReviewPreflightRefusal('The pull request was merged.', 'merged');
           if (state === 'closed' && !asComment) throw new ReviewPreflightRefusal('The pull request is closed.', 'closed');
           if (state !== 'closed' && asComment) throw new ReviewPreflightRefusal('The pull request reopened. Approve a review for the open pull request.', 'refused');
-          if (approved.requireCurrentHead && moved(pr)) throw new ReviewPreflightRefusal('The pull request changed while your computer was offline. Open the latest review card.', 'moved');
+          if (approved.requireCurrentHead && moved(pr)) throw new ReviewPreflightRefusal('The pull request changed while your computer was offline.', 'moved');
+          if (receipt.liveHead && moved(pr)) throw new ReviewPreflightRefusal('The pull request head changed after approval. Check the current diff before posting again.', 'moved');
           if (sameHead && moved(pr)) throw new ReviewPreflightRefusal('The head changed before the selected thread could be resolved.', 'moved');
           return { write: await build(pr), stillApproved };
         } catch (error) {
@@ -578,7 +655,9 @@ export function createReviewPublishTask(
               else delete journal.content;
               await save();
             }
-            if (moved(pr) || selection) {
+            const checkLegacyLocations = receipt.liveHead && payload.comments.length > 0;
+            if (checkLegacyLocations) await checkLocations(target, payload.comments);
+            if (moved(pr) || selection || checkLegacyLocations) {
               live = await livePullRequest(target);
               const state = prState(live);
               if (state === 'closed') throw new ReviewPreflightRefusal('The pull request is closed.', 'closed');
@@ -690,6 +769,23 @@ export function createReviewPublishTask(
       return { ...verified, ...(journal.threads ? { threads: journal.threads } : {}) };
     },
   };
+}
+
+function hasPatchLine(patch: string | undefined, line: number, side: 'LEFT' | 'RIGHT') {
+  let left = 0;
+  let right = 0;
+  for (const row of patch?.split('\n') ?? []) {
+    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(row);
+    if (header) {
+      left = Number(header[1]);
+      right = Number(header[2]);
+    } else {
+      const marker = row[0];
+      if ((marker === ' ' || marker === '-') && left++ === line && side === 'LEFT') return true;
+      if ((marker === ' ' || marker === '+') && right++ === line && side === 'RIGHT') return true;
+    }
+  }
+  return false;
 }
 
 function threadsMatch(result: GithubReviewThreads, prUrl: string, head: string): result is Extract<GithubReviewThreads, { available: true }> {

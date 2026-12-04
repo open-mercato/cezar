@@ -123,6 +123,12 @@ fn review_receipt_path(path: &str) -> bool {
         ["", "api", "v1", "workspace", "managers", manager, "actions", action, "decision"] => {
             safe_id(manager) && safe_id(action)
         }
+        ["", "api", "v1", "p", project, "runs", run, "review-receipts", request] => {
+            safe_id(project) && safe_id(run) && safe_id(request)
+        }
+        ["", "api", "v1", "runs", run, "review-receipts", request] => {
+            safe_id(run) && safe_id(request)
+        }
         ["", "api", "v1", "p", project, "github", "prs", pr, "merge"] => {
             safe_id(project) && number(pr)
         }
@@ -251,6 +257,12 @@ mod tests {
         assert!(review_receipt_path(
             "/api/v1/workspace/managers/m/actions/a/decision"
         ));
+        assert!(review_receipt_path(
+            "/api/v1/runs/run-1/review-receipts/draft"
+        ));
+        assert!(review_receipt_path(
+            "/api/v1/p/project/runs/run-1/review-receipts/draft"
+        ));
         for path in [
             "https://example.invalid/api/v1/workspace/managers/m/review-receipts/msg",
             "/api/v1/workspace/managers/m/goals/../review-receipts/msg",
@@ -260,6 +272,8 @@ mod tests {
             "/api/v1/p/../github/prs/42/merge",
             "/api/v1/p/project/github/prs/+42/merge",
             "/api/v1/p/project/github/prs/42/merge-state",
+            "/api/v1/runs/../review-receipts/draft",
+            "/api/v1/p/../runs/run/review-receipts/draft",
         ] {
             assert!(!review_receipt_path(path));
         }

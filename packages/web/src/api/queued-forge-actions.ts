@@ -9,7 +9,7 @@ const uncertain = 'Your computer may have received this action. Check its status
 
 type Pending = { body: string; path: string; at: number; dispatching?: true }
 
-const reviewPath = /^\/api\/v1\/workspace\/managers\/[\w.-]+\/(?:goals\/[\w.-]+\/)?review-receipts\/[\w.-]+$/
+const reviewPath = /^\/api\/v1\/(?:workspace\/managers\/[\w.-]+\/(?:goals\/[\w.-]+\/)?|(?:p\/[\w.-]+\/)?runs\/[\w.-]+\/)review-receipts\/[\w.-]+$/
 const managerDecisionPath = /^\/api\/v1\/workspace\/managers\/[\w.-]+\/actions\/[\w.-]+\/decision$/
 
 function eligible() {

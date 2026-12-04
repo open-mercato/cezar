@@ -403,6 +403,83 @@ describe('review publish receipt', () => {
     expect(deliver).not.toHaveBeenCalled();
   });
 
+  it('binds a standalone card with a PR link and no stored head to the live commit', async () => {
+    const { deps } = fixture();
+    const headSha = 'a'.repeat(40);
+    const preview = { kind: 'review' as const, prUrl, body: 'Exact synthetic summary.' };
+    let card: ManagerMessage = { ...asked, ask: { questions: asked.ask!.questions, about: [{ pr: 42 }], preview } };
+    deps.goalMessage = () => card;
+    deps.persist = (_scope, message) => (card = message);
+    deps.taskQuestions = async () => [];
+    deps.pin = undefined;
+    deps.locate = async (_scope, hint) => {
+      expect(hint).toEqual({ number: 42, url: prUrl, headSha: undefined });
+      return { prUrl, headSha, liveHead: true as const, projectId: 'widget' };
+    };
+    const publish = vi.fn(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
+    const service = createReviewPublishReceipts({ ...deps, publish });
+    const answer = 'Publish: Post selected\nPost items: none · state: approve · body: skip';
+    const receipt = receiptFrom(await service.mutate(scope, { operation: 'submit', answer, preview }, async () => undefined));
+    expect(receipt).toMatchObject({
+      status: 'posting', action: 'approve', prNumber: 42, prUrl, headSha, liveHead: true, commentCount: 0, includesBody: false,
+    });
+    expect(receipt).not.toHaveProperty('report');
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
+    expect(publish.mock.calls[0]?.[1]).toMatchObject({ answer, receipt: expect.objectContaining({ liveHead: true, headSha }) });
+  });
+
+  it('refuses empty Comment and Request changes without posting, and discards without GitHub work', async () => {
+    const { deps, deliver } = fixture();
+    const preview = { kind: 'review' as const, prUrl, body: 'Exact synthetic summary.', items: asked.ask!.preview!.items };
+    deps.goalMessage = () => ({ ...asked, ask: { questions: asked.ask!.questions, about: [{ pr: 42 }], preview } });
+    deps.taskQuestions = async () => [];
+    const locate = vi.fn(async () => ({ prUrl, headSha: 'a'.repeat(40), liveHead: true as const, projectId: 'widget' }));
+    const publish = vi.fn(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
+    const service = createReviewPublishReceipts({ ...deps, pin: undefined, locate, publish });
+    for (const state of ['comment', 'request-changes'] as const) {
+      expect(await service.mutate(scope, {
+        operation: 'submit', preview,
+        answer: `Publish: Post selected\nPost items: none · state: ${state} · body: skip`,
+      })).toMatchObject({ status: 409, error: 'Select the review summary or at least one comment to submit this review.' });
+    }
+    expect(locate).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+    expect(receiptFrom(await service.mutate(scope, { operation: 'submit', answer: discard, preview }))).toMatchObject({
+      status: 'discarded', prNumber: 42, prUrl,
+    });
+    expect(locate).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('names the missing or conflicting pull request instead of asking for another card', async () => {
+    const { deps, deliver } = fixture();
+    deps.taskQuestions = async () => [];
+    deps.pin = undefined;
+    const locate = vi.fn(async (_scope, hint: { number?: number; url?: string }) => (
+      !hint.url && !hint.number
+        ? { error: 'This review card does not identify a GitHub pull request.' }
+        : { error: 'This pull request does not match a writable project in this chat.' }
+    ));
+    let card: ManagerMessage = { ...asked, ask: { questions: asked.ask!.questions, preview: { kind: 'review', body: 'Exact synthetic summary.' } } };
+    deps.goalMessage = () => card;
+    const service = createReviewPublishReceipts({ ...deps, locate });
+    expect(await service.mutate(scope, {
+      operation: 'submit',
+      answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip',
+      preview: { kind: 'review', body: 'Exact synthetic summary.' },
+    })).toMatchObject({ status: 409, error: 'This review card does not identify a GitHub pull request.' });
+    card = { ...asked, ask: { questions: asked.ask!.questions, about: [{ pr: 42 }], preview: { kind: 'review', prUrl, body: 'Exact synthetic summary.' } } };
+    expect(await service.mutate(scope, {
+      operation: 'submit',
+      answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip',
+      preview: { kind: 'review', prUrl, body: 'Exact synthetic summary.' },
+    })).toMatchObject({ status: 409, error: 'This pull request does not match a writable project in this chat.' });
+    expect(locate).toHaveBeenCalledTimes(2);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it('verifies a specific submitted review on the selected PR and rejects stale or pending reviews', async () => {
     const { service } = fixture();
     const posting = receiptFrom(await service.mutate(scope, { operation: 'submit', answer: approval }));

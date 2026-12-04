@@ -11,7 +11,7 @@ import {
 } from './managers.ts';
 import { githubReviewPrRef, referenceStatusSchema } from './github.ts';
 import { goalAttentionSchema } from './goal-attention.ts';
-import { questionPreviewSchema } from './questions.ts';
+import { questionPreviewSchema, taskReviewPublicationSchema } from './questions.ts';
 import { attachmentListSchema, runStatusSchema } from './runs.ts';
 import { taskStateSchema } from './task-state.ts';
 
@@ -390,6 +390,7 @@ export const goalParamSchema = z.object({
 });
 
 export const managerReviewReceiptParamSchema = z.object({ id: managerIdParam, messageId: boundedId });
+export const taskReviewReceiptParamSchema = z.object({ id: boundedId, requestId: boundedId });
 export const goalReviewReceiptParamSchema = managerReviewReceiptParamSchema.extend({ goalId: goalIdSchema });
 export const goalCompletionDecisionParamSchema = goalParamSchema.extend({ actionId: boundedId });
 export const goalReviewReceiptInputSchema = z.discriminatedUnion('operation', [
@@ -412,6 +413,8 @@ export const goalReviewReceiptInputSchema = z.discriminatedUnion('operation', [
 export type GoalReviewReceiptInput = z.infer<typeof goalReviewReceiptInputSchema>;
 export const goalReviewReceiptResponseSchema = z.object({ message: managerMessageSchema });
 export type GoalReviewReceiptResponse = z.infer<typeof goalReviewReceiptResponseSchema>;
+export const taskReviewReceiptResponseSchema = z.object({ publication: taskReviewPublicationSchema });
+export type TaskReviewReceiptResponse = z.infer<typeof taskReviewReceiptResponseSchema>;
 
 export const goalMemoryParamSchema = z.object({
   id: managerIdParam,
