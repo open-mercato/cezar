@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
 import { mockGithubSignedOut } from './github-login.ts';
 import { ghEnv } from '../core/gh-env.ts';
 import { mkdir, writeFile } from 'node:fs/promises';

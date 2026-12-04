@@ -26,11 +26,12 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod child_process;
 #[cfg(unix)]
 mod cli_command;
 mod disclaim;
@@ -41,9 +42,12 @@ mod notch;
 mod notch_geometry;
 #[cfg(any(target_os = "macos", test))]
 mod notch_model;
+#[cfg(target_os = "macos")]
+mod provider_handoff;
 mod telemetry;
 pub use disclaim::disclaim_exec_if_asked;
 
+use child_process::{command, ChildCommand};
 use telemetry::Failure;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -728,6 +732,10 @@ fn register_task_switch_shortcuts(app: &AppHandle) {
 }
 
 pub fn run() {
+    if let Err(error) = child_process::prepare_tauri_environment() {
+        eprintln!("could not start desktop with a filtered environment: {error}");
+        std::process::exit(1);
+    }
     telemetry::install_panic_hook();
     let shell = Arc::new(Shell {
         child: Mutex::new(None),
@@ -1159,7 +1167,7 @@ fn check_node() -> Result<String, String> {
 }
 
 /// Runs `node -p process.versions.node` and judges the answer.
-fn node_version(mut command: Command) -> Result<String, String> {
+fn node_version(mut command: ChildCommand) -> Result<String, String> {
     let not_found = || "Node.js was not found on your PATH.".to_string();
     let (success, stdout) = output_with_timeout(command.stdin(Stdio::null()), Duration::from_secs(30)).ok_or_else(not_found)?;
     let version = stdout.trim().to_string();
@@ -1176,7 +1184,7 @@ fn node_version(mut command: Command) -> Result<String, String> {
 /// The first folder whose own `node` is 20+, asked directly rather than through any PATH.
 fn find_node_in(dirs: &[PathBuf]) -> Option<(PathBuf, String)> {
     dirs.iter().find_map(|dir| {
-        let mut command = Command::new(dir.join(NODE_EXE));
+        let mut command = command(dir.join(NODE_EXE));
         command.arg("-p").arg("process.versions.node");
         hide_console(&mut command);
         node_version(command).ok().map(|version| (dir.clone(), version))
@@ -1187,7 +1195,7 @@ const NODE_EXE: &str = if cfg!(windows) { "node.exe" } else { "node" };
 
 /// Waits at most `timeout` for `command`; `(exit success, stdout)`, or `None` when it could not
 /// start or ran out of time (then it is killed). Stderr is discarded.
-fn output_with_timeout(command: &mut Command, timeout: Duration) -> Option<(bool, String)> {
+fn output_with_timeout(command: &mut ChildCommand, timeout: Duration) -> Option<(bool, String)> {
     let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let (sender, output) = std::sync::mpsc::channel();
@@ -1453,7 +1461,7 @@ fn channel_tag(channel: Option<&str>) -> Option<&'static str> {
 /// The restart marker for a sidecar replacing an exited one: cezar verifies it against
 /// `CEZ_SUPERVISOR_PID` and a free pid before adopting that sidecar's leftovers. Without one,
 /// a marker inherited from the launching shell is removed, never passed through.
-fn apply_restart_env(command: &mut Command, predecessor: Option<u32>) {
+fn apply_restart_env(command: &mut ChildCommand, predecessor: Option<u32>) {
     match predecessor {
         Some(pid) => command.env("CEZ_RESTARTED_FROM", pid.to_string()),
         None => command.env_remove("CEZ_RESTARTED_FROM"),
@@ -1467,6 +1475,7 @@ fn spawn_sidecar(
     predecessor: Option<u32>,
     log: Arc<Mutex<VecDeque<String>>>,
 ) -> Result<Child, String> {
+    // The updater uses the lexical entry in argv to recognize managed installs, including links.
     let args = sidecar_args(entry, port, project);
     let mut command = tool_command(&node_program(), &args.iter().map(String::as_str).collect::<Vec<_>>());
     command
@@ -1487,14 +1496,19 @@ fn spawn_sidecar(
     // cockpit's tree, never this shell, which then shows what happened.
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
     // cezar starts agents through this binary so macOS privacy prompts name the agent, not the
     // app (`disclaim.rs`). The cockpit server itself stays the app's own.
-    if cfg!(target_os = "macos") {
-        if let Ok(exe) = std::env::current_exe() {
-            command.env("CEZ_DISCLAIM_EXEC", exe);
+    #[cfg(target_os = "macos")]
+    {
+        let trampoline = (!disclaim::uses_legacy_provider_launch(entry)).then(std::env::current_exe).and_then(Result::ok);
+        if let Some(exe) = trampoline {
+            command.env("CEZ_DISCLAIM_EXEC", exe).env("CEZAR_DISCLAIM_PROVIDER_EXEC", "1");
+        } else {
+            // The #2642 sidecar already supports direct agent launch. Its selected keys
+            // stay out of the generic native launcher, which always filters them.
+            command.env_remove("CEZ_DISCLAIM_EXEC").env_remove("CEZAR_DISCLAIM_PROVIDER_EXEC");
         }
     }
     persist_sidecar_line(&format!("--- starting the cockpit: {} (port {port})", entry.display()));
@@ -1530,11 +1544,11 @@ fn spawn_sidecar(
 /// (installers write it to the registry), and `cmd` understands none of POSIX quoting — so
 /// nothing here is ever a script on Windows, only a program and its arguments.
 /// Either way the PATH is the one `check_node` settled on (`ToolPath`).
-fn tool_command(program: &str, args: &[&str]) -> Command {
+fn tool_command(program: &str, args: &[&str]) -> ChildCommand {
     let path = tool_path();
     #[cfg(windows)]
     {
-        let mut command = Command::new(program);
+        let mut command = command(program);
         command.args(args);
         hide_console(&mut command);
         if path.node_dir.is_some() || path.base.is_some() {
@@ -1548,17 +1562,16 @@ fn tool_command(program: &str, args: &[&str]) -> Command {
     #[cfg(not(windows))]
     {
         let node_dir = path.node_dir.map(|dir| dir.to_string_lossy().into_owned());
-        let mut command = Command::new(user_shell());
+        let mut command = command(user_shell());
         command.args(["-lc", &posix_script(node_dir.as_deref(), path.base.as_deref(), program, args)]);
         command
     }
 }
 
 /// No console window flashing up behind the app for every node and npm call.
-fn hide_console(command: &mut Command) {
+fn hide_console(command: &mut ChildCommand) {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
@@ -1600,7 +1613,7 @@ fn resolve_base_path() -> Option<String> {
     {
         let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         let powershell = Path::new(&system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let mut command = Command::new(if powershell.is_file() { powershell } else { PathBuf::from("powershell.exe") });
+        let mut command = command(if powershell.is_file() { powershell } else { PathBuf::from("powershell.exe") });
         command.args([
             "-NoProfile",
             "-NonInteractive",
@@ -1643,7 +1656,7 @@ const PATH_MARKER: &str = "__CEZ_DESKTOP_PATH__";
 #[cfg(not(windows))]
 fn resolve_interactive_path(shell: &str, timeout: Duration) -> Option<String> {
     let script = format!("echo; echo {PATH_MARKER}; printenv PATH; echo {PATH_MARKER}");
-    let mut command = Command::new(shell);
+    let mut command = command(shell);
     command.args(["-ilc", &script]).stdin(Stdio::null());
     parse_marked_path(&output_with_timeout(&mut command, timeout)?.1)
 }
@@ -1829,12 +1842,18 @@ fn active_id(versions: &Path) -> Option<String> {
 
 /// The active version's entry file, or None when nothing usable is installed.
 fn managed_entry(versions: &Path) -> Option<PathBuf> {
-    let through_link = entry_under(&versions.join("current"));
-    if through_link.is_file() {
-        return Some(through_link);
+    let through_link = || {
+        let entry = entry_under(&versions.join("current"));
+        entry.is_file().then_some(entry)
+    };
+    let by_id = || active_id(versions).map(|id| entry_under(&versions.join(id))).filter(|entry| entry.is_file());
+    if cfg!(target_os = "macos") {
+        // Keep the sidecar we inspect stable across a current link flip while keeping
+        // the lexical versions path for the updater, including for a linked checkout.
+        by_id().or_else(through_link)
+    } else {
+        through_link().or_else(by_id)
     }
-    let by_id = entry_under(&versions.join(active_id(versions)?));
-    by_id.is_file().then_some(by_id)
 }
 
 /// Point `current` at an installed id.
@@ -2046,13 +2065,13 @@ fn openable_url(raw: &str) -> Option<String> {
 fn open_url(url: &str) {
     let Some(url) = openable_url(url) else { return };
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(&url).spawn();
+    let _ = command("open").arg(&url).spawn();
     // Never through `cmd /C start`: cmd.exe re-parses `&`, `|`, `^` in the URL as commands
     // (GHSA-7359-xf8g-8826). `FileProtocolHandler` takes the URL as one plain argument.
     #[cfg(windows)]
-    let _ = Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url.as_str()]).spawn();
+    let _ = command("rundll32.exe").args(["url.dll,FileProtocolHandler", url.as_str()]).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = Command::new("xdg-open").arg(&url).spawn();
+    let _ = command("xdg-open").arg(&url).spawn();
 }
 
 /// A one-shot HTTP GET to `/api/v1/health` without an HTTP client dependency. Answers the
@@ -2567,9 +2586,13 @@ mod tests {
     #[test]
     fn marks_only_a_sidecar_that_replaces_an_exited_one() {
         let marker = |predecessor| {
-            let mut command = Command::new("node");
+            let mut command = command("node");
             apply_restart_env(&mut command, predecessor);
-            command.get_envs().map(|(key, value)| (key.to_owned(), value.map(|v| v.to_owned()))).collect::<Vec<_>>()
+            command
+                .get_envs()
+                .filter(|(key, _)| *key == "CEZ_RESTARTED_FROM")
+                .map(|(key, value)| (key.to_owned(), value.map(|v| v.to_owned())))
+                .collect::<Vec<_>>()
         };
         let key = std::ffi::OsString::from("CEZ_RESTARTED_FROM");
         assert_eq!(marker(Some(4242)), vec![(key.clone(), Some(std::ffi::OsString::from("4242")))]);
@@ -2636,7 +2659,7 @@ mod tests {
     #[test]
     fn stop_sidecar_logs_only_when_stopping_a_live_child() {
         // Already exited before stop_sidecar runs: must not claim the app stopped it.
-        let mut dead = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let mut dead = command("sh").args(["-c", "exit 0"]).spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if matches!(dead.try_wait(), Ok(Some(_))) {
@@ -2649,7 +2672,7 @@ mod tests {
         assert_eq!(logged_dead, None);
 
         // Live child: logs its pid and terminates it.
-        let mut live = Command::new("sh").args(["-c", "sleep 30"]).spawn().unwrap();
+        let mut live = command("sh").args(["-c", "sleep 30"]).spawn().unwrap();
         let live_pid = live.id();
         let mut logged_live = None;
         stop_sidecar_with(&mut live, |pid| logged_live = Some(pid));
@@ -2669,10 +2692,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_killed_child_reports_its_signal_and_an_exited_one_none() {
-        let killed = Command::new("sh").args(["-c", "kill -9 $$"]).status().unwrap();
+        let killed = command("sh").args(["-c", "kill -9 $$"]).status().unwrap();
         assert_eq!(killed.code(), None);
         assert_eq!(exit_signal(killed), Some(9));
-        let exited = Command::new("sh").args(["-c", "exit 3"]).status().unwrap();
+        let exited = command("sh").args(["-c", "exit 3"]).status().unwrap();
         assert_eq!(exit_signal(exited), None);
     }
 
@@ -2821,7 +2844,7 @@ mod tests {
         let script = html.split("<script>").nth(1).and_then(|rest| rest.split("</script>").next()).expect("an inline script");
         let file = std::env::temp_dir().join(format!("cezar-splash-{}.js", std::process::id()));
         std::fs::write(&file, script).unwrap();
-        let output = Command::new("node").arg("--check").arg(&file).output().expect("node on PATH");
+        let output = command("node").arg("--check").arg(&file).output().expect("node on PATH");
         let _ = std::fs::remove_file(&file);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     }
@@ -3102,7 +3125,7 @@ mod tests {
         fake_node(&root.join("nvm"), "new");
         let base = format!("{}:/usr/bin:/bin", root.join("system").display());
         let script = posix_script(Some(&root.join("nvm").to_string_lossy()), Some(&base), "node", &[]);
-        let output = Command::new("/bin/sh").args(["-c", &script]).output().unwrap();
+        let output = command("/bin/sh").args(["-c", &script]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "new");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3171,29 +3194,106 @@ mod tests {
     #[ignore = "needs Node.js on PATH"]
     fn starts_a_sidecar_and_hears_its_health() {
         let scratch = Scratch::new("side car");
-        // `.cjs`: a temp dir can sit under a package.json that says "type": "module".
-        let entry = scratch.0.join("index.cjs");
-        std::fs::write(
-            &entry,
-            r#"const args = process.argv.slice(2);
+        let script = r#"const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
 const port = Number(args[args.indexOf('--port') + 1]);
-const ok = args[0] === 'serve' && args.includes('--no-open') && process.env.CEZ_DESKTOP === '1'
-  && process.env.CEZ_SUPERVISED === '1' && Number(process.env.CEZ_SUPERVISOR_PID) > 0
-  && require('node:fs').realpathSync(args[args.indexOf('--repo') + 1]) === __dirname && process.cwd() !== __dirname;
+const project = args[args.indexOf('--repo') + 1];
+assert.equal(args[0], 'serve');
+assert.ok(args.includes('--no-open'));
+assert.equal(process.env.CEZ_DESKTOP, '1');
+assert.equal(process.env.CEZ_SUPERVISED, '1');
+assert.ok(Number(process.env.CEZ_SUPERVISOR_PID) > 0);
+assert.notEqual(process.cwd(), fs.realpathSync(project));
+assert.ok(!Object.keys(process.env).some((name) => {
+  const key = name.toUpperCase();
+  return key.startsWith('CEZAR_ENDPOINT_') || key === 'CEZAR_MANAGED_ANTHROPIC_KEY';
+}), 'managed environment reached the sidecar');
+assert.ok(process.env.ANTHROPIC_AUTH_TOKEN !== 'synthetic-desktop-sidecar-token');
+let version = '9.9.9-test';
+if (process.platform === 'darwin') {
+  // The updater classifies the lexical argv entry, while Node loads the linked checkout's code.
+  const versions = path.join(project, 'versions');
+  const active = path.basename(fs.readlinkSync(path.join(versions, 'current')));
+  assert.equal(process.argv[1], path.join(versions, active, 'node_modules', '@open-mercato', 'cezar', 'dist', 'index.js'));
+  version = require('../package.json').version;
+  if (version === '9.9.7') {
+    assert.equal(process.env.CEZ_DISCLAIM_EXEC, undefined, 'legacy sidecar must launch providers directly');
+    assert.equal(process.env.CEZAR_DISCLAIM_PROVIDER_EXEC, undefined, 'legacy sidecar cannot send fd auth');
+    const { spawnSync } = require('node:child_process');
+    // The older sidecar sets only the selected provider's credentials at spawn.
+    for (const [name, env] of [
+      ['ANTHROPIC_AUTH_TOKEN', { CEZAR_MANAGED_ANTHROPIC_KEY: '1', ANTHROPIC_AUTH_TOKEN: 'synthetic-selected-key' }],
+      ['CEZAR_ENDPOINT_API_KEY', { CEZAR_ENDPOINT_API_KEY: 'synthetic-selected-key' }],
+    ]) {
+      const provider = spawnSync(process.execPath, [
+        '-e', "process.exit(process.env[process.argv[1]] === 'synthetic-selected-key' ? 0 : 1)", name,
+      ], { env: { ...process.env, ...env }, timeout: 5000 });
+      assert.equal(provider.status, 0, 'selected credential did not reach provider');
+    }
+  } else {
+    assert.ok(path.isAbsolute(process.env.CEZ_DISCLAIM_EXEC || ''), 'generic trampoline missing');
+    assert.equal(process.env.CEZAR_DISCLAIM_PROVIDER_EXEC, '1', 'provider trampoline missing');
+  }
+} else {
+  assert.equal(fs.realpathSync(project), __dirname);
+}
 require('node:http').createServer((req, res) => {
-  res.writeHead(ok ? 200 : 500, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ version: '9.9.9-test' }));
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ version }));
 }).listen(port, '127.0.0.1');
-"#,
-        )
-        .unwrap();
+"#;
+        #[cfg(target_os = "macos")]
+        {
+            let versions = scratch.0.join("versions");
+            let checkout = scratch.0.join("checkout");
+            std::fs::create_dir_all(checkout.join("dist")).unwrap();
+            std::fs::create_dir(checkout.join("src")).unwrap();
+            std::fs::write(checkout.join("package.json"), r#"{"version":"9.9.9-test"}"#).unwrap();
+            std::fs::write(checkout.join("dist/index.js"), script).unwrap();
+            std::fs::create_dir(checkout.join("dist/core")).unwrap();
+            std::fs::write(checkout.join("dist/core/codex-app-server-transport.js"),
+                "codexEndpointConfig(endpoint);\nreturn spawnProvider(file, argv, { cwd, env }, auth);\n").unwrap();
+            let version = "9.9.9+linked";
+            let scope = versions.join(version).join("node_modules/@open-mercato");
+            std::fs::create_dir_all(&scope).unwrap();
+            std::os::unix::fs::symlink(&checkout, scope.join("cezar")).unwrap();
+            let release = "9.9.8";
+            fake_npm(release)(&versions.join(release)).unwrap();
+            std::fs::write(entry_under(&versions.join(release)), script).unwrap();
+            let legacy = "9.9.7";
+            fake_npm(legacy)(&versions.join(legacy)).unwrap();
+            let legacy_entry = entry_under(&versions.join(legacy));
+            std::fs::write(&legacy_entry, script).unwrap();
+            let core = legacy_entry.parent().unwrap().join("core");
+            std::fs::create_dir(&core).unwrap();
+            std::fs::write(core.join("codex-app-server-transport.js"),
+                "codexEndpointConfig(endpoint);\nreturn nodeSpawn(file, argv, { cwd, env });\n").unwrap();
+
+            for (id, expected) in [(version, "9.9.9-test"), (legacy, legacy), (release, release)] {
+                activate(&versions, id).unwrap();
+                let entry = managed_entry(&versions).unwrap();
+                assert_sidecar_health(&entry, &scratch.0, expected);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            // `.cjs`: a temp dir can sit under a package.json that says "type": "module".
+            let entry = scratch.0.join("index.cjs");
+            std::fs::write(&entry, script).unwrap();
+            assert_sidecar_health(&entry, &scratch.0, "9.9.9-test");
+        }
+    }
+
+    fn assert_sidecar_health(entry: &Path, project: &Path, expected: &str) {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let log = Arc::new(Mutex::new(VecDeque::new()));
-        let mut child = spawn_sidecar(&entry, port, Some(&scratch.0), None, log.clone()).expect("node starts");
+        let mut child = spawn_sidecar(entry, port, Some(project), None, log.clone()).expect("node starts");
         let version = wait_for_health(port, &mut child, Duration::from_secs(20));
         let _ = child.kill();
         let _ = child.wait();
-        assert_eq!(version.as_deref(), Some("9.9.9-test"), "sidecar output: {:?}", log.lock().unwrap());
+        assert_eq!(version.as_deref(), Some(expected), "sidecar output: {:?}", log.lock().unwrap());
     }
 
     fn log_lines(raw: &str) -> Vec<String> {

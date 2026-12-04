@@ -24,11 +24,14 @@ import {
   storedAttachmentExtension,
   type AttachmentInput,
   type Manager,
+  type ManagerAsk,
   type ManagerAttachment,
   type ManagerMessage,
+  type QuestionClosed,
 } from '@open-mercato/cezar-contract';
-import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
+import { collectSecretValues, CredentialPublication, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir, managersPath } from '../paths.ts';
+import { redactPreview } from '../runs/task-asks.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
 
 /**
@@ -254,6 +257,7 @@ export class ManagerStore {
   private readonly logs = new Map<string, ChatLog>();
   private readonly warned = new Set<string>();
   private readonly secrets = collectSecretValues();
+  private readonly hostPublication = this.createPublication();
 
   constructor(private readonly warn: (message: string) => void = (message) => console.warn(message)) {}
 
@@ -379,16 +383,101 @@ export class ManagerStore {
     return this.log(id).nextSeq();
   }
 
-  /** Command output and agent text can quote a token; the chat file outlives the turn. */
-  persistMessage(id: string, message: ManagerMessage): ManagerMessage {
-    const clean = redactDeep(message, this.secrets) as ManagerMessage;
+  createPublication(): CredentialPublication {
+    return new CredentialPublication(this.secrets);
+  }
+
+  /** Apply the same text policy to live and durable messages while keeping routing values intact. */
+  publishableMessage(message: ManagerMessage, publication = this.hostPublication): ManagerMessage {
+    const text = (value: string) => publication.redactText(value);
+    const optionalText = (value: string | undefined) => value === undefined ? undefined : text(value);
+    if (message.kind === 'action') {
+      const action = message.action;
+      let safeAction: typeof action;
+      switch (action.type) {
+        case 'add-job':
+          safeAction = { ...action, name: text(action.name).slice(0, 80), prompt: text(action.prompt).slice(0, 20_000) };
+          break;
+        case 'enable-automation':
+          safeAction = { ...action, name: optionalText(action.name)?.slice(0, 1000), summary: optionalText(action.summary)?.slice(0, 20_000) };
+          break;
+        case 'merge-pr':
+          safeAction = { ...action, title: optionalText(action.title)?.slice(0, 1000) };
+          break;
+        case 'connector-call':
+          safeAction = { ...action, connectorName: optionalText(action.connectorName)?.slice(0, 200), args: publication.redactValue(action.args) };
+          break;
+        case 'split':
+          safeAction = {
+            ...action, title: text(action.title).slice(0, 160), text: optionalText(action.text)?.slice(0, 20_000),
+            goalTitle: optionalText(action.goalTitle)?.slice(0, 160), targetTitle: optionalText(action.targetTitle)?.slice(0, 160),
+          };
+          break;
+        case 'handoff':
+          safeAction = {
+            ...action, title: text(action.title).slice(0, 160), text: text(action.text).slice(0, 20_000),
+            goalTitle: optionalText(action.goalTitle)?.slice(0, 160), workspaceName: optionalText(action.workspaceName)?.slice(0, 200),
+          };
+          break;
+        case 'complete-goal':
+          safeAction = { ...action, goalTitle: text(action.goalTitle).slice(0, 160), evidence: text(action.evidence).slice(0, 2000) };
+          break;
+        case 'goal-proposal':
+          safeAction = {
+            ...action, title: text(action.title).slice(0, 160), text: optionalText(action.text)?.slice(0, 20_000),
+            goalTitle: optionalText(action.goalTitle)?.slice(0, 160), workspaceName: optionalText(action.workspaceName)?.slice(0, 200),
+            failure: optionalText(action.failure)?.slice(0, 200),
+            tasks: action.tasks?.map((task) => ({ ...task, title: text(task.title).slice(0, 200), fromGoalTitle: text(task.fromGoalTitle).slice(0, 160) })),
+          };
+          break;
+      }
+      return { ...message, action: safeAction, reason: optionalText(message.reason), result: optionalText(message.result) };
+    }
+    if (message.kind === 'assistant') {
+      const redactAsk = (ask: ManagerAsk): ManagerAsk => ({
+        ...ask,
+        preview: ask.preview && redactPreview(ask.preview, text),
+        questions: ask.questions.map((question) => ({
+          ...question, header: text(question.header), question: text(question.question),
+          options: question.options.map((option) => ({
+            ...option, label: text(option.label), description: optionalText(option.description),
+          })),
+        })),
+      });
+      const redactClose = (closed: QuestionClosed): QuestionClosed => ({
+        ...closed, detail: optionalText(closed.detail)?.slice(0, 300),
+        answer: optionalText(closed.answer)?.slice(0, 4000),
+      });
+      return {
+        ...message, text: text(message.text), ask: message.ask && redactAsk(message.ask),
+        headline: optionalText(message.headline), error: optionalText(message.error),
+        askAnswer: optionalText(message.askAnswer), jobName: optionalText(message.jobName),
+        askClosed: message.askClosed && redactClose(message.askClosed),
+        askStale: message.askStale && { ...message.askStale, detail: text(message.askStale.detail).slice(0, 300) },
+        stackedAsks: message.stackedAsks?.map(({ ask, closed }) => ({ ask: redactAsk(ask), closed: redactClose(closed) })),
+        commands: (message.commands ?? []).map((command) => ({
+          ...command, tool: text(command.tool), summary: text(command.summary), output: optionalText(command.output),
+        })),
+      };
+    }
+    if (message.kind === 'user' && message.attachments) {
+      return {
+        ...message, text: text(message.text),
+        attachments: message.attachments.map((file) => ({ ...file, name: optionalText(file.name) })),
+      };
+    }
+    return { ...message, text: text(message.text) };
+  }
+
+  persistMessage(id: string, message: ManagerMessage, publication = this.hostPublication): ManagerMessage {
+    const clean = this.publishableMessage(message, publication);
     this.ensureDir(id);
     this.log(id).persist(clean);
     return clean;
   }
 
-  setLiveMessage(id: string, message: ManagerMessage): ManagerMessage {
-    const clean = redactDeep(message, this.secrets) as ManagerMessage;
+  setLiveMessage(id: string, message: ManagerMessage, publication = this.hostPublication): ManagerMessage {
+    const clean = this.publishableMessage(message, publication);
     this.log(id).setLive(clean);
     return clean;
   }

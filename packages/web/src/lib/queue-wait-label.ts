@@ -4,6 +4,11 @@ export function queueWaitLabel(reason: QueueWaitReason | undefined, timeZone?: s
   if (!reason) return undefined
   if (reason.kind === 'account-resume') return "Waiting for this account's automatic resume"
   if (reason.kind === 'account-busy') return 'Waiting for a free account: every account its manager may use is busy'
+  if (reason.kind === 'api-key-hold') {
+    if (reason.reason === 'no-credit') return 'API account needs credit. Add credit, then recheck in Settings → Agent accounts.'
+    if (reason.reason === 'key-rejected') return 'API key was rejected. Replace it in Settings → Agent accounts.'
+    return 'API account is signed out. Reconnect it in Settings → Agent accounts.'
+  }
   timeZone ??= reason.timeZone
   const until = new Date(reason.until)
   const time = timeZone

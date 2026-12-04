@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './process-launch.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, opendirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';

@@ -1,5 +1,5 @@
 import { emitUsageWindows, normalizeClaudeTerminalUsageLimit, normalizeClaudeUsageWindows } from './usage-windows.ts';
-import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +24,7 @@ import { ENDPOINT_URL } from './api-key-endpoint.ts';
 import { buildChildEnv } from './agent-env.ts';
 import { holdForOwnShutdown, ownShutdownExitMessage, ownSignalBehindExit, receivedOwnSignalSince, watchOwnSignals } from './process-signals.ts';
 import { disclaimedCommand } from './disclaim-spawn.ts';
+import { managedClaudeLaunchAuth, spawnProvider } from './process-launch.ts';
 import { resolveClaudeBin } from './claude-bin.ts';
 import { costWeightedTokens, type RawUsage } from './usage.ts';
 import { readNdjson } from './ndjson.ts';
@@ -161,8 +162,9 @@ export class ClaudeCliRunner implements AgentRunner {
       sessionCost = new ClaudeSessionCost(spec.sessionId, spec.resume === true, spec.cwd, env.CLAUDE_CONFIG_DIR);
       // Mock auth replays share one marker directory across worktrees.
       if (this.bin === mockClaudePath()) env.CEZ_HOME = resolvePath(cezarHomeDir(env));
-      const [file, argv] = disclaimedCommand(this.bin, args, env);
-      child = nodeSpawn(file, argv, { cwd: spec.cwd, env });
+      const auth = managedClaudeLaunchAuth(spec.env);
+      const [file, argv] = disclaimedCommand(this.bin, args, env, { managedProvider: Boolean(auth) });
+      child = spawnProvider(file, argv, { cwd: spec.cwd, env }, auth);
     } catch (err) {
       mcpConfig?.cleanup();
       promptFile?.cleanup();
@@ -313,7 +315,7 @@ export class ClaudeCliRunner implements AgentRunner {
           try {
             msg = JSON.parse(line) as ClaudeStreamMessage;
           } catch {
-            onEvent?.({ type: 'note', message: `claude: skipped unparseable stream line: ${truncate(line)}` });
+            onEvent?.({ type: 'note', message: `claude: skipped unparseable stream line: ${truncate(spec.publication?.redactText(line) ?? line)}` });
             continue;
           }
 
@@ -327,10 +329,13 @@ export class ClaudeCliRunner implements AgentRunner {
           const normalized = normalizeIntentionalTeardownResult(msg, terminatedByCezar || receivedOwnSignalSince(startedAt));
           const raw = normalized as { type?: unknown; subtype?: unknown; model?: unknown; session_id?: unknown };
           const isInit = raw.type === 'system' && raw.subtype === 'init';
-          if (isInit && typeof raw.session_id === 'string') sessionCost.identify(raw.session_id);
+          if (isInit && typeof raw.session_id === 'string') {
+            sessionCost.identify(raw.session_id);
+            opts.onResumeSession?.({ sessionId: raw.session_id });
+          }
           // Both v1 and v2 read this turn's own cost, never the session's running total.
           const mappedMessage = raw.type === 'result' ? sessionCost.result(normalized) : normalized;
-          emitUi((state) => mapClaudeMessage(mappedMessage, state));
+          emitUi((state) => mapClaudeMessage(mappedMessage, state, spec.publication));
 
           if (isInit && typeof raw.model === 'string') initModel = raw.model;
           if (isInit) {
@@ -347,7 +352,9 @@ export class ClaudeCliRunner implements AgentRunner {
 
           let delta = 0;
           try {
-            delta = handleClaudeMessage(mappedMessage, { toolCalls, textChunks, onEvent });
+            delta = handleClaudeMessage(mappedMessage, {
+              toolCalls, textChunks, onEvent, publication: spec.publication,
+            });
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             onEvent?.({ type: 'note', message: `claude: skipped malformed event (${msg.type ?? 'unknown'}): ${message}` });
@@ -716,6 +723,7 @@ function handleClaudeMessage(
     toolCalls: AgentToolCallRecord[];
     textChunks: string[];
     onEvent?: (e: AgentEvent) => void;
+    publication?: AgentRunSpec['publication'];
   },
 ): number {
   if (msg.type === 'assistant' && msg.message?.content) {
@@ -744,7 +752,7 @@ function handleClaudeMessage(
         ctx.onEvent?.({
           type: 'tool-result',
           toolCallId: b.tool_use_id,
-          result: stringifyToolResultContent(b.content),
+          result: stringifyToolResultContent(b.content, ctx.publication),
           isError: b.is_error === true,
         });
         // Screenshots and other images inside the result get their own

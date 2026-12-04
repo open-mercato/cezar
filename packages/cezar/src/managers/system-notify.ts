@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { existsSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 

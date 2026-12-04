@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +11,7 @@ import { Toaster, onDangerToast, resetToasts } from '@/components/ui/toaster'
 import { AppRoutes } from '@/routes'
 import { ThemeProvider } from '@/components/theme-provider'
 import { AddAccountProvider } from '@/components/add-account/add-account-host'
+import { ApiKeyForm } from '@/components/add-account/api-key-form'
 import { applyAgentLoginEvent } from '@/api/agent-login'
 
 /**
@@ -71,6 +72,13 @@ function serve(
     targets?: unknown
     status?: unknown
     connect?: { status: number; body: unknown }
+    apiKey?: {
+      replaceProblem?: string
+      recheckProblem?: string
+      signOutWarning?: string
+      inferenceRequired?: boolean
+      modelRefreshProblem?: 'invalid-key' | 'no-credit'
+    }
     cursorModels?: { source: 'live' | 'cache' | 'unavailable'; stale: boolean; models: Array<{ id: string; label: string; description: string }> }
   } = {},
 ) {
@@ -89,6 +97,20 @@ function serve(
       requests.push({ method, url, body })
       if (url === '/api/v1/providers/status') return json({ providers: state.profiles.map((p) => p.status ?? { provider: p.provider, status: 'unknown' }) })
       if (url === '/api/v1/workspace/agent-profiles' && method === 'GET') return json(state)
+      const keyRoute = url.match(/\/agent-profiles\/([^/]+)\/api-key(?:\/recheck)?$/)
+      if (keyRoute) {
+        const account = state.profiles.find((p) => p.id === keyRoute[1])!
+        if (method === 'PUT' && options.apiKey?.replaceProblem) return json({ problem: options.apiKey.replaceProblem }, 422)
+        if (method === 'POST' && options.apiKey?.recheckProblem) return json({ problem: options.apiKey.recheckProblem }, 422)
+        if (method === 'POST' && !body?.model) return json({ problem: 'model-required' }, 422)
+        const { lastFour: _lastFour, ...apiKey } = account.apiKey!
+        const updated: AgentProfile = {
+          ...account,
+          apiKey: method === 'DELETE' ? { ...apiKey, state: 'signed-out' } : { ...account.apiKey!, state: 'connected' },
+        }
+        state = { ...state, profiles: state.profiles.map((p) => p.id === account.id ? updated : p) }
+        return json({ profile: updated, ...(method === 'DELETE' && options.apiKey?.signOutWarning ? { warning: options.apiKey.signOutWarning } : {}) })
+      }
       if (url.startsWith('/api/v1/workspace/agent-profiles/') && method === 'DELETE') {
         if (options.deleteStatus) return json({ error: options.deleteError }, options.deleteStatus)
         const id = url.split('/').pop()!
@@ -143,7 +165,13 @@ function serve(
       }
       if (url.includes('/agent-profiles/') && url.includes('/status') && method === 'GET') {
         statusReads.push(url)
-        return json({ status: options.status ?? { provider: 'claude', status: 'connected' } })
+        return json({
+          status: options.status ?? { provider: 'claude', status: 'connected' },
+          ...(url.endsWith('recheck=1') && options.apiKey?.inferenceRequired ? { inferenceRequired: true } : {}),
+          ...(url.endsWith('recheck=1') && options.apiKey?.modelRefreshProblem
+            ? { modelRefreshProblem: options.apiKey.modelRefreshProblem }
+            : {}),
+        })
       }
       if (url === '/api/v1/providers/login' && method === 'POST') {
         return json({ sessionId: 's1', provider: body?.provider, profileId: body?.profileId, method: 'browser', phase: 'starting' })
@@ -346,6 +374,153 @@ const openDetails = async (id: string) => {
   await waitFor(() => expect(row.querySelector('[data-slot="account-details"]')).not.toBeNull())
   return row
 }
+
+describe('API-key account checks', () => {
+  const gateway = (state: NonNullable<AgentProfile['apiKey']>['state']): AgentProfilesResponse => ({
+    editable: true, profileCapableProviders: ['claude', 'codex'], defaults: {}, selections: {},
+    profiles: [profile({
+      id: 'gateway', provider: 'codex', managed: true,
+      apiKey: { endpoint: 'https://gateway.example.test/v1', state, models: ['vendor/model-a', 'vendor/model-b'], lastFour: '1234' },
+    })],
+  })
+
+  it('asks for confirmation before retrying enrollment with a paid model check', async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      return Response.json(body.allowInference ? { profile: gateway('connected').profiles[0] } : { problem: 'no-models' },
+        { status: body.allowInference ? 201 : 422 })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const onSaved = vi.fn()
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <ApiKeyForm provider="codex" onBack={() => {}} onSaved={onSaved} />
+      </QueryClientProvider>,
+    )
+    const key = screen.getByLabelText('API key', { exact: true })
+    fireEvent.change(key, { target: { value: 'fixture-enrollment-key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Check and connect' }))
+    await screen.findByRole('alert')
+    fireEvent.change(screen.getByLabelText('Model ID'), { target: { value: 'vendor/model-a' } })
+    fireEvent.submit(key.closest('form')!)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Run a short billable model check' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Check model and connect' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
+    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toMatchObject({ model: 'vendor/model-a', allowInference: true })
+  })
+
+  it('discloses billing and requires consent before submitting a replacement key', async () => {
+    serve(gateway('connected'), { apiKey: { replaceProblem: 'no-credit' } })
+    renderAccounts()
+    const row = await openDetails('gateway')
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: 'Replace key' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    const key = dialog.getByLabelText('API key', { exact: true })
+    fireEvent.change(key, { target: { value: 'fixture-replacement-key' } })
+    fireEvent.change(dialog.getByLabelText('Model ID'), { target: { value: 'manager/selected-model' } })
+    expect(dialog.getByText(/may bill .* 16 output tokens/)).toBeTruthy()
+    fireEvent.submit(key.closest('form')!)
+    expect(requests.some((r) => r.method === 'PUT' && r.url.endsWith('/api-key'))).toBe(false)
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'Run a short billable model check' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Check and save key' }))
+    expect((await dialog.findByRole('alert')).textContent).toContain('The saved key is unchanged.')
+    expect(requests.find((r) => r.method === 'PUT' && r.url.endsWith('/api-key'))?.body).toMatchObject({
+      allowInference: true, model: 'manager/selected-model',
+    })
+  })
+
+  it.each([
+    ['no-credit', 'Check credit'],
+    ['key-rejected', 'Check API key'],
+  ] as const)('uses an explicitly confirmed inference probe to recover %s', async (state, button) => {
+    serve(gateway(state))
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: button }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(/may bill .* 16 output tokens/)).toBeTruthy()
+    expect(requests.some((r) => r.url.endsWith('/api-key/recheck'))).toBe(false)
+    fireEvent.click(dialog.getByRole('button', { name: 'Run billable check' }))
+    expect((await dialog.findByRole('alert')).textContent).toContain('Enter the ID of a model')
+    expect((dialog.getByLabelText('Model ID') as HTMLInputElement).required).toBe(true)
+    fireEvent.change(dialog.getByLabelText('Model ID'), { target: { value: 'manager/chosen-model' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Run billable check' }))
+    await screen.findByText('Signed in · API key')
+    expect(requests.filter((r) => r.method === 'POST' && r.url.endsWith('/api-key/recheck')).map((r) => r.body)).toEqual([
+      { allowInference: true },
+      { allowInference: true, model: 'manager/chosen-model' },
+    ])
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps an inference-only account connected and offers a separately confirmed paid check', async () => {
+    serve(gateway('connected'), {
+      status: { provider: 'codex', status: 'connected' },
+      apiKey: { inferenceRequired: true },
+    })
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh models' }))
+    const paidCheck = await screen.findByRole('button', { name: 'Check with a model' })
+    expect(screen.getByText('Signed in · API key')).toBeTruthy()
+    expect(screen.getByText('The endpoint didn’t return a model list.')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(paidCheck)
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(/may bill .* 16 output tokens/)).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect(requests.some((r) => r.url.endsWith('/api-key/recheck'))).toBe(false)
+
+    fireEvent.click(paidCheck)
+    const confirmed = within(await screen.findByRole('dialog'))
+    fireEvent.change(confirmed.getByLabelText('Model ID'), { target: { value: 'vendor/model-a' } })
+    fireEvent.click(confirmed.getByRole('button', { name: 'Run billable check' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(statusReads).toEqual(['/api/v1/workspace/agent-profiles/gateway/status?refresh=1&recheck=1'])
+    expect(requests.filter((r) => r.method === 'POST' && r.url.endsWith('/api-key/recheck')).map((r) => r.body)).toEqual([
+      { allowInference: true, model: 'vendor/model-a' },
+    ])
+    expect(screen.getByText('Signed in · API key')).toBeTruthy()
+  })
+
+  it.each([
+    ['invalid-key', 'The model catalog rejected this key.'],
+    ['no-credit', 'The model catalog reported no credit.'],
+  ] as const)('shows the %s outcome after catalog refresh without changing sign-in', async (modelRefreshProblem, message) => {
+    serve(gateway('connected'), {
+      status: { provider: 'codex', status: 'connected' },
+      apiKey: { modelRefreshProblem },
+    })
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh models' }))
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(screen.getByText('Signed in · API key')).toBeTruthy()
+    expect(requests.some((r) => r.url.endsWith('/api-key/recheck'))).toBe(false)
+  })
+
+  it('points to key replacement when a credit check rejects the saved key', async () => {
+    serve(gateway('no-credit'), { apiKey: { recheckProblem: 'invalid-key' } })
+    renderAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Check credit' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Run billable check' }))
+    expect((await dialog.findByRole('alert')).textContent).toMatch(/replace key/i)
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByText('No credit')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Replace key' })).toBeTruthy()
+  })
+
+  it('shows signed-out state and the config warning when credential revocation succeeds', async () => {
+    const warning = 'The saved key was removed, but the endpoint could not be removed from the account config.'
+    serve(gateway('connected'), { apiKey: { signOutWarning: warning } })
+    renderAccounts()
+    const row = await openDetails('gateway')
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: 'Sign out' }))
+    const confirm = within(await screen.findByRole('alertdialog'))
+    fireEvent.click(confirm.getByRole('button', { name: 'Sign out' }))
+    await screen.findByText('Signed out')
+    expect(await screen.findByText(warning)).toBeTruthy()
+  })
+})
 
 describe('the agent accounts section', () => {
   it('unfolds the not-installed agent named by ?agent= — the Tools menu\'s "Set up" deep link', async () => {

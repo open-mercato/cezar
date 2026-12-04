@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import type { AgentBackend, AgentRunner, AgentRunSpec, RunnerId } from './agent-runner.ts';
+import type { AgentBackend, AgentEvent, AgentRunner, AgentRunSpec, RunnerId } from './agent-runner.ts';
 import { ClaudeCliRunner } from './claude-cli-runner.ts';
 import { CodexAppServerRunner } from './codex-app-server-runner.ts';
 import { JunieRunner } from './junie-runner.ts';
@@ -152,14 +152,29 @@ function guardWorkingDirectory(runner: AgentRunner): AgentRunner {
     check(spec);
     // The one place every model call passes, so no caller can forget Settings → Global instructions.
     const prepared = apiKeySession(runner.backend, spec, onEvent, opts);
-    const session = runner.startSession.call(this, instructSpec(spec), prepared?.onEvent ?? onEvent, prepared?.options ?? opts);
-    if (prepared) session.result = prepared.settle(session.result);
-    return session;
+    try {
+      const publish = prepared?.onEvent ?? onEvent;
+      const reportResume = opts?.onResumeSession;
+      // Claude and Codex deliver their internal handles directly. The other
+      // runners still expose the confirmed ID through the legacy event.
+      const handleEvent = reportResume && runner.backend !== 'claude' && runner.backend !== 'codex'
+        ? (event: AgentEvent) => {
+          if (event.type === 'session') reportResume({ sessionId: event.sessionId });
+          publish?.(event);
+        }
+        : publish;
+      const runnerSpec = prepared ? { ...spec, publication: prepared.publication } : spec;
+      const session = runner.startSession.call(this, instructSpec(runnerSpec), handleEvent, prepared?.options ?? opts);
+      if (prepared) session.result = prepared.settle(session.result);
+      return session;
+    } catch (error) {
+      throw prepared ? prepared.startError(error) : error;
+    }
   };
   guarded.run = function (spec, onEvent) {
     try {
       check(spec);
-      if (spec.env?.[ENDPOINT_ACCOUNT] || spec.env?.[ENDPOINT_STATE]) {
+      if (spec.env?.[ENDPOINT_ACCOUNT] || spec.env?.[ENDPOINT_STATE] || spec.publication?.hasManagedCredentials) {
         return guarded.startSession.call(this, spec, onEvent, { autoEndAfterFirstTurn: true }).result;
       }
     } catch (err) {

@@ -1,10 +1,11 @@
-import { codexEndpointConfig, ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
+import { CODEX_ENDPOINT_PROVIDER, codexEndpointConfig, ENDPOINT_URL } from './api-key-endpoint.ts';
 import { createHash } from 'node:crypto';
 import { constants, openSync, closeSync, fstatSync, ftruncateSync, fchmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse, stringify } from 'smol-toml';
 import { assertCezarHomeWriteIsSandboxed, cezarHomeDir } from '../paths.ts';
+import { stripInheritedEndpointEnv } from './agent-env.ts';
 import type { AgentRunSpec } from './agent-runner.ts';
 import { CODEX_DISABLED_FEATURES } from './codex-restricted-policy.ts';
 import { CodexToolPolicyError } from './codex-tool-policy.ts';
@@ -20,6 +21,7 @@ export interface RestrictedCodexHome {
   readonly path: string;
   readonly env: NodeJS.ProcessEnv;
   readonly config: Record<string, unknown>;
+  readonly endpointProvider?: ReturnType<typeof codexEndpointConfig>;
   readonly toolEnv: NodeJS.ProcessEnv;
   readonly githubReadsAllowed: boolean;
 }
@@ -77,7 +79,7 @@ export function prepareRestrictedCodexHome(
   opts?: { allowRealHome?: boolean },
 ): RestrictedCodexHome {
   if (existsSync('/etc/codex') && readdirSync('/etc/codex').length) throw new CodexToolPolicyError('system Codex policies cannot be isolated');
-  const inherited = { ...hostEnv, ...spec.env };
+  const inherited = stripInheritedEndpointEnv(hostEnv, spec.env);
   const dry = hostEnv.CEZ_DRY_RUN === '1' && !opts?.allowRealHome;
   const originalHome = inherited.HOME || homedir();
   const nativeHome = dry ? join(cezarHomeDir(hostEnv), 'codex-restricted-dry-source') : resolve(inherited.CODEX_HOME || join(originalHome, '.codex'));
@@ -101,8 +103,9 @@ export function prepareRestrictedCodexHome(
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
   const endpoint = spec.env?.[ENDPOINT_URL];
-  const model = endpoint
-    ? { config: { model_provider: 'cezar-endpoint', model_providers: { 'cezar-endpoint': codexEndpointConfig(endpoint) } }, authEnv: [ENDPOINT_KEY] }
+  const endpointProvider = endpoint ? codexEndpointConfig(endpoint) : undefined;
+  const model = endpointProvider
+    ? { config: { model_provider: CODEX_ENDPOINT_PROVIDER, model_providers: { [CODEX_ENDPOINT_PROVIDER]: endpointProvider } }, authEnv: [] }
     : restrictedCodexModelConfig(text);
   const config: Record<string, unknown> = {
     ...model.config,
@@ -159,5 +162,5 @@ export function prepareRestrictedCodexHome(
   if (!dry && inherited.GH_HOST) for (const name of ['GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']) {
     if (inherited[name] !== undefined) toolEnv[name] = inherited[name];
   }
-  return { path, env, config, toolEnv, githubReadsAllowed: hostEnv.CEZ_CODEX_NETWORK !== '0' };
+  return { path, env, config, ...(endpointProvider ? { endpointProvider } : {}), toolEnv, githubReadsAllowed: hostEnv.CEZ_CODEX_NETWORK !== '0' };
 }

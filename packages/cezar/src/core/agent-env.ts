@@ -350,29 +350,58 @@ export function isClaudeBackend(backend: AgentBackend): boolean {
   return backend === 'claude' || backend === 'claude-cli';
 }
 
+export const MANAGED_ANTHROPIC_MARKER = 'CEZAR_MANAGED_ANTHROPIC_KEY';
+const ANTHROPIC_ENDPOINT_NAMES = upperSet(['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL']);
+
+function hasManagedClaudeEnv(source: NodeJS.ProcessEnv): boolean {
+  if (Object.entries(source).some(([name, value]) => name.toUpperCase() === MANAGED_ANTHROPIC_MARKER && value === '1')) return true;
+  // The selected account's launch spec carries metadata before spawning adds the marker.
+  const endpoint = readVar(source, 'CEZAR_ENDPOINT_URL');
+  return Boolean(endpoint && readVar(source, 'CEZAR_ENDPOINT_ACCOUNT') && endpoint === readVar(source, 'ANTHROPIC_BASE_URL'));
+}
+
+/** A nested cockpit must strip its parent account's credentials from unrelated launches. */
+export function inheritedEndpointEnvFilter(...sources: Array<NodeJS.ProcessEnv | undefined>): (name: string) => boolean {
+  const managedClaudeKey = sources.some((source) => source && hasManagedClaudeEnv(source));
+  return (name) => {
+    const key = name.toUpperCase();
+    return key.startsWith('CEZAR_ENDPOINT_')
+      || key === MANAGED_ANTHROPIC_MARKER
+      || (managedClaudeKey && ANTHROPIC_ENDPOINT_NAMES.has(key));
+  };
+}
+
+/** An explicit environment can replace inheritance, but cannot undo the inherited marker. */
+export function stripInheritedEndpointEnv(
+  source: NodeJS.ProcessEnv = process.env,
+  overrides?: NodeJS.ProcessEnv,
+  inherited?: NodeJS.ProcessEnv,
+): Record<string, string> {
+  const merged = overrides ? { ...source, ...overrides } : source;
+  const accountOnly = inheritedEndpointEnvFilter(source, overrides, overrides && merged, inherited);
+  return Object.fromEntries(
+    Object.entries(merged)
+      .filter((entry): entry is [string, string] => entry[1] !== undefined && !accountOnly(entry[0])),
+  );
+}
+
 export interface BuildChildEnvOptions {
   backend: AgentBackend;
-  /** Per-run env (CEZ_HANDOFF_FILE etc.) — always applied, wins over host. */
+  /** Per-run env (CEZ_HANDOFF_FILE etc.) overrides the host after credential filtering. */
   extraEnv?: Record<string, string>;
   /** Source env; defaults to `process.env`. */
   source?: NodeJS.ProcessEnv;
 }
 
 /**
- * Build the curated child environment for a spawned backend. `extraEnv`
- * (the runner's `spec.env`) is applied last so per-run vars always win.
+ * Build the curated child environment for a spawned backend. The provider
+ * launcher authorizes any selected account credential separately.
  */
 export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
   const source = opts.source ?? process.env;
-  const extra = Object.fromEntries(Object.entries(opts.extraEnv ?? {}).filter(([name]) => name === 'CEZAR_ENDPOINT_API_KEY' || !name.startsWith('CEZAR_ENDPOINT_')));
-  const endpointSession = opts.extraEnv?.CEZAR_ENDPOINT_ACCOUNT !== undefined;
-  const accountOnly = (name: string) => {
-    const key = name.toUpperCase();
-    return key.startsWith('CEZAR_ENDPOINT_')
-      || (source.CEZAR_MANAGED_ANTHROPIC_KEY === '1' && (key === 'ANTHROPIC_AUTH_TOKEN' || key === 'ANTHROPIC_API_KEY' || key === 'ANTHROPIC_BASE_URL'))
-      || key === 'CEZAR_MANAGED_ANTHROPIC_KEY';
-  };
-  if (endpointSession && isClaudeBackend(opts.backend)) extra.CEZAR_MANAGED_ANTHROPIC_KEY = '1';
+  const extraEnv = opts.extraEnv;
+  const accountOnly = inheritedEndpointEnvFilter(source, extraEnv, extraEnv && { ...source, ...extraEnv });
+  const extra = Object.fromEntries(Object.entries(opts.extraEnv ?? {}).filter(([name]) => !accountOnly(name)));
 
   // Names `extra` is about to define, normalized. The host copy of a var the
   // per-run env overrides must be DROPPED, not merely shadowed: env names are

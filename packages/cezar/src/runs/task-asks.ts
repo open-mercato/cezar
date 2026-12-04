@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
+import { execFile } from '../core/process-launch.ts';
 
 import { questionCardPartlyReasked, questionCardReplaces, questionCardSharedHeaders, TASK_ASKS_MAX, type QuestionClosed, type QuestionPreview, type TaskAskRecord } from '@open-mercato/cezar-contract';
 

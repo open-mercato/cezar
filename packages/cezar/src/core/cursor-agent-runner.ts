@@ -9,7 +9,8 @@
  * `UiEvent`s alongside (same pattern as claude/codex/opencode).
  */
 
-import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn as nodeSpawn } from './process-launch.ts';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { installHintCommand } from './agent-install.ts';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';

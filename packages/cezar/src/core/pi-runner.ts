@@ -1,4 +1,5 @@
-import { spawn as nodeSpawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn as nodeSpawn, spawnSync } from './process-launch.ts';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { disclaimedCommand } from './disclaim-spawn.ts';
 import { spawnableCommand } from './windows-shim.ts';
 import { fileURLToPath } from 'node:url';

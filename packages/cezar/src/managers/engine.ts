@@ -75,7 +75,10 @@ import { askVisibleText, describeAskIssues, parseAskCloseMarkers, splitAskMarker
 import type { RunRecord } from '../runs/store.ts';
 import { isIdleParked } from '../runs/store.ts';
 import type { ManagerAccountLimit } from './account-limit.ts';
+import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
 import { ENDPOINT_KEY } from '../core/api-key-endpoint.ts';
+import { managedApiKeyFromEnv, type ApiKeySessionOptions } from '../core/api-key-session.ts';
+import type { CredentialPublication } from '../core/secret-redaction.ts';
 import { chooseTaskAgent, type AccountOption, type RoleRouting, type TaskAgentChoice } from './task-agent-choice.ts';
 import { fiveHourUsedPercent } from '../workspace/usage-windows.ts';
 import {
@@ -425,6 +428,7 @@ interface ActiveTurn {
   sourceTasks?: ReturnType<typeof taskSources>;
   jobStartedTasks?: ReturnType<typeof taskSources>;
   kind: ManagerTurnKind;
+  publication: CredentialPublication;
   /** This turn's `CEZ_MANAGER_TURN_TOKEN`: the server tells its `cez-manager` calls from the cockpit's by it (#2616). */
   token: string;
   /** When set, this chat turn belongs to a goal thread and never writes to the Classic manager chat. */
@@ -613,11 +617,11 @@ export function ensureManagerShim(): string {
   return dir;
 }
 
-function commandSummary(input: unknown): string {
+function commandSummary(input: unknown, publication: CredentialPublication): string {
   if (typeof input === 'object' && input !== null) {
     for (const key of ['command', 'pattern', 'file_path', 'path', 'query']) {
       const value = (input as Record<string, unknown>)[key];
-      if (typeof value === 'string' && value) return value.slice(0, 300);
+      if (typeof value === 'string' && value) return publication.redactText(value).slice(0, 300);
     }
   }
   return '';
@@ -1118,7 +1122,10 @@ export class ManagerEngine {
   }
 
   private publish(id: string, message: ManagerMessage, persist: boolean): ManagerMessage {
-    const written = persist ? this.deps.store.persistMessage(id, message) : this.deps.store.setLiveMessage(id, message);
+    const publication = this.runtimes.get(id)?.active?.publication;
+    const written = persist
+      ? this.deps.store.persistMessage(id, message, publication)
+      : this.deps.store.setLiveMessage(id, message, publication);
     this.deps.emit('manager-message', { managerId: id, message: this.forDisplay(id, written) });
     return written;
   }
@@ -1133,9 +1140,10 @@ export class ManagerEngine {
   private publishGoal(id: string, goalId: string, message: ManagerMessage, persist: boolean): ManagerMessage {
     const goalsStore = this.deps.goalsStore;
     if (!goalsStore) return message;
+    const safe = this.deps.store.publishableMessage(message, this.runtimes.get(id)?.active?.publication);
     const written = persist
-      ? goalsStore.persistMessage(id, goalId, message)
-      : goalsStore.setLiveMessage(id, goalId, message);
+      ? goalsStore.persistMessage(id, goalId, safe)
+      : goalsStore.setLiveMessage(id, goalId, safe);
     this.deps.emit('manager-message', { managerId: id, goalId, message: written });
     return written;
   }
@@ -1918,6 +1926,7 @@ export class ManagerEngine {
       ...((item.kind === 'chat' || item.kind === 'followup') && item.goalId ? { goalId: item.goalId } : {}),
       ...(item.kind === 'job' ? { jobId: item.jobId, ...(item.manual ? { manual: true } : {}) } : {}),
       token: randomUUID(),
+      publication: this.deps.store.createPublication(),
       started: false,
       stopped: false,
       ...(item.kind === 'chat' && item.images.length > 0 ? { images: item.images } : {}),
@@ -2094,8 +2103,9 @@ export class ManagerEngine {
     const nextSeq = () => (goalId && goalsStore ? goalsStore.nextSeq(id, goalId) : store.nextSeq(id));
     const publishTurnMessage = (message: ManagerMessage, persist: boolean) =>
       goalId ? this.publishGoal(id, goalId, message, persist) : this.publish(id, message, persist);
-    const setLiveTurnMessage = (message: ManagerMessage) =>
-      goalId && goalsStore ? goalsStore.setLiveMessage(id, goalId, message) : store.setLiveMessage(id, message);
+    const setLiveTurnMessage = (message: ManagerMessage) => goalId && goalsStore
+      ? goalsStore.setLiveMessage(id, goalId, store.publishableMessage(message, turn.publication))
+      : store.setLiveMessage(id, message, turn.publication);
     // Before the reply's slot: a switch notice reads above the answer it explains.
     const plan = await this.chainPlan(id, manager);
     let base = {
@@ -2119,7 +2129,7 @@ export class ManagerEngine {
         const { output: _output, ...rest } = command;
         return rest;
       });
-      const text = judged(latest.text).text.replace(STREAMING_ASK, '').trim();
+      const text = judged(turn.publication.redactText(latest.text)).text.replace(STREAMING_ASK, '').trim();
       // Diffed after redaction: a secret completing mid-stream rewrites the prefix, a full frame.
       const live = setLiveTurnMessage({ ...base, text, commands, streaming: true });
       if (live.kind !== 'assistant' || sent.kind !== 'assistant') return;
@@ -3217,9 +3227,10 @@ export class ManagerEngine {
   /** Keeps a failed turn's real cause in the cockpit log and the manager's state; returns the line a user may see. */
   private recordFailure(id: string, turn: ManagerTurnKind, cause: string, runner: RunnerId | undefined): string {
     const kind: ManagerFailureKind = classifyManagerFailure(cause);
-    console.warn(`[cezar] manager ${id}: ${turn} turn failed (${kind}): ${cause}`);
-    this.deps.store.updateState(id, (state) => ({ ...state, lastFailure: { at: this.iso(), turn, kind, cause: cause.slice(0, OUTPUT_LIMIT) } }));
-    return managerFailureMessage(kind, cause, runner, kind === 'usage-limit' ? parseUsageLimit(cause, this.now())?.resetAt : undefined);
+    const safeCause = this.runtimes.get(id)?.active?.publication.redactText(cause) ?? cause;
+    console.warn(`[cezar] manager ${id}: ${turn} turn failed (${kind}): ${safeCause}`);
+    this.deps.store.updateState(id, (state) => ({ ...state, lastFailure: { at: this.iso(), turn, kind, cause: safeCause.slice(0, OUTPUT_LIMIT) } }));
+    return managerFailureMessage(kind, safeCause, runner, kind === 'usage-limit' ? parseUsageLimit(cause, this.now())?.resetAt : undefined);
   }
 
   /** Logged for the settings menu, where the user can allow the pattern when it is read-only. */
@@ -3228,11 +3239,13 @@ export class ManagerEngine {
     if (!manager) return;
     const verdict = isManagerBashAllowed(command, manager.bashAllow);
     const reason = verdict.ok ? 'Claude Code refused it' : verdict.reason;
-    const text = command.trim().slice(0, DENIAL_COMMAND_LIMIT);
+    const publication = this.runtimes.get(id)?.active?.publication;
+    const text = (publication?.redactText(command) ?? command).trim().slice(0, DENIAL_COMMAND_LIMIT);
+    const safeReason = publication?.redactText(reason) ?? reason;
     this.deps.store.updateState(id, (state) => {
       const previous = state.bashDenials.find((denial) => denial.command === text);
       const rest = state.bashDenials.filter((denial) => denial.command !== text);
-      return { ...state, bashDenials: [{ command: text, reason, at: this.iso(), count: (previous?.count ?? 0) + 1 }, ...rest].slice(0, DENIALS_KEPT) };
+      return { ...state, bashDenials: [{ command: text, reason: safeReason, at: this.iso(), count: (previous?.count ?? 0) + 1 }, ...rest].slice(0, DENIALS_KEPT) };
     });
   }
 
@@ -3313,6 +3326,8 @@ export class ManagerEngine {
     const planAccount = turn.planAccount;
     // Stopped or deleted during setup: building the spec would recreate the workdir.
     if (turn.stopped) return { text: '', commands: [], costUsd: 0 };
+    const managedKey = managedApiKeyFromEnv(profile.env);
+    if (managedKey) turn.publication.register([managedKey.key]);
     const apiUrl = process.env.CEZ_API_URL;
     let shimDir: string | undefined;
     try {
@@ -3360,6 +3375,7 @@ export class ManagerEngine {
     const combinedMemory = [workspaceMemory, goalMemory].filter(Boolean).join('\n\n');
     const promptManager = this.watchTimerEnabled(manager) ? manager : { ...manager, cronMinutes: 0 as const };
     const base: AgentRunSpec = {
+      publication: turn.publication,
       systemPrompt: managerSystemPrompt(
         promptManager,
         sources.map((source) => ({ id: source.id, name: source.name, access: managerAccessOf(manager, source.id) })),
@@ -3408,10 +3424,12 @@ export class ManagerEngine {
       // Another backend refuses an explicit effort, so a manager moved off one drops it.
       ...(manager.effort && runnerSupportsReasoningEffort(runner) ? { reasoningEffort: manager.effort } : {}),
     };
-    // Claude's Bash inherits the cockpit's env plus the turn's; the broker runs Codex's commands in the same.
+    // The broker inherits the host environment, with turn vars taking precedence.
     if (runner === 'codex') {
-      const { [ENDPOINT_KEY]: _endpointKey, ...shellEnv } = { ...process.env, ...base.env };
-      base.brokeredShell = codexManagerShell(manager.bashAllow, shellEnv);
+      const accountOnly = inheritedEndpointEnvFilter(process.env);
+      const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !accountOnly(name)));
+      const { [ENDPOINT_KEY]: _endpointKey, ...turnEnv } = base.env ?? {};
+      base.brokeredShell = codexManagerShell(manager.bashAllow, { ...hostEnv, ...turnEnv });
     }
     // A retry is the same user turn: it counts once, measured from the session as it stood before.
     const origin: TurnOrigin = { startedAt: this.now(), ...(resumeId && state.sessions[turn.kind] ? { prior: state.sessions[turn.kind]! } : {}) };
@@ -3450,6 +3468,7 @@ export class ManagerEngine {
     let costUsd = 0;
     let error: string | undefined;
     let saved = false;
+    let resumeHandle: string | undefined;
     const commands: ManagerCommand[] = [];
     const bashCommands = new Map<string, string>();
     const text = () => [committed, draft].filter(Boolean).join('\n\n');
@@ -3482,10 +3501,11 @@ export class ManagerEngine {
       switch (event.type) {
         case 'session':
           saved = false;
-          saveSession(event.sessionId);
+          saveSession(resumeHandle ?? event.sessionId);
+          resumeHandle = undefined;
           break;
         case 'text':
-          committed = [committed, event.text].filter(Boolean).join('\n\n');
+          committed = [committed, turn.publication.redactText(event.text)].filter(Boolean).join('\n\n');
           draft = '';
           progress();
           break;
@@ -3493,7 +3513,7 @@ export class ManagerEngine {
           if (event.tool === 'Bash' && typeof (event.input as { command?: unknown } | undefined)?.command === 'string') {
             bashCommands.set(event.id, (event.input as { command: string }).command);
           }
-          commands.push({ id: event.id, tool: event.tool, summary: commandSummary(event.input) || event.tool });
+          commands.push({ id: event.id, tool: event.tool, summary: commandSummary(event.input, turn.publication) || event.tool });
           progress();
           break;
         case 'tool-result': {
@@ -3502,7 +3522,8 @@ export class ManagerEngine {
           const index = commands.findIndex((command) => command.id === event.toolCallId);
           const command = commands[index];
           if (command) {
-            commands[index] = { ...command, output: event.result.slice(0, OUTPUT_LIMIT), ...(event.isError ? { isError: true } : {}) };
+            const output = turn.publication.redactText(event.result).slice(0, OUTPUT_LIMIT);
+            commands[index] = { ...command, output, ...(event.isError ? { isError: true } : {}) };
             progress();
           }
           break;
@@ -3539,10 +3560,13 @@ export class ManagerEngine {
       // In a trial only what the user typed reaches the real model; follow-ups, watches and jobs stay mocked.
       const typed = turn.kind === 'chat' && (turn.messageIds?.length ?? 0) > 0;
       const runner = this.deps.runnerFor?.(runnerId) ?? (typed ? trialRealAiRunner(runnerId) : undefined) ?? createRunner(runnerId);
-      const session = runner.startSession(spec, (event) => { planUsage?.event(event); onEvent(event); }, {
+      const options: ApiKeySessionOptions = {
         autoEndAfterFirstTurn: true,
+        joinTextDeltas: true,
+        onResumeSession: ({ sessionId }) => { resumeHandle = sessionId; },
         onUiEvent: (event) => { planUsage?.ui(event); onUiEvent(event); },
-      });
+      };
+      const session = runner.startSession(spec, (event) => { planUsage?.event(event); onEvent(event); }, options);
       turn.session = session;
       if (turn.stopped) session.interrupt();
       await session.result;
@@ -3578,7 +3602,7 @@ export class ManagerEngine {
         };
       });
     }
-    return { text: committed || draft, commands, costUsd, ...(error ? { error } : {}) };
+    return { text: turn.publication.redactText(committed || draft), commands, costUsd, ...(error ? { error } : {}) };
   }
 
   // ---- the timer ---------------------------------------------------------------------------
@@ -4324,10 +4348,10 @@ export class ManagerEngine {
     return withRecoveredDraftMapping(text, answers, postingTask);
   }
 
-  /** `retry`: the task being retried — its pair ranks first while still allowed, and its model and effort stay only on its runner.
+  /** `retry` prefers its old account while allowed and uses the selected account's configured model.
    *  `fileInGoal: false` lets callers file their task themselves. `explicit` is a cockpit launch that
    *  uses only the goal the user named. Both still use an explicitly named goal for the brief. */
-  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; allowed: boolean }, fileInGoal: boolean | 'explicit' = true, user?: { attachments: AttachmentInput[] }, turnToken?: string): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; model?: string; allowed: boolean }, fileInGoal: boolean | 'explicit' = true, user?: { attachments: AttachmentInput[] }, turnToken?: string): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
     const caller = this.callerTurn(id, turnToken);
     if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
     const jobTurn = caller === 'job' ? this.runtimes.get(id)?.active : undefined;
@@ -4439,19 +4463,28 @@ export class ManagerEngine {
     // Default models from Settings → Agents (when not locked) and per-row pins on `taskAgents`.
     const modelsLocked = agentModelsLocked(root);
     const projectConfig = !modelsLocked && root ? await loadConfig(root).catch(() => undefined) : undefined;
+    const configuredModelFor = (candidateRunner: RunnerId, candidateProfile?: string) => modelsLocked ? undefined
+      : agents?.find((agent) => agent.runner === candidateRunner && agent.agentProfile === candidateProfile)?.model;
     const defaultModelFor = (candidateRunner: RunnerId, candidateProfile?: string): string | undefined => {
-      if (modelsLocked) return undefined;
-      const row = agents?.find((agent) => agent.runner === candidateRunner && agent.agentProfile === candidateProfile);
-      if (row?.model) return row.model;
-      if (projectConfig?.defaultModelsAuto?.[candidateRunner]) return undefined;
-      return projectConfig?.defaultModels?.[candidateRunner];
+      const projectModel = projectConfig?.defaultModelsAuto?.[candidateRunner] ? undefined : projectConfig?.defaultModels?.[candidateRunner];
+      return configuredModelFor(candidateRunner, candidateProfile) ?? projectModel;
     };
+    const requestedModel = input.model;
+    const retryAccount = !modelsLocked && retry?.model && retry.runner && isRunnerId(retry.runner)
+      ? await this.accountOption(retry.runner, retry.agentProfile, root)
+      : undefined;
+    const inheritedModelFor = (option: AccountOption) => {
+      if (!retryAccount || configuredModelFor(option.runner, option.agentProfile)) return undefined;
+      if ((retryAccount.endpointState || option.endpointState)
+        && (retryAccount.runner !== option.runner || retryAccount.account !== option.account)) return undefined;
+      return retry?.model;
+    };
+    const inheritedModel = inheritedModelFor(choice.chosen);
+    if (!requestedModel && inheritedModel) input = { ...input, model: inheritedModel };
     // Antigravity's effort is a model variant: --effort becomes the matching model id. Asked for
     // explicitly (--runner antigravity, an antigravity --model, the first listed agent) a missing
     // variant is refused; reached by a limit fallback it takes the closest variant, or is dropped.
     let effortNote: string | undefined;
-    // The flags as typed: fallback entries on other runners carry these, not antigravity's variant.
-    const requested = input;
     if (runner === 'antigravity' && input.effort) {
       const models = await this.antigravityModels();
       const viaFallback = unpinned && input.runner !== 'antigravity' && !(input.model && isAntigravityModel(input.model, models ?? []));
@@ -4498,15 +4531,16 @@ export class ManagerEngine {
       }
     }
     const effectiveModel = carried.model ?? defaultModelFor(runner, agentProfile);
-    // A fallback entry carries the requested model only where that runner accepts it, else its row/settings default.
+    // Resolve each fallback's model before any Antigravity effort mapping changes the selected model.
     const modelValidOn = new Map<string, boolean>();
     const fallback: Array<{ provider: RunnerId; profileId: string; model?: string }> | undefined = fallbackOptions && [];
     for (const option of fallbackOptions ?? []) {
-      if (requested.model && !option.endpointState && !modelValidOn.has(option.runner)) {
-        modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, requested.model, undefined)));
+      const model = requestedModel || inheritedModelFor(option);
+      if (model && !option.endpointState && !modelValidOn.has(option.runner)) {
+        modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, model, undefined)));
       }
-      const entryModel = requested.model
-        ? (option.endpointState || modelValidOn.get(option.runner) ? requested.model : undefined)
+      const entryModel = model
+        ? (option.endpointState || modelValidOn.get(option.runner) ? model : undefined)
         : defaultModelFor(option.runner, option.agentProfile);
       fallback!.push({ provider: option.runner, profileId: option.account, ...(entryModel ? { model: entryModel } : {}) });
     }
@@ -4579,7 +4613,9 @@ export class ManagerEngine {
           ...(fallback ? { fallback: fallback.slice(0, 10) } : {}),
           // The queue may move a routed task to an account that frees up; an explicit --account or
           // --runner stays, since the queue's targets span every agent on the list.
-          ...(roles && input.agentProfile === undefined && input.runner === undefined ? { routed: true } : {}),
+          ...(roles && input.agentProfile === undefined && input.runner === undefined
+            ? { routed: true, modelExplicit: Boolean(requestedModel && carried.model) }
+            : {}),
         },
       },
     });
@@ -4826,22 +4862,36 @@ export class ManagerEngine {
     }
     const accountIssue = await this.accountIssue(runner, agentProfile);
     if (accountIssue) return accountIssue;
-    // Send only explicit pins. The workflow resolves inherited pins independently for each step.
+    const row = candidates?.find((agent) => agent.agentProfile === agentProfile)
+      ?? candidates?.find((agent) => agent.agentProfile === undefined && automatic === agentProfile);
+    const configuredModel = agentModelsLocked(repoRoot) ? undefined : row?.model;
     let { model, effort } = input;
     let effortNote: string | undefined;
     if (effort && runner === 'antigravity') {
-      // The family is the task's own model when it stays on antigravity.
-      const mapped = await this.antigravityEffort(model, effort, model || run.runner !== 'antigravity' ? undefined : run.model, repoRoot);
+      const defaultModel = configuredModel ?? (run.runner === 'antigravity' ? run.model : undefined);
+      const mapped = await this.antigravityEffort(model, effort, defaultModel, repoRoot);
       if ('error' in mapped) return mapped;
       ({ model, note: effortNote } = mapped);
       effort = undefined;
     }
-    const issue = model || effort ? await this.modelIssue(runner, model, effort) : undefined;
-    if (issue) return issue;
+    const changedAccount = runner === current.runner && agentProfile !== undefined && agentProfile !== currentAccount;
+    const account = model || effort || (changedAccount && !configuredModel)
+      ? await this.accountOption(runner, agentProfile, repoRoot)
+      : undefined;
+    if (model || effort) {
+      const issue = await this.modelIssue(runner, model, effort, account?.endpointState !== undefined);
+      if (issue) return issue;
+    }
+    // An unpinned endpoint uses its own default when the same CLI switches accounts.
+    const previous = changedAccount && !model && !configuredModel && account
+      ? await this.accountOption(runner, currentAccount, repoRoot)
+      : undefined;
+    const clearModel = previous && account && previous.account !== account.account
+      && (previous.endpointState || account.endpointState);
     const response = await this.forward(`/p/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(run.id)}/switch-agent`, {
       method: 'POST',
       body: {
-        runner, agentProfile, model,
+        runner, agentProfile, model: model ?? configuredModel ?? (clearModel ? '' : undefined),
         reasoningEffort: effort,
         changedBy: manager.name,
       },
@@ -4881,9 +4931,8 @@ export class ManagerEngine {
       ...(run.titleOrigin === 'user' ? { title: run.title } : {}),
       ...(pinned && run.runner ? { runner: run.runner } : {}),
       ...(pinned && run.agentProfile ? { agentProfile: run.agentProfile } : {}),
-      ...(run.model ? { model: run.model } : {}),
       ...(effort ? { effort } : {}),
-    }, { runner: run.runner, agentProfile: run.agentProfile, allowed });
+    }, { runner: run.runner, agentProfile: run.agentProfile, model: run.model, allowed });
     if (!('error' in created)) this.managerActed(id, { tasks: [followKey(input.projectId, run.id)] }, 'you retried that task since');
     return created;
   }

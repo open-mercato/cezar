@@ -1,6 +1,8 @@
+import { StreamRedaction } from '../runs/stream-redaction.ts';
 import { ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE } from './api-key-endpoint.ts';
 import type { AgentBackend, AgentEvent, AgentRunResult, AgentRunSpec, SessionOptions } from './agent-runner.ts';
-import { redactDeep, redactSecrets } from './secret-redaction.ts';
+import { CredentialPublication } from './secret-redaction.ts';
+import type { UiEvent } from './ui-events.ts';
 
 const KEY_REJECTED = 'API key endpoint: authentication failed. Replace the API key.';
 const OUT_OF_CREDIT = 'API key endpoint: credit balance is too low. Check the endpoint balance.';
@@ -13,47 +15,94 @@ export function isApiKeyAccountFailure(error: string | undefined): boolean {
   return [KEY_REJECTED, OUT_OF_CREDIT, SIGNED_OUT].some((message) => error?.includes(message));
 }
 
-export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void, options?: SessionOptions) {
-  const env = spec.env;
-  const state = env?.[ENDPOINT_STATE];
-  if (state) throw new Error(state === 'no-credit' ? OUT_OF_CREDIT : state === 'key-rejected' ? KEY_REJECTED : SIGNED_OUT);
+export interface ApiKeySessionOptions extends SessionOptions {
+  /** The Manager appends text deltas across item IDs until v1 replaces its draft. */
+  joinTextDeltas?: boolean;
+}
+
+/** Resolve the managed credential from a launch spec without reading host env. */
+export function managedApiKeyFromEnv(env: AgentRunSpec['env']) {
   const id = env?.[ENDPOINT_ACCOUNT];
   const revision = env?.[ENDPOINT_REVISION];
   const key = env?.[ENDPOINT_KEY] || env?.ANTHROPIC_AUTH_TOKEN || env?.ANTHROPIC_API_KEY;
-  if (!id || !revision || !key) return;
+  if (id && revision && key) return { id, revision, key };
+}
+
+export function apiKeySession(backend: AgentBackend, spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void, options?: ApiKeySessionOptions) {
+  const state = spec.env?.[ENDPOINT_STATE];
+  if (state) throw new Error(state === 'no-credit' ? OUT_OF_CREDIT : state === 'key-rejected' ? KEY_REJECTED : SIGNED_OUT);
+  const managed = managedApiKeyFromEnv(spec.env);
+  if (!managed && !spec.publication?.hasRegisteredCredentials) return;
   const provider = backend === 'claude-cli' ? 'claude' : backend;
-  const values = [key];
+  const publication = spec.publication ?? new CredentialPublication();
+  if (managed) publication.register([managed.key]);
+  const streamId = managed?.id ?? '';
+  const stream = options?.onUiEvent ? new StreamRedaction({ joinTextDeltas: options.joinTextDeltas, awaitResultText: true }) : undefined;
+  let failed = false;
+  const discard = () => {
+    failed = true;
+    stream?.clear(streamId);
+  };
+  const drain = (boundary: Pick<UiEvent, 'type'> | UiEvent, resultText?: string) => {
+    if (failed) return;
+    for (const tail of stream?.drain(streamId, boundary, resultText) ?? []) {
+      options?.onUiEvent?.(publication.redactEvent(tail));
+    }
+  };
   let pending: Promise<void> | undefined;
   let previousState: 'no-credit' | 'key-rejected' | undefined;
   const safeError = (text: string) => {
     const status = STATUS.exec(text)?.[1];
     const kind = status === '402' || CREDIT_DETAIL.test(text) ? 'billing' : status || KEY_DETAIL.test(text) ? 'auth' : undefined;
-    if (kind !== 'billing' && kind !== 'auth') return redactSecrets(text, values);
+    if (!managed || !kind) return publication.redactText(text);
     const rejected = kind === 'auth';
     const next = rejected ? 'key-rejected' : 'no-credit';
     if (next !== previousState) {
       previousState = next;
       pending = Promise.resolve(pending)
-        .then(async () => (await import('../workspace/agent-api-keys.ts')).recordApiKeyFailure({ id, provider }, revision, next))
+        .then(async () => (await import('../workspace/agent-api-keys.ts')).recordApiKeyFailure({ id: managed.id, provider }, managed.revision, next))
         .catch(() => undefined);
     }
     return rejected ? KEY_REJECTED : OUT_OF_CREDIT;
   };
+  const startError = (error: unknown) => {
+    discard();
+    return new Error(safeError(error instanceof Error ? error.message : String(error)));
+  };
   return {
+    publication,
     onEvent(event: AgentEvent) {
-      const safe = event.type === 'error' ? { ...event, message: safeError(event.message) } : redactDeep(event, values);
-      if (safe.type === 'usage-status') delete safe.status.limits;
+      if (event.type === 'error') discard();
+      if (event.type === 'text' && options?.joinTextDeltas) stream?.clearText(streamId);
+      // v1 text is emitted in complete blocks. The v1 lifecycle also backs up
+      // the v2 drain, with ambiguous text tails held until the result settles.
+      if (event.type === 'turn-end') drain({ type: 'turn.completed' });
+      if (event.type === 'done') drain({ type: 'session.ended' });
+      const safe = event.type === 'error' ? { ...event, message: safeError(event.message) } : publication.redactEvent(event);
+      if (managed && safe.type === 'usage-status') delete safe.status.limits;
       onEvent?.(safe);
     },
-    options: options?.onUiEvent ? {
+    options: stream ? {
       ...options,
-      onUiEvent: (event: Parameters<NonNullable<SessionOptions['onUiEvent']>>[0]) => options.onUiEvent?.(redactDeep(event, values)),
+      onUiEvent: (event: UiEvent) => {
+        if (event.type === 'turn.started') failed = false;
+        if ((event.type === 'session.error' && event.fatal) ||
+            (event.type === 'turn.completed' && event.stopReason === 'error') ||
+            (event.type === 'session.ended' && event.reason === 'error')) discard();
+        if (failed && event.type === 'item.delta') return;
+        drain(event);
+        options?.onUiEvent?.(publication.redactEvent(failed ? event : stream.transform(streamId, event, publication)));
+      },
     } : options,
+    startError,
     async settle(result: Promise<AgentRunResult>) {
       try {
-        return redactDeep(await result, values);
+        const completed = await result;
+        const safe = publication.redactResult(completed);
+        drain({ type: 'session.ended' }, completed.text);
+        return safe;
       } catch (error) {
-        throw new Error(safeError(error instanceof Error ? error.message : String(error)));
+        throw startError(error);
       } finally {
         await pending;
       }

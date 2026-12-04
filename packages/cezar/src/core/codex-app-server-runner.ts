@@ -1,5 +1,6 @@
 import { unwrapJsonErrorEnvelope } from './agent-errors.ts';
 import { CodexToolPolicyError } from './codex-tool-policy.ts';
+import { ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
 import { compileCodexRestrictedPolicy, type CodexRestrictedPolicy } from './codex-restricted-policy.ts';
 import { prepareRestrictedCodexHome, type RestrictedCodexHome } from './codex-restricted-home.ts';
 import { CodexReadBroker, codexReadTool } from './codex-restricted-tools.ts';
@@ -16,12 +17,13 @@ import type {
   ContentBlock,
   SessionOptions,
 } from './agent-runner.ts';
-import { isSignalTerminationExit, prependSystemPrompt, trackChildExit } from './agent-runner.ts';
+import { isSignalTerminationExit, prependSystemPrompt, stringifyToolPayload, trackChildExit } from './agent-runner.ts';
 import {
   AUTO_END_DELAY_MS,
   DEFAULT_RUN_TIMEOUT_MS,
   KILL_GRACE_MS,
 } from './claude-cli-runner.ts';
+import type { UiAskRequestedEvent } from './ui-events.ts';
 import { ASK_MAX_QUESTIONS, parseAskRequest, type AskQuestion } from './ask.ts';
 import { readNdjson } from './ndjson.ts';
 import { skippedServersNote, toCodexConfigOverrides } from './private-mcp.ts';
@@ -88,7 +90,7 @@ const EXITED_STDOUT_GRACE_MS = 1_000;
  */
 export function codexThreadOverrides(
   spec: Pick<AgentRunSpec, 'model' | 'cwd' | 'env' | 'enforceReadOnly'>,
-  mcpConfig: Record<string, unknown> | undefined,
+  sessionConfig: Record<string, unknown> | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): Record<string, unknown> {
   const sandboxed = env.CEZ_CODEX_NETWORK === '0';
@@ -96,8 +98,8 @@ export function codexThreadOverrides(
   // Private MCP servers (spec 2026-10-07-private-project-mcp) ride in as per-server dotted
   // config overrides, so the user's own [mcp_servers] table is extended, never replaced.
   const config = artifacts
-    ? { ...mcpConfig, 'sandbox_workspace_write.writable_roots': [artifacts] }
-    : mcpConfig;
+    ? { ...sessionConfig, 'sandbox_workspace_write.writable_roots': [artifacts] }
+    : sessionConfig;
   return {
     model: spec.model,
     cwd: spec.cwd,
@@ -105,6 +107,26 @@ export function codexThreadOverrides(
     approvalPolicy: 'never',
     config,
   };
+}
+
+function configTable(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Codex config response');
+  return value as Record<string, unknown>;
+}
+
+function managedShellOverrides(response: Record<string, unknown>): Record<string, unknown> {
+  const shellPolicy = configTable(response.config).shell_environment_policy;
+  const policy = shellPolicy === undefined ? {} : configTable(shellPolicy);
+  // Extend the effective representation. Setting legacy exclude on top of named
+  // filters would erase them. Native config/read reports unset fields as null.
+  // Legacy arrays replace lower arrays as a whole.
+  if (policy.filters != null) {
+    configTable(policy.filters);
+    return { [`shell_environment_policy.filters.${ENDPOINT_KEY}`]: 'exclude' };
+  }
+  const exclude = policy.exclude ?? [];
+  if (!Array.isArray(exclude) || !exclude.every((entry) => typeof entry === 'string')) throw new Error('Invalid Codex exclusions');
+  return { 'shell_environment_policy.exclude': [...new Set([...exclude, ENDPOINT_KEY])] };
 }
 
 export class CodexAppServerRunner implements AgentRunner {
@@ -146,6 +168,7 @@ export class CodexAppServerRunner implements AgentRunner {
 interface PendingUserInput {
   readonly rpcId: number | string;
   readonly questions: AskQuestion[];
+  readonly publishedQuestions: UiAskRequestedEvent['questions'];
 }
 
 /** One live `codex app-server` process driving a single thread. */
@@ -299,7 +322,7 @@ class CodexSession implements AgentSession {
             if (this.isForeignTurnLifecycle(msg)) continue;
             // The thread RPC result supplies the model and identifies the main thread.
             // Its notification can arrive first, so bootstrap alone publishes the session.
-            if (msg.method !== 'thread/started') this.emitUi((state) => mapCodexNotification(msg, state));
+            if (msg.method !== 'thread/started') this.emitUi((state) => mapCodexNotification(msg, state, spec.publication));
             this.dispatch(msg);
           }
         };
@@ -401,7 +424,7 @@ class CodexSession implements AgentSession {
     if (this.pendingUserInput) {
       const pending = this.pendingUserInput;
       this.pendingUserInput = undefined;
-      this.rpc.respond({ id: pending.rpcId, result: { answers: userInputAnswers(pending.questions, text) } });
+      this.rpc.respond({ id: pending.rpcId, result: { answers: userInputAnswers(pending.questions, text, pending.publishedQuestions) } });
       return true;
     }
     // Wait for the thread to exist, then steer the live turn or start a new one.
@@ -541,7 +564,12 @@ class CodexSession implements AgentSession {
       } finally { if (timer) clearTimeout(timer); }
     } else {
       await identity;
-      const overrides = codexThreadOverrides(this.spec, this.privateMcpConfig());
+      const mcpConfig = this.privateMcpConfig();
+      const config = this.spec.env?.[ENDPOINT_URL] && this.spec.env[ENDPOINT_KEY]
+        ? { ...mcpConfig, ...await this.readManagedShellPolicy() }
+        : mcpConfig;
+      if (!this.stdinOpen) throw new Error('codex: startup was interrupted');
+      const overrides = codexThreadOverrides(this.spec, config);
       if (this.spec.resume && this.spec.sessionId) {
         ({ threadId: this.threadId, model } = await this.resumeThread(this.spec.sessionId, clean(overrides)));
       } else {
@@ -552,9 +580,10 @@ class CodexSession implements AgentSession {
     }
     if (!this.stdinOpen) throw new Error('codex: startup was interrupted');
     if (this.threadId) {
-      this.emit({ type: 'session', sessionId: this.threadId });
-      const threadId = this.threadId;
-      this.emitUi((state) => codexSessionStarted(threadId, state, model));
+      const sessionId = this.threadId;
+      this.opts.onResumeSession?.({ sessionId });
+      this.emit({ type: 'session', sessionId });
+      this.emitUi((state) => codexSessionStarted(sessionId, state, model));
     }
 
     // Native developerInstructions replaces config guidance and stays stale on resume/fork.
@@ -562,6 +591,23 @@ class CodexSession implements AgentSession {
     this.enforcementActive = !!this.restrictedHome;
     if (this.restrictedHome) this.emit({ type: 'note', message: 'codex: isolated read-only enforcement active; native execution disabled, reads handled by cezar' });
     await this.startOrSteerTurn(prependSystemPrompt(this.spec.systemPrompt, this.spec.userPrompt));
+  }
+
+  private async readManagedShellPolicy(): Promise<Record<string, unknown>> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const response = await Promise.race([
+        this.rpc.request('config/read', { cwd: this.spec.cwd }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Codex shell policy read timed out')), 15_000);
+        }),
+      ]);
+      return managedShellOverrides(response);
+    } catch {
+      throw new Error('Codex could not protect the managed API key from native shell tools. Update Codex and check its shell environment config.');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async bootstrapRestricted(identity: Record<string, unknown>): Promise<string | undefined> {
@@ -710,8 +756,10 @@ class CodexSession implements AgentSession {
     if (this.pendingUserInput) this.rejectPendingUserInput('superseded by a newer requestUserInput');
     // A native ask IS the user owning the next action, whatever happened before it (#955).
     this.compactionEndedTurn = false;
-    this.pendingUserInput = { rpcId, questions };
-    this.opts.onUiEvent?.({ type: 'ask.requested', requestId: `codex-${String(rpcId)}`, questions });
+    const event: UiAskRequestedEvent = { type: 'ask.requested', requestId: `codex-${String(rpcId)}`, questions };
+    const published = this.spec.publication?.redactEvent(event) ?? event;
+    this.pendingUserInput = { rpcId, questions, publishedQuestions: published.questions };
+    this.opts.onUiEvent?.(published);
   }
 
   private rejectPendingUserInput(message: string): void {
@@ -797,7 +845,7 @@ class CodexSession implements AgentSession {
           this.emit({
             type: 'tool-result',
             toolCallId: id,
-            result: safeStringify(item),
+            result: stringifyToolPayload(item, this.spec.publication),
             isError: /error|failed/i.test(stringField(item, 'status') ?? ''),
           });
         }
@@ -915,22 +963,27 @@ function codexAskQuestions(value: unknown): AskQuestion[] | null {
 
 /** Read the ask card's `Header: answer` lines back into Codex's per-question answers. Only a
  *  multi-select answer is a comma list — a single-select one may be the user's own text, and
- *  "Use X, but only for Y" is one answer, not two. */
-export function userInputAnswers(questions: AskQuestion[], text: string): Record<string, { answers: string[] }> {
+ *  "Use X, but only for Y" is one answer, not two. Match the displayed card
+ *  but send the backend's original question IDs and option values. */
+export function userInputAnswers(
+  questions: AskQuestion[],
+  text: string,
+  publishedQuestions: UiAskRequestedEvent['questions'] = questions,
+): Record<string, { answers: string[] }> {
   const lines = text.split(/\r?\n/);
-  const hasStructuredAnswer = questions.some((question) => lines.some((line) => line.startsWith(`${question.header}:`)));
+  const hasStructuredAnswer = publishedQuestions.some((question) => lines.some((line) => line.startsWith(`${question.header}:`)));
   const answers: Record<string, { answers: string[] }> = {};
   for (const [index, question] of questions.entries()) {
-    const prefix = `${question.header}:`;
+    const published = publishedQuestions[index] ?? question;
+    const prefix = `${published.header}:`;
     const matching = lines.find((line) => line.startsWith(prefix));
     const raw = matching?.slice(prefix.length).trim() ?? (!hasStructuredAnswer && index === 0 ? text.trim() : '');
+    const selected = raw === '' ? [] : question.multiSelect ? raw.split(',').map((answer) => answer.trim()).filter(Boolean) : [raw];
     answers[question.id ?? String(index)] = {
-      answers:
-        raw === ''
-          ? []
-          : question.multiSelect === true
-            ? raw.split(',').map((answer) => answer.trim()).filter(Boolean)
-            : [raw],
+      answers: selected.map((answer) => {
+        const optionIndex = published.options.findIndex((option) => option.label === answer);
+        return question.options[optionIndex]?.label ?? answer;
+      }),
     };
   }
   return answers;
@@ -1019,12 +1072,4 @@ function tokenTotal(params: Record<string, unknown>): number {
   const usage = params.tokenUsage as { total?: { totalTokens?: unknown } } | undefined;
   const total = usage?.total?.totalTokens;
   return typeof total === 'number' ? total : 0;
-}
-
-function safeStringify(value: unknown): string {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }
