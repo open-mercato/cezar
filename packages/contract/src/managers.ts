@@ -1360,3 +1360,35 @@ export const undoMergeWorkspaceResponseSchema = z.object({
   targetManagerId: z.string(),
 });
 export type UndoMergeWorkspaceResponse = z.infer<typeof undoMergeWorkspaceResponseSchema>;
+
+// ---- global "Say something" routing (item-7d3375) ---------------------------
+
+/** One place a global message can go: a workspace, and optionally one of its goals. */
+export const sayTargetSchema = z.object({
+  workspaceId: managerIdSchema,
+  workspaceName: z.string().max(160),
+  goalId: splitGoalId.optional(),
+  goalTitle: z.string().max(160).optional(),
+  /** The workspace is paused: the message is still delivered, the composer offers Resume. */
+  paused: z.boolean(),
+});
+export type SayTarget = z.infer<typeof sayTargetSchema>;
+
+/** `POST /api/v1/workspace/say/route`: where a message goes, across every workspace. Reads only. */
+export const sayRouteInputSchema = z.strictObject({
+  text: z.string().max(100_000),
+  /** The workspace the user is looking at: the tie-breaker, never a forced answer. */
+  currentWorkspaceId: managerIdSchema.optional(),
+});
+export type SayRouteInput = z.infer<typeof sayRouteInputSchema>;
+
+/**
+ * `target` null: there is no workspace yet (first run; sending creates one). `sure` false: cezar is
+ * guessing, and `alternative` is the single other choice the composer offers.
+ */
+export const sayRouteResponseSchema = z.object({
+  target: sayTargetSchema.nullable(),
+  sure: z.boolean(),
+  alternative: sayTargetSchema.nullable(),
+});
+export type SayRouteResponse = z.infer<typeof sayRouteResponseSchema>;
