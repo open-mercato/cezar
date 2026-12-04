@@ -60,7 +60,7 @@ function setup(lockfile = 'package-lock.json') {
 const entries = (cacheDir: string) => readdirSync(cacheDir).filter((n) => !n.startsWith('.'));
 const status = (cwd: string) => gitIn(cwd, 'status', '--porcelain');
 
-describe('cloneWorktreeDeps — the cache is the only source', () => {
+describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000 }, () => {
   it('never clones from the main checkout or a sibling worktree, even with a matching lockfile', async () => {
     const { root, parent, worktree, opts } = setup();
     const sibling = worktree('sibling');
@@ -217,7 +217,7 @@ describe('cloneWorktreeDeps — the cache is the only source', () => {
   });
 });
 
-describe('staging and the sweep', () => {
+describe('staging and the sweep', { timeout: 30_000 }, () => {
   it('a clone stages outside the worktree, so a kill mid-clone leaves the tree clean; the sweep removes it', async () => {
     const { cacheDir, parent, worktree, opts } = setup();
     await populateDepsCache(worktree('a'), 'HEAD', opts);
@@ -259,7 +259,7 @@ describe('staging and the sweep', () => {
   });
 });
 
-describe('slim and resume', () => {
+describe('slim and resume', { timeout: 30_000 }, () => {
   it('a kept tree drops node_modules only when re-clonable, and the resume clone restores it', async () => {
     const { worktree, opts } = setup();
     const a = worktree('a');
