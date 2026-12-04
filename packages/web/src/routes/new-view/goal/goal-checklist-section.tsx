@@ -12,10 +12,12 @@ import { toast } from '@/components/ui/toaster'
 import { scopeTo } from '@/lib/project-router'
 import { taskState } from '@/lib/task-state'
 import { runTitle } from '@/lib/task-groups'
+import { useMediaQuery } from '@/lib/use-media-query'
 import { cn, isHttpUrl } from '@/lib/utils'
 import type { ManagerSummary, ProjectsResponse, ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
+import { useNewViewPhone } from '../new-view-shell'
 import { ChecklistPrChip, ChecklistQuickChips, itemPrKey, itemPullRequests } from './goal-checklist-quick-chips'
 import { GoalChecklistOrderList } from './goal-checklist-order'
 import { useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
@@ -271,6 +273,10 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   const checklist = useGoalChecklist({ manager, goal, view, mergeLinks, scope })
   const { openItems, doneItems } = checklist
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const phone = useNewViewPhone()
+  const coarsePointer = useMediaQuery('(pointer: coarse)')
+  const touch = phone || coarsePointer
+  const [reordering, setReordering] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
   const checklistKey = `${manager.id}/${goal.id}/${mode}`
   const storedItems = goal.checklist?.mine
@@ -319,6 +325,9 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   const row = (item: WhatsLeftItem, orderControl?: ReactNode) => {
     const open = expanded.has(item.id)
     const { prs, tasks } = checklist.links.get(item.id)!
+    const running = tasks.length
+      ? tasks.some((task) => task.status === 'running' && task.taskState === 'in_progress')
+      : item.routine?.state === 'working'
     const pr = prs.find((candidate) => {
       const status = checklist.statusOfPr(candidate)
       return status !== undefined && status !== 'merged' && status !== 'closed'
@@ -346,6 +355,9 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
           />
         )}
         orderControl={orderControl}
+        running={running}
+        reordering={touch && reordering}
+        onToggleReordering={touch && orderControl ? () => setReordering((value) => !value) : undefined}
         detail={detail}
         onStartGap={item.gap && item.removal?.status !== 'pending' ? () => void checklist.startGapTask(item) : undefined}
         startingGap={checklist.startingGapId === item.gapId}
@@ -389,6 +401,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
           goalId={goal.id}
           items={openItems}
           savedOrder={goal.checklistOrder}
+          touch={touch}
           className="flex flex-col gap-1"
           renderRow={row}
         />

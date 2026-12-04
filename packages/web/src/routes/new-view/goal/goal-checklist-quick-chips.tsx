@@ -71,7 +71,7 @@ export function ChecklistQuickChips({ title, pr, prStatus, remaining, expanded, 
 }) {
   if (!pr && remaining === 0) return null
   return (
-    <div data-slot="goal-checklist-quick-chips" className="relative z-10 ml-[calc(--spacing(7.5)+var(--checklist-grip-indent,0px))] flex min-w-0 flex-nowrap items-center gap-1">
+    <div data-slot="goal-checklist-quick-chips" className="relative z-10 ml-(--checklist-title-indent) flex min-w-0 flex-nowrap items-center gap-1">
       {pr ? <ChecklistPrChip pr={pr} status={prStatus} title={title} compact /> : null}
       {remaining > 0 ? (
         <button

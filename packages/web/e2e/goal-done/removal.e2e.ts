@@ -74,7 +74,7 @@ test('checklist status stays passive and only row-menu confirmation asks the man
   ]) {
     const status = row(id).getByRole('image', 'Open')
     await expect(status).toHaveAttribute('data-task-state', 'queued')
-    await status.tap()
+    if (phone) await status.tap({ position: { x: 6, y: 6 } })
     const titleButton = row(id).getByRole('button', title)
     await expect(titleButton).toHaveAttribute('aria-expanded', 'false')
     await titleButton.tap()
@@ -120,6 +120,7 @@ test('checklist status stays passive and only row-menu confirmation asks the man
   await screen.getByRole('button', 'Done (5)').tap()
   const doneTitle = 'Legacy checklist entry'
   await expect(row('legacy').getByRole('image', 'Done')).toBeVisible()
+  await expect(row('legacy').getByRole('button', `Reorder ${doneTitle}`)).toHaveCount(0)
   expect((await actionAppearance('legacy')).reveal).toBe(phone ? '1' : '0')
   await expect(row('pr:sample#63').getByRole('image', 'Closed without merging')).toHaveAttribute('data-task-state', 'queued')
   await expect(row('pr:sample#63').getByRole('link', /Open the pull request.*Closed/)).toHaveAttribute('href', 'https://github.com/example/sample/pull/63')

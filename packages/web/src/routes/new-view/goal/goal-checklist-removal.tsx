@@ -45,9 +45,11 @@ export function useRequestChecklistRemoval(managerId: string, goalId: string) {
   }).mutateAsync
 }
 
-export function GoalChecklistRemovalControl({ item, onRequest }: {
+export function GoalChecklistRemovalControl({ item, onRequest, reordering, onToggleReordering }: {
   item: WhatsLeftItem
   onRequest: (item: WhatsLeftItem) => Promise<unknown>
+  reordering?: boolean
+  onToggleReordering?: (() => void) | undefined
 }) {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [sending, setSending] = useState(false)
@@ -100,6 +102,9 @@ export function GoalChecklistRemovalControl({ item, onRequest }: {
           <DropdownMenuItem disabled={Boolean(unavailable)} detail={unavailable} onSelect={() => setDialogOpen(true)}>
             Remove
           </DropdownMenuItem>
+          {onToggleReordering ? (
+            <DropdownMenuItem onSelect={onToggleReordering}>{reordering ? 'Finish reordering' : 'Reorder checklist'}</DropdownMenuItem>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
       <AlertDialog open={dialogOpen} onOpenChange={(open) => {

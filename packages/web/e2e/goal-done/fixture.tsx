@@ -22,6 +22,7 @@ const params = new URLSearchParams(location.search)
 const checklistFixture = params.get('checklist')
 const emptyChecklist = checklistFixture === 'empty'
 const reorder = params.has('reorder')
+const single = params.has('single')
 const removal = params.has('removal') || sessionStorage.getItem('checklist-removal-fixture') === 'on'
 if (removal) sessionStorage.setItem('checklist-removal-fixture', 'on')
 const fixtureRemovals = () => JSON.parse(sessionStorage.getItem('checklist-removal-requests') ?? '[]') as GoalItemRemoval[]
@@ -48,6 +49,10 @@ const tasks = emptyChecklist ? [] : [
   task('fix', 'Guard the rollout', 41, before),
   task('check', 'Check the rollout', 42, at),
   ...(removal ? removalTasks : []),
+  ...(reorder ? [{
+    ...ref('copy'), title: 'Update confirmation copy', linkedAt: before, lastActivityAt: at,
+    createdAt: before, workflow: 'quick-task', status: 'running' as const, taskState: 'in_progress' as const, viaItem: true as const,
+  }] : []),
 ]
 let goal: GoalSummary = {
   id: 'checkout', managerId: manager.id, title: 'Ship checkout',
@@ -59,15 +64,15 @@ let goal: GoalSummary = {
       { id: 'legacy', title: 'Legacy checklist entry', done: true, doneBy: 'user', addedAt: at },
       { id: 'notes', title: 'Write rollout notes', done: true, fixedIn: { at: before } },
       { id: 'rollback', title: 'Verify rollback', done: true, doneBy: 'landed', doneAt: at, task: ref('fix') },
-      { id: 'open', title: reorder ? 'Read the onboarding guide' : 'Review onboarding', done: false, ...(reorder ? { task: ref('check') } : {}) },
+      ...(!single ? [{ id: 'open', title: reorder ? 'Read the onboarding guide' : 'Review onboarding', done: false, ...(reorder ? { task: ref('check') } : {}) }] : []),
       ...(removal ? [
         { id: 'failed', title: 'Validate the export', done: false, task: ref('failed') },
         { id: 'cancelled', title: 'Review the billing copy', done: false, task: ref('cancelled') },
         { id: 'idle', title: 'Review the receipt history', done: false, task: ref('idle') },
       ] : []),
       ...(reorder ? [
-        { id: 'copy', title: 'Check the confirmation copy', done: false },
-        { id: 'empty', title: 'Try the empty cart', done: false },
+        { id: 'copy', title: 'Check the confirmation copy', done: false, task: ref('copy') },
+        ...(!single ? [{ id: 'empty', title: 'Try the empty cart', done: false }] : []),
       ] : []),
     ],
     ...(checklistFixture === 'populated' ? { gaps: [{ id: 'tax', title: 'Verify tax calculations' }] } : {}),

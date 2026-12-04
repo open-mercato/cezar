@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { NewViewPhoneProvider } from '../new-view-shell'
 import { GoalChecklistOrderList } from './goal-checklist-order'
 
 const { mutateAsync, pending } = vi.hoisted(() => ({
@@ -16,15 +15,14 @@ const rows = [{ id: 'task:shop/one', title: 'Check the release' }, { id: 'gap:do
 
 function renderOrder(phone: boolean, savedOrder?: string[], items = rows) {
   return render(
-    <NewViewPhoneProvider value={phone}>
-      <GoalChecklistOrderList
-        managerId="m1"
-        goalId="g1"
-        items={items}
-        savedOrder={savedOrder}
-        renderRow={(row, control) => <div>{row.title}{control}</div>}
-      />
-    </NewViewPhoneProvider>,
+    <GoalChecklistOrderList
+      managerId="m1"
+      goalId="g1"
+      items={items}
+      savedOrder={savedOrder}
+      touch={phone}
+      renderRow={(row, control) => <div>{row.title}{control}</div>}
+    />,
   )
 }
 
