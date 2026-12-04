@@ -161,11 +161,6 @@ export type AppShellProps = {
   managerRail?: ReactNode
   /** The manager heads overlay (`ManagerHeads`), mounted in the main column in Projects mode only. */
   managerHeads?: ReactNode
-  /** Classic's "Try the new view" row (spec 2026-11-26-manager-workspace): under the mode switch
-   *  in the desktop sidebar and phone drawer alike. */
-  newViewEntry?: ReactNode
-  /** The same way in for the folded icon rail: one icon under the mode switch. */
-  newViewRail?: ReactNode
   /** Classic's "Try new view" menu item inside the footer `⋯` settings/more popover. */
   newViewMenuItem?: ReactNode
   /** Feeds the header shown while the sidebar is an icon rail. Absent: the header names the repo
@@ -296,8 +291,6 @@ export const AppShell = React.memo(function AppShell({
   managerSidebar,
   managerRail,
   managerHeads,
-  newViewEntry,
-  newViewRail,
   newViewMenuItem,
   projectSwitcher = null,
 }: AppShellProps) {
@@ -418,8 +411,6 @@ export const AppShell = React.memo(function AppShell({
     managerSwitchTo: managerMode ? `${pathname}${search}` : managerTo,
     managerSidebar,
     managerRail,
-    newViewEntry,
-    newViewRail,
     newViewMenuItem,
   }
 
@@ -622,8 +613,6 @@ type NavProps = {
   managerSwitchTo: string
   managerSidebar?: ReactNode
   managerRail?: ReactNode
-  newViewEntry?: ReactNode
-  newViewRail?: ReactNode
   newViewMenuItem?: ReactNode
 }
 
@@ -757,7 +746,6 @@ function SidebarIconRail({
       )}
       {/* The folded Projects | Manager switch: two stacked icons above the nav, Manager with its dot. */}
       {managersAvailable ? <ModeRailSwitch {...modeSwitchProps(props)} /> : null}
-      {managersAvailable ? props.newViewRail : null}
       {managerMode ? (
         // Manager mode mirrors its expanded sidebar: the way to add one, then the managers.
         <>
@@ -976,7 +964,7 @@ function SidebarContent({
     activeTo, globalTasks, items, repo, inboxCount, unreadCount, nowCount, runningCount, healthStatus, skillsUpdateAvailable,
     newNavItems, version, latestVersion, starCount, currentTasks, workspaceQuestions, switcher, hostWidget, whatsNew, whatsNewUnseen, healthReason,
     offerAddProject, toolsMenu, connectPhone, phonesLink, brandName, brandLogoUrl, managersAvailable, managerMode, managerSidebar,
-    computerName, newViewEntry, newViewMenuItem,
+    computerName, newViewMenuItem,
   } = props
   const areas = items.filter((item) => item.group !== 'workspace')
   const workspace = items.filter((item) => item.group === 'workspace')
@@ -994,7 +982,6 @@ function SidebarContent({
 
       {/* Above the project switcher (design 2026-11 "Manager mode", § 1); replaces the Manager row. */}
       {managersAvailable ? <ModeSwitch {...modeSwitchProps(props, onNavigate)} /> : null}
-      {managersAvailable && newViewEntry ? <SidebarNavigateContext.Provider value={onNavigate}>{newViewEntry}</SidebarNavigateContext.Provider> : null}
 
       {managerMode ? (
         // Manager mode: managers replace the project areas; the footer stays.

@@ -38,7 +38,7 @@ import { MANAGER_NOW_PATH, countLive, managerNowEntries } from '@/routes/manager
 import { useManagerModeTelemetry } from '@/lib/manager-telemetry'
 import { pageTitleContext, preloadManagerRoutes } from '@/routes'
 import { NewViewShell, useNewViewPhone } from '@/routes/new-view/new-view-shell'
-import { TryNewViewEntry, TryNewViewMenuItem, TryNewViewRailEntry } from '@/routes/new-view/new-view-pill'
+import { TryNewViewMenuItem } from '@/routes/new-view/new-view-pill'
 import { PrepBanner, PrepNewViewDialog } from '@/routes/new-view/prep-new-view'
 import { isNewViewPathname, lastNewViewPage, NEW_VIEW_NOW, newViewFromClassic, noteShownView, shouldUseNewViewShell } from '@/routes/new-view/paths'
 import { phoneManagerDestination } from '@/routes/new-view/phone-navigation'
@@ -325,8 +325,6 @@ const ClassicShellContainer = memo(function ClassicShellContainer({ children }: 
   const managerSidebar = useMemo(() => <ManagerSidebar nowTo={MANAGER_NOW_PATH} nowCount={managerNowCount} />, [managerNowCount])
   const managerRail = useMemo(() => <ManagerRail />, [])
   const managerHeads = useMemo(() => <ManagerHeads />, [])
-  const newViewEntry = useMemo(() => <TryNewViewEntry />, [])
-  const newViewRail = useMemo(() => <TryNewViewRailEntry />, [])
   const newViewMenuItem = useMemo(() => <TryNewViewMenuItem />, [])
   const connectPhone = useMemo(() => <ConnectPhoneLink />, [])
   const phonesLink = useMemo(() => <PhonesLink />, [])
@@ -391,8 +389,6 @@ const ClassicShellContainer = memo(function ClassicShellContainer({ children }: 
         managerSidebar={managerSidebar}
         managerRail={managerRail}
         managerHeads={managerHeads}
-        newViewEntry={newViewEntry}
-        newViewRail={newViewRail}
         newViewMenuItem={newViewMenuItem}
         projectSwitcher={projectSwitcher}
       >
@@ -403,7 +399,7 @@ const ClassicShellContainer = memo(function ClassicShellContainer({ children }: 
       <CommandPalette />
       {/* ⌘P, its task-scoped twin (spec 2026-10-17-task-palette). */}
       <TaskPalette />
-      {/* Background "Preparing your new view" dialog opened from Classic's "Try the new view" entry. */}
+      {/* Background "Preparing your new view" dialog opened from Classic's ⋯ "Try the new view" item. */}
       <PrepNewViewDialog />
       {/* ⌥↑/⌥↓ walk the sidebar's tasks, ⌥⇧ the ones that need you — on every page. */}
       <TaskSwitchShortcut />

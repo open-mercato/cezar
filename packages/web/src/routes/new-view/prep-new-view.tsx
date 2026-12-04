@@ -20,7 +20,7 @@ import { NEW_VIEW_HOME, workspacePath } from './paths'
 import { SortAccountSelect, SortProgressStream } from './sort-progress'
 import { useSwitchView } from './view-preference'
 
-// Lightweight module store so Classic's "Try the new view" entry, rail icon, and banner open the one dialog.
+// Lightweight module store so Classic's ⋯ "Try the new view" item and the banner open the one dialog.
 const listeners = new Set<(open: boolean) => void>()
 let prepOpen = false
 
