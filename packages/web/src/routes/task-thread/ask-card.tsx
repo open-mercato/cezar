@@ -495,7 +495,10 @@ function AskFormBody({
       disabled={posting || delivery.isPending || blocked || Boolean(older)}
       posting={posting}
       onPost={post}
-      onDecline={() => void answer(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
+      onDecline={() => {
+        setPublishError(undefined)
+        void answer(`${questions[0]!.header}: ${DONT_POST_ANSWER}`).then(setPublishError)
+      }}
     />
   ) : undefined
 

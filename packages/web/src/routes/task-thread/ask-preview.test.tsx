@@ -488,6 +488,15 @@ describe('a publishing card answers with fixed actions', () => {
     expect(parsePreviewKept(send.mock.lastCall![0])).toBeUndefined()
   })
 
+  it('shows a discard failure at the action and keeps Discard available for retry', async () => {
+    send.mockResolvedValueOnce('The review is still open. Try again.')
+    mount(preview)
+    const discard = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Discard review (post nothing)' })
+    fireEvent.click(discard())
+    expect((await screen.findByText('The review is still open. Try again.')).getAttribute('role')).toBe('alert')
+    expect(discard().disabled).toBe(false)
+  })
+
   it('sends an Other reply without a review posting selection', () => {
     mount(preview)
     fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
