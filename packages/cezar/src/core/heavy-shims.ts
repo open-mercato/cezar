@@ -3,21 +3,23 @@
  * installs, builds, test runners and type checks in many worktrees at once — not cezar's own check
  * steps. Every agent gets `<cezar home>/heavy-shims/bin` first on its PATH. Each shim there is a
  * POSIX sh script that classifies its own argv WITHOUT forking (light commands `exec` the real
- * binary at once) and hands a heavy one to `node "$CEZ_BIN" heavy`, which takes a machine-wide
- * heavy-run slot (workspace/heavy-slots.ts), runs the real binary and releases on exit or signal.
+ * binary at once) and hands a heavy one to the light `heavy-entry.js` beside `$CEZ_BIN`, which takes
+ * a machine-wide heavy-run slot (workspace/heavy-slots.ts), runs the real binary and releases on
+ * exit or signal.
  *
  * Never-break rules: a shim whose real binary or cezar entrypoint is missing still execs the real
- * binary; `CEZ_HEAVY_HELD` (set by a slot holder) makes every nested shim a pass-through, so a
- * heavy command inside a heavy one never waits on itself; a slot wait gives up and runs anyway.
- * `CEZ_HEAVY_SHIMS=0` leaves PATH alone.
+ * binary; `CEZAR_HEAVY_HELD` (outside the `CEZ_*` namespace scripts scrub; `CEZ_HEAVY_HELD` is still
+ * honoured) or a slot held by an ancestor process makes a nested heavy command a pass-through, so it
+ * never waits on itself; a shim's wait gives up after SHIM_MAX_WAIT_MS, below agents' command
+ * timeouts, and runs anyway. `CEZ_HEAVY_SHIMS=0` leaves PATH alone.
  */
-import { spawn } from './process-launch.ts';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+// Light on purpose: `heavy-entry.ts` runs this per heavy command, so no zod-backed config load here.
+import { execFileSync, spawn } from './process-launch.ts';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { cezarHomeDir, cezBinPath } from '../paths.ts';
-import { loadWorkspaceConfig } from '../workspace/config.ts';
-import { acquireHeavySlot, heavySlotsInUse, type HeavySlotOptions } from '../workspace/heavy-slots.ts';
+import { cezarHomeDir, cezBinPath, workspaceConfigPath } from '../paths.ts';
+import { acquireHeavySlot, heavySlotsInUse, inheritableHolderPids, type HeavySlotOptions } from '../workspace/heavy-slots.ts';
 
 /** Package managers, their exec runners, and the test/type-check binaries agents call directly. */
 export const HEAVY_SHIM_TOOLS = [
@@ -27,7 +29,22 @@ export const HEAVY_SHIM_TOOLS = [
 
 /** Marks a directory as a cezar shim dir, so a shim's PATH walk skips every copy of it. */
 export const SHIM_MARKER = '.cez-heavy-shims';
-const SHIM_VERSION = '1';
+const SHIM_VERSION = '2';
+
+/** Set for a slot holder's children. Not `CEZ_*`: e2e scripts and `installEnv` scrub that namespace. */
+export const HEAVY_HELD_ENV = 'CEZAR_HEAVY_HELD';
+/** The pre-0.x name, still set and honoured so shims and holders of either version agree. */
+const LEGACY_HEAVY_HELD_ENV = 'CEZ_HEAVY_HELD';
+/**
+ * A shim's slot wait: below Claude Code's 2-minute Bash default, so a queued `npm test` runs late
+ * instead of being killed and retried. An explicit `cez heavy` keeps the slot layer's long wait.
+ */
+export const SHIM_MAX_WAIT_MS = 90_000;
+/** Per-run Claude env files untouched this long belong to runs long gone. */
+const ENV_FILE_MAX_AGE_MS = 14 * 24 * 60 * 60_000;
+/** `resources.maxHeavyRuns`' default and bounds, read here without the zod config (workspace/config.ts). */
+export const HEAVY_LIMIT_DEFAULT = 2;
+const HEAVY_LIMIT_MAX = 16;
 
 export function heavyShimsDir(home = cezarHomeDir()): string {
   return join(home, 'heavy-shims', 'bin');
@@ -131,7 +148,7 @@ classify_pm() {
 
 find_on_path "$tool"
 real=$found
-if [ -z "\${CEZ_HEAVY_HELD:-}" ] && [ "\${CEZ_HEAVY_SHIMS:-}" != 0 ]; then
+if [ -z "\${${HEAVY_HELD_ENV}:-}" ] && [ -z "\${${LEGACY_HEAVY_HELD_ENV}:-}" ] && [ "\${CEZ_HEAVY_SHIMS:-}" != 0 ]; then
   case $tool in
     npm|pnpm|yarn|bun) classify_pm "$@" ;;
     npx|pnpx|bunx) classify_pkg "$@" ;;
@@ -154,6 +171,9 @@ if [ $heavy = 1 ]; then
     [ -f "$_b" ] || continue
     find_on_path node
     [ -n "$found" ] || break
+    # The light entry takes the slot without booting the whole CLI; an older install lacks it.
+    _e=\${_b%/*}/heavy-entry.js
+    [ -f "$_e" ] && exec "$found" "$_e" --tool "$tool" -- "$real" "$@"
     exec "$found" "$_b" heavy --tool "$tool" -- "$real" "$@"
   done
 fi
@@ -208,13 +228,69 @@ export function heavyShimEnv(options: { runId?: string; env?: NodeJS.ProcessEnv;
   const out: Record<string, string> = { PATH: [dir, ...rest].join(delimiter) };
   if (options.runId && !env.CLAUDE_ENV_FILE) {
     // Per run: Claude's SessionStart hooks may append to this file, so it is never shared.
-    const file = join(dir, '..', 'env', `${options.runId.replace(/[^A-Za-z0-9._-]/g, '_')}.sh`);
+    const envDir = join(dir, '..', 'env');
+    const file = join(envDir, `${options.runId.replace(/[^A-Za-z0-9._-]/g, '_')}.sh`);
     try {
-      mkdirSync(join(dir, '..', 'env'), { recursive: true });
-      if (!existsSync(file)) writeFileSync(file, claudeEnvScript(dir));
+      mkdirSync(envDir, { recursive: true });
+      if (existsSync(file)) {
+        // Each session start marks it live, so the prune below never takes a resumed run's file.
+        const now = new Date();
+        utimesSync(file, now, now);
+      } else {
+        pruneEnvFiles(envDir);
+        writeFileSync(file, claudeEnvScript(dir));
+      }
       out.CLAUDE_ENV_FILE = file;
     } catch { /* PATH alone still covers every runner that keeps it */ }
   }
+  return out;
+}
+
+/** Drops per-run env files nobody has started a session with for ENV_FILE_MAX_AGE_MS. Never throws. */
+export function pruneEnvFiles(envDir: string, now = Date.now()): void {
+  let names: string[];
+  try { names = readdirSync(envDir); } catch { return; }
+  for (const name of names) {
+    if (!name.endsWith('.sh')) continue;
+    const path = join(envDir, name);
+    try {
+      if (now - statSync(path).mtimeMs > ENV_FILE_MAX_AGE_MS) unlinkSync(path);
+    } catch { /* gone or unreadable */ }
+  }
+}
+
+/** `resources.maxHeavyRuns` straight from config.json, with the schema's default and bounds. */
+export function configuredHeavyLimit(env: NodeJS.ProcessEnv = process.env): number {
+  try {
+    const value = (JSON.parse(readFileSync(workspaceConfigPath(env), 'utf8')) as { resources?: { maxHeavyRuns?: unknown } })?.resources?.maxHeavyRuns;
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= HEAVY_LIMIT_MAX) return value;
+  } catch { /* missing or corrupt: the default */ }
+  return HEAVY_LIMIT_DEFAULT;
+}
+
+/** This process's ancestors, nearest first. Linux reads /proc; elsewhere one `ps` call. Never throws. */
+export function ancestorPids(start = process.ppid): Set<number> {
+  const out = new Set<number>();
+  let table: Map<number, number> | undefined;
+  const parentOf = (pid: number): number | undefined => {
+    if (process.platform === 'linux') {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+        return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+      } catch { return undefined; }
+    }
+    if (!table) {
+      table = new Map();
+      try {
+        for (const line of execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 2_000 }).split('\n')) {
+          const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+          if (pid && ppid !== undefined && Number.isInteger(ppid)) table.set(pid, ppid);
+        }
+      } catch { /* no ps: no ancestry */ }
+    }
+    return table.get(pid);
+  };
+  for (let pid: number | undefined = start; pid && pid > 1 && !out.has(pid) && out.size < 128; pid = parentOf(pid)) out.add(pid);
   return out;
 }
 
@@ -227,6 +303,8 @@ export interface HeavyCommandDeps {
   slot?: Partial<Pick<HeavySlotOptions, 'dir' | 'pollMs' | 'maxWaitMs' | 'staleAfterMs'>>;
   /** Re-raise a child's fatal signal on this process (the CLI); tests keep it off. */
   reraise?: boolean;
+  /** Tests inject the process tree. */
+  ancestors?: () => Set<number>;
 }
 
 const USAGE = 'usage: cez heavy [label] [--tool <name>] -- <command> [args…]';
@@ -252,23 +330,31 @@ export async function runHeavyCommand(argv: string[], deps: HeavyCommandDeps = {
   const label = tool ?? head.find((arg, i) => !arg.startsWith('-') && head[i - 1] !== '--tool') ?? 'command';
 
   let release: () => void = () => {};
-  if (!env.CEZ_HEAVY_HELD) {
+  if (!env[HEAVY_HELD_ENV] && !env[LEGACY_HEAVY_HELD_ENV]) {
     try {
-      const limit = deps.limit ?? (await loadWorkspaceConfig()).resources.maxHeavyRuns;
-      const slot = await acquireHeavySlot({
-        ...deps.slot,
-        limit,
-        label: `${env.CEZ_TASK_ID ?? 'shell'} ${label}: ${command.join(' ').slice(0, 160)}`,
-        onWait: () => stderr(`cezar: waiting for a heavy-run slot (${heavySlotsInUse(limit, deps.slot?.dir)} in use, ${limit} at a time on this machine)`),
-      });
-      if (slot.outcome === 'timeout') stderr('cezar: still no free heavy-run slot — running anyway');
-      release = () => slot.release();
+      const limit = deps.limit ?? configuredHeavyLimit(env);
+      // A script that scrubbed the marker still runs under its ancestor's slot: never wait on it.
+      const holders = inheritableHolderPids(limit, deps.slot?.dir);
+      const ancestors = holders.length > 0 ? (deps.ancestors ?? ancestorPids)() : undefined;
+      if (!ancestors || !holders.some((pid) => ancestors.has(pid))) {
+        const maxWaitMs = deps.slot?.maxWaitMs ?? (tool ? SHIM_MAX_WAIT_MS : undefined);
+        const slot = await acquireHeavySlot({
+          ...deps.slot,
+          maxWaitMs,
+          limit,
+          inheritable: true,
+          label: `${env.CEZ_TASK_ID ?? 'shell'} ${label}: ${command.join(' ').slice(0, 160)}`,
+          onWait: () => stderr(`cezar: waiting for a heavy-run slot (${heavySlotsInUse(limit, deps.slot?.dir)} in use, ${limit} at a time on this machine${tool ? `; running anyway after ${Math.round(SHIM_MAX_WAIT_MS / 1000)}s` : ''})`),
+        });
+        if (slot.outcome === 'timeout') stderr('cezar: still no free heavy-run slot — running anyway');
+        release = () => slot.release();
+      }
     } catch {
       /* the gate never costs the command */
     }
   }
 
-  const childEnv = { ...env, CEZ_HEAVY_HELD: '1' };
+  const childEnv = { ...env, [HEAVY_HELD_ENV]: '1', [LEGACY_HEAVY_HELD_ENV]: '1' };
   const shell = command.length === 1 && /\s/.test(command[0]!);
   return await new Promise<number>((resolve) => {
     let child: ReturnType<typeof spawn>;

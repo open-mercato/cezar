@@ -32,6 +32,8 @@ export interface HeavySlotOptions {
   maxWaitMs?: number;
   staleAfterMs?: number;
   heartbeatMs?: number;
+  /** The holder is a dedicated `cez heavy` process: its descendants count as holding the slot. */
+  inheritable?: boolean;
 }
 
 export interface HeavySlot {
@@ -42,7 +44,7 @@ export interface HeavySlot {
   release(): void;
 }
 
-interface LockBody { pid: number; token: string; label: string; startedAt: string }
+interface LockBody { pid: number; token: string; label: string; startedAt: string; inherit?: true }
 
 const DEFAULT_POLL_MS = 1_000;
 const DEFAULT_MAX_WAIT_MS = 30 * 60_000;
@@ -197,6 +199,19 @@ export function heavySlotsInUse(limit: number, dir = heavySlotsDir(), staleAfter
   return count;
 }
 
+/** Pids of live holders that marked their slot inheritable. Never throws. */
+export function inheritableHolderPids(limit: number, dir = heavySlotsDir(), staleAfterMs = DEFAULT_STALE_AFTER_MS): number[] {
+  const pids: number[] = [];
+  const now = Date.now();
+  for (let i = 0; i < limit; i += 1) {
+    const path = join(dir, `slot-${i}.lock`);
+    const raw = readRaw(path);
+    const body = parse(raw);
+    if (body?.inherit && !stale(path, raw, staleAfterMs, now)) pids.push(body.pid);
+  }
+  return pids;
+}
+
 const free = (outcome: HeavySlot['outcome'], waited: boolean): HeavySlot => ({ outcome, waited, release: () => undefined });
 
 export async function acquireHeavySlot(options: HeavySlotOptions): Promise<HeavySlot> {
@@ -211,7 +226,7 @@ export async function acquireHeavySlot(options: HeavySlotOptions): Promise<Heavy
   } catch {
     return free('unguarded', false);
   }
-  const body: LockBody = { pid: process.pid, token: randomBytes(8).toString('hex'), label: options.label, startedAt: new Date().toISOString() };
+  const body: LockBody = { pid: process.pid, token: randomBytes(8).toString('hex'), label: options.label, startedAt: new Date().toISOString(), ...(options.inheritable ? { inherit: true as const } : {}) };
   const started = Date.now();
   let waited = false;
   for (;;) {

@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { spawn as rawSpawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { HEAVY_SHIM_TOOLS, SHIM_MARKER, ensureHeavyShims, heavyShimEnv, runHeavyCommand } from './heavy-shims.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HEAVY_LIMIT_DEFAULT, HEAVY_SHIM_TOOLS, SHIM_MARKER, SHIM_MAX_WAIT_MS, ancestorPids, configuredHeavyLimit, ensureHeavyShims, heavyShimEnv, pruneEnvFiles, runHeavyCommand } from './heavy-shims.ts';
 
 let root: string;
 let shims: string;
@@ -73,6 +73,8 @@ describe('heavy-run shim classification (spec 2026-12-04-machine-resource-caps)'
 
   it('passes everything straight through inside a slot holder or with the switch off', () => {
     expect(classify('npm', ['install'], { CEZ_HEAVY_HELD: '1' })).toMatch(/^light /);
+    // The marker a `CEZ_*`-scrubbing script keeps (review finding 7).
+    expect(classify('npm', ['install'], { CEZAR_HEAVY_HELD: '1' })).toMatch(/^light /);
     expect(classify('npm', ['install'], { CEZ_HEAVY_SHIMS: '0' })).toMatch(/^light /);
   });
 });
@@ -105,6 +107,18 @@ describe('heavy-run shim execution', () => {
       env: { PATH: `${shims}:${realBin}:${process.execPath.replace(/\/node$/, '')}:${systemPath}` },
     });
     expect(JSON.parse(result.stdout)).toEqual(['heavy', '--tool', 'npm', '--', join(realBin, 'npm'), 'run', 'build']);
+  });
+
+  it('prefers the light heavy-entry.js beside the cezar entrypoint', () => {
+    const bin = join(root, 'index.js');
+    writeFileSync(bin, 'console.log("full cli");\n');
+    writeFileSync(join(root, 'heavy-entry.js'), 'console.log(JSON.stringify(process.argv.slice(2)));\n');
+    ensureHeavyShims({ dir: shims, bin });
+    const result = spawnSync(join(shims, 'vitest'), ['run'], {
+      encoding: 'utf8',
+      env: { PATH: `${shims}:${realBin}:${process.execPath.replace(/\/node$/, '')}:${systemPath}` },
+    });
+    expect(JSON.parse(result.stdout)).toEqual(['--tool', 'vitest', '--', join(realBin, 'vitest'), 'run']);
   });
 
   it('falls through to the real binary when the cezar entrypoint is gone or not built JS', () => {
@@ -146,6 +160,21 @@ describe('heavyShimEnv', () => {
     expect(heavyShimEnv({ dir: shims, env: { PATH: '/a', CEZ_HEAVY_SHIMS: '0' } })).toEqual({});
   });
 
+  it('prunes per-run env files nobody has used for two weeks, and keeps a resumed run\'s file fresh', () => {
+    const envDir = join(shims, '..', 'env');
+    const live = heavyShimEnv({ runId: 'live', dir: shims, env: { PATH: '/a' } }).CLAUDE_ENV_FILE!;
+    const old = join(envDir, 'gone.sh');
+    writeFileSync(old, '');
+    const month = new Date(Date.now() - 30 * 24 * 60 * 60_000);
+    utimesSync(old, month, month);
+    utimesSync(live, month, month);
+    heavyShimEnv({ runId: 'live', dir: shims, env: { PATH: '/a' } });
+    heavyShimEnv({ runId: 'new', dir: shims, env: { PATH: '/a' } });
+    expect(readdirSync(envDir).sort()).toEqual(['live.sh', 'new.sh']);
+    pruneEnvFiles(envDir, Date.now() + 15 * 24 * 60 * 60_000);
+    expect(readdirSync(envDir)).toEqual([]);
+  });
+
   it('leaves PATH alone when the shim dir cannot be written', () => {
     const file = join(root, 'a-file');
     writeFileSync(file, '');
@@ -162,7 +191,7 @@ describe('runHeavyCommand (`cez heavy`)', () => {
     const lines: string[] = [];
     const code = await runHeavyCommand(['--', ...node(`
       const fs = require('fs');
-      if (process.env.CEZ_HEAVY_HELD !== '1') process.exit(9);
+      if (process.env.CEZ_HEAVY_HELD !== '1' || process.env.CEZAR_HEAVY_HELD !== '1') process.exit(9);
       process.exit(fs.readdirSync(${JSON.stringify(slots)}).filter((f) => f.endsWith('.lock')).length === 1 ? 3 : 8);
     `)], { env: { PATH: process.env.PATH }, limit: 2, slot: { ...quiet, dir: slots }, stderr: (l) => lines.push(l) });
     expect(code).toBe(3);
@@ -180,6 +209,77 @@ describe('runHeavyCommand (`cez heavy`)', () => {
     expect(code).toBe(0);
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(readdirSync(slots)).toEqual(['slot-0.lock']);
+  });
+
+  it('a nested command whose script scrubbed CEZ_* keeps CEZAR_HEAVY_HELD and does not wait (finding 7)', async () => {
+    mkdirSync(slots);
+    writeFileSync(join(slots, 'slot-0.lock'), JSON.stringify({ pid: process.pid, token: 'parent', label: 'outer', startedAt: '', inherit: true }));
+    const started = Date.now();
+    const code = await runHeavyCommand(['--tool', 'npm', '--', ...node('process.exit(0)')], {
+      env: { PATH: process.env.PATH, CEZAR_HEAVY_HELD: '1' }, limit: 1, slot: { ...quiet, dir: slots },
+    });
+    expect(code).toBe(0);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('a nested command with every marker scrubbed reuses a slot its ancestor holds (finding 7)', async () => {
+    mkdirSync(slots);
+    writeFileSync(join(slots, 'slot-0.lock'), JSON.stringify({ pid: process.pid, token: 'parent', label: 'outer', startedAt: '', inherit: true }));
+    const lines: string[] = [];
+    const started = Date.now();
+    const code = await runHeavyCommand(['--tool', 'npm', '--', ...node('process.exit(0)')], {
+      env: { PATH: process.env.PATH }, limit: 1, slot: { ...quiet, dir: slots }, stderr: (l) => lines.push(l),
+      ancestors: () => new Set([4242, process.pid]),
+    });
+    expect(code).toBe(0);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(lines).toEqual([]);
+    expect(readdirSync(slots)).toEqual(['slot-0.lock']);
+  });
+
+  it('still waits on an ancestor\'s slot that is not inheritable (the server\'s own check step)', async () => {
+    mkdirSync(slots);
+    writeFileSync(join(slots, 'slot-0.lock'), JSON.stringify({ pid: process.pid, token: 'server', label: 'check', startedAt: '' }));
+    const lines: string[] = [];
+    const code = await runHeavyCommand(['--tool', 'npm', '--', ...node('process.exit(0)')], {
+      env: { PATH: process.env.PATH }, limit: 1, slot: { dir: slots, pollMs: 10, maxWaitMs: 50 }, stderr: (l) => lines.push(l),
+      ancestors: () => new Set([process.pid]),
+    });
+    expect(code).toBe(0);
+    expect(lines[0]).toMatch(/^cezar: waiting for a heavy-run slot/);
+  });
+
+  it('a shim gives up waiting after SHIM_MAX_WAIT_MS, saying so at once; an explicit `cez heavy` waits longer (finding 6)', async () => {
+    expect(SHIM_MAX_WAIT_MS).toBeLessThan(120_000);
+    mkdirSync(slots);
+    writeFileSync(join(slots, 'slot-0.lock'), JSON.stringify({ pid: process.pid, token: 'other', label: 'busy', startedAt: '' }));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    try {
+      const shimLines: string[] = [];
+      const explicitLines: string[] = [];
+      let shimDone = false;
+      let explicitDone = false;
+      const viaShim = runHeavyCommand(['--tool', 'npm', '--', ...node('process.exit(0)')], {
+        env: { PATH: process.env.PATH }, limit: 1, slot: { dir: slots }, stderr: (l) => shimLines.push(l),
+      }).then((code) => { shimDone = true; return code; });
+      const explicit = runHeavyCommand(['test', '--', ...node('process.exit(0)')], {
+        env: { PATH: process.env.PATH }, limit: 1, slot: { dir: slots }, stderr: (l) => explicitLines.push(l),
+      }).then((code) => { explicitDone = true; return code; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shimLines[0]).toBe('cezar: waiting for a heavy-run slot (1 in use, 1 at a time on this machine; running anyway after 90s)');
+      await vi.advanceTimersByTimeAsync(SHIM_MAX_WAIT_MS - 2_000);
+      expect(shimDone).toBe(false);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await viaShim).toBe(0);
+      expect(shimLines[1]).toContain('running anyway');
+      expect(explicitDone).toBe(false);
+      expect(explicitLines).toHaveLength(1);
+      unlinkSync(join(slots, 'slot-0.lock'));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await explicit).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('says it is waiting, then runs anyway when no slot frees up in time', async () => {
@@ -225,5 +325,35 @@ describe('runHeavyCommand (`cez heavy`)', () => {
     const lines: string[] = [];
     expect(await runHeavyCommand(['--'], { stderr: (l) => lines.push(l) })).toBe(2);
     expect(lines[0]).toMatch(/^usage: cez heavy/);
+  });
+});
+
+describe('the light entry\'s own inputs', () => {
+  it('reads resources.maxHeavyRuns from config.json with the schema\'s default and bounds', () => {
+    // The light entry cannot import config.ts (zod graph), so pin the copy against its source.
+    const source = readFileSync(join(import.meta.dirname, '../workspace/config.ts'), 'utf8');
+    const DEFAULT_MAX_HEAVY_RUNS = Number(/DEFAULT_MAX_HEAVY_RUNS = (\d+)/.exec(source)?.[1]);
+    expect(HEAVY_LIMIT_DEFAULT).toBe(DEFAULT_MAX_HEAVY_RUNS);
+    expect(source).toMatch(/maxHeavyRuns: z\.number\(\)\.int\(\)\.min\(1\)\.max\(16\)/);
+    const home = join(root, 'home');
+    mkdirSync(home);
+    expect(configuredHeavyLimit({ CEZ_HOME: home })).toBe(DEFAULT_MAX_HEAVY_RUNS);
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ resources: { maxHeavyRuns: 5 } }));
+    expect(configuredHeavyLimit({ CEZ_HOME: home })).toBe(5);
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ resources: { maxHeavyRuns: 99 } }));
+    expect(configuredHeavyLimit({ CEZ_HOME: home })).toBe(DEFAULT_MAX_HEAVY_RUNS);
+    writeFileSync(join(home, 'config.json'), '{not json');
+    expect(configuredHeavyLimit({ CEZ_HOME: home })).toBe(DEFAULT_MAX_HEAVY_RUNS);
+  });
+
+  it('walks the real process tree up to this process', async () => {
+    const child = rawSpawn('/bin/sh', ['-c', 'sleep 5'], { stdio: 'ignore' });
+    try {
+      await new Promise((r) => setTimeout(r, 50));
+      expect(ancestorPids(child.pid).has(process.pid)).toBe(true);
+      expect(ancestorPids().has(process.pid)).toBe(false);
+    } finally {
+      child.kill('SIGKILL');
+    }
   });
 });
