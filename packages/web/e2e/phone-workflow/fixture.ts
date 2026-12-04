@@ -36,6 +36,22 @@ const task = {
   projectId: 'sample', runId: 'review-task', status: 'done', taskState: 'done', workflow: 'quick-task',
   title: 'Check the delivery form', linkedAt: at, lastActivityAt: at, createdAt: at,
 }
+/** A running task with its pull request, linked to Simplify checkout: a PR row in To-dos and a check step in Tasks. */
+const prTask = {
+  projectId: 'sample', runId: 'tab-bar', status: 'running', taskState: 'in_progress', workflow: 'build',
+  title: 'Phone tab bar merge prep', linkedAt: at, lastActivityAt: later, createdAt: at, prNumber: 42, prStatus: 'checks-pending',
+}
+const run = (id: string, title: string, status: string, extra: Record<string, unknown> = {}) => ({
+  projectId: 'sample', id, title, status, taskState: status === 'running' ? 'in_progress' : status, archived: false,
+  workflow: 'build', createdAt: at, startedAt: at, lastActivityAt: later, ...extra,
+})
+const runsIndex = {
+  runs: [
+    run('tab-bar', prTask.title, 'running', { prNumber: 42, currentStep: { name: 'checks', kind: 'check', index: 2, total: 2 } }),
+    run('composer', 'Composer bottom sheet', 'queued'),
+  ],
+  slots: { busy: 4, total: 4 }, referenceStatuses: {}, perProjectLimit: 200, truncated: [],
+}
 const goal = (id: string, title: string) => ({
   id, managerId: workspace.id, title, kind: 'once', status: 'active', createdAt: at, updatedAt: at,
   taskCount: 0, activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0,
@@ -43,7 +59,7 @@ const goal = (id: string, title: string) => ({
 })
 const goals = [
   { ...goal('paper', 'Prepare paper samples'), checklist: { mine: [{ id: 'proof', title: 'Check the first proof', done: false }] } },
-  { ...goal('checkout', 'Simplify checkout'), taskCount: 1, taskRefs: [{ projectId: 'sample', runId: task.runId, linkedAt: at }] },
+  { ...goal('checkout', 'Simplify checkout'), taskCount: 2, activeTaskCount: 1, taskRefs: [{ projectId: 'sample', runId: task.runId, linkedAt: at }, { projectId: 'sample', runId: prTask.runId, linkedAt: at }] },
   goal('studio', 'Publish the studio notes'),
   { ...goal('archive-proof', 'Archive the first proof'), updatedAt: '2025-01-01T00:00:00Z' },
 ]
@@ -79,7 +95,7 @@ export async function installFixture(browser: Browser, baseUrl: string, count: n
       const list = goals.map((entry) => {
         const card = entry.id === 'paper' ? finish : entry.id === 'checkout' ? review : undefined
         const ids = card && pending.has(card.id) ? [card.id] : []
-        return { ...entry, attention: { unread: false, tasks: entry.taskRefs, pullRequests: [],
+        return { ...entry, attention: { unread: false, tasks: entry.taskRefs.filter((ref) => ref.runId !== prTask.runId), pullRequests: [],
           decisions: ids.map((messageId) => ({ messageId, kind: 'question', title: card?.ask.questions[0]?.question })),
           openCards: { questions: ids.length, approvals: 0, messageIds: ids },
         } }
@@ -108,11 +124,11 @@ export async function installFixture(browser: Browser, baseUrl: string, count: n
           items: [...attention, { key: 'wait', kind: 'task', title: 'Ambient wait', since: at, counted: true },
             { key: 'failure', kind: 'failed', title: 'Ambient failure', since: at, counted: true }],
         }],
-        ['/workspace/runs-index', { runs: [] }],
+        ['/workspace/runs-index', runsIndex],
         ['/workspace/new-view/setup', { status: 'applied', found: { projects: [], tasks: 0, openTasks: 0, automations: 0, managers: 2, jobs: 0 }, workspaces: [], created: [] }],
         ['/providers/status', { providers: [] }],
         ['/workspace/managers/ink-studio/goals', { goals: [] }],
-        [`${apiPath}/goals`, { goals: list }],
+        [`${apiPath}/goals`, { goals: list, checklistTasks: { checkout: [prTask] } }],
         [`${apiPath}/messages`, { messages: pending.has('notes') ? [{ ...proposal, seq: 1 }] : [], hasMore: false }],
         [`${apiPath}/routines`, { routines: [], enabledCount: 0, needsAttention: 0 }],
       ])
@@ -123,12 +139,16 @@ export async function installFixture(browser: Browser, baseUrl: string, count: n
           : goal.id === 'checkout'
             ? [{ ...review, ...(!pending.has(review.id) ? { askAnswer: 'Discard review', reviewPublishReceipt: { status: 'discarded', discardedAt: at } } : {}) }]
             : []
-        map.set(path, { goal, tasks: goal.id === 'checkout' ? [task] : [], routines: [] })
+        map.set(path, { goal, tasks: goal.id === 'checkout' ? [prTask, task] : [], routines: [] })
         map.set(`${path}/messages`, { messages, hasMore: false })
       }
       return map.has(path) ? respond(map.get(path)) : respond({ error: 'Unused fixture read' }, 404)
     }
     const body = JSON.parse(postData ?? '{}') as Record<string, unknown>
+    // Say something asks where a message goes first; a read, so not a write.
+    if (path === '/workspace/say/route') {
+      return respond({ target: { workspaceId: workspace.id, workspaceName: workspace.name, goalId: 'paper', goalTitle: 'Prepare paper samples', paused: false }, sure: true, alternative: null })
+    }
     writes.push({ path, body })
     if (path === '/workspace/ui-state' && body.view === 'classic') {
       view = 'classic'
@@ -138,11 +158,8 @@ export async function installFixture(browser: Browser, baseUrl: string, count: n
       pending.delete(finish.id)
       return respond({ ok: true, attachments: 0, message: { id: 'answer', kind: 'user', seq: 4, at, text: body.text } })
     }
-    if (path === `${apiPath}/messages` && body.routeOnly === true) {
-      return respond({ ok: true, attachments: 0, routing: {
-        id: 'routed-reply', kind: 'assistant', seq: 5, at, turn: 'chat', streaming: false, commands: [],
-        routedGoal: { workspaceId: workspace.id, goalId: 'paper' }, text: 'Passed to “Prepare paper samples”.',
-      } })
+    if (path === `${apiPath}/goals/paper/messages` && body.askId === undefined) {
+      return respond({ ok: true, attachments: 0, message: { id: 'said', kind: 'user', seq: 5, at, text: body.text } })
     }
     if (path === `${apiPath}/actions/notes/decision` && body.decision === 'reject') {
       pending.delete(proposal.id)
