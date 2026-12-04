@@ -119,6 +119,7 @@ export function ReferenceChip({
   projectId,
   className,
   compact = false,
+  statusIcons,
 }: {
   reference: { kind: 'PR' | 'Issue'; number?: number; url?: string }
   taskTitle: string
@@ -149,6 +150,7 @@ export function ReferenceChip({
    * label, exactly as in the full treatment.
    */
   compact?: boolean
+  statusIcons?: Partial<Record<ReferenceStatus, LucideIcon>>
 }) {
   const { number } = reference
   // An explicit `status` wins — it is what a test or a one-off caller passes — and otherwise the
@@ -199,7 +201,7 @@ export function ReferenceChip({
       {conflicting ? (
         <TriangleAlertIcon className="size-2.5 shrink-0" aria-hidden="true" />
       ) : (
-        <StatusGlyph status={presentation ? status : undefined} />
+        <StatusGlyph status={presentation ? status : undefined} icons={statusIcons} />
       )}
       {label}
     </>
@@ -253,7 +255,7 @@ export function ReferenceChip({
               {conflicting ? (
                 <TriangleAlertIcon className="size-2.5 shrink-0" aria-hidden="true" />
               ) : (
-                <StatusGlyph status={status} />
+                <StatusGlyph status={status} icons={statusIcons} />
               )}
             </span>
           ) : null}
@@ -550,11 +552,11 @@ export function retargetReferenceUrl(url: string | undefined, kind: 'PR' | 'Issu
 
 /** The status channel that is not color: an icon, or — for checks still running — the pulsing dot
  *  the design system reserves for a transitioning state, inside its now-amber chip. */
-function StatusGlyph({ status }: { status?: ReferenceStatus }) {
+function StatusGlyph({ status, icons }: { status?: ReferenceStatus | undefined; icons?: Partial<Record<ReferenceStatus, LucideIcon>> | undefined }) {
   if (!status) return null
   if (status === 'checks-pending') {
     return <StatusDot tone="pending" pulse className="size-[6px]" aria-hidden="true" />
   }
-  const Icon = STATUS_ICON[status]
+  const Icon = icons?.[status] ?? STATUS_ICON[status]
   return Icon ? <Icon className="size-2.5 shrink-0" aria-hidden="true" /> : null
 }

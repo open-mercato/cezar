@@ -222,17 +222,20 @@ function DoneChecklistList({ checklist, scope }: { checklist: ReturnType<typeof 
     return {
       key: item.id,
       slot: `whats-left-item-${item.id}`,
+      className: 'group/checklist-row',
       title: item.title,
-      state: 'done',
-      statusText: item.routine ? routineChecklistStatusText(item.routine) : 'Done',
+      state: item.closedPrHistory ? 'queued' : 'done',
+      ...(item.closedPrHistory ? { statusLabel: 'Closed without merging' } : {}),
+      statusText: item.routine ? routineChecklistStatusText(item.routine) : item.closedPrHistory ? 'Closed without merging' : 'Done',
       at: item.doneAt,
       ...(task ? { task } : { to: item.href ?? raisedInChat }),
-      ...(pr ? { pr: { ...pr, status, lookupStatus: pr.routineStatus === undefined } } : {}),
+      ...(pr ? { prChip: <ChecklistPrChip pr={pr} status={status} title={item.title} /> } : {}),
       relatedTasks: tasks,
-      actions: item.routine ? (
-        isHttpUrl(result) ? <a href={result} target="_blank" rel="noreferrer" className="text-meta text-muted-foreground underline">View result</a> : null
-      ) : (
-        <GoalChecklistRemovalControl item={item} onRequest={checklist.requestRemoval} />
+      actions: (
+        <div className="flex items-center gap-1">
+          {isHttpUrl(result) ? <a href={result} target="_blank" rel="noreferrer" className="text-meta text-muted-foreground underline">View result</a> : null}
+          <GoalChecklistRemovalControl item={item} onRequest={checklist.requestRemoval} />
+        </div>
       ),
     }
   })

@@ -41,6 +41,10 @@ export function routineChecklistStatusText(item: GoalRoutineItem): string {
 
 function checklistStatus(item: WhatsLeftItem): { state: TaskState; label: string } {
   if (item.done) return { state: 'done', label: 'Done' }
+  const task = item.work?.worker?.taskState ?? item.linkedTaskState
+  if (task === 'failed' || task === 'cancelled' || task === 'closed_after_inactivity') {
+    return { state: 'queued', label: 'Open' }
+  }
   const phase = item.routine?.state ?? item.work?.state ?? item.linkedTaskState
   if (phase === 'working' || phase === 'in_progress') return { state: 'in_progress', label: 'Working' }
   if (phase === 'awaiting-you' || phase === 'waiting' || phase === 'waiting_on_you') return { state: 'waiting_on_you', label: 'Awaiting you' }
@@ -65,7 +69,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   const status = checklistStatus(item)
   return (
     <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} className={cn(
-      'rounded-lg transition-colors duration-500 motion-reduce:transition-none',
+      'group/checklist-row rounded-lg transition-colors duration-500 motion-reduce:transition-none',
       orderControl && '[--checklist-grip-size:30px] max-md:[--checklist-grip-size:--spacing(9)] pointer-coarse:[--checklist-grip-size:--spacing(9)] [--checklist-grip-indent:calc(var(--checklist-grip-size)+--spacing(1.5))]',
       highlighted ? 'bg-primary/10 ring-1 ring-primary/25' : expanded && 'bg-muted/50',
     )}>
@@ -92,7 +96,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             <span className={expanded ? 'block wrap-anywhere' : 'block truncate'}>{item.title}</span>
           </button>
           <div className="relative z-10 flex shrink-0 items-center gap-0.5">
-            {item.routine ? null : <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} />}
+            <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} />
           </div>
         </div>
         {item.routine ? (
