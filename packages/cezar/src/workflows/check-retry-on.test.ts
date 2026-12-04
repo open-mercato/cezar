@@ -111,4 +111,32 @@ describe('onFail.retryOn gates the check retry loop by exit code', () => {
     expect(finished?.steps.find((s) => s.id === 'implement')?.iterations).toBe(3);
     expect(readFileSync(join(repoRoot, 'notes.md'), 'utf8').trim().split('\n')).toHaveLength(3);
   }, 40_000);
+
+  // #1489: reports read these fields, not the message text.
+  it('stamps stable codes on check failure and retry events', async () => {
+    const record = manager.startRun(workflowFor([2]), { task: 'mock:done fix the login bug', worktree: false });
+    await settle(record.id);
+
+    const events = store.readEvents(record.id);
+    const failed = events.filter((e) => e.type === 'step-end' && e.code === 'check.failed');
+    expect(failed.map((e) => ({ stepId: e.stepId, attempt: e.attempt, max: e.max, exitCode: e.exitCode }))).toEqual([
+      { stepId: 'verify', attempt: 1, max: 2, exitCode: 2 },
+      { stepId: 'verify', attempt: 2, max: 2, exitCode: 2 },
+      { stepId: 'verify', attempt: 3, max: 2, exitCode: 2 },
+    ]);
+    const retries = events.filter((e) => e.code === 'check.retry');
+    expect(retries.map((e) => ({ stepId: e.stepId, attempt: e.attempt, max: e.max }))).toEqual([
+      { stepId: 'verify', attempt: 1, max: 2 },
+      { stepId: 'verify', attempt: 2, max: 2 },
+    ]);
+  }, 40_000);
+
+  it('stamps check.failed on an unretried failure, with no retry code', async () => {
+    const record = manager.startRun(workflowFor([1]), { task: 'mock:done fix the login bug', worktree: false });
+    await settle(record.id);
+
+    const events = store.readEvents(record.id);
+    expect(events.filter((e) => e.code === 'check.failed')).toHaveLength(1);
+    expect(events.some((e) => e.code === 'check.retry')).toBe(false);
+  }, 30_000);
 });

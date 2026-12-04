@@ -3321,6 +3321,7 @@ export class RunManager {
       );
       this.store.appendEvent(run.id, {
         type: 'lifecycle',
+        ...(resumed.ok ? { code: 'run.resumed', reason: 'restart' } : {}),
         message: resumed.ok
           ? 'cezar restarted — resuming the interrupted task from its last session'
           : `cezar restarted — could not resume the interrupted task (${resumed.error ?? 'unknown'})`,
@@ -4631,6 +4632,8 @@ export class RunManager {
     this.armAutoResume(runId, wakeAt.getTime(), 'usage_limit');
     this.store.appendEvent(runId, {
       type: 'lifecycle',
+      code: 'usage_limit.reached',
+      resumeAt: wakeAt.toISOString(),
       message: `usage limit reached — resuming automatically at ${formatWakeInstant(wakeAt)}`,
     });
   }
@@ -5046,6 +5049,10 @@ export class RunManager {
     this.store.updateRun(runId, { autoResumeAttempts: attempts, autoResumeReason: reason, autoResumeWindowOpen: undefined });
     this.store.appendEvent(runId, {
       type: 'lifecycle',
+      code: reason === 'transient' ? 'run.resumed' : 'usage_limit.reset',
+      reason: reason === 'transient' ? 'transient' : 'limit',
+      attempt: attempts,
+      max: reason === 'transient' ? transientRetryCap(run.error) : MAX_AUTO_RESUMES,
       message: reason === 'transient'
         ? `retrying after a temporary provider failure (${attempts}/${transientRetryCap(run.error)})`
         : `usage limit reset — resuming automatically (${attempts}/${MAX_AUTO_RESUMES})`,
@@ -8569,6 +8576,17 @@ export class RunManager {
         },
       });
 
+    // #1489: stable machine-readable fields beside the human text. `attempt` counts runs of the
+    // check so far (1-based), `max` the retries its onFail grants — 0 when nothing retries it.
+    const checkFailedFields = (checkId: string) => {
+      const loopId = graph.edges.find((e) => e.from === `${checkId}.fail`)?.to;
+      const loop = graph.nodes.find((n) => n.id === loopId);
+      return {
+        code: 'check.failed',
+        attempt: (loopId ? loopCounts.get(loopId) ?? 0 : 0) + 1,
+        max: loop?.type === 'loop' ? loop.max : 0,
+      };
+    };
     const record = (transitions: GraphTransition[]) => {
       for (const t of transitions) {
         taken.push(`${t.from}.${t.port}->${t.to ?? ''}`);
@@ -8584,6 +8602,7 @@ export class RunManager {
           outputs.set(loop.id, { iteration, max: loop.max });
           emit({
             type: 'note',
+            ...(check && t.port === 'repeat' ? { code: 'check.retry', stepId: check, attempt: iteration, max: loop.max } : {}),
             message:
               t.port === 'repeat'
                 ? `loop "${loop.name ?? loop.id}" — iteration ${iteration}/${loop.max}${t.to ? `, back to "${t.to}"` : ''}`
@@ -8951,10 +8970,10 @@ export class RunManager {
               stepId: node.id,
               message: `check exited ${exitCode} — not retried (onFail.retryOn: ${codes})`,
             });
-            this.finishStep(runId, node.id, 'failed', `\`${rendered.command}\` exited ${exitCode}`, emit);
+            this.finishStep(runId, node.id, 'failed', `\`${rendered.command}\` exited ${exitCode}`, emit, { ...checkFailedFields(node.id), exitCode });
             return error;
           }
-          this.finishStep(runId, node.id, 'failed', `\`${rendered.command}\` exited non-zero`, emit);
+          this.finishStep(runId, node.id, 'failed', `\`${rendered.command}\` exited non-zero`, emit, { ...checkFailedFields(node.id), exitCode });
           port = 'fail';
         }
       }
@@ -12563,7 +12582,7 @@ export class RunManager {
     status: 'done' | 'failed',
     error: string | undefined,
     emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
-    extra?: { idleClosed?: true },
+    extra?: { idleClosed?: true; code?: string; attempt?: number; max?: number; exitCode?: number },
   ): void {
     this.store.updateStep(runId, stepId, {
       status,
