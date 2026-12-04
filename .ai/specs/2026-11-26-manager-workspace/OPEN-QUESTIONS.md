@@ -876,3 +876,11 @@ A goal shipped as one PR ticks linked items "done, in goal PR" once their work i
 - from: cez/new-view (task 9a5f3e62)
 - status: decided
 Settled means a discarded receipt, on the goal chat card or the task's own card, or an older card's "Post items: none" with no state and no body. An unposted review whose PR has since ended leaves the list as before.
+
+## nv-chat-new-message · How does a chat show a message that arrived while you were scrolled up?
+- default: The chat stays put. The navigator's Latest reads "New message" or "N new messages" in violet; on the phone it shows ↓ with the count.
+- options: Latest becomes "New message" | A separate "New messages" pill | Only a dot on ↓
+- scenario: full
+- from: cez/new-view (task 12709acb)
+- status: open
+The prototype has no new-message state for the navigator, so this follows the task page's Latest control.
