@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone bottom nav · design notes</title>
+<style>
+body{margin:0;background:#0c0c0e;color:#ededef;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Inter",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:32px 24px 80px}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:36px 0 10px}
+p,li{color:#c8c8cf}.muted{color:#8b8b93}
+a{color:#7c93ff}
+.cta{display:inline-block;margin:14px 0;background:#7c93ff;color:#0b0d1a;font-weight:650;padding:10px 18px;border-radius:12px;text-decoration:none}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:10px;border-bottom:1px solid #26262b}
+th{color:#8b8b93;font-weight:600}
+.bar{display:flex;border:1px solid #26262b;border-radius:12px;background:#141417;overflow:hidden;font-size:12px;margin:4px 0}
+.bar span{flex:1;text-align:center;padding:9px 2px;color:#8b8b93;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar .on{color:#fff;font-weight:650;background:#22242f}
+.bar .say{flex:none;width:48px;background:#7c93ff;color:#0b0d1a;font-weight:700}
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px}
+.shots figure{margin:0}.shots img{width:100%;border-radius:22px;border:1px solid #26262b}
+.shots figcaption{font-size:13px;color:#8b8b93;margin-top:4px}
+.rec{border:1px solid #7c93ff55;background:#7c93ff12;border-radius:14px;padding:14px 18px}
+</style>
+</head>
+<body><main>
+<h1>Phone bottom navigation for the new view</h1>
+<p class="muted">Design only, for PR 2616 (cez/new-view). 4 December 2026.</p>
+<a class="cta" href="prototype.html">Open the clickable prototype →</a>
+<p>The prototype is phone first (390 px) and keeps its state in this browser. Switch variants and jump to any flow from the panel beside the phone.</p>
+
+<h2>What changes</h2>
+<table>
+<tr><th style="width:18%"></th><th>Current (cez/new-view)</th><th>Proposal</th></tr>
+<tr><td>Bar</td>
+<td><div class="bar"><span class="on">Now</span><span>Tasks</span><span>Manager</span><span>More</span></div>Say something appears only on a workspace home.</td>
+<td><div class="bar"><span class="on">To-dos 8</span><span>Tasks 3</span><span>Workspaces</span><span class="say">+</span></div>Say something is in the bar on every screen (variant B).</td></tr>
+<tr><td>Inside a goal</td>
+<td><div class="bar"><span>Now</span><span>Tasks</span><span class="on">Manager</span><span>More</span></div>The checklist opens from a button at the top of the goal. The bar does not say where you are.</td>
+<td><div class="bar"><span>To-dos 8</span><span>To-do 4</span><span class="on">New view on phones</span><span class="say">+</span></div>The bar names the goal, and Tasks turns into that goal's to-do list.</td></tr>
+<tr><td>First tab</td><td>Now: a needs-you feed with a red count.</td><td>To-dos: open checklist items grouped by workspace and goal, with Open / Done to see what got done. Needs-you items are bold; there are no dots or badges.</td></tr>
+<tr><td>Tasks</td><td>The project's task table.</td><td>Running / Queued switch (the count is on each side), with "All tasks" one step away.</td></tr>
+<tr><td>Third tab</td><td>Manager: goes to the last workspace.</td><td>Workspaces → workspace name → goal name. Tapping it again goes up one level (goal → workspace → list), so the way back is always the tab you are looking at.</td></tr>
+<tr><td>More</td><td>Its own tab.</td><td>B: the ⋯ in each tab's header. A: still a tab.</td></tr>
+</table>
+
+<h2>Two variants</h2>
+<table>
+<tr><th style="width:18%"></th><th>A · Four tabs + floating pill</th><th>B · Three tabs + compose button</th></tr>
+<tr><td>Bar</td><td><div class="bar"><span class="on">To-dos</span><span>Tasks</span><span>Workspaces</span><span>More</span></div>A floating "Say something" pill sits above the bar, bottom right.</td>
+<td><div class="bar"><span class="on">To-dos</span><span>Tasks</span><span>Workspaces</span><span class="say">+</span></div>Compose has a fixed place at the end of the bar.</td></tr>
+<tr><td>Goal name room</td><td>About 90 px: "New view on ph…"</td><td>The goal tab gets the extra width, so most goal names fit.</td></tr>
+<tr><td>For</td><td>Closest to today. More stays one tap away.</td><td>Calmer: three places to look and one action. Nothing floats over content, and there is room for the bd91f020 sheet.</td></tr>
+<tr><td>Against</td><td>The pill covers list rows and floats over the chat. Four labels crowd a long goal name.</td><td>More moves into a menu (Settings, Classic, phones), which is rarely used on a phone.</td></tr>
+</table>
+
+<div class="rec" style="margin-top:18px"><b>Recommendation: B.</b> It gives one clear place to look (three tabs that describe where you are) and one clear action (+). The machinery lives behind ⋯, one step away. The goal name needs the width, and the global composer gets a stable place without covering content.</div>
+
+<h2>Behaviour rules (both variants)</h2>
+<ul>
+<li>Each tab keeps its own stack. Tapping the current tab goes up one level.</li>
+<li>The goal context is the goal the Workspaces stack is inside. It stays while you visit To-dos, so the goal is one tap away, and it ends when you go up to the workspace.</li>
+<li>Inside a goal, Tasks becomes "To-do" with the open count: open items, Done folded, and a card with the goal's running/queued tasks plus "Running and queued everywhere".</li>
+<li>A to-do opens a detail page with its tasks, Mark done / Reopen and Open goal. Open goal enters that goal's context.</li>
+<li>Say something targets the current goal, else the current workspace. It lands in that chat.</li>
+<li>Empty states: Nothing open (with a link to Done), Nothing running (offers Queued when something waits), Nothing queued, and a goal with no to-dos.</li>
+</ul>
+
+<h2>Key states</h2>
+<div class="shots">
+<figure><img src="shots/B-01-todos.png" alt=""><figcaption>To-dos grouped by workspace and goal</figcaption></figure>
+<figure><img src="shots/B-02-tasks-running.png" alt=""><figcaption>Tasks · Running</figcaption></figure>
+<figure><img src="shots/B-03-tasks-queued.png" alt=""><figcaption>Tasks · Queued</figcaption></figure>
+<figure><img src="shots/B-04-workspace.png" alt=""><figcaption>Inside a workspace: the tab names it</figcaption></figure>
+<figure><img src="shots/B-05-goal.png" alt=""><figcaption>Inside a goal: To-do + goal name</figcaption></figure>
+<figure><img src="shots/B-06-goal-todo.png" alt=""><figcaption>The goal's to-do list from the bar</figcaption></figure>
+<figure><img src="shots/B-07-todo.png" alt=""><figcaption>A to-do</figcaption></figure>
+<figure><img src="shots/B-08-task.png" alt=""><figcaption>Its task</figcaption></figure>
+<figure><img src="shots/B-09-say.png" alt=""><figcaption>Say something sheet (bd91f020)</figcaption></figure>
+<figure><img src="shots/B-10-empty-tasks.png" alt=""><figcaption>Empty: nothing running</figcaption></figure>
+<figure><img src="shots/B-11-empty-todos.png" alt=""><figcaption>Empty: nothing open</figcaption></figure>
+<figure><img src="shots/A-05-goal.png" alt=""><figcaption>Variant A inside a goal</figcaption></figure>
+<figure><img src="shots/A-01-todos.png" alt=""><figcaption>Variant A · To-dos</figcaption></figure>
+<figure><img src="shots/A-09-say.png" alt=""><figcaption>Variant A · Say something</figcaption></figure>
+</div>
+
+<h2>Open questions</h2>
+<ul>
+<li>Label inside a goal: "To-do 4" (chosen) or the goal checklist's own name? The goal name is already on the third tab.</li>
+<li>Should the third tab name the workspace while you are inside one (chosen), or stay "Workspaces" until you open a goal?</li>
+<li>Should the goal context survive a visit to To-dos (chosen), or reset so the bar always describes the current screen?</li>
+<li>To-dos "Done": all time or the last 7 days? The prototype shows each item's day.</li>
+<li>Variant B moves Switch to Classic into ⋯. Is that acceptable while Classic is still the safety net?</li>
+</ul>
+</main></body></html>
