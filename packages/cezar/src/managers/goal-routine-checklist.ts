@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import {
+  askReplaces,
   deriveTaskState,
   githubReviewPrRef,
   goalChecklistOutcome,
   parseQuestionKey,
   reviewRunPrPin,
   routineIdOf,
+  supersededAskIds,
   type AutomationLogRecord,
   type Goal,
   type GoalRoutineItem,
@@ -64,12 +66,36 @@ const scoped = (manager: Manager, goal: Goal, projectId: string) =>
   (manager.projects === 'all' || manager.projects.includes(projectId)) &&
   (!goal.projects?.length || goal.projects.includes(projectId));
 
+/** Reads a card a newer one re-asked as closed `replaced`, as the chat shows it, before that closure is persisted (#2307). */
+function closeReplacedAsks(messages: readonly ManagerMessage[]): readonly ManagerMessage[] {
+  const superseded = supersededAskIds(messages);
+  if (!superseded.size) return messages;
+  const cards = messages.filter((message): message is Assistant & { ask: NonNullable<Assistant['ask']> } =>
+    message.kind === 'assistant' && message.ask !== undefined).sort((a, b) => a.seq - b.seq);
+  return messages.map((message) => {
+    if (!superseded.has(message.id) || message.kind !== 'assistant' || !message.ask) return message;
+    const newer = cards.find((other) => other.seq > message.seq && askReplaces(other.ask, message.ask!));
+    return newer ? { ...message, askClosed: { reason: 'replaced' as const, at: newer.at, replacedBy: newer.id } } : message;
+  });
+}
+
+/** The still-open card at the end of a `replaced` chain, if any. */
+function liveReplacement(byId: ReadonlyMap<string, ManagerMessage>, message: Assistant): Assistant | undefined {
+  let current: ManagerMessage | undefined = message;
+  for (let hops = 0; hops < 32 && current?.kind === 'assistant' && current.askClosed?.reason === 'replaced'; hops += 1) {
+    current = current.askClosed.replacedBy ? byId.get(current.askClosed.replacedBy) : undefined;
+  }
+  return current && current !== message && openAsk(current) ? current : undefined;
+}
+
 export function goalRoutineInput(
   manager: Manager,
   goal: Goal,
-  goalMessages: readonly ManagerMessage[],
-  workspaceMessages: readonly ManagerMessage[] = [],
+  rawGoalMessages: readonly ManagerMessage[],
+  rawWorkspaceMessages: readonly ManagerMessage[] = [],
 ) {
+  const goalMessages = closeReplacedAsks(rawGoalMessages);
+  const workspaceMessages = closeReplacedAsks(rawWorkspaceMessages);
   const jobNames = new Map(manager.jobs.map((job) => [job.id, job.name]));
   const jobs = new Set(goal.routineRefs.flatMap((ref) => ref.kind === 'manager-job' && jobNames.has(ref.jobId) ? [ref.jobId] : []));
   const sources = new Map<string, Set<string>>();
@@ -336,8 +362,7 @@ export function projectGoalRoutineWork(
   const items = new Map<string, GoalRoutineItem>();
   const receiptMessages = [...input.goalMessages, ...input.workspaceMessages].filter((message) =>
     message.kind === 'assistant' && message.reviewPublishReceipt);
-  const chatAsks = input.goalMessages.filter((message): message is Assistant => message.kind === 'assistant' && Boolean(message.ask));
-  const approvals = input.goalMessages.filter((message) => message.kind === 'action' && message.status === 'pending');
+  const chatAsks = input.goalMessages.filter((message): message is Assistant => message.kind === 'assistant' && Boolean(message.ask));  const approvals = input.goalMessages.filter((message) => message.kind === 'action' && message.status === 'pending');
   const ordered = [...matches].sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt)
     || Date.parse(b.run.createdAt) - Date.parse(a.run.createdAt) || keyOf(a.ref).localeCompare(keyOf(b.ref)));
   const checks: RoutinePrCheck[] = [];
@@ -488,11 +513,23 @@ export function projectGoalRoutineWork(
       ...(outcome?.doneAt ? { doneAt: outcome.doneAt } : {}),
     });
   }
+  const byId = new Map([...input.workspaceMessages, ...input.goalMessages].map((message) => [message.id, message]));
+  const held = new Set([...items.values()].flatMap((item) => item.decision?.kind === 'goal-message' ? [item.decision.messageId] : []));
+  // A question about a PR that has since merged or closed no longer waits on the user.
+  const endedPrs = new Set([...items.values()].flatMap((item) =>
+    item.subject?.kind === 'pr' && item.subject.url && ['merged', 'closed', 'folded'].includes(item.prOutcome ?? '') ? [item.subject.url.toLowerCase()] : []));
   const followUps = projectRoutineFollowUps(ordered.map((match) => ({
     ...match,
     subject: subjectOf(match.run, undefined, match.log),
   })), input.jobMessages, chatAsks.filter((message) => !message.jobId && !message.jobName), (message, match) =>
-    matchesAsk(message, match.ref, match.subject));
+    matchesAsk(message, match.ref, match.subject), {
+    liveCard: (message) => liveReplacement(byId, message),
+    held,
+    prEnded: (match) => {
+      const url = match.subject?.kind === 'pr' ? routinePrRef(match.subject.url ?? options?.defaultUrl?.(match.ref.projectId, match.subject.number))?.url : undefined;
+      return url !== undefined && endedPrs.has(url.toLowerCase());
+    },
+  });
   for (const item of followUps) items.set(item.id, item);
   const legacy = [...legacyItems.values()].filter((item) => !items.has(aliases.get(item.id) ?? item.id));
   return { tasks: matches.map(({ ref, linkedAt }) => ({ ...ref, linkedAt })), items: [...items.values()], legacy, aliases, checks };

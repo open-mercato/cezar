@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -139,5 +139,23 @@ describe('question-nav: moving between open questions', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Keep it here' })) })
     await waitFor(() => expect(label()).toBe('Belongs elsewhere? · 1 of 2'))
     expect(question()).toContain('Widget docs')
+  })
+})
+
+describe('useQuestionCursor links (#2616 item-de2229)', () => {
+  it('question-nav-open-decision: a new navigation to a card selects it, even after paging away from it', () => {
+    const { result, rerender } = renderHook(({ link }: { link?: { id: string; key: string } }) => useQuestionCursor(STACK, 'goal', link), {
+      initialProps: {} as { link?: { id: string; key: string } },
+    })
+    expect(result.current.current?.id).toBe('d1')
+    rerender({ link: { id: 'd3', key: 'k1' } })
+    expect([result.current.current?.id, result.current.index]).toEqual(['d3', 2])
+    act(() => result.current.next())
+    rerender({ link: { id: 'd3', key: 'k1' } })
+    expect(result.current.current?.id).toBe('d1') // the pager owns the cursor until another navigation
+    rerender({ link: { id: 'd3', key: 'k2' } })
+    expect([result.current.current?.id, result.current.index]).toEqual(['d3', 2])
+    rerender({ link: { id: 'gone', key: 'k3' } })
+    expect(result.current.current?.id).toBe('d3') // a card no longer in the stack leaves the selection alone
   })
 })

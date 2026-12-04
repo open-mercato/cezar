@@ -274,6 +274,49 @@ describe('goal routine checklist', () => {
     ]);
   });
 
+  describe('a question the chat shows as replaced (#2616 item-3f0607)', () => {
+    const base = { ...jobMessage, jobStartedTasks: [], text: 'Today’s review digest.' };
+    const card = (id: string, seq: number, question: string, patch: Partial<Extract<ManagerMessage, { kind: 'assistant' }>> = {}) => ({
+      ...base, id, seq, at: new Date(Date.parse(drafted) + seq * 60_000).toISOString(),
+      ask: { questions: [{ header: '23632 post', question, options: [{ label: 'Post', description: '' }] }] }, ...patch,
+    }) satisfies ManagerMessage;
+    const older = card('re-review', 2, 'How should I handle the re-review of #23632?');
+    const awaiting = (items: readonly { state: string; decision?: unknown }[]) => items.filter((item) => item.state === 'awaiting-you');
+
+    it('drops the older row when the newer card has its own row, without a stored closure', () => {
+      const newer = card('post', 3, 'How should I post your review on #23632?');
+      const items = project([], goal, [base, older, newer]).routine.items;
+      expect(items.map((item) => item.title)).not.toContain('How should I handle the re-review of #23632?');
+      expect(awaiting(items)).toMatchObject([{ decision: { kind: 'goal-message', messageId: newer.id } }]);
+    });
+
+    it('follows the chain to the live card when nothing else waits on it, and reloads the same way', () => {
+      const chatCard = { ...card('post', 3, 'Post the review on #23632?'), turn: 'chat' as const, jobId: undefined };
+      const live = awaiting(project([], goal, [base, older, chatCard]).routine.items);
+      expect(live).toMatchObject([{ title: chatCard.ask.questions[0]!.question, decision: { kind: 'goal-message', messageId: chatCard.id } }]);
+      const persisted = { ...older, askClosed: { reason: 'replaced' as const, at: chatCard.at, replacedBy: chatCard.id } };
+      expect(awaiting(project([], goal, [base, persisted, chatCard]).routine.items)).toEqual(live);
+    });
+
+    it('leaves nothing awaiting once the replacing card is answered or withdrawn', () => {
+      for (const settle of [{ askAnswer: 'Post' }, { askClosed: { reason: 'withdrawn' as const, at: rerun } }]) {
+        const chatCard = { ...card('post', 3, 'Post the review on #23632?', settle), turn: 'chat' as const, jobId: undefined };
+        expect(awaiting(project([], goal, [base, older, chatCard]).routine.items)).toEqual([]);
+      }
+    });
+
+    it('settles a task question once the run’s PR merged', () => {
+      const current = { ...goal, taskRefs: [linked('review')] };
+      const plain = { requestId: 'scope', askedAt: drafted, questions: [{ header: 'Scope', question: 'Review the tests too?', options: [{ label: 'Yes', description: '' }] }] };
+      const match = run('review', { status: 'review', pullRequestUrl: prUrl, asks: [plain] });
+      const question = (options?: RoutinePrOptions) => project([match], current, [], undefined, options).routine.items
+        .find((item) => item.title === 'Review the tests too?');
+      expect(question()).toMatchObject({ state: 'awaiting-you' });
+      const merged = { kind: 'pr', status: 'merged', url: prUrl, checkedAt: Date.parse(rerun), endedAt: rerun } as const;
+      expect(question({ observe: () => merged })).toMatchObject({ state: 'done' });
+    });
+  });
+
   it('leaves 24 finished read-only briefs out of the live checklist and archives them once', () => {
     const briefs = Array.from({ length: 24 }, (_, i) => run(`brief-${i}`, {
       title: 'compiling daily tasks brief', task: 'Read the notes and report due dates.',
