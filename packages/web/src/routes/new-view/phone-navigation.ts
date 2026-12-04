@@ -24,7 +24,8 @@ const pathOf = (url: string) => url.split(/[?#]/)[0] ?? url
 export function currentTab(pathname: string): PhoneTabId | null {
   if (pathname === NEW_VIEW_TODOS || pathname === NEW_VIEW_NOW) return 'todos'
   if (under(pathname, NEW_VIEW_PHONE_TASKS) || under(pathname, NEW_VIEW_TASKS) || GOAL_TODO.test(pathname)) return 'tasks'
-  if (pathname === NEW_VIEW_MORE) return null
+  // `/w` and legacy URLs (`/manager/…`) only redirect; a stack holding one would bounce its tab there.
+  if (pathname === NEW_VIEW_MORE || pathname === NEW_VIEW_HOME || !/^\/ws?\//.test(pathname)) return null
   return 'workspaces'
 }
 

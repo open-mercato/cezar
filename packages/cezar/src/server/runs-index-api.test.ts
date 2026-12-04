@@ -493,8 +493,9 @@ describe('workspace runs index API', () => {
       title: 'Merge prep', workflow: 'build', task: 't',
       steps: [{ id: 's1', name: 'implement', kind: 'agent' }, { id: 's2', name: 'checks', kind: 'check' }],
     });
-    const steps = store.getRun(live.id)!.steps.map((step, index) => ({ ...step, status: index === 0 ? 'done' as const : 'running' as const }));
-    store.updateRun(live.id, { status: 'running', steps });
+    store.updateStep(live.id, 's1', { status: 'done' });
+    store.updateStep(live.id, 's2', { status: 'running' });
+    store.updateRun(live.id, { status: 'running' });
     const idle = store.createRun({ title: 'Queued', workflow: 'build', task: 't', steps: [{ id: 's1', name: 'work', kind: 'agent' }] });
     const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 4 } });
     semaphore.register({ busySlots: () => 4, oldestQueuedAt: () => null } as unknown as Parameters<WorkspaceSemaphore['register']>[0]);
