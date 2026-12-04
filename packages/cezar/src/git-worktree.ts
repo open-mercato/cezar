@@ -6,6 +6,7 @@ import { diskFloorRefusal } from './disk-space.ts';
 import { resolveTaskDiffBase } from './git-diff-base.ts';
 import { isSafeGitRef } from './git-refs.ts';
 import { resolveTaskRemotes, splitRemoteRef, type TaskRemotes } from './git-remotes.ts';
+import { excludeWorktreeFromSpotlight } from './spotlight-exclusion.ts';
 import { worktreeInUse } from './worktree-in-use.ts';
 
 /**
@@ -327,6 +328,17 @@ export async function createWorktreeWithOutcome(
   runId: string,
   baseBranch: string,
   opts: { branch?: string } = {},
+): Promise<WorktreeInfo & { materialized: boolean }> {
+  const result = await materializeWorktree(repoRoot, runId, baseBranch, opts);
+  await excludeWorktreeFromSpotlight(result.path, join(canonicalPath(repoRoot), WORKTREES_DIR));
+  return result;
+}
+
+async function materializeWorktree(
+  repoRoot: string,
+  runId: string,
+  baseBranch: string,
+  opts: { branch?: string },
 ): Promise<WorktreeInfo & { materialized: boolean }> {
   let base = baseBranch;
   if (!base || base === 'HEAD') {
