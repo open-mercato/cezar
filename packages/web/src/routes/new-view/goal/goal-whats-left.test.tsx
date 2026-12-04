@@ -65,7 +65,7 @@ function renderControl(props: { goal: GoalSummary; tasks: GoalTask[]; phone?: bo
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
   const onMarkDone = vi.fn<(openChecklistItems?: readonly string[]) => void>()
   const onShowChecklist = vi.fn()
-  render(
+  const { unmount } = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <GoalWhatsLeftControl
@@ -79,7 +79,7 @@ function renderControl(props: { goal: GoalSummary; tasks: GoalTask[]; phone?: bo
       </MemoryRouter>
     </QueryClientProvider>,
   )
-  return { onMarkDone, onShowChecklist }
+  return { onMarkDone, onShowChecklist, unmount }
 }
 
 describe('deriveWhatsLeftItems', () => {
@@ -229,6 +229,15 @@ describe('GoalWhatsLeftControl', () => {
     renderControl({ goal: baseGoal({ kind: 'ongoing' }), tasks: [task({ taskState: 'in_progress' })] })
     expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeTruthy()
     expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toContain('1 left')
+  })
+
+  it('offers no Mark goal as done on Quick tasks, by pinned id or by title (item-3ce5f2)', () => {
+    for (const goal of [baseGoal({ id: 'quick-tasks', title: 'Quick tasks', kind: 'ongoing' }), baseGoal({ id: 'quick-tasks-2', title: 'Quick tasks', kind: 'ongoing' })]) {
+      const { unmount } = renderControl({ goal, tasks: [task({ taskState: 'done' })] })
+      expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeNull()
+      expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')).toBeTruthy()
+      unmount()
+    }
   })
 
   it('says "Nothing left" and marks the goal done cleanly', () => {
