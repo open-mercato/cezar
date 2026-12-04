@@ -3,6 +3,7 @@ import { connect, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 
 import { isLoopbackHostHeader } from '../capabilities.ts';
+import { heartbeatPorts } from './heartbeat.ts';
 import { PICKER_PATH, pickerScript } from './picker-script.ts';
 
 /**
@@ -149,11 +150,12 @@ const LIVE = new Set<DesignProxies>();
 export const MIRROR_RECENT_MS = 5 * 60_000;
 
 /**
- * Loopback ports Design Mode mirrors now — a live socket (hot reload) or a request within
- * `withinMs`. The idle stop spares the task process serving one (PR #2657 review, finding 2).
+ * Loopback ports on screen now — Design Mode mirrors them (a live socket or a request within
+ * `withinMs`) or plain Preview heartbeated them within `withinMs`. The idle stop spares the task
+ * process serving one (PR #2657 review, finding 2).
  */
 export function mirroredPorts(withinMs = MIRROR_RECENT_MS, now = Date.now()): Set<number> {
-  const out = new Set<number>();
+  const out = new Set<number>(heartbeatPorts(withinMs, now));
   for (const proxies of LIVE) for (const port of proxies.mirroredPorts(withinMs, now)) out.add(port);
   return out;
 }

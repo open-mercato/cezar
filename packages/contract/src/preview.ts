@@ -48,3 +48,18 @@ export const pickerScriptQuerySchema = z.object({
   parent: z.preprocess((v) => (typeof v === 'string' ? [v] : v), z.array(originString).min(1).max(4)),
 });
 export type PickerScriptQuery = z.infer<typeof pickerScriptQuerySchema>;
+
+/**
+ * `POST /api/v1/preview/heartbeat` — the task Preview tab is showing `url`, a loopback `http://`
+ * address. The idle process stop spares the task server on that port while heartbeats keep
+ * arriving (PR #2657 review, finding 2). Fire-and-forget: the answer carries nothing.
+ */
+export const previewHeartbeatRequestSchema = z.object({
+  url: z.string().min(1).max(2048),
+});
+export type PreviewHeartbeatRequest = z.infer<typeof previewHeartbeatRequestSchema>;
+
+export const previewHeartbeatResponseSchema = z.object({
+  ok: z.literal(true),
+});
+export type PreviewHeartbeatResponse = z.infer<typeof previewHeartbeatResponseSchema>;
