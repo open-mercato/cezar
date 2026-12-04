@@ -3,8 +3,8 @@
  * dispatched child reads from that child, never from its parent: the child's work counts as landed
  * only once its implementation changes reach the parent's branch or its own PR merges.
  */
-import { execFile } from 'node:child_process';
 import { deriveTaskState, goalChecklistOutcome, goalChecklistTitle, legacyGoalChecklistPrNumber, type Goal, type GoalChecklistUserItem, type GoalItemChildTask, type GoalItemWork } from '@open-mercato/cezar-contract';
+import { execFile } from '../core/process-launch.ts';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
 import { stepCanImplement } from '../dispatch/engine.ts';
 import { lastActivityAt } from '../runs/run-index.ts';

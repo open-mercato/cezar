@@ -1,8 +1,8 @@
-import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { githubReviewPrRef, type ReviewPublishReceipt } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../../core/gh-env.ts';
+import { execFile } from '../../core/process-launch.ts';
 import { isGithubHost } from '../../github-hosts.ts';
 
 const exec = promisify(execFile);

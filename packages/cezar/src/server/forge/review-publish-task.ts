@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, link, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -9,6 +8,7 @@ import {
   type GithubReviewThreads, type ReviewPublishFailure, type RunRecord,
 } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../../core/gh-env.ts';
+import { execFile } from '../../core/process-launch.ts';
 import { reviewPublishDir } from '../../runs/store.ts';
 import { isGithubHost } from '../../github-hosts.ts';
 import { isReviewRun } from '../../managers/existing-work.ts';

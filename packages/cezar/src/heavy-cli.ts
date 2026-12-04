@@ -12,12 +12,12 @@
  * `staleAfterMs` keeps its lock; ownership is the pid plus a random `token`, never the timestamp. A waiter gives up waiting after `maxWaitMs` and runs anyway: the guard may slow a
  * task down, never wedge it.
  */
-import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { spawn, spawnOperatorScript, spawnSync } from './core/process-launch.ts';
 import { cezarHomeDir } from './paths.ts';
 
 export const HEAVY_KINDS = ['test', 'typecheck'] as const;
@@ -285,7 +285,7 @@ export async function runHeavyCommand(args: string[], options: HeavyOptions = {}
   try {
     // One argument is a shell command line (`cez heavy test -- "npm test -- a.test.ts"`); several are argv.
     const child = command.length === 1
-      ? spawn(command[0]!, { cwd, stdio: 'inherit', shell: true })
+      ? spawnOperatorScript(command[0]!, cwd)
       : spawn(command[0]!, command.slice(1), { cwd, stdio: 'inherit' });
     const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
     const onInt = forward('SIGINT');

@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Hono, type Context, type Next } from 'hono';
 import { streamSSE } from 'hono/streaming';
@@ -20,6 +19,7 @@ import {
   type SetupPlanResponse,
   type SetupResultResponse,
 } from '@open-mercato/cezar-contract';
+import { execFile } from '../core/process-launch.ts';
 import type { GoalsStore } from '../managers/goals-store.ts';
 import {
   SORT_PARALLEL,

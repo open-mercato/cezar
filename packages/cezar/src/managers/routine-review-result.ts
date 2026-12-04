@@ -1,9 +1,9 @@
-import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { githubReviewPrRef, reviewRunPrPin, routineResultSchema, type RoutineResult } from '@open-mercato/cezar-contract';
 import { z } from 'zod';
 import { ghEnv } from '../core/gh-env.ts';
+import { execFile } from '../core/process-launch.ts';
 import { readEventsTail } from '../runs/event-history.ts';
 import type { RunRecord, RunStore } from '../runs/store.ts';
 import { reviewThreadTarget } from '../server/forge/github-review-threads.ts';
