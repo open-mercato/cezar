@@ -44,6 +44,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => resetToasts())
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -98,6 +99,21 @@ const GITHUB: GithubData = {
   syncedAt: '2026-07-15T08:00:00.000Z',
   issues: [ISSUE_142, ISSUE_139],
   prs: [PR_137],
+}
+
+function mergeStateResponse(status: 'ready' | 'queued' | 'merged' | 'closed' | 'ejected') {
+  const terminal = status === 'merged' || status === 'closed'
+  return jsonResponse({
+    available: true,
+    mergeState: {
+      number: 137, title: PR_137.title, url: PR_137.url, state: terminal ? status : 'open',
+      isDraft: false, headRef: 'feat/example', baseRef: 'main', headSha: 'a'.repeat(40),
+      mergeable: 'mergeable', reviewDecision: 'approved', checks: [], checksTier: 'detailed',
+      methods: ['squash'], defaultMethod: 'squash',
+      eligibility: terminal ? 'terminal' : status === 'queued' ? 'queued' : 'ready',
+      blockers: [], canMerge: status === 'ready' || status === 'ejected', canOverride: false,
+    },
+  })
 }
 
 const COMMENT_TEXT: GithubComment = {
@@ -1055,16 +1071,7 @@ describe('the GitHub detail pane', () => {
   it.each([true, false])('shows an open queued PR in progress (known before clicking: %s)', async (alreadyQueued) => {
     let queued = alreadyQueued
     const sent = stubFetch({
-      'GET /api/v1/github/prs/137/merge-state': () => jsonResponse({
-        available: true,
-        mergeState: {
-          number: 137, title: PR_137.title, url: PR_137.url, state: 'open', isDraft: false,
-          headRef: 'feat/sse', baseRef: 'main', headSha: '0123456789abcdef0123456789abcdef01234567',
-          mergeable: 'mergeable', reviewDecision: 'approved', checks: [], checksTier: 'detailed',
-          methods: ['squash'], defaultMethod: 'squash', eligibility: queued ? 'queued' : 'ready',
-          blockers: [], canMerge: !queued, canOverride: false,
-        },
-      }),
+      'GET /api/v1/github/prs/137/merge-state': () => mergeStateResponse(queued ? 'queued' : 'ready'),
       'POST /api/v1/github/prs/137/merge': () => {
         queued = true
         return jsonResponse({ outcome: 'queued', merged: false, number: 137, url: PR_137.url })
@@ -1076,6 +1083,70 @@ describe('the GitHub detail pane', () => {
     expect(screen.queryByRole('heading', { name: /^(Merged|Merge blocked)$/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Squash and merge' })).toBeNull()
     expect(sent.filter((request) => request.method === 'POST')).toHaveLength(alreadyQueued ? 0 : 1)
+  })
+
+  it.each(['merged', 'closed', 'ejected'] as const)('refreshes the queued PR, list and thread after it is %s', async (outcome) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    let status: 'ready' | 'queued' | typeof outcome = 'ready'
+    const sent = stubFetch({
+      'GET /api/v1/github?limit=50': () => jsonResponse({
+        ...GITHUB, prs: status === 'merged' || status === 'closed' ? [] : GITHUB.prs,
+      }),
+      'GET /api/v1/github/comments/pr/137': () => jsonResponse({
+        ...THREAD, detail: { body: `Fixture status: ${status}` },
+      }),
+      'GET /api/v1/github/prs/137/merge-state': () => mergeStateResponse(status),
+      'POST /api/v1/github/prs/137/merge': () => {
+        status = 'queued'
+        return jsonResponse({ outcome: 'queued', merged: false, number: 137, url: PR_137.url })
+      },
+    })
+    renderAt('/github/prs/137')
+    fireEvent.click(await screen.findByRole('button', { name: 'Squash and merge' }))
+    await screen.findByRole('heading', { name: 'Queued to merge' })
+    status = outcome
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+
+    await screen.findByRole('heading', {
+      name: { merged: 'Merged', closed: 'Closed', ejected: 'Ready to merge' }[outcome],
+    })
+    await waitFor(() => {
+      expect(document.querySelector('[data-slot="gh-body"]')?.textContent).toContain(`Fixture status: ${outcome}`)
+      expect(Boolean(document.querySelector('[data-slot="gh-row"][data-number="137"]'))).toBe(outcome === 'ejected')
+    })
+    expect(Boolean(screen.queryByRole('button', { name: 'Squash and merge' }))).toBe(outcome === 'ejected')
+    const reads = () => sent.filter(({ path }) => path.endsWith('/merge-state')).length
+    const settledReads = reads()
+    await act(() => vi.advanceTimersByTimeAsync(40_000))
+    expect(reads()).toBe(settledReads)
+  })
+
+  it('keeps the last known queued state through a failed read and stops automatic refresh after the watch window', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    let unavailable = false
+    const sent = stubFetch({
+      'GET /api/v1/github/prs/137/merge-state': () => unavailable
+        ? jsonResponse({ available: false, reason: 'GitHub could not load queue membership.' })
+        : mergeStateResponse('queued'),
+      'GET /api/v1/github/prs/137/merge-state?refresh=1': () => mergeStateResponse('ejected'),
+    })
+    renderAt('/github/prs/137')
+    await screen.findByRole('heading', { name: 'Queued to merge' })
+
+    unavailable = true
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    await screen.findByText(/Showing the last known state/)
+    expect(screen.queryByRole('button', { name: 'Squash and merge' })).toBeNull()
+
+    const reads = () => sent.filter(({ path }) => path.endsWith('/merge-state')).length
+    vi.setSystemTime(Date.now() + 5 * 60_000)
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    const expiredReads = reads()
+    await act(() => vi.advanceTimersByTimeAsync(40_000))
+    expect(reads()).toBe(expiredReads)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await screen.findByRole('heading', { name: 'Ready to merge' })
   })
 
   it('shows the actual blocker and has no override', async () => {

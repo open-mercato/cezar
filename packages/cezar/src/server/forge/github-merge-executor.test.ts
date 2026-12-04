@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +14,7 @@ vi.mock('../../core/process-launch.ts', async (importOriginal) => ({
 }));
 vi.mock('../git.ts', () => ({ getRepoInfo: async () => null }));
 
-import { createGithubDriver } from './github.ts';
+import { createGithubDriver, forgetGithubListCache } from './github.ts';
 
 const head = 'a'.repeat(40);
 const nextHead = 'c'.repeat(40);
@@ -30,25 +30,42 @@ const core = {
 const claimPath = (root: string) => join(root, '.ai', 'cezar', 'runs', '.forge-merges', createHash('sha256').update(target).digest('hex'));
 
 function stub(options: {
-  queue?: boolean; queued?: boolean; required?: boolean; failure?: string;
+  queue?: boolean; queued?: boolean; queuedAfterDispatch?: boolean; required?: boolean; failure?: string;
+  host?: string; queueRead?: 'unavailable' | 'different-url' | 'different-head';
+  rulesUnreadable?: boolean; policyUnreadable?: boolean; mergeStateStatus?: string;
   timeout?: 'before-request' | 'unknown' | 'after-merge'; moved?: boolean; freshHeadMoved?: boolean;
   closed?: boolean; merged?: boolean; readback?: 'unavailable' | 'different-url';
   beforeWrite?: () => Promise<void>;
 } = {}) {
   let merged = options.merged ?? false;
+  let queued = options.queued ?? false;
   const headRefOid = options.moved ? nextHead : head;
+  const url = options.host ? target.replace('github.com', options.host) : target;
+  const pr = { ...core, url, mergeStateStatus: options.mergeStateStatus ?? core.mergeStateStatus };
   const forgeState = () => merged ? 'MERGED' : options.closed ? 'CLOSED' : 'OPEN';
   command.mockImplementation(async (args: string[]) => {
     const [mode, verb, subject] = args;
     if (mode === 'api') {
-      if (verb === 'graphql') return { data: { resource: { ...core, headRefOid, state: forgeState(), isInMergeQueue: options.queued ?? false } } };
-      if (verb?.includes('/rules/branches/')) return options.queue ? [{ type: 'merge_queue' }] : [];
+      if (verb === 'graphql') {
+        if (options.queueRead === 'unavailable') throw new Error('Cannot query field isInMergeQueue');
+        return { data: { resource: {
+          ...pr, state: forgeState(), isInMergeQueue: queued,
+          url: options.queueRead === 'different-url' ? url.replace('fixture-repo', 'other-repo') : url,
+          headRefOid: options.queueRead === 'different-head' ? nextHead : headRefOid,
+        } } };
+      }
+      if (verb?.includes('/rules/branches/')) {
+        if (options.rulesUnreadable) throw new Error('Rules unavailable');
+        return options.queue ? [{ type: 'merge_queue' }] : [];
+      }
       if (verb?.endsWith('/required_status_checks')) return { contexts: options.required ? ['build'] : [] };
       if (verb?.endsWith('/required_pull_request_reviews')) return { required_approving_review_count: 0 };
+      if (options.policyUnreadable) throw new Error('Merge methods unavailable');
       return { allow_squash_merge: true };
     }
     if (mode === 'pr' && verb === 'merge') {
       await options.beforeWrite?.();
+      if (options.queuedAfterDispatch) queued = true;
       if (options.failure) throw Object.assign(new Error('Command failed: gh pr merge'), { stderr: options.failure, code: 1 });
       if (options.timeout) {
         merged = options.timeout === 'after-merge';
@@ -56,16 +73,18 @@ function stub(options: {
           ? 'Post "https://api.github.com/graphql": dial tcp 192.0.2.1:443: i/o timeout' : '';
         throw Object.assign(new Error('Command failed: gh pr merge'), { stderr, killed: !stderr });
       }
-      merged = true;
+      merged = !queued;
       return '';
     }
-    if (subject === target) {
+    if (subject === url) {
       if (options.readback === 'unavailable') throw new Error('Synthetic readback unavailable');
-      const url = options.readback === 'different-url' ? target.replace('fixture-repo', 'other-repo') : target;
-      return { ...core, url, headRefOid, state: forgeState(), mergeCommit: merged ? { oid: mergeCommit } : null };
+      return {
+        ...pr, url: options.readback === 'different-url' ? url.replace('fixture-repo', 'other-repo') : url,
+        headRefOid, state: forgeState(), mergeCommit: merged ? { oid: mergeCommit } : null,
+      };
     }
     if (args.at(-1) === 'statusCheckRollup') return { statusCheckRollup: [] };
-    return { ...core, headRefOid: options.freshHeadMoved ? nextHead : headRefOid, state: forgeState() };
+    return { ...pr, headRefOid: options.freshHeadMoved ? nextHead : headRefOid, state: forgeState() };
   });
 }
 
@@ -79,10 +98,12 @@ describe('human GitHub merge executor', () => {
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
     vi.unstubAllEnvs();
+    vi.useRealTimers();
   });
 
   const writes = () => command.mock.calls.map(([args]) => args).filter((args) => args[0] === 'pr' && args[1] === 'merge');
   const ageClaim = () => utimes(claimPath(root), new Date(), new Date(Date.now() - 31_000));
+  const queueReads = () => command.mock.calls.map(([args]) => args).filter((args) => args[0] === 'api' && args[1] === 'graphql');
 
   it('uses the exact URL, chosen method and head, and reads back before settling', async () => {
     stub();
@@ -247,9 +268,123 @@ describe('human GitHub merge executor', () => {
   });
 
   it('reports the CLI’s already-queued response as in progress if the queue changes after preflight', async () => {
-    stub({ failure: '! Pull request fixture-owner/fixture-repo#42 is already queued to merge' });
+    stub({ failure: '! Pull request fixture-owner/fixture-repo#42 is already queued to merge', queuedAfterDispatch: true });
     await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toEqual({ outcome: 'queued', merged: false, number: 42, url: target });
     expect(writes()).toHaveLength(1);
+  });
+
+  it.each([undefined, 'unknown'] as const)('releases the claim after exact queued readback (dispatch timeout: %s)', async (timeout) => {
+    stub({ queuedAfterDispatch: true, timeout });
+    const forge = createGithubDriver(root, ref);
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ outcome: 'queued' });
+    await expect(stat(claimPath(root))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ outcome: 'queued' });
+    expect(writes()).toHaveLength(1);
+
+    stub({ required: true });
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ code: 'pending' });
+    expect(writes()).toHaveLength(1);
+    stub();
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ outcome: 'merged' });
+    expect(writes()).toHaveLength(2);
+  });
+
+  it('releases an earlier uncertain claim as soon as the exact PR is verified queued', async () => {
+    stub({ timeout: 'unknown' });
+    const forge = createGithubDriver(root, ref);
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ code: 'merge-unconfirmed' });
+    stub({ queued: true });
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ outcome: 'queued' });
+    await expect(stat(claimPath(root))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(writes()).toHaveLength(1);
+  });
+
+  it.each(['unavailable', 'different-url', 'different-head'] as const)('keeps an unconfirmed claim despite the CLI queue notice (%s)', async (queueRead) => {
+    const forge = createGithubDriver(root, ref);
+    stub({ queuedAfterDispatch: true, queueRead, failure: '! Pull request fixture-owner/fixture-repo#42 is already queued to merge' });
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ code: 'merge-unconfirmed' });
+    await expect(stat(claimPath(root))).resolves.toBeDefined();
+    expect(writes()).toHaveLength(1);
+  });
+
+  it('bounds extra queue reads across ordinary polls and bypasses the cached miss before dispatch', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    stub();
+    const forge = createGithubDriver(root, ref);
+    await expect(forge.prMergeState!(42)).resolves.toMatchObject({ mergeState: { eligibility: 'ready' } });
+    vi.setSystemTime(Date.now() + 20_000);
+    await expect(forge.prMergeState!(42)).resolves.toMatchObject({ mergeState: { eligibility: 'ready' } });
+    expect(queueReads()).toHaveLength(1);
+
+    stub({ queued: true });
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ outcome: 'queued' });
+    expect(queueReads()).toHaveLength(2);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each([{ queue: true }, { mergeStateStatus: 'BLOCKED' }, { rulesUnreadable: true }])('rechecks queue membership when branch or PR evidence changes (%j)', async (options) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    stub();
+    const forge = createGithubDriver(root, ref);
+    await expect(forge.prMergeState!(42)).resolves.toMatchObject({ mergeState: { eligibility: 'ready' } });
+    vi.setSystemTime(Date.now() + 20_000);
+    stub({ ...options, queued: true });
+    await expect(forge.prMergeState!(42)).resolves.toMatchObject({ mergeState: { eligibility: 'queued' } });
+    vi.setSystemTime(Date.now() + 20_000);
+    stub({ ...options, queueRead: 'unavailable' });
+    await expect(forge.prMergeState!(42)).resolves.toMatchObject({ available: false });
+    stub({ queue: true });
+    await expect(forge.prMergeState!(42, { refresh: true })).resolves.toMatchObject({ mergeState: { eligibility: 'blocked' } });
+    expect(queueReads()).toHaveLength(4);
+  });
+
+  it('backs off an unsupported Enterprise queue field and still runs checked merges there', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const host = 'fixture.ghe.com';
+    const url = target.replace('github.com', host);
+    stub({ host, queueRead: 'unavailable' });
+    const forge = createGithubDriver(root, { ...ref, host });
+    await expect(forge.prMergeState!(42)).resolves.toMatchObject({ mergeState: { eligibility: 'ready' } });
+    vi.setSystemTime(Date.now() + 20_000);
+    await expect(forge.prMergeState!(42)).resolves.toMatchObject({ mergeState: { eligibility: 'ready' } });
+    expect(queueReads()).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 60_000);
+    await expect(forge.prMergeState!(42)).resolves.toMatchObject({ mergeState: { eligibility: 'ready' } });
+    expect(queueReads()).toHaveLength(2);
+    await expect(forge.mergePR!(42, { ...input, url })).resolves.toMatchObject({ outcome: 'merged' });
+    expect(queueReads()).toHaveLength(3);
+    expect(queueReads().every((args) => args.includes(host))).toBe(true);
+    expect(writes()).toEqual([['pr', 'merge', url, '--squash', '--match-head-commit', head]]);
+  });
+
+  it('discards a cached miss on sign-in or a changed head', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const forge = createGithubDriver(root, ref);
+    stub({ queueRead: 'unavailable' });
+    await expect(forge.prMergeState!(42)).resolves.toMatchObject({ mergeState: { eligibility: 'ready' } });
+    forgetGithubListCache();
+    stub();
+    await expect(forge.prMergeState!(42)).resolves.toMatchObject({ mergeState: { eligibility: 'ready' } });
+    expect(queueReads()).toHaveLength(2);
+    vi.setSystemTime(Date.now() + 20_000);
+    stub({ moved: true, queued: true });
+    await expect(forge.prMergeState!(42)).resolves.toMatchObject({ mergeState: { eligibility: 'queued', headSha: nextHead } });
+    expect(queueReads()).toHaveLength(3);
+  });
+
+  it.each([
+    [{ merged: true }, { state: 'merged', eligibility: 'terminal' }, 1],
+    [{ closed: true }, { state: 'closed', eligibility: 'terminal' }, 1],
+    [{}, { state: 'open', eligibility: 'unknown' }, 2],
+  ] as const)('reports a confirmed queue exit when merge methods are unreadable (%j)', async (options, expected, reads) => {
+    stub({ queued: true });
+    const forge = createGithubDriver(root, ref);
+    await expect(forge.prMergeState!(42)).resolves.toMatchObject({ mergeState: { eligibility: 'queued' } });
+    stub({ ...options, policyUnreadable: true });
+    await expect(forge.prMergeState!(42, { refresh: true })).resolves.toMatchObject({
+      mergeState: { ...expected, canMerge: false },
+    });
+    expect(queueReads()).toHaveLength(reads);
   });
 
   it('releases and retries a connection timeout that occurred before the HTTP request', async () => {
