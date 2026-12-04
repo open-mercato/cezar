@@ -6,6 +6,7 @@ import { ScopedRunReferences } from '@/api/new-view-runs'
 import { useWorkspaceConfig } from '@/api/queries'
 import { BrandLockup } from '@/components/brand-mark'
 import { useDesktopShell, SidebarFrame, useSidebarWidth } from '@/components/sidebar-frame'
+import { DEFAULT_SIDEBAR_WIDTH } from '@/lib/sidebar-width'
 import { isCezarShell } from '@/lib/phone-app'
 import { isSettingsPathname } from '@/lib/settings-path'
 import { useCompactNavigation } from '@/lib/use-compact-navigation'
@@ -58,6 +59,14 @@ export function useNewViewSidebarMode(mode: NewViewSidebarMode): void {
 }
 
 /** The mode the shell shows: a page's request wins; otherwise bare once it is known there are no workspaces. */
+/** The prototype's column (`.app{grid-template-columns:268px …}`), used while the shared width is still its default. */
+export const NEW_VIEW_SIDEBAR_WIDTH = 268
+
+/** Classic's default 264px reads as the new view's 268px; a width the user dragged is kept. */
+export function newViewSidebarWidth(width: number): number {
+  return width === DEFAULT_SIDEBAR_WIDTH ? NEW_VIEW_SIDEBAR_WIDTH : width
+}
+
 export function resolveSidebarMode(requested: NewViewSidebarMode | null, workspaces: { loading: boolean; count: number }): NewViewSidebarMode {
   if (requested) return requested
   return !workspaces.loading && workspaces.count === 0 ? 'bare' : 'full'
@@ -72,7 +81,8 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
   const shellRef = useRef<HTMLDivElement>(null)
   const compact = useCompactNavigation(shellRef)
   const phone = compact || isCezarShell()
-  const [width, setWidth] = useSidebarWidth()
+  const [storedWidth, setWidth] = useSidebarWidth()
+  const width = newViewSidebarWidth(storedWidth)
   const desktop = useDesktopShell()
   const { pathname, search, state } = useLocation()
   useEffect(() => rememberNewViewPage(pathname, search), [pathname, search])
