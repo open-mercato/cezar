@@ -59,6 +59,8 @@ describe('NewViewPage fill (item-937413)', () => {
     const root = container.firstElementChild as HTMLElement
     expect(root.dataset.fillPage).toBe('true')
     expect(root.className).toContain('h-full')
+    expect(root.className).toContain('min-w-0')
+    expect(container.querySelector('[data-slot="new-view-body"]')!.className).toContain('min-w-0')
   })
 
   it('leaves an ordinary page scrolling in main', () => {
