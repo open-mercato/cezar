@@ -72,6 +72,9 @@ New `src/runs/auto-name.ts`, mirroring `src/planner.ts` (spec 008) exactly:
   `parseStructured` + zod, one retry on junk.
 - **Anti-hallucination cross-check:** accept the LLM's `pr`/`issue` only if the number also
   occurs in the task text or matches step 0; the regex always wins on disagreement.
+  The kind of a number step 0 left ambiguous (a bare `#N`) is never the LLM's: the forge's
+  ref-status lookup settles it beside the namer, and when the forge cannot tell, the record
+  gets no kind (#2587).
   Post-validate the title: non-empty, ≤ ~40 code points, lowercase start, prepend `N: ` when a
   number is known and missing from the title.
 - Apply via `store.updateRun(runId, { titleSummary, prNumber, issueNumber })`. A **user
