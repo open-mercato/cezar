@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { goalRoutineItemSchema, questionKey, type AutomationLogRecord, type Goal, type GoalTaskRef, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { goalChecklistDueState, goalRoutineItemSchema, questionKey, type AutomationLogRecord, type Goal, type GoalTaskRef, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
 import { goalRoutineInput, goalRoutineTasks, projectGoalRoutineWork, type RoutinePrOptions } from './goal-routine-checklist.ts';
 import { resolveGoalTasks, summarizeGoal } from './routines.ts';
+import { mergeRoutineFollowUps, readRoutineFollowUps } from './routine-follow-up.ts';
 
 const opened = '2026-12-01T10:00:00.000Z';
 const drafted = '2026-12-01T10:02:00.000Z';
@@ -335,6 +336,86 @@ describe('goal routine checklist', () => {
     const again = project(briefs, migrated);
     expect(again.routine.items).toEqual([]);
     expect(again.routine.legacy).toEqual([]);
+  });
+
+  describe('brief and ingestion action items (#2616 item-ebb93d)', () => {
+    const day = (n: number) => new Date(Date.parse('2026-12-01T07:45:00.000Z') + n * 86_400_000).toISOString();
+    const brief = (n: number, lines: string[]) => {
+      const { text, followUps } = readRoutineFollowUps(['Due today: Finish the API contract tests (12-03)', ...lines].join('\n'));
+      return {
+        ...jobMessage, id: `brief-${n}`, seq: n + 1, at: day(n), jobStartedTasks: [], text,
+        ...(followUps.length ? { routineFollowUps: followUps } : {}),
+      } satisfies ManagerMessage;
+    };
+    const marker = (entry: Record<string, unknown>) => `CEZ:ROUTINE-FOLLOW-UP ${JSON.stringify(entry)}`;
+    const contract = marker({
+      state: 'action', key: 'notes/2026-11-28.md:api-tests', title: 'Finish the API contract tests',
+      evidence: 'notes/2026-11-28.md lists it unchecked', due: '2026-12-03', owner: 'me', source: 'notes/2026-11-28.md', snapshot: true,
+    });
+    const followUp = marker({
+      state: 'action', key: 'meeting/2026-11-11:follow-up-ana', title: 'Follow up with Ana on the invoice',
+      evidence: 'Action item from the 11 Nov sync', due: '2026-11-11', source: 'Weekly sync 2026-11-11', snapshot: true,
+    });
+    const open = (items: readonly { state: string }[]) => items.filter((item) => item.state !== 'done');
+
+    it('reads due, owner, source and snapshot and keeps the brief text as it is', () => {
+      const message = brief(0, [contract]);
+      expect(message.text).toBe('Due today: Finish the API contract tests (12-03)');
+      expect(message.routineFollowUps).toEqual([expect.objectContaining({
+        key: 'notes/2026-11-28.md:api-tests', due: '2026-12-03', owner: 'me', source: 'notes/2026-11-28.md', snapshot: true,
+      })]);
+      const [item] = project([], goal, [message]).routine.items;
+      expect(item).toMatchObject({
+        title: 'Finish the API contract tests', state: 'open', due: '2026-12-03', owner: 'me',
+        source: 'notes/2026-11-28.md', routineId: 'job:job-1', messageId: message.id,
+      });
+      expect(goalRoutineItemSchema.parse(item)).toEqual(item);
+    });
+
+    it('updates one row per item across two runs, and due turns overdue on the same row', () => {
+      const first = project([], goal, [brief(0, [contract, followUp])]).routine.items;
+      const again = project([], goal, [brief(0, [contract, followUp]), brief(1, [contract, followUp])]).routine.items;
+      expect(open(again)).toHaveLength(2);
+      expect(again.map((item) => item.id).sort()).toEqual(first.map((item) => item.id).sort());
+      const row = again.find((item) => item.title === 'Finish the API contract tests')!;
+      expect(row.messageId).toBe('brief-1');
+      expect(goalChecklistDueState(row.due, '2026-12-03')).toBe('today');
+      expect(goalChecklistDueState(row.due, '2026-12-04')).toBe('overdue');
+      expect(goalChecklistDueState(row.due, '2026-12-01')).toBe('upcoming');
+    });
+
+    it('ticks an item the source marks done and drops one a later snapshot leaves out', () => {
+      const done = marker({ state: 'resolved', key: 'notes/2026-11-28.md:api-tests', evidence: 'Checked off in notes/2026-11-28.md' });
+      const items = project([], goal, [brief(0, [contract, followUp]), brief(1, [followUp, done])]).routine.items;
+      expect(items.find((item) => item.title === 'Finish the API contract tests')).toMatchObject({
+        state: 'done', doneAt: day(1), due: '2026-12-03',
+      });
+      const dropped = project([], goal, [brief(0, [contract, followUp]), brief(1, [contract])]).routine.items;
+      expect(dropped.map((item) => item.title)).toEqual(['Finish the API contract tests']);
+    });
+
+    it('adds no row per run: 24 brief runs give one row per item, a bare brief gives none', () => {
+      const days = Array.from({ length: 24 }, (_, n) => brief(n, [contract, followUp]));
+      expect(project([], goal, days).routine.items).toHaveLength(2);
+      expect(project([], goal, [brief(0, [])]).routine.items).toEqual([]);
+    });
+
+    it('keeps the open items on a task run, replacing the previous snapshot between turns', () => {
+      const turn1 = readRoutineFollowUps([contract, followUp].join('\n')).followUps;
+      const turn2 = readRoutineFollowUps(contract).followUps;
+      expect(mergeRoutineFollowUps(mergeRoutineFollowUps(undefined, turn1), turn2).map((entry) => entry.key))
+        .toEqual(['notes/2026-11-28.md:api-tests']);
+      const entry = run('brief-run', {
+        workflow: 'quick-task', subject: undefined, referencedPullRequestUrl: undefined, readOnly: true,
+        routineFollowUps: mergeRoutineFollowUps(undefined, turn1),
+      });
+      const current = { ...goal, checklist: undefined, taskRefs: [linked(entry.id)] };
+      const { routine, runs, input } = project([entry], current);
+      const summary = summarizeGoal(manager, current, { memoryCount: () => 0, allMessages: () => input.goalMessages.slice() }, runs, undefined, routine);
+      expect(open(summary.routineItems ?? []).map((item) => item.title).sort()).toEqual([
+        'Finish the API contract tests', 'Follow up with Ana on the invoice',
+      ]);
+    });
   });
 
 });

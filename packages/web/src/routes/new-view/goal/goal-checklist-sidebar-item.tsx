@@ -5,10 +5,10 @@ import { TaskStateDot } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
 import { PRESSABLE_CLASS, useLongPress } from '@/lib/use-long-press'
 import { cn } from '@/lib/utils'
-import type { GoalRoutineItem, TaskState } from '@open-mercato/cezar-api-client'
+import { goalChecklistDueState, type GoalChecklistDueState, type GoalRoutineItem, type TaskState } from '@open-mercato/cezar-api-client'
 
 import { GoalChecklistRemovalControl } from './goal-checklist-removal'
-import { ChecklistGripIcon } from './goal-checklist-order'
+import { ChecklistGripIcon, localDay } from './goal-checklist-order'
 import { GoalTaskListOriginContext } from './goal-panel'
 import type { WhatsLeftItem } from './goal-whats-left'
 
@@ -39,6 +39,27 @@ const routinePrStateText: Record<NonNullable<GoalRoutineItem['prOutcome']>, stri
 export function routineChecklistStatusText(item: GoalRoutineItem): string {
   if (item.prOutcome === 'folded' && item.supersededBy) return `Folded into #${item.supersededBy.number}`
   return item.prOutcome ? routinePrStateText[item.prOutcome] : routineStateText[item.state]
+}
+
+const dueTone: Record<GoalChecklistDueState, string> = {
+  overdue: 'bg-danger-strong/12 text-danger-strong',
+  today: 'bg-pending/12 text-pending-strong',
+  upcoming: 'bg-muted text-muted-foreground',
+}
+
+function dueText(state: GoalChecklistDueState, due: string): string {
+  const day = new Date(`${due}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+  return state === 'overdue' ? `Overdue · ${day}` : state === 'today' ? 'Due today' : `Due ${day}`
+}
+
+/** A brief's action item: due or overdue, from the viewer's own day (item-ebb93d). */
+export function ChecklistDueChip({ due, today = localDay() }: { due: string; today?: string }) {
+  const state = goalChecklistDueState(due, today)!
+  return (
+    <span data-slot="goal-checklist-due" data-due={state} className={cn('shrink-0 rounded-full px-1.5 font-medium tabular-nums', dueTone[state])}>
+      {dueText(state, due)}
+    </span>
+  )
 }
 
 function checklistStatus(item: WhatsLeftItem): { state: TaskState; label: string } {
@@ -75,7 +96,10 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   const working = Boolean(running && !item.done)
   const awaitingDuringWork = working && status.state === 'waiting_on_you'
   const statusLabel = awaitingDuringWork ? 'Awaiting you · work is running' : working ? 'Working' : status.label
-  const routineLabel = item.routine && routineChecklistStatusText(item.routine)
+  const due = !item.done ? item.routine?.due : undefined
+  const sourceHref = !item.done ? item.sourceHref : undefined
+  // A brief's item says when it is due instead of a bare "Open".
+  const routineLabel = item.routine && !((due || sourceHref) && item.routine.state === 'open') ? routineChecklistStatusText(item.routine) : undefined
   const press = useLongPress({ onLongPress: () => onToggleReordering?.(), onClick: onExpand, touchOnly: true, holdOnly: true, haptic: true })
   const gripVisibility = working || reordering
     ? '[--checklist-grip-opacity:1] [--checklist-grip-events:auto]'
@@ -131,11 +155,15 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} {...(reordering ? { reordering } : {})} onToggleReordering={onToggleReordering} />
           </div>
         </div>
-        {routineLabel || awaitingDuringWork ? (
-          <div className="relative z-10 ml-(--checklist-title-indent) flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot={routineLabel ? 'goal-routine-item-state' : 'checklist-item-attention'}>
+        {routineLabel || awaitingDuringWork || due || sourceHref ? (
+          <div className="relative z-10 ml-(--checklist-title-indent) flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot={routineLabel || due || sourceHref ? 'goal-routine-item-state' : 'checklist-item-attention'}>
             {awaitingDuringWork ? <span className="font-medium text-pending-strong">Awaiting you</span> : null}
+            {due ? <ChecklistDueChip due={due} /> : null}
             {routineLabel && (!awaitingDuringWork || routineLabel !== status.label) ? <span>{routineLabel}</span> : null}
             {item.decisionHref ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}
+            {sourceHref ? (
+              <Link to={sourceHref} data-slot="goal-checklist-source" title={item.routine?.source ?? 'The report that listed it'} className="underline underline-offset-2 hover:text-foreground">Source</Link>
+            ) : null}
           </div>
         ) : null}
         {chips?.(detailId)}

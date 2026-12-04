@@ -171,6 +171,11 @@ function ItemStatusDetail({ item, scope, tasks, prs, primary, statusOfPr }: {
         </div>
       ) : null}
       {item.routine?.evidence ? <p className="text-label text-muted-foreground">{item.routine.evidence}</p> : null}
+      {item.routine?.owner || item.routine?.source ? (
+        <p data-slot="goal-checklist-item-origin" className="text-label wrap-anywhere text-muted-foreground">
+          {[item.routine.owner && `Owner: ${item.routine.owner}`, item.routine.source].filter(Boolean).join(' · ')}
+        </p>
+      ) : null}
       {projectId ? (
         <Link
           to={scopeTo(projectId, '/tasks')}

@@ -1,5 +1,5 @@
 import { trackerAccessSchema } from './tracker-operations.ts';
-import { routineFollowUpSchema } from './routine-follow-up.ts';
+import { ROUTINE_FOLLOW_UPS_MAX, routineFollowUpSchema } from './routine-follow-up.ts';
 import { deferredBindingSchema, queueWaitReasonSchema } from './deferred-start-state.ts';
 import { z } from 'zod';
 import { reasoningEffortSchema } from './agent.ts';
@@ -412,7 +412,7 @@ export const runRecordSchema = z.object({
   status: runStatusSchema,
   attentionRequest: webhookAttentionRequestSchema.optional(),
   completionReason: webhookCompletionReasonSchema.optional(),
-  routineFollowUps: z.array(routineFollowUpSchema).max(20).optional(),
+  routineFollowUps: z.array(routineFollowUpSchema).max(ROUTINE_FOLLOW_UPS_MAX).optional(),
   /** The run's `CEZ:ASK` questions, newest last, at most `TASK_ASKS_MAX` (Questions inbox spec). */
   asks: z.array(taskAskRecordSchema).optional(),
   /** Notes for the next Continue: a question the user skipped while the session was closed. */

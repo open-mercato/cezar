@@ -60,13 +60,32 @@ export function projectRoutineFollowUps(
   const add = (launch: string, at: string, source: string, item: GoalRoutineItem, resolves?: true) => {
     observations.push({ launch, at, source, item, ...(resolves ? { resolves } : {}) });
   };
+  // A brief re-lists every open item: one its routine's newest snapshot leaves out drops off (item-ebb93d).
+  const snapshots = new Map<string, number>();
+  const listed = new Map<string, { routine: string; launch: number }>();
   const declared = (origin: Origin, launch: string, at: string, source: string, entries: readonly RoutineFollowUp[] | undefined) => {
+    const routine = origin.routineId ?? '';
+    const launchTime = Date.parse(launch);
     for (const entry of entries ?? []) {
       const id = itemId(origin.routineId, 'declared', entry.key);
       const detail = { ...origin, id, evidence: entry.evidence, ...(entry.url ? { resultUrl: entry.url } : {}) };
-      if (entry.state === 'action') add(launch, at, source, { ...detail, title: entry.title, state: 'open' });
-      else add(launch, at, source, { ...detail, title: '', state: 'done', doneAt: at }, true);
+      if (entry.state === 'action') {
+        add(launch, at, source, {
+          ...detail, title: entry.title, state: 'open',
+          ...(entry.due ? { due: entry.due } : {}),
+          ...(entry.owner ? { owner: entry.owner } : {}),
+          ...(entry.source ? { source: entry.source } : {}),
+        });
+        if (entry.snapshot) {
+          snapshots.set(routine, Math.max(snapshots.get(routine) ?? -Infinity, launchTime));
+          if ((listed.get(id)?.launch ?? -Infinity) <= launchTime) listed.set(id, { routine, launch: launchTime });
+        }
+      } else add(launch, at, source, { ...detail, title: '', state: 'done', doneAt: at }, true);
     }
+  };
+  const droppedFromSnapshot = (item: GoalRoutineItem) => {
+    const seen = listed.get(item.id);
+    return item.state !== 'done' && seen !== undefined && seen.launch < (snapshots.get(seen.routine) ?? -Infinity);
   };
 
   for (const { message, routineId, name } of jobs) {
@@ -134,13 +153,17 @@ export function projectRoutineFollowUps(
     Date.parse(a.launch) - Date.parse(b.launch) || Date.parse(a.at) - Date.parse(b.at) || a.source.localeCompare(b.source))) {
     const previous = items.get(item.id);
     if (!resolves) items.set(item.id, item);
-    else if (previous?.state !== 'done' && previous) items.set(item.id, { ...item, title: previous.title });
+    else if (previous?.state !== 'done' && previous) {
+      const { due, owner, source } = previous;
+      items.set(item.id, { ...item, title: previous.title, ...(due ? { due } : {}), ...(owner ? { owner } : {}), ...(source ? { source } : {}) });
+    }
   }
   const newest = [...items.values()].reverse();
   const claimed = new Set([...questions.held ?? [], ...newest.flatMap((item) =>
     item.state === 'awaiting-you' && item.decision?.kind === 'goal-message' && retargeted.get(item.id) !== item.decision.messageId
       ? [item.decision.messageId] : [])]);
   return newest.filter((item) => {
+    if (droppedFromSnapshot(item)) return false;
     const target = item.state === 'awaiting-you' && item.decision?.kind === 'goal-message' ? item.decision.messageId : undefined;
     if (!target || retargeted.get(item.id) !== target) return true;
     if (claimed.has(target)) return false;

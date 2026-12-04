@@ -187,7 +187,7 @@ import {
 } from '../runs/agent-tmpdir.ts';
 import { extractTaskRefs, refineTaskRefs, titleRefNumber } from '../runs/task-refs.ts';
 import { parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
-import { readRoutineFollowUps, routineFollowUpInstructions } from '../managers/routine-follow-up.ts';
+import { mergeRoutineFollowUps, readRoutineFollowUps, routineFollowUpInstructions } from '../managers/routine-follow-up.ts';
 import { autoNamingActive, generateRunName, liveTitleUpdatesEnabled, NAMER_TIMEOUT_MS, postValidateTitle } from '../runs/auto-name.ts';
 import { assessedWithoutChanges, diffHasChanges, reviewGateEnabled } from '../runs/review-gate.ts';
 import { resolveAccountId, resolveProfileEnvForRoot, selectProfile } from '../workspace/agent-profiles.ts';
@@ -10949,12 +10949,7 @@ export class RunManager {
       this.applyTurnMarkers(runId, run, turnText);
       const { followUps } = readRoutineFollowUps(turnText);
       if (followUps.length) {
-        const entries = new Map(run.routineFollowUps?.map((entry) => [entry.key, entry]));
-        for (const entry of followUps) {
-          entries.delete(entry.key);
-          entries.set(entry.key, entry);
-        }
-        this.store.updateRun(runId, { routineFollowUps: [...entries.values()].slice(-20) });
+        this.store.updateRun(runId, { routineFollowUps: mergeRoutineFollowUps(run.routineFollowUps, followUps) });
       }
       // Titles are the namer's job (task auto-naming spec) — turn text is
       // deliberately NEVER a title source; see maybeRefreshTitle below. The

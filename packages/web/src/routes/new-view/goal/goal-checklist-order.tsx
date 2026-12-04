@@ -3,14 +3,32 @@ import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, v
 import { CSS } from '@dnd-kit/utilities'
 import { ArrowDownIcon, ArrowUpIcon, GripVerticalIcon } from 'lucide-react'
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { sortGoalChecklistItems, type GoalChecklistFinalRole } from '@open-mercato/cezar-api-client'
+import { goalChecklistDueState, sortGoalChecklistItems, type GoalChecklistFinalRole } from '@open-mercato/cezar-api-client'
 
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 
 import { useReorderGoalChecklist } from './goal-data'
 
-type OpenRow = { id: string; title: string; finalRole?: GoalChecklistFinalRole | undefined }
+type OpenRow = { id: string; title: string; finalRole?: GoalChecklistFinalRole | undefined; routine?: { due?: string | undefined } | undefined }
+
+/** The viewer's own calendar day, `YYYY-MM-DD`. */
+export function localDay(now = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
+
+/** Overdue, then due today, ahead of the rest; a row the user placed keeps its place (item-ebb93d). */
+export function dueFirst<T extends OpenRow>(items: readonly T[], order: readonly string[] | undefined, today = localDay()): T[] {
+  const placed = new Set(order)
+  const rank = (item: T) => {
+    if (placed.has(item.id)) return 2
+    const state = goalChecklistDueState(item.routine?.due, today)
+    return state === 'overdue' ? 0 : state === 'today' ? 1 : 2
+  }
+  const urgent = items.filter((item) => rank(item) < 2)
+    .sort((a, b) => rank(a) - rank(b) || a.routine!.due!.localeCompare(b.routine!.due!))
+  return [...urgent, ...items.filter((item) => rank(item) === 2)]
+}
 
 export function useGoalChecklistOrder<T extends OpenRow>(
   managerId: string,
@@ -24,7 +42,8 @@ export function useGoalChecklistOrder<T extends OpenRow>(
   const pendingOrder = write.isPending ? write.variables.order : undefined
   const pendingIds = pendingOrder && new Set(pendingOrder)
   // A concurrent add can arrive with a saved placement the earlier drag didn't include.
-  const items = sortGoalChecklistItems(rows, pendingIds && rows.every((row) => pendingIds.has(row.id)) ? pendingOrder : savedOrder)
+  const order = pendingIds && rows.every((row) => pendingIds.has(row.id)) ? pendingOrder : savedOrder
+  const items = dueFirst(sortGoalChecklistItems(rows, order), order)
   const ids = items.map((item) => item.id)
 
   async function move(id: string, to: number) {

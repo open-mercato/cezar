@@ -239,8 +239,19 @@ export const goalRoutineItemSchema = z.object({
   ]).optional(),
   resultUrl: z.url({ protocol: /^https?$/ }).optional(),
   doneAt: z.string().optional(),
+  /** A brief's action item (item-ebb93d): its calendar due date, owner and where it lives, e.g. a note path. */
+  due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  owner: z.string().optional(),
+  source: z.string().optional(),
 });
 export type GoalRoutineItem = z.infer<typeof goalRoutineItemSchema>;
+
+export type GoalChecklistDueState = 'overdue' | 'today' | 'upcoming';
+/** `today` is the viewer's local `YYYY-MM-DD`, so a row turns overdue at their midnight, not the run's. */
+export function goalChecklistDueState(due: string | undefined, today: string): GoalChecklistDueState | undefined {
+  if (!due) return undefined;
+  return due < today ? 'overdue' : due === today ? 'today' : 'upcoming';
+}
 
 export const goalSchema = z.object({
   id: goalIdSchema,
