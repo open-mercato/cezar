@@ -334,14 +334,13 @@ function prInfoOfRun(run: RunRecord): { number?: number; url?: string } {
 function mapAutomationLogToRoutineRun(
   log: AutomationLogRecord,
   projectId: string,
-  runById: ReadonlyMap<string, RunRecord>,
+  run: RunRecord | undefined,
   reportMsgByRunId: ReadonlyMap<string, ManagerMessage>,
   managerId: string,
   goalId: string | null,
 ): RoutineRun | undefined {
   if (log.result === 'baseline' || log.result === 'preview') return undefined;
 
-  const run = log.runId ? runById.get(log.runId) : undefined;
   let outcome: RoutineOutcome;
   let summary: string;
 
@@ -460,10 +459,13 @@ export function buildWorkspaceRoutines(params: {
   filterGoalId?: string;
   /** Now only needs the outcome of the latest check for an enabled routine. */
   latestEnabledOnly?: boolean;
+  includeAutomation?: (projectId: string, definition: AutomationDefinition) => boolean;
+  /** Resolve a receipt whose task lives outside the automation's source project. */
+  findAutomationRun?: (projectId: string, log: AutomationLogRecord) => { projectId: string; run: RunRecord } | undefined;
   /** Derive scoped summaries from the ordered runs before the visible history cap. */
   onRuns?: (routine: Routine, runs: readonly RoutineRun[], reportManagerId?: string) => void;
 }): Routine[] {
-  const { manager, goals, messages, projects, filterGoalId, latestEnabledOnly, onRuns } = params;
+  const { manager, goals, messages, projects, filterGoalId, latestEnabledOnly, includeAutomation, findAutomationRun, onRuns } = params;
   const nowMs = (params.now ?? new Date()).getTime();
 
   // Map routineId → { goalId, pausedWithGoal }
@@ -600,7 +602,7 @@ export function buildWorkspaceRoutines(params: {
 
     for (const def of snap.definitions) {
       // Skip internal one-off composer deferred starts
-      if (def.deferredStart || (latestEnabledOnly && !def.enabled)) continue;
+      if (def.deferredStart || (latestEnabledOnly && !def.enabled) || includeAutomation?.(project.projectId, def) === false) continue;
       const id = routineIdOf({ kind: 'automation', projectId: project.projectId, automationId: def.id });
       const link = goalLinkByRoutineId.get(id);
       const goalId = link?.goalId ?? null;
@@ -610,10 +612,14 @@ export function buildWorkspaceRoutines(params: {
       const results = new Map<string, RoutineResult>();
       const seenTasks = new Set<string>();
       for (const log of rawLogs) {
+        const run = log.runId ? runById.get(log.runId) : undefined;
+        const origin = run?.automation ?? run?.automationTracker ?? run?.automationTrigger;
+        if (findAutomationRun && origin && (origin.automationId !== def.id || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
+        const external = !run && log.runId && log.receiptId ? findAutomationRun?.(project.projectId, log) : undefined;
         const mapped = mapAutomationLogToRoutineRun(
           log,
-          project.projectId,
-          runById,
+          external?.projectId ?? project.projectId,
+          run ?? external?.run,
           reportMapForProject,
           manager.id,
           goalId,
@@ -623,8 +629,6 @@ export function buildWorkspaceRoutines(params: {
           if (latestEnabledOnly) break;
         }
         if (!log.runId || seenTasks.has(log.runId) || !['launched', 'manual', 'catch-up'].includes(log.result)) continue;
-        const run = runById.get(log.runId);
-        const origin = run?.automation ?? run?.automationTracker ?? run?.automationTrigger;
         if (origin && (origin.automationId !== def.id || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
         seenTasks.add(log.runId);
         addWeeklyResults(results, runById, log.runId, nowMs);

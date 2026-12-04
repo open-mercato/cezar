@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   BRIEF_CHANGE_LIMIT,
@@ -15,7 +15,11 @@ import {
   type ManagerMessage,
 } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
+import { readCachedPrStatus } from './forge/github.ts';
 import { newViewRunRoutes } from './new-view-run-routes.ts';
+
+vi.mock(import('./forge/github.ts'), async (original) => ({ ...await original(), readCachedPrStatus: vi.fn() }));
+afterEach(() => vi.mocked(readCachedPrStatus).mockReset());
 
 const at = '2026-12-03T08:00:00.000Z';
 const prior = '2026-12-02T08:00:00.000Z';
@@ -26,7 +30,7 @@ const run = (id: string, extra: Partial<RunRecord> = {}): RunRecord => ({
   ...extra,
 } as RunRecord);
 
-function setup(dataDir?: string) {
+function setup(dataDir?: string, externalDataDir?: string) {
   const local = vi.fn(() => [
     run('same', { prNumber: 42, pullRequestUrl: 'https://github.com/example/local/pull/42' }),
     run('archived', { archived: true }),
@@ -80,7 +84,7 @@ function setup(dataDir?: string) {
   const app = newViewRunRoutes({
     projects: async () => [
       { id: 'local', runs: local, ...(dataDir ? { dataDir } : {}) },
-      { id: 'external', runs: external },
+      { id: 'external', runs: external, ...(externalDataDir ? { dataDir: externalDataDir } : {}) },
       { id: 'unrelated', runs: unrelated },
     ].map((project) => ({ ...project, name: project.id, root: '/tmp', available: true, automationFailures: () => [] })),
     requireManagers: async (_c, next) => { await next(); },
@@ -112,7 +116,7 @@ function setup(dataDir?: string) {
     indexEntry: (projectId, { id, title, createdAt, status, workflow, archived }) =>
       ({ projectId, id, title, createdAt, lastActivityAt: createdAt, status, workflow, archived } satisfies RunIndexEntry),
   });
-  return { app, local, external, unrelated };
+  return { app, local, external, unrelated, manager, goal };
 }
 
 describe('new-view run reads', () => {
@@ -134,6 +138,7 @@ describe('new-view run reads', () => {
     expect(brief.candidates).toHaveLength(BRIEF_RUN_LIMIT);
     expect(brief.candidates.every((candidate) => candidate.id !== 'archived' && (candidate.projectId === 'local' || candidate.id === 'followed'))).toBe(true);
     expect(brief.changes).toHaveLength(BRIEF_CHANGE_LIMIT);
+    expect(brief.newFactIds).toHaveLength(116);
     expect(brief.changes).toEqual(expect.arrayContaining([
       { kind: 'task', projectId: 'local', runId: 'same', goalId: 'goal', goalTitle: 'Ship the change', title: 'same', at, taskState: 'done' },
       { kind: 'task', projectId: 'local', runId: 'same-merge', goalId: 'goal', goalTitle: 'Ship the change', title: 'same-merge', at, taskState: 'landed', prNumber: 52, prUrl: mergedUrl },
@@ -158,6 +163,72 @@ describe('new-view run reads', () => {
     const marked = briefRunsResponseSchema.parse(await seen.json());
     expect(marked.changes).toEqual([]);
     expect(marked.failedRoutines).toHaveLength(1);
+  });
+
+  it('keeps a late cached merge at its true time and shows it until that fact is acknowledged', async () => {
+    const { app, local, external } = setup();
+    const since = '2026-12-03T00:00:00.000Z';
+    const seenAt = '2026-12-03T10:03:00.000Z';
+    const mergedAt = '2026-12-03T10:00:00.000Z';
+    const finishedAt = '2026-12-03T10:02:00.000Z';
+    const prUrl = 'https://github.com/example/local/pull/81';
+    const olderPr = run('older-cache', { createdAt: prior, pullRequestUrl: prUrl, finishedAt: prior });
+    const ongoing = run('ongoing', { status: 'running', createdAt: prior, startedAt: at });
+    local.mockReturnValue([olderPr, ongoing]);
+    external.mockReturnValue([run('followed', { finishedAt })]);
+    const path = '/workspace/managers/manager/brief-runs';
+    const select = async (seenFacts: string[]) => {
+      const res = await app.request(path, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ since, seenAt, seenFacts }),
+      });
+      expect(res.status).toBe(200);
+      return briefRunsResponseSchema.strict().parse(await res.json());
+    };
+
+    const initially = briefRunsResponseSchema.parse(await (await app.request(`${path}?since=${since}`)).json());
+    expect(initially.changes[0]).toMatchObject({ runId: 'followed', at: finishedAt });
+    expect(initially.changes.some((change) => change.runId === 'older-cache')).toBe(false);
+    expect((await select(initially.newFactIds)).changes).toEqual([]);
+
+    vi.mocked(readCachedPrStatus).mockImplementation((_root, number) => number === 81
+      ? { status: 'merged', endedAt: mergedAt, checkedAt: Date.parse('2026-12-03T10:05:00.000Z') }
+      : undefined);
+    const late = await select(initially.newFactIds);
+    expect(late.changes).toEqual([expect.objectContaining({ runId: 'older-cache', taskState: 'landed', at: mergedAt, prUrl })]);
+    expect(late.newFactIds).toHaveLength(1);
+    expect((await select([...initially.newFactIds, ...late.newFactIds])).changes).toEqual([]);
+  });
+
+  it('ignores running-step chatter and reports a new wait alongside the original landing', async () => {
+    const { app, local, external } = setup();
+    const seenAt = '2026-12-03T08:30:00.000Z';
+    const since = '2026-12-03T00:00:00.000Z';
+    const step: RunRecord['steps'][number] = {
+      id: 'check', name: 'Check the fixtures', kind: 'check', status: 'running', startedAt: after, iterations: 1, tokensUsed: 0,
+    };
+    const owner = { id: 'manager', name: 'Manager' };
+    const active = run('active', { status: 'running', startedByManager: owner, startedAt: at, steps: [step] });
+    const landed = run('landed-and-continued', {
+      createdAt: prior, startedAt: prior, startedByManager: owner,
+      landing: { status: 'landed', at }, status: 'waiting', waitingSince: after,
+    });
+    local.mockReturnValue([active, landed]);
+    external.mockReturnValue([]);
+    const path = '/workspace/managers/manager/brief-runs';
+    const initial = briefRunsResponseSchema.parse(await (await app.request(`${path}?since=${since}`)).json());
+    expect(initial.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ runId: 'active', taskState: 'in_progress', at }),
+      expect.objectContaining({ runId: 'landed-and-continued', taskState: 'landed', at }),
+      expect.objectContaining({ runId: 'landed-and-continued', taskState: 'waiting_on_you', at: after }),
+    ]));
+    const res = await app.request(path, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ since, seenAt, seenFacts: initial.newFactIds }),
+    });
+    expect(briefRunsResponseSchema.parse(await res.json()).changes).toEqual([
+      expect.objectContaining({ runId: 'landed-and-continued', taskState: 'waiting_on_you', at: after }),
+    ]);
   });
 
   it('uses the automation task finish, deduplicates receipts, and leaves launch-only and foreign reports out of the brief', async () => {
@@ -193,6 +264,79 @@ describe('new-view run reads', () => {
       expect(history.changeCounts.routine).toBe(115);
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps linked routine context and safe event URLs for verified outcomes outside workspace connections', async () => {
+    const localDir = mkdtempSync(join(tmpdir(), 'cez-brief-'));
+    const externalDir = mkdtempSync(join(tmpdir(), 'cez-brief-'));
+    try {
+      const { app, manager, goal, local, external, unrelated } = setup(localDir, externalDir);
+      manager.access = 'read';
+      goal.routineRefs.push(
+        { kind: 'automation', projectId: 'local', automationId: 'dispatch', linkedAt: prior },
+        { kind: 'automation', projectId: 'external', automationId: 'checks', linkedAt: prior },
+      );
+      const definition = (id: string) => ({
+        id, name: id, enabled: true, kind: 'github', revision: 1, createdAt: prior, updatedAt: prior,
+        events: ['pull_request.opened', 'issue.opened'], intervalSeconds: 300, filters: { lookbackDays: 2, maxRecords: 20 },
+        task: { workflow: 'quick-task', prompt: 'Check the fixtures' },
+      });
+      const prUrl = 'https://github.example.com/paper/source/pull/42';
+      const issueUrl = 'https://github.example.com/paper/source/issues/17';
+      const writeAutomation = (dir: string, ids: string[], logs: object[]) => {
+        writeFileSync(join(dir, 'automations.json'), JSON.stringify({ version: 1, automations: ids.map(definition) }));
+        writeFileSync(join(dir, 'automation-log.ndjson'), logs.map((log, i) => JSON.stringify({
+          seq: i + 1, ts: at, revision: 1, ...log,
+        })).join('\n'));
+      };
+      writeAutomation(localDir, ['dispatch'], [
+        { automationId: 'dispatch', result: 'launched', runId: 'dispatch-task', receiptId: 'dispatch-receipt', event: 'pull_request.opened', githubNumber: 42, githubUrl: prUrl },
+        { automationId: 'dispatch', result: 'failed', event: 'issue.opened', githubNumber: 1, githubUrl: 'https://alice:secret@example.com/issues/1' },
+        { automationId: 'dispatch', result: 'launched', runId: 'unverified', receiptId: 'missing-receipt' },
+      ]);
+      writeAutomation(externalDir, ['checks', 'unrelated'], [
+        { automationId: 'checks', result: 'launched', runId: 'check-issue', event: 'issue.opened', githubNumber: 17, githubUrl: issueUrl },
+        { automationId: 'checks', result: 'failed', event: 'issue.opened', githubNumber: 18, githubUrl: 'data:text/plain,unsafe' },
+        { automationId: 'unrelated', result: 'failed', reason: 'Unrelated error' },
+      ]);
+      local.mockReturnValue([]);
+      external.mockReturnValue([
+        run('dispatch-task', { finishedAt: after, automation: {
+          automationId: 'dispatch', automationRevision: 1, receiptId: 'dispatch-receipt', event: 'pull_request.opened', githubUrl: prUrl,
+        } }),
+        run('check-issue', { finishedAt: after }),
+        run('unverified', { finishedAt: after }),
+        run('unrelated-task', { startedByManager: { id: 'manager', name: 'Manager' }, finishedAt: after }),
+      ]);
+      unrelated.mockReturnValue([run('dispatch-task', { finishedAt: after, automation: {
+        automationId: 'dispatch', automationRevision: 1, receiptId: 'another-receipt', event: 'pull_request.opened', githubUrl: prUrl,
+      } })]);
+
+      const res = await app.request(`/workspace/managers/manager/brief-runs?since=2026-12-03T07:59:00.000Z`);
+      expect(res.status).toBe(200);
+      const brief = briefRunsResponseSchema.strict().parse(await res.json());
+      const automations = brief.changes.filter((change) => change.kind === 'routine')
+        .filter((change) => !change.routineId.startsWith('job:'));
+      expect(automations).toHaveLength(4);
+      expect(automations).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          name: 'dispatch', runId: 'run:dispatch-task', goalId: goal.id, outcome: 'done', at: after,
+          destination: expect.objectContaining({ kind: 'task', projectId: 'external', runId: 'dispatch-task', goalId: goal.id }),
+          subject: { kind: 'pr', label: '#42', url: prUrl },
+        }),
+        expect.objectContaining({
+          name: 'checks', runId: 'run:check-issue', goalId: goal.id, outcome: 'done', at: after,
+          destination: expect.objectContaining({ kind: 'task', projectId: 'external', runId: 'check-issue', goalId: goal.id }),
+          subject: { kind: 'issue', label: '#17', url: issueUrl },
+        }),
+      ]));
+      expect(automations.filter((row) => row.outcome === 'failed').every((row) => !row.destination.url && !row.subject)).toBe(true);
+      expect(brief.candidates).toEqual([]);
+      expect(brief.changes.some((change) => change.kind === 'task')).toBe(false);
+    } finally {
+      rmSync(localDir, { recursive: true, force: true });
+      rmSync(externalDir, { recursive: true, force: true });
     }
   });
 

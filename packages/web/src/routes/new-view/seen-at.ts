@@ -1,29 +1,40 @@
-import { useCallback, useSyncExternalStore } from 'react'
+import { briefRunsSelectionSchema, type BriefRunsSelection } from '@open-mercato/cezar-api-client'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 
-/**
- * "Since you last looked" per workspace (OPEN-QUESTIONS seen-at, quick-tasks): only Mark as seen
- * moves it, and it lives in this browser until the data layer stores one per workspace.
- */
-const key = (workspaceId: string) => `cez-new-view-seen:${workspaceId}`
+const prefix = 'cez-new-view-seen:'
+const key = (workspaceId: string) => `${prefix}${workspaceId}`
 const listeners = new Set<() => void>()
-// Where localStorage refuses a write (private mode, quota), the mark lives in memory until reload.
+// A mark survives within the tab when the browser refuses localStorage writes.
 const fallback = new Map<string, string>()
 
 function read(workspaceId: string): string | null {
   const kept = fallback.get(workspaceId)
+  if (kept) return kept
   try {
-    const stored = Date.parse(localStorage.getItem(key(workspaceId)) ?? '')
-    if (Number.isFinite(stored) && (!kept || stored > Date.parse(kept))) return new Date(stored).toISOString()
+    return localStorage.getItem(key(workspaceId))
   } catch {
-    // The browser may refuse reads as well as writes.
+    return null
   }
-  return kept ?? null
+}
+
+function cursor(raw: string | null): BriefRunsSelection | null {
+  if (!raw) return null
+  try {
+    const saved = briefRunsSelectionSchema.safeParse(JSON.parse(raw))
+    if (saved.success) return saved.data
+  } catch {
+    // Older versions stored the cutoff as a plain ISO timestamp.
+  }
+  const time = Date.parse(raw)
+  if (!Number.isFinite(time)) return null
+  const since = new Date(time).toISOString()
+  return { since, seenAt: since, seenFacts: [] }
 }
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   const onStorage = (event: StorageEvent) => {
-    if (event.key?.startsWith('cez-new-view-seen:')) listener()
+    if (event.key === null || event.key.startsWith(prefix)) listener()
   }
   window.addEventListener('storage', onStorage)
   return () => {
@@ -32,23 +43,24 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
-export function useSeenAt(workspaceId: string): [string | null, (at: string) => void] {
-  const seenAt = useSyncExternalStore(subscribe, () => read(workspaceId), () => null)
-  const markSeen = useCallback(
-    (at: string) => {
-      const time = Date.parse(at)
-      const current = read(workspaceId)
-      if (!Number.isFinite(time) || (current && time <= Date.parse(current))) return
-      const iso = new Date(time).toISOString()
-      try {
-        localStorage.setItem(key(workspaceId), iso)
-        fallback.delete(workspaceId)
-      } catch {
-        fallback.set(workspaceId, iso)
-      }
-      for (const listener of listeners) listener()
-    },
-    [workspaceId],
-  )
-  return [seenAt, markSeen]
+export function useSeenAt(workspaceId: string) {
+  const raw = useSyncExternalStore(subscribe, () => read(workspaceId), () => null)
+  const selection = useMemo(() => cursor(raw), [raw])
+  const markSeen = useCallback((since: string, newFactIds: readonly string[]) => {
+    const current = cursor(read(workspaceId))
+    const seenAt = new Date().toISOString()
+    const value = JSON.stringify({
+      since: current?.since ?? since,
+      seenAt: current && current.seenAt > seenAt ? current.seenAt : seenAt,
+      seenFacts: [...new Set([...(current?.seenFacts ?? []), ...newFactIds])],
+    } satisfies BriefRunsSelection)
+    try {
+      localStorage.setItem(key(workspaceId), value)
+      fallback.delete(workspaceId)
+    } catch {
+      fallback.set(workspaceId, value)
+    }
+    for (const listener of listeners) listener()
+  }, [workspaceId])
+  return [selection, markSeen] as const
 }
