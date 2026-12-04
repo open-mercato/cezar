@@ -689,7 +689,8 @@ async function serveCommand(
     if (repo) setImmediate(() => void reconcileWorktrees(repoRoot, store, manager));
     // Dependency cache (worktree-deps.ts): misses install in the background, kept trees drop
     // node_modules only when it re-clones, and a killed clone/install's staging goes.
-    enableDepsCacheInstalls({ heavyLimit: () => semaphore.maxHeavyRuns() });
+    // Dry run stays offline: no background npm ci (AGENTS.md § Zero config).
+    if (process.env.CEZ_DRY_RUN !== '1') enableDepsCacheInstalls({ heavyLimit: () => semaphore.maxHeavyRuns() });
     setDefaultCanRecloneNodeModules((path) => hasCachedDeps(path));
     setImmediate(() => void sweepStaleDepsStaging(repo ? { worktreesParent: join(repoRoot, WORKTREES_DIR) } : {}).catch(() => []));
     const publication = cockpitLease

@@ -338,7 +338,7 @@ function reclaimCard(){
   return `<section class="card">
     <div class="card-h"><h2>Automatic cleanup</h2></div>
     <div class="fr"><div class="grow"><div class="lbl">Never reclaim worktrees</div><div class="desc">Keep every finished task's worktree until you remove it here. Processes are still stopped when a task ends.</div></div>${saved('neverReclaim')}<button class="sw" role="switch" aria-checked="${on}" aria-label="Never reclaim worktrees" data-a="never"></button></div>
-    <div class="fr ${on?'off':''}"><div class="grow"><div class="lbl">Removal grace period</div><div class="desc">How long a finished, safe worktree stays before cezar removes it, so a quick Continue still finds it.</div></div>${saved('graceHours')}${on?`<span class="step"><span style="padding:0 10px">${C().graceHours} h</span></span>`:stepper('graceHours','Removal grace period in hours',1,168,' h')}</div>
+    <div class="fr ${on?'off':''}"><div class="grow"><div class="lbl">Removal grace period</div><div class="desc">How long a finished, safe worktree stays before cezar removes it, so a quick Continue still finds it.</div></div>${saved('graceHours')}${on?`<span class="step"><span style="padding:0 10px">${C().graceHours} h</span></span>`:stepper('graceHours','Removal grace period in hours',0,720,' h')}</div>
     <div class="note">Removing a worktree deletes only its folder: the branch stays, and Continue recreates it. Uncommitted files, unpushed commits and ignored files such as .env are never removed.</div>
   </section>`;
 }
