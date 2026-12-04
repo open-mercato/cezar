@@ -13,7 +13,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
-import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 
@@ -275,10 +275,17 @@ export function heavySlotWaiterTaskIds(dir = heavySlotsDir(), now = Date.now()):
   for (const name of names) {
     if (!name.startsWith('wait-') || !name.endsWith('.json')) continue;
     const path = join(dir, name);
+    // One descriptor for both the age and the body, so they describe the same file (CodeQL js/file-system-race).
+    let fd: number;
+    try { fd = openSync(path, 'r'); } catch { continue; }
     let age: number;
-    try { age = now - statSync(path).mtimeMs; } catch { continue; }
     let body: { pid?: unknown; taskId?: unknown } | undefined;
-    try { body = JSON.parse(readFileSync(path, 'utf8')) as typeof body; } catch { body = undefined; }
+    try {
+      try { age = now - fstatSync(fd).mtimeMs; } catch { continue; }
+      try { body = JSON.parse(readFileSync(fd, 'utf8')) as typeof body; } catch { body = undefined; }
+    } finally {
+      try { closeSync(fd); } catch { /* already closed */ }
+    }
     const live = age <= WAITER_STALE_MS && typeof body?.pid === 'number' && alive(body.pid);
     if (live && typeof body?.taskId === 'string') ids.add(body.taskId);
     // Unparseable only counts as junk once it is old: `writeWaiter` may be mid-write.
