@@ -246,11 +246,29 @@ describe('the worktrees API', () => {
       expect(preview).toEqual([]);
     });
 
+    it('a hook-gated landed tree still counts toward keep, in the preview as in the real pass', async () => {
+      keep(1);
+      const older = await seedRun('done', 30);
+      const newer = await seedRun('done', 20);
+      const landed = await seedRun('done', 5);
+      store.updateRun(landed, { baseBranch: 'main' });
+      // The coordinator only queues a gated removal: the run is not stamped reclaimed when it returns.
+      const handed: string[] = [];
+      const lifecycle = { requiresGate: async (id: string) => id === landed, reclaim: async (id: string) => { handed.push(id); return false; } };
+      const gated = createApp({ repoRoot, store, manager: { isActive: () => false, lifecycle } as unknown as RunManager, version: '0.0.0-test' });
+      const { preview, real } = await both(gated);
+      expect(handed).toContain(landed);
+      expect(real).toEqual([older, newer].sort());
+      expect(preview).toEqual(real);
+    });
+
     it('a tree a resume has claimed is left out of the preview, as the real pass skips it', async () => {
       keep(1);
       const older = await seedRun('done', 30);
       await seedRun('done', 5);
-      await rematerializeReclaimedWorktree(repoRoot, store, older); // the claim Continue takes first
+      // The claim Continue takes first. It lives in module state for 10 minutes and cannot be released
+      // from outside; harmless, because every run here has a fresh random id no other test reuses.
+      await rematerializeReclaimedWorktree(repoRoot, store, older);
       const { preview, real } = await both();
       expect(real).toEqual([]);
       expect(preview).toEqual([]);

@@ -683,9 +683,9 @@ export function selectManualReclaim(
 /**
  * The dry run of "Reclaim now" (`enforceWorktreeRetention` with `graceMs: 0`): the same passes in
  * the same order — landed, count, age, archived — each previewed through the removal verdict, so
- * it lists the ids the real pass would return. A removal a lifecycle hook gates still frees its
- * slot for the later passes but is left out, as the real pass leaves it out of its result.
- * Writes nothing (no kept flags or notes).
+ * it lists the ids the real pass would return. A removal a lifecycle hook gates is left out, as the
+ * real pass leaves it out of its result; the coordinator only queues it and stamps the run later,
+ * so that tree still counts toward `keep` in the count pass. Writes nothing (no kept flags or notes).
  */
 export async function previewConfiguredReclaim(
   repoRoot: string,
@@ -698,7 +698,8 @@ export async function previewConfiguredReclaim(
   const gone = new Set<string>();
   const take = async (ids: readonly string[]) => {
     const left = ids.filter((id) => !gone.has(id));
-    for (const id of await previewRemovable(repoRoot, store, left, { ...opts, graceMs: 0 })) gone.add(id);
+    const removable = await previewRemovable(repoRoot, store, left, { ...opts, graceMs: 0 });
+    for (const id of await withoutGated(removable, opts.lifecycle)) gone.add(id);
   };
   const runs = store.listRuns();
   const byId = new Map(runs.map((run) => [run.id, run]));
@@ -712,7 +713,7 @@ export async function previewConfiguredReclaim(
     if ((await landing(repoRoot, run, into, { remotes: ended }).catch(() => ({ safe: false }))).safe) landed.push(run.id);
   }
   await take(landed);
-  // Count: a tree the landed pass removed no longer counts toward `keep`.
+  // Count: a tree the landed pass removed (not merely handed to a hook) no longer counts toward `keep`.
   const afterLanded = runs.filter((run) => !gone.has(run.id));
   const over = afterLanded.filter(isReclaimable).length > keep;
   const inUse = over ? await worktreesInUse(afterLanded.filter(isReclaimable), opts.holders) : new Map<string, string>();
@@ -721,7 +722,7 @@ export async function previewConfiguredReclaim(
   const idle = runs.filter((run) => !gone.has(run.id) && isIdleReclaimable(run) && !isLive(run.id));
   await take(selectIdleWorktrees(idle, days, (opts.nowMs ?? Date.now)(), storeActivity(store)));
   await take(runs.filter((run) => run.archived && isIdleReclaimable(run) && !isLive(run.id)).map((run) => run.id));
-  return withoutGated([...gone], opts.lifecycle);
+  return [...gone];
 }
 
 /** The real pass hands a gated removal to the lifecycle coordinator and does not report it. */
