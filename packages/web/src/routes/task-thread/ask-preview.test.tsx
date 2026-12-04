@@ -134,6 +134,60 @@ describe('a publishing question shows what it would post', () => {
     expect(send).toHaveBeenLastCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment · body: skip')
   })
 
+  it('explains a changed review target and opens its cleared selections for review', () => {
+    const original = {
+      kind: 'review', report: 'fixture/changed-target', prUrl: 'https://github.com/fixture/widget/pull/42',
+      body: 'Review summary', items: [{ body: 'Name the default.' }, { body: 'Cover the empty result.' }],
+    } satisfies QuestionPreview
+    const moved = { ...original, prUrl: 'https://github.com/fixture/widget/pull/43' }
+    const controls = () => within(screen.getByRole('group', { name: 'What to include' })).getAllByRole<HTMLInputElement>('checkbox')
+    const hint = 'The review target changed, so your selections were cleared.'
+
+    const { rerender } = mount(original)
+    expect(controls().map((box) => box.checked)).toEqual([true, true, true])
+    expect(screen.queryByText(hint)).toBeNull()
+    rerender(form(moved, undefined, 'replacement'))
+    expect(controls().map((box) => box.checked)).toEqual([false, false, false])
+    expect(screen.getByText(hint).getAttribute('role')).toBe('status')
+    fireEvent.click(screen.getByRole('button', { name: /What would be posted/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review selections' }))
+    expect(document.activeElement).toBe(controls()[0])
+    expect(controls().map((box) => box.checked)).toEqual([false, false, false])
+    expect(send).not.toHaveBeenCalled()
+
+    cleanup()
+    mount(moved)
+    expect(screen.getByText(hint)).toBeTruthy()
+    fireEvent.click(controls()[1]!)
+    expect(screen.queryByText(hint)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with 1 comment' }))
+    expect(parsePreviewKept(send.mock.lastCall![0])).toEqual({ kept: ['1'], skipped: ['2'], body: 'skip', state: 'comment' })
+  })
+
+  it('keeps discard available after a target change and does not restore old keeps after recovery', () => {
+    const first = { file: 'widget.ts', line: 42, body: 'Name the default.' }
+    const second = { file: 'widget.ts', line: 43, body: 'Cover the empty result.' }
+    const original = { kind: 'review', report: 'fixture/recovered-selection', body: 'Review summary', items: [first, second] } satisfies QuestionPreview
+    const moved = { ...original, prUrl: 'https://github.com/fixture/widget/pull/43' }
+    const controls = () => within(screen.getByRole('group', { name: 'What to include' })).getAllByRole<HTMLInputElement>('checkbox')
+    const { rerender } = mount(original)
+    fireEvent.click(controls()[2]!)
+    rerender(form(moved))
+    expect(controls().map((box) => box.checked)).toEqual([false, false, false])
+    fireEvent.click(controls()[1]!)
+
+    const recovered = { ...moved, recoveredItems: true, items: [
+      { ...second, id: 'draft-22222222222222222222222222222222' },
+      { ...first, id: 'draft-11111111111111111111111111111111' },
+    ] } satisfies QuestionPreview
+    rerender(form(recovered))
+    expect(controls().map((box) => box.checked)).toEqual([false, false, true])
+    rerender(form(original))
+    expect(controls().map((box) => box.checked)).toEqual([false, false, false])
+    fireEvent.click(screen.getByRole('button', { name: 'Discard review (post nothing)' }))
+    expect(send).toHaveBeenCalledExactlyOnceWith('466 POST: Don’t post. Publish nothing; keep the drafts local.')
+  })
+
   it('sends the kept recovered draft with its exact location and identity after a reorder', () => {
     const restore = { id: 'draft-11111111111111111111111111111111', file: 'src/checkout.ts', line: 42, body: 'Restore the saved value.' }
     const check = { ...restore, id: 'draft-22222222222222222222222222222222', body: 'Check the saved value first.' }

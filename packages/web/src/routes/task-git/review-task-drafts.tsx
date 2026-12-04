@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils'
 import { taskPath } from '@/routes/manager/manager-session-card'
 import { goalIdOf, goalPath, goalTaskPath, isNewViewPathname, workspaceIdOf } from '@/routes/new-view/paths'
 
-import { normalizeReviewPreview, reviewDraftVersion, withTaskReport } from '../task-thread/draft-selection'
+import { draftItemIdentity, normalizeReviewPreview, reviewDraftVersion, reviewSelectionTarget, withTaskReport } from '../task-thread/draft-selection'
 import { RunHeader } from '../task-thread/run-header'
 import { useReviewDraftDecisions, type ReviewDraftDecision } from '../task-thread/review-draft-decisions'
 import { ReviewDraftText } from '../task-thread/review-draft-presentation'
@@ -115,7 +115,7 @@ export function ReviewTaskDrafts({ run, source, embedded }: { run: ApiRun; sourc
   const diffFiles = data?.available && !changedHead ? data.files : NO_FILES
   const files = useMemo(() => reviewDiffFiles(diffFiles), [diffFiles])
   const { comments, matched } = useMemo(() => matchReviewDrafts(preview, files), [preview, files])
-  const { decisions, update } = useReviewDraftDecisions(preview)
+  const { decisions, update, targetRevision } = useReviewDraftDecisions(preview)
   const earlier = useReviewThreads(preview)
   const sameHead = data?.available && data.headSha.toLowerCase() === earlier.headSha?.toLowerCase()
   const unmatchedHeadingId = useId()
@@ -127,9 +127,11 @@ export function ReviewTaskDrafts({ run, source, embedded }: { run: ApiRun; sourc
   useEffect(() => {
     if (!loading) update(new Map(ids.filter((id) => !matched.has(id) && !decisions.has(id)).map((id) => [id, PENDING])))
   }, [loading, ids, matched, decisions, update])
-  const card = (id: string, unmatched = false) => (
-    <DraftCard key={id} id={id} item={items.get(id)!} decision={decisions.get(id)} onChange={(decision) => update(new Map([[id, decision]]))} unmatched={unmatched} />
-  )
+  const card = (id: string, unmatched = false) => {
+    const item = items.get(id)!
+    const key = JSON.stringify([reviewSelectionTarget(preview), targetRevision, id, draftItemIdentity(item)])
+    return <DraftCard key={key} id={id} item={item} decision={decisions.get(id)} onChange={(decision) => update(new Map([[id, decision]]))} unmatched={unmatched} />
+  }
   const unmatched = loading ? [] : ids.filter((id) => !matched.has(id))
   const anchoredThreads = useMemo(() => matchReviewDrafts({
     items: (sameHead ? earlier.threads : NO_THREADS).flatMap((thread) => thread.outdated || !thread.line ? [] : [{

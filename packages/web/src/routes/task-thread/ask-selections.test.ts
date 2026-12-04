@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { readAskSkipped, resetAskSelections, writeAskSkipped } from './ask-selections'
+import { readAskDraftSelection, rememberAskDraftTarget, resetAskSelections, writeAskSkipped } from './ask-selections'
 import { REVIEW_BODY_DRAFT } from './publish-revise'
 
 const ask = { id: 'review', questions: [] }
 const first = { body: 'First draft' }
 const second = { body: 'Second draft' }
-const preview = { kind: 'review', prUrl: 'https://github.com/fixture/widget/pull/42', items: [first, second] } as const
+const preview = { kind: 'review' as const, prUrl: 'https://github.com/fixture/widget/pull/42', items: [first, second] }
+const readAskSkipped = (...args: Parameters<typeof readAskDraftSelection>) => readAskDraftSelection(...args).skipped
 
 beforeEach(resetAskSelections)
 
@@ -35,6 +36,36 @@ describe('stored skipped drafts', () => {
     writeAskSkipped('run', ask, ['2'], preview)
     expect(readAskSkipped('run', ask, { ...preview, prUrl: `${preview.prUrl}/` })).toEqual(['2'])
     expect(readAskSkipped('run', ask, { ...preview, prUrl: 'https://github.com/fixture/widget/pull/43' }))
+      .toEqual(['1', '2', REVIEW_BODY_DRAFT])
+  })
+
+  it('remembers a target reset and carries only exact keeps into a new revision', () => {
+    rememberAskDraftTarget('run', ask, preview)
+    const changed = { ...preview, prUrl: 'https://github.com/fixture/widget/pull/43', body: 'Review summary' }
+    rememberAskDraftTarget('run', ask, changed)
+    expect(readAskDraftSelection('run', ask, changed)).toMatchObject({
+      skipped: ['1', '2', REVIEW_BODY_DRAFT], needsReview: true, reset: false,
+    })
+    writeAskSkipped('run', ask, ['1'], changed)
+    expect(readAskDraftSelection('run', ask, changed)).toMatchObject({ skipped: ['1'], needsReview: false })
+    const revised = { ...changed, body: 'New summary', items: [second, { body: 'New comment' }] }
+    expect(readAskSkipped('run', ask, revised)).toEqual(['2', REVIEW_BODY_DRAFT])
+    rememberAskDraftTarget('run', ask, preview)
+    expect(readAskSkipped('run', ask, preview)).toEqual(['1', '2', REVIEW_BODY_DRAFT])
+  })
+
+  it('keeps a skipped legacy draft out after recovery assigns a wire id', () => {
+    writeAskSkipped('run', ask, ['2'], preview)
+    const id = 'draft-11111111111111111111111111111111'
+    expect(readAskSkipped('run', ask, { ...preview, recoveredItems: true, items: [{ ...second, id }, first] }))
+      .toEqual([id])
+  })
+
+  it('requires a new keep for a rerun of the same PR at a different commit', () => {
+    const reviewed = { ...preview, reviewHeadSha: 'a'.repeat(40) }
+    rememberAskDraftTarget('run', ask, reviewed)
+    expect(readAskSkipped('run', ask, { ...reviewed, reviewHeadSha: 'A'.repeat(40) })).toEqual([])
+    expect(readAskSkipped('run', ask, { ...reviewed, reviewHeadSha: 'b'.repeat(40) }))
       .toEqual(['1', '2', REVIEW_BODY_DRAFT])
   })
 })

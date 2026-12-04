@@ -33,9 +33,10 @@ import {
   type AskSelections,
   forgetAskDraftSelections,
   forgetAskSelections,
+  readAskDraftSelection,
   readAskSelections,
-  readAskSkipped,
   readAskState,
+  rememberAskDraftTarget,
   writeAskSelections,
   writeAskSkipped,
   writeAskState,
@@ -277,12 +278,17 @@ function AskFormBody({
   const reviewBody = hasReviewDraftBody(preview)
   const itemIds = preview ? previewItemIds(preview) : []
   const prior = initialReviewAnswer ? parsePreviewKept(initialReviewAnswer) : undefined
-  const [skipped, setSkipped] = useState<readonly string[]>(() => prior
-    ? [...itemIds.filter((id) => !prior.kept.includes(id)), ...(prior.body === 'skip' ? [REVIEW_BODY_DRAFT] : [])]
-    : readAskSkipped(ownerId, ask, preview, draftVersionKey))
   const initialEdits = initialReviewAnswer ? new Map((parseReviewDraftEdits(initialReviewAnswer) ?? []).map(({ id, body }) =>
     [id, { status: prior?.kept.includes(id) ? 'accepted' as const : 'dismissed' as const, body }])) : undefined
-  const { decisions, update: updateDecisions } = useReviewDraftDecisions(review ? preview : undefined, initialEdits)
+  const { decisions, update: updateDecisions, targetRevision } = useReviewDraftDecisions(review ? preview : undefined, initialEdits)
+  const draftSelection = readAskDraftSelection(ownerId, ask, preview, draftVersionKey, targetRevision)
+  const [localSkips, setLocalSkips] = useState<{ targetRevision: number; skipped: readonly string[] }>()
+  const skipped = localSkips?.targetRevision === targetRevision ? localSkips.skipped : prior
+    ? [...itemIds.filter((id) => !prior.kept.includes(id)), ...(prior.body === 'skip' ? [REVIEW_BODY_DRAFT] : [])]
+    : draftSelection.skipped
+  useEffect(() => {
+    if (review && !initialReviewAnswer) rememberAskDraftTarget(ownerId, ask, preview, draftVersionKey, targetRevision)
+  }, [review, initialReviewAnswer, ownerId, ask, preview, draftVersionKey, targetRevision])
   const priorThreads = initialReviewAnswer ? parseReviewThreadSelection(initialReviewAnswer) : undefined
   const earlier = useReviewThreads(review ? preview : undefined, initialReviewAnswer ? { prior: priorThreads ?? undefined } : undefined)
   const kept = new Set(itemIds.filter((id) => {
@@ -291,17 +297,17 @@ function AskFormBody({
   }))
   const edits = new Map([...decisions].flatMap(([id, decision]) => decision.body === undefined ? [] : [[id, decision.body] as const]))
   const bodyKept = !skipped.includes(REVIEW_BODY_DRAFT)
-  const updateSkipped = (update: (prev: readonly string[]) => readonly string[]) => setSkipped((prev) => {
-    const next = update(prev)
-    writeAskSkipped(ownerId, ask, next, preview, draftVersionKey)
-    return next
-  })
+  const updateSkipped = (next: readonly string[]) => {
+    writeAskSkipped(ownerId, ask, next, preview, draftVersionKey, targetRevision)
+    setLocalSkips({ targetRevision, skipped: next })
+  }
   const toggleKept = (id: string) => {
-    if (decisions.has(id)) {
-      updateDecisions(new Map([[id, { ...decisions.get(id), status: kept.has(id) ? 'dismissed' : 'accepted' }]]))
-      return
+    const wasKept = id === REVIEW_BODY_DRAFT ? bodyKept : kept.has(id)
+    const decision = decisions.get(id)
+    if (decision) {
+      updateDecisions(new Map([[id, { ...decision, status: wasKept ? 'dismissed' : 'accepted' }]]))
     }
-    updateSkipped((prev) => prev.includes(id) ? prev.filter((other) => other !== id) : [...prev, id])
+    updateSkipped(wasKept ? [...new Set([...skipped, id])] : skipped.filter((other) => other !== id))
   }
   const selectAll = (selected: boolean) => {
     const status = selected ? 'accepted' : 'dismissed'
@@ -309,13 +315,13 @@ function AskFormBody({
       const decision = decisions.get(id)
       return decision ? [[id, { ...decision, status }]] : []
     })))
-    updateSkipped(() => selected ? [] : [...itemIds, ...(reviewBody ? [REVIEW_BODY_DRAFT] : [])])
+    updateSkipped(selected ? [] : [...itemIds, ...(reviewBody ? [REVIEW_BODY_DRAFT] : [])])
   }
   // Keep the selected state across a body-only rewrite. A new recommendation or revised inline
   // drafts still get the existing fresh state.
   const stateFingerprint = reviewBody ? previewFingerprint({ ...ask.preview, body: undefined }) : fingerprint
   const [state, setStateRaw] = useState<QuestionReviewState>(
-    () => prior?.state ?? readAskState(ownerId, ask, stateFingerprint, draftVersionKey) ?? ask.preview?.recommendation?.state ?? 'comment',
+    () => prior?.state ?? (draftSelection.reset ? undefined : readAskState(ownerId, ask, stateFingerprint, draftVersionKey)) ?? ask.preview?.recommendation?.state ?? 'comment',
   )
   const setState = (next: QuestionReviewState) => {
     writeAskState(ownerId, ask, next, stateFingerprint, draftVersionKey)
@@ -493,6 +499,12 @@ function AskFormBody({
   // Now's "Answer" opens the thread at `#ask`: bring the open question into view and hand it the
   // focus (spec: attention-first cockpit (2026-11-11), Proposal 2).
   const card = useRef<HTMLDivElement>(null)
+  const [focusSelections, setFocusSelections] = useState(false)
+  useEffect(() => {
+    if (!focusSelections) return
+    card.current?.querySelector<HTMLElement>('[data-slot="ask-preview"] [role="group"] input[type="checkbox"]:not(:disabled)')?.focus()
+    setFocusSelections(false)
+  }, [focusSelections])
   const { hash } = useLocation()
   useEffect(() => {
     if ((hash !== '#ask' && hash !== `#ask-${encodeURIComponent(ask.id)}`) || !card.current) return
@@ -602,6 +614,16 @@ function AskFormBody({
         >
           {review && (older ?? preview)?.reviewHeadSha && !reviewRefusal ? (
             <p className="mb-1.5 text-label text-muted-foreground" title={(older ?? preview)?.reviewHeadSha}>Reviewed commit <code>{(older ?? preview)?.reviewHeadSha?.slice(0, 12)}</code></p>
+          ) : null}
+          {review && !initialReviewAnswer && draftSelection.needsReview && (itemIds.length > 0 || reviewBody) ? (
+            <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2 text-label text-muted-foreground">
+              <p role="status">The review target changed, so your selections were cleared.</p>
+              <button type="button" className="rounded font-medium text-foreground underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11" onClick={() => {
+                setFoldOpen(true)
+                setViewing(undefined)
+                setFocusSelections(true)
+              }}>Review selections</button>
+            </div>
           ) : null}
           {reviewRefusal ? <p data-slot="review-chat-required" className="text-label text-muted-foreground">{reviewRefusal}</p> : fixed}
           {publishError ? <p role="alert" className="mt-2 text-label text-danger">{publishError}</p> : null}

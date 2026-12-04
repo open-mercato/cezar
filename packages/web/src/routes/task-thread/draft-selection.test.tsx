@@ -45,6 +45,54 @@ describe('review draft selection', () => {
     expect(result.current.decisions.get('second')).toEqual({ status: 'pending' })
   })
 
+  it('keeps only the current target choices through remounts and switches without edits', () => {
+    const preview: QuestionPreview = { kind: 'review', report: 'fixture/remount', items }
+    const linked = { ...preview, prUrl: taskUrl }
+    const third = { id: 'third', body: 'New comment' }
+    let hook = renderHook(useReviewDraftDecisions, { initialProps: preview })
+    act(() => hook.result.current.update(new Map([['first', { status: 'dismissed' }]])))
+    hook.rerender(linked)
+    const edited = { status: 'accepted', body: 'Exact edit.\n\nSecond paragraph.  ' } as const
+    act(() => hook.result.current.update(new Map([
+      ['first', edited], ['second', { status: 'dismissed' }],
+    ])))
+    hook.unmount()
+    hook = renderHook(useReviewDraftDecisions, { initialProps: { ...linked, items: [items[1]!, third] } })
+    expect([...hook.result.current.decisions]).toEqual([
+      ['second', { status: 'dismissed' }], ['third', { status: 'pending' }],
+    ])
+    hook.rerender(linked)
+    expect(hook.result.current.decisions.get('first')).toEqual(edited)
+    hook.rerender({ ...linked, prUrl: referencedUrl })
+    // Visiting another target invalidates the first target even without a user edit.
+    hook.unmount()
+    hook = renderHook(useReviewDraftDecisions, { initialProps: linked })
+    expect([...hook.result.current.decisions.values()]).toEqual([{ status: 'pending' }, { status: 'pending' }])
+    hook.rerender(preview)
+    expect(hook.result.current.decisions.get('first')).toEqual({ status: 'pending' })
+  })
+
+  it('keeps an exact dismissal when a legacy draft is recovered with a generated id', () => {
+    const draft = { file: 'widget.ts', line: 42, body: 'Name the default.' }
+    const preview: QuestionPreview = { kind: 'review', report: 'fixture/recovery', prUrl: taskUrl, items: [draft] }
+    const { result, rerender } = renderHook(useReviewDraftDecisions, { initialProps: preview })
+    act(() => result.current.update(new Map([['1', { status: 'dismissed' }]])))
+    const id = 'draft-11111111111111111111111111111111'
+    rerender({ ...preview, recoveredItems: true, items: [{ ...draft, id }] })
+    expect(result.current.decisions.get(id)).toEqual({ status: 'dismissed' })
+  })
+
+  it('ignores a stale draft update after a different target takes over the report', () => {
+    const preview: QuestionPreview = { kind: 'review', report: 'fixture/stale-view', prUrl: taskUrl, items }
+    const old = renderHook(useReviewDraftDecisions, { initialProps: preview })
+    const staleUpdate = old.result.current.update
+    const next = renderHook(useReviewDraftDecisions, { initialProps: { ...preview, prUrl: referencedUrl } })
+    act(() => next.result.current.update(new Map([['first', { status: 'dismissed' }]])))
+    act(() => staleUpdate(new Map([['first', { status: 'accepted', body: 'Old edit' }]])))
+    expect(old.result.current.decisions.get('first')).toEqual({ status: 'pending' })
+    expect(next.result.current.decisions.get('first')).toEqual({ status: 'dismissed' })
+  })
+
   it('keeps a legacy draft decision with its exact text after earlier drafts are removed', () => {
     const preview: QuestionPreview = {
       kind: 'review', report: 'fixture/legacy', prUrl: taskUrl, items: [{ body: 'Remove this' }, { body: 'Keep dismissed' }],
