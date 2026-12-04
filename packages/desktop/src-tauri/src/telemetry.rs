@@ -86,8 +86,8 @@ pub fn report_or_offer(failure: Failure, log: &str) -> Reported {
         return Reported::Off;
     }
     if consented() {
-        // The tail says why the child died; without it the group is a bare exit code (5af5aec6).
-        report(with_log_tail(failure, log));
+        // No log here: docs/telemetry.md promises only the clicked report carries it.
+        report(failure);
         return Reported::Sent;
     }
     *OFFERED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((failure, log.to_string()));
