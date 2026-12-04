@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { acquireHeavySlot, heavySlotsInUse } from './heavy-slots.ts';
+import { acquireHeavySlot } from './heavy-slots.ts';
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'heavy-slots-')); });
@@ -15,7 +15,7 @@ describe('acquireHeavySlot (spec 2026-12-04-machine-resource-caps)', () => {
     const a = await acquireHeavySlot({ ...fast, dir, limit: 2, label: 'a' });
     const b = await acquireHeavySlot({ ...fast, dir, limit: 2, label: 'b' });
     expect([a.outcome, b.outcome]).toEqual(['slot', 'slot']);
-    expect(heavySlotsInUse(2, dir)).toBe(2);
+    expect(readdirSync(dir).filter((name) => /^slot-\d+\.lock$/.test(name)).length).toBe(2);
 
     let waitedFor = false;
     let cTaken = false;

@@ -120,18 +120,6 @@ function reclaim(path: string, expected: string | undefined): void {
   try { unlinkSync(aside); } catch { /* gone */ }
 }
 
-/** Live holders right now, for a status line. Never throws. */
-export function heavySlotsInUse(limit: number, dir = heavySlotsDir(), staleAfterMs = DEFAULT_STALE_AFTER_MS): number {
-  let count = 0;
-  const now = Date.now();
-  for (let i = 0; i < limit; i += 1) {
-    const path = join(dir, `slot-${i}.lock`);
-    const raw = readRaw(path);
-    if (raw !== undefined && !stale(path, raw, staleAfterMs, now)) count += 1;
-  }
-  return count;
-}
-
 const free = (outcome: HeavySlot['outcome'], waited: boolean): HeavySlot => ({ outcome, waited, release: () => undefined });
 
 export async function acquireHeavySlot(options: HeavySlotOptions): Promise<HeavySlot> {
