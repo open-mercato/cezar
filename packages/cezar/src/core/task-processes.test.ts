@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -8,6 +8,11 @@ import {
   capCommand,
   describeReaped,
   listTaskProcesses,
+  liveRunIdsIn,
+  parsePsTable,
+  reapOrphanTaskProcesses,
+  untaggedDescendants,
+  type ProcessRow,
   MAX_REDACT_INPUT,
   ownedByThisInstance,
   ownHomeId,
@@ -357,6 +362,168 @@ describe('reapTaskProcesses', () => {
         },
       }),
     ).resolves.toEqual([]);
+  });
+});
+
+describe('untagged descendants (whole-tree kill)', () => {
+  const tags = { homeId: ownHomeId(), instancePid: process.pid };
+  const target: TaskProcess = { pid: 10, taskId: 'a', command: 'agent', ...tags };
+  const foreign: TaskProcess = { pid: 20, taskId: 'b', command: 'other agent', homeId: 'another-home', instancePid: 7 };
+  const row = (ppid: number, command = 'x'): ProcessRow => ({ ppid, command });
+  // 11/12: an env-scrubbed dev server under the agent; 21: a child of another cezar's agent;
+  // 30: an unrelated process; 40: a tagged process of the same task, judged by ownership itself.
+  const table = new Map<number, ProcessRow>([
+    [10, row(1)], [11, row(10, 'vite --port 5173')], [12, row(11, 'esbuild --service')],
+    [20, row(1)], [21, row(20)], [30, row(1)], [40, row(11)], [41, row(40)],
+  ]);
+
+  it('attributes an untagged process to its nearest tagged ancestor, and only to a target', () => {
+    const found = untaggedDescendants([target], new Set([10, 20, 40]), table);
+    expect(found.map((p) => [p.pid, p.taskId])).toEqual([[11, 'a'], [12, 'a']]);
+    expect(found[0]?.command).toBe('vite --port 5173');
+  });
+
+  it('parses the argv-only ps table', () => {
+    expect([...parsePsTable('  11    10 vite --port 5173\n   12 11\n').entries()]).toEqual([
+      [11, { ppid: 10, command: 'vite --port 5173' }],
+      [12, { ppid: 11, command: '' }],
+    ]);
+  });
+
+  it('SIGTERMs the descendants with the target, then SIGKILLs only survivors whose start is unchanged', async () => {
+    const sent: string[] = [];
+    let calls = 0;
+    const killed = await reapTaskProcesses({
+      match: (id) => id === 'a',
+      killGraceMs: 1,
+      // 40: a nested cezar's agent (another home) under the dev server keeps its own child 41
+      list: async () => [target, foreign, { ...foreign, pid: 40, taskId: 'c' }],
+      table: async () => table,
+      // second probe: pid 12 was reused by another process
+      starts: async (pids) => {
+        calls++;
+        return new Map(pids.map((pid) => [pid, calls > 1 && pid === 12 ? 'reused' : `s${pid}`]));
+      },
+      kill: (pid, sig) => void sent.push(`${pid}:${sig}`),
+    });
+    expect(killed.map((p) => p.pid)).toEqual([10, 11, 12]);
+    expect(sent.filter((s) => s.endsWith('SIGTERM'))).toEqual(['10:SIGTERM', '11:SIGTERM', '12:SIGTERM']);
+    expect(sent).toContain('11:SIGKILL');
+    expect(sent).not.toContain('12:SIGKILL');
+    expect(sent.some((s) => /^(2\d|30|4\d):/.test(s))).toBe(false);
+  });
+
+  it('leaves descendants alone when their start cannot be read (no pid-reuse fence)', async () => {
+    const sent: string[] = [];
+    await reapTaskProcesses({
+      match: () => true,
+      killGraceMs: 1,
+      list: async () => [target],
+      table: async () => table,
+      starts: () => Promise.reject(new Error('unsupported')),
+      kill: (pid, sig) => void sent.push(`${pid}:${sig}`),
+    });
+    expect(sent.filter((s) => !s.startsWith('10:'))).toEqual([]);
+  });
+});
+
+describe('reapOrphanTaskProcesses (boot sweep)', () => {
+  let dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+    dirs = [];
+    delete process.env.CEZ_TASK_PROCESS_REAP;
+  });
+  const project = (runs: unknown): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-orphans-'));
+    dirs.push(dir);
+    if (runs !== undefined) writeFileSync(join(dir, 'runs.json'), typeof runs === 'string' ? runs : JSON.stringify(runs));
+    return dir;
+  };
+  const home = ownHomeId();
+  const dead = { homeId: home, instancePid: 999_999 };
+  const procs: TaskProcess[] = [
+    { pid: 50, taskId: 'deleted', command: 'next dev', ...dead },
+    { pid: 51, taskId: 'settled', command: 'chrome --headless', ...dead },
+    { pid: 52, taskId: 'live', command: 'claude', ...dead },
+    { pid: 53, taskId: 'idle', command: 'vitest --watch', ...dead },
+    { pid: 54, taskId: 'mine', command: 'claude', homeId: home, instancePid: process.pid },
+    { pid: 55, taskId: 'legacy', command: 'node' },
+    { pid: 56, taskId: 'memory-live', command: 'claude', ...dead },
+  ];
+  const runs = [
+    { id: 'settled', status: 'done' },
+    { id: 'live', status: 'running' },
+    { id: 'idle', status: 'waiting', idleClosedAt: '2026-12-01T00:00:00Z' },
+  ];
+  const sweep = async (dataDirs: string[]) => {
+    const sent: number[] = [];
+    await reapOrphanTaskProcesses({
+      dataDirs,
+      liveTaskIds: ['memory-live'],
+      reap: {
+        killGraceMs: 1,
+        list: async () => procs,
+        // the starting cezar 999999 is gone
+        ownership: { starts: async () => new Map() },
+        kill: (pid, sig) => void (sig === 'SIGTERM' && sent.push(pid)),
+      },
+    });
+    return sent;
+  };
+
+  it('stops a dead cezar’s leftovers of deleted, settled and idle-parked tasks in any project', async () => {
+    expect(await sweep([project(runs), project(undefined)])).toEqual([50, 51, 53]);
+  });
+
+  it('never touches a live run, this process’s own agents or an untagged process', async () => {
+    const sent = await sweep([project(runs)]);
+    expect(sent).not.toContain(52);
+    expect(sent).not.toContain(54);
+    expect(sent).not.toContain(55);
+    expect(sent).not.toContain(56);
+  });
+
+  it('refuses to guess when a project’s run list is unreadable', async () => {
+    expect(await sweep([project(runs), project('{corrupt')])).toEqual([]);
+  });
+
+  it('does nothing with CEZ_TASK_PROCESS_REAP=0', async () => {
+    process.env.CEZ_TASK_PROCESS_REAP = '0';
+    expect(await sweep([project(runs)])).toEqual([]);
+  });
+
+  it('reads live ids from runs.json', () => {
+    expect([...liveRunIdsIn(project(runs))!]).toEqual(['live']);
+    expect(liveRunIdsIn(project('[1')) ).toBeUndefined();
+  });
+});
+
+describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('reaping a real env-scrubbed child', () => {
+  it('stops the untagged child of a task process along with it', async () => {
+    const taskId = randomUUID();
+    await primeInstanceTag();
+    const dir = mkdtempSync(join(tmpdir(), 'cez-tree-'));
+    const pidFile = join(dir, 'child.pid');
+    // The parent keeps running; its child drops the environment, as `env -i` or a browser helper does.
+    const script = `const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 1e8)'], { env: {}, stdio: 'ignore' });
+require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); setTimeout(() => {}, 1e8);`;
+    const parent = spawn(process.execPath, ['-e', script], { env: { CEZ_TASK_ID: taskId, ...taskProcessTags() }, detached: true, stdio: 'ignore' });
+    parent.unref();
+    let child = 0;
+    try {
+      expect(await waitFor(() => { try { child = Number(readFileSync(pidFile, 'utf8')); } catch { /* not yet */ } return child > 0; })).toBe(true);
+      expect(await waitFor(async () => (await listTaskProcesses()).some((p) => p.pid === parent.pid))).toBe(true);
+      expect((await listTaskProcesses()).some((p) => p.pid === child)).toBe(false);
+      const killed = await reapTaskProcesses({ match: (id) => id === taskId, killGraceMs: 200 });
+      expect(killed.map((p) => p.pid).sort()).toEqual([parent.pid, child].sort());
+      expect(await waitFor(() => !alive(child) && !alive(parent.pid!))).toBe(true);
+    } finally {
+      for (const pid of [parent.pid, child]) {
+        try { if (pid) process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

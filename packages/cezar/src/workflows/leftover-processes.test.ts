@@ -228,6 +228,24 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     expect(await running(settled)).toBe(true);
   });
 
+  // Goal item 2: a session closed on inactivity keeps `waiting`, so the settle reap skipped it and
+  // its dev servers and browsers ran until the user came back. A live waiting session keeps them.
+  it('stops an idle-closed park’s leftovers once its session is gone, but not a live waiting session’s', async () => {
+    const idle = makeRun('running');
+    store.updateRun(idle, { status: 'waiting' });
+    store.updateRun(idle, { idleClosedAt: new Date().toISOString() });
+    const waiting = makeRun('running');
+    store.updateRun(waiting, { status: 'waiting' });
+    await leave(idle, { pid: process.pid });
+    await leave(waiting, { pid: process.pid });
+    const m = manager() as unknown as { reapLeftoverProcesses(ids: string[], graceMs: number, reason: string): void };
+    m.reapLeftoverProcesses([idle, waiting], 0, 'still running after the session closed on inactivity');
+
+    expect(await until(async () => !(await running(idle)))).toBe(true);
+    expect(await until(async () => lifecycle(idle).some((m) => m.includes('closed on inactivity')))).toBe(true);
+    expect(await running(waiting)).toBe(true);
+  }, 20_000);
+
   it('reaps nothing with CEZ_TASK_PROCESS_REAP=0', async () => {
     process.env.CEZ_TASK_PROCESS_REAP = '0';
     const settled = makeRun('done');

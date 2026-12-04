@@ -3259,8 +3259,12 @@ export class RunManager {
     // there is no keep-count to respect and nothing left to recover from it. A
     // Continue (or an auto-resume) re-creates it through `agentEnv`.
     removeAgentTmpDir(this.dataDir, runId);
-    // Whatever the task started and left running (#1411) — same single terminal hook.
-    this.reapLeftoverProcesses([runId], LEFTOVER_SETTLE_GRACE_MS, 'still running after the task settled');
+    // Whatever the task started and left running (#1411) — same single terminal hook, which an
+    // idle-closed park also reaches (its session is gone even though the status stays `waiting`).
+    const settledRun = this.store.getRun(runId);
+    this.reapLeftoverProcesses([runId], LEFTOVER_SETTLE_GRACE_MS, settledRun && isIdleParked(settledRun)
+      ? 'still running after the session closed on inactivity'
+      : 'still running after the task settled');
     // Last, so the Continue starts from exactly the state a Continue posted just after the drop would.
     if (queuedContinue) {
       const resumed = this.continueRun(runId, queuedContinue.opts, queuedContinue.deferForCapacity);
@@ -3377,10 +3381,15 @@ export class RunManager {
     }
   }
 
-  /** Is this run settled and not owned by a session again (a Continue inside the grace)? */
+  /**
+   * Is this run without a session, and not owned by one again (a Continue inside the grace)? An
+   * idle-closed park counts: its session is gone, so the dev servers and browsers it left are
+   * stopped like a settled run's. A live session — a `waiting` turn end, a parked
+   * `CEZ:MONITORING` — keeps them until it closes.
+   */
   private runSettled(runId: string): boolean {
     const run = this.store.getRun(runId);
-    return !!run && !this.active.has(runId) && isTerminalStatus(run.status);
+    return !!run && !this.active.has(runId) && !this.starting.has(runId) && (isTerminalStatus(run.status) || isIdleParked(run));
   }
 
   /**
