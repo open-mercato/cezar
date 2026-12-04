@@ -50,6 +50,7 @@ import { isApiKeyAccountFailure } from '../core/api-key-session.ts';
 import { apiKeyAccountInfo } from '../workspace/agent-api-keys.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText } from '../disk-space.ts';
+import { depsCloneNote } from '../worktree-deps.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
 import { reportAgentError } from '../runs/agent-error-telemetry.ts';
 import { createRunner } from '../core/runner-factory.ts';
@@ -7720,6 +7721,7 @@ export class RunManager {
         });
         emit({ type: 'note', message: `worktree ready — branch ${wt.branch} (base ${wt.baseBranch})` });
         if (wt.seeded?.length) emit({ type: 'note', message: `seeded personal agent config: ${wt.seeded.join(', ')}` });
+        if (wt.deps) emit({ type: 'note', message: depsCloneNote(wt.deps) });
         // Seed from this manager's project root: each multi-project context has
         // its own manager/repoRoot and must never copy another project's layer.
         this.armAutosave(runId, state);

@@ -14,7 +14,7 @@ import {
 import type { RunRecord, RunStore } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { isSafeGitRef } from '../git-refs.ts';
-import { createWorktree, createWorktreeWithOutcome, removeWorktree, worktreePathFor, branchFor } from '../git-worktree.ts';
+import { createWorktree, createWorktreeWithOutcome, removeWorktree, worktreePathFor, branchFor, type WorktreeInfo } from '../git-worktree.ts';
 import { inUseRefusal, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { seedAgentConfigLocalLayer } from '../agent-config/seed.ts';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
@@ -166,7 +166,7 @@ export class WorktreeLifecycleCoordinator {
     }
   }
   /** Caller already holds normal task admission. No second slot is acquired for setup. */
-  async prepare(runId: string, base: string, pendingLaunch: LifecyclePendingLaunch, signal?: AbortSignal, choice: LifecycleBranchChoice = {}): Promise<{ready: boolean; path: string; branch: string; baseBranch: string; operationId?: string; seeded?: string[]}> {
+  async prepare(runId: string, base: string, pendingLaunch: LifecyclePendingLaunch, signal?: AbortSignal, choice: LifecycleBranchChoice = {}): Promise<{ready: boolean; path: string; branch: string; baseBranch: string; operationId?: string; seeded?: string[]; deps?: WorktreeInfo['deps']}> {
     const initialBranch = choice.branch ?? branchFor(runId);
     this.runs.flush();
     const prior = await this.readRecord(runId);

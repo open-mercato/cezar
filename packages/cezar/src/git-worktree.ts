@@ -7,6 +7,7 @@ import { resolveTaskDiffBase } from './git-diff-base.ts';
 import { isSafeGitRef } from './git-refs.ts';
 import { resolveTaskRemotes, splitRemoteRef, type TaskRemotes } from './git-remotes.ts';
 import { excludeWorktreeFromSpotlight } from './spotlight-exclusion.ts';
+import { cloneWorktreeDeps, type DepsCloneOutcome } from './worktree-deps.ts';
 import { worktreeInUse } from './worktree-in-use.ts';
 
 /**
@@ -237,6 +238,8 @@ export interface WorktreeInfo {
   branch: string;
   /** Branch name the worktree was forked from (commit sha when HEAD was detached). */
   baseBranch: string;
+  /** Present only when a fresh checkout got `node_modules` cloned in (worktree-deps.ts). */
+  deps?: Extract<DepsCloneOutcome, { status: 'cloned' }>;
 }
 
 /** Parse `git worktree list --porcelain` without assuming paths contain no spaces. */
@@ -331,6 +334,8 @@ export async function createWorktreeWithOutcome(
 ): Promise<WorktreeInfo & { materialized: boolean }> {
   const result = await materializeWorktree(repoRoot, runId, baseBranch, opts);
   await excludeWorktreeFromSpotlight(result.path, join(canonicalPath(repoRoot), WORKTREES_DIR));
+  const deps = result.materialized ? await cloneWorktreeDeps(result.path, canonicalPath(repoRoot), join(canonicalPath(repoRoot), WORKTREES_DIR)) : undefined;
+  if (deps?.status === 'cloned') result.deps = deps;
   return result;
 }
 
