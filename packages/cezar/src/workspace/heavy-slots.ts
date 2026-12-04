@@ -264,7 +264,10 @@ function writeWaiter(dir: string, taskId: string): { touch(): void; clear(): voi
   };
 }
 
-/** Task ids with a live process waiting for a heavy slot right now. Never throws. */
+/**
+ * Task ids with a live process waiting for a heavy slot right now. A marker left by a waiter that
+ * died (SIGKILL skips its cleanup) is removed here. Never throws.
+ */
 export function heavySlotWaiterTaskIds(dir = heavySlotsDir(), now = Date.now()): Set<string> {
   const ids = new Set<string>();
   let names: string[];
@@ -272,11 +275,14 @@ export function heavySlotWaiterTaskIds(dir = heavySlotsDir(), now = Date.now()):
   for (const name of names) {
     if (!name.startsWith('wait-') || !name.endsWith('.json')) continue;
     const path = join(dir, name);
-    try {
-      if (now - statSync(path).mtimeMs > WAITER_STALE_MS) continue;
-      const body = JSON.parse(readFileSync(path, 'utf8')) as { pid?: unknown; taskId?: unknown };
-      if (typeof body.taskId === 'string' && typeof body.pid === 'number' && alive(body.pid)) ids.add(body.taskId);
-    } catch { /* gone or junk */ }
+    let age: number;
+    try { age = now - statSync(path).mtimeMs; } catch { continue; }
+    let body: { pid?: unknown; taskId?: unknown } | undefined;
+    try { body = JSON.parse(readFileSync(path, 'utf8')) as typeof body; } catch { body = undefined; }
+    const live = age <= WAITER_STALE_MS && typeof body?.pid === 'number' && alive(body.pid);
+    if (live && typeof body?.taskId === 'string') ids.add(body.taskId);
+    // Unparseable only counts as junk once it is old: `writeWaiter` may be mid-write.
+    else if (!live && (body !== undefined || age > 5_000)) try { unlinkSync(path); } catch { /* gone */ }
   }
   return ids;
 }
