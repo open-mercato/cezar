@@ -2,12 +2,18 @@ import { execFile } from 'node:child_process';
 import { ghEnv } from '../../core/gh-env.ts';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { REFERENCE_STATUS_MAX } from '@open-mercato/cezar-contract';
+import {
+  githubActionRepoSchema,
+  githubActionRunSchema,
+  REFERENCE_STATUS_MAX,
+  type GithubActionRunResponse,
+} from '@open-mercato/cezar-contract';
 import { autosaveCommit, taskRemotes } from '../../git-worktree.ts';
 import { parseRemote, splitRemoteRef } from '../../git-remotes.ts';
 import { GITHUB_COM, isGithubHost } from '../../github-hosts.ts';
 import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
+import { ResultCache } from '../tracker/transport.ts';
 import { fetchIssueMetadata } from './github-issue-metadata.ts';
 import { reportPrClosed } from './pr-closed.ts';
 import type {
@@ -354,6 +360,39 @@ async function gh(repoRoot: string, args: string[], timeout = 15_000): Promise<s
     env: { ...ghEnv(), ...(host ? { GH_HOST: host } : {}) },
   });
   return stdout;
+}
+
+const actionRunCache = new ResultCache<GithubActionRunResponse>(200, 25_000);
+let activeActionReads = 0;
+
+export async function fetchGithubActionRun(repoRoot: string, runId: string, expectedRepo?: string) {
+  if (process.env.CEZ_DRY_RUN === '1') return { available: false as const, reason: 'GitHub reads are off in dry-run mode.' };
+  return actionRunCache.get(JSON.stringify([repoRoot, runId, expectedRepo]), async () => {
+    if (activeActionReads >= 4) return { available: false, reason: 'GitHub status is busy. Try again shortly.' };
+    activeActionReads++;
+    try {
+      const remote = parseRemote((await getRepoInfo(repoRoot))?.remote ?? '');
+      if (!remote || !isGithubHost(remote.host)) {
+        return { available: false, reason: 'This project has no GitHub remote.' };
+      }
+      const repo = `${remote.owner}/${remote.repo}`;
+      const target = `${remote.host}/${repo}`;
+      if (!githubActionRepoSchema.safeParse(target).success || (expectedRepo
+        && ![repo, target].some((name) => name.toLowerCase() === expectedRepo.toLowerCase()))) {
+        return { available: false, reason: 'This run belongs to a different GitHub repository.' };
+      }
+      const fields = 'databaseId,number,workflowName,status,conclusion,startedAt,updatedAt,url,jobs';
+      // A host-level GH_REPO can point at a different checkout's repository.
+      const args = ['run', 'view', runId, '--json', fields, '--repo', target];
+      const run = githubActionRunSchema.parse(JSON.parse(await gh(repoRoot, args, 10_000)));
+      if (String(run.databaseId) !== runId) return { available: false, reason: 'GitHub returned a different workflow run.' };
+      return { available: true, run };
+    } catch {
+      return { available: false, reason: 'Could not read the latest GitHub status.' };
+    } finally {
+      activeActionReads--;
+    }
+  });
 }
 
 // ---- comment counts (#499 Phase 1) -----------------------------------------

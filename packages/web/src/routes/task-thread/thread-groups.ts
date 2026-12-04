@@ -1,6 +1,7 @@
 import type { UiToolItem } from '@open-mercato/cezar-api-client'
 
 import type { ThreadEntry, ThreadNote } from './thread-state'
+import { collectThreadActionRuns, type ThreadActionRun } from './github-action-tools'
 
 /**
  * Pure display grouping over one turn's reduced entries (spec §"Task thread"; the opencode
@@ -56,7 +57,13 @@ export interface NoteGroupBlock {
   summary: string
 }
 
-export type ThreadBlock = EntryBlock | ToolCardBlock | ActivityGroupBlock | NoteGroupBlock
+export interface GithubActionsBlock {
+  kind: 'github-actions'
+  id: string
+  runs: ThreadActionRun[]
+}
+
+export type ThreadBlock = EntryBlock | ToolCardBlock | ActivityGroupBlock | NoteGroupBlock | GithubActionsBlock
 
 const isTool = (entry: ThreadEntry): entry is UiToolItem => entry.kind === 'tool'
 
@@ -213,6 +220,8 @@ export function groupThreadItems(allEntries: ThreadEntry[]): ThreadBlock[] {
   // Pass 2 — activity groups. `held` is reasoning seen after a tool: it joins the run only when
   // another tool follows, so a turn's trailing thought stays on screen.
   const blocks: ThreadBlock[] = []
+  const actionRuns = collectThreadActionRuns(top.filter(isTool).filter((item) => !childrenOf.has(item.id)))
+  const firstAction = actionRuns.tools.values().next().value
   let run: Array<ToolCardBlock | EntryBlock> = []
   let held: EntryBlock[] = []
   const flushRun = () => {
@@ -236,6 +245,13 @@ export function groupThreadItems(allEntries: ThreadEntry[]): ThreadBlock[] {
     held = []
   }
   for (const entry of top) {
+    if (isTool(entry) && actionRuns.tools.has(entry.id)) {
+      if (entry.id === firstAction) {
+        flushRun()
+        blocks.push({ kind: 'github-actions', id: 'github-actions:' + entry.id, runs: actionRuns.runs })
+      }
+      continue
+    }
     // A tool that adopted children is a container (a Task card) — never grouped away.
     if (isTool(entry) && !childrenOf.has(entry.id)) {
       run.push(...held, { kind: 'tool-card', id: entry.id, item: entry, children: [] })

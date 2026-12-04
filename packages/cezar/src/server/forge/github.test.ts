@@ -24,6 +24,7 @@ import {
   __clearRepoHandleCacheForTests,
   resolveRepoHandle,
   createGithubDriver,
+  fetchGithubActionRun,
   detectGithubCached,
   fetchGithubComments,
   fetchTimelinePages,
@@ -63,6 +64,56 @@ import {
 } from './github.ts';
 import type { ForgeComment } from './types.ts';
 import { onPrClosed } from './pr-closed.ts';
+
+describe('read workflow runs', () => {
+  beforeEach(() => {
+    vi.stubEnv('CEZ_DRY_RUN', '');
+    execFileMock.mockReset();
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const [bin, argv] = args as [string, string[]];
+      const reply = args.at(-1) as (error: unknown, result: { stdout: string; stderr: string }) => void;
+      const id = Number(argv[2]);
+      const stdout = bin === 'git' ? 'git@github.com:acme/widgets.git\n' : JSON.stringify({
+        databaseId: id, number: 8, workflowName: 'Checks', status: 'completed', conclusion: 'failure',
+        url: 'https://github.com/acme/widgets/actions/runs/' + id,
+        jobs: [{ name: 'Unit tests', status: 'completed', conclusion: 'failure',
+          steps: [{ name: 'Run tests', status: 'completed', conclusion: 'failure' }] }],
+      });
+      reply(null, { stdout, stderr: '' });
+    });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('deduplicates concurrent reads and only queries the configured project remote', async () => {
+    const read = () => fetchGithubActionRun('/actions-fixture', '90123', 'github.com/acme/widgets');
+    const [first, second] = await Promise.all([read(), read()]);
+    expect(first).toMatchObject({ available: true, run: {
+      databaseId: 90123, workflowName: 'Checks', jobs: [{ name: 'Unit tests', conclusion: 'failure' }],
+    } });
+    expect(second).toEqual(first);
+    expect(ghSpawns()).toBe(1);
+    expect(execFileMock.mock.calls.find(([command]) => command === 'gh')?.[1]).toEqual([
+      'run', 'view', '90123', '--json', expect.any(String), '--repo', 'github.com/acme/widgets',
+    ]);
+    expect(await fetchGithubActionRun('/actions-fixture', '90123', 'other.example/acme/widgets'))
+      .toMatchObject({ available: false });
+    expect(ghSpawns()).toBe(1);
+  });
+
+  it('pins an unqualified run to the project instead of inheriting GH_REPO', async () => {
+    vi.stubEnv('GH_REPO', 'other/private');
+    expect(await fetchGithubActionRun('/actions-fixture', '90124')).toMatchObject({ available: true });
+    expect(execFileMock.mock.calls.find(([command]) => command === 'gh')?.[1]).toEqual([
+      'run', 'view', '90124', '--json', expect.any(String), '--repo', 'github.com/acme/widgets',
+    ]);
+  });
+
+  it('dry run does not spawn GitHub CLI', async () => {
+    vi.stubEnv('CEZ_DRY_RUN', '1');
+    expect(await fetchGithubActionRun('/actions-fixture', '90234')).toMatchObject({ available: false });
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+});
 
 /** `rollupToChecks` collapses a `gh … --json statusCheckRollup` array — already zod-validated
  *  via `ghCheckRunSchema` at the call site — down to the single enum the GitHub tab renders,

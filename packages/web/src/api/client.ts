@@ -104,6 +104,7 @@ import type {
   GitPushResponse,
   GitStatusResponse,
   GithubChecksData,
+  GithubActionRunResponse,
   GithubSearchData,
   GithubRefStatusData,
   GithubCommentsData,
@@ -1253,6 +1254,21 @@ export async function getGithubChecks(
       init(opts),
     ),
     '/github/checks',
+  )
+}
+
+export async function getGithubActionRun(
+  projectId: string | null,
+  runId: string,
+  repo: string | undefined,
+  opts?: ReadOptions,
+): Promise<GithubActionRunResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].github.actions.runs[':runId'].$get(
+      { param: { projectId: projectId ?? queryScope(), runId }, query: { repo } },
+      init(opts),
+    ),
+    '/github/actions/runs/' + runId,
   )
 }
 
