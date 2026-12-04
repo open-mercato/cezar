@@ -8,6 +8,8 @@ import { workspaceQueryKeys } from '@/api/queries'
 import { resetDismissals } from '@/api/questions'
 import { supersededAskIds, type ManagerMessage } from '@open-mercato/cezar-api-client'
 
+import { previewFingerprint, writeRereviewMark } from '@/routes/task-thread/publish-revise'
+
 import { actionMessage, assistantMessage, userMessage } from './manager-fixtures'
 import { answersShownOnCard, askAnswerLines, CommandsRow, ManagerChatActionsContext, ManagerMessageRow, PrTitlesContext, usePrTitles } from './manager-message'
 
@@ -260,6 +262,16 @@ describe('ManagerMessageRow', () => {
       expect(screen.getByRole('link', { name: 'open the newer card' }).getAttribute('href')).toBe('#decision-msg-newer')
       expect(document.querySelector('[data-slot="publish-replaced"]')?.textContent).toBe('Replaced, open the newer card')
       expect(screen.queryByRole('button', { name: 'Post selected' })).toBeNull()
+    })
+
+    it('a superseded card with no replacedBy still links the card that replaced it (#2616 walk)', () => {
+      const ask = { id: 'pr-5-post', questions: [{ header: '5 post', question: 'Post the drafts?', options: [{ label: 'Comment' }, { label: 'No' }] }] }
+      const older = assistantMessage(2, { text: 'v1', ask })
+      const newer = assistantMessage(3, { id: 'msg-newer', text: 'v2', ask })
+      renderMessage(older, vi.fn(), undefined, true, false, (client) => {
+        client.setQueryData(managerKeys.messages('global'), { pages: [{ messages: [older, newer], hasMore: false }], pageParams: [undefined] })
+      })
+      expect(screen.getByRole('link', { name: 'Go to the newer question ↓' }).getAttribute('href')).toBe('/manager/global#decision-msg-newer')
     })
 
     it.each([
@@ -518,6 +530,55 @@ describe('ManagerMessageRow', () => {
         answer: '466 POST: Post selected\nPost items: 1 · skip: 2 · state: comment · body: keep',
         preview: ask.preview,
       })
+    })
+
+    it('Post selected on a drafts card without a review kind publishes through the receipt, never as a typed reply (#2616 walk)', async () => {
+      const ask = {
+        questions: [{ header: '467 POST', question: 'Post these on [[pr:alpha/467]]?', options: [{ label: 'Comment only' }, { label: 'Don’t post' }] }],
+        preview: { recommendation: { reason: 'Two gaps.' }, items: [{ file: 'a.ts', line: 3, body: 'Off by one.' }, { file: 'b.ts', line: 9, body: 'Nit.' }] },
+      }
+      renderMessage(assistantMessage(2, { text: 'Drafts ready.', ask }), vi.fn(), projects)
+      const sent = () => vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
+      vi.mocked(fetch).mockResolvedValue(new Response('{"ok":true}', { status: 200 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+      await waitFor(() => expect(sent()).toHaveLength(1))
+      expect(String(sent()[0]![0])).toContain('/review-receipts/')
+    })
+
+    it('a Re-review re-ask on a new message shows, with v1 · v2, while the old version stays hidden (#2616 walk)', () => {
+      localStorage.clear()
+      const card = (summary: string) => ({
+        id: 'pr-9-post',
+        questions: [{ header: '9 POST', question: 'Post these?', options: [{ label: 'Comment' }, { label: 'Don’t post' }] }],
+        preview: { kind: 'review' as const, summary, items: [{ id: 'a', file: 'a.ts', line: 3, body: 'Off by one.' }] },
+      })
+      const v1 = card('First pass.')
+      renderMessage(assistantMessage(2, { text: 'Drafts.', ask: v1 }), vi.fn(), projects)
+      cleanup()
+      writeRereviewMark('global:pr-9-post', { at: new Date().toISOString(), from: previewFingerprint(v1.preview), askId: 'pr-9-post', state: 'inflight' })
+      renderMessage(assistantMessage(2, { text: 'Drafts.', ask: v1 }), vi.fn(), projects)
+      expect(document.querySelector('[data-slot="manager-ask"]')).toBeNull()
+      cleanup()
+      renderMessage(assistantMessage(3, { text: 'Again.', ask: card('Second pass.') }), vi.fn(), projects)
+      expect(document.querySelector('[data-slot="ask-preview-versions"]')).not.toBeNull()
+    })
+
+    it('offers Revise on a drafts card and sends the notes to the review task that drafted it (#2616 walk)', async () => {
+      localStorage.clear()
+      const ask = {
+        id: 'pr-9-post',
+        questions: [{ header: '9 POST', question: 'Post these?', options: [{ label: 'Comment' }, { label: 'Don’t post' }] }],
+        preview: { kind: 'review' as const, report: 'alpha/run-9', summary: 'One pass.', items: [{ id: 'a', file: 'a.ts', line: 3, body: 'Off by one.' }] },
+      }
+      renderMessage(assistantMessage(2, { text: 'Drafts.', ask }), vi.fn(), projects)
+      const sent = () => vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
+      vi.mocked(fetch).mockResolvedValue(new Response('{}', { status: 200 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Revise item a' }))
+      fireEvent.change(screen.getByRole('textbox', { name: /revision|what should change/i }), { target: { value: 'Shorter.' } })
+      fireEvent.click(document.querySelector('[data-slot="ask-preview-revise-send"]')!)
+      await waitFor(() => expect(sent()).toHaveLength(1))
+      expect(String(sent()[0]![0])).toContain('run-9')
+      expect(String((sent()[0]![1] as RequestInit).body)).toContain('SAME card id \\"pr-9-post\\"')
     })
 
     it('resolves a bare #N against the only connected project, never a plain number', () => {

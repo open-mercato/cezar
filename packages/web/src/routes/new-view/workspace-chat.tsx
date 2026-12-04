@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { goalProposalLabel, goalProposalOptions, goalProposalQuestion, type GoalProposalPick } from '@/lib/managers'
 import { cn } from '@/lib/utils'
-import type { DecideAction } from '@/routes/manager/manager-approval'
+import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
@@ -272,9 +272,13 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
     }
   }, [phone, queryClient, refresh, workspace.id])
 
+  // A merge card whose PR merged or closed elsewhere closes instead of offering Merge (#2616 walk).
+  useDismissStaleMerges(messages, decide)
+
   const send = useCallback(async (text: string, attachments: AttachmentEntry[] = []) => {
     await sendManagerMessage(workspace.id, text, attachments, undefined, { propose: true, ...(workspace.inactive ? { reactivate: true } : {}) })
-    await refresh()
+    // Delivered: held questions come back now, not after the chat re-reads.
+    void refresh()
   }, [refresh, workspace.id, workspace.inactive])
 
   const pick = (card: GoalProposalCard) => (choice: GoalProposalPick) =>

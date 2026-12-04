@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   isRereviewingAskId,
+  previewFingerprint,
   resetPublishRevise,
   rereviewRequest,
   staleReviewHeadLine,
@@ -39,5 +40,13 @@ describe('rereview stack mark', () => {
     })
     expect(isRereviewingAskId('review-12')).toBe(true)
     expect(isRereviewingAskId('other')).toBe(false)
+  })
+
+  it('never hides the re-asked version: same card id, new preview (#2616 walk)', () => {
+    const v1 = { kind: 'review' as const, summary: 'v1', items: [{ id: 'a', body: 'one' }] }
+    const v2 = { ...v1, summary: 'v2' }
+    writeRereviewMark('mgr:review-12', { at: new Date().toISOString(), from: previewFingerprint(v1), askId: 'review-12', state: 'inflight' })
+    expect(isRereviewingAskId('review-12', v1)).toBe(true)
+    expect(isRereviewingAskId('review-12', v2)).toBe(false)
   })
 })

@@ -150,10 +150,14 @@ function everyRereviewMark(): Array<{ key: string; mark: RereviewMark }> {
   }
 }
 
-/** True while a continue for this card id has been accepted and no new preview has landed. */
-export function isRereviewingAskId(askId: string | undefined): boolean {
+/**
+ * True while a continue for this card id has been accepted and no new preview has landed. Given the
+ * card's preview, a newer version (same id, other fingerprint) is never hidden: it is what ends the mark.
+ */
+export function isRereviewingAskId(askId: string | undefined, preview?: QuestionPreview): boolean {
   if (!askId) return false
-  return everyRereviewMark().some(({ mark }) => mark.state === 'inflight' && mark.askId === askId)
+  const fingerprint = preview ? previewFingerprint(preview) : undefined
+  return everyRereviewMark().some(({ mark }) => mark.state === 'inflight' && mark.askId === askId && (!fingerprint || !mark.from || mark.from === fingerprint))
 }
 
 export function rereviewingQuestionKeys(): readonly string[] {

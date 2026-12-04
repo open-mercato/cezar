@@ -28,7 +28,8 @@ import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
 import { goalPath } from '@/routes/new-view/paths'
-import { hasPublishDrafts, normalizeReviewPreview } from '@/routes/task-thread/draft-selection'
+import { continueFromReviewReport } from '@/routes/new-view/pr-task-reuse'
+import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { isRereviewingAskId, useRereviewTick } from '@/routes/task-thread/publish-revise'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
@@ -175,8 +176,9 @@ function ManagerQuestions({
         closed={closed}
         questions={ask.questions}
         asker="manager"
-        link={closed.reason === 'replaced' && closed.replacedBy ? (
-          <Link to={{ hash: `#decision-${encodeURIComponent(closed.replacedBy)}` }} data-slot="ask-closed-newer" className="font-medium text-foreground underline underline-offset-4">Go to the newer question ↓</Link>
+        // History closed before the server recorded `replacedBy` still links the card that replaced it.
+        link={closed.reason === 'replaced' && (closed.replacedBy ?? newerId) ? (
+          <Link to={{ hash: `#decision-${encodeURIComponent((closed.replacedBy ?? newerId)!)}` }} data-slot="ask-closed-newer" className="font-medium text-foreground underline underline-offset-4">Go to the newer question ↓</Link>
         ) : answeredIn?.length === 2 ? (
           <Link to={`${taskPath(answeredIn[0]!, answeredIn[1]!)}/chat`} className="font-medium text-foreground underline underline-offset-4">Open task</Link>
         ) : undefined}
@@ -224,7 +226,9 @@ function ManagerQuestions({
     )
   }
   const send = async (text: string) => {
-    if (normalizeReviewPreview(ask.preview)?.kind === 'review' && reviewPublishChoice(text)) {
+    // Post selected and Discard publish through the receipt on every drafts card, as the goal's
+    // reply line does; sent as a reply, the server refuses them as typed (#2616 walk).
+    if (hasPublishDrafts(ask.preview) && reviewPublishChoice(text)) {
       setPending(true)
       setError(undefined)
       try {
@@ -265,7 +269,12 @@ function ManagerQuestions({
       setPending(false)
     }
   }
-  if (!receipt && effectiveAnswer === undefined && !closed && isRereviewingAskId(ask.id)) return null
+  if (!receipt && effectiveAnswer === undefined && !closed && isRereviewingAskId(ask.id, ask.preview)) return null
+  // Revise notes go where the drafts came from: the review task that drafted them, else the manager.
+  const revise = !receipt && ask.id && hasPublishDrafts(ask.preview) ? {
+    askId: ask.id,
+    send: (text: string) => (ask.preview?.report ? continueFromReviewReport(ask.preview, text) : sendManagerMessage(managerId, text)),
+  } : undefined
   if (newerCardHref && !receipt && hasPublishDrafts(ask.preview)) {
     return (
       <p data-slot="publish-replaced" className="min-w-0 wrap-anywhere text-ui text-muted-foreground">
@@ -320,6 +329,9 @@ function ManagerQuestions({
           questionKey={key}
           inboxKeys={[key]}
           rereviewAskId={ask.id}
+          {...(revise ? { revise, reviseTarget: ask.preview?.report ? 'the review task' : 'the manager' } : {})}
+          // A re-ask is a new message on the same card id: key versions by the id, as the goal does.
+          {...(ask.id ? { versionKey: `${managerId}:${ask.id}` } : {})}
           newerCardHref={newerCardHref}
         />
       </ManagerAskText>

@@ -48,6 +48,7 @@ vi.mock('@/api/managers', async (load) => ({
 import { selectGoalDecisions, type Decision } from './goal-reply'
 import { GoalScopeContext } from './goal-panel'
 import { GoalReplyLine } from './goal-reply-line'
+import { isRereviewingAskId } from '@/routes/task-thread/publish-revise'
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {})))
@@ -600,6 +601,15 @@ describe('Post selected on a stacked review card (#4009d7)', () => {
     ))
     expect(api.answer).not.toHaveBeenCalled()
     expect(onAnswerAsk).not.toHaveBeenCalled()
+  })
+
+  it('Re-review asks again on the card’s own id, not its message id, so the stack hides it (#2616 walk)', async () => {
+    const preview = { ...reviewAsk.preview, kind: 'review' as const }
+    const kinded = { ...review, ask: { ...reviewAsk, preview } } as unknown as Decision
+    const { onSend } = renderLine(kinded)
+    fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.stringContaining('SAME card id "review-card"')))
+    await waitFor(() => expect(isRereviewingAskId('review-card', preview)).toBe(true))
   })
 
   it('a typed Post selected in the reply box stays on chat, not the receipt path', async () => {

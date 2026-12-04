@@ -441,7 +441,8 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   const linked = task && decision.ask?.about?.find((ref) => 'task' in ref && ref.task === `${task.projectId}/${task.runId}`)
   const linkedAskId = linked && 'task' in linked ? linked.ask : undefined
   const original = via ?? arrivedCard(open, task, undefined, reviseAskId ?? linkedAskId)
-  const askId = original?.cardId ?? reviseAskId ?? linkedAskId ?? shown.cardId ?? shown.id ?? decision.ask?.id ?? decision.id
+  // The card's own ask id before the message id: a re-ask reuses it, and the stack hides by it.
+  const askId = original?.cardId ?? reviseAskId ?? linkedAskId ?? shown.cardId ?? (newer ? shown.id : undefined) ?? decision.ask?.id ?? shown.id ?? decision.id
   const revise = !decision.reviewPublishReceipt && hasPublishDrafts(preview) ? {
     askId,
     previousKey: original?.key,

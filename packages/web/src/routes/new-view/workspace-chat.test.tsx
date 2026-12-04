@@ -18,6 +18,7 @@ vi.mock('@/api/managers', () => ({
   decideManagerAction: api.decide,
   sendManagerMessage: api.send,
   refreshManagerChat: () => Promise.resolve(),
+  useManagers: () => ({ data: { managers: [] } }),
 }))
 
 import { chatDraftKey, readChatDraft } from '@/lib/chat-drafts'
@@ -284,5 +285,13 @@ describe('a typed message holds an incoming proposal (user, 3 Dec)', () => {
     expect(transcript.querySelector('section > div')?.className).toContain('max-md:max-w-[100vw]')
     expect(document.querySelector('[data-slot="wc-proposal"]')?.className).toContain('overflow-x-hidden')
     expect(document.querySelector('[data-slot="wc-reply"]')?.className).toContain('overflow-x-hidden')
+  })
+})
+
+describe('a merge card whose PR ended elsewhere (#2616 walk)', () => {
+  it('asks once whether it is stale, so a merged PR never keeps offering Merge', async () => {
+    const merge = { id: 'm1', seq: 2, at, kind: 'action', status: 'pending', action: { type: 'merge-pr', projectId: 'web', number: 41, title: 'Fix', headSha: 'a'.repeat(40) } } as ManagerMessage
+    renderChat([user('u1', 1, 'Status?'), merge])
+    await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'm1', 'dismiss', { onlyIfStale: true }))
   })
 })
