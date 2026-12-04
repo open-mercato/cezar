@@ -25,6 +25,18 @@ describe('new-view task page containment', () => {
     expect(src).toMatch(/className="min-h-0 min-w-0 flex-1 overflow-clip"/)
   })
 
+  // item-aabe93: a task opened from a goal scrolled sideways on a 390px phone, cutting off the tab
+  // row and "Start of session". main is overflow-clip on fill pages, which is not a scroll
+  // container, so it needs min-w-0 or the grid item grows to the page's min-content.
+  it('the shell main can shrink below a fill page, and the phone tab row scrolls inside itself', () => {
+    const shell = read('new-view-shell.tsx')
+    expect(shell).toMatch(/<main data-slot="main" className="[^"]*\bmin-w-0\b[^"]*has-\[\[data-fill-page\]\]:overflow-clip/)
+    expect(shell).toContain('grid-cols-[minmax(0,1fr)]')
+    const strip = read('../task-workspace/layout-cards.tsx')
+    expect(strip).toContain("phone ? 'overflow-x-auto")
+    expect(strip).toContain('data-slot="strip-fade"')
+  })
+
   it('the session status line wraps, and the composer dock can shrink', () => {
     const items = read('../task-thread/thread-items.tsx')
     expect(items).toMatch(/data-slot="note-group-summary"[^>]*wrap-anywhere/)

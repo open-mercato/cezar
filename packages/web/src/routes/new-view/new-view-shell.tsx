@@ -121,7 +121,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
             <NewViewSidebar />
           </SidebarFrame>
         )}
-        <div className={cn('relative grid min-w-0 flex-1 grid-rows-[auto_1fr_auto] overflow-hidden', desktop === 'macos' ? 'pt-[28px]' : 'pt-[env(safe-area-inset-top)]')}>
+        <div className={cn('relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] overflow-hidden', desktop === 'macos' ? 'pt-[28px]' : 'pt-[env(safe-area-inset-top)]')}>
           <div data-slot="banner-slot" className="row-start-1">
             {banner}
             {bare && !phone ? <BareTop /> : null}
@@ -130,8 +130,9 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
           </div>
           <SidebarModeContext.Provider value={setRequested}>
             <NewViewPhoneContext.Provider value={phone}>
-              {/* A fill page owns its scrolling: main clips instead of scrolling, so it can never be a third scroll owner. */}
-              <main data-slot="main" className="row-start-2 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain has-[[data-fill-page]]:overflow-clip">{children}</main>
+              {/* A fill page owns its scrolling: main clips instead of scrolling, so it can never be a third scroll owner.
+                  clip is not a scroll container, so min-w-0 keeps a wide brief from growing the column (item-975a90). */}
+              <main data-slot="main" className="row-start-2 min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain has-[[data-fill-page]]:overflow-clip">{children}</main>
             </NewViewPhoneContext.Provider>
           </SidebarModeContext.Provider>
           {bare && !phone ? (
