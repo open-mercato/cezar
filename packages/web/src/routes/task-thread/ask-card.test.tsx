@@ -878,7 +878,7 @@ describe('Re-review on an unanswered review publish card', () => {
     const rereview = actions.querySelector('[data-slot="ask-rereview"]')
     expect(discard?.textContent).toBe('Discard')
     expect(rereview?.getAttribute('aria-label')).toBe('Re-review at the current PR head')
-    expect(discard?.compareDocumentPosition(rereview!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(discard && rereview && (discard.compareDocumentPosition(rereview) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Redo review on the new head' })).toBeNull()
   })
 
@@ -1032,7 +1032,7 @@ describe('Post selected on an inline review card (#4009d7)', () => {
     queryClient = new QueryClient()
     render(wrap(
       <AskForm
-        ask={{ ...ask, prEnded: { state: 'merged', number: 2616 } }}
+        ask={{ ...ask, prEnded: { state: 'merged' } }}
         ownerId="r1"
         delivery={{ mode: 'live', isPending: false, send }}
         asker="The agent is asking"

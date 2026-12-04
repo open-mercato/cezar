@@ -473,7 +473,8 @@ describe('a borrowed publish card is the same publish card (the 466 card)', () =
     renderLine()
     fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
     await waitFor(() => expect(api.continueRun).toHaveBeenCalledWith('p', 'r1', expect.stringContaining('Re-review this PR at the current head.')))
-    expect(api.continueRun.mock.calls[0]?.[1]).toBe('r1')
+    const [, runId] = api.continueRun.mock.calls[0] as unknown as [string, string, string]
+    expect(runId).toBe('r1')
     expect(screen.getByRole('button', { name: 'Redo drafts' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Discard review (post nothing)' })).toBeTruthy()
   })
@@ -527,27 +528,28 @@ describe('a borrowed publish card is the same publish card (the 466 card)', () =
 describe('Post selected on a stacked review card (#4009d7)', () => {
   // Older cards carry a recommendation without `kind: review`. AskForm still shows Review
   // state + Post selected + Don’t post, but send() used to skip the receipt path.
+  const reviewAsk = {
+    id: 'review-card',
+    about: [{ pr: 2616 }],
+    preview: {
+      summary: 'Five findings remain.',
+      recommendation: { reason: 'Needs a comment.' },
+      prUrl: 'https://github.com/acme/shop/pull/2616',
+      items: [
+        { file: 'a.ts', line: 1, body: 'One' },
+        { file: 'b.ts', line: 2, body: 'Two' },
+        { file: 'c.ts', line: 3, body: 'Three' },
+        { file: 'd.ts', line: 4, body: 'Four' },
+        { file: 'e.ts', line: 5, body: 'Five' },
+        { file: 'f.ts', line: 6, body: 'Six' },
+      ],
+    },
+    questions: [{ header: 'Review', question: 'Post these drafts?', options: [{ label: 'Comment' }, { label: "Don't post" }] }],
+  }
   const review = {
     ...blind,
     id: 'm-review',
-    ask: {
-      id: 'review-card',
-      about: [{ pr: 2616 }],
-      preview: {
-        summary: 'Five findings remain.',
-        recommendation: { reason: 'Needs a comment.' },
-        prUrl: 'https://github.com/acme/shop/pull/2616',
-        items: [
-          { file: 'a.ts', line: 1, body: 'One' },
-          { file: 'b.ts', line: 2, body: 'Two' },
-          { file: 'c.ts', line: 3, body: 'Three' },
-          { file: 'd.ts', line: 4, body: 'Four' },
-          { file: 'e.ts', line: 5, body: 'Five' },
-          { file: 'f.ts', line: 6, body: 'Six' },
-        ],
-      },
-      questions: [{ header: 'Review', question: 'Post these drafts?', options: [{ label: 'Comment' }, { label: "Don't post" }] }],
-    },
+    ask: reviewAsk,
   } as unknown as Decision
 
   it('Post selected hits the goal review-receipt path, not questions or chat answer', async () => {
@@ -582,7 +584,7 @@ describe('Post selected on a stacked review card (#4009d7)', () => {
   })
 
   it('Discard on a merged PR hits the receipt path, not chat', async () => {
-    const ended = { ...review, ask: { ...review.ask!, prEnded: { state: 'merged' as const, number: 2616 } } } as unknown as Decision
+    const ended = { ...review, ask: { ...reviewAsk, prEnded: { state: 'merged' as const } } } as unknown as Decision
     const { onAnswerAsk } = renderLine(ended)
     fireEvent.click(screen.getAllByRole('button', { name: 'Discard review (post nothing)' })[0]!)
     await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(

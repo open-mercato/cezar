@@ -741,8 +741,8 @@ describe('a publishing question on the Questions page', () => {
     expect(within(preview as HTMLElement).getByRole('link', { name: /PR diff/ }).getAttribute('href')).toBe(`${reviewPreview.prUrl}/files`)
     fireEvent.click(within(group).getByRole('button', { name: 'Select none' }))
     fireEvent.click(within(group).getByRole('radio', { name: 'Approve' }))
-    vi.mocked(fetch).mockImplementation(async (input: string, init?: RequestInit) => {
-      const url = new URL(input, 'http://localhost')
+    vi.mocked(fetch).mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, 'http://localhost')
       if (url.pathname.includes('/review-receipts/')) {
         posts.push({ path: url.pathname, body: init?.body ? JSON.parse(init.body as string) : undefined })
         return Response.json({ publication: { answer: (JSON.parse(init!.body as string) as { answer: string }).answer, receipt: posted, preview: reviewPreview } })
@@ -768,8 +768,8 @@ describe('a publishing question on the Questions page', () => {
     const group = await screen.findByRole('group', { name: 'POST' })
     fireEvent.click(within(group).getByRole('button', { name: 'Select none' }))
     fireEvent.click(within(group).getByRole('radio', { name: 'Approve' }))
-    vi.mocked(fetch).mockImplementation(async (input: string, init?: RequestInit) => {
-      const url = new URL(input, 'http://localhost')
+    vi.mocked(fetch).mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, 'http://localhost')
       if (url.pathname.includes('/review-receipts/')) {
         posts.push({ path: url.pathname, body: init?.body ? JSON.parse(init.body as string) : undefined })
         return Response.json({
