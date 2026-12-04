@@ -173,6 +173,7 @@ export function questionItemOf(card: ManagerAskCard): QuestionItem {
     ...(message.ask.preview && !closed ? { preview: message.ask.preview } : {}),
     ...(sources.size > 0 ? { sourceTasks: [...sources.values()].map(({ projectId, runId }) => ({ projectId, runId })) } : {}),
     ...(message.askStale && !closed ? { stale: message.askStale } : {}),
+    ...(message.ask.prEnded && !closed ? { prEnded: message.ask.prEnded } : {}),
     older: false,
     ...(closed ? { closed } : {}),
   };

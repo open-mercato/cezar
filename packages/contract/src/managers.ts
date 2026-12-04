@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { goalItemRemovalMailboxSchema } from './goal-item-removal.ts';
 import { attachmentListSchema } from './runs.ts';
 import { runnerSchema } from './runners.ts';
-import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
+import { questionAboutSchema, questionCardReplaces, questionPreviewSchema, questionPrEndedSchema, questionClosedSchema, questionStaleSchema, reviewPublishReceiptSchema } from './questions.ts';
 import { taskStateSchema } from './task-state.ts';
 import { githubMergeMethodSchema, githubMergeOutcomeSchema } from './github.ts';
 
@@ -645,8 +645,10 @@ export const managerAskSchema = z.object({
   })),
   /** What the card would publish (its own, or the relayed task card's). */
   preview: questionPreviewSchema.optional(),
+  /** Read-time only, never stored: the reviewed PR was confirmed merged or closed (#2616). */
+  prEnded: questionPrEndedSchema.optional(),
 });
-export type ManagerAsk = z.infer<typeof managerAskSchema>;
+export type ManagerAsk =z.infer<typeof managerAskSchema>;
 
 /** A file the user sent, served by `GET …/attachments/:file`. */
 export const managerAttachmentSchema = z.object({

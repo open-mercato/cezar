@@ -8,6 +8,7 @@ import { questionKey, type TaskAskRecord } from '@open-mercato/cezar-contract';
 import { reportPrClosed } from '../server/forge/pr-closed.ts';
 import { ProjectContextError, type ProjectContext, type ProjectContexts } from '../server/project-context.ts';
 import type { QuestionChange } from '../questions/types.ts';
+import { coldAskKey } from '../server/review-question-lifecycle.ts';
 import { createTaskQuestionProvider } from './questions.ts';
 import { RunStore } from './store.ts';
 
@@ -279,6 +280,36 @@ describe('createTaskQuestionProvider', () => {
     const items = await provider().list();
     expect(items.map((item) => item.key)).toEqual([questionKey({ kind: 'task', projectId: 'cold', runId, requestId: 'r1' })]);
     expect(contextSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unopened project’s ended review open with prEnded, without building its context; one failure isolates', async () => {
+    const cold = project('cold');
+    const broken = project('broken');
+    const runId = newRun(cold);
+    const brokenRun = newRun(broken);
+    const asked = ask('r1');
+    cold.store.recordTaskAsk(runId, asked);
+    broken.store.recordTaskAsk(brokenRun, ask('r1'));
+    cold.store.flush();
+    broken.store.flush();
+    registry = [{ id: 'broken', root: broken.root }, { id: 'cold', root: cold.root }];
+    const contextSpy = vi.spyOn(contexts, 'context');
+    const p = createTaskQuestionProvider({
+      contexts, listProjects: async () => registry,
+      reconcileColdReview: async (target) => {
+        if (target.id === 'broken') throw new Error('gh failed');
+        return new Map([[coldAskKey(runId, asked), { state: 'merged' as const }]]);
+      },
+    });
+    disposers.push(() => p.dispose());
+    const items = await p.list({ reconcileReviews: true });
+    expect(items.find((item) => item.key === questionKey({ kind: 'task', projectId: 'cold', runId, requestId: 'r1' })))
+      .toMatchObject({ prEnded: { state: 'merged' } });
+    expect(items.find((item) => item.source.kind === 'task' && item.source.projectId === 'broken')).not.toHaveProperty('prEnded');
+    expect(items.every((item) => !item.closed)).toBe(true);
+    expect(contextSpy).not.toHaveBeenCalled();
+    // A plain read (no reconcile) carries no note.
+    expect((await p.list()).some((item) => item.prEnded)).toBe(false);
   });
 
   it('answer() delivers with askRequestId, falling back to Continue; a closed question is 409', async () => {

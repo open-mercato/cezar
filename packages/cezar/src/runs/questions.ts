@@ -10,6 +10,7 @@ import {
   questionKey,
   type QuestionClosed,
   type QuestionItem,
+  type QuestionPrEnded,
   type TaskAskRecord,
 } from '@open-mercato/cezar-contract';
 
@@ -19,6 +20,7 @@ import { loadWorkspaceConfig } from '../workspace/config.ts';
 import type { QuestionChange, QuestionProvider, QuestionResult } from '../questions/types.ts';
 import { readRunIndexFromDisk } from './run-index.ts';
 import type { RunRecord, RunStore } from './store.ts';
+import { coldAskKey } from '../server/review-question-lifecycle.ts';
 import { bindReviewDraftHead, isReviewQuestion, taskDraftReference, readTaskDrafts } from './task-drafts.ts';
 import { ASK_ENDING_STATUSES, isAboutPr, isAboutTask, isOpenAsk, QUESTION_ALREADY_CLOSED, taskAskPreview } from './task-asks.ts';
 
@@ -37,8 +39,10 @@ export interface TaskQuestionDeps {
   now?: () => number;
   /** The provider gate the messages and Continue routes run: a refusal text, or null to proceed. */
   providerBlocked?: (ctx: ProjectContext, run: RunRecord) => Promise<string | null | undefined>;
-  reconcileReview?: (ctx: ProjectContext, run: RunRecord) => Promise<void>;
-  reconcileColdReview?: (project: { id: string; root: string; dataDir: string }, run: RunRecord) => Promise<RunRecord>;
+  /** A resident project: withdraw review cards whose PR ended (persisted). */
+  reconcileReview?: (ctx: ProjectContext, runs: readonly RunRecord[]) => Promise<void>;
+  /** An unopened project: `prEnded` per `coldAskKey`; the card stays open (#2616). */
+  reconcileColdReview?: (project: { id: string; root: string; dataDir: string }, runs: readonly RunRecord[]) => Promise<ReadonlyMap<string, QuestionPrEnded>>;
 }
 
 const DAY_MS = 86_400_000;
@@ -104,13 +108,17 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
     ...(ask.closed ? { closed: ask.closed } : {}),
   });
 
-  const itemsOf = async (projectId: string, runs: readonly RunRecord[], dataDir: string): Promise<QuestionItem[]> => {
+  const itemsOf = async (
+    projectId: string, runs: readonly RunRecord[], dataDir: string, ended?: ReadonlyMap<string, QuestionPrEnded>,
+  ): Promise<QuestionItem[]> => {
     const since = now() - QUESTIONS_CLOSED_WINDOW_DAYS * DAY_MS;
     const out: QuestionItem[] = [];
     for (const run of runs) {
       for (const ask of run.asks ?? []) {
         if (ask.closed && Date.parse(ask.closed.at) < since) continue;
         const row = item(projectId, run, ask);
+        const prEnded = ask.closed ? undefined : ended?.get(coldAskKey(run.id, ask));
+        if (prEnded) row.prEnded = prEnded;
         const task = ask.closed ? undefined : taskDraftReference(ask, `${projectId}/${run.id}`);
         if (task?.projectId === projectId && task.runId === run.id) {
           const preview = await readTaskDrafts(projectId, dataDir, run, ask);
@@ -269,7 +277,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
       const out: QuestionItem[] = [];
       for (const ctx of built) {
         if (options?.reconcileReviews && deps.reconcileReview) {
-          await Promise.all(ctx.store.listRuns().filter((run) => run.asks?.some(isOpenAsk)).map((run) => deps.reconcileReview!(ctx, run)));
+          await deps.reconcileReview(ctx, ctx.store.listRuns().filter((run) => run.asks?.some(isOpenAsk))).catch(() => undefined);
         }
         out.push(...await itemsOf(ctx.id, ctx.store.listRuns(), ctx.dataDir));
       }
@@ -278,10 +286,9 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
         const dataDir = join(project.root, '.ai', 'cezar');
         const runs = coldRuns(project.id, project.root);
         const reconcile = options?.reconcileReviews && deps.reconcileColdReview;
-        const reconciled = reconcile ? await Promise.all(runs.map((run) => reconcile({ ...project, dataDir }, run))) : runs;
-        // Avoid projecting closure over a version written while checking GitHub.
-        const latest = reconcile ? coldRuns(project.id, project.root) : runs;
-        out.push(...await itemsOf(project.id, latest === runs ? reconciled : latest, dataDir));
+        const ended = reconcile ? await reconcile({ ...project, dataDir }, runs).catch(() => undefined) : undefined;
+        // Notes are keyed by askedAt, so a version written while checking GitHub keeps only matching asks.
+        out.push(...await itemsOf(project.id, reconcile ? coldRuns(project.id, project.root) : runs, dataDir, ended));
       }
       return out;
     },
