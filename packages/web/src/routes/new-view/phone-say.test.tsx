@@ -136,15 +136,27 @@ describe('PhoneSay', () => {
     expect(box().value).toBe('  Keep the docs current\nevery week  ')
   })
 
-  it('shows a paused target with Resume and never wakes it to deliver', async () => {
+  it('delivers to a paused target with hold, shows Resume and never wakes it', async () => {
     routed({ target: target({ workspaceId: 'shop', workspaceName: 'Storefront', paused: true }), sure: true, alternative: null })
-    api.sendManagerMessage.mockRejectedValue(new ApiError(409, 'manager inactive'))
+    api.sendManagerMessage.mockResolvedValue({ ok: true, attachments: 0 })
     renderSay()
     openSheet()
     await type('Ship it')
     expect(routeLine()).toContain('Paused.')
     await sendNow()
-    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('shop', 'Ship it', [], undefined, { propose: true })
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('shop', 'Ship it', [], undefined, { propose: true, hold: true })
+    expect(screen.getByText('Storefront is paused.')).toBeTruthy()
+    expect(api.resume).not.toHaveBeenCalled()
+  })
+
+  it('keeps the draft with Resume when an older server refuses a paused target', async () => {
+    routed({ target: target({ workspaceId: 'shop', workspaceName: 'Storefront', paused: true }), sure: true, alternative: null })
+    api.sendManagerMessage.mockRejectedValue(new ApiError(409, 'manager inactive'))
+    renderSay()
+    openSheet()
+    await type('Ship it')
+    await sendNow()
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('shop', 'Ship it', [], undefined, { propose: true, hold: true })
     expect(screen.getByText('Storefront is paused.')).toBeTruthy()
     expect(box().value).toBe('Ship it')
     expect(api.resume).not.toHaveBeenCalled()

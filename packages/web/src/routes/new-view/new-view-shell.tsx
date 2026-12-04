@@ -142,7 +142,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
           ) : null}
           <div data-slot="composer" className="row-start-3 pb-[env(safe-area-inset-bottom)]">
             {footerBanner}
-            {phoneChrome && active && showPhoneSay(pathname) ? <PhoneSay key={active.id} workspace={active} /> : null}
+            {phoneChrome && showPhoneSay(pathname) ? <PhoneSay key={active?.id ?? 'none'} workspace={active} /> : null}
             {phoneChrome ? <NewViewTabBar /> : null}
           </div>
         </div>

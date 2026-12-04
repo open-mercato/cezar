@@ -84,11 +84,12 @@ function PhoneSayComposer({ workspace }: { workspace: ManagerSummary | undefined
       return { text: `Sent to ${created.name}, your first workspace`, to: workspacePath(created.id) }
     }
     try {
-      // No `reactivate`: a paused workspace is never woken by a message (user decision, item-7d3375).
+      // No `reactivate`: a paused workspace holds the message until Resume (user decision, item-7d3375).
+      const hold = target.paused ? { hold: true as const } : {}
       if (target.goalId) {
-        await sendGoalMessage(target.workspaceId, target.goalId, { text: body, ...(wire.length ? { images: wire } : {}), idempotencyKey: crypto.randomUUID() })
+        await sendGoalMessage(target.workspaceId, target.goalId, { text: body, ...(wire.length ? { images: wire } : {}), idempotencyKey: crypto.randomUUID(), ...hold })
       } else {
-        await sendManagerMessage(target.workspaceId, body, wire, undefined, { propose: true })
+        await sendManagerMessage(target.workspaceId, body, wire, undefined, { propose: true, ...hold })
       }
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409 && /inactive/i.test(failure.message)) {
