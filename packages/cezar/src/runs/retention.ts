@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { branchFor, createWorktree, localBranchExists, pruneOrphans, removeWorktree, worktreeHasUnpreservedWork, WORKTREES_DIR, type OrphanKeptReason } from '../git-worktree.ts';
 import { excludeWorktreeFromSpotlight, SPOTLIGHT_MARKER } from '../spotlight-exclusion.ts';
 import { slimWorktree, type CanRecloneNodeModules } from './worktree-slim.ts';
+import { sweepStaleDepsStaging } from '../worktree-deps.ts';
 import { prunePrHeadRefs } from '../automations/pr-head.ts';
 import { holderOf, worktreeHolders, type WorktreeHolder } from '../worktree-in-use.ts';
 import type { RunRecord, RunStatus } from './store.ts';
@@ -703,6 +704,7 @@ export async function sweepWorktreeBacklog(
   const log = opts.log ?? ((line: string) => console.log(line));
   const now = (opts.nowMs ?? Date.now)();
   try {
+    await sweepStaleDepsStaging({ worktreesParent: join(repoRoot, WORKTREES_DIR) });
     const known = () => new Set(store.listRuns().map((run) => run.id));
     result.orphans = await pruneOrphans(
       repoRoot,
