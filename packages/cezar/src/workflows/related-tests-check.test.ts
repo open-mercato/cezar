@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { splitQuestionText } from '@open-mercato/cezar-contract';
 import { worktreeDiffBase } from '../git-worktree.ts';
 import { npmTestRunner, packageScriptReader } from './check-instructions.ts';
 import { spawnCheck } from './check-process.ts';
@@ -244,6 +245,8 @@ describe('built-in related-tests check', () => {
   it('shows the recorded command at the implement-review-pr gate', () => {
     const gate = IMPLEMENT_REVIEW_PR.graph!.nodes.find((n) => n.id === 'gate') as { message: string };
     expect(gate.message).toContain('{{nodes.tests.recordedTests}}');
+    // The record is agent-written: a `---` in it must never fold the question away (#2477).
+    expect(splitQuestionText(gate.message).details).toContain('{{nodes.tests.recordedTests}}');
   });
 
   it('leaves no built-in check running a bare whole-suite command', () => {
