@@ -121,7 +121,7 @@ function TodoRowLink({ row }: { row: TodoRow }) {
       <span
         aria-hidden="true"
         className={cn(
-          'grid size-5 shrink-0 place-items-center rounded-md border-[1.5px]',
+          'grid size-5 shrink-0 place-items-center rounded-[6px] border-[1.5px]',
           item.done ? 'border-success/60 bg-success/15 text-success' : working ? 'border-primary' : 'border-muted-foreground/50',
         )}
       >
@@ -130,7 +130,7 @@ function TodoRowLink({ row }: { row: TodoRow }) {
       <span className="min-w-0 flex-1">
         <span
           data-slot="todos-item-title"
-          className={cn('block truncate', item.done ? 'text-soft-foreground line-through decoration-border' : row.needsYou ? 'font-[650] text-foreground' : undefined)}
+          className={cn('block truncate', item.done ? 'text-soft-foreground line-through decoration-muted-foreground/40' : row.needsYou ? 'font-[650] text-foreground' : undefined)}
         >
           {inlineReferenceText(item.title)}
         </span>
