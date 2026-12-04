@@ -106,10 +106,14 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
   renderRow: (item: T, control: ReactNode, running: boolean) => ReactNode
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
-  const { active, attributes, listeners, setActivatorNodeRef, setNodeRef, transform, transition, isDragging } = useSortable({
+  const { active, attributes, listeners, setActivatorNodeRef, setNodeRef, transform, transition, isDragging, isSorting } = useSortable({
     id: item.id,
     disabled: pending || !canReorder,
+    // Default layout animation keeps a compositor layer after a drag. A later title
+    // update (task prompt → PR title) then paints the old string on top of the new one.
+    animateLayoutChanges: () => false,
   })
+  const dragging = isSorting || isDragging
   const reorderHint = touch ? 'Drag to reorder or tap for options' : 'Drag to reorder or press ↑ / ↓'
   const handle = (
     <Button
@@ -168,7 +172,10 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
   return (
     <div
       ref={setNodeRef}
-      style={{ transform: CSS.Transform.toString(transform), transition }}
+      data-slot="goal-checklist-sortable-row"
+      // Idle rows must not keep a transform: identity translate3d still promotes a layer
+      // that can retain the previous title after React updates the span.
+      style={dragging ? { transform: CSS.Transform.toString(transform), transition } : undefined}
       className={isDragging ? 'relative z-10 rounded-lg bg-background shadow-md' : undefined}
     >
       {renderRow(item, control, running)}

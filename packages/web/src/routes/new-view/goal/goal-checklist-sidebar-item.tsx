@@ -120,12 +120,15 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             {...(onToggleReordering ? press : { onClick: onExpand })}
             title={item.title}
             className={cn(
-              'min-w-0 flex-1 text-left text-ui leading-5 text-foreground outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50',
+              // `after:content-['']` is required: every `after:` utility sets content to
+              // var(--tw-content). Leaving it unspecified lets a leftover title string paint
+              // on top of the span, which is the overlapping pair in the screenshot.
+              'relative min-w-0 flex-1 text-left text-ui leading-5 text-foreground outline-none after:absolute after:inset-0 after:rounded-lg after:content-[\'\'] focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50',
               onToggleReordering && PRESSABLE_CLASS,
               item.done && 'text-muted-foreground line-through',
             )}
           >
-            <span className={expanded ? 'block wrap-anywhere' : 'block truncate'}>{item.title}</span>
+            <span data-slot="checklist-item-title" className={expanded ? 'block wrap-anywhere' : 'block truncate'}>{item.title}</span>
           </button>
           <div className="relative z-10 flex shrink-0 items-center gap-0.5">
             <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} {...(reordering ? { reordering } : {})} onToggleReordering={onToggleReordering} />
