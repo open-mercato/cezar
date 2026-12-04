@@ -108,7 +108,7 @@ function EmptyState({ title, text, slot, children }: { title: string; text: stri
 }
 
 /** One checklist row (prototype `itemRow`): box, title, one status line, chevron. */
-function TodoRowLink({ row }: { row: TodoRow }) {
+export function TodoRowLink({ row, status }: { row: TodoRow; status?: string }) {
   const { item } = row
   const working = !item.done && (item.work?.state === 'working' || item.routine?.state === 'working' || item.linkedTaskState === 'in_progress')
   return (
@@ -136,7 +136,7 @@ function TodoRowLink({ row }: { row: TodoRow }) {
         </span>
         <span data-slot="todos-item-status" className="flex min-w-0 items-center gap-1.5 text-label text-muted-foreground">
           {working ? <Spinner className="size-3 shrink-0 text-primary" /> : null}
-          <span className="truncate">{todoStatus(row, working)}</span>
+          <span className="truncate">{status ?? todoStatus(row, working)}</span>
         </span>
       </span>
       <ChevronRightIcon className="size-4 shrink-0 text-soft-foreground" aria-hidden="true" />
