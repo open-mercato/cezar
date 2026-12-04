@@ -147,6 +147,7 @@ function stubFetch(
           label: 'gpt-future',
           description: 'Newest',
           reasoningEfforts: [{ id: 'high', description: 'Thorough reasoning' }],
+          serviceTiers: [{ id: 'priority', name: 'Fast', description: 'Priority processing' }],
         }],
         source: 'live',
         stale: false,
@@ -518,6 +519,26 @@ describe('Run — backend selection (#401)', () => {
 
     await waitFor(() =>
       expect(startBody(sent, 't1')).toEqual({ runner: 'codex', model: 'gpt-future', reasoningEffort: 'high' }),
+    )
+  })
+
+  it('a Speed pick rides along too — the pill is never offered without reaching the POST (#1946)', async () => {
+    const sent = stubFetch({}, TODOS, ['claude', 'codex'])
+    renderInbox()
+
+    await waitFor(() => expect(cards()).toHaveLength(2))
+    const card = cards()[0]!
+    await waitFor(() => expect(card.querySelector('[data-slot="runner-pill"]')).not.toBeNull())
+
+    await pick(card, 'runner-pill', 'codex')
+    await pick(card, 'model-pill', 'gpt-future')
+    await waitFor(() => expect(card.querySelector('[data-slot="service-tier-pill"]')).not.toBeNull())
+    await pick(card, 'service-tier-pill', 'Fast')
+    await waitFor(() => expect(card.querySelector('[data-slot="service-tier-pill"]')?.textContent).toContain('Fast'))
+    fireEvent.click(card.querySelector('[data-action="todo-run"]')!)
+
+    await waitFor(() =>
+      expect(startBody(sent, 't1')).toEqual({ runner: 'codex', model: 'gpt-future', serviceTier: 'priority' }),
     )
   })
 

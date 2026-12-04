@@ -514,6 +514,14 @@ describe('composerOptionsSummary — carried-over choices are never silent', () 
     ).toEqual(['×3 variants', 'autonomous', 'dispatch', 'effort high'])
   })
 
+  it('names a picked Codex speed, so a remembered tier is never invisible (#1946)', () => {
+    expect(composerOptionsSummary({ ...base, effort: 'high', speed: 'Ultrafast' }).map((item) => item.label)).toEqual([
+      'effort high',
+      'speed Ultrafast',
+    ])
+    expect(composerOptionsSummary({ ...base, speed: null })).toEqual([])
+  })
+
   it('names the mode and isolation by what they moved to — supervised and in place count too', () => {
     expect(composerOptionsSummary({ ...base, defaultAutonomous: true, worktree: false }).map((item) => item.label)).toEqual([
       'supervised',

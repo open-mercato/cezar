@@ -623,6 +623,21 @@ describe('RunManager.continueRun override', () => {
     expect(store.getRun(id)?.steps.find((step) => step.id === 'continue-1')?.reasoningEffort).toBeUndefined();
   });
 
+  it('keeps the service tier on a plain Continue and drops it when the engine changes (#1946)', () => {
+    const id = resumableCodexRun();
+    store.updateRun(id, { serviceTier: 'fast' });
+    const internals = manager as unknown as { starting: Set<string>; runContinuation: (runId: string) => Promise<void> };
+    internals.runContinuation = async (runId) => {
+      internals.starting.delete(runId);
+    };
+    expect(manager.continueRun(id, { text: 'keep going' })).toEqual({ ok: true });
+    expect(store.getRun(id)?.serviceTier).toBe('fast');
+    store.updateRun(id, { status: 'done', finishedAt: new Date().toISOString() });
+
+    expect(manager.continueRun(id, { model: 'gpt-5.1-codex-mini' })).toEqual({ ok: true });
+    expect(store.getRun(id)?.serviceTier).toBeUndefined();
+  });
+
   it('strips model and effort inputs before a locked run is persisted', () => {
     const savedLock = process.env.CEZ_AGENT_MODELS_LOCKED;
     process.env.CEZ_AGENT_MODELS_LOCKED = '1';
