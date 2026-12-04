@@ -785,6 +785,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             notch::notch_expand,
             #[cfg(target_os = "macos")]
+            notch::notch_dismiss,
+            #[cfg(target_os = "macos")]
             notch::notch_open_manager,
             #[cfg(target_os = "macos")]
             notch::notch_enabled,
