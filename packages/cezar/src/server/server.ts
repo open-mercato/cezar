@@ -70,6 +70,7 @@ import {
   managerAttachmentParamSchema,
   sendManagerMessageInputSchema,
   type ManagerSendResponse,
+  type Manager,
   updateManagerInputSchema,
   managerActivityInputSchema,
   mergeWorkspaceInputSchema,
@@ -496,7 +497,8 @@ import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resol
 import { parseRemote, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { isGithubHost } from '../github-hosts.ts';
 import { createGithubDriver } from './forge/github.ts';
-import { onPrClosed, reportPrClosed } from './forge/pr-closed.ts';
+import { createGoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
+import { onPrClosed, reportPrClosed, reportPrObservation } from './forge/pr-closed.ts';
 import { stampEndedPr } from './pr-ended-runs.ts';
 import { fetchGithub, fetchGithubChecks, fetchGithubComments, fetchGithubPrDiff, fetchGithubRefStatus, forgetRefStatus, readCachedPrEnds, readCachedRefStatuses, refNumberFromUrl, searchGithubItems, GithubPrNotFoundError, GH_CHECKS_MAX, GH_SEARCH_MAX, GH_REF_STATUS_MAX, forgetGithubListCache } from './github.ts';
 import { ensureLaunchKey } from './launch-key.ts';
@@ -606,6 +608,8 @@ export interface ServerDeps {
   workspaceEvents?: WorkspaceEventBus;
   /** Hands `startServer` the engine `createApp` built, which arms its timer and drains it. */
   onManagerEngine?: (engine: ManagerEngine) => void;
+  /** Starts the checklist backfill after the listener is available. */
+  onRoutineChecklistReady?: (start: () => void) => void;
   /** Hands `startServer` the disk guard `createApp` built (spec 2026-11-19-worktree-disk-usage),
    *  which arms its timer; a bare app only reads it. */
   onDiskGuard?: (guard: DiskGuard) => void;
@@ -5618,7 +5622,11 @@ export function createAppParts(deps: ServerDeps) {
             projectId: project.id,
             timeZone: localTimeZone(),
             store,
-            github: { owner: remote.owner, repo: remote.repo, poller: new GithubPoller({ host: remote.host }), onPullRequestClosed: (number, state) => reportPrClosed(project.root, number, state, { verify: true }) },
+            github: {
+              owner: remote.owner, repo: remote.repo, poller: new GithubPoller({ host: remote.host }),
+              onPullRequestClosed: (number, state) => reportPrClosed(project.root, number, state, { verify: true }),
+              onPullRequestObserved: ({ url, timestamp }) => reportPrObservation(project.root, url, { at: timestamp }),
+            },
             launch: parsed.data.mode === 'execute'
               ? (definition, candidate, receiptId) => launchAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate, receiptId, dispatchEnabled: capabilities().dispatch })
               : undefined,
@@ -10571,6 +10579,41 @@ export function createAppParts(deps: ServerDeps) {
       return task ? reviewPostingTask.reconcile(task, receipt) : undefined;
     },
   });
+  const goalProjectSources = async (manager: Manager, projectIds?: ReadonlySet<string>) => {
+    const all = await workspaceProjectSources();
+    const connected =
+      manager.projects === 'all'
+        ? all
+        : all.filter((source) => manager.projects.includes(source.id));
+    return connected
+      .filter((source) => source.available && (projectIds === undefined || projectIds.has(source.id)))
+      .map((source) => ({
+        projectId: source.id,
+        dataDir: join(source.root, '.ai/cezar'),
+        runs: source.runs(),
+      }));
+  };
+  const routineChecklist = createGoalRoutineReconciler({
+    store: goalsStore,
+    managers: () => managerStore.list(),
+    messages: (id) => managerStore.messages(id),
+    sources: goalProjectSources,
+    emit: (managerId) => workspaceEvents.emit('goal-change', { managerId }),
+    enabled: () => capabilities().managers === true,
+  });
+  deps.onRoutineChecklistReady?.(() => routineChecklist.schedule());
+  deps.onDispose?.(() => routineChecklist.dispose());
+  deps.onDispose?.(workspaceEvents.on((event, data) => {
+    if (event === 'project-added' || event === 'project-removed') routineChecklist.schedule();
+    if (event !== 'goal-change' && event !== 'manager-change' && event !== 'manager-message') return;
+    if (typeof data !== 'object' || data === null || !('managerId' in data) || typeof data.managerId !== 'string') return;
+    if (event === 'manager-message') {
+      const message = 'message' in data ? data.message : undefined;
+      if (typeof message !== 'object' || message === null || !('turn' in message) ||
+        (message.turn !== 'job' && !('automationReport' in message))) return;
+    }
+    routineChecklist.schedule(data.managerId);
+  }));
   const goalsRoutes = goalsRoutinesRoutes({
     withStoredDrafts: (managerId, messages) => managerEngine.withStoredDrafts(managerId, messages),
     requestItemRemoval: (id, goalId, itemId, retry) => managerEngine.requestGoalItemRemoval(id, goalId, itemId, retry),
@@ -10585,20 +10628,8 @@ export function createAppParts(deps: ServerDeps) {
     sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent),
     readAttachments,
     withdrawMergeProposals: (managerId) => { managerEngine.withdrawMergeProposals(managerId); },
-    projectSources: async (manager, projectIds) => {
-      const all = await workspaceProjectSources();
-      const connected =
-        manager.projects === 'all'
-          ? all
-          : all.filter((source) => manager.projects.includes(source.id));
-      return connected
-        .filter((source) => source.available && (projectIds === undefined || projectIds.has(source.id)))
-        .map((source) => ({
-          projectId: source.id,
-          dataDir: join(source.root, '.ai/cezar'),
-          runs: source.runs(),
-        }));
-    },
+    projectSources: goalProjectSources,
+    routineChecklist,
     setAutomationEnabled: setGoalAutomationEnabled,
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
     goalWriteRefusal: (managerId, token) => managerEngine.goalWriteRefusal(managerId, token),
@@ -10983,12 +11014,14 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   let rescheduleAutomations = () => {};
   const appCleanups: Array<() => void> = [];
   let managerEngine: ManagerEngine | undefined;
+  let startRoutineChecklist: (() => void) | undefined;
   let diskGuard: DiskGuard | undefined;
   const relay = deps.relay ?? new RelayService();
   const app = createApp({
     ...deps,
     relay,
     onManagerEngine: (engine) => { managerEngine = engine; deps.onManagerEngine?.(engine); },
+    onRoutineChecklistReady: (start) => { startRoutineChecklist = start; deps.onRoutineChecklistReady?.(start); },
     onDiskGuard: (guard) => { diskGuard = guard; deps.onDiskGuard?.(guard); },
     onDispose: (cleanup) => { appCleanups.push(cleanup); deps.onDispose?.(cleanup); },
     contexts: sharedContexts,
@@ -11046,7 +11079,13 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         projectId,
         store,
         timeZone: localTimeZone(),
-        ...(project.github ? { github: { ...project.github, poller: new GithubPoller({ host: project.github.host }), onPullRequestClosed: (number, state) => reportPrClosed(project.root, number, state, { verify: true }) } } : {}),
+        ...(project.github ? {
+          github: {
+            ...project.github, poller: new GithubPoller({ host: project.github.host }),
+            onPullRequestClosed: (number, state) => reportPrClosed(project.root, number, state, { verify: true }),
+            onPullRequestObserved: ({ url, timestamp }) => reportPrObservation(project.root, url, { at: timestamp }),
+          },
+        } : {}),
         // Present unconditionally (unlike `github`, precomputed above from a sync remote parse):
         // whether the project actually has a tracker connection is resolved lazily, at poll time,
         // by `getDriver()` — a project with none simply fails that call and the scheduler backs off.
@@ -11099,6 +11138,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
     }
   });
   server.once('listening', () => {
+    startRoutineChecklist?.();
     void relay.start();
     // Boot already ran the retention sweep (src/index.ts), so the guard's first pass follows it.
     // A trial copy runs no background deletion sweep and never arms the automation scheduler.

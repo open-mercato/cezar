@@ -2,14 +2,14 @@ import { execFile } from '../../core/process-launch.ts';
 import { ghEnv } from '../../core/gh-env.ts';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { REFERENCE_STATUS_MAX } from '@open-mercato/cezar-contract';
+import { githubReviewPrRef, REFERENCE_STATUS_MAX } from '@open-mercato/cezar-contract';
 import { autosaveCommit, taskRemotes } from '../../git-worktree.ts';
 import { parseRemote, splitRemoteRef } from '../../git-remotes.ts';
 import { GITHUB_COM, isGithubHost } from '../../github-hosts.ts';
 import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
 import { fetchIssueMetadata } from './github-issue-metadata.ts';
-import { reportPrClosed } from './pr-closed.ts';
+import { reportPrClosed, reportPrObservation } from './pr-closed.ts';
 import type {
   DraftPrInput,
   DraftPrOutcome,
@@ -1773,6 +1773,11 @@ const ghRefStatusPrSchema = z
         nodes: z.array(z.object({ requestedReviewer: reviewerRefSchema }).nullish()).nullish(),
       })
       .nullish(),
+    duplicates: z.object({ nodes: z.array(z.object({
+      __typename: z.string(),
+      duplicate: z.object({ url: z.string() }).nullish(),
+      canonical: z.object({ url: z.string() }).nullish(),
+    }).nullable()) }).nullish().catch(undefined),
     timelineItems: z
       .object({
         nodes: z
@@ -1856,7 +1861,7 @@ function refStatusQuery(numbers: number[]): string {
   const aliases = numbers
     .map(
       (n, i) =>
-        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state mergedAt closedAt isDraft reviewDecision mergeable mergeStateStatus commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
+        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state mergedAt closedAt isDraft reviewDecision mergeable mergeStateStatus commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } duplicates: timelineItems(last: 1, itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT]) { nodes { __typename ... on MarkedAsDuplicateEvent { duplicate { ... on PullRequest { url } } canonical { ... on PullRequest { url } } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
     )
     .join('\n');
   return `query ($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n    viewerPermission\n${aliases}\n  }\n}`;
@@ -2051,6 +2056,19 @@ export interface ResolvedReference {
   mergeReady?: true;
   /** A merged or closed PR: when it ended (`mergedAt`, else `closedAt`). */
   endedAt?: string;
+  approved?: true;
+  supersededBy?: string;
+}
+
+function exactSupersession(pr: GhRefStatusPr): string | undefined {
+  const event = pr.duplicates?.nodes.at(-1);
+  if (pr.state !== 'CLOSED' || event?.__typename !== 'MarkedAsDuplicateEvent') return undefined;
+  const source = githubReviewPrRef(pr.url ?? undefined);
+  const duplicate = githubReviewPrRef(event.duplicate?.url);
+  const canonical = githubReviewPrRef(event.canonical?.url);
+  if (!source || duplicate?.url.toLowerCase() !== source.url.toLowerCase() || !canonical) return undefined;
+  const repo = (ref: typeof source) => `${ref.host}/${ref.owner}/${ref.repo}`.toLowerCase();
+  return repo(source) === repo(canonical) && canonical.number !== source.number ? canonical.url : undefined;
 }
 
 /**
@@ -2111,9 +2129,13 @@ export async function fetchRefStatuses(
             mergeability === 'mergeable' && pr.mergeStateStatus === 'CLEAN' &&
             checks !== 'pending' && checks !== 'failing' &&
             pr.reviewDecision !== 'REVIEW_REQUIRED' && pr.reviewDecision !== 'CHANGES_REQUESTED';
+          const supersededBy = exactSupersession(pr);
           out.resolved[number] = {
             kind: 'pr',
-            ...(pr.title && pr.url ? { title: pr.title, url: pr.url } : {}),
+            ...(pr.title ? { title: pr.title } : {}),
+            ...(pr.url ? { url: pr.url } : {}),
+            ...(pr.reviewDecision === 'APPROVED' ? { approved: true } : {}),
+            ...(supersededBy ? { supersededBy } : {}),
             status: derivePrReferenceStatus({
               state: pr.state,
               isDraft: pr.isDraft,
@@ -2204,6 +2226,9 @@ export function __seedRefStatusCacheForTests(
  */
 export function forgetRefStatus(repoRoot: string, number: number): void {
   refStatusCache.delete(refStatusKey(repoRoot, number));
+  for (const key of refStatusCache.keys()) {
+    if (key.startsWith(`${repoRoot}\0`) && key.endsWith(`#${number}`)) refStatusCache.delete(key);
+  }
   forgetBranchPrs(repoRoot);
 }
 
@@ -2593,10 +2618,13 @@ export function githubReadsMocked(env: NodeJS.ProcessEnv = process.env): boolean
 export async function fetchGithubRefStatus(
   repoRoot: string,
   input: { prs?: number[]; issues?: number[] },
+  exactRepo?: GithubRepoRef,
 ): Promise<GithubRefStatusData> {
   const asPrs = sanitizeRefNumbers(input.prs);
   const asIssues = sanitizeRefNumbers(input.issues);
-  if (githubReadsMocked()) return mockGithubRefStatus(asPrs, asIssues);
+  if (githubReadsMocked()) return exactRepo
+    ? { available: false, reason: 'GitHub reads disabled', recheckAfterMs: REF_STATUS_RETRY_MS }
+    : mockGithubRefStatus(asPrs, asIssues);
   const wanted = [...new Set([...asPrs, ...asIssues])];
 
   const resolved = { prs: {} as Record<number, ReferenceStatus>, issues: {} as Record<number, ReferenceStatus> };
@@ -2615,10 +2643,11 @@ export async function fetchGithubRefStatus(
     if (entry.mergeable === 'conflicting') conflicts.push(number);
     if (entry.mergeReady && entry.url) mergeReady[number] = entry.url;
   };
+  const key = (n: number) => exactRepo ? exactPrStatusKey(repoRoot, exactRepo, n) : refStatusKey(repoRoot, n);
   const misses: number[] = [];
   const now = Date.now();
   for (const n of wanted) {
-    const hit = refStatusCache.get(refStatusKey(repoRoot, n));
+    const hit = refStatusCache.get(key(n));
     if (!hit || now - hit.at >= refStatusTtl(hit.resolved, hit.unknownSince, now)) misses.push(n);
     else file(n, hit.resolved, hit.unknownSince);
   }
@@ -2633,35 +2662,56 @@ export async function fetchGithubRefStatus(
     };
   }
   try {
-    const ownerName = await resolveRepoHandleStrict(repoRoot);
+    const ownerName = exactRepo ? { owner: exactRepo.owner, name: exactRepo.repo } : await resolveRepoHandleStrict(repoRoot);
     if (!ownerName) {
       return { available: false, reason: 'repository handle unavailable', recheckAfterMs: REF_STATUS_RETRY_MS };
     }
-    const batch = await fetchRefStatuses(refStatusGraphql(repoRoot), ownerName.owner, ownerName.name, misses);
+    const host = exactRepo?.host ?? (await enterpriseHost(repoRoot)) ?? GITHUB_COM;
+    const repo = { host, owner: ownerName.owner, repo: ownerName.name };
+    const uncached = exactRepo ? misses : misses.filter((n) => {
+      const known = refStatusCache.get(exactPrStatusKey(repoRoot, repo, n));
+      if (known?.resolved?.kind !== 'pr' || Date.now() - known.at >= refStatusTtl(known.resolved, known.unknownSince)) return true;
+      refStatusCache.set(key(n), known);
+      file(n, known.resolved, known.unknownSince);
+      if (known.resolved?.status === 'merged' || known.resolved?.status === 'closed') {
+        reportPrClosed(repoRoot, n, known.resolved.status);
+      }
+      return false;
+    });
+    const batch = await fetchSharedRefStatuses(repoRoot, repo, uncached);
     const failed = new Set(batch.failed);
     // Stamped when the answer ARRIVED, not when the request was assembled: `now` above predates
     // the round trip, and dating an entry by it would age a slow query's results by its own
     // duration — shortening the TTL of exactly the answers that cost the most to get.
     const storedAt = Date.now();
-    for (const n of misses) {
+    for (const n of uncached) {
       // A number we could not ask about is NOT cached: caching it would pin "this repository has
       // no such number" for a minute on the strength of a network blip.
       if (failed.has(n)) continue;
-      const entry = batch.resolved[n] ?? null;
+      const answer = batch.resolved[n];
+      const pr = githubReviewPrRef(answer?.url);
+      const entry = exactRepo && (!pr || exactPrStatusKey(repoRoot, pr, pr.number) !== key(n)) ? null : answer ?? null;
       // Kept from the previous answer, not restarted: the fast cadence is bounded from when this
       // reference FIRST came back still-computing, so a forge that never resolves it cannot hold
       // the batch on a five-second poll indefinitely.
       const unknownSince =
         entry?.mergeable === 'unknown'
-          ? (refStatusCache.get(refStatusKey(repoRoot, n))?.unknownSince ?? storedAt)
+          ? (refStatusCache.get(key(n))?.unknownSince ?? storedAt)
           : undefined;
       file(n, entry, unknownSince);
-      if (entry?.kind === 'pr' && (entry.status === 'merged' || entry.status === 'closed')) reportPrClosed(repoRoot, n, entry.status);
-      refStatusCache.set(refStatusKey(repoRoot, n), {
+      const cached = {
         at: storedAt,
         resolved: entry,
         ...(unknownSince === undefined ? {} : { unknownSince }),
-      });
+      };
+      refStatusCache.set(key(n), cached);
+      if (entry?.kind === 'pr' && pr) {
+        refStatusCache.set(exactPrStatusKey(repoRoot, pr, n), cached);
+        reportPrObservation(repoRoot, pr.url);
+      }
+      if (!exactRepo && entry?.kind === 'pr' && (entry.status === 'merged' || entry.status === 'closed')) {
+        reportPrClosed(repoRoot, n, entry.status);
+      }
     }
     while (refStatusCache.size > REF_STATUS_CACHE_MAX) {
       const oldest = refStatusCache.keys().next().value;
@@ -2703,6 +2753,58 @@ export async function fetchGithubRefStatus(
 /** NUL separator, as everywhere else here: two projects each having a #42 must not collide. */
 function refStatusKey(repoRoot: string, number: number): string {
   return `${repoRoot}\0#${number}`;
+}
+
+function exactPrStatusKey(root: string, repo: GithubRepoRef, number: number): string {
+  return `${root}\0${`${repo.host}/${repo.owner}/${repo.repo}`.toLowerCase()}#${number}`;
+}
+
+export function readExactPrStatus(root: string, pr: GithubRepoRef & { number: number }) {
+  const hit = refStatusCache.get(exactPrStatusKey(root, pr, pr.number));
+  if (hit?.resolved?.kind !== 'pr' || Date.now() - hit.at >= refStatusTtl(hit.resolved, hit.unknownSince)) return undefined;
+  return { ...hit.resolved, checkedAt: hit.at };
+}
+
+export function forgetExactPrStatus(root: string, pr: GithubRepoRef & { number: number }): void {
+  refStatusCache.delete(exactPrStatusKey(root, pr, pr.number));
+}
+
+export async function resolveGithubProjectRepo(root: string): Promise<GithubRepoRef | undefined> {
+  if (githubReadsMocked()) return undefined;
+  const remote = parseRemote((await getRepoInfo(root))?.remote ?? '');
+  if (!remote || !isGithubHost(remote.host)) return undefined;
+  const view = (await gh(root, ['repo', 'view', '--json', 'url', '--jq', '.url'])).trim();
+  const repo = githubReviewPrRef(`${view.replace(/\/$/, '')}/pull/1`);
+  return repo && isGithubHost(repo.host) ? { host: repo.host, owner: repo.owner, repo: repo.repo } : undefined;
+}
+
+// A chip and a background reconciliation can request overlapping aliases at the same time.
+type RefStatusResult = { entry?: ResolvedReference; failed?: string };
+const pendingRefStatuses = new Map<string, Promise<RefStatusResult>>();
+
+async function fetchSharedRefStatuses(root: string, repo: GithubRepoRef, numbers: number[]): Promise<RefStatusBatch> {
+  const missing = numbers.filter((number) => !pendingRefStatuses.has(exactPrStatusKey(root, repo, number)));
+  if (missing.length) {
+    const batch = fetchRefStatuses(refStatusGraphql(root, repo.host), repo.owner, repo.repo, missing);
+    for (const number of missing) {
+      const key = exactPrStatusKey(root, repo, number);
+      const pending = batch.then((result): RefStatusResult => result.failed.includes(number)
+        ? { failed: result.reason ?? 'GitHub could not be reached' }
+        : { ...(result.resolved[number] ? { entry: result.resolved[number] } : {}) });
+      pendingRefStatuses.set(key, pending);
+      void pending.then(() => pendingRefStatuses.delete(key));
+    }
+  }
+  const out: RefStatusBatch = { resolved: {}, failed: [] };
+  await Promise.all(numbers.map(async (number) => {
+    const result = await pendingRefStatuses.get(exactPrStatusKey(root, repo, number))!;
+    if (result.entry) out.resolved[number] = result.entry;
+    if (result.failed) {
+      out.failed.push(number);
+      out.reason ??= result.failed;
+    }
+  }));
+  return out;
 }
 
 function sanitizeRefNumbers(numbers: number[] | undefined): number[] {
@@ -3830,7 +3932,10 @@ export async function fetchPrMergeState(
     };
     mergeStateCache.set(key, { at: Date.now(), value });
     const closed = value.mergeState.state;
-    if (closed === 'merged' || closed === 'closed') reportPrClosed(repoRoot, number, closed);
+    if (closed === 'merged' || closed === 'closed') {
+      reportPrClosed(repoRoot, number, closed);
+      reportPrObservation(repoRoot, parsedPr.url, { at: new Date().toISOString(), status: closed });
+    }
     return value;
   } catch (error) {
     // `whyLine`, not `firstLine`: a reason of "Command failed: gh pr view 353 --json …" is the

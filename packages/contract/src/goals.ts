@@ -257,11 +257,13 @@ export const goalRoutineItemSchema = z.object({
   id: goalChecklistRowIdSchema,
   title: z.string(),
   task: goalChecklistItemTaskSchema,
-  state: z.enum(['queued', 'working', 'awaiting-you', 'unconfirmed', 'done', 'failed']),
+  state: z.enum(['open', 'queued', 'working', 'awaiting-you', 'unconfirmed', 'done', 'failed']),
   subject: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('pr'), number: z.number().int().positive(), url: z.url({ protocol: /^https?$/ }).optional() }),
     z.object({ kind: z.literal('issue'), label: z.string(), url: z.url({ protocol: /^https?$/ }).optional() }),
   ]).optional(),
+  prOutcome: z.enum(['merged', 'closed', 'folded', 'review-pending', 'changes-requested', 'approved', 'ci-failing', 'ci-pending', 'draft', 'open', 'checking']).optional(),
+  supersededBy: z.object({ number: z.number().int().positive(), url: z.url({ protocol: /^https$/ }) }).optional(),
   decision: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('goal-message'), messageId: z.string() }),
     z.object({ kind: z.literal('task-question'), requestId: z.string() }),

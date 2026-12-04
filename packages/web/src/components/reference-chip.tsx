@@ -113,6 +113,7 @@ export function ReferenceChip({
   reference,
   taskTitle,
   status: explicitStatus,
+  lookupStatus = true,
   conflicting: explicitConflicting,
   conflictAction,
   projectId,
@@ -124,6 +125,8 @@ export function ReferenceChip({
   /** Absent = nothing known (not fetched, forge unreachable, number not found) — NOT "fine".
    *  Normally left unset: the chip reads its own status from `ReferenceStatusProvider`. */
   status?: ReferenceStatus
+  /** Whether the surface can supplement an exact reference with its project/number lookup. */
+  lookupStatus?: boolean
   /** The mergeability axis, same escape hatch as `status` and the same rule: absent means nothing
    *  is known, never "merges cleanly". Only `true` paints. */
   conflicting?: boolean
@@ -151,7 +154,7 @@ export function ReferenceChip({
   // An explicit `status` wins — it is what a test or a one-off caller passes — and otherwise the
   // surface's provider answers. Outside a provider neither exists and this is the chip the cockpit
   // has always painted.
-  const entry = useReferenceStatus(reference.kind, number, projectId)
+  const entry = useReferenceStatus(reference.kind, lookupStatus ? number : undefined, projectId)
   // What the forge says the number IS wins over the caller's guess: `#2104` asked as an issue that
   // is a pull request paints, links and acts as that pull request, the same as every other #2104.
   const kind = entry.kind ?? reference.kind

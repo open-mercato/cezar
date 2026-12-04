@@ -11,12 +11,32 @@ import { GoalTaskListOriginContext } from './goal-panel'
 import type { WhatsLeftItem } from './goal-whats-left'
 
 const routineStateText: Record<GoalRoutineItem['state'], string> = {
+  open: 'Open',
   queued: 'Queued',
   working: 'Working',
   'awaiting-you': 'Awaiting you',
   unconfirmed: 'Outcome unconfirmed',
   done: 'Done',
   failed: 'Failed',
+}
+
+const routinePrStateText: Record<NonNullable<GoalRoutineItem['prOutcome']>, string> = {
+  checking: 'Checking PR status',
+  merged: 'Merged',
+  closed: 'Closed, not merged',
+  folded: 'Closed, not merged',
+  'review-pending': 'Review pending',
+  'changes-requested': 'Changes requested',
+  approved: 'Approved',
+  'ci-failing': 'CI failing',
+  'ci-pending': 'CI pending',
+  draft: 'Draft pull request',
+  open: 'Open pull request',
+}
+
+export function routineChecklistStatusText(item: GoalRoutineItem): string {
+  if (item.prOutcome === 'folded' && item.supersededBy) return `Folded into #${item.supersededBy.number}`
+  return item.prOutcome ? routinePrStateText[item.prOutcome] : routineStateText[item.state]
 }
 
 function checklistStatus(item: WhatsLeftItem): { state: TaskState; label: string } {
@@ -77,7 +97,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
         </div>
         {item.routine ? (
           <div className="relative z-10 ml-[calc(--spacing(7.5)+var(--checklist-grip-indent,0px))] flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot="goal-routine-item-state">
-            <span>{routineStateText[item.routine.state]}</span>
+            <span>{routineChecklistStatusText(item.routine)}</span>
             {item.decisionHref ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}
           </div>
         ) : null}

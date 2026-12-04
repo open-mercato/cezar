@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { goalRoutineItemSchema, questionKey, type AutomationLogRecord, type Goal, type GoalTaskRef, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { goalRoutineInput, goalRoutineTasks, projectGoalRoutineWork } from './goal-routine-checklist.ts';
+import { goalRoutineInput, goalRoutineTasks, projectGoalRoutineWork, type RoutinePrOptions } from './goal-routine-checklist.ts';
 import { resolveGoalTasks, summarizeGoal } from './routines.ts';
 
 const opened = '2026-12-01T10:00:00.000Z';
@@ -58,10 +58,10 @@ const receiptMessage = (receipt: NonNullable<Extract<ManagerMessage, { kind: 'as
   reviewPublishReceipt: receipt, askAnswer: 'Post selected',
 });
 
-function project(entries: RunRecord[], current: Goal = goal, messages: ManagerMessage[] = [], logs?: AutomationLogRecord[]) {
+function project(entries: RunRecord[], current: Goal = goal, messages: ManagerMessage[] = [], logs?: AutomationLogRecord[], options?: RoutinePrOptions) {
   const runs = new Map([[projectId, new Map(entries.map((item) => [item.id, item]))]]);
   const input = goalRoutineInput(manager, current, messages);
-  const routine = projectGoalRoutineWork(goalRoutineTasks(manager, input, runs, logs && new Map([[projectId, logs]])), input, runs);
+  const routine = projectGoalRoutineWork(goalRoutineTasks(manager, input, runs, logs && new Map([[projectId, logs]])), input, runs, undefined, options);
   return { routine, runs, input };
 }
 
@@ -71,7 +71,7 @@ describe('goal routine checklist', () => {
     const firstGoal = { ...goal, taskRefs: [linked(first.id)] };
     const initial = project([first], firstGoal).routine.items;
     expect(initial).toEqual([{
-      id: 'routine:sample/pr:42', title: 'Review PR 42: Agent sign-in', state: 'queued', task: task(first.id),
+      id: expect.stringMatching(/^routine:pr:/), title: 'Review PR 42: Agent sign-in', state: 'queued', task: task(first.id),
       subject: { kind: 'pr', number: 42, url: prUrl },
     }]);
     expect(goalRoutineItemSchema.parse(initial[0])).toEqual(initial[0]);
@@ -123,6 +123,10 @@ describe('goal routine checklist', () => {
     expect(project([item], current, [receiptMessage({ ...posted, submittedAt })]).routine.items[0]).toMatchObject({
       state: 'done', resultUrl: reviewUrl, doneAt: submittedAt,
     });
+    const stillOpen = project([item], current, [receiptMessage({ ...posted, submittedAt })], undefined, {
+      observe: () => ({ status: 'ready', approved: true, kind: 'pr', url: prUrl, checkedAt: Date.parse(submittedAt) }),
+    }).routine.items[0];
+    expect(stillOpen).toMatchObject({ state: 'open', prOutcome: 'approved' });
     const commentUrl = `${prUrl}#issuecomment-18`;
     const comment = { ...posted, publication: 'pr-comment' as const, reviewUrl: commentUrl };
     expect(project([item], current, [receiptMessage(comment)]).routine.items[0]?.state).toBe('unconfirmed');
@@ -135,17 +139,51 @@ describe('goal routine checklist', () => {
     expect(project([receiptSeenAfterDiscard], current, [receiptMessage({ status: 'discarded', prNumber: 42 })]).routine.items[0]?.state).toBe('unconfirmed');
   });
 
-  it('ticks verified full-auto merge and a safely closed PR, and leaves task completion open', () => {
+  it('ticks exact forge endings even after a re-review and leaves number-only task stamps unconfirmed', () => {
     const current = { ...goal, taskRefs: [linked('review')] };
     for (const state of ['merged', 'closed'] as const) {
-      const match = run('review', { autonomous: true, prEnded: { number: 42, state, at: rerun } });
-      expect(project([match], current).routine.items[0]).toMatchObject({ state: 'done', resultUrl: prUrl, doneAt: rerun });
+      const match = run('review', { autonomous: true, prEnded: { number: 42, state, at: rerun }, asks: [ask] });
+      const observed = { kind: 'pr', status: state, url: prUrl, checkedAt: Date.parse(rerun), endedAt: drafted, title: 'fix: agent sign-in' } as const;
+      const afterEnd = { ...goal, taskRefs: [linked('review', rerun)] };
+      const projection = project([match], afterEnd, [], undefined, { observe: () => observed });
+      expect(projection.routine.items[0]).toMatchObject({
+        state: 'done', resultUrl: prUrl, doneAt: drafted, prOutcome: state, title: 'agent sign-in',
+      });
+      expect(projection.routine.checks).toMatchObject([{ end: { status: state, url: prUrl, endedAt: drafted } }]);
+      expect(project([{ ...match, asks: [] }], current).routine.items[0]?.state).toBe('unconfirmed');
     }
     const posted = run('review', { autonomous: true, routineResults: [{ kind: 'review-posted', url: reviewUrl, at: rerun, headSha }] });
     expect(project([posted], current).routine.items[0]).toMatchObject({ state: 'done', resultUrl: reviewUrl, doneAt: rerun });
     const guarded = { ...posted, asks: [ask] };
     expect(project([guarded], current).routine.items[0]?.state).toBe('awaiting-you');
     expect(project([run('review')], current).routine.items[0]?.state).toBe('unconfirmed');
+  });
+
+  it('keeps verified open review and check states open and preserves a live decision', () => {
+    const current = { ...goal, taskRefs: [linked('review')] };
+    const match = run('review', { status: 'review', asks: [ask] });
+    for (const [status, prOutcome] of [
+      ['review-required', 'review-pending'], ['changes-requested', 'changes-requested'],
+      ['ready', 'approved'], ['checks-failing', 'ci-failing'], ['draft', 'draft'], ['checks-pending', 'ci-pending'],
+    ] as const) {
+      expect(project([match], current, [], undefined, {
+        observe: () => ({ status, ...(status === 'ready' ? { approved: true } : {}), kind: 'pr', url: prUrl, checkedAt: Date.parse(rerun) }),
+      }).routine.items[0]).toMatchObject({ state: 'awaiting-you', prOutcome, decision: { kind: 'task-question', requestId } });
+    }
+  });
+
+  it('deduplicates case and trailing-slash aliases but preserves another repository with the same number', () => {
+    const current = { ...goal, taskRefs: [linked('old'), linked('new', rerun), linked('other')] };
+    const old = run('old');
+    const latest = run('new', { title: 'Work on PR 42', referencedPullRequestUrl: 'https://github.com/Example/Sample/pull/42/', createdAt: rerun });
+    const other = run('other', { referencedPullRequestUrl: 'https://github.com/example/other/pull/42' });
+    const { routine } = project([old, latest, other], current);
+    expect(routine.items).toMatchObject([
+      { task: task(latest.id), title: 'Review PR 42: Agent sign-in' },
+      { task: task(other.id), subject: { url: other.referencedPullRequestUrl } },
+    ]);
+    expect(routine.items[0]?.id).not.toBe(routine.items[1]?.id);
+    expect(routine.aliases.size).toBe(0);
   });
 
   it('includes scoped historic job runs and automation logs, preserving explicit items', () => {

@@ -33,7 +33,7 @@ import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
 import type { GoalRunsByProject } from './goal-prs.ts';
-import { observedTickChecks, recordTickHistory, savedTickChecks } from './goal-tick-history.ts';
+import { observedTickChecks, readRoutinePrEnds, recordTickHistory, savedTickChecks, withRoutineChecklistIds, type RoutinePrCheck } from './goal-tick-history.ts';
 import {
   memoryCompaction,
   memoryResponse,
@@ -264,6 +264,32 @@ export class GoalsStore {
     } catch {
       this.warnOnce(`[cezar] Could not record checklist tick history in ${path}`);
     }
+  }
+
+  routinePrEnds(managerId: string, goalId: string): ReturnType<typeof readRoutinePrEnds> {
+    const path = join(this.goalDir(managerId, goalId), 'tick-history.json');
+    try {
+      return readRoutinePrEnds(path);
+    } catch {
+      this.warnOnce(`[cezar] Could not read checklist tick history in ${path}`);
+      return {};
+    }
+  }
+
+  observeRoutinePrs(managerId: string, goalId: string, checks: readonly RoutinePrCheck[], aliases: ReadonlyMap<string, string>): void {
+    if (!checks.length && !aliases.size) return;
+    const goal = this.get(managerId, goalId);
+    if (!goal) return;
+    const dir = this.goalDir(managerId, goalId);
+    const path = join(dir, 'tick-history.json');
+    try {
+      recordTickHistory(path, goal, [], () => this.ensureDir(dir), checks, aliases);
+    } catch {
+      this.warnOnce(`[cezar] Could not record checklist tick history in ${path}`);
+    }
+    const migrated = aliases.size ? withRoutineChecklistIds(goal, aliases) : goal;
+    if (migrated !== goal) this.mutate(managerId, (goals) => goals.map((entry) =>
+      entry.id === goalId ? withRoutineChecklistIds(entry, aliases) : entry));
   }
 
   observeChecklistTicks(managerId: string, goal: Goal, visible: Goal, runs: GoalRunsByProject, at: string): void {

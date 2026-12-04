@@ -34,6 +34,7 @@ import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { automaticChecklistItemTitle, canFixChecklistItem, goalItemWork, hasImplementationFiles, taskChecklistOutcome } from './goal-items.ts';
 import type { GoalRoutineProjection, GoalRoutineTask } from './goal-routine-checklist.ts';
+import { withRoutineChecklistIds } from './goal-tick-history.ts';
 import { goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { openGoalDecisions, projectGoalAttention } from './goal-attention.ts';
@@ -873,7 +874,7 @@ export function summarizeGoal(
       ? { decisions: workspaceDecisions, mergeStyle, projects: manager.projects === 'all' ? [] : manager.projects }
       : undefined,
   );
-  const landed = withLandedChecklist(goal, runsByProject, context);
+  const landed = withLandedChecklist(routine?.aliases?.size ? withRoutineChecklistIds(goal, routine.aliases) : goal, runsByProject, context);
   const itemWork = goalItemWork(landed, runsByProject, context);
   return {
     ...landed,

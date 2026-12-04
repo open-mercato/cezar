@@ -20,7 +20,7 @@ import { ChecklistPrChip, ChecklistQuickChips, itemPrKey, itemPullRequests } fro
 import { GoalChecklistOrderList } from './goal-checklist-order'
 import { useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { GoalChecklistRemovalControl, useRequestChecklistRemoval } from './goal-checklist-removal'
-import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
+import { ChecklistSidebarItem, routineChecklistStatusText } from './goal-checklist-sidebar-item'
 import { GoalItemTasks, itemTasks } from './goal-item-tasks'
 import { goalPath } from '../paths'
 import { GoalDatedList, GoalListView, GoalScopeContext, type GoalDatedListRow, type GoalScope } from './goal-panel'
@@ -85,13 +85,13 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
   const prRequests = useMemo(() => {
     const taskPrs = new Set(tasks.filter((task) => task.prNumber !== undefined).map(goalPrKey))
     return [...links.values()].flatMap(({ prs }) => prs.flatMap((pr) =>
-      taskPrs.has(itemPrKey(pr))
+      pr.routineStatus !== undefined || taskPrs.has(itemPrKey(pr))
         ? []
         : [{ projectId: pr.projectId, kind: 'PR' as const, number: pr.number }],
     ))
   }, [links, tasks])
   const prLookup = useReferenceStatuses(prRequests)
-  const statusOfPr = (pr: ItemPr) =>
+  const statusOfPr = (pr: ItemPr) => pr.routineStatus !== undefined ? pr.routineStatus ?? undefined :
     prStatuses.get(itemPrKey(pr)) ??
     prLookup({ projectId: pr.projectId, kind: 'PR', number: pr.number })?.status
 
@@ -224,10 +224,10 @@ function DoneChecklistList({ checklist, scope }: { checklist: ReturnType<typeof 
       slot: `whats-left-item-${item.id}`,
       title: item.title,
       state: 'done',
-      statusText: 'Done',
+      statusText: item.routine ? routineChecklistStatusText(item.routine) : 'Done',
       at: item.doneAt,
       ...(task ? { task } : { to: item.href ?? raisedInChat }),
-      ...(pr ? { pr: { ...pr, status } } : {}),
+      ...(pr ? { pr: { ...pr, status, lookupStatus: pr.routineStatus === undefined } } : {}),
       relatedTasks: tasks,
       actions: item.routine ? (
         isHttpUrl(result) ? <a href={result} target="_blank" rel="noreferrer" className="text-meta text-muted-foreground underline">View result</a> : null

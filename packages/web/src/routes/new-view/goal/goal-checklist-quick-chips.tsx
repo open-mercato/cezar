@@ -12,6 +12,7 @@ export const itemPrKey = (pr: ItemPr) => goalPrKey({ projectId: pr.projectId, pr
 /** The item's resolved PRs take precedence over a related task's own reference. Older goal data
  * falls back to the linked tasks, newest activity first. A matching task can supply a missing URL. */
 export function itemPullRequests(item: WhatsLeftItem, tasks: readonly GoalTask[], latest = false): ItemPr[] {
+  if (item.routine && item.pr) return [item.pr]
   const taskPrs = new Map<string, ItemPr>()
   for (const task of [...tasks].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))) {
     if (task.prNumber === undefined) continue
@@ -46,6 +47,7 @@ export function ChecklistPrChip({ pr, status, title, compact = false }: {
     <ReferenceChip
       reference={{ kind: 'PR', number: pr.number, ...(pr.url ? { url: pr.url } : {}) }}
       projectId={pr.projectId}
+      lookupStatus={pr.routineStatus === undefined}
       taskTitle={title}
       {...(status ? { status } : {})}
       compact={compact}

@@ -4,6 +4,8 @@ import { type GoalRunsByProject } from './goal-prs.ts';
 import { goalRoutineInput, goalRoutineTasks } from './goal-routine-checklist.ts';
 import { readProjectAutomationsFromDisk, type ProjectRoutineSource } from './routines.ts';
 
+export type GoalRoutineMatch = { input: ReturnType<typeof goalRoutineInput>; matches: ReturnType<typeof goalRoutineTasks> };
+
 /** Use only the requested goals' conversations and their linked projects' automation history. */
 export function goalRoutineReads(
   manager: Manager,
@@ -19,7 +21,7 @@ export function goalRoutineReads(
   const projectIds = new Set([...inputs.values()].flatMap((input) => [...input.projectIds]));
   return {
     projectIds,
-    match(sources: readonly ProjectRoutineSource[], runs: GoalRunsByProject) {
+    match(sources: readonly ProjectRoutineSource[], runs: GoalRunsByProject): Map<string, GoalRoutineMatch> {
       const automationProjects = new Set([...inputs.values()].flatMap((input) => [...input.sources.keys()]));
       const logs = new Map(sources.filter((source) => automationProjects.has(source.projectId))
         .map((source) => [source.projectId, readProjectAutomationsFromDisk(source.dataDir).logs]));

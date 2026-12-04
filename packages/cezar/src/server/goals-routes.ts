@@ -69,10 +69,11 @@ import type { ManagerEngine, ManagerRefusal } from '../managers/engine.ts';
 import { CHECKLIST_FIXER_REQUIRED } from '../dispatch/engine.ts';
 import { automaticChecklistItemTitle, canFixChecklistItem, detectFixedItems } from '../managers/goal-items.ts';
 import { openGoalDecisions } from '../managers/goal-attention.ts';
-import { goalRoutineReads } from '../managers/goal-routine-reads.ts';
-import { projectGoalRoutineWork } from '../managers/goal-routine-checklist.ts';
+import { goalRoutineReads, type GoalRoutineMatch } from '../managers/goal-routine-reads.ts';
+import { hasExactRoutinePr, projectGoalRoutineWork } from '../managers/goal-routine-checklist.ts';
+import type { GoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
 import { goalChecklistPriorities, reorderableGoalChecklistIds } from '../managers/goal-priorities.ts';
-import { cachedGoalPrContext, loadGoalPrContext, type GoalPrContext } from '../managers/goal-prs.ts';
+import { cachedGoalPrContext, loadGoalPrContext, type GoalPrContext, type GoalRunsByProject } from '../managers/goal-prs.ts';
 import { readGoalItemRemovals } from '../managers/goal-item-removal.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
@@ -128,6 +129,7 @@ export interface GoalsRoutesDeps {
   withdrawMergeProposals?: (managerId: string) => void;
   /** Shared workspace reorganization engine (move goal + undo). */
   reorg?: WorkspaceReorg;
+  routineChecklist?: GoalRoutineReconciler;
   now?: () => Date;
 }
 
@@ -156,6 +158,13 @@ function runsMapOf(sources: readonly ProjectRoutineSource[]): Map<string, Map<st
 
 function projectRootsOf(sources: readonly ProjectRoutineSource[]): ReadonlyMap<string, string> {
   return new Map(sources.map((source) => [source.projectId, join(source.dataDir, '..', '..')]));
+}
+
+function loadChecklistPrContext(goal: Goal, match: GoalRoutineMatch | undefined, roots: ReturnType<typeof projectRootsOf>, runs: GoalRunsByProject) {
+  const key = ({ projectId, runId }: { projectId: string; runId: string }) => `${projectId}/${runId}`;
+  const routine = new Set(match?.matches.filter(hasExactRoutinePr).map(({ ref }) => key(ref)));
+  const manual = new Set(goal.checklist?.mine?.flatMap(({ task }) => task ? [key(task)] : []));
+  return loadGoalPrContext(roots, runs, goalRunRefs(goal).filter((ref) => !routine.has(key(ref)) || manual.has(key(ref))));
 }
 
 /**
@@ -221,6 +230,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     const refusal = deps.goalWriteRefusal(id, c.req.header(MANAGER_TURN_TOKEN_HEADER));
     return refusal ? c.json({ error: refusal.error }, refusal.status) : undefined;
   };
+  const projectRoutine = (goal: Goal, match: GoalRoutineMatch, runs: GoalRunsByProject, context: GoalPrContext) =>
+    deps.routineChecklist?.project(goal, match, runs, context) ?? projectGoalRoutineWork(match.matches, match.input, runs, context);
   // Linked jobs run in their goal's chat, and linked automations post reports there.
   const routineMessages = (id: string) => [
     ...deps.managerStore.messages(id),
@@ -404,7 +415,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const decisions = openGoalDecisions(deps.managerStore.messages(manager.id), 'card');
       const goals = stored.map((goal) => {
         const match = routineMatches.get(goal.id);
-        const routine = match && projectGoalRoutineWork(match.matches, match.input, runsByProject, prContext);
+        const routine = match && projectRoutine(goal, match, runsByProject, prContext);
         return summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine, decisions);
       });
       const body: GoalListResponse = { goals };
@@ -436,7 +447,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const runsByProject = runsMapOf(sources);
       const match = routineReads.match(sources, runsByProject).get(goalId);
       const roots = projectRootsOf(sources);
-      const prContext = await loadGoalPrContext(roots, runsByProject, goalRunRefs(found));
+      const prContext = await loadChecklistPrContext(found, match, roots, runsByProject);
       const goal = await withFixedItems(deps.goalsStore, id, found, roots, runsByProject, iso(), prContext);
       const routines = buildWorkspaceRoutines({
         manager,
@@ -446,7 +457,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         now: deps.now ? deps.now() : new Date(),
         filterGoalId: goalId,
       });
-      const routine = match && projectGoalRoutineWork(match.matches, match.input, runsByProject, prContext);
+      const routine = match && projectRoutine(goal, match, runsByProject, prContext);
       const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine,
         openGoalDecisions(deps.managerStore.messages(id), 'card'));
       deps.goalsStore.observeChecklistTicks(id, goal, summary, runsByProject, iso());
@@ -798,8 +809,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const sources = await deps.projectSources(manager, new Set([...goalProjectIds([current]), ...routineReads.projectIds]));
         const runs = runsMapOf(sources);
         const match = routineReads.match(sources, runs).get(goalId);
-        const prContext = await loadGoalPrContext(projectRootsOf(sources), runs, goalRunRefs(current));
-        const routine = match && projectGoalRoutineWork(match.matches, match.input, runs, prContext);
+        const prContext = await loadChecklistPrContext(current, match, projectRootsOf(sources), runs);
+        const routine = match && projectRoutine(current, match, runs, prContext);
         const currentRefusal = refuseGoalWrite(c, id);
         if (currentRefusal) return currentRefusal;
         const input = c.req.valid('json');
