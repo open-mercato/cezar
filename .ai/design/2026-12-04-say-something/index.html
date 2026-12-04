@@ -278,7 +278,7 @@ button.tr:hover{background:color-mix(in srgb,var(--foreground) 3%,transparent)}
       <ul>
         <li><b>What it is</b> comes from <code>sayKind</code> in <code>new-view/say-route.ts</code>. A question goes to the workspace as an ask. "every / nightly / weekly" makes a routine. A short "fix / bump / rename / update…" is a one-off task. Anything else is a goal.</li>
         <li><b>Where it goes</b> is new, because the phone composer only works inside one workspace. The order is: an <code>@name</code> you typed, then a project name in the text (the workspace that has it connected), then words that match an open goal, then the workspace you are in, then the last one you used. The first three are <i>sure</i>. The last two are a <i>best guess</i> and offer one alternative ("or Storefront").</li>
-        <li><b>One-off tasks</b> go into the workspace's <b>Quick tasks</b> goal, as <code>WorkspaceBrief</code> does today, or into the matched goal. <b>Messages to a goal</b> land in that goal's chat. <b>Questions</b> go to the workspace chat, and the answer appears in the modal.</li>
+        <li><b>One-off tasks</b> go into the workspace's <b>Quick tasks</b> goal (every workspace has one; it is created on first use if missing), as <code>WorkspaceBrief</code> does today, or into the matched goal. <b>Messages to a goal</b> land in that goal's chat. <b>Questions</b> go to the workspace chat, and the answer appears in the modal.</li>
         <li><b>Override:</b> click the destination or type <code>@</code>. Once you choose, typing more does not move it again. "Let cezar choose" resets it.</li>
         <li><b>Sending</b> keeps the phone's 4-second "Sending shortly… Undo" window. While it is open, Esc undoes the send instead of closing the modal.</li>
         <li><b>Files:</b> paperclip, drag and drop, or paste. A long paste (12+ lines or 600+ characters) becomes a <code>pasted.log</code> chip with "Keep as text". This follows the classic composer's attachment chips. The phone composer has no attachments today.</li>
@@ -287,11 +287,11 @@ button.tr:hover{background:color-mix(in srgb,var(--foreground) 3%,transparent)}
       <h3>Open questions</h3>
       <ul>
         <li><b>Name.</b> "Say something" is a placeholder and lives in one constant (<code>LABEL</code> at the top of the script). Other options: "New…", "Tell cezar", "Ask or add".</li>
-        <li><b>Shortcut.</b> <span class="kbd">N</span> (outside text fields) is proposed because ⌘K is taken by Search everything. Should <span class="kbd">C</span> or <span class="kbd">⌘J</span> also open it?</li>
+        <li><b>Shortcut.</b> <span class="kbd">N</span> (outside text fields) is proposed because ⌘K is taken by Search everything. Should <span class="kbd">C</span> or <span class="kbd">⌘J</span> also open it? A single-key shortcut must also be possible to turn off or remap (WCAG 2.1.4 Character Key Shortcuts), because it collides with screen-reader quick navigation and speech input.</li>
         <li><b>Cross-workspace routing</b> needs a server step. Today <code>sendManagerMessage(…, {routeOnly})</code> is scoped to one manager. Options: a workspace-level router call, or the client-side rules above with the manager's routing inside the chosen workspace.</li>
         <li><b>Should the phone go global too?</b> Today <code>showPhoneSay</code> limits it to the workspace home. Making it global would give one mental model on both devices.</li>
         <li><b>Attachments on goal and workspace messages</b> need the brief's send path to accept files. The task path already does through the composer's staging.</li>
-        <li><b>Closed or paused workspaces</b> are left out of guesses but can be picked by hand. Sending to a paused workspace resumes it, as the manager chat does today. Is that right?</li>
+        <li><b>Closed or paused workspaces</b> are left out of guesses but can be picked by hand. Should sending to a paused workspace resume it? Nothing does that today, and this prototype has no paused workspace to show it.</li>
         <li><b>Machinery defaults:</b> runner, model and workflow come from the workspace. Only tasks and new goals use them. Should a changed option stick per workspace?</li>
       </ul>
     </div>
@@ -310,7 +310,7 @@ button.tr:hover{background:color-mix(in srgb,var(--foreground) 3%,transparent)}
 const LABEL = 'Say something'
 const SHORTCUT = 'N'
 
-const STORE = 'cezar-say-proto-v1'
+const STORE = 'cezar-say-proto-v2'
 const mem = {}
 const ls = {
   get(k) { try { return localStorage.getItem(k) } catch { return mem[k] ?? null } },
@@ -344,6 +344,7 @@ function seed() {
         { id: 'search', title: 'Search speed', kind: 'once', stand: 'Profiling', updated: '1d', keywords: ['search', 'slow', 'latency', 'index'], msgs: [], tasks: [] },
       ] },
       { id: 'notes', name: 'Notes', projects: ['notes'], chat: [], goals: [
+        { id: 'qt-notes', title: 'Quick tasks', kind: 'ongoing', quick: true, stand: 'Nothing running', updated: '5d', keywords: [], msgs: [], tasks: [] },
         { id: 'weekly', title: 'Weekly review', kind: 'ongoing', stand: 'Friday routine', updated: '3d', keywords: ['weekly', 'review notes', 'journal'], msgs: [], tasks: [] },
       ] },
     ],
@@ -405,6 +406,12 @@ const live = () => S.workspaces.filter((w) => !w.closed)
 const wsById = (id) => S.workspaces.find((w) => w.id === id)
 const goalIn = (w, id) => w?.goals.find((g) => g.id === id)
 const quickOf = (w) => w.goals.find((g) => g.quick)
+/** Every workspace has one Quick tasks goal (the catch-all); one that lacks it gets it on first use. */
+function ensureQuick(w) {
+  let g = quickOf(w)
+  if (!g) { g = { id: 'qt-' + w.id, title: 'Quick tasks', kind: 'ongoing', quick: true, stand: 'Nothing running', updated: 'now', keywords: [], msgs: [], tasks: [] }; w.goals.unshift(g) }
+  return g
+}
 const words = (s) => s.toLowerCase().replace(/[^a-z0-9\s-]+/g, ' ').split(/\s+/).filter((x) => x.length >= 4)
 
 function matchGoal(text, onlyWs) {
@@ -448,7 +455,7 @@ function route(text) {
   }
   const alt = sure ? null : live().find((x) => x.id !== w.id)
   const base = { ws: w.id, kind, project: project ?? w.projects[0], sure, why, alt: alt?.id }
-  if (kind === 'task') return { ...base, goal: quickOf(w)?.id ?? 'quick', as: 'task' }
+  if (kind === 'task') return { ...base, goal: quickOf(w)?.id ?? 'qt-' + w.id, as: 'task' }
   if (kind === 'routine') return { ...base, goal: null, as: 'routine' }
   if (kind === 'ask') return { ...base, goal: 'chat', as: 'question' }
   return { ...base, goal: 'new', as: 'goal' }
@@ -618,7 +625,7 @@ function pickerItems(r) {
   for (const w of S.workspaces) {
     const entries = [
       { ws: w.id, goal: 'new', as: 'goal', label: 'New goal', k: 'goal' },
-      { ws: w.id, goal: quickOf(w)?.id, as: 'task', label: 'Quick tasks', k: 'one-off task' },
+      { ws: w.id, goal: quickOf(w)?.id ?? 'qt-' + w.id, as: 'task', label: 'Quick tasks', k: 'one-off task' },
       ...w.goals.filter((g) => !g.quick && !g.done).map((g) => ({ ws: w.id, goal: g.id, as: kind === 'task' ? 'task' : kind === 'ask' ? 'question' : 'message', label: g.title, k: kind === 'task' ? 'task' : 'message' })),
       { ws: w.id, goal: 'chat', as: 'question', label: 'Workspace chat', k: 'question' },
     ]
@@ -724,7 +731,7 @@ function deliver(r) {
   let to = { ws: w.id, goal: null }, rcText = '', answer
   const extra = S.opts.runner || S.opts.model ? ` on ${[S.opts.runner, S.opts.model].filter(Boolean).join(' · ')}` : ''
   if (r.as === 'task') {
-    const g = goalIn(w, r.goal) ?? quickOf(w)
+    const g = goalIn(w, r.goal) ?? ensureQuick(w)
     g.tasks.unshift({ title, status: 'running', project: r.project ?? w.projects[0], files, fresh: true })
     g.stand = `Task running: ${title}`; g.updated = 'now'
     to.goal = g.id; rcText = `Started task “${title}”${extra} in ${w.name} › ${g.title}`
@@ -802,7 +809,7 @@ document.addEventListener('click', (ev) => {
     case 'picker': T.picker = !T.picker; T.pq = ''; T.pidx = 0; T.pickerFromAt = false; render(); break
     case 'pick': pick(T.pflat[+el.dataset.i]); break
     case 'unpin': S.override = null; save(); render(); break
-    case 'alt': { const r = route(S.draft); const w = wsById(el.dataset.ws); const goal = r.as === 'task' ? quickOf(w).id : r.as === 'question' ? 'chat' : r.as === 'routine' ? null : 'new'; S.override = { ws: w.id, goal, as: r.as, project: w.projects[0] }; save(); render(); break }
+    case 'alt': { const r = route(S.draft); const w = wsById(el.dataset.ws); const goal = r.as === 'task' ? (quickOf(w)?.id ?? 'qt-' + w.id) : r.as === 'question' ? 'chat' : r.as === 'routine' ? null : 'new'; S.override = { ws: w.id, goal, as: r.as, project: w.projects[0] }; save(); render(); break }
     case 'send': queueSend(); break
     case 'undo': cancelSend(); break
     case 'attach': $('#filePick').click(); break
