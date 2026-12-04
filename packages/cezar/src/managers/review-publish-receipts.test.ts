@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { managerMessageSchema, reviewCardMatchesGoal, type ManagerMessage } from '@open-mercato/cezar-contract';
-import { createReviewPublishReceipts, type ReviewPublishDeps } from './review-publish-receipts.ts';
+import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ReviewPublishDeps } from './review-publish-receipts.ts';
 import { verifyPublishedReview } from '../server/forge/review-publish-result.ts';
 
 const scope = { managerId: 'ws', goalId: 'goal', messageId: 'review' };
@@ -566,5 +566,22 @@ describe('review recovery actions', () => {
       receipt: expect.objectContaining({ publication: 'pr-comment', attemptId: expect.not.stringMatching(first.attemptId!) }) }));
     expect(publish).toHaveBeenCalledTimes(2);
     expect(closeTask).toHaveBeenCalledExactlyOnceWith(taskKey);
+  });
+});
+
+describe('startup review receipt reconcile', () => {
+  it('reads back only unconfirmed writes and unsettled posts, by each card’s latest receipt', () => {
+    const base = { prNumber: 42, prUrl, action: 'approve', commentCount: 1, includesBody: false, startedAt: '2026-12-01T10:00:00Z' } as const;
+    const card = (id: string, receipt: Record<string, unknown>) => ({ ...asked, id, reviewPublishReceipt: { ...base, attemptId: crypto.randomUUID(), ...receipt } }) as ManagerMessage;
+    const messages = [
+      card('unconfirmed', { status: 'posting' }),
+      card('unconfirmed', { status: 'failed', error: 'GitHub has not confirmed review 88.', failure: 'ambiguous', retryable: false, forgeReviewId: 88 }),
+      card('in-flight', { status: 'posting' }),
+      card('retryable', { status: 'failed', error: 'Rate limited', failure: 'transient', retryable: true }),
+      card('posted', { status: 'posting' }),
+      card('posted', { status: 'posted', reviewUrl }),
+      { ...asked, id: 'plain' },
+    ];
+    expect(unconfirmedReviewReceiptIds(messages)).toEqual(['unconfirmed', 'in-flight']);
   });
 });

@@ -156,7 +156,11 @@ export function goalRoutineInput(
 }
 
 type RoutineInput = ReturnType<typeof goalRoutineInput>;
-export type MatchedRoutineRun = { routineId: string; ref: TaskRef; run: RunRecord; requestedAt: string; linkedAt: string; log?: AutomationLogRecord };
+export type MatchedRoutineRun = {
+  routineId: string; ref: TaskRef; run: RunRecord; requestedAt: string; linkedAt: string; log?: AutomationLogRecord;
+  /** A review of someone else's PR linked to a routine goal by hand: the routine's PR item, not a merge (item-57061c). */
+  linked?: true;
+};
 
 export function goalRoutineTasks(
   manager: Manager,
@@ -189,6 +193,14 @@ export function goalRoutineTasks(
     if (!run || !origin) continue;
     const routineId = routineIdOf({ kind: 'automation', projectId: ref.projectId, automationId: origin.automationId });
     add({ ref, requestedAt: run.createdAt, routineId }, run);
+  }
+  const goalRoutine = input.goal.routineRefs[0];
+  for (const ref of goalRoutine ? input.goal.taskRefs : []) {
+    if (matches.has(keyOf(ref)) || ref.job || !scoped(manager, input.goal, ref.projectId)) continue;
+    const run = runs.get(ref.projectId)?.get(ref.runId);
+    if (!run || subjectOf(run, goalTaskPr(run))?.kind !== 'pr' || ownedGoalPrs(run, undefined, runs.get(ref.projectId)).length) continue;
+    add({ ref, requestedAt: run.createdAt, routineId: routineIdOf(goalRoutine!) }, run);
+    matches.get(keyOf(ref))!.linked = true;
   }
   for (const [projectId, automationIds] of input.sources) {
     const projectRuns = runs.get(projectId);
@@ -309,8 +321,11 @@ function receiptFor(message: ManagerMessage, match: MatchedRoutineRun, subject: 
 function verifiedPost(receipt: NonNullable<ReturnType<typeof receiptFor>>, match: MatchedRoutineRun, subject: Subject | undefined) {
   if (receipt.status !== 'posted' || subject?.kind !== 'pr' || !subject.url) return undefined;
   const pin = reviewRunPrPin(match.run);
-  if (!pin || pin.number !== subject.number || !('report' in receipt) || receipt.report !== keyOf(match.ref) ||
-    !('headSha' in receipt) || typeof receipt.headSha !== 'string' || receipt.headSha.toLowerCase() !== pin.headSha.toLowerCase()) return undefined;
+  const head = 'headSha' in receipt && typeof receipt.headSha === 'string' ? receipt.headSha.toLowerCase() : undefined;
+  if ('report' in receipt && receipt.report !== undefined) {
+    if (!pin || pin.number !== subject.number || receipt.report !== keyOf(match.ref) || head !== pin.headSha.toLowerCase()) return undefined;
+  // A goal-chat card names only its PR: that PR's posted review closes the item, unless it reviewed another commit (item-57061c).
+  } else if (pin && (pin.number !== subject.number || (head !== undefined && head !== pin.headSha.toLowerCase()))) return undefined;
   if (githubReviewPrRef(receipt.prUrl)?.url.toLowerCase() !== subject.url.toLowerCase()) return undefined;
   const result = httpUrl(receipt.reviewUrl);
   const fragment = receipt.publication === 'pr-comment' ? /^#issuecomment-[1-9]\d*$/ : /^#pullrequestreview-[1-9]\d*$/;
@@ -403,7 +418,7 @@ export function projectGoalRoutineWork(
         subject: { kind: 'pr', number: pullRequest.number, ...(pullRequest.url ? { url: pullRequest.url } : {}) } as const,
         pullRequest, review: false,
       })),
-      ...(hasReviewEvidence ? [{ subject: previousSubject, pullRequest: pr, review: true }] : []),
+      ...(hasReviewEvidence || (match.linked && previousSubject?.kind === 'pr') ? [{ subject: previousSubject!, pullRequest: pr, review: true }] : []),
     ].map(({ subject: initialSubject, pullRequest, review }) => {
       let subject = initialSubject;
       const pin = review ? reviewRunPrPin(run) : undefined;
@@ -484,7 +499,8 @@ export function projectGoalRoutineWork(
       : semiAuto ? undefined : verifiedReviewResult(match, subject);
     const outcome: VerifiedOutcome | undefined = ended && exact
       ? { resultUrl: receiptOutcome?.resultUrl ?? superseded?.url ?? exact.url, ...(evidence.endedAt && Number.isFinite(Date.parse(evidence.endedAt)) ? { doneAt: evidence.endedAt } : {}) }
-      : evidence ? undefined : receiptOutcome;
+      // An open PR still closes a review item once its review is posted (item-57061c).
+      : evidence && !review ? undefined : receiptOutcome;
 
     const chatDecision = goalAsks.filter(openAsk).at(-1) ?? approvals.filter((message) =>
       message.kind === 'action' && after(message.at, requestedAt) &&
@@ -496,7 +512,7 @@ export function projectGoalRoutineWork(
     const decision: Decision | undefined = chatDecision ? { kind: 'goal-message', messageId: chatDecision.id }
       : taskAsk ? { kind: 'task-question', requestId: taskAsk.requestId } : undefined;
     const unverifiedDraft = review && Boolean(latest && latest.status !== 'discarded') && !receiptOutcome;
-    if (!owned && !outcome && !decision && !unverifiedDraft && !receiptOutcome) continue;
+    if (!owned && !match.linked && !outcome && !decision && !unverifiedDraft && !receiptOutcome) continue;
     const state = outcome ? 'done' : decision ? 'awaiting-you'
       : latest?.status === 'posting' ? 'working'
         : latest?.status === 'failed' ? 'failed'

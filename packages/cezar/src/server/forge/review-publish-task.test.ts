@@ -161,6 +161,38 @@ describe('user-approved review posting action', () => {
     expect(counts.get(`${endpoint}/reviews`)).toBe(3);
   });
 
+  it('confirms inline comments GitHub lists per review without line or side by reading each one', async () => {
+    const { task, authorized, request } = fixture();
+    const posting = createReviewPublishTask(request);
+    const items = [1, 2].map((index) => ({ id: `note-${index}`, file: 'sample.ts', line: index * 10, side: 'RIGHT' as const, body: `Synthetic note ${index}` }));
+    const preview = { ...approval.preview, items };
+    const chosen: ApprovedReview = {
+      preview,
+      answer: `Publish: Post selected\n${formatPreviewKept(preview, items.map(({ id }) => id), 'approve', 'skip')}`,
+      receipt: { ...approval.receipt, action: 'approve', projectId: 'review-project', commentCount: items.length, report: undefined },
+    };
+    const review = `${endpoint}/reviews/88`;
+    request.mockImplementation(async (_host, method, path) => {
+      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
+      if (method === 'POST' && path === `${endpoint}/reviews`) return JSON.stringify({ id: 88 });
+      if (method === 'GET' && path === review) return JSON.stringify({ id: 88, commit_id: head, state: 'APPROVED', submitted_at: startedAt, html_url: reviewUrl });
+      // As GitHub answers it: the per-review list carries no line, original_line or side.
+      if (method === 'GET' && path === `${review}/comments?per_page=100`) {
+        return JSON.stringify(items.map((item, index) => ({ id: 500 + index, path: item.file, line: null, original_line: null, side: null, body: item.body })));
+      }
+      const single = /^repos\/fixture-owner\/review-fixture\/pulls\/comments\/(50[01])$/.exec(path)
+      if (method === 'GET' && single) {
+        const item = items[Number(single[1]) - 500]!;
+        return JSON.stringify({ id: Number(single[1]), pull_request_review_id: 88, path: item.file, line: item.line, original_line: item.line, side: item.side, body: item.body });
+      }
+      throw new Error('Unexpected forge request');
+    });
+    const project = { root: task.root, dataDir: task.dataDir, projectId: 'review-project' };
+    await expect(posting.run(project, chosen, authorized)).resolves.toEqual({ reviewUrl, submittedAt: startedAt });
+    const failed = { ...chosen.receipt, status: 'failed' as const, error: 'GitHub has not confirmed review 88.', failure: 'ambiguous' as const, retryable: false, forgeReviewId: 88 };
+    await expect(createReviewPublishTask(request).reconcile(project, failed)).resolves.toEqual({ reviewUrl, submittedAt: startedAt });
+  });
+
   it('preserves older claims even when the new card has no reviewer task', async () => {
     const { task, authorized, posting, posts } = fixture();
     await expect(posting.run(task, approval, authorized)).resolves.toMatchObject({ reviewUrl });

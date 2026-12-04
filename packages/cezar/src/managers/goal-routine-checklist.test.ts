@@ -129,7 +129,8 @@ describe('goal routine checklist', () => {
     const stillOpen = project([item], current, [receiptMessage({ ...posted, submittedAt })], undefined, {
       observe: () => ({ status: 'ready', approved: true, kind: 'pr', url: prUrl, checkedAt: Date.parse(submittedAt) }),
     }).routine.items[0];
-    expect(stillOpen).toMatchObject({ state: 'open', prOutcome: 'approved' });
+    // A posted review closes a review item while its PR stays open (item-57061c).
+    expect(stillOpen).toMatchObject({ state: 'done', prOutcome: 'approved', resultUrl: reviewUrl });
     const commentUrl = `${prUrl}#issuecomment-18`;
     const comment = { ...posted, publication: 'pr-comment' as const, reviewUrl: commentUrl };
     expect(project([item], current, [receiptMessage(comment)]).routine.items[0]?.state).toBe('unconfirmed');
@@ -140,6 +141,30 @@ describe('goal routine checklist', () => {
     expect(project([item], again, [receiptMessage(posted)]).routine.items).toEqual([]);
     const receiptSeenAfterDiscard = run('review', { prEnded: { number: 42, state: 'merged', at: rerun } });
     expect(project([receiptSeenAfterDiscard], current, [receiptMessage({ status: 'discarded', prNumber: 42 })]).routine.items).toEqual([]);
+  });
+
+  it('makes a review linked to a routine goal by hand that routine’s PR item, closed by its posted chat card', () => {
+    const hand = { ...task('hand-review'), linkedAt: rerun };
+    const current = { ...goal, taskRefs: [hand] };
+    const review = run('hand-review', { createdAt: rerun, subject: undefined, graphState: { loops: {}, taken: [], outputs: { checkout: { number: 42, head: headSha } } } } as Partial<RunRecord>);
+    const open = project([review], current);
+    expect(open.routine.items).toMatchObject([{ id: expect.stringMatching(/^routine:pr:/), title: 'Review PR 42', state: 'open', task: task('hand-review') }]);
+    expect(resolveGoalTasks(current, open.runs, undefined, open.routine.tasks)[0]).toMatchObject({ viaRoutine: true });
+    // The goal chat's card names only the PR: no task report, no task question.
+    const card = {
+      id: 'chat-card', seq: 4, at: '2026-12-01T10:06:00.000Z', kind: 'assistant', streaming: false, turn: 'chat', text: '', commands: [],
+      ask: { about: [{ pr: 42 }], preview: { kind: 'review', prUrl }, questions: ask.questions }, askAnswer: 'Post selected',
+      reviewPublishReceipt: {
+        status: 'posted', action: 'approve', prNumber: 42, prUrl, reviewUrl, headSha, projectId, commentCount: 1, includesBody: false,
+        attemptId: '2b0d7c2e-9f8a-4c5e-8d1b-3a4f5e6d7c8b', startedAt: '2026-12-01T10:07:00.000Z', submittedAt: '2026-12-01T10:07:05Z',
+      },
+    } satisfies ManagerMessage;
+    expect(project([review], current, [card]).routine.items).toMatchObject([{ state: 'done', resultUrl: reviewUrl, doneAt: '2026-12-01T10:07:05Z' }]);
+    const otherHead = { ...card, reviewPublishReceipt: { ...card.reviewPublishReceipt, headSha: 'c'.repeat(40) } };
+    expect(project([review], current, [otherHead]).routine.items[0]?.state).not.toBe('done');
+    // A task that opened its own PR stays a merge item, outside the routine.
+    const work = run('hand-review', { createdAt: rerun, workflow: 'quick-task', subject: undefined, referencedPullRequestUrl: undefined, pullRequestUrl: prUrl, title: 'Fix sign-in' });
+    expect(project([work], current).routine.tasks).toEqual([]);
   });
 
   it('ticks exact forge endings even after a re-review and leaves number-only task stamps unconfirmed', () => {

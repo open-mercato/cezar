@@ -92,7 +92,7 @@ import { GoalsStore } from '../managers/goals-store.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
 import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewApprovalError, REVIEW_COCKPIT_ERROR } from './review-approval.ts';
-import { createReviewPublishReceipts, type ApprovedReview, type ReviewReceiptScope } from '../managers/review-publish-receipts.ts';
+import { createReviewPublishReceipts, unconfirmedReviewReceiptIds, type ApprovedReview, type ReviewReceiptScope } from '../managers/review-publish-receipts.ts';
 import {
   createReviewPublishTask, hasReviewPublishRemote, matchingReviewers, matchesReviewPublishState,
   resolveReviewPublishTarget, reviewRemoteTargets, type PrepareReviewWrite,
@@ -10844,7 +10844,21 @@ export function createAppParts(deps: ServerDeps) {
     emit: (managerId) => workspaceEvents.emit('goal-change', { managerId }),
     enabled: () => capabilities().managers === true,
   });
-  deps.onRoutineChecklistReady?.(() => routineChecklist.schedule());
+  // Once at boot: a review GitHub accepted while the cockpit lost the answer settles without a chat read (item-57061c).
+  const reconcileReviewReceipts = async () => {
+    for (const manager of managerStore.list()) {
+      const scopes: ReviewReceiptScope[] = [
+        ...unconfirmedReviewReceiptIds(managerStore.messages(manager.id)).map((messageId) => ({ managerId: manager.id, messageId })),
+        ...goalsStore.list(manager.id).flatMap((goal) => unconfirmedReviewReceiptIds(goalsStore.allMessages(manager.id, goal.id))
+          .map((messageId) => ({ managerId: manager.id, goalId: goal.id, messageId }))),
+      ];
+      for (const scope of scopes) await reviewReceipts.refresh(scope).catch(() => undefined);
+    }
+  };
+  deps.onRoutineChecklistReady?.(() => {
+    routineChecklist.schedule();
+    void reconcileReviewReceipts().catch(() => undefined);
+  });
   deps.onDispose?.(() => routineChecklist.dispose());
   deps.onDispose?.(workspaceEvents.on((event, data) => {
     if (event === 'project-added' || event === 'project-removed') routineChecklist.schedule();

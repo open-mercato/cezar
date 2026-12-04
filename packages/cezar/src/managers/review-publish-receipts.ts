@@ -623,6 +623,16 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
   };
 }
 
+/** Cards whose publish result a startup pass should read back: an unconfirmed write or an unsettled post (item-57061c). */
+export function unconfirmedReviewReceiptIds(messages: readonly ManagerMessage[]): string[] {
+  const latest = new Map<string, ReviewPublishReceipt>();
+  for (const message of messages) {
+    if (message.kind === 'assistant' && message.reviewPublishReceipt) latest.set(message.id, message.reviewPublishReceipt);
+  }
+  return [...latest].flatMap(([id, receipt]) =>
+    receipt.status === 'posting' || (receipt.status === 'failed' && !receipt.retryable) ? [id] : []);
+}
+
 function attemptBase(attempt: Exclude<Attempt, { status: 'posted' }>) {
   if (attempt.status === 'posting') return attempt;
   const { error: _error, retryable: _retryable, forgeReviewId: _review, forgeCommentId: _comment, failure: _failure,

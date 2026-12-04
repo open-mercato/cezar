@@ -1,4 +1,4 @@
-import { useContext, useId, type ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { TaskStateDot } from '@/components/task-state-dot'
@@ -9,7 +9,6 @@ import { goalChecklistDueState, type GoalChecklistDueState, type GoalRoutineItem
 
 import { GoalChecklistRemovalControl } from './goal-checklist-removal'
 import { ChecklistGripIcon, localDay } from './goal-checklist-order'
-import { GoalTaskListOriginContext } from './goal-panel'
 import type { WhatsLeftItem } from './goal-whats-left'
 
 const routineStateText: Record<GoalRoutineItem['state'], string> = {
@@ -89,7 +88,6 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   onToggleReordering?: (() => void) | undefined
   highlighted?: boolean
 }) {
-  const taskOrigin = useContext(GoalTaskListOriginContext)
   const detailId = useId()
   const statusId = useId()
   const status = checklistStatus(item)
@@ -163,7 +161,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             {awaitingDuringWork ? <span className="font-medium text-pending-strong">Awaiting you</span> : null}
             {due ? <ChecklistDueChip due={due} /> : null}
             {routineLabel && (!awaitingDuringWork || routineLabel !== status.label) ? <span>{routineLabel}</span> : null}
-            {item.decisionHref ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}
+            {item.decisionHref && !expanded ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}
             {sourceHref ? (
               <Link to={sourceHref} data-slot="goal-checklist-source" title={item.routine?.source ?? 'The report that listed it'} className="underline underline-offset-2 hover:text-foreground">Source</Link>
             ) : null}
@@ -173,18 +171,8 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
       </div>
       {expanded ? (
         <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-(--checklist-title-indent) flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
+          {/* The detail carries the item's one action (item-57061c); no second Open or result link here. */}
           {detail}
-          {item.routine?.resultUrl ? (
-            <a href={item.routine.resultUrl} target="_blank" rel="noreferrer" className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">View result</a>
-          ) : null}
-          {item.routine?.subject?.kind === 'issue' && item.routine.subject.url ? (
-            <a href={item.routine.subject.url} target="_blank" rel="noreferrer" className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">{item.routine.subject.label}</a>
-          ) : null}
-          {item.href ? (
-            <Link to={item.href} state={taskOrigin && item.href.startsWith(`${taskOrigin.fromGoalList.goal}/tasks/`) ? taskOrigin : undefined} className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">
-              Open
-            </Link>
-          ) : null}
           {onStartGap && !item.done ? (
             <Button type="button" variant="outline" size="sm" disabled={startingGap} data-slot={`whats-left-start-${item.gapId}`} onClick={onStartGap} className="h-6 self-start px-2 text-label">
               {startingGap ? 'Starting…' : 'Start task'}

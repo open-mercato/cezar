@@ -98,8 +98,22 @@ describe('selectGoalDecisions', () => {
     const later = ask(2, undefined)
     expect(selectGoalDecisions(tasks, [question, later], [], 'card').map((m) => m.id)).toEqual(['m1', 'm2'])
     const posted = { ...question, reviewPublishReceipt: { ...posting, status: 'posted' as const, reviewUrl: 'https://github.com/acme/widget/pull/12#pullrequestreview-1' } }
-    expect(selectGoalDecisions(tasks, [posted, later], [], 'card').map((m) => m.id)).toEqual(['m1', 'm2'])
-    expect(selectGoalDecisions(tasks, [{ ...posted, reviewPublishAdvanced: true }, later], [], 'card').map((m) => m.id)).toEqual(['m2'])
+    const watched = new Set(['m1'])
+    expect(selectGoalDecisions(tasks, [posted, later], [], 'card', undefined, watched).map((m) => m.id)).toEqual(['m1', 'm2'])
+    expect(selectGoalDecisions(tasks, [{ ...posted, reviewPublishAdvanced: true }, later], [], 'card', undefined, watched).map((m) => m.id)).toEqual(['m2'])
+  })
+
+  it('never re-queues a review card answered before the page opened, but keeps a failed one (item-57061c)', () => {
+    const base = {
+      action: 'approve' as const, attemptId: '4c51df71-3ec9-4bb3-8151-de693518763e', startedAt: '2026-11-30T10:01:00Z',
+      prNumber: 12, commentCount: 1, includesBody: false,
+    }
+    const card = (n: number, receipt: object) => ask(n, [{ pr: 12 }], { askAnswer: 'Post selected', reviewPublishReceipt: receipt as never })
+    const posted = card(1, { ...base, status: 'posted', reviewUrl: 'https://github.com/acme/widget/pull/12#pullrequestreview-1' })
+    const discarded = card(2, { status: 'discarded', prNumber: 12 })
+    const failed = card(3, { ...base, status: 'failed', error: 'GitHub has not confirmed review 1.', failure: 'ambiguous', retryable: false })
+    const open = ask(4, undefined)
+    expect(selectGoalDecisions(tasks, [posted, discarded, failed, open], [], 'card').map((m) => m.id)).toEqual(['m3', 'm4'])
   })
 
   it('drops answered, closed and settled items', () => {

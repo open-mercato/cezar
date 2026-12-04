@@ -82,7 +82,8 @@ describe('ChecklistSidebarItem', () => {
     expect(title.firstElementChild?.classList.contains('truncate')).toBe(false)
     expect(document.getElementById(title.getAttribute('aria-controls')!)?.textContent).toContain(props.detail)
     expect(screen.getByText(props.detail)).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe(item.href)
+    // The detail carries the item's one action (item-57061c): the row adds no Open link of its own.
+    expect(screen.queryByRole('link', { name: 'Open' })).toBeNull()
   })
 
   it('places the reorder handle before the read-only status and its associated title', () => {
