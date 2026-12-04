@@ -83,6 +83,7 @@ import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
   buildWorkspaceRoutines,
   goalRunRefs,
+  checklistRowTasks,
   resolveGoalTasks,
   summarizeGoal,
   withLandedChecklist,
@@ -417,14 +418,19 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       );
       const routineMatches = routineReads.match(sources, runsByProject);
       const decisions = openGoalDecisions(deps.managerStore.messages(manager.id), 'card');
+      const checklistTasks: NonNullable<GoalListResponse['checklistTasks']> = {};
       const goals = stored.map((goal) => {
         const match = routineMatches.get(goal.id);
         const routine = match && projectRoutine(goal, match, runsByProject, prContext);
         const current = routine && routineReads.ready(goal.id, runsByProject)
           ? deps.goalsStore.migrateRoutineChecklist(goal, routine.legacy ?? [], at) : goal;
-        return summarizeGoal(manager, current, deps.goalsStore, runsByProject, prContext, routine, decisions);
+        const summary = summarizeGoal(manager, current, deps.goalsStore, runsByProject, prContext, routine, decisions);
+        // The phone To-dos derive PR and live-task rows from these, as the goal page does from its detail.
+        const rowTasks = summary.status === 'done' ? [] : checklistRowTasks(summary, resolveGoalTasks(summary, runsByProject, prContext, routine?.tasks));
+        if (rowTasks.length) checklistTasks[summary.id] = rowTasks;
+        return summary;
       });
-      const body: GoalListResponse = { goals };
+      const body: GoalListResponse = { goals, ...(Object.keys(checklistTasks).length ? { checklistTasks } : {}) };
       return c.json(body);
     })
     .post(

@@ -9698,6 +9698,13 @@ export function createAppParts(deps: ServerDeps) {
     return numbers;
   };
 
+  /** The running step of a slim row (phone Tasks tab, spec 2026-12-04-phone-bottom-nav). */
+  const currentStepOf = (run: RunRecord): Pick<RunIndexEntry, 'currentStep'> => {
+    const index = run.status === 'running' ? run.steps.findIndex((step) => step.status === 'running') : -1;
+    const step = run.steps[index];
+    return step ? { currentStep: { name: step.name, kind: step.kind, index: index + 1, total: run.steps.length } } : {};
+  };
+
   const runIndexEntry = (projectId: string, run: RunRecord): RunIndexEntry => {
     const usage = currentUsage(run.id);
     const automationId = run.deferredBinding ? undefined :
@@ -9766,6 +9773,7 @@ export function createAppParts(deps: ServerDeps) {
     // The live sample, on the same terms as `GET /runs`: process-wide sampler, so a
     // workspace-level answer can carry it for every project's runs at once.
     ...(usage ? { usage } : {}),
+    ...currentStepOf(run),
     };
   };
 
@@ -9838,6 +9846,7 @@ export function createAppParts(deps: ServerDeps) {
         perProjectLimit: RUNS_INDEX_PER_PROJECT,
         truncated,
         referenceStatuses,
+        ...(deps.semaphore ? { slots: { busy: deps.semaphore.busy(), total: deps.semaphore.maxParallel() } } : {}),
       };
       return c.json(body);
     });

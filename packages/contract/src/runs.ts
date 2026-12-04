@@ -769,6 +769,15 @@ export const runIndexEntrySchema = z.object({
    * event stream per project (it could not — the run stream is project-scoped).
    */
   usage: processUsageSchema.optional(),
+  /** The step a running task is on, so a slim row can say "Running checks" (phone Tasks tab,
+   *  spec 2026-12-04-phone-bottom-nav). Absent when no step runs and on older servers. */
+  currentStep: z.object({
+    name: z.string(),
+    kind: z.enum(['agent', 'check']),
+    /** 1-based position in the workflow, out of `total`. */
+    index: z.number().int().positive(),
+    total: z.number().int().positive(),
+  }).optional(),
 });
 export type RunIndexEntry = z.infer<typeof runIndexEntrySchema>;
 
@@ -838,6 +847,9 @@ export const runsIndexResponseSchema = z.object({
   perProjectLimit: z.number(),
   /** Ids of the projects that had more runs than the cap allowed. */
   truncated: z.array(z.string()),
+  /** Workspace-wide task slots: held now and the `maxParallel` cap, so a queued row can say
+   *  "(4 of 4 busy)". Absent when the server has no shared semaphore. */
+  slots: z.object({ busy: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).optional(),
 });
 export type RunsIndexResponse = z.infer<typeof runsIndexResponseSchema>;
 

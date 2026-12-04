@@ -791,6 +791,25 @@ export function resolveGoalTasks(
   return entries.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
 }
 
+const CHECKLIST_LIVE_STATES = new Set<GoalTaskEntry['taskState']>(['failed', 'waiting_on_you', 'queued', 'in_progress']);
+
+/**
+ * The goal's tasks its checklist can derive a row from (web `deriveWhatsLeftItems`): PRs, live or
+ * failed non-PR tasks, ticked ones and gap links. A superset, so the list stays slim without
+ * second-guessing the client's rule.
+ */
+export function checklistRowTasks(goal: Pick<Goal, 'checklist'>, tasks: readonly GoalTaskEntry[]): GoalTaskEntry[] {
+  const ticked = goal.checklist?.ticked ?? {};
+  const gaps = new Set((goal.checklist?.gaps ?? []).flatMap((gap) => gap.taskRef ? [`${gap.taskRef.projectId}/${gap.taskRef.runId}`] : []));
+  return tasks.filter((task) => {
+    const key = `${task.projectId}/${task.runId}`;
+    if (gaps.has(key)) return true;
+    if (task.viaRoutine) return false;
+    if (task.prNumber !== undefined) return !task.viaItem;
+    return CHECKLIST_LIVE_STATES.has(task.taskState) || ticked[`task:${key}`] !== undefined;
+  });
+}
+
 /**
  * When a task's work landed, or undefined. A child without its own PR needs explicit landing
  * evidence (`fixedIn` on the item or an in-place landing on the run).
