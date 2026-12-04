@@ -9,7 +9,7 @@ import { fetchGithubRefStatus, githubReadsMocked, readExactPrStatus } from './fo
 type Pr = NonNullable<ReturnType<typeof githubReviewPrRef>>;
 type Project = { id: string; root: string; runs: () => readonly RunRecord[] };
 type Scope = { managerId: string; goalId?: string };
-type TaskProject = { id: string; root: string; dataDir: string; store: RunStore };
+type TaskProject = { id: string; root: string; dataDir: string };
 type Card = Pick<AskMessage['ask'], 'about' | 'preview'>;
 const prKey = (pr: Pr | undefined) => pr?.url.toLowerCase();
 
@@ -66,22 +66,41 @@ export function createReviewQuestionLifecycle(deps: {
   closeMessage: (scope: Scope, id: string, closed: QuestionClosed) => ManagerMessage | undefined;
   taskReceiptPending: (projectId: string, key: string) => boolean;
 }) {
-  async function task(project: TaskProject, run: RunRecord): Promise<void> {
+  const taskReceiptPending = (project: TaskProject, run: RunRecord, ask: TaskAskRecord) =>
+    deps.taskReceiptPending(project.id, questionKey({ kind: 'task', projectId: project.id, runId: run.id, requestId: ask.requestId }));
+
+  async function taskClosure(project: TaskProject, run: RunRecord, ask: TaskAskRecord) {
+    const preview = ask.preview ?? await readTaskDrafts(project.id, project.dataDir, run, ask);
+    if (!preview || !isReviewPreview(preview)) return undefined;
+    const pr = taskPr(run, preview, project.id);
+    if (!pr || !declaredPrMatches(ask, pr) || !await matchesRemote(project.root, pr)) return undefined;
+    const closed = await confirmedEnd(project.root, pr, ask.askedAt);
+    if (!closed) return undefined;
+    return { closed, preview, pr };
+  }
+
+  async function task(project: TaskProject & { store: RunStore }, run: RunRecord): Promise<void> {
     if (githubReadsMocked() || run.archived) return;
     await Promise.allSettled((run.asks ?? []).filter((ask) => !ask.closed && isReviewQuestion(ask)).map(async (ask) => {
-      const identity = run.createdAt;
-      const preview = ask.preview ?? await readTaskDrafts(project.id, project.dataDir, run, ask);
-      if (!preview || !isReviewPreview(preview)) return;
-      const pr = taskPr(run, preview, project.id);
-      if (!pr || !declaredPrMatches(ask, pr) || !await matchesRemote(project.root, pr)) return;
-      const closed = await confirmedEnd(project.root, pr, ask.askedAt);
+      const ended = await taskClosure(project, run, ask);
+      if (!ended) return;
       const latest = project.store.getRun(run.id);
-      const key = questionKey({ kind: 'task', projectId: project.id, runId: run.id, requestId: ask.requestId });
-      if (!closed || !latest || latest.archived || latest.createdAt !== identity
-          || prKey(taskPr(latest, preview, project.id)) !== prKey(pr)
-          || deps.taskReceiptPending(project.id, key)) return;
-      project.store.closeTaskAsks(run.id, (candidate: TaskAskRecord) => candidate === ask, closed);
+      if (!latest || latest.archived || latest.createdAt !== run.createdAt
+          || prKey(taskPr(latest, ended.preview, project.id)) !== prKey(ended.pr)
+          || taskReceiptPending(project, run, ask)) return;
+      project.store.closeTaskAsks(run.id, (candidate: TaskAskRecord) => candidate === ask, ended.closed);
     }));
+  }
+
+  /** Show the withdrawal on a read-only index snapshot. The live task read persists it. */
+  async function coldTask(project: TaskProject, run: RunRecord): Promise<RunRecord> {
+    if (githubReadsMocked() || run.archived || !run.asks?.some((ask) => !ask.closed && isReviewQuestion(ask))) return run;
+    const asks = await Promise.all(run.asks.map(async (ask) => {
+      if (ask.closed || !isReviewQuestion(ask)) return ask;
+      const ended = await taskClosure(project, run, ask).catch(() => undefined);
+      return ended && !taskReceiptPending(project, run, ask) ? { ...ask, stale: undefined, closed: ended.closed } : ask;
+    }));
+    return { ...run, asks };
   }
 
   async function target(projects: readonly Project[], message: AskMessage, decorated: AskMessage) {
@@ -138,5 +157,5 @@ export function createReviewQuestionLifecycle(deps: {
     return closedMessages;
   }
 
-  return { task, messages };
+  return { task, coldTask, messages };
 }

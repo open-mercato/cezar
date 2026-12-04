@@ -3,10 +3,14 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { githubReviewPrRef, type ManagerMessage, type TaskAskRecord } from '@open-mercato/cezar-contract';
+import {
+  githubReviewPrRef, githubReviewThreadsSchema, managerMessagesResponseSchema, questionsResponseSchema,
+  runRecordSchema, type ManagerMessage, type TaskAskRecord,
+} from '@open-mercato/cezar-contract';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { RunStore } from '../runs/store.ts';
+import { registerProject } from '../workspace/projects.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { fetchGithubRefStatus } from './forge/github.ts';
 import { reportPrClosed } from './forge/pr-closed.ts';
@@ -99,10 +103,10 @@ process.stdout.write(JSON.stringify({ data: { repository: {
       ask: { about: [{ pr: 42 }], questions, preview }, ...overrides };
   }
 
-  async function get(path: string) {
+  async function get<T>(path: string, schema: { parse(value: unknown): T }): Promise<T> {
     const response = await apiRequest(app, `/api/v1${path}`);
     expect(response.status).toBe(200);
-    return response.json();
+    return schema.parse(await response.json());
   }
 
   function assertReadOnly() {
@@ -127,24 +131,24 @@ process.stdout.write(JSON.stringify({ data: { repository: {
     managerStore.persistMessage('manager', message('review'));
     goalsStore.persistMessage('manager', goal.id, message('review'));
     answer('OPEN');
-    expect((await get(runPath)).asks[0].closed).toBeUndefined();
-    expect(await get(`${runPath}/review-threads`)).toEqual({ available: false, reason: 'gh: Resource not accessible by integration' });
-    expect((await get(workspace)).messages[0].askClosed).toBeUndefined();
-    expect((await get(goalPath)).messages[0].askClosed).toBeUndefined();
+    expect((await get(runPath, runRecordSchema)).asks?.[0]).not.toHaveProperty('closed');
+    expect(await get(`${runPath}/review-threads`, githubReviewThreadsSchema)).toEqual({ available: false, reason: 'gh: Resource not accessible by integration' });
+    expect((await get(workspace, managerMessagesResponseSchema)).messages[0]).not.toHaveProperty('askClosed');
+    expect((await get(goalPath, managerMessagesResponseSchema)).messages[0]).not.toHaveProperty('askClosed');
 
     answer('MERGED');
     const now = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
-    expect((await get(runPath)).asks[0]).toMatchObject({ closed, preview });
-    expect((await get(workspace)).messages[0]).toMatchObject({ askClosed: closed, ask: { preview } });
-    expect((await get(goalPath)).messages[0]).toMatchObject({ askClosed: closed, ask: { preview } });
-    const again = (await get(runPath)).asks[0].closed;
+    expect((await get(runPath, runRecordSchema)).asks?.[0]).toMatchObject({ closed, preview });
+    expect((await get(workspace, managerMessagesResponseSchema)).messages[0]).toMatchObject({ askClosed: closed, ask: { preview } });
+    expect((await get(goalPath, managerMessagesResponseSchema)).messages[0]).toMatchObject({ askClosed: closed, ask: { preview } });
+    const again = (await get(runPath, runRecordSchema)).asks?.[0]?.closed;
     expect(again).toEqual(store.getRun(id)?.asks?.[0]?.closed);
     store.flush();
     expect(JSON.parse(readFileSync(join(root, '.ai/cezar/runs.json'), 'utf8'))[0].asks[0].preview.body).toBe(preview.body);
     const events = readFileSync(join(root, '.ai/cezar/runs', `${id}.ndjson`), 'utf8');
     expect(events.match(/"type":"ask.closed"/g)).toHaveLength(1);
-    expect((await get('/workspace/questions')).open).toEqual([]);
+    expect((await get('/workspace/questions', questionsResponseSchema)).open).toEqual([]);
     assertReadOnly();
   });
 
@@ -161,11 +165,11 @@ process.stdout.write(JSON.stringify({ data: { repository: {
     answer('CLOSED');
     // The historical number-only signal cannot distinguish origin and fork, or detect receipts.
     reportPrClosed(root, 42, 'closed');
-    const inbox = await get('/workspace/questions');
+    const inbox = await get('/workspace/questions', questionsResponseSchema);
     expect(inbox.closed).toEqual(expect.arrayContaining([expect.objectContaining({
       key: `r:project:${id}:draft`, closed: { reason: 'pr-ended', at: expect.any(String), detail: 'PR #42 closed' },
     })]));
-    expect(inbox.open.map((item: { key: string }) => item.key).sort()).toEqual([`r:project:${fork}:draft`, `r:project:${posting}:draft`].sort());
+    expect(inbox.open.map((item) => item.key).sort()).toEqual([`r:project:${fork}:draft`, `r:project:${posting}:draft`].sort());
     expect(managerStore.message('manager', 'posting')).toMatchObject({ reviewPublishReceipt: { status: 'posting' } });
     assertReadOnly();
   });
@@ -178,7 +182,33 @@ process.stdout.write(JSON.stringify({ data: { repository: {
     vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
     answer(state);
     const id = task();
-    expect((await get(`/p/project/runs/${id}`)).asks[0]).not.toHaveProperty('closed');
+    const ask = (await get(`/p/project/runs/${id}`, runRecordSchema)).asks?.[0];
+    expect(ask).toMatchObject({ requestId: 'draft' });
+    expect(ask).not.toHaveProperty('closed');
+    assertReadOnly();
+  });
+
+  it('withdraws a cold project proposal in the inbox without changing its run files', async () => {
+    const coldRoot = join(root, 'secondary');
+    mkdirSync(coldRoot);
+    execFileSync('git', ['init', '-q'], { cwd: coldRoot });
+    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/widget.git'], { cwd: coldRoot });
+    const project = await registerProject(coldRoot);
+    const dataDir = join(coldRoot, '.ai/cezar');
+    const coldStore = RunStore.open(dataDir);
+    const run = coldStore.createRun({ title: 'Review PR', task: 'Review PR', workflow: 'review-pr', steps: [] });
+    coldStore.updateRun(run.id, { status: 'waiting', referencedPullRequestUrl: pr });
+    coldStore.recordTaskAsk(run.id, { requestId: 'draft', askedAt: at, questions, preview });
+    coldStore.flush();
+    const runIndex = join(dataDir, 'runs.json');
+    const indexBefore = readFileSync(runIndex, 'utf8');
+    const key = `r:${project.id}:${run.id}:draft`;
+
+    answer('MERGED');
+    const inbox = await get('/workspace/questions', questionsResponseSchema);
+    expect(inbox.open).not.toContainEqual(expect.objectContaining({ key }));
+    expect(inbox.closed).toContainEqual(expect.objectContaining({ key, closed: { ...closed, at: expect.any(String) } }));
+    expect(readFileSync(runIndex, 'utf8')).toBe(indexBefore);
     assertReadOnly();
   });
 });

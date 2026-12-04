@@ -10101,6 +10101,7 @@ export function createAppParts(deps: ServerDeps) {
       projectId === 'default' || projectId === (await resolveBootProject()) ? bootContext : contexts.context(projectId),
     projectScope: async () => capabilities().singleProject ? resolveBootProject() : undefined,
     reconcileReview: reviewQuestions.task,
+    reconcileColdReview: reviewQuestions.coldTask,
     // The gate the messages and Continue routes meet before an answer reaches the agent.
     providerBlocked: (ctx, run) => {
       const live = ['running', 'waiting'].includes(run.status) && run.idleClosedAt === undefined && run.awaitingAnswerSince === undefined;

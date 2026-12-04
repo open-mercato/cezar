@@ -38,6 +38,7 @@ export interface TaskQuestionDeps {
   /** The provider gate the messages and Continue routes run: a refusal text, or null to proceed. */
   providerBlocked?: (ctx: ProjectContext, run: RunRecord) => Promise<string | null | undefined>;
   reconcileReview?: (ctx: ProjectContext, run: RunRecord) => Promise<void>;
+  reconcileColdReview?: (project: { id: string; root: string; dataDir: string }, run: RunRecord) => Promise<RunRecord>;
 }
 
 const DAY_MS = 86_400_000;
@@ -274,7 +275,13 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
       }
       for (const project of await projects()) {
         if ((scope !== undefined && scope !== project.id) || builtIds.has(project.id)) continue;
-        out.push(...await itemsOf(project.id, coldRuns(project.id, project.root), join(project.root, '.ai', 'cezar')));
+        const dataDir = join(project.root, '.ai', 'cezar');
+        const runs = coldRuns(project.id, project.root);
+        const reconcile = options?.reconcileReviews && deps.reconcileColdReview;
+        const reconciled = reconcile ? await Promise.all(runs.map((run) => reconcile({ ...project, dataDir }, run))) : runs;
+        // Avoid projecting closure over a version written while checking GitHub.
+        const latest = reconcile ? coldRuns(project.id, project.root) : runs;
+        out.push(...await itemsOf(project.id, latest === runs ? reconciled : latest, dataDir));
       }
       return out;
     },
