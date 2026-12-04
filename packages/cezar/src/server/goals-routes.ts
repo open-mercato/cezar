@@ -48,6 +48,7 @@ import {
   putManagerMemoryInputSchema,
   reorderGoalChecklistInputSchema,
   resumeGoalInputSchema,
+  isQuickTasksGoal,
   routineIdOf,
   routinesQuerySchema,
   sendGoalMessageInputSchema,
@@ -294,8 +295,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
   }
 
   const completionInFlight = new Set<string>();
+  const QUICK_TASKS_PINNED = { error: 'Quick tasks is every workspace’s home for one-off tasks: it cannot be marked done or deleted.', status: 409 } as const;
 
   async function completeGoal(manager: Manager, goal: Goal, openChecklistItems?: string[], actionId?: string): Promise<{ goal: Goal; pausedRoutineIds: string[] } | ManagerRefusal> {
+    if (isQuickTasksGoal(goal)) return QUICK_TASKS_PINNED;
     const key = `${manager.id}/${goal.id}`;
     if (completionInFlight.has(key)) return { error: 'This goal’s completion is already being decided.', status: 409 };
     completionInFlight.add(key);
@@ -404,6 +407,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .get('/workspace/managers/:id/goals', paramZodValidator(managerIdParamSchema), async (c) => {
       const manager = deps.managerStore.get(c.req.valid('param').id);
       if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+      // Existing workspaces get their pinned Quick tasks goal on load (item-3ce5f2).
+      deps.goalsStore.ensureQuickTasks(manager.id, iso());
       const goalsToSummarize = deps.goalsStore.list(manager.id);
       const routineReads = goalRoutineReads(manager, goalsToSummarize, deps.goalsStore, () => deps.managerStore.messages(manager.id));
       const sources = await deps.projectSources(manager, new Set([...goalProjectIds(goalsToSummarize), ...routineReads.projectIds]));
@@ -518,6 +523,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
     .delete('/workspace/managers/:id/goals/:goalId', paramZodValidator(goalParamSchema), (c) => {
       const { id, goalId } = c.req.valid('param');
       if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
+      const goal = deps.goalsStore.get(id, goalId);
+      if (goal && isQuickTasksGoal(goal)) return c.json({ error: QUICK_TASKS_PINNED.error }, 409);
       return deps.goalsStore.remove(id, goalId) ? c.json({ ok: true as const }) : c.json(GOAL_NOT_FOUND, 404);
     })
     .post('/workspace/managers/:id/goals/:goalId/done', paramZodValidator(goalParamSchema), jsonZodValidator(completeGoalInputSchema, { absent: ({}) }), async (c) => {

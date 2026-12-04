@@ -5,7 +5,7 @@ import type { GoalChecklist } from '@/api/goals'
 import { Button } from '@/components/ui/button'
 import { taskStateText } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
-import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, type GoalItemRemoval, type GoalChecklistFinalRole, type GoalItemWork, type GoalRoutineItem, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
+import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, isQuickTasksGoal, type GoalItemRemoval, type GoalChecklistFinalRole, type GoalItemWork, type GoalRoutineItem, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
 
 import { goalDecisionPath, goalTaskPath } from '../paths'
 import type { GoalSummary, GoalTask } from './goal-data'
@@ -396,18 +396,21 @@ export function GoalWhatsLeftControl({
 
   return (
     <div data-slot="goal-whats-left-group" className="inline-flex items-center gap-1">
-      <Button
-        variant={openCount === 0 ? 'primary' : 'ghost'}
-        size="sm"
-        data-slot="goal-mark-done"
-        title="Mark goal as done"
-        disabled={markingDone}
-        onClick={() => onMarkDone(openCount > 0 ? openItems.map((item) => item.title) : undefined)}
-      >
-        <CheckIcon aria-hidden="true" />
-        {/* A narrow window keeps the header one row: the label folds to the icon (item-937413). */}
-        <span className="max-lg:sr-only">Mark goal as done</span>
-      </Button>
+      {/* Quick tasks is the workspace's pinned catch-all: never done (item-3ce5f2). */}
+      {isQuickTasksGoal(goal) ? null : (
+        <Button
+          variant={openCount === 0 ? 'primary' : 'ghost'}
+          size="sm"
+          data-slot="goal-mark-done"
+          title="Mark goal as done"
+          disabled={markingDone}
+          onClick={() => onMarkDone(openCount > 0 ? openItems.map((item) => item.title) : undefined)}
+        >
+          <CheckIcon aria-hidden="true" />
+          {/* A narrow window keeps the header one row: the label folds to the icon (item-937413). */}
+          <span className="max-lg:sr-only">Mark goal as done</span>
+        </Button>
+      )}
       <Button
         type="button"
         variant="ghost"

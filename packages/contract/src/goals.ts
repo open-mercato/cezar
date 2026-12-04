@@ -86,6 +86,14 @@ export function routineIdOf(ref: { kind: 'manager-job'; jobId: string } | { kind
   return ref.kind === 'manager-job' ? `job:${ref.jobId}` : `automation:${ref.projectId}:${ref.automationId}`;
 }
 
+/** Every workspace's pinned catch-all for small one-off requests (item-3ce5f2). */
+export const QUICK_TASKS_GOAL = { id: 'quick-tasks', title: 'Quick tasks', purpose: 'Small one-off tasks you asked for.' } as const;
+
+/** The pinned id, or a goal titled `Quick tasks` from before the id was pinned. */
+export function isQuickTasksGoal(goal: { id: string; title: string }): boolean {
+  return goal.id === QUICK_TASKS_GOAL.id || goal.title.trim() === QUICK_TASKS_GOAL.title;
+}
+
 export const goalChecklistGapSchema = z.object({
   id: z.string().min(1).max(80),
   title: z.string().trim().min(1).max(200),

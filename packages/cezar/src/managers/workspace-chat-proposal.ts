@@ -1,4 +1,4 @@
-import type { Goal } from '@open-mercato/cezar-contract';
+import { QUICK_TASKS_GOAL, type Goal } from '@open-mercato/cezar-contract';
 
 import { topicWords } from './split-check.ts';
 
@@ -78,7 +78,7 @@ export function closeReason(live: number): string {
   return `You said it’s no longer wanted. It stops${cancelled}, and it moves to Done with what it made.`;
 }
 
-export const QUICK_TASKS_TITLE = 'Quick tasks';
+export const QUICK_TASKS_TITLE = QUICK_TASKS_GOAL.title;
 
 const QUESTION = /^(?:where|find|show me|which|what|look for|how|status of|any news on|who|why|did|does|do|is|are|can|could you tell|tell me)\b/i;
 const RULE = /^(?:always|never|don['’]?t|do not|when|whenever)\b/i;

@@ -136,6 +136,32 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it('gives every workspace one pinned Quick tasks goal on load, and refuses to delete or finish it (item-3ce5f2)', async () => {
+    const first = await jsonReq('/workspace/managers/m1/goals');
+    expect(first.status).toBe(200);
+    const quick = (first.body.goals as Array<{ id: string; title: string; kind: string; status: string }>).filter((goal) => goal.title === 'Quick tasks');
+    expect(quick).toEqual([expect.objectContaining({ id: 'quick-tasks', kind: 'ongoing', status: 'active' })]);
+    const again = await jsonReq('/workspace/managers/m1/goals');
+    expect((again.body.goals as unknown[]).length).toBe(1);
+
+    const deleted = await jsonReq('/workspace/managers/m1/goals/quick-tasks', { method: 'DELETE' });
+    expect(deleted.status).toBe(409);
+    const done = await jsonReq('/workspace/managers/m1/goals/quick-tasks/done', { method: 'POST', body: {} });
+    expect(done.status).toBe(409);
+    expect(goalsStore.get('m1', 'quick-tasks')?.status).toBe('active');
+  });
+
+  it('reuses an existing workspace’s hand-made Quick tasks goal on load instead of adding a second', async () => {
+    goalsStore.create('m1', { title: 'Quick tasks' }, '2026-12-01T12:00:00.000Z');
+    const suffixed = goalsStore.create('m1', { title: 'Quick tasks' }, '2026-12-01T12:00:00.000Z');
+    goalsStore.remove('m1', 'quick-tasks');
+    expect(suffixed.id).toMatch(/^quick-tasks-/);
+    const listed = await jsonReq('/workspace/managers/m1/goals');
+    const quick = (listed.body.goals as Array<{ id: string; title: string }>).filter((goal) => goal.title === 'Quick tasks');
+    expect(quick.map((goal) => goal.id)).toEqual([suffixed.id]);
+    expect((await jsonReq(`/workspace/managers/m1/goals/${suffixed.id}`, { method: 'DELETE' })).status).toBe(409);
+  });
+
   it('projects only open cards for the scoped chat in both goal reads', async () => {
     const at = '2026-12-01T12:00:00.000Z';
     const goal = goalsStore.create('m1', { title: 'Print a sample' }, at);

@@ -6,6 +6,8 @@ import { z } from 'zod';
 import {
   GOAL_CHECKLIST_ORDER_MAX,
   isAutomaticDoneBy,
+  isQuickTasksGoal,
+  QUICK_TASKS_GOAL,
   goalSchema,
   managerMessageSchema,
   routineIdOf,
@@ -378,6 +380,43 @@ export class GoalsStore {
       return [...goals, created];
     });
     return created;
+  }
+
+  /**
+   * The workspace's pinned Quick tasks goal, created when missing and reopened when done or paused
+   * (item-3ce5f2). A goal already titled `Quick tasks` is reused whatever its id; an active one is no write.
+   */
+  ensureQuickTasks(managerId: string, at: string): Goal {
+    let found!: Goal;
+    this.mutate(managerId, (goals) => {
+      const match = goals.find((goal) => goal.id === QUICK_TASKS_GOAL.id)
+        ?? goals.find((goal) => isQuickTasksGoal(goal) && goal.status === 'active')
+        ?? goals.find((goal) => isQuickTasksGoal(goal));
+      if (match?.status === 'active') {
+        found = match;
+        return goals;
+      }
+      if (match) {
+        const { doneAt: _d, pausedAt: _p, ...base } = match;
+        found = { ...base, status: 'active', updatedAt: at };
+        return goals.map((goal) => (goal.id === match.id ? found : goal));
+      }
+      found = {
+        id: QUICK_TASKS_GOAL.id,
+        managerId,
+        title: QUICK_TASKS_GOAL.title,
+        purpose: QUICK_TASKS_GOAL.purpose,
+        kind: 'ongoing',
+        status: 'active',
+        taskRefs: [],
+        routineRefs: [],
+        routineChecklistHistory: { version: 1, items: [] },
+        createdAt: at,
+        updatedAt: at,
+      };
+      return [...goals, found];
+    });
+    return found;
   }
 
   update(managerId: string, goalId: string, input: UpdateGoalInput, at: string): Goal | undefined {

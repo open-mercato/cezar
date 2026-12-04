@@ -6,6 +6,7 @@ import { formatGoalChecklistContext, goalChecklistPriorities } from './goal-prio
 import type { MemoryInstructionSource } from './memory.ts';
 import { recentTasks } from './snapshot.ts';
 import type { Goal, GoalChecklistPriorityItem, Manager, ManagerAccess, ManagerAttentionItem, ManagerMessage, ManagerSnapshot } from '@open-mercato/cezar-contract';
+import { isQuickTasksGoal, QUICK_TASKS_GOAL } from '@open-mercato/cezar-contract';
 
 /** A watch reply meaning "nothing deserves the user"; that turn leaves no message. */
 export const MANAGER_QUIET = 'MANAGER:QUIET';
@@ -62,6 +63,7 @@ The cez-manager commands:
   cez-manager task follow|unfollow [--project <id>] [--goal <id> | --no-goal] <run>   hear when a task you did not start finishes or needs the user
       In a goal chat, a task you create or follow joins that goal. Work from the user's message there stays in that goal: if it seems to belong elsewhere, ask with cez-manager propose-split first, and only after the user approves file it with --goal <id> (or --no-goal) --approved <that card's id>. Otherwise --goal/--no-goal are for routine and follow-up work.
   cez-manager goal list | goal link|unlink --goal <id> [--project <id>] [--approved <card>] <run>   the workspace's goals; file an existing task under one (moving it from another), or take it out. A task of the user's goal chat leaves it only with --approved, as above
+      A single small, one-off request that is not part of a goal's work goes in Quick tasks (--goal ${QUICK_TASKS_GOAL.id}), the workspace's catch-all; a new goal is only for multi-part work. Quick tasks is never marked done or deleted.
       both take --attach-last-user-message | --from-message <id>   copy a user's message in, verbatim, with its files
       and --file <path> | --stdin                                  read the text from a file or stdin
   ${CHECKLIST_COMMAND_GUIDANCE}
@@ -217,7 +219,7 @@ export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = 
   // Before the marker: the mock reads the user's words from it, and the user did not write this.
   const check = split ? `${splitGuidance(goal, split)}\n\n` : '';
   const files = attachedFiles(text, attachments);
-  return `${GOAL_SCOPE_GUIDANCE}\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}${goal.status === 'active' ? `\n${GOAL_COMPLETION_GUIDANCE}` : ''}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
+  return `${GOAL_SCOPE_GUIDANCE}\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}${goal.status === 'active' && !isQuickTasksGoal(goal) ? `\n${GOAL_COMPLETION_GUIDANCE}` : ''}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
 }
 
 export function jobPrompt(name: string, prompt: string, questions = ''): string {

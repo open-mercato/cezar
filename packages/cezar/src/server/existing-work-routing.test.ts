@@ -53,6 +53,8 @@ describe('user instructions addressed to existing work', () => {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const workspace = () => `${BASE}/${managerId}`;
+  /** The workspace's goals besides its pinned Quick tasks (item-3ce5f2). */
+  const ownGoals = () => new GoalsStore().list(managerId).filter(({ id }) => id !== 'quick-tasks');
   const send = (body: { text: string; propose?: true; routeOnly?: true; askId?: string; idempotencyKey?: string; images?: AttachmentInput[] }, headers?: Record<string, string>) =>
     request(`${workspace()}/messages`, body, headers);
   const goal = async (title: string, projects?: string[], owner = managerId) => {
@@ -159,7 +161,7 @@ describe('user instructions addressed to existing work', () => {
     expect(reply).toMatchObject({ text: `Passed to “${GOAL_TITLE}”.`, routedGoal: { workspaceId: managerId, goalId } });
     const delivered = (await messages(goalId)).filter(({ kind }) => kind === 'user');
     expect(delivered).toMatchObject([{ text, attachments: [{ name: 'loading.png' }] }]);
-    expect(new GoalsStore().list(managerId).map(({ id }) => id)).toEqual([goalId]);
+    expect(ownGoals().map(({ id }) => id)).toEqual([goalId]);
     expect((await send({ text: pick.text, askId: card.id })).status).toBe(409);
     await vi.waitFor(() => expect(startManager).toHaveBeenCalledTimes(1));
     expect(startManager.mock.calls[0]?.[0].userPrompt).toContain(`Goal: ${GOAL_TITLE}`);
@@ -180,7 +182,7 @@ describe('user instructions addressed to existing work', () => {
     expect(await routed(await send({ text: 'Work: Leave it', askId: card.id }))).toMatchObject({ text: 'Left it.' });
     expect(await messages(first)).toEqual([]);
     expect(await messages(second)).toEqual([]);
-    expect(new GoalsStore().list(managerId)).toHaveLength(2);
+    expect(ownGoals()).toHaveLength(2);
     expect(startManager).not.toHaveBeenCalled();
 
     const another = await routed(await send({ text, routeOnly: true }));
@@ -218,7 +220,7 @@ describe('user instructions addressed to existing work', () => {
       expect(reply.ask).toBeUndefined();
     }
     expect((await messages(target)).filter(({ kind }) => kind === 'user')).toEqual([]);
-    expect(new GoalsStore().list(managerId)).toHaveLength(1);
+    expect(ownGoals()).toHaveLength(1);
     expect(startManager).not.toHaveBeenCalled();
   });
 
