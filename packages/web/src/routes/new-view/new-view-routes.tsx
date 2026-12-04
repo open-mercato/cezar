@@ -27,6 +27,7 @@ const GoalPage = goalRoute.Route
 const NewGoalPage = lazyRoute('new-view/new-goal-page', () => import('./new-goal-page').then((module) => ({ default: module.NewGoalPage })))
 const NowPage = nowRoute.Route
 const NewViewTaskRoute = lazyRoute('new-view/new-view-task-page', () => import('./new-view-task-page').then((module) => ({ default: module.NewViewTaskRoute })))
+const TodosPage = lazyRoute('new-view/todos-page', () => import('./todos-page').then((module) => ({ default: module.TodosPage })))
 const NewViewTasksTab = lazyRoute('new-view/new-view-tasks-tab', () => import('./new-view-tasks-tab').then((module) => ({ default: module.NewViewTasksTab })))
 const RoutinesPage = lazyRoute('new-view/routines-page', () => import('./routines-page').then((module) => ({ default: module.RoutinesPage })))
 const WorkflowDetailPage = lazyRoute('new-view/workflow-page', () => import('./workflow-page').then((module) => ({ default: module.WorkflowDetailPage })))
@@ -40,6 +41,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
     <Routes>
       <Route index element={<NewViewHome />} />
       <Route path="now" element={<NowEntry />} />
+      <Route path="todos" element={<TodosPage />} />
       <Route path="chat" element={<ActiveWorkspaceChat />} />
       <Route path="tasks" element={<NewViewTasksTab />} />
       <Route path="tasks/:projectId/:id" element={<NewViewTaskRoute />} />
