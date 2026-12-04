@@ -1134,3 +1134,38 @@ describe('host seams (R4: the /new hero)', () => {
     expect(document.activeElement).not.toBe(textarea)
   })
 })
+
+describe('restOnPhone — an idle empty box rests on one line on a phone', () => {
+  const root = () => document.querySelector('[data-slot="composer"]') as HTMLElement
+  const footerStart = () => document.querySelector('[data-slot="composer-footer-start"]') as HTMLElement
+
+  it('rests until the field is focused, and rests again once focus leaves an empty box', () => {
+    const { textarea } = renderComposer({ restOnPhone: true, footerStart: <span>engine</span> })
+    expect(root().hasAttribute('data-composer-resting')).toBe(true)
+    expect(footerStart().className).toContain('max-md:hidden')
+
+    fireEvent.focus(textarea)
+    expect(root().hasAttribute('data-composer-resting')).toBe(false)
+    expect(footerStart().className).not.toContain('max-md:hidden')
+
+    fireEvent.blur(textarea, { relatedTarget: null })
+    expect(root().hasAttribute('data-composer-resting')).toBe(true)
+  })
+
+  it('never rests over a draft, and stays off without the prop', () => {
+    const { textarea } = renderComposer({ restOnPhone: true })
+    fireEvent.focus(textarea)
+    type(textarea, 'half a thought')
+    fireEvent.blur(textarea, { relatedTarget: null })
+    expect(root().hasAttribute('data-composer-resting')).toBe(false)
+    cleanup()
+    renderComposer()
+    expect(root().hasAttribute('data-composer-resting')).toBe(false)
+  })
+
+  it('a tap on Send while resting does not reflow the box first', () => {
+    renderComposer({ restOnPhone: true, allowEmptySubmit: true })
+    fireEvent.focus(screen.getByRole('button', { name: 'Send' }))
+    expect(root().hasAttribute('data-composer-resting')).toBe(true)
+  })
+})
