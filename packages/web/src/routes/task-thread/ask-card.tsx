@@ -444,7 +444,7 @@ function AskFormBody({
   const [rereviewError, setRereviewError] = useState<string | undefined>(undefined)
   const prNumber = review ? githubReviewPrRef(preview?.prUrl)?.number : undefined
   const mergeState = useGithubPrMergeState(prNumber)
-  const liveHead = mergeState.data?.available === true ? mergeState.data.mergeState.headSha : undefined
+  const liveHead = mergeState.data?.available === true ? mergeState.data.mergeState?.headSha : undefined
   useEffect(() => {
     if (!rereviewMark || !fingerprint) return
     if (rereviewMark.state === 'inflight' && rereviewMark.from !== fingerprint) {
