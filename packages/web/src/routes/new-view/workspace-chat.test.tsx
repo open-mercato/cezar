@@ -321,3 +321,55 @@ describe('the workspace chat your-messages navigator (item-131d7d)', () => {
     await waitFor(() => expect(document.querySelector('[data-slot="my-messages"]')).toBeNull())
   })
 })
+
+describe('the workspace chat follows its tail only from the tail', () => {
+  const said = [user('u1', 1, 'First ask'), reply(2, 'On it.')]
+  const tall = (box: HTMLElement, height: number) => Object.defineProperty(box, 'scrollHeight', { value: height, configurable: true })
+
+  it('stays put when a message arrives while scrolled up; Latest says it and goes there', async () => {
+    const chat = renderChat(said)
+    const box = screen.getByRole('region', { name: 'Conversation with Delivery' })
+    Object.defineProperty(box, 'clientHeight', { value: 500, configurable: true })
+    tall(box, 3000)
+    box.scrollTop = 1200
+    fireEvent.scroll(box)
+    tall(box, 3400)
+    chat.rerenderWith([...said, reply(3, 'Something new.')])
+    expect(box.scrollTop).toBe(1200)
+    const latest = await waitFor(() => document.querySelector<HTMLElement>('[data-slot="wc-scroll-bottom"]')!)
+    expect(latest.dataset.fresh).toBe('1')
+    expect(latest.getAttribute('aria-label')).toBe('Scroll to bottom, New message')
+    expect(latest.textContent).toContain('New message')
+    chat.rerenderWith([...said, reply(3, 'Something new.'), reply(4, 'And more.')])
+    expect(box.scrollTop).toBe(1200)
+    await waitFor(() => expect(document.querySelector('[data-slot="wc-scroll-bottom"]')!.textContent).toContain('2 new messages'))
+    fireEvent.click(document.querySelector<HTMLElement>('[data-slot="wc-scroll-bottom"]')!)
+    expect(box.scrollTop).toBe(3400)
+    await waitFor(() => expect(document.querySelector('[data-slot="wc-scroll-bottom"]')).toBeNull())
+  })
+
+  it('follows a message that arrives at the bottom', () => {
+    const chat = renderChat(said)
+    const box = screen.getByRole('region', { name: 'Conversation with Delivery' })
+    Object.defineProperty(box, 'clientHeight', { value: 500, configurable: true })
+    tall(box, 3000)
+    box.scrollTop = 2500
+    fireEvent.scroll(box)
+    tall(box, 3400)
+    chat.rerenderWith([...said, reply(3, 'Something new.')])
+    expect(box.scrollTop).toBe(3400)
+    expect(document.querySelector('[data-slot="wc-scroll-bottom"]')).toBeNull()
+  })
+
+  it('your own message brings you down even when scrolled up', () => {
+    const chat = renderChat(said)
+    const box = screen.getByRole('region', { name: 'Conversation with Delivery' })
+    Object.defineProperty(box, 'clientHeight', { value: 500, configurable: true })
+    tall(box, 3000)
+    box.scrollTop = 1200
+    fireEvent.scroll(box)
+    tall(box, 3400)
+    chat.rerenderWith([...said, user('u3', 3, 'One more thing.')])
+    expect(box.scrollTop).toBe(3400)
+  })
+})
