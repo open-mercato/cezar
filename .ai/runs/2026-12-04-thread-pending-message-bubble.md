@@ -55,6 +55,8 @@ never surfaces is dropped after 2 minutes so a lost event cannot leave a ghost.
 
 ## Progress
 
+PR: #2668
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Pending store and rendering
