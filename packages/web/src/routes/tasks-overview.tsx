@@ -593,6 +593,7 @@ export function TasksOverview({
                   showCost={showCost}
                   onTogglePin={pinToggle}
                   selectable={!!onTaskAction}
+                  selectionMode={selectionMode}
                   selected={selection.ids.has(item.node.run.id)}
                   onSelect={selection.toggle}
                   actionsBusy={selection.busy}
@@ -1266,6 +1267,12 @@ const TableRow = React.memo(function TableRow({
       data-depth={depth}
       onClick={(event) => {
         if ((event.target as Element).closest('a, button, input')) return
+        // While selecting, a click that misses the checkbox toggles the row; navigating away
+        // would drop the whole selection. The title link still opens the task.
+        if (selectable && selectionMode) {
+          if (!actionsBusy) onSelect(run.id)
+          return
+        }
         navigate(to)
       }}
       className="group/row cursor-pointer hover:bg-muted"
@@ -1699,7 +1706,7 @@ const TaskCard = React.memo(function TaskCard({
   showCost,
   onTogglePin,
   gitRepo,
-  selectable, selected, onSelect, actionsBusy, onAction,
+  selectable, selectionMode, selected, onSelect, actionsBusy, onAction,
 }: {
   run: RunRecord
   /** Nesting level under the task that dispatched this one; 0 for a top-level card. */
@@ -1715,6 +1722,8 @@ const TaskCard = React.memo(function TaskCard({
   onTogglePin?: (run: RunRecord, pinned: boolean) => void
   gitRepo: boolean
   selectable: boolean
+  /** Same as the row's: while selecting, a card-body click toggles instead of opening. */
+  selectionMode: boolean
   selected: boolean
   onSelect: (id: string) => void
   actionsBusy: boolean
@@ -1766,6 +1775,10 @@ const TaskCard = React.memo(function TaskCard({
         // `button` as well as `a` since the card grew the pin (#935): a control inside the card
         // owns its own click, exactly as the desktop row has always had it.
         if ((event.target as Element).closest('a, button, input')) return
+        if (selectable && selectionMode) {
+          if (!actionsBusy) onSelect(run.id)
+          return
+        }
         navigate(to)
       }}
       className="cursor-pointer rounded-lg border border-border bg-card px-3.5 py-3 shadow-xs"
