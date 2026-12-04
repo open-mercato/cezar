@@ -18,19 +18,25 @@ vi.mock('@/api/queries', async (importOriginal) => ({
 const workspace = managerFixture({ id: 'delivery', name: 'Delivery' })
 const updatedAt = '2026-12-03T00:00:00Z'
 
-function renderSettings(phone: boolean) {
+function seedGoal(
+  client: QueryClient,
+  goal: { id: string; title?: string; kind?: GoalDetailResponse['goal']['kind'] },
+) {
+  client.setQueryData<GoalDetailResponse>(goalQueryKeys.detail(workspace.id, goal.id), {
+    goal: {
+      id: goal.id, managerId: workspace.id, title: goal.title ?? goal.id, kind: goal.kind ?? 'once', status: 'active',
+      taskRefs: [], routineRefs: [], createdAt: updatedAt, updatedAt,
+      taskCount: 0, activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0,
+      effectiveMergeProposals: 'card',
+    },
+    tasks: [], routines: [], checklistPriorities: [],
+  })
+}
+
+function renderSettings(phone: boolean, extra: Array<{ id: string; title?: string; kind?: GoalDetailResponse['goal']['kind'] }> = []) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
-  for (const id of ['alpha', 'beta']) {
-    client.setQueryData<GoalDetailResponse>(goalQueryKeys.detail(workspace.id, id), {
-      goal: {
-        id, managerId: workspace.id, title: id, kind: 'once', status: 'active',
-        taskRefs: [], routineRefs: [], createdAt: updatedAt, updatedAt,
-        taskCount: 0, activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0,
-        effectiveMergeProposals: 'card',
-      },
-      tasks: [], routines: [], checklistPriorities: [],
-    })
-  }
+  for (const id of ['alpha', 'beta']) seedGoal(client, { id })
+  for (const goal of extra) seedGoal(client, goal)
   const settings = (open: boolean, goalId: string) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -65,4 +71,22 @@ it.each([false, true])('links to the combined memory without loading it (phone=%
   expect(memory.closest('section')?.id).toBe('memory')
   expect(screen.queryByRole('link', { name: 'Manage shared memory' })).toBeNull()
   expect(fetchMemory).not.toHaveBeenCalled()
+})
+
+it('hides Mark done and Delete on Quick tasks, by pinned id or by title (item-3ce5f2)', () => {
+  for (const goal of [
+    { id: 'quick-tasks', title: 'Quick tasks', kind: 'ongoing' as const },
+    { id: 'quick-tasks-2', title: 'Quick tasks', kind: 'ongoing' as const },
+  ]) {
+    const showSettings = renderSettings(false, [goal])
+    showSettings(true, goal.id)
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Mark done' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete…' })).toBeNull()
+    cleanup()
+  }
+  const showSettings = renderSettings(false)
+  showSettings(true)
+  expect(screen.getByRole('button', { name: 'Mark done' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Delete…' })).toBeTruthy()
 })
