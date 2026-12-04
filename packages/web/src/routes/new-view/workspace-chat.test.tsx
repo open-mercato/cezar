@@ -295,3 +295,29 @@ describe('a merge card whose PR ended elsewhere (#2616 walk)', () => {
     await waitFor(() => expect(api.decide).toHaveBeenCalledWith('delivery', 'm1', 'dismiss', { onlyIfStale: true }))
   })
 })
+
+describe('the workspace chat your-messages navigator (item-131d7d)', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('shows off the bottom, steps to your message, and Latest scrolls down', async () => {
+    renderChat([user('u1', 1, 'First ask'), reply(2, 'On it.'), user('u3', 3, 'Second ask'), reply(4, 'Done.')])
+    const box = screen.getByRole('region', { name: 'Conversation with Delivery' })
+    const top: Record<string, number> = { u1: 100, a2: 400, u3: 1200, a4: 1600 }
+    Object.defineProperty(box, 'scrollHeight', { value: 3000, configurable: true })
+    Object.defineProperty(box, 'clientHeight', { value: 500, configurable: true })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const id = this.dataset.messageId
+      const y = this === box ? 0 : id !== undefined && id in top ? top[id]! - box.scrollTop : 0
+      return { top: y, bottom: y + (this === box ? 500 : 100), left: 0, right: 800, width: 800, height: 100, x: 0, y, toJSON: () => ({}) } as DOMRect
+    })
+    expect(document.querySelector('[data-slot="my-messages"]')).toBeNull()
+    box.scrollTop = 1500
+    fireEvent.scroll(box)
+    await waitFor(() => expect(document.querySelector('[data-slot="my-messages"]')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Previous message of yours' }))
+    await waitFor(() => expect(box.scrollTop).toBe(1176))
+    fireEvent.click(document.querySelector<HTMLElement>('[data-slot="wc-scroll-bottom"]')!)
+    expect(box.scrollTop).toBe(3000)
+    await waitFor(() => expect(document.querySelector('[data-slot="my-messages"]')).toBeNull())
+  })
+})

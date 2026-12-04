@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowDownIcon, ArrowLeftIcon, BotIcon, ListChecksIcon, LoaderCircleIcon, PanelRightIcon, PauseIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
+import { ArrowLeftIcon, BotIcon, ListChecksIcon, LoaderCircleIcon, PanelRightIcon, PauseIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router'
 
@@ -23,7 +23,7 @@ import {
 import { useHealth } from '@/api/queries'
 import { useChatProjects } from '@/components/chat/chat-reference-scope'
 import type { AttachmentEntry } from '@open-mercato/cezar-api-client'
-import { MyMessagesPill } from '@/components/my-messages/my-messages-pill'
+import { ChatJumpControl } from '@/components/my-messages/chat-jump-control'
 import { useShellManagerMode, useShellTasksTab } from '@/components/app-shell'
 import { cachedAt } from '@/api/query-persist'
 import { CacheStatusChip } from '@/components/cache-status'
@@ -901,18 +901,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
         {/* A phone's card buttons span the column, so an overlay always lands on one (item 7f84e6):
             there the row takes its own strip above the composer and the transcript shrinks instead. */}
         <div ref={floating.ref} data-slot="manager-floating" className="pointer-events-none absolute inset-x-0 bottom-full flex justify-center gap-2 pb-2 *:pointer-events-auto empty:hidden max-md:static max-md:pt-2 max-md:pb-1">
-          {scroll.away && myMessages.items.length > 0 ? <MyMessagesPill nav={myMessages} onLatest={scroll.jump} latestLabel="Scroll to bottom" latestSlot="manager-scroll-bottom" /> : null}
-          {scroll.away && myMessages.items.length === 0 ? (
-            <button
-              type="button"
-              aria-label="Scroll to bottom"
-              data-slot="manager-scroll-bottom"
-              onClick={scroll.jump}
-              className="flex size-9 items-center justify-center rounded-full border border-border bg-background shadow-modal outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:size-11"
-            >
-              <ArrowDownIcon aria-hidden="true" className="size-4" />
-            </button>
-          ) : null}
+          {scroll.away ? <ChatJumpControl nav={myMessages} onLatest={scroll.jump} latestSlot="manager-scroll-bottom" /> : null}
         </div>
         {/* The user's own prompts (gear → Prompt buttons), plus the phone's Tasks chip; neither, no row and no room kept. */}
         {(quickPrompts.length > 0 || (startedCount > 0 && !tasksTab)) && draft.trim() === '' && quotes.all.length === 0 && !asking ? (

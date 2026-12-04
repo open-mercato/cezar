@@ -4,7 +4,7 @@ import type { ComponentProps, ReactNode } from 'react'
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { actionMessage, managerFixture } from '@/routes/manager/manager-fixtures'
+import { actionMessage, assistantMessage, managerFixture, userMessage } from '@/routes/manager/manager-fixtures'
 import { ApiError } from '@/api/client'
 
 import type { GoalSummary, GoalTask } from './goal-data'
@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   moveTask: vi.fn(),
   moveToWorkspace: vi.fn(),
   decisions: [] as unknown[],
+  messages: [] as unknown[],
   send: vi.fn(async (): Promise<unknown> => ({})),
   detailError: null as ApiError | null,
   refetch: vi.fn(),
@@ -51,7 +52,7 @@ vi.mock('./goal-data', async (importOriginal) => ({
       tasks,
     },
   }),
-  useGoalMessages: () => ({ data: [] }),
+  useGoalMessages: () => ({ data: mocks.messages }),
   useSendGoalMessage: () => ({ mutateAsync: mocks.send }),
   useGoalDecide: () => vi.fn(),
   useMarkGoalDone: () => ({ mutate: vi.fn(), isPending: false }),
@@ -102,6 +103,7 @@ afterEach(() => {
   mocks.phone = true
   mocks.doneChecklist = false
   mocks.decisions = []
+  mocks.messages = []
   mocks.detailError = null
   mocks.refetch.mockReset()
   forgetWorkspaceDrafts('ws')
@@ -793,5 +795,88 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     view.unmount()
     render(page('g1'))
     expect(box()?.value).toBe('for the first goal')
+  })
+})
+
+describe('GoalPage your-messages navigator (item-131d7d)', () => {
+  // Where each row sits in the transcript's content; the box shows 500 of 3000.
+  const at: Record<string, number> = { m1: 100, m2: 300, m3: 900, m4: 1500, m5: 1800 }
+
+  function renderChat() {
+    mocks.phone = false
+    // The chat sorts by time: one minute apart, in seq order.
+    mocks.messages = [
+      userMessage(1, 'First ask'),
+      assistantMessage(2),
+      userMessage(3, 'Second ask'),
+      assistantMessage(4, { text: 'One thing first.', ask: { questions: [{ header: 'Ship', question: 'Ship it now?', options: [{ label: 'Yes' }, { label: 'No' }] }] } }),
+      userMessage(5, 'Third ask'),
+    ].map((message, index) => ({ ...message, at: `2026-10-31T09:1${index}:00.000Z` }))
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const box = document.querySelector<HTMLElement>('[data-slot="goal-transcript"]')!
+    Object.defineProperty(box, 'scrollHeight', { value: 3000, configurable: true })
+    Object.defineProperty(box, 'clientHeight', { value: 500, configurable: true })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const id = this.dataset.messageId ?? this.dataset.decision
+      const top = this === box ? 0 : id !== undefined && id in at ? at[id]! - box.scrollTop : 0
+      const height = this === box ? 500 : 100
+      return { top, bottom: top + height, left: 0, right: 800, width: 800, height, x: 0, y: top, toJSON: () => ({}) } as DOMRect
+    })
+    return box
+  }
+  const scrollTo = (box: HTMLElement, top: number) => {
+    box.scrollTop = top
+    fireEvent.scroll(box)
+  }
+  const pill = () => document.querySelector('[data-slot="my-messages"]')
+
+  afterEach(() => vi.restoreAllMocks())
+
+  it('shows off the bottom and hides back at it', async () => {
+    const box = renderChat()
+    await waitFor(() => expect(box.querySelector('[data-message-id="m5"]')).toBeTruthy())
+    expect(pill()).toBeNull()
+    scrollTo(box, 1000)
+    await waitFor(() => expect(pill()).toBeTruthy())
+    scrollTo(box, 2500)
+    await waitFor(() => expect(pill()).toBeNull())
+  })
+
+  it('steps over your messages and the question card, jumps from the list, and Latest scrolls down', async () => {
+    const box = renderChat()
+    await waitFor(() => expect(box.querySelector('[data-message-id="m5"]')).toBeTruthy())
+    scrollTo(box, 1000)
+    await waitFor(() => expect(pill()).toBeTruthy())
+
+    // ▲ lands on "Second ask" (top -100), parked 24px below the top.
+    fireEvent.click(screen.getByRole('button', { name: 'Previous message of yours' }))
+    await waitFor(() => expect(box.scrollTop).toBe(876))
+    // ▼ lands on the question card, not the assistant reply above it.
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Next message of yours' }) as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(screen.getByRole('button', { name: 'Next message of yours' }))
+    await waitFor(() => expect(box.scrollTop).toBe(1476))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Your messages' }))
+    const options = await screen.findAllByRole('option')
+    expect(options.map((option) => option.textContent)).toEqual([
+      expect.stringContaining('First ask'),
+      expect.stringContaining('Second ask'),
+      expect.stringContaining('Asked you: Ship it now?'),
+      expect.stringContaining('Third ask'),
+    ])
+    fireEvent.click(options[0]!)
+    await waitFor(() => expect(box.scrollTop).toBe(76))
+
+    fireEvent.click(document.querySelector<HTMLElement>('[data-slot="goal-chat-scroll-bottom"]')!)
+    expect(box.scrollTop).toBe(3000)
+    await waitFor(() => expect(pill()).toBeNull())
   })
 })

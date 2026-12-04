@@ -11,6 +11,8 @@ import { Composer as TaskComposer, type ComposerHandle } from '@/components/comp
 import type { AttachmentsChangeReason } from '@/components/composer/composer-attachments'
 import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer, type ChatComposerBinding } from '@/components/composer/held-draft'
 import { ScreenLoading } from '@/components/loading-state'
+import { ChatJumpControl, ChatJumpStrip } from '@/components/my-messages/chat-jump-control'
+import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-chat-my-messages'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { goalProposalLabel, goalProposalOptions, goalProposalQuestion, type GoalProposalPick } from '@/lib/managers'
@@ -22,6 +24,7 @@ import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply
 import { supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { anchorTarget } from './anchor-seek'
+import { chatNavItems } from './chat-nav-items'
 import { QuestionNav, useQuestionCursor, useQuestionKeys, useQuestionSwipe } from './goal/question-nav'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { goalDecisionPath, goalPath, newViewTaskPath } from './paths'
@@ -307,6 +310,11 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
     node.scrollTop = node.scrollHeight
   }, [linkedProposal, navigationKey, messages.length, open?.id, target])
 
+  // The task page's "your messages" control (item-131d7d): your messages and the questions asked you.
+  const scroll = useChatAway(box)
+  const navItems = useMemo(() => chatNavItems(stream), [stream])
+  const nav = useChatMyMessages({ items: navItems, scrollRef: box, away: scroll.away, revealAt: scroll.revealAt })
+
   return (
     <ChatOriginContext.Provider value={origin}>
     <ManagerProjectsContext.Provider value={connected}>
@@ -332,6 +340,9 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
           })}
         </div>
       </section>
+      <ChatJumpStrip slot="wc-floating">
+        {scroll.away ? <ChatJumpControl nav={nav} onLatest={scroll.jump} latestSlot="wc-scroll-bottom" /> : null}
+      </ChatJumpStrip>
       <div className="mx-auto w-full min-w-0 max-w-[860px] overflow-x-hidden px-4 pt-2 pb-4 md:px-6" data-slot="wc-reply">
         {open && !held ? (
           <>
