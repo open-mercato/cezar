@@ -4,8 +4,10 @@ import {
   githubReviewPrRef,
   hasReviewDraftBody,
   type QuestionPreview,
+  parseReviewDraftEdits,
   parseReviewThreadSelection,
   previewItemIds,
+  reviewDraftPrKey,
   reviewPublishChoice,
   reviewPublishReceiptSchema,
   type GoalReviewReceiptInput,
@@ -91,7 +93,7 @@ function taskRefMatches(ask: NonNullable<Assistant['ask']>, item: QuestionItem) 
 
 function exactDraft(a: QuestionPreview, b: QuestionPreview) {
   const identity = (preview: QuestionPreview) => JSON.stringify([
-    preview.report ?? null, preview.reviewHeadSha?.toLowerCase() ?? null, githubReviewPrRef(preview.prUrl)?.url.toLowerCase() ?? null, preview.body ?? null,
+    preview.report ?? null, preview.reviewHeadSha?.toLowerCase() ?? null, reviewDraftPrKey(preview.prUrl) ?? null, preview.body ?? null,
     previewItemIds(preview), preview.items?.map(({ file, line, side, body }) => [file, line, side, body]) ?? [],
   ]);
   return identity(a) === identity(b);
@@ -301,9 +303,28 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       return { error: 'The review drafts changed. Open the latest card to approve them.', status: 409 };
     }
     // A linked question may only receive the approved selection for the draft actually displayed.
-    if (choice.action !== 'discard' && !taskQuestionKey && candidate?.preview && ask.preview
-      && (candidate.preview.body !== preview.body || JSON.stringify(candidate.preview.items) !== JSON.stringify(preview.items))) {
-      return { error: 'The task’s review drafts changed. Open the latest card to approve them.', status: 409 };
+    if (choice.action !== 'discard' && candidate?.preview && ask.preview) {
+      const taskPr = reviewDraftPrKey(candidate.preview.prUrl);
+      const cardPr = reviewDraftPrKey(ask.preview.prUrl);
+      if (taskPr && cardPr && taskPr !== cardPr) {
+        return { error: 'The task and card name different pull requests. Open the latest card.', status: 409 };
+      }
+      if (!taskQuestionKey && (candidate.preview.body !== preview.body || JSON.stringify(candidate.preview.items) !== JSON.stringify(preview.items))) {
+        return { error: 'The task’s review drafts changed. Open the latest card to approve them.', status: 409 };
+      }
+    }
+    if (choice.action !== 'discard') {
+      const ids = new Set(previewItemIds(preview));
+      const kept = new Set(choice.selection.kept);
+      if (kept.size !== choice.selection.kept.length || [...kept].some((id) => !ids.has(id))) {
+        return { error: 'The selected comments no longer match the review drafts.', status: 409 };
+      }
+      const edits = parseReviewDraftEdits(answer);
+      // Older approvals can include edits to skipped drafts. They must name an original item,
+      // and the unchanged answer still limits posting to the explicitly kept subset.
+      if (!edits || new Set(edits.map(({ id }) => id)).size !== edits.length || edits.some(({ id }) => !ids.has(id))) {
+        return { error: 'The review contains invalid or conflicting edits. Open the latest card.', status: 409 };
+      }
     }
     const threads = choice.action === 'discard' ? undefined : parseReviewThreadSelection(answer);
     if (threads === null) return { error: 'The selected threads changed. Open the latest review card.', status: 409 };
@@ -351,11 +372,6 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       return receipt.taskQuestionKey ? settleLinkedAsk(scope, receipt) : { message };
     }
 
-    const ids = previewItemIds(preview);
-    const kept = new Set(choice.selection.kept);
-    if (kept.size !== choice.selection.kept.length || [...kept].some((id) => !ids.includes(id))) {
-      return { error: 'The selected comments no longer match the review drafts.', status: 409 };
-    }
     const threadPr = threads ? githubReviewPrRef(threads.prUrl) : undefined;
     if (threads) {
       const report = preview.report ?? candidate?.preview?.report;
@@ -414,7 +430,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       action: choice.action,
       prNumber: receiptPr,
       ...(pinned ?? (proposedUrl ? { prUrl: proposedUrl } : {})),
-      commentCount: kept.size,
+      commentCount: choice.selection.kept.length,
       includesBody: choice.selection.body !== 'skip' && hasReviewDraftBody(preview),
       ...(report && !fallback ? { report } : {}),
       attemptId: randomUUID(),

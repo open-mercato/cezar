@@ -1,10 +1,19 @@
 import { useState, useSyncExternalStore } from 'react'
 
-import { previewItemIds, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { previewItemIds, reviewDraftPrKey, type QuestionPreview } from '@open-mercato/cezar-api-client'
+
+import { draftItemIdentity } from './draft-selection'
 
 export type ReviewDraftDecision = { status: 'pending' | 'dismissed' | 'accepted'; body?: string }
 
-const held = new Map<string, ReviewDraftDecision>()
+const held = new Map<string, {
+  report: string
+  target: string | undefined
+  order: string | undefined
+  reconfirm: boolean
+  decisions: Map<string, ReviewDraftDecision>
+}>()
+const pending = { status: 'pending' } as const
 const listeners = new Set<() => void>()
 let revision = 0
 const subscribe = (listener: () => void) => {
@@ -14,12 +23,19 @@ const subscribe = (listener: () => void) => {
 const snapshot = () => revision
 
 /** The original ID and exact draft keep decisions attached across views, remounts and reorders. */
-function keys(preview: QuestionPreview | undefined): Map<string, string> {
-  if (preview?.kind !== 'review' || !preview.report) return new Map()
-  return new Map(previewItemIds(preview).map((id, index) => {
-    const item = preview.items![index]!
-    return [id, JSON.stringify([preview.report, preview.prUrl?.replace(/\/+$/, ''), id, item.file, item.line, item.side, item.body, item.hunk])]
+function draftScope(preview: QuestionPreview | undefined) {
+  if (preview?.kind !== 'review' || !preview.report) return undefined
+  const report = preview.report
+  const target = reviewDraftPrKey(preview.prUrl)
+  const identities = (preview.items ?? []).map(draftItemIdentity)
+  const order = JSON.stringify(identities)
+  const keys = new Map(previewItemIds(preview).map((id, index) => {
+    const identity = identities[index]!
+    const repeat = identities.indexOf(identity) !== identities.lastIndexOf(identity)
+    const key = JSON.stringify([report, target, identity])
+    return [id, { key, choiceId: repeat ? id : '', order: repeat ? order : undefined }]
   }))
+  return { report, target, keys }
 }
 
 export function useReviewDraftDecisions(preview: QuestionPreview | undefined, initial?: ReadonlyMap<string, ReviewDraftDecision>) {
@@ -40,19 +56,37 @@ export function useReviewDraftDecisions(preview: QuestionPreview | undefined, in
       },
     }
   }
-  const itemKeys = keys(preview)
+  const scope = draftScope(preview)
   const decisions = new Map<string, ReviewDraftDecision>()
-  for (const [id, key] of itemKeys) {
-    const decision = held.get(key)
-    if (decision) decisions.set(id, decision)
+  if (scope) {
+    const differentTarget = [...held.values()].some((entry) => entry.report === scope.report && entry.target !== scope.target)
+    for (const [wireId, { key, choiceId, order }] of scope.keys) {
+      const saved = held.get(key)
+      const decision = saved?.order === order ? saved?.decisions.get(choiceId) : undefined
+      if (decision) decisions.set(wireId, decision)
+      // Choices for another PR, or ambiguous legacy duplicates, require an explicit new keep.
+      else if (differentTarget || (saved && (saved.order !== order || saved.reconfirm))) decisions.set(wireId, pending)
+    }
   }
   const update = (changes: ReadonlyMap<string, ReviewDraftDecision | undefined>) => {
+    if (!scope) return
     let changed = false
-    for (const [id, decision] of changes) {
-      const key = itemKeys.get(id)
-      if (!key || held.get(key) === decision) continue
-      if (decision) held.set(key, decision)
-      else held.delete(key)
+    for (const [wireId, decision] of changes) {
+      const item = scope.keys.get(wireId)
+      if (!item) continue
+      const { key, choiceId, order } = item
+      const saved = held.get(key)
+      const current = saved?.order === order ? saved?.decisions : undefined
+      if (current?.get(choiceId) === decision) continue
+      if (decision) {
+        const next = current ?? new Map<string, ReviewDraftDecision>()
+        next.set(choiceId, decision)
+        const reconfirm = saved !== undefined && (saved.order !== order || saved.reconfirm)
+        held.set(key, { report: scope.report, target: scope.target, order, reconfirm, decisions: next })
+      } else {
+        current?.delete(choiceId)
+        if (current?.size === 0) held.delete(key)
+      }
       changed = true
     }
     if (!changed) return

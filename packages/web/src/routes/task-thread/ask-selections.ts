@@ -1,5 +1,6 @@
-import type { QuestionReviewState } from '@open-mercato/cezar-api-client'
+import { reviewDraftPrKey, type QuestionPreviewItem, type QuestionReviewState } from '@open-mercato/cezar-api-client'
 
+import { draftItemIdentity } from './draft-selection'
 import { REVIEW_BODY_DRAFT } from './publish-revise'
 import type { ThreadAsk } from './thread-state'
 
@@ -35,17 +36,25 @@ export type AskSelections = Record<number, AskQuestionAnswer>
 const store = new Map<string, AskSelections>()
 /** A publishing card's skipped preview items, held beside its picks for the same reason. Each skip
  *  remembers the draft it judged: a revised draft under the same id comes back unjudged. */
-const skippedStore = new Map<string, ReadonlyArray<{ id: string; item: string }>>()
+const skippedStore = new Map<string, { items: Map<string, string>; skipped: Set<string>; target: string | undefined }>()
 /** A publishing card's picked review state (Comment · Approve · Request changes), for the drafts it judged. */
 const stateStore = new Map<string, { state: QuestionReviewState; preview: string }>()
 
-type PreviewItemsOf = { kind?: string | undefined; items?: ReadonlyArray<{ id?: string | undefined }> | undefined }
+type PreviewItemsOf = {
+  kind?: string | undefined
+  items?: readonly QuestionPreviewItem[] | undefined
+  prUrl?: string | undefined
+  report?: string | undefined
+}
 function itemsOf(preview: PreviewItemsOf | undefined) {
-  const items = new Map((preview?.items ?? []).map((item, index) => [item.id ?? String(index + 1), JSON.stringify(item)]))
+  const items = new Map((preview?.items ?? []).map((item, index) => [item.id ?? String(index + 1), draftItemIdentity(item)]))
   // A body skip suppresses the entire top-level comment even if the drafting task revises it.
   if (preview?.kind === 'review') items.set(REVIEW_BODY_DRAFT, REVIEW_BODY_DRAFT)
   return items
 }
+
+const targetOf = (preview: PreviewItemsOf | undefined) => preview?.kind === 'review'
+  ? JSON.stringify([preview.report, reviewDraftPrKey(preview.prUrl)]) : undefined
 
 const keyOf = (runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>) =>
   JSON.stringify([
@@ -68,16 +77,24 @@ export function writeAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'q
 
 /** The skips that still apply: only those whose draft is unchanged in `preview`. */
 export function readAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, preview: PreviewItemsOf | undefined, versionKey?: string): readonly string[] {
+  const saved = skippedStore.get(draftKeyOf(runId, ask, versionKey))
+  if (!saved) return []
   const items = itemsOf(preview)
-  return (skippedStore.get(draftKeyOf(runId, ask, versionKey)) ?? []).filter((entry) => items.get(entry.id) === entry.item).map((entry) => entry.id)
+  const target = targetOf(preview)
+  if (target !== undefined && saved.target !== target) return [...items.keys()]
+  if (items.size === saved.items.size && [...items].every(([id, identity]) => saved.items.get(id) === identity)) {
+    return [...saved.skipped]
+  }
+  // After a revision, any identical legacy copies are ambiguous. Keep them skipped until picked again.
+  const excluded = new Set([...saved.skipped].map((id) => saved.items.get(id)))
+  return [...items].filter(([, identity]) => excluded.has(identity)).map(([id]) => id)
 }
 
 export function writeAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, skipped: readonly string[], preview: PreviewItemsOf | undefined, versionKey?: string): void {
   const items = itemsOf(preview)
-  skippedStore.set(draftKeyOf(runId, ask, versionKey), skipped.flatMap((id) => {
-    const item = items.get(id)
-    return item === undefined ? [] : [{ id, item }]
-  }))
+  skippedStore.set(draftKeyOf(runId, ask, versionKey), {
+    items, skipped: new Set(skipped.filter((id) => items.has(id))), target: targetOf(preview),
+  })
 }
 
 /** The picked review state, only while the drafts it was picked for are the ones shown. */

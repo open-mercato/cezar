@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { execFile } from '../core/process-launch.ts';
 
-import { questionCardPartlyReasked, questionCardReplaces, questionCardSharedHeaders, TASK_ASKS_MAX, type QuestionClosed, type QuestionPreview, type TaskAskRecord } from '@open-mercato/cezar-contract';
+import { previewWithTaskReport, questionCardPartlyReasked, questionCardReplaces, questionCardSharedHeaders, TASK_ASKS_MAX, type QuestionClosed, type QuestionPreview, type TaskAskRecord } from '@open-mercato/cezar-contract';
 
 import type { AskCloseMarker } from '../core/ask.ts';
 
@@ -203,11 +203,7 @@ export function taskAskPreview(
   run: { id: string; pullRequestUrl?: string | undefined; referencedPullRequestUrl?: string | undefined },
   ask: Pick<TaskAskRecord, 'preview'>,
 ): QuestionPreview | undefined {
-  if (!ask.preview) return undefined;
-  const prUrl = ask.preview.prUrl ?? httpUrl(run.pullRequestUrl) ?? httpUrl(run.referencedPullRequestUrl);
-  return { ...ask.preview, report: ask.preview.report ?? `${projectId}/${run.id}`, ...(prUrl ? { prUrl } : {}) };
+  return ask.preview ? previewWithTaskReport(ask.preview, projectId, run) : undefined;
 }
-
-const httpUrl = (url: string | undefined): string | undefined => (url && /^https?:\/\/\S+$/.test(url) ? url : undefined);
 
 export { reviewAskIsSuccessor } from '@open-mercato/cezar-contract';

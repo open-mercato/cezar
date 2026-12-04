@@ -10,7 +10,7 @@ const taskKey = 'r:widget:run:ask';
 const approval = [
   'Publish: Post selected',
   'Match these selected IDs to the exact recovered drafts from task "widget/run".',
-  'Review draft edits: {"first":"the edited comment"}',
+  'Review draft edits: [{"id":"first","body":"the edited comment"}]',
   'Post items: first · skip: second · state: request-changes · body: skip',
 ].join('\n');
 const discard = 'Publish: Don’t post. Publish nothing; keep the drafts local.';
@@ -76,6 +76,42 @@ const receiptFrom = (reply: Awaited<ReturnType<ReturnType<typeof createReviewPub
 };
 
 describe('review publish receipt', () => {
+  it.each([
+    'Review draft edits: {"first":"not a list"}',
+    'Review draft edits:',
+    'Review draft edits:[]',
+    'Review draft edits: [{"id":"first","body":"   "}]',
+    'Review draft edits: [{"id":"first","body":"One"},{"id":"first","body":"Two"}]',
+    'Review draft edits: [{"id":"other","body":"Unknown draft"}]',
+    'Review draft edits: []\nReview draft edits: []',
+  ])('refuses invalid edits before writing a receipt (%s)', async (line) => {
+    const { deps, service, deliver } = fixture();
+    const persist = vi.fn(deps.persist);
+    deps.persist = persist;
+    const answer = approval.replace(/^Review draft edits:.*$/m, line);
+    expect(await service.mutate(scope, { operation: 'submit', answer })).toMatchObject({ status: 409 });
+    expect(persist).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('preserves the approved answer bytes and leaves a known skipped draft out of the receipt count', async () => {
+    const { deps, service, deliver } = fixture();
+    const answer = approval.replace(/^Review draft edits:.*$/m,
+      'Review draft edits: [ {"id":"first","body":" First \\n line "}, {"id":"second","body":"Skipped"} ]');
+    const posting = receiptFrom(await service.mutate(scope, { operation: 'submit', answer }));
+    expect(posting).toMatchObject({ status: 'posting', commentCount: 1, includesBody: false });
+    expect(deps.goalMessage(scope)).toMatchObject({ askAnswer: answer });
+    expect(deliver).toHaveBeenCalledWith(scope, posting, answer, expect.any(String));
+  });
+
+  it('refuses a linked draft with the same comments but a different pull request', async () => {
+    const { deps, service, deliver } = fixture();
+    const [item] = await deps.taskQuestions(scope.managerId);
+    deps.taskQuestions = async () => [{ ...item!, preview: { ...item!.preview, prUrl: prUrl.replace('/acme/', '/other/') } }];
+    expect(await service.mutate(scope, { operation: 'submit', answer: approval })).toMatchObject({ status: 409 });
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it('refuses a stale card replaced while locating its stored draft', async () => {
     const { deps, service, deliver } = fixture();
     let source = asked;
