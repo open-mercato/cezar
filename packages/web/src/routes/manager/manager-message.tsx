@@ -586,7 +586,7 @@ function MessageBody({
         <div data-slot="manager-user" data-message-id={message.id} className="flex flex-col items-end gap-2">
           {message.text ? (
             <div data-slot="manager-user-bubble" className="min-w-0 max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm break-words">
-              <ChatMessageBody text={message.text} user />
+              <ChatMessageBody text={message.text} user messageId={message.id} />
             </div>
           ) : null}
           {message.attachments ? (

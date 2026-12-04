@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { GoalItemRemoval, ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { managerFixture } from '@/routes/manager/manager-fixtures'
@@ -90,6 +90,7 @@ function renderSection(props: {
   onShowDone?: () => void
   onMarkDone?: (open?: readonly string[]) => void
   renderItemDetail?: (item: WhatsLeftItem) => React.ReactNode
+  focusItem?: { id: string; key: string }
 }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
   const content = (goal: GoalSummary) => (
@@ -104,6 +105,7 @@ function renderSection(props: {
           {...(props.onShowDone ? { onShowDone: props.onShowDone } : {})}
           {...(props.onMarkDone ? { onMarkDone: props.onMarkDone } : {})}
           {...(props.renderItemDetail ? { renderItemDetail: props.renderItemDetail } : {})}
+          {...(props.focusItem ? { focusItem: props.focusItem } : {})}
         />
       </MemoryRouter>
     </QueryClientProvider>
@@ -125,6 +127,30 @@ function removalAction(title: string) {
 }
 
 describe('GoalChecklistSection', () => {
+  it('selects and scrolls to the item a chat TODO chip opened, open or done', async () => {
+    const scrolled: string[] = []
+    const scroll = vi.fn(function (this: HTMLElement) { scrolled.push(this.getAttribute('data-slot')!) })
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scroll
+    onTestFinished(() => { Element.prototype.scrollIntoView = original })
+    const goal = baseGoal({ checklist: { mine: [
+      mine('a', 'Titles overlap', false, { fromMessageId: 'm1' }),
+      mine('b', 'Toast hides it', false),
+      mine('c', 'Shipped fix', true, { fromMessageId: 'm1', doneAt: '2026-11-10T00:00:00.000Z' }),
+    ] } })
+    renderSection({ goal, focusItem: { id: 'a', key: 'k1' } })
+    const row = document.querySelector('[data-slot="whats-left-item-a"]')!
+    expect(row.getAttribute('data-highlighted')).toBe('true')
+    expect(row.querySelector('[data-slot="checklist-item-expand"]')!.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector('[data-slot="whats-left-item-b"] [data-slot="checklist-item-expand"]')!.getAttribute('aria-expanded')).toBe('false')
+    await waitFor(() => expect(scrolled).toEqual(['whats-left-item-a']))
+    cleanup()
+
+    renderSection({ goal, mode: 'done', focusItem: { id: 'c', key: 'k2' } })
+    await waitFor(() => expect(scrolled).toEqual(['whats-left-item-a', 'whats-left-item-c']))
+    expect(document.querySelector('[data-slot="whats-left-item-c"]')!.className).toContain('ring-2')
+  })
+
   it('shows a working indicator for a single running item, without a reorder button', () => {
     const worker = task({ status: 'running', taskState: 'in_progress' })
     renderSection({

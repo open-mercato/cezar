@@ -316,6 +316,26 @@ describe('GoalPage on a phone', () => {
     expect(Boolean(document.querySelector('[data-slot="goal-panel"]'))).toBe(!phone)
   })
 
+  it.each([false, true])('a chat TODO chip for a finished item lands on it in Done, even from a stale open link (phone: %s)', async (phone) => {
+    mocks.phone = phone
+    mocks.doneChecklist = true
+    function Location() {
+      const { search } = useLocation()
+      return <output>{search}</output>
+    }
+    const page = <><GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} /><Location /></>
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1?item=todo-1']}>
+          <Routes><Route path="/ws/:workspaceId/goals/:goalId" element={page} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByRole('status').textContent).toBe('?checklist=done&item=todo-1')
+    expect(screen.getByRole('heading', { name: 'Done checklist items' })).toBeTruthy()
+    await waitFor(() => expect(document.querySelector('[data-slot="goal-done-checklist"] [data-slot="whats-left-item-todo-1"]')!.className).toContain('ring-2'))
+  })
+
   it('switches between All tasks and Done, and returns to Done from one of its tasks', () => {
     mocks.phone = false
     mocks.doneChecklist = true
