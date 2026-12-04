@@ -1966,6 +1966,8 @@ export class RunManager {
       // #2003: a run that finishes outside `dropActive` (Finish on a settled review, an opened PR,
       // boot recovery) adds a reclaimable worktree too; an active one is left to `dropActive`.
       if (before !== run.status && isReclaimable(run) && !this.isActive(run.id)) this.scheduleRetention();
+      // A parent changing status may have merged a child's work: its tree can go now (landed reclaim).
+      else if (before !== undefined && before !== run.status && this.store.listRuns().some((c) => c.dispatch?.parentRunId === run.id && c.worktreePath && !c.worktreeReclaimedAt)) this.scheduleRetention();
     };
     const onDeleted = (runId: string): void => {
       lastStatus.delete(runId);
