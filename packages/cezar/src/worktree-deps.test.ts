@@ -7,14 +7,14 @@ import { createWorktreeWithOutcome, WORKTREES_DIR } from './git-worktree.ts';
 import { slimWorktree } from './runs/worktree-slim.ts';
 import { cloneWorktreeDeps, depsCloneNote, hasCachedDeps, populateDepsCache, sweepStaleDepsStaging, waitForDepsInstalls, type CloneDepsOptions, type DepsInstallFn } from './worktree-deps.ts';
 
-// Lets a test refuse the rollback's rename of a parked tree back into the worktree.
-const fsHooks = vi.hoisted(() => ({ refuseRestore: false }));
+// Lets a test refuse any rename INTO this path: the rollback putting a parked tree back.
+const fsHooks = vi.hoisted(() => ({ refuseRenameTo: '' }));
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   return {
     ...fs,
     renameSync: (from: import('node:fs').PathLike, to: import('node:fs').PathLike) => {
-      if (fsHooks.refuseRestore && String(from).includes('replaced')) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      if (fsHooks.refuseRenameTo && String(to) === fsHooks.refuseRenameTo) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
       fs.renameSync(from, to);
     },
   };
@@ -22,7 +22,7 @@ vi.mock('node:fs', async (original) => {
 
 const dirs: string[] = [];
 afterEach(async () => {
-  fsHooks.refuseRestore = false;
+  fsHooks.refuseRenameTo = '';
   await waitForDepsInstalls();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
@@ -225,11 +225,18 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
       execFileSync('cp', ['-R', src, dest]);
       if (src.includes('packages/app')) mkdirSync(join(a, 'packages/app/node_modules'));
     };
-    fsHooks.refuseRestore = true;
+    // The partial root tree is parked aside, then every rename into its place fails, the put-back too.
+    fsHooks.refuseRenameTo = join(a, 'node_modules');
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-    const result = await cloneWorktreeDeps(a, { ...opts, clone });
-    const written = stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
-    stderr.mockRestore();
+    let result: Awaited<ReturnType<typeof cloneWorktreeDeps>>;
+    let written: string;
+    try {
+      result = await cloneWorktreeDeps(a, { ...opts, clone });
+      written = stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
+    } finally {
+      stderr.mockRestore();
+      fsHooks.refuseRenameTo = '';
+    }
     expect(result).toMatchObject({ status: 'skipped' });
     const reason = 'reason' in result ? String(result.reason) : '';
     for (const text of [reason, written]) {
@@ -238,7 +245,9 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
       expect(text).toMatch(/until the next sweep deletes it/);
     }
     // The set-aside copy really is in staging, where the sweep will take it.
-    expect(readdirSync(join(cacheDir, '.staging')).some((n) => n.includes('replaced'))).toBe(true);
+    const staging = join(cacheDir, '.staging');
+    expect(readdirSync(staging).some((n) => existsSync(join(staging, n, '.package-lock.json')))).toBe(true);
+    expect(existsSync(join(a, 'node_modules'))).toBe(false);
   });
 
   it('a clone failure in one package leaves no node_modules anywhere in the tree', async () => {

@@ -7551,10 +7551,10 @@ export function createAppParts(deps: ServerDeps) {
       // An empty body is "Reclaim now": the configured retention, count then age. Best-effort, 200 always.
       const targets = selectManualReclaim(store.listRuns(), body, isLive, storeActivity(store));
       if (body.dryRun) {
-        // Exactly what the real pass below would remove: same passes, same verdict, same zero grace.
+        // The ids the real pass below would return: same passes, verdict, zero grace and hook gates.
         const reclaimed = targets === null
-          ? await previewConfiguredReclaim(repoRoot, store, isLive)
-          : await previewReclaim(repoRoot, store, targets, { explicit: true });
+          ? await previewConfiguredReclaim(repoRoot, store, isLive, { lifecycle: manager.lifecycle })
+          : await previewReclaim(repoRoot, store, targets, { explicit: true, lifecycle: manager.lifecycle });
         return c.json({ reclaimed, dryRun: true });
       }
       // "Reclaim now" is the user's own ask: no grace period; never-reclaim and content checks hold.
