@@ -57,6 +57,10 @@ export const workspaceConfigResponseSchema = z.object({
   resources: z.object({
     maxParallel: z.number(),
     maxMonitoringSessions: z.number(),
+    /** Task worktrees with a live session, machine-wide; a fresh start beyond it queues. */
+    maxActiveWorktrees: z.number(),
+    /** Check steps running at once on this machine. */
+    maxHeavyRuns: z.number(),
     idleTimeoutMinutes: z.number().nullable(),
     monitoringWakeIntervalMinutes: z.number().nullable(),
     /** Resume a run a provider usage limit stopped, once the limit resets. Default `true`. */
@@ -126,6 +130,8 @@ export const setWorkspaceConfigInputSchema = z.object({
     .object({
       maxParallel: z.number().int().min(1).max(16).optional(),
       maxMonitoringSessions: z.number().int().min(0).max(16).optional(),
+      maxActiveWorktrees: z.number().int().min(1).max(64).optional(),
+      maxHeavyRuns: z.number().int().min(1).max(16).optional(),
       idleTimeoutMinutes: z.number().int().min(0).max(1440).nullable().optional(),
       monitoringWakeIntervalMinutes: z.number().int().min(1).max(60).nullable().optional(),
       autoResumeOnUsageLimit: z.boolean().optional(),

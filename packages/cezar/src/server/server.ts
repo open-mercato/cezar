@@ -4305,6 +4305,8 @@ export function createAppParts(deps: ServerDeps) {
     resources: {
       maxParallel: config.resources.maxParallel,
       maxMonitoringSessions: config.resources.maxMonitoringSessions,
+      maxActiveWorktrees: config.resources.maxActiveWorktrees,
+      maxHeavyRuns: config.resources.maxHeavyRuns,
       idleTimeoutMinutes: config.resources.idleTimeoutMinutes,
       monitoringWakeIntervalMinutes: config.resources.monitoringWakeIntervalMinutes,
       autoResumeOnUsageLimit: config.resources.autoResumeOnUsageLimit,
@@ -4425,6 +4427,8 @@ export function createAppParts(deps: ServerDeps) {
           if (resources?.maxMonitoringSessions !== undefined) {
             config.resources.maxMonitoringSessions = resources.maxMonitoringSessions;
           }
+          if (resources?.maxActiveWorktrees !== undefined) config.resources.maxActiveWorktrees = resources.maxActiveWorktrees;
+          if (resources?.maxHeavyRuns !== undefined) config.resources.maxHeavyRuns = resources.maxHeavyRuns;
           if (resources?.idleTimeoutMinutes !== undefined) {
             config.resources.idleTimeoutMinutes = resources.idleTimeoutMinutes;
           }

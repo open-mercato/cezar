@@ -44,6 +44,8 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
     resources: {
       maxParallel: 2,
       maxMonitoringSessions: 2,
+      maxActiveWorktrees: 6,
+      maxHeavyRuns: 2,
       idleTimeoutMinutes: 15,
       monitoringWakeIntervalMinutes: null,
       autoResumeOnUsageLimit: true,
@@ -169,6 +171,29 @@ describe('Settings → Behaviour (the old Resources page)', () => {
     fireEvent.blur(monitoringSelect()!)
     await waitFor(() => expect(puts()).toHaveLength(1))
     expect(puts()[0]?.body).toEqual({ resources: { maxMonitoringSessions: 3 } })
+  })
+
+  it('renders and saves the machine-wide worktree and heavy-run caps (spec 2026-12-04-machine-resource-caps)', async () => {
+    serve({ maxActiveWorktrees: 6, maxHeavyRuns: 2 })
+    renderResources()
+    const worktrees = () => document.querySelector<HTMLInputElement>('[data-slot="resources-max-active-worktrees"]')
+    const heavy = () => document.querySelector<HTMLInputElement>('[data-slot="resources-max-heavy-runs"]')
+    await waitFor(() => expect(worktrees()).not.toBeNull())
+    expect(worktrees()!.value).toBe('6')
+    expect(heavy()!.value).toBe('2')
+    fireEvent.change(worktrees()!, { target: { value: '4' } })
+    fireEvent.blur(worktrees()!)
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { maxActiveWorktrees: 4 } })
+    fireEvent.change(heavy()!, { target: { value: '1' } })
+    fireEvent.blur(heavy()!)
+    await waitFor(() => expect(puts()).toHaveLength(2))
+    expect(puts()[1]?.body).toEqual({ resources: { maxHeavyRuns: 1 } })
+    // Past the server bound: refused inline, nothing PUT.
+    fireEvent.change(heavy()!, { target: { value: '17' } })
+    fireEvent.blur(heavy()!)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(puts()).toHaveLength(2)
   })
 
   it('saves the waiting-session idle timeout and allows disabling it', async () => {

@@ -33,6 +33,11 @@ import { CardNote, FormRow, SettingsCard, useSavedFlash } from './form-row'
 const MAX_PARALLEL_MIN = 1
 const MAX_PARALLEL_MAX = 16
 const MAX_MONITORING_MAX = 16
+/** Machine-wide caps (spec 2026-12-04-machine-resource-caps); defaults for a server predating them. */
+const MAX_ACTIVE_WORKTREES_MAX = 64
+const MAX_ACTIVE_WORKTREES_DEFAULT = 6
+const MAX_HEAVY_RUNS_MAX = 16
+const MAX_HEAVY_RUNS_DEFAULT = 2
 const IDLE_TIMEOUT_MAX = 1440
 const WAKE_INTERVAL_MIN = 1
 const WAKE_INTERVAL_MAX = 60
@@ -161,6 +166,36 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
             min={0}
             max={MAX_MONITORING_MAX}
             onCommit={(sessions) => save.mutateAsync({ resources: { maxMonitoringSessions: sessions ?? 0 } })}
+          />
+        </FormRow>
+
+        <FormRow
+          saved={savedFor('maxActiveWorktrees')}
+          label="Max active worktrees"
+          description="How many task worktrees may have a live session at once on this computer, waiting and monitoring sessions included. A new task beyond it waits in the queue until a session ends or idles out. Finished tasks never count."
+        >
+          <IntegerStepper
+            aria-label="Max active worktrees"
+            data-slot="resources-max-active-worktrees"
+            value={config.resources.maxActiveWorktrees ?? MAX_ACTIVE_WORKTREES_DEFAULT}
+            min={1}
+            max={MAX_ACTIVE_WORKTREES_MAX}
+            onCommit={(limit) => save.mutateAsync({ resources: { maxActiveWorktrees: limit ?? MAX_ACTIVE_WORKTREES_DEFAULT } })}
+          />
+        </FormRow>
+
+        <FormRow
+          saved={savedFor('maxHeavyRuns')}
+          label="Max heavy runs"
+          description="How many workflow checks (test suites, type checks, builds) run at once on this computer, across every project. A check beyond it waits for a free slot."
+        >
+          <IntegerStepper
+            aria-label="Max heavy runs"
+            data-slot="resources-max-heavy-runs"
+            value={config.resources.maxHeavyRuns ?? MAX_HEAVY_RUNS_DEFAULT}
+            min={1}
+            max={MAX_HEAVY_RUNS_MAX}
+            onCommit={(limit) => save.mutateAsync({ resources: { maxHeavyRuns: limit ?? MAX_HEAVY_RUNS_DEFAULT } })}
           />
         </FormRow>
 
