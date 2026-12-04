@@ -2,6 +2,7 @@ import type { QuestionPreview, QuestionReviewState } from '@open-mercato/cezar-a
 
 import { draftItemIdentity, reviewSelectionTarget } from './draft-selection'
 import { REVIEW_BODY_DRAFT } from './publish-revise'
+import { resetReviewDraftChoices, type ReviewDraftReset } from './review-draft-decisions'
 import type { ThreadAsk } from './thread-state'
 
 /**
@@ -36,16 +37,19 @@ export type AskSelections = Record<number, AskQuestionAnswer>
 const store = new Map<string, AskSelections>()
 /** A publishing card's skipped preview items, held beside its picks for the same reason. Each skip
  *  remembers the draft it judged: a revised draft under the same id comes back unjudged. */
-const skippedStore = new Map<string, {
+type AskDraftChoices = {
   items: Map<string, string>
   skipped: Set<string>
-  target: string | undefined
-  reportRevision: number
-  explicit: boolean
-  needsReview: boolean
-}>()
-/** A publishing card's picked review state (Comment · Approve · Request changes), for the drafts it judged. */
-const stateStore = new Map<string, { state: QuestionReviewState; preview: string }>()
+  chosen?: true
+  reset?: ReviewDraftReset | undefined
+  reason?: 'target-changed' | 'unavailable' | undefined
+  state?: { value: QuestionReviewState; preview: string } | undefined
+}
+const reviewChoices = new Map<string, Map<string, AskDraftChoices>>()
+const otherChoices = new Map<string, AskDraftChoices>()
+const MAX_CARDS = 100
+const MAX_TARGETS_PER_CARD = 10
+let evictedCards = false
 
 type PreviewItemsOf = Pick<QuestionPreview, 'kind' | 'body' | 'items' | 'prUrl' | 'report' | 'reviewHeadSha' | 'recoveredItems'>
 function itemsOf(preview: PreviewItemsOf | undefined, explicit: boolean) {
@@ -78,27 +82,52 @@ export function writeAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'q
   store.set(keyOf(runId, ask), selections)
 }
 
-function draftSelection(key: string, preview: PreviewItemsOf | undefined, reportRevision: number) {
-  const saved = skippedStore.get(key)
+function draftSelection(key: string, preview: PreviewItemsOf | undefined, transition?: ReviewDraftReset) {
   const target = targetOf(preview)
-  const reset = target !== undefined && (
-    (saved !== undefined && saved.target !== target) || (reportRevision !== 0 && saved?.reportRevision !== reportRevision)
-  )
-  const explicit = reset || (target !== undefined && saved?.explicit === true)
-  const items = itemsOf(preview, explicit)
-  return { saved, target, reset, explicit, items }
+  if (target === undefined) {
+    return { saved: otherChoices.get(key), target, items: itemsOf(preview, false), reason: undefined, reset: undefined }
+  }
+  const card = reviewChoices.get(key)
+  const saved = card?.get(target)
+  let reason: AskDraftChoices['reason']
+  if (transition && transition !== saved?.reset) reason = 'target-changed'
+  else if (!saved) {
+    if (card && [...card.values()].some((previous) => previous.chosen || previous.reset)) reason = 'target-changed'
+    else if (card ? card.size >= MAX_TARGETS_PER_CARD : evictedCards || reviewChoices.size >= MAX_CARDS) {
+      reason = 'unavailable'
+    }
+  }
+  const reset = reason ? transition ?? resetReviewDraftChoices() : saved?.reset
+  const items = itemsOf(preview, !!reset)
+  return { saved: reason ? undefined : saved, target, reason, reset, items }
+}
+
+function saveDraftSelection(key: string, target: string | undefined, choices: AskDraftChoices) {
+  if (target === undefined) {
+    otherChoices.set(key, choices)
+    return
+  }
+  const card = reviewChoices.get(key) ?? new Map<string, AskDraftChoices>()
+  card.delete(target)
+  card.set(target, choices)
+  if (card.size > MAX_TARGETS_PER_CARD) card.delete(card.keys().next().value!)
+  reviewChoices.delete(key)
+  reviewChoices.set(key, card)
+  if (reviewChoices.size > MAX_CARDS) {
+    reviewChoices.delete(reviewChoices.keys().next().value!)
+    evictedCards = true
+  }
 }
 
 /** Unchanged drafts carry their choices forward. A new review target starts with no keeps. */
-export function readAskDraftSelection(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, preview: PreviewItemsOf | undefined, versionKey?: string, reportRevision = 0) {
-  const { saved, reset, explicit, items } = draftSelection(draftKeyOf(runId, ask, versionKey), preview, reportRevision)
-  if (reset) return { skipped: [...items.keys()], needsReview: true, reset }
-  if (!saved) return { skipped: [], needsReview: false, reset }
-  const needsReview = saved.needsReview
+export function readAskDraftSelection(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, preview: PreviewItemsOf | undefined, versionKey?: string, transition?: ReviewDraftReset) {
+  const { saved, reset, reason, items } = draftSelection(draftKeyOf(runId, ask, versionKey), preview, transition)
+  const pending = { reset, reason: reason ?? saved?.reason }
+  if (!saved) return { ...pending, skipped: reason ? [...items.keys()] : [] }
   if (items.size === saved.items.size && [...items].every(([id, identity]) => saved.items.get(id) === identity)) {
-    return { skipped: [...saved.skipped], needsReview, reset }
+    return { ...pending, skipped: [...saved.skipped] }
   }
-  if (explicit) {
+  if (reset) {
     // On a changed target, only a keep for a unique exact draft can survive a revision.
     const previous = [...saved.items]
     const current = [...items]
@@ -108,39 +137,43 @@ export function readAskDraftSelection(runId: string, ask: Pick<ThreadAsk, 'id' |
       return matches.length !== 1 || saved.skipped.has(matches[0]![0])
         || current.filter(([other, draft]) => other !== REVIEW_BODY_DRAFT && draft === identity).length !== 1
     }).map(([id]) => id)
-    return { skipped, needsReview, reset }
+    return { ...pending, skipped }
   }
   // After a revision, any identical legacy copies are ambiguous. Preserve any skip.
   const excluded = new Set([...saved.skipped].map((id) => saved.items.get(id)))
   const skipped = [...items].filter(([, identity]) => excluded.has(identity)).map(([id]) => id)
-  return { skipped, needsReview, reset }
+  return { ...pending, skipped }
 }
 
 /** Record a target even if the user leaves the card without touching its picks. */
-export function rememberAskDraftTarget(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, preview: PreviewItemsOf | undefined, versionKey?: string, reportRevision = 0): void {
-  if (reportRevision < 0) return
+export function rememberAskDraftTarget(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, preview: PreviewItemsOf | undefined, versionKey?: string, transition?: ReviewDraftReset): void {
   const key = draftKeyOf(runId, ask, versionKey)
-  const { saved, target, reset, explicit, items } = draftSelection(key, preview, reportRevision)
-  if (target === undefined || (saved && !reset)) return
-  if (reset) stateStore.delete(key)
-  skippedStore.set(key, { items, skipped: new Set(reset ? items.keys() : []), target, reportRevision, explicit, needsReview: reset })
+  const { saved, target, reset, reason, items } = draftSelection(key, preview, transition)
+  if (target === undefined || saved) return
+  const card = reviewChoices.get(key)
+  // Merely opening a card may record what it showed, but cannot evict other choices.
+  if (!card && reviewChoices.size >= MAX_CARDS) return
+  if (card && !card.has(target) && card.size >= MAX_TARGETS_PER_CARD) return
+  saveDraftSelection(key, target, { items, skipped: new Set(reason ? items.keys() : []), reset, reason })
 }
 
-export function writeAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, skipped: readonly string[], preview: PreviewItemsOf | undefined, versionKey?: string, reportRevision = 0): void {
-  if (reportRevision < 0) return
+export function writeAskSkipped(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, skipped: readonly string[], preview: PreviewItemsOf | undefined, versionKey?: string, transition?: ReviewDraftReset): void {
   const key = draftKeyOf(runId, ask, versionKey)
-  const { items, target, explicit } = draftSelection(key, preview, reportRevision)
-  skippedStore.set(key, { items, skipped: new Set(skipped.filter((id) => items.has(id))), target, reportRevision, explicit, needsReview: false })
+  const { items, target, reset, saved } = draftSelection(key, preview, transition)
+  saveDraftSelection(key, target, { items, skipped: new Set(skipped.filter((id) => items.has(id))), reset, state: saved?.state, chosen: true })
 }
 
 /** The picked review state, only while the drafts it was picked for are the ones shown. */
-export function readAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, previewKey: string | undefined, versionKey?: string): QuestionReviewState | undefined {
-  const held = stateStore.get(draftKeyOf(runId, ask, versionKey))
-  return held && held.preview === (previewKey ?? '') ? held.state : undefined
+export function readAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, previewKey: string | undefined, preview: PreviewItemsOf | undefined, versionKey?: string, transition?: ReviewDraftReset): QuestionReviewState | undefined {
+  const { saved } = draftSelection(draftKeyOf(runId, ask, versionKey), preview, transition)
+  return saved?.state?.preview === (previewKey ?? '') ? saved.state.value : undefined
 }
 
-export function writeAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, state: QuestionReviewState, previewKey: string | undefined, versionKey?: string): void {
-  stateStore.set(draftKeyOf(runId, ask, versionKey), { state, preview: previewKey ?? '' })
+export function writeAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, state: QuestionReviewState, previewKey: string | undefined, preview: PreviewItemsOf | undefined, versionKey?: string, transition?: ReviewDraftReset): void {
+  const key = draftKeyOf(runId, ask, versionKey)
+  const { saved, target, items, reset, reason } = draftSelection(key, preview, transition)
+  const choices = saved ?? { items, skipped: new Set(reason ? items.keys() : []), reset, reason }
+  saveDraftSelection(key, target, { ...choices, chosen: true, state: { value: state, preview: previewKey ?? '' } })
 }
 
 export function forgetAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): void {
@@ -150,13 +183,14 @@ export function forgetAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | '
 
 export function forgetAskDraftSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, versionKey?: string): void {
   const key = draftKeyOf(runId, ask, versionKey)
-  skippedStore.delete(key)
-  stateStore.delete(key)
+  reviewChoices.delete(key)
+  otherChoices.delete(key)
 }
 
 /** Test isolation. */
 export function resetAskSelections(): void {
   store.clear()
-  skippedStore.clear()
-  stateStore.clear()
+  reviewChoices.clear()
+  otherChoices.clear()
+  evictedCards = false
 }

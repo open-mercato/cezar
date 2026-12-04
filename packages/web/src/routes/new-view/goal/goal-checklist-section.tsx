@@ -278,6 +278,9 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   // Use the compact controls in a narrow layout. The title still checks the pointer type for a hold.
   const compactReorder = phone || coarsePointer
   const [reordering, setReordering] = useState(false)
+  const toggleReordering = compactReorder && openItems.length > 1
+    ? () => setReordering((value) => !value)
+    : undefined
   const heading = useRef<HTMLHeadingElement>(null)
   const checklistKey = `${manager.id}/${goal.id}/${mode}`
   const storedItems = goal.checklist?.mine
@@ -358,7 +361,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         orderControl={orderControl}
         running={running}
         reordering={compactReorder && reordering}
-        onToggleReordering={compactReorder && openItems.length > 1 ? () => setReordering((value) => !value) : undefined}
+        onToggleReordering={toggleReordering}
         detail={detail}
         onStartGap={item.gap && item.removal?.status !== 'pending' ? () => void checklist.startGapTask(item) : undefined}
         startingGap={checklist.startingGapId === item.gapId}
@@ -382,17 +385,31 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 
   return (
     <section id="goal-checklist" aria-labelledby="goal-checklist-heading" data-slot="goal-checklist" className="flex flex-col gap-0.5">
-      <h3
-        ref={heading}
-        id="goal-checklist-heading"
-        tabIndex={-1}
-        className="flex scroll-mt-3 items-center gap-1.5 rounded px-2 pt-1 pb-0.5 text-meta font-semibold text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-      >
-        TODO Checklist{' '}
-        <span data-slot="goal-checklist-count" className={cn('font-normal tabular-nums', openItems.length === 0 && doneItems.length > 0 && 'text-success-strong')}>
-          {openItems.length === 0 ? (doneItems.length ? 'Nothing left' : '') : `${openItems.length} left`}
-        </span>
-      </h3>
+      <div className="flex items-center justify-between gap-1">
+        <h3
+          ref={heading}
+          id="goal-checklist-heading"
+          tabIndex={-1}
+          className="flex scroll-mt-3 items-center gap-1.5 rounded px-2 pt-1 pb-0.5 text-meta font-semibold text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          TODO Checklist{' '}
+          <span data-slot="goal-checklist-count" className={cn('font-normal tabular-nums', openItems.length === 0 && doneItems.length > 0 && 'text-success-strong')}>
+            {openItems.length === 0 ? (doneItems.length ? 'Nothing left' : '') : `${openItems.length} left`}
+          </span>
+        </h3>
+        {toggleReordering && !coarsePointer ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-pressed={reordering}
+            className="h-7 px-2 text-label text-muted-foreground"
+            onClick={toggleReordering}
+          >
+            Reorder checklist
+          </Button>
+        ) : null}
+      </div>
       {openItems.length === 0 && doneItems.length === 0 ? (
         <p className="px-2 py-1 text-meta text-muted-foreground">Nothing on the checklist yet.</p>
       ) : null}

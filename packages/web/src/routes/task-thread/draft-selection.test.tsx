@@ -45,7 +45,7 @@ describe('review draft selection', () => {
     expect(result.current.decisions.get('second')).toEqual({ status: 'pending' })
   })
 
-  it('keeps only the current target choices through remounts and switches without edits', () => {
+  it('restores a target’s exact choices on remount and requires fresh selections on an in-place switch', () => {
     const preview: QuestionPreview = { kind: 'review', report: 'fixture/remount', items }
     const linked: QuestionPreview = { ...preview, prUrl: taskUrl }
     const third = { id: 'third', body: 'New comment' }
@@ -65,10 +65,10 @@ describe('review draft selection', () => {
     hook.rerender(linked)
     expect(hook.result.current.decisions.get('first')).toEqual(edited)
     hook.rerender({ ...linked, prUrl: referencedUrl })
-    // Visiting another target invalidates the first target even without a user edit.
+    // A separate mount at the first target can still use the choices made there.
     hook.unmount()
     hook = mount(linked)
-    expect([...hook.result.current.decisions.values()]).toEqual([{ status: 'pending' }, { status: 'pending' }])
+    expect([...hook.result.current.decisions.values()]).toEqual([edited, { status: 'dismissed' }])
     hook.rerender(preview)
     expect(hook.result.current.decisions.get('first')).toEqual({ status: 'pending' })
   })
@@ -83,15 +83,25 @@ describe('review draft selection', () => {
     expect(result.current.decisions.get(id)).toEqual({ status: 'dismissed' })
   })
 
-  it('ignores a stale draft update after a different target takes over the report', () => {
-    const preview: QuestionPreview = { kind: 'review', report: 'fixture/stale-view', prUrl: taskUrl, items }
+  it('keeps concurrent previews of one report independent by reviewed commit', () => {
+    const preview: QuestionPreview = { kind: 'review', report: 'fixture/concurrent', prUrl: taskUrl, reviewHeadSha: 'a'.repeat(40), items }
+    const nextPreview = { ...preview, reviewHeadSha: 'b'.repeat(40) }
     const old = renderHook(useReviewDraftDecisions, { initialProps: preview })
-    const staleUpdate = old.result.current.update
-    const next = renderHook(useReviewDraftDecisions, { initialProps: { ...preview, prUrl: referencedUrl } })
+    const passiveUpdate = old.result.current.update
+    const edited = { status: 'accepted', body: 'Exact edit.\n\nSecond paragraph.  ' } as const
+    act(() => old.result.current.update(new Map([['first', edited]])))
+    const next = renderHook(useReviewDraftDecisions, { initialProps: nextPreview })
+    expect(next.result.current.decisions.size).toBe(0)
     act(() => next.result.current.update(new Map([['first', { status: 'dismissed' }]])))
-    act(() => staleUpdate(new Map([['first', { status: 'accepted', body: 'Old edit' }]])))
-    expect(old.result.current.decisions.get('first')).toEqual({ status: 'pending' })
+    act(() => passiveUpdate(new Map([['first', { status: 'pending' }]]), true))
+    expect(old.result.current.decisions.get('first')).toEqual(edited)
     expect(next.result.current.decisions.get('first')).toEqual({ status: 'dismissed' })
+    expect(reviewDraftVersion(preview)).not.toBe(reviewDraftVersion(nextPreview))
+    expect(reviewDraftVersion(preview)).toBe(reviewDraftVersion({ ...preview, reviewHeadSha: 'A'.repeat(40) }))
+
+    next.rerender(preview)
+    expect(next.result.current.decisions.get('first')).toEqual({ status: 'pending' })
+    expect(old.result.current.decisions.get('first')).toEqual(edited)
   })
 
   it('keeps a legacy draft decision with its exact text after earlier drafts are removed', () => {
@@ -137,5 +147,25 @@ describe('review draft selection', () => {
     expect(selected).toMatch(/- second → .*draft 2.*Blue widget/)
     expect(selected).not.toContain('Red widget')
     expect(selected).toContain('Post items: second · skip: first, third · state: approve · body: skip')
+  })
+
+  it('keeps exact dismissals through passive loads and requires a keep when decisions are evicted', () => {
+    const preview: QuestionPreview = { kind: 'review', report: 'fixture/bounded', prUrl: taskUrl, items }
+    const current = renderHook(useReviewDraftDecisions, { initialProps: preview })
+    act(() => current.result.current.update(new Map([['first', { status: 'dismissed' }]])))
+    const other = renderHook(useReviewDraftDecisions, { initialProps: { ...preview, report: 'fixture/other' } })
+    for (let index = 0; index < 101; index += 1) {
+      other.rerender({ ...preview, report: `fixture/observed-${index}` })
+      act(() => other.result.current.update(new Map([['first', { status: 'pending' }]]), true))
+    }
+    expect(current.result.current.decisions.get('first')).toEqual({ status: 'dismissed' })
+
+    for (let index = 0; index < 101; index += 1) {
+      other.rerender({ ...preview, report: `fixture/chosen-${index}` })
+      act(() => other.result.current.update(new Map([['first', { status: 'accepted' }]])))
+    }
+    expect([...current.result.current.decisions.values()]).toEqual([{ status: 'pending' }, { status: 'pending' }])
+    act(() => current.result.current.update(new Map([['second', { status: 'accepted' }]])))
+    expect([...current.result.current.decisions.values()]).toEqual([{ status: 'pending' }, { status: 'accepted' }])
   })
 })

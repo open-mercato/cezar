@@ -29,6 +29,22 @@ type PressProps = Pick<LongPressHandlers,
 
 export const ROW_TITLE_LINK_CLASS = 'block w-fit max-w-full truncate rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
+function hasSelectedRowText(row: HTMLElement): boolean {
+  const selection = row.ownerDocument.getSelection()
+  if (!selection || selection.isCollapsed) return false
+  const contents = row.ownerDocument.createRange()
+  contents.selectNodeContents(row)
+  for (let index = 0; index < selection.rangeCount; index += 1) {
+    const range = selection.getRangeAt(index)
+    if (!range.intersectsNode(row)) continue
+    const inside = range.cloneRange()
+    if (inside.compareBoundaryPoints(Range.START_TO_START, contents) < 0) inside.setStart(contents.startContainer, contents.startOffset)
+    if (inside.compareBoundaryPoints(Range.END_TO_END, contents) > 0) inside.setEnd(contents.endContainer, contents.endOffset)
+    if (inside.toString()) return true
+  }
+  return false
+}
+
 /**
  * A row's menu state plus the props that open it: spread `press` on the row's wrapper. A touch hold
  * (450 ms, cancelled by an 8 px move or a scroll) or a right-click opens it; a plain tap still
@@ -47,7 +63,9 @@ export function useRowMenu({ nativeLinkMenu = false, onOpenRow }: { nativeLinkMe
           // Links and controls handle their own activation. React also bubbles clicks from
           // portaled menus, whose targets sit outside the row in the DOM.
           if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
-          if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target) || event.target.closest('a, button')) return
+          if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target)) return
+          if (event.target.closest('a, button, input, select, textarea, label, summary, [contenteditable], [role="button"]')) return
+          if (event.detail > 0 && hasSelectedRowText(event.currentTarget)) return
           onOpenRow()
         },
       } : {}),

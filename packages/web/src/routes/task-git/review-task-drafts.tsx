@@ -73,11 +73,12 @@ export function useReviewTaskDrafts(run: ApiRun) {
 /** A PR number by itself is meaningful only in the project that owns the report. */
 export function reviewTarget(run: ApiRun, preview: QuestionPreview, repoBase: string | undefined) {
   const pinned = reviewRunPrPin(run)
+  const head = preview.reviewHeadSha ?? pinned?.headSha
   const url = preview.prUrl ?? run.referencedPullRequestUrl ?? run.pullRequestUrl
   if (!repoBase) return undefined
   if (!url) {
     const number = pinned?.number ?? run.prNumber
-    return number && Number.isSafeInteger(number) && number > 0 ? { number, head: pinned?.headSha } : undefined
+    return number && Number.isSafeInteger(number) && number > 0 ? { number, head } : undefined
   }
   try {
     const target = new URL(url)
@@ -87,7 +88,7 @@ export function reviewTarget(run: ApiRun, preview: QuestionPreview, repoBase: st
     if (match?.[1]?.toLowerCase() !== repo.pathname.replace(/\/+$/, '').toLowerCase()) return undefined
     const number = Number(match?.[2])
     if (!Number.isSafeInteger(number) || number <= 0 || (pinned && pinned.number !== number)) return undefined
-    return { number, head: pinned?.headSha }
+    return { number, head }
   } catch {
     return undefined
   }
@@ -115,7 +116,7 @@ export function ReviewTaskDrafts({ run, source, embedded }: { run: ApiRun; sourc
   const diffFiles = data?.available && !changedHead ? data.files : NO_FILES
   const files = useMemo(() => reviewDiffFiles(diffFiles), [diffFiles])
   const { comments, matched } = useMemo(() => matchReviewDrafts(preview, files), [preview, files])
-  const { decisions, update, targetRevision } = useReviewDraftDecisions(preview)
+  const { decisions, update } = useReviewDraftDecisions(preview)
   const earlier = useReviewThreads(preview)
   const sameHead = data?.available && data.headSha.toLowerCase() === earlier.headSha?.toLowerCase()
   const unmatchedHeadingId = useId()
@@ -125,11 +126,11 @@ export function ReviewTaskDrafts({ run, source, embedded }: { run: ApiRun; sourc
   const loading = repoBase === undefined ? projects.isPending : target !== undefined && changes.isPending
   // An unmatched draft stays available for individual review, but needs an explicit keep decision.
   useEffect(() => {
-    if (!loading) update(new Map(ids.filter((id) => !matched.has(id) && !decisions.has(id)).map((id) => [id, PENDING])))
+    if (!loading) update(new Map(ids.filter((id) => !matched.has(id) && !decisions.has(id)).map((id) => [id, PENDING])), true)
   }, [loading, ids, matched, decisions, update])
   const card = (id: string, unmatched = false) => {
     const item = items.get(id)!
-    const key = JSON.stringify([reviewSelectionTarget(preview), targetRevision, id, draftItemIdentity(item)])
+    const key = JSON.stringify([reviewSelectionTarget(preview), id, draftItemIdentity(item)])
     return <DraftCard key={key} id={id} item={item} decision={decisions.get(id)} onChange={(decision) => update(new Map([[id, decision]]))} unmatched={unmatched} />
   }
   const unmatched = loading ? [] : ids.filter((id) => !matched.has(id))

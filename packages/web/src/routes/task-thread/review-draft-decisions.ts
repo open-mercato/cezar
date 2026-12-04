@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 
 import { previewItemIds, type QuestionPreview } from '@open-mercato/cezar-api-client'
 
@@ -9,16 +9,15 @@ export type ReviewDraftDecision = { status: 'pending' | 'dismissed' | 'accepted'
 type DraftChoices = {
   order: string | undefined
   reconfirm: boolean
-  decisions: Map<string, ReviewDraftDecision>
+  decisions: Map<string, { decision: ReviewDraftDecision; revision: number }>
 }
 const held = new Map<string, {
-  target: string
-  targetRevision: number
-  evictedDrafts: boolean
+  requireExplicit: boolean
   drafts: Map<string, DraftChoices>
 }>()
-const MAX_REPORTS = 100
-const MAX_DRAFTS_PER_REPORT = 100
+const MAX_TARGETS = 100
+const MAX_DRAFTS_PER_TARGET = 100
+let evictedTargets = false
 const pending = { status: 'pending' } as const
 const listeners = new Set<() => void>()
 let revision = 0
@@ -27,6 +26,18 @@ const subscribe = (listener: () => void) => {
   return () => { listeners.delete(listener) }
 }
 const snapshot = () => revision
+
+export type ReviewDraftReset = { after: number }
+export const resetReviewDraftChoices = (): ReviewDraftReset => ({ after: revision })
+
+/** A committed view can change targets without invalidating choices in other open views. */
+export function useReviewDraftReset(target: string | undefined, owner?: string) {
+  const [previous, setPrevious] = useState<{ owner: string | undefined; target: string | undefined; reset?: ReviewDraftReset }>({ owner, target })
+  if (previous.owner === owner && (target === undefined || previous.target === target)) return target === undefined ? undefined : previous.reset
+  const reset = previous.owner === owner && previous.target !== undefined ? resetReviewDraftChoices() : undefined
+  setPrevious({ owner, target, ...(reset ? { reset } : {}) })
+  return reset
+}
 
 function notify() {
   revision += 1
@@ -44,31 +55,23 @@ function draftScope(preview: QuestionPreview | undefined) {
     const repeat = identities.indexOf(identity) !== identities.lastIndexOf(identity)
     return [id, { identity, choiceId: repeat ? id : '', order: repeat ? order : undefined }]
   }))
-  return { report: preview.report, target: reviewSelectionTarget(preview), keys }
+  return { target: reviewSelectionTarget(preview), keys }
 }
 
-export function useReviewDraftDecisions(preview: QuestionPreview | undefined, initial?: ReadonlyMap<string, ReviewDraftDecision>) {
+export function useReviewDraftDecisions(preview: QuestionPreview | undefined, initial?: ReadonlyMap<string, ReviewDraftDecision>, cardReset?: ReviewDraftReset): {
+  decisions: ReadonlyMap<string, ReviewDraftDecision>
+  update: (changes: ReadonlyMap<string, ReviewDraftDecision | undefined>, onlyMissing?: boolean) => void
+} {
   const [local, setLocal] = useState(initial)
   useSyncExternalStore(subscribe, snapshot, snapshot)
   const scope = draftScope(preview)
-  const { report, target } = scope ?? {}
-  const entry = report === undefined ? undefined : held.get(report)
-  const differentTarget = entry !== undefined && entry.target !== target
-  // The pending value is distinct from a committed target revision. An already mounted
-  // view of the old target can show pending choices without taking ownership back.
-  const targetRevision = differentTarget ? -entry.targetRevision - 1 : entry?.targetRevision ?? 0
-  useEffect(() => {
-    if (report === undefined || target === undefined) return
-    const previous = held.get(report)
-    if (previous?.target === target) return
-    held.delete(report)
-    held.set(report, { target, targetRevision: previous ? revision + 1 : 0, evictedDrafts: false, drafts: new Map() })
-    while (held.size > MAX_REPORTS) held.delete(held.keys().next().value!)
-    if (previous) notify()
-  }, [report, target])
+  const viewReset = useReviewDraftReset(scope?.target)
+  const reset = cardReset ?? viewReset
+  const entry = scope && held.get(scope.target)
+  // A bounded cache cannot distinguish a first visit from an evicted target once full.
+  const unavailable = !entry && (evictedTargets || held.size >= MAX_TARGETS)
   if (local) {
     return {
-      targetRevision,
       decisions: local,
       update: (changes: ReadonlyMap<string, ReviewDraftDecision | undefined>) => {
         setLocal((previous) => {
@@ -85,17 +88,18 @@ export function useReviewDraftDecisions(preview: QuestionPreview | undefined, in
   const decisions = new Map<string, ReviewDraftDecision>()
   if (scope) {
     for (const [wireId, { identity, choiceId, order }] of scope.keys) {
-      const saved = differentTarget ? undefined : entry?.drafts.get(identity)
-      const decision = saved?.order === order ? saved?.decisions.get(choiceId) : undefined
-      if (decision) decisions.set(wireId, decision)
-      // Choices for another target, evicted choices and ambiguous duplicates need a new keep.
-      else if (targetRevision !== 0 || entry?.evictedDrafts || (saved && (saved.order !== order || saved.reconfirm))) decisions.set(wireId, pending)
+      const saved = entry?.drafts.get(identity)
+      const choice = saved?.order === order ? saved?.decisions.get(choiceId) : undefined
+      if (choice && (!reset || choice.revision > reset.after)) decisions.set(wireId, choice.decision)
+      else if (reset || unavailable || entry?.requireExplicit || (entry && entry.drafts.size >= MAX_DRAFTS_PER_TARGET)
+        || (saved && (saved.order !== order || saved.reconfirm))) decisions.set(wireId, pending)
     }
   }
-  const update = (changes: ReadonlyMap<string, ReviewDraftDecision | undefined>) => {
+  const update = (changes: ReadonlyMap<string, ReviewDraftDecision | undefined>, onlyMissing = false) => {
     if (!scope || changes.size === 0) return
-    const currentEntry = held.get(scope.report)
-    if (!currentEntry || currentEntry.target !== scope.target || currentEntry.targetRevision !== targetRevision) return
+    const stored = held.get(scope.target)
+    if (!stored && onlyMissing && held.size >= MAX_TARGETS) return
+    const currentEntry = stored ?? { requireExplicit: evictedTargets || held.size >= MAX_TARGETS, drafts: new Map<string, DraftChoices>() }
     const { drafts } = currentEntry
     let changed = false
     for (const [wireId, decision] of changes) {
@@ -104,10 +108,12 @@ export function useReviewDraftDecisions(preview: QuestionPreview | undefined, in
       const { identity, choiceId, order } = item
       const saved = drafts.get(identity)
       const current = saved?.order === order ? saved?.decisions : undefined
-      if (current?.get(choiceId) === decision) continue
+      const choice = current?.get(choiceId)
+      if (onlyMissing && (choice || (saved ? saved.order !== order : drafts.size >= MAX_DRAFTS_PER_TARGET))) continue
+      if (choice?.decision === decision && (!choice || !reset || choice.revision > reset.after)) continue
       if (decision) {
-        const next = current ?? new Map<string, ReviewDraftDecision>()
-        next.set(choiceId, decision)
+        const next = current ?? new Map<string, { decision: ReviewDraftDecision; revision: number }>()
+        next.set(choiceId, { decision, revision: revision + 1 })
         const reconfirm = saved !== undefined && (saved.order !== order || saved.reconfirm)
         drafts.delete(identity)
         drafts.set(identity, { order, reconfirm, decisions: next })
@@ -118,11 +124,18 @@ export function useReviewDraftDecisions(preview: QuestionPreview | undefined, in
       changed = true
     }
     if (!changed) return
-    while (drafts.size > MAX_DRAFTS_PER_REPORT) {
+    if (reset && !onlyMissing) currentEntry.requireExplicit = true
+    while (drafts.size > MAX_DRAFTS_PER_TARGET) {
       drafts.delete(drafts.keys().next().value!)
-      currentEntry.evictedDrafts = true
+      currentEntry.requireExplicit = true
+    }
+    held.delete(scope.target)
+    held.set(scope.target, currentEntry)
+    if (held.size > MAX_TARGETS) {
+      held.delete(held.keys().next().value!)
+      evictedTargets = true
     }
     notify()
   }
-  return { decisions, update, targetRevision }
+  return { decisions, update }
 }

@@ -18,6 +18,7 @@ export function reviewDraftVersion(preview: QuestionPreview): string {
   return previewFingerprint({
     report: preview.report,
     prUrl: preview.prUrl,
+    reviewHeadSha: preview.reviewHeadSha?.toLowerCase(),
     items: preview.items?.map(({ id, file, line, side, body, hunk }) => ({ id, file, line, side, body, hunk })),
   })
 }

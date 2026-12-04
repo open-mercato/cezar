@@ -21,8 +21,8 @@ import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
 import { ManagerAskText } from '@/routes/manager/manager-reference'
 
 import { AskPreview } from './ask-preview'
-import { formatDraftSelection, hasPublishDrafts, normalizeReviewPreview, withTaskReport } from './draft-selection'
-import { useReviewDraftDecisions, type ReviewDraftDecision } from './review-draft-decisions'
+import { formatDraftSelection, hasPublishDrafts, normalizeReviewPreview, reviewSelectionTarget, withTaskReport } from './draft-selection'
+import { useReviewDraftDecisions, useReviewDraftReset, type ReviewDraftDecision, type ReviewDraftReset } from './review-draft-decisions'
 import { ReviewThreadCard, ReviewThreadsStatus, SelectedReviewThreads, useReviewThreads } from './review-threads'
 import { continueExistingPrRun } from '@/routes/new-view/pr-task-reuse'
 import { previewFingerprint, REVIEW_BODY_DRAFT, reviseRequest, usePreviewVersions, useReviseMark, writeReviseMark } from './publish-revise'
@@ -100,11 +100,11 @@ function AskCardBody({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
   // Answered — by Send or by a free-form reply in the composer — so the held picks are spent.
   useEffect(() => {
     if (ask.resolved) forgetAskSelections(run.id, ask)
-    if (ask.resolved && ask.closed?.reason !== 'replaced') {
-      const cardId = run.asks?.find((record) => record.requestId === ask.id)?.cardId
-      if (cardId) forgetAskDraftSelections(run.id, ask, `${run.id}:${cardId}`)
+    const closed = run.asks?.find((record) => record.requestId === ask.id)?.closed
+    if (ask.resolved && ask.closed?.reason !== 'replaced' && closed?.reason !== 'replaced') {
+      forgetAskDraftSelections(run.id, ask, taskAskVersionKey(run, ask.id))
     }
-  }, [ask, run.id, run.asks])
+  }, [ask, run])
   // An answered card is a static summary — split so the delivery hook (two mutations and a
   // provider-status subscription) only mounts for a question that can still be answered.
   // Threads accumulate asks; every resolved one would otherwise carry live machinery for a
@@ -157,6 +157,22 @@ function AskCardBody({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
   return <PendingAsk ask={ask} run={run} />
 }
 
+/** An ID-less review can still be reissued through the task's recorded replacement chain. */
+function taskAskVersionKey(run: ApiRun, requestId: string): string {
+  const records = run.asks ?? []
+  let first = requestId
+  let cardId: string | undefined
+  for (let index = records.findIndex((record) => record.requestId === requestId); index >= 0; index -= 1) {
+    const record = records[index]!
+    const closed = record.closed
+    if (record.requestId !== first &&
+      (closed?.reason !== 'replaced' || (closed.replacedByRequestId ?? closed.replacedBy) !== first)) continue
+    first = record.requestId
+    cardId = record.cardId
+  }
+  return `${run.id}:${cardId ?? first}`
+}
+
 /** The inbox key of a task's question: the listed item's when cached, else built from the route's project. */
 function useTaskQuestionKey(run: ApiRun, requestId: string): string | undefined {
   const projectId = useActiveProjectId()
@@ -197,7 +213,7 @@ function PendingAsk({ ask, run }: { ask: ThreadAsk; run: ApiRun }) {
         ownerId={run.id}
         delivery={delivery}
         asker={ask.fromWorkflow ? 'The workflow is asking' : 'The agent is asking'}
-        versionKey={cardId !== ask.id ? `${run.id}:${cardId}` : undefined}
+        versionKey={isReviewPreview(preview) ? taskAskVersionKey(run, ask.id) : cardId !== ask.id ? `${run.id}:${cardId}` : undefined}
         reviewPublishRefusal={reviewRefusal}
         {...(projectId && !ask.fromWorkflow ? { revise: { askId: cardId, send: (text: string) => continueExistingPrRun(projectId, run.id, text) } } : {})}
       />
@@ -233,8 +249,12 @@ type AskFormProps = {
  * picks that still apply to this version.
  */
 export function AskForm(props: AskFormProps) {
-  const previewKey = props.ask.preview ? previewFingerprint(props.ask.preview) : 'plain'
-  return <AskFormBody key={`${props.ownerId}:${props.ask.id}:${previewKey}`} {...props} />
+  const preview = normalizeReviewPreview(props.ask.preview)
+  const previewKey = preview ? previewFingerprint(preview) : 'plain'
+  const owner = JSON.stringify([props.ownerId, props.versionKey ?? props.ask.id])
+  const target = preview?.kind === 'review' ? reviewSelectionTarget(preview) : undefined
+  const transition = useReviewDraftReset(target, owner)
+  return <AskFormBody key={JSON.stringify([owner, props.ask.id, target, previewKey])} {...props} transition={transition} />
 }
 
 function AskFormBody({
@@ -249,7 +269,8 @@ function AskFormBody({
   reviseTarget,
   initialReviewAnswer,
   reviewPublishRefusal,
-}: AskFormProps) {
+  transition,
+}: AskFormProps & { transition: ReviewDraftReset | undefined }) {
   const blocked = delivery.blockedBy !== undefined
   const questions = ask.questions
   // With exact drafts available, show publishing controls in place of the task's own options.
@@ -280,15 +301,15 @@ function AskFormBody({
   const prior = initialReviewAnswer ? parsePreviewKept(initialReviewAnswer) : undefined
   const initialEdits = initialReviewAnswer ? new Map((parseReviewDraftEdits(initialReviewAnswer) ?? []).map(({ id, body }) =>
     [id, { status: prior?.kept.includes(id) ? 'accepted' as const : 'dismissed' as const, body }])) : undefined
-  const { decisions, update: updateDecisions, targetRevision } = useReviewDraftDecisions(review ? preview : undefined, initialEdits)
-  const draftSelection = readAskDraftSelection(ownerId, ask, preview, draftVersionKey, targetRevision)
-  const [localSkips, setLocalSkips] = useState<{ targetRevision: number; skipped: readonly string[] }>()
-  const skipped = localSkips?.targetRevision === targetRevision ? localSkips.skipped : prior
+  const draftSelection = readAskDraftSelection(ownerId, ask, preview, draftVersionKey, transition)
+  const { decisions, update: updateDecisions } = useReviewDraftDecisions(review ? preview : undefined, initialEdits, draftSelection.reset)
+  const [localSkips, setLocalSkips] = useState<readonly string[]>()
+  const skipped = localSkips ?? (prior
     ? [...itemIds.filter((id) => !prior.kept.includes(id)), ...(prior.body === 'skip' ? [REVIEW_BODY_DRAFT] : [])]
-    : draftSelection.skipped
+    : draftSelection.skipped)
   useEffect(() => {
-    if (review && !initialReviewAnswer) rememberAskDraftTarget(ownerId, ask, preview, draftVersionKey, targetRevision)
-  }, [review, initialReviewAnswer, ownerId, ask, preview, draftVersionKey, targetRevision])
+    if (review && !initialReviewAnswer) rememberAskDraftTarget(ownerId, ask, preview, draftVersionKey, transition)
+  }, [review, initialReviewAnswer, ownerId, ask, preview, draftVersionKey, transition])
   const priorThreads = initialReviewAnswer ? parseReviewThreadSelection(initialReviewAnswer) : undefined
   const earlier = useReviewThreads(review ? preview : undefined, initialReviewAnswer ? { prior: priorThreads ?? undefined } : undefined)
   const kept = new Set(itemIds.filter((id) => {
@@ -298,33 +319,33 @@ function AskFormBody({
   const edits = new Map([...decisions].flatMap(([id, decision]) => decision.body === undefined ? [] : [[id, decision.body] as const]))
   const bodyKept = !skipped.includes(REVIEW_BODY_DRAFT)
   const updateSkipped = (next: readonly string[]) => {
-    writeAskSkipped(ownerId, ask, next, preview, draftVersionKey, targetRevision)
-    setLocalSkips({ targetRevision, skipped: next })
+    writeAskSkipped(ownerId, ask, next, preview, draftVersionKey, transition)
+    setLocalSkips(next)
   }
   const toggleKept = (id: string) => {
     const wasKept = id === REVIEW_BODY_DRAFT ? bodyKept : kept.has(id)
     const decision = decisions.get(id)
+    updateSkipped(wasKept ? [...new Set([...skipped, id])] : skipped.filter((other) => other !== id))
     if (decision) {
       updateDecisions(new Map([[id, { ...decision, status: wasKept ? 'dismissed' : 'accepted' }]]))
     }
-    updateSkipped(wasKept ? [...new Set([...skipped, id])] : skipped.filter((other) => other !== id))
   }
   const selectAll = (selected: boolean) => {
     const status = selected ? 'accepted' : 'dismissed'
+    updateSkipped(selected ? [] : [...itemIds, ...(reviewBody ? [REVIEW_BODY_DRAFT] : [])])
     updateDecisions(new Map(itemIds.flatMap((id): [string, ReviewDraftDecision][] => {
       const decision = decisions.get(id)
       return decision ? [[id, { ...decision, status }]] : []
     })))
-    updateSkipped(selected ? [] : [...itemIds, ...(reviewBody ? [REVIEW_BODY_DRAFT] : [])])
   }
   // Keep the selected state across a body-only rewrite. A new recommendation or revised inline
   // drafts still get the existing fresh state.
   const stateFingerprint = reviewBody ? previewFingerprint({ ...ask.preview, body: undefined }) : fingerprint
   const [state, setStateRaw] = useState<QuestionReviewState>(
-    () => prior?.state ?? (draftSelection.reset ? undefined : readAskState(ownerId, ask, stateFingerprint, draftVersionKey)) ?? ask.preview?.recommendation?.state ?? 'comment',
+    () => prior?.state ?? readAskState(ownerId, ask, stateFingerprint, preview, draftVersionKey, transition) ?? ask.preview?.recommendation?.state ?? 'comment',
   )
   const setState = (next: QuestionReviewState) => {
-    writeAskState(ownerId, ask, next, stateFingerprint, draftVersionKey)
+    writeAskState(ownerId, ask, next, stateFingerprint, preview, draftVersionKey, transition)
     setStateRaw(next)
   }
   /** On a review card, only the publish button sends a posting selection. */
@@ -615,9 +636,11 @@ function AskFormBody({
           {review && (older ?? preview)?.reviewHeadSha && !reviewRefusal ? (
             <p className="mb-1.5 text-label text-muted-foreground" title={(older ?? preview)?.reviewHeadSha}>Reviewed commit <code>{(older ?? preview)?.reviewHeadSha?.slice(0, 12)}</code></p>
           ) : null}
-          {review && !initialReviewAnswer && draftSelection.needsReview && (itemIds.length > 0 || reviewBody) ? (
+          {review && !initialReviewAnswer && !localSkips && draftSelection.reason && (itemIds.length > 0 || reviewBody) ? (
             <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2 text-label text-muted-foreground">
-              <p role="status">The review target changed, so your selections were cleared.</p>
+              <p role="status">{draftSelection.reason === 'target-changed'
+                ? 'The review target changed, so your selections were cleared.'
+                : 'Saved selections are unavailable. Review what to include before posting.'}</p>
               <button type="button" className="rounded font-medium text-foreground underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11" onClick={() => {
                 setFoldOpen(true)
                 setViewing(undefined)

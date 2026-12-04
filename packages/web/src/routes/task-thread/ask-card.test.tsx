@@ -693,6 +693,31 @@ it('shows the chat alternative for native review drafts without offering to publ
   expect(continueAsync).not.toHaveBeenCalled()
 })
 
+it.each([undefined, 'named-review'])('clears prior choices when an ID-less review is replaced by a review of a new head (%s)', (cardId) => {
+  const original = {
+    ...singleAsk,
+    preview: {
+      kind: 'review' as const, report: 'fixture/replaced-review', reviewHeadSha: 'a'.repeat(40),
+      items: [{ body: 'Check the timeout.' }, { body: 'Check the result.' }],
+    },
+  }
+  const next = { ...original, id: 'ask_2', preview: { ...original.preview, reviewHeadSha: 'b'.repeat(40) } }
+  const firstRecord = { requestId: original.id, askedAt: activeRun.createdAt, questions: original.questions }
+  const secondRecord = { ...firstRecord, requestId: next.id, ...(cardId ? { cardId } : {}) }
+  const picks = () => screen.getAllByRole<HTMLInputElement>('checkbox', { name: 'Post' })
+  renderAsk(original, { ...activeRun, asks: [firstRecord] })
+  expect(picks().map((box) => box.checked)).toEqual([true, true])
+  fireEvent.click(picks()[1]!)
+  cleanup()
+
+  renderAsk(next, {
+    ...activeRun,
+    asks: [{ ...firstRecord, closed: { reason: 'replaced', at: activeRun.createdAt, replacedByRequestId: next.id } }, secondRecord],
+  })
+  expect(picks().map((box) => box.checked)).toEqual([false, false])
+  expect(screen.getByText('The review target changed, so your selections were cleared.')).toBeTruthy()
+})
+
 describe('latestOpenAskCard / revealAskCard (#2297)', () => {
   const stage = (html: string) => {
     const root = document.createElement('div')
