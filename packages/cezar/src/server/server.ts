@@ -7551,7 +7551,8 @@ export function createAppParts(deps: ServerDeps) {
     .post('/worktrees/prune', async (c) => {
       const { root: repoRoot, store, manager } = c.get('project');
       const ids = new Set(store.listRuns().map((r) => r.id));
-      const removed = await pruneOrphans(repoRoot, ids, (id) => manager.lifecycle.allowOrphanPrune(id)).catch(() => [] as string[]);
+      // Explicit: no grace period; content checks and never-reclaim still apply.
+      const removed = await pruneOrphans(repoRoot, ids, (id) => manager.lifecycle.allowOrphanPrune(id), { graceMs: 0 }).catch(() => [] as string[]);
       return c.json({ removed });
     });
 

@@ -382,7 +382,8 @@ function offlineBackend(root: string, io: WorktreesCliIo): Backend {
       if (health.state !== 'complete' || health.omittedRuns > 0) {
         throw new CliError('the task index could not be read in full, so orphans cannot be told apart — start `cez` instead');
       }
-      return pruneOrphans(root, new Set(writeStore.listRuns().map((r) => r.id)));
+      // Explicit: no grace period; content checks and never-reclaim still apply.
+      return pruneOrphans(root, new Set(writeStore.listRuns().map((r) => r.id)), undefined, { graceMs: 0 });
     },
     async deleteArchived(olderThanDays, dryRun) {
       const empty = { deleted: [], keptBranches: [], skipped: [], days: olderThanDays, dryRun };
