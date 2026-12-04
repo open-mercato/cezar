@@ -53,7 +53,7 @@ describe('task review receipts', () => {
     app = createApp({
       repoRoot: root, bootProjectId: projectId, store, version: '0.0.0-test', providerAuth: connectedProviderAuth(),
       manager: { isActive: () => false, startRun: () => { throw new Error('Review publication reached an agent'); } } as unknown as RunManager,
-      reviewPublishTask: createReviewPublishTask(request),
+      reviewPublishTask: createReviewPublishTask(request as never),
     });
   });
 

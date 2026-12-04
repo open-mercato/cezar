@@ -60,7 +60,7 @@ describe('publish card on the real stored cards', () => {
     app = createApp({
       repoRoot: join(dir, 'shopware'), bootProjectId: 'shopware', store, version: '0.0.0-test', providerAuth: connectedProviderAuth(),
       manager: { isActive: () => false, sendMessage, startRun: () => { throw new Error('Review publication reached an agent'); } } as unknown as RunManager,
-      reviewPublishTask: createReviewPublishTask(request),
+      reviewPublishTask: createReviewPublishTask(request as never),
     });
   };
 
@@ -82,7 +82,7 @@ describe('publish card on the real stored cards', () => {
     sendMessage.mockClear();
     store = RunStore.open(join(root, '.ai/cezar'));
     const { asks, ...run } = fixture.run;
-    const created = store.createRun({ ...run, steps: [] } as Parameters<RunStore['createRun']>[0]);
+    const created = store.createRun({ ...run, steps: [] } as unknown as Parameters<RunStore['createRun']>[0]);
     store.updateRun(created.id, { ...run, status: 'waiting' } as Parameters<RunStore['updateRun']>[1]);
     for (const ask of asks) store.recordTaskAsk(created.id, ask);
     store.flush();
@@ -221,7 +221,7 @@ describe('publish card on the real stored cards', () => {
     expect((await settled(OPENAPI_GOAL, id)).reviewPublishReceipt).toMatchObject({ status: 'posted', action: 'approve', commentCount: 2, prNumber: 18747 });
     expect(posts()).toEqual([{ path: 'repos/shopware/shopware/pulls/18747/reviews', body: {
       commit_id: heads[18747], event: 'APPROVE',
-      comments: [preview.items![0], preview.items![2]].map((item) => ({ path: item.file, line: item.line, side: 'RIGHT', body: item.body })),
+      comments: [preview.items![0]!, preview.items![2]!].map((item) => ({ path: item.file, line: item.line, side: 'RIGHT', body: item.body })),
     } }]);
   });
 
@@ -236,7 +236,7 @@ describe('publish card on the real stored cards', () => {
 
   it('Discard on top settles a card whose PR merged, without touching GitHub', async () => {
     const merged = { ...card(fixture.openapiGoal, '49d0fb33') };
-    merged.ask = { ...merged.ask!, prEnded: { number: 18747, state: 'merged', at: '2026-12-04T14:00:00.000Z' } };
+    merged.ask = { ...merged.ask!, prEnded: { state: 'merged' } };
     boot(fixture.reviewGoal, fixture.openapiGoal.map((message) => message.id === merged.id ? merged : message));
     const response = await submit(OPENAPI_GOAL, merged.id, { answer: '18747 post: Don’t post. Publish nothing; keep the drafts local.' });
     expect(response.status).toBe(200);
@@ -281,7 +281,7 @@ describe('publish card on the real stored cards', () => {
     expect((await submit(OPENAPI_GOAL, id, { answer, preview })).status).toBe(200);
     expect((await settled(OPENAPI_GOAL, id)).reviewPublishReceipt).toMatchObject({ status: 'posted', action: 'request-changes', commentCount: 2 });
     const [created, submitted] = posts();
-    expect(created?.body.comments).toEqual([preview.items![1], preview.items![3]].map((item) => expect.objectContaining({ body: item.body })));
+    expect(created?.body.comments).toEqual([preview.items![1]!, preview.items![3]!].map((item) => expect.objectContaining({ body: item.body })));
     expect(submitted?.body).toEqual({ event: 'REQUEST_CHANGES' });
   });
 
@@ -312,7 +312,7 @@ describe('publish card on the real stored cards', () => {
     v3.askedAt = '2026-12-04T14:40:00.000Z';
     v3.preview = { ...v3.preview!, items: v3.preview!.items!.map((item) => ({ ...item, id: `${item.id}-v3`, body: `${item.body}\n\n(${label})` })) };
     store.updateRun(fixture.run.id, { asks: (store.getRun(fixture.run.id)?.asks ?? []).map((ask) =>
-      ask.requestId.startsWith('0467cf04') ? { ...ask, closed: { reason: 'replaced', at: v3.askedAt, replacedByRequestId: v3.requestId } } : ask).concat(v3) });
+      ask.requestId.startsWith('0467cf04') ? { ...ask, closed: { reason: 'replaced' as const, at: v3.askedAt, replacedByRequestId: v3.requestId } } : ask).concat(v3) });
     store.flush();
     const questions = await app.request('/api/v1/workspace/questions', { headers: sameOrigin }, incoming);
     const newer = questionsResponseSchema.parse(await questions.json()).open.find((item) => item.key.endsWith(`:v3-${label}`));
