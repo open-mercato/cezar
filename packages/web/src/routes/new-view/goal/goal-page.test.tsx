@@ -165,7 +165,7 @@ describe('GoalPage layout (item-937413)', () => {
 })
 
 describe('GoalPage on a phone', () => {
-  it('gives a list-opened task its own pane and restores the rail on Back', () => {
+  it('gives a list-opened task its own pane and restores the list on Back', () => {
     const manager = managerFixture({ id: 'ws' })
     const page = <GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
     render(
@@ -180,14 +180,17 @@ describe('GoalPage on a phone', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: 'Checklist' }))
     expect(screen.getByRole('dialog', { name: 'TODO checklist' })).toBeTruthy()
+    // The sheet lists no tasks of its own (item-70e2dc): its pinned See all tasks opens the full list.
+    expect(screen.queryByRole('link', { name: 'Fix the thing' })).toBeNull()
+    fireEvent.click(document.querySelector('[data-slot="goal-panel-all"]')!)
     fireEvent.click(screen.getByRole('link', { name: 'Fix the thing' }))
     expect(screen.getByText('The task view')).toBeTruthy()
     expect(screen.queryByRole('dialog', { name: 'TODO checklist' })).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Ship it' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Move to Checkout polish' }))
     expect(mocks.moveTask).toHaveBeenCalledWith({ targetGoalId: 'g2', projectId: 'alpha', runId: 'r1' }, expect.anything())
-    fireEvent.click(screen.getByRole('button', { name: 'Back to Tasks' }))
-    expect(screen.getByRole('dialog', { name: 'TODO checklist' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to all tasks' }))
+    expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeTruthy()
     expect(screen.queryByText('The task view')).toBeNull()
   })
 

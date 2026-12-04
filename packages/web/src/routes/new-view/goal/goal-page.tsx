@@ -63,7 +63,7 @@ import { GoalHandoffs, HandedFromLine } from './goal-handoff'
 import { AskedLine, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
 import { useQuestionCursor } from './question-nav'
 import { GoalChecklistSection } from './goal-checklist-section'
-import { checklistTaskRefs, GoalPrStatusesContext, isItemLinkedTask, useGoalTasks } from './goal-tasks'
+import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
 import { deriveWhatsLeftItems, GoalWhatsLeftControl } from './goal-whats-left'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
@@ -270,7 +270,7 @@ export function writeGoalPanelChoice(workspaceId: string, goalId: string, keepOp
 type GoalList = Extract<PhoneGoalList, { kind: 'tasks' }>
 const DONE_LIST = { kind: 'done' } as const
 type GoalLocationState = TaskFrom & Partial<GoalTaskListOrigin> & { phoneGoalList?: PhoneGoalList | null; phoneChecklistFrom?: boolean; settingsFromChecklist?: boolean; doneFromChat?: string }
-const GOAL_LIST_SCROLLER = '#goal-panel, [data-slot="goal-list-scroll"]'
+const GOAL_LIST_SCROLLER = '[data-slot="goal-panel-scroll"], [data-slot="goal-list-scroll"]'
 
 /**
  * A goal's page (prototype `goalPage()`, scenarios merge, onebyone, taskview, goalreached,
@@ -649,7 +649,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     setPanel(true)
     if (!phone) setChecklistFocus((count) => count + 1)
   }
-  const itemTaskRefs = checklistTaskRefs(goal)
   const openMerge = decisions.find(isMergeDecision)
   const mergeLinks = new Map(decisions.filter(isMergeDecision).flatMap((merge) =>
     merge.action.type === 'merge-pr' ? [[`${merge.action.projectId}#${merge.action.number}`, decisionHref(manager.id, goalId, merge.id)] as const] : []))
@@ -848,11 +847,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       tasks={tasks}
       allOpen={activeList?.kind === 'tasks'}
       onToggleAll={toggleAllTasks}
-      onShowAllCode={() => openList({ kind: 'tasks', filter: 'code' })}
       onHide={phone ? undefined : () => setPanel(false)}
       routines={<GoalRoutines manager={manager} goalId={goalId} />}
-      selected={!phone && openTask && taskRun ? { projectId: openTask.projectId, runId: taskRun } : null}
-      mergeLinks={mergeLinks}
       checklist={
         <GoalChecklistSection
           {...checklistProps}
@@ -864,8 +860,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           {...(phone && !done ? { onMarkDone: doMarkDone } : {})}
         />
       }
-      isItemLinked={(task: GoalTask) => isItemLinkedTask(task, itemTaskRefs)}
-      className={phone ? 'min-w-0 flex-1' : 'w-80 shrink-0 border-l border-border'}
+      className={phone ? 'min-h-0 min-w-0 flex-1' : 'w-80 shrink-0 border-l border-border'}
     />
   )
 
