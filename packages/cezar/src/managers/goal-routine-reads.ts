@@ -13,7 +13,7 @@ export function goalRoutineReads(
   store: GoalsStore,
   workspaceMessages: () => readonly ManagerMessage[],
 ) {
-  const relevant = goals.filter((goal) => goal.routineRefs.length || goal.taskRefs.some((ref) => ref.job));
+  const relevant = goals.filter((goal) => goal.routineRefs.length || goal.taskRefs.length);
   const workspace = relevant.length ? workspaceMessages() : [];
   const inputs = new Map(relevant.map((goal) => [
     goal.id, goalRoutineInput(manager, goal, store.allMessages(manager.id, goal.id), workspace),
@@ -21,6 +21,10 @@ export function goalRoutineReads(
   const projectIds = new Set([...inputs.values()].flatMap((input) => [...input.projectIds]));
   return {
     projectIds,
+    ready(goalId: string, runs: GoalRunsByProject): boolean {
+      const input = inputs.get(goalId);
+      return input !== undefined && [...input.projectIds].every((projectId) => runs.has(projectId));
+    },
     match(sources: readonly ProjectRoutineSource[], runs: GoalRunsByProject): Map<string, GoalRoutineMatch> {
       const automationProjects = new Set([...inputs.values()].flatMap((input) => [...input.sources.keys()]));
       const logs = new Map(sources.filter((source) => automationProjects.has(source.projectId))

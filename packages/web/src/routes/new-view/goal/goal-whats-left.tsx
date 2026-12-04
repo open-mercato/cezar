@@ -288,20 +288,21 @@ export function deriveWhatsLeftItems(
 
   for (const routine of goal.routineItems ?? []) {
     if (dismissed[routine.id]) continue
-    const { task, decision, subject, prOutcome } = routine
-    const taskPath = scope && goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId)
+    const { task, decision, subject, prOutcome, messageId } = routine
+    const taskPath = scope && task && goalTaskPath(scope.workspaceId, scope.goalId, task.projectId, task.runId)
     const decisionHref = !scope || !decision ? undefined
       : decision.kind === 'goal-message' ? goalDecisionPath(scope.workspaceId, scope.goalId, decision.messageId)
-        : `${taskPath}${decision.kind === 'task-question' ? `#ask-${encodeURIComponent(decision.requestId)}` : '#reply'}`
+        : taskPath ? `${taskPath}${decision.kind === 'task-question' ? `#ask-${encodeURIComponent(decision.requestId)}` : '#reply'}` : undefined
     items.push({
       id: routine.id,
       title: routine.title,
-      task,
-      done: routine.state === 'done',
+      ...(task ? { task } : {}),
+      done: routine.state === 'done' || ticked[routine.id] === true,
       ...(routine.state === 'done' && routine.doneAt ? { doneAt: routine.doneAt } : {}),
       routine,
+      ...(messageId ? { fromMessageId: messageId } : {}),
       ...(decisionHref ? { decisionHref } : {}),
-      ...(subject?.kind === 'pr' ? { pr: {
+      ...(task && subject?.kind === 'pr' ? { pr: {
         projectId: task.projectId, number: subject.number, ...(subject.url ? { url: subject.url } : {}),
         routineStatus: prOutcome ? routinePrChipStatus[prOutcome] : null,
       } } : {}),

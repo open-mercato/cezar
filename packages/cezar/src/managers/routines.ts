@@ -16,6 +16,7 @@ import {
   type ManagerMessage,
   type MergeProposalsMode,
   type Routine,
+  type GoalRoutineItem,
   type RoutineOutcome,
   type RoutineReportMode,
   type RoutineResult,
@@ -764,7 +765,8 @@ export function resolveGoalTasks(
       status: run.status,
       taskState: goalRunTaskState(run, pr),
       workflow: run.workflow,
-      ...(routineKeys.has(`${ref.projectId}/${ref.runId}`) ? { viaRoutine: true as const } : {}),
+      ...(routineKeys.has(`${ref.projectId}/${ref.runId}`) || 'job' in ref || run.automation || run.automationTracker || run.automationTrigger
+        ? { viaRoutine: true as const } : {}),
       ...(landedAt ? { landed: true as const, landedAt } : {}),
       ...(branch !== undefined ? { branch } : {}),
       ...(pr ? { prNumber: pr.number } : {}),
@@ -844,6 +846,11 @@ export function withLandedChecklist(
   return next.some((item, index) => item !== mine[index]) ? { ...goal, checklist: { ...goal.checklist, mine: next } } : goal;
 }
 
+export function mergeRoutineChecklistHistory(items: readonly GoalRoutineItem[] = [], history: readonly GoalRoutineItem[] = []): GoalRoutineItem[] {
+  const ids = new Set(items.map((item) => item.id));
+  return [...items, ...history.filter((item) => !ids.has(item.id))];
+}
+
 export function summarizeGoal(
   manager: Manager,
   goal: Goal,
@@ -860,7 +867,7 @@ export function summarizeGoal(
   const explicit = new Set(goal.taskRefs.map((ref) => `${ref.projectId}/${ref.runId}`));
   const routineKeys = new Set(routine?.tasks.map((ref) => `${ref.projectId}/${ref.runId}`));
   const routineWaiting = new Set(routine?.items.flatMap((item) =>
-    item.state === 'awaiting-you' ? [`${item.task.projectId}/${item.task.runId}`] : []));
+    item.state === 'awaiting-you' && item.task ? [`${item.task.projectId}/${item.task.runId}`] : []));
   const refs = goalRunRefs(goal, routine?.tasks);
   for (const ref of refs) {
     const key = `${ref.projectId}/${ref.runId}`;
@@ -878,12 +885,13 @@ export function summarizeGoal(
       ? { decisions: workspaceDecisions, mergeStyle, projects: manager.projects === 'all' ? [] : manager.projects }
       : undefined,
   );
-  const landed = withLandedChecklist(routine?.aliases?.size ? withRoutineChecklistIds(goal, routine.aliases) : goal, runsByProject, context);
+  const { routineChecklistHistory, ...landed } = withLandedChecklist(routine?.aliases?.size ? withRoutineChecklistIds(goal, routine.aliases) : goal, runsByProject, context);
+  const items = mergeRoutineChecklistHistory(routine?.items, routineChecklistHistory?.items);
   const itemWork = goalItemWork(landed, runsByProject, context);
   return {
     ...landed,
     ...(itemWork ? { itemWork } : {}),
-    ...(routine?.items.length ? { routineItems: routine.items } : {}),
+    ...(items.length ? { routineItems: items } : {}),
     taskCount,
     activeTaskCount,
     waitingTaskCount,

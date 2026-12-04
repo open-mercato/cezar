@@ -184,6 +184,7 @@ export function createGoalRoutineReconciler(deps: Deps) {
             wanted.add(target);
             return target;
           });
+          if (reads.ready(goal.id, runs)) deps.store.migrateRoutineChecklist(goal, projection.legacy, new Date().toISOString());
           deps.store.observeRoutinePrs(managerId, goal.id, projection.checks, projection.aliases);
         }
       }

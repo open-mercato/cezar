@@ -83,6 +83,30 @@ function renderControl(props: { goal: GoalSummary; tasks: GoalTask[]; phone?: bo
 }
 
 describe('deriveWhatsLeftItems', () => {
+  it('does not reintroduce finished routine runs through the generic linked-run fallback', () => {
+    const briefs = Array.from({ length: 24 }, (_, i) => task({
+      runId: `brief-${i}`,
+      title: 'compiling daily tasks brief',
+      taskState: 'done',
+      status: 'done',
+      viaRoutine: true,
+    }))
+    const live = task({ runId: 'fix-copy', title: 'Update the confirmation copy', taskState: 'failed' })
+    const referenced = task({
+      runId: 'brief-pr', title: 'compiling daily tasks brief', prNumber: 9, viaRoutine: true, taskState: 'done', status: 'done',
+    })
+    expect(deriveWhatsLeftItems(baseGoal(), [...briefs, referenced, live]).map((item) => item.id)).toEqual(['task:shop/fix-copy'])
+    expect(deriveWhatsLeftItems(baseGoal({
+      routineItems: briefs.map((entry, i) => ({
+        id: `routine:p1/task:brief-${i}`,
+        title: 'Routine run completed',
+        task: { projectId: entry.projectId, runId: entry.runId },
+        state: 'done' as const,
+        doneAt: entry.createdAt,
+      })),
+    }), briefs).filter((item) => !item.done)).toEqual([])
+  })
+
   it('combines open PRs, live/failed tasks, uncovered gaps, and user items, respecting ticked & dismissed', () => {
     const goal = baseGoal({
       checklist: {

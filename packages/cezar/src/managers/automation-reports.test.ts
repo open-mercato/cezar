@@ -20,7 +20,7 @@ describe('automation reports', () => {
     const lines = [
       { type: 'text', text: 'first draft', seq: 1 },
       { type: 'tool-call', tool: 'Bash', seq: 2 },
-      { type: 'text', text: `# Brief\n${'x'.repeat(3_000)}\nCEZ:TITLE=brief\nCEZ:DONE`, seq: 3 },
+      { type: 'text', text: `# Brief\n${'x'.repeat(3_000)}\nCEZ:ROUTINE-FOLLOW-UP {"state":"action","key":"library-card","title":"Renew the card","evidence":"It expires Friday."}\nCEZ:TITLE=brief\nCEZ:DONE`, seq: 3 },
       { type: 'done', seq: 4 },
     ];
     writeFileSync(join(dataDir, 'runs', 'r1.ndjson'), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`);

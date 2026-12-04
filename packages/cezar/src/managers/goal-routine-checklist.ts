@@ -5,6 +5,7 @@ import {
   goalChecklistOutcome,
   parseQuestionKey,
   reviewRunPrPin,
+  routineIdOf,
   type AutomationLogRecord,
   type Goal,
   type GoalRoutineItem,
@@ -17,9 +18,9 @@ import { isGithubHost } from '../github-hosts.ts';
 import { parsePrUrls } from '../workflows/pr-checkout.ts';
 import { readExactPrStatus } from '../server/forge/github.ts';
 import type { RoutinePrCheck, RoutinePrEnd } from './goal-tick-history.ts';
-import { taskChecklistOutcome } from './goal-items.ts';
 import { goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalRunPr, type GoalRunsByProject } from './goal-prs.ts';
 import { openAsk } from './questions.ts';
+import { projectRoutineFollowUps } from './goal-routine-followups.ts';
 
 type TaskRef = Pick<GoalTaskRef, 'projectId' | 'runId'>;
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>;
@@ -28,11 +29,12 @@ type Decision = NonNullable<GoalRoutineItem['decision']>;
 type Candidate = {
   ref: TaskRef;
   requestedAt: string;
+  routineId: string;
   historical?: boolean;
-  automation?: boolean;
+  automationId?: string;
 };
 export type GoalRoutineTask = TaskRef & { linkedAt: string };
-export type GoalRoutineProjection = { tasks: GoalRoutineTask[]; items: GoalRoutineItem[]; aliases?: ReadonlyMap<string, string> };
+export type GoalRoutineProjection = { tasks: GoalRoutineTask[]; items: GoalRoutineItem[]; legacy?: GoalRoutineItem[]; aliases?: ReadonlyMap<string, string> };
 
 export type RoutinePrRef = NonNullable<ReturnType<typeof githubReviewPrRef>>;
 type ForgeObservation = NonNullable<ReturnType<typeof readExactPrStatus>>;
@@ -81,68 +83,86 @@ export function goalRoutineInput(
   for (const ref of goal.taskRefs) {
     // A job that has since been paused, unlinked or removed still started this goal's task.
     if (ref.job && scoped(manager, goal, ref.projectId)) {
-      candidates.set(keyOf(ref), { ref, requestedAt: ref.job.requestedAt });
+      candidates.set(keyOf(ref), { ref, requestedAt: ref.job.requestedAt, routineId: routineIdOf({ kind: 'manager-job', jobId: ref.job.id }) });
     }
   }
 
-  const legacyNames = new Set([...jobs].map((id) => jobNames.get(id)));
+  const legacyNames = new Map<string, string | undefined>();
+  for (const id of jobs) {
+    const name = jobNames.get(id)!;
+    legacyNames.set(name, legacyNames.has(name) ? undefined : id);
+  }
+  const jobMessages: Array<{ routineId: string; message: Assistant; name: string }> = [];
   const goalMessageIds = new Set(goalMessages.map((message) => message.id));
   for (const message of [...goalMessages, ...workspaceMessages]) {
     if (message.kind !== 'assistant' || message.turn !== 'job' || message.automationReport) continue;
-    if (message.jobId ? !jobs.has(message.jobId) : !message.jobName || !legacyNames.has(message.jobName)) continue;
+    const jobId = message.jobId ?? legacyNames.get(message.jobName ?? '');
+    if (!jobId) continue;
+    const routineId = routineIdOf({ kind: 'manager-job', jobId });
+    if (goalMessageIds.has(message.id)) jobMessages.push({ routineId, message, name: jobNames.get(jobId) ?? message.jobName ?? 'manager job' });
+    if (!jobs.has(jobId) && !(goalMessageIds.has(message.id) && message.jobStartedTasks)) continue;
     // A reference reported in prose is useful for older goal turns only, and still needs an owned run.
     const refs = message.jobStartedTasks ?? (goalMessageIds.has(message.id) ? message.sourceTasks : undefined);
     for (const ref of refs ?? []) {
       if (!scoped(manager, goal, ref.projectId)) continue;
       const key = keyOf(ref);
-      if (!candidates.has(key)) candidates.set(key, { ref, requestedAt: message.at, historical: true });
+      if (!candidates.has(key)) candidates.set(key, { ref, requestedAt: message.at, historical: true, routineId });
     }
   }
 
   const reports = new Map(goalMessages.flatMap((message) => message.kind === 'assistant' && message.automationReport
     ? [[keyOf(message.automationReport), message.automationReport] as const] : []));
   for (const report of reports.values()) {
-    if (!sources.get(report.projectId)?.has(report.automationId)) continue;
+    if (!scoped(manager, goal, report.projectId)) continue;
     const key = keyOf(report);
-    if (!candidates.has(key)) candidates.set(key, { ref: report, requestedAt: '', automation: true });
+    const routineId = routineIdOf({ kind: 'automation', projectId: report.projectId, automationId: report.automationId });
+    if (!candidates.has(key)) candidates.set(key, { ref: report, requestedAt: '', routineId, automationId: report.automationId });
   }
   return {
-    projectIds: new Set([...sources.keys(), ...[...candidates.values()].map(({ ref }) => ref.projectId)]),
+    projectIds: new Set([...sources.keys(), ...goal.taskRefs.filter((ref) => scoped(manager, goal, ref.projectId)).map((ref) => ref.projectId), ...[...candidates.values()].map(({ ref }) => ref.projectId)]),
     sources,
     candidates,
-    reports,
     goalMessages,
     workspaceMessages,
+    jobMessages,
+    goal,
   };
 }
 
 type RoutineInput = ReturnType<typeof goalRoutineInput>;
-type Matched = { ref: TaskRef; run: RunRecord; requestedAt: string; linkedAt: string; log?: AutomationLogRecord };
+export type MatchedRoutineRun = { routineId: string; ref: TaskRef; run: RunRecord; requestedAt: string; linkedAt: string; log?: AutomationLogRecord };
 
 export function goalRoutineTasks(
   manager: Manager,
   input: RoutineInput,
   runs: GoalRunsByProject,
   logsByProject?: ReadonlyMap<string, readonly AutomationLogRecord[]>,
-): Matched[] {
-  const matches = new Map<string, Matched>();
+): MatchedRoutineRun[] {
+  const matches = new Map<string, MatchedRoutineRun>();
   const add = (candidate: Candidate, run: RunRecord) => {
     const { projectId, runId } = candidate.ref;
     const requestedAt = after(candidate.requestedAt, run.createdAt) ? candidate.requestedAt : run.createdAt;
     matches.set(keyOf(candidate.ref), {
-      ref: { projectId, runId }, run, requestedAt, linkedAt: run.createdAt,
+      ref: { projectId, runId }, run, requestedAt, linkedAt: run.createdAt, routineId: candidate.routineId,
     });
   };
   for (const candidate of input.candidates.values()) {
     const { ref } = candidate;
     const run = runs.get(ref.projectId)?.get(ref.runId);
     if (!run || (candidate.historical && run.startedByManager?.id !== manager.id)) continue;
-    if (candidate.automation) {
-      const report = input.reports.get(keyOf(ref));
+    if (candidate.automationId) {
       const origin = run.automation ?? run.automationTracker ?? run.automationTrigger;
-      if (origin && origin.automationId !== report?.automationId) continue;
+      if (origin && origin.automationId !== candidate.automationId) continue;
     }
     add(candidate, run);
+  }
+  for (const ref of input.goal.taskRefs) {
+    if (matches.has(keyOf(ref)) || !scoped(manager, input.goal, ref.projectId)) continue;
+    const run = runs.get(ref.projectId)?.get(ref.runId);
+    const origin = run && (run.automation ?? run.automationTracker ?? run.automationTrigger);
+    if (!run || !origin) continue;
+    const routineId = routineIdOf({ kind: 'automation', projectId: ref.projectId, automationId: origin.automationId });
+    add({ ref, requestedAt: run.createdAt, routineId }, run);
   }
   for (const [projectId, automationIds] of input.sources) {
     const projectRuns = runs.get(projectId);
@@ -150,7 +170,7 @@ export function goalRoutineTasks(
       const origin = run.automation ?? run.automationTracker ?? run.automationTrigger;
       if (!origin || !automationIds.has(origin.automationId)) continue;
       const ref = { projectId, runId: run.id };
-      if (!matches.has(keyOf(ref))) add({ ref, requestedAt: run.createdAt, automation: true }, run);
+      if (!matches.has(keyOf(ref))) add({ ref, requestedAt: run.createdAt, routineId: routineIdOf({ kind: 'automation', projectId, automationId: origin.automationId }) }, run);
     }
     for (const log of logsByProject?.get(projectId) ?? []) {
       if (!log.runId || !automationIds.has(log.automationId) || !['launched', 'manual', 'catch-up'].includes(log.result)) continue;
@@ -160,7 +180,7 @@ export function goalRoutineTasks(
       if (origin && (origin.automationId !== log.automationId || (log.receiptId && origin.receiptId !== log.receiptId))) continue;
       const ref = { projectId, runId: run.id };
       const key = keyOf(ref);
-      if (!matches.has(key)) add({ ref, requestedAt: run.createdAt }, run);
+      if (!matches.has(key)) add({ ref, requestedAt: run.createdAt, routineId: routineIdOf({ kind: 'automation', projectId, automationId: log.automationId }) }, run);
       const entry = matches.get(key)!;
       if (!entry.log || entry.log.seq < log.seq) entry.log = log;
     }
@@ -211,21 +231,9 @@ function subjectOf(run: RunRecord, pr: GoalRunPr | undefined, log?: AutomationLo
 }
 
 /** These routine rows already have explicit PR coordinates and can hydrate off the read path. */
-export function hasExactRoutinePr(match: Matched): boolean {
+export function hasExactRoutinePr(match: MatchedRoutineRun): boolean {
   const subject = subjectOf(match.run, goalTaskPr(match.run), match.log);
   return subject?.kind === 'pr' && routinePrRef(subject.url) !== undefined;
-}
-
-function prSubjectTitle(run: RunRecord, number: number, pr: GoalRunPr | undefined, log?: AutomationLogRecord) {
-  const ownTitle = run.titleSummary ?? run.title;
-  const prefixed = /^(?:(?:re-?)?review|work on)\s+(?:(?:pr|pull request)\s*#?\s*|#)\d+\s*[:–—-]\s*(.+)$/i.exec(ownTitle)?.[1];
-  return goalChecklistOutcome([pr?.title, log?.githubTitle, prefixed,
-    /^(?:(?:re-?)?review|work on)\s+(?:pr|pull request|#)/i.test(ownTitle) ? undefined : ownTitle], number);
-}
-
-function nonPrTitle(run: RunRecord, subject: Subject | undefined, log?: AutomationLogRecord) {
-  return goalChecklistOutcome([log?.trackerTitle, log?.githubTitle, run.titleSummary ?? run.title]) ??
-    taskChecklistOutcome(run) ?? (subject?.kind === 'issue' ? `Work on ${subject.label}` : 'Complete routine work');
 }
 
 function prOutcome(evidence: ForgeObservation | RoutinePrEnd | undefined): GoalRoutineItem['prOutcome'] {
@@ -258,7 +266,7 @@ function matchesAsk(message: Assistant, task: TaskRef, subject: Subject | undefi
   return sources?.length === 1 && keyOf(sources[0]!) === report;
 }
 
-function receiptFor(message: ManagerMessage, match: Matched, subject: Subject | undefined) {
+function receiptFor(message: ManagerMessage, match: MatchedRoutineRun, subject: Subject | undefined) {
   if (message.kind !== 'assistant' || subject?.kind !== 'pr') return undefined;
   const receipt = message.reviewPublishReceipt;
   if (!receipt || receipt.prNumber !== subject.number) return undefined;
@@ -272,7 +280,7 @@ function receiptFor(message: ManagerMessage, match: Matched, subject: Subject | 
     ? receipt : undefined;
 }
 
-function verifiedPost(receipt: NonNullable<ReturnType<typeof receiptFor>>, match: Matched, subject: Subject | undefined) {
+function verifiedPost(receipt: NonNullable<ReturnType<typeof receiptFor>>, match: MatchedRoutineRun, subject: Subject | undefined) {
   if (receipt.status !== 'posted' || subject?.kind !== 'pr' || !subject.url) return undefined;
   const pin = reviewRunPrPin(match.run);
   if (!pin || pin.number !== subject.number || !('report' in receipt) || receipt.report !== keyOf(match.ref) ||
@@ -285,52 +293,46 @@ function verifiedPost(receipt: NonNullable<ReturnType<typeof receiptFor>>, match
   return result.href.toLowerCase() === subject.url.toLowerCase() ? receipt.reviewUrl : undefined;
 }
 
-function sameArtifact(left: string, right: string) {
-  const pr = routinePrRef(left);
-  if (pr) return routinePrRef(right)?.url.toLowerCase() === pr.url.toLowerCase();
-  const key = (raw: string) => {
-    const url = httpUrl(raw);
-    return url && `${url.origin.toLowerCase()}${url.pathname.replace(/\/$/, '')}`;
-  };
-  return key(left) === key(right) && key(left) !== undefined;
-}
-
 interface VerifiedOutcome {
   resultUrl?: string;
   doneAt?: string;
 }
 
-function verifiedOutcome(match: Matched, subject: Subject | undefined, review: boolean, semiAuto: boolean, runs: GoalRunsByProject, context?: GoalPrContext): VerifiedOutcome | undefined {
-  const { run, ref, requestedAt } = match;
-  const source = context?.get(ref.projectId);
+function verifiedReviewResult(match: MatchedRoutineRun, subject: Subject | undefined): VerifiedOutcome | undefined {
+  if (subject?.kind !== 'pr' || !subject.url) return undefined;
+  const { run, requestedAt } = match;
   const pin = reviewRunPrPin(run);
-  const result = run.routineResults?.find((entry) => {
-    if (!after(entry.at, requestedAt) || (subject?.url && !sameArtifact(entry.url, subject.url))) return false;
-    if (entry.kind !== 'review-posted') return subject?.kind !== 'pr' && entry.kind !== 'pr-merged';
-    return subject?.kind === 'pr' && Boolean(subject.url && pin?.number === subject.number &&
-      pin.headSha.toLowerCase() === entry.headSha.toLowerCase());
-  });
-  if (!semiAuto && result) return { resultUrl: result.url, doneAt: result.at };
-  // An exact forge observation is the only evidence for a PR ending. A run's landing or
-  // number-only PR stamp can refer to a different repository or to its own follow-up PR.
-  if (subject?.kind === 'pr') return undefined;
-  const own = ownedGoalPrs(run, source, runs.get(ref.projectId)).find((pr) => pr.status === 'merged' && after(pr.endedAt, requestedAt));
-  if (own) {
-    const url = httpUrl(own.url);
-    return { ...(url ? { resultUrl: url.href } : {}), ...(own.endedAt ? { doneAt: own.endedAt } : {}) };
-  }
-  if (!review && run.landing?.status === 'landed' && after(run.landing.at, requestedAt)) return { doneAt: run.landing.at };
-  return undefined;
+  const result = run.routineResults?.find((entry) => entry.kind === 'review-posted' &&
+    after(entry.at, requestedAt) && pin?.number === subject.number &&
+    pin.headSha.toLowerCase() === entry.headSha.toLowerCase() &&
+    routinePrRef(entry.url)?.url.toLowerCase() === subject.url?.toLowerCase());
+  return result ? { resultUrl: result.url, doneAt: result.at } : undefined;
+}
+
+function legacyRoutineRow(match: MatchedRoutineRun, subject: Subject | undefined, goal: Goal, review: boolean): GoalRoutineItem | undefined {
+  if (goal.routineChecklistHistory) return undefined;
+  const { ref, run } = match;
+  const exact = subject?.kind === 'pr' ? routinePrRef(subject.url) : undefined;
+  const id = exact ? routinePrItemId(exact)
+    : `routine:${ref.projectId}/${subject?.kind === 'pr' ? `pr:${subject.number}`
+      : subject?.kind === 'issue' ? `issue:${subject.label}` : `task:${ref.runId}`}`;
+  const title = subject?.kind === 'pr' ? `${review ? 'Review' : 'Work on'} PR ${subject.number}`
+    : subject?.kind === 'issue' ? `Work on ${subject.label}` : 'Routine run completed';
+  return {
+    id, title, task: ref, routineId: match.routineId, state: 'done',
+    ...(run.finishedAt ? { doneAt: run.finishedAt } : {}),
+    ...(subject ? { subject } : {}),
+  };
 }
 
 /** One upsert per subject, with the latest launch as the only attempt eligible for a tick. */
 export function projectGoalRoutineWork(
-  matches: readonly Matched[],
+  matches: readonly MatchedRoutineRun[],
   input: RoutineInput,
   runs: GoalRunsByProject,
   context?: GoalPrContext,
   options?: RoutinePrOptions,
-): GoalRoutineProjection & { aliases: ReadonlyMap<string, string>; checks: RoutinePrCheck[] } {
+): GoalRoutineProjection & { aliases: ReadonlyMap<string, string>; checks: RoutinePrCheck[]; legacy: GoalRoutineItem[] } {
   const items = new Map<string, GoalRoutineItem>();
   const receiptMessages = [...input.goalMessages, ...input.workspaceMessages].filter((message) =>
     message.kind === 'assistant' && message.reviewPublishReceipt);
@@ -341,37 +343,72 @@ export function projectGoalRoutineWork(
   const checks: RoutinePrCheck[] = [];
   const legacyIds = new Map<string, Set<string>>();
   const titles = new Map<string, string>();
-  const candidates = ordered.map((match) => {
+  const legacyItems = new Map<string, GoalRoutineItem>();
+  const explicit = new Set(input.goal.taskRefs.filter((ref) => !ref.job).map(keyOf));
+  const candidates = ordered.flatMap((match) => {
     const { run, ref } = match;
     const pr = goalTaskPr(run, context?.get(ref.projectId));
-    let subject = subjectOf(run, pr, match.log);
-    const pin = reviewRunPrPin(run);
-    const exact = subject?.kind === 'pr'
-      ? routinePrRef(subject.url ?? options?.defaultUrl?.(ref.projectId, subject.number)) : undefined;
-    const fallbackMatchesPin = !pin || !('repo' in pin) || typeof pin.repo !== 'string' ||
-      (exact && pin.repo.toLowerCase() === `${exact.owner}/${exact.repo}`.toLowerCase());
-    const target = subject?.url || fallbackMatchesPin ? exact : undefined;
-    if (subject?.kind === 'pr' && target) subject = { ...subject, url: target.url };
-    const legacy = `routine:${ref.projectId}/${subject?.kind === 'pr' ? `pr:${subject.number}`
-      : subject?.kind === 'issue' ? `issue:${subject.label}` : `task:${ref.runId}`}`;
-    const id = target ? routinePrItemId(target) : legacy;
-    if (subject?.kind === 'pr') {
+    const previousSubject = subjectOf(run, pr, match.log);
+    // Stored creation evidence is stronger than a branch match, which may be reused by an unrelated run.
+    const opened = run.readOnly || run.prHead ? [] : ownedGoalPrs(run, undefined, runs.get(ref.projectId))
+      .filter((pullRequest) => routinePrRef(pullRequest.url));
+    const reviewAsks = run.asks?.filter((ask) => after(ask.askedAt, match.requestedAt) && ask.preview?.kind === 'review') ?? [];
+    const hasReviewEvidence = previousSubject?.kind === 'pr' && (
+      reviewAsks.length > 0 ||
+      chatAsks.some((message) => message.ask?.preview?.kind === 'review' && after(message.at, match.requestedAt) && matchesAsk(message, ref, previousSubject)) ||
+      receiptMessages.some((message) => receiptFor(message, match, previousSubject) !== undefined) ||
+      verifiedReviewResult(match, previousSubject) !== undefined
+    );
+    const legacy = legacyRoutineRow(match, previousSubject, input.goal, hasReviewEvidence);
+    if (legacy && !legacyItems.has(legacy.id)) legacyItems.set(legacy.id, legacy);
+    if (legacy && explicit.has(keyOf(ref)) && !input.candidates.has(keyOf(ref)) && !match.log) {
+      const origin = run.automation ?? run.automationTracker ?? run.automationTrigger;
+      const matchedBefore = origin && input.sources.get(ref.projectId)?.has(origin.automationId);
+      const fallbackId = pr ? `pr:${ref.projectId}#${pr.number}` : `task:${keyOf(ref)}`;
+      if (!matchedBefore) {
+        legacyItems.delete(legacy.id);
+        const shown = pr || ['queued', 'in_progress', 'waiting_on_you', 'failed'].includes(deriveTaskState(run)) ||
+          input.goal.checklist?.ticked?.[fallbackId] === true ||
+          input.goal.checklist?.mine?.some((item) => item.id === fallbackId && item.task && keyOf(item.task) === keyOf(ref));
+        if (shown && !legacyItems.has(fallbackId)) legacyItems.set(fallbackId, { ...legacy, id: fallbackId });
+      }
+    }
+    return [
+      ...opened.map((pullRequest) => ({
+        subject: { kind: 'pr', number: pullRequest.number, ...(pullRequest.url ? { url: pullRequest.url } : {}) } as const,
+        pullRequest, review: false,
+      })),
+      ...(hasReviewEvidence ? [{ subject: previousSubject, pullRequest: pr, review: true }] : []),
+    ].map(({ subject: initialSubject, pullRequest, review }) => {
+      let subject = initialSubject;
+      const pin = review ? reviewRunPrPin(run) : undefined;
+      const exact = routinePrRef(subject.url ?? options?.defaultUrl?.(ref.projectId, subject.number));
+      const fallbackMatchesPin = !pin || !('repo' in pin) || typeof pin.repo !== 'string' ||
+        (exact && pin.repo.toLowerCase() === `${exact.owner}/${exact.repo}`.toLowerCase());
+      const target = subject.url || fallbackMatchesPin ? exact : undefined;
+      if (target) subject = { ...subject, url: target.url };
+      const legacy = `routine:${ref.projectId}/pr:${subject.number}`;
+      const id = target ? routinePrItemId(target) : legacy;
       const ids = legacyIds.get(legacy) ?? new Set<string>();
       ids.add(id);
       legacyIds.set(legacy, ids);
-      const scopedPr = pr && (!exact || routinePrRef(pr.url)?.url.toLowerCase() === exact.url.toLowerCase()) ? pr : undefined;
-      const title = prSubjectTitle(run, subject.number, scopedPr, match.log);
+      const samePr = (value: GoalRunPr | undefined) => value && value.number === subject.number &&
+        (!target || routinePrRef(value.url)?.url.toLowerCase() === target.url.toLowerCase());
+      const title = goalChecklistOutcome([
+        samePr(pr) ? pr?.title : undefined,
+        samePr(pullRequest) ? pullRequest?.title : undefined,
+        target && routinePrRef(match.log?.githubUrl)?.url.toLowerCase() === target.url.toLowerCase() ? match.log?.githubTitle : undefined,
+      ], subject.number);
       if (title && !titles.has(id)) titles.set(id, title);
-    }
-    return { match, subject, exact: target, id, legacy };
+      return { match, subject, exact: target, id, legacy, review, owned: !review };
+    });
   });
   const aliases = new Map([...legacyIds].flatMap(([legacy, ids]) => {
     const id = ids.size === 1 ? ids.values().next().value : undefined;
     return id && legacy !== id ? [[legacy, id] as const] : [];
   }));
-  for (const { match, subject, exact, id, legacy } of candidates) {
+  for (const { match, subject, exact, id, legacy, review, owned } of candidates) {
     const { ref, run, requestedAt } = match;
-    const review = subject?.kind === 'pr' && (/review/i.test(run.workflow) || /^(?:re-?)?review\b/i.test(run.titleSummary ?? run.title));
     if (items.has(id)) continue;
 
     const root = context?.get(ref.projectId)?.root;
@@ -399,15 +436,13 @@ export function projectGoalRoutineWork(
     const status = prOutcome(evidence) ?? (subject?.kind === 'pr' && options?.checking?.(ref.projectId, exact)
       ? 'checking' : undefined);
     const superseded = routinePrRef(evidence?.supersededBy);
-    const description = subject?.kind === 'pr'
-      ? goalChecklistOutcome([evidence?.title, titles.get(id), durable?.title], subject.number) : undefined;
-    const title = subject?.kind !== 'pr' ? nonPrTitle(run, subject, match.log)
-      : ended ? description ?? (status === 'folded' ? 'Work moved to another pull request'
+    const description = goalChecklistOutcome([evidence?.title, titles.get(id), durable?.title], subject.number);
+    const title = ended ? description ?? (status === 'folded' ? 'Work moved to another pull request'
         : status === 'merged' ? 'Pull request merged' : 'Pull request closed without merging')
-        : `${review ? 'Review' : 'Work on'} PR ${subject.number}${description ? `: ${description}` : ''}`;
+        : description && owned ? description : `${review ? 'Review' : 'Review changes in'} PR ${subject.number}${description ? `: ${description}` : ''}`;
 
-    const asks = run.asks?.filter((ask) => after(ask.askedAt, requestedAt)) ?? [];
-    const goalAsks = chatAsks.filter((message) => after(message.at, requestedAt) && matchesAsk(message, ref, subject));
+    const asks = run.asks?.filter((ask) => ask.preview?.kind === 'review' && after(ask.askedAt, requestedAt)) ?? [];
+    const goalAsks = chatAsks.filter((message) => message.ask?.preview?.kind === 'review' && after(message.at, requestedAt) && matchesAsk(message, ref, subject));
     const receipts = receiptMessages.flatMap((message) => {
       const receipt = receiptFor(message, match, subject);
       return receipt ? [{ receipt, at: receipt.status === 'discarded' ? message.at : receipt.startedAt }] : [];
@@ -421,7 +456,7 @@ export function projectGoalRoutineWork(
       entry.kind === 'review-posted' && entry.url === posted && after(entry.at, requestedAt)) : undefined;
     const doneAt = latest?.status === 'posted' ? latest.submittedAt ?? postedResult?.at : undefined;
     const receiptOutcome = posted ? { resultUrl: posted, ...(doneAt ? { doneAt } : {}) }
-      : verifiedOutcome(match, subject, review, semiAuto, runs, context);
+      : semiAuto ? undefined : verifiedReviewResult(match, subject);
     const outcome: VerifiedOutcome | undefined = ended && exact
       ? { resultUrl: receiptOutcome?.resultUrl ?? superseded?.url ?? exact.url, ...(evidence.endedAt && Number.isFinite(Date.parse(evidence.endedAt)) ? { doneAt: evidence.endedAt } : {}) }
       : evidence ? undefined : receiptOutcome;
@@ -434,17 +469,17 @@ export function projectGoalRoutineWork(
       (!latest || latest.status === 'discarded' || after(ask.askedAt, latest.startedAt))).at(-1);
     const taskState = deriveTaskState(run);
     const decision: Decision | undefined = chatDecision ? { kind: 'goal-message', messageId: chatDecision.id }
-      : taskAsk ? { kind: 'task-question', requestId: taskAsk.requestId }
-        : taskState === 'waiting_on_you' && run.awaitingAnswerSince && !latest && !run.prEnded
-          ? { kind: 'task-reply' } : undefined;
+      : taskAsk ? { kind: 'task-question', requestId: taskAsk.requestId } : undefined;
+    const unverifiedDraft = review && Boolean(latest && latest.status !== 'discarded') && !receiptOutcome;
+    if (!owned && !outcome && !decision && !unverifiedDraft && !receiptOutcome) continue;
     const state = outcome ? 'done' : decision ? 'awaiting-you'
       : latest?.status === 'posting' ? 'working'
         : latest?.status === 'failed' ? 'failed'
           : taskState === 'queued' ? 'queued'
             : taskState === 'in_progress' ? 'working'
-              : taskState === 'failed' || taskState === 'cancelled' ? 'failed' : status ? 'open' : 'unconfirmed';
+              : unverifiedDraft ? 'unconfirmed' : 'open';
     items.set(id, {
-      id, title, task: ref, state,
+      id, title, task: ref, state, routineId: match.routineId,
       ...(status ? { prOutcome: status } : {}),
       ...(status === 'folded' && superseded ? { supersededBy: { number: superseded.number, url: superseded.url } } : {}),
       ...(subject ? { subject } : {}),
@@ -453,5 +488,12 @@ export function projectGoalRoutineWork(
       ...(outcome?.doneAt ? { doneAt: outcome.doneAt } : {}),
     });
   }
-  return { tasks: matches.map(({ ref, linkedAt }) => ({ ...ref, linkedAt })), items: [...items.values()], aliases, checks };
+  const followUps = projectRoutineFollowUps(ordered.map((match) => ({
+    ...match,
+    subject: subjectOf(match.run, undefined, match.log),
+  })), input.jobMessages, chatAsks.filter((message) => !message.jobId && !message.jobName), (message, match) =>
+    matchesAsk(message, match.ref, match.subject));
+  for (const item of followUps) items.set(item.id, item);
+  const legacy = [...legacyItems.values()].filter((item) => !items.has(aliases.get(item.id) ?? item.id));
+  return { tasks: matches.map(({ ref, linkedAt }) => ({ ...ref, linkedAt })), items: [...items.values()], legacy, aliases, checks };
 }

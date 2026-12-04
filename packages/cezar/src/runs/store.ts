@@ -44,7 +44,7 @@ import { workflowDefSchema } from '../workflows/types.ts';
 // A contract VALUE, like `workspaceUiStateSchema` in `workspace/migrations.ts`: the persisted
 // `dispatch` object and its wire half are literally the same schema, so they cannot drift.
 import type { DispatchReport, RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
-import { RUN_TAGS_MAX, routineResultSchema, runStartedByManagerSchema, runTagSchema } from '@open-mercato/cezar-contract';
+import { RUN_TAGS_MAX, routineFollowUpSchema, routineResultSchema, runStartedByManagerSchema, runTagSchema } from '@open-mercato/cezar-contract';
 import { dispatchSchema, runParkedSchema, runSubjectSchema, trackerAssociationSchema, trackerAutomationEventSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
 
 import { foldReportedModel, foldRunModels } from './reported-model.ts';
@@ -491,6 +491,7 @@ export const runRecordSchema = z.object({
   prEnded: runPrEndedSchema.optional().catch(undefined),
   /** Verified results recorded by integrations. Subject refs and agent prose are display data. */
   routineResults: z.array(routineResultSchema).optional().catch(undefined),
+  routineFollowUps: z.array(routineFollowUpSchema).max(20).optional().catch(undefined),
   issueNumber: z.number().optional(),
   /** Provenance for an `issueNumber` seeded by referenced-issue discovery.
    *  Persisted so ambiguity can revoke only the janitor's own value, including

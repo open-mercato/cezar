@@ -20,8 +20,8 @@ function runGoalKey(run: RunRecord): string {
     run.automation ?? run.automationTracker ?? run.automationTrigger,
     run.markerRefs, run.prNumber, reviewRunPrPin(run), run.titleSummary, run.title,
     run.referencedPullRequestUrl, run.pullRequestUrl, run.referencedIssueUrl,
-    run.asks?.filter((ask) => !ask.closed).map((ask) => [ask.requestId, ask.preview?.kind]),
-    run.routineResults,
+    run.asks?.map((ask) => [ask.requestId, ask.preview?.kind, ask.closed]),
+    run.routineResults, run.routineFollowUps, run.waitingSince, run.askParked,
   ]);
 }
 

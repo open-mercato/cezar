@@ -187,6 +187,7 @@ import {
 } from '../runs/agent-tmpdir.ts';
 import { extractTaskRefs, refineTaskRefs, titleRefNumber } from '../runs/task-refs.ts';
 import { parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
+import { readRoutineFollowUps, routineFollowUpInstructions } from '../managers/routine-follow-up.ts';
 import { autoNamingActive, generateRunName, liveTitleUpdatesEnabled, NAMER_TIMEOUT_MS, postValidateTitle } from '../runs/auto-name.ts';
 import { assessedWithoutChanges, diffHasChanges, reviewGateEnabled } from '../runs/review-gate.ts';
 import { resolveAccountId, resolveProfileEnvForRoot, selectProfile } from '../workspace/agent-profiles.ts';
@@ -426,7 +427,7 @@ const TRAILING_TASK_MARKER_LINES_RE = /(?:(?:^|\n)[ \t]*CEZ:(?:PR|ISSUE|TITLE)=[
  * rather than only through a parked run.
  */
 export function turnEndMarkerText(turnText: string): string {
-  return turnText.trimEnd().replace(TRAILING_TASK_MARKER_LINES_RE, '').trimEnd();
+  return readRoutineFollowUps(turnText).text.trimEnd().replace(TRAILING_TASK_MARKER_LINES_RE, '').trimEnd();
 }
 /**
  * Did this turn end on the still-working marker? Strictly a SUPERSET of the old
@@ -7509,7 +7510,7 @@ export class RunManager {
         // `CEZ:TITLE=` lines, so running it first lets the two trailing-marker strippers see a
         // `CEZ:MONITORING` / `CEZ:DONE` that an agent put ABOVE its task references. Outside-in
         // they saw those references and left the protocol marker in the transcript.
-        const text = stripAskMarkers(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(event.text)))));
+        const text = stripAskMarkers(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(readRoutineFollowUps(event.text).text)))));
         if (text) this.store.appendEvent(runId, { type: 'text', text, stepId });
         return;
       }
@@ -10207,7 +10208,7 @@ export class RunManager {
         // `CEZ:MONITORING` / `CEZ:DONE` that an agent put ABOVE its task references. Outside-in
         // they saw those references and left the protocol marker in the transcript.
         const text = stripVerdictMarker(
-          stripAskMarkers(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(event.text))))),
+          stripAskMarkers(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(readRoutineFollowUps(event.text).text))))),
         );
         if (text) emit({ type: 'text', text, stepId: step.id });
         return;
@@ -10542,7 +10543,12 @@ export class RunManager {
     const planUsage = this.planUsageTracker(runId, stepProfile.planUsageAccount);
     const launch = (launchSessionId: string, resume: boolean, prompt: string): AgentSession => {
       // Resolve the launch goal here so a queued task sees the current rules and lifecycle.
-      const owner = this.store.getRun(runId)?.startedByManager;
+      const routineRun = this.store.getRun(runId);
+      const owner = routineRun?.startedByManager;
+      const goals = owner?.goal ? (this.goalMemoryStore ??= new GoalsStore()) : undefined;
+      const routineInstructions = routineRun?.automation || routineRun?.automationTracker || routineRun?.automationTrigger ||
+        (owner?.goal && goals?.get(owner.id, owner.goal.id)?.taskRefs.some((ref) => ref.runId === runId && ref.projectId === this.projectId && ref.job))
+        ? routineFollowUpInstructions : undefined;
       const goalMemory = owner?.goal
         ? (this.goalMemoryStore ??= new GoalsStore()).renderActiveMemory(owner.id, owner.goal.id, owner.goal.createdAt)
         : '';
@@ -10560,6 +10566,7 @@ export class RunManager {
             dispatchPromptPart(state.dispatchPrompt, stepExtraPrompt.combined),
             state.automationsPrompt,
             stepExtraPrompt.rest,
+            routineInstructions,
             artifactsPromptPart(artifactsDir(this.dataDir, runId)),
             followupsEnabled() && input.generateFollowups !== false
               ? HANDOFF_INSTRUCTIONS
@@ -10934,6 +10941,15 @@ export class RunManager {
       if (!run) return;
       if (owner && this.active.get(runId) !== owner) return;
       this.applyTurnMarkers(runId, run, turnText);
+      const { followUps } = readRoutineFollowUps(turnText);
+      if (followUps.length) {
+        const entries = new Map(run.routineFollowUps?.map((entry) => [entry.key, entry]));
+        for (const entry of followUps) {
+          entries.delete(entry.key);
+          entries.set(entry.key, entry);
+        }
+        this.store.updateRun(runId, { routineFollowUps: [...entries.values()].slice(-20) });
+      }
       // Titles are the namer's job (task auto-naming spec) — turn text is
       // deliberately NEVER a title source; see maybeRefreshTitle below. The
       // one exception is an explicit CEZ:TITLE declaration (applied above).

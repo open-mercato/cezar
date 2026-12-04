@@ -780,7 +780,43 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(manual.body.item).toMatchObject({ id: itemId, done: true, doneBy: 'manager' });
   });
 
-  it('returns the scoped routine queue and historical runs in both goal reads', async () => {
+  it('keeps 24 read-only briefs in history without any open checklist rows', async () => {
+    const at = '2026-11-01T10:00:00.000Z';
+    const goal = goalsStore.create('m1', { title: 'Track personal tasks with daily briefs', kind: 'ongoing' }, at);
+    goalsStore.linkRoutine('m1', goal.id, { kind: 'automation', projectId: 'p1', automationId: 'a1' }, at);
+    const runs: RunRecord[] = Array.from({ length: 24 }, (_, i) => ({
+      id: `brief-${i}`, title: 'compiling daily tasks brief', task: 'Read the notes and report due dates.',
+      workflow: 'quick-task', status: 'done', readOnly: true, steps: [], tokensUsed: 0, archived: false,
+      createdAt: new Date(Date.parse(at) + i * 86_400_000).toISOString(),
+      finishedAt: new Date(Date.parse(at) + i * 86_400_000 + 60_000).toISOString(),
+      automationTrigger: { automationId: 'a1', automationRevision: 1, receiptId: `receipt-${i}`, trigger: 'schedule', occurrenceAt: at },
+    }));
+    for (const run of runs) goalsStore.linkTask('m1', goal.id, { projectId: 'p1', runId: run.id }, run.createdAt);
+    projectSources.mockResolvedValue([{ projectId: 'p1', dataDir: join(home, 'p1-data'), runs }]);
+
+    const fresh = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goal.id}`)).body);
+    expect(fresh.tasks).toHaveLength(24);
+    expect(fresh.tasks.every((task) => task.viaRoutine)).toBe(true);
+    expect(fresh.goal.routineItems ?? []).toEqual([]);
+    expect(fresh.checklistPriorities).toEqual([]);
+
+    goalsStore.mutate('m1', (goals) => goals.map((entry) => {
+      const { routineChecklistHistory: _history, ...rest } = entry;
+      return rest;
+    }));
+    const detail = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goal.id}`)).body);
+    expect(detail.goal.routineItems).toHaveLength(24);
+    expect(detail.goal.routineItems?.every((item) => item.state === 'done' && item.title === 'Routine run completed')).toBe(true);
+    expect(detail.goal.routineItems?.some((item) => /ing |Read the notes/.test(item.title))).toBe(false);
+    expect(detail.checklistPriorities.filter((item) => !item.done)).toEqual([]);
+    const stored = goalsStore.get('m1', goal.id);
+    expect(stored?.routineChecklistHistory?.items).toHaveLength(24);
+    const again = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goal.id}`)).body);
+    expect(again.goal.routineItems).toEqual(detail.goal.routineItems);
+    expect(goalsStore.get('m1', goal.id)?.routineChecklistHistory).toEqual(stored?.routineChecklistHistory);
+  });
+
+  it('keeps referenced-only routine PRs in task history on both goal reads', async () => {
     const at = '2026-12-01T10:00:00.000Z';
     const prUrl = 'https://github.com/example/sample/pull/42';
     const goal = goalsStore.create('m1', { title: 'Review requests', kind: 'ongoing' }, at);
@@ -803,10 +839,10 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     const list = goalListResponseSchema.parse((await jsonReq('/workspace/managers/m1/goals')).body);
     const detail = goalDetailResponseSchema.parse((await jsonReq(`/workspace/managers/m1/goals/${goal.id}`)).body);
     expect(projectSources).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'm1' }), new Set(['p1']));
-    expect(list.goals[0]).toMatchObject({ taskCount: 2, routineItems: [{ state: 'queued', task: { runId: 'second' } }] });
+    expect(list.goals[0]).toMatchObject({ taskCount: 2 });
     expect(detail.goal.routineItems).toEqual(list.goals[0]?.routineItems);
     expect(detail.tasks.map((task) => task.runId)).toEqual(['second', 'first']);
-    expect(detail.checklistPriorities).toEqual([expect.objectContaining({ title: first.title, done: false, task: { projectId: 'p1', runId: 'second' } })]);
+    expect(detail.checklistPriorities).toEqual([]);
   });
 
   it('reads an item done once its linked task landed, until the user unticks it', async () => {

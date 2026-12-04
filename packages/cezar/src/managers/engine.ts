@@ -153,6 +153,7 @@ import { taskModelIssue, type TaskModelCatalog } from './task-model.ts';
 import { closestAntigravityEffort, isAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
 import { readAgentModelSettings } from '../agent-config/models.ts';
 import { TurnStatsCollector } from './turn-stats.ts';
+import { readRoutineFollowUps, routineFollowUpInstructions } from './routine-follow-up.ts';
 import { chatPrompt, followupPrompt, goalChatPrompt, goalFollowupText, goalItemRemovalInstruction, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, memoryInstructionSources, sessionPreamble, watchPrompt, type SplitNudge } from './prompts.ts';
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
@@ -2064,7 +2065,7 @@ export class ManagerEngine {
     // A goal's routine runs in that goal's thread: its tasks file under the goal, and their follow-ups come back there.
     const goal = this.goalOfJob(id, job.id);
     if (goal) turn.goalId = goal;
-    const outcome = await this.visibleTurn(id, manager, jobPrompt(job.name, job.prompt, this.openCards(id)), 'job', turn, job.name);
+    const outcome = await this.visibleTurn(id, manager, jobPrompt(job.name, turn.goalId ? `${job.prompt}\n\n${routineFollowUpInstructions}` : job.prompt, this.openCards(id)), 'job', turn, job.name);
     // Due again, so it runs as soon as the limit lifts.
     if (outcome === 'limited') {
       store.update(id, (current) => ({
@@ -2204,7 +2205,8 @@ export class ManagerEngine {
     }
     // The CLI's own error line, echoed as the reply, is the cause the human line replaces.
     const reply = failed && result.text.trim() === cause?.trim() ? '' : result.text;
-    const judgement = await this.withRelayedPreview(id, judged(reply.replace(QUIET_LINE, '').trim()));
+    const routine = kind === 'job' && goalId ? readRoutineFollowUps(reply) : undefined;
+    const judgement = await this.withRelayedPreview(id, judged((routine?.text ?? reply).replace(QUIET_LINE, '').trim()));
     const final = publishTurnMessage({
       ...base,
       text: judgement.text,
@@ -2213,6 +2215,7 @@ export class ManagerEngine {
       streaming: false,
       commands: result.commands,
       ...(turn.jobStartedTasks?.length ? { jobStartedTasks: turn.jobStartedTasks } : {}),
+      ...(routine?.followUps.length && !result.error && !turn.stopped ? { routineFollowUps: routine.followUps } : {}),
       ...(turn.timedOut ? { error: TURN_LIMIT_ERROR } : turn.stopped ? { stopped: true } : {}),
       ...(resetAt ? { resumeAt: resetAt.toISOString() } : failed ? { error: failed } : {}),
       ...(authFailure ? { authFailure } : {}),

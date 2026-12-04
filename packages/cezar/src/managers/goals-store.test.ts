@@ -420,6 +420,40 @@ describe('GoalsStore', () => {
     expect(changes).toEqual(['m1']);
   });
 
+  it('archives generated routine rows once and leaves manager and user items untouched', () => {
+    const at = '2026-11-24T10:00:00.000Z';
+    const goal = store.create('m1', { title: 'Track personal tasks with daily briefs', kind: 'ongoing' }, at);
+    store.mutate('m1', (goals) => goals.map((entry) => {
+      const { routineChecklistHistory: _history, ...rest } = entry;
+      return {
+        ...rest,
+        checklist: {
+          mine: [
+            { id: 'routine:p1/task:brief-0', title: 'compiling daily tasks brief', done: false, task: { projectId: 'p1', runId: 'brief-0' } },
+            { id: 'user-item', title: 'Buy garden soil', done: false, addedBy: 'user' as const },
+            { id: 'manager-item', title: 'Call the library', done: false, addedBy: 'manager' as const, fromMessageId: 'msg-1' },
+            { id: 'ticked-item', title: 'Pack a lunch', done: true, doneBy: 'user' as const, doneAt: at },
+          ],
+        },
+      };
+    }));
+    const current = store.get('m1', goal.id)!;
+    const legacy = [
+      { id: 'routine:p1/task:brief-0', title: 'Routine run completed', state: 'done' as const, task: { projectId: 'p1', runId: 'brief-0' }, doneAt: at },
+      { id: 'routine:p1/task:brief-1', title: 'Routine run completed', state: 'done' as const, task: { projectId: 'p1', runId: 'brief-1' }, doneAt: at },
+    ];
+    const first = store.migrateRoutineChecklist(current, legacy, '2026-11-25T10:00:00.000Z');
+    expect(first.checklist?.mine).toEqual([
+      expect.objectContaining({ id: 'routine:p1/task:brief-0', done: true, doneAt: at, title: 'compiling daily tasks brief' }),
+      expect.objectContaining({ id: 'user-item', done: false, addedBy: 'user', title: 'Buy garden soil' }),
+      expect.objectContaining({ id: 'manager-item', done: false, addedBy: 'manager', title: 'Call the library' }),
+      expect.objectContaining({ id: 'ticked-item', done: true, doneBy: 'user', title: 'Pack a lunch' }),
+    ]);
+    expect(first.routineChecklistHistory).toEqual({ version: 1, items: [legacy[1]] });
+    expect(store.migrateRoutineChecklist(first, legacy, '2026-11-26T10:00:00.000Z')).toEqual(first);
+    expect(store.migrateRoutineChecklist(first, [], '2026-11-26T10:00:00.000Z').routineChecklistHistory).toEqual(first.routineChecklistHistory);
+  });
+
   it('refuses a checklist item past the cap instead of writing an unreadable goal', () => {
     const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
     store.update('m1', goal.id, { checklist: { mine: Array.from({ length: 100 }, (_, i) => ({ id: `mine:${i}`, title: `Item ${i}`, done: false })) } }, '2026-12-01T10:01:00Z');

@@ -417,7 +417,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const goals = stored.map((goal) => {
         const match = routineMatches.get(goal.id);
         const routine = match && projectRoutine(goal, match, runsByProject, prContext);
-        return summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine, decisions);
+        const current = routine && routineReads.ready(goal.id, runsByProject)
+          ? deps.goalsStore.migrateRoutineChecklist(goal, routine.legacy ?? [], at) : goal;
+        return summarizeGoal(manager, current, deps.goalsStore, runsByProject, prContext, routine, decisions);
       });
       const body: GoalListResponse = { goals };
       return c.json(body);
@@ -449,7 +451,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const match = routineReads.match(sources, runsByProject).get(goalId);
       const roots = projectRootsOf(sources);
       const prContext = await loadChecklistPrContext(found, match, roots, runsByProject);
-      const goal = await withFixedItems(deps.goalsStore, id, found, roots, runsByProject, iso(), prContext);
+      const fixed = await withFixedItems(deps.goalsStore, id, found, roots, runsByProject, iso(), prContext);
       const routines = buildWorkspaceRoutines({
         manager,
         goals: deps.goalsStore.list(id),
@@ -458,7 +460,9 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         now: deps.now ? deps.now() : new Date(),
         filterGoalId: goalId,
       });
-      const routine = match && projectRoutine(goal, match, runsByProject, prContext);
+      const routine = match && projectRoutine(fixed, match, runsByProject, prContext);
+      const goal = routine && routineReads.ready(goalId, runsByProject)
+        ? deps.goalsStore.migrateRoutineChecklist(fixed, routine.legacy ?? [], iso()) : fixed;
       const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine,
         openGoalDecisions(deps.managerStore.messages(id), 'card'));
       deps.goalsStore.observeChecklistTicks(id, goal, summary, runsByProject, iso());
@@ -468,7 +472,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         goal: checklistRemovals.length ? { ...summary, checklistRemovals } : summary,
         tasks,
         routines,
-        checklistPriorities: goalChecklistPriorities(summary, runsByProject, { tasks, prContext, ...(routine ? { routineItems: routine.items } : {}) }),
+        checklistPriorities: goalChecklistPriorities(summary, runsByProject, { tasks, prContext, ...(summary.routineItems ? { routineItems: summary.routineItems } : {}) }),
       };
       return c.json(body);
     })

@@ -24,7 +24,7 @@ function routineRun(id: string, url?: string, patch: Partial<RunRecord> = {}): R
   return {
     id, status: 'done', title: 'Work on PR 16', task: 'Review the changes', workflow: 'quick-task',
     archived: false, steps: [], tokensUsed: 0, createdAt, finishedAt: endedAt, prNumber: 16,
-    ...(url ? { referencedPullRequestUrl: url } : {}),
+    ...(url ? { pullRequestUrl: url } : {}),
     ...patch,
   };
 }
@@ -130,7 +130,7 @@ describe('routine PR reconciliation', () => {
       expect.objectContaining({ title: 'Handle agent sign-in', prOutcome: 'merged', state: 'done', doneAt: endedAt }),
       expect.objectContaining({ title: 'Clarify the launch guide', prOutcome: 'closed', state: 'done', doneAt: endedAt }),
     ]));
-    const first = detail().find((item) => item.task.projectId === 'rome')!;
+    const first = detail().find((item) => item.task?.projectId === 'rome')!;
     expect(store.get(manager.id, goal.id)).toMatchObject({
       checklistOrder: [first.id, 'manual'], checklist: { ticked: { [first.id]: true }, tickedAt: { [first.id]: endedAt } },
     });
@@ -157,17 +157,20 @@ describe('routine PR reconciliation', () => {
   });
 
   it('reconciles from reads, quietly retries unavailable data, and refreshes on exact poll and cache observations', async () => {
-    link('rome', routineRun('legacy', undefined, { prEnded: { number: 16, state: 'merged', at: endedAt } }));
-    expect(detail()[0]).toMatchObject({ state: 'open', prOutcome: 'checking' });
+    link('rome', routineRun('legacy', undefined, { prEnded: { number: 16, state: 'merged', at: endedAt }, asks: [{
+      requestId: 'approval', askedAt: createdAt, questions: [{ header: 'Publish', question: 'Publish these drafts?', options: [] }],
+      preview: { kind: 'review' },
+    }] }));
+    expect(detail()[0]).toMatchObject({ state: 'awaiting-you', prOutcome: 'checking' });
     await vi.advanceTimersByTimeAsync(300);
-    expect(detail()[0]?.state).toBe('unconfirmed');
+    expect(detail()[0]?.state).toBe('awaiting-you');
     expect(detail()[0]?.prOutcome).toBeUndefined();
     expect(resolve).toHaveBeenCalledWith(roots().get('rome'));
     expect(fetch).toHaveBeenCalledTimes(1);
 
     observe('rome', romePr, 'review-required', 'Agent account handling');
     await vi.advanceTimersByTimeAsync(300_000);
-    expect(detail()[0]).toMatchObject({ prOutcome: 'review-pending', state: 'open' });
+    expect(detail()[0]).toMatchObject({ prOutcome: 'review-pending', state: 'awaiting-you' });
     const id = detail()[0]!.id;
     const calls = fetch.mock.calls.length;
     reportPrObservation(roots().get('boot')!, romePr, { at: new Date().toISOString() });
@@ -184,7 +187,7 @@ describe('routine PR reconciliation', () => {
     cache.set(key(roots().get('rome')!, romePr), stamp(romePr, 'checks-failing'));
     reportPrObservation(roots().get('rome')!, romePr);
     await vi.advanceTimersByTimeAsync(200);
-    expect(detail()[0]).toMatchObject({ id, state: 'open', prOutcome: 'ci-failing' });
+    expect(detail()[0]).toMatchObject({ id, state: 'awaiting-you', prOutcome: 'ci-failing' });
     expect(history().events).toMatchObject([
       { reason: 'routine-pr-ended', done: true }, { reason: 'routine-pr-reopened', done: false },
     ]);

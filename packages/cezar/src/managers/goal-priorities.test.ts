@@ -76,6 +76,21 @@ describe('goal priority context', () => {
     ]);
   });
 
+  it('does not turn finished routine runs into generic open rows', () => {
+    const goal: Goal = {
+      id: 'g', managerId: 'm', title: 'Track personal tasks with daily briefs', kind: 'ongoing',
+      status: 'active', createdAt: at, updatedAt: at, taskRefs: [ref('brief'), ref('live')], routineRefs: [],
+      checklist: { mine: [{ id: 'user-item', title: 'Buy garden soil', done: false }] },
+    };
+    const runsByProject = new Map([['p', new Map([
+      ['brief', run('brief', 'compiling daily tasks brief', { status: 'done', automationTrigger: { automationId: 'a1', automationRevision: 1, receiptId: 'r', trigger: 'schedule', occurrenceAt: at } })],
+      ['live', run('live', 'Update the confirmation copy', { status: 'failed' })],
+    ])]]);
+    expect(goalChecklistPriorities(goal, runsByProject).map(({ id, done }) => [id, done])).toEqual([
+      ['task:p/live', false], ['user-item', false],
+    ]);
+  });
+
   it('keeps the existing order when the goal has no saved ranks', () => {
     const rows = [{ id: 'second' }, { id: 'first' }];
     expect(sortGoalChecklistItems(rows)).toEqual(rows);
