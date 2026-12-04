@@ -58,8 +58,8 @@ export function useReviewThreads(preview: QuestionPreview | undefined, editing?:
     selected: selection ? selected : [],
     selection,
     reason: badUrl || mismatched ? 'The review’s GitHub pull request could not be verified.'
-      : !enabled ? 'The review has no linked task.'
-        : query.isError ? query.error.message : data?.reason,
+      : query.isError || data?.available === false ? 'Earlier review threads could not load.'
+        : current?.reason,
     loading: enabled && query.isPending,
     toggle: (id: string) => {
       if (!threads.some((thread) => thread.id === id && thread.canResolve)) return

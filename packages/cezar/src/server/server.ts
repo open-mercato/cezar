@@ -52,6 +52,7 @@ import {
   reviewPublishChoice,
   reviewRunPrPin,
   reviewCardMatchesGoal,
+  githubReviewPrRef,
   type GoalReviewReceiptResponse,
   managerMemoryParamSchema,
   putManagerMemoryInputSchema,
@@ -87,9 +88,12 @@ import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
-import { createReviewApproval, reviewApprovalHandoff } from './review-approval.ts';
-import { createReviewPublishReceipts, type ApprovedReview } from '../managers/review-publish-receipts.ts';
-import { createReviewPublishTask, matchesReviewPublishState, resolveReviewPublishTarget, type PrepareReviewWrite } from './forge/review-publish-task.ts';
+import { createReviewApproval, proveDesktopReviewListener, reviewApprovalError, REVIEW_COCKPIT_ERROR } from './review-approval.ts';
+import { createReviewPublishReceipts, type ApprovedReview, type ReviewReceiptScope } from '../managers/review-publish-receipts.ts';
+import {
+  createReviewPublishTask, hasReviewPublishRemote, matchingReviewers, matchesReviewPublishState,
+  resolveReviewPublishTarget, type PrepareReviewWrite,
+} from './forge/review-publish-task.ts';
 import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
@@ -569,6 +573,8 @@ export interface ServerDeps {
   runtimeId?: string;
   /** Private token from the `0600` runtime lease; authorizes same-user CLI project delivery. */
   runtimeHandoffToken?: string;
+  desktopReviewSecret?: string;
+  reviewIngressSecret?: string;
   /** Mutable holder for the async npm-registry update check (#368) —
    *  `latest` appears once the registry answers with a newer version. */
   update?: { latest?: string };
@@ -1993,8 +1999,9 @@ export function createAppParts(deps: ServerDeps) {
   const reviewApproval = createReviewApproval(isManagerRequest, (c, url) => {
     const host = c.req.header('host');
     return Boolean(authorityOfHost(host)) && authorityOfOrigin(url) === authorityOfHost(host)
-      || (isLoopbackHostHeader(hostnameOfOrigin(url) ?? '') && isLoopbackHostHeader(hostnameOfHost(host)));
-  });
+      || (!isHostedMode() && c.req.header('sec-fetch-site') === 'same-origin'
+        && isLoopbackHostHeader(hostnameOfOrigin(url) ?? '') && isLoopbackHostHeader(hostnameOfHost(host)));
+  }, { desktopSecret: deps.desktopReviewSecret, ingressSecret: deps.reviewIngressSecret, hosted: isHostedMode });
 
   app.use('/api/*', async (c, next) => {
     const hostName = hostnameOfHost(c.req.header('host'));
@@ -2368,6 +2375,10 @@ export function createAppParts(deps: ServerDeps) {
   // and `hc<AppType>` would have no endpoint to offer. `createApp` mounts this
   // under both `/api` (the frozen legacy spelling) and `/api/v1`.
   const healthRoutes = new Hono().get('/health', async (c) => {
+    if (!isHostedMode() && !inRelayScope()) {
+      const proof = proveDesktopReviewListener(c.req.header('x-cezar-desktop-challenge'), deps.desktopReviewSecret);
+      if (proof) c.header('x-cezar-desktop-proof', proof);
+    }
     const body = healthForReader(await readHealth());
     return c.json({ ...body, ...(await attentionForReader(body.capabilities)) });
   });
@@ -10267,14 +10278,14 @@ export function createAppParts(deps: ServerDeps) {
     })
     .post('/workspace/managers/:id/review-receipts/:messageId', paramZodValidator(managerReviewReceiptParamSchema), jsonZodValidator(goalReviewReceiptInputSchema), async (c) => {
       const { id, messageId } = c.req.valid('param');
-      const authorize = reviewApproval.authority(c);
+      const authorize = await reviewApproval.authority(c);
       if (!authorize) {
-        return c.json({ error: 'Open the review in the cockpit to approve it or check its status.' }, 403);
+        return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
       }
       if (!managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
       const input = c.req.valid('json');
-      const handoff = reviewApprovalHandoff(authorize, input);
-      if (handoff) return c.json({ error: handoff }, 409);
+      const refusal = reviewApprovalError(authorize, input);
+      if (refusal) return c.json({ error: refusal }, 403);
       const result = await reviewReceipts.mutate({ managerId: id, messageId }, input, authorize);
       if ('error' in result) return c.json({ error: result.error }, result.status);
       const body: GoalReviewReceiptResponse = result;
@@ -10438,6 +10449,17 @@ export function createAppParts(deps: ServerDeps) {
     return !!manager && (manager.projects === 'all' || manager.projects.includes(projectId))
       && (!requireWrite || managerAccessOf(manager, projectId) === 'write');
   };
+  const reviewScopeAccess = ({ managerId, goalId }: ReviewReceiptScope, projectId: string, requireWrite = true) => {
+    if (!reviewProjectAccess(managerId, projectId, requireWrite)) return false;
+    if (!goalId) return true;
+    const goal = goalsStore.get(managerId, goalId);
+    return !!goal && (!goal.projects?.length || goal.projects.includes(projectId));
+  };
+  const reviewProject = async (scope: ReviewReceiptScope, projectId: string, requireWrite = true) => {
+    if (!reviewScopeAccess(scope, projectId, requireWrite)) return undefined;
+    const project = (await workspaceProjectSources()).find((source) => source.id === projectId && source.available);
+    return project && { projectId, root: project.root, dataDir: project.dataDir ?? join(project.root, '.ai', 'cezar') };
+  };
   const reviewTask = async (managerId: string, report: string | undefined, requireWrite = true) => {
     const [projectId, runId] = (report ?? '').split('/');
     if (!projectId || !runId || report !== `${projectId}/${runId}` || !reviewProjectAccess(managerId, projectId, requireWrite)) return undefined;
@@ -10459,27 +10481,27 @@ export function createAppParts(deps: ServerDeps) {
     return stat ? `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeMs}/${stat.ctimeMs}` : '-';
   }).join(':');
   const prepareReviewWrite = (
-    managerId: string,
+    scope: ReviewReceiptScope,
     task: NonNullable<Awaited<ReturnType<typeof reviewTask>>>,
     receipt: ApprovedReview['receipt'],
     exactApproval: () => boolean,
   ): { error: string } | { prepareWrite: PrepareReviewWrite; requestId?: string } => {
     const key = receipt.taskQuestionKey ? parseQuestionKey(receipt.taskQuestionKey) : undefined;
     if (receipt.taskQuestionKey && (key?.kind !== 'task' || `${key.projectId}/${key.runId}` !== receipt.report)) {
-      return { error: 'The exact review question could not be verified.' };
+      return { error: 'The linked review question changed. Open the latest card.' };
     }
     const requestId = key?.kind === 'task' ? key.requestId : undefined;
     return { ...(requestId ? { requestId } : {}), prepareWrite: async () => {
       if (!exactApproval()) return undefined;
       const registry = reviewRegistryStamp();
-      const current = await reviewTask(managerId, receipt.report);
+      const current = await reviewTask(scope.managerId, receipt.report ?? receipt.reviewer);
       if (!current || current.root !== task.root || current.dataDir !== task.dataDir
         || current.run.createdAt !== task.run.createdAt) return undefined;
       const resolved = await resolveReviewPublishTarget(current, receipt.prNumber, receipt.prUrl);
       if ('error' in resolved || resolved.headSha.toLowerCase() !== receipt.headSha?.toLowerCase()) return undefined;
       return () => {
         if (!exactApproval() || registry !== reviewRegistryStamp() || !existsSync(current.root)
-          || !reviewProjectAccess(managerId, current.projectId)
+          || !reviewScopeAccess(scope, current.projectId)
           || (capabilities().singleProject && current.projectId !== (bootProjectCache ?? bootProjectFallback))) return false;
         return matchesReviewPublishState(current.currentRuns(), task.run, resolved.target, resolved.headSha, requestId);
       };
@@ -10531,37 +10553,85 @@ export function createAppParts(deps: ServerDeps) {
       managerEngine.closeAsk(managerId, messageId, { reason: 'answered', at: new Date().toISOString() });
     },
     closeTask: (key) => reviewTaskQuestions.close(key, { reason: 'answered', at: new Date().toISOString() }, { durable: true }),
-    pin: async ({ managerId }, report, prNumber, prUrl) => {
-      const task = await reviewTask(managerId, report);
-      if (!task) return { error: 'The exact review task is unavailable or its project is read-only.' };
+    pin: async (scope, report, prNumber, prUrl) => {
+      const task = await reviewTask(scope.managerId, report);
+      if (!task) return { error: 'The review task is unavailable.', missingTask: true };
+      if (!reviewScopeAccess(scope, task.projectId)) return { error: 'The review’s project is unavailable or read-only.' };
       const target = await resolveReviewPublishTarget(task, prNumber, prUrl);
-      return 'error' in target ? { error: target.error } : { prUrl: target.target.url, headSha: target.headSha };
+      return 'error' in target ? { error: target.error } : {
+        prUrl: target.target.url, headSha: target.headSha, projectId: task.projectId,
+      };
     },
-    publish: async ({ managerId }, approval, exactApproval) => {
+    locate: async (scope, preview, prNumber, projectHint) => {
+      const target = githubReviewPrRef(preview.prUrl);
+      const headSha = preview.reviewHeadSha;
+      if (!target || target.number !== prNumber || !headSha) {
+        return { error: 'This card has no verified pull request and commit. Open the latest card.' };
+      }
+      const candidates = (await workspaceProjectSources()).filter((project) => project.available
+        && (!projectHint || projectHint === project.id) && reviewScopeAccess(scope, project.id));
+      const matches = (await Promise.all(candidates.map(async (project) =>
+        await hasReviewPublishRemote(project.root, target) ? project : undefined,
+      ))).filter((project) => project !== undefined);
+      const reviewers = matches.flatMap((project) => matchingReviewers(project.runs(), target, headSha)
+        .slice(0, 1).map((run) => ({ project, run })));
+      const owner = matches.length === 1 ? matches[0] : reviewers.length === 1 ? reviewers[0]?.project : undefined;
+      if (!owner) {
+        return { error: matches.length
+          ? 'More than one project matches this pull request. Open a review card from its project.'
+          : 'This pull request does not match a writable project in this chat.' };
+      }
+      const reviewer = reviewers.find(({ project }) => project.id === owner.id)?.run;
+      return { prUrl: target.url, headSha, projectId: owner.id, ...(reviewer ? { reviewer: `${owner.id}/${reviewer.id}` } : {}) };
+    },
+    publish: async (scope, approval, exactApproval) => {
       const { receipt } = approval;
-      const task = await reviewTask(managerId, receipt.report);
-      if (!task) return { error: 'The exact review task is unavailable or its project is read-only.', retryable: true };
-      const guard = prepareReviewWrite(managerId, task, receipt, exactApproval);
-      if ('error' in guard) return { error: guard.error, retryable: false };
-      return reviewPostingTask.run(task, approval, guard.prepareWrite);
+      const report = receipt.report ?? receipt.reviewer;
+      if (report) {
+        const task = await reviewTask(scope.managerId, report);
+        if (!task || (receipt.projectId && task.projectId !== receipt.projectId) || !reviewScopeAccess(scope, task.projectId)) {
+          return { error: 'The review’s project is unavailable or read-only.', retryable: true };
+        }
+        const guard = prepareReviewWrite(scope, task, receipt, exactApproval);
+        if ('error' in guard) return { error: guard.error, retryable: false };
+        return reviewPostingTask.run(task, approval, guard.prepareWrite);
+      }
+      const { projectId } = receipt;
+      const target = githubReviewPrRef(receipt.prUrl);
+      const project = projectId && await reviewProject(scope, projectId);
+      if (!projectId || !project || !target) {
+        return { error: 'The review’s project is unavailable or read-only.', retryable: true };
+      }
+      return reviewPostingTask.run(project, approval, async () => {
+        if (!exactApproval()) return undefined;
+        const registry = reviewRegistryStamp();
+        const current = await reviewProject(scope, projectId);
+        if (!current || current.root !== project.root || current.dataDir !== project.dataDir
+          || !await hasReviewPublishRemote(current.root, target)) return undefined;
+        return () => exactApproval() && registry === reviewRegistryStamp() && existsSync(current.root)
+          && reviewScopeAccess(scope, projectId)
+          && (!capabilities().singleProject || projectId === (bootProjectCache ?? bootProjectFallback));
+      });
     },
-    redo: async ({ managerId }, receipt, exactApproval) => {
-      const task = await reviewTask(managerId, receipt.report);
-      if (!task || !exactApproval()) return { error: 'The exact review task is unavailable.' };
-      const guard = prepareReviewWrite(managerId, task, receipt, exactApproval);
+    redo: async (scope, receipt, exactApproval) => {
+      const task = await reviewTask(scope.managerId, receipt.report ?? receipt.reviewer);
+      if (!task || !exactApproval() || !reviewScopeAccess(scope, task.projectId)) {
+        return { error: 'The review task is unavailable. Open the pull request to review the new commit.' };
+      }
+      const guard = prepareReviewWrite(scope, task, receipt, exactApproval);
       if ('error' in guard) return guard;
       const bootId = await resolveBootProject();
-      if (capabilities().singleProject && task.projectId !== bootId) return { error: 'The exact review project is unavailable.' };
+      if (capabilities().singleProject && task.projectId !== bootId) return { error: 'The review’s project is unavailable in this cockpit.' };
       const project = task.projectId === bootId ? bootContext : await contexts.context(task.projectId).catch(() => undefined);
       const live = project?.store.getRun(task.run.id);
       if (!project || !live || project.root !== task.root || project.dataDir !== task.dataDir || live.createdAt !== task.run.createdAt) {
-        return { error: 'The exact review task is unavailable.' };
+        return { error: 'The review task is unavailable. Open the pull request to review the new commit.' };
       }
       const blocked = await providerActionError([providerForExistingRun(live)], {
         repoRoot: project.root,
         profileFor: (runner) => recordedProfileFor(live, runner),
       });
-      if (blocked) return { error: blocked };
+      if (blocked) return { error: 'The review agent is unavailable. Check its account in Settings.' };
       return reviewPostingTask.redo(task, receipt, guard.prepareWrite, ({ prUrl, headSha }) => {
         const result = project.manager.continueRun(task.run.id, {
           text: [
@@ -10571,12 +10641,13 @@ export function createAppParts(deps: ServerDeps) {
           ].join('\n'),
           ...(guard.requestId ? { reply: { askRequestId: guard.requestId } } : {}),
         });
-        return result.ok ? undefined : { error: result.error ?? 'The exact review task could not be continued.' };
+        return result.ok ? undefined : { error: 'The review task could not restart. Open the task to check its status.' };
       });
     },
-    reconcile: async ({ managerId }, receipt) => {
-      const task = await reviewTask(managerId, receipt.report, false);
-      return task ? reviewPostingTask.reconcile(task, receipt) : undefined;
+    reconcile: async (scope, receipt) => {
+      const project = receipt.projectId ? await reviewProject(scope, receipt.projectId, false)
+        : await reviewTask(scope.managerId, receipt.report, false);
+      return project ? reviewPostingTask.reconcile(project, receipt) : undefined;
     },
   });
   const goalProjectSources = async (manager: Manager, projectIds?: ReadonlySet<string>) => {

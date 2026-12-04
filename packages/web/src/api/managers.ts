@@ -20,6 +20,7 @@ import {
   type UndoMergeWorkspaceResponse,
   type UpdateManagerInput,
 } from '@open-mercato/cezar-api-client'
+import { desktopReviewReceiptOptions } from './review-receipts'
 import { newViewRunKeys } from './new-view-runs'
 import {
   useInfiniteQuery,
@@ -54,7 +55,7 @@ export async function updateManagerReviewReceipt(
   const result = await unwrap(
     await managers()[':id']['review-receipts'][':messageId'].$post({
       param: { ...managerParam(managerId), messageId }, json: input,
-    }),
+    }, desktopReviewReceiptOptions(input)),
     managerPath(managerId, `/review-receipts/${encodeURIComponent(messageId)}`),
   )
   if (input.operation === 'check') {

@@ -89,7 +89,7 @@ import { openAsk } from '../managers/questions.ts';
 import type { ManagerStore } from '../managers/store.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { MessageReceipts } from './message-receipts.ts';
-import { reviewApprovalHandoff, type createReviewApproval } from './review-approval.ts';
+import { reviewApprovalError, REVIEW_COCKPIT_ERROR, type createReviewApproval } from './review-approval.ts';
 import type { createReviewPublishReceipts } from '../managers/review-publish-receipts.ts';
 import { jsonZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 
@@ -1017,16 +1017,16 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(goalReviewReceiptInputSchema),
       async (c) => {
         const { id, goalId, messageId } = c.req.valid('param');
-        const authorize = deps.reviewApproval?.authority(c);
+        const authorize = await deps.reviewApproval?.authority(c);
         if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c) || !authorize) {
-          return c.json({ error: 'Open the review in the cockpit to approve it or check its status.' }, 403);
+          return c.json({ error: REVIEW_COCKPIT_ERROR }, 403);
         }
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         if (!deps.reviewReceipts) return c.json({ error: 'Review publishing is unavailable.' }, 409);
         const input = c.req.valid('json');
-        const handoff = reviewApprovalHandoff(authorize, input);
-        if (handoff) return c.json({ error: handoff }, 409);
+        const refusal = reviewApprovalError(authorize, input);
+        if (refusal) return c.json({ error: refusal }, 403);
         const result = await deps.reviewReceipts.mutate({ managerId: id, goalId, messageId }, input, authorize);
         if ('error' in result) return c.json({ error: result.error }, result.status);
         const body: GoalReviewReceiptResponse = result;

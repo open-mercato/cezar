@@ -76,6 +76,22 @@ const receiptFrom = (reply: Awaited<ReturnType<ReturnType<typeof createReviewPub
 };
 
 describe('review publish receipt', () => {
+  it('refuses a stale card replaced while locating its stored draft', async () => {
+    const { deps, service, deliver } = fixture();
+    let source = asked;
+    deps.goalMessage = () => source;
+    const persist = vi.fn<ReviewPublishDeps['persist']>((_scope, message) => (source = message));
+    deps.persist = persist;
+    deps.decorate = async (_id, message) => {
+      source = { ...asked, ask: { ...asked.ask!, preview: { ...asked.ask!.preview!, body: 'New review' } } };
+      return message;
+    };
+    expect(await service.mutate(scope, { operation: 'submit', answer: approval, taskQuestionKey: taskKey }))
+      .toMatchObject({ status: 409, error: 'This review card is closed. Open the latest card.' });
+    expect(persist).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it('keeps the approved card slot and only posts after confirming the bound result on the forge', async () => {
     const { service, deps, deliver, evidence, verify } = fixture();
     const selected = { operation: 'submit', answer: approval, taskQuestionKey: taskKey } as const;
@@ -193,7 +209,7 @@ describe('review publish receipt', () => {
     const service = createReviewPublishReceipts(deps);
     for (const answer of [approval, discard]) {
       expect(await service.mutate(scope, { operation: 'submit', answer, taskQuestionKey: unrelated.key }))
-        .toMatchObject({ status: 409, error: expect.stringContaining('not the linked review') });
+        .toMatchObject({ status: 409, error: expect.stringContaining('a different review') });
     }
     expect(deliver).not.toHaveBeenCalled();
     expect(closeTask).not.toHaveBeenCalled();

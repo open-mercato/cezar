@@ -1,45 +1,55 @@
-/** Headless regression for the product chat components. Run with node --import tsx tests/review-publish-no-dialog.browser.ts. */
+/** Run with node --import tsx tests/review-publish-no-dialog.browser.ts. No real forge or agent calls. */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import { chromium } from 'playwright-core';
 import { build } from 'vite';
-import {
-  MANAGER_TURN_TOKEN_HEADER, goalReviewReceiptInputSchema, parseReviewThreadSelection,
-  type GithubReviewThreads, type GoalReviewReceiptInput, type ManagerMessage,
-} from '@open-mercato/cezar-contract';
-import { createReviewPublishReceipts } from '../packages/cezar/src/managers/review-publish-receipts.ts';
+import { MANAGER_TURN_TOKEN_HEADER, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { GoalsStore } from '../packages/cezar/src/managers/goals-store.ts';
+import { ManagerStore } from '../packages/cezar/src/managers/store.ts';
 import { runInRelayScope } from '../packages/cezar/src/relay/scope.ts';
-import { selectedReviewDraft } from '../packages/cezar/src/server/forge/review-publish-task.ts';
-import { createReviewApproval, reviewApprovalHandoff } from '../packages/cezar/src/server/review-approval.ts';
+import { RunStore } from '../packages/cezar/src/runs/store.ts';
+import { createReviewPublishTask } from '../packages/cezar/src/server/forge/review-publish-task.ts';
+import { createApp } from '../packages/cezar/src/server/server.ts';
+import type { RunManager } from '../packages/cezar/src/workflows/run.ts';
 
-const prUrl = 'https://github.com/fixture-owner/review-fixture/pull/42';
-const reviewUrl = `${prUrl}#pullrequestreview-88`;
-const report = 'review-project/review-run';
 const headSha = 'a'.repeat(40);
-const threadId = 'PRRT_selected';
-const cases = [
-  { managerId: 'goal-desktop', goalId: 'fixture-goal', width: 1440, height: 900, paired: false },
-  { managerId: 'manager-desktop', width: 1440, height: 900, paired: false },
-  { managerId: 'goal-paired-desktop', goalId: 'fixture-goal', width: 1440, height: 900, paired: true },
-  { managerId: 'manager-paired-desktop', width: 1440, height: 900, paired: true },
-  { managerId: 'goal-phone', goalId: 'fixture-goal', width: 390, height: 844, paired: true },
-  { managerId: 'manager-phone', width: 390, height: 844, paired: true },
-];
-const draft: Extract<ManagerMessage, { kind: 'assistant' }> = {
+const projectId = 'fixture-project';
+const forgeRepo = 'fixture-owner/review-fixture';
+const prUrl = (pr: number) => `https://github.com/${forgeRepo}/pull/${pr}`;
+const reviewUrl = (pr: number) => `${prUrl(pr)}#pullrequestreview-88`;
+const desktopSecret = randomBytes(32).toString('hex');
+const ingressSecret = randomBytes(32).toString('hex');
+const fixtureCookie = randomBytes(16).toString('hex');
+const scenarios = [
+  { managerId: 'goal-desktop', goal: true, width: 1440, height: 900, authority: 'desktop', empty: true, linked: true },
+  { managerId: 'manager-desktop', goal: false, width: 1440, height: 900, authority: 'desktop', empty: true },
+  { managerId: 'goal-hosted', goal: true, width: 1440, height: 900, authority: 'hosted', empty: false, reviewer: true },
+  { managerId: 'manager-hosted-phone', goal: false, width: 390, height: 844, authority: 'hosted', empty: false },
+  { managerId: 'goal-relay-phone', goal: true, width: 390, height: 844, authority: 'relay', empty: true },
+  { managerId: 'manager-relay-phone', goal: false, width: 390, height: 844, authority: 'relay', empty: true },
+  { managerId: 'goal-wrong-project', goal: true, width: 390, height: 844, authority: 'hosted', empty: true, wrongProject: true },
+  { managerId: 'goal-unverified', goal: true, width: 1440, height: 900, authority: 'none', empty: true },
+  { managerId: 'manager-unverified-phone', goal: false, width: 390, height: 844, authority: 'none', empty: true },
+].map((sample, index) => ({ ...sample, pr: index + 41 }));
+
+const draft = (sample: typeof scenarios[number]): Extract<ManagerMessage, { kind: 'assistant' }> => ({
   id: 'publish', seq: 1, at: '2026-12-03T10:00:00Z', kind: 'assistant', streaming: false,
   commands: [], turn: 'chat', text: '',
   ask: {
-    questions: [{ header: 'Publish', question: 'Post the review on PR 42?', options: [{ label: 'Post' }, { label: 'Discard' }] }],
-    about: [{ task: report }, { pr: 42 }],
+    questions: [{ header: 'Publish', question: `Post the review on PR ${sample.pr}?`, options: [{ label: 'Post' }, { label: 'Discard' }] }],
+    about: [{ pr: sample.pr }, ...(sample.linked ? [{ task: `${projectId}/review-${sample.pr}` }] : [])],
     preview: {
-      kind: 'review', prUrl, report, reviewHeadSha: headSha, body: 'Exact synthetic summary.',
+      kind: 'review', prUrl: prUrl(sample.pr), reviewHeadSha: headSha, body: 'Exact synthetic summary.',
+      ...(sample.linked ? { report: `${projectId}/review-${sample.pr}` } : {}),
       recommendation: { state: 'request-changes', reason: 'Two synthetic findings.' },
       items: [
         { id: 'keep', file: 'sample.ts', line: 9, side: 'LEFT', body: 'Exact synthetic finding.' },
@@ -47,18 +57,8 @@ const draft: Extract<ManagerMessage, { kind: 'assistant' }> = {
       ],
     },
   },
-};
-const threads: GithubReviewThreads = {
-  available: true, prUrl, headSha,
-  threads: [threadId, 'PRRT_unselected'].map((id, index) => ({
-    id, path: 'sample.ts', line: 19 + index, originalLine: 19 + index, side: 'RIGHT', outdated: false,
-    resolved: false, canResolve: true, moreReplies: false,
-    comments: [{ author: 'fixture-reviewer', body: `Synthetic earlier thread ${index + 1}.`, fromPrAuthor: false }],
-  })),
-};
+});
 
-// Mount the real goal reply and manager transcript components with their real API hooks.
-// The harness supplies only a synthetic message and a loopback Hono transport.
 const entry = `
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRoot } from 'react-dom/client'
@@ -94,108 +94,141 @@ createRoot(document.getElementById('root')).render(<QueryClientProvider client={
 </QueryClientProvider>)
 `;
 
-function fixture(buildDir: string) {
-  const app = new Hono();
-  const messages = new Map<string, ManagerMessage>();
-  const writes: unknown[] = [];
-  const service = createReviewPublishReceipts({
-    goalMessage: ({ managerId }) => messages.get(managerId),
-    workspaceMessage: ({ managerId }) => messages.get(managerId),
-    decorate: async (_id, message) => message,
-    taskQuestions: async () => [],
-    nextSeq: () => 2,
-    persist: ({ managerId }, message) => {
-      messages.set(managerId, message);
-      return message;
-    },
-    closeWorkspace: () => {},
-    closeTask: async () => { throw new Error('Fixture has no linked question to close'); },
-    pin: async () => ({ prUrl, headSha }),
-    validateThreadTarget: async () => true,
-    publish: async ({ managerId }, approved, exactApproval) => {
-      assert.equal(exactApproval(), true);
-      assert.equal(approved.receipt.status, 'posting');
-      assert.ok(approved.receipt.attemptId);
-      writes.push({
-        managerId, report: approved.receipt.report, prUrl: approved.receipt.prUrl,
-        commit: approved.receipt.headSha, action: approved.receipt.action,
-        ...selectedReviewDraft(approved), threads: parseReviewThreadSelection(approved.answer),
-      });
-      return { reviewUrl, submittedAt: new Date().toISOString(), threads: { resolved: [threadId], unconfirmed: [] } };
-    },
-  });
-  const approval = createReviewApproval(
-    (c) => c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || c.req.header('x-cezar-manager-agent') !== undefined,
-    (c, origin) => new URL(c.req.url).origin === origin,
-  );
-  app.get('/api/v1/workspace/questions', (c) => c.json({ open: [], closed: [], counts: { live: 0, older: 0 }, olderAfterDays: 7 }));
-  app.get('/api/v1/p/review-project/runs/review-run/review-threads', (c) => c.json(threads));
-  const samples = cases.map((sample) => {
-    messages.set(sample.managerId, draft);
-    const scope = { managerId: sample.managerId, ...(sample.goalId ? { goalId: sample.goalId } : {}), messageId: draft.id };
-    const base = `/api/v1/workspace/managers/${sample.managerId}${sample.goalId ? `/goals/${sample.goalId}` : ''}`;
-    const path = `/${sample.managerId}${sample.goalId ? `/${sample.goalId}` : ''}`;
-    const receiptPath = `${base}/review-receipts/${draft.id}`;
-    app.get(path, serveStatic({ root: buildDir, path: 'index.html' }));
-    app.get(`${base}/messages`, (c) => c.json({ messages: [messages.get(sample.managerId)], hasMore: false }));
-    const submits: GoalReviewReceiptInput[] = [];
-    let release!: () => void;
-    const unblocked = new Promise<void>((done) => { release = done; });
-    app.post(receiptPath, async (c) => {
-      const input = goalReviewReceiptInputSchema.parse(await c.req.json());
-      if (input.operation === 'submit') {
-        submits.push(input);
-        await unblocked;
-      }
-      const respond = async () => {
-        const authorize = approval.authority(c);
-        if (!authorize) return c.json({ error: 'Requires user approval' }, 403);
-        const handoff = reviewApprovalHandoff(authorize, input);
-        if (handoff) return c.json({ error: handoff }, 409);
-        const result = await service.mutate(scope, input, authorize);
-        if ('error' in result) return c.json({ error: result.error }, result.status);
-        return c.json(result);
-      };
-      // The fixture picks relay cases in server code, the same scope that the relay's
-      // authenticated request handler establishes in production.
-      return sample.paired ? runInRelayScope({ deviceId: 'fixture-phone' }, respond) : respond();
-    });
-    return { ...sample, path, receiptPath, release, submits };
-  });
-  app.get('/assets/*', serveStatic({ root: buildDir }));
-  return { app, messages, writes, samples };
+const scratch = mkdtempSync(join(tmpdir(), 'cez-review-current-session-'));
+const disposers: Array<() => void | Promise<void>> = [];
+async function listen(app: Hono) {
+  const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 });
+  disposers.push(() => { server.close(); if ('closeAllConnections' in server) server.closeAllConnections(); });
+  if (!server.listening) await once(server, 'listening');
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
-const buildDir = mkdtempSync(join(tmpdir(), 'cez-review-no-dialog-'));
-const disposers: Array<() => void | Promise<void>> = [];
 try {
-  const started = performance.now();
-  const moduleUrl = '/src/review-publish-no-dialog-fixture.tsx';
+  const home = join(scratch, 'cezar-home');
+  const root = join(scratch, 'fixture-repo');
+  const buildDir = join(scratch, 'web');
+  const tools = join(scratch, 'bin');
+  mkdirSync(root);
+  mkdirSync(tools);
+  // Disallow any unplanned gh invocation, including unrelated test UI reads.
+  writeFileSync(join(tools, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  process.env.PATH = `${tools}${delimiter}${process.env.PATH}`;
+  process.env.GH_CONFIG_DIR = join(scratch, 'gh-home');
+  for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']) delete process.env[key];
+  Object.assign(process.env, {
+    CEZ_HOME: home, CEZ_DRY_RUN: '0', CEZ_REMOTE: '0', CEZ_MANAGERS: '1', CEZ_RELAY: '0',
+    CEZ_NO_BANNER: '1', CEZ_SKILLS_AUTO_UPDATE: '0', CEZ_TELEMETRY: '0', VITE_CEZ_API_BASE: '',
+  });
+
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root, timeout: 5000 });
+  execFileSync('git', ['remote', 'add', 'origin', `https://github.com/${forgeRepo}.git`], { cwd: root, timeout: 5000 });
+  const store = RunStore.open(join(root, '.ai/cezar'));
+  const managers = new ManagerStore(() => {});
+  const goals = new GoalsStore(() => {});
+  managers.mutate(() => scenarios.map(({ managerId }) => ({
+    id: managerId, name: 'Fixture manager', instructions: 'Fixture', projects: [projectId], cronMinutes: 0,
+    avatar: 0, mergeProposals: 'chip', jobs: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  })));
+  const samples = scenarios.map((sample) => {
+    const message = draft(sample);
+    const goal = sample.goal ? goals.create(sample.managerId, { title: 'Review fixture', projects: [sample.wrongProject ? 'different-project' : projectId] }, message.at) : undefined;
+    if (goal) goals.persistMessage(sample.managerId, goal.id, message);
+    else managers.persistMessage(sample.managerId, message);
+    if (sample.linked || sample.reviewer) {
+      const run = store.createRun({
+        id: `review-${sample.pr}`, title: 'Fixture review', task: `Review ${prUrl(sample.pr)}`, workflow: 'review-pr', steps: [],
+      });
+      store.updateRun(run.id, {
+        status: 'done', enforceReadOnly: true, referencedPullRequestUrl: prUrl(sample.pr),
+        graphState: { loops: {}, taken: [], outputs: { checkout: { number: sample.pr, head: headSha } } },
+      });
+    }
+    const route = `/workspace/managers/${sample.managerId}${goal ? `/goals/${goal.id}` : ''}/review-receipts/publish`;
+    return { ...sample, path: `/${sample.managerId}${goal ? `/${goal.id}` : ''}`, receiptPath: `/api/v1${route}` };
+  });
+  store.flush({ throwOnError: true });
+
+  type Payload = { commit_id: string; event: string; body?: string; comments?: Array<{ path: string; line: number; side: string; body: string }> };
+  const writes = new Map<number, Payload[]>();
+  const forge = new Hono();
+  const pulls = `/repos/${forgeRepo}/pulls/:pr`;
+  forge.get(pulls, (c) => c.json({ state: 'open', html_url: prUrl(Number(c.req.param('pr'))), head: { sha: headSha } }));
+  forge.post(`${pulls}/reviews`, async (c) => {
+    const pr = Number(c.req.param('pr'));
+    const payload = await c.req.json<Payload>();
+    writes.set(pr, [...(writes.get(pr) ?? []), payload]);
+    return c.json({ id: 88 });
+  });
+  forge.get(`${pulls}/reviews/88`, (c) => {
+    const pr = Number(c.req.param('pr'));
+    const payload = writes.get(pr)?.[0];
+    assert.ok(payload);
+    return c.json({
+      id: 88, commit_id: payload.commit_id, submitted_at: new Date().toISOString(), html_url: reviewUrl(pr),
+      state: payload.event === 'APPROVE' ? 'APPROVED' : 'CHANGES_REQUESTED', body: payload.body ?? '',
+    });
+  });
+  forge.get(`${pulls}/reviews/88/comments`, (c) => c.json(
+    (writes.get(Number(c.req.param('pr')))?.[0]?.comments ?? []).map(({ line, ...comment }) => ({ ...comment, original_line: line })),
+  ));
+  const forgeOrigin = await listen(forge);
+  const publisher = createReviewPublishTask(async (host, method, endpoint, body) => {
+    assert.equal(host, 'github.com');
+    const result = await fetch(`${forgeOrigin}/${endpoint}`, {
+      method, ...(body ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}),
+      signal: AbortSignal.timeout(3000),
+    });
+    assert.equal(result.ok, true, 'unexpected synthetic forge request');
+    return result.text();
+  });
+  const appFor = (bindHost?: string) => createApp({
+    repoRoot: root, bootProjectId: projectId, store, version: 'test',
+    manager: { isActive: () => false, startRun: () => { throw new Error('Review publication reached an agent'); } } as unknown as RunManager,
+    bindHost, desktopReviewSecret: desktopSecret, reviewIngressSecret: ingressSecret, reviewPublishTask: publisher,
+    onDispose: (dispose) => disposers.push(dispose),
+  });
+  const local = appFor();
+  const hosted = appFor('0.0.0.0');
+  const app = new Hono();
+  app.all('/api/v1/*', async (c) => {
+    const id = /\/managers\/([^/]+)/.exec(c.req.path)?.[1];
+    const sample = samples.find(({ managerId }) => id === managerId);
+    if (sample?.authority === 'relay') {
+      return runInRelayScope({ deviceId: 'fixture-relay' }, () => local.fetch(c.req.raw));
+    }
+    if (sample?.authority !== 'hosted' && sample?.managerId !== 'manager-unverified-phone') return local.fetch(c.req.raw);
+    // The test ingress strips caller input and supplies its assertion only for a valid session.
+    const headers = new Headers(c.req.raw.headers);
+    headers.delete('x-cezar-ingress-review');
+    if (headers.get('cookie') === `fixture-session=${fixtureCookie}`) headers.set('x-cezar-ingress-review', ingressSecret);
+    return hosted.fetch(new Request(c.req.raw, { headers }));
+  });
+  const moduleUrl = '/src/review-publish-current-session-fixture.tsx';
   const moduleId = resolve('packages/web', moduleUrl.slice(1));
-  process.env.VITE_CEZ_API_BASE = '';
   await build({
     configFile: resolve('packages/web/vite.config.ts'), logLevel: 'error',
     build: { outDir: buildDir, emptyOutDir: true },
     plugins: [{
-      name: 'review-no-dialog-fixture',
+      name: 'review-current-session-fixture',
       transformIndexHtml: { order: 'pre', handler: (html) => html.replace('/src/main.tsx', moduleUrl) },
       resolveId: (id) => id === moduleUrl ? moduleId : undefined,
       load: (id) => id === moduleId ? entry : undefined,
     }],
   });
-  console.log(`Built synthetic fixture in ${Math.round(performance.now() - started)} ms`);
-  const { app, messages, samples, writes } = fixture(buildDir);
-  const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 });
-  for (const sample of samples) disposers.push(sample.release);
-  disposers.push(() => { server.close(); if ('closeAllConnections' in server) server.closeAllConnections(); });
-  if (!server.listening) await once(server, 'listening');
-  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  // serveStatic expects a path relative to the process root.
+  const staticRoot = resolve(buildDir).slice(1);
+  process.chdir('/');
+  app.get('/assets/*', serveStatic({ root: staticRoot }));
+  for (const { path } of samples) app.get(path, serveStatic({ root: staticRoot, path: 'index.html' }));
+  const origin = await listen(app);
+  const challenge = randomBytes(32).toString('hex');
+  const response = await fetch(`${origin}/api/v1/health`, { headers: { 'x-cezar-desktop-challenge': challenge } });
+  assert.equal(response.headers.get('x-cezar-desktop-proof'), createHmac('sha256', desktopSecret).update(challenge).digest('hex'));
   const executablePath = process.env.REVIEW_QA_CHROMIUM;
   const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   disposers.push(() => browser.close());
 
   for (const sample of samples) {
-    const caseStart = performance.now();
     const context = await browser.newContext({
       viewport: { width: sample.width, height: sample.height },
       isMobile: sample.width === 390, hasTouch: sample.width === 390, serviceWorkers: 'block',
@@ -204,54 +237,86 @@ try {
       context.setDefaultTimeout(12_000);
       await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
       await context.routeWebSocket('**/*', (socket) => socket.close());
+      if (sample.authority === 'hosted') await context.addCookies([{ name: 'fixture-session', value: fixtureCookie, url: origin, httpOnly: true }]);
       const page = await context.newPage();
       const dialogs: string[] = [];
+      const nativeCalls: string[] = [];
       page.on('dialog', (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
+      if (sample.authority === 'desktop') {
+        // Only the simulated native bridge can send this proof. React uses its normal desktop ABI.
+        await page.exposeBinding('fixtureNativeReceipt', async (_source, path: string, body: string) => {
+          assert.equal(path, sample.receiptPath);
+          nativeCalls.push(path);
+          const signature = createHmac('sha256', desktopSecret).update(`review-receipt\n${path}\n${body}`).digest('hex');
+          const response = await fetch(`${origin}${path}`, {
+            method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-cezar-desktop-review': signature },
+            body, signal: AbortSignal.timeout(6000),
+          });
+          return { status: response.status, body: await response.text() };
+        });
+        await page.addInitScript(() => {
+          const fixture = window as Window & { fixtureNativeReceipt?: unknown; __CEZ_DESKTOP__?: object };
+          fixture.__CEZ_DESKTOP__ = { platform: 'macos', reviewReceipt: fixture.fixtureNativeReceipt };
+        });
+      }
+      if (sample.authority === 'none') {
+        await context.route(`**${sample.receiptPath}`, (route) => route.continue({ headers: {
+          ...route.request().headers(), 'x-forwarded-user': 'fixture-user', 'x-cezar-desktop-review': '1'.repeat(64),
+          'x-cezar-ingress-review': '2'.repeat(64),
+        } }));
+      }
       await page.goto(`${origin}${sample.path}`, { waitUntil: 'domcontentloaded' });
       await page.locator('[data-slot="ask-preview-keep"]').nth(1).uncheck();
-      await page.getByText('Earlier review threads (2)', { exact: true }).click();
-      await page.locator(`[data-thread-id="${threadId}"]`).getByRole('checkbox', { name: 'Resolve after posting' }).check();
-      const exactThread = page.getByRole('region', { name: 'Threads to resolve after posting' });
-      assert.match(await exactThread.innerText(), /Synthetic earlier thread 1\./);
-      assert.doesNotMatch(await exactThread.innerText(), /Synthetic earlier thread 2\./);
-      const before = writes.length;
-      const request = page.waitForRequest((req) => req.method() === 'POST' && new URL(req.url()).pathname === sample.receiptPath);
-      await page.getByRole('button', { name: 'Request changes with summary and 1 comment · resolve 1 thread', exact: true }).click();
-      const posting = page.getByRole('button', { name: 'Posting…', exact: true });
-      await Promise.all([posting.waitFor(), request]);
-      assert.equal(await posting.isDisabled(), true);
-      assert.deepEqual(dialogs, []);
-      assert.equal(await page.getByRole('alertdialog').count(), 0);
-      assert.equal(await page.getByRole('dialog').count(), 0);
-      assert.equal(writes.length, before);
-      sample.release();
-
-      if (sample.paired) {
-        await page.locator('[data-slot="goal-review-receipt"][data-status="posted"]').waitFor();
-        assert.equal(await page.getByRole('link', { name: 'View on GitHub' }).getAttribute('href'), reviewUrl);
-        assert.deepEqual(writes.slice(before), [{
-          managerId: sample.managerId, report, prUrl, commit: headSha, action: 'request-changes',
-          body: 'Exact synthetic summary.',
-          comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: 'Exact synthetic finding.' }],
-          threads: { report, prUrl, headSha, ids: [threadId] },
-        }]);
-      } else {
-        await page.getByText('To post this review, open the same chat on a paired device.', { exact: true }).waitFor();
-        assert.equal(writes.length, before);
-        assert.deepEqual(messages.get(sample.managerId), draft);
-        assert.equal(await page.getByRole('button', { name: 'Request changes with summary and 1 comment · resolve 1 thread', exact: true }).isEnabled(), true);
+      if (sample.empty) {
+        await page.locator('[data-slot="ask-preview-keep"]').first().uncheck();
+        await page.getByRole('checkbox', { name: 'Post review summary' }).uncheck();
+        await page.getByRole('radio', { name: 'Approve', exact: true }).click();
       }
-      assert.equal(sample.submits.length, 1);
+      const button = page.getByRole('button', {
+        name: sample.empty ? 'Approve, no comments' : 'Request changes with summary and 1 comment', exact: true,
+      });
+      assert.doesNotMatch(await page.locator('main').innerText(), /paired device|no linked task/i);
+      await button.click();
+
+      if (sample.authority === 'none' || sample.wrongProject) {
+        const reason = sample.wrongProject ? 'This pull request does not match a writable project in this chat.'
+          : 'This session could not be verified. Sign in again and reopen the review.';
+        await page.getByText(reason, { exact: true }).first().waitFor();
+        assert.equal(await button.isEnabled(), true);
+        assert.equal(writes.has(sample.pr), false);
+      } else {
+        const receipt = page.locator('[data-slot="goal-review-receipt"][data-status="posted"]');
+        await receipt.waitFor();
+        assert.equal(await receipt.getByRole('link', { name: 'View on GitHub' }).getAttribute('href'), reviewUrl(sample.pr));
+        const body = await fetch(`${origin}${sample.receiptPath.replace('/review-receipts/publish', '/messages')}`).then((res) => res.json()) as {
+          messages: Array<Extract<ManagerMessage, { kind: 'assistant' }>>,
+        };
+        assert.equal(body.messages[0]?.reviewPublishReceipt?.report, sample.linked ? `${projectId}/review-${sample.pr}` : undefined);
+        const saved = body.messages[0]?.reviewPublishReceipt;
+        assert.equal(saved && 'reviewer' in saved ? saved.reviewer : undefined, sample.reviewer ? `${projectId}/review-${sample.pr}` : undefined);
+        assert.deepEqual(writes.get(sample.pr), [sample.empty ? { commit_id: headSha, event: 'APPROVE' } : {
+          commit_id: headSha, event: 'REQUEST_CHANGES', body: 'Exact synthetic summary.',
+          comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: 'Exact synthetic finding.' }],
+        }]);
+      }
+      assert.equal(nativeCalls.length, sample.authority === 'desktop' ? 1 : 0);
+      assert.doesNotMatch(await page.locator('main').innerText(), /paired device|no linked task/i);
       assert.deepEqual(dialogs, []);
       assert.equal(await page.getByRole('alertdialog').count(), 0);
       assert.equal(await page.getByRole('dialog').count(), 0);
-      console.log(`Pass ${sample.managerId} ${sample.width}x${sample.height} (${Math.round(performance.now() - caseStart)} ms)`);
+
+      const invalid = await fetch(`${origin}${sample.receiptPath}`, {
+        method: 'POST', body: JSON.stringify({ operation: 'next' }),
+        headers: { origin: 'https://unrelated.fixture.invalid', 'content-type': 'application/json',
+          'x-cezar-desktop-review': desktopSecret, [MANAGER_TURN_TOKEN_HEADER]: 'fixture-agent' },
+      });
+      assert.equal(invalid.status, 403);
+      console.log(`Pass ${sample.managerId} ${sample.width}x${sample.height}`);
     } finally {
-      sample.release();
       await context.close();
     }
   }
 } finally {
   for (const dispose of disposers.reverse()) await dispose();
-  rmSync(buildDir, { recursive: true, force: true });
+  rmSync(scratch, { recursive: true, force: true });
 }

@@ -1,4 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
+import { reviewReceiptError } from '@/api/review-receipts'
 import type { GoalReviewReceiptInput, ReviewPublishReceipt } from '@open-mercato/cezar-api-client'
 import { ExternalLinkIcon, LoaderCircleIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -43,7 +44,7 @@ export function ReviewPublishReceiptLine({ id, managerId, goalId, receipt, onNex
       else await updateManagerReviewReceipt(client, managerId, id, input)
       if (input.operation === 'next') onNext?.()
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
+      setError(reviewReceiptError(failure))
     } finally {
       setBusy(false)
     }

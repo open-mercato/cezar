@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, link, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
@@ -10,7 +10,9 @@ import {
 } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../../core/gh-env.ts';
 import { reviewPublishDir } from '../../runs/store.ts';
-import { parsePrUrls } from '../../workflows/pr-checkout.ts';
+import { isGithubHost } from '../../github-hosts.ts';
+import { isReviewRun } from '../../managers/existing-work.ts';
+import { parsePrUrls, prRemoteMatch } from '../../workflows/pr-checkout.ts';
 import type { ApprovedReview, ReviewPostingOutcome } from '../../managers/review-publish-receipts.ts';
 import { fetchGithubReviewThreads, reviewThreadTarget } from './github-review-threads.ts';
 import { readPublishedReview } from './review-publish-result.ts';
@@ -18,12 +20,17 @@ import { readPublishedReview } from './review-publish-result.ts';
 type ForgeRequest = (host: string, method: 'GET' | 'POST', endpoint: string, body?: object) => Promise<string>;
 type Receipt = ApprovedReview['receipt'];
 type Failed = Extract<Receipt, { status: 'failed' }>;
-type ReviewTask = { root: string; dataDir: string; run: RunRecord };
+export type ReviewPublishProject = { root: string; dataDir: string; projectId?: string; run?: RunRecord };
+type ReviewTask = ReviewPublishProject & { run: RunRecord };
 type Target = NonNullable<ReturnType<typeof githubReviewPrRef>>;
 /** Complete local async work and return the synchronous authority fence for this write. */
 export type PrepareReviewWrite = () => Promise<(() => boolean) | undefined>;
 const EVENTS = { approve: 'APPROVE', comment: 'COMMENT', 'request-changes': 'REQUEST_CHANGES' } as const;
 const forgeReview = z.object({ id: z.number().int().positive() });
+const forgeErrorBody = z.object({
+  message: z.string(),
+  errors: z.array(z.object({ message: z.string().optional() })).optional(),
+});
 const sha = z.string().regex(/^[a-f0-9]{40}$/i);
 const pullRequest = z.object({
   html_url: z.string(), state: z.enum(['open', 'closed']), merged: z.boolean().optional(),
@@ -80,11 +87,27 @@ function reviewLink(receipt: Receipt, journal: Journal) {
   return id && receipt.prUrl ? `${receipt.prUrl}#pullrequestreview-${id}` : journal.reviewUrl;
 }
 
+function forgeReason(error: unknown) {
+  if (error instanceof ReviewPreflightRefusal) return error.message;
+  if (rateLimit(error)) return 'GitHub is rate limiting requests. Try again shortly.';
+  if (error instanceof ReviewForgeNetworkError) return 'GitHub did not answer. Check your connection.';
+  if (error instanceof ReviewForgeHttpError) {
+    if (error.selfApproval) return 'GitHub does not allow approving your own pull request.';
+    if (error.status === 401) return 'Sign in to GitHub CLI on this cockpit, then try again.';
+    if (error.status === 403) return 'GitHub refused access. Check the cockpit’s GitHub permissions.';
+    if (error.status === 404 || error.status === 410) return 'GitHub could not find this pull request or review. Check access on GitHub.';
+    if (error.status === 422) return 'GitHub rejected this review. Check the pull request and the selected comments.';
+    if (error.status >= 500) return 'GitHub is temporarily unavailable.';
+  }
+  if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return 'Install GitHub CLI on this cockpit, then try again.';
+  return 'GitHub could not complete the request.';
+}
+
 const fail = (error: string, failure: ReviewPublishFailure = 'refused', retryable = true) => ({ error, failure, retryable });
 export class ReviewForgeHttpError extends Error {
   constructor(
     message: string, readonly status: number, readonly retryAfterMs?: number,
-    readonly secondaryLimit = false, readonly invalidInlineLocation = false,
+    readonly secondaryLimit = false, readonly invalidInlineLocation = false, readonly selfApproval = false,
   ) { super(message); }
 }
 export class ReviewForgeNetworkError extends Error {}
@@ -157,11 +180,25 @@ function forgeRequest(host: string, method: 'GET' | 'POST', endpoint: string, bo
         if (response && Number(response[1]) >= 400) {
           const status = Number(response[1]);
           const body = stdout.slice(response[0].length);
+          let selfApproval = false;
+          if (status === 403 || status === 422) {
+            try {
+              const parsed = forgeErrorBody.safeParse(JSON.parse(body));
+              if (parsed.success) {
+                const reasons = [parsed.data.message, ...(parsed.data.errors ?? []).flatMap(({ message }) => message ? [message] : [])];
+                selfApproval = reasons.some((reason) => /can\s?not approve your own pull request/i.test(reason));
+              }
+            } catch {
+              // A non-JSON proxy response still has a useful status.
+            }
+          }
           reject(new ReviewForgeHttpError(detail, status, retryAfter(response[0]),
-            status === 403 && /secondary rate limit/i.test(body), status === 422 && rejectsInlineLocation(body)));
+            status === 403 && /secondary rate limit/i.test(body), status === 422 && rejectsInlineLocation(body), selfApproval));
+        } else if (/gh auth login|authentication required|set the GH_TOKEN environment variable/i.test(detail)) {
+          reject(new ReviewForgeHttpError('GitHub sign-in is required.', 401));
         } else if (error.killed || /dial tcp|connection (?:reset|refused)|(?:unexpected )?EOF|timeout|no such host|network is unreachable/i.test(detail)) {
           reject(new ReviewForgeNetworkError(detail));
-        } else reject(new Error(detail));
+        } else reject(error);
       } else {
         resolve(response ? stdout.slice(response[0].length) : stdout);
       }
@@ -173,7 +210,7 @@ function forgeRequest(host: string, method: 'GET' | 'POST', endpoint: string, bo
 
 export function selectedReviewDraft({ receipt, answer, preview }: ApprovedReview) {
   const choice = reviewPublishChoice(answer);
-  if (!choice || choice.action === 'discard' || choice.action !== receipt.action) throw new Error('The saved review choice is invalid.');
+  if (!choice || choice.action === 'discard' || choice.action !== receipt.action) throw new Error('The saved selection is invalid. Open the latest card.');
   const ids = previewItemIds(preview);
   const kept = new Set(choice.selection.kept);
   const edits = parseReviewDraftEdits(answer);
@@ -181,12 +218,12 @@ export function selectedReviewDraft({ receipt, answer, preview }: ApprovedReview
   const replacements = new Map(edits.map(({ id, body }) => [id, body]));
   if (kept.size !== receipt.commentCount || [...kept].some((id) => !ids.includes(id)) ||
       replacements.size !== edits.length || edits.some(({ id }) => !ids.includes(id))) {
-    throw new Error('The approved comment IDs do not match the saved drafts.');
+    throw new Error('The selected comments changed. Open the latest card.');
   }
   const comments = (preview.items ?? []).flatMap((item, index) => {
     const id = ids[index]!;
     if (!kept.has(id)) return [];
-    if (!item.file || !item.line) throw new Error(`The selected draft ${id} is missing its diff location.`);
+    if (!item.file || !item.line) throw new Error('A selected comment is missing its diff location. Edit the selection.');
     return [{ path: item.file, line: item.line, side: item.side ?? 'RIGHT', body: replacements.get(id) ?? item.body }];
   });
   const body = choice.selection.body !== 'skip' && hasReviewDraftBody(preview) ? preview.body : undefined;
@@ -265,9 +302,40 @@ function mapReviewedDraft(payload: Draft, raw: string): Draft {
   return outdated.length ? { body: bodyWithComments(payload.body, outdated), comments: kept } : payload;
 }
 
-function journalPath(task: ReviewTask, receipt: Receipt) {
+function journalDirectory(project: ReviewPublishProject, receipt: Receipt) {
+  if (receipt.projectId || project.projectId) return join(project.dataDir, 'runs', '.review-publish');
+  return project.run ? reviewPublishDir(project.dataDir, project.run.id) : undefined;
+}
+
+function journalFilename(receipt: Receipt) {
   const identity = createHash('sha256').update(JSON.stringify([receipt.prUrl?.toLowerCase(), receipt.headSha?.toLowerCase()])).digest('hex');
-  return join(reviewPublishDir(task.dataDir, task.run.id), `${identity}.json`);
+  return `${identity}.json`;
+}
+
+function journalPath(project: ReviewPublishProject, receipt: Receipt) {
+  const directory = journalDirectory(project, receipt);
+  return directory && join(directory, journalFilename(receipt));
+}
+
+async function hasLegacyClaim(project: ReviewPublishProject, receipt: Receipt) {
+  if (!receipt.projectId && !project.projectId) return false;
+  const runs = join(project.dataDir, 'runs');
+  const directories = await readdir(runs, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const name = journalFilename(receipt);
+  // Journals from before project-scoped claims still block a duplicate for this PR and commit.
+  for (const directory of directories) {
+    if (!directory.isDirectory() || directory.name === '.review-publish' || !directory.name.endsWith('.review-publish')) continue;
+    try {
+      await access(join(runs, directory.name, name));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return false;
 }
 
 async function readJournal(path: string) {
@@ -301,6 +369,18 @@ export function matchesReviewPublishState(
   return views.length > 0 && views.every((run) => run?.id === task.id && run.createdAt === task.createdAt
     && matchesReviewPublishPin(run, target, headSha)
     && (requestId === undefined || run.asks?.some((ask) => ask.requestId === requestId && !ask.closed) === true));
+}
+
+export function matchingReviewers(runs: readonly RunRecord[], target: Target, headSha: string) {
+  return runs.filter((run) => isReviewRun(run) && run.status !== 'failed' && run.status !== 'cancelled'
+    && matchesReviewPublishPin(run, target, headSha))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+}
+
+export async function hasReviewPublishRemote(root: string, target: Target): Promise<boolean> {
+  if (!isGithubHost(target.host)) return false;
+  const remote = await prRemoteMatch(root, target);
+  return !!remote && !remote.viaAlias;
 }
 
 export async function resolveReviewPublishTarget(task: ReviewTask, number: number, requestedUrl?: string): Promise<
@@ -355,7 +435,7 @@ export function createReviewPublishTask(
     let body: string | undefined;
     const verified = await readPublishedReview(receipt, url, async (host, endpoint) => {
       const raw = await read(host, endpoint);
-      if (journal.content) body = z.object({ body: z.string() }).parse(JSON.parse(raw)).body;
+      if (journal.content) body = z.object({ body: z.string().nullish() }).parse(JSON.parse(raw)).body ?? undefined;
       return raw;
     }, receipt.headSha);
     if (!verified || !journal.content) return verified;
@@ -379,9 +459,13 @@ export function createReviewPublishTask(
     ));
   }
 
-  async function reconcile(task: ReviewTask, receipt: Receipt): Promise<ReviewPostingOutcome | undefined> {
-    const path = journalPath(task, receipt);
-    const journal = await readJournal(path);
+  async function reconcile(project: ReviewPublishProject, receipt: Receipt): Promise<ReviewPostingOutcome | undefined> {
+    const path = journalPath(project, receipt);
+    let journal = path ? await readJournal(path) : undefined;
+    if (journal?.attemptId !== receipt.attemptId && !receipt.projectId && project.run) {
+      const legacy = join(reviewPublishDir(project.dataDir, project.run.id), journalFilename(receipt));
+      if (legacy !== path) journal = await readJournal(legacy);
+    }
     if (journal?.attemptId !== receipt.attemptId) return undefined;
     const verified = await verify(receipt, journal).catch(() => undefined);
     if (!verified) return undefined;
@@ -400,26 +484,28 @@ export function createReviewPublishTask(
       continueTask: (head: { prUrl: string; headSha: string }) => { error: string } | undefined,
     ): Promise<{ headSha: string } | { error: string }> {
       if (process.env.CEZ_DRY_RUN === '1') return { error: 'Review continuation is unavailable in dry-run mode.' };
-      if (!receipt.redoHeadSha || !receipt.retryable) return { error: 'A new head for the exact review task has not been verified.' };
+      if (!receipt.redoHeadSha || !receipt.retryable) return { error: 'The new review commit could not be verified. Open the pull request.' };
       const resolved = await resolveReviewPublishTarget(task, receipt.prNumber, receipt.prUrl);
       if ('error' in resolved) return resolved;
       const { target, headSha } = resolved;
-      if (receipt.headSha?.toLowerCase() !== headSha.toLowerCase()) return { error: 'The exact review task changed.' };
-      const path = journalPath(task, receipt);
+      if (receipt.headSha?.toLowerCase() !== headSha.toLowerCase()) return { error: 'The review task changed. Open the latest card.' };
+      const path = journalPath(task, receipt)!;
+      const directory = journalDirectory(task, receipt)!;
       const journal: Journal = { attemptId: receipt.attemptId, kind: 'redo' };
       let claimed = false;
       let continuing = false;
       try {
         const stillApproved = await prepareWrite();
-        if (!stillApproved) return { error: 'The exact review approval is no longer active.' };
-        await mkdir(reviewPublishDir(task.dataDir, task.run.id), { recursive: true, mode: 0o700 });
+        if (!stillApproved) return { error: 'This review approval expired. Open the latest card.' };
+        if (await hasLegacyClaim(task, receipt)) return { error: 'Check the existing review receipt before restarting.' };
+        await mkdir(directory, { recursive: true, mode: 0o700 });
         await writeJournal(path, journal, true);
         claimed = true;
         const live = await livePullRequest(target, retryBudget(sleep));
         if (prState(live) !== 'open' || live.head.sha.toLowerCase() === headSha.toLowerCase()) {
           return { error: 'GitHub did not verify an open pull request with a new head.' };
         }
-        if (!stillApproved()) return { error: 'The exact review approval is no longer active.' };
+        if (!stillApproved()) return { error: 'This review approval expired. Open the latest card.' };
         continuing = true;
         const result = continueTask({ prUrl: target.url, headSha: live.head.sha });
         if (result) {
@@ -429,22 +515,31 @@ export function createReviewPublishTask(
         return { headSha: live.head.sha };
       } catch (error) {
         return { error: (error as NodeJS.ErrnoException).code === 'EEXIST'
-          ? 'A review or continuation is already reserved for this task and commit.'
-          : error instanceof Error ? error.message : 'The exact review task could not be continued.' };
+          ? 'A review is already recorded for this commit. Check the receipt or GitHub.'
+          : forgeReason(error) };
       } finally {
         if (claimed && !continuing) await rm(path, { force: true }).catch(() => undefined);
       }
     },
-    async run(task: ReviewTask, approved: ApprovedReview, prepareWrite: PrepareReviewWrite): Promise<ReviewPostingOutcome> {
+    async run(project: ReviewPublishProject, approved: ApprovedReview, prepareWrite: PrepareReviewWrite): Promise<ReviewPostingOutcome> {
       const { receipt, answer } = approved;
       if (process.env.CEZ_DRY_RUN === '1') return fail('Review publishing is unavailable in dry-run mode.');
-      const resolved = await resolveReviewPublishTarget(task, receipt.prNumber, receipt.prUrl);
-      if ('error' in resolved) return fail(resolved.error);
-      const { target, headSha } = resolved;
-      if (receipt.headSha?.toLowerCase() !== headSha.toLowerCase()) return fail('The reviewed commit changed after approval. Refresh the review drafts.');
+      const target = githubReviewPrRef(receipt.prUrl);
+      const headSha = receipt.headSha;
+      if (!target || target.number !== receipt.prNumber || !headSha || !sha.safeParse(headSha).success) {
+        return fail('This card has no verified pull request and commit. Open the latest card.');
+      }
+      const { run } = project;
+      if (run) {
+        const resolved = await resolveReviewPublishTarget({ ...project, run }, receipt.prNumber, target.url);
+        if ('error' in resolved) return fail(resolved.error);
+        if (resolved.headSha.toLowerCase() !== headSha.toLowerCase()) return fail('The reviewed commit changed. Open the latest card.');
+      } else if (!receipt.projectId || !await hasReviewPublishRemote(project.root, target)) {
+        return fail('This pull request does not match the project’s GitHub repository.');
+      }
       const endpoint = pullEndpoint(target);
       const selection = parseReviewThreadSelection(answer);
-      if (selection === null || (selection && (selection.report !== receipt.report
+      if (selection === null || (selection && (!run || selection.report !== receipt.report
         || githubReviewPrRef(selection.prUrl)?.url.toLowerCase() !== target.url.toLowerCase()
         || selection.headSha.toLowerCase() !== headSha.toLowerCase()))) {
         return fail('The selected threads do not match the reviewed pull request and commit.');
@@ -458,33 +553,37 @@ export function createReviewPublishTask(
 
       const asComment = receipt.publication === 'pr-comment';
       const plainBody = bodyWithComments(payload.body, payload.comments);
-      if (asComment && !plainBody.trim()) return fail('The selected review contains no text for a pull request comment.');
-      const path = journalPath(task, receipt);
+      if (asComment && !plainBody.trim()) return fail('Select text before posting a pull request comment.');
+      const path = journalPath(project, receipt)!;
+      const directory = journalDirectory(project, receipt)!;
       const journal: Journal = {
         attemptId: receipt.attemptId,
         ...(asComment ? { kind: 'comment' as const, content: digest(plainBody) } : {}),
         ...(selection ? { threads: { resolved: [], unconfirmed: selection.ids } } : {}),
       };
       try {
-        await mkdir(reviewPublishDir(task.dataDir, task.run.id), { recursive: true, mode: 0o700 });
+        if (await hasLegacyClaim(project, receipt)) {
+          return fail('A review is already recorded for this commit. Check the receipt or GitHub.', 'ambiguous', false);
+        }
+        await mkdir(directory, { recursive: true, mode: 0o700 });
         // Claim before the first write. All cockpit processes and copies of the card share this fence.
         await writeJournal(path, journal, true);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-          return await reconcile(task, receipt) ?? fail('A review or continuation is reserved for this task and commit. Check its receipt or GitHub.', 'ambiguous', false);
+          return await reconcile(project, receipt) ?? fail('A review is already recorded for this commit. Check the receipt or GitHub.', 'ambiguous', false);
         }
-        return fail('The review could not be reserved on disk.');
+        return fail('The cockpit could not save a posting receipt. Check disk access and try again.');
       }
       const save = () => writeJournal(path, journal);
       const retry = retryBudget(sleep);
       let live: LivePullRequest | undefined;
       const moved = (pr: LivePullRequest) => pr.head.sha.toLowerCase() !== headSha.toLowerCase();
 
-      async function preflight(build: (pr: LivePullRequest) => Promise<{ path: string; body: object }>, sameHead = false) {
+      const preflight = async (build: (pr: LivePullRequest) => Promise<{ path: string; body: object }>, sameHead = false) => {
         try {
           live = undefined;
           const stillApproved = await prepareWrite();
-          if (!stillApproved) throw new ReviewPreflightRefusal('The exact review approval is no longer active.', 'refused');
+          if (!stillApproved) throw new ReviewPreflightRefusal('This review approval expired. Open the latest card.', 'refused');
           const pr = await livePullRequest(target, retry);
           live = pr;
           const state = prState(pr);
@@ -497,18 +596,18 @@ export function createReviewPublishTask(
           if (error instanceof ReviewPreflightRefusal) throw error;
           const failure = rateLimit(error) || error instanceof ReviewForgeNetworkError
             || (error instanceof ReviewForgeHttpError && error.status >= 500) ? 'transient' : 'unverified';
-          throw new ReviewPreflightRefusal(error instanceof Error ? error.message : 'The approved target could not be verified.', failure);
+          throw new ReviewPreflightRefusal(forgeReason(error), failure);
         }
-      }
+      };
 
-      function writeApproved(build: Parameters<typeof preflight>[0], sameHead = false) {
+      const writeApproved = (build: Parameters<typeof preflight>[0], sameHead = false) => {
         return retry(async () => {
           const { write, stillApproved } = await preflight(build, sameHead);
           // Keep the last synchronous authority check and dispatch in the same turn.
-          if (!stillApproved()) throw new ReviewPreflightRefusal('The exact review approval is no longer active.', 'refused');
+          if (!stillApproved()) throw new ReviewPreflightRefusal('This review approval expired. Open the latest card.', 'refused');
           return request(target.host, 'POST', write.path, write.body);
         });
-      }
+      };
 
       const event = EVENTS[receipt.action];
       const reviewEndpoint = `${endpoint}/reviews`;
@@ -521,8 +620,8 @@ export function createReviewPublishTask(
           let bodyless = false;
           let submittedInline = false;
           const create = (inlineRejected = false) => writeApproved(async (pr) => {
-            if (selection && !moved(pr)) {
-              const earlier = await threads(task.root, task.run, target.url);
+            if (selection && run && !moved(pr)) {
+              const earlier = await threads(project.root, run, target.url);
               if (!eligibleThreads(earlier, target.url, selection.headSha, selection.ids)) {
                 throw new ReviewPreflightRefusal('The selected threads could not be verified.', 'refused');
               }
@@ -537,7 +636,7 @@ export function createReviewPublishTask(
                 draft = mapReviewedDraft(payload, await retry(() => request(target.host, 'GET', compare), true));
               }
             }
-            const content = moved(pr) ? reviewDigest(draft.body, draft.comments) : undefined;
+            const content = receipt.projectId || project.projectId || moved(pr) ? reviewDigest(draft.body, draft.comments) : undefined;
             if (content !== journal.content) {
               if (content) journal.content = content;
               else delete journal.content;
@@ -581,7 +680,7 @@ export function createReviewPublishTask(
           }
         }
       } catch (error) {
-        const detail = error instanceof Error ? error.message : 'The forge did not return a result.';
+        const detail = forgeReason(error);
         // Only a proved preflight failure or explicit HTTP refusal can release a fresh claim.
         // An unknown write result or a known pending review is always readback-only.
         if ((error instanceof ReviewPreflightRefusal || refusedWrite(error)) && !journal.pendingId && !journal.reviewId && !journal.commentId) {
@@ -597,8 +696,8 @@ export function createReviewPublishTask(
             }
           }
           return {
-            ...fail(failure === 'closed' ? 'The pull request is closed.' : failure === 'merged' ? 'The pull request was merged.' : detail, failure),
-            ...(['moved', 'unverified', 'transient'].includes(failure) && live?.state === 'open' && moved(live) ? { redoHeadSha: live.head.sha } : {}),
+            ...fail(failure === 'closed' ? 'The pull request is closed.' : failure === 'merged' ? 'The pull request was merged.' : detail, failure, failure !== 'merged'),
+            ...(run && ['moved', 'unverified', 'transient'].includes(failure) && live?.state === 'open' && moved(live) ? { redoHeadSha: live.head.sha } : {}),
             ...(failure === 'closed' && !asComment && plainBody.trim() ? { canPostComment: true } : {}),
           };
         }
@@ -622,7 +721,7 @@ export function createReviewPublishTask(
           ...(journal.commentId ? { forgeCommentId: journal.commentId } : id ? { forgeReviewId: id } : {}),
         };
       }
-      if (!asComment && selection && journal.threads && saved) {
+      if (!asComment && selection && run && journal.threads && saved) {
         const outcome = journal.threads;
         const markResolved = async (id: string) => {
           outcome.resolved.push(id);
@@ -633,7 +732,7 @@ export function createReviewPublishTask(
           for (const id of selection.ids) {
             let alreadyResolved = false;
             const response = await writeApproved(async () => {
-              const earlier = await threads(task.root, task.run, target.url);
+              const earlier = await threads(project.root, run, target.url);
               if (!eligibleThreads(earlier, target.url, selection.headSha, [id]) || !earlier.available) throw new Error('The selected thread changed.');
               if (earlier.threads.find((thread) => thread.id === id)?.resolved) {
                 alreadyResolved = true;

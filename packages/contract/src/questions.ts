@@ -95,6 +95,9 @@ const reviewPublishBase = {
   commentCount: z.number().int().min(0).max(QUESTION_PREVIEW_ITEMS_MAX),
   includesBody: z.boolean().optional(),
   report: z.string().max(300).optional(),
+  projectId: z.string().min(1).max(128).optional(),
+  /** A reviewer found by the server, independent of the card's task-question link. */
+  reviewer: z.string().max(300).optional(),
   headSha: z.string().regex(/^[a-f0-9]{40}$/i).optional(),
   /** One identifier per delivery attempt. Stale Retry clicks and late results use this same fence. */
   attemptId: z.uuid(),
