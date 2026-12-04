@@ -689,6 +689,19 @@ describe('PR 4242: stacked cards and a preview with an empty body', () => {
     expect(salvagePreview('nope')).toBeUndefined();
   });
 
+  it('keeps a recommended review state written in GitHub spelling', () => {
+    const card = (state: string) => parseAskMarkerResult(`Ready.\nCEZ:ASK ${JSON.stringify({
+      questions: [{ header: 'Post', question: 'Post the review?', options: [{ label: 'Post selected' }, { label: 'Discard' }] }],
+      preview: { kind: 'review', recommendation: { state, reason: 'The new operation lacks a 401.' }, items: [{ id: 'a', body: 'Add a 401.' }] },
+    })}`);
+    for (const [state, expected] of [['request_changes', 'request-changes'], ['REQUEST_CHANGES', 'request-changes'],
+      ['CHANGES_REQUESTED', 'request-changes'], ['APPROVED', 'approve'], ['Comment', 'comment']] as const) {
+      const result = card(state);
+      expect(result.kind === 'valid' && result.request.preview?.recommendation).toEqual({ state: expected, reason: 'The new operation lacks a 401.' });
+    }
+    expect(salvagePreview({ recommendation: { state: 'lgtm', reason: 'Fine.' } })).toEqual({ recommendation: { reason: 'Fine.' } });
+  });
+
   it('one stacked card leaves the text exactly as stripAskMarker does', () => {
     const one = `Pick.\nCEZ:ASK ${JSON.stringify(PR_466_CARD)}`;
     expect(splitAskMarkers(one).text).toBe(stripAskMarker(one));
