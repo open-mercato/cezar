@@ -6417,7 +6417,7 @@ export function createAppParts(deps: ServerDeps) {
       if (cancelled && (reason || cancelledBy)) {
         store.updateRun(id, { ...(reason ? { cancelReason: reason } : {}), ...(cancelledBy ? { cancelledBy } : {}) });
       }
-      return c.json({ cancelled });
+      return c.json({ cancelled }, 200);
     })
 
     // "Run First" (brief 2026-09-23-queued-task-run-next): move a queued run to the front of its
