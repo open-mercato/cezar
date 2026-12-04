@@ -9,9 +9,9 @@ afterEach(() => { fetchMock.mockReset(); vi.unstubAllGlobals() })
 const answer = (body: string, status: number) => fetchMock.mockResolvedValue(new Response(body, { status, headers: { 'content-type': 'application/json' } }))
 
 describe('runManagerJobNow', () => {
-  it('posts to the job’s run route and answers { ok: true }', async () => {
-    answer('{"ok":true}', 200)
-    await expect(runManagerJobNow('m 1', 'j1')).resolves.toEqual({ ok: true })
+  it('posts to the job’s run route and answers { ok: true, queued }', async () => {
+    answer('{"ok":true,"queued":false}', 200)
+    await expect(runManagerJobNow('m 1', 'j1')).resolves.toEqual({ ok: true, queued: false })
     const [url, init] = fetchMock.mock.calls[0]!
     expect(String(url)).toBe('/api/v1/workspace/managers/m%201/jobs/j1/run')
     expect(init?.method).toBe('POST')

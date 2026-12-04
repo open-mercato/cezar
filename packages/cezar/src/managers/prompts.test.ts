@@ -37,8 +37,8 @@ describe('managerSystemPrompt and the manager goal', () => {
   it('guides manual memory compaction and a retry with the review token', () => {
     const prompt = managerSystemPrompt(manager(''), []);
     expect(prompt).toContain('cez-manager memory compact');
-    expect(prompt).toContain('Retry the refused key with the --after-compact token shown by compact.');
-    expect(prompt).toContain('Memory in manager settings to review and prune the saved rules.');
+    expect(prompt).toContain('Retry the refused key in that store with the --after-compact token shown by compact.');
+    expect(prompt).toContain('point the user to that store in Memory in manager settings.');
   });
 
   it('uses explicit workspace preferences and retains the approval rules', () => {
