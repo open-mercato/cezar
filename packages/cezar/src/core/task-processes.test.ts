@@ -166,6 +166,22 @@ describe('task-processes parsers', () => {
     );
     expect(procs[0]).toMatchObject({ taskId: 'run-1', homeId: 'real', instancePid: 4242 });
   });
+
+  it('still finds a process whose CEZ_* variables a script scrubbed, through CEZAR_TASK_TAG', () => {
+    // e.g. a nested sandbox cockpit started with every inherited CEZ_* dropped.
+    const { procs } = parsePsEnvOutput('  101     1 node vite CEZAR_TASK_TAG=run-1,abc123,4242,99 CEZ_HOME=/sandbox HOME=/h');
+    expect(procs).toEqual([{ pid: 101, taskId: 'run-1', command: '', homeId: 'abc123', instancePid: 4242, instanceStart: '99', ppid: 1 }]);
+    expect(taskIdFromEnviron('PATH=/bin\0CEZAR_TASK_TAG=run-2,h,1,s\0')).toBe('run-2');
+    // CEZ_TASK_ID still wins when both are present (a nested task's own agent).
+    expect(parsePsEnvOutput('  102     1 claude CEZAR_TASK_TAG=outer,h,1,s CEZ_TASK_ID=inner CEZ_HOME_ID=h2')
+      .procs[0]).toMatchObject({ taskId: 'inner', homeId: 'h2' });
+  });
+
+  it('the survivor tag carries every ownership tag when a task id is given', () => {
+    const tags = taskProcessTags({ CEZ_HOME: '/tmp/cez-survivor-home' }, 'run-9');
+    expect(tags.CEZAR_TASK_TAG).toBe(['run-9', tags.CEZ_HOME_ID, process.pid, tags.CEZ_INSTANCE_START].join(','));
+    expect(taskProcessTags({ CEZ_HOME: '/tmp/cez-survivor-home' })).not.toHaveProperty('CEZAR_TASK_TAG');
+  });
 });
 
 describe('ownedByThisInstance', () => {

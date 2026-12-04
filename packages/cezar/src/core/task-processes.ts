@@ -28,6 +28,9 @@ const HOME_TAG = 'CEZ_HOME_ID';
 const INSTANCE_PID_TAG = 'CEZ_INSTANCE_PID';
 const INSTANCE_START_TAG = 'CEZ_INSTANCE_START';
 const SCAN_BATCH = 64;
+/** All four tags in one variable whose name does not start with `CEZ_`: scripts that drop every
+ *  inherited `CEZ_*` (a nested sandbox cockpit) otherwise leave untagged dev servers behind. */
+const SURVIVOR_TAG = 'CEZAR_TASK_TAG';
 
 export interface TaskProcess {
   pid: number;
@@ -74,11 +77,13 @@ export async function primeInstanceTag(): Promise<void> {
 }
 
 /** The tags every agent process gets beside `CEZ_TASK_ID`, so only its own cezar reaps it. */
-export function taskProcessTags(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function taskProcessTags(env: NodeJS.ProcessEnv = process.env, taskId?: string): Record<string, string> {
+  const homeId = ownHomeId(env);
   return {
-    [HOME_TAG]: ownHomeId(env),
+    [HOME_TAG]: homeId,
     [INSTANCE_PID_TAG]: String(process.pid),
     [INSTANCE_START_TAG]: ownStart ?? '',
+    ...(taskId ? { [SURVIVOR_TAG]: [taskId, homeId, process.pid, ownStart ?? ''].join(',') } : {}),
   };
 }
 
@@ -203,9 +208,23 @@ export function taskProcessReapEnabled(env: NodeJS.ProcessEnv = process.env): bo
   return env.CEZ_TASK_PROCESS_REAP !== '0';
 }
 
-/** The `CEZ_TASK_ID` value in a NUL-separated `/proc/<pid>/environ` blob. */
+/** The `CEZ_TASK_ID` value in a NUL-separated `/proc/<pid>/environ` blob, else the survivor tag's. */
 export function taskIdFromEnviron(environ: string): string | undefined {
-  return envValue(environ, MARKER);
+  return envValue(environ, MARKER) ?? survivor(envValue(environ, SURVIVOR_TAG)).taskId;
+}
+
+/** Split `CEZAR_TASK_TAG=<taskId>,<homeId>,<pid>,<start>`. */
+function survivor(value: string | undefined): { taskId?: string; get: (key: string) => string | undefined } {
+  const [taskId, homeId, pid, ...start] = (value ?? '').split(',');
+  const byKey: Record<string, string | undefined> = { [HOME_TAG]: homeId, [INSTANCE_PID_TAG]: pid, [INSTANCE_START_TAG]: start.join(',') };
+  return { ...(taskId ? { taskId } : {}), get: (key) => byKey[key] || undefined };
+}
+
+/** Tags from the `CEZ_*` variables, falling back to the survivor tag when they were scrubbed. */
+function withSurvivor(get: (key: string) => string | undefined): (key: string) => string | undefined {
+  if (get(MARKER)) return get;
+  const fallback = survivor(get(SURVIVOR_TAG)).get;
+  return (key) => get(key) ?? fallback(key);
 }
 
 function envValue(environ: string, key: string): string | undefined {
@@ -254,9 +273,9 @@ export function parsePsEnvOutput(text: string): { procs: TaskProcess[]; parents:
     const pid = Number(match[1]);
     parents.set(pid, Number(match[2]));
     const rest = match[3] ?? '';
-    const marker = lastPsValue(rest, MARKER);
+    const marker = lastPsValue(rest, MARKER) ?? survivor(lastPsValue(rest, SURVIVOR_TAG)).taskId;
     if (!marker) continue;
-    const tags = tagsOf((key) => lastPsValue(rest, key));
+    const tags = tagsOf(withSurvivor((key) => lastPsValue(rest, key)));
     procs.push({ pid, taskId: marker, command: '', ...tags, ppid: Number(match[2]) });
   }
   return { procs, parents };
@@ -355,7 +374,7 @@ async function listLinux(): Promise<TaskProcess[]> {
             pid: Number(name),
             taskId,
             command: capCommand(cmdline.split('\0').join(' ')),
-            ...tagsOf((key) => envValue(environ, key)),
+            ...tagsOf(withSurvivor((key) => envValue(environ, key))),
             ...(ppid !== undefined ? { ppid } : {}),
           });
         } catch {

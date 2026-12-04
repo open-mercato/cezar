@@ -257,6 +257,7 @@ describe('RunManager agent-profile resolution', () => {
     // temp directory (#785), artifacts directory, related-tests record and cezar's own binary, plus
     // the heavy-run shims' PATH and Claude env file. No ACCOUNT variable, which is this test's subject.
     expect(Object.keys(env).sort()).toEqual([
+      'CEZAR_TASK_TAG',
       'CEZ_ARTIFACTS_DIR',
       'CEZ_BIN',
       'CEZ_HANDOFF_FILE',

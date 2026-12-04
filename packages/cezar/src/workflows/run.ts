@@ -2214,7 +2214,7 @@ export class RunManager {
       ...(process.env.CEZ_HANDOFF_SOCKET ? { CEZ_HANDOFF_SOCKET: '' } : {}), // Clear a parent task's writer.
       CEZ_TASK_ID: runId,
       // Who may reap this agent later: this home and this cezar process only (task-processes.ts).
-      ...taskProcessTags(),
+      ...taskProcessTags(process.env, runId),
       CEZ_TODOS_FILE: generateFollowups ? todosPath(this.dataDir) : '',
       CEZ_ARTIFACTS_DIR: artifactsDir(this.dataDir, runId),
       // The built-in `Run tests` check runs what the agent records here (templates.ts).
