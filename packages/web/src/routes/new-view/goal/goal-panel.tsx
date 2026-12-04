@@ -646,6 +646,9 @@ export interface GoalDatedListRow {
   task?: GoalTask
   to?: string | undefined
   pr?: GoalPrReference | undefined
+  prChip?: ReactNode
+  statusLabel?: string
+  className?: string
   prBase?: GoalTask['prBase']
   relatedTasks?: readonly GoalTask[]
   statusText?: string
@@ -663,16 +666,16 @@ function DatedListRow({ row, expanded, onToggle }: { row: GoalDatedListRow; expa
   const age = shortAge(row.at)
   const related = row.relatedTasks ?? []
   const hasRelated = related.length > 1
-  const wrapMetadata = hasRelated || Boolean(row.pr && row.actions)
+  const wrapMetadata = hasRelated || Boolean((row.pr || row.prChip) && row.actions)
   const metadata = [row.statusText, age].filter(Boolean).join(' · ')
 
   return (
-    <div data-slot={row.slot}>
+    <div data-slot={row.slot} className={row.className}>
       <div data-slot="goal-list-row" className={cn(
         'relative flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-muted',
         wrapMetadata && 'max-sm:grid max-sm:grid-cols-[auto_minmax(0,1fr)_auto] max-sm:gap-y-1',
       )}>
-        <span className="relative z-10 flex"><TaskStateDot state={row.state} /></span>
+        <span className="relative z-10 flex"><TaskStateDot state={row.state} {...(row.statusLabel ? { label: row.statusLabel } : {})} /></span>
         {to ? (
           <Link to={to} state={row.task ? taskOrigin : undefined} title={row.title} data-slot="goal-list-row-title" className={cn(rowLinkClass, 'text-ui')}>
             {row.title}
@@ -682,7 +685,7 @@ function DatedListRow({ row, expanded, onToggle }: { row: GoalDatedListRow; expa
         )}
         <div className={cn('flex shrink-0 items-center gap-2', wrapMetadata && 'max-sm:col-span-2 max-sm:col-start-2 max-sm:row-start-2 max-sm:flex-wrap')}>
           <span className="relative z-10 flex items-center gap-1 empty:hidden">
-            {row.pr ? <GoalPrChip pr={row.pr} title={row.title} /> : null}
+            {row.prChip ?? (row.pr ? <GoalPrChip pr={row.pr} title={row.title} /> : null)}
             {row.prBase ? <PrStackLink base={row.prBase} /> : null}
             {hasRelated ? (
               <button type="button" aria-expanded={expanded} data-slot={row.foldSlot} onClick={onToggle} className="rounded px-1 text-meta text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground">

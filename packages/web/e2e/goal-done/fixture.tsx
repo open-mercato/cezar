@@ -22,6 +22,7 @@ const params = new URLSearchParams(location.search)
 const checklistFixture = params.get('checklist')
 const emptyChecklist = checklistFixture === 'empty'
 const reorder = params.has('reorder')
+const single = params.has('single')
 const removal = params.has('removal') || sessionStorage.getItem('checklist-removal-fixture') === 'on'
 if (removal) sessionStorage.setItem('checklist-removal-fixture', 'on')
 const fixtureRemovals = () => JSON.parse(sessionStorage.getItem('checklist-removal-requests') ?? '[]') as GoalItemRemoval[]
@@ -38,7 +39,21 @@ const task = (runId: string, title: string, prNumber: number, lastActivityAt: st
   status: 'done', taskState: 'done', workflow: 'quick-task', createdAt: before, linkedAt: before, lastActivityAt,
   viaItem: true, items: [{ id: 'rollback', title: 'Verify rollback' }],
 })
-const tasks = emptyChecklist ? [] : [task('fix', 'Guard the rollout', 41, before), task('check', 'Check the rollout', 42, at)]
+const removalTasks: GoalTask[] = [
+  { ...task('failed', 'Retry the validation', 61, at), items: [], status: 'failed', taskState: 'failed', prStatus: 'checks-failing' },
+  { ...task('cancelled', 'Adjust the billing copy', 62, at), items: [], status: 'cancelled', taskState: 'cancelled', prStatus: 'closed' },
+  { ...ref('idle'), title: 'Inspect the receipt history', linkedAt: before, lastActivityAt: before, createdAt: before, workflow: 'quick-task', status: 'waiting', taskState: 'closed_after_inactivity', viaItem: true },
+  { ...task('closed', 'Retire the experiment', 63, at), viaItem: undefined, items: [], status: 'cancelled', taskState: 'cancelled', prStatus: 'closed', prEndedAt: at },
+]
+const tasks = emptyChecklist ? [] : [
+  task('fix', 'Guard the rollout', 41, before),
+  task('check', 'Check the rollout', 42, at),
+  ...(removal ? removalTasks : []),
+  ...(reorder ? [{
+    ...ref('copy'), title: 'Update confirmation copy', linkedAt: before, lastActivityAt: at,
+    createdAt: before, workflow: 'quick-task', status: 'running' as const, taskState: 'in_progress' as const, viaItem: true as const,
+  }] : []),
+]
 let goal: GoalSummary = {
   id: 'checkout', managerId: manager.id, title: 'Ship checkout',
   kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
@@ -49,15 +64,26 @@ let goal: GoalSummary = {
       { id: 'legacy', title: 'Legacy checklist entry', done: true, doneBy: 'user', addedAt: at },
       { id: 'notes', title: 'Write rollout notes', done: true, fixedIn: { at: before } },
       { id: 'rollback', title: 'Verify rollback', done: true, doneBy: 'landed', doneAt: at, task: ref('fix') },
-      { id: 'open', title: reorder ? 'Read the onboarding guide' : 'Review onboarding', done: false, ...(reorder ? { task: ref('check') } : {}) },
+      ...(!single ? [{ id: 'open', title: reorder ? 'Read the onboarding guide' : 'Review onboarding', done: false, ...(reorder ? { task: ref('check') } : {}) }] : []),
+      ...(removal ? [
+        { id: 'failed', title: 'Validate the export', done: false, task: ref('failed') },
+        { id: 'cancelled', title: 'Review the billing copy', done: false, task: ref('cancelled') },
+        { id: 'idle', title: 'Review the receipt history', done: false, task: ref('idle') },
+      ] : []),
       ...(reorder ? [
-        { id: 'copy', title: 'Check the confirmation copy', done: false },
-        { id: 'empty', title: 'Try the empty cart', done: false },
+        { id: 'copy', title: 'Check the confirmation copy', done: false, task: ref('copy') },
+        ...(!single ? [{ id: 'empty', title: 'Try the empty cart', done: false }] : []),
       ] : []),
     ],
     ...(checklistFixture === 'populated' ? { gaps: [{ id: 'tax', title: 'Verify tax calculations' }] } : {}),
   },
-  ...(removal ? { checklistRemovals: fixtureRemovals() } : {}),
+  ...(removal ? {
+    checklistRemovals: fixtureRemovals(),
+    routineItems: [
+      { id: 'routine-open', title: 'Scheduled review', state: 'working', task: ref('scheduled-review') },
+      { id: 'routine-done', title: 'Scheduled audit', state: 'done', task: ref('scheduled-audit'), doneAt: at },
+    ],
+  } : {}),
   ...(reorder ? { itemWork: { copy: { state: 'working' }, empty: { state: 'waiting' } } } : {}),
 }
 
@@ -83,14 +109,16 @@ window.fetch = async (input, init) => {
       const itemId = decodeURIComponent(match[1]!)
       const item = goal.checklist?.mine?.find((entry) => entry.id === itemId)
       if (!item) return Response.json({ error: 'Checklist item not found.' }, { status: 404 })
+      const data = document.documentElement.dataset
+      data.removalRequests = JSON.stringify([...JSON.parse(data.removalRequests ?? '[]'), { path, body: await request.json() }])
       const requests = fixtureRemovals()
-      const request = requests.find((entry) => entry.itemId === itemId) ?? {
+      const receipt = requests.find((entry) => entry.itemId === itemId) ?? {
         itemId, kind: 'saved' as const, title: item.title, done: item.done, tasks: item.task ? [item.task] : [],
         status: 'pending' as const, attemptId: crypto.randomUUID(),
       }
-      goal = { ...goal, checklistRemovals: [...requests.filter((entry) => entry.itemId !== itemId), request] }
+      goal = { ...goal, checklistRemovals: [...requests.filter((entry) => entry.itemId !== itemId), receipt] }
       sessionStorage.setItem('checklist-removal-requests', JSON.stringify(goal.checklistRemovals))
-      return Response.json({ request })
+      return Response.json({ request: receipt })
     }
     if (path === `${goalsPath}/checkout`) return Response.json({ goal, tasks, routines: [] })
     if (path === `${goalsPath}/checkout/messages`) return Response.json({ messages: fixtureMessages(), hasMore: false })

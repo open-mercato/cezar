@@ -1,4 +1,5 @@
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
+import { CircleMinusIcon, TriangleAlertIcon } from 'lucide-react'
 
 import { ReferenceChip } from '@/components/reference-chip'
 import { cn } from '@/lib/utils'
@@ -8,6 +9,8 @@ import { goalPrKey } from './goal-tasks'
 import type { ItemPr, WhatsLeftItem } from './goal-whats-left'
 
 export const itemPrKey = (pr: ItemPr) => goalPrKey({ projectId: pr.projectId, prNumber: pr.number })
+
+const checklistPrIcons = { closed: CircleMinusIcon, 'checks-failing': TriangleAlertIcon }
 
 /** The item's resolved PRs take precedence over a related task's own reference. Older goal data
  * falls back to the linked tasks, newest activity first. A matching task can supply a missing URL. */
@@ -51,6 +54,7 @@ export function ChecklistPrChip({ pr, status, title, compact = false }: {
       taskTitle={title}
       {...(status ? { status } : {})}
       compact={compact}
+      statusIcons={checklistPrIcons}
       className={cn('shrink-0 bg-background text-label pointer-coarse:h-7', compact && 'px-1.5')}
     />
   )
@@ -67,7 +71,7 @@ export function ChecklistQuickChips({ title, pr, prStatus, remaining, expanded, 
 }) {
   if (!pr && remaining === 0) return null
   return (
-    <div data-slot="goal-checklist-quick-chips" className="relative z-10 ml-[calc(--spacing(7.5)+var(--checklist-grip-indent,0px))] flex min-w-0 flex-nowrap items-center gap-1">
+    <div data-slot="goal-checklist-quick-chips" className="relative z-10 ml-(--checklist-title-indent) flex min-w-0 flex-nowrap items-center gap-1">
       {pr ? <ChecklistPrChip pr={pr} status={prStatus} title={title} compact /> : null}
       {remaining > 0 ? (
         <button

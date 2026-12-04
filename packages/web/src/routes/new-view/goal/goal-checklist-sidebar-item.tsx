@@ -41,13 +41,17 @@ export function routineChecklistStatusText(item: GoalRoutineItem): string {
 
 function checklistStatus(item: WhatsLeftItem): { state: TaskState; label: string } {
   if (item.done) return { state: 'done', label: 'Done' }
+  const task = item.work?.worker?.taskState ?? item.linkedTaskState
+  if (task === 'failed' || task === 'cancelled' || task === 'closed_after_inactivity') {
+    return { state: 'queued', label: 'Open' }
+  }
   const phase = item.routine?.state ?? item.work?.state ?? item.linkedTaskState
   if (phase === 'working' || phase === 'in_progress') return { state: 'in_progress', label: 'Working' }
   if (phase === 'awaiting-you' || phase === 'waiting' || phase === 'waiting_on_you') return { state: 'waiting_on_you', label: 'Awaiting you' }
   return { state: 'queued', label: 'Open' }
 }
 
-export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemoval, detail, onStartGap, startingGap, chips, orderControl, highlighted }: {
+export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemoval, detail, onStartGap, startingGap, chips, orderControl, running, reordering, onToggleReordering, highlighted }: {
   item: WhatsLeftItem
   expanded: boolean
   onExpand: () => void
@@ -57,24 +61,46 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   startingGap: boolean
   chips?: (detailId: string) => ReactNode
   orderControl?: ReactNode
+  running?: boolean
+  reordering?: boolean
+  onToggleReordering?: (() => void) | undefined
   highlighted?: boolean
 }) {
   const taskOrigin = useContext(GoalTaskListOriginContext)
   const detailId = useId()
   const statusId = useId()
   const status = checklistStatus(item)
+  const workingGrip = Boolean(orderControl && running && !item.done)
+  const statusLabel = workingGrip && status.state === 'waiting_on_you' ? 'Awaiting you · work is running'
+    : workingGrip ? 'Working' : status.label
+  const gripVisibility = workingGrip || reordering
+    ? '[--checklist-grip-opacity:1] [--checklist-grip-events:auto]'
+    : [
+      '[--checklist-grip-opacity:0] [--checklist-grip-events:none]',
+      'md:pointer-fine:hover:[--checklist-grip-opacity:1] md:pointer-fine:hover:[--checklist-grip-events:auto]',
+      'md:pointer-fine:focus-within:[--checklist-grip-opacity:1] md:pointer-fine:focus-within:[--checklist-grip-events:auto]',
+      'has-[[data-slot=goal-checklist-order-handle]:focus-visible]:[--checklist-grip-opacity:1]',
+      'has-[[data-slot=goal-checklist-order-handle]:focus-visible]:[--checklist-grip-events:auto]',
+    ]
   return (
-    <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} className={cn(
-      'rounded-lg transition-colors duration-500 motion-reduce:transition-none',
-      orderControl && '[--checklist-grip-size:30px] max-md:[--checklist-grip-size:--spacing(9)] pointer-coarse:[--checklist-grip-size:--spacing(9)] [--checklist-grip-indent:calc(var(--checklist-grip-size)+--spacing(1.5))]',
+    <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} data-checklist-working={workingGrip || undefined} className={cn(
+      'group/checklist-row rounded-lg transition-colors duration-500 motion-reduce:transition-none [--checklist-title-indent:calc(var(--checklist-status-size)+--spacing(1.5))]',
+      orderControl
+        ? '[--checklist-status-size:30px] max-md:[--checklist-status-size:--spacing(9)] pointer-coarse:[--checklist-status-size:--spacing(9)]'
+        : '[--checklist-status-size:--spacing(6)]',
+      orderControl && gripVisibility,
       highlighted ? 'bg-primary/10 ring-1 ring-primary/25' : expanded && 'bg-muted/50',
     )}>
       <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg px-2 py-1.5 hover:bg-muted/50">
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
-          {orderControl}
-          <span data-slot="checklist-item-status" className="relative z-10 flex size-6 shrink-0 items-center justify-center">
-            <TaskStateDot state={status.state} label={status.label} className="size-3" />
-            <span id={statusId} hidden>{status.label}</span>
+          <span data-slot="checklist-item-status" className="relative z-10 flex size-(--checklist-status-size) shrink-0 items-center justify-center">
+            {orderControl}
+            {workingGrip ? null : (
+              <span className={orderControl ? 'pointer-events-none absolute grid place-items-center opacity-[calc(1_-_var(--checklist-grip-opacity))]' : 'flex'}>
+                <TaskStateDot state={status.state} label={status.label} className="size-3 animate-none" />
+              </span>
+            )}
+            <span id={statusId} hidden>{statusLabel}</span>
           </span>
           <button
             type="button"
@@ -92,11 +118,11 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             <span className={expanded ? 'block wrap-anywhere' : 'block truncate'}>{item.title}</span>
           </button>
           <div className="relative z-10 flex shrink-0 items-center gap-0.5">
-            {item.routine ? null : <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} />}
+            <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} {...(reordering ? { reordering } : {})} onToggleReordering={onToggleReordering} />
           </div>
         </div>
         {item.routine ? (
-          <div className="relative z-10 ml-[calc(--spacing(7.5)+var(--checklist-grip-indent,0px))] flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot="goal-routine-item-state">
+          <div className="relative z-10 ml-(--checklist-title-indent) flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot="goal-routine-item-state">
             <span>{routineChecklistStatusText(item.routine)}</span>
             {item.decisionHref ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}
           </div>
@@ -104,7 +130,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
         {chips?.(detailId)}
       </div>
       {expanded ? (
-        <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-[calc(--spacing(9.5)+var(--checklist-grip-indent,0px))] flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
+        <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-[calc(--spacing(2)+var(--checklist-title-indent))] flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
           {detail}
           {item.routine?.resultUrl ? (
             <a href={item.routine.resultUrl} target="_blank" rel="noreferrer" className="self-start text-label text-muted-foreground underline underline-offset-2 hover:text-foreground">View result</a>

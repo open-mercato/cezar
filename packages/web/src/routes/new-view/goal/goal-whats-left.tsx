@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 
 import type { GoalChecklist } from '@/api/goals'
 import { Button } from '@/components/ui/button'
+import { taskStateText } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, type GoalItemRemoval, type GoalChecklistFinalRole, type GoalItemWork, type GoalRoutineItem, type ReferenceStatus, type TaskState } from '@open-mercato/cezar-api-client'
 
@@ -17,6 +18,8 @@ export interface WhatsLeftItem {
   title: string
   sub?: string
   done: boolean
+  /** Kept in Done history by its forge close date without a completed checklist tick. */
+  closedPrHistory?: boolean
   /** Evidence for when this row became done. Legacy ticks may have no date. */
   doneAt?: string
   finalRole?: GoalChecklistFinalRole | undefined
@@ -74,6 +77,8 @@ export function fallbackWork(item: WhatsLeftItem, worker: ItemWorker | undefined
 
 /** The one status line of an item: about its own work, never its parent task's. */
 export function itemStatusText(work: GoalItemWork, item: Pick<WhatsLeftItem, 'done' | 'doneBy'>): string {
+  const task = work.worker?.taskState
+  if (!item.done && (task === 'cancelled' || task === 'closed_after_inactivity')) return taskStateText(task)
   switch (work.state) {
     case 'queued':
       return 'Queued'
@@ -190,6 +195,7 @@ export function deriveWhatsLeftItems(
       title: goalPrChecklistTitle(goal.title, group.main, group.tasks),
       sub,
       done,
+      ...(forgeStatus === 'closed' && ticked[id] !== true ? { closedPrHistory: true } : {}),
       ...(doneAt ? { doneAt } : {}),
       finalRole: 'merge',
       href: group.mergeLink ?? taskHref(group.main, scope),
@@ -239,7 +245,7 @@ export function deriveWhatsLeftItems(
       items.push({
         id,
         title: gap.title,
-        sub: derivedDone ? 'Covered' : linked.taskState === 'failed' ? 'Task failed' : linked.taskState === 'done' ? 'Outcome unconfirmed' : 'Task running',
+        sub: derivedDone ? 'Covered' : linked.taskState === 'done' ? 'Outcome unconfirmed' : taskStateText(linked.taskState, linked),
         done,
         ...(doneAt ? { doneAt } : {}),
         finalRole: goalChecklistFinalRole({ title: gap.title }),
