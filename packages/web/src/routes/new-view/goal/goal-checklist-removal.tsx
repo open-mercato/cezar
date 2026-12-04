@@ -45,12 +45,11 @@ export function useRequestChecklistRemoval(managerId: string, goalId: string) {
   }).mutateAsync
 }
 
-export function GoalChecklistRemovalControl({ item, onRequest, reordering, onToggleReordering, menu }: {
+export function GoalChecklistRemovalControl({ item, onRequest, reordering, onToggleReordering }: {
   item: WhatsLeftItem
   onRequest: (item: WhatsLeftItem) => Promise<unknown>
   reordering?: boolean
   onToggleReordering?: (() => void) | undefined
-  menu?: { open: boolean; onOpenChange: (open: boolean) => void } | undefined
 }) {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [sending, setSending] = useState(false)
@@ -83,7 +82,7 @@ export function GoalChecklistRemovalControl({ item, onRequest, reordering, onTog
     <div className="flex items-center gap-1">
       {pending ? <span role="status" className="text-label leading-tight text-muted-foreground">Removal requested</span> : null}
       {failed ? <span className="text-label leading-tight text-muted-foreground">Removal request failed</span> : null}
-      <DropdownMenu modal={false} {...menu}>
+      <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <Button
             ref={trigger}

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -61,6 +61,32 @@ describe('ChecklistSidebarItem', () => {
     const title = screen.getByRole('button', { name: item.title, description: 'Open' })
     expect(handle.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(status.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('uses a touch hold to enter reorder mode without expanding the item', () => {
+    vi.useFakeTimers()
+    try {
+      const onExpand = vi.fn()
+      const onToggleReordering = vi.fn()
+      render(<ChecklistSidebarItem
+        item={item}
+        expanded={false}
+        onExpand={onExpand}
+        onRequestRemoval={vi.fn()}
+        detail={null}
+        startingGap={false}
+        onToggleReordering={onToggleReordering}
+      />, { wrapper: MemoryRouter })
+      const title = screen.getByRole('button', { name: item.title })
+      fireEvent.pointerDown(title, { button: 0, pointerType: 'touch' })
+      act(() => vi.advanceTimersByTime(450))
+      fireEvent.pointerUp(title, { pointerType: 'touch' })
+      fireEvent.click(title, { detail: 1 })
+      expect(onToggleReordering).toHaveBeenCalledOnce()
+      expect(onExpand).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps confirmation and start-task actions separate around the read-only status', () => {
