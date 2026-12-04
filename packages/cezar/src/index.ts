@@ -3,7 +3,7 @@ import { initCommand } from './init.ts';
 import { installCrashLogging } from './crash-logging.ts';
 import { guardChildProcessKill } from './core/child-kill-guard.ts';
 import { sweepOrphanedServers } from './core/opencode-server-registry.ts';
-import { primeInstanceTag, setRestartHandoff, takeRestartPredecessor, type RestartPredecessor } from './core/task-processes.ts';
+import { describeReaped, primeInstanceTag, reapOrphanTaskProcesses, setRestartHandoff, takeRestartPredecessor, type RestartPredecessor } from './core/task-processes.ts';
 import { WebhookCoordinator } from './webhooks/coordinator.ts';
 import { webhooksEnabled } from './webhooks/service.ts';
 import { allocateProjectSlug, listProjects, shouldRegisterProject } from './workspace/projects.ts';
@@ -561,6 +561,17 @@ async function serveCommand(
   );
   if (recovered > 0) console.log(`  recovered ${recovered} run(s) from the previous session`);
   bootMark('recover');
+  // Leftovers of tasks no registered project still runs (deleted, settled, or in a project not
+  // opened yet) — each project's recover only sees its own store. Background, never blocks boot.
+  setImmediate(() => void (async () => {
+    const projects = (await loadWorkspaceConfig()).projects;
+    const reaped = await reapOrphanTaskProcesses({
+      dataDirs: [join(repoRoot, '.ai/cezar'), ...projects.map((project) => join(project.root, '.ai/cezar'))],
+      liveTaskIds: store.listRuns().filter((r) => ['queued', 'waiting', 'running'].includes(r.status) && !isIdleParked(r)).map((r) => r.id),
+      ...(restartPredecessor ? { predecessor: restartPredecessor } : {}),
+    });
+    if (reaped.length > 0) console.log(`  stopped ${describeReaped(reaped)} — left running by tasks that are no longer running`);
+  })().catch(() => undefined));
 
   webhooks?.ready(repoRoot);
 

@@ -13,9 +13,9 @@
 
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { processStarts } from '../runtime/process-identity.ts';
 
@@ -435,9 +435,79 @@ export async function listTaskProcesses(): Promise<TaskProcess[]> {
   return [];
 }
 
+/** One row of the whole process table: parent and argv (capped, masked). */
+export interface ProcessRow {
+  ppid: number;
+  command: string;
+}
+
+async function tableLinux(): Promise<Map<number, ProcessRow>> {
+  const table = new Map<number, ProcessRow>();
+  const pids = (await readdir('/proc').catch(() => [] as string[])).filter((name) => /^\d+$/.test(name));
+  for (let i = 0; i < pids.length; i += SCAN_BATCH) {
+    await Promise.all(pids.slice(i, i + SCAN_BATCH).map(async (name) => {
+      const stat = await readFile(`/proc/${name}/stat`, 'utf8').catch(() => '');
+      const ppid = stat ? ppidFromStat(stat) : undefined;
+      if (ppid === undefined) return;
+      const cmdline = await readFile(`/proc/${name}/cmdline`, 'utf8').catch(() => '');
+      table.set(Number(name), { ppid, command: capCommand(cmdline.split('\0').join(' ')) });
+    }));
+  }
+  return table;
+}
+
+/** Parse `ps -axww -o pid=,ppid=,command=` (argv only, no environment). */
+export function parsePsTable(text: string): Map<number, ProcessRow> {
+  const table = new Map<number, ProcessRow>();
+  for (const line of text.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s?(.*)$/.exec(line);
+    if (match) table.set(Number(match[1]), { ppid: Number(match[2]), command: capCommand(match[3] ?? '') });
+  }
+  return table;
+}
+
+/** Every process's parent, for the descendant sweep. Never throws; empty when unknown. */
+export async function listProcessTable(): Promise<Map<number, ProcessRow>> {
+  try {
+    if (process.platform === 'linux') return await tableLinux();
+    if (process.platform === 'darwin') return parsePsTable(await darwinPs(['-axww', '-o', 'pid=,ppid=,command=']));
+  } catch {
+    // degrade to nothing
+  }
+  return new Map();
+}
+
+/**
+ * Untagged descendants of the processes being stopped: a child that scrubbed its environment
+ * (`env -i`, some daemons and browsers) has no marker, but it is still part of the task's tree.
+ * Each untagged process is attributed to its NEAREST tagged ancestor, and swept only when that
+ * ancestor is one of `targets` — a nested cezar's agent (another home) keeps its own children.
+ */
+export function untaggedDescendants(
+  targets: TaskProcess[],
+  tagged: Set<number>,
+  table: Map<number, ProcessRow>,
+): TaskProcess[] {
+  const byPid = new Map(targets.map((p) => [p.pid, p]));
+  if (byPid.size === 0 || table.size === 0) return [];
+  const excluded = excludedPids((pid) => table.get(pid)?.ppid);
+  const out: TaskProcess[] = [];
+  for (const [pid, row] of table) {
+    if (tagged.has(pid) || excluded.has(pid)) continue;
+    let up: number | undefined = row.ppid;
+    for (let depth = 0; up !== undefined && up > 1 && depth < 64; depth++) {
+      if (tagged.has(up)) break;
+      up = table.get(up)?.ppid;
+    }
+    const owner = up !== undefined ? byPid.get(up) : undefined;
+    if (owner) out.push({ pid, taskId: owner.taskId, command: row.command, ppid: row.ppid });
+  }
+  return out;
+}
+
 export interface ReapOptions {
-  /** Which task ids to reap. */
-  match: (taskId: string) => boolean;
+  /** Which task ids (and, for the orphan sweep, which processes) to reap. */
+  match: (taskId: string, proc: TaskProcess) => boolean;
   /** Re-asked before each signal; false aborts (the task became live again). */
   stillSettled?: (taskId: string) => boolean;
   /** Who this cezar is, for `ownedByThisInstance`: only its own processes are ever signalled. */
@@ -447,6 +517,10 @@ export interface ReapOptions {
   /** Injection seams for tests. */
   list?: () => Promise<TaskProcess[]>;
   kill?: (pid: number, signal: NodeJS.Signals) => void;
+  /** The whole process table, for untagged descendants; defaults to none when `list` is injected. */
+  table?: () => Promise<Map<number, ProcessRow>>;
+  /** Start tokens fencing a descendant's SIGKILL against a reused pid (`processStarts`). */
+  starts?: (pids: number[]) => Promise<Map<number, string>>;
 }
 
 const sleep = (ms: number): Promise<void> =>
@@ -456,21 +530,34 @@ const sleep = (ms: number): Promise<void> =>
   });
 
 /**
- * SIGTERM every matching process, wait, then SIGKILL whatever is left. Re-lists before each pass so a
- * reused pid is never signalled. Returns the processes that were signalled. Never throws.
+ * SIGTERM every matching process and its untagged descendants, wait, then SIGKILL whatever is
+ * left. Tagged processes are re-listed before each pass and descendants are fenced by start token,
+ * so a reused pid is never signalled. Returns the processes that were signalled. Never throws.
  */
 export async function reapTaskProcesses(opts: ReapOptions): Promise<TaskProcess[]> {
   const list = opts.list ?? listTaskProcesses;
   const kill = opts.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
+  const table = opts.table ?? (opts.list ? async () => new Map<number, ProcessRow>() : listProcessTable);
+  const startsOf = opts.starts ?? processStarts;
   const settled = opts.stillSettled ?? (() => true);
   const ownership = { homeId: ownHomeId(), ...opts.ownership };
+  let tagged = new Set<number>();
   const pick = async (): Promise<TaskProcess[]> => {
     const all = await list().catch(() => [] as TaskProcess[]);
-    const candidates = all.filter((p) => opts.match(p.taskId) && settled(p.taskId));
+    tagged = new Set(all.map((p) => p.pid));
+    const candidates = all.filter((p) => opts.match(p.taskId, p) && settled(p.taskId));
     if (candidates.length === 0) return [];
     // The whole listing, not just the candidates: a legacy task's tree is judged as a whole.
     const owns = await ownedByThisInstance(all, ownership).catch(() => () => false);
     return candidates.filter(owns);
+  };
+  // Read BEFORE the SIGTERM: once a parent dies its children re-parent and the link is gone.
+  const descendantsOf = async (targets: TaskProcess[]): Promise<{ procs: TaskProcess[]; starts: Map<number, string> }> => {
+    const procs = untaggedDescendants(targets, tagged, await table().catch(() => new Map<number, ProcessRow>()));
+    if (procs.length === 0) return { procs, starts: new Map() };
+    const starts = await startsOf(procs.map((p) => p.pid)).catch(() => undefined);
+    // Without a start token a SIGKILL could not be fenced against pid reuse: leave them alone.
+    return starts ? { procs: procs.filter((p) => starts.has(p.pid)), starts } : { procs: [], starts: new Map() };
   };
   const signal = (procs: TaskProcess[], sig: NodeJS.Signals): TaskProcess[] =>
     procs.filter((p) => {
@@ -482,12 +569,75 @@ export async function reapTaskProcesses(opts: ReapOptions): Promise<TaskProcess[
       }
     });
 
-  const terminated = signal(await pick(), 'SIGTERM');
-  if (terminated.length === 0) return [];
+  const targets = await pick();
+  if (targets.length === 0) return [];
+  const descendants = await descendantsOf(targets);
+  const terminated = signal(targets, 'SIGTERM');
+  const termedDescendants = signal(descendants.procs, 'SIGTERM');
+  if (terminated.length === 0 && termedDescendants.length === 0) return [];
   await sleep(opts.killGraceMs ?? 3_000);
   const termed = new Set(terminated.map((p) => `${p.pid}:${p.taskId}`));
   signal((await pick()).filter((p) => termed.has(`${p.pid}:${p.taskId}`)), 'SIGKILL');
-  return terminated;
+  const survivors = termedDescendants.filter((p) => settled(p.taskId));
+  if (survivors.length > 0) {
+    const now = await startsOf(survivors.map((p) => p.pid)).catch(() => new Map<number, string>());
+    signal(survivors.filter((p) => now.get(p.pid) === descendants.starts.get(p.pid)), 'SIGKILL');
+  }
+  return [...terminated, ...termedDescendants];
+}
+
+/** The ids of runs a `runs.json` holds that still own a session or will get one (queued/running/
+ *  a waiting session that was not idle-closed). `undefined` when the file exists but cannot be read. */
+export function liveRunIdsIn(dataDir: string): Set<string> | undefined {
+  const file = join(dataDir, 'runs.json');
+  if (!existsSync(file)) return new Set();
+  try {
+    const rows: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (!Array.isArray(rows)) return undefined;
+    const live = new Set<string>();
+    for (const row of rows as Array<{ id?: unknown; status?: unknown; idleClosedAt?: unknown }>) {
+      if (typeof row?.id !== 'string') continue;
+      const parked = row.status === 'waiting' && row.idleClosedAt !== undefined;
+      if (['queued', 'running', 'waiting'].includes(String(row.status)) && !parked) live.add(row.id);
+    }
+    return live;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface OrphanSweepOptions {
+  /** Every registered project's data dir (`<root>/.ai/cezar`), the boot project's included. */
+  dataDirs: string[];
+  /** Live run ids already known in memory (the boot project's store, fresher than its file). */
+  liveTaskIds?: Iterable<string>;
+  /** The verified cezar this process replaced, so its exiting agents count as orphaned too. */
+  predecessor?: RestartPredecessor;
+  /** Injection seams, passed through to `reapTaskProcesses`. */
+  reap?: Partial<Pick<ReapOptions, 'list' | 'kill' | 'table' | 'starts' | 'killGraceMs' | 'ownership'>>;
+}
+
+/**
+ * Boot: stop processes a previous cezar on THIS home left behind for a task that is no longer
+ * live in any registered project — deleted, settled, or in a project nobody opens (a project's
+ * own `recover` only sees its own store, and only once it is opened). A live run's leftovers stay
+ * for its project's `recover`, which notes them and resumes the run. Never touches this process's
+ * own agents, an untagged (older cezar) process, or another live instance's. Refuses to guess when
+ * any project's run list is unreadable. Never throws.
+ */
+export async function reapOrphanTaskProcesses(opts: OrphanSweepOptions): Promise<TaskProcess[]> {
+  if (!taskProcessReapEnabled()) return [];
+  const live = new Set<string>(opts.liveTaskIds ?? []);
+  for (const dir of new Set(opts.dataDirs)) {
+    const ids = liveRunIdsIn(dir);
+    if (!ids) return [];
+    for (const id of ids) live.add(id);
+  }
+  return reapTaskProcesses({
+    ...opts.reap,
+    match: (taskId, p) => !live.has(taskId) && p.homeId !== undefined && p.instancePid !== process.pid,
+    ownership: { ...(opts.predecessor ? { predecessor: opts.predecessor } : {}), ...opts.reap?.ownership },
+  }).catch(() => []);
 }
 
 /** "2 processes: program (pid 41), sleep 100000 (pid 42)" — the run's lifecycle note. */
