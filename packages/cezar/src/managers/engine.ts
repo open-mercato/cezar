@@ -166,7 +166,7 @@ import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
 import { effectiveMergeProposals, goalRunRefs, withLandedChecklist } from './routines.ts';
 import { claudeAutoMemory, memoryCompaction, memoryResponse, persistMemoryResult, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
 import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
-import { askWithTaskDrafts, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
+import { askWithTaskDrafts, isReviewQuestion, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
 import {
   ageLabel,
   cardHeaders,
@@ -2521,6 +2521,12 @@ export class ManagerEngine {
     return this.refreshed(id, messageId);
   }
 
+  closeGoalReviewAsk(id: string, goalId: string, messageId: string, closed: QuestionClosed): ManagerMessage | undefined {
+    const message = this.deps.goalsStore?.message(id, goalId, messageId);
+    if (!message || !openAsk(message) || message.reviewPublishReceipt) return undefined;
+    return this.publishGoal(id, goalId, { ...message, askClosed: closed }, true);
+  }
+
   private closeCard(id: string, message: AskMessage, closed: QuestionClosed): void {
     const current = this.deps.store.message(id, message.id);
     if (!current || !openAsk(current)) return;
@@ -2685,6 +2691,7 @@ export class ManagerEngine {
     for (const manager of this.deps.store.list()) {
       if (!connectedTo(manager, projectId)) continue;
       for (const message of this.deps.store.messages(manager.id).filter(openAsk)) {
+        if (prEnd && isReviewQuestion(message.ask)) continue;
         if (replayed && endedAt !== undefined && msOf(endedAt) <= msOf(message.at)) continue;
         const named = namedWork(message);
         // The completed report is still the draft source. A relayed task question, a cancelled
@@ -2717,6 +2724,7 @@ export class ManagerEngine {
   /** `pullRequestClosed`'s half for cards: `about: [{pr}]` expires, a `[[pr:…]]` mention is flagged. */
   private async expireAsksForPr(root: string, number: number, state: 'merged' | 'closed', verify: boolean): Promise<void> {
     const candidates = this.deps.store.list().flatMap((manager) => this.deps.store.messages(manager.id).filter(openAsk)
+      .filter((message) => !isReviewQuestion(message.ask))
       .filter((message) => namesWork(message, { prs: [{ number }] }))
       .map((message) => ({ manager, message })));
     if (candidates.length === 0) return;

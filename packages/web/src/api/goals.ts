@@ -45,6 +45,7 @@ import {
   type UpdateGoalInput,
 } from '@open-mercato/cezar-api-client'
 import { desktopReviewReceiptOptions } from './review-receipts'
+import { isOpenReviewProposal, REVIEW_PROPOSAL_REFRESH_MS } from './review-proposal-refresh'
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 
 import { forgetGoalDrafts } from '@/lib/chat-drafts'
@@ -525,8 +526,11 @@ export function goalMessagesQuery(managerId: string | undefined, goalId: string 
 export function useGoalMessages(managerId: string | undefined, goalId: string | undefined) {
   return useQuery({
     ...goalMessagesQuery(managerId, goalId),
-    refetchInterval: (query) => query.state.data?.messages.some((message) =>
-      message.kind === 'assistant' && message.reviewPublishReceipt?.status === 'posting') ? 3_000 : false,
+    refetchInterval: (query) => {
+      const messages = query.state.data?.messages
+      if (messages?.some((message) => message.kind === 'assistant' && message.reviewPublishReceipt?.status === 'posting')) return 3_000
+      return messages?.some(isOpenReviewProposal) ? REVIEW_PROPOSAL_REFRESH_MS : false
+    },
   })
 }
 

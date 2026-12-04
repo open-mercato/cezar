@@ -19,7 +19,7 @@ import { loadWorkspaceConfig } from '../workspace/config.ts';
 import type { QuestionChange, QuestionProvider, QuestionResult } from '../questions/types.ts';
 import { readRunIndexFromDisk } from './run-index.ts';
 import type { RunRecord, RunStore } from './store.ts';
-import { bindReviewDraftHead, taskDraftReference, readTaskDrafts } from './task-drafts.ts';
+import { bindReviewDraftHead, isReviewQuestion, taskDraftReference, readTaskDrafts } from './task-drafts.ts';
 import { ASK_ENDING_STATUSES, isAboutPr, isAboutTask, isOpenAsk, QUESTION_ALREADY_CLOSED, taskAskPreview } from './task-asks.ts';
 
 export interface TaskQuestionDeps {
@@ -27,6 +27,7 @@ export interface TaskQuestionDeps {
   /** The live context for a project id. Server passes one that maps the boot project to its own
    *  context: building a second one would run recovery again and stop the boot manager's agents. */
   context?: (projectId: string) => Promise<ProjectContext>;
+  bootContext?: () => Promise<ProjectContext>;
   /** When set, only this project is visible, including when its context is still cold. */
   projectScope?: () => Promise<string | undefined>;
   /** Registered projects (id, root). Default: the workspace registry, read without probing. */
@@ -36,6 +37,7 @@ export interface TaskQuestionDeps {
   now?: () => number;
   /** The provider gate the messages and Continue routes run: a refusal text, or null to proceed. */
   providerBlocked?: (ctx: ProjectContext, run: RunRecord) => Promise<string | null | undefined>;
+  reconcileReview?: (ctx: ProjectContext, run: RunRecord) => Promise<void>;
 }
 
 const DAY_MS = 86_400_000;
@@ -193,7 +195,7 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
   cleanups.push(onPrClosed((root, number, state, verify) => {
     if (verify) return;
     const owners = builtContexts().filter((ctx) => ctx.root === root);
-    expire(owners, (ask) => isAboutPr(ask, number), { reason: 'expired', at: new Date(now()).toISOString(), detail: `PR #${number} ${state}` });
+    expire(owners, (ask) => isAboutPr(ask, number) && !isReviewQuestion(ask), { reason: 'expired', at: new Date(now()).toISOString(), detail: `PR #${number} ${state}` });
   }));
 
   const projects = async () => {
@@ -256,12 +258,20 @@ export function createTaskQuestionProvider(deps: TaskQuestionDeps): QuestionProv
 
 
   return {
-    async list() {
+    async list(options) {
       const scope = await deps.projectScope?.();
-      const built = builtContexts().filter((ctx) => scope === undefined || scope === ctx.id);
+      const boot = await deps.bootContext?.();
+      if (boot) attach(boot);
+      const built = [...new Map([...(boot ? [boot] : []), ...builtContexts()].map((ctx) => [ctx.store, ctx])).values()]
+        .filter((ctx) => scope === undefined || scope === ctx.id);
       const builtIds = new Set(built.map((ctx) => ctx.id));
       const out: QuestionItem[] = [];
-      for (const ctx of built) out.push(...await itemsOf(ctx.id, ctx.store.listRuns(), ctx.dataDir));
+      for (const ctx of built) {
+        if (options?.reconcileReviews && deps.reconcileReview) {
+          await Promise.all(ctx.store.listRuns().filter((run) => run.asks?.some(isOpenAsk)).map((run) => deps.reconcileReview!(ctx, run)));
+        }
+        out.push(...await itemsOf(ctx.id, ctx.store.listRuns(), ctx.dataDir));
+      }
       for (const project of await projects()) {
         if ((scope !== undefined && scope !== project.id) || builtIds.has(project.id)) continue;
         out.push(...await itemsOf(project.id, coldRuns(project.id, project.root), join(project.root, '.ai', 'cezar')));

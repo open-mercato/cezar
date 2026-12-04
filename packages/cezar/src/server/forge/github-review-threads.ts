@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import {
@@ -6,10 +5,12 @@ import {
   type GithubReviewThread, type GithubReviewThreads, type RunRecord,
 } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../../core/gh-env.ts';
+import { execFile } from '../../core/process-launch.ts';
 import { parseRemote } from '../../git-remotes.ts';
 import { isGithubHost } from '../../github-hosts.ts';
 import { prRemoteMatch } from '../../workflows/pr-checkout.ts';
 import { getRepoInfo } from '../git.ts';
+import { githubReadsMocked } from './github.ts';
 
 const exec = promisify(execFile);
 const MAX_PAGES = 3;
@@ -62,14 +63,16 @@ const unavailable = (reason: string) => ({ available: false as const, reason });
 export async function reviewThreadTarget(repoRoot: string, run: RunRecord, requestedUrl?: string) {
   if (run.archived) return unavailable('This review task is archived.');
   const pin = reviewRunPrPin(run);
-  const knownUrl = run.referencedPullRequestUrl ?? run.pullRequestUrl;
+  const checkoutUrl = run.workflow === 'review-pr' ? run.graphState?.outputs?.checkout?.reviewedPrUrl : undefined;
+  const knownUrl = (typeof checkoutUrl === 'string' ? checkoutUrl : undefined) ?? run.referencedPullRequestUrl ?? run.pullRequestUrl;
   const known = githubReviewPrRef(knownUrl);
   const number = pin?.number ?? known?.number ?? run.prNumber;
   const remote = requestedUrl || knownUrl ? undefined : parseRemote((await getRepoInfo(repoRoot))?.remote ?? '');
   const fallback = remote && number ? `https://${remote.host}/${remote.owner}/${remote.repo}/pull/${number}` : undefined;
   const target = githubReviewPrRef(requestedUrl ?? knownUrl ?? fallback);
   if (!target || !isGithubHost(target.host) || (number !== undefined && number !== target.number)
-      || (knownUrl && known?.url.toLowerCase() !== target.url.toLowerCase())) {
+      || (knownUrl && known?.url.toLowerCase() !== target.url.toLowerCase())
+      || (pin && 'repo' in pin && pin.repo && pin.repo.toLowerCase() !== `${target.owner}/${target.repo}`.toLowerCase())) {
     return unavailable('The review’s GitHub pull request could not be verified.');
   }
   const match = await prRemoteMatch(repoRoot, target);
@@ -78,7 +81,7 @@ export async function reviewThreadTarget(repoRoot: string, run: RunRecord, reque
 }
 
 export async function fetchGithubReviewThreads(repoRoot: string, run: RunRecord, requestedUrl?: string): Promise<GithubReviewThreads> {
-  if (process.env.CEZ_DRY_RUN === '1') return unavailable('Earlier threads are unavailable in dry-run mode.');
+  if (githubReadsMocked()) return unavailable('Earlier threads are unavailable in dry-run mode.');
   const resolved = await reviewThreadTarget(repoRoot, run, requestedUrl);
   if (!resolved.available) return resolved;
   const { target, headSha } = resolved;

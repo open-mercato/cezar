@@ -26,7 +26,7 @@ export type QuestionAbout = z.infer<typeof questionAboutSchema>;
 /** A card's stable name: asking again with it replaces the older card, `CEZ:ASK-CLOSE <id>` withdraws it. */
 export const questionCardIdSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 
-export const questionCloseReasonSchema = z.enum(['answered', 'dismissed', 'replaced', 'retracted', 'expired', 'ended']);
+export const questionCloseReasonSchema = z.enum(['answered', 'dismissed', 'replaced', 'retracted', 'expired', 'ended', 'pr-ended']);
 export type QuestionCloseReason = z.infer<typeof questionCloseReasonSchema>;
 
 export const questionClosedSchema = z.object({

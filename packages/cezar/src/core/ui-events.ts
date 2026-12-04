@@ -21,6 +21,7 @@
  * This module is pure vocabulary: no runtime imports, no runner coupling.
  * Mirrored into `packages/api-client/src/protocol/`.
  */
+import type { QuestionClosed } from '@open-mercato/cezar-contract';
 
 /** The backend that produced a session — mirrors `RunnerId` in
  *  `agent-runner.ts` (kept structurally identical; a type-level test
@@ -366,7 +367,7 @@ export interface UiAskQuestion {
 export interface UiAskClosedEvent {
   type: 'ask.closed';
   requestId: string;
-  reason: 'answered' | 'dismissed' | 'replaced' | 'retracted' | 'expired' | 'ended';
+  reason: QuestionClosed['reason'];
   detail?: string;
   replacedBy?: string;
   answer?: string;

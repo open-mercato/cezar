@@ -124,7 +124,8 @@ import {
   getRepoSync,
   runRepoSyncAction,
 } from './client'
-import { queryScope, REFERENCE_STATUS_MAX, runnerDiscoversModels, type ModelDiscoveryRunner } from '@open-mercato/cezar-api-client'
+import { isReviewPreview, queryScope, REFERENCE_STATUS_MAX, runnerDiscoversModels, type ModelDiscoveryRunner } from '@open-mercato/cezar-api-client'
+import { REVIEW_PROPOSAL_REFRESH_MS } from './review-proposal-refresh'
 import { useProjectScope } from './project-scope-context'
 import { isReferenceStatus } from '@/lib/reference-status'
 import { githubRepoBase } from '@/lib/tasks-table'
@@ -1472,6 +1473,8 @@ export function useRun(id: string | undefined) {
   return useQuery({
     ...runQueryOptions(id ?? ''),
     enabled: Boolean(id),
+    refetchInterval: (query) => query.state.data?.asks?.some((ask) =>
+      !ask.closed && isReviewPreview(ask.preview)) ? REVIEW_PROPOSAL_REFRESH_MS : false,
   })
 }
 

@@ -27,6 +27,7 @@ export function closedHeadline(closed: Pick<QuestionClosed, 'reason' | 'answered
     case 'retracted': return `Closed: withdrawn by the ${asker}`
     case 'expired': return 'Closed: expired'
     case 'ended': return 'Closed: task ended'
+    case 'pr-ended': return 'Closed: pull request ended'
   }
 }
 

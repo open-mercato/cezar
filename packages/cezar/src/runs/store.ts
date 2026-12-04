@@ -2131,7 +2131,7 @@ export class RunStore extends EventEmitter {
     const done: TaskAskRecord[] = [];
     run.asks = run.asks.map((ask) => {
       if (!isOpenAsk(ask) || !select(ask)) return ask;
-      const next = { ...withoutPreview(ask), closed: bounded, stale: undefined };
+      const next = { ...(bounded.reason === 'pr-ended' ? ask : withoutPreview(ask)), closed: bounded, stale: undefined };
       done.push(next);
       return next;
     });
