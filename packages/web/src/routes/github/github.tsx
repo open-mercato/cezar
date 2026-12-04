@@ -45,14 +45,6 @@ import { GithubIcon } from '@/components/icons'
 import { Segmented } from '@/components/segmented'
 import { TabLink } from '@/components/tab-link'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -1166,8 +1158,6 @@ function GithubMergeBox({ number }: { number: number }) {
   })
   const state = mergeState.data?.available ? mergeState.data.mergeState : null
   const [method, setMethod] = useState<GithubMergeMethod | null>(null)
-  const [confirming, setConfirming] = useState(false)
-  const [overrideRules, setOverrideRules] = useState(false)
   const refreshMergeState = useMutation({
     mutationFn: () => getGithubPrMergeState(number, { refresh: true }),
     onSuccess: (data) => queryClient.setQueryData(queryKeys.githubMergeState(number), data),
@@ -1182,11 +1172,10 @@ function GithubMergeBox({ number }: { number: number }) {
       return mergeGithubPr(number, {
         method: selectedMethod,
         expectedHeadSha: state.headSha,
-        ...(overrideRules && state.canOverride ? { overrideRules: true } : {}),
+        url: state.url,
       })
     },
     onSuccess: () => {
-      setConfirming(false)
       toast(`Pull request #${number} merged`)
       void queryClient.invalidateQueries({ queryKey: queryKeys.githubMergeState(number) })
       // A merged PR drops out of the first page on the next paged fetch.
@@ -1228,7 +1217,7 @@ function GithubMergeBox({ number }: { number: number }) {
     state.mergeable === 'mergeable' ? 'passing'
       : state.mergeable === 'conflicting' ? 'failing'
         : 'unknown'
-  const mergeEnabled = Boolean(selectedMethod && (state.canMerge || (state.canOverride && overrideRules)))
+  const mergeEnabled = Boolean(selectedMethod && state.canMerge)
 
   return (
     <section data-slot="gh-merge-box" aria-live="polite" className="mt-6 rounded-lg border border-border bg-card p-4">
@@ -1293,20 +1282,6 @@ function GithubMergeBox({ number }: { number: number }) {
               .filter((blocker) => !(blocker.code === 'checks-unknown' && state.checksTier === 'none'))
               .map((blocker) => <li key={blocker.code} className="text-soft-foreground">{blocker.message}</li>)}
           </ul>
-          {state.canOverride ? (
-            <label className="mt-4 flex cursor-pointer items-start gap-2 rounded-md border border-warning/40 bg-warning/5 p-3 text-xs">
-              <input
-                type="checkbox"
-                checked={overrideRules}
-                onChange={(event) => setOverrideRules(event.target.checked)}
-                className="mt-0.5 size-4 accent-primary"
-              />
-              <span>
-                <span className="block font-medium">Merge without waiting for requirements</span>
-                <span className="mt-0.5 block text-soft-foreground">GitHub will allow this only if your permissions can bypass the repository rules.</span>
-              </span>
-            </label>
-          ) : null}
           {state.state === 'open' && state.methods.length > 0 ? (
             <div className="mt-4 flex flex-col gap-2 sm:flex-row">
               {/* The cockpit select (native `<select>` is retired); same h-9 as the button beside it. */}
@@ -1320,31 +1295,14 @@ function GithubMergeBox({ number }: { number: number }) {
                   ))}
                 </SelectContent>
               </Select>
-              <Button disabled={!mergeEnabled} onClick={() => setConfirming(true)}>
-                {selectedMethod ? mergeLabels[selectedMethod] : 'Merge'}
+              <Button disabled={!mergeEnabled || merge.isPending} onClick={() => merge.mutate()}>
+                {merge.isPending ? 'Merging…' : selectedMethod ? mergeLabels[selectedMethod] : 'Merge'}
               </Button>
             </div>
           ) : null}
         </div>
       </div>
-      <Dialog open={confirming} onOpenChange={setConfirming}>
-        <DialogContent data-slot="gh-merge-confirm" showCloseButton={false}>
-          <DialogHeader>
-            <DialogTitle>{selectedMethod ? mergeLabels[selectedMethod] : 'Merge'} pull request #{number}?</DialogTitle>
-            <DialogDescription>
-              This will merge “{state.title}” into {state.baseRef}. GitHub will re-check the exact reviewed head before changing the repository.
-              {overrideRules && state.canOverride ? ' You are asking GitHub to bypass unmet repository requirements; GitHub may refuse if your permissions do not allow it.' : ''}
-            </DialogDescription>
-          </DialogHeader>
-          {merge.error ? <p className="text-sm text-danger">{merge.error.message}</p> : null}
-          <DialogFooter>
-            <Button variant="outline" disabled={merge.isPending} onClick={() => setConfirming(false)}>Cancel</Button>
-            <Button disabled={merge.isPending} onClick={() => merge.mutate()}>
-              {merge.isPending ? 'Merging…' : selectedMethod ? mergeLabels[selectedMethod] : 'Merge'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {merge.error ? <p role="status" className="mt-2 text-sm text-muted-foreground">{merge.error.message}</p> : null}
     </section>
   )
 }

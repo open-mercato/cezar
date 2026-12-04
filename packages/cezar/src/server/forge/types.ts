@@ -203,7 +203,7 @@ export type ForgePrMergeStateResult =
 export interface ForgeMergeInput {
   method: ForgeMergeMethod;
   expectedHeadSha: string;
-  overrideRules?: boolean;
+  url?: string | undefined;
 }
 
 export type ForgeMergeResult =
@@ -297,7 +297,7 @@ export interface ForgeDriver {
   /** The branch's open/merged PR, or null when none (or the forge is down). */
   prStatus(branch: string): Promise<ForgePrStatus | null>;
   prMergeState?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrMergeStateResult>;
-  mergePR?(number: number, input: ForgeMergeInput): Promise<ForgeMergeResult>;
+  mergePR?(number: number, input: ForgeMergeInput, stillApproved?: () => boolean): Promise<ForgeMergeResult>;
   /** Bounded, read-only file changes for a pull request. */
   prDiff?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrDiffResult>;
   /** Web URL for a ref on the forge, or null when the remote isn't parseable. */

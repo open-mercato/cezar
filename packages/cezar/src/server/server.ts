@@ -50,6 +50,7 @@ import {
   REVIEW_CHAT_REQUIRED,
   reviewChoiceNeedsChat,
   reviewPublishChoice,
+  parseReviewThreadSelection,
   reviewRunPrPin,
   reviewCardMatchesGoal,
   githubReviewPrRef,
@@ -88,7 +89,7 @@ import { ManagerStore } from '../managers/store.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { cachedGoalPrContext } from '../managers/goal-prs.ts';
 import { goalRunRefs, resolveGoalTasks } from '../managers/routines.ts';
-import { createReviewApproval, proveDesktopReviewListener, reviewApprovalError, REVIEW_COCKPIT_ERROR } from './review-approval.ts';
+import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewApprovalError, REVIEW_COCKPIT_ERROR } from './review-approval.ts';
 import { createReviewPublishReceipts, type ApprovedReview, type ReviewReceiptScope } from '../managers/review-publish-receipts.ts';
 import {
   createReviewPublishTask, hasReviewPublishRemote, matchingReviewers, matchesReviewPublishState,
@@ -183,6 +184,7 @@ import {
   workspaceBrandingLogoResponseSchema,
   githubAssetInputSchema,
   githubListQuerySchema,
+  githubMergeInputSchema,
   githubReviewThreadsQuerySchema,
 } from '@open-mercato/cezar-contract';
 // A contract VALUE, like `workspaceUiStateSchema` in workspace/migrations.ts — the request
@@ -491,7 +493,7 @@ import { assessedWithoutChanges, reviewGateEnabled } from '../runs/review-gate.t
 import { readUiState, uiStatePath } from '../ui-state.ts';
 import { agentHomePaths, cezarHomeDir, expandTilde, isAbsolutePath, workspaceConfigPath } from '../paths.ts';
 import { renameWithRetry } from '../fs-rename.ts';
-import { narrowForRelay, inRelayScope, outsideRelayScope, relayDeviceId } from '../relay/scope.ts';
+import { narrowForRelay, inRelayScope, outsideRelayScope, relayApprovalCurrent, relayDeviceId } from '../relay/scope.ts';
 import { PairingStartError, RelayAccountActionError, RelayAddressError, RelayService, pushBlocked } from '../relay/service.ts';
 import { agentAccountsEnabled, isLocalOrigin, isLoopbackHostHeader, normalizeHostname, resolveCapabilities } from './capabilities.ts';
 import { pickerScript } from './preview/picker-script.ts';
@@ -574,9 +576,9 @@ export interface ServerDeps {
   /** Private token from the `0600` runtime lease; authorizes same-user CLI project delivery. */
   runtimeHandoffToken?: string;
   desktopReviewSecret?: string;
-  reviewIngressSecret?: string | undefined;
   /** Private launch proof shared only with the loopback Vite server. */
   devReviewSecret?: string | undefined;
+  devMergeEnabled?: boolean | undefined;
   /** Mutable holder for the async npm-registry update check (#368) —
    *  `latest` appears once the registry answers with a newer version. */
   update?: { latest?: string };
@@ -1996,8 +1998,9 @@ export function createAppParts(deps: ServerDeps) {
   // what check 1 stops.
   const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
   const isHostedMode = () => !capabilities().localHandoff;
+  const isLocallyDeployed = () => outsideRelayScope(() => !isHostedMode());
   const isLocalReviewTrial = () => trialMode() && process.env.CEZ_DRY_RUN === '1'
-    && resolveCapabilities(process.env, bindHost).localHandoff;
+    && isLocallyDeployed();
   const isManagerRequest = (c: Context) =>
     c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || c.req.header(MANAGER_AGENT_HEADER) !== undefined;
   const reviewApproval = createReviewApproval(isManagerRequest, (c, url) => {
@@ -2007,10 +2010,9 @@ export function createAppParts(deps: ServerDeps) {
         && isLoopbackHostHeader(hostnameOfOrigin(url) ?? '') && isLoopbackHostHeader(hostnameOfHost(host)));
   }, {
     desktopSecret: deps.desktopReviewSecret,
-    ingressSecret: deps.reviewIngressSecret,
     previewSecret: deps.devReviewSecret,
     previewOnly: isLocalReviewTrial,
-    hosted: isHostedMode,
+    hosted: () => !isLocallyDeployed(),
   });
 
   app.use('/api/*', async (c, next) => {
@@ -8115,8 +8117,13 @@ export function createAppParts(deps: ServerDeps) {
     return numbers;
   };
   // The dry-run catalog answers without a remote, so its merge panel must too.
-  const mergeForge = async (root: string) => resolveForge(await getRepoInfo(root))
-    ?? (process.env.CEZ_DRY_RUN === '1' ? createGithubDriver(root, { host: 'github.com', owner: 'mock', repo: 'repo' }) : null);
+  const trialMerge = () => isLocalReviewTrial() && deps.devMergeEnabled === true && /^[a-f0-9]{64}$/.test(deps.devReviewSecret ?? '');
+  const mergeForge = async (root: string) => {
+    const liveInTrial = trialMerge();
+    return resolveForge(await getRepoInfo(root), liveInTrial)
+      ?? (process.env.CEZ_DRY_RUN === '1' && !liveInTrial ? createGithubDriver(root, { host: 'github.com', owner: 'mock', repo: 'repo' }) : null);
+  };
+  const canWriteForge = (c: Context) => reviewApproval.canWrite(c);
   const prChangesParams = z.object({ number: z.coerce.number().int().positive().safe() });
   const prChangesQuery = z.object({ refresh: queryValue.refine((v) => v === undefined || v === '1') });
   // Serialize validation and persistence per project: a slow Connect cannot resurrect a
@@ -8577,14 +8584,17 @@ export function createAppParts(deps: ServerDeps) {
     .post(
       '/github/prs/:number/merge',
       paramZodValidator(mergeNumberParams, { message: 'invalid pull request number' }),
-      jsonZodValidator(() => mergeBodySchema, { message: 'invalid merge request' }),
+      jsonZodValidator(githubMergeInputSchema, { message: 'invalid merge request' }),
       async (c) => {
+        if (!await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+        if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
         const { root: repoRoot } = c.get('project');
         const parsedNumber = { data: c.req.valid('param') };
         const body = { data: c.req.valid('json') };
         const forge = await mergeForge(repoRoot);
         if (!forge?.mergePR) return c.json({ error: 'GitHub merge is unavailable' }, 409);
-        const result = await forge.mergePR(parsedNumber.data.number, body.data);
+        const registry = reviewRegistryStamp();
+        const result = await forge.mergePR(parsedNumber.data.number, body.data, () => relayApprovalCurrent() && reviewRegistryStamp() === registry);
         if (result.merged) {
           // We just changed this pull request, so what the ref-status cache holds about it is now
           // known-stale — and its TTL would keep every chip showing the PRE-merge status for up to
@@ -8633,11 +8643,6 @@ export function createAppParts(deps: ServerDeps) {
     kind: z.enum(['issue', 'pr']),
     number: z.coerce.number().int().positive(),
   });
-  const mergeBodySchema = z.object({
-    method: z.enum(['merge', 'squash', 'rebase']),
-    expectedHeadSha: z.string().regex(/^[0-9a-f]{40}$/),
-    overrideRules: z.boolean().optional().default(false),
-  }).strict();
 
   // Task branches are never a base: hide the named ones (no `cez/` prefix) by record. An in-place
   // run's branch is the user's own checkout, so it stays listed.
@@ -9911,6 +9916,18 @@ export function createAppParts(deps: ServerDeps) {
   }
   deps.onDispose?.(contexts.onContextBuilt((ctx) => watchGoalRuns(ctx.id, ctx.store)));
   const managerEngine = new ManagerEngine({
+    merge: async (projectId, number, input, stillApproved) => {
+      const registry = reviewRegistryStamp();
+      const project = (await workspaceProjectSources()).find((entry) => entry.id === projectId && entry.available);
+      if (!project || (capabilities().singleProject && projectId !== await resolveBootProject())) {
+        return { merged: false, status: 404, error: 'The pull request’s project is unavailable.' };
+      }
+      const forge = await mergeForge(project.root);
+      if (!forge?.mergePR) return { merged: false, status: 409, error: 'GitHub merge is unavailable.' };
+      const result = await forge.mergePR(number, input, () => stillApproved() && relayApprovalCurrent() && registry === reviewRegistryStamp() && existsSync(project.root));
+      if (result.merged) forgetRefStatus(project.root, number);
+      return result;
+    },
     store: managerStore,
     goalsStore,
     isNewView: () => newViewActive,
@@ -10382,8 +10399,19 @@ export function createAppParts(deps: ServerDeps) {
     // The one route that performs a proposal. The agent's tools below can only create them.
     .post('/workspace/managers/:id/actions/:actionId/decision', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerActionDecisionInputSchema), async (c) => {
       const { id, actionId } = c.req.valid('param');
-      const { decision, onlyIfStale, choice, proposalChoice } = c.req.valid('json');
-      const outcome = await managerEngine.decide(id, actionId, decision, { sid: deviceSid(c.req.header('x-cezar-sid')) }, onlyIfStale === true, choice, proposalChoice);
+      const { decision, onlyIfStale, choice, proposalChoice, mergeMethod, mergeHeadSha, mergePrUrl } = c.req.valid('json');
+      const message = managerStore.message(id, actionId);
+      if (message?.kind === 'action' && message.action.type === 'merge-pr' && decision === 'approve') {
+        if (!await canWriteForge(c)) return c.json({ error: 'Your computer is unavailable to merge this pull request.' }, 403);
+        if (isLocalReviewTrial() && !trialMerge()) return c.json({ error: 'Merging is unavailable in this preview.' }, 409);
+        if (!mergeMethod) return c.json({ error: 'Choose a merge method.' }, 400);
+        if ((mergeHeadSha !== undefined && message.action.headSha !== mergeHeadSha)
+          || (mergePrUrl !== undefined && message.action.prUrl !== mergePrUrl)
+          || (c.req.header(FORGE_QUEUED_AT_HEADER) !== undefined && (!mergeHeadSha || !mergePrUrl))) {
+          return c.json({ error: 'The merge proposal changed. Open the latest card.' }, 409);
+        }
+      }
+      const outcome = await managerEngine.decide(id, actionId, decision, { sid: deviceSid(c.req.header('x-cezar-sid')) }, onlyIfStale === true, choice, proposalChoice, mergeMethod);
       return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
     })
     // The agent's tools (`cez manager`): scope and the watch refusal live in the engine.
@@ -10596,10 +10624,11 @@ export function createAppParts(deps: ServerDeps) {
       const reviewer = reviewers.find(({ project }) => project.id === owner.id)?.run;
       return { prUrl: target.url, headSha, projectId: owner.id, ...(reviewer ? { reviewer: `${owner.id}/${reviewer.id}` } : {}) };
     },
-    publish: async (scope, approval, exactApproval) => {
+    publish: async (scope, approval, receiptStillMatches) => {
+      const exactApproval = () => receiptStillMatches() && relayApprovalCurrent();
       const { receipt } = approval;
       const report = receipt.report ?? receipt.reviewer;
-      if (report) {
+      if (report && (!receipt.projectId || receipt.taskQuestionKey || parseReviewThreadSelection(approval.answer))) {
         const task = await reviewTask(scope.managerId, report);
         if (!task || (receipt.projectId && task.projectId !== receipt.projectId) || !reviewScopeAccess(scope, task.projectId)) {
           return { error: 'The review’s project is unavailable or read-only.', retryable: true };

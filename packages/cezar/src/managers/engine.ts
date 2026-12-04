@@ -1,3 +1,5 @@
+import type { GithubMergeInput, GithubMergeMethod } from '@open-mercato/cezar-contract';
+import type { ForgeMergeResult } from '../server/forge/types.ts';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
@@ -219,8 +221,9 @@ export interface ManagerEngineDeps {
   accountLimit?: (runner: RunnerId, agentProfile: string | undefined, repoRoot?: string) => Promise<ManagerAccountLimit>;
   /** Running tasks per `runner:account` across the workspace (spec 2026-11-25-manager-task-routing). Absent: none. */
   accountLoad?: () => ReadonlyMap<string, number>;
-  /** The cockpit's own routes, in process: POST /runs, merge, enable have exactly one implementation. */
+  /** The cockpit's own routes, in process. */
   request: LoopbackRequest;
+  merge?: (projectId: string, number: number, input: GithubMergeInput, stillApproved: () => boolean) => Promise<ForgeMergeResult>;
   costVisible: () => boolean;
   /** Settings → Resources' auto-resume switch; off keeps a usage limit a plain failure. Absent = on. */
   autoResume?: () => boolean;
@@ -4951,11 +4954,13 @@ export class ManagerEngine {
     if (action.type === 'merge-pr') {
       const response = await this.forward(`${prefix}/github/prs/${action.number}/merge-state`);
       if (!response.ok) return ManagerEngine.refusalOf(response);
-      const body = (await response.json()) as { available: boolean; reason?: string; mergeState?: { title: string; state: string; headSha: string } };
+      const body = (await response.json()) as { available: boolean; reason?: string; mergeState?: { title: string; state: string; headSha: string; url?: string } };
       if (!body.available || !body.mergeState) return { error: body.reason ?? 'GitHub merge is unavailable', status: 409 };
       if (body.mergeState.state !== 'open') return { error: `#${action.number} is already ${body.mergeState.state}`, status: 409 };
       // The forge's title, never the agent's: the card is what the user decides on.
-      return { ...action, title: body.mergeState.title.slice(0, 1000), headSha: body.mergeState.headSha };
+      const { prUrl: _untrustedUrl, ...proposed } = action;
+      return { ...proposed, title: body.mergeState.title.slice(0, 1000), headSha: body.mergeState.headSha,
+        ...(body.mergeState.url ? { prUrl: body.mergeState.url } : {}) };
     }
     const response = await this.forward(`${prefix}/automations/${encodeURIComponent(action.automationId)}`);
     if (!response.ok) return ManagerEngine.refusalOf(response);
@@ -5421,6 +5426,7 @@ export class ManagerEngine {
     onlyIfStale = false,
     choice?: ManagerSplitChoice,
     proposalChoice?: ManagerGoalProposalChoice,
+    mergeMethod?: GithubMergeMethod,
   ): Promise<{ ok: true } | ManagerRefusal> {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
@@ -5471,7 +5477,7 @@ export class ManagerEngine {
           : message.action.type === 'split' ? this.performSplit(id, message.action, choice)
             : message.action.type === 'goal-proposal' ? await this.performGoalProposal(id, message.action, proposalChoice)
               : message.action.type === 'handoff' ? await this.performHandoff(id, message.action)
-              : await this.perform(id, message.action);
+              : await this.perform(id, message.action, mergeMethod);
     } catch (cause) {
       // `running` has no other exit but a restart.
       outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
@@ -5575,7 +5581,7 @@ export class ManagerEngine {
     }
   }
 
-  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' }>): Promise<{ ok: boolean; result: string; dismissed?: boolean }> {
+  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' }>, mergeMethod?: GithubMergeMethod): Promise<{ ok: boolean; result: string; dismissed?: boolean }> {
     if (action.type === 'connector-call') return this.callConnector(id, action);
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
@@ -5597,12 +5603,24 @@ export class ManagerEngine {
     if (!body.available || !body.mergeState) return { ok: false, result: body.reason ?? 'GitHub merge is unavailable' };
     const prState = body.mergeState.state;
     if (prState === 'merged' || prState === 'closed') return { ok: false, dismissed: true, result: `#${action.number} was already ${prState}` };
-    const method = action.method ?? body.mergeState.defaultMethod ?? body.mergeState.methods[0];
+    const method = mergeMethod ?? action.method ?? body.mergeState.defaultMethod ?? body.mergeState.methods[0];
     if (!method) return { ok: false, result: 'This repository allows no merge method.' };
     // The head the user was shown: a push after the proposal refuses instead of merging unseen code.
+    const input = {
+      method, expectedHeadSha: action.headSha ?? body.mergeState.headSha,
+      ...(action.prUrl ? { url: action.prUrl } : {}),
+    };
+    if (this.deps.merge) {
+      const merged = await this.deps.merge(action.projectId, action.number, input, () => {
+        const owner = this.deps.store.get(id);
+        return !!owner && (owner.projects === 'all' || owner.projects.includes(action.projectId)) && !accessRefusal(owner, action);
+      });
+      return { ok: merged.merged, result: merged.merged ? `Merged #${action.number}` : merged.error };
+    }
+    // Standalone engine consumers can supply the cockpit's project route as their executor.
     const merged = await this.forward(`${prefix}/github/prs/${action.number}/merge`, {
       method: 'POST',
-      body: { method, expectedHeadSha: action.headSha ?? body.mergeState.headSha },
+      body: input,
     });
     if (merged.ok) return { ok: true, result: `Merged #${action.number}` };
     return { ok: false, result: (await ManagerEngine.refusalOf(merged)).error };

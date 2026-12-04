@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MANAGER_TURN_TOKEN_HEADER, goalReviewReceiptInputSchema, type GoalReviewReceiptInput } from '@open-mercato/cezar-contract';
 import type { ApprovedReview } from '../managers/review-publish-receipts.ts';
 import { runInRelayScope } from '../relay/scope.ts';
-import { createReviewApproval, proveDesktopReviewListener, reviewApprovalError } from './review-approval.ts';
+import { createReviewApproval, FORGE_QUEUED_AT_HEADER, proveDesktopReviewListener, reviewApprovalError } from './review-approval.ts';
 
 const approved: ApprovedReview = {
   receipt: {
@@ -22,7 +22,7 @@ const hostedOrigin = 'https://cockpit.fixture.invalid';
 const desktopSecret = 'a'.repeat(64);
 const ingressSecret = 'b'.repeat(64);
 const previewSecret = 'e'.repeat(64);
-const unverified = 'Publishing is unavailable in this session. Your selection is still on this card.';
+const unverified = 'Your computer is unavailable to publish this review. Your selection is still on this card.';
 const browserHeaders = (origin: string) => ({ origin, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' });
 const managerHeaders = [MANAGER_TURN_TOKEN_HEADER, 'x-cezar-manager-agent'];
 const submit = { operation: 'submit', answer: approved.answer } as const;
@@ -33,7 +33,7 @@ const receiptControls = [
 ] satisfies GoalReviewReceiptInput[];
 const paired = (fn: () => Response | Promise<Response>) => runInRelayScope({ deviceId: 'fixture-phone' }, fn);
 
-function fixture(origin = localOrigin, sessions: NonNullable<Parameters<typeof createReviewApproval>[2]> = { desktopSecret, ingressSecret }) {
+function fixture(origin = localOrigin, sessions: NonNullable<Parameters<typeof createReviewApproval>[2]> = { desktopSecret }) {
   const app = new Hono();
   const post = vi.fn();
   const mutate = vi.fn();
@@ -106,7 +106,7 @@ describe('review approval principal', () => {
     expect(post).toHaveBeenCalledExactlyOnceWith(approved);
   });
 
-  it('requires an authenticated ingress assertion as well as a same-origin request', async () => {
+  it('keeps even authenticated hosted ingress from writing without a desktop binding', async () => {
     const { post, confirm } = fixture(hostedOrigin);
     const proof = { ...browserHeaders(hostedOrigin), 'x-cezar-ingress-review': ingressSecret };
     expect((await confirm({ ...browserHeaders(hostedOrigin), 'x-forwarded-user': 'user' })).status).toBe(403);
@@ -114,8 +114,8 @@ describe('review approval principal', () => {
     expect((await confirm({ ...proof, origin: localOrigin })).status).toBe(403);
     expect((await confirm({ ...proof, 'sec-fetch-site': 'same-site' })).status).toBe(403);
     expect((await confirm({ ...proof, [MANAGER_TURN_TOKEN_HEADER]: 'fixture-agent' })).status).toBe(403);
-    expect((await confirm(proof)).status).toBe(200);
-    expect(post).toHaveBeenCalledExactlyOnceWith(approved);
+    expect((await confirm(proof)).status).toBe(403);
+    expect(post).not.toHaveBeenCalled();
   });
 
   it('keeps recovery available when a hosted cockpit has no ingress key configured', async () => {
@@ -147,7 +147,7 @@ describe('review approval principal', () => {
   });
 
   it('keeps hosted and native requirements on a loopback connection', async () => {
-    const hosted = fixture(localOrigin, { hosted: () => true, ingressSecret, previewSecret });
+    const hosted = fixture(localOrigin, { hosted: () => true, previewSecret });
     const desktop = fixture(localOrigin);
     expect((await hosted.confirm(localHeaders, submit, localSocket)).status).toBe(403);
     expect((await hosted.confirm({ ...localHeaders, 'x-cezar-dev-review': previewSecret }, submit, localSocket)).status).toBe(403);
@@ -159,6 +159,16 @@ describe('review approval principal', () => {
   it('lets the authenticated paired relay approve without browser metadata', async () => {
     const { post, confirm } = fixture();
     expect((await paired(() => confirm())).status).toBe(200);
+    expect(post).toHaveBeenCalledExactlyOnceWith(approved);
+  });
+
+  it('only accepts a recent queued approval over its authenticated, unrevoked connection', async () => {
+    const { post, confirm } = fixture();
+    const queued = { [FORGE_QUEUED_AT_HEADER]: String(Date.now()) };
+    expect((await confirm({ ...browserHeaders(localOrigin), ...queued })).status).toBe(403);
+    expect((await paired(() => confirm({ [FORGE_QUEUED_AT_HEADER]: String(Date.now() - 3_600_000) }))).status).toBe(403);
+    expect((await runInRelayScope({ deviceId: 'fixture-phone', stillAuthorized: () => false }, () => confirm(queued))).status).toBe(403);
+    expect((await paired(() => confirm(queued))).status).toBe(200);
     expect(post).toHaveBeenCalledExactlyOnceWith(approved);
   });
 

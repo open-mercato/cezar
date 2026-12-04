@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Hono } from 'hono';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { runInRelayScope } from '../relay/scope.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
@@ -50,11 +51,11 @@ describe('the GitHub merge API', () => {
     };
     expect(state.mergeState).toMatchObject({ canMerge: true, canOverride: false, methods: ['squash', 'merge', 'rebase'] });
 
-    const mergeResponse = await apiRequest(app, '/api/v1/github/prs/128/merge', {
+    const mergeResponse = await runInRelayScope({ deviceId: 'fixture' }, () => apiRequest(app, '/api/v1/github/prs/128/merge', {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:4321' },
       body: JSON.stringify({ method: 'squash', expectedHeadSha: state.mergeState.headSha }),
-    });
+    }));
     expect(mergeResponse.status).toBe(200);
     expect(await mergeResponse.json()).toMatchObject({ merged: true, number: 128, method: 'squash' });
   });
@@ -68,11 +69,11 @@ describe('the GitHub merge API', () => {
     });
     expect(invalid.status).toBe(400);
 
-    const stale = await apiRequest(app, '/api/v1/github/prs/128/merge', {
+    const stale = await runInRelayScope({ deviceId: 'fixture' }, () => apiRequest(app, '/api/v1/github/prs/128/merge', {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:4321' },
       body: JSON.stringify({ method: 'squash', expectedHeadSha: 'f'.repeat(40) }),
-    });
+    }));
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ code: 'stale-head', current: { number: 128 } });
   });

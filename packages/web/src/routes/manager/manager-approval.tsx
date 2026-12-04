@@ -11,13 +11,14 @@ import { ReferenceStatusProvider, useReferenceStatus } from '@/components/refere
 import { StatusDot, type StatusDotTone } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 import { useManagers } from '@/api/managers'
 import { deriveAttention } from '@/lib/attention'
 import { actionConfirms, actionTitle, managerConfirmOf, type ManagerOrigin } from '@/lib/managers'
 import { runTitle } from '@/lib/task-groups'
 import { cn } from '@/lib/utils'
-import type { ManagerActionRequest, ManagerActionStatus, ManagerMessage, RunRecord } from '@open-mercato/cezar-api-client'
+import type { GithubMergeMethod, ManagerActionDecisionInput, ManagerActionRequest, ManagerActionStatus, ManagerMessage, RunRecord } from '@open-mercato/cezar-api-client'
 
 import { useReferenceRows } from './reference-rows'
 import { DecisionSources } from './decision-sources'
@@ -25,7 +26,28 @@ import { ManagerCard } from './manager-card'
 import { MarkerReference } from './manager-reference'
 import { taskPath } from './manager-session-card'
 
-export type DecideAction = (actionId: string, decision: 'approve' | 'reject' | 'dismiss', opts?: { onlyIfStale?: boolean }) => Promise<unknown>
+export type DecideAction = (actionId: string, decision: 'approve' | 'reject' | 'dismiss', opts?: Omit<ManagerActionDecisionInput, 'decision'>) => Promise<unknown>
+
+export function mergeChoice(action: Extract<ManagerActionRequest, { type: 'merge-pr' }>, mergeMethod: GithubMergeMethod) {
+  return {
+    mergeMethod,
+    ...(action.headSha && /^[0-9a-f]{40}$/i.test(action.headSha) ? { mergeHeadSha: action.headSha } : {}),
+    ...(action.prUrl ? { mergePrUrl: action.prUrl } : {}),
+  }
+}
+
+export function MergeMethodSelect({ method, onChange, disabled }: { method: GithubMergeMethod | undefined; onChange: (method: GithubMergeMethod) => void; disabled: boolean }) {
+  return (
+    <Select value={method} onValueChange={(value) => onChange(value as GithubMergeMethod)} disabled={disabled}>
+      <SelectTrigger aria-label="Merge method"><SelectValue placeholder="Choose merge method" /></SelectTrigger>
+      <SelectContent>
+        <SelectItem value="merge">Create a merge commit</SelectItem>
+        <SelectItem value="squash">Squash and merge</SelectItem>
+        <SelectItem value="rebase">Rebase and merge</SelectItem>
+      </SelectContent>
+    </Select>
+  )
+}
 
 type ActionMessage = Extract<ManagerMessage, { kind: 'action' }>
 
@@ -241,8 +263,8 @@ function MergeFacts({ action }: { action: Extract<ManagerActionRequest, { type: 
     <>
       <Fact label="Project">{project?.name ?? action.projectId}</Fact>
       <Fact label="Pull request">
-        {project?.repoUrl ? (
-          <a href={`${project.repoUrl}/pull/${action.number}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">
+        {action.prUrl || project?.repoUrl ? (
+          <a href={action.prUrl ?? `${project?.repoUrl}/pull/${action.number}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">
             #{action.number}
             <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
           </a>
@@ -392,6 +414,9 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
   const { action } = message
   const status = statusOf(message)
   const detail = actionPreview(action)
+  const isMerge = action.type === 'merge-pr'
+  const [mergeMethod, setMergeMethod] = useState<GithubMergeMethod>()
+  const selectedMethod = mergeMethod ?? (isMerge ? action.method : undefined)
   const own = useManagers().data?.managers.find((entry) => entry.id === managerId)?.confirm
   const setting = managerConfirmOf(own, useWorkspaceUiState().data?.managerConfirm)
   const projectId = 'projectId' in action ? action.projectId : undefined
@@ -426,7 +451,12 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
     setDeciding(true)
     setRefusal(undefined)
     try {
-      await onDecide(message.id, decision)
+      if (isMerge && decision === 'approve') {
+        if (!selectedMethod) return
+        await onDecide(message.id, decision, mergeChoice(action, selectedMethod))
+      } else {
+        await onDecide(message.id, decision)
+      }
       focusCard()
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
@@ -456,13 +486,14 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
       status={<><StatusDot tone={status.tone} pulse={message.status === 'running'} />{status.label}</>}
       actions={message.status === 'pending' ? (
         <>
+          {isMerge ? <MergeMethodSelect method={selectedMethod} onChange={setMergeMethod} disabled={deciding} /> : null}
           <Button
             ref={approveButton}
             className="max-md:h-10 max-md:flex-1"
-            disabled={deciding}
-            onClick={() => (actionConfirms(setting, action.type) ? openSheet() : void decide('approve'))}
+            disabled={deciding || (isMerge && !selectedMethod)}
+            onClick={() => (!isMerge && actionConfirms(setting, action.type) ? openSheet() : void decide('approve'))}
           >
-            Approve
+            {isMerge ? 'Merge' : 'Approve'}
           </Button>
           <Button variant="outline" className="max-md:h-10 max-md:flex-1" disabled={deciding} onClick={() => void decide('reject')}>Reject</Button>
           {/* Neither yes nor no: the proposal is moot, e.g. its PR was merged elsewhere. */}

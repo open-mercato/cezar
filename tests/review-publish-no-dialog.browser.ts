@@ -32,17 +32,25 @@ const fixtureCookie = randomBytes(16).toString('hex');
 const scenarios = [
   { managerId: 'goal-local-preview', goal: true, width: 1440, height: 900, authority: 'preview', empty: true },
   { managerId: 'manager-local-preview', goal: false, width: 390, height: 844, authority: 'preview', empty: true },
+  { managerId: 'goal-local-comment', goal: true, width: 1440, height: 900, authority: 'preview', empty: false, six: true, linked: true },
+  { managerId: 'manager-local-request', goal: false, width: 390, height: 844, authority: 'preview', empty: false, six: true },
+  { managerId: 'goal-local-denied', goal: true, width: 1440, height: 900, authority: 'preview', empty: true, denied: true },
   { managerId: 'goal-desktop', goal: true, width: 1440, height: 900, authority: 'desktop', empty: true, linked: true },
   { managerId: 'manager-desktop', goal: false, width: 1440, height: 900, authority: 'desktop', empty: true },
   { managerId: 'goal-hosted', goal: true, width: 1440, height: 900, authority: 'hosted', empty: false, reviewer: true },
   { managerId: 'manager-hosted-phone', goal: false, width: 390, height: 844, authority: 'hosted', empty: false },
   { managerId: 'goal-relay-phone', goal: true, width: 390, height: 844, authority: 'relay', empty: true },
   { managerId: 'manager-relay-phone', goal: false, width: 390, height: 844, authority: 'relay', empty: true },
-  { managerId: 'goal-wrong-project', goal: true, width: 390, height: 844, authority: 'hosted', empty: true, wrongProject: true },
+  { managerId: 'goal-wrong-project', goal: true, width: 390, height: 844, authority: 'relay', empty: true, wrongProject: true },
   { managerId: 'goal-unverified', goal: true, width: 1440, height: 900, authority: 'none', empty: true },
   { managerId: 'manager-unverified-phone', goal: false, width: 390, height: 844, authority: 'none', empty: true },
   { managerId: 'goal-trial-default', goal: true, width: 1440, height: 900, authority: 'trial-default', empty: true },
+  { managerId: 'goal-relay-queued', goal: true, width: 390, height: 844, authority: 'relay-queued', empty: true },
 ].map((sample, index) => ({ ...sample, pr: index + 41 }));
+
+const sixComments = Array.from({ length: 6 }, (_, index) => ({
+  id: `note-${index + 1}`, file: 'sample.ts', line: index + 10, side: 'RIGHT' as const, body: `Synthetic note ${index + 1}.`,
+}));
 
 const draft = (sample: typeof scenarios[number]): Extract<ManagerMessage, { kind: 'assistant' }> => ({
   id: 'publish', seq: 1, at: '2026-12-03T10:00:00Z', kind: 'assistant', streaming: false,
@@ -54,7 +62,7 @@ const draft = (sample: typeof scenarios[number]): Extract<ManagerMessage, { kind
       kind: 'review', prUrl: prUrl(sample.pr), reviewHeadSha: headSha, body: 'Exact synthetic summary.',
       ...(sample.linked ? { report: `${projectId}/review-${sample.pr}` } : {}),
       recommendation: { state: 'request-changes', reason: 'Two synthetic findings.' },
-      items: [
+      items: sample.six ? sixComments : [
         { id: 'keep', file: 'sample.ts', line: 9, side: 'LEFT', body: 'Exact synthetic finding.' },
         { id: 'skip', file: 'sample.ts', line: 15, side: 'RIGHT', body: 'Unselected synthetic finding.' },
       ],
@@ -68,6 +76,7 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router'
 import { useGoalMessages } from '@/api/goals'
 import { managerChat, useManagerMessages } from '@/api/managers'
+import { resumeQueuedForgeActions } from '@/api/queued-forge-actions'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { GoalScopeContext } from '@/routes/new-view/goal/goal-panel'
 import { GoalReplyLine } from '@/routes/new-view/goal/goal-reply-line'
@@ -92,7 +101,9 @@ function Fixture() {
 }
 
 window.__cezBootDone?.()
-createRoot(document.getElementById('root')).render(<QueryClientProvider client={new QueryClient()}>
+const client = new QueryClient()
+resumeQueuedForgeActions(() => { void client.invalidateQueries() })
+createRoot(document.getElementById('root')).render(<QueryClientProvider client={client}>
   <BrowserRouter><Fixture /></BrowserRouter>
 </QueryClientProvider>)
 `;
@@ -173,6 +184,8 @@ request().catch(() => { process.exitCode = 1 })
 
   type Payload = { commit_id: string; event: string; body?: string; comments?: Array<{ path: string; line: number; side: string; body: string }> };
   const writes = new Map<number, Payload[]>();
+  const submissions = new Map<number, Array<{ event: string }>>();
+  const denied = new Set(scenarios.filter((sample) => sample.denied).map(({ pr }) => pr));
   const readbacks = new Set<number>();
   const commentReadbacks = new Set<number>();
   const forge = new Hono();
@@ -182,6 +195,13 @@ request().catch(() => { process.exitCode = 1 })
     const pr = Number(c.req.param('pr'));
     const payload = await c.req.json<Payload>();
     writes.set(pr, [...(writes.get(pr) ?? []), payload]);
+    if (denied.has(pr)) return c.json({ message: 'Resource not accessible' }, 403);
+    return c.json({ id: 88 });
+  });
+  forge.post(`${pulls}/reviews/88/events`, async (c) => {
+    const pr = Number(c.req.param('pr'));
+    const payload = await c.req.json<{ event: string }>();
+    submissions.set(pr, [...(submissions.get(pr) ?? []), payload]);
     return c.json({ id: 88 });
   });
   forge.get(`${pulls}/reviews/88`, (c) => {
@@ -189,9 +209,10 @@ request().catch(() => { process.exitCode = 1 })
     readbacks.add(pr);
     const payload = writes.get(pr)?.[0];
     assert.ok(payload);
+    const event = submissions.get(pr)?.[0]?.event ?? payload.event;
     return c.json({
       id: 88, commit_id: payload.commit_id, submitted_at: new Date().toISOString(), html_url: reviewUrl(pr),
-      state: payload.event === 'APPROVE' ? 'APPROVED' : 'CHANGES_REQUESTED', body: payload.body ?? '',
+      state: event === 'APPROVE' ? 'APPROVED' : event === 'COMMENT' ? 'COMMENTED' : 'CHANGES_REQUESTED', body: payload.body ?? '',
     });
   });
   forge.get(`${pulls}/reviews/88/comments`, (c) => {
@@ -200,14 +221,14 @@ request().catch(() => { process.exitCode = 1 })
     return c.json((writes.get(pr)?.[0]?.comments ?? []).map(({ line, ...comment }) => ({ ...comment, original_line: line })));
   });
   process.env.REVIEW_QA_FORGE_ORIGIN = await listen(forge);
-  const appFor = (connection: Pick<Parameters<typeof createApp>[0], 'bindHost' | 'desktopReviewSecret' | 'devReviewSecret' | 'reviewIngressSecret'>) => createApp({
+  const appFor = (connection: Pick<Parameters<typeof createApp>[0], 'bindHost' | 'desktopReviewSecret' | 'devReviewSecret'>) => createApp({
     repoRoot: root, bootProjectId: projectId, store, version: 'test',
     manager: { isActive: () => false, startRun: () => { throw new Error('Review publication reached an agent'); } } as unknown as RunManager,
     ...connection,
     onDispose: (dispose) => disposers.push(dispose),
   });
   const local = appFor({ desktopReviewSecret: desktopSecret });
-  const hosted = appFor({ bindHost: '0.0.0.0', reviewIngressSecret: ingressSecret });
+  const hosted = appFor({ bindHost: '0.0.0.0' });
   const defaultTrial = appFor({});
   const previewApi = await listen(appFor({ devReviewSecret }));
   process.env.CEZ_API_PORT = new URL(previewApi).port;
@@ -221,10 +242,20 @@ request().catch(() => { process.exitCode = 1 })
   await vite.listen();
   const previewOrigin = `http://127.0.0.1:${(vite.httpServer?.address() as AddressInfo).port}`;
   const app = new Hono();
+  let desktopOnline = false;
+  const queueRequests: string[] = [];
   app.all('/api/v1/*', async (c) => {
     const id = /\/managers\/([^/]+)/.exec(c.req.path)?.[1];
     const sample = samples.find(({ managerId }) => id === managerId);
-    if (sample?.authority === 'relay') {
+    if (sample?.authority === 'relay-queued' && c.req.path === sample.receiptPath) {
+      if (!desktopOnline) return c.body(null, 502, { 'x-cezar-forge-not-delivered': '1' });
+      const queuedAt = c.req.header('x-cezar-forge-queued-at');
+      if (queuedAt) {
+        assert.match(queuedAt, /^\d{13}$/);
+        queueRequests.push(await c.req.raw.clone().text());
+      }
+    }
+    if (sample?.authority === 'relay' || sample?.authority === 'relay-queued') {
       return runInRelayScope({ deviceId: 'fixture-relay' }, () => local.fetch(c.req.raw));
     }
     if (sample?.authority === 'trial-default') return defaultTrial.fetch(c.req.raw);
@@ -269,6 +300,7 @@ request().catch(() => { process.exitCode = 1 })
     const context = await browser.newContext({
       viewport: { width: sample.width, height: sample.height },
       isMobile: sample.width === 390, hasTouch: sample.width === 390, serviceWorkers: 'block',
+      ...(sample.authority === 'relay-queued' ? { userAgent: 'CezarMobile/1.0' } : {}),
     });
     let receiptResponse: string | undefined;
     try {
@@ -309,14 +341,19 @@ request().catch(() => { process.exitCode = 1 })
         } }));
       }
       await page.goto(`${origin}${sample.path}`, { waitUntil: 'domcontentloaded' });
-      await page.locator('[data-slot="ask-preview-keep"]').nth(1).uncheck();
+      if (!sample.six) await page.locator('[data-slot="ask-preview-keep"]').nth(1).uncheck();
+      if (sample.six) {
+        await page.getByRole('checkbox', { name: 'Post review summary' }).uncheck();
+        if (sample.goal) await page.getByRole('radio', { name: 'Comment', exact: true }).click();
+      }
       if (sample.empty) {
         await page.locator('[data-slot="ask-preview-keep"]').first().uncheck();
         await page.getByRole('checkbox', { name: 'Post review summary' }).uncheck();
         await page.getByRole('radio', { name: 'Approve', exact: true }).click();
       }
       const button = page.getByRole('button', {
-        name: sample.empty ? 'Approve, no comments' : 'Request changes with summary and 1 comment', exact: true,
+        name: sample.six ? `${sample.goal ? 'Comment' : 'Request changes'} with 6 comments`
+          : sample.empty ? 'Approve, no comments' : 'Request changes with summary and 1 comment', exact: true,
       });
       assert.doesNotMatch(await page.locator('main').first().innerText(), /paired device|no linked task/i);
       if (sample.authority === 'preview') {
@@ -332,16 +369,28 @@ request().catch(() => { process.exitCode = 1 })
         assert.equal(writes.has(sample.pr), false);
       }
       await button.click();
+      if (sample.authority === 'relay-queued') {
+        await page.getByText('Queued, posts when your Mac is online', { exact: true }).waitFor();
+        await button.click();
+        assert.equal(writes.has(sample.pr), false);
+        assert.equal(queueRequests.length, 0);
+        desktopOnline = true;
+        await page.reload({ waitUntil: 'domcontentloaded' });
+      }
 
-      if (sample.authority === 'none' || sample.authority === 'trial-default' || sample.wrongProject) {
+      if (sample.denied) {
+        await page.getByText('GitHub refused access. Check the cockpit’s GitHub permissions.', { exact: true }).waitFor();
+        assert.deepEqual(writes.get(sample.pr), [{ commit_id: headSha, event: 'APPROVE' }]);
+        assert.equal(readbacks.has(sample.pr), false);
+      } else if (['none', 'trial-default', 'hosted'].includes(sample.authority) || sample.wrongProject) {
         const reason = sample.wrongProject ? 'This pull request does not match a writable project in this chat.'
-          : 'Publishing is unavailable in this session. Your selection is still on this card.';
+          : 'Your computer is unavailable to publish this review. Your selection is still on this card.';
         await page.getByText(reason, { exact: true }).first().waitFor();
         assert.equal(await button.isEnabled(), true);
         assert.equal(writes.has(sample.pr), false);
-        assert.equal(await page.getByRole('radio', { name: 'Approve', exact: true }).isChecked(), true);
-        assert.equal(await page.getByRole('checkbox', { name: 'Post review summary' }).isChecked(), false);
-        assert.equal(await page.locator('[data-slot="ask-preview-keep"]:checked').count(), 0);
+        assert.equal(await page.getByRole('radio', { name: sample.empty ? 'Approve' : 'Request changes', exact: true }).isChecked(), true);
+        assert.equal(await page.getByRole('checkbox', { name: 'Post review summary' }).isChecked(), !sample.empty);
+        assert.equal(await page.locator('[data-slot="ask-preview-keep"]:checked').count(), sample.empty ? 0 : 1);
       } else {
         const receipt = page.locator('[data-slot="goal-review-receipt"][data-status="posted"]');
         await receipt.waitFor();
@@ -352,12 +401,21 @@ request().catch(() => { process.exitCode = 1 })
         assert.equal(body.messages[0]?.reviewPublishReceipt?.report, sample.linked ? `${projectId}/review-${sample.pr}` : undefined);
         const saved = body.messages[0]?.reviewPublishReceipt;
         assert.equal(saved && 'reviewer' in saved ? saved.reviewer : undefined, sample.reviewer ? `${projectId}/review-${sample.pr}` : undefined);
-        assert.deepEqual(writes.get(sample.pr), [sample.empty ? { commit_id: headSha, event: 'APPROVE' } : {
+        assert.deepEqual(writes.get(sample.pr), [sample.six ? {
+          commit_id: headSha, comments: sixComments.map(({ file, line, side, body }) => ({ path: file, line, side, body })),
+        } : sample.empty ? { commit_id: headSha, event: 'APPROVE' } : {
           commit_id: headSha, event: 'REQUEST_CHANGES', body: 'Exact synthetic summary.',
           comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: 'Exact synthetic finding.' }],
         }]);
+        assert.deepEqual(submissions.get(sample.pr), sample.six ? [{ event: sample.goal ? 'COMMENT' : 'REQUEST_CHANGES' }] : undefined);
+        assert.doesNotMatch(await receipt.innerText(), /\bsession\b|sign in again|pair(?:ing|ed)?/i);
+        if (sample.six) assert.doesNotMatch(await page.locator('main').first().innerText(), /\bthis session\b|sign in again|paired device|pairing/i);
         assert.ok(readbacks.has(sample.pr));
         assert.ok(commentReadbacks.has(sample.pr));
+        if (sample.authority === 'relay-queued') {
+          assert.equal(queueRequests.length, 1);
+          assert.match(queueRequests[0] ?? '', /Post items: none · skip: keep, skip · state: approve · body: skip/);
+        }
       }
       assert.equal(nativeCalls.length, sample.authority === 'desktop' ? 1 : 0);
       assert.doesNotMatch(await page.locator('main').first().innerText(), /paired device|no linked task/i);

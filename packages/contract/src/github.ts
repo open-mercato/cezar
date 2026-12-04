@@ -326,6 +326,13 @@ export type GithubCommentsData = z.infer<typeof githubCommentsDataSchema>;
 
 export const githubMergeMethodSchema = z.enum(['merge', 'squash', 'rebase']);
 export type GithubMergeMethod = z.infer<typeof githubMergeMethodSchema>;
+export const githubMergeInputSchema = z.strictObject({
+  method: githubMergeMethodSchema,
+  expectedHeadSha: z.string().regex(/^[0-9a-f]{40}$/),
+  url: z.string().max(2048).optional(),
+  overrideRules: z.literal(false).optional(),
+});
+export type GithubMergeInput = z.infer<typeof githubMergeInputSchema>;
 
 /** One check row of the merge panel. */
 export const githubPrCheckSchema = z.object({

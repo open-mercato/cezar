@@ -31,7 +31,7 @@ const base = 'c'.repeat(40);
 const summary = 'Synthetic summary.';
 const draftOne = 'First synthetic finding.';
 const draftTwo = 'Second synthetic finding.';
-const reviewBody = `${summary}\n\nOn sample.ts:20 (outdated)\n\n${draftTwo}`;
+const reviewBody = summary;
 const commentBody = `${summary}\n\nOn sample.ts:9 (outdated)\n\n${draftOne}\n\nOn sample.ts:20 (outdated)\n\n${draftTwo}`;
 const at = new Date(Date.now() - 10_000).toISOString();
 const questions = [{ header: 'Publish', question: 'Post the synthetic review?', options: [{ label: 'Post' }, { label: 'Discard' }] }];
@@ -99,9 +99,6 @@ async function main() {
 
   const publisher = createReviewPublishTask(async (forge, method, path, body) => {
     assert.equal(forge, 'github.com');
-    if (method === 'GET' && path === `repos/${repo}/compare/${base}...${reviewed}`) {
-      return JSON.stringify({ files: [{ filename: 'sample.ts', changes: 2, patch: '@@ -9 +9 @@\n-old\n+new' }] });
-    }
     const match = /\/(?:pulls|issues)\/(?:comments\/)?(\d+)/.exec(path);
     const sample = cases.find(({ number }) => number === Number(match?.[1]));
     assert.ok(sample, path);
@@ -114,7 +111,10 @@ async function main() {
       assert.equal(path, closed ? `repos/${repo}/issues/${number}/comments` : `${pull}/reviews`);
       assert.deepEqual(body, closed ? { body: commentBody } : {
         body: reviewBody, commit_id: reviewed, event: 'REQUEST_CHANGES',
-        comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: draftOne }],
+        comments: [
+          { path: 'sample.ts', line: 9, side: 'LEFT', body: draftOne },
+          { path: 'sample.ts', line: 20, side: 'RIGHT', body: draftTwo },
+        ],
       });
       writes.push(body!);
       return JSON.stringify({ id: number });
@@ -126,7 +126,10 @@ async function main() {
       return JSON.stringify({ id: number, body: commentBody, created_at: time, html_url: `${pr(number)}#issuecomment-${number}` });
     }
     if (path === `${pull}/reviews/${number}/comments?per_page=100`) {
-      return JSON.stringify([{ path: 'sample.ts', original_line: 9, side: 'LEFT', body: draftOne }]);
+      return JSON.stringify([
+        { path: 'sample.ts', original_line: 9, side: 'LEFT', body: draftOne },
+        { path: 'sample.ts', original_line: 20, side: 'RIGHT', body: draftTwo },
+      ]);
     }
     assert.equal(path, `${pull}/reviews/${number}`);
     return JSON.stringify({ id: number, body: reviewBody, submitted_at: time,

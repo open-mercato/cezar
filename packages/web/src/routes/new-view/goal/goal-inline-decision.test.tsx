@@ -22,7 +22,7 @@ const merge = {
   seq: 1,
   at: '2026-12-01T10:00:00.000Z',
   kind: 'action',
-  action: { type: 'merge-pr', projectId: 'storefront', number: 212, title: 'Checkout v2 summary step' },
+  action: { type: 'merge-pr', projectId: 'storefront', number: 212, title: 'Checkout v2 summary step', method: 'squash' },
   reason: 'CI is green and the review comments are resolved.',
   status: 'pending',
 } as unknown as Extract<Decision, { kind: 'action' }> & { action: { type: 'merge-pr' } }
@@ -54,15 +54,14 @@ describe('the Propose merge question in the reply line', () => {
     expect(screen.getByText('CI is green and the review comments are resolved.')).toBeTruthy()
   })
 
-  it('merges on the second press; Don’t merge rejects; nothing else decides', async () => {
+  it('merges on the first press with the selected method and keeps rejection', async () => {
     const { onDecide } = renderCard()
     fireEvent.click(screen.getByRole('button', { name: /^Merge$/ }))
-    expect(onDecide).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: /Press again to merge/ }))
-    expect(onDecide).toHaveBeenCalledWith('a1', 'approve')
+    expect(onDecide).toHaveBeenCalledWith('a1', 'approve', { mergeMethod: 'squash' })
+    expect(screen.queryByRole('dialog')).toBeNull()
     await waitFor(() => expect((screen.getByRole('button', { name: 'Don’t merge' }) as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
-    expect(onDecide).toHaveBeenLastCalledWith('a1', 'reject')
+    expect(onDecide).toHaveBeenLastCalledWith('a1', 'reject', undefined)
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull()
   })
 

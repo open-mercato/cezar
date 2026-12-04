@@ -36,7 +36,6 @@ const pullRequest = z.object({
   html_url: z.string(), state: z.enum(['open', 'closed']), merged: z.boolean().optional(),
   head: z.object({ sha }), base: z.object({ sha }).optional(),
 });
-const comparison = z.object({ files: z.array(z.object({ filename: z.string(), changes: z.number(), patch: z.string().optional() })) });
 const publishedComments = z.array(z.object({
   path: z.string(), original_line: z.number(), side: z.enum(['LEFT', 'RIGHT']), body: z.string(),
 }));
@@ -107,7 +106,7 @@ const fail = (error: string, failure: ReviewPublishFailure = 'refused', retryabl
 export class ReviewForgeHttpError extends Error {
   constructor(
     message: string, readonly status: number, readonly retryAfterMs?: number,
-    readonly secondaryLimit = false, readonly invalidInlineLocation = false, readonly selfApproval = false,
+    readonly secondaryLimit = false, readonly selfApproval = false,
   ) { super(message); }
 }
 export class ReviewForgeNetworkError extends Error {}
@@ -153,20 +152,6 @@ function retryAfter(headers: string) {
   return later ? Math.max(later - Date.now(), 0) : undefined;
 }
 
-function rejectsInlineLocation(body: string): boolean {
-  try {
-    const parsed = z.object({ errors: z.array(z.object({
-      resource: z.string(), field: z.string().optional(), code: z.string(), message: z.string().optional(),
-    })) }).safeParse(JSON.parse(body));
-    return parsed.success && parsed.data.errors.some(({ resource, field, code, message }) =>
-      (resource === 'PullRequestReview' || resource === 'PullRequestReviewComment') &&
-      ((code === 'invalid' && /(?:^|\.)(position|line)$/.test(field ?? '')) ||
-        (code === 'custom' && /\b(?:line|position)\b.{0,60}\b(?:could not be resolved|is not part of the diff|does not exist)\b/i.test(message ?? ''))));
-  } catch {
-    return false;
-  }
-}
-
 function forgeRequest(host: string, method: 'GET' | 'POST', endpoint: string, body?: object): Promise<string> {
   const args = ['api', '--include', '--method', method, '--hostname', host, endpoint, ...(body ? ['--input', '-'] : [])];
   return new Promise((resolve, reject) => {
@@ -193,7 +178,7 @@ function forgeRequest(host: string, method: 'GET' | 'POST', endpoint: string, bo
             }
           }
           reject(new ReviewForgeHttpError(detail, status, retryAfter(response[0]),
-            status === 403 && /secondary rate limit/i.test(body), status === 422 && rejectsInlineLocation(body), selfApproval));
+            status === 403 && /secondary rate limit/i.test(body), selfApproval));
         } else if (/gh auth login|authentication required|set the GH_TOKEN environment variable/i.test(detail)) {
           reject(new ReviewForgeHttpError('GitHub sign-in is required.', 401));
         } else if (error.killed || /dial tcp|connection (?:reset|refused)|(?:unexpected )?EOF|timeout|no such host|network is unreachable/i.test(detail)) {
@@ -253,53 +238,6 @@ function digest(content: unknown) {
 
 function reviewDigest(body: string | undefined, comments: Draft['comments']) {
   return digest([body ?? '', comments.map(({ path, line, side, body }) => JSON.stringify([path, line, side, body])).sort()]);
-}
-
-/** Match path, side and line in the reviewed commit's three-dot diff. A partial patch cannot
- * prove a line is absent. Context is commentable from the right side, deletions from the left. */
-function patchLocation(patch: string, selected: Draft['comments'][number], changes: number) {
-  let left = 0, right = 0, removals = 0, additions = 0, changed = 0;
-  let mapped = false;
-  for (const row of patch.split('\n')) {
-    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row);
-    if (header) {
-      if (removals || additions) break;
-      left = Number(header[1]);
-      removals = Number(header[2] ?? 1);
-      right = Number(header[3]);
-      additions = Number(header[4] ?? 1);
-      continue;
-    }
-    if (row.startsWith('-')) {
-      if (selected.side === 'LEFT' && selected.line === left && removals > 0) mapped = true;
-      left++;
-      removals--;
-      changed++;
-    } else if (row.startsWith('+') || row.startsWith(' ')) {
-      if (selected.side === 'RIGHT' && selected.line === right && additions > 0) mapped = true;
-      right++;
-      additions--;
-      if (row.startsWith(' ')) { left++; removals--; }
-      else changed++;
-    }
-    if (removals < 0 || additions < 0) break;
-  }
-  if (mapped) return true;
-  return !removals && !additions && changed === changes ? false : undefined;
-}
-
-function mapReviewedDraft(payload: Draft, raw: string): Draft {
-  const { files } = comparison.parse(JSON.parse(raw));
-  const kept: Draft['comments'] = [];
-  const outdated: Draft['comments'] = [];
-  for (const comment of payload.comments) {
-    const file = files.find(({ filename }) => filename === comment.path);
-    const mapped = file?.patch !== undefined ? patchLocation(file.patch, comment, file.changes)
-      : file ? (file.changes === 0 ? false : undefined) : files.length < 300 ? false : undefined;
-    if (mapped === undefined) throw new ReviewPreflightRefusal(`GitHub did not return a complete reviewed diff for ${comment.path}.`);
-    (mapped ? kept : outdated).push(comment);
-  }
-  return outdated.length ? { body: bodyWithComments(payload.body, outdated), comments: kept } : payload;
 }
 
 function journalDirectory(project: ReviewPublishProject, receipt: Receipt) {
@@ -594,6 +532,7 @@ export function createReviewPublishTask(
           if (state === 'merged') throw new ReviewPreflightRefusal('The pull request was merged.', 'merged');
           if (state === 'closed' && !asComment) throw new ReviewPreflightRefusal('The pull request is closed.', 'closed');
           if (state !== 'closed' && asComment) throw new ReviewPreflightRefusal('The pull request reopened. Approve a review for the open pull request.', 'refused');
+          if (approved.requireCurrentHead && moved(pr)) throw new ReviewPreflightRefusal('The pull request changed while your computer was offline. Open the latest review card.', 'moved');
           if (sameHead && moved(pr)) throw new ReviewPreflightRefusal('The head changed before the selected thread could be resolved.', 'moved');
           return { write: await build(pr), stillApproved };
         } catch (error) {
@@ -622,25 +561,14 @@ export function createReviewPublishTask(
           journal.commentId = created.id;
         } else {
           let bodyless = false;
-          let submittedInline = false;
-          const create = (inlineRejected = false) => writeApproved(async (pr) => {
+          const created = forgeReview.parse(JSON.parse(await writeApproved(async (pr) => {
             if (selection && run && !moved(pr)) {
               const earlier = await threads(project.root, run, target.url);
               if (!eligibleThreads(earlier, target.url, selection.headSha, selection.ids)) {
                 throw new ReviewPreflightRefusal('The selected threads could not be verified.', 'refused');
               }
             }
-            let draft = payload;
-            if (moved(pr) && payload.comments.length) {
-              if (inlineRejected) {
-                draft = { body: bodyWithComments(payload.body, payload.comments), comments: [] };
-              } else {
-                if (!pr.base) throw new ReviewPreflightRefusal('GitHub did not identify the base commit for the reviewed diff.');
-                const compare = `repos/${target.owner}/${target.repo}/compare/${pr.base.sha}...${headSha}`;
-                draft = mapReviewedDraft(payload, await retry(() => request(target.host, 'GET', compare), true));
-              }
-            }
-            const content = receipt.projectId || project.projectId || moved(pr) ? reviewDigest(draft.body, draft.comments) : undefined;
+            const content = receipt.projectId || project.projectId || moved(pr) ? reviewDigest(payload.body, payload.comments) : undefined;
             if (content !== journal.content) {
               if (content) journal.content = content;
               else delete journal.content;
@@ -655,21 +583,13 @@ export function createReviewPublishTask(
                 throw new ReviewPreflightRefusal('The pull request changed while preparing the reviewed diff.', 'moved');
               }
             }
-            bodyless = !draft.body && event !== 'APPROVE';
-            submittedInline = draft.comments.length > 0;
+            bodyless = !payload.body && event !== 'APPROVE';
             return { path: reviewEndpoint, body: {
               commit_id: headSha,
-              ...(draft.comments.length ? { comments: draft.comments } : {}),
-              ...(draft.body ? { body: draft.body } : {}),
+              ...(payload.comments.length ? { comments: payload.comments } : {}),
+              ...(payload.body ? { body: payload.body } : {}),
               ...(bodyless ? {} : { event }),
             } };
-          });
-          const created = forgeReview.parse(JSON.parse(await create().catch((error: unknown) => {
-            if (!(error instanceof ReviewForgeHttpError) || error.status !== 422 || !error.invalidInlineLocation
-              || !live || !moved(live) || !submittedInline) throw error;
-            // GitHub refused this whole review. Keep its exact content and old commit even
-            // when the forge will no longer accept the original inline positions.
-            return create(true);
           })));
           if (bodyless) {
             journal.pendingId = created.id;

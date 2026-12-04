@@ -978,7 +978,7 @@ describe('the GitHub detail pane', () => {
     )
   })
 
-  it('shows authoritative merge state and requires confirmation before mutation', async () => {
+  it('uses authoritative merge state on the first click', async () => {
     const sent = stubFetch({
       'GET /api/v1/github/prs/137/merge-state': () => jsonResponse({
         available: true,
@@ -1043,16 +1043,15 @@ describe('the GitHub detail pane', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(sent.some((request) => request.path.endsWith('merge-state?refresh=1'))).toBe(true))
     fireEvent.click(screen.getByRole('button', { name: 'Squash and merge' }))
-    expect(sent.some((request) => request.method === 'POST')).toBe(false)
-    expect(await screen.findByText(/This will merge/)).toBeTruthy()
-    fireEvent.click(within(document.querySelector('[data-slot="gh-merge-confirm"]')!).getByRole('button', { name: 'Squash and merge' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
     await waitFor(() => expect(sent.find((request) => request.method === 'POST')?.body).toEqual({
       method: 'squash',
       expectedHeadSha: '0123456789abcdef0123456789abcdef01234567',
+      url: PR_137.url,
     }))
   })
 
-  it('allows an explicit rules override while warning that GitHub still authorizes it', async () => {
+  it('shows the actual blocker and has no override', async () => {
     const sent = stubFetch({
       'GET /api/v1/github/prs/137/merge-state': () => jsonResponse({
         available: true,
@@ -1086,19 +1085,12 @@ describe('the GitHub detail pane', () => {
     })
     renderAt('/github/prs/137')
 
-    const override = await screen.findByRole('checkbox', { name: /Merge without waiting for requirements/ })
+    expect(await screen.findByText('A required review is missing.')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Squash and merge' }).hasAttribute('disabled')).toBe(true)
+    expect(screen.queryByRole('checkbox', { name: /Merge without waiting for requirements/ })).toBeNull()
     expect(document.querySelectorAll('[data-slot="gh-merge-status-failing"]')).toHaveLength(1)
     expect(document.querySelectorAll('[data-slot="gh-merge-status-pending"]')).toHaveLength(1)
-    fireEvent.click(override)
-    fireEvent.click(screen.getByRole('button', { name: 'Squash and merge' }))
-    expect(await screen.findByText(/asking GitHub to bypass unmet repository requirements/)).toBeTruthy()
-    fireEvent.click(within(document.querySelector('[data-slot="gh-merge-confirm"]')!).getByRole('button', { name: 'Squash and merge' }))
-    await waitFor(() => expect(sent.find((request) => request.method === 'POST')?.body).toEqual({
-      method: 'squash',
-      expectedHeadSha: '0123456789abcdef0123456789abcdef01234567',
-      overrideRules: true,
-    }))
+    expect(sent.some((request) => request.method === 'POST')).toBe(false)
   })
 
   /** #969 — under a fine-grained PAT the per-check detail is unreadable and no permission grants

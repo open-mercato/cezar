@@ -70,10 +70,10 @@ describe('ActionCard', () => {
     const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
     expect(card.className).toContain('w-full')
     expect(card.className).not.toContain('max-w-lg')
-    for (const name of ['Reject', 'Approve']) {
+    for (const name of ['Reject', 'Merge']) {
       expect(within(card).getByRole('button', { name }).className).toMatch(/\bmax-md:h-10\b.*\bmax-md:flex-1\b/)
     }
-    expect(within(card).getByRole('button', { name: 'Approve' }).getAttribute('data-variant')).toBe('primary')
+    expect(within(card).getByRole('button', { name: 'Merge' }).getAttribute('data-variant')).toBe('primary')
   })
 
   it('is one card shape: a titled header with the status at the right, the pinned facts, the actions', () => {
@@ -85,7 +85,7 @@ describe('ActionCard', () => {
     expect(facts).toEqual(['Project', 'Pull request', 'Method', 'Head'])
     expect(card.querySelector('[data-slot="pr-chip"]')?.textContent).toContain('#12')
     expect(card.textContent).toContain('3fa9c1d2e4b5 · pinned, a new push refuses')
-    expect(card.querySelector('[data-slot="manager-card-actions"]')?.textContent).toBe('ApproveRejectDismiss')
+    expect(card.querySelector('[data-slot="manager-card-actions"]')?.textContent).toBe('Squash and mergeMergeRejectDismiss')
     cleanup()
     renderCard(actionMessage(1, { status: 'done', result: 'Merged #12' }))
     const done = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
@@ -124,29 +124,18 @@ describe('ActionCard', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('restates a merge: project, PR, title, method, head and link', () => {
+  it('merges with the selected method on the first click', () => {
     const { onDecide } = renderCard(actionMessage(1, { action: merge }))
-    approve()
-    expect(onDecide).not.toHaveBeenCalled()
-    const sheet = within(screen.getByRole('dialog', { name: 'Merge this pull request?' }))
-    expect(sheet.getByText('Meblohand')).toBeTruthy()
-    expect(sheet.getByText('Fix the thing')).toBeTruthy()
-    expect(sheet.getByText('squash')).toBeTruthy()
-    expect(sheet.getByText('3fa9c1d2e4b5')).toBeTruthy()
-    expect(sheet.getByRole('link', { name: '#12' }).getAttribute('href')).toBe('https://github.com/o/alpha/pull/12')
-    fireEvent.click(sheet.getByRole('button', { name: 'Merge' }))
-    expect(onDecide).toHaveBeenCalledWith('a1', 'approve')
+    expect(screen.getByRole('combobox', { name: 'Merge method' }).textContent).toBe('Squash and merge')
+    fireEvent.click(screen.getByRole('button', { name: 'Merge', exact: true }))
+    expect(onDecide).toHaveBeenCalledWith('a1', 'approve', { mergeMethod: 'squash' })
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('says what an unpinned merge does instead of leaving the row out', () => {
+  it('requires a method when the proposal omits its suggestion', () => {
     renderCard(actionMessage(1, { action: { type: 'merge-pr', projectId: 'gone', number: 12 } }))
-    approve()
-    const sheet = within(screen.getByRole('dialog'))
-    expect(sheet.getByText('gone')).toBeTruthy()
-    expect(sheet.getByText('Repository default')).toBeTruthy()
-    expect(sheet.getByText('Latest at merge')).toBeTruthy()
-    expect(sheet.queryByRole('link')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Merge', exact: true }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('combobox', { name: 'Merge method' }).textContent).toBe('Choose merge method')
   })
 
   it('restates an automation: name, revision and the whole summary', () => {
@@ -192,7 +181,7 @@ describe('ActionCard', () => {
   })
 
   it('closes on Cancel without deciding', () => {
-    const { onDecide } = renderCard(actionMessage(1))
+    const { onDecide } = renderCard(actionMessage(1, { action: job }))
     approve()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -236,7 +225,7 @@ describe('ActionCard', () => {
     fireEvent.click(reject)
     expect(onDecide).toHaveBeenCalledTimes(1)
     expect(reject.disabled).toBe(true)
-    expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Merge' }) as HTMLButtonElement).disabled).toBe(true)
     settle()
     await waitFor(() => expect(reject.disabled).toBe(false))
   })
@@ -300,7 +289,7 @@ describe('ActionCard', () => {
   })
 
   it.each(['Cancel', 'Escape'])('returns focus to Approve on %s, even after a tap that focused nothing', async (how) => {
-    renderCard(actionMessage(1))
+    renderCard(actionMessage(1, { action: job }))
     const approveButton = screen.getByRole('button', { name: 'Approve' })
     ;(document.activeElement as HTMLElement | null)?.blur()
     approve()
@@ -321,32 +310,31 @@ describe('ActionCard', () => {
     await waitFor(() => expect(document.activeElement).toBe(showAll))
   })
 
-  it('returns focus to the card after confirming in the sheet', async () => {
+  it('returns focus to the card after the merge lands', async () => {
     const { onDecide } = renderCard(actionMessage(1))
     const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
-    screen.getByRole('button', { name: 'Approve' }).focus()
-    approve()
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Merge' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(onDecide).toHaveBeenCalledWith('a1', 'approve')
+    const button = screen.getByRole('button', { name: 'Merge', exact: true })
+    button.focus()
+    fireEvent.click(button)
+    expect(onDecide).toHaveBeenCalledWith('a1', 'approve', { mergeMethod: 'squash' })
     await waitFor(() => expect(document.activeElement).toBe(card))
   })
 })
 
 describe('the confirmation setting', () => {
   it('confirms by default: the setting never loaded', () => {
-    const { onDecide } = renderCard(actionMessage(1))
+    const { onDecide } = renderCard(actionMessage(1, { action: job }))
     approve()
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect(onDecide).not.toHaveBeenCalled()
   })
 
   it('confirms on an empty setting and on another type being off', () => {
-    const { onDecide } = renderCard(actionMessage(1), undefined, {})
+    const { onDecide } = renderCard(actionMessage(1, { action: job }), undefined, {})
     approve()
     expect(screen.getByRole('dialog')).toBeTruthy()
     cleanup()
-    renderCard(actionMessage(1), onDecide, { 'add-job': false })
+    renderCard(actionMessage(1, { action: job }), onDecide, { 'enable-automation': false })
     approve()
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect(onDecide).not.toHaveBeenCalled()
@@ -361,7 +349,7 @@ describe('the confirmation setting', () => {
   })
 
   it('sends directly once switched off, with the card and its tap still there', () => {
-    const { onDecide } = renderCard(actionMessage(1), undefined, { 'merge-pr': false })
+    const { onDecide } = renderCard(actionMessage(1, { action: job }), undefined, { 'add-job': false })
     expect(onDecide).not.toHaveBeenCalled()
     approve()
     expect(screen.queryByRole('dialog')).toBeNull()
