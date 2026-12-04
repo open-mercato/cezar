@@ -1494,6 +1494,14 @@ describe('/manager/:id', () => {
     expect(posted('/global/messages')).toEqual([])
   })
 
+  it('settles the card after a decision without the live stream', async () => {
+    server.messages = [actionMessage(3)]
+    renderAt('/manager/global')
+    fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
+    server.messages = [actionMessage(3, { status: 'done', result: 'Merged #12.' })]
+    await waitFor(() => expect(document.querySelector('[data-action-id="a3"]')?.getAttribute('data-status')).toBe('done'))
+  })
+
   it('sends the identical decision request with the step switched off', async () => {
     const seed = (managerConfirm?: object) => (client: QueryClient) => client.setQueryData(workspaceQueryKeys.uiState, { managerConfirm })
     server.messages = [actionMessage(3)]

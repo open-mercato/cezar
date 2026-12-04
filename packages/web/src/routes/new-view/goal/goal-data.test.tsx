@@ -1,11 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { goalQueryKeys } from '@/api/goals'
-import { managerKeys } from '@/api/managers'
-import { userMessage } from '@/routes/manager/manager-fixtures'
+import { managerKeys, useManagerChat } from '@/api/managers'
+import { actionMessage, userMessage } from '@/routes/manager/manager-fixtures'
 
 const api = vi.hoisted(() => ({
   getGoalMessages: vi.fn(),
@@ -75,5 +75,19 @@ describe('useGoalDecide', () => {
     api.decideManagerAction.mockRejectedValueOnce(new Error('409'))
     await expect(result.current('a1', 'dismiss')).rejects.toThrow('409')
     expect(invalidate).toHaveBeenCalledTimes(5)
+  })
+
+  it('settles a merge card without the live stream: the workspace chat is re-read after the decision', async () => {
+    const { client, wrapper } = setup()
+    const settled = actionMessage(7, { status: 'done', result: 'Merged #12.' })
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ messages: [settled], hasMore: false }), { headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    client.setQueryData(managerKeys.messages('w1'), { pages: [{ messages: [actionMessage(7)], hasMore: false }], pageParams: [undefined] })
+    api.decideManagerAction.mockResolvedValueOnce({ ok: true })
+    const { result } = renderHook(() => ({ chat: useManagerChat('w1'), decide: useGoalDecide('w1', 'g1') }), { wrapper })
+    expect(result.current.chat.messages[0]).toMatchObject({ id: 'a7', status: 'pending' })
+    await act(() => result.current.decide('a7', 'approve', { mergeMethod: 'squash' }))
+    await waitFor(() => expect(result.current.chat.messages[0]).toMatchObject({ id: 'a7', status: 'done', result: 'Merged #12.' }))
   })
 })
