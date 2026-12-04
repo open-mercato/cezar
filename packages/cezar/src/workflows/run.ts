@@ -26,7 +26,7 @@ import {
   type AskMarkerParseResult,
   type AskRequest,
 } from '../core/ask.ts';
-import { askSkippedMessage, asksNamedBy, QUESTION_ALREADY_CLOSED, hasCommitsSince, openAsksBlock, openTaskAsks } from '../runs/task-asks.ts';
+import { askSkippedMessage, asksNamedBy, QUESTION_ALREADY_CLOSED, hasCommitsSince, isRereviewContinue, openAsksBlock, openTaskAsks, rereviewCardIdFromText } from '../runs/task-asks.ts';
 import { AUTO_END_DELAY_MS, type AgentSession } from '../core/claude-cli-runner.ts';
 import { interruptAfterGrace, MISSING_SESSION_NOTE, ResumeFallback, trackFallbackOutcome } from './resume-fallback.ts';
 import {
@@ -4101,6 +4101,12 @@ export class RunManager {
    */
   noteAskReply(runId: string, text: string, askRequestId?: string): void {
     const at = new Date().toISOString();
+    if (isRereviewContinue(text)) {
+      const cardId = rereviewCardIdFromText(text);
+      this.store.parkTaskAsks(runId, (ask) =>
+        cardId !== undefined && (ask.cardId === cardId || ask.requestId === cardId));
+      return;
+    }
     if (askRequestId) {
       const answer = text.trim();
       this.store.closeTaskAsks(runId, (ask) => ask.requestId === askRequestId, { reason: 'answered', at, ...(answer ? { answer } : {}) });

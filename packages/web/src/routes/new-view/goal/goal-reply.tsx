@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { CheckCircle2Icon, ExternalLinkIcon, GitMergeIcon, XIcon } from 'lucide-react'
-import { useContext, useMemo, type ReactNode, type Ref } from 'react'
+import { useContext, useEffect, useMemo, type ReactNode, type Ref } from 'react'
 
 import { getPendingManagerActions, managerKeys, useManagerChat } from '@/api/managers'
+import { markAnswering, useQuestions } from '@/api/questions'
 import { Composer, type ComposerHandle } from '@/components/composer/composer'
 import type { ChatComposerBinding } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
@@ -13,6 +14,7 @@ import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager
 import { MERGE_PROPOSALS_OFF_RESULT, isReviewPreview, reviewCardMatchesGoal, supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 import { Link } from 'react-router'
 
+import { isRereviewingAskId, rereviewingQuestionKeys, syncRereviewAgainstOpen, useRereviewTick } from '@/routes/task-thread/publish-revise'
 import { draftingTask, heldForDrafts, publishesBlind, readDraftsAsked, useDraftsAskedVersion } from './drafts-missing'
 import { GoalScopeContext, taskHref } from './goal-panel'
 import type { GoalSummary, GoalTask, MergeProposalsMode, SplitAnswer } from './goal-data'
@@ -91,12 +93,23 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
   })
   // A Show drafts mark held or released a card: the stack re-reads.
   const draftsAsked = useDraftsAskedVersion()
+  const rereviewTick = useRereviewTick()
+  const openQuestions = useQuestions().data?.open
+  useEffect(() => {
+    const before = rereviewingQuestionKeys()
+    syncRereviewAgainstOpen(openQuestions ?? [])
+    for (const key of before) {
+      if (!rereviewingQuestionKeys().includes(key)) markAnswering(key, false)
+    }
+  }, [openQuestions])
   return useMemo(() => {
     // The chat first: the approvals list is the fresher read of a pending card.
     const workspace = [...chat.messages, ...(manager.pendingActions > 0 ? pending.data ?? [] : [])]
     const withdrawn = new Set(workspace.flatMap((message) => (isMergeAction(message) && message.result === MERGE_PROPOSALS_OFF_RESULT ? [message.id] : [])))
-    return { decisions: selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId), merges: selectGoalMerges(tasks, workspace), withdrawn }
-  }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, draftsAsked])
+    const decisions = selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId)
+      .filter((decision) => decision.kind !== 'assistant' || !isRereviewingAskId(decision.ask?.id ?? decision.id))
+    return { decisions, merges: selectGoalMerges(tasks, workspace), withdrawn }
+  }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, draftsAsked, rereviewTick])
 }
 
 /** What the reply box's free text says, per kind of decision (prototype `PH`). */

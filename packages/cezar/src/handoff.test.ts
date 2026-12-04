@@ -253,6 +253,7 @@ describe('HANDOFF_INSTRUCTIONS — a publishing question shows its content', () 
     expect(paragraph).toContain('When the user asks you to revise the drafts instead');
     expect(paragraph).toContain('change only what was asked');
     expect(paragraph).toContain('ask again with CEZ:ASK on the SAME card id with the new "preview"');
+    expect(paragraph).toContain('re-review this PR at the current head');
     expect(paragraph).toContain('"Review body (preview.body)" note');
   });
 

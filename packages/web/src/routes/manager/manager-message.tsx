@@ -27,6 +27,7 @@ import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/man
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
 import { normalizeReviewPreview } from '@/routes/task-thread/draft-selection'
 import { AskForm } from '@/routes/task-thread/ask-card'
+import { isRereviewingAskId, useRereviewTick } from '@/routes/task-thread/publish-revise'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
 import { AskAnswerSummary, askAnswerLines } from '@/routes/task-thread/ask-answer-summary'
 import { DismissingNote, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
@@ -128,6 +129,7 @@ function ManagerQuestions({
 }) {
   const managerId = origin.id
   const chatActions = useContext(ManagerChatActionsContext)
+  useRereviewTick()
   const closed = closedOnServer ?? (superseded ? { reason: 'replaced' as const, at: '' } : undefined)
   const [isPending, setPending] = useState(false)
   const [error, setError] = useState<string>()
@@ -249,6 +251,7 @@ function ManagerQuestions({
       setPending(false)
     }
   }
+  if (!receipt && effectiveAnswer === undefined && !closed && isRereviewingAskId(ask.id)) return null
   if (receipt) {
     const editActive = receipt.status === 'failed' && receipt.retryable && editing === receipt.attemptId
     const next = () => {
@@ -293,6 +296,9 @@ function ManagerQuestions({
           delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }}
           asker="Your decision"
           framed={false}
+          questionKey={key}
+          inboxKeys={[key]}
+          rereviewAskId={ask.id}
         />
       </ManagerAskText>
     </ManagerCard>

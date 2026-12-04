@@ -1,4 +1,4 @@
-import type { RunIndexEntry } from '@open-mercato/cezar-api-client'
+import type { QuestionPreview, RunIndexEntry } from '@open-mercato/cezar-api-client'
 
 import { ApiError, continueProjectRun, sendProjectRunMessage } from '@/api/client'
 import { taskReference } from '@/lib/tasks-table'
@@ -66,4 +66,14 @@ export async function continueExistingPrRun(projectId: string, runId: string, te
     }
     throw error
   }
+}
+
+/** Continue the task named on a review preview's `report` (`projectId/runId`). */
+export function continueFromReviewReport(preview: QuestionPreview | undefined, text: string): Promise<void> {
+  const report = preview?.report
+  const slash = report?.indexOf('/') ?? -1
+  if (!report || slash <= 0 || slash === report.length - 1) {
+    return Promise.reject(new Error('Couldn’t continue the review task.'))
+  }
+  return continueExistingPrRun(report.slice(0, slash), report.slice(slash + 1), text)
 }
