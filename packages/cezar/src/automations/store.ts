@@ -539,7 +539,15 @@ export class AutomationStore {
     const path = join(this.dataDir, filename);
     if (!existsSync(path)) return [];
     const rows: T[] = [];
-    for (const line of readFileSync(path, 'utf8').split('\n')) {
+    let text: string;
+    try {
+      text = readFileSync(path, 'utf8');
+    } catch {
+      // EPERM (macOS TCC) / EACCES: an unreadable log degrades to empty, never fails the project.
+      this.warnOnce(filename, `Could not read ${filename}; continuing without it.`);
+      return rows;
+    }
+    for (const line of text.split('\n')) {
       if (!line) continue;
       try {
         const parsed = schema.safeParse(JSON.parse(line));

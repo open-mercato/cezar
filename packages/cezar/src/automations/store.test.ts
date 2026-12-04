@@ -28,6 +28,17 @@ afterEach(async () => {
 });
 
 describe('AutomationStore', () => {
+  it('opens and serves when the automation log cannot be read (EPERM/TCC, telemetry 73c6e796)', async () => {
+    const dir = await directory();
+    mkdirSync(join(dir, 'automation-log.ndjson')); // a read error on every platform, even as root
+    const warnings: string[] = [];
+    const store = AutomationStore.open(dir, { warn: (m) => warnings.push(m) });
+    expect(store.logs()).toEqual([]);
+    store.logs();
+    expect(warnings).toHaveLength(1);
+  });
+
+
   it('writes definitions atomically at private permissions and preserves unknown fields', async () => {
     const dir = await directory();
     const store = AutomationStore.open(dir);

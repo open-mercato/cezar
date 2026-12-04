@@ -6556,7 +6556,11 @@ export function createAppParts(deps: ServerDeps) {
       const file = basename(c.req.param('file'));
       const path = join(dataDir, 'runs', `${run.id}-images`, file);
       if (!existsSync(path)) return c.json({ error: 'not found' }, 404);
-      return attachmentFileResponse(path, file);
+      try {
+        return attachmentFileResponse(path, file);
+      } catch {
+        return c.json({ error: 'attachment is not readable' }, 404); // EPERM/EACCES: degrade, don't 500
+      }
     })
 
     // Task diff (spec 006): what this run changed — its worktree vs its base.
