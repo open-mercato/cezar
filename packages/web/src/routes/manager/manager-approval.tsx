@@ -454,7 +454,7 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
     setDeciding(decision)
     setRefusal(undefined)
     try {
-      if (isMerge && decision === 'approve') {
+      if (isMerge && decision === 'approve' && selectedMethod) {
         await onDecide(message.id, decision, mergeChoice(action, selectedMethod))
       } else {
         await onDecide(message.id, decision)

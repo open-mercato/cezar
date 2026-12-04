@@ -95,7 +95,7 @@ it('contains the publish card at phone width: wrap on the card, scroll only insi
   const long = {
     ...review,
     ask: {
-      ...review.ask,
+      ...review.ask!,
       preview: {
         ...review.ask!.preview,
         items: [{
