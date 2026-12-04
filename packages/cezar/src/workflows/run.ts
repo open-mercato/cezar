@@ -51,7 +51,7 @@ import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
 import { apiKeyAccountState } from '../workspace/agent-api-keys.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText } from '../disk-space.ts';
-import { depsCloneNote } from '../worktree-deps.ts';
+import { depsCloneNote, populateDepsCache } from '../worktree-deps.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
 import { reportAgentError } from '../runs/agent-error-telemetry.ts';
 import { createRunner } from '../core/runner-factory.ts';
@@ -3448,6 +3448,7 @@ export class RunManager {
     this.reapLeftoverProcesses([runId], LEFTOVER_SETTLE_GRACE_MS, settledRun && isIdleParked(settledRun)
       ? 'still running after the session closed on inactivity'
       : 'still running after the task settled');
+    this.populateDepsCacheAfterSettle(runId);
     // Last, so the Continue starts from exactly the state a Continue posted just after the drop would.
     if (queuedContinue) {
       const resumed = this.continueRun(runId, queuedContinue.opts, queuedContinue.deferForCapacity);
@@ -3598,6 +3599,21 @@ export class RunManager {
           : `stopped ${describeReaped(mine)} — left running by a task that was not running (found at startup)`,
       });
     }
+  }
+
+  /**
+   * Cache a settled task's completed install by lockfile (worktree-deps.ts), so the next worktree
+   * with that lockfile starts installed. After the leftover-process grace, so an install still
+   * running is stopped first. Fire-and-forget: never delays or throws into the lifecycle.
+   */
+  private populateDepsCacheAfterSettle(runId: string): void {
+    const timer = setTimeout(() => {
+      const run = this.store.getRun(runId);
+      if (!run?.worktreePath || run.worktree === false || run.worktreeReclaimedAt || !this.runSettled(runId)) return;
+      if (!existsSync(run.worktreePath)) return;
+      void populateDepsCache(run.worktreePath).catch(() => undefined);
+    }, LEFTOVER_SETTLE_GRACE_MS + 1_000);
+    timer.unref?.();
   }
 
   /**
