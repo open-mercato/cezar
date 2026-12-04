@@ -13,7 +13,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 
@@ -42,9 +42,15 @@ export interface HeavySlot {
   /** True when the first attempt found no free slot. */
   waited: boolean;
   release(): void;
+  /**
+   * Lets `pid`'s process subtree count as holding this slot — a check step's own child, which an
+   * agent never descends from — so a nested command whose env was scrubbed does not wait on it.
+   */
+  markInheritable(pid: number): void;
 }
 
-interface LockBody { pid: number; token: string; label: string; startedAt: string; inherit?: true }
+/** `inherit`: the holder's own descendants share the slot; `inheritRoot`: that pid's descendants do. */
+interface LockBody { pid: number; token: string; label: string; startedAt: string; inherit?: true; inheritRoot?: number }
 
 const DEFAULT_POLL_MS = 1_000;
 const DEFAULT_MAX_WAIT_MS = 30 * 60_000;
@@ -199,7 +205,28 @@ export function heavySlotsInUse(limit: number, dir = heavySlotsDir(), staleAfter
   return count;
 }
 
-/** Pids of live holders that marked their slot inheritable. Never throws. */
+/** Rewrite our own lock in place (same token) with `inheritRoot`; false when it is no longer ours. */
+function setInheritRoot(path: string, body: LockBody, pid: number): boolean {
+  let unlock = lockMutex(path);
+  for (let i = 0; !unlock && i < 50; i += 1) {
+    sleepSync(10);
+    unlock = lockMutex(path);
+  }
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    if (parse(readRaw(path))?.token !== body.token) return false;
+    writeFileSync(tmp, JSON.stringify({ ...body, inheritRoot: pid }), { flag: 'wx' });
+    renameSync(tmp, path);
+    return true;
+  } catch {
+    try { unlinkSync(tmp); } catch { /* never written */ }
+    return false;
+  } finally {
+    unlock?.();
+  }
+}
+
+/** Pids whose descendants share a live holder's slot. Never throws. */
 export function inheritableHolderPids(limit: number, dir = heavySlotsDir(), staleAfterMs = DEFAULT_STALE_AFTER_MS): number[] {
   const pids: number[] = [];
   const now = Date.now();
@@ -207,12 +234,13 @@ export function inheritableHolderPids(limit: number, dir = heavySlotsDir(), stal
     const path = join(dir, `slot-${i}.lock`);
     const raw = readRaw(path);
     const body = parse(raw);
-    if (body?.inherit && !stale(path, raw, staleAfterMs, now)) pids.push(body.pid);
+    const root = typeof body?.inheritRoot === 'number' ? body.inheritRoot : body?.inherit ? body.pid : undefined;
+    if (root !== undefined && !stale(path, raw, staleAfterMs, now)) pids.push(root);
   }
   return pids;
 }
 
-const free = (outcome: HeavySlot['outcome'], waited: boolean): HeavySlot => ({ outcome, waited, release: () => undefined });
+const free = (outcome: HeavySlot['outcome'], waited: boolean): HeavySlot => ({ outcome, waited, release: () => undefined, markInheritable: () => undefined });
 
 export async function acquireHeavySlot(options: HeavySlotOptions): Promise<HeavySlot> {
   const dir = options.dir ?? heavySlotsDir();
@@ -258,6 +286,9 @@ export async function acquireHeavySlot(options: HeavySlotOptions): Promise<Heavy
           clearInterval(timer);
           releaseLock(path, body.token);
           released.emit('release');
+        },
+        markInheritable: (pid: number) => {
+          if (!done && Number.isInteger(pid) && pid > 1) setInheritRoot(path, body, pid);
         },
       };
     }

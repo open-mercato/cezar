@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { acquireHeavySlot, reclaimStaleLock, releaseLock } from './heavy-slots.ts';
+import { acquireHeavySlot, inheritableHolderPids, reclaimStaleLock, releaseLock } from './heavy-slots.ts';
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'heavy-slots-')); });
@@ -13,6 +13,18 @@ afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 const fast = { pollMs: 10, maxWaitMs: 5_000 };
 
 describe('acquireHeavySlot (spec 2026-12-04-machine-resource-caps)', () => {
+  it('markInheritable hands the slot to one subtree only, keeps the lock ours, and ends with release (#2657 nit 4)', async () => {
+    const server = await acquireHeavySlot({ ...fast, dir, limit: 2, label: 'check' });
+    expect(inheritableHolderPids(2, dir)).toEqual([]);
+    server.markInheritable(4242);
+    // The check child's pid, never the server's: an agent descends from the server.
+    expect(inheritableHolderPids(2, dir)).toEqual([4242]);
+    expect(JSON.parse(readFileSync(join(dir, 'slot-0.lock'), 'utf8'))).toMatchObject({ pid: process.pid, inheritRoot: 4242 });
+    server.release();
+    expect(readdirSync(dir)).toEqual([]);
+    expect(inheritableHolderPids(2, dir)).toEqual([]);
+  });
+
   it('lets `limit` runs hold a slot at once and queues the next until one is released', async () => {
     const a = await acquireHeavySlot({ ...fast, dir, limit: 2, label: 'a' });
     const b = await acquireHeavySlot({ ...fast, dir, limit: 2, label: 'b' });
