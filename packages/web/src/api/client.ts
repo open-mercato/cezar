@@ -230,7 +230,7 @@ import type { AppType } from '@open-mercato/cezar/app-type'
 import type { CreateTaskTagInput, PatchTaskTagInput, RunTagsDeltaInput, RunTagsResponse, TaskTag, TaskTagsList } from '@open-mercato/cezar-api-client'
 import { SID_HEADER, sid, uuidv7 } from '@/lib/sid'
 import { noteFailedRequest } from '@/lib/failed-request'
-import { BUILD_HEADER, noteServerBuild } from '@/lib/build-identity'
+import { BUILD_HEADER, diskBuildFromHeaders, noteServerBuild } from '@/lib/build-identity'
 import { answeredByCezar, connectionStatus, nativeConnectionStatus } from './connection-status'
 
 /**
@@ -500,7 +500,7 @@ async function fetchOrThrow(url: string, init?: RequestInit): Promise<Response> 
     const headers = new Headers(init?.headers)
     headers.set(SID_HEADER, sid())
     const res = await fetch(url, { ...init, headers, credentials: 'include' })
-    noteServerBuild(res.headers?.get(BUILD_HEADER) ?? null)
+    noteServerBuild(res.headers?.get(BUILD_HEADER) ?? null, diskBuildFromHeaders(res.headers))
     nativeConnectionStatus.fromResponse(res)
     connectionStatus.requestSettled(answeredByCezar(res.status))
     if (!res.ok) noteFailedRequest(url, init?.method, res.status, init?.body)

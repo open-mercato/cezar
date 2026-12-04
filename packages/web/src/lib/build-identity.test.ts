@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiBaseUrl } from '@open-mercato/cezar-api-client'
 
-import { buildReloadWarning, buildSkew, noteServerBuild, reloadUpdatedPage, resetBuildIdentityForTest, subscribeBuildSkew } from '@/lib/build-identity'
+import { buildReloadWarning, buildSkew, diskBuildFromHeaders, judgeBuildSkew, noteServerBuild, reloadUpdatedPage, resetBuildIdentityForTest, subscribeBuildSkew } from '@/lib/build-identity'
 
 const shell = (id: string | null) =>
   new Response(`<!doctype html><head>${id ? `<meta name="cezar-build" content="${id}">` : ''}</head>`, { status: 200 })
@@ -16,6 +16,43 @@ function stubDisk(id: string | null) {
 async function settled(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
+
+describe('judgeBuildSkew (item-c8c69a)', () => {
+  const judge = (page: string, server: string, web: string | null, srv: 'same' | 'changed' | null) =>
+    judgeBuildSkew({ page, server, disk: { web, server: srv } })
+
+  it.each([
+    ['same builds everywhere', judge('w1', 'w1', 'w1', 'same'), null],
+    ['web rebuilt in place', judge('w1', 'w1', 'w2', 'same'), 'page'],
+    ['server rebuilt in place', judge('w1', 'w1', 'w1', 'changed'), 'server'],
+    ['both rebuilt: the server wins', judge('w1', 'w1', 'w2', 'changed'), 'server'],
+    ['refreshed after a web-only rebuild: the unchanged server needs no restart', judge('w2', 'w1', 'w2', 'same'), null],
+    ['an unstamped server older than this page still asks for a restart', judge('w2', 'w1', 'w2', null), 'server'],
+    ['a server without disk headers falls back to reading the shell', judge('w2', 'w1', null, null), 'probe'],
+  ])('%s', (_name, verdict, expected) => {
+    expect(verdict).toBe(expected)
+  })
+
+  it('reads the headers, ignoring an unknown server value', () => {
+    expect(diskBuildFromHeaders(new Headers({ 'x-cezar-disk-build': 'w2', 'x-cezar-server-disk': 'changed' }))).toEqual({ web: 'w2', server: 'changed' })
+    expect(diskBuildFromHeaders(new Headers({ 'x-cezar-server-disk': 'bogus' }))).toEqual({ web: null, server: null })
+    expect(diskBuildFromHeaders(undefined)).toEqual({ web: null, server: null })
+  })
+
+  it('raises and clears the bar from headers alone, with no request', async () => {
+    const fetchMock = stubDisk('w2')
+    resetBuildIdentityForTest('w1')
+    noteServerBuild('w1', { web: 'w2', server: 'same' })
+    expect(buildSkew()).toBe('page')
+    noteServerBuild('w1', { web: 'w2', server: 'changed' })
+    expect(buildSkew()).toBe('server')
+    noteServerBuild(null, { web: null, server: null }) // a response without headers keeps the verdict
+    expect(buildSkew()).toBe('server')
+    await settled()
+    expect(fetchMock).not.toHaveBeenCalled()
+    resetBuildIdentityForTest(null)
+  })
+})
 
 describe('build skew between the cockpit and its server', () => {
   afterEach(() => {

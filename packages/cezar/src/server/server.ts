@@ -308,7 +308,7 @@ import { discoverSkills } from '../skills.ts';
 import { SkillsUpdateConflictError, SkillsUpdateCoordinator, SkillsUpdateService, type SkillsUpdateState } from '../skills-update.ts';
 import { selfUpdateApplyRequestSchema, selfUpdateChannelRequestSchema, selfUpdateDevelopmentQuerySchema, selfUpdateRestartRequestSchema } from '@open-mercato/cezar-contract';
 import { SelfUpdateBusyError, SelfUpdateService } from '../self-update/service.ts';
-import { BUILD_HEADER, readWebBuildId } from './build-identity.ts';
+import { BUILD_HEADER, createDiskBuildWatch, DISK_BUILD_HEADER, type DiskBuild, readServerBuildId, readWebBuildId, SERVER_DISK_HEADER } from './build-identity.ts';
 import { StarCountReader } from './star-count.ts';
 import { DesignProxies } from './preview/design-proxy.ts';
 import { heartbeatPort, recordPreviewHeartbeat } from './preview/heartbeat.ts';
@@ -693,6 +693,9 @@ export interface ServerDeps {
   /** The cockpit build id sent as `x-cezar-build`; defaults to the one stamped in `web/dist`
    *  at boot. Tests pin it (null = no header). */
   webBuildId?: string | null;
+  /** The builds on disk now, sent as `x-cezar-disk-build` / `x-cezar-server-disk` (item-c8c69a).
+   *  Defaults to a mtime-gated re-read of `web/dist` and this module's dist stamp; tests inject it. */
+  diskBuild?: () => DiskBuild;
   /** cezar's own GitHub star count behind `GET /api/v1/star-count` (the cockpit's ⭐ ask).
    *  Defaults to a reader that asks github.com at most once per ten seconds, paced to GitHub's rate limit, and caches the answer
    *  under `~/.cache/cez/`; tests inject their own so no suite ever reaches the network. */
@@ -2181,16 +2184,21 @@ export function createAppParts(deps: ServerDeps) {
   // The build these routes shipped with, read ONCE: the shell below is re-read per request, so
   // after an in-place update this differs from what the cockpit loaded and it can say so.
   const bootBuild = deps.webBuildId !== undefined ? deps.webBuildId : readWebBuildId(distDir);
-  if (bootBuild) {
-    app.use('/api/*', async (c, next) => {
-      await next();
-      try {
-        c.res.headers.set(BUILD_HEADER, bootBuild);
-      } catch {
-        // Immutable headers (a proxied Response) — the next response carries it.
-      }
-    });
-  }
+  // An in-place rebuild changes the disk under a running process: name it so the cockpit can
+  // offer Refresh or Restart (item-c8c69a). dist/ is this module's parent; tsx dev has no stamp.
+  const serverDist = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const diskBuild = deps.diskBuild ?? createDiskBuildWatch({ webDist: distDir, serverDist, bootServer: readServerBuildId(serverDist) });
+  app.use('/api/*', async (c, next) => {
+    await next();
+    try {
+      if (bootBuild) c.res.headers.set(BUILD_HEADER, bootBuild);
+      const disk = diskBuild();
+      if (disk.web) c.res.headers.set(DISK_BUILD_HEADER, disk.web);
+      if (disk.serverChanged !== null) c.res.headers.set(SERVER_DISK_HEADER, disk.serverChanged ? 'changed' : 'same');
+    } catch {
+      // Immutable headers (a proxied Response) — the next response carries it.
+    }
+  });
   const staticFile = (name: string, type: string, headers?: Record<string, string>) => (c: Context): Response => {
     // Read per request — the files are tiny and this keeps dev iteration live.
     //
