@@ -35,6 +35,8 @@ import type {
   mergeWorkspaceInputSchema,
   mergeWorkspaceResponseSchema,
   putManagerMemoryInputSchema,
+  sayRouteInputSchema,
+  sayRouteResponseSchema,
   sendManagerMessageInputSchema,
   undoMergeWorkspaceInputSchema,
   undoMergeWorkspaceResponseSchema,
@@ -52,6 +54,7 @@ describe('src/contract/managers.ts matches the managers routes exactly', () => {
 
   type Managers = typeof client.api.v1.workspace.managers;
   type One = Managers[':id'];
+  type Say = typeof client.api.v1.workspace.say;
   type Ok = z.infer<typeof managerOkResponseSchema>;
   type Body<R extends { json: unknown }> = R['json'];
 
@@ -89,6 +92,7 @@ describe('src/contract/managers.ts matches the managers routes exactly', () => {
     Assert<Mutual<z.infer<typeof managerActivityResponseSchema>, InferResponseType<Managers['activity']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof mergeWorkspaceResponseSchema>, InferResponseType<One['merge']['$post'], 200>>>,
     Assert<Mutual<z.infer<typeof undoMergeWorkspaceResponseSchema>, InferResponseType<Managers['undo-merge']['$post'], 200>>>,
+    Assert<Mutual<z.infer<typeof sayRouteResponseSchema>, InferResponseType<Say['route']['$post'], 200>>>,
 
     Assert<Mutual<z.input<typeof createManagerInputSchema>, Body<InferRequestType<Managers['$post']>>>>,
     Assert<Mutual<z.input<typeof updateManagerInputSchema>, Body<InferRequestType<One['$patch']>>>>,
@@ -105,6 +109,7 @@ describe('src/contract/managers.ts matches the managers routes exactly', () => {
     Assert<Mutual<z.input<typeof managerActivityInputSchema>, Body<InferRequestType<Managers['activity']['$post']>>>>,
     Assert<Mutual<z.input<typeof mergeWorkspaceInputSchema>, Body<InferRequestType<One['merge']['$post']>>>>,
     Assert<Mutual<z.input<typeof undoMergeWorkspaceInputSchema>, Body<InferRequestType<Managers['undo-merge']['$post']>>>>,
+    Assert<Mutual<z.input<typeof sayRouteInputSchema>, Body<InferRequestType<Say['route']['$post']>>>>,
   ];
 
   it('is enforced by tsc, not at runtime', () => {
