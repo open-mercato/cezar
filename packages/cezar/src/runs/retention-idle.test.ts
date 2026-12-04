@@ -106,21 +106,38 @@ describe('reclaimIdleWorktrees against a real repo', () => {
   it('reclaims an idle review run, keeps its branch, and Continue restores the tree with the work', async () => {
     const review = await seed('review', daysAgo(9));
     const fresh = await seed('done', daysAgo(1));
-    // Its commit exists only on its branch: kept (safety audit 676767d5) until it lands.
-    expect(await reclaimIdleWorktrees(repo, store, 7, opts())).toEqual([]);
-    expect(existsSync(review.worktreePath!)).toBe(true);
-    await exec('git', ['merge', '-q', '--ff-only', review.branch!], { cwd: repo });
-
+    const tip = (await exec('git', ['rev-parse', review.branch!], { cwd: repo })).stdout.trim();
+    // Its commit is on no remote and not merged, but the kept branch holds it (PR #2657 finding 1).
     expect(await reclaimIdleWorktrees(repo, store, 7, opts())).toEqual([review.id]);
 
     expect(existsSync(review.worktreePath!)).toBe(false);
     expect(store.getRun(review.id)?.worktreeReclaimedAt).toBeDefined();
     expect(await localBranchExists(repo, review.branch!)).toBe(true);
+    expect((await exec('git', ['rev-parse', review.branch!], { cwd: repo })).stdout.trim()).toBe(tip);
     expect(existsSync(fresh.worktreePath!)).toBe(true);
 
     expect(await rematerializeReclaimedWorktree(repo, store, review.id)).toBe(true);
     expect(existsSync(join(review.worktreePath!, 'feature.txt'))).toBe(true);
     expect(store.getRun(review.id)?.worktreeReclaimedAt).toBeUndefined();
+  });
+
+  it('keeps a tree whose HEAD left its branch: those commits are on no kept ref', async () => {
+    const run = await seed('done', daysAgo(30));
+    await exec('git', ['checkout', '-q', '--detach'], { cwd: run.worktreePath! });
+    writeFileSync(join(run.worktreePath!, 'detached.txt'), 'x\n');
+    await exec('git', ['add', '-A'], { cwd: run.worktreePath! });
+    await exec('git', [...GIT_ID, 'commit', '-q', '-m', 'off-branch'], { cwd: run.worktreePath! });
+    expect(await reclaimIdleWorktrees(repo, store, 7, opts())).toEqual([]);
+    expect(existsSync(run.worktreePath!)).toBe(true);
+    expect(store.getRun(run.id)?.worktreeKeptReason).toBe('unpushed');
+  });
+
+  it('a finished task with no commits of its own loses its tree once the grace period is over', async () => {
+    const run = store.createRun({ title: 'empty', workflow: 'w', task: 't', steps: [] });
+    const wt = await createWorktree(repo, run.id, 'main');
+    store.updateRun(run.id, { status: 'done', createdAt: daysAgo(30), startedAt: daysAgo(30), finishedAt: daysAgo(30), worktreePath: wt.path, branch: wt.branch, baseBranch: 'main' });
+    expect(await reclaimIdleWorktrees(repo, store, 7, { ...opts(), graceMs: 24 * 3_600_000 })).toEqual([run.id]);
+    expect(existsSync(wt.path)).toBe(false);
   });
 
   it('never touches a live run (a parked session) or a running one', async () => {

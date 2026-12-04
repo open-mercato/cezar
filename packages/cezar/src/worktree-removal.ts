@@ -77,6 +77,10 @@ export interface WorktreeRemovalOptions {
   holders?: (() => Promise<readonly WorktreeHolder[]>) | false;
   /** Skip the commit-landing check — only for content-only callers that keep the commits elsewhere. */
   skipUnpushed?: boolean;
+  /** The caller keeps `refs/heads/<branch>` (it removes only the directory): HEAD contained in that
+   *  branch counts as preserved. A detached HEAD off it is still unpushed. Paths that delete the
+   *  branch must leave this unset (PR #2657 review, finding 1). */
+  branchKept?: boolean;
 }
 
 interface GitResult { ok: boolean; stdout: string }
@@ -219,7 +223,8 @@ export async function worktreeRemovalVerdict(path: string, opts: WorktreeRemoval
     const tips = new Set<string>();
     const head = await sha(path, 'HEAD');
     if (head) tips.add(head);
-    if (opts.branch) { const tip = await sha(opts.repoRoot, `refs/heads/${opts.branch}`); if (tip) tips.add(tip); }
+    const branchTip = opts.branch ? await sha(opts.repoRoot, `refs/heads/${opts.branch}`) : undefined;
+    if (branchTip) tips.add(branchTip);
     const targets: string[] = [];
     for (const ref of opts.into ?? []) { const s = ref ? await sha(opts.repoRoot, ref) : undefined; if (s) targets.push(s); }
     const remotes = opts.remotes ?? true;
@@ -243,8 +248,10 @@ export async function worktreeRemovalVerdict(path: string, opts: WorktreeRemoval
     else if (stashes.length) keep('stash', `${stashes.length} stash(es) on its branch: ${stashes.slice(0, 2).join('; ')}`);
     if (!opts.skipUnpushed) {
       if (tips.size === 0) keep('unreadable', 'no readable HEAD');
+      const onKeptBranch = async (tip: string): Promise<boolean> => !!opts.branchKept && !!branchTip
+        && (tip === branchTip || (await git(opts.repoRoot, ['merge-base', '--is-ancestor', tip, branchTip])).ok);
       for (const tip of tips) {
-        if (!await preservedIn(tip)) { keep('unpushed', `commit ${tip.slice(0, 10)} is not pushed or merged`); break; }
+        if (!await onKeptBranch(tip) && !await preservedIn(tip)) { keep('unpushed', `commit ${tip.slice(0, 10)} is not pushed or merged`); break; }
       }
     }
   } catch (error) {

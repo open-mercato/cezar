@@ -337,12 +337,13 @@ export async function reclaimRunWorktrees(
     reclaimsInFlight.set(id, new Promise<void>((resolve) => { settle = resolve; }));
     try {
       // Retention keeps the branch, which restores only committed work (#2215); the verdict also
-      // keeps a tree in its grace period, in use, or holding stashes, user files or unpushed commits.
+      // keeps a tree in its grace period, in use, or holding stashes, user files or commits off its branch.
       if (opts.hasUnpreservedWork && await opts.hasUnpreservedWork(run.worktreePath)) continue;
       const parent = run.dispatch?.parentRunId ? runs.find((r) => r.id === run.dispatch!.parentRunId) : undefined;
       const verdict = await verdictOf(run.worktreePath, {
         repoRoot,
-        ...(run.branch ? { branch: run.branch } : {}),
+        branch: run.branch ?? branchFor(id),
+        branchKept: true, // `remove` keeps the branch, so commits on it survive the directory
         into: [parent?.branch, run.baseBranch ?? 'HEAD'],
         remotes: true,
         lastActivityMs: Date.parse(activity(run)),
@@ -477,7 +478,7 @@ export type WorktreeKeptReason = 'uncommitted' | 'unpushed';
 
 const KEPT_NOTE: Record<WorktreeKeptReason, string> = {
   uncommitted: 'worktree kept: it holds uncommitted work (changes, untracked or ignored user files, or a stash) — commit, push or discard it and it is removed automatically',
-  unpushed: 'worktree kept: its branch has commits that are not pushed or merged — push or land them and it is removed automatically',
+  unpushed: 'worktree kept: it has commits that are not pushed or merged — push or land them and it is removed automatically (count and age retention still remove it later, branch kept)',
 };
 
 /** What the landed pass found about one tree: `safe` = removing the directory loses nothing that
@@ -709,7 +710,8 @@ export async function previewReclaim(
     const parent = run.dispatch?.parentRunId ? runs.find((r) => r.id === run.dispatch!.parentRunId) : undefined;
     const verdict = await (opts.verdict ?? worktreeRemovalVerdict)(run.worktreePath, {
       repoRoot,
-      ...(run.branch ? { branch: run.branch } : {}),
+      branch: run.branch ?? branchFor(id),
+      branchKept: true,
       into: [parent?.branch, run.baseBranch ?? 'HEAD'],
       lastActivityMs: Date.parse(activity(run)),
       graceMs,
@@ -862,12 +864,20 @@ async function slimSettledWorktrees(store: RetentionStore, opts: BacklogSweepOpt
     // Re-read: a Continue since the snapshot owns the tree again.
     const run = store.listRuns().find((r) => r.id === candidate.id);
     if (!run || !slimmable(run, opts.isLive) || !run.worktreePath) continue;
-    const removed = await slim(run.worktreePath, { canRecloneNodeModules: opts.canRecloneNodeModules }).catch(() => [] as string[]);
-    if (removed.length > 0) {
-      out.push({ runId: run.id, removed });
-      store.appendEvent?.(run.id, { type: 'note', message: `worktree slimmed: removed regenerable ignored output (${removed.join(', ')}) — a rebuild restores it` });
+    // Claimed like a reclaim: a Continue meanwhile waits instead of starting in a half-slimmed tree.
+    let settle!: () => void;
+    reclaimsInFlight.set(run.id, new Promise<void>((resolve) => { settle = resolve; }));
+    try {
+      const removed = await slim(run.worktreePath, { canRecloneNodeModules: opts.canRecloneNodeModules }).catch(() => [] as string[]);
+      if (removed.length > 0) {
+        out.push({ runId: run.id, removed });
+        store.appendEvent?.(run.id, { type: 'note', message: `worktree slimmed: removed regenerable ignored output (${removed.join(', ')}) — a rebuild restores it` });
+      }
+      slimmedAt.set(run.id, activity(run));
+    } finally {
+      reclaimsInFlight.delete(run.id);
+      settle();
     }
-    slimmedAt.set(run.id, activity(run));
   }
   return out;
 }

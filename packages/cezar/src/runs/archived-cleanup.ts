@@ -179,7 +179,8 @@ export async function deleteExpiredArchivedTasks(
 
 /**
  * The configured pass — at boot and with the retention sweeps (hourly). Logs one summary line
- * when it deleted anything. Never throws.
+ * when it deleted anything. Never throws. Never-reclaim (`worktreeRetention: 0`) does not stop it:
+ * `archivedTaskDeleteDays` is its own setting. The branch goes only with no unpreserved commits.
  */
 export async function enforceArchivedTaskRetention(
   repoRoot: string,
