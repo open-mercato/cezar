@@ -727,6 +727,24 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     expect(card()?.hasAttribute('data-folded')).toBe(false)
   })
 
+  it('phone: words typed in a folded card answer it and never hold it behind the draft (item-42de31)', async () => {
+    mocks.decisions = [question('q1', 'Ship it now?')]
+    mocks.messages = mocks.decisions
+    render(page())
+    fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
+    const folded = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' })
+    fireEvent.change(folded(), { target: { value: 'Only after the demo' } })
+    // A moment past the hold's release: still the folded card with its question, no "waiting" hint.
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(card()?.getAttribute('data-folded')).toBe('true')
+    expect(document.querySelector('[data-slot="goal-reply-folded-question"]')?.textContent).toBe('Ship it now?')
+    expect(screen.queryByRole('button', { name: '1 question waiting' })).toBeNull()
+    const sends = mocks.send.mock.calls.length
+    await act(async () => fireEvent.keyDown(folded(), { key: 'Enter' }))
+    expect(mocks.send.mock.calls.length).toBe(sends + 1)
+    expect(JSON.stringify(mocks.send.mock.calls.at(-1))).toContain('Pick: Only after the demo')
+  })
+
   it('keeps holding while the send is in flight, and a failed send keeps the box with its words', async () => {
     let fail: (error: Error) => void = () => {}
     mocks.send.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))

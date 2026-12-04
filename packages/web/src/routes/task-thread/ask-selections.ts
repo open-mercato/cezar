@@ -14,9 +14,9 @@ import type { ThreadAsk } from './thread-state'
  * died with each of those, so a four-question card came back with its earlier picks silently
  * gone and Send disabled for a reason nobody could see.
  *
- * In memory for the life of the tab, keyed by run and ask: a remount within the SPA is the
- * failure, and a reload re-renders the card fresh, which is honest. An entry is dropped when
- * its ask resolves, so the map holds only questions still waiting for an answer.
+ * Keyed by run and ask, in memory and mirrored to localStorage so the picks also survive a
+ * reload. An entry is dropped when its ask is answered or closes; one left behind expires after
+ * `PICKS_TTL_MS`.
  *
  * The key carries the questions themselves, not only the ask id: Codex names its asks
  * `codex-<rpc id>`, and that counter restarts with every app-server process, so a Continue can
@@ -74,12 +74,97 @@ const keyOf = (runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>) =>
 const draftKeyOf = (runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, versionKey: string | undefined) =>
   versionKey === undefined ? keyOf(runId, ask) : JSON.stringify([runId, versionKey])
 
+const PICKS_PREFIX = 'cez-ask-picks:'
+const PICKS_TTL_MS = 14 * 24 * 60 * 60 * 1000
+let prunedStored = false
+
+const storage = (): Storage | undefined => {
+  try {
+    return globalThis.localStorage ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+const isAnswer = (value: unknown): value is AskQuestionAnswer => {
+  if (!value || typeof value !== 'object') return false
+  const answer = value as Record<string, unknown>
+  return Array.isArray(answer.labels) && answer.labels.every((label) => typeof label === 'string')
+    && (answer.other === undefined || typeof answer.other === 'string')
+    && (answer.moreInfo === undefined || typeof answer.moreInfo === 'boolean')
+}
+
+function parseStored(raw: string | null): { at: number; selections: AskSelections } | undefined {
+  if (!raw) return undefined
+  try {
+    const parsed = JSON.parse(raw) as { at?: unknown; selections?: unknown }
+    if (typeof parsed.at !== 'number' || !parsed.selections || typeof parsed.selections !== 'object') return undefined
+    const selections: AskSelections = {}
+    for (const [index, answer] of Object.entries(parsed.selections)) {
+      if (!/^\d+$/.test(index) || !isAnswer(answer)) return undefined
+      selections[Number(index)] = answer
+    }
+    return { at: parsed.at, selections }
+  } catch {
+    return undefined
+  }
+}
+
+/** Once per tab: drop stored picks nobody came back to, so cards closed elsewhere cannot pile up. */
+function pruneStored(local: Storage) {
+  if (prunedStored) return
+  prunedStored = true
+  const now = Date.now()
+  for (let index = local.length - 1; index >= 0; index -= 1) {
+    const key = local.key(index)
+    if (!key?.startsWith(PICKS_PREFIX)) continue
+    const entry = parseStored(local.getItem(key))
+    if (!entry || now - entry.at > PICKS_TTL_MS) local.removeItem(key)
+  }
+}
+
+function readStored(key: string): AskSelections | undefined {
+  const local = storage()
+  if (!local) return undefined
+  try {
+    pruneStored(local)
+    return parseStored(local.getItem(PICKS_PREFIX + key))?.selections
+  } catch {
+    return undefined
+  }
+}
+
+function writeStored(key: string, selections: AskSelections | undefined) {
+  const local = storage()
+  if (!local) return
+  try {
+    if (!selections || Object.keys(selections).length === 0) local.removeItem(PICKS_PREFIX + key)
+    else local.setItem(PICKS_PREFIX + key, JSON.stringify({ at: Date.now(), selections }))
+  } catch {
+    // Private mode or a full store: the picks still hold for this tab.
+  }
+}
+
 export function readAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): AskSelections {
-  return store.get(keyOf(runId, ask)) ?? {}
+  const key = keyOf(runId, ask)
+  const held = store.get(key)
+  if (held) return held
+  const stored = readStored(key)
+  if (stored) store.set(key, stored)
+  return stored ?? {}
 }
 
 export function writeAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>, selections: AskSelections): void {
-  store.set(keyOf(runId, ask), selections)
+  const key = keyOf(runId, ask)
+  store.set(key, selections)
+  writeStored(key, selections)
+}
+
+/** The card was answered or closed: its picks are spent, here and after a reload. */
+export function forgetAskPicks(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): void {
+  const key = keyOf(runId, ask)
+  store.delete(key)
+  writeStored(key, undefined)
 }
 
 function draftSelection(key: string, preview: PreviewItemsOf | undefined, transition?: ReviewDraftReset) {
@@ -177,7 +262,7 @@ export function writeAskState(runId: string, ask: Pick<ThreadAsk, 'id' | 'questi
 }
 
 export function forgetAskSelections(runId: string, ask: Pick<ThreadAsk, 'id' | 'questions'>): void {
-  store.delete(keyOf(runId, ask))
+  forgetAskPicks(runId, ask)
   forgetAskDraftSelections(runId, ask)
 }
 
@@ -187,9 +272,15 @@ export function forgetAskDraftSelections(runId: string, ask: Pick<ThreadAsk, 'id
   otherChoices.delete(key)
 }
 
-/** Test isolation. */
-export function resetAskSelections(): void {
+/** Test isolation; `reload` keeps what localStorage holds, as a page reload would. */
+export function resetAskSelections({ reload = false }: { reload?: boolean } = {}): void {
   store.clear()
+  const local = reload ? undefined : storage()
+  for (let index = (local?.length ?? 0) - 1; index >= 0; index -= 1) {
+    const key = local?.key(index)
+    if (key?.startsWith(PICKS_PREFIX)) local?.removeItem(key)
+  }
+  prunedStored = false
   reviewChoices.clear()
   otherChoices.clear()
   evictedCards = false

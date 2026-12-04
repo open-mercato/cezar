@@ -36,6 +36,7 @@ import {
   type AskQuestionAnswer,
   type AskSelections,
   forgetAskDraftSelections,
+  forgetAskPicks,
   forgetAskSelections,
   readAskDraftSelection,
   readAskSelections,
@@ -72,6 +73,9 @@ function formatAnswer(question: UiAskQuestion, answer: AskQuestionAnswer): strin
   const own = ownText(answer)
   return `${question.header}: ${[...answer.labels, ...(own ? [own] : [])].join(', ')}`
 }
+
+/** Your own words as the question's "Other…" answer would send them. */
+export const otherAnswerText = (question: UiAskQuestion, text: string) => formatAnswer(question, { labels: [], other: text })
 
 /**
  * The AskUser card (#473): the agent asked one or more structured multiple-choice
@@ -505,6 +509,8 @@ function AskFormBody({
     const failed = preview && reviewSubmit && reviewPublishChoice(text)
       ? await reviewSubmit(text, preview)
       : await delivery.send(text)
+    // Delivered: the picks are spent, so a reload never brings them back.
+    if (failed === undefined) forgetAskPicks(ownerId, ask)
     if (publish && failed === undefined) {
       if (review && reviewPublishChoice(text)) earlier.clear()
       if (draftVersionKey) forgetAskDraftSelections(ownerId, ask, draftVersionKey)
