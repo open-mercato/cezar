@@ -844,8 +844,7 @@ describe('the agent accounts section', () => {
       fireEvent.click(toggle())
 
       await waitFor(() => expect(fileMenus()).toHaveLength(2))
-      // A file the agent has not written yet is still offered, and says so in its own label —
-      // no native `title` (checklist: tooltips are the Tooltip component, titles are for links).
+      // A file the agent has not written yet is listed but disabled, and says so in its own label.
       expect(fileMenus().map((b) => b.textContent)).toEqual(['settings.json', 'CLAUDE.md (not created yet)'])
       expect(fileMenus().every((b) => b.getAttribute('title') === null)).toBe(true)
       expect(document.querySelector('[data-slot="account-open-folder"]')).not.toBeNull()
@@ -910,22 +909,19 @@ describe('the agent accounts section', () => {
       expect(document.querySelector('[data-target="cli:claude"]')).toBeNull()
     })
 
-    it("surfaces the server's refusal when a file is not there yet", async () => {
-      serve(withFiles() as never, {
-        openStatus: 409,
-        openError: 'this account has no CLAUDE.md yet',
-      })
+    it('does not offer to open a file that is not there yet (telemetry 8b1ae4e3)', async () => {
+      serve(withFiles() as never)
       renderAccounts()
       await waitFor(() => expect(rows()).toHaveLength(1))
       fireEvent.click(toggle())
       await waitFor(() => expect(fileMenus()).toHaveLength(2))
 
-      await pickFrom(fileMenus()[1]!, 'system')
-      await waitFor(() =>
-        expect(document.querySelector('[data-slot="toast"]')?.textContent).toContain(
-          'no CLAUDE.md yet',
-        ),
-      )
+      const missing = fileMenus()[1] as HTMLButtonElement
+      expect(missing.disabled).toBe(true)
+      fireEvent.pointerDown(missing)
+      fireEvent.click(missing)
+      expect(document.querySelector('[data-target="system"]')).toBeNull()
+      expect(requests.some((r) => r.url.endsWith('/open'))).toBe(false)
     })
   })
 

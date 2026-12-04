@@ -819,13 +819,25 @@ function AccountDetails({
       {localHandoff ? (
         <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2.5">
           <span className="mr-1 text-label text-muted-foreground">Config files</span>
-          {(account.files ?? []).map((file) => (
+          {(account.files ?? []).map((file) => !file.exists ? (
+            // Nothing to open until the agent writes it; offering the menu only produced the
+            // server's 409 toast (telemetry 8b1ae4e3).
+            <Button
+              key={file.id}
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled
+              data-slot="account-open-file"
+              data-missing="true"
+            >
+              {`${file.label} (not created yet)`}
+            </Button>
+          ) : (
             <OpenInMenu
               key={file.id}
               slot="account-open-file"
-              // A file the agent has not written yet is offered but says so, because "Connect then
-              // it appears" is the normal path and a hidden button would look like a missing feature.
-              label={file.exists ? file.label : `${file.label} (not created yet)`}
+              label={file.label}
               triggerVariant="outline"
               disabled={open.isPending}
               choices={fileChoices}
