@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { reviewReceiptError } from '@/api/review-receipts'
 import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-react'
-import { useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useContext, useMemo, useRef, useState, type ReactNode, type TouchEvent } from 'react'
 import { Link } from 'react-router'
 
 import { updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
@@ -13,7 +13,8 @@ import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
-import { actionTitle, handoffQuestion } from '@/lib/managers'
+import { cn } from '@/lib/utils'
+import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/managers'
 import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm } from '@/routes/task-thread/ask-card'
@@ -30,6 +31,7 @@ import type { Decision } from './goal-reply'
 import { useNewViewPhone } from '../new-view-shell'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
+import { useFoldSwipe, useQuestionFold } from './question-fold'
 import { ReviewPublishReceiptLine } from './review-publish-receipt'
 import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
 
@@ -69,13 +71,15 @@ const splitQuestion = (action: { runId?: string | undefined; title: string }) =>
   action.runId ? `Move “${action.title}” out of this goal?` : 'Where should this go?'
 
 /** The quiet line where a question was asked; its choices sit in the reply line (prototype `msgHTML` `dec`). */
+const decisionQuestion = (decision: Decision) => decision.kind === 'assistant'
+  ? decision.ask?.questions[0]?.question ?? 'A question'
+  : decision.action.type === 'merge-pr'
+    ? `Merge ${decision.action.title ? `“${decision.action.title}”` : `#${decision.action.number}`}?`
+    : decision.action.type === 'split' ? splitQuestion(decision.action)
+      : decision.action.type === 'handoff' ? handoffQuestion(decision.action) : actionTitle(decision.action)
+
 export function AskedLine({ decision, held = false }: { decision: Decision; held?: boolean }) {
-  const what = decision.kind === 'assistant'
-    ? decision.ask?.questions[0]?.question ?? 'A question'
-    : decision.action.type === 'merge-pr'
-      ? `Merge ${decision.action.title ? `“${decision.action.title}”` : `#${decision.action.number}`}?`
-      : decision.action.type === 'split' ? splitQuestion(decision.action)
-        : decision.action.type === 'handoff' ? handoffQuestion(decision.action) : actionTitle(decision.action)
+  const what = decisionQuestion(decision)
   return (
     <p data-slot="goal-asked" data-decision={decision.id} id={`decision-${decision.id}`} className="block w-full min-w-0 max-w-full wrap-anywhere px-3 text-center text-meta text-muted-foreground max-md:max-w-[100vw] max-md:text-left">
       Asked you: <b className="font-semibold text-foreground"><ManagerReferenceText text={what} /></b> · {held ? 'waits until you send your draft' : 'in the reply box'}
@@ -511,6 +515,25 @@ export function GoalReviewReceipt({ decision, showNext = false }: { decision: As
   )
 }
 
+/** The folded card: its header chip, the question's first line and how many it asks. Tap or swipe up opens it. */
+function FoldedBar({ decision, label, onUnfold }: { decision: Decision; label: string; onUnfold: () => void }) {
+  const questions = decision.kind === 'assistant' ? decision.ask?.questions ?? [] : []
+  const chip = questions[0]?.header
+  // A button can't hold the chips' own links, so the bar reads the markers as `#12`.
+  const text = inlineReferenceText(decisionQuestion(decision))
+  return (
+    <button type="button" data-slot="goal-reply-unfold" aria-expanded="false" aria-label={`Show the question: ${text}`} onClick={onUnfold} className="flex w-full min-w-0 flex-col items-stretch gap-1 px-3.5 pt-1.5 pb-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <span aria-hidden="true" className="mx-auto h-1 w-9 shrink-0 rounded-full bg-[color-mix(in_srgb,var(--foreground)_28%,transparent)]" />
+      <span className="truncate text-label text-soft-foreground">{label}</span>
+      <span className="flex min-h-7 min-w-0 items-center gap-2">
+        {chip ? <span data-slot="goal-reply-folded-chip" className="shrink-0 rounded-full bg-violet px-2 py-0.5 text-label font-semibold uppercase tracking-wide text-white">{chip}</span> : null}
+        <span data-slot="goal-reply-folded-question" className="min-w-0 flex-1 truncate text-ui font-semibold">{text}</span>
+        {questions.length > 1 ? <span data-slot="goal-reply-folded-count" className="shrink-0 text-label text-muted-foreground">{questions.length} questions</span> : null}
+      </span>
+    </button>
+  )
+}
+
 /**
  * The goal's reply line (prototype `responseArea`, restored 3 Dec): while a question or approval is
  * open, the reply box IS that question: its label and "1 of N", the pull request for a merge, the
@@ -547,6 +570,15 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   const next = () => onNext?.()
   useQuestionKeys(box, canMove, prev, next)
   const swipe = useQuestionSwipe(canMove, prev, next)
+  // A phone folds the card to a slim bar so the chat behind it can be read first (item-f45f3b).
+  const phone = useNewViewPhone()
+  const [folded, setFolded] = useQuestionFold(decision.id, phone)
+  const content = useRef<HTMLElement>(null)
+  const foldSwipe = useFoldSwipe(phone, folded, setFolded, () => content.current)
+  const touch = {
+    onTouchStart: (event: TouchEvent) => { swipe.onTouchStart?.(event); foldSwipe.onTouchStart?.(event) },
+    onTouchEnd: (event: TouchEvent) => { swipe.onTouchEnd?.(event); foldSwipe.onTouchEnd?.(event) },
+  }
   let sub: ReactNode = null
   let question: ReactNode = null
   let evidence: ReactNode = null
@@ -611,8 +643,16 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   }
   const publish = Boolean(receipt) || (decision.kind === 'assistant' && hasPublishDrafts(decision.ask?.preview))
   const body = (
-    <div ref={box} {...swipe} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className="flex min-h-0 w-full min-w-0 max-md:max-w-[100vw] flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
-      <div className="flex shrink-0 items-center justify-between gap-2.5 px-3.5 pt-[13px] pb-[3px]">
+    <div ref={box} {...(phone ? touch : swipe)} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} data-folded={folded || undefined} className="flex min-h-0 w-full min-w-0 max-md:max-w-[100vw] flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
+      {phone ? (
+        folded ? <FoldedBar decision={decision} label={label} onUnfold={() => setFolded(false)} /> : (
+          <button type="button" data-slot="goal-reply-fold" aria-expanded="true" aria-label="Fold the question" title="Fold the question (or swipe down)" onClick={() => setFolded(true)} className="flex h-5 w-full shrink-0 items-end justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-6">
+            <span aria-hidden="true" className="h-1 w-9 rounded-full bg-[color-mix(in_srgb,var(--foreground)_28%,transparent)]" />
+          </button>
+        )
+      ) : null}
+      {/* Hidden, not unmounted, while folded: picks and a half-typed answer survive the fold. */}
+      <div hidden={folded} className={cn('flex shrink-0 items-center justify-between gap-2.5 px-3.5 pb-[3px]', phone ? 'pt-1' : 'pt-[13px]')}>
         <div className="flex min-w-0 items-center gap-1">
           <p data-slot="goal-reply-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
           {canMove ? <QuestionNav onPrev={prev} onNext={next} /> : null}
@@ -627,6 +667,8 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       </div>
       {/* The card's one scroll owner; the publish footer scrolls with the drafts so it cannot cover a focused control. */}
       <section
+        ref={content}
+        hidden={folded}
         data-slot="goal-reply-content"
         aria-label="Decision details"
         tabIndex={0}

@@ -709,6 +709,22 @@ describe('a typed reply holds an incoming question (user, 3 Dec)', () => {
     expect(screen.queryByRole('button', { name: '1 question waiting' })).toBeNull()
   })
 
+  it('phone: a folded card stays folded; the next one waits behind a draft and then arrives unfolded (item-f45f3b)', async () => {
+    mocks.decisions = [question('q1', 'Ship it now?')]
+    const view = render(page())
+    fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
+    expect(card()?.getAttribute('data-folded')).toBe('true')
+    mocks.decisions = []
+    view.rerender(page())
+    fireEvent.change(box()!, { target: { value: 'half a thought' } })
+    mocks.decisions = [question('q2', 'And this one?')]
+    view.rerender(page())
+    expect(card()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(card()?.getAttribute('data-decision')).toBe('q2'))
+    expect(card()?.hasAttribute('data-folded')).toBe(false)
+  })
+
   it('keeps holding while the send is in flight, and a failed send keeps the box with its words', async () => {
     let fail: (error: Error) => void = () => {}
     mocks.send.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))

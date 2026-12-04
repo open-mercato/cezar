@@ -8,6 +8,7 @@ import { inlineReferenceText } from '@/lib/managers'
 import { ManagerReferenceText } from '@/routes/manager/manager-reference'
 
 import { useWorkspaceGoalActions, type GoalAction } from '../goal-attention'
+import { unfoldQuestion } from './question-fold'
 
 const ACTION_TEXT = { question: 'Open question', approval: 'Open approval', failure: 'Open failed task', merge: 'Open pull request' }
 
@@ -16,7 +17,8 @@ function actionLink(action: GoalAction, concise: boolean) {
   const title = inlineReferenceText(action.title)
   const label = `${ACTION_TEXT[action.kind]} ${title}`
   const text = concise ? ACTION_TEXT[action.kind] : title
-  const props = { 'aria-label': label }
+  const { decisionId } = action
+  const props = { 'aria-label': label, ...(decisionId ? { onClick: () => unfoldQuestion(decisionId) } : {}) }
   return action.kind === 'merge'
     ? <a {...props} href={action.href} target="_blank" rel="noreferrer">{text}<ArrowUpRightIcon aria-hidden="true" className="size-3" /></a>
     : <Link {...props} to={action.href}>{text}</Link>

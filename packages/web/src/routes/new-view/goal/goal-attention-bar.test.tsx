@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,6 +7,8 @@ import { workspaceQueryKeys } from '@/api/queries'
 
 import type { GoalAction } from '../goal-attention'
 import { GoalAttentionBar } from './goal-attention-bar'
+import { useQuestionFold } from './question-fold'
+import { renderHook } from '@testing-library/react'
 
 const actions: GoalAction[] = []
 vi.mock('@/api/goals', () => ({ useGoals: () => ({ data: { goals: [] } }) }))
@@ -39,5 +41,18 @@ describe('GoalAttentionBar', () => {
     expect(title.querySelector('[data-slot="pr-chip"]')?.getAttribute('href')).toBe('https://github.com/o/alpha/pull/466')
     expect(container.textContent).not.toMatch(/\[\[pr:/)
     expect(screen.getByRole('link', { name: 'Open question How should the drafts go on #466?' })).toBeTruthy()
+  })
+
+  it('Open question unfolds a folded phone card (item-f45f3b)', () => {
+    actions.push({ kind: 'question', title: 'Which variant?', href: '/q/1', decisionId: 'q1' })
+    const fold = renderHook(() => useQuestionFold('q1', true))
+    fold.result.current[1](true)
+    fold.rerender()
+    expect(fold.result.current[0]).toBe(true)
+    mount()
+    fireEvent.click(screen.getByRole('link', { name: 'Open question Which variant?' }))
+    fold.rerender()
+    expect(fold.result.current[0]).toBe(false)
+    expect(localStorage.getItem('cez-goal-question-folded:q1')).toBeNull()
   })
 })
