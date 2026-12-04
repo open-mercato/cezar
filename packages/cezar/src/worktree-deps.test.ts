@@ -46,9 +46,9 @@ function setup(lockfile = 'package-lock.json') {
     gitIn(root, 'worktree', 'add', '-q', '-b', name, path);
     return path;
   };
-  const installs: Array<{ cwd: string; manager: string; manifest: string; slotHeld: boolean }> = [];
-  const install: DepsInstallFn = async (cwd, manager) => {
-    installs.push({ cwd, manager, manifest: readFileSync(join(cwd, 'package.json'), 'utf8'), slotHeld: readdirSync(slots).some((n) => n.endsWith('.lock')) });
+  const installs: Array<{ cwd: string; manager: string; manifest: string; slotHeld: boolean; heldMarker?: string }> = [];
+  const install: DepsInstallFn = async (cwd, manager, env) => {
+    installs.push({ cwd, manager, manifest: readFileSync(join(cwd, 'package.json'), 'utf8'), slotHeld: readdirSync(slots).some((n) => n.endsWith('.lock')), heldMarker: env.CEZAR_HEAVY_HELD });
     plant(cwd, 'clean');
   };
   /** Portable stand-in for clonefile/reflink; `platform` pinned so the suite runs on any CI host. */
@@ -85,6 +85,8 @@ describe('cloneWorktreeDeps — the cache is the only source', { timeout: 30_000
     expect(installs[0]!.manager).toBe('npm');
     expect(installs[0]!.cwd.startsWith(join(cacheDir, '.staging'))).toBe(true);
     expect(installs[0]!.slotHeld).toBe(true);
+    // A shimmed npm inside the install reuses its slot instead of queueing behind it.
+    expect(installs[0]!.heldMarker).toBe('1');
     // Lifecycle scripts stripped from the committed manifests.
     expect(JSON.parse(installs[0]!.manifest)).toEqual({ workspaces: ['packages/*'] });
     expect(readFileSync(join(cacheDir, entries(cacheDir)[0]!, 'tree/packages/app/package.json'), 'utf8')).not.toMatch(/prepare/);

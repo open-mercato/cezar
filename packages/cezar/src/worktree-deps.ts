@@ -502,7 +502,8 @@ function installEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     if (/TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY/i.test(name) && !/^(NPM_TOKEN|NODE_AUTH_TOKEN|npm_config_)/i.test(name)) continue;
     out[name] = value;
   }
-  return { ...out, CI: '1', npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false' };
+  // The install already holds a heavy slot: a shimmed npm under it must not queue (heavy-shims.ts).
+  return { ...out, CEZAR_HEAVY_HELD: '1', CI: '1', npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false' };
 }
 
 const defaultInstall: DepsInstallFn = async (cwd, manager, env, timeoutMs) => {
