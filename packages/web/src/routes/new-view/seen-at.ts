@@ -36,7 +36,8 @@ function cursor(raw: string | null) {
     const { since, seenAt, tasksSeenThrough } = header.data
     // Older builds stored bare IDs in acknowledgment order. Keep the newest ones and
     // conservatively age them from the old click, since their occurrence times are unknown.
-    const seenFacts = saved.seenFacts.slice(-BRIEF_FACT_LIMIT).flatMap((value: unknown) => {
+    const storedFacts: readonly unknown[] = saved.seenFacts
+    const seenFacts = storedFacts.slice(-BRIEF_FACT_LIMIT).flatMap((value) => {
       const oldId = briefFactIdSchema.safeParse(value)
       if (oldId.success) return [{ id: oldId.data, at: seenAt }]
       const fact = briefFactSchema.safeParse(value)

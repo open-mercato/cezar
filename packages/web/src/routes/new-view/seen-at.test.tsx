@@ -79,7 +79,7 @@ describe('useSeenAt', () => {
     }))
     act(() => result.current[1]({ since, asOf, newFacts: first }))
     act(() => result.current[1]({ since, asOf, newFacts: [factA] }))
-    expect(result.current[0]?.since).toBe(first[0].at)
+    expect(result.current[0]?.since).toBe(first[0]!.at)
     expect(result.current[0]?.seenFacts).toHaveLength(BRIEF_FACT_LIMIT)
     expect(result.current[0]?.seenFacts).not.toContainEqual(first[0])
   })

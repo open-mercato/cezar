@@ -85,7 +85,7 @@ describe('review draft selection', () => {
 
   it('keeps concurrent previews of one report independent by reviewed commit', () => {
     const preview: QuestionPreview = { kind: 'review', report: 'fixture/concurrent', prUrl: taskUrl, reviewHeadSha: 'a'.repeat(40), items }
-    const nextPreview = { ...preview, reviewHeadSha: 'b'.repeat(40) }
+    const nextPreview: QuestionPreview = { ...preview, reviewHeadSha: 'b'.repeat(40) }
     const old = renderHook(useReviewDraftDecisions, { initialProps: preview })
     const passiveUpdate = old.result.current.update
     const edited = { status: 'accepted', body: 'Exact edit.\n\nSecond paragraph.  ' } as const
