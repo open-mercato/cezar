@@ -547,18 +547,37 @@ export async function reclaimLandedWorktrees(
 }
 
 /**
- * Every retention pass this repo is configured for — count (#483) then age — through the same
- * resolvers Settings writes. Called at boot, after terminal transitions, hourly, and by "Reclaim
- * now". Never throws; returns every run id reclaimed.
+ * The never-reclaim opt-out: `worktreeRetention: 0` ("unlimited") keeps every settled tree whole —
+ * no landed reclaim, no count reclaim, no slimming. Age reclaim follows `worktreeIdleDays` alone
+ * (0 = off); archive and a manual reclaim are explicit asks and still free trees.
+ */
+async function worktreeAutoReclaimEnabled(repoRoot: string): Promise<boolean> {
+  const keep = await resolveWorktreeRetention(repoRoot).catch(() => DEFAULT_WORKTREE_RETENTION);
+  return Number.isFinite(keep) && keep > 0;
+}
+
+/** Under the opt-out a "kept" flag promises a removal that never comes: drop it. */
+function clearKeptFlags(store: RetentionStore): void {
+  for (const run of store.listRuns()) {
+    if (run.worktreeKeptReason) store.updateRun(run.id, { worktreeKeptReason: undefined });
+  }
+}
+
+/**
+ * Every retention pass this repo is configured for — landed, count (#483), age, archived — through
+ * the same resolvers Settings writes. Called at boot, after terminal transitions, hourly, and by
+ * "Reclaim now". Never throws; returns every run id reclaimed.
  */
 export async function enforceWorktreeRetention(
   repoRoot: string,
   store: RetentionStore,
   opts: ReclaimOptions & { isLive: (runId: string) => boolean },
 ): Promise<string[]> {
-  // Landed/ended trees first: they go whatever the keep-count, so they never count toward it.
-  const byLanding = await reclaimLandedWorktrees(repoRoot, store, opts);
   const keep = await resolveWorktreeRetention(repoRoot).catch(() => DEFAULT_WORKTREE_RETENTION);
+  // Landed/ended trees first: they go whatever the keep-count, so they never count toward it.
+  let byLanding: string[] = [];
+  if (keep > 0) byLanding = await reclaimLandedWorktrees(repoRoot, store, opts);
+  else clearKeptFlags(store);
   const byCount = await reclaimWorktrees(repoRoot, store, keep, opts).catch(() => [] as string[]);
   const days = await resolveWorktreeIdleDays(repoRoot).catch(() => 0);
   const byAge = await reclaimIdleWorktrees(repoRoot, store, days, { activity: storeActivity(store), ...opts });
@@ -700,7 +719,8 @@ export async function sweepWorktreeBacklog(
     }
     result.reclaimed = await enforceWorktreeRetention(repoRoot, store, opts).catch(() => [] as string[]);
     result.marked = await markWorktreesNeverIndex(repoRoot, opts.platform);
-    result.slimmed = await slimSettledWorktrees(store, opts);
+    // Orphans (no run record) are pruned above whatever the setting; slimming is retention.
+    if (await worktreeAutoReclaimEnabled(repoRoot)) result.slimmed = await slimSettledWorktrees(store, opts);
   } catch {
     // best effort: the next pass retries
   } finally {

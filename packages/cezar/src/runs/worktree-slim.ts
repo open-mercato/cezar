@@ -2,7 +2,7 @@
 // stay (review gate, idle-closed, unpushed work) keeps its sources but drops regenerable output —
 // builds, caches, test reports — which is most of what fseventsd and Spotlight churn through.
 // Only directories git IGNORES and that hold no tracked file go; a symlink out of the tree is never
-// followed. Never throws.
+// followed. Never throws. The sweep skips slimming under `worktreeRetention: 0` (never reclaim).
 import { execFile } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';

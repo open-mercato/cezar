@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createWorktree, localBranchExists, pruneOrphans, WORKTREES_DIR } from '../git-worktree.ts';
 import { SPOTLIGHT_MARKER } from '../spotlight-exclusion.ts';
-import { sweepWorktreeBacklog } from './retention.ts';
+import { enforceWorktreeRetention, sweepWorktreeBacklog } from './retention.ts';
 import { RunStore, type RunRecord } from './store.ts';
 import { slimWorktree } from './worktree-slim.ts';
 
@@ -118,6 +118,55 @@ describe('sweepWorktreeBacklog', () => {
     const fresh = await sweepWorktreeBacklog(repo, store, { ...base, slimIdleMs: 60 * 60_000 });
     expect(fresh.slimmed).toEqual([]);
     expect(existsSync(join(review.worktreePath!, 'coverage'))).toBe(true);
+  });
+});
+
+describe('never-reclaim opt-out (worktreeRetention: 0)', () => {
+  const optOut = (extra: Record<string, unknown> = {}) =>
+    writeFileSync(join(repo, '.ai/cezar/config.json'), JSON.stringify({ worktreeRetention: 0, ...extra }));
+
+  it('the default reclaims a finished task with no commits right after it settles', async () => {
+    // Settled seconds ago: well inside the default age (7 days) and keep-count (10).
+    const done = await seed('done');
+    expect(await enforceWorktreeRetention(repo, store, { isLive: () => false, holders: async () => [] })).toEqual([done.id]);
+    expect(existsSync(done.worktreePath!)).toBe(false);
+  });
+
+  it('keeps a landed tree and an unslimmed tree, and drops a stale kept flag', async () => {
+    optOut();
+    const done = await seed('done');
+    const review = await seed('review', { commit: true });
+    const flagged = await seed('failed', { commit: true, extra: { worktreeKeptReason: 'unpushed' } });
+    mkdirSync(join(review.worktreePath!, 'dist'), { recursive: true });
+    writeFileSync(join(review.worktreePath!, 'dist/app.js'), 'x');
+    expect(await enforceWorktreeRetention(repo, store, { isLive: () => false, holders: async () => [] })).toEqual([]);
+    expect(existsSync(done.worktreePath!)).toBe(true);
+    expect(store.getRun(flagged.id)?.worktreeKeptReason).toBeUndefined();
+    expect(existsSync(join(review.worktreePath!, 'dist/app.js'))).toBe(true);
+  });
+
+  it('the sweep honours it: no landed reclaim, no slimming; orphans still go', async () => {
+    optOut();
+    const done = await seed('done');
+    const review = await seed('review', { commit: true });
+    mkdirSync(join(review.worktreePath!, 'dist'), { recursive: true });
+    writeFileSync(join(review.worktreePath!, 'dist/app.js'), 'x');
+    const orphan = '77777777-7777-4777-8777-777777777777';
+    await createWorktree(repo, orphan, 'main');
+    // A clock a minute ahead: the orphan's fresh mtime must not race the settle check.
+    const result = await sweepWorktreeBacklog(repo, store, { ...base, nowMs: () => Date.now() + 60_000 });
+    expect(result.reclaimed).toEqual([]);
+    expect(result.slimmed).toEqual([]);
+    expect(existsSync(done.worktreePath!)).toBe(true);
+    expect(existsSync(join(review.worktreePath!, 'dist/app.js'))).toBe(true);
+    expect(result.orphans).toEqual([orphan]);
+  });
+
+  it('worktreeIdleDays: 0 turns off only age reclaim: a landed tree still goes', async () => {
+    writeFileSync(join(repo, '.ai/cezar/config.json'), JSON.stringify({ worktreeIdleDays: 0 }));
+    const done = await seed('done');
+    const result = await sweepWorktreeBacklog(repo, store, base);
+    expect(result.reclaimed).toEqual([done.id]);
   });
 });
 
