@@ -38,6 +38,8 @@ vi.mock('@/api/queries', () => ({
   useHealth: () => ({ data: { capabilities: { phonePairing: false } } }),
 }))
 vi.mock('@/lib/task-state', () => ({ taskState: (run: { state: string }) => run.state }))
+vi.mock('@/api/host-usage', () => ({ useHostTransport: () => 'remote' }))
+vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }))
 vi.mock('@/api/phones', () => ({ usePhones: () => ({ data: undefined }) }))
 vi.mock('./view-preference', () => ({ useSwitchView: () => mocks.switchView }))
 vi.mock('./phone-say', () => ({
@@ -65,6 +67,7 @@ vi.mock('./todos-model', async (importOriginal) => ({
 }))
 
 import { NewViewPage, NewViewShell } from './new-view-shell'
+import { PhoneMore } from './phone-more'
 
 afterEach(() => {
   cleanup()
@@ -81,6 +84,14 @@ function Page() {
     createElement(Link, { to: '/ws/m1/goals/g1?item=i1', id: 'to-goal' }, 'goal'),
     createElement(Link, { to: '/w/tasks/p1/r1', id: 'to-task' }, 'task'),
   )
+}
+
+/** The More page on `/w/more`, any other page's header elsewhere. */
+function MoreOrPage() {
+  const { pathname } = useLocation()
+  return pathname === '/w/more'
+    ? createElement('div', null, createElement(PhoneMore), createElement('output', { 'data-testid': 'at' }, pathname))
+    : createElement(NewViewPage, { title: 'Page' }, createElement(Page))
 }
 
 function renderShell(path: string, children: ReactNode = createElement(Page)) {
@@ -185,24 +196,49 @@ describe('NewViewTabBar', () => {
     expect(document.querySelector('[data-slot="new-view-back"]')).toBeNull()
   })
 
-  it('has ⋯ in the phone header with Switch to Classic view', () => {
-    renderShell('/w/todos', createElement(NewViewPage, { title: 'To-dos' }))
-    const more = within(document.querySelector('[data-slot="new-view-header"]')!).getByRole('button', { name: 'More' })
-    fireEvent.pointerDown(more, { button: 0, ctrlKey: false })
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Switch to Classic view' }))
+  it.each([
+    ['To-dos', '/w/todos', false],
+    ['Tasks', '/w/running', false],
+    ['a goal', '/ws/m1/goals/g1', true],
+    ['a task', '/w/tasks/p1/r1', false],
+    ['a goal’s task', '/ws/m1/goals/g1/tasks/p1/r1', true],
+  ])('opens the full More page from ⋯ on %s, and Back returns there (item-5cbbfd)', (_name, path, inWorkspace) => {
+    renderShell(path, createElement(MoreOrPage))
+    const more = within(document.querySelector('[data-slot="new-view-header"]')!).getByRole('link', { name: 'More' })
+    tap(more)
+    expect(at()).toBe('/w/more')
+    expect(document.querySelector('[data-slot="new-view-more-tab"]')).not.toBeNull()
+    // The ⋯ does not link More to itself.
+    expect(within(document.querySelector('[data-slot="new-view-header"]')!).queryByRole('link', { name: 'More' })).toBeNull()
+    const rows = [...document.querySelectorAll('[data-slot="new-view-body"] a, [data-slot="new-view-body"] button')].map((row) => row.textContent)
+    const full = ['Switch to Classic viewYou can come back any time', 'All tasks', 'Agents and accounts', 'Search everything', 'Settings for cezar', 'Global settings', 'New workspace']
+    expect(rows).toEqual(inWorkspace ? ['Workspace chat', 'Done goals', 'Routines', ...full] : full)
+    expect(document.querySelector('[data-slot="more-screen-actions"]')?.textContent?.startsWith('This workspace · cezar') ?? false).toBe(inWorkspace)
+    tap(document.querySelector('[data-slot="new-view-back"]')!)
+    expect(at()).toBe(path)
+  })
+
+  it('keeps Switch to Classic view first on the page ⋯ opens', () => {
+    renderShell('/w/todos', createElement(MoreOrPage))
+    tap(within(document.querySelector('[data-slot="new-view-header"]')!).getByRole('link', { name: 'More' }))
+    tap(document.querySelector('[data-slot="more-switch-classic"]')!)
     expect(mocks.switchView).toHaveBeenCalledWith('classic')
   })
 
-  it('offers a workspace’s chat and routines in ⋯ only on that workspace’s pages', () => {
-    const open = () => fireEvent.pointerDown(within(document.querySelector('[data-slot="new-view-header"]')!).getByRole('button', { name: 'More' }), { button: 0, ctrlKey: false })
-    renderShell('/w/workspaces', createElement(NewViewPage, { title: 'Workspaces' }))
-    open()
-    expect(screen.queryByRole('menuitem', { name: 'Workspace chat' })).toBeNull()
-    cleanup()
-    renderShell('/ws/m1', createElement(NewViewPage, { title: 'cezar' }))
-    open()
-    expect(screen.getByRole('menuitem', { name: 'Workspace chat' }).getAttribute('href')).toBe('/ws/m1/chat')
+  it('links every More row where it did', () => {
+    renderShell('/ws/m1', createElement(MoreOrPage))
+    tap(within(document.querySelector('[data-slot="new-view-header"]')!).getByRole('link', { name: 'More' }))
+    const href = (text: string) => [...document.querySelectorAll('a')].find((anchor) => anchor.textContent === text)?.getAttribute('href')
+    expect(href('Workspace chat')).toBe('/ws/m1/chat')
+    expect(href('Done goals')).toBe('/ws/m1/done')
+    expect(href('Routines')).toBe('/ws/m1/routines')
+    expect(href('All tasks')).toBe('/w/tasks')
+    expect(href('Agents and accounts')).toBe('/settings/global/agents')
+    expect(href('Settings for cezar')).toBe('/ws/m1/settings')
+    expect(href('Global settings')).toBe('/settings/global')
+    expect(href('New workspace')).toBe('/w/welcome')
   })
+
   it('sets --phone-bar on the phone shell and keeps main from scrolling sideways', () => {
     renderShell('/ws/m1')
     const shell = document.querySelector<HTMLElement>('[data-slot="new-view-shell"]')!

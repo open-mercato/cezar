@@ -191,6 +191,14 @@ export function activePhoneWorkspace(workspaces: readonly ManagerSummary[]) {
     ?? workspaces[0]
 }
 
+/** Location state the header's ⋯ carries to More: the screen it was opened from (item-5cbbfd). */
+export interface PhoneMoreState { phoneMoreFrom: string }
+
+export function phoneMoreOrigin(state: unknown): string | undefined {
+  const from = (state as Partial<PhoneMoreState> | null)?.phoneMoreFrom
+  return typeof from === 'string' && from.startsWith('/') ? from : undefined
+}
+
 export interface PhoneQuestionState {
   phoneQuestions: string
 }
