@@ -515,7 +515,7 @@ export function applyManagerEvent(queryClient: QueryClient, name: ManagerEventNa
       void queryClient.invalidateQueries({ queryKey: newViewRunKeys.briefWorkspace(managerId) })
     }
     const routineUpdate = message.kind === 'assistant' &&
-      ((goalId && (message.jobStartedTasks || message.automationReport)) || message.reviewPublishReceipt)
+      ((goalId && (message.jobStartedTasks || message.automationReport || message.taskReport)) || message.reviewPublishReceipt)
     if (goalDecision || workspaceGoalDecision || routineUpdate || (goalId && message.kind === 'user' && message.checklistRemoval)) {
       applyGoalChange(queryClient, JSON.stringify({ managerId }))
     }

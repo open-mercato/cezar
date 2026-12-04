@@ -23,6 +23,7 @@ import { Link as GlobalLink } from 'react-router'
 import { useAgentProfiles, useRefreshSkillCatalog } from '@/api/queries'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatAttachments } from '@/components/chat/chat-attachments'
+import { CollapsibleMessage } from '@/components/chat/collapsible-message'
 import { ReconnectCard, ReconnectedLine } from '@/components/reconnect/reconnect-card'
 import { AgentSetupSheet } from '@/components/agent-setup-sheet'
 import { Button } from '@/components/ui/button'
@@ -248,7 +249,7 @@ export function UserBubble({
   return (
     <div
       data-slot="user-bubble"
-      className="group max-w-[78%] min-w-0 self-end rounded-2xl rounded-br-md bg-muted px-[15px] py-2.5 text-ui leading-[1.55] md:max-w-[70%]"
+      className="group max-w-[78%] min-w-0 self-end rounded-2xl rounded-br-md bg-muted px-[15px] py-2.5 text-ui leading-[1.55] wrap-anywhere md:max-w-[70%]"
     >
       {text.trim() !== '' || onEdit || onRemove ? (
         <span
@@ -289,7 +290,9 @@ export function UserBubble({
         </span>
       ) : null}
       {actionError ? <p role="alert" className="mb-1 text-xs text-danger">{actionError}</p> : null}
-      <ChatMessageBody text={text} user taskReviewLinks />
+      <CollapsibleMessage text={text}>
+        <ChatMessageBody text={text} user taskReviewLinks />
+      </CollapsibleMessage>
       <ChatAttachments surface="task" attachments={images.map((url) => ({ url, file: url.split('/').pop() ?? '' }))} />
       {missing > 0 ? (
         <span className="mt-1 block text-label text-muted-foreground">

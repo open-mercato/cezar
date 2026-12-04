@@ -301,7 +301,7 @@ describe('goal routine checklist', () => {
 
     it('leaves nothing awaiting once the replacing card is answered or withdrawn', () => {
       for (const settle of [{ askAnswer: 'Post' }, { askClosed: { reason: 'withdrawn' as const, at: rerun } }]) {
-        const chatCard = { ...card('post', 3, 'Post the review on #23632?', settle), turn: 'chat' as const, jobId: undefined };
+        const chatCard = { ...card('post', 3, 'Post the review on #23632?', settle as Partial<Extract<ManagerMessage, { kind: 'assistant' }>>), turn: 'chat' as const, jobId: undefined };
         expect(awaiting(project([], goal, [base, older, chatCard]).routine.items)).toEqual([]);
       }
     });
@@ -356,7 +356,7 @@ describe('goal routine checklist', () => {
       state: 'action', key: 'meeting/2026-11-11:follow-up-ana', title: 'Follow up with Ana on the invoice',
       evidence: 'Action item from the 11 Nov sync', due: '2026-11-11', source: 'Weekly sync 2026-11-11', snapshot: true,
     });
-    const open = (items: readonly { state: string }[]) => items.filter((item) => item.state !== 'done');
+    const open = <T extends { state: string }>(items: readonly T[]) => items.filter((item) => item.state !== 'done');
 
     it('reads due, owner, source and snapshot and keeps the brief text as it is', () => {
       const message = brief(0, [contract]);
