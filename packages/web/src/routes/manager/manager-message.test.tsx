@@ -264,6 +264,16 @@ describe('ManagerMessageRow', () => {
       expect(screen.queryByRole('button', { name: 'Post selected' })).toBeNull()
     })
 
+    it('a superseded card with no replacedBy still links the card that replaced it (#2616 walk)', () => {
+      const ask = { id: 'pr-5-post', questions: [{ header: '5 post', question: 'Post the drafts?', options: [{ label: 'Comment' }, { label: 'No' }] }] }
+      const older = assistantMessage(2, { text: 'v1', ask })
+      const newer = assistantMessage(3, { id: 'msg-newer', text: 'v2', ask })
+      renderMessage(older, vi.fn(), undefined, true, false, (client) => {
+        client.setQueryData(managerKeys.messages('global'), { pages: [{ messages: [older, newer], hasMore: false }], pageParams: [undefined] })
+      })
+      expect(screen.getByRole('link', { name: 'Go to the newer question ↓' }).getAttribute('href')).toBe('/manager/global#decision-msg-newer')
+    })
+
     it.each([
       ['dismissed', 'Closed: dismissed by you', 'The manager was told you skipped it.'],
       ['retracted', 'Closed: withdrawn by the manager', '#2280 merged'],

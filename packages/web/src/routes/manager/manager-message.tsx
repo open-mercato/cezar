@@ -176,8 +176,9 @@ function ManagerQuestions({
         closed={closed}
         questions={ask.questions}
         asker="manager"
-        link={closed.reason === 'replaced' && closed.replacedBy ? (
-          <Link to={{ hash: `#decision-${encodeURIComponent(closed.replacedBy)}` }} data-slot="ask-closed-newer" className="font-medium text-foreground underline underline-offset-4">Go to the newer question ↓</Link>
+        // History closed before the server recorded `replacedBy` still links the card that replaced it.
+        link={closed.reason === 'replaced' && (closed.replacedBy ?? newerId) ? (
+          <Link to={{ hash: `#decision-${encodeURIComponent((closed.replacedBy ?? newerId)!)}` }} data-slot="ask-closed-newer" className="font-medium text-foreground underline underline-offset-4">Go to the newer question ↓</Link>
         ) : answeredIn?.length === 2 ? (
           <Link to={`${taskPath(answeredIn[0]!, answeredIn[1]!)}/chat`} className="font-medium text-foreground underline underline-offset-4">Open task</Link>
         ) : undefined}

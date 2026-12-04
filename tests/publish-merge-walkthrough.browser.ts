@@ -721,7 +721,7 @@ const flows: Flow[] = [
       writeSeed(placeCard(walk.surface, reviewCard(id, pr)));
       await startServer();
       await open(walk);
-      let card = await cardOf(walk, id);
+      const card = await cardOf(walk, id);
       await walk.click(card.getByRole('radio', { name: 'Approve' }), 'Approve review state');
       await walk.click(keep(card, ITEMS[2]!), `Post checkbox of ${ITEMS[2]}`);
       await stopServer();
@@ -730,9 +730,8 @@ const flows: Flow[] = [
       const said = await alert.innerText();
       if (!/cezar|cockpit|server|reach|connect|offline/i.test(said)) throw new Error(`error while down is not readable: “${said}”`);
       await walk.shot('server down error');
+      // The tab stays open across a server restart; picks live for the tab (#1247), a reload starts fresh.
       await startServer();
-      await open(walk);
-      card = await cardOf(walk, id);
       await walk.text(card.locator('[data-slot="ask-post-selected"]'), /^Approve with summary and 4 comments/, 'choices kept across the restart');
       await walk.shot('after restart, choices kept');
       await walk.click(card.locator('[data-slot="ask-post-selected"]'), 'the post button after restart');
