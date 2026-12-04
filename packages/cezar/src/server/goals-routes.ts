@@ -126,6 +126,7 @@ export interface GoalsRoutesDeps {
     askId?: string,
     attachments?: AttachmentInput[],
     fromAgent?: boolean,
+    hold?: boolean,
   ) => ManagerMessage | GoalMessageResponse | ManagerRefusal | Promise<ManagerMessage | GoalMessageResponse | ManagerRefusal>;
   /** A message's attachments read back (staged uploads included), or the refusal: the workspace route's own reader. */
   readAttachments?: (entries: AttachmentEntry[]) => AttachmentInput[] | string;
@@ -1050,7 +1051,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       jsonZodValidator(sendGoalMessageInputSchema),
       async (c) => {
         const { id, goalId } = c.req.valid('param');
-        const { text, images, askId, idempotencyKey } = c.req.valid('json');
+        const { text, images, askId, idempotencyKey, hold } = c.req.valid('json');
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         const receipt = idempotencyKey ? await sendReceipts.claim(`${id}:${goalId}:${idempotencyKey}`) : undefined;
@@ -1069,7 +1070,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           const attachments = images?.length ? deps.readAttachments?.(images) ?? 'this cezar cannot take attachments in a goal chat' : [];
           if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
           if (deps.sendGoalMessage) {
-            const sent = await deps.sendGoalMessage(id, goalId, text, askId, attachments, c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined);
+            const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined;
+            const sent = await deps.sendGoalMessage(id, goalId, text, askId, attachments, fromAgent, hold === true && !fromAgent);
             if ('kind' in sent) return c.json((landed = { message: sent }), 201);
             if ('error' in sent) return c.json({ error: sent.error }, sent.status);
             return c.json((landed = sent), 201);

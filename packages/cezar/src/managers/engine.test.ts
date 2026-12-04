@@ -6980,6 +6980,27 @@ describe('ManagerEngine', () => {
       expect(backend.specs.map((spec) => spec.env?.CEZ_MANAGER_TURN)).toEqual(['job']);
     });
 
+    it('a message sent with hold while inactive is stored, makes no call, and runs once on Resume (item-7d3375)', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      await engine.update(id, { active: false });
+      expect(await engine.sendUserMessage(id, 'first', [], undefined, { hold: true })).toBeUndefined();
+      expect(await engine.sendUserMessage(id, 'second', [], undefined, { hold: true })).toBeUndefined();
+      engine.send(id, 'not held');
+      await settled(engine);
+      expect(backend.specs).toHaveLength(0);
+      expect(store.get(id)?.inactive).toBeDefined();
+      expect(store.messages(id).filter((message) => message.kind === 'user').map((message) => message.kind === 'user' && message.text)).toEqual(['first', 'second', 'not held']);
+      expect(store.state(id).held.map((entry) => entry.text)).toEqual(['first', 'second']);
+      backend.scripts.push(say('On it.'));
+      await engine.update(id, { active: true });
+      await settled(engine);
+      expect(backend.specs.map((spec) => spec.env?.CEZ_MANAGER_TURN)).toEqual(['chat']);
+      expect(JSON.stringify(backend.specs[0])).toContain('first');
+      expect(JSON.stringify(backend.specs[0])).not.toContain('not held');
+      expect(store.state(id).held).toEqual([]);
+    });
+
     it('Catch me up runs exactly one forced check', async () => {
       const engine = makeEngine();
       const id = await create(engine, 15);

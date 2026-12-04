@@ -10461,10 +10461,11 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(body, 200);
     })
     .post('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), jsonZodValidator(sendManagerMessageInputSchema), async (c) => {
-      const { text, images, askId, idempotencyKey, reactivate, propose, routeOnly } = c.req.valid('json');
+      const { text, images, askId, idempotencyKey, reactivate, propose, routeOnly, hold } = c.req.valid('json');
       const { id } = c.req.valid('param');
-      // A message is a model turn: an inactive manager takes one only once the user confirmed reactivating it.
-      if (!routeOnly && managerStore.get(id)?.inactive && reactivate !== true) return c.json({ error: MANAGER_INACTIVE }, 409);
+      // A message is a model turn: an inactive manager takes one only once the user confirmed reactivating it,
+      // or holds it for Resume when sent with `hold` (item-7d3375).
+      if (!routeOnly && managerStore.get(id)?.inactive && reactivate !== true && hold !== true) return c.json({ error: MANAGER_INACTIVE }, 409);
       // Claimed before the uploads are read: a landed send consumed them, so its resend would 400.
       const receipt = idempotencyKey ? await managerSendReceipts.claim(`${id}:${idempotencyKey}`) : undefined;
       if (receipt && 'prior' in receipt) return c.json(receipt.prior);
@@ -10483,7 +10484,7 @@ export function createAppParts(deps: ServerDeps) {
         }
         if (reactivate === true && managerStore.get(id)?.inactive) await managerEngine.update(id, { active: true });
         const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER));
-        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent });
+        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent });
         if (routed && 'status' in routed) return c.json({ error: routed.error }, routed.status);
         return c.json((answered = { ok: true as const, attachments: attachments.length, ...(routed !== undefined ? { routing: routed } : {}) }));
       } finally {
@@ -10899,7 +10900,7 @@ export function createAppParts(deps: ServerDeps) {
     managerStore,
     goalsStore,
     reorg: workspaceReorg,
-    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent),
+    sendGoalMessage: (managerId, goalId, text, askId, attachments, fromAgent, hold) => managerEngine.sendGoalUserMessage(managerId, goalId, text, askId, attachments, fromAgent, hold),
     readAttachments,
     withdrawMergeProposals: (managerId) => { managerEngine.withdrawMergeProposals(managerId); },
     projectSources: goalProjectSources,

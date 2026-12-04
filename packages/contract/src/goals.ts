@@ -609,6 +609,8 @@ export const sendGoalMessageInputSchema = z.object({
   askId: z.string().min(1).max(200).optional(),
   // A resend of a send that already landed answers the first result (relay incident 2026-11-15).
   idempotencyKey: z.string().uuid().optional(),
+  // Sent to a paused workspace: stored and held for Resume, never resuming it (item-7d3375).
+  hold: z.literal(true).optional(),
 }).refine((input) => input.text !== '' || (input.images?.length ?? 0) > 0, {
   message: 'write a message or attach a file',
   path: ['text'],

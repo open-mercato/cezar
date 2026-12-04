@@ -107,6 +107,10 @@ const stateSchema = z
     bashDenials: z
       .array(z.object({ command: z.string(), reason: z.string(), at: z.string(), count: z.number().int().min(1) }))
       .catch([]),
+    /** Chats the user sent while the workspace was paused (item-7d3375): stored, no turn; Resume runs them as one. */
+    held: z
+      .array(z.object({ goalId: z.string().optional(), text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }))
+      .catch([]),
     /** A usage limit's reset: no timed turn runs before it, then the chat it cut off replays. */
     resume: z
       .object({

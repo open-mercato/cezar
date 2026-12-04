@@ -420,7 +420,7 @@ const jobDueAt = (manager: Manager, job: ManagerJob): number => {
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
 type QueueItem =
-  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[]; removalRequestId?: string }
+  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[]; removalRequestId?: string; held?: true }
   | { kind: 'watch'; forced: boolean }
   /** `manual`: queued by Run now, so its reply reads as a by-hand run. */
   | { kind: 'job'; jobId: string; manual?: boolean }
@@ -1406,6 +1406,7 @@ export class ManagerEngine {
         change: 'reactivated', since, taskUpdates, automationReports, checksSkipped, jobRunsSkipped, catchUp,
       });
       if (catchUp) this.enqueue(id, { kind: 'watch', forced: true });
+      this.releaseHeld(id);
     }
     this.reschedule();
     this.deps.onActivityChange?.(id);
@@ -1450,7 +1451,7 @@ export class ManagerEngine {
   /** HTTP user intake. Internal goal forwards and agent tools do not enter the instruction router. */
   async sendUserMessage(
     id: string, text: string, attachments: AttachmentInput[] = [], askId?: string,
-    opts: { propose?: boolean; routeOnly?: boolean; fromAgent?: boolean } = {},
+    opts: { propose?: boolean; routeOnly?: boolean; fromAgent?: boolean; hold?: boolean } = {},
   ): Promise<AssistantMessage | null | undefined | ManagerRefusal> {
     if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
     const card = opts.fromAgent && askId ? this.deps.store.message(id, askId) : undefined;
@@ -1463,22 +1464,22 @@ export class ManagerEngine {
     }
     if (opts.routeOnly) return null;
     const goals = opts.propose ? await this.workspaceChatGoals(id) : undefined;
-    return this.send(id, text.trim(), attachments, askId, { propose: opts.propose === true, ...(goals ? { goals } : {}) })
+    return this.send(id, text.trim(), attachments, askId, { propose: opts.propose === true, ...(goals ? { goals } : {}), ...(opts.hold ? { hold: true } : {}) })
       ? undefined
       : { error: 'manager not found', status: 404 };
   }
 
   async sendGoalUserMessage(
-    id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], fromAgent = false,
+    id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], fromAgent = false, hold = false,
   ): Promise<GoalMessageResponse | ManagerRefusal> {
     if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
     if (!this.deps.goalsStore?.get(id, goalId)) return { error: 'goal not found', status: 404 };
-    if (this.inactive(id)) return { error: MANAGER_INACTIVE, status: 409 };
+    if (this.inactive(id) && !hold) return { error: MANAGER_INACTIVE, status: 409 };
     const card = fromAgent && askId ? this.deps.goalsStore.message(id, goalId, askId) : undefined;
     if (card?.kind === 'assistant' && card.workRouting) return { error: 'Only the user can choose where to send this work.', status: 403 };
     const routed = fromAgent ? undefined : await this.workChat.route({ workspaceId: id, goalId }, text, attachments, askId);
     if (routed) return routed;
-    const sent = this.sendGoalMessage(id, goalId, text, askId, attachments);
+    const sent = this.sendGoalMessage(id, goalId, text, askId, attachments, undefined, hold);
     return 'kind' in sent ? { message: sent } : sent;
   }
 
@@ -1494,7 +1495,7 @@ export class ManagerEngine {
    * `propose`: the new view's workspace chat. `goals` are the workspace's goals with their tasks
    * resolved (`workspaceChatGoals`); absent, the goals alone.
    */
-  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: { propose?: boolean; goals?: readonly WorkspaceChatGoal[]; reviewResultInstruction?: string } = {}): boolean {
+  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: { propose?: boolean; goals?: readonly WorkspaceChatGoal[]; reviewResultInstruction?: string; hold?: boolean } = {}): boolean {
     if (!this.deps.store.get(id)) return false;
     const messages = this.deps.store.messages(id);
     // The new view's workspace chat (WORKSPACE-CHAT.md): work-like words get a proposal, not a model turn.
@@ -1551,7 +1552,7 @@ export class ManagerEngine {
     const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
-    const item: QueueItem = { kind: 'chat', text: opts.reviewResultInstruction ? `${opts.reviewResultInstruction}\n\n${turnText}` : turnText, images, paths: files.map((file) => file.path), messageIds: [messageId] };
+    const item: QueueItem = { kind: 'chat', text: opts.reviewResultInstruction ? `${opts.reviewResultInstruction}\n\n${turnText}` : turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(opts.hold ? { held: true as const } : {}) };
     // A message typed while a limit holds carries the one waiting for it, and runs now.
     const pending = this.deps.store.state(id).resume?.chat;
     if (pending) {
@@ -1569,13 +1570,13 @@ export class ManagerEngine {
    * goal as context. Neither the user message nor the manager's reply is written to the Classic
    * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
    */
-  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string): ManagerMessage | ManagerRefusal {
+  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false): ManagerMessage | ManagerRefusal {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     const goalsStore = this.deps.goalsStore;
     const goal = goalsStore?.get(id, goalId);
     if (!goalsStore || !goal) return { error: 'goal not found', status: 404 };
-    if (manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
+    if (manager.inactive && !hold) return { error: MANAGER_INACTIVE, status: 409 };
     // A goal card answers itself alone; an unknown id is a plain message, as on the workspace route.
     const card = askId === undefined ? undefined : goalsStore.message(id, goalId, askId);
     if (card && card.kind === 'assistant' && card.ask) {
@@ -1605,7 +1606,7 @@ export class ManagerEngine {
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
     const turnText = reviewResultInstruction ? `${reviewResultInstruction}\n\n${text}` : text;
-    this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId] });
+    this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}) });
     return written;
   }
 
@@ -1842,11 +1843,40 @@ export class ManagerEngine {
    * spec 2026-11-19-manager-deactivate: an inactive manager takes no turn, so it makes no model call.
    */
   private enqueue(id: string, item: QueueItem): void {
-    if (this.inactive(id)) return;
+    if (this.inactive(id)) {
+      // A chat the user sent while paused is held, not dropped: Resume runs it (item-7d3375).
+      if (item.kind === 'chat' && item.held) this.hold(id, item);
+      return;
+    }
     const runtime = this.runtime(id);
     runtime.queue.push(item);
     this.emitChange(id);
     outsideRelayScope(() => this.pump(id));
+  }
+
+  private hold(id: string, item: Extract<QueueItem, { kind: 'chat' }>): void {
+    const entry = { ...(item.goalId ? { goalId: item.goalId } : {}), text: item.text, paths: item.paths, messageIds: item.messageIds };
+    this.deps.store.updateState(id, (state) => ({ ...state, held: [...(state.held ?? []), entry].slice(-20) }));
+  }
+
+  /** On Resume: one turn per thread for everything sent while paused, so a pause never bursts into N turns. */
+  private releaseHeld(id: string): void {
+    const held = this.deps.store.state(id).held ?? [];
+    if (held.length === 0) return;
+    this.deps.store.updateState(id, (state) => ({ ...state, held: [] }));
+    const threads = new Map<string, typeof held>();
+    for (const entry of held) threads.set(entry.goalId ?? '', [...(threads.get(entry.goalId ?? '') ?? []), entry]);
+    for (const [goalId, entries] of threads) {
+      if (goalId && !this.deps.goalsStore?.get(id, goalId)) continue;
+      this.enqueue(id, {
+        kind: 'chat',
+        ...(goalId ? { goalId } : {}),
+        text: entries.map((entry) => entry.text).filter(Boolean).join('\n\n'),
+        images: [],
+        paths: entries.flatMap((entry) => entry.paths),
+        messageIds: entries.flatMap((entry) => entry.messageIds),
+      });
+    }
   }
 
   /** Chat outranks timers, and everything the user typed in the same thread meanwhile folds into one turn. */

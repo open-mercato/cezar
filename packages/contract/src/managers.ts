@@ -881,6 +881,8 @@ export const sendManagerMessageInputSchema = z
     propose: z.literal(true).optional(),
     // Workspace Brief checks for existing work before opening its own preview.
     routeOnly: z.literal(true).optional(),
+    // Sent to a paused workspace from the global composer: stored and held for Resume, never resuming it (item-7d3375).
+    hold: z.literal(true).optional(),
   })
   .refine((input) => input.text.trim() !== '' || (input.images?.length ?? 0) > 0, {
     message: 'write a message or attach a file',
