@@ -41,6 +41,7 @@ import { onUsage, registerRunProcess, unregisterRunProcess, type ProcessUsage } 
 import {
   describeReaped,
   mergeStoppedProcesses,
+  previewedProcesses,
   primeInstanceTag,
   reapTaskProcesses,
   selectIdleLeftovers,
@@ -139,6 +140,7 @@ import { backstopRender } from '../impact/publish.ts';
 // takes byte-for-byte the path it took before this feature existed.
 import type { DispatchInput, DispatchIntent, DispatchReport, RunDispatch } from '@open-mercato/cezar-contract';
 import { resolveCapabilities } from '../server/capabilities.ts';
+import { mirroredPorts } from '../server/preview/design-proxy.ts';
 import { composeDispatchPrompt } from '../dispatch/prompts.ts';
 import {
   appendLedger,
@@ -1891,6 +1893,7 @@ export class RunManager {
    *  once that rest was swept, until the run leaves it. */
   private readonly idleStops = new Map<string, { kind: IdleStopKind; timer?: NodeJS.Timeout; done?: true }>();
   private readonly idleProcessStopMs: Record<IdleStopKind, number>;
+  private readonly previewedPorts: () => Iterable<number>;
 
   /** The stalled-queue watchdog (see `rescueStalledQueue`). */
   private readonly queueWatchdog: ReturnType<typeof setInterval>;
@@ -1968,10 +1971,13 @@ export class RunManager {
       parkOnAuth?: boolean;
       /** Idle-stop grace per rest kind; tests shorten it. */
       idleProcessStopMs?: Partial<Record<IdleStopKind, number>>;
+      /** Ports the cockpit mirrors (Design Mode); the idle stop spares the server behind one. */
+      previewedPorts?: () => Iterable<number>;
     } = {},
   ) {
     this.dataDir = join(repoRoot, '.ai/cezar');
     this.idleProcessStopMs = { ...IDLE_PROCESS_STOP_MS, ...options.idleProcessStopMs };
+    this.previewedPorts = options.previewedPorts ?? (() => mirroredPorts());
     this.hosted = options.hosted ?? (() => false);
     this.parkOnAuth = options.parkOnAuth ?? true;
     this.branchNameWaitMs = options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS;
@@ -3689,13 +3695,18 @@ export class RunManager {
     this.clearIdleProcessStop(run.id);
     if (!kind) return;
     const entry: { kind: IdleStopKind; timer?: NodeJS.Timeout; done?: true } = { kind };
+    this.idleStops.set(run.id, entry);
+    this.startIdleTimer(run.id, entry);
+  }
+
+  private startIdleTimer(runId: string, entry: { kind: IdleStopKind; timer?: NodeJS.Timeout; done?: true }): void {
+    delete entry.done;
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
       entry.done = true;
-      void this.stopIdleProcesses(run.id, kind).catch(() => undefined);
-    }, this.idleProcessStopMs[kind]);
+      void this.stopIdleProcesses(runId, entry.kind).catch(() => undefined);
+    }, this.idleProcessStopMs[entry.kind]);
     entry.timer.unref?.();
-    this.idleStops.set(run.id, entry);
   }
 
   private clearIdleProcessStop(runId: string): void {
@@ -3715,12 +3726,23 @@ export class RunManager {
     if (!this.stillIdle(runId, kind)) return;
     const session = this.active.get(runId)?.session;
     const sessionPid = session?.open ? session.pid : undefined;
+    let spared = false;
     const stopped = await reapTaskProcesses({
       match: (id) => id === runId,
       stillSettled: (id) => this.stillIdle(id, kind),
-      select: (owned, all, table) => selectIdleLeftovers(owned, all, table, { sessionPid, orphans: kind === 'waiting' }),
+      select: async (owned, all, table) => {
+        const picked = selectIdleLeftovers(owned, all, table, { sessionPid, orphans: kind === 'waiting' });
+        if (picked.length === 0) return picked;
+        // Never take down a server the cockpit's Preview or Design Mode is showing (PR #2657 review).
+        const keep = await previewedProcesses(runId, all, table, { ports: this.previewedPorts() });
+        spared = picked.some((p) => keep.has(p.pid));
+        return picked.filter((p) => !keep.has(p.pid));
+      },
       withCwd: true,
     }).catch(() => [] as TaskProcess[]);
+    // Re-armed, so the server stops one grace after the preview closes.
+    const entry = this.idleStops.get(runId);
+    if (spared && entry && !entry.timer && this.stillIdle(runId, kind)) this.startIdleTimer(runId, entry);
     this.noteStoppedProcesses(runId, stopped, kind === 'waiting'
       ? 'left running while the task waited on you; the agent is told on its next turn and restarts what it needs'
       : 'left running while the task was parked monitoring; the agent is told on its next turn and restarts what it needs');

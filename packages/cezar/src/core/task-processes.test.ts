@@ -9,6 +9,7 @@ import {
   describeReaped,
   isIdleLeftoverCommand,
   mergeStoppedProcesses,
+  previewedProcesses,
   selectIdleLeftovers,
   stoppedProcessesNote,
   listTaskProcesses,
@@ -356,6 +357,26 @@ describe('idle stop selection', () => {
     expect(note).toContain('`vite` (in /w)');
     expect(note).toContain('`tsc -w` (in /w/pkg)');
     expect(note).toMatch(/Restart one only if your next step needs it/);
+  });
+
+  // PR #2657 review, finding 2: a server the cockpit is previewing survives the idle stop.
+  const tcp = (listening: Array<[number, number[]]>, viewed: number[] = []) => async () =>
+    ({ listening: new Map(listening), viewed: new Set(viewed) });
+  const spare = async (t: ReturnType<typeof tcp>, ports: number[] = []) =>
+    [...await previewedProcesses('a', procs, new Map(), { tcp: t, ports })].sort();
+
+  it('spares a server an outside client is connected to, with its ancestors and children', async () => {
+    expect(await spare(tcp([[104, [5173]]], [5173]))).toEqual([100, 103, 104, 105]);
+  });
+
+  it('spares a server Design Mode mirrors even with no live connection', async () => {
+    expect(await spare(tcp([[104, [5173]]]), [5173])).toEqual([100, 103, 104, 105]);
+  });
+
+  it('spares nothing nobody is looking at, or when the listing knows nothing', async () => {
+    expect(await spare(tcp([[104, [5173]]]), [3000])).toEqual([]);
+    expect(await spare(tcp([]), [5173])).toEqual([]);
+    expect(await spare(async () => { throw new Error('lsof gone'); }, [5173])).toEqual([]);
   });
 });
 

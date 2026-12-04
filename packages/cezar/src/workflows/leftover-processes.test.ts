@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createServer, type AddressInfo, connect, type Socket } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -49,8 +50,8 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
   });
 
   /** `null` leaves the tag out, as a cezar older than the tags did. */
-  type Owner = { home?: string | null; pid?: number | null; start?: string | null; orphan?: boolean; args?: string[] };
-  const LEFTOVER = ['-e', 'setTimeout(() => {}, 1e8)', MARKER];
+  type Owner = { home?: string | null; pid?: number | null; start?: string | null; orphan?: boolean; args?: string[]; script?: string };
+  const LEFTOVER_DEFAULT = ['-e', 'setTimeout(() => {}, 1e8)', MARKER];
   const SYNTHETIC_VALUE = 'cez-test-env-canary';
   /** Default owner: this home, started by a cezar process that is gone — a restart. */
   const leave = async (taskId: string, owner: Owner = {}): Promise<void> => {
@@ -61,6 +62,9 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     if (home !== null) env.CEZ_HOME_ID = home;
     if (pid !== null) env.CEZ_INSTANCE_PID = String(pid);
     if (owner.start != null) env.CEZ_INSTANCE_START = owner.start;
+    // From the environment: the argv is capped at 120 characters and must still show `args`.
+    if (owner.script) env.CEZ_TEST_SCRIPT = owner.script;
+    const LEFTOVER = owner.script ? ['-e', 'eval(process.env.CEZ_TEST_SCRIPT)', MARKER] : LEFTOVER_DEFAULT;
     if (owner.orphan) {
       // An intermediate that exits at once: the leftover is re-parented, as when cezar dies.
       const script = `require('child_process').spawn(process.execPath, ${JSON.stringify([...LEFTOVER, ...(owner.args ?? [])])}, { detached: true, stdio: 'ignore' }).unref()`;
@@ -259,17 +263,20 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     }
   };
   type Fake = { manager: RunManager; id: string; session: number; server: number; plain: number; sent: string[][] };
-  const liveSession = async (): Promise<Fake> => {
+  type Preview = { port: number; mirrored: () => number[] };
+  const liveSession = async (preview?: Preview): Promise<Fake> => {
     const id = makeRun('running');
     // The "agent session" and two leftovers, all started by this cezar process.
     await leave(id, { pid: process.pid, args: ['session-proc'] });
-    await leave(id, { pid: process.pid, args: ['vite', 'dev'] });
+    const serve = preview && `require('http').createServer((q, r) => r.end('ok')).listen(${preview.port}, '127.0.0.1')`;
+    await leave(id, { pid: process.pid, args: ['vite', 'dev'], ...(serve ? { script: serve } : {}) });
     await leave(id, { pid: process.pid, args: ['plain-server'] });
     const sent: string[][] = [];
     const session = await pidOf(id, 'session-proc');
     const m = new RunManager(store, dataRoot, {
       semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 0 } }),
       idleProcessStopMs: { waiting: 200, monitoring: 200 },
+      previewedPorts: preview?.mirrored ?? (() => []),
     });
     const internals = m as unknown as { active: Map<string, unknown>; waiting: Set<string> };
     internals.active.set(id, {
@@ -331,6 +338,64 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     expect(alive(run.server)).toBe(true);
     expect(alive(run.plain)).toBe(true);
     expect(store.getRun(run.id)?.stoppedProcesses).toBeUndefined();
+    run.manager.dispose();
+  }, 30_000);
+
+  // PR #2657 review, finding 2: the Preview frames the task's dev server; an idle stop must not
+  // blank it. Spared while looked at, stopped one grace after the preview goes away.
+  const freePort = async (): Promise<number> => {
+    const probe = createServer();
+    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', () => r()));
+    const port = (probe.address() as AddressInfo).port;
+    await new Promise((r) => probe.close(r));
+    return port;
+  };
+  const connected = async (port: number): Promise<Socket> => {
+    const end = Date.now() + 8_000;
+    for (;;) {
+      const socket = await new Promise<Socket | undefined>((resolve) => {
+        const s = connect(port, '127.0.0.1', () => resolve(s));
+        s.once('error', () => resolve(undefined));
+      });
+      if (socket) return socket;
+      if (Date.now() > end) throw new Error('the server never listened');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+
+  it.runIf(process.platform === 'darwin' || process.platform === 'linux')('keeps a waiting task’s server the Preview is showing, and stops it once the preview closes', async () => {
+    const port = await freePort();
+    const run = await liveSession({ port, mirrored: () => [] });
+    // The cockpit's framed page holds a connection (hot reload) from outside the task's tree.
+    const viewer = await connected(port);
+    store.updateRun(run.id, { status: 'waiting' });
+
+    // The stop ran (the unrelated leftover went) and the previewed server stayed.
+    expect(await until(async () => !alive(run.plain))).toBe(true);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(alive(run.server)).toBe(true);
+    expect(alive(run.session)).toBe(true);
+
+    viewer.destroy();
+    expect(await until(async () => !alive(run.server))).toBe(true);
+    expect(alive(run.session)).toBe(true);
+    run.manager.dispose();
+  }, 30_000);
+
+  it.runIf(process.platform === 'darwin' || process.platform === 'linux')('keeps the server Design Mode mirrors, and stops it once the mirror is gone', async () => {
+    const port = await freePort();
+    let mirrored = [port];
+    const run = await liveSession({ port, mirrored: () => mirrored });
+    await connected(port).then((s) => s.destroy());
+    store.updateRun(run.id, { status: 'waiting' });
+
+    expect(await until(async () => !alive(run.plain))).toBe(true);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(alive(run.server)).toBe(true);
+
+    mirrored = [];
+    expect(await until(async () => !alive(run.server))).toBe(true);
+    expect(alive(run.session)).toBe(true);
     run.manager.dispose();
   }, 30_000);
 
