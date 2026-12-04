@@ -28,7 +28,7 @@ import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
 import { goalPath } from '@/routes/new-view/paths'
-import { hasPublishDrafts, normalizeReviewPreview } from '@/routes/task-thread/draft-selection'
+import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { isRereviewingAskId, useRereviewTick } from '@/routes/task-thread/publish-revise'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
@@ -224,7 +224,9 @@ function ManagerQuestions({
     )
   }
   const send = async (text: string) => {
-    if (normalizeReviewPreview(ask.preview)?.kind === 'review' && reviewPublishChoice(text)) {
+    // Post selected and Discard publish through the receipt on every drafts card, as the goal's
+    // reply line does; sent as a reply, the server refuses them as typed (#2616 walk).
+    if (hasPublishDrafts(ask.preview) && reviewPublishChoice(text)) {
       setPending(true)
       setError(undefined)
       try {

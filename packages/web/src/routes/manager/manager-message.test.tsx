@@ -520,6 +520,19 @@ describe('ManagerMessageRow', () => {
       })
     })
 
+    it('Post selected on a drafts card without a review kind publishes through the receipt, never as a typed reply (#2616 walk)', async () => {
+      const ask = {
+        questions: [{ header: '467 POST', question: 'Post these on [[pr:alpha/467]]?', options: [{ label: 'Comment only' }, { label: 'Don’t post' }] }],
+        preview: { recommendation: { reason: 'Two gaps.' }, items: [{ file: 'a.ts', line: 3, body: 'Off by one.' }, { file: 'b.ts', line: 9, body: 'Nit.' }] },
+      }
+      renderMessage(assistantMessage(2, { text: 'Drafts ready.', ask }), vi.fn(), projects)
+      const sent = () => vi.mocked(fetch).mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')
+      vi.mocked(fetch).mockResolvedValue(new Response('{"ok":true}', { status: 200 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+      await waitFor(() => expect(sent()).toHaveLength(1))
+      expect(String(sent()[0]![0])).toContain('/review-receipts/')
+    })
+
     it('resolves a bare #N against the only connected project, never a plain number', () => {
       const ask = { questions: [{ header: 'Merge', question: 'Merge PR #2897 now? It closes 2896.', options: [{ label: 'Yes' }, { label: 'No' }] }] }
       renderMessage(assistantMessage(2, { text: 'One PR.', ask }), vi.fn(), projects)
