@@ -246,6 +246,94 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     expect(await running(waiting)).toBe(true);
   }, 20_000);
 
+  // Idle stop: a live session resting with no turn loses its dev servers and orphans after the
+  // grace, never the session process itself, and never while a turn runs.
+  const pidOf = async (taskId: string, arg: string): Promise<number> =>
+    (await listTaskProcesses()).find((p) => p.taskId === taskId && p.command.includes(arg))!.pid;
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  type Fake = { manager: RunManager; id: string; session: number; server: number; plain: number; sent: string[][] };
+  const liveSession = async (): Promise<Fake> => {
+    const id = makeRun('running');
+    // The "agent session" and two leftovers, all started by this cezar process.
+    await leave(id, { pid: process.pid, args: ['session-proc'] });
+    await leave(id, { pid: process.pid, args: ['vite', 'dev'] });
+    await leave(id, { pid: process.pid, args: ['plain-server'] });
+    const sent: string[][] = [];
+    const session = await pidOf(id, 'session-proc');
+    const m = new RunManager(store, dataRoot, {
+      semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 0 } }),
+      idleProcessStopMs: { waiting: 200, monitoring: 200 },
+    });
+    const internals = m as unknown as { active: Map<string, unknown>; waiting: Set<string> };
+    internals.active.set(id, {
+      cancelled: false,
+      autosaveExcludedPaths: new Map(),
+      session: {
+        open: true,
+        pid: session,
+        sendMessage: (blocks: Array<{ type: string; text?: string }>) => {
+          sent.push(blocks.map((b) => b.text ?? ''));
+          return true;
+        },
+      },
+    });
+    internals.waiting.add(id);
+    return { manager: m, id, session, server: await pidOf(id, 'vite'), plain: await pidOf(id, 'plain-server'), sent };
+  };
+
+  it('stops a waiting session’s leftovers after the grace, keeps the session, and tells the next turn', async () => {
+    const run = await liveSession();
+    store.updateRun(run.id, { status: 'waiting' });
+
+    expect(await until(async () => !alive(run.server) && !alive(run.plain))).toBe(true);
+    expect(alive(run.session)).toBe(true);
+    expect(await until(async () => store.getRun(run.id)?.stoppedProcesses !== undefined)).toBe(true);
+    expect(lifecycle(run.id).some((m) => m.startsWith('stopped 2 processes: ') && m.includes('waited on you'))).toBe(true);
+    const recorded = store.getRun(run.id)!.stoppedProcesses!.processes;
+    expect(recorded.map((p) => p.command).join('\n')).toContain('vite dev');
+    expect(recorded.every((p) => typeof p.cwd === 'string' && p.cwd.length > 0)).toBe(true);
+
+    const m = run.manager as unknown as { deliverMessage(id: string, content: unknown[], userAuthored: boolean): boolean };
+    expect(m.deliverMessage(run.id, [{ type: 'text', text: 'carry on' }], false)).toBe(true);
+    const delivered = run.sent.at(-1)!.join('\n');
+    expect(delivered).toContain('carry on');
+    expect(delivered).toContain('cezar stopped processes');
+    expect(delivered).toContain('vite dev');
+    expect(store.getRun(run.id)?.stoppedProcesses).toBeUndefined();
+    run.manager.dispose();
+  }, 30_000);
+
+  it('a monitoring park loses only dev servers, watchers and browsers', async () => {
+    const run = await liveSession();
+    store.updateRun(run.id, { status: 'running', activity: 'monitoring' });
+
+    expect(await until(async () => !alive(run.server))).toBe(true);
+    expect(await until(async () => store.getRun(run.id)?.stoppedProcesses !== undefined)).toBe(true);
+    expect(alive(run.plain)).toBe(true);
+    expect(alive(run.session)).toBe(true);
+    run.manager.dispose();
+  }, 30_000);
+
+  it('stops nothing while a turn runs', async () => {
+    const run = await liveSession();
+    store.updateRun(run.id, { status: 'waiting' });
+    // A message arrives before the grace: the turn is running when the timer would have fired.
+    store.updateRun(run.id, { status: 'running', activity: undefined });
+    await new Promise((r) => setTimeout(r, 1_500));
+
+    expect(alive(run.server)).toBe(true);
+    expect(alive(run.plain)).toBe(true);
+    expect(store.getRun(run.id)?.stoppedProcesses).toBeUndefined();
+    run.manager.dispose();
+  }, 30_000);
+
   it('reaps nothing with CEZ_TASK_PROCESS_REAP=0', async () => {
     process.env.CEZ_TASK_PROCESS_REAP = '0';
     const settled = makeRun('done');
