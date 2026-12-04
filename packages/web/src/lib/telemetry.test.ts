@@ -10,6 +10,8 @@ import {
   isExtensionError,
   isForeignError,
   isForeignRejection,
+  isSupersededQueryAbort,
+  isUnreachableToast,
   isCanonicalRoute,
   routeShape,
   scrubToastMessage,
@@ -136,6 +138,24 @@ describe('isForeignRejection', () => {
     } finally {
       Object.defineProperty(window, 'fetch', { configurable: true, writable: true, value: native })
     }
+  })
+})
+
+describe('superseded query aborts and unreachable toasts', () => {
+  const frames = ['    at Object.onCancel (/assets/queries-x.js:1:1)', '    at zu.refetchQueries (/assets/index-x.js:2:3)']
+  it('drops an AbortError raised by a TanStack cancel, even on the native fetch', () => {
+    const abort = withStack(new DOMException('signal is aborted without reason', 'AbortError') as unknown as Error, frames)
+    expect(isSupersededQueryAbort(abort)).toBe(true)
+    expect(isForeignRejection(abort, () => false)).toBe(true)
+  })
+  it('still reports an AbortError nothing in the query layer raised', () => {
+    const abort = withStack(new Error('signal is aborted without reason'), ['    at app.js:1:1'])
+    abort.name = 'AbortError'
+    expect(isForeignRejection(abort, () => false)).toBe(false)
+  })
+  it('treats the unreachable-server toast as non-reportable', () => {
+    expect(isUnreachableToast('cannot reach the cezar server (/api/v1/p/x/runs/y/cancel)')).toBe(true)
+    expect(isUnreachableToast('session closed')).toBe(false)
   })
 })
 

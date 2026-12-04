@@ -376,7 +376,16 @@ function isFetchWrapped(): boolean {
 export function isForeignRejection(reason: unknown, fetchWrapped: () => boolean = isFetchWrapped): boolean {
   if (isExtensionError(reason)) return true
   const name = typeof reason === 'object' && reason !== null ? (reason as { name?: unknown }).name : undefined
-  return name === 'AbortError' && fetchWrapped()
+  if (name !== 'AbortError') return false
+  return fetchWrapped() || isSupersededQueryAbort(reason)
+}
+
+/** An `AbortError` TanStack Query raised itself: a refetch superseded an in-flight one
+ *  (`invalidateQueries` → `refetchQueries` → `cancel` → `onCancel` → `abort()`), so it is a
+ *  deliberate abort, never a crash (telemetry d91a3fdb). */
+export function isSupersededQueryAbort(reason: unknown): boolean {
+  const stack = typeof reason === 'object' && reason !== null ? (reason as { stack?: unknown }).stack : undefined
+  return typeof stack === 'string' && /\bonCancel\b/.test(stack) && /\b(?:refetchQueries|cancelQueries|invalidateQueries|resetQueries)\b/.test(stack)
 }
 
 /** An asset URL as the bundle file alone (`index-<hash>.js`) — never the origin or a query. */
@@ -528,9 +537,17 @@ export function scrubToastMessage(message: string, projects: readonly string[] =
   return out.replace(/:\s+\S.*$/s, ': <detail>')
 }
 
+/** The toast `fetchOrThrow` raises when the server never answered. */
+export function isUnreachableToast(message: string): boolean {
+  return message.startsWith('cannot reach the cezar server')
+}
+
 /** Every red toast the user saw — "session closed", "cannot reach the cezar server" — is a
  *  failure they hit, so it is reported like an uncaught one, with the call that caused it. */
 function reportErrorToast(message: string): void {
+  // The server was unreachable (restart, sleeping laptop, dropped link): the toast tells the user,
+  // but it is not a cockpit bug (telemetry 6aa63f26, c8bdcdac).
+  if (isUnreachableToast(message)) return
   const { type, context } = errorToastReport(recentFailedRequest())
   reportClientError(scrubToastMessage(message), 'toast', { type, context })
 }
