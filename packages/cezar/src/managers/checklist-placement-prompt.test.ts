@@ -25,5 +25,7 @@ describe('manager checklist placement prompt', () => {
     expect(CHECKLIST_GUIDANCE).toContain('Do not add an item that is already on the checklist');
     expect(CHECKLIST_GUIDANCE).toContain("ticks itself when the task's work lands");
     expect(CHECKLIST_GUIDANCE).toContain('goal item done <item> only when it is solved another way');
+    // A lead's own commits never tick its items (item-1ff524).
+    expect(CHECKLIST_GUIDANCE).toContain('trailer Goal-Item: <goalId>/<itemId>');
   });
 });

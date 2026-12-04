@@ -422,6 +422,23 @@ describe('GoalsStore', () => {
     expect(store.updateChecklistItem('m1', goal.id, added.item.id, { done: false }, '2026-12-01T11:02:00Z', true)?.item).toMatchObject({ done: false, reopened: true });
   });
 
+  it('clears an in-goal-PR stamp without reopening the item, and never a landed one (item-1ff524)', () => {
+    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    const inPr = store.addChecklistItem('m1', goal.id, { title: 'In PR', task: { projectId: 'p1', runId: 'lead' } }, '2026-12-01T10:01:00Z');
+    const landed = store.addChecklistItem('m1', goal.id, { title: 'Landed', task: { projectId: 'p1', runId: 'c1' } }, '2026-12-01T10:01:00Z');
+    if (!inPr || 'error' in inPr || !landed || 'error' in landed) throw new Error('not added');
+    store.markItemFixed('m1', goal.id, inPr.item.id, { sha: 'abc1234', at: '2026-12-01T11:00:00Z', goalPr: { projectId: 'p1', number: 2616 } }, 'lead');
+    store.markItemFixed('m1', goal.id, landed.item.id, { sha: 'def5678', at: '2026-12-01T11:00:00Z' }, 'c1');
+    expect(store.clearItemFixed('m1', goal.id, inPr.item.id, 'other', '2026-12-01T11:05:00Z')).toBe(false);
+    expect(store.clearItemFixed('m1', goal.id, landed.item.id, 'c1', '2026-12-01T11:05:00Z')).toBe(false);
+    expect(store.clearItemFixed('m1', goal.id, inPr.item.id, 'lead', '2026-12-01T11:05:00Z')).toBe(true);
+    const [first, second] = store.get('m1', goal.id)!.checklist!.mine!;
+    expect(first).toMatchObject({ done: false, task: { runId: 'lead' } });
+    expect(first?.fixedIn).toBeUndefined();
+    expect(first?.reopened).toBeUndefined();
+    expect(second?.fixedIn).toEqual({ sha: 'def5678', at: '2026-12-01T11:00:00Z' });
+  });
+
   it('keeps stored items when a goal-level checklist patch leaves `mine` out, and never stores a landed tick', () => {
     const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
     const added = store.addChecklistItem('m1', goal.id, { title: 'Added by the manager meanwhile', addedBy: 'manager' }, '2026-12-01T10:01:00Z');

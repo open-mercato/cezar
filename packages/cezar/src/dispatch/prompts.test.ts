@@ -19,6 +19,7 @@ describe('the dispatch prompt', () => {
     expect(DISPATCH_PROMPT).toContain('node "$CEZ_BIN" task');
     expect(DISPATCH_PROMPT).toContain('cez task report');
     expect(DISPATCH_PROMPT).toContain('--goal-item <goalId>/<itemId>');
+    expect(DISPATCH_PROMPT).toContain('Goal-Item: <goalId>/<itemId> trailer');
     expect(DISPATCH_PROMPT).toContain('cez task item link');
     expect(DISPATCH_PROMPT).toContain('--verdict');
     expect(DISPATCH_PROMPT).toContain('--suggestions');
