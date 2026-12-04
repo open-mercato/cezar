@@ -1,6 +1,6 @@
 import { useQueries, useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, ChevronRightIcon } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { goalQueryKeys, linkTaskToGoal } from '@/api/goals'
@@ -23,15 +23,15 @@ import { GoalChecklistOrderList } from './goal-checklist-order'
 import { useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
 import { GoalChecklistRemovalControl, useRequestChecklistRemoval } from './goal-checklist-removal'
 import { ChecklistSidebarItem, routineChecklistStatusText } from './goal-checklist-sidebar-item'
+import { itemNextStep } from './goal-item-next-step'
 import { ItemRaisedInChat, itemTasks } from './goal-item-tasks'
 import { goalPath } from '../paths'
-import { GoalDatedList, GoalListView, GoalScopeContext, type GoalDatedListRow, type GoalScope } from './goal-panel'
+import { GoalDatedList, GoalListView, GoalScopeContext, GoalTaskListOriginContext, type GoalDatedListRow, type GoalScope } from './goal-panel'
 import { goalPrKey, type GoalTasksView } from './goal-tasks'
 import {
   deriveWhatsLeftItems,
   emptyChecklist,
   fallbackWork,
-  itemStatusText,
   type ItemPr,
   type ItemWorker,
   type WhatsLeftItem,
@@ -158,18 +158,26 @@ function ItemStatusDetail({ item, scope, tasks, prs, primary, statusOfPr }: {
   primary: ItemPr | undefined
   statusOfPr: (pr: ItemPr) => ReferenceStatus | undefined
 }) {
-  const status = item.mine && item.work ? itemStatusText(item.work, item) : item.sub
+  const next = itemNextStep(item, primary, primary && statusOfPr(primary), scope)
+  const taskOrigin = useContext(GoalTaskListOriginContext)
   const queryClient = useQueryClient()
   const projectId = item.task?.projectId ?? primary?.projectId ?? tasks[0]?.projectId
   const projects = queryClient.getQueryData<ProjectsResponse>(workspaceQueryKeys.projects)?.projects
   const projectName = projects?.find((project) => project.id === projectId)?.name ?? projectId
   return (
     <>
-      {status ? (
-        <div data-slot="whats-left-item-status" className="text-label text-muted-foreground">
-          <span data-slot="whats-left-item-status-text">{status}</span>
-        </div>
-      ) : null}
+      <div data-slot="whats-left-item-status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-muted-foreground">
+        <span data-slot="whats-left-item-status-text">{next.text}</span>
+        {next.action ? (
+          next.action.external ? (
+            <a href={next.action.href} target="_blank" rel="noreferrer" data-slot="checklist-item-action" className="font-medium text-foreground underline underline-offset-2">
+              {next.action.label}
+            </a>
+          ) : (
+            <Link to={next.action.href} state={taskOrigin && next.action.href.startsWith(`${taskOrigin.fromGoalList.goal}/tasks/`) ? taskOrigin : undefined} data-slot="checklist-item-action" className="font-medium text-foreground underline underline-offset-2">{next.action.label}</Link>
+          )
+        ) : null}
+      </div>
       {item.routine?.evidence ? <p className="text-label text-muted-foreground">{item.routine.evidence}</p> : null}
       {item.routine?.owner || item.routine?.source ? (
         <p data-slot="goal-checklist-item-origin" className="text-label wrap-anywhere text-muted-foreground">

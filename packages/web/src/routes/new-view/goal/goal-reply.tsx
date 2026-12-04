@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { CheckCircle2Icon, ExternalLinkIcon, GitMergeIcon, XIcon } from 'lucide-react'
-import { useContext, useEffect, useMemo, type ReactNode, type Ref } from 'react'
+import { useContext, useEffect, useMemo, useRef, type ReactNode, type Ref } from 'react'
 
 import { getPendingManagerActions, managerKeys, useManagerChat } from '@/api/managers'
 import { markAnswering, useQuestions } from '@/api/questions'
@@ -26,8 +26,16 @@ export type Decision = Action | Assistant
 const isMerge = (message: Decision): message is Action => message.kind === 'action' && message.action.type === 'merge-pr'
 const openAsk = (message: Assistant): boolean =>
   message.ask !== undefined && message.askAnswer === undefined && (message.askClosed === undefined || heldForDrafts(message))
-const heldReview = (message: Assistant): boolean =>
-  message.reviewPublishReceipt !== undefined && message.reviewPublishAdvanced !== true
+const NONE: ReadonlySet<string> = new Set()
+/**
+ * A review card whose publish is under way or failed holds the reply line; a settled one only when
+ * the page watched it post, until Next. Reopening the goal never re-queues an answered card (item-57061c).
+ */
+const heldReview = (message: Assistant, settling: ReadonlySet<string>): boolean => {
+  const receipt = message.reviewPublishReceipt
+  if (!receipt || message.reviewPublishAdvanced === true) return false
+  return receipt.status === 'posting' || receipt.status === 'failed' || settling.has(message.id)
+}
 const pendingAction = (message: ManagerMessage): message is Action => message.kind === 'action' && message.status === 'pending'
 
 /** A later card with a preview, about the same drafting task: the re-ask the blind card asked for. */
@@ -45,7 +53,7 @@ function reasksWithDrafts(newer: Decision, older: Assistant): boolean {
  * questions and approvals, plus the workspace's that name one of its tasks or pull requests.
  * Until the engine files decisions under goals, that naming is the link [nv-goal-decisions].
  */
-export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], workspaceMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string): Decision[] {
+export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], workspaceMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string, settling: ReadonlySet<string> = NONE): Decision[] {
   const prs = new Set(tasks.flatMap((task) => (task.prNumber ? [`${task.projectId}#${task.prNumber}`] : [])))
   const prNumbers = new Set(tasks.flatMap((task) => (task.prNumber ? [task.prNumber] : [])))
   const runs = new Set(tasks.map((task) => `${task.projectId}/${task.runId}`))
@@ -59,7 +67,7 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
       if (message.action.type === 'split' || message.action.type === 'handoff') return message.action.goalId === goalId
       return message.action.type === 'merge-pr' && prs.has(`${message.action.projectId}#${message.action.number}`)
     }
-    if (message.kind !== 'assistant' || !heldReview(message) && (!openAsk(message) || superseded.has(message.id))) return false
+    if (message.kind !== 'assistant' || !heldReview(message, settling) && (!openAsk(message) || superseded.has(message.id))) return false
     if (message.reviewPublishReceipt || isReviewPreview(message.ask?.preview) || (message.ask && publishesBlind(message.ask))) {
       return reviewCardMatchesGoal(message, tasks)
     }
@@ -68,7 +76,7 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
   const ownSuperseded = supersededAskIds(goalMessages)
   const own = goalMessages.filter((message): message is Decision => {
     if (message.kind === 'assistant' && message.reviewPublishReceipt?.workspace && !reviewCardMatchesGoal(message, tasks)) return false
-    return pendingAction(message) || (message.kind === 'assistant' && (heldReview(message) || (openAsk(message) && !ownSuperseded.has(message.id))))
+    return pendingAction(message) || (message.kind === 'assistant' && (heldReview(message, settling) || (openAsk(message) && !ownSuperseded.has(message.id))))
   })
   const ownIds = new Set([...own.map((decision) => decision.id), ...goalMessages.flatMap((message) =>
     message.kind === 'assistant' && message.reviewPublishReceipt ? [message.id] : [])])
@@ -102,11 +110,16 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
       if (!rereviewingQuestionKeys().includes(key)) markAnswering(key, false)
     }
   }, [openQuestions])
+  // Cards this page saw posting: their result stays in the reply line until Next.
+  const settling = useRef(new Set<string>())
   return useMemo(() => {
     // The chat first: the approvals list is the fresher read of a pending card.
     const workspace = [...chat.messages, ...(manager.pendingActions > 0 ? pending.data ?? [] : [])]
+    for (const message of [...goalMessages, ...workspace]) {
+      if (message.kind === 'assistant' && message.reviewPublishReceipt?.status === 'posting') settling.current.add(message.id)
+    }
     const withdrawn = new Set(workspace.flatMap((message) => (isMergeAction(message) && message.result === MERGE_PROPOSALS_OFF_RESULT ? [message.id] : [])))
-    const decisions = selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId)
+    const decisions = selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId, settling.current)
       .filter((decision) => decision.kind !== 'assistant' || !isRereviewingAskId(decision.ask?.id ?? decision.id, decision.ask?.preview))
     return { decisions, merges: selectGoalMerges(tasks, workspace), withdrawn }
   }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, draftsAsked, rereviewTick])

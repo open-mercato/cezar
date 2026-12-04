@@ -40,7 +40,14 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 /** The reply line's label per kind (prototype `KLABEL`, "Propose merge" for merges). */
 export function replyLabel(decision: Decision): string {
-  if (decision.kind === 'assistant') return 'Needs your answer'
+  if (decision.kind === 'assistant') {
+    // An answered review card stays here only to show its result (item-57061c).
+    const status = decision.reviewPublishReceipt?.status
+    if (status === 'posting') return 'Posting your answer'
+    if (status === 'failed') return 'Needs a check'
+    if (status) return 'Answered'
+    return 'Needs your answer'
+  }
   if (decision.action.type === 'merge-pr') return 'Propose merge'
   if (decision.action.type === 'split') return 'Belongs elsewhere?'
   if (decision.action.type === 'handoff') return 'Needs your call'

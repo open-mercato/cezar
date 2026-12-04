@@ -39,9 +39,13 @@ const pullRequest = z.object({
   html_url: z.string(), state: z.enum(['open', 'closed']), merged: z.boolean().optional(),
   head: z.object({ sha }), base: z.object({ sha }).optional(),
 });
+// GitHub's per-review comment list leaves line and side null; the single-comment read carries them.
 const publishedComments = z.array(z.object({
-  path: z.string(), original_line: z.number(), side: z.enum(['LEFT', 'RIGHT']), body: z.string(),
+  id: z.number().optional(), path: z.string(), original_line: z.number().nullish(), side: z.enum(['LEFT', 'RIGHT']).nullish(), body: z.string(),
 }));
+const publishedReviewComment = z.object({
+  pull_request_review_id: z.number(), path: z.string(), original_line: z.number(), side: z.enum(['LEFT', 'RIGHT']), body: z.string(),
+});
 const publishedComment = z.object({ id: z.number(), html_url: z.string(), body: z.string(), created_at: z.iso.datetime({ offset: true }) });
 const threadReadbackQuery = `query($ids: [ID!]!) {
   nodes(ids: $ids) {
@@ -442,7 +446,12 @@ export function createReviewPublishTask(
     const endpoint = `${pullEndpoint(target)}/reviews/${id}/comments?per_page=100`;
     for (let page = 1; page <= 10; page++) {
       const entries = publishedComments.parse(JSON.parse(await read(target.host, page === 1 ? endpoint : `${endpoint}&page=${page}`)));
-      comments.push(...entries.map(({ original_line, ...entry }) => ({ ...entry, line: original_line })));
+      for (const entry of entries) {
+        const full = entry.original_line != null && entry.side ? entry : entry.id === undefined ? undefined
+          : publishedReviewComment.parse(JSON.parse(await read(target.host, `repos/${target.owner}/${target.repo}/pulls/comments/${entry.id}`)));
+        if (!full || full.original_line == null || !full.side || ('pull_request_review_id' in full && full.pull_request_review_id !== id)) return undefined;
+        comments.push({ path: full.path, line: full.original_line, side: full.side, body: full.body });
+      }
       if (entries.length < 100) return reviewDigest(body, comments) === journal.content ? verified : undefined;
     }
     return undefined;
