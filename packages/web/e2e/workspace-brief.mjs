@@ -239,7 +239,7 @@ try {
       await page.reload()
       await line.getByText('Nothing new.', { exact: true }).waitFor()
       if (phone) {
-        await page.getByRole('button', { name: 'Workspace menu' }).click()
+        await page.getByRole('button', { name: 'More', exact: true }).click()
         await page.getByRole('menuitem', { name: other.name, exact: true }).click()
       } else {
         await page.getByRole('link', { name: other.name, exact: true }).click()

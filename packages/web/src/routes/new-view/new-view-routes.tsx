@@ -15,6 +15,7 @@ import { briefRoute, goalRoute, nowRoute } from './cold-routes'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { useWorkspaces } from './new-view-sidebar'
 import { PhoneMore } from './phone-more'
+import { PhoneWorkspaces } from './phone-workspaces'
 import { activePhoneWorkspace, phoneNowDestination } from './phone-navigation'
 import { PhoneHome } from './phone-home'
 import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
@@ -42,6 +43,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route index element={<NewViewHome />} />
       <Route path="now" element={<NowEntry />} />
       <Route path="todos" element={<TodosPage />} />
+      <Route path="workspaces" element={<WorkspacesTab />} />
       <Route path="chat" element={<ActiveWorkspaceChat />} />
       <Route path="tasks" element={<NewViewTasksTab />} />
       <Route path="tasks/:projectId/:id" element={<NewViewTaskRoute />} />
@@ -91,6 +93,13 @@ function MoreTab() {
   const phone = useNewViewPhone()
   if (!phone) return <Navigate to={NEW_VIEW_HOME} replace />
   return <PhoneMore />
+}
+
+/** The phone's Workspaces tab root; desktop lists workspaces in its sidebar. */
+function WorkspacesTab() {
+  const phone = useNewViewPhone()
+  if (!phone) return <Navigate to={NEW_VIEW_HOME} replace />
+  return <PhoneWorkspaces />
 }
 
 function NowEntry() {

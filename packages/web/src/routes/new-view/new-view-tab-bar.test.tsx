@@ -1,13 +1,19 @@
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
-import { MemoryRouter } from 'react-router'
+import { Link, MemoryRouter, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { rememberWorkspace } from './paths'
 
 const mocks = vi.hoisted(() => ({
   phone: true,
-  nowCount: 2,
+  switchView: vi.fn(),
+  index: {
+    workspaces: [{ id: 'm1', name: 'cezar' }],
+    goals: new Map([['m1', [{ id: 'g1', title: 'New view on phones', status: 'active' }]]]),
+    routines: new Map(),
+    loading: false,
+    confirmedEmpty: false,
+  },
 }))
 
 vi.mock('@/lib/provider-status', () => ({
@@ -26,15 +32,19 @@ vi.mock('@/lib/use-compact-navigation', () => ({
 vi.mock('@/lib/phone-app', () => ({
   isCezarShell: () => false,
 }))
-vi.mock('@/api/attention', () => ({
-  useAttention: () => ({ data: { counts: { total: mocks.nowCount } } }),
-  attentionKeys: { all: ['workspace', 'attention'] },
+vi.mock('@/api/queries', () => ({
+  useWorkspaceConfig: () => ({ data: { branding: { name: 'cezar', logoUrl: null } } }),
+  useRunsIndex: () => ({ data: { runs: [{ state: 'in_progress' }, { state: 'in_progress' }, { state: 'in_progress' }, { state: 'queued' }] } }),
+  useHealth: () => ({ data: { capabilities: { phonePairing: false } } }),
+}))
+vi.mock('@/lib/task-state', () => ({ taskState: (run: { state: string }) => run.state }))
+vi.mock('@/api/phones', () => ({ usePhones: () => ({ data: undefined }) }))
+vi.mock('./view-preference', () => ({ useSwitchView: () => mocks.switchView }))
+vi.mock('./phone-say', () => ({
+  PhoneSay: ({ open }: { open?: boolean }) => (open ? createElement('div', { 'data-slot': 'phone-say-sheet' }) : null),
 }))
 vi.mock('@/api/new-view-runs', () => ({
   ScopedRunReferences: { Provider: ({ children }: { children: ReactNode }) => children },
-}))
-vi.mock('@/api/queries', () => ({
-  useWorkspaceConfig: () => ({ data: { branding: { name: 'cezar', logoUrl: null } } }),
 }))
 vi.mock('./cold-routes', () => ({
   briefRoute: { Route: () => null },
@@ -42,84 +52,146 @@ vi.mock('./cold-routes', () => ({
 vi.mock('./new-view-sidebar', () => ({
   NewViewSidebar: () => null,
   NewViewSidebarFooter: () => null,
-  useWorkspaces: () => ({ workspaces: [{ id: 'm1', name: 'Delivery' }], loading: false }),
+  useWorkspaces: () => ({ workspaces: [{ id: 'm1', name: 'cezar' }], loading: false }),
+}))
+const goal = { id: 'g1', title: 'New view on phones', status: 'active' }
+vi.mock('./workspace-index', () => ({
+  useWorkspaceIndex: () => mocks.index,
+}))
+vi.mock('./todos-model', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  openTodoGroups: () => [{ workspace: { id: 'm1' }, open: 8, done: 1, goals: [{ goal, open: 4, done: 1, rows: [{ needsYou: true }] }] }],
+  goalTodoItems: () => [{ done: false }, { done: false }, { done: false }, { done: false }, { done: true }],
 }))
 
-import { NewViewShell } from './new-view-shell'
+import { NewViewPage, NewViewShell } from './new-view-shell'
 
 afterEach(() => {
   cleanup()
   localStorage.clear()
+  sessionStorage.clear()
   mocks.phone = true
-  mocks.nowCount = 2
 })
 
-function renderShell(path: string, children: ReactNode = 'page') {
+/** Shows where the router is, and lets a test follow an in-page link. */
+function Page() {
+  const { pathname, search } = useLocation()
+  return createElement('div', null,
+    createElement('output', { 'data-testid': 'at' }, `${pathname}${search}`),
+    createElement(Link, { to: '/ws/m1/goals/g1?item=i1', id: 'to-goal' }, 'goal'),
+    createElement(Link, { to: '/w/tasks/p1/r1', id: 'to-task' }, 'task'),
+  )
+}
+
+function renderShell(path: string, children: ReactNode = createElement(Page)) {
   return render(
     createElement(MemoryRouter, { initialEntries: [path] }, createElement(NewViewShell, null, children)),
   )
 }
 
 const bar = () => screen.queryByRole('navigation', { name: 'App' })
-const say = () => document.querySelector('[data-slot="new-view-phone-say"]')
+const tab = (id: string) => document.querySelector<HTMLAnchorElement>(`[data-slot="new-view-tab-${id}"]`)!
+const at = () => screen.getByTestId('at').textContent
+const tap = (element: Element) => act(() => { fireEvent.click(element) })
 
 describe('NewViewTabBar', () => {
+  it('reads To-dos · Tasks · Workspaces · + with the open and running counts', () => {
+    renderShell('/w/todos')
+    const nav = bar()!
+    expect([...nav.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['To-dos8', 'Tasks3', 'Workspaces'])
+    expect(within(nav).getByRole('button', { name: 'Say something' })).not.toBeNull()
+    expect(tab('todos').getAttribute('href')).toBe('/w/todos')
+    expect(tab('tasks').getAttribute('href')).toBe('/w/tasks')
+    expect(tab('workspaces').getAttribute('href')).toBe('/w/workspaces')
+    expect(tab('todos').getAttribute('aria-current')).toBe('page')
+    expect(tab('todos').getAttribute('aria-label')).toBe('To-dos, 8 open')
+  })
+
   it.each([
-    ['/ws/m1', 'Manager'],
-    ['/ws/m1/goals/g1', 'Manager'],
-    ['/w/now', 'Now'],
-    ['/w/tasks', 'Tasks'],
-    ['/w/more', 'More'],
-  ])('marks %s as the %s tab', (path, label) => {
+    ['/w/todos', 'todos'],
+    ['/w/now', 'todos'],
+    ['/w/tasks', 'tasks'],
+    ['/w/workspaces', 'workspaces'],
+    ['/ws/m1', 'workspaces'],
+    ['/ws/m1/goals/g1', 'workspaces'],
+  ])('marks %s as the %s tab', (path, id) => {
     renderShell(path)
-    const nav = bar()!
-    expect(nav).not.toBeNull()
-    expect(within(nav).getByRole('link', { name: new RegExp(`^${label}`) }).getAttribute('aria-current')).toBe('page')
+    expect(tab(id).getAttribute('aria-current')).toBe('page')
   })
 
-  it('puts Now · Tasks · Manager · More on every phone screen, with the Now count', () => {
-    renderShell('/ws/m1')
-    const nav = bar()!
-    expect([...nav.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['Now2', 'Tasks', 'Manager', 'More'])
-    expect(within(nav).getByRole('link', { name: 'Now, 2 things need you' }).getAttribute('href')).toBe('/w/now')
-    expect(document.querySelector('[data-slot="new-view-tab-now-count"]')?.textContent).toBe('2')
-  })
-
-  it('takes Manager back to the remembered workspace from Now', () => {
-    rememberWorkspace('m1')
-    renderShell('/w/now')
-    expect(document.querySelector('[data-slot="new-view-tab-manager"]')?.getAttribute('href')).toBe('/ws/m1')
-    expect(document.querySelector('[data-slot="new-view-tab-manager-dot"]')).not.toBeNull()
-  })
-
-  it('keeps Say something above the bar on workspace home, not on goal chat', () => {
-    const composer = createElement('div', { 'data-slot': 'goal-composer' }, createElement('textarea', { 'aria-label': 'Reply' }))
-    renderShell('/ws/m1/goals/g1', composer)
-    expect(say()).toBeNull()
-    expect(bar()).not.toBeNull()
-    expect(screen.getByRole('textbox', { name: 'Reply' })).not.toBeNull()
-    const slot = document.querySelector('[data-slot="composer"]')!
-    expect(slot.contains(bar())).toBe(true)
+  it('names the third tab Workspaces, then the workspace, then the goal; Tasks becomes To-do N in a goal', () => {
+    renderShell('/w/workspaces')
+    expect(tab('workspaces').textContent).toBe('Workspaces')
     cleanup()
-
+    sessionStorage.clear()
     renderShell('/ws/m1')
-    expect(say()).not.toBeNull()
-    expect(bar()).not.toBeNull()
-    const homeSlot = document.querySelector('[data-slot="composer"]')!
-    expect(say()!.compareDocumentPosition(bar()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(homeSlot.contains(say())).toBe(true)
-    expect(homeSlot.contains(bar())).toBe(true)
+    expect(tab('workspaces').textContent).toBe('cezar')
+    expect(tab('tasks').textContent).toBe('Tasks3')
+    cleanup()
+    sessionStorage.clear()
+    renderShell('/ws/m1/goals/g1')
+    expect(tab('workspaces').textContent).toBe('New view on phones')
+    expect(tab('tasks').textContent).toBe('To-do4')
+    expect(tab('tasks').getAttribute('href')).toBe('/ws/m1/goals/g1/todo')
   })
 
-  it('hides Say something on Now, Tasks and More so it does not stack on the bar', () => {
-    for (const path of ['/w/now', '/w/tasks', '/w/more']) {
+  it('goes up one level when the Workspaces tab is tapped again', () => {
+    renderShell('/ws/m1/goals/g1')
+    tap(tab('workspaces'))
+    expect(at()).toBe('/ws/m1')
+    tap(tab('workspaces'))
+    expect(at()).toBe('/w/workspaces')
+    expect(tab('workspaces').textContent).toBe('Workspaces')
+  })
+
+  it('keeps each tab’s own stack, and the goal in the bar while visiting To-dos', () => {
+    renderShell('/w/tasks')
+    tap(document.getElementById('to-task')!)
+    expect(at()).toBe('/w/tasks/p1/r1')
+    tap(tab('todos'))
+    expect(at()).toBe('/w/todos')
+    tap(document.getElementById('to-goal')!)
+    expect(at()).toBe('/ws/m1/goals/g1?item=i1')
+    tap(tab('todos'))
+    expect(at()).toBe('/w/todos')
+    expect(tab('workspaces').textContent).toBe('New view on phones')
+    tap(tab('workspaces'))
+    expect(at()).toBe('/ws/m1/goals/g1?item=i1')
+    tap(tab('workspaces'))
+    tap(tab('workspaces'))
+    tap(tab('tasks'))
+    // Out of the goal: Tasks is Tasks again, still on the task left open there.
+    expect(at()).toBe('/w/tasks/p1/r1')
+  })
+
+  it('puts + on every phone screen and opens the global Say something sheet, first run included', () => {
+    for (const path of ['/w/todos', '/w/tasks', '/w/workspaces', '/ws/m1', '/ws/m1/goals/g1', '/w/welcome', '/w/more']) {
       renderShell(path)
-      expect(say(), path).toBeNull()
-      expect(bar(), path).not.toBeNull()
+      expect(document.querySelector('[data-slot="phone-say-sheet"]'), path).toBeNull()
+      tap(within(bar()!).getByRole('button', { name: 'Say something' }))
+      expect(document.querySelector('[data-slot="phone-say-sheet"]'), path).not.toBeNull()
       cleanup()
     }
   })
 
+  it('names the page Back returns to from the tab’s stack', () => {
+    renderShell('/ws/m1/goals/g1', createElement(NewViewPage, { title: 'New view on phones' }))
+    const back = document.querySelector('[data-slot="new-view-back"]')!
+    expect(back.textContent).toBe('cezar')
+    expect(back.getAttribute('aria-label')).toBe('Back to cezar')
+    cleanup()
+    sessionStorage.clear()
+    renderShell('/w/todos', createElement(NewViewPage, { title: 'To-dos' }))
+    expect(document.querySelector('[data-slot="new-view-back"]')).toBeNull()
+  })
+
+  it('has ⋯ in the phone header with Switch to Classic view', () => {
+    renderShell('/w/todos', createElement(NewViewPage, { title: 'To-dos' }))
+    const more = within(document.querySelector('[data-slot="new-view-header"]')!).getByRole('button', { name: 'More' })
+    fireEvent.pointerDown(more, { button: 0, ctrlKey: false })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Switch to Classic view' }))
+    expect(mocks.switchView).toHaveBeenCalledWith('classic')
+  })
   it('sets --phone-bar on the phone shell and keeps main from scrolling sideways', () => {
     renderShell('/ws/m1')
     const shell = document.querySelector<HTMLElement>('[data-slot="new-view-shell"]')!
@@ -131,7 +203,6 @@ describe('NewViewTabBar', () => {
     mocks.phone = false
     renderShell('/ws/m1')
     expect(bar()).toBeNull()
-    expect(say()).toBeNull()
     expect(document.querySelector<HTMLElement>('[data-slot="new-view-shell"]')!.style.getPropertyValue('--phone-bar')).toBe('')
   })
 

@@ -1,20 +1,27 @@
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
-import { BotIcon, ChevronLeftIcon, ChevronRightIcon, CircleDotIcon, EllipsisIcon, ListChecksIcon } from 'lucide-react'
-import { createContext, useContext, useEffect, useRef, type ContextType } from 'react'
+import { ChevronLeftIcon, ChevronRightIcon, ClockIcon, EllipsisIcon, LayoutGridIcon, ListChecksIcon, PlusIcon, SquareCheckIcon, TargetIcon } from 'lucide-react'
+import { createContext, useContext, useEffect, useMemo, useRef, type ContextType } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
-import { useAttention } from '@/api/attention'
+import { usePhones } from '@/api/phones'
+import { useHealth, useRunsIndex } from '@/api/queries'
 import { openCommandPalette } from '@/components/command-palette'
+import { CONNECT_PHONE_HREF } from '@/components/phones-summary'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useKeyboardOpen } from '@/lib/keyboard-inset'
+import { taskState } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
 import { useQuestionCursor } from './goal/question-nav'
-import { doneGoalsPath, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, rememberedWorkspace, routinesPath, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
-import { currentTab, managerTabHref, type PhoneTabId } from './phone-navigation'
+import { doneGoalsPath, NEW_VIEW_MORE, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, routinesPath, workspaceChatPath, workspaceSettingsPath } from './paths'
+import { usePhoneTabs, type PhoneTabTapState } from './phone-back'
+import { emptyPhoneTabs, phoneGoalContext, phoneTabHref, phoneWorkspaceContext, type PhoneTabId } from './phone-navigation'
 import { usePhoneQuestions, type PhoneQuestion } from './phone-questions'
+import { SAY_SOMETHING_LABEL } from './say-something'
+import { goalTodoItems, openTodoCount, openTodoGroups } from './todos-model'
 import { useSwitchView } from './view-preference'
+import type { WorkspaceIndex } from './workspace-index'
 
 export const PhoneWorkspacesContext = createContext<{
   active: ManagerSummary | undefined
@@ -26,34 +33,36 @@ export function PhoneWorkspaceMenu() {
   return scope ? <WorkspaceMenu {...scope} /> : null
 }
 
-function WorkspaceMenu({ active, all }: NonNullable<ContextType<typeof PhoneWorkspacesContext>>) {
+/**
+ * The ⋯ in every phone header (prototype B `menu()`): what the More tab held, Classic first, plus
+ * the workspace's own pages while one is open.
+ */
+function WorkspaceMenu({ active }: NonNullable<ContextType<typeof PhoneWorkspacesContext>>) {
   const switchView = useSwitchView()
+  const phonePairing = useHealth().data?.capabilities.phonePairing === true
+  const paired = (usePhones(phonePairing).data?.phones.length ?? 0) > 0
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0" aria-label="Workspace menu">
+        <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 text-muted-foreground" aria-label="More" data-slot="phone-header-more">
           <EllipsisIcon aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="max-h-[65dvh] w-56 overflow-y-auto [&_[role=menuitem]]:min-h-11">
+      <DropdownMenuContent align="end" className="max-h-[65dvh] w-60 overflow-y-auto [&_[role=menuitem]]:min-h-11">
+        <DropdownMenuItem onSelect={() => switchView('classic')} data-slot="phone-menu-classic">Switch to Classic view</DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuItem asChild><Link to={NEW_VIEW_TASKS}>All tasks</Link></DropdownMenuItem>
         {active ? <>
-          <DropdownMenuItem asChild><Link to={doneGoalsPath(active.id)}>Done goals</Link></DropdownMenuItem>
           <DropdownMenuItem asChild><Link to={workspaceChatPath(active.id)}>Workspace chat</Link></DropdownMenuItem>
+          <DropdownMenuItem asChild><Link to={doneGoalsPath(active.id)}>Done goals</Link></DropdownMenuItem>
           <DropdownMenuItem asChild><Link to={routinesPath(active.id)}>Routines</Link></DropdownMenuItem>
         </> : null}
+        <DropdownMenuItem asChild><Link to="/settings/global/agents">Agents and accounts</Link></DropdownMenuItem>
         <DropdownMenuItem onSelect={() => openCommandPalette()}>Search everything</DropdownMenuItem>
         <DropdownMenuItem asChild><Link to={active ? workspaceSettingsPath(active.id) : '/settings/global'}>Settings</Link></DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel>Switch workspace</DropdownMenuLabel>
-        {all.map((workspace) => (
-          <DropdownMenuItem key={workspace.id} asChild>
-            <Link to={workspacePath(workspace.id)} aria-current={workspace.id === active?.id ? 'true' : undefined}>{workspace.name}{workspace.closed ? ' (closed)' : ''}</Link>
-          </DropdownMenuItem>
-        ))}
         <DropdownMenuItem asChild><Link to={NEW_VIEW_WELCOME}>New workspace</Link></DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => switchView('classic')}>Switch to Classic</DropdownMenuItem>
+        {phonePairing ? <DropdownMenuItem asChild><Link to={CONNECT_PHONE_HREF}>{paired ? 'Your phone' : 'Connect a phone'}</Link></DropdownMenuItem> : null}
+        <DropdownMenuItem asChild><Link to={NEW_VIEW_MORE}>Theme and this machine</Link></DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -106,49 +115,66 @@ export function PhoneSetupMenu() {
 }
 
 const TAB =
-  'relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-meta font-medium text-muted-foreground outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50'
-const TAB_CURRENT = 'font-semibold text-foreground'
+  'relative flex h-[58px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl text-micro font-medium text-muted-foreground outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
-/** The phone tab bar (prototype `phoneBar()`): Now · Tasks · Manager · More. */
-export function NewViewTabBar() {
-  const { pathname } = useLocation()
+/**
+ * The phone bottom bar (spec 2026-12-04-phone-bottom-nav, Variant B): To-dos · Tasks · Workspaces,
+ * then Say something as a fixed + at the end. Inside a goal, Tasks becomes that goal's "To-do N"
+ * and Workspaces carries the goal's name; each tab keeps its own back stack.
+ */
+export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: () => void }) {
+  const location = useLocation()
+  const tabs = usePhoneTabs() ?? emptyPhoneTabs()
   const keyboardOpen = useKeyboardOpen()
-  const nowCount = useAttention().data?.counts.total ?? 0
+  const runs = useRunsIndex().data?.runs
+  const groups = useMemo(() => openTodoGroups(index), [index])
   if (keyboardOpen) return null
-  const tab = currentTab(pathname)
-  const item = (id: PhoneTabId, to: string, label: string, Icon: typeof BotIcon, count = 0) => (
-    <Link
-      to={to}
-      aria-current={tab === id ? 'page' : undefined}
-      aria-label={count ? `${label}, ${count} ${count === 1 ? 'thing needs' : 'things need'} you` : undefined}
-      className={cn(TAB, tab === id && TAB_CURRENT)}
-    >
-      <Icon className="size-5" aria-hidden="true" />
-      {label}
-      {count ? (
-        <span aria-hidden="true" data-slot="new-view-tab-now-count" className="absolute top-1.5 left-[calc(50%+6px)] flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-micro font-semibold text-danger-foreground tabular-nums">
-          {count > 99 ? '99+' : count}
-        </span>
-      ) : null}
-    </Link>
-  )
-  return (
-    <nav aria-label="App" data-slot="new-view-tab-bar" className="relative z-50 flex border-t border-border bg-background select-none [-webkit-touch-callout:none]">
-      {item('now', NEW_VIEW_NOW, 'Now', CircleDotIcon, nowCount)}
-      {item('tasks', NEW_VIEW_TASKS, 'Tasks', ListChecksIcon)}
+  const url = `${location.pathname}${location.search}${location.hash}`
+  const goalAt = phoneGoalContext(tabs)
+  const workspaceId = goalAt?.workspaceId ?? phoneWorkspaceContext(tabs)
+  const workspace = workspaceId ? index.workspaces.find((candidate) => candidate.id === workspaceId) : undefined
+  const goal = goalAt ? index.goals.get(goalAt.workspaceId)?.find((candidate) => candidate.id === goalAt.goalId) : undefined
+  const todos = openTodoCount(groups)
+  const needsYou = groups.some((group) => group.goals.some((entry) => entry.rows.some((row) => row.needsYou)))
+  const goalOpen = goal && workspace ? goalTodoItems(workspace, goal).filter((item) => !item.done).length : 0
+  const running = runs?.filter((run) => taskState(run) === 'in_progress').length ?? 0
+  const item = (id: PhoneTabId, label: string, Icon: typeof ClockIcon, count: number, opts: { strong?: boolean; context?: boolean; wide?: boolean; unit: string }) => {
+    const current = tabs.tab === id
+    return (
       <Link
-        to={managerTabHref(pathname, rememberedWorkspace())}
-        aria-current={tab === 'manager' ? 'page' : undefined}
-        data-slot="new-view-tab-manager"
-        className={cn(TAB, tab === 'manager' && TAB_CURRENT)}
+        to={phoneTabHref(id, tabs, url)}
+        state={{ phoneTab: true } satisfies PhoneTabTapState}
+        aria-current={current ? 'page' : undefined}
+        aria-label={count ? `${label}, ${count} ${opts.unit}` : label}
+        data-slot={`new-view-tab-${id}`}
+        className={cn(TAB, opts.wide && 'flex-[1.7]', current && 'font-[650] text-foreground')}
       >
-        <BotIcon className="size-5" aria-hidden="true" />
-        Manager
-        {nowCount > 0 && tab !== 'manager' ? (
-          <span data-slot="new-view-tab-manager-dot" className="absolute top-2 left-[calc(50%+8px)] size-1.5 rounded-full bg-violet" aria-hidden="true" />
-        ) : null}
+        <Icon aria-hidden="true" className={cn('h-7 w-[52px] rounded-full px-3.5 py-[3px]', current && 'bg-primary/15 text-primary')} />
+        <span className="flex max-w-full items-center px-1">
+          <span className={cn('truncate', opts.strong && 'font-bold text-foreground', opts.context && 'text-foreground')}>{label}</span>
+          {count ? <span className="ml-[3px] tabular-nums text-soft-foreground" data-slot="new-view-tab-count">{count}</span> : null}
+        </span>
       </Link>
-      {item('more', NEW_VIEW_MORE, 'More', EllipsisIcon)}
+    )
+  }
+  return (
+    <nav aria-label="App" data-slot="new-view-tab-bar" className="relative z-50 flex border-t border-border bg-background/95 px-1 backdrop-blur select-none [-webkit-touch-callout:none]">
+      {item('todos', 'To-dos', SquareCheckIcon, todos, { strong: needsYou, unit: 'open' })}
+      {goalAt
+        ? item('tasks', 'To-do', ListChecksIcon, goalOpen, { context: true, unit: 'open in this goal' })
+        : item('tasks', 'Tasks', ClockIcon, running, { unit: 'running' })}
+      {item('workspaces', goalAt ? goal?.title ?? 'Goal' : workspace?.name ?? 'Workspaces', goalAt ? TargetIcon : LayoutGridIcon, 0, { context: Boolean(workspaceId), wide: Boolean(goalAt), unit: '' })}
+      <div className="my-2 flex w-[72px] flex-none items-center justify-center border-l border-border">
+        <button
+          type="button"
+          onClick={onSay}
+          aria-label={SAY_SOMETHING_LABEL}
+          data-slot="new-view-tab-say"
+          className="grid size-12 place-items-center rounded-2xl bg-primary text-primary-foreground shadow-[0_6px_18px] shadow-primary/25 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          <PlusIcon className="size-[22px]" strokeWidth={2.2} aria-hidden="true" />
+        </button>
+      </div>
     </nav>
   )
 }

@@ -1,45 +1,120 @@
 import { describe, expect, it } from 'vitest'
 
-import { currentTab, managerTabHref, showPhoneSay } from './phone-navigation'
+import {
+  currentTab,
+  emptyPhoneTabs,
+  NEW_VIEW_PHONE_TASKS,
+  NEW_VIEW_WORKSPACES,
+  phoneGoalContext,
+  phoneGoalTodoPath,
+  phoneStackBack,
+  phoneStackLabel,
+  phoneTabHref,
+  visitPhoneTab,
+  workspacesUp,
+  type PhoneTabState,
+  type PhoneVisit,
+} from './phone-navigation'
+
+const walk = (steps: [string, PhoneVisit?][], from: PhoneTabState = emptyPhoneTabs()) =>
+  steps.reduce((state, [url, how]) => visitPhoneTab(state, url, how ?? 'push'), from)
 
 describe('currentTab', () => {
   it.each([
-    ['/w/now', 'now'],
+    ['/w/todos', 'todos'],
+    ['/w/now', 'todos'],
     ['/w/tasks', 'tasks'],
     ['/w/tasks/p1/run', 'tasks'],
-    ['/w/more', 'more'],
-    ['/w', 'manager'],
-    ['/ws/m1', 'manager'],
-    ['/ws/m1/goals/g1', 'manager'],
-    ['/ws/m1/chat', 'manager'],
+    ['/ws/m1/goals/g1/todo', 'tasks'],
+    ['/w/workspaces', 'workspaces'],
+    ['/w', 'workspaces'],
+    ['/ws/m1', 'workspaces'],
+    ['/ws/m1/goals/g1', 'workspaces'],
+    ['/ws/m1/goals/g1/tasks/p1/r1', 'workspaces'],
+    ['/ws/m1/chat', 'workspaces'],
+    ['/w/more', null],
   ])('%s is the %s tab', (pathname, tab) => {
     expect(currentTab(pathname)).toBe(tab)
   })
-})
 
-describe('managerTabHref', () => {
-  it('goes up to /w from inside a workspace', () => {
-    expect(managerTabHref('/ws/m1/routines', 'm1')).toBe('/w')
-  })
-
-  it('goes back to the remembered workspace from another tab', () => {
-    expect(managerTabHref('/w/now', 'a b')).toBe('/ws/a%20b')
-  })
-
-  it('opens /w from another tab with nothing remembered, and from the workspace itself', () => {
-    expect(managerTabHref('/w/tasks', null)).toBe('/w')
-    expect(managerTabHref('/w', 'm1')).toBe('/w')
+  it('defaults the Tasks tab to the existing tasks route until the lead repoints it', () => {
+    expect(NEW_VIEW_PHONE_TASKS).toBe('/w/tasks')
   })
 })
 
-describe('showPhoneSay', () => {
-  it('is only the workspace home, so goal chat keeps its own composer', () => {
-    expect(showPhoneSay('/ws/m1')).toBe(true)
-    expect(showPhoneSay('/ws/m1/')).toBe(true)
-    expect(showPhoneSay('/ws/m1/goals/g1')).toBe(false)
-    expect(showPhoneSay('/ws/m1/chat')).toBe(false)
-    expect(showPhoneSay('/w/now')).toBe(false)
-    expect(showPhoneSay('/w/tasks')).toBe(false)
-    expect(showPhoneSay('/w/more')).toBe(false)
+describe('per-tab back stacks', () => {
+  it('opens a goal from To-dos as list › workspace › goal in the Workspaces stack (prototype openGoal)', () => {
+    const state = walk([['/w/todos'], ['/ws/m1/goals/g1?item=i1']])
+    expect(state.tab).toBe('workspaces')
+    expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1', '/ws/m1/goals/g1?item=i1'])
+    expect(state.stacks.todos).toEqual(['/w/todos'])
+    expect(phoneStackBack(state)).toBe('/ws/m1')
+  })
+
+  it('keeps each tab where it was left: a tab tap returns to the top of that tab', () => {
+    let state = walk([['/w/workspaces'], ['/ws/m1'], ['/ws/m1/goals/g1']])
+    state = walk([[phoneTabHref('todos', state, '/ws/m1/goals/g1'), 'tab']], state)
+    expect(state.tab).toBe('todos')
+    expect(phoneTabHref('workspaces', state, '/w/todos')).toBe('/ws/m1/goals/g1')
+    state = walk([['/ws/m1/goals/g1', 'tab']], state)
+    expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1', '/ws/m1/goals/g1'])
+  })
+
+  it('keeps the goal in the bar while visiting To-dos', () => {
+    const state = walk([['/ws/m1/goals/g1'], ['/w/todos', 'tab']])
+    expect(state.tab).toBe('todos')
+    expect(phoneGoalContext(state)).toEqual({ workspaceId: 'm1', goalId: 'g1' })
+  })
+
+  it('cuts the stack when Back revisits an earlier page', () => {
+    const state = walk([['/w/workspaces'], ['/ws/m1'], ['/ws/m1/goals/g1'], ['/ws/m1', 'replace']])
+    expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1'])
+    expect(phoneStackBack(state)).toBe(NEW_VIEW_WORKSPACES)
+  })
+
+  it('gives the Tasks tab the goal’s To-do stack inside a goal, and a fresh one for another goal', () => {
+    let state = walk([['/ws/m1/goals/g1'], [phoneGoalTodoPath('m1', 'g1'), 'tab'], ['/w/tasks']])
+    expect(state.stacks.goalTodo).toEqual(['/ws/m1/goals/g1/todo', '/w/tasks'])
+    expect(state.stacks.tasks).toEqual([])
+    state = walk([['/ws/m1/goals/g2']], state)
+    expect(phoneTabHref('tasks', state, '/ws/m1/goals/g2')).toBe('/ws/m1/goals/g2/todo')
+  })
+
+  it('a tab’s root has nothing to go back to', () => {
+    expect(phoneStackBack(walk([['/w/todos']]))).toBeNull()
+    expect(phoneStackBack(walk([['/w/workspaces']]))).toBeNull()
+    expect(phoneStackBack(walk([['/w/more']]))).toBeNull()
+  })
+})
+
+describe('tapping the current tab again', () => {
+  it('goes up one level in Workspaces: under a goal → goal → workspace → list', () => {
+    expect(workspacesUp('/ws/m1/goals/g1/tasks/p1/r1')).toBe('/ws/m1/goals/g1')
+    expect(workspacesUp('/ws/m1/goals/g1')).toBe('/ws/m1')
+    expect(workspacesUp('/ws/m1/routines')).toBe('/ws/m1')
+    expect(workspacesUp('/ws/m1')).toBe(NEW_VIEW_WORKSPACES)
+    expect(workspacesUp(NEW_VIEW_WORKSPACES)).toBe(NEW_VIEW_WORKSPACES)
+    const state = walk([['/ws/m1/goals/g1']])
+    expect(phoneTabHref('workspaces', state, '/ws/m1/goals/g1')).toBe('/ws/m1')
+  })
+
+  it('returns the other tabs to their root', () => {
+    const state = walk([['/w/tasks'], ['/w/tasks/p1/r1']])
+    expect(phoneTabHref('tasks', state, '/w/tasks/p1/r1')).toBe('/w/tasks')
+  })
+})
+
+describe('phoneStackLabel', () => {
+  const names = { workspace: (id: string) => (id === 'm1' ? 'cezar' : undefined), goal: () => 'New view on phones' }
+  it.each([
+    ['/w/todos', 'To-dos'],
+    ['/w/tasks', 'Tasks'],
+    ['/ws/m1/goals/g1/todo', 'To-do'],
+    [NEW_VIEW_WORKSPACES, 'Workspaces'],
+    ['/ws/m1', 'cezar'],
+    ['/ws/m1/goals/g1?item=x', 'New view on phones'],
+    ['/ws/m1/routines', 'Back'],
+  ])('%s reads %s', (url, label) => {
+    expect(phoneStackLabel(url, names)).toBe(label)
   })
 })
