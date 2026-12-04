@@ -172,6 +172,9 @@ export function unsupportedServerMessage(status: number): string {
 }
 
 /** One live `opencode serve` process driving a single session. */
+/** Root sessions of runners alive in this process: never settled as another task's leftovers (#2468). */
+const LIVE_SESSIONS = new Set<string>();
+
 class OpencodeSession implements AgentSession {
   readonly result: Promise<AgentRunResult>;
 
@@ -429,6 +432,7 @@ class OpencodeSession implements AgentSession {
    * Best effort — a server without the endpoints, or one that is slow, is simply killed as before.
    */
   private drainSessionTree(): void {
+    if (this.sessionId) LIVE_SESSIONS.delete(this.sessionId);
     if (this.drain || !this.baseUrl || !this.sessionId || this.hasExited()) return;
     const root = this.sessionId;
     const signal = AbortSignal.timeout(TREE_ABORT_MS);
@@ -488,8 +492,8 @@ class OpencodeSession implements AgentSession {
   /**
    * A 2.x server resumes sessions with an unreleased claim at start (#2468) — including this task's
    * own earlier cezar sessions, left by a server that died. Before opening ours, interrupt the root
-   * sessions titled `cezar task` that live in THIS task's directory: provably this task's, since a
-   * worktree belongs to one task. Anything else in the shared store is left alone.
+   * sessions titled `cezar task` in THIS task's directory (provably this task's), and those in other
+   * directories that no live runner here owns (dead-server leftovers). Differently titled sessions are left alone.
    */
   private async settlePriorSessions(): Promise<void> {
     if (this.apiVersion !== 2) return;
@@ -498,7 +502,7 @@ class OpencodeSession implements AgentSession {
       const cwd = this.spec.cwd;
       if (!cwd) return;
       const own = canonicalPath(cwd);
-      const res = await this.httpRaw(`/api/session?parentID=null&directory=${encodeURIComponent(own)}&limit=100`, signal);
+      const res = await this.httpRaw('/api/session?parentID=null&limit=100', signal);
       const list = isRecord(res) && Array.isArray(res.data) ? res.data : [];
       for (const item of list) {
         if (!isRecord(item)) continue;
@@ -506,7 +510,10 @@ class OpencodeSession implements AgentSession {
         const location = isRecord(item.location) ? item.location : {};
         const dir = stringField(location, 'directory') ?? stringField(item, 'directory');
         // The server may ignore a filter it does not know: re-check each field ourselves.
-        if (!id || item.parentID || stringField(item, 'title') !== 'cezar task' || !dir || canonicalPath(dir) !== own) continue;
+        if (!id || item.parentID || stringField(item, 'title') !== 'cezar task' || !dir) continue;
+        // Another task's `cezar task` root left by a dead server is revived by THIS server's start
+        // too (#2468): settle it unless a live runner of this process owns it. User sessions keep other titles.
+        if (canonicalPath(dir) !== own && LIVE_SESSIONS.has(id)) continue;
         const kids = await this.listDescendants(id, signal);
         await Promise.all([...kids.reverse(), id].map((sid) => this.abortSession(sid, signal)));
       }
@@ -753,6 +760,7 @@ class OpencodeSession implements AgentSession {
   private async openSession(opened: Record<string, unknown>): Promise<void> {
     this.sessionId = stringField(opened, 'id');
     if (!this.sessionId) throw new Error('opencode did not return a session id');
+    LIVE_SESSIONS.add(this.sessionId);
     if (this.apiVersion === 2) this.v2Events = new OpencodeV2Events(this.sessionId);
     this.emit({ type: 'session', sessionId: this.sessionId });
     const sessionId = this.sessionId;
