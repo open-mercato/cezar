@@ -2199,6 +2199,13 @@ export function createAppParts(deps: ServerDeps) {
       // Immutable headers (a proxied Response) — the next response carries it.
     }
   });
+  // The same, for the health payload: the topic pushes it to an idle cockpit that makes no request.
+  const buildHealth = () => {
+    const disk = diskBuild();
+    if (!bootBuild && !disk.web && disk.serverChanged === null) return {};
+    const server: 'same' | 'changed' | null = disk.serverChanged === null ? null : disk.serverChanged ? 'changed' : 'same';
+    return { build: { web: bootBuild, diskWeb: disk.web, server } };
+  };
   const staticFile = (name: string, type: string, headers?: Record<string, string>) => (c: Context): Response => {
     // Read per request — the files are tiny and this keeps dev iteration live.
     //
@@ -2329,6 +2336,7 @@ export function createAppParts(deps: ServerDeps) {
       bootProject: workspace.bootProject,
       ...(process.env.CEZ_INSTANCE_ID ? { instanceId: process.env.CEZ_INSTANCE_ID } : {}),
       ...diskHealth(bootRoot, undefined, undefined, diskGuard.status()),
+      ...buildHealth(),
     };
   };
   // The scope-dependent fields, added per send: the cache below is process-wide, so a phone must

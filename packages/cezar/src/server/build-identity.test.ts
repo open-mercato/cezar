@@ -81,4 +81,12 @@ describe('the server build identity', () => {
     disk = { web: null, serverChanged: false };
     expect((await apiRequest(app, '/api/v1/workspace/self-update')).headers.get(SERVER_DISK_HEADER)).toBe('same');
   });
+
+  it('puts the builds in the health payload, which the health topic pushes to an idle cockpit', async () => {
+    const app = createApp({ repoRoot: dir, store, manager: {} as RunManager, version: '0.0.0', webBuildId: 'w1', diskBuild: () => ({ web: 'w2', serverChanged: true }) });
+    const body = await (await apiRequest(app, '/api/v1/health')).json() as { build?: unknown };
+    expect(body.build).toEqual({ web: 'w1', diskWeb: 'w2', server: 'changed' });
+    const bare = createApp({ repoRoot: dir, store, manager: {} as RunManager, version: '0.0.0', webBuildId: null, diskBuild: () => ({ web: null, serverChanged: null }) });
+    expect(((await (await apiRequest(bare, '/api/v1/health')).json()) as { build?: unknown }).build).toBeUndefined();
+  });
 });

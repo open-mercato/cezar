@@ -145,6 +145,12 @@ export function noteServerBuild(serverBuild: string | null, disk: DiskBuildNote 
     })
 }
 
+/** The health payload's `build` (pushed on the local health topic): an idle cockpit makes no
+ *  API request, so the headers alone would wait for the user's next click. */
+export function noteHealthBuild(build: { web: string | null; diskWeb: string | null; server: 'same' | 'changed' | null } | undefined): void {
+  if (build) noteServerBuild(build.web, { web: build.diskWeb, server: build.server })
+}
+
 /** Tests only: pretend this bundle was built as `id`, and forget every judgement. */
 export function resetBuildIdentityForTest(id: string | null): void {
   pageBuild = id

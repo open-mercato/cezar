@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiBaseUrl } from '@open-mercato/cezar-api-client'
 
-import { buildReloadWarning, buildSkew, diskBuildFromHeaders, judgeBuildSkew, noteServerBuild, reloadUpdatedPage, resetBuildIdentityForTest, subscribeBuildSkew } from '@/lib/build-identity'
+import { buildReloadWarning, buildSkew, diskBuildFromHeaders, judgeBuildSkew, noteHealthBuild, noteServerBuild, reloadUpdatedPage, resetBuildIdentityForTest, subscribeBuildSkew } from '@/lib/build-identity'
 
 const shell = (id: string | null) =>
   new Response(`<!doctype html><head>${id ? `<meta name="cezar-build" content="${id}">` : ''}</head>`, { status: 200 })
@@ -50,6 +50,15 @@ describe('judgeBuildSkew (item-c8c69a)', () => {
     expect(buildSkew()).toBe('server')
     await settled()
     expect(fetchMock).not.toHaveBeenCalled()
+    resetBuildIdentityForTest(null)
+  })
+
+  it('judges the health push the same way', () => {
+    resetBuildIdentityForTest('w1')
+    noteHealthBuild(undefined)
+    expect(buildSkew()).toBeNull()
+    noteHealthBuild({ web: 'w1', diskWeb: 'w2', server: 'same' })
+    expect(buildSkew()).toBe('page')
     resetBuildIdentityForTest(null)
   })
 })
