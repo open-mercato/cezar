@@ -8,6 +8,40 @@ declare const __CEZ_WEB_BUILD__: string | undefined
 
 /** Must match `BUILD_HEADER` in packages/cezar/src/server/build-identity.ts; the meta regex in `diskBuild` mirrors its `BUILD_META`. */
 export const BUILD_HEADER = 'x-cezar-build'
+/** Mirrors `DISK_BUILD_HEADER` / `SERVER_DISK_HEADER` there: the builds on disk now (item-c8c69a). */
+export const DISK_BUILD_HEADER = 'x-cezar-disk-build'
+export const SERVER_DISK_HEADER = 'x-cezar-server-disk'
+
+/** What the server's headers say is on disk. `server` is null when the server is unstamped. */
+export interface DiskBuildNote {
+  web: string | null
+  server: 'same' | 'changed' | null
+}
+
+/** Reads the disk headers off an API response. */
+export function diskBuildFromHeaders(headers: Headers | undefined): DiskBuildNote {
+  const server = headers?.get(SERVER_DISK_HEADER)
+  return { web: headers?.get(DISK_BUILD_HEADER) ?? null, server: server === 'same' || server === 'changed' ? server : null }
+}
+
+/**
+ * The judgement, pure. `probe`: the server is older than the page and its headers cannot say
+ * whether its code moved, so read the shell on disk (the pre-c8c69a path).
+ * A server rebuild wins over a web one: restarting serves the new web too.
+ */
+export function judgeBuildSkew(input: { page: string | null; server: string | null; disk: DiskBuildNote }): BuildSkew | 'probe' | null {
+  const { page, server, disk } = input
+  if (!page) return null
+  if (disk.server === 'changed') return 'server'
+  if (disk.web) {
+    if (disk.web !== page) return 'page'
+    // This page is the disk's build. An older boot build needs a restart only when the server
+    // cannot vouch that its own code is unchanged (an in-place web-only rebuild).
+    return server && server !== page && disk.server !== 'same' ? 'server' : null
+  }
+  if (!server || server === page) return null
+  return 'probe'
+}
 
 /** `server`: the files on disk are this page's, the process is older — restart it.
  *  `page`: the server moved on and this page is the old one — reload it. */
@@ -85,23 +119,36 @@ export async function reloadUpdatedPage(reload = () => window.location.reload())
   }
 }
 
-/** Fed the build header of every API response (api/client.ts). A no-op unless the two builds
- *  differ, and then at most one `GET /` per server build. */
-export function noteServerBuild(serverBuild: string | null): void {
-  if (!pageBuild || !serverBuild || serverBuild === judged) return
+/** Fed the build headers of every API response (api/client.ts). A pure comparison, and at most
+ *  one `GET /` per server build when the headers alone cannot decide. */
+export function noteServerBuild(serverBuild: string | null, disk: DiskBuildNote = { web: null, server: null }): void {
+  if (!pageBuild) return
   const shell = serverShellUrl()
   if (!shell) return
+  const verdict = judgeBuildSkew({ page: pageBuild, server: serverBuild, disk })
+  if (verdict !== 'probe') {
+    // Headers that say nothing (an error page without them) keep the last judgement.
+    if (verdict === null && !serverBuild && !disk.web && !disk.server) return
+    judged = null
+    return publish(verdict)
+  }
+  if (serverBuild === judged) return
   judged = serverBuild
-  if (serverBuild === pageBuild) return publish(null)
   const page = pageBuild
   void diskBuild(shell)
     .catch(() => null)
-    .then((disk) => {
+    .then((onDisk) => {
       if (judged !== serverBuild) return
       // The disk holds this page's build: only the process is behind. Anything else — the disk
       // matches the server, or neither — is fixed (or clarified) by loading the page again.
-      publish(disk === page ? 'server' : 'page')
+      publish(onDisk === page ? 'server' : 'page')
     })
+}
+
+/** The health payload's `build` (pushed on the local health topic): an idle cockpit makes no
+ *  API request, so the headers alone would wait for the user's next click. */
+export function noteHealthBuild(build: { web: string | null; diskWeb: string | null; server: 'same' | 'changed' | null } | undefined): void {
+  if (build) noteServerBuild(build.web, { web: build.diskWeb, server: build.server })
 }
 
 /** Tests only: pretend this bundle was built as `id`, and forget every judgement. */

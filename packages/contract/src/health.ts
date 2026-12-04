@@ -177,6 +177,16 @@ export const healthResponseSchema = z.object({
   /** Absent where `statfs` is unavailable or fails. */
   disk: diskInfoSchema.optional(),
   /**
+   * The builds behind this process and on disk now (item-c8c69a), so the health push can raise
+   * "New version ready" / "Restart to update" on an idle cockpit. Mirrors the `x-cezar-build`,
+   * `x-cezar-disk-build` and `x-cezar-server-disk` headers. Absent when none is known (tsx dev).
+   */
+  build: z.object({
+    web: z.string().nullable(),
+    diskWeb: z.string().nullable(),
+    server: z.enum(['same', 'changed']).nullable(),
+  }).optional(),
+  /**
    * What waits on the user, counts only — sent to an authenticated reader alone (a phone through
    * the relay, or a hosted cockpit) and absent in local mode, where health is CORS-open. Absent
    * means "unknown". `waiting` is the push badge's own total; `failed` the cockpit's failed rows.

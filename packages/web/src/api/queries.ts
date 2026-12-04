@@ -2,6 +2,7 @@ import { hashKey, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryC
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { mergeProviderStatusResponse } from '@/lib/provider-status'
+import { noteHealthBuild } from '@/lib/build-identity'
 import { mergeRun } from './events'
 
 import {
@@ -1253,6 +1254,7 @@ export function useHealthSubscription(): void {
       const local = health?.capabilities?.localHandoff === true
       if (local && releaseTopic === undefined) {
         releaseTopic = subscribeTopic('health', (data) => {
+          noteHealthBuild((data as HealthResponse).build)
           queryClient.setQueryData(queryKeys.health, data as HealthResponse)
         })
       } else if (!local && releaseTopic !== undefined) {
