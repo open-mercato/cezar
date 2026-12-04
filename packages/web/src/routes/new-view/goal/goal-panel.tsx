@@ -1,22 +1,21 @@
-import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, GitMergeIcon, ListChecksIcon, MessageSquareIcon, SearchIcon, XIcon } from 'lucide-react'
+import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, SearchIcon, XIcon } from 'lucide-react'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link } from 'react-router'
 
-import { ReferenceChip, useReferenceLink } from '@/components/reference-chip'
+import { ReferenceChip } from '@/components/reference-chip'
 import { Button } from '@/components/ui/button'
 import { shortAge } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 
-import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
-import { ROW_TITLE_LINK_CLASS, RowMenu, useRowMenu, type RowMenuItem } from '../row-menu'
+import { goalTaskPath, newViewTaskPath } from '../paths'
 import { taskStateText } from '@/lib/task-state'
 import type { GoalTask, TaskState } from './goal-data'
 import { GoalPrStatusesContext, goalPrKey, isEndedGoalPr } from './goal-tasks'
 
 const LIVE = new Set<TaskState>(['queued', 'in_progress', 'waiting_on_you'])
 const isLive = (task: GoalTask) => LIVE.has(task.taskState)
-/** Nothing left to do: a merged or closed PR's tasks land here, never under Code changes. */
+/** Nothing left to do: a merged or closed PR's tasks are finished work. */
 const FINISHED = new Set<TaskState>(['done', 'cancelled', 'closed_after_inactivity'])
 export const isFinishedState = (state: TaskState) => FINISHED.has(state)
 const isCode = (task: GoalTask) => task.prNumber !== undefined
@@ -149,10 +148,6 @@ const useTaskHref = () => {
   return (task: GoalTask) => taskHref(task, scope)
 }
 
-/** The task open beside the panel (scenario `rail-select`): marked, and a second click goes back to the chat. */
-export interface OpenTaskRef { projectId: string; runId: string }
-const isOpen = (task: GoalTask, open: OpenTaskRef | null | undefined) => open?.projectId === task.projectId && open.runId === task.runId
-
 interface GoalPrReference {
   projectId: string
   number: number
@@ -173,11 +168,6 @@ function GoalPrChip({ pr, title }: { pr: GoalPrReference; title: string }) {
   return <ReferenceChip reference={{ kind: 'PR', number: pr.number, ...(pr.url ? { url: pr.url } : {}) }} taskTitle={title} projectId={pr.projectId} lookupStatus={lookupStatus} {...(status ? { status } : {})} />
 }
 
-function PrChip({ task }: { task: GoalTask }) {
-  const pr = taskPrReference(task)
-  return pr ? <GoalPrChip pr={pr} title={task.title} /> : null
-}
-
 function PrStackLink({ base }: { base: NonNullable<GoalTask['prBase']> }) {
   return (
     <a
@@ -193,167 +183,6 @@ function PrStackLink({ base }: { base: NonNullable<GoalTask['prBase']> }) {
     </a>
   )
 }
-
-/** A rail task's menu: the row's own links (open, back to the chat, the merge question, its PR) in one list. */
-function useRailTaskMenuItems(task: GoalTask, to: string, selected: boolean, mergeLink: string | undefined, navigate: (to: string) => void): RowMenuItem[] {
-  const { kind, url } = useReferenceLink({
-    kind: 'PR',
-    ...(task.prNumber === undefined ? {} : { number: task.prNumber }),
-    ...(task.prUrl ? { url: task.prUrl } : {}),
-  }, task.projectId)
-  const items: RowMenuItem[] = [
-    selected
-      ? { key: 'open', label: 'Back to the goal chat', icon: MessageSquareIcon, slot: 'rail-task-menu-open', onSelect: () => navigate(to) }
-      : { key: 'open', label: 'Open task', icon: ListChecksIcon, slot: 'rail-task-menu-open', onSelect: () => navigate(to) },
-  ]
-  if (mergeLink) items.push({ key: 'merge', label: 'Merge? In the chat', icon: GitMergeIcon, slot: 'rail-task-menu-merge', onSelect: () => navigate(mergeLink) })
-  if (kind === 'PR' && url && task.prNumber !== undefined) items.push({ key: 'pr', label: `Open pull request #${task.prNumber}`, icon: ExternalLinkIcon, slot: 'rail-task-menu-pr', onSelect: () => window.open(url, '_blank', 'noreferrer') })
-  return items
-}
-
-function TaskRow({ task, selected = false, mergeLink, nested = false, slot }: { task: GoalTask; selected?: boolean; mergeLink?: string | undefined; nested?: boolean; slot?: string }) {
-  const href = useTaskHref()
-  const scope = useContext(GoalScopeContext)
-  const taskOrigin = useContext(GoalTaskListOriginContext)
-  const to = selected && scope ? goalPath(scope.workspaceId, scope.goalId) : href(task)
-  const state = selected ? undefined : taskOrigin
-  const navigate = useNavigate()
-  const menu = useRowMenu({ nativeLinkMenu: true, onOpenRow: () => void navigate(to, { state }) })
-  const items = useRailTaskMenuItems(task, to, selected, nested ? undefined : mergeLink, (path) => void navigate(path, path === to ? { state } : undefined))
-  return (
-    <div
-      {...menu.press}
-      data-slot={slot ?? (nested ? 'goal-panel-nested-task' : 'goal-panel-task')}
-      data-selected={selected || undefined}
-      className={cn(
-        menu.press.className,
-        'group flex cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted',
-        nested && 'py-1',
-        selected && 'bg-muted shadow-[inset_2px_0_0_var(--color-foreground)]',
-      )}
-    >
-      <span className="relative z-10 mt-0.5 flex"><TaskStateDot state={task.taskState} /></span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <Link
-          to={to}
-          state={state}
-          aria-current={selected ? 'page' : undefined}
-          className={cn(
-            ROW_TITLE_LINK_CLASS,
-            nested ? 'text-meta text-foreground' : 'text-ui',
-            selected && 'font-semibold',
-          )}
-          title={selected ? `${task.title} · open, click again to go back to the goal chat` : task.title}
-        >
-          {task.title}
-        </Link>
-        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-muted-foreground">
-          {/* A PR group's nested rows share its chip; an item's child has its own. */}
-          {!nested || task.viaItem ? <span className="relative z-10 empty:hidden"><PrChip task={task} /></span> : null}
-          {(!nested || task.viaItem) && task.prBase && !isEndedGoalPr(task.prStatus) ? <PrStackLink base={task.prBase} /> : null}
-          {/* The chip stays a plain chip: an open merge is only a question in the chat (F1 #2600). */}
-          {!nested && mergeLink ? <Link to={mergeLink} data-slot="goal-panel-merge-link" className="relative z-10 underline underline-offset-2 hover:text-foreground">Merge? In the chat</Link> : null}
-          <span className="truncate">{taskStateText(task.taskState, task)} · {shortAge(task.lastActivityAt)}</span>
-        </span>
-      </span>
-      <RowMenu label={`More for “${task.title}”`} title={task.title} items={items} open={menu.open} onOpenChange={menu.setOpen} reveal="group-hover:opacity-100" className="-my-1 size-6 text-soft-foreground" />
-    </div>
-  )
-}
-
-function PrGroupRow({
-  group,
-  selected,
-  expanded,
-  onToggleExpand,
-  children,
-}: {
-  group: CodeChangeGroup
-  selected?: OpenTaskRef | null
-  expanded: boolean
-  onToggleExpand: () => void
-  /** The group's item-linked children (`ItemGroups`). */
-  children?: React.ReactNode
-}) {
-  const href = useTaskHref()
-  const scope = useContext(GoalScopeContext)
-  const taskOrigin = useContext(GoalTaskListOriginContext)
-  const anySelected = group.tasks.some((t) => isOpen(t, selected))
-  const to = anySelected && scope ? goalPath(scope.workspaceId, scope.goalId) : href(group.main)
-  const state = anySelected ? undefined : taskOrigin
-  const hasMultiple = group.tasks.length > 1
-  const navigate = useNavigate()
-  const menu = useRowMenu({ nativeLinkMenu: true, onOpenRow: () => void navigate(to, { state }) })
-  const items = useRailTaskMenuItems(group.main, to, anySelected, group.mergeLink, (path) => void navigate(path, path === to ? { state } : undefined))
-
-  return (
-    <div data-slot={`pr-group-${group.prNumber}`}>
-      <div
-        {...menu.press}
-        data-slot="goal-panel-task"
-        data-selected={anySelected || undefined}
-        className={cn(menu.press.className, 'group flex cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted', anySelected && 'bg-muted shadow-[inset_2px_0_0_var(--color-foreground)]')}
-      >
-        <span className="relative z-10 mt-0.5 flex"><TaskStateDot state={group.state} /></span>
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <Link
-            to={to}
-            state={state}
-            aria-current={anySelected ? 'page' : undefined}
-            className={cn(ROW_TITLE_LINK_CLASS, 'text-ui', anySelected && 'font-semibold')}
-            title={anySelected ? `${group.title} · open, click again to go back to the goal chat` : group.title}
-          >
-            {group.title}
-          </Link>
-          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-muted-foreground">
-            <span className="relative z-10 empty:hidden"><PrChip task={group.main} /></span>
-            {group.prBase ? <PrStackLink base={group.prBase} /> : null}
-            {group.mergeLink ? <Link to={group.mergeLink} data-slot="goal-panel-merge-link" className="relative z-10 underline underline-offset-2 hover:text-foreground">Merge? In the chat</Link> : null}
-            <span className={cn('truncate', group.state === 'waiting_on_you' && 'font-medium text-foreground')}>
-              {taskStateText(group.state, group.main)} · {shortAge(group.lastActivityAt)}
-            </span>
-            {hasMultiple ? (
-              <button
-                type="button"
-                aria-expanded={expanded}
-                data-slot={`pr-fold-${group.prNumber}`}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onToggleExpand()
-                }}
-                className="relative z-10 rounded px-1 text-meta text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground"
-              >
-                {group.tasks.length} tasks
-              </button>
-            ) : null}
-          </span>
-        </span>
-        <RowMenu label={`More for “${group.title}”`} title={group.title} items={items} open={menu.open} onOpenChange={menu.setOpen} reveal="group-hover:opacity-100" className="-my-1 size-6 text-soft-foreground" />
-      </div>
-      {hasMultiple && expanded ? (
-        <div data-slot={`pr-nested-${group.prNumber}`} className="mt-0.5 mb-1 ml-4 flex flex-col gap-0.5 border-l border-border pl-2">
-          {group.tasks.map((task) => (
-            <TaskRow key={`${task.projectId}/${task.runId}`} task={task} selected={isOpen(task, selected)} nested />
-          ))}
-        </div>
-      ) : null}
-      {children}
-    </div>
-  )
-}
-
-function Section({ title, count, children, pinned = false, slot }: { title: string; count: number; children: React.ReactNode; pinned?: boolean; slot?: string }) {
-  return (
-    <section data-slot={slot ?? (pinned ? 'goal-panel-code' : 'goal-panel-other')} className={cn('flex flex-col gap-0.5', pinned && 'rounded-xl bg-muted/50 p-1')}>
-      <h3 className="flex items-center gap-1.5 px-2 pt-1 pb-0.5 text-meta font-semibold text-muted-foreground">
-        {title} <span className="font-normal tabular-nums">{count}</span>
-      </h3>
-      {children}
-    </section>
-  )
-}
-
-const CODE_PANEL_LIMIT = 5
 
 /** A row of the panel's Done section: a finished pull request's group, or a finished task without one. */
 export type GoalRailDoneItem = { kind: 'group'; group: CodeChangeGroup } | { kind: 'task'; task: GoalTask }
@@ -427,183 +256,53 @@ export function goalRailSections(tasks: readonly GoalTask[], mergeLinks?: Readon
   return { code, other, done, nested, looseLive: byItem(looseLive), looseDone: byItem(looseDone) }
 }
 
-/** The item groups nested under any of `rows`. */
-const nestedUnder = (nested: ReadonlyMap<string, RailItemGroup[]>, rows: readonly GoalTask[]) => rows.flatMap((task) => nested.get(taskKey(task)) ?? [])
-
-/** Item-linked children under their item's title: indented under a lead, flush when they stand alone. */
-function ItemGroups({ groups, selected, indented }: { groups: readonly RailItemGroup[]; selected?: OpenTaskRef | null; indented: boolean }) {
-  if (!groups.length) return null
-  return (
-    <div data-slot={indented ? 'goal-panel-item-children' : 'goal-panel-item-loose'} className={cn('flex flex-col gap-0.5', indented && 'mt-0.5 mb-1 ml-4 border-l border-border pl-2')}>
-      {groups.map((group) => (
-        <div key={group.key} data-slot="goal-panel-item-group" className="flex flex-col">
-          <p data-slot="goal-panel-item-label" className="truncate px-2 pt-1 text-meta text-soft-foreground" title={group.label}>{group.label}</p>
-          {group.tasks.map((task) => <TaskRow key={taskKey(task)} task={task} selected={isOpen(task, selected)} nested={indented} slot="goal-panel-item-task" />)}
-        </div>
-      ))}
-    </div>
-  )
-}
-
 /**
- * The goal's task panel (prototype `rail()`): code changes still in play grouped by pull request (top 5,
- * needing-you first, with expandable "N tasks" fold and "Show all N"), then other live tasks, then Done
- * (merged or closed pull requests and finished tasks); "See all tasks" toggles the full list.
+ * The goal's side panel: its checklist is the work, then Routines. "See all tasks" is a pinned footer
+ * outside the scroller, so a long checklist never pushes it away (item-70e2dc).
  */
-export function GoalPanel({ tasks: allTasks, allOpen, onToggleAll, onShowAllCode, onHide, className, routines, selected, mergeLinks, checklist, isItemLinked, inert }: {
+export function GoalPanel({ tasks, allOpen, onToggleAll, onHide, className, routines, checklist, inert }: {
   tasks: readonly GoalTask[]
   /** The goal's checklist (`GoalChecklistSection`), first in the panel. */
   checklist?: React.ReactNode
-  /** A task a checklist item shows: left out of the list below it. */
-  isItemLinked?: (task: GoalTask) => boolean
-  /** The task open in the main column, marked in the list. */
-  selected?: OpenTaskRef | null
-  /** `project#pr` → where that pull request's open merge question sits in the chat. */
-  mergeLinks?: ReadonlyMap<string, string>
-  /** The Routines section (`GoalRoutines`), under the tasks. */
+  /** The Routines section (`GoalRoutines`), under the checklist. */
   routines?: React.ReactNode
   allOpen: boolean
   onToggleAll: () => void
-  onShowAllCode?: () => void
   onHide?: (() => void) | undefined
   className?: string
   inert?: boolean
 }) {
-  // Under a checklist the list holds only what no item covers: "Other tasks".
-  const tasks = useMemo(() => (isItemLinked ? allTasks.filter((task) => !isItemLinked(task)) : allTasks), [allTasks, isItemLinked])
-  const [query, setQuery] = useState('')
-  const [expandedPrs, setExpandedPrs] = useState<ReadonlySet<string>>(() => new Set())
-  const q = query.trim().toLowerCase()
-  const match = (task: GoalTask) => !q || hay(task).includes(q)
-  const all = useMemo(() => goalRailSections(tasks, mergeLinks), [tasks, mergeLinks])
-  const shown = useMemo(() => (q ? goalRailSections(tasks.filter(match), mergeLinks) : all), [q, tasks, mergeLinks, all])
-  const allCodeGroups = all.code
-  const filteredCodeGroups = shown.code
-  const shownCodeGroups = q ? filteredCodeGroups : filteredCodeGroups.slice(0, CODE_PANEL_LIMIT)
-  const otherShown = shown.other
-  // Hundreds of tasks: the panel keeps the live ones and the last three finished; See all tasks has the rest.
-  const many = all.other.length + all.done.length + railItemTaskCount(all.looseLive) + railItemTaskCount(all.looseDone) > 8 && !q
-  const doneShown = many ? shown.done.slice(0, 3) : shown.done
-  // A section counts its rows and the item children nested under them; Code changes counts pull requests.
-  const kidCount = (sections: GoalRailSections, rows: readonly GoalTask[]) => railItemTaskCount(nestedUnder(sections.nested, rows))
-  const otherCount = (sections: GoalRailSections) => sections.other.length + kidCount(sections, sections.other) + railItemTaskCount(sections.looseLive)
-  const doneCount = (sections: GoalRailSections) =>
-    sections.done.length + kidCount(sections, sections.done.flatMap((item) => (item.kind === 'group' ? item.group.tasks : [item.task]))) + railItemTaskCount(sections.looseDone)
-  const kidsOf = (rows: readonly GoalTask[]) => <ItemGroups groups={nestedUnder(shown.nested, rows)} selected={selected} indented />
-
-  const togglePr = (key: string) => {
-    setExpandedPrs((prev) => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }
-
   return (
-    <aside id="goal-panel" inert={inert} aria-label={checklist ? 'Checklist and tasks of this goal' : 'Tasks of this goal'} data-slot="goal-panel" className={cn('flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-3 py-3', className)}>
-      {checklist ? (
-        <div className="relative">
-          {checklist}
-          {onHide ? (
-            <Button variant="ghost" size="icon-sm" aria-label="Hide the goal panel" title="Hide" onClick={onHide} className="absolute top-0 right-0">
-              <XIcon aria-hidden="true" />
-            </Button>
-          ) : null}
+    <aside id="goal-panel" inert={inert} aria-label="Checklist and tasks of this goal" data-slot="goal-panel" className={cn('flex min-h-0 flex-col overflow-hidden', className)}>
+      <div data-slot="goal-panel-scroll" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-3 py-3">
+        {checklist || onHide ? (
+          <div className="relative">
+            {checklist}
+            {onHide ? (
+              <Button variant="ghost" size="icon-sm" aria-label="Hide the goal panel" title="Hide" onClick={onHide} className={cn(checklist && 'absolute top-0 right-0')}>
+                <XIcon aria-hidden="true" />
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {routines}
+      </div>
+      {tasks.length ? (
+        <div data-slot="goal-panel-footer" className="shrink-0 border-t border-border px-3 py-2">
+          <button
+            type="button"
+            data-slot="goal-panel-all"
+            aria-pressed={allOpen}
+            title={allOpen ? 'Back to the chat' : 'Open the full list'}
+            onClick={onToggleAll}
+            className={cn('flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-ui hover:bg-muted', allOpen && 'bg-muted font-semibold')}
+          >
+            See all tasks
+            <span className="flex-1" />
+            {allOpen ? <XIcon aria-hidden="true" className="size-3.5" /> : <ChevronRightIcon aria-hidden="true" className="size-3.5" />}
+          </button>
         </div>
       ) : null}
-      <div data-slot="goal-panel-tasks-head" className={cn('flex items-center gap-1 px-1', checklist && 'border-t border-border pt-3')}>
-        <b className={cn(checklist ? 'text-meta font-semibold text-muted-foreground' : 'text-ui font-semibold')}>{checklist ? 'Other tasks' : 'Tasks'}</b>
-        <span className="text-meta text-muted-foreground tabular-nums">{tasks.length}</span>
-        <TaskStateLegendButton />
-        <span className="flex-1" />
-        {!checklist && onHide ? (
-          <Button variant="ghost" size="icon-sm" aria-label="Hide the task panel" title="Hide tasks" onClick={onHide}>
-            <XIcon aria-hidden="true" />
-          </Button>
-        ) : null}
-      </div>
-      {tasks.length > 3 ? (
-        <label className="flex items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 text-meta focus-within:ring-[3px] focus-within:ring-ring/50">
-          <SearchIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a task or pull request" aria-label="Find a task or pull request" className="min-w-0 flex-1 bg-transparent outline-none" />
-        </label>
-      ) : null}
-      {allTasks.length === 0 ? <p className="px-2 text-meta text-muted-foreground">No tasks yet. When this goal starts work, its tasks show here.</p> : null}
-      {allTasks.length > 0 && tasks.length === 0 ? <p data-slot="goal-panel-all-linked" className="px-2 text-meta text-muted-foreground">Every task works on a checklist item.</p> : null}
-      {shownCodeGroups.length ? (
-        <Section title="Code changes" count={q ? filteredCodeGroups.length : allCodeGroups.length} pinned>
-          {shownCodeGroups.map((group) => (
-            <PrGroupRow
-              key={group.key}
-              group={group}
-              selected={selected}
-              expanded={expandedPrs.has(group.key)}
-              onToggleExpand={() => togglePr(group.key)}
-            >
-              {kidsOf(group.tasks)}
-            </PrGroupRow>
-          ))}
-          {!q && allCodeGroups.length > CODE_PANEL_LIMIT ? (
-            <button
-              type="button"
-              data-slot="goal-panel-code-all"
-              onClick={onShowAllCode ?? onToggleAll}
-              className="mt-0.5 self-start rounded-md px-2 py-1 text-meta font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              Show all {allCodeGroups.length}
-            </button>
-          ) : null}
-        </Section>
-      ) : null}
-      {otherShown.length || shown.looseLive.length ? (
-        <Section title={allCodeGroups.length > 0 && !checklist ? 'Other tasks' : 'Tasks'} count={otherCount(q ? shown : all)}>
-          {otherShown.map((task) => (
-            <div key={`${task.projectId}/${task.runId}`}>
-              <TaskRow task={task} selected={isOpen(task, selected)} />
-              {kidsOf([task])}
-            </div>
-          ))}
-          <ItemGroups groups={shown.looseLive} selected={selected} indented={false} />
-        </Section>
-      ) : null}
-      {doneShown.length || shown.looseDone.length ? (
-        <Section title="Done" count={doneCount(q ? shown : all)} slot="goal-panel-done">
-          {doneShown.map((item) => item.kind === 'group' ? (
-            <PrGroupRow
-              key={item.group.key}
-              group={item.group}
-              selected={selected}
-              expanded={expandedPrs.has(item.group.key)}
-              onToggleExpand={() => togglePr(item.group.key)}
-            >
-              {kidsOf(item.group.tasks)}
-            </PrGroupRow>
-          ) : (
-            <div key={`${item.task.projectId}/${item.task.runId}`}>
-              <TaskRow task={item.task} selected={isOpen(item.task, selected)} />
-              {kidsOf([item.task])}
-            </div>
-          ))}
-          <ItemGroups groups={many ? shown.looseDone.slice(0, 3) : shown.looseDone} selected={selected} indented={false} />
-        </Section>
-      ) : null}
-      {q && !shownCodeGroups.length && !otherShown.length && !doneShown.length && !shown.looseLive.length && !shown.looseDone.length ? <p className="px-2 text-meta text-muted-foreground">No task matches.</p> : null}
-      {allTasks.length ? (
-        <button
-          type="button"
-          data-slot="goal-panel-all"
-          aria-pressed={allOpen}
-          title={allOpen ? 'Back to the chat' : 'Open the full list'}
-          onClick={onToggleAll}
-          className={cn('flex items-center gap-2 rounded-lg px-2 py-1.5 text-ui hover:bg-muted', allOpen && 'bg-muted font-semibold')}
-        >
-          See all tasks
-          <span className="flex-1" />
-          {allOpen ? <XIcon aria-hidden="true" className="size-3.5" /> : <ChevronRightIcon aria-hidden="true" className="size-3.5" />}
-        </button>
-      ) : null}
-      {routines}
     </aside>
   )
 }
