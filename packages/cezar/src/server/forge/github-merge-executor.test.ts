@@ -29,7 +29,7 @@ const core = {
 };
 const claimPath = (root: string) => join(root, '.ai', 'cezar', 'runs', '.forge-merges', createHash('sha256').update(target).digest('hex'));
 
-function stub(options: { queue?: boolean; required?: boolean; failure?: string; timeout?: 'before-request' | 'unknown' | 'after-merge'; moved?: boolean } = {}) {
+function stub(options: { queue?: boolean; required?: boolean; failure?: string; timeout?: 'before-request' | 'unknown' | 'after-merge'; moved?: boolean; closed?: boolean } = {}) {
   let merged = false;
   command.mockImplementation((args: string[]) => {
     const [mode, verb, subject] = args;
@@ -51,7 +51,7 @@ function stub(options: { queue?: boolean; required?: boolean; failure?: string; 
       return '';
     }
     const headRefOid = options.moved ? nextHead : head;
-    if (subject === target) return { ...core, headRefOid, state: merged ? 'MERGED' : 'OPEN', mergeCommit: merged ? { oid: mergeCommit } : null };
+    if (subject === target) return { ...core, headRefOid, state: merged ? 'MERGED' : options.closed ? 'CLOSED' : 'OPEN', mergeCommit: merged ? { oid: mergeCommit } : null };
     if (args.at(-1) === 'statusCheckRollup') return { statusCheckRollup: [] };
     return { ...core, headRefOid };
   });
@@ -145,11 +145,24 @@ describe('human GitHub merge executor', () => {
     expect(writes()).toHaveLength(1);
   });
 
-  it('releases a connection timeout that occurred before the HTTP request', async () => {
+  it('releases and retries a connection timeout that occurred before the HTTP request', async () => {
     stub({ timeout: 'before-request' });
     await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 502, error: expect.stringContaining('i/o timeout') });
+    expect(writes()).toHaveLength(3);
     stub();
     await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ merged: true });
+    expect(writes()).toHaveLength(4);
+  });
+
+  it('releases the claim when GitHub confirms the PR closed without merging', async () => {
+    const forge = createGithubDriver(root, ref);
+    stub({ timeout: 'unknown' });
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ code: 'merge-unconfirmed' });
+    stub({ closed: true });
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ status: 409, error: 'The pull request is closed.' });
+    expect(writes()).toHaveLength(1);
+    stub();
+    await expect(forge.mergePR!(42, input)).resolves.toMatchObject({ merged: true });
     expect(writes()).toHaveLength(2);
   });
 

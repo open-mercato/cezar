@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { link, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { githubReviewPrRef, REFERENCE_STATUS_MAX } from '@open-mercato/cezar-contract';
 import { autosaveCommit, taskRemotes } from '../../git-worktree.ts';
@@ -4070,6 +4071,9 @@ export function ghMergeFailure(error: unknown): Extract<ForgeMergeResult, { merg
   return { merged: false, status: 502, error: `GitHub could not complete the merge${reason}` };
 }
 
+const mergeConnectionFailure = /^(?:Get|Post) "https:\/\/[^"]+": dial tcp[ :].* (?:i\/o timeout|connection refused|network is unreachable|no such host)/im;
+const mergeRateLimited = /^HTTP 429(?:: | \()/m;
+
 /** A definitive refusal from `gh pr merge`, which uses GraphQL and CLI preflight checks. */
 function mergeCliRefusal(error: unknown): Extract<ForgeMergeResult, { merged: false }> | undefined {
   const stderr = ghStderr(error) ?? '';
@@ -4103,7 +4107,7 @@ function mergeCliRefusal(error: unknown): Extract<ForgeMergeResult, { merged: fa
       return { merged: false, status: 409, code: 'github-blocked', error: detail };
     }
   }
-  if (/^(?:Get|Post) "https:\/\/[^"]+": dial tcp[ :].* (?:i\/o timeout|connection refused|network is unreachable|no such host)/im.test(stderr)
+  if (mergeConnectionFailure.test(stderr)
     || /^(?:To get started with GitHub CLI, please run:\s+gh auth login|gh: To use GitHub CLI in a GitHub Actions workflow)/m.test(stderr)
     || ['ENOENT', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException | undefined)?.code ?? '')) {
     return ghMergeFailure(error);
@@ -4153,8 +4157,12 @@ async function mergePullRequest(
       error: ['GitHub has not confirmed the earlier merge. Check the pull request on GitHub.', detail].filter(Boolean).join(' '),
     });
     const releaseClaim = () => rm(path, { force: true });
+    const closed = async (): Promise<ForgeMergeResult> => {
+      await releaseClaim();
+      return { merged: false, status: 409, error: 'The pull request is closed.' };
+    };
 
-    const perform = async (): Promise<ForgeMergeResult> => {
+    const perform = async (retries = 0): Promise<ForgeMergeResult> => {
       if (!dryRun) {
         const claimed = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'ENOENT') throw error;
@@ -4173,7 +4181,7 @@ async function mergePullRequest(
             const merged = confirmedMerge(pr);
             if (merged) return merged;
           }
-          if (pr.state === 'CLOSED') return { merged: false, status: 409, error: 'The pull request is closed.' };
+          if (pr.state === 'CLOSED') return closed();
           // A timeout can leave a mutation running on GitHub. An open PR at the
           // same head does not prove it was never sent. A different head makes
           // that expected-head write obsolete and requires a fresh approval.
@@ -4220,18 +4228,26 @@ async function mergePullRequest(
         const refusal = mergeCliRefusal(error);
         if (refusal) {
           await releaseClaim();
+          const stderr = ghStderr(error) ?? '';
+          if (retries < 2 && (mergeConnectionFailure.test(stderr) || mergeRateLimited.test(stderr))) {
+            await delay(500 * 2 ** retries);
+            return perform(retries + 1);
+          }
           return refusal;
         }
         const pr = await readback();
         const merged = confirmedMerge(pr);
         if (merged) return merged;
+        if (pr?.state === 'CLOSED') return closed();
         if (pr?.state === 'OPEN' && pr.headRefOid !== approval.head) {
           await releaseClaim();
           return { merged: false, status: 409, code: 'stale-head', error: 'The pull request head changed. Review the new commits before merging.' };
         }
         return ambiguous(ghStderr(error) && ghMergeFailure(error).error);
       }
-      return confirmedMerge(await readback()) ?? ambiguous();
+      const pr = await readback();
+      if (pr?.state === 'CLOSED') return closed();
+      return confirmedMerge(pr) ?? ambiguous();
     };
     return dryRun ? await perform() : await withLifecycleFileLock(`${path}.lock`, perform, { wait: false });
   } catch (error) {

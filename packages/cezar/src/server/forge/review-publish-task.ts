@@ -91,8 +91,8 @@ function forgeReason(error: unknown) {
   if (rateLimit(error)) return 'GitHub is rate limiting requests. Try again shortly.';
   if (error instanceof ReviewForgeNetworkError) return 'GitHub did not answer. Check your connection.';
   if (error instanceof ReviewForgeHttpError) {
-    if (error.status === 401) return 'Sign in to GitHub CLI on this cockpit, then try again.';
     if (error.forgeReason) return error.forgeReason;
+    if (error.status === 401) return 'GitHub refused access. Check your GitHub CLI credentials.';
     if (error.status === 403) return 'GitHub refused access. Check the cockpit’s GitHub permissions.';
     if (error.status === 404 || error.status === 410) return 'GitHub could not find this pull request or review. Check access on GitHub.';
     if (error.status === 422) return 'GitHub rejected this review. Check the pull request and the selected comments.';
