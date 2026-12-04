@@ -368,7 +368,7 @@ export const githubPrMergeStateSchema = z.object({
   checksReason: z.string().optional(),
   methods: z.array(githubMergeMethodSchema),
   defaultMethod: githubMergeMethodSchema.nullable(),
-  eligibility: z.enum(['ready', 'blocked', 'pending', 'unauthorized', 'terminal', 'unknown']),
+  eligibility: z.enum(['ready', 'blocked', 'pending', 'queued', 'unauthorized', 'terminal', 'unknown']),
   blockers: z.array(z.object({ code: z.string(), message: z.string() })),
   canMerge: z.boolean(),
   canOverride: z.boolean(),
@@ -382,17 +382,31 @@ export const githubPrMergeStateResponseSchema = z.discriminatedUnion('available'
 ]);
 export type GithubPrMergeStateResponse = z.infer<typeof githubPrMergeStateResponseSchema>;
 
-/**
- * `POST /api/v1/github/prs/:number/merge` — the 200 branch only. Every refusal (403/404/409/502)
- * is an `ApiError`, so `merged` is pinned to `true` here rather than a boolean to re-check.
- */
-export const githubMergeResponseSchema = z.object({
-  merged: z.literal(true),
+const githubMergeTargetSchema = z.object({
   number: z.number(),
   url: z.string(),
-  method: githubMergeMethodSchema,
-  mergeCommitSha: z.string().optional(),
 });
+export const githubMergeOutcomeSchema = z.enum(['merged', 'already-merged', 'queued']);
+export type GithubMergeOutcome = z.infer<typeof githubMergeOutcomeSchema>;
+
+/** `POST /api/v1/github/prs/:number/merge` — the 200 outcomes. Refusals are `ApiError`s. */
+export const githubMergeResponseSchema = z.discriminatedUnion('outcome', [
+  githubMergeTargetSchema.extend({
+    outcome: z.literal('merged'),
+    merged: z.literal(true),
+    method: githubMergeMethodSchema,
+    mergeCommitSha: z.string().optional(),
+  }),
+  githubMergeTargetSchema.extend({
+    outcome: z.literal('already-merged'),
+    merged: z.literal(true),
+    mergeCommitSha: z.string().optional(),
+  }),
+  githubMergeTargetSchema.extend({
+    outcome: z.literal('queued'),
+    merged: z.literal(false),
+  }),
+]);
 export type GithubMergeResponse = z.infer<typeof githubMergeResponseSchema>;
 
 /** One changed file of a pull request's diff. */

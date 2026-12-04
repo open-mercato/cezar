@@ -117,6 +117,13 @@ describe('ActionCard', () => {
     expect(screen.getByRole('region', { name: 'Merge #12 — Fix the thing' }).className).toContain('focus-visible:ring-[3px]')
   })
 
+  it('shows a queued merge approval as in progress', () => {
+    renderCard(actionMessage(1, { status: 'done', mergeOutcome: 'queued', result: '#12 is in GitHub’s merge queue' }))
+    expect(screen.getByText('Queued to merge')).toBeTruthy()
+    expect(screen.getByText('#12 is in GitHub’s merge queue')).toBeTruthy()
+    expect(screen.queryByText('Merged')).toBeNull()
+  })
+
   it('rejects at once, with no confirmation', () => {
     const { onDecide } = renderCard(actionMessage(1))
     fireEvent.click(screen.getByRole('button', { name: 'Reject' }))

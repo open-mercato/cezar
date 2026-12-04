@@ -65,6 +65,8 @@ const MERGE_STATUS: Partial<Record<ManagerActionStatus, string>> = { running: 'M
 
 const statusOf = (message: ActionMessage) => {
   const base = ACTION_STATUS[message.status]
+  if (message.action.type === 'merge-pr' && message.mergeOutcome === 'queued') return { tone: 'pending' as const, label: 'Queued to merge' }
+  if (message.action.type === 'merge-pr' && message.mergeOutcome === 'already-merged') return { ...base, label: 'Already merged' }
   const merge = message.action.type === 'merge-pr' ? MERGE_STATUS[message.status] : undefined
   return merge ? { ...base, label: merge } : base
 }
@@ -133,7 +135,7 @@ const CARD_ICON: Record<string, LucideIcon | undefined> = {
 
 /** The card's pinned facts (design, Proposal 10): the PR as the tables' chip, the head sha with
  *  what pinning means. The sheet keeps `ActionFacts`, where the link is what a reader checks. */
-function CardFacts({ action, projectName, origin }: { action: ManagerActionRequest; projectName: string | undefined; origin: ManagerOrigin }) {
+function CardFacts({ action, projectName, origin, observedMerge }: { action: ManagerActionRequest; projectName: string | undefined; origin: ManagerOrigin; observedMerge: boolean }) {
   if (action.type === 'merge-pr') {
     return (
       <>
@@ -144,7 +146,7 @@ function CardFacts({ action, projectName, origin }: { action: ManagerActionReque
           {action.title ? <span className="ml-1.5">{action.title}</span> : null}
         </Fact>
         <PrTasks projectId={action.projectId} number={action.number} projectName={projectName} origin={origin} />
-        <Fact label="Method">{action.method ?? 'Repository default'}</Fact>
+        <Fact label={observedMerge ? 'Proposed method' : 'Method'}>{action.method ?? 'Repository default'}</Fact>
         <Fact label="Head">
           {action.headSha ? (
             <>
@@ -505,7 +507,7 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
       <ReferenceStatusProvider requests={references}>
         {action.type === 'merge-pr' && message.status === 'pending' ? <DismissWhenPrCloses message={message} onDecide={onDecide} /> : null}
         <dl className="flex flex-col gap-1.5">
-          <CardFacts action={action} projectName={projectName} origin={origin} />
+          <CardFacts action={action} projectName={projectName} origin={origin} observedMerge={message.mergeOutcome === 'queued' || message.mergeOutcome === 'already-merged'} />
         </dl>
       </ReferenceStatusProvider>
       {/* What will actually run. Three lines here: a prompt can be 20,000 characters, and a nested
