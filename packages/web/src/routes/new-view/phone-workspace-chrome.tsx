@@ -1,16 +1,19 @@
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
-import { ChevronLeftIcon, ChevronRightIcon, EllipsisIcon, PlusIcon } from 'lucide-react'
+import { BotIcon, ChevronLeftIcon, ChevronRightIcon, CircleDotIcon, EllipsisIcon, ListChecksIcon, PlusIcon } from 'lucide-react'
 import { createContext, Suspense, useContext, useEffect, useRef, useState, type ContextType } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
+import { useAttention } from '@/api/attention'
 import { openCommandPalette } from '@/components/command-palette'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useKeyboardOpen } from '@/lib/keyboard-inset'
+import { cn } from '@/lib/utils'
 
 import { briefRoute } from './cold-routes'
 import { useQuestionCursor } from './goal/question-nav'
-import { doneGoalsPath, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, routinesPath, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
+import { doneGoalsPath, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, rememberedWorkspace, routinesPath, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
+import { currentTab, managerTabHref, type PhoneTabId } from './phone-navigation'
 import { usePhoneQuestions, type PhoneQuestion } from './phone-questions'
 import { useSwitchView } from './view-preference'
 
@@ -118,5 +121,53 @@ export function PhoneSetupMenu() {
     <div className="flex items-center justify-end px-3">
       <PhoneWorkspaceMenu />
     </div>
+  )
+}
+
+const TAB =
+  'relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-meta font-medium text-muted-foreground outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50'
+const TAB_CURRENT = 'font-semibold text-foreground'
+
+/** The phone tab bar (prototype `phoneBar()`): Now · Tasks · Manager · More. */
+export function NewViewTabBar() {
+  const { pathname } = useLocation()
+  const keyboardOpen = useKeyboardOpen()
+  const nowCount = useAttention().data?.counts.total ?? 0
+  if (keyboardOpen) return null
+  const tab = currentTab(pathname)
+  const item = (id: PhoneTabId, to: string, label: string, Icon: typeof BotIcon, count = 0) => (
+    <Link
+      to={to}
+      aria-current={tab === id ? 'page' : undefined}
+      aria-label={count ? `${label}, ${count} ${count === 1 ? 'thing needs' : 'things need'} you` : undefined}
+      className={cn(TAB, tab === id && TAB_CURRENT)}
+    >
+      <Icon className="size-5" aria-hidden="true" />
+      {label}
+      {count ? (
+        <span aria-hidden="true" data-slot="new-view-tab-now-count" className="absolute top-1.5 left-[calc(50%+6px)] flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-micro font-semibold text-danger-foreground tabular-nums">
+          {count > 99 ? '99+' : count}
+        </span>
+      ) : null}
+    </Link>
+  )
+  return (
+    <nav aria-label="App" data-slot="new-view-tab-bar" className="relative z-50 flex border-t border-border bg-background select-none [-webkit-touch-callout:none]">
+      {item('now', NEW_VIEW_NOW, 'Now', CircleDotIcon, nowCount)}
+      {item('tasks', NEW_VIEW_TASKS, 'Tasks', ListChecksIcon)}
+      <Link
+        to={managerTabHref(pathname, rememberedWorkspace())}
+        aria-current={tab === 'manager' ? 'page' : undefined}
+        data-slot="new-view-tab-manager"
+        className={cn(TAB, tab === 'manager' && TAB_CURRENT)}
+      >
+        <BotIcon className="size-5" aria-hidden="true" />
+        Manager
+        {nowCount > 0 && tab !== 'manager' ? (
+          <span data-slot="new-view-tab-manager-dot" className="absolute top-2 left-[calc(50%+8px)] size-1.5 rounded-full bg-violet" aria-hidden="true" />
+        ) : null}
+      </Link>
+      {item('more', NEW_VIEW_MORE, 'More', EllipsisIcon)}
+    </nav>
   )
 }

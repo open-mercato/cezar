@@ -94,8 +94,11 @@ function MoreTab() {
 function NowEntry() {
   const phone = useNewViewPhone()
   const { search, hash } = useLocation()
-  if (!phone) return <NowPage />
-  return <Navigate to={phoneNowDestination(new URLSearchParams(search).get(NOW_SCOPE_PARAM), hash, search)} replace />
+  // The Now tab is the list. A hash is a deep link (notification, Now row) to the question itself.
+  if (phone && hash) {
+    return <Navigate to={phoneNowDestination(new URLSearchParams(search).get(NOW_SCOPE_PARAM), hash, search)} replace />
+  }
+  return <NowPage />
 }
 
 function ActiveWorkspaceChat() {

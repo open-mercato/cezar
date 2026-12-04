@@ -1,5 +1,5 @@
 import { ChevronLeftIcon } from 'lucide-react'
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 
 import { ScopedRunReferences } from '@/api/new-view-runs'
@@ -16,8 +16,8 @@ import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import { NewViewSidebar, NewViewSidebarFooter, useWorkspaces } from './new-view-sidebar'
 import { NEW_VIEW_MORE, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberNewViewPage, rememberWorkspace, workspaceIdOf, workspacePath } from './paths'
 import { PhoneHistory, usePhoneBack } from './phone-back'
-import { activePhoneWorkspace, questionStackWorkspace } from './phone-navigation'
-import { PhoneQuestionPager, PhoneSay, PhoneSetupMenu, PhoneWorkspaceMenu, PhoneWorkspacesContext } from './phone-workspace-chrome'
+import { activePhoneWorkspace, questionStackWorkspace, showPhoneSay } from './phone-navigation'
+import { NewViewTabBar, PhoneQuestionPager, PhoneSay, PhoneSetupMenu, PhoneWorkspaceMenu, PhoneWorkspacesContext } from './phone-workspace-chrome'
 
 /** True when mounted inside `NewViewShell` (including shared routes like settings or workflow graph). */
 const InNewViewShellContext = createContext(false)
@@ -35,7 +35,7 @@ export function useNewViewPhone(): boolean {
 }
 
 /**
- * The sidebar's modes (desktop):
+ * The sidebar's modes (desktop; the phone keeps its tab bar in all three):
  * - `full`: the sidebar column.
  * - `bare`: the prototype's onboarding chrome (`.app.nosidebar` + `.bare-top`/`.bare-foot`): no
  *   column, just the lockup top left and the footer's agents, phone and ⚙ bottom left. The ⚙ menu
@@ -73,7 +73,7 @@ export function resolveSidebarMode(requested: NewViewSidebarMode | null, workspa
 }
 
 /**
- * The new view's frame (prototype `.app`): its own sidebar on desktop, workspace actions on a phone, and
+ * The new view's frame (prototype `.app`): its own sidebar on desktop, the tab bar on a phone, and
  * one scrolling main region. It replaces Classic's `AppShell` on `/w` and `/ws` URLs only; the
  * banners, palettes and toasts above it are shared with Classic.
  */
@@ -112,6 +112,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
         data-phone-nav={phone ? '' : undefined}
         data-chromeless={chromeless ? '' : undefined}
         data-sidebar-mode={mode}
+        style={phoneChrome ? ({ '--phone-bar': '3.5rem' } as CSSProperties) : undefined}
         className="flex h-dvh overflow-hidden bg-background text-foreground pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
       >
         {desktop === 'macos' ? <div data-tauri-drag-region="" className="fixed inset-x-0 top-0 z-[60] h-[28px] select-none" /> : null}
@@ -130,7 +131,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
           <SidebarModeContext.Provider value={setRequested}>
             <NewViewPhoneContext.Provider value={phone}>
               {/* A fill page owns its scrolling: main clips instead of scrolling, so it can never be a third scroll owner. */}
-              <main data-slot="main" className="row-start-2 min-h-0 overflow-y-auto overscroll-contain has-[[data-fill-page]]:overflow-clip">{children}</main>
+              <main data-slot="main" className="row-start-2 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain has-[[data-fill-page]]:overflow-clip">{children}</main>
             </NewViewPhoneContext.Provider>
           </SidebarModeContext.Provider>
           {bare && !phone ? (
@@ -140,7 +141,8 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
           ) : null}
           <div data-slot="composer" className="row-start-3 pb-[env(safe-area-inset-bottom)]">
             {footerBanner}
-            {phoneChrome && active && !setup ? <PhoneSay key={active.id} workspace={active} /> : null}
+            {phoneChrome && active && showPhoneSay(pathname) ? <PhoneSay key={active.id} workspace={active} /> : null}
+            {phoneChrome ? <NewViewTabBar /> : null}
           </div>
         </div>
       </div>

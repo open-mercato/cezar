@@ -3,7 +3,29 @@ import { parseQuestionKey, type ManagerSummary } from '@open-mercato/cezar-api-c
 import { isCezarShell } from '@/lib/phone-app'
 import { DESKTOP_NAV_MIN_WIDTH } from '@/lib/use-compact-navigation'
 
-import { NEW_VIEW_HOME, goalDecisionPath, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath } from './paths'
+import { NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, goalDecisionPath, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath, workspacePath } from './paths'
+
+export type PhoneTabId = 'now' | 'tasks' | 'manager' | 'more'
+
+export function currentTab(pathname: string): PhoneTabId {
+  if (pathname === NEW_VIEW_NOW) return 'now'
+  if (pathname === NEW_VIEW_TASKS || pathname.startsWith(`${NEW_VIEW_TASKS}/`)) return 'tasks'
+  if (pathname === NEW_VIEW_MORE) return 'more'
+  return 'manager'
+}
+
+/**
+ * Where the Manager tab goes (prototype `phoneTab`): from another tab, back to the workspace you
+ * were in; inside a workspace, up to `/w` (which opens that workspace's home).
+ */
+export function managerTabHref(pathname: string, remembered: string | null): string {
+  return currentTab(pathname) !== 'manager' && remembered ? workspacePath(remembered) : NEW_VIEW_HOME
+}
+
+/** Say something is the workspace home's compose control, not a global FAB. */
+export function showPhoneSay(pathname: string): boolean {
+  return /^\/ws\/[^/]+\/?$/.test(pathname)
+}
 
 /** Before the shell measures its width, use the same initial viewport rule. */
 export function isNewViewPhoneViewport(): boolean {
