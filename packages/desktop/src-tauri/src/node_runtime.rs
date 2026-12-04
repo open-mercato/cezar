@@ -146,15 +146,63 @@ pub fn install(
         std::fs::write(unpacked.join(MANIFEST), format!("{record}\n")).map_err(|error| error.to_string())?;
         let target = root.join(version);
         if !(target.join(MANIFEST).is_file() && bin_dir(&target).join(NODE_EXE).is_file()) {
+            // Windows answers "Access is denied" while antivirus or an indexer holds the fresh
+            // files, or a leftover's read-only file is in the way: retry, never fail on the first (aead5c24).
             if target.exists() {
-                std::fs::remove_dir_all(&target).map_err(|error| format!("{}: {error}", target.display()))?;
+                retry_io(IO_ATTEMPTS, IO_PAUSE, || remove_dir_forced(&target)).map_err(|error| format!("{}: {error}", target.display()))?;
             }
-            std::fs::rename(&unpacked, &target).map_err(|error| format!("{}: {error}", target.display()))?;
+            retry_io(IO_ATTEMPTS, IO_PAUSE, || std::fs::rename(&unpacked, &target)).map_err(|error| format!("{}: {error}", target.display()))?;
         }
         Ok(target)
     })();
     let _ = std::fs::remove_dir_all(&staging);
     result
+}
+
+const IO_ATTEMPTS: u32 = 6;
+const IO_PAUSE: Duration = Duration::from_millis(400);
+
+/// `op` until it succeeds or `attempts` run out, pausing `pause` (growing) between tries.
+fn retry_io<T>(attempts: u32, pause: Duration, mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(error) if tries + 1 >= attempts => return Err(error),
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(pause * tries);
+            }
+        }
+    }
+}
+
+/// `remove_dir_all` that first clears read-only flags, which Windows refuses to delete.
+fn remove_dir_forced(dir: &Path) -> std::io::Result<()> {
+    fn writable(dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(meta) = entry.metadata() {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(&path, perms);
+                }
+                if meta.is_dir() {
+                    writable(&path);
+                }
+            }
+        }
+    }
+    match std::fs::remove_dir_all(dir) {
+        Err(_) => {
+            writable(dir);
+            std::fs::remove_dir_all(dir)
+        }
+        ok => ok,
+    }
 }
 
 /// Remove every install but the newest and `keep` (the one running — Windows cannot delete it,
@@ -377,6 +425,37 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn retry_io_recovers_from_a_transient_failure_and_gives_up_after_the_limit() {
+        let mut calls = 0;
+        let ok = retry_io(4, Duration::from_millis(1), || {
+            calls += 1;
+            if calls < 3 { Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)) } else { Ok(calls) }
+        });
+        assert_eq!(ok.unwrap(), 3);
+        let mut calls = 0;
+        let err = retry_io(3, Duration::from_millis(1), || -> std::io::Result<()> {
+            calls += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        });
+        assert!(err.is_err());
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn remove_dir_forced_deletes_a_tree_with_a_read_only_file() {
+        let dir = std::env::temp_dir().join(format!("cez-forced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let file = dir.join("sub/a.txt");
+        std::fs::write(&file, "x").unwrap();
+        let mut perms = std::fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&file, perms).unwrap();
+        remove_dir_forced(&dir).unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]

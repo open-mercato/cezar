@@ -919,6 +919,13 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
         return;
     }
 
+<<<<<<< HEAD
+=======
+    // The sidecar a restart replaced, once `try_wait` reaped it: the next one may adopt its
+    // leftover agents (`takeRestartPredecessor` in task-processes.ts).
+    let mut predecessor: Option<u32> = None;
+    let mut port_retries = 0u8;
+>>>>>>> 1eee8d5 (fix(desktop): say why the cockpit exited at start; retry Windows node-dir installs (#2652))
     loop {
         let entry = match resolve_entry() {
             Some(entry) => entry,
@@ -986,6 +993,12 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
                 return;
             }
             let tail = log.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
+            // The port was free when picked and taken before node bound it: pick again (5af5aec6).
+            if port_retries < PORT_RETRIES && matches!(child.try_wait(), Ok(Some(status)) if status.code() != Some(0)) && port_was_taken(&tail) {
+                port_retries += 1;
+                persist_sidecar_line(&format!("--- port {port} was taken before the cockpit bound it; trying another"));
+                continue;
+            }
             let failure = match child.try_wait() {
                 Ok(Some(status)) => Failure::new("sidecar_exited_at_start", format!("The cockpit process exited with {status} before answering."))
                     .with("exit_code", status.code()),
@@ -1034,6 +1047,14 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
 }
 
 // ---- Node.js — the one prerequisite ---------------------------------------------------------
+
+/// Fresh ports tried after the cockpit lost the race for the one the shell picked.
+const PORT_RETRIES: u8 = 2;
+
+/// Whether the cockpit's own output says its port was already in use.
+fn port_was_taken(log: &str) -> bool {
+    log.contains("EADDRINUSE") || log.to_ascii_lowercase().contains("address already in use")
+}
 
 /// The `node` the shell runs: `CEZ_DESKTOP_NODE` when set (a path, or a bogus one to test the
 /// missing-Node page), else whatever the user's PATH resolves.
@@ -2312,6 +2333,34 @@ fn urlencode(value: &str) -> String {
 mod tests {
     use super::*;
 
+<<<<<<< HEAD
+=======
+    #[test]
+    fn a_taken_port_is_recognised_in_the_cockpit_output() {
+        assert!(port_was_taken("Error: listen EADDRINUSE: address already in use 127.0.0.1:4321"));
+        assert!(port_was_taken("bind: Address already in use"));
+        assert!(!port_was_taken("Error: EACCES: permission denied"));
+        assert!(!port_was_taken(""));
+    }
+
+    #[test]
+    fn marks_only_a_sidecar_that_replaces_an_exited_one() {
+        let marker = |predecessor| {
+            let mut command = command("node");
+            apply_restart_env(&mut command, predecessor);
+            command
+                .get_envs()
+                .filter(|(key, _)| *key == "CEZ_RESTARTED_FROM")
+                .map(|(key, value)| (key.to_owned(), value.map(|v| v.to_owned())))
+                .collect::<Vec<_>>()
+        };
+        let key = std::ffi::OsString::from("CEZ_RESTARTED_FROM");
+        assert_eq!(marker(Some(4242)), vec![(key.clone(), Some(std::ffi::OsString::from("4242")))]);
+        // No predecessor: an inherited marker is explicitly removed, not passed through.
+        assert_eq!(marker(None), vec![(key, None)]);
+    }
+
+>>>>>>> 1eee8d5 (fix(desktop): say why the cockpit exited at start; retry Windows node-dir installs (#2652))
     fn url(raw: &str) -> url::Url {
         url::Url::parse(raw).unwrap()
     }
