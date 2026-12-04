@@ -144,4 +144,11 @@ describe('Antigravity stream mapping (live agy 1.4.0 captures)', () => {
     expect(ended.agentEvents).toContainEqual(expect.objectContaining({ type: 'tool-result', isError: true }));
     expect(ended.agentEvents).toContainEqual({ type: 'error', message: 'denied' });
   });
+
+  it('treats a turn that ended with "interrupted" as cancelled, not a session error', () => {
+    const ended = mapAntigravityMessage({ event: 'result', result: { status: 'ERROR', error: 'interrupted' } }, createAntigravityUiState());
+    expect(ended.events).toContainEqual(expect.objectContaining({ type: 'turn.completed', stopReason: 'cancelled' }));
+    expect(ended.events.some((e) => e.type === 'session.error')).toBe(false);
+    expect(ended.agentEvents.some((e) => e.type === 'error')).toBe(false);
+  });
 });
