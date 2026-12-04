@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testin
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { managerKeys } from '@/api/managers'
 import { workspaceQueryKeys } from '@/api/queries'
 import { resetDismissals } from '@/api/questions'
 import { supersededAskIds, type ManagerMessage } from '@open-mercato/cezar-api-client'
@@ -17,8 +18,9 @@ function Probe() {
   return <span data-testid="at">{`${location.pathname}|${JSON.stringify(location.state)}`}</span>
 }
 
-function renderMessage(message: ManagerMessage, onDecide = vi.fn(), projects?: ReadonlyArray<{ id: string; name?: string; repoUrl?: string }>, superseded = false, answerOnCard = false) {
+function renderMessage(message: ManagerMessage, onDecide = vi.fn(), projects?: ReadonlyArray<{ id: string; name?: string; repoUrl?: string }>, superseded = false, answerOnCard = false, seed?: (client: QueryClient) => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  seed?.(client)
   client.setQueryData(workspaceQueryKeys.projects, { projects: projects ?? [], bootProject: 'alpha', projectsDir: '' })
   client.setQueryData(workspaceQueryKeys.runsIndex, {
     runs: [{ projectId: 'alpha', id: 'run-1', title: 'Session 123123', status: 'running', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z', diffStat: { adds: 87, dels: 12, files: 3 } }],
@@ -239,6 +241,25 @@ describe('ManagerMessageRow', () => {
       expect(closed.querySelector('s')?.textContent).toBe('Which shell?')
       expect(screen.queryByRole('button', { name: 'Tauri' })).toBeNull()
       expect(screen.getByRole('link', { name: 'Go to the newer question ↓' }).getAttribute('href')).toBe('/manager/global#decision-msg-9')
+    })
+
+    it('an open publishing card a newer one replaced links the newer card instead of posting', () => {
+      const ask = {
+        id: 'pr-23687-post',
+        questions: [{ header: '23687 post', question: 'Post the drafts?', options: [{ label: 'Comment' }, { label: "Don't post" }] }],
+        preview: { recommendation: { reason: 'Needs a comment.' }, items: [{ file: 'a.ts', line: 1, body: 'One' }] },
+      }
+      const older = assistantMessage(2, { text: 'v1', ask })
+      const newer = assistantMessage(3, { id: 'msg-newer', text: 'v2', ask })
+      renderMessage(older, vi.fn(), undefined, false, false, (client) => {
+        client.setQueryData(managerKeys.messages('global'), {
+          pages: [{ messages: [older, newer], hasMore: false }],
+          pageParams: [undefined],
+        })
+      })
+      expect(screen.getByRole('link', { name: 'open the newer card' }).getAttribute('href')).toBe('#decision-msg-newer')
+      expect(document.querySelector('[data-slot="publish-replaced"]')?.textContent).toBe('Replaced, open the newer card')
+      expect(screen.queryByRole('button', { name: 'Post selected' })).toBeNull()
     })
 
     it.each([

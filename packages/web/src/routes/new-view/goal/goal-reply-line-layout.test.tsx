@@ -90,3 +90,44 @@ it('has one scroll owner: an uncapped card that scrolls only inside its details 
   expect(region.className).toContain('overflow-y-auto')
   expect(region.className).toContain('min-h-0')
 })
+
+it('contains the publish card at phone width: wrap on the card, scroll only inside a hunk (item-bc2f94)', () => {
+  const long = {
+    ...review,
+    ask: {
+      ...review.ask,
+      preview: {
+        ...review.ask!.preview,
+        items: [{
+          id: 'path',
+          file: 'src/Core/Framework/Api/Controller/SalesChannelProxyController.php',
+          line: 12,
+          body: 'A finding with a very-long-unbroken-token-' + 'x'.repeat(80),
+          hunk: '@@ -12,3 +12,4 @@\n context\n-old\n+new-very-long-unbroken-token-' + 'y'.repeat(80),
+        }],
+      },
+    },
+  }
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter>
+        <GoalReplyLine decision={long} position={1} total={1} tasks={[]} ownerId="layout-test" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  const card = document.querySelector('[data-slot="goal-reply"]') as HTMLElement
+  expect(card.className).toMatch(/\bmin-w-0\b/)
+  expect(card.className).toMatch(/\bw-full\b/)
+  expect(card.className).toContain('max-md:max-w-[100vw]')
+  const region = screen.getByRole('region', { name: 'Decision details' })
+  expect(region.className).toContain('overflow-x-hidden')
+  expect(region.className).toContain('wrap-anywhere')
+  expect(region.className).toContain('ask-preview-hunk')
+  const ask = document.querySelector('[data-slot="ask-card"]') as HTMLElement
+  expect(ask.className).toContain('overflow-x-hidden')
+  expect(ask.className).toContain('wrap-anywhere')
+  expect(ask.className).toContain('min-w-0')
+  const actions = document.querySelector('[data-slot="ask-publish-actions"]') as HTMLElement
+  expect(actions.className).toContain('min-w-0')
+  expect(actions.querySelector('[data-slot="ask-publish-buttons"]')?.className).toContain('max-md:flex-col')
+})

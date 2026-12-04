@@ -275,4 +275,14 @@ describe('a typed message holds an incoming proposal (user, 3 Dec)', () => {
     renderChat(said)
     expect(box()?.value).toBe('Unsent')
   })
+
+  it('contains long rows: no page-wide overflow, the proposal card included (item-bc2f94)', () => {
+    renderChat([user('u1', 1, 'The coupon field rejects lowercase codes.'), proposal(2, 'u1')])
+    const transcript = document.querySelector('[data-slot="workspace-chat"]')!
+    expect(transcript.querySelector('section')?.className).toContain('overflow-x-hidden')
+    expect(transcript.querySelector('section')?.className).toContain('min-w-0')
+    expect(transcript.querySelector('section > div')?.className).toContain('max-md:max-w-[100vw]')
+    expect(document.querySelector('[data-slot="wc-proposal"]')?.className).toContain('overflow-x-hidden')
+    expect(document.querySelector('[data-slot="wc-reply"]')?.className).toContain('overflow-x-hidden')
+  })
 })

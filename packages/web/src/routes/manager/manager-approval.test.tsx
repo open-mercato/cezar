@@ -70,9 +70,10 @@ describe('ActionCard', () => {
     const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
     expect(card.className).toContain('w-full')
     expect(card.className).not.toContain('max-w-lg')
-    for (const name of ['Reject', 'Merge']) {
-      expect(within(card).getByRole('button', { name }).className).toMatch(/\bmax-md:h-10\b.*\bmax-md:flex-1\b/)
+    for (const name of ['Don’t merge', 'Merge']) {
+      expect(within(card).getByRole('button', { name }).className).toMatch(/\bmax-md:h-10\b.*\bmax-md:w-full\b/)
     }
+    expect(card.querySelector('[data-slot="manager-action-buttons"] > div.flex')?.className).toContain('max-md:flex-col')
     expect(within(card).getByRole('button', { name: 'Merge' }).getAttribute('data-variant')).toBe('primary')
   })
 
@@ -85,7 +86,7 @@ describe('ActionCard', () => {
     expect(facts).toEqual(['Project', 'Pull request', 'Method', 'Head'])
     expect(card.querySelector('[data-slot="pr-chip"]')?.textContent).toContain('#12')
     expect(card.textContent).toContain('3fa9c1d2e4b5 · pinned, a new push refuses')
-    expect(card.querySelector('[data-slot="manager-card-actions"]')?.textContent).toBe('Squash and mergeMergeRejectDismiss')
+    expect(card.querySelector('[data-slot="manager-card-actions"]')?.textContent).toBe('Squash and mergeMergeDon’t mergeDismiss')
     cleanup()
     renderCard(actionMessage(1, { status: 'done', result: 'Merged #12' }))
     const done = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
@@ -126,7 +127,7 @@ describe('ActionCard', () => {
 
   it('rejects at once, with no confirmation', () => {
     const { onDecide } = renderCard(actionMessage(1))
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
     expect(onDecide).toHaveBeenCalledWith('a1', 'reject')
     expect(screen.queryByRole('dialog')).toBeNull()
   })
@@ -139,10 +140,18 @@ describe('ActionCard', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('says Merging… while the merge is in flight', async () => {
+    const onDecide = vi.fn(() => new Promise<void>(() => {}))
+    renderCard(actionMessage(1, { action: merge }), onDecide)
+    fireEvent.click(screen.getByRole('button', { name: /^Merge$/ }))
+    expect(await screen.findByRole('button', { name: 'Merging…' })).toBeTruthy()
+  })
+
   it('requires a method when the proposal omits its suggestion', () => {
     renderCard(actionMessage(1, { action: { type: 'merge-pr', projectId: 'gone', number: 12 } }))
     expect((screen.getByRole('button', { name: /^Merge$/ }) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByRole('combobox', { name: 'Merge method' }).textContent).toBe('Choose merge method')
+    expect(screen.getByText('Choose a merge method first.')).toBeTruthy()
   })
 
   it('restates an automation: name, revision and the whole summary', () => {
@@ -227,7 +236,7 @@ describe('ActionCard', () => {
     let settle = () => {}
     const onDecide = vi.fn(() => new Promise<void>((resolve) => { settle = resolve }))
     renderCard(actionMessage(1), onDecide)
-    const reject = screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement
+    const reject = screen.getByRole('button', { name: 'Don’t merge' }) as HTMLButtonElement
     fireEvent.click(reject)
     fireEvent.click(reject)
     expect(onDecide).toHaveBeenCalledTimes(1)
@@ -240,9 +249,9 @@ describe('ActionCard', () => {
   it('writes a refusal on the card, and clears it on the next try', async () => {
     const onDecide = vi.fn<DecideAction>().mockRejectedValueOnce(new Error('this action is already running')).mockReturnValue(new Promise(() => {}))
     renderCard(actionMessage(1), onDecide)
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
     expect((await screen.findByRole('alert')).textContent).toContain('this action is already running')
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
@@ -273,7 +282,7 @@ describe('ActionCard', () => {
   it('keeps keyboard focus on the card when its buttons go away', async () => {
     const { rerender } = renderCard(actionMessage(1))
     const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
-    const reject = screen.getByRole('button', { name: 'Reject' })
+    const reject = screen.getByRole('button', { name: 'Don’t merge' })
     reject.focus()
     fireEvent.click(reject)
     await waitFor(() => expect(document.activeElement).toBe(card))
@@ -286,7 +295,7 @@ describe('ActionCard', () => {
     const onDecide = vi.fn(() => new Promise<void>((resolve) => { settle = resolve }))
     renderCard(actionMessage(1), onDecide)
     const elsewhere = document.body.appendChild(document.createElement('input'))
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
     elsewhere.focus()
     settle()
     await waitFor(() => expect(onDecide).toHaveBeenCalled())

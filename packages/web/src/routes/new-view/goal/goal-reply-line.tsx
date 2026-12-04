@@ -70,7 +70,7 @@ export function AskedLine({ decision, held = false }: { decision: Decision; held
       : decision.action.type === 'split' ? splitQuestion(decision.action)
         : decision.action.type === 'handoff' ? handoffQuestion(decision.action) : actionTitle(decision.action)
   return (
-    <p data-slot="goal-asked" data-decision={decision.id} id={`decision-${decision.id}`} className="text-center text-meta text-muted-foreground">
+    <p data-slot="goal-asked" data-decision={decision.id} id={`decision-${decision.id}`} className="block w-full min-w-0 max-w-full wrap-anywhere px-3 text-center text-meta text-muted-foreground max-md:max-w-[100vw] max-md:text-left">
       Asked you: <b className="font-semibold text-foreground"><ManagerReferenceText text={what} /></b> · {held ? 'waits until you send your draft' : 'in the reply box'}
     </p>
   )
@@ -126,26 +126,44 @@ function ReplyInput({ placeholder, label, onSend, draftKey, locked = false }: {
 function MergeButtons({ decision, task, onDecide }: { decision: Action & { action: Extract<Action['action'], { type: 'merge-pr' }> }; task: GoalTask | undefined; onDecide: DecideAction }) {
   const [method, setMethod] = useState<NonNullable<typeof decision.action.method>>()
   const selectedMethod = method ?? decision.action.method
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<'approve' | 'reject' | false>(false)
+  const [error, setError] = useState<string>()
+  const inFlight = useRef(false)
   const decide = (verdict: 'approve' | 'reject') => {
-    setBusy(true)
+    if (inFlight.current) return
+    if (verdict === 'approve' && !selectedMethod) return
+    inFlight.current = true
+    setBusy(verdict)
+    setError(undefined)
     void onDecide(decision.id, verdict, verdict === 'approve' && selectedMethod ? mergeChoice(decision.action, selectedMethod) : undefined)
-      .catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+      .catch((failure: unknown) => {
+        const reason = errorText(failure)
+        setError(reason)
+        toast(reason, { tone: 'danger' })
+      })
+      .finally(() => {
+        inFlight.current = false
+        setBusy(false)
+      })
   }
   return (
-    <>
-      <MergeMethodSelect method={selectedMethod} onChange={setMethod} disabled={busy} />
-      <Button size="sm" disabled={busy || !selectedMethod} data-slot="goal-merge-approve" onClick={() => decide('approve')}>
-        <GitMergeIcon aria-hidden="true" />
-        Merge
-      </Button>
-      <Button size="sm" variant="outline" disabled={busy} data-slot="goal-merge-reject" onClick={() => decide('reject')}>Don’t merge</Button>
-      {task?.prUrl ? (
-        <Button size="sm" variant="ghost" asChild>
-          <a href={task.prUrl} target="_blank" rel="noreferrer" data-slot="goal-merge-github"><ExternalLinkIcon aria-hidden="true" />Merge on GitHub</a>
+    <div data-slot="goal-merge-actions" className="flex min-w-0 max-w-full flex-col gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
+        <MergeMethodSelect method={selectedMethod} onChange={setMethod} disabled={Boolean(busy)} className="max-md:w-full" />
+        <Button size="sm" disabled={Boolean(busy) || !selectedMethod} data-slot="goal-merge-approve" className="max-md:w-full" onClick={() => decide('approve')}>
+          <GitMergeIcon aria-hidden="true" />
+          {busy === 'approve' ? 'Merging…' : 'Approve and merge'}
         </Button>
-      ) : null}
-    </>
+        <Button size="sm" variant="outline" disabled={Boolean(busy)} data-slot="goal-merge-reject" className="max-md:w-full" onClick={() => decide('reject')}>Don’t merge</Button>
+        {task?.prUrl ? (
+          <Button size="sm" variant="ghost" asChild className="max-md:w-full">
+            <a href={task.prUrl} target="_blank" rel="noreferrer" data-slot="goal-merge-github"><ExternalLinkIcon aria-hidden="true" />Open on GitHub</a>
+          </Button>
+        ) : null}
+      </div>
+      {!selectedMethod ? <p data-slot="goal-merge-method-hint" className="text-meta text-muted-foreground">Choose a merge method first.</p> : null}
+      {error ? <p role="alert" data-slot="goal-merge-error" className="break-words text-label text-danger">{error}</p> : null}
+    </div>
   )
 }
 
@@ -585,7 +603,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   }
   const publish = Boolean(receipt) || (decision.kind === 'assistant' && hasPublishDrafts(decision.ask?.preview))
   const body = (
-    <div ref={box} {...swipe} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className="flex min-h-0 flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
+    <div ref={box} {...swipe} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className="flex min-h-0 w-full min-w-0 max-md:max-w-[100vw] flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
       <div className="flex shrink-0 items-center justify-between gap-2.5 px-3.5 pt-[13px] pb-[3px]">
         <div className="flex min-w-0 items-center gap-1">
           <p data-slot="goal-reply-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
@@ -604,10 +622,10 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         data-slot="goal-reply-content"
         aria-label="Decision details"
         tabIndex={0}
-        className="min-h-0 overflow-y-auto overscroll-contain px-3.5 pb-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&_[data-slot=ask-publish-footer]]:static"
+        className="min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain wrap-anywhere px-3.5 pb-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&_[data-slot=ask-publish-footer]]:static [&_[data-slot=ask-preview-hunk]]:[overflow-wrap:normal] [&_[data-slot=ask-preview-hunk]]:overflow-x-auto"
       >
         {sub}
-        {question ? <p className="mb-[3px] text-base font-[650] tracking-[-0.01em] max-md:text-lead">{typeof question === 'string' ? <ManagerReferenceText text={question} /> : question}</p> : null}
+        {question ? <p data-slot="goal-reply-question" className="mb-[3px] min-w-0 max-w-full wrap-anywhere text-base font-[650] tracking-[-0.01em] max-md:text-lead">{typeof question === 'string' ? <ManagerReferenceText text={question} /> : question}</p> : null}
         {decision.kind === 'action' && decision.reason ? <div className="mb-[7px] text-ui leading-normal text-muted-foreground"><ChatMessageBody text={decision.reason} taskCards={false} /></div> : null}
         {evidence ? <div className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</div> : null}
         {input === null ? buttons : (

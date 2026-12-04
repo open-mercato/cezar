@@ -5,7 +5,7 @@ import { Link } from 'react-router'
 
 import { useQueryClient } from '@tanstack/react-query'
 
-import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager, updateManagerReviewReceipt } from '@/api/managers'
+import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager, updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
 import { scheduleDismiss, undoDismiss, usePendingDismissals } from '@/api/questions'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
@@ -25,13 +25,14 @@ import {
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
-import { normalizeReviewPreview } from '@/routes/task-thread/draft-selection'
+import { hasPublishDrafts, normalizeReviewPreview } from '@/routes/task-thread/draft-selection'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { isRereviewingAskId, useRereviewTick } from '@/routes/task-thread/publish-revise'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
 import { AskAnswerSummary, askAnswerLines } from '@/routes/task-thread/ask-answer-summary'
 import { DismissingNote, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 import {
+  newerAskCardId,
   questionKey,
   reviewPublishChoice,
   type ReviewPublishReceipt,
@@ -129,6 +130,11 @@ function ManagerQuestions({
 }) {
   const managerId = origin.id
   const chatActions = useContext(ManagerChatActionsContext)
+  // Read the chat the parent already loaded. Fetching here would fire a second /messages on every
+  // isolated card (and on every test that stubs fetch for Send).
+  const chat = useManagerChat(managerId, false)
+  const newerId = newerAskCardId(chat.messages, messageId)
+  const newerCardHref = newerId ? `#decision-${newerId}` : undefined
   useRereviewTick()
   const closed = closedOnServer ?? (superseded ? { reason: 'replaced' as const, at: '' } : undefined)
   const [isPending, setPending] = useState(false)
@@ -257,6 +263,13 @@ function ManagerQuestions({
     }
   }
   if (!receipt && effectiveAnswer === undefined && !closed && isRereviewingAskId(ask.id)) return null
+  if (newerCardHref && !receipt && hasPublishDrafts(ask.preview)) {
+    return (
+      <p data-slot="publish-replaced" className="min-w-0 wrap-anywhere text-ui text-muted-foreground">
+        Replaced, <a href={newerCardHref} className="font-medium text-foreground underline underline-offset-4">open the newer card</a>
+      </p>
+    )
+  }
   if (receipt) {
     const editActive = receipt.status === 'failed' && receipt.retryable && editing === receipt.attemptId
     const next = () => {
@@ -274,7 +287,7 @@ function ManagerQuestions({
         {editActive || (!advanced && receipt.status === 'posting') ? (
           <fieldset disabled={!editActive} className="min-w-0">
             <AskForm key={editActive ? 'edit' : 'posting'} ask={card} ownerId={managerId} delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }}
-              initialReviewAnswer={answer} asker="Review choices" framed={false} />
+              initialReviewAnswer={answer} asker="Review choices" framed={false} newerCardHref={newerCardHref} />
           </fieldset>
         ) : null}
       </div>
@@ -304,6 +317,7 @@ function ManagerQuestions({
           questionKey={key}
           inboxKeys={[key]}
           rereviewAskId={ask.id}
+          newerCardHref={newerCardHref}
         />
       </ManagerAskText>
     </ManagerCard>
@@ -367,12 +381,12 @@ function AssistantMessage({
       </ClampedBody>
       {message.stackedAsks?.map((stacked, index) => (
         // Recovered by the server from an old reply's text: read-only, never a live form.
-        <div key={`stacked-${index}`} data-slot="manager-stacked-ask" className="mt-3 max-w-2xl">
+        <div key={`stacked-${index}`} data-slot="manager-stacked-ask" className="mt-3 min-w-0 w-full max-w-2xl">
           <ManagerQuestions source={null} origin={origin} messageId={`${message.id}-stacked-${index}`} ask={stacked.ask} answer={undefined} answerOnCard={false} closed={stacked.closed} />
         </div>
       ))}
       {message.ask ? (
-        <div className="mt-3 max-w-2xl">
+        <div className="mt-3 min-w-0 w-full max-w-2xl">
           <ManagerQuestions source={<DecisionSources message={message} origin={origin} />} origin={origin} messageId={message.id} ask={message.ask} answer={message.askAnswer} answerOnCard={answerOnCard} closed={message.askClosed} stale={message.askStale} superseded={superseded} receipt={message.reviewPublishReceipt} advanced={message.reviewPublishAdvanced} />
         </div>
       ) : null}
