@@ -428,6 +428,21 @@ describe('a borrowed publish card is the same publish card (the 466 card)', () =
     expect(screen.getAllByRole('button', { name: /^Revise item / })).toHaveLength(5)
     expect(screen.getByRole('button', { name: 'Redo drafts' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Comment only' })).toBeNull()
+    const discard = footer.querySelector('[data-slot="ask-dont-post"]')
+    const rereview = footer.querySelector('[data-slot="ask-rereview"]')
+    expect(discard?.textContent).toBe('Discard')
+    expect(rereview?.getAttribute('aria-label')).toBe('Re-review at the current PR head')
+    expect(discard && rereview && (discard.compareDocumentPosition(rereview) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy()
+  })
+
+  it('Re-review continues the same review task and does not replace Redo drafts', async () => {
+    api.open = [reasked]
+    renderLine()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
+    await waitFor(() => expect(api.continueRun).toHaveBeenCalledWith('p', 'r1', expect.stringContaining('Re-review this PR at the current head.')))
+    expect(api.continueRun.mock.calls[0]?.[1]).toBe('r1')
+    expect(screen.getByRole('button', { name: 'Redo drafts' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Discard review (post nothing)' })).toBeTruthy()
   })
 
   it('folds to "5 comments · 2 important · 3 nits"', () => {

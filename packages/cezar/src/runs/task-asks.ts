@@ -18,6 +18,25 @@ export function isOpenAsk(ask: TaskAskRecord): boolean {
   return ask.closed === undefined;
 }
 
+/** Closed only so listings omit it while a Re-review continue is in flight. Keep the preview. */
+export const REREVIEW_PARK_DETAIL = 'Re-reviewing at the current PR head';
+
+export function isParkedRereview(ask: TaskAskRecord): boolean {
+  return ask.closed?.reason === 'retracted' && ask.closed.detail === REREVIEW_PARK_DETAIL;
+}
+
+/** First line of the Re-review continue prompt (web `rereviewRequest`). */
+export const REREVIEW_CONTINUE_PREFIX = 'Re-review this PR at the current head.';
+
+export function isRereviewContinue(text: string): boolean {
+  return text.includes(REREVIEW_CONTINUE_PREFIX);
+}
+
+export function rereviewCardIdFromText(text: string): string | undefined {
+  if (!isRereviewContinue(text)) return undefined;
+  return /SAME card id "([^"]+)"/.exec(text)?.[1];
+}
+
 /** The one refusal text for acting on a question that already closed (inbox, card, stale tab). */
 export const QUESTION_ALREADY_CLOSED = 'question already closed';
 
@@ -36,7 +55,11 @@ const cardOf = (ask: TaskAskRecord) => ({ id: ask.cardId, questions: ask.questio
 
 /** The open asks a new card replaces: the same card id, or one card re-asking every header (`questionCardReplaces`). */
 export function asksReplacedBy(asks: readonly TaskAskRecord[] | undefined, next: TaskAskRecord): TaskAskRecord[] {
-  return openTaskAsks(asks).filter((ask) => ask.requestId !== next.requestId && questionCardReplaces(cardOf(next), cardOf(ask)));
+  return (asks ?? []).filter((ask) =>
+    (isOpenAsk(ask) || isParkedRereview(ask))
+    && ask.requestId !== next.requestId
+    && questionCardReplaces(cardOf(next), cardOf(ask)),
+  );
 }
 
 /** The open asks a new card re-asks only in part: they stay open, flagged `partly-reasked`. */

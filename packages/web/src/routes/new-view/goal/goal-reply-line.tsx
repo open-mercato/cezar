@@ -409,6 +409,9 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
         initialReviewAnswer={decision.reviewPublishReceipt ? decision.askAnswer : undefined}
         revise={revise}
         reviseTarget={task ? <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} /> : 'the manager'}
+        questionKey={via?.key}
+        inboxKeys={via?.key ? [via.key] : undefined}
+        rereviewAskId={askId}
       />
     </ManagerAskText>
   )

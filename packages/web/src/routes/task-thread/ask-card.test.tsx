@@ -9,24 +9,39 @@ import { questionKeys, resetDismissals } from '@/api/questions'
 import { deriveAttention } from '@/lib/attention'
 import { AskCard, AskForm, latestOpenAskCard, revealAskCard } from './ask-card'
 import { readAskSelections, resetAskSelections } from './ask-selections'
+import { isRereviewingAskId, resetPublishRevise, rereviewRequest, staleReviewHeadLine } from './publish-revise'
 import type { ThreadAsk } from './thread-state'
 import type { ApiRun, ProviderStatusResponse, StepState } from '@open-mercato/cezar-api-client'
 
 const mutateAsync = vi.fn().mockResolvedValue({})
 const continueAsync = vi.fn().mockResolvedValue({})
+const continueExisting = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 let providerStatus: ProviderStatusResponse
+let githubMergeState: { available: true; mergeState: { headSha: string } } | { available: false; reason: string } | undefined
 vi.mock('@/api/queries', () => ({
   useSendMessage: () => ({ mutateAsync, isPending: false }),
   useContinueRun: () => ({ mutateAsync: continueAsync, isPending: false }),
   useProviderStatus: () => ({ data: providerStatus, isSuccess: true }),
+  useGithubPrMergeState: () => ({ data: githubMergeState }),
+}))
+vi.mock('@/routes/new-view/pr-task-reuse', () => ({
+  continueExistingPrRun: continueExisting,
+  continueFromReviewReport: (preview: { report?: string } | undefined, text: string) => {
+    const report = preview?.report ?? ''
+    const slash = report.indexOf('/')
+    return continueExisting(report.slice(0, slash), report.slice(slash + 1), text)
+  },
 }))
 
 afterEach(() => {
   cleanup()
   resetAskSelections()
   resetDismissals()
+  resetPublishRevise()
   mutateAsync.mockClear().mockResolvedValue({})
   continueAsync.mockClear().mockResolvedValue({})
+  continueExisting.mockClear().mockResolvedValue(undefined)
+  githubMergeState = undefined
   providerStatus = {
     providers: [
       { provider: 'claude', status: 'connected', enabled: true },
@@ -822,5 +837,137 @@ describe('AskCard — may be out of date', () => {
   it('no flag on the record, no note', () => {
     renderAsk(singleAsk, activeRun, '/p/alpha/tasks/r1/chat')
     expect(document.querySelector('[data-slot="question-stale"]')).toBeNull()
+  })
+})
+
+describe('Re-review on an unanswered review publish card', () => {
+  const reviewAsk: ThreadAsk = {
+    ...singleAsk,
+    preview: {
+      kind: 'review',
+      body: 'Exact synthetic review.',
+      report: 'alpha/r1',
+      prUrl: 'https://github.com/acme/repo/pull/12',
+      reviewHeadSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      items: [{ id: '1', body: 'Check the timeout.' }],
+    },
+  }
+  const delivery = { mode: 'live' as const, isPending: false, send: vi.fn().mockResolvedValue(undefined) }
+  const renderReview = (extra: { taskStatus?: string } = {}) => {
+    queryClient = new QueryClient()
+    return render(wrap(
+      <AskForm
+        ask={reviewAsk}
+        ownerId="r1"
+        delivery={delivery}
+        asker="The agent is asking"
+        versionKey="review-12"
+        revise={{ askId: 'review-12', send: (text: string) => continueExisting('alpha', 'r1', text) }}
+        questionKey="r:alpha:r1:ask_1"
+        inboxKeys={['r:alpha:r1:ask_1']}
+        rereviewAskId="review-12"
+        {...extra}
+      />,
+    ))
+  }
+
+  it('puts Re-review next to Discard, not instead of it', () => {
+    renderReview()
+    const actions = document.querySelector('[data-slot="ask-publish-actions"]')!
+    const discard = actions.querySelector('[data-slot="ask-dont-post"]')
+    const rereview = actions.querySelector('[data-slot="ask-rereview"]')
+    expect(discard?.textContent).toBe('Discard')
+    expect(rereview?.getAttribute('aria-label')).toBe('Re-review at the current PR head')
+    expect(discard?.compareDocumentPosition(rereview!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Redo review on the new head' })).toBeNull()
+  })
+
+  it('continues the same runId and never creates a task', async () => {
+    renderReview()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
+    await waitFor(() => expect(continueExisting).toHaveBeenCalledTimes(1))
+    expect(continueExisting).toHaveBeenCalledWith('alpha', 'r1', expect.stringContaining('Re-review this PR at the current head.'))
+    expect(continueExisting.mock.calls[0]?.[2]).toContain('SAME card id "review-12"')
+    expect(continueExisting.mock.calls[0]?.[2]).toContain('no --fresh')
+    expect(continueExisting.mock.calls[0]?.[1]).toBe('r1')
+  })
+
+  it('omits the card from the stack as soon as continue is accepted', async () => {
+    renderReview()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
+    await waitFor(() => expect(isRereviewingAskId('review-12')).toBe(true))
+  })
+
+  it('a new preview on the same card id is the next version', () => {
+    const { rerender } = renderReview()
+    const next = {
+      ...reviewAsk,
+      preview: { ...reviewAsk.preview!, reviewHeadSha: 'b'.repeat(40), body: 'Reviewed the new head.' },
+    }
+    rerender(wrap(
+      <AskForm
+        ask={next}
+        ownerId="r1"
+        delivery={delivery}
+        asker="The agent is asking"
+        versionKey="review-12"
+        revise={{ askId: 'review-12', send: (text: string) => continueExisting('alpha', 'r1', text) }}
+      />,
+    ))
+    expect(screen.getByRole('button', { name: 'v1' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'v2' })).toBeTruthy()
+    expect(document.querySelectorAll('[data-slot="ask-card"]')).toHaveLength(1)
+  })
+
+  it('shows the stale-head line when the live PR head moved', () => {
+    githubMergeState = { available: true, mergeState: { headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' } }
+    renderReview()
+    const line = document.querySelector('[data-slot="ask-review-stale-head"]')
+    expect(line?.textContent).toBe('reviewed at aaaaaaa, PR is now at bbbbbbb')
+    expect(screen.getByRole('button', { name: 'Re-review at the current PR head' })).toBeTruthy()
+  })
+
+  it('keeps today’s reviewed-commit line when the live head matches, and on lookup fail', () => {
+    githubMergeState = { available: true, mergeState: { headSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } }
+    renderReview()
+    expect(document.querySelector('[data-slot="ask-review-stale-head"]')).toBeNull()
+    expect(screen.getByText(/Reviewed commit/)).toBeTruthy()
+    cleanup()
+    githubMergeState = { available: false, reason: 'offline' }
+    renderReview()
+    expect(document.querySelector('[data-slot="ask-review-stale-head"]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Re-review at the current PR head' })).toBeTruthy()
+  })
+
+  it('restores the card with an error when continue fails, Re-review still enabled', async () => {
+    continueExisting.mockRejectedValueOnce(new Error('session closed'))
+    renderReview()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('session closed')
+    expect(isRereviewingAskId('review-12')).toBe(false)
+    expect((screen.getByRole('button', { name: 'Re-review at the current PR head' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('keeps Redo drafts and Discard as they were', () => {
+    renderReview()
+    expect(screen.getByRole('button', { name: 'Discard review (post nothing)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Revise item 1' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Redo review on the new head' })).toBeNull()
+  })
+})
+
+describe('staleReviewHeadLine / rereviewRequest', () => {
+  it('names both SHAs only when they differ', () => {
+    expect(staleReviewHeadLine('a'.repeat(40), 'a'.repeat(40))).toBeUndefined()
+    expect(staleReviewHeadLine('a'.repeat(40), 'b'.repeat(40))).toBe('reviewed at aaaaaaa, PR is now at bbbbbbb')
+    expect(staleReviewHeadLine(undefined, 'b'.repeat(40))).toBeUndefined()
+  })
+
+  it('asks for a new preview on the same card id and no --fresh', () => {
+    const text = rereviewRequest({ askId: 'review-12' })
+    expect(text).toContain('Re-review this PR at the current head.')
+    expect(text).toContain('SAME card id "review-12"')
+    expect(text).toContain('Do not post')
+    expect(text).toContain('no --fresh')
   })
 })

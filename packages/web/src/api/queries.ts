@@ -38,6 +38,7 @@ import {
   getGithubSearch,
   getGithubComments,
   getGithubPrChanges,
+  getGithubPrMergeState,
   getGithubRefStatus,
   getGroup,
   getHealth,
@@ -2500,6 +2501,17 @@ export function useGithubChecks(prNumbers: number[], enabled = true) {
     queryFn: ({ signal }) => getGithubChecks(prNumbers, { signal }),
     enabled: enabled && prNumbers.length > 0,
     staleTime: 60_000,
+  })
+}
+
+/** Live PR head for a review card's stale-commit line. Lookup failure is silent. */
+export function useGithubPrMergeState(number: number | undefined, enabled = true) {
+  return useQuery({
+    queryKey: number !== undefined ? queryKeys.githubMergeState(number) : ['github-merge-state-idle'],
+    queryFn: ({ signal }) => getGithubPrMergeState(number!, {}, { signal }),
+    enabled: enabled && number !== undefined,
+    staleTime: 60_000,
+    retry: false,
   })
 }
 

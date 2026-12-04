@@ -37,7 +37,7 @@ import { track } from '../telemetry.ts';
 import { reportAgentError } from './agent-error-telemetry.ts';
 // Pure, dependency-free reference helpers — the same sanity bound the marker parser applies.
 import { MAX_REF } from './task-refs.ts';
-import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk, mergeTaskAskRecords, redactPreview, withoutPreview } from './task-asks.ts';
+import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk, isParkedRereview, mergeTaskAskRecords, REREVIEW_PARK_DETAIL, redactPreview, withoutPreview } from './task-asks.ts';
 import { askClosedEvent } from '../core/ui-events.ts';
 // Type-only module (zod + nothing else), so this cannot cycle back into the store.
 import { workflowDefSchema } from '../workflows/types.ts';
@@ -2121,7 +2121,7 @@ export class RunStore extends EventEmitter {
   }
 
   /** Close the run's open asks that `select` picks, with an `ask.closed` event each. */
-  closeTaskAsks(runId: string, select: (ask: TaskAskRecord) => boolean, closed: QuestionClosed): TaskAskRecord[] {
+  closeTaskAsks(runId: string, select: (ask: TaskAskRecord) => boolean, closed: QuestionClosed, options?: { emitEvent?: boolean }): TaskAskRecord[] {
     const run = this.runs.get(runId);
     if (!run?.asks?.some((ask) => isOpenAsk(ask) && select(ask))) return [];
     const bounded: QuestionClosed = {
@@ -2129,16 +2129,47 @@ export class RunStore extends EventEmitter {
       ...(closed.detail ? { detail: this.redactText(closed.detail, runId).slice(0, 300) } : {}),
       ...(closed.answer ? { answer: this.redactText(closed.answer, runId).slice(0, 4000) } : {}),
     };
+    const keepPreview = bounded.reason === 'pr-ended' || bounded.detail === REREVIEW_PARK_DETAIL;
+    const silent = options?.emitEvent === false;
     const done: TaskAskRecord[] = [];
     run.asks = run.asks.map((ask) => {
       if (!isOpenAsk(ask) || !select(ask)) return ask;
-      const next = { ...(bounded.reason === 'pr-ended' ? ask : withoutPreview(ask)), closed: bounded, stale: undefined };
+      const next = { ...(keepPreview ? ask : withoutPreview(ask)), closed: bounded, stale: undefined };
       done.push(next);
       return next;
     });
-    for (const ask of done) this.appendEvent(runId, { ...askClosedEvent(ask.requestId, bounded) });
+    if (!silent) {
+      for (const ask of done) this.appendEvent(runId, { ...askClosedEvent(ask.requestId, bounded) });
+    }
     this.touch(run);
-    this.emit('asks', { runId, closed: done });
+    // Empty `closed` skips inbox propagate (manager copies stay), while listings omit the parked ask.
+    this.emit('asks', { runId, closed: silent ? [] : done });
+    return done;
+  }
+
+  /** Hide an unanswered review card from listings while a Re-review continue runs. Thread stays a form. */
+  parkTaskAsks(runId: string, select: (ask: TaskAskRecord) => boolean): TaskAskRecord[] {
+    return this.closeTaskAsks(runId, select, {
+      reason: 'retracted',
+      at: new Date().toISOString(),
+      detail: REREVIEW_PARK_DETAIL,
+    }, { emitEvent: false });
+  }
+
+  /** Restore parked Re-review cards (continue failed, or the task ended without a new CEZ:ASK). */
+  reopenTaskAsks(runId: string, select: (ask: TaskAskRecord) => boolean): TaskAskRecord[] {
+    const run = this.runs.get(runId);
+    if (!run?.asks?.some((ask) => ask.closed && select(ask))) return [];
+    const done: TaskAskRecord[] = [];
+    run.asks = run.asks.map((ask) => {
+      if (!ask.closed || !select(ask)) return ask;
+      const { closed: _closed, ...rest } = ask;
+      done.push(rest);
+      return rest;
+    });
+    this.scheduleSave();
+    this.emit('asks', { runId, closed: [] });
+    this.emit('run', run);
     return done;
   }
 
@@ -2178,12 +2209,19 @@ export class RunStore extends EventEmitter {
   }
 
   /** A run that reached done, review or cancelled, or was archived, ends its open asks. `failed`
-   *  does not: idle-closed and awaiting-answer runs can still be answered (#2286). */
+   *  does not: idle-closed and awaiting-answer runs can still be answered (#2286). A parked
+   *  Re-review is restored instead: the continue ended without a new CEZ:ASK. */
   private endTaskAsks(run: RunRecord): void {
-    if (!run.asks?.some(isOpenAsk)) return;
+    const parked = new Set((run.asks ?? []).filter(isParkedRereview).map((ask) => ask.requestId));
     const how = run.archived ? 'archived' : ASK_ENDING_STATUSES.has(run.status) ? run.status : undefined;
-    if (!how) return;
-    this.closeTaskAsks(run.id, () => true, { reason: 'ended', at: new Date().toISOString(), detail: `Task ${how === 'review' ? 'ready for review' : how}` });
+    if (!how) {
+      if (parked.size && run.status === 'failed') this.reopenTaskAsks(run.id, (ask) => parked.has(ask.requestId));
+      return;
+    }
+    if (run.asks?.some((ask) => isOpenAsk(ask) && !parked.has(ask.requestId))) {
+      this.closeTaskAsks(run.id, (ask) => !parked.has(ask.requestId), { reason: 'ended', at: new Date().toISOString(), detail: `Task ${how === 'review' ? 'ready for review' : how}` });
+    }
+    if (parked.size) this.reopenTaskAsks(run.id, (ask) => parked.has(ask.requestId));
   }
 
   appendEvent(runId: string, event: { type: string; stepId?: string; [key: string]: unknown }): RunEvent {

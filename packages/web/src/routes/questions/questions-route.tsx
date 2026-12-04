@@ -655,7 +655,7 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
       <div>
         <QuestionText item={item} managerById={managerById} ask={card}>
           {state.kind === 'open' ? (
-            <AskForm ask={card} ownerId="questions" delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }} asker="Your decision" composerBelow={false} framed={false} reviewSubmit={reviewSubmit} reviewPublishRefusal={reviewRefusal} />
+            <AskForm ask={card} ownerId="questions" delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }} asker="Your decision" composerBelow={false} framed={false} reviewSubmit={reviewSubmit} reviewPublishRefusal={reviewRefusal} questionKey={item.key} inboxKeys={item.linked ? [item.key, item.linked.key] : [item.key]} rereviewAskId={item.cardId ?? item.key} />
           ) : (
             <LockedQuestion item={item}>
               {state.kind === 'dismissing' ? (

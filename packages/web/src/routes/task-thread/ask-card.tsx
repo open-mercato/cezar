@@ -2,10 +2,10 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, Loader2Icon } from 'lucide-react'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
+import { githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
 import { updateTaskReviewReceipt } from '@/api/client'
-import { questionKeys, scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
-import { queryKeys } from '@/api/queries'
+import { markAnswering, questionKeys, scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
+import { queryKeys, useGithubPrMergeState } from '@/api/queries'
 import { reviewReceiptError } from '@/api/review-receipts'
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
 import { StatusDot } from '@/components/status-dot'
@@ -28,8 +28,8 @@ import { AskPreview } from './ask-preview'
 import { formatDraftSelection, hasPublishDrafts, normalizeReviewPreview, reviewSelectionTarget, withTaskReport } from './draft-selection'
 import { useReviewDraftDecisions, useReviewDraftReset, type ReviewDraftDecision, type ReviewDraftReset } from './review-draft-decisions'
 import { ReviewThreadCard, ReviewThreadsStatus, SelectedReviewThreads, useReviewThreads } from './review-threads'
-import { continueExistingPrRun } from '@/routes/new-view/pr-task-reuse'
-import { previewFingerprint, REVIEW_BODY_DRAFT, reviseRequest, usePreviewVersions, useReviseMark, writeReviseMark } from './publish-revise'
+import { continueExistingPrRun, continueFromReviewReport } from '@/routes/new-view/pr-task-reuse'
+import { failRereviewMark, previewFingerprint, REVIEW_BODY_DRAFT, rereviewRequest, reviseRequest, staleReviewHeadLine, usePreviewVersions, useRereviewMark, useReviseMark, writeRereviewMark, writeReviseMark } from './publish-revise'
 import { AskTextContext, PLAIN_ASK_TEXT } from './ask-text'
 import { ASK_MORE_INFO_ANSWER, AskAnswerSummary, askAnswerLines } from './ask-answer-summary'
 import {
@@ -244,6 +244,10 @@ function PendingAsk({ ask, run, publication }: { ask: ThreadAsk; run: ApiRun; pu
         reviewSubmit={reviewSubmit}
         initialReviewAnswer={saved?.answer}
         {...(projectId && !ask.fromWorkflow ? { revise: { askId: cardId, send: (text: string) => continueExistingPrRun(projectId, run.id, text) } } : {})}
+        questionKey={key}
+        inboxKeys={key ? [key, ...(listed?.linked?.key ? [listed.linked.key] : [])] : undefined}
+        taskStatus={run.status}
+        rereviewAskId={cardId}
       /> : null}
     </>
   )
@@ -271,6 +275,13 @@ type AskFormProps = {
   initialReviewAnswer?: string | undefined
   reviewPublishRefusal?: ReactNode
   reviewSubmit?: (answer: string, preview: QuestionPreview) => Promise<string | undefined>
+  /** Inbox key so Re-review can drop this card from open questions immediately. */
+  questionKey?: string | undefined
+  inboxKeys?: readonly string[] | undefined
+  /** The drafting task's status: a terminal run without a new CEZ:ASK restores the card. */
+  taskStatus?: string | undefined
+  /** CEZ:ASK card id for a Re-review continue when it is not `revise.askId`. */
+  rereviewAskId?: string | undefined
 }
 
 /**
@@ -299,6 +310,10 @@ function AskFormBody({
   initialReviewAnswer,
   reviewPublishRefusal,
   reviewSubmit,
+  questionKey: inboxQuestionKey,
+  inboxKeys,
+  taskStatus,
+  rereviewAskId,
   transition,
 }: AskFormProps & { transition: ReviewDraftReset | undefined }) {
   const blocked = delivery.blockedBy !== undefined
@@ -392,9 +407,47 @@ function AskFormBody({
   const fold = publish || phone ? { open: foldOpen, onToggle: () => setFoldOpen((value) => !value) } : undefined
   const key = versionKey ?? `${ownerId}:${ask.id}`
   const versions = usePreviewVersions(key, publish ? ask.preview : undefined)
+  const rereviewMark = useRereviewMark(publish && review ? key : undefined)
+  const [rereviewSending, setRereviewSending] = useState(false)
+  const [rereviewError, setRereviewError] = useState<string | undefined>(undefined)
+  const prNumber = review ? githubReviewPrRef(preview?.prUrl)?.number : undefined
+  const mergeState = useGithubPrMergeState(prNumber)
+  const liveHead = mergeState.data?.available === true ? mergeState.data.mergeState.headSha : undefined
+  useEffect(() => {
+    if (!rereviewMark || !fingerprint) return
+    if (rereviewMark.state === 'inflight' && rereviewMark.from !== fingerprint) {
+      for (const inboxKey of rereviewMark.keys ?? []) markAnswering(inboxKey, false)
+      writeRereviewMark(key, undefined)
+    }
+  }, [rereviewMark, fingerprint, key])
+  useEffect(() => {
+    if (!rereviewMark || rereviewMark.state !== 'inflight') return
+    if (taskStatus === 'done' || taskStatus === 'review' || taskStatus === 'cancelled' || taskStatus === 'failed') {
+      for (const inboxKey of rereviewMark.keys ?? []) markAnswering(inboxKey, false)
+      failRereviewMark(key, 'The re-review ended without a new preview.')
+    }
+  }, [rereviewMark, taskStatus, key])
   const current = Math.max(0, versions.findIndex((entry) => previewFingerprint(entry) === fingerprint))
   const [viewing, setViewing] = useState<number | undefined>(undefined)
   const older = viewing !== undefined && viewing !== current ? versions[viewing] : undefined
+  const sendRereview = () => {
+    if (older || rereviewSending) return
+    const askId = rereviewAskId ?? revise?.askId ?? ask.id
+    const send = revise?.send ?? ((text: string) => continueFromReviewReport(preview, text))
+    setRereviewSending(true)
+    setRereviewError(undefined)
+    void send(rereviewRequest({ askId }))
+      .then(() => {
+        const keys = [...new Set([inboxQuestionKey, ...(inboxKeys ?? [])].filter((value): value is string => Boolean(value)))]
+        writeRereviewMark(key, {
+          at: new Date().toISOString(), from: fingerprint ?? '', askId, state: 'inflight', keys,
+        })
+        for (const inboxKey of keys) markAnswering(inboxKey, true)
+      })
+      .catch((error: unknown) => setRereviewError(error instanceof Error ? error.message : String(error)))
+      .finally(() => setRereviewSending(false))
+  }
+  const rereviewFailed = rereviewError ?? (rereviewMark?.state === 'failed' ? rereviewMark.error : undefined)
   const mark = useReviseMark(publish && revise ? key : undefined)
   const revising = mark !== undefined && mark.from === fingerprint
   const [notes, setNotes] = useState<Record<string, string>>({})
@@ -428,6 +481,10 @@ function AskFormBody({
       if (review && reviewPublishChoice(text)) earlier.clear()
       if (draftVersionKey) forgetAskDraftSelections(ownerId, ask, draftVersionKey)
       writeReviseMark(key, undefined)
+      if (rereviewMark) {
+        for (const inboxKey of rereviewMark.keys ?? []) markAnswering(inboxKey, false)
+        writeRereviewMark(key, undefined)
+      }
     }
     return failed
   }
@@ -528,6 +585,9 @@ function AskFormBody({
       posting={posting}
       onPost={() => submitPublication(postText)}
       onDecline={() => submitPublication(`${questions[0]!.header}: ${DONT_POST_ANSWER}`)}
+      onRereview={review ? sendRereview : undefined}
+      rereviewBusy={rereviewSending || rereviewMark?.state === 'inflight'}
+      rereviewDisabled={rereviewSending || rereviewMark?.state === 'inflight' || Boolean(older)}
     />
   ) : undefined
 
@@ -669,7 +729,13 @@ function AskFormBody({
           )}
         >
           {review && (older ?? preview)?.reviewHeadSha && !reviewRefusal ? (
-            <p className="mb-1.5 text-label text-muted-foreground" title={(older ?? preview)?.reviewHeadSha}>Reviewed commit <code>{(older ?? preview)?.reviewHeadSha?.slice(0, 12)}</code></p>
+            staleReviewHeadLine((older ?? preview)?.reviewHeadSha, liveHead) ? (
+              <p data-slot="ask-review-stale-head" className="mb-1.5 text-label text-muted-foreground" title={`${(older ?? preview)?.reviewHeadSha} → ${liveHead}`}>
+                {staleReviewHeadLine((older ?? preview)?.reviewHeadSha, liveHead)}
+              </p>
+            ) : (
+              <p className="mb-1.5 text-label text-muted-foreground" title={(older ?? preview)?.reviewHeadSha}>Reviewed commit <code>{(older ?? preview)?.reviewHeadSha?.slice(0, 12)}</code></p>
+            )
           ) : null}
           {review && !initialReviewAnswer && !localSkips && draftSelection.reason && (itemIds.length > 0 || reviewBody) ? (
             <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2 text-label text-muted-foreground">
@@ -685,6 +751,7 @@ function AskFormBody({
           ) : null}
           {reviewRefusal ? <p data-slot="review-chat-required" className="text-label text-muted-foreground">{reviewRefusal}</p> : fixed}
           {publishError ? <p role="alert" className="mt-2 text-label text-danger">{publishError}</p> : null}
+          {rereviewFailed ? <p role="alert" data-slot="ask-rereview-error" className="mt-2 text-label text-danger">{rereviewFailed}</p> : null}
         </div>
       ) : null}
       {ask.preview && !publish && phone ? previewBlock : null}
@@ -867,7 +934,7 @@ const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }
   { value: 'request-changes', label: 'Request changes' },
 ]
 
-function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline }: {
+function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline, onRereview, rereviewBusy, rereviewDisabled }: {
   review: boolean
   reviewState: boolean
   state: QuestionReviewState
@@ -881,6 +948,9 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
   posting: boolean
   onPost: () => void
   onDecline: () => void
+  onRereview?: (() => void) | undefined
+  rereviewBusy?: boolean
+  rereviewDisabled?: boolean
 }) {
   const group = useRef<HTMLDivElement>(null)
   const hintId = useId()
@@ -925,6 +995,21 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       {review ? 'Discard' : 'Don’t post'}
     </Button>
   )
+  const rereview = review ? (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      data-slot="ask-rereview"
+      aria-label="Re-review at the current PR head"
+      className="pointer-coarse:min-h-11"
+      disabled={rereviewDisabled}
+      aria-busy={rereviewBusy || undefined}
+      onClick={onRereview}
+    >
+      Re-review
+    </Button>
+  ) : null
   return (
     <div data-slot="ask-publish-actions" className="flex flex-col gap-2.5">
       {reviewState ? (
@@ -970,6 +1055,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             {primary}
             {decline}
+            {rereview}
           </div>
           {postable ? null : <p id={hintId} className="text-meta text-muted-foreground">Select the review summary or a comment to submit this review.</p>}
         </>
