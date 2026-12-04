@@ -3812,6 +3812,7 @@ export function createApp(deps: ServerDeps) {
       maxParallel: config.resources.maxParallel,
       maxMonitoringSessions: config.resources.maxMonitoringSessions,
       idleTimeoutMinutes: config.resources.idleTimeoutMinutes,
+      stallTimeoutMinutes: config.resources.stallTimeoutMinutes,
       monitoringWakeIntervalMinutes: config.resources.monitoringWakeIntervalMinutes,
       autoResumeOnUsageLimit: config.resources.autoResumeOnUsageLimit,
       memoryLimitMb: config.resources.memoryLimitMb,
@@ -3915,6 +3916,9 @@ export function createApp(deps: ServerDeps) {
           }
           if (resources?.idleTimeoutMinutes !== undefined) {
             config.resources.idleTimeoutMinutes = resources.idleTimeoutMinutes;
+          }
+          if (resources?.stallTimeoutMinutes !== undefined) {
+            config.resources.stallTimeoutMinutes = resources.stallTimeoutMinutes;
           }
           if (resources?.monitoringWakeIntervalMinutes !== undefined) {
             config.resources.monitoringWakeIntervalMinutes = resources.monitoringWakeIntervalMinutes;

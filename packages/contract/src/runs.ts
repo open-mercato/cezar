@@ -344,6 +344,19 @@ export const runRecordSchema = z.object({
    *  `failed`. Present only on a `failed` run; the cockpit shows "closed · idle" rather than a
    *  failure (spec 2026-11-04-idle-closed-attention-state). */
   idleClosedAt: z.string().optional(),
+<<<<<<< HEAD
+=======
+  /** ISO-8601 instant the agent last finished a turn inside a session. */
+  lastTurnAt: z.string().optional(),
+  /** ISO-8601 instant the stall watchdog restarted the run on its own; cleared by the next completed turn. */
+  stalledAt: z.string().optional(),
+  /** The manager that started the task (spec 2026-10-31-managers). */
+  startedByManager: z.object({ id: z.string(), name: z.string() }).optional(),
+  /** Why a `cancelled` run was stopped, and who stopped it, when the canceller said so. */
+  cancelReason: z.string().optional(),
+  cancelledBy: z.string().optional(),
+  agentSwitch: runAgentSwitchSchema.optional(),
+>>>>>>> 1c3917d (fix(runs): recover tasks stuck running with no agent output (#2670))
   /** ISO-8601 instant the current wait on the user began. Kept past the session while
    *  `awaitingAnswerSince` holds the same question open; a manager's attention key is built on it. */
   waitingSince: z.string().optional(),
