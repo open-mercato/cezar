@@ -7,6 +7,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   capCommand,
   describeReaped,
+  isIdleLeftoverCommand,
+  mergeStoppedProcesses,
+  selectIdleLeftovers,
+  stoppedProcessesNote,
   listTaskProcesses,
   liveRunIdsIn,
   parsePsTable,
@@ -286,6 +290,59 @@ describe('instance tags', () => {
   });
 });
 
+describe('idle stop selection', () => {
+  const p = (pid: number, ppid: number, command: string): TaskProcess => ({ pid, ppid, taskId: 'a', command });
+  const session = p(100, 50, 'claude --output-format stream-json');
+  const procs = [
+    session,
+    p(101, 100, 'node /x/node_modules/@playwright/mcp/cli.js'),
+    p(102, 101, '/Applications/Chromium.app/Contents/MacOS/Chromium --headless'),
+    p(103, 100, '/bin/zsh -c npm run dev'),
+    p(104, 103, 'node /w/node_modules/.bin/vite'),
+    p(105, 104, 'esbuild --service=0.21.5 --ping'),
+    p(106, 100, 'node build.js'),
+    p(107, 1, 'node server.js'),
+    p(108, 100, 'vitest --config vite.config.ts run'),
+    p(109, 100, 'tsc -w -p .'),
+  ];
+  const pick = (opts: { sessionPid?: number; orphans: boolean }) =>
+    selectIdleLeftovers(procs, procs, new Map(), opts).map((x) => x.pid).sort();
+
+  it('keeps the session, its MCP servers and plain commands; stops servers, watchers and their trees', () => {
+    expect(pick({ sessionPid: 100, orphans: false })).toEqual([103, 104, 105, 109]);
+  });
+
+  it('also stops what left the session’s tree when the run waits on the user', () => {
+    expect(pick({ sessionPid: 100, orphans: true })).toEqual([103, 104, 105, 107, 109]);
+  });
+
+  it('never treats everything as orphaned when the session pid is unknown', () => {
+    expect(pick({ orphans: true })).toEqual([103, 104, 105, 109]);
+  });
+
+  it('matches dev servers, watchers and browsers, not commands that merely mention them', () => {
+    for (const c of ['npm run dev', 'pnpm dev', 'next dev -p 3000', 'node --watch app.js', 'python3 -m http.server 8000', 'headless_shell --remote-debugging-port=0', 'node agent-browser.js']) {
+      expect(isIdleLeftoverCommand(c), c).toBe(true);
+    }
+    for (const c of ['vitest run --config vite.config.ts', 'npm test', 'node build.js', 'git status', '']) {
+      expect(isIdleLeftoverCommand(c), c).toBe(false);
+    }
+  });
+
+  it('records stopped processes deduped and capped, and names them in the resume note', () => {
+    const merged = mergeStoppedProcesses([{ command: 'vite', cwd: '/w' }], [
+      { pid: 1, taskId: 'a', command: 'vite', cwd: '/w' },
+      { pid: 2, taskId: 'a', command: 'tsc -w', cwd: '/w/pkg' },
+      { pid: 3, taskId: 'a', command: '' },
+    ]);
+    expect(merged).toEqual([{ command: 'vite', cwd: '/w' }, { command: 'tsc -w', cwd: '/w/pkg' }]);
+    const note = stoppedProcessesNote(merged);
+    expect(note).toContain('`vite` (in /w)');
+    expect(note).toContain('`tsc -w` (in /w/pkg)');
+    expect(note).toMatch(/Restart one only if your next step needs it/);
+  });
+});
+
 describe('reapTaskProcesses', () => {
   const tags = { homeId: ownHomeId(), instancePid: process.pid };
   const procs: TaskProcess[] = [
@@ -347,6 +404,32 @@ describe('reapTaskProcesses', () => {
     });
     expect(killed).toEqual([]);
     expect(sent).toEqual([]);
+  });
+
+  it('aborts a signal when the task turns live between the listing and the stop', async () => {
+    const sent: string[] = [];
+    let checks = 0;
+    const killed = await reapTaskProcesses({
+      match: () => true,
+      // Settled while listing, live by the time the signal would go out (a turn started).
+      stillSettled: () => checks++ < 2,
+      list: async () => procs,
+      kill: (pid, sig) => void sent.push(`${pid}:${sig}`),
+    });
+    expect(killed).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it('reads the targets’ cwd before stopping them when asked', async () => {
+    const killed = await reapTaskProcesses({
+      match: (id) => id === 'a',
+      killGraceMs: 1,
+      withCwd: true,
+      cwdOf: async (pids) => new Map(pids.map((pid) => [pid, `/work/${pid}`])),
+      list: (() => { let n = 0; return async () => (n++ === 0 ? procs : []); })(),
+      kill: () => undefined,
+    });
+    expect(killed).toEqual([expect.objectContaining({ pid: 10, cwd: '/work/10' })]);
   });
 
   it('never throws on a failing listing or kill', async () => {

@@ -555,6 +555,12 @@ export const runRecordSchema = z.object({
   /** Why an ended task's tree was KEPT by the landed reclaim (uncommitted or unpushed work);
    *  cleared once it is reclaimed or the run is active again. */
   worktreeKeptReason: z.enum(['uncommitted', 'unpushed']).optional().catch(undefined),
+  /** Leftover processes cezar stopped while the task had no turn running (dev servers, watchers,
+   *  browsers); the next turn is told so it restarts only what it needs, then this is cleared. */
+  stoppedProcesses: z.object({
+    at: z.string(),
+    processes: z.array(z.object({ command: z.string(), cwd: z.string().optional() })),
+  }).optional().catch(undefined),
   /** Parallel variants (spec 010): tasks sharing a groupId are one group. */
   groupId: z.string().optional(),
   /** Variant letter within the group — 'A' | 'B' | 'C' (kept as a string). */

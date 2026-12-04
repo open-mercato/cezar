@@ -43,6 +43,8 @@ export interface TaskProcess {
   instanceStart?: string;
   /** Parent pid, when the listing knows it. */
   ppid?: number;
+  /** Working directory, read before the stop when the caller asked for it (`withCwd`). */
+  cwd?: string;
 }
 
 /** This cezar's home tag: a short hash of its resolved `cezarHomeDir()`, symlinks followed. */
@@ -521,6 +523,11 @@ export interface ReapOptions {
   table?: () => Promise<Map<number, ProcessRow>>;
   /** Start tokens fencing a descendant's SIGKILL against a reused pid (`processStarts`). */
   starts?: (pids: number[]) => Promise<Map<number, string>>;
+  /** Narrow the owned candidates further (the idle stop keeps the live agent session's own tree). */
+  select?: (owned: TaskProcess[], all: TaskProcess[], table: Map<number, ProcessRow>) => TaskProcess[];
+  /** Read each target's working directory before stopping it (`TaskProcess.cwd`). */
+  withCwd?: boolean;
+  cwdOf?: (pids: number[]) => Promise<Map<number, string>>;
 }
 
 const sleep = (ms: number): Promise<void> =>
@@ -542,25 +549,31 @@ export async function reapTaskProcesses(opts: ReapOptions): Promise<TaskProcess[
   const settled = opts.stillSettled ?? (() => true);
   const ownership = { homeId: ownHomeId(), ...opts.ownership };
   let tagged = new Set<number>();
-  const pick = async (): Promise<TaskProcess[]> => {
+  let snapshot: Map<number, ProcessRow> | undefined;
+  const tableOnce = async (): Promise<Map<number, ProcessRow>> =>
+    (snapshot ??= await table().catch(() => new Map<number, ProcessRow>()));
+  const pick = async (first: boolean): Promise<TaskProcess[]> => {
     const all = await list().catch(() => [] as TaskProcess[]);
     tagged = new Set(all.map((p) => p.pid));
     const candidates = all.filter((p) => opts.match(p.taskId, p) && settled(p.taskId));
     if (candidates.length === 0) return [];
     // The whole listing, not just the candidates: a legacy task's tree is judged as a whole.
     const owns = await ownedByThisInstance(all, ownership).catch(() => () => false);
-    return candidates.filter(owns);
+    const owned = candidates.filter(owns);
+    return first && opts.select && owned.length > 0 ? opts.select(owned, all, await tableOnce()) : owned;
   };
   // Read BEFORE the SIGTERM: once a parent dies its children re-parent and the link is gone.
   const descendantsOf = async (targets: TaskProcess[]): Promise<{ procs: TaskProcess[]; starts: Map<number, string> }> => {
-    const procs = untaggedDescendants(targets, tagged, await table().catch(() => new Map<number, ProcessRow>()));
+    const procs = untaggedDescendants(targets, tagged, await tableOnce());
     if (procs.length === 0) return { procs, starts: new Map() };
     const starts = await startsOf(procs.map((p) => p.pid)).catch(() => undefined);
     // Without a start token a SIGKILL could not be fenced against pid reuse: leave them alone.
     return starts ? { procs: procs.filter((p) => starts.has(p.pid)), starts } : { procs: [], starts: new Map() };
   };
+  // Re-asked per process right at the signal: a turn that started during the listing aborts.
   const signal = (procs: TaskProcess[], sig: NodeJS.Signals): TaskProcess[] =>
     procs.filter((p) => {
+      if (!settled(p.taskId)) return false;
       try {
         kill(p.pid, sig);
         return true;
@@ -569,15 +582,19 @@ export async function reapTaskProcesses(opts: ReapOptions): Promise<TaskProcess[
       }
     });
 
-  const targets = await pick();
+  let targets = await pick(true);
   if (targets.length === 0) return [];
   const descendants = await descendantsOf(targets);
+  if (opts.withCwd) {
+    const cwds = await (opts.cwdOf ?? processCwds)(targets.map((p) => p.pid)).catch(() => new Map<number, string>());
+    targets = targets.map((p) => (cwds.has(p.pid) ? { ...p, cwd: cwds.get(p.pid) } : p));
+  }
   const terminated = signal(targets, 'SIGTERM');
   const termedDescendants = signal(descendants.procs, 'SIGTERM');
   if (terminated.length === 0 && termedDescendants.length === 0) return [];
   await sleep(opts.killGraceMs ?? 3_000);
   const termed = new Set(terminated.map((p) => `${p.pid}:${p.taskId}`));
-  signal((await pick()).filter((p) => termed.has(`${p.pid}:${p.taskId}`)), 'SIGKILL');
+  signal((await pick(false)).filter((p) => termed.has(`${p.pid}:${p.taskId}`)), 'SIGKILL');
   const survivors = termedDescendants.filter((p) => settled(p.taskId));
   if (survivors.length > 0) {
     const now = await startsOf(survivors.map((p) => p.pid)).catch(() => new Map<number, string>());
@@ -638,6 +655,121 @@ export async function reapOrphanTaskProcesses(opts: OrphanSweepOptions): Promise
     match: (taskId, p) => !live.has(taskId) && p.homeId !== undefined && p.instancePid !== process.pid,
     ownership: { ...(opts.predecessor ? { predecessor: opts.predecessor } : {}), ...opts.reap?.ownership },
   }).catch(() => []);
+}
+
+/** Dev servers, watchers and browsers: what an idle task may lose and restart on demand. Matched
+ *  on the argv as `ps` shows it, so an executable token, not a path that merely mentions one. */
+const IDLE_LEFTOVER: RegExp[] = [
+  /(?:^|[\s/])(?:vite|vite\.js)(?:\s+(?:dev|serve|preview))?(?:\s|$)/,
+  /(?:^|[\s/])(?:next|nuxt|nuxi|astro|remix|wrangler|turbo|svelte-kit)\s+(?:dev|start|preview)\b/,
+  /\b(?:webpack-dev-server|webpack\s+serve|start-storybook|storybook\s+dev|ng\s+serve|react-scripts\s+start|http-server|live-server|browser-sync)\b/,
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview|storybook|watch)(?:\s|$|:)/,
+  /\bpython[\d.]*\s+-m\s+http\.server\b|\b(?:uvicorn|gunicorn)\b|\bflask\s+run\b|\bmanage\.py\s+runserver\b|\brails\s+s(?:erver)?\b/,
+  /\bcez(?:ar)?(?:\.[cm]?[jt]s)?\s+serve\b/,
+  // Watchers.
+  /\s--watch(?:[=\s]|$)|\b(?:nodemon|chokidar|watchexec)\b|\b(?:tsc|tsup)\b.*\s-w(?:\s|$)|\b(?:tsx|vitest|jest|cargo|turbo)\s+watch\b/,
+  // Browsers (headless or not) and their drivers.
+  /\b(?:chrome|chromium|headless_shell|chromedriver|firefox|geckodriver|msedge|webkit|agent-browser)\b/i,
+];
+
+export function isIdleLeftoverCommand(command: string): boolean {
+  return command !== '' && IDLE_LEFTOVER.some((re) => re.test(command));
+}
+
+export interface IdleLeftoverOptions {
+  /** The live agent session's own process: never stopped, nor its ancestors. */
+  sessionPid?: number;
+  /** Also stop processes outside the session's tree whatever they run (a `nohup`ed server). */
+  orphans: boolean;
+}
+
+/**
+ * The idle stop's selection (`ReapOptions.select`): a process whose own command, or an ancestor's
+ * below the session, looks like a dev server, watcher or browser; with `orphans`, anything no
+ * longer under the session. An MCP server and its subtree belong to the session and stay.
+ */
+export function selectIdleLeftovers(
+  owned: TaskProcess[],
+  all: TaskProcess[],
+  table: Map<number, ProcessRow>,
+  opts: IdleLeftoverOptions,
+): TaskProcess[] {
+  const tagged = new Map(all.map((p) => [p.pid, p]));
+  const parent = (pid: number): number | undefined => table.get(pid)?.ppid ?? tagged.get(pid)?.ppid;
+  const command = (pid: number): string => tagged.get(pid)?.command || table.get(pid)?.command || '';
+  const session = opts.sessionPid;
+  const above = new Set<number>();
+  for (let pid = session !== undefined ? parent(session) : undefined, d = 0; pid !== undefined && pid > 1 && d < 64; d++) {
+    above.add(pid);
+    pid = parent(pid);
+  }
+  return owned.filter((p) => {
+    if (p.pid === session || above.has(p.pid)) return false;
+    const path: string[] = [];
+    let inSession = false;
+    for (let pid: number | undefined = p.pid, d = 0; pid !== undefined && pid > 1 && d < 64; d++) {
+      if (pid === session) { inSession = true; break; }
+      path.push(command(pid));
+      pid = parent(pid);
+    }
+    if (path.some((c) => /mcp/i.test(c))) return false;
+    if (path.some(isIdleLeftoverCommand)) return true;
+    return opts.orphans && session !== undefined && !inSession;
+  });
+}
+
+/** Working directories by pid: `/proc/<pid>/cwd` on Linux, one bounded `lsof` on macOS. Never throws. */
+export async function processCwds(pids: number[]): Promise<Map<number, string>> {
+  const out = new Map<number, string>();
+  if (pids.length === 0) return out;
+  if (process.platform === 'linux') {
+    const { readlink } = await import('node:fs/promises');
+    await Promise.all(pids.map(async (pid) => {
+      const cwd = await readlink(`/proc/${pid}/cwd`).catch(() => undefined);
+      if (cwd) out.set(pid, cwd);
+    }));
+    return out;
+  }
+  if (process.platform !== 'darwin') return out;
+  const text = await new Promise<string>((resolve) => {
+    execFile('/usr/sbin/lsof', ['-a', '-d', 'cwd', '-Fn', '-p', pids.join(',')], { timeout: 5_000, maxBuffer: 4 * 1024 * 1024 },
+      (_err, stdout) => resolve(typeof stdout === 'string' ? stdout : ''));
+  });
+  let pid: number | undefined;
+  for (const line of text.split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    else if (line.startsWith('n') && pid !== undefined) out.set(pid, line.slice(1));
+  }
+  return out;
+}
+
+export interface StoppedProcess {
+  command: string;
+  cwd?: string;
+}
+
+const STOPPED_KEEP = 10;
+
+/** The run's record of stopped processes: deduped by command and cwd, newest kept, capped. */
+export function mergeStoppedProcesses(previous: StoppedProcess[], stopped: TaskProcess[]): StoppedProcess[] {
+  const out = new Map<string, StoppedProcess>();
+  for (const p of [...previous, ...stopped.map((s) => ({ command: s.command, ...(s.cwd ? { cwd: s.cwd } : {}) }))]) {
+    if (!p.command) continue;
+    const key = `${p.command}\0${p.cwd ?? ''}`;
+    out.delete(key);
+    out.set(key, p);
+  }
+  return [...out.values()].slice(-STOPPED_KEEP);
+}
+
+/** What the next turn is told: which leftovers were stopped, and to restart only what it needs. */
+export function stoppedProcessesNote(processes: StoppedProcess[]): string {
+  const lines = processes.map((p) => `- \`${p.command}\`${p.cwd ? ` (in ${p.cwd})` : ''}`);
+  return [
+    'While this task had no turn running, cezar stopped processes it had left running (dev servers, watchers, browsers) to free machine resources:',
+    ...(lines.length ? lines : ['- (commands unknown)']),
+    'They are no longer running. Restart one only if your next step needs it.',
+  ].join('\n');
 }
 
 /** "2 processes: program (pid 41), sleep 100000 (pid 42)" — the run's lifecycle note. */

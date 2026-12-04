@@ -40,11 +40,15 @@ import {
 import { onUsage, registerRunProcess, unregisterRunProcess, type ProcessUsage } from '../core/process-usage.ts';
 import {
   describeReaped,
+  mergeStoppedProcesses,
   primeInstanceTag,
   reapTaskProcesses,
+  selectIdleLeftovers,
+  stoppedProcessesNote,
   taskProcessReapEnabled,
   taskProcessTags,
   type RestartPredecessor,
+  type TaskProcess,
 } from '../core/task-processes.ts';
 import { isApiKeyAccountFailure, managedApiKeyFromEnv } from '../core/api-key-session.ts';
 import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
@@ -351,6 +355,11 @@ const CANCEL_GRACE_MS = 1_000;
 export const MONITORING_LIVENESS_MS = 4 * DEFAULT_IDLE_TIMEOUT_MINUTES * 60_000;
 /** How long a settled task's agent CLI gets to exit on its own before its leftovers are reaped (#1411). */
 const LEFTOVER_SETTLE_GRACE_MS = 5_000;
+/** How long a live session may sit with no turn running before its dev servers, watchers and
+ *  browsers are stopped. A monitoring park waits longer and loses only those (it may be watching
+ *  a long command it started); a run waiting on the user also loses what left the session's tree. */
+const IDLE_PROCESS_STOP_MS = { waiting: 10 * 60_000, monitoring: 30 * 60_000 } as const;
+type IdleStopKind = keyof typeof IDLE_PROCESS_STOP_MS;
 /** `runs/<id><suffix>` holds how many messages `deferMessage` is holding for that run. */
 const DEFERRED_MARKER_SUFFIX = '.deferred-messages';
 /** How long a fork waits for the namer's branch (spec 2026-10-11-branch-naming-instructions).
@@ -1875,6 +1884,11 @@ export class RunManager {
    * variant cleanup, and future callers cannot forget the second half of a mutation. */
   private readonly offStoreLifecycle: () => void;
 
+  /** One idle-stop timer per live session resting with no turn (`armIdleProcessStop`); `done`
+   *  once that rest was swept, until the run leaves it. */
+  private readonly idleStops = new Map<string, { kind: IdleStopKind; timer?: NodeJS.Timeout; done?: true }>();
+  private readonly idleProcessStopMs: Record<IdleStopKind, number>;
+
   /** The stalled-queue watchdog (see `rescueStalledQueue`). */
   private readonly queueWatchdog: ReturnType<typeof setInterval>;
   /** Hourly retention sweep (age retention); cleared by dispose(). */
@@ -1949,9 +1963,12 @@ export class RunManager {
       /** Park a rejected login for a reconnect (spec 2026-11-18-inline-account-reconnect). Off for a
        *  headless `cezar run`: no reconnect can reach it, so it fails as before. */
       parkOnAuth?: boolean;
+      /** Idle-stop grace per rest kind; tests shorten it. */
+      idleProcessStopMs?: Partial<Record<IdleStopKind, number>>;
     } = {},
   ) {
     this.dataDir = join(repoRoot, '.ai/cezar');
+    this.idleProcessStopMs = { ...IDLE_PROCESS_STOP_MS, ...options.idleProcessStopMs };
     this.hosted = options.hosted ?? (() => false);
     this.parkOnAuth = options.parkOnAuth ?? true;
     this.branchNameWaitMs = options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS;
@@ -2017,9 +2034,11 @@ export class RunManager {
       if (before !== run.status && isReclaimable(run) && !this.isActive(run.id)) this.scheduleRetention();
       // A parent changing status may have merged a child's work: its tree can go now (landed reclaim).
       else if (before !== undefined && before !== run.status && this.store.listRuns().some((c) => c.dispatch?.parentRunId === run.id && c.worktreePath && !c.worktreeReclaimedAt)) this.scheduleRetention();
+      this.armIdleProcessStop(run);
     };
     const onDeleted = (runId: string): void => {
       lastStatus.delete(runId);
+      this.clearIdleProcessStop(runId);
       this.releaseCheckState(runId);
     };
     this.store.on('run', onRun);
@@ -2062,6 +2081,7 @@ export class RunManager {
     this.offSemaphore();
     clearInterval(this.queueWatchdog);
     clearInterval(this.retentionTimer);
+    for (const runId of [...this.idleStops.keys()]) this.clearIdleProcessStop(runId);
     for (const [runId, state] of this.active) {
       this.clearIdleTimer(state);
       this.clearMonitoringWakeTimer(state, runId);
@@ -3607,20 +3627,89 @@ export class RunManager {
     if (!taskProcessReapEnabled() || runIds.length === 0) return;
     const ids = new Set(runIds);
     const timer = setTimeout(() => {
-      void reapTaskProcesses({ match: (id) => ids.has(id), stillSettled: (id) => this.runSettled(id) })
+      void reapTaskProcesses({ match: (id) => ids.has(id), stillSettled: (id) => this.runSettled(id), withCwd: true })
         .then((reaped) => {
-          for (const runId of ids) {
-            const mine = reaped.filter((p) => p.taskId === runId);
-            if (mine.length === 0) continue;
-            this.store.appendEvent(runId, {
-              type: 'lifecycle',
-              message: `stopped ${describeReaped(mine)} — ${reason}`,
-            });
-          }
+          for (const runId of ids) this.noteStoppedProcesses(runId, reaped.filter((p) => p.taskId === runId), reason);
         })
         .catch(() => undefined);
     }, graceMs);
     timer.unref?.();
+  }
+
+  /** Note what was stopped on the run and keep it for the next turn (`takeStoppedProcessesNote`). */
+  private noteStoppedProcesses(runId: string, stopped: TaskProcess[], reason: string): void {
+    if (stopped.length === 0 || this.disposed || !this.store.getRun(runId)) return;
+    this.store.appendEvent(runId, { type: 'lifecycle', message: `stopped ${describeReaped(stopped)} — ${reason}` });
+    const previous = this.store.getRun(runId)?.stoppedProcesses?.processes ?? [];
+    this.store.updateRun(runId, {
+      stoppedProcesses: { at: new Date().toISOString(), processes: mergeStoppedProcesses(previous, stopped) },
+    });
+  }
+
+  /** The note telling the next turn what was stopped while it rested; clears the record. */
+  private takeStoppedProcessesNote(runId: string): string | undefined {
+    const stopped = this.store.getRun(runId)?.stoppedProcesses;
+    if (!stopped) return undefined;
+    this.store.updateRun(runId, { stoppedProcesses: undefined });
+    return stoppedProcessesNote(stopped.processes);
+  }
+
+  /** The rest a live session is in with no turn running, or `undefined` when a turn may run. */
+  private idleStopKind(run: RunRecord): IdleStopKind | undefined {
+    const state = this.active.get(run.id);
+    if (!state || state.cancelled || this.starting.has(run.id) || isIdleParked(run)) return undefined;
+    if (run.status === 'waiting') return 'waiting';
+    if (run.status === 'running' && run.activity === 'monitoring') return 'monitoring';
+    return undefined;
+  }
+
+  /**
+   * Arm the idle stop for a live session that rests with no turn running (a `waiting` turn end or
+   * a `CEZ:MONITORING` park); any other state clears it. Called on every run write, so a timer
+   * exists only while such a run does.
+   */
+  private armIdleProcessStop(run: RunRecord): void {
+    const kind = taskProcessReapEnabled() && !this.disposed ? this.idleStopKind(run) : undefined;
+    const current = this.idleStops.get(run.id);
+    if (current && current.kind === kind) return;
+    this.clearIdleProcessStop(run.id);
+    if (!kind) return;
+    const entry: { kind: IdleStopKind; timer?: NodeJS.Timeout; done?: true } = { kind };
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      entry.done = true;
+      void this.stopIdleProcesses(run.id, kind).catch(() => undefined);
+    }, this.idleProcessStopMs[kind]);
+    entry.timer.unref?.();
+    this.idleStops.set(run.id, entry);
+  }
+
+  private clearIdleProcessStop(runId: string): void {
+    const entry = this.idleStops.get(runId);
+    if (entry?.timer) clearTimeout(entry.timer);
+    this.idleStops.delete(runId);
+  }
+
+  /** Still resting the same way, with no turn started since: re-asked right before every signal. */
+  private stillIdle(runId: string, kind: IdleStopKind): boolean {
+    const run = this.store.getRun(runId);
+    return !!run && this.waiting.has(runId) && this.idleStopKind(run) === kind && this.idleStops.get(runId)?.kind === kind;
+  }
+
+  /** Stop the resting session's dev servers, watchers and browsers — never the session itself. */
+  private async stopIdleProcesses(runId: string, kind: IdleStopKind): Promise<void> {
+    if (!this.stillIdle(runId, kind)) return;
+    const session = this.active.get(runId)?.session;
+    const sessionPid = session?.open ? session.pid : undefined;
+    const stopped = await reapTaskProcesses({
+      match: (id) => id === runId,
+      stillSettled: (id) => this.stillIdle(id, kind),
+      select: (owned, all, table) => selectIdleLeftovers(owned, all, table, { sessionPid, orphans: kind === 'waiting' }),
+      withCwd: true,
+    }).catch(() => [] as TaskProcess[]);
+    this.noteStoppedProcesses(runId, stopped, kind === 'waiting'
+      ? 'left running while the task waited on you; the agent is told on its next turn and restarts what it needs'
+      : 'left running while the task was parked monitoring; the agent is told on its next turn and restarts what it needs');
   }
 
   // ---- task dispatch (spec 2026-09-10-dispatch) ----------------------------------------------
@@ -6428,9 +6517,13 @@ export class RunManager {
       : withSkills;
     // Every turn names the run's open questions so the agent can close stale ones (Questions inbox spec).
     const asksBlock = openAsksBlock(this.store.getRun(runId)?.asks, answering);
-    const deliverable = asksBlock ? [...withAttachments, { type: 'text' as const, text: asksBlock }] : withAttachments;
+    const withAsks = asksBlock ? [...withAttachments, { type: 'text' as const, text: asksBlock }] : withAttachments;
+    // Leftovers the idle stop took while the session rested: the agent restarts what it needs.
+    const stopped = this.store.getRun(runId)?.stoppedProcesses;
+    const deliverable = stopped ? [...withAsks, { type: 'text' as const, text: stoppedProcessesNote(stopped.processes) }] : withAsks;
     const delivered = state.session.sendMessage(deliverable);
     if (delivered) {
+      if (stopped) this.store.updateRun(runId, { stoppedProcesses: undefined });
       if (prepared?.skills?.missingShared.length) {
         this.store.appendEvent(runId, missingSharedSkillsEvent(state.currentStepId, prepared.skills.missingShared));
       }
@@ -7680,7 +7773,8 @@ export class RunManager {
     // Questions the user skipped while the session was closed, then the ones still open (Questions inbox spec).
     const askNotes = this.store.takeAskNotes(runId);
     const asksBlock = openAsksBlock(this.store.getRun(runId)?.asks);
-    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock].filter((block): block is string => Boolean(block));
+    const stoppedNote = this.takeStoppedProcessesNote(runId);
+    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote].filter((block): block is string => Boolean(block));
     // A fresh read must not be anchored on earlier verdicts, the handoff's included (#2513).
     const freshPrompt = freshContext ? `${FRESH_CONTEXT_NOTE}\n\n${expandedPrompt}` : expandedPrompt;
     const openingPrompt = treeBlocks.length ? `${treeBlocks.join('\n\n')}\n\n---\n\n${freshPrompt}` : freshPrompt;
@@ -9925,7 +10019,8 @@ export class RunManager {
     // Questions the user skipped while the session was closed, then the ones still open (Questions inbox spec).
     const askNotes = this.store.takeAskNotes(runId);
     const asksBlock = openAsksBlock(this.store.getRun(runId)?.asks);
-    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock].filter((block): block is string => Boolean(block));
+    const stoppedNote = this.takeStoppedProcessesNote(runId);
+    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote].filter((block): block is string => Boolean(block));
     if (treeBlocks.length) userPrompt = `${treeBlocks.join('\n\n')}\n\n---\n\n${userPrompt}`;
     if (checkFailure) {
       userPrompt += `\n\nA verification command failed after the previous attempt. Fix the cause. Failing output:\n\n${checkFailure}`;
