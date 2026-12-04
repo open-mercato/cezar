@@ -5,8 +5,9 @@
 // is never cloned from, because an agent (or anything it ran) can plant code in its `node_modules`
 // that the next task and cezar's own check steps would execute. An entry is filled only by a clean
 // install cezar runs itself, in a staging dir outside every worktree, from the lockfile and
-// manifests read out of GIT at the worktree's commit (never the editable tree): `npm ci` or
-// `pnpm install --frozen-lockfile`. The key covers every input byte (lockfile, each package.json,
+// manifests read out of GIT at a commit of the BASE branch (never the editable tree, never a PR
+// head or a task commit): `npm ci` or `pnpm install --frozen-lockfile`. A miss installs only when
+// the worktree's inputs equal that commit's, so the lookup key and the fill key are one key. The key covers every input byte (lockfile, each package.json,
 // pnpm-workspace.yaml, .npmrc) plus platform, arch, Node major and project, so an entry is served
 // only to a tree that would install exactly the same thing itself. Root and workspace lifecycle
 // scripts are stripped before the install (they are repository code that could write anything into
@@ -22,6 +23,8 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSy
 import { rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { isSafeGitRef } from './git-refs.ts';
+import { resolveTaskRemotes, splitRemoteRef } from './git-remotes.ts';
 import { diskLevel, probeDiskSpace, type DiskSpace } from './disk-space.ts';
 import { cezarHomeDir } from './paths.ts';
 import { SPOTLIGHT_MARKER } from './spotlight-exclusion.ts';
@@ -90,6 +93,9 @@ export interface CloneDepsOptions {
   heavySlotsDir?: string;
   heavyLimit?: number;
   installTimeoutMs?: number;
+  /** The task's base branch: a miss installs only inputs committed on it. Without one, the base
+   *  remote's default branch (or a local `main`/`master`). */
+  baseBranch?: string;
 }
 
 /** Miss installs are armed by `serve` boot; headless runs and unrelated tests never spawn one. */
@@ -262,9 +268,37 @@ function walkPackageDirs(root: string, keep: (dir: string, rel: string) => boole
   return found;
 }
 
-/** Package dirs of the worktree whose cached counterpart has a `node_modules` and which have none. */
-function packageDirs(worktree: string, tree: string): string[] {
-  return walkPackageDirs(worktree, (dir, rel) => isDir(join(tree, rel, 'node_modules')) && !exists(join(dir, 'node_modules')));
+/** Package dirs of the worktree whose cached counterpart has a `node_modules` and which have none,
+ *  or only an incomplete one (`replace`): a slim or kill mid-`rm` leaves a partial tree (#2657). */
+function packageDirs(worktree: string, tree: string, marker: string | null): { rels: string[]; replace: Set<string> } {
+  const replace = new Set<string>();
+  const rels = walkPackageDirs(worktree, (dir, rel) => {
+    const cached = join(tree, rel, 'node_modules');
+    if (!isDir(cached)) return false;
+    const have = join(dir, 'node_modules');
+    if (!exists(have)) return true;
+    if (!incompleteDeps(have, cached, rel === '' ? marker : null)) return false;
+    replace.add(rel);
+    return true;
+  });
+  return { rels, replace };
+}
+
+/** A real `node_modules` that lacks the install's completion marker or a top-level (or scoped)
+ *  entry the cache has. Same key, so nothing the agent did can explain the gap. */
+function incompleteDeps(have: string, cached: string, marker: string | null): boolean {
+  if (!isDir(have)) return false; // a file or symlink there is not ours to replace
+  if (marker && !exists(join(have, marker))) return true;
+  const list = (dir: string): string[] => { try { return readdirSync(dir); } catch { return []; } };
+  const present = new Set(list(have));
+  for (const name of list(cached)) {
+    if (!present.has(name)) return true;
+    if (name.startsWith('@') && isDir(join(cached, name))) {
+      const scoped = new Set(list(join(have, name)));
+      if (list(join(cached, name)).some((child) => !scoped.has(child))) return true;
+    }
+  }
+  return false;
 }
 
 /** Package dirs that hold an installed (real, not symlinked) `node_modules`. */
@@ -306,34 +340,48 @@ function cloneFn(opts: CloneDepsOptions): { clone: CloneFn; method: 'clonefile' 
   };
 }
 
-/** Clone `<tree>/<rel>/node_modules` for each rel into the worktree via cache-side staging, renamed
- *  in only once complete. Stops at the first failure; what landed before it stays. */
-async function cloneDirsInto(worktree: string, tree: string, rels: string[], clone: CloneFn, cacheDir: string, deadline: number): Promise<{ cloned: string[]; failed?: string }> {
-  const cloned: string[] = [];
-  for (const rel of rels) {
-    const left = deadline - Date.now();
-    if (left <= 0) break;
-    const dest = join(worktree, rel, 'node_modules');
-    const temp = stagingPath(cacheDir, 'clone');
-    try {
+/** Clone `<tree>/<rel>/node_modules` for every rel into cache-side staging, then rename them all in.
+ *  All or nothing: a failure removes what this pass landed, so no package is left without its
+ *  workspace siblings' deps. A `replace` rel's incomplete `node_modules` is removed first. */
+async function cloneDirsInto(
+  worktree: string, tree: string, rels: string[], replace: Set<string>, clone: CloneFn, cacheDir: string, deadline: number,
+): Promise<{ cloned: string[] } | { failed: string }> {
+  const staged: Array<{ rel: string; temp: string }> = [];
+  const landed: string[] = [];
+  let current = '';
+  try {
+    for (const rel of rels) {
+      current = rel;
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error('time budget exhausted');
+      const temp = stagingPath(cacheDir, 'clone');
+      staged.push({ rel, temp });
       await clone(join(tree, rel, 'node_modules'), temp, left);
-      if (exists(dest)) throw new Error('appeared meanwhile');
-      renameSync(temp, dest); // EXDEV (worktree on another volume) fails here: nothing lands
-      cloned.push(rel || '.');
-    } catch {
-      rmSync(temp, { recursive: true, force: true });
-      return { cloned, failed: rel };
     }
+    for (const { rel, temp } of staged) {
+      current = rel;
+      const dest = join(worktree, rel, 'node_modules');
+      if (exists(dest)) {
+        if (!replace.has(rel)) throw new Error('appeared meanwhile');
+        await rm(dest, { recursive: true, force: true });
+      }
+      renameSync(temp, dest); // EXDEV (worktree on another volume) fails here
+      landed.push(rel);
+    }
+    return { cloned: landed.map((rel) => rel || '.') };
+  } catch (error) {
+    for (const rel of landed) rmSync(join(worktree, rel, 'node_modules'), { recursive: true, force: true });
+    for (const { temp } of staged) rmSync(temp, { recursive: true, force: true });
+    return { failed: error instanceof Error && error.message === 'time budget exhausted' ? '' : join(current, 'node_modules') };
   }
-  return { cloned };
 }
 
 // ── Clone (the hit path) ────────────────────────────────────────────────────────────────────────
 
 /**
- * Clone dependencies into a worktree from cezar's cache. Never throws, never overwrites: a
- * `node_modules` already there is left alone. On a miss it starts (in the background, when armed)
- * the cezar-run install that fills the entry for the worktree's commit, and returns at once.
+ * Clone dependencies into a worktree from cezar's cache. Never throws; a complete `node_modules`
+ * already there is left alone, an incomplete one is replaced. On a miss whose inputs match the base
+ * branch it starts (in the background, when armed) the cezar-run install of them, and returns at once.
  */
 export async function cloneWorktreeDeps(worktree: string, opts: CloneDepsOptions = {}): Promise<DepsCloneOutcome> {
   const env = opts.env ?? process.env;
@@ -348,23 +396,26 @@ export async function cloneWorktreeDeps(worktree: string, opts: CloneDepsOptions
     const project = await projectRootOf(worktree);
     if (!project) return { status: 'skipped', reason: 'not a git worktree' };
     const cacheDir = opts.cacheDir ?? depsCacheDir();
-    const entry = join(cacheDir, cacheKey(project, inputs, opts));
+    const key = cacheKey(project, inputs, opts);
+    const entry = join(cacheDir, key);
     if (!readEntry(entry)) {
-      const installing = startDepsInstall(worktree, project, opts);
-      return { status: 'skipped', reason: `no cached install for this ${inputs.lockfile} yet${installing ? ' — cezar is installing one in the background' : ''}`, ...(installing ? { installing } : {}) };
+      const lacking = `no cached install for this ${inputs.lockfile} yet`;
+      if (!installsArmed && !opts.install) return { status: 'skipped', reason: lacking };
+      const trusted = await baseCommitWithKey(worktree, project, key, opts);
+      if (!trusted) return { status: 'skipped', reason: `${lacking}, and its install inputs differ from the base branch, so cezar installs none` };
+      const installing = startDepsInstall(worktree, trusted, key, project, opts);
+      return { status: 'skipped', reason: `${lacking}${installing ? ' — cezar is installing one in the background' : ''}`, ...(installing ? { installing } : {}) };
     }
     const tree = join(entry, ENTRY_TREE);
-    const rels = packageDirs(worktree, tree);
+    const { rels, replace } = packageDirs(worktree, tree, inputs.marker);
     if (!rels.length) return { status: 'skipped', reason: 'nothing to clone' };
     const space = (opts.probe ?? probeDiskSpace)(worktree);
     if (space && diskLevel(space) !== 'ok') return { status: 'skipped', reason: 'low disk space' };
     if (!(await nodeModulesIgnored(worktree, rels))) return { status: 'skipped', reason: 'node_modules is not gitignored' };
-    const { cloned, failed } = await cloneDirsInto(worktree, tree, rels, tool.clone, cacheDir, deadline);
-    if (!cloned.length) {
-      return { status: 'skipped', reason: failed !== undefined ? `clone failed for ${join(failed, 'node_modules')}` : 'time budget exhausted' };
-    }
+    const result = await cloneDirsInto(worktree, tree, rels, replace, tool.clone, cacheDir, deadline);
+    if ('failed' in result) return { status: 'skipped', reason: result.failed ? `clone failed for ${result.failed}` : 'time budget exhausted' };
     touchEntry(entry);
-    return { status: 'cloned', source: entry, dirs: cloned, method: tool.method, ms: Date.now() - started };
+    return { status: 'cloned', source: entry, dirs: result.cloned, method: tool.method, ms: Date.now() - started };
   } catch (error) {
     return { status: 'skipped', reason: error instanceof Error ? error.message : String(error) };
   }
@@ -376,18 +427,52 @@ const installsInFlight = new Map<string, Promise<DepsCachePopulateOutcome>>();
 /** Keys whose install failed in this process: not retried on every worktree until a restart. */
 const failedKeys = new Set<string>();
 
-/** Start the miss install for the worktree's commit unless one is running. True when one runs. */
-function startDepsInstall(worktree: string, project: string, opts: CloneDepsOptions): boolean {
-  if (!installsArmed && !opts.install) return false;
-  const key = `${project}\0${worktree}`;
+/** Start the miss install of `commit`'s inputs (keyed `key`) unless one is running. True when one runs. */
+function startDepsInstall(worktree: string, commit: string, key: string, project: string, opts: CloneDepsOptions): boolean {
   if (installsInFlight.has(key)) return true;
-  const job = (async () => {
-    const commit = (await git(worktree, ['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
-    return populateDepsCache(worktree, commit, { ...opts, project });
-  })().catch((error: unknown) => ({ status: 'skipped' as const, reason: error instanceof Error ? error.message : String(error) }))
+  const job = populateDepsCache(worktree, commit, { ...opts, project, expectKey: key })
     .finally(() => installsInFlight.delete(key));
   installsInFlight.set(key, job);
   return true;
+}
+
+/** Base-branch refs to trust, freshest first: `<base remote>/<branch>`, then the local branch. */
+async function baseRefs(worktree: string, baseBranch: string | undefined): Promise<string[]> {
+  const run = (args: string[]) => git(worktree, args).then((stdout) => ({ ok: true, stdout, stderr: '' }), () => ({ ok: false, stdout: '', stderr: '' }));
+  const remotes = await resolveTaskRemotes(run);
+  let remote = remotes.base;
+  let branch = baseBranch && baseBranch !== 'HEAD' ? baseBranch : '';
+  if (branch) {
+    const split = splitRemoteRef(branch, remotes.names);
+    if (split.remote) ({ remote, branch } = split);
+  } else if (remote) {
+    // Resume passes no base: the base remote's default branch stands in for it.
+    const head = await run(['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`]);
+    branch = head.ok && head.stdout.trim().startsWith(`${remote}/`) ? head.stdout.trim().slice(remote.length + 1) : '';
+  }
+  const refs = branch ? [...(remote ? [`${remote}/${branch}`] : []), branch] : ['main', 'master'];
+  return refs.filter(isSafeGitRef);
+}
+
+/**
+ * A commit reachable from the base branch whose install inputs key to `key` — the base tip or its
+ * merge-base with HEAD — or undefined. A PR head, a fork or an agent-edited lockfile that differs
+ * from base never gets a cezar-run install; the agent installs it as before (#2657 finding 3).
+ */
+async function baseCommitWithKey(worktree: string, project: string, key: string, opts: CloneDepsOptions): Promise<string | undefined> {
+  const seen = new Set<string>();
+  for (const ref of await baseRefs(worktree, opts.baseBranch)) {
+    const tip = await git(worktree, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).then((out) => out.trim(), () => '');
+    if (!tip) continue;
+    const fork = await git(worktree, ['merge-base', tip, 'HEAD']).then((out) => out.trim(), () => '');
+    for (const commit of [tip, fork]) {
+      if (!commit || seen.has(commit)) continue;
+      seen.add(commit);
+      const inputs = await commitInputs(worktree, commit).catch(() => undefined);
+      if (inputs && cacheKey(project, inputs, opts) === key) return commit;
+    }
+  }
+  return undefined;
 }
 
 /** Settle every background install this process started (tests; a clean shutdown). */
@@ -435,7 +520,7 @@ const defaultInstall: DepsInstallFn = async (cwd, manager, env, timeoutMs) => {
 export async function populateDepsCache(
   repo: string,
   commit: string,
-  opts: CloneDepsOptions & { project?: string } = {},
+  opts: CloneDepsOptions & { project?: string; expectKey?: string } = {},
 ): Promise<DepsCachePopulateOutcome> {
   const env = opts.env ?? process.env;
   if (env.CEZ_WORKTREE_DEPS === '0') return { status: 'skipped', reason: 'CEZ_WORKTREE_DEPS=0' };
@@ -451,6 +536,7 @@ export async function populateDepsCache(
     if (!project) return { status: 'skipped', reason: 'not a git worktree' };
     const cacheDir = opts.cacheDir ?? depsCacheDir();
     const key = cacheKey(project, inputs, opts);
+    if (opts.expectKey && key !== opts.expectKey) return { status: 'skipped', reason: 'the inputs changed under the install' };
     const entry = join(cacheDir, key);
     if (readEntry(entry)) { touchEntry(entry); return { status: 'present', key }; }
     if (failedKeys.has(key)) return { status: 'skipped', reason: 'install failed earlier in this process' };
