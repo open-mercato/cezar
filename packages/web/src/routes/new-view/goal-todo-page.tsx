@@ -10,7 +10,7 @@ import { inlineReferenceText } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 
 import { NewViewPage } from './new-view-shell'
-import { goalPath, workspacePath } from './paths'
+import { workspacePath } from './paths'
 import { goalTaskCounts, goalTodoRows, NEW_VIEW_PHONE_TASKS } from './phone-tasks-model'
 import { TodoRowLink } from './todos-page'
 import { useWorkspaceIndex } from './workspace-index'
@@ -18,16 +18,15 @@ import { useWorkspaceIndex } from './workspace-index'
 /**
  * A goal's To-do (spec 2026-12-04-phone-bottom-nav, prototype B `scrGoalTodo`): the bar's middle
  * tab while a goal is its context. Open items in the goal's order, done folded, and the goal's
- * task counts with the way to everything running and queued.
+ * task counts with the way to everything running and queued. A tab root: no back of its own.
  */
-export function GoalTodoPage({ workspace, goalId, back }: { workspace: ManagerSummary; goalId: string; back?: { to: string; label: string } }) {
+export function GoalTodoPage({ workspace, goalId }: { workspace: ManagerSummary; goalId: string }) {
   const index = useWorkspaceIndex()
   const runs = useRunsIndex().data?.runs
   const [doneOpen, setDoneOpen] = React.useState(false)
   const goal = index.goals.get(workspace.id)?.find((candidate) => candidate.id === goalId)
   const rows = React.useMemo(() => (goal ? goalTodoRows(workspace, goal) : { open: [], done: [] }), [workspace, goal])
   const counts = React.useMemo(() => goalTaskCounts(runs ?? [], index, workspace.id, goalId), [runs, index, workspace.id, goalId])
-  const pageBack = back ?? (goal ? { to: goalPath(workspace.id, goal.id), label: inlineReferenceText(goal.title) } : undefined)
 
   if (index.loading) return <ScreenLoading label="Loading to-dos…" />
   if (!goal) {
@@ -39,7 +38,7 @@ export function GoalTodoPage({ workspace, goalId, back }: { workspace: ManagerSu
   }
   const empty = rows.open.length === 0 && rows.done.length === 0
   return (
-    <NewViewPage title="To-do" back={pageBack} slot="new-view-goal-todo">
+    <NewViewPage title="To-do" slot="new-view-goal-todo">
       <p className="mb-1 truncate text-ui text-muted-foreground">{inlineReferenceText(goal.title)}</p>
       {empty ? (
         <Empty title="No to-dos in this goal" text="Ask for something with Say something; the manager adds the steps here." slot="goal-todo-empty" />
