@@ -8,6 +8,7 @@ import { goalQueryKeys } from '@/api/goals'
 import { managerKeys, sendManagerMessage } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { ChatOriginContext, ManagerProjectsContext, useChatProjects } from '@/components/chat/chat-reference-scope'
+import { TodoBacklinksContext, todoBacklinkIndex } from '@/components/chat/chat-todo-backlinks'
 import { CenteredState } from '@/components/centered-state'
 import type { ComposerHandle } from '@/components/composer/composer'
 import { insertMarkdownQuote } from '@/components/composer/composer-text'
@@ -316,12 +317,16 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const originList = locationState?.fromGoalList
   const taskOrigin = openTask && originList?.goal === goalHref && (phone || originList.list.kind === 'done') ? originList : undefined
   const doneList = showingDone || taskOrigin?.list.kind === 'done' ? DONE_LIST : undefined
+  // A chat message's TODO chip selects its item: `?item=` in the checklist, with `checklist=done` in Done.
+  const focusItemId = !openTask && !chatAnchor && !settingsOpen ? new URLSearchParams(location.search).get('item') : null
+  const focusItem = useMemo(() => (focusItemId ? { id: focusItemId, key: location.key } : undefined), [focusItemId, location.key])
   const phoneList = phone ? (openTask ? taskOrigin?.list : locationState?.phoneGoalList) : undefined
   const taskListLinkState = phoneList ? { fromGoalList: { goal: goalHref, list: phoneList } } : undefined
   const doneTaskLinkState = useMemo(() => ({ fromGoalList: { goal: goalHref, list: DONE_LIST } }), [goalHref])
   const scope = useMemo(() => ({ workspaceId: manager.id, goalId }), [manager.id, goalId])
   const { decisions, merges, withdrawn } = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card', goalId)
   const prTitles = usePrTitles([...goalMessages, ...merges])
+  const todoBacklinks = useMemo(() => (goal ? todoBacklinkIndex(manager.id, [goal]) : null), [goal, manager.id])
   const answered = useAnswered(decisions, goalId, withdrawn)
   const answerSplit = useGoalSplitAnswer(manager.id, goalId)
   const decideGoalAction = useGoalDecide(manager.id, goalId)
@@ -402,6 +407,19 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     return () => window.removeEventListener('keydown', escape)
   }, [showingDone, closeDone])
   useEffect(() => { setList(null) }, [manager.id, goalId])
+  // A chip's item finished or reopened since its link was drawn: show it where it is now.
+  const focusedItem = focusItemId ? goal?.checklist?.mine?.find((item) => item.id === focusItemId) : undefined
+  useEffect(() => {
+    if (!focusedItem || focusedItem.done === showingDone) return
+    const item = `item=${encodeURIComponent(focusedItem.id)}`
+    const state = focusedItem.done ? { ...locationState, phoneGoalList: null, doneFromChat: goalHref }
+      : phone ? { ...locationState, phoneGoalList: { kind: 'rail' }, phoneChecklistFrom: true } : locationState
+    void navigate(`${goalHref}?${focusedItem.done ? `checklist=done&${item}` : item}`, { replace: true, state })
+  }, [focusedItem, showingDone, goalHref, locationState, navigate, phone])
+  // On a desktop the checklist sits in the side panel: open it for an open item.
+  useEffect(() => {
+    if (focusItem && !showingDone && !phone) setPanelChoice(true)
+  }, [focusItem, showingDone, phone])
   // Links to a question or to a message that raised a checklist item bring the chat back into view.
   useEffect(() => {
     if (chatAnchor || taskRun) setList(null)
@@ -841,6 +859,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           onShowDone={toggleDone}
           doneOpen={showingDone}
           focusNonce={checklistFocus}
+          {...(focusItem && !showingDone ? { focusItem } : {})}
           markingDone={markDone.isPending}
           {...(phone && !done ? { onMarkDone: doMarkDone } : {})}
         />
@@ -887,6 +906,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       <ChatOriginContext.Provider value={origin}>
       <ManagerProjectsContext.Provider value={connected}>
       <PrTitlesContext.Provider value={prTitles}>
+      <TodoBacklinksContext.Provider value={todoBacklinks}>
       <GoalScopeContext.Provider value={scope}>
       <GoalTaskListOriginContext.Provider value={taskListLinkState}>
       <GoalPrStatusesContext.Provider value={taskView.prStatuses}>
@@ -900,7 +920,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   <AllTasksView tasks={tasks} initialFilter={retainedList.filter} mergeLinks={mergeLinks} onClose={closeList} />
                 ) : (
                   <GoalTaskListOriginContext.Provider value={doneTaskLinkState}>
-                    <GoalChecklistSection {...checklistProps} mode="done" onClose={closeDone} {...(phone ? { onShowDone: closeDone } : {})} />
+                    <GoalChecklistSection {...checklistProps} mode="done" onClose={closeDone} {...(phone ? { onShowDone: closeDone } : {})} {...(focusItem ? { focusItem } : {})} />
                   </GoalTaskListOriginContext.Provider>
                 )}
               </div>
@@ -1014,6 +1034,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       </GoalPrStatusesContext.Provider>
       </GoalTaskListOriginContext.Provider>
       </GoalScopeContext.Provider>
+      </TodoBacklinksContext.Provider>
       </PrTitlesContext.Provider>
       </ManagerProjectsContext.Provider>
       </ChatOriginContext.Provider>

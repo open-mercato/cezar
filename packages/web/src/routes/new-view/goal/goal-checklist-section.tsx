@@ -208,7 +208,7 @@ function DoneChecklistToggle({ count, open, onClick }: { count: number; open: bo
   )
 }
 
-function DoneChecklistList({ checklist, scope }: { checklist: ReturnType<typeof useGoalChecklist>; scope: GoalScope }) {
+function DoneChecklistList({ checklist, scope, focused }: { checklist: ReturnType<typeof useGoalChecklist>; scope: GoalScope; focused?: string | undefined }) {
   const sorted = checklist.doneItems.map((item) => {
     const time = Date.parse(item.doneAt ?? '')
     return { item, time: Number.isFinite(time) ? time : -Infinity }
@@ -225,7 +225,7 @@ function DoneChecklistList({ checklist, scope }: { checklist: ReturnType<typeof 
     return {
       key: item.id,
       slot: `whats-left-item-${item.id}`,
-      className: 'group/checklist-row',
+      className: cn('group/checklist-row', item.id === focused && 'rounded-lg ring-2 ring-primary/50'),
       title: item.title,
       state: item.closedPrHistory ? 'queued' : 'done',
       ...(item.closedPrHistory ? { statusLabel: 'Closed without merging' } : {}),
@@ -253,7 +253,7 @@ function DoneChecklistList({ checklist, scope }: { checklist: ReturnType<typeof 
 }
 
 /** The sidebar lists open checklist items. Done uses the goal's shared task list. */
-export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, mode = 'sidebar', onShowDone, doneOpen = false, onClose, focusNonce = 0, renderItemDetail, markingDone = false, onMarkDone }: {
+export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, mode = 'sidebar', onShowDone, doneOpen = false, onClose, focusNonce = 0, focusItem, renderItemDetail, markingDone = false, onMarkDone }: {
   manager: ManagerSummary
   goal: GoalSummary
   view: GoalTasksView
@@ -265,6 +265,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   onClose?: () => void
   /** Bumped by the header's "N left": scroll to the checklist and focus it. */
   focusNonce?: number
+  /** A chat message's TODO chip: select and scroll to this item, once per navigation `key`. */
+  focusItem?: { id: string; key: string } | undefined
   /** An expanded item's detail; defaults to its status line. */
   renderItemDetail?: (item: WhatsLeftItem) => ReactNode
   markingDone?: boolean
@@ -283,6 +285,15 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
     ? () => setReordering((value) => !value)
     : undefined
   const heading = useRef<HTMLHeadingElement>(null)
+  const root = useRef<HTMLElement | null>(null)
+  const setRoot = (node: HTMLElement | null) => { root.current = node }
+  const focusedFor = useRef<string | null>(null)
+  const [doneFocus, setDoneFocus] = useState<string>()
+  useEffect(() => {
+    if (!doneFocus) return
+    const timer = window.setTimeout(() => setDoneFocus(undefined), 2200)
+    return () => window.clearTimeout(timer)
+  }, [doneFocus])
   const checklistKey = `${manager.id}/${goal.id}/${mode}`
   const storedItems = goal.checklist?.mine
   const routineItems = goal.routineItems
@@ -318,6 +329,28 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
     heading.current.scrollIntoView({ block: 'start' })
     heading.current.focus({ preventScroll: true })
   }, [focusNonce])
+
+  const focusId = focusItem?.id
+  const focusOpen = mode === 'sidebar' && openItems.some((item) => item.id === focusId)
+  const focusDone = mode === 'done' && doneItems.some((item) => item.id === focusId)
+  useEffect(() => {
+    if (!focusItem || !(focusOpen || focusDone)) return
+    const once = `${focusItem.key}:${focusItem.id}`
+    if (focusedFor.current === once) return
+    focusedFor.current = once
+    if (focusDone) setDoneFocus(focusItem.id)
+    if (focusOpen) {
+      setExpanded((prev) => new Set([...prev, focusItem.id]))
+      setHighlighted({ key: checklistKey, ids: new Set([focusItem.id]) })
+    }
+    const frame = window.requestAnimationFrame(() => {
+      const slot = `whats-left-item-${focusItem.id}`
+      const target = [...root.current?.querySelectorAll<HTMLElement>('[data-slot^="whats-left-item-"]') ?? []].find((node) => node.dataset.slot === slot)
+      if (!target) return
+      target.scrollIntoView?.({ block: 'center' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [focusItem, focusOpen, focusDone, checklistKey])
 
   const toggleExpand = (id: string) =>
     setExpanded((prev) => {
@@ -371,7 +404,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   }
 
   if (mode === 'done') {
-    const list = <DoneChecklistList checklist={checklist} scope={scope} />
+    const list = <div ref={setRoot} className="contents"><DoneChecklistList checklist={checklist} scope={scope} focused={doneFocus} /></div>
     return onClose ? (
       <GoalListView
         slot="goal-done-checklist"
@@ -385,7 +418,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   }
 
   return (
-    <section id="goal-checklist" aria-labelledby="goal-checklist-heading" data-slot="goal-checklist" className="flex flex-col gap-0.5">
+    <section ref={setRoot} id="goal-checklist" aria-labelledby="goal-checklist-heading" data-slot="goal-checklist" className="flex flex-col gap-0.5">
       <div className="flex items-center justify-between gap-1">
         <h3
           ref={heading}
