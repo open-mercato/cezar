@@ -131,8 +131,10 @@ describe('GoalChecklistSection', () => {
       goal: baseGoal({ checklist: { mine: [mine('confirm', 'Confirm the release', false, { task: worker })] } }),
       tasks: [worker],
     })
-    const indicator = screen.getByRole('img', { name: 'Working' })
-    expect(indicator.getAttribute('data-slot')).toBe('goal-checklist-working-indicator')
+    expect(screen.getByRole('button', { name: 'Confirm the release', description: 'Working' })).toBeTruthy()
+    expect(screen.queryByRole('img', { name: 'Working' })).toBeNull()
+    const glyph = document.querySelector('[data-slot="goal-checklist-working-indicator"] svg')
+    expect(glyph?.getAttribute('class')).toContain('motion-safe:')
     expect(screen.queryByRole('button', { name: /^Reorder/ })).toBeNull()
   })
 
@@ -288,7 +290,7 @@ describe('GoalChecklistSection', () => {
     expect(message.textContent).toBe('Raised in the chat')
 
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
-    fireEvent.click(within(row as HTMLElement).getByRole('img', { name: 'Working' }))
+    fireEvent.click(row.querySelector('[data-slot="goal-checklist-working-indicator"]')!)
     expect(expand.getAttribute('aria-expanded')).toBe('true')
     expect(mocks.updateItem).not.toHaveBeenCalled()
     fireEvent.click(removalAction('Drafts card blocks the view'))

@@ -1,6 +1,6 @@
-import { test } from '@e2e-dev/web'
-import { expect } from 'e2e'
-import type { GoalDetailResponse, GoalRoutineItem, GoalSummary, GoalTaskEntry, HealthResponse, ManagerMessage, ManagerSummary, ProjectsResponse, Routine } from '@open-mercato/cezar-contract'
+import { test, type Browser } from '@e2e-dev/web'
+import { expect, type App, type Screen } from 'e2e'
+import type { GoalDetailResponse, GoalRoutineItem, GoalSummary, GoalTaskEntry, HealthResponse, ManagerMemoryEntry, ManagerMessage, ManagerSummary, ProjectsResponse, Routine } from '@open-mercato/cezar-contract'
 
 const at = '2026-12-01T10:00:00.000Z'
 const projectId = 'sample'
@@ -15,6 +15,10 @@ const prUrl = 'https://github.com/example/sample/pull/42'
 const reviewTitle = 'Review PR 42: Agent sign-in'
 const manualTitle = 'Read the release notes'
 const fallbackTaskTitle = 'Update the confirmation copy'
+const plainTaskTitle = 'Check the setup guide'
+const sharedRule: ManagerMemoryEntry = { key: 'example-rule', kind: 'preference', text: 'Use plain labels', updatedAt: at, source: 'user' }
+const goalRule: ManagerMemoryEntry = { ...sharedRule, key: 'goal-rule', text: 'Group examples by topic' }
+const memory = (entry: ManagerMemoryEntry) => ({ entries: [entry], limits: { entries: 40, bytes: 6144 }, usedBytes: 120 })
 const routine = {
   id: 'job:check-docs', managerId, goalId, name: 'Check the documentation', enabled: true, pausedWithGoal: false,
   source: { kind: 'manager-job', managerId, jobId: 'check-docs' },
@@ -116,6 +120,10 @@ function fixture(phase: Phase): GoalDetailResponse {
         projectId, runId: 'confirmation-copy', title: fallbackTaskTitle, prNumber: 43,
         linkedAt: at, lastActivityAt: at, createdAt: at, workflow: 'quick-task',
         status: 'running' as const, taskState: 'in_progress' as const,
+      }, {
+        projectId, runId: 'setup-guide', title: plainTaskTitle,
+        linkedAt: at, lastActivityAt: at, createdAt: at, workflow: 'quick-task',
+        status: 'running' as const, taskState: 'in_progress' as const,
       }] : []),
     ],
     routines: [],
@@ -123,9 +131,12 @@ function fixture(phase: Phase): GoalDetailResponse {
   }
 }
 
-test('recurring goals show the checklist, the prior task, and the verified review result', async ({ app, browser, screen }) => {
-  let phase: Phase = 'empty'
+async function setupGoal({ app, browser, screen }: { app: App; browser: Browser; screen: Screen }, initialPhase: Phase) {
+  let phase = initialPhase
   let routineRuns = 0
+  let checklistOrder: string[] | undefined
+  let updatedSharedRule = sharedRule
+  const memoryWrites: string[] = []
   let recover!: () => void
   const recovered = new Promise<void>((resolve) => { recover = resolve })
   const origin = new URL(app.baseUrl!).origin
@@ -135,6 +146,16 @@ test('recurring goals show the checklist, the prior task, and the verified revie
     if (url.pathname === `/api/v1${managerApi}/jobs/check-docs/run` && route.request.method === 'POST') {
       routineRuns++
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, queued: false }) })
+    }
+    if (url.pathname === `/api/v1${goalApi}/checklist-order` && route.request.method === 'PATCH') {
+      checklistOrder = JSON.parse(route.request.postData!).order
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ goal: { ...fixture(phase).goal, checklistOrder } }) })
+    }
+    if (route.request.method === 'PUT' && url.pathname.includes('/memory/')) {
+      memoryWrites.push(url.pathname)
+      if (url.pathname !== `/api/v1${managerApi}/memory/${sharedRule.key}`) return route.abort()
+      updatedSharedRule = { ...sharedRule, text: JSON.parse(route.request.postData!).text }
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify(memory(updatedSharedRule)) })
     }
     if (route.request.method !== 'GET') return route.abort()
     if (!url.pathname.startsWith('/api/')) return route.continue()
@@ -153,10 +174,13 @@ test('recurring goals show the checklist, the prior task, and the verified revie
     const responses: Record<string, unknown> = {
       '/health': health,
       '/projects': projects,
+      '/workflows': { workflows: [] },
       '/workspace/managers': { managers: [manager] },
       [managerApi]: manager,
       [`${managerApi}/goals`]: { goals: [detail.goal] },
-      [goalApi]: detail,
+      [goalApi]: { ...detail, goal: { ...detail.goal, checklistOrder } },
+      [`${goalApi}/memory`]: memory(goalRule),
+      [`${managerApi}/memory`]: memory(updatedSharedRule),
       [`${goalApi}/messages`]: { messages: phase === 'draft' ? [question] : [], hasMore: false },
       [`${managerApi}/messages`]: { messages: [], hasMore: false },
       [`${managerApi}/routines`]: { routines: [routine] },
@@ -173,10 +197,22 @@ test('recurring goals show the checklist, the prior task, and the verified revie
     if (await tasks.getAttribute('aria-pressed') === 'false' || await tasks.getAttribute('aria-expanded') === 'false') await tasks.tap()
     await expect(screen.getByRole('heading', /TODO Checklist/)).toBeVisible()
   }
+  return {
+    openChecklist,
+    setPhase: (next: Phase) => { phase = next },
+    get checklistOrder() { return checklistOrder },
+    get routineRuns() { return routineRuns },
+    memoryWrites,
+    recover,
+  }
+}
+
+test('recurring goals show the checklist, the prior task, and the verified review result', async ({ app, browser, screen }) => {
+  const { openChecklist, setPhase, recover } = await setupGoal({ app, browser, screen }, 'empty')
   await openChecklist()
   await expect(screen.getByText('Nothing on the checklist yet.')).toBeVisible()
 
-  phase = 'draft'
+  setPhase('draft')
   await openChecklist()
   await expect(browser.locator('[data-slot="goal-checklist-count"]')).toHaveText('2 left')
   await expect(screen.getByRole('button', manualTitle, { exact: true })).toBeVisible()
@@ -192,8 +228,49 @@ test('recurring goals show the checklist, the prior task, and the verified revie
   await expect(browser).toHaveURL(`${goalPath}#decision-publish-drafts`)
   await expect(screen.getByText('Publish the review drafts?', { exact: true })).toBeVisible()
 
-  phase = 'posting'
+  setPhase('unconfirmed')
   await openChecklist()
+  await expect(row.getByRole('image', 'Open')).toBeVisible()
+  await expect(phaseText).toHaveText('Outcome unconfirmed')
+  await expect(screen.getByRole('button', /Done \(\d+\)/)).toHaveCount(0)
+
+  setPhase('posted')
+  await openChecklist()
+  await screen.getByRole('button', /Done \(1\)/).tap()
+  await expect(row.getByRole('image', 'Done')).toBeVisible()
+  await expect(row.getByRole('checkbox')).toHaveCount(0)
+  await expect(row.getByRole('link', 'View result')).toHaveAttribute('href', `${prUrl}#pullrequestreview-17`)
+  await app.screenshot('routine-checklist-posted')
+
+  setPhase('forge-unavailable')
+  await openChecklist()
+  const romeRow = browser.locator(`[data-slot="whats-left-item-${romeItems[0]!.id}"]`)
+  await expect(romeRow.getByText('Outcome unconfirmed')).toBeVisible()
+  await expect(screen.getByText('Outcome unconfirmed')).toHaveCount(3)
+  await expect(screen.getByRole('button', /Done \(\d+\)/)).toHaveCount(0)
+  await app.screenshot('routine-forge-unavailable')
+
+  // Deliver the existing workspace invalidation while the same checklist remains visible.
+  setPhase('forge-recovered')
+  recover()
+  await expect(screen.getByText('CI failing', { exact: true })).toBeVisible()
+  await expect(screen.getByText('Outcome unconfirmed')).toHaveCount(0)
+  await screen.getByRole('button', /Done \(2\)/).tap()
+  await expect(romeRow.getByRole('image', 'Done')).toBeVisible()
+  await expect(romeRow.getByText('Handle agent sign-in', { exact: true })).toBeVisible()
+  await expect(romeRow.getByText(/^Merged · /)).toBeVisible()
+  await expect(romeRow.getByRole('link', /Open the pull request/)).toBeVisible()
+  const closedRow = browser.locator(`[data-slot="whats-left-item-${romeItems[1]!.id}"]`)
+  await expect(closedRow.getByText('Clarify the launch guide', { exact: true })).toBeVisible()
+  await expect(closedRow.getByText(/^Closed, not merged · /)).toBeVisible()
+  await expect(screen.getByText(/Folded into/)).toHaveCount(0)
+  await app.screenshot('routine-forge-recovered')
+})
+
+test('goal rail preserves title gestures, reorder controls, and native link context menus', async ({ app, browser, screen }) => {
+  const fixture = await setupGoal({ app, browser, screen }, 'posting')
+  await fixture.openChecklist()
+  const phaseText = browser.locator(`[data-slot="whats-left-item-${draft.id}"] [data-slot="goal-routine-item-state"]`)
   const phone = await browser.evaluate(() => innerWidth < 768)
   const activitySlot = phone ? 'goal-checklist-working-indicator' : 'goal-checklist-order-handle'
   await expect(browser.locator(`[data-slot="whats-left-item-${draft.id}"] [data-slot="${activitySlot}"]`)).toBeVisible()
@@ -203,8 +280,61 @@ test('recurring goals show the checklist, the prior task, and the verified revie
   }, `[data-slot="whats-left-item-${draft.id}"] [data-slot="${activitySlot}"] svg`)).toBe('pulse')
   await expect(phaseText).toHaveText('Working')
 
+  const manual = screen.getByRole('button', manualTitle, { exact: true })
+  const handle = browser.locator('[data-slot="whats-left-item-manual-1"] [data-slot="goal-checklist-order-handle"]')
+  if (phone) {
+    // This viewport deliberately still has a mouse, like a narrow desktop window.
+    await manual.press('ArrowDown')
+    await manual.press('Shift+Enter')
+    await manual.secondaryTap()
+    await expect(handle).toHaveCount(0)
+    if (await manual.getAttribute('aria-expanded') === 'true') await manual.press('Enter')
+
+    const selector = '[data-slot="whats-left-item-manual-1"] [data-slot="checklist-item-expand"]'
+    await browser.evaluate((selector) => document.querySelector(selector)!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'touch' })), selector)
+    await expect(handle).toBeVisible()
+    await browser.evaluate((selector) => {
+      const title = document.querySelector(selector)!
+      title.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' }))
+      title.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+    }, selector)
+    await expect(manual).toHaveAttribute('aria-expanded', 'false')
+    const actions = screen.getByRole('button', `Actions for ${manualTitle}`)
+    await actions.press('Enter')
+    await screen.getByRole('menuitem', 'Finish reordering').tap()
+    await expect(handle).toHaveCount(0)
+    await expect(actions).toBeFocused()
+    await actions.press('Enter')
+    await screen.getByRole('menuitem', 'Reorder checklist').tap()
+    await expect(handle).toBeVisible()
+  } else {
+    const firstItem = browser.locator('[data-slot="whats-left-item-manual-1"]')
+    await firstItem.hover()
+    const { initialOrder, x, fromY, toY } = await browser.evaluate((routineId) => {
+      const checklist = document.querySelector('[data-slot="whats-left-open"]')!
+      const prefix = 'whats-left-item-'
+      const initialOrder = Array.from(checklist.querySelectorAll(`[data-slot^="${prefix}"]`), (item) => item.getAttribute('data-slot')!.slice(prefix.length))
+      const start = checklist.querySelector('[data-slot="whats-left-item-manual-1"] [data-slot="goal-checklist-order-handle"]')!.getBoundingClientRect()
+      const end = checklist.querySelector(`[data-slot="${prefix}${routineId}"]`)!.getBoundingClientRect()
+      return { initialOrder, x: start.x + start.width / 2, fromY: start.y + start.height / 2, toY: end.y + end.height / 2 }
+    }, draft.id)
+    await browser.mouse.move(x, fromY)
+    await browser.mouse.down()
+    await browser.mouse.move(x, fromY + 8)
+    await browser.mouse.move(x, toY)
+    await expect(browser.locator('[id^="DndLiveRegion"]')).toContainText(`was moved over droppable area ${draft.id}`)
+    await browser.mouse.up()
+    const reordered = [...initialOrder]
+    reordered.splice(reordered.indexOf('manual-1'), 1)
+    reordered.splice(initialOrder.indexOf(draft.id), 0, 'manual-1')
+    await expect.poll(() => fixture.checklistOrder).toEqual(reordered)
+    await handle.press('ArrowUp')
+    await expect.poll(() => fixture.checklistOrder).toEqual(initialOrder)
+  }
+
   const fallbackPr = `https://github.com/example/${projectId}/pull/43`
   const railPr = browser.locator('[data-slot="pr-group-43"]')
+  const activeMenu = browser.locator('[data-slot="row-menu"][data-state="open"]')
   await expect(railPr.getByRole('link', new RegExp(`Open the pull request for ${fallbackTaskTitle}`))).toHaveAttribute('href', fallbackPr)
   expect(await browser.evaluate(({ taskTitle, routineTitle }) => {
     window.open = (url) => {
@@ -219,7 +349,23 @@ test('recurring goals show the checklist, the prior task, and the verified revie
     ]
     return subjectLinks.map((link) => link?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })) ?? false)
   }, { taskTitle: fallbackTaskTitle, routineTitle: routine.name })).toEqual([true, true, true])
-  await expect(browser.locator('[data-slot="row-menu"]')).toHaveCount(0)
+  await expect(activeMenu).toHaveCount(0)
+  if (!phone) {
+    const ordinaryBodies = [
+      railPr.getByText(/^In progress ·/),
+      browser.locator('[data-slot="goal-panel-other"]').getByText(/^In progress ·/),
+      browser.locator('[data-slot="goal-panel-routine"]').getByText(/^Every 4 hours/),
+    ]
+    for (const [index, title] of [fallbackTaskTitle, plainTaskTitle, routine.name].entries()) {
+      await ordinaryBodies[index]!.secondaryTap()
+      await expect(activeMenu).toContainText(title)
+      await browser.keyboard.press('Escape')
+      await expect(activeMenu).toHaveCount(0)
+    }
+    await screen.getByRole('button', `More for “${fallbackTaskTitle}”`).press('Shift+F10')
+    await expect(activeMenu.getByRole('menuitem', 'Open task')).toBeVisible()
+    await browser.keyboard.press('Escape')
+  }
 
   const openRowMenu = async (title: string) => {
     const trigger = screen.getByRole('button', `More for “${title}”`)
@@ -230,47 +376,50 @@ test('recurring goals show the checklist, the prior task, and the verified revie
     }
   }
   await openRowMenu(fallbackTaskTitle)
-  await screen.getByRole('menuitem', 'Open pull request #43').tap()
+  await activeMenu.getByRole('menuitem', 'Open pull request #43').tap()
   await expect.poll(() => browser.evaluate(() => document.documentElement.dataset.openedLink ?? null)).toBe(fallbackPr)
   await openRowMenu(routine.name)
-  await screen.getByRole('menuitem', 'Run now').tap()
-  await expect.poll(() => routineRuns).toBe(1)
+  await activeMenu.getByRole('menuitem', 'Run now').tap()
+  await expect.poll(() => fixture.routineRuns).toBe(1)
 
-  phase = 'unconfirmed'
-  await openChecklist()
-  await expect(row.getByRole('image', 'Open')).toBeVisible()
-  await expect(phaseText).toHaveText('Outcome unconfirmed')
-  await expect(screen.getByRole('button', /Done \(\d+\)/)).toHaveCount(0)
+  await browser.locator('[data-slot="goal-panel-routine"]').getByText(/^Every 4 hours/).tap()
+  await expect(browser).toHaveURL(`/ws/${managerId}/routines?routine=${encodeURIComponent(routine.id)}`)
+})
 
-  phase = 'posted'
-  await openChecklist()
-  await screen.getByRole('button', /Done \(1\)/).tap()
-  await expect(row.getByRole('image', 'Done')).toBeVisible()
-  await expect(row.getByRole('checkbox')).toHaveCount(0)
-  await expect(row.getByRole('link', 'View result')).toHaveAttribute('href', `${prUrl}#pullrequestreview-17`)
-  await app.screenshot('routine-checklist-posted')
+test('goal memory links to the shared editor and retains legacy and section links', async ({ app, browser, screen }) => {
+  const { memoryWrites } = await setupGoal({ app, browser, screen }, 'empty')
+  const settings = `${goalPath}/settings`
+  const workspaceSettings = `/ws/${managerId}/settings`
+  const sharedEditor = `${workspaceSettings}?memory=edit#memory`
+  await app.open(`${settings}#memory-section`)
+  await expect(browser.locator('section#memory')).toHaveAttribute('data-highlighted', 'true')
+  await screen.getByRole('link', 'Open goal memory').tap()
+  await expect(browser).toHaveURL(`${settings}?memory=edit`)
+  await expect(screen.getByRole('dialog', 'Goal memory')).toBeVisible()
 
-  phase = 'forge-unavailable'
-  await openChecklist()
-  const romeRow = browser.locator(`[data-slot="whats-left-item-${romeItems[0]!.id}"]`)
-  await expect(romeRow.getByText('Outcome unconfirmed')).toBeVisible()
-  await expect(screen.getByText('Outcome unconfirmed')).toHaveCount(3)
-  await expect(screen.getByRole('button', /Done \(\d+\)/)).toHaveCount(0)
-  await app.screenshot('routine-forge-unavailable')
+  await app.open(`${settings}#memory`)
+  const goalMemory = screen.getByRole('dialog', 'Goal memory')
+  await expect(goalMemory.getByText(sharedRule.text)).toBeVisible()
+  await expect(goalMemory.getByRole('button', `Edit ${sharedRule.key}`)).toHaveCount(0)
+  await expect(goalMemory.getByRole('button', `Edit ${goalRule.key}`)).toBeVisible()
+  await goalMemory.getByRole('link', 'Manage shared memory').tap()
+  await expect(browser).toHaveURL(sharedEditor)
+  const sharedMemory = screen.getByRole('dialog', 'Memory', { exact: true })
+  await expect(sharedMemory.getByRole('combobox', 'Memory scope')).toHaveValue('')
+  await sharedMemory.getByRole('button', `Edit ${sharedRule.key}`).tap()
+  await sharedMemory.getByRole('textbox', 'What to remember').fill('Use clear labels')
+  await sharedMemory.getByRole('button', 'Save').tap()
+  await expect(sharedMemory.getByText('Use clear labels')).toBeVisible()
+  expect(memoryWrites).toEqual([`/api/v1${managerApi}/memory/${sharedRule.key}`])
+  await sharedMemory.getByRole('button', 'Close').tap()
+  await expect(browser).toHaveURL(`${settings}#memory`)
+  await expect(goalMemory.getByText('Use clear labels')).toBeVisible()
 
-  // Deliver the existing workspace invalidation while the same checklist remains visible.
-  phase = 'forge-recovered'
-  recover()
-  await expect(screen.getByText('CI failing', { exact: true })).toBeVisible()
-  await expect(screen.getByText('Outcome unconfirmed')).toHaveCount(0)
-  await screen.getByRole('button', /Done \(2\)/).tap()
-  await expect(romeRow.getByRole('image', 'Done')).toBeVisible()
-  await expect(romeRow.getByText('Handle agent sign-in', { exact: true })).toBeVisible()
-  await expect(romeRow.getByText(/^Merged · /)).toBeVisible()
-  await expect(romeRow.getByRole('link', /Open the pull request/)).toBeVisible()
-  const closedRow = browser.locator(`[data-slot="whats-left-item-${romeItems[1]!.id}"]`)
-  await expect(closedRow.getByText('Clarify the launch guide', { exact: true })).toBeVisible()
-  await expect(closedRow.getByText(/^Closed, not merged · /)).toBeVisible()
-  await expect(screen.getByText(/Folded into/)).toHaveCount(0)
-  await app.screenshot('routine-forge-recovered')
+  await goalMemory.getByRole('link', 'Manage shared memory').tap()
+  await browser.back()
+  await expect(goalMemory).toBeVisible()
+  await app.open(sharedEditor)
+  await sharedMemory.getByRole('button', 'Close').tap()
+  await expect(browser).toHaveURL(`${workspaceSettings}#memory`)
+  await expect(screen.getByRole('link', 'Open shared memory')).toBeFocused()
 })

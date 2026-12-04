@@ -34,6 +34,8 @@ export interface LongPressOptions {
   moveTolerance?: number
   /** Only a touch or pen hold counts: a mouse has right-click (a row menu, not a toggle). */
   touchOnly?: boolean
+  /** Only the hold timer triggers the action. Keyboard and mouse shortcuts stay with the caller. */
+  holdOnly?: boolean
   /** A short tick when the hold fires (`pressHaptic`). */
   haptic?: boolean
   /** Let browsers open their link context menu for a right-click or the Menu key. */
@@ -75,6 +77,7 @@ export function useLongPress({
   delayMs = LONG_PRESS_DELAY_MS,
   moveTolerance = LONG_PRESS_MOVE_TOLERANCE_PX,
   touchOnly = false,
+  holdOnly = false,
   haptic = false,
   nativeLinkMenu = false,
 }: LongPressOptions): LongPressHandlers {
@@ -107,7 +110,7 @@ export function useLongPress({
       cancel()
       // Only the primary button holds; a right-button press reaches us as `contextmenu`.
       if (event.button !== 0) return
-      if (touchOnly && event.pointerType === 'mouse') return
+      if (touchOnly && event.pointerType !== 'touch' && event.pointerType !== 'pen') return
       origin.current = { x: event.clientX ?? 0, y: event.clientY ?? 0 }
       timer.current = setTimeout(() => {
         timer.current = null
@@ -142,6 +145,12 @@ export function useLongPress({
       // A touch press still holding may leave a click behind; a right-click or the Menu key never does.
       const holding = timer.current !== null
       const pointerType = (event.nativeEvent as Partial<globalThis.PointerEvent>).pointerType
+      if (holdOnly) {
+        // A phone can send contextmenu during or after the timer. Leave the press intact and
+        // let the timer decide whether the finger held still long enough.
+        if (holding || pointerType === 'touch' || pointerType === 'pen') event.preventDefault()
+        return
+      }
       if (nativeLinkMenu && !holding && pointerType !== 'touch' && pointerType !== 'pen'
         && event.target instanceof Element && event.target.closest('a[href]')) return
       event.preventDefault()
@@ -152,7 +161,7 @@ export function useLongPress({
       if (holding) fired.current = true
       latest.current.onLongPress()
     },
-    [cancel, nativeLinkMenu],
+    [cancel, holdOnly, nativeLinkMenu],
   )
 
   // Keyboard and assistive activation have detail 0, even when a previous hold ended elsewhere.
@@ -178,12 +187,12 @@ export function useLongPress({
   }, [])
 
   const onKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
-    if (!isInside(event)) return
+    if (holdOnly || !isInside(event)) return
     if (event.key === 'ArrowDown' || (event.key === 'Enter' && event.shiftKey)) {
       event.preventDefault()
       latest.current.onLongPress()
     }
-  }, [])
+  }, [holdOnly])
 
   return {
     onPointerDown,

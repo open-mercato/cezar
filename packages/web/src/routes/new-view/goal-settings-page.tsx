@@ -50,7 +50,7 @@ import type {
 
 import { anchorTarget, useAnchorSeek } from './anchor-seek'
 import { useNewViewPhone } from './new-view-shell'
-import { goalPath, workspacePath, workspaceSettingsPath } from './paths'
+import { goalMemoryPath, goalPath, workspacePath, workspaceSettingsPath } from './paths'
 import { resolveWorkspaceProjects } from './use-workspace-workflows'
 import {
   AUTONOMY_OPTIONS,
@@ -97,7 +97,8 @@ function PopoverSection({
 /**
  * Goal settings (prototype `goalMenu`): a popover anchored to the goal header's ⚙ button on
  * desktop, and a bottom sheet on phone. Supports deep-link anchors (`#status`, `#merges`,
- * `#memory`, `#projects`, `#rules`, `#notify`).
+ * `#memory-section`, `#projects`, `#rules`, `#notify`). Use `?memory=edit` to open the memory
+ * editor directly. The goal route also accepts the legacy `#memory` editor link.
  */
 export function GoalSettingsPopover({
   workspace,
@@ -195,7 +196,7 @@ function GoalSettingsBody({
   const [purpose, setPurpose] = useState('')
   const [deleteOpen, setDeleteOpen] = useState(false)
   // A boolean, not the goal: each refetch after a change must not seek and flash again.
-  const highlightedSection = useAnchorSeek(open ? anchorTarget(hash) : null, goal !== undefined)
+  const highlightedSection = useAnchorSeek(open ? anchorTarget(hash, { 'memory-section': 'memory' }) : null, goal !== undefined)
   const [resumeRoutines, setResumeRoutines] = useState(false)
 
   useEffect(() => {
@@ -467,9 +468,9 @@ function GoalSettingsBody({
         />
       </PopoverSection>
 
-      <PopoverSection title="Memory" description="Rules for this goal and its workspace.">
+      <PopoverSection id="memory" highlighted={highlightedSection === 'memory'} title="Memory" description="Rules for this goal and its workspace.">
         <Button asChild variant="outline" size="sm" className="self-start">
-          <Link to={`${goalPath(workspace.id, goalId)}/settings#memory`} replace state={state}>Open goal memory</Link>
+          <Link to={goalMemoryPath(workspace.id, goalId)} replace state={state}>Open goal memory</Link>
         </Button>
       </PopoverSection>
 

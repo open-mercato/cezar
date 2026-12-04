@@ -30,7 +30,7 @@ import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply
 import { reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
-import { backLabel, goalPath, goalTaskPath, workspacePath, workspaceSettingsPath, type TaskFrom } from '../paths'
+import { backLabel, goalMemoryPath, goalPath, goalTaskPath, workspaceMemoryPath, workspacePath, type TaskFrom } from '../paths'
 import { questionStackWorkspace } from '../phone-navigation'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { GoalTaskView } from './goal-task-view'
@@ -78,7 +78,7 @@ const safeDecode = (value: string) => {
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** F5's goal settings page (`/ws/:id/goals/:goal/settings`, PR 2608): the one place goal settings live. */
-export const goalSettingsHref = (workspaceId: string, goalId: string, section?: 'memory' | 'merges' | 'status') =>
+export const goalSettingsHref = (workspaceId: string, goalId: string, section?: 'merges' | 'status') =>
   `${goalPath(workspaceId, goalId)}/settings${section ? `#${section}` : ''}`
 
 const NONE_WITHDRAWN: ReadonlySet<string> = new Set()
@@ -299,7 +299,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const { projectId: taskProject, id: taskRun, view: taskViewParam } = useParams()
   // Opened from another new-view page (Tasks, Now, Routines…): Back returns there, not to the chat.
   const location = useLocation()
-  const memoryOpen = settingsOpen && location.hash === '#memory'
+  // The old settings#memory link opened the editor. New editor links use the query string.
+  const memoryOpen = settingsOpen && (new URLSearchParams(location.search).get('memory') === 'edit' || location.hash === '#memory')
   const moreButton = useRef<HTMLButtonElement>(null)
   const checklistButton = useRef<HTMLButtonElement>(null)
   const checklistSheet = useRef<HTMLDivElement>(null)
@@ -662,11 +663,12 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     return result
   }
   const openGoalSettings = (section?: 'memory') => {
+    const to = section === 'memory' ? goalMemoryPath(manager.id, goalId) : goalSettingsHref(manager.id, goalId)
     if (!phone) {
-      void navigate(goalSettingsHref(manager.id, goalId, section))
+      void navigate(to)
       return
     }
-    void navigate(goalSettingsHref(manager.id, goalId, section), { state: {
+    void navigate(to, { state: {
       ...locationState, phoneGoalList: null, phoneChecklistFrom: false, settingsFromChecklist: true,
     } })
   }
@@ -749,7 +751,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
 
   const goalSettings = (
     <>
-      {/* F5's popover (sheet on a phone) over this page; `/goals/:goal/settings#section` opens it (preview integration). */}
+      {/* Goal settings anchors open the popover or sheet. The memory editor has its own URL. */}
       <GoalSettingsPopover
         workspace={manager}
         goalId={goalId}
@@ -768,7 +770,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         <GoalMemoryDialog
           manager={manager}
           goal={goal}
-          sharedMemoryHref={`${workspaceSettingsPath(manager.id)}#memory`}
+          sharedMemoryHref={workspaceMemoryPath(manager.id)}
           onClose={closeGoalSettings}
           onCloseAutoFocus={(event) => {
             event.preventDefault()

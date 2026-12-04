@@ -8,7 +8,7 @@ import {
   Trash2Icon,
   XIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
 import { useWorkspaceRoutines } from '@/api/goals'
@@ -46,7 +46,7 @@ import {
 
 import { anchorTarget, useAnchorSeek } from './anchor-seek'
 import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
-import { NEW_VIEW_HOME, newWorkflowPath, workflowPath, workspacePath } from './paths'
+import { NEW_VIEW_HOME, newWorkflowPath, workflowPath, workspaceMemoryPath, workspacePath, workspaceSettingsPath } from './paths'
 import {
   resolveWorkspaceProjects,
   useWorkspaceWorkflows,
@@ -181,7 +181,7 @@ const SECTION_ANCHOR_ALIASES: Record<string, string> = {
 
 export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary }) {
   const navigate = useNavigate()
-  const { hash } = useLocation()
+  const { hash, search, state } = useLocation()
   const update = useUpdateManager(workspace.id)
   const remove = useDeleteManager(workspace.id)
   const projectsQuery = useProjects()
@@ -197,7 +197,8 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
   const [name, setName] = useState(workspace.name)
   const [instructions, setInstructions] = useState(workspace.instructions)
   const [agentDialogOpen, setAgentDialogOpen] = useState(false)
-  const [memoryDialogOpen, setMemoryDialogOpen] = useState(false)
+  const memoryDialogOpen = new URLSearchParams(search).get('memory') === 'edit'
+  const memoryTrigger = useRef<HTMLAnchorElement>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
   // The workspace page's chips and the workflow sheet's fallback (#workflows) land on a section.
   const highlightedSection = useAnchorSeek(anchorTarget(hash, SECTION_ANCHOR_ALIASES))
@@ -608,9 +609,11 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
           description="Facts every goal here keeps in mind. Each goal can also keep facts of its own."
         >
           <div>
-            <Button type="button" variant="outline" size="sm" onClick={() => setMemoryDialogOpen(true)}>
-              <BrainIcon className="size-3.5" aria-hidden="true" />
-              Open shared memory
+            <Button asChild variant="outline" size="sm">
+              <Link ref={memoryTrigger} to={workspaceMemoryPath(workspace.id)} state={{ closeMemoryToPrevious: true }}>
+                <BrainIcon className="size-3.5" aria-hidden="true" />
+                Open shared memory
+              </Link>
             </Button>
           </div>
         </SettingsBlock>
@@ -664,7 +667,15 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
         <MemoryDialog
           manager={workspace}
           open
-          onOpenChange={setMemoryDialogOpen}
+          onOpenChange={(open) => {
+            if (open) return
+            if ((state as { closeMemoryToPrevious?: boolean } | null)?.closeMemoryToPrevious) void navigate(-1)
+            else void navigate(`${workspaceSettingsPath(workspace.id)}#memory`, { replace: true })
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            memoryTrigger.current?.focus({ preventScroll: true })
+          }}
         />
       ) : null}
 

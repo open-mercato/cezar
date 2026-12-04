@@ -275,7 +275,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const phone = useNewViewPhone()
   const coarsePointer = useMediaQuery('(pointer: coarse)')
-  const touch = phone || coarsePointer
+  // Use the compact controls in a narrow layout. The title still checks the pointer type for a hold.
+  const compactReorder = phone || coarsePointer
   const [reordering, setReordering] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
   const checklistKey = `${manager.id}/${goal.id}/${mode}`
@@ -356,8 +357,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         )}
         orderControl={orderControl}
         running={running}
-        reordering={touch && reordering}
-        onToggleReordering={touch && openItems.length > 1 ? () => setReordering((value) => !value) : undefined}
+        reordering={compactReorder && reordering}
+        onToggleReordering={compactReorder && openItems.length > 1 ? () => setReordering((value) => !value) : undefined}
         detail={detail}
         onStartGap={item.gap && item.removal?.status !== 'pending' ? () => void checklist.startGapTask(item) : undefined}
         startingGap={checklist.startingGapId === item.gapId}
@@ -401,7 +402,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
           goalId={goal.id}
           items={openItems}
           savedOrder={goal.checklistOrder}
-          touch={touch}
+          touch={compactReorder}
           reordering={reordering}
           isRunning={isRunning}
           className="flex flex-col gap-1"

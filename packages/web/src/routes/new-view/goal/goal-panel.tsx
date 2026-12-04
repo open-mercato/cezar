@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils'
 import { TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 
 import { goalPath, goalTaskPath, newViewTaskPath } from '../paths'
-import { RowMenu, useRowMenu, type RowMenuItem } from '../row-menu'
+import { ROW_TITLE_LINK_CLASS, RowMenu, useRowMenu, type RowMenuItem } from '../row-menu'
 import { taskStateText } from '@/lib/task-state'
 import type { GoalTask, TaskState } from './goal-data'
 import { GoalPrStatusesContext, goalPrKey, isEndedGoalPr } from './goal-tasks'
@@ -217,8 +217,8 @@ function TaskRow({ task, selected = false, mergeLink, nested = false, slot }: { 
   const taskOrigin = useContext(GoalTaskListOriginContext)
   const to = selected && scope ? goalPath(scope.workspaceId, scope.goalId) : href(task)
   const state = selected ? undefined : taskOrigin
-  const menu = useRowMenu({ nativeLinkMenu: true })
   const navigate = useNavigate()
+  const menu = useRowMenu({ nativeLinkMenu: true, onOpenRow: () => void navigate(to, { state }) })
   const items = useRailTaskMenuItems(task, to, selected, nested ? undefined : mergeLink, (path) => void navigate(path, path === to ? { state } : undefined))
   return (
     <div
@@ -227,12 +227,11 @@ function TaskRow({ task, selected = false, mergeLink, nested = false, slot }: { 
       data-selected={selected || undefined}
       className={cn(
         menu.press.className,
-        'group relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted',
+        'group flex cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted',
         nested && 'py-1',
         selected && 'bg-muted shadow-[inset_2px_0_0_var(--color-foreground)]',
       )}
     >
-      {/* Above the row's link overlay, so hovering the dot shows its state name. */}
       <span className="relative z-10 mt-0.5 flex"><TaskStateDot state={task.taskState} /></span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <Link
@@ -240,7 +239,7 @@ function TaskRow({ task, selected = false, mergeLink, nested = false, slot }: { 
           state={state}
           aria-current={selected ? 'page' : undefined}
           className={cn(
-            'truncate outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50',
+            ROW_TITLE_LINK_CLASS,
             nested ? 'text-meta text-foreground' : 'text-ui',
             selected && 'font-semibold',
           )}
@@ -249,7 +248,6 @@ function TaskRow({ task, selected = false, mergeLink, nested = false, slot }: { 
           {task.title}
         </Link>
         <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-muted-foreground">
-          {/* Above the row's link overlay, so the chip opens the pull request, not the task. */}
           {/* A PR group's nested rows share its chip; an item's child has its own. */}
           {!nested || task.viaItem ? <span className="relative z-10 empty:hidden"><PrChip task={task} /></span> : null}
           {(!nested || task.viaItem) && task.prBase && !isEndedGoalPr(task.prStatus) ? <PrStackLink base={task.prBase} /> : null}
@@ -284,8 +282,8 @@ function PrGroupRow({
   const to = anySelected && scope ? goalPath(scope.workspaceId, scope.goalId) : href(group.main)
   const state = anySelected ? undefined : taskOrigin
   const hasMultiple = group.tasks.length > 1
-  const menu = useRowMenu({ nativeLinkMenu: true })
   const navigate = useNavigate()
+  const menu = useRowMenu({ nativeLinkMenu: true, onOpenRow: () => void navigate(to, { state }) })
   const items = useRailTaskMenuItems(group.main, to, anySelected, group.mergeLink, (path) => void navigate(path, path === to ? { state } : undefined))
 
   return (
@@ -294,7 +292,7 @@ function PrGroupRow({
         {...menu.press}
         data-slot="goal-panel-task"
         data-selected={anySelected || undefined}
-        className={cn(menu.press.className, 'group relative flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted', anySelected && 'bg-muted shadow-[inset_2px_0_0_var(--color-foreground)]')}
+        className={cn(menu.press.className, 'group flex cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-muted', anySelected && 'bg-muted shadow-[inset_2px_0_0_var(--color-foreground)]')}
       >
         <span className="relative z-10 mt-0.5 flex"><TaskStateDot state={group.state} /></span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -302,7 +300,7 @@ function PrGroupRow({
             to={to}
             state={state}
             aria-current={anySelected ? 'page' : undefined}
-            className={cn('truncate text-ui outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50', anySelected && 'font-semibold')}
+            className={cn(ROW_TITLE_LINK_CLASS, 'text-ui', anySelected && 'font-semibold')}
             title={anySelected ? `${group.title} · open, click again to go back to the goal chat` : group.title}
           >
             {group.title}

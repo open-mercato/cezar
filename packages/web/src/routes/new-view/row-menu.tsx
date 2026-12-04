@@ -1,5 +1,5 @@
 import { EllipsisIcon, SettingsIcon, TargetIcon } from 'lucide-react'
-import { Fragment, useMemo, useState, type ComponentType } from 'react'
+import { Fragment, useMemo, useRef, useState, type ComponentType, type MouseEvent } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -23,20 +23,36 @@ export interface RowMenuItem {
   separated?: boolean
 }
 
-type PressProps = Pick<LongPressHandlers, 'onPointerDown' | 'onPointerMove' | 'onPointerUp' | 'onPointerCancel' | 'onPointerLeave' | 'onContextMenu' | 'onClickCapture'> & { className: string }
+type PressProps = Pick<LongPressHandlers,
+  'onPointerDown' | 'onPointerMove' | 'onPointerUp' | 'onPointerCancel' | 'onPointerLeave' | 'onContextMenu' | 'onClickCapture'
+> & { className: string; onClick?: (event: MouseEvent<HTMLElement>) => void }
+
+export const ROW_TITLE_LINK_CLASS = 'block w-fit max-w-full truncate rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
 /**
  * A row's menu state plus the props that open it: spread `press` on the row's wrapper. A touch hold
  * (450 ms, cancelled by an 8 px move or a scroll) or a right-click opens it; a plain tap still
  * reaches the row's link, and the click a hold leaves behind never does.
  */
-export function useRowMenu({ nativeLinkMenu = false } = {}): { open: boolean; setOpen: (open: boolean) => void; press: PressProps } {
+export function useRowMenu({ nativeLinkMenu = false, onOpenRow }: { nativeLinkMenu?: boolean; onOpenRow?: () => void } = {}): { open: boolean; setOpen: (open: boolean) => void; press: PressProps } {
   const [open, setOpen] = useState(false)
   const handlers = useLongPress({ onLongPress: () => setOpen(true), touchOnly: true, haptic: true, nativeLinkMenu })
   const { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onContextMenu, onClickCapture } = handlers
   const press = useMemo(
-    () => ({ onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onContextMenu, onClickCapture, className: PRESSABLE_CLASS }),
-    [onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onContextMenu, onClickCapture],
+    () => ({
+      onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onContextMenu, onClickCapture,
+      className: PRESSABLE_CLASS,
+      ...(onOpenRow ? {
+        onClick: (event: MouseEvent<HTMLElement>) => {
+          // Links and controls handle their own activation. React also bubbles clicks from
+          // portaled menus, whose targets sit outside the row in the DOM.
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+          if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target) || event.target.closest('a, button')) return
+          onOpenRow()
+        },
+      } : {}),
+    }),
+    [onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onContextMenu, onClickCapture, onOpenRow],
   )
   return { open, setOpen, press }
 }
@@ -74,9 +90,11 @@ export function RowMenu({
   className?: string
 }) {
   const phone = useNewViewPhone()
+  const triggerRef = useRef<HTMLButtonElement>(null)
   if (items.length === 0) return null
   const trigger = (
     <Button
+      ref={triggerRef}
       type="button"
       variant="ghost"
       size="icon-sm"
@@ -85,7 +103,16 @@ export function RowMenu({
       data-slot={triggerSlot}
       // The ⋯ is its own tap: never the start of the row's hold.
       onPointerDown={(event) => event.stopPropagation()}
-      onContextMenu={(event) => event.stopPropagation()}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        onOpenChange(true)
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
+        event.preventDefault()
+        onOpenChange(true)
+      }}
       className={cn(
         'relative z-10 shrink-0',
         !phone && reveal !== null && cn('opacity-0 focus-visible:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100', reveal),
@@ -119,7 +146,10 @@ export function RowMenu({
     <>
       {trigger}
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="bottom" showCloseButton={false} data-slot={contentSlot} data-sheet="" className="gap-0 rounded-t-2xl px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <SheetContent side="bottom" showCloseButton={false} data-slot={contentSlot} data-sheet="" className="gap-0 rounded-t-2xl px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]" onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          triggerRef.current?.focus({ preventScroll: true })
+        }}>
           <SheetTitle className={cn('truncate px-3 pt-2 pb-1.5 text-meta font-semibold text-muted-foreground', !title && 'sr-only')}>{title ?? label}</SheetTitle>
           <SheetDescription className={description ? 'px-3 pb-2 text-label text-muted-foreground' : 'sr-only'}>{description ?? label}</SheetDescription>
           <div role="menu" aria-label={title ?? label} className="flex flex-col">

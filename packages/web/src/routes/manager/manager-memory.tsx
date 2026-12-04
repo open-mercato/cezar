@@ -242,7 +242,7 @@ export function GoalMemoryDialog({ manager, goal, sharedMemoryHref, onClose, onC
             <p className="mt-1 mb-3 text-sm text-muted-foreground">Every goal in this workspace can use these rules.</p>
             <MemoryRules data={shared.data} loading={shared.isPending} error={shared.error} />
             <Button asChild size="sm" variant="outline" className="mt-2">
-              <Link to={sharedMemoryHref}>Manage shared memory</Link>
+              <Link to={sharedMemoryHref} state={{ closeMemoryToPrevious: true }}>Manage shared memory</Link>
             </Button>
           </section>
         </div>
