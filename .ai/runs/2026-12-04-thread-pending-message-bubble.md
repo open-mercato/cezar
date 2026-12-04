@@ -59,5 +59,5 @@ never surfaces is dropped after 2 minutes so a lost event cannot leave a ghost.
 
 ### Phase 1: Pending store and rendering
 
-- [ ] 1.1 pending-messages store, reconcile and tests
-- [ ] 1.2 Wire composer sends and render pending bubbles
+- [x] 1.1 pending-messages store, reconcile and tests — 9c23bc79c
+- [x] 1.2 Wire composer sends and render pending bubbles — 7bb94c8c4
