@@ -29,6 +29,7 @@ export const goalPath = (workspaceId: string, goalId: string) => `${workspacePat
 export const goalDecisionPath = (workspaceId: string, goalId: string, messageId: string) =>
   `${goalPath(workspaceId, goalId)}#decision-${seg(messageId)}`
 export const goalSettingsPath = (workspaceId: string, goalId: string) => `${goalPath(workspaceId, goalId)}/settings`
+export const goalMemoryPath = (workspaceId: string, goalId: string) => `${goalSettingsPath(workspaceId, goalId)}?memory=edit`
 export const newGoalPath = (workspaceId: string) => `${workspacePath(workspaceId)}/goals/new`
 export interface NewGoalDraftState {
   goalDraft: { title: string; kind: 'once' | 'ongoing'; purpose: string }
@@ -40,6 +41,7 @@ export const workspaceDecisionPath = (workspaceId: string, messageId: string) =>
   `${workspaceChatPath(workspaceId)}#decision-${seg(messageId)}`
 export const doneGoalsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/done`
 export const workspaceSettingsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/settings`
+export const workspaceMemoryPath = (workspaceId: string) => `${workspaceSettingsPath(workspaceId)}?memory=edit#memory`
 
 /** A workflow page inside a workspace; `projectId` disambiguates when two projects define the same name. */
 export const workflowPath = (workspaceId: string, workflowName: string, projectId?: string) =>

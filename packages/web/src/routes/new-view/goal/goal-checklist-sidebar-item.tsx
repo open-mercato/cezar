@@ -76,7 +76,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   const awaitingDuringWork = working && status.state === 'waiting_on_you'
   const statusLabel = awaitingDuringWork ? 'Awaiting you · work is running' : working ? 'Working' : status.label
   const routineLabel = item.routine && routineChecklistStatusText(item.routine)
-  const press = useLongPress({ onLongPress: () => onToggleReordering?.(), onClick: onExpand, touchOnly: true, haptic: true })
+  const press = useLongPress({ onLongPress: () => onToggleReordering?.(), onClick: onExpand, touchOnly: true, holdOnly: true, haptic: true })
   const gripVisibility = working || reordering
     ? '[--checklist-grip-opacity:1] [--checklist-grip-events:auto]'
     : [
@@ -100,7 +100,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
           <span data-slot="checklist-item-status" className="relative z-10 flex size-(--checklist-status-size) shrink-0 items-center justify-center">
             {orderControl}
             {working && !orderControl ? (
-              <span role="img" aria-label="Working" title="Work is running" data-slot="goal-checklist-working-indicator" className="text-violet">
+              <span aria-hidden="true" title="Work is running" data-slot="goal-checklist-working-indicator" className="text-violet">
                 <ChecklistGripIcon />
               </span>
             ) : null}
