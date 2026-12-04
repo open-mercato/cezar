@@ -84,7 +84,7 @@ let goal: GoalSummary = {
       { id: 'routine-done', title: 'Scheduled audit', state: 'done', task: ref('scheduled-audit'), doneAt: at },
     ],
   } : {}),
-  ...(reorder ? { itemWork: { copy: { state: 'working' }, empty: { state: 'waiting' } } } : {}),
+  ...(reorder ? { itemWork: { copy: { state: single ? 'working' : 'waiting' }, empty: { state: 'waiting' } } } : {}),
 }
 
 const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })

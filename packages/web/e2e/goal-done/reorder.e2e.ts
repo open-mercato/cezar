@@ -4,6 +4,8 @@ import { expect } from 'e2e'
 const first = 'Read the onboarding guide'
 const second = 'Check the confirmation copy'
 const third = 'Try the empty cart'
+const workingSelector = '[data-slot="goal-checklist-working-indicator"]'
+const handleSelector = '[data-slot="goal-checklist-order-handle"]'
 
 test('the checklist grip shows live work and reorders with pointer and keyboard', async ({ app, screen, browser }) => {
   await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
@@ -25,12 +27,12 @@ test('the checklist grip shows live work and reorders with pointer and keyboard'
   const order = () => browser.evaluate(() => [...document.querySelectorAll('[data-slot="whats-left-open"] [data-slot="checklist-item-expand"]')].map((node) => node.textContent))
   const appearance = (id: string) => browser.evaluate((rowId) => {
     const row = document.querySelector(`[data-slot="whats-left-item-${rowId}"]`)!
-    const grip = row.querySelector('[data-slot="goal-checklist-order-handle"]')!
     const titleButton = row.querySelector('[data-slot="checklist-item-expand"]')!
-    const { opacity, color } = getComputedStyle(grip)
+    const grip = row.querySelector('[data-slot="goal-checklist-order-handle"], [data-slot="goal-checklist-working-indicator"]')
     return {
-      opacity, color,
-      animation: getComputedStyle(grip.querySelector('svg')!).animationName,
+      opacity: grip && getComputedStyle(grip).opacity,
+      color: grip && getComputedStyle(grip).color,
+      animation: grip && getComputedStyle(grip.querySelector('svg')!).animationName,
       description: document.getElementById(titleButton.getAttribute('aria-describedby')!)!.textContent,
       marks: row.querySelectorAll('[data-slot="task-state-dot"]').length,
     }
@@ -38,13 +40,15 @@ test('the checklist grip shows live work and reorders with pointer and keyboard'
 
   await expect(title).toBeVisible()
   expect(await order()).toEqual([first, second, third])
-  expect(await appearance('open')).toMatchObject({ opacity: '0', animation: 'none', description: 'Open' })
-  expect(await appearance('copy')).toMatchObject({ opacity: '1', animation: 'pulse', description: 'Working', marks: 0 })
-  expect((await appearance('copy')).color).not.toBe((await appearance('open')).color)
+  expect(await appearance('open')).toMatchObject({ opacity: phone ? null : '0', description: 'Open' })
+  expect(await appearance('copy')).toMatchObject({ opacity: '1', animation: 'pulse', description: 'Awaiting you · work is running', marks: 0 })
+  await expect(browser.locator('[data-slot="checklist-item-attention"]').getByText('Awaiting you', { exact: true })).toBeVisible()
   await expect(checklist.getByRole('image', 'Awaiting you')).toBeVisible()
   await expect(checklist.getByRole('checkbox')).toHaveCount(0)
 
   if (phone) {
+    await expect(browser.locator(handleSelector)).toHaveCount(0)
+    await expect(browser.locator(workingSelector)).toBeVisible()
     await actions.tap()
     await expect(actionMenu.getByRole('menuitem', 'Remove')).toBeVisible()
     await actionMenu.getByRole('menuitem', 'Reorder checklist').tap()
@@ -58,6 +62,8 @@ test('the checklist grip shows live work and reorders with pointer and keyboard'
   await expect.poll(async () => (await appearance('open')).opacity).toBe('1')
   expect((await appearance('copy')).opacity).toBe('1')
   expect((await appearance('open')).animation).toBe('none')
+  expect((await appearance('copy')).color).not.toBe((await appearance('open')).color)
+  await expect(checklist.getByRole('button', `Reorder ${second}, work is running`)).toHaveAttribute('title', /Work is running/)
   const geometry = await browser.evaluate(() => {
     const row = document.querySelector('[data-slot="whats-left-item-open"]')!
     const handle = row.querySelector('[data-slot="goal-checklist-order-handle"]')!
@@ -119,12 +125,12 @@ test('the checklist grip shows live work and reorders with pointer and keyboard'
   if (phone) {
     await actions.tap()
     await actionMenu.getByRole('menuitem', 'Finish reordering').tap()
-    await expect.poll(async () => (await appearance('open')).opacity).toBe('0')
+    await expect(browser.locator(handleSelector)).toHaveCount(0)
     expect((await appearance('copy')).opacity).toBe('1')
   }
 })
 
-test('a sole working item has a passive status and no reorder control', async ({ app, screen, browser }) => {
+test('a sole working item has a pulsing grip and no reorder control', async ({ app, screen, browser }) => {
   await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
   await app.open('/ws/fixture/goals/checkout?reorder&single')
   if (await browser.evaluate(() => innerWidth < 768)) await screen.getByRole('button', 'Checklist').tap()
@@ -132,8 +138,12 @@ test('a sole working item has a passive status and no reorder control', async ({
   const status = checklist.getByRole('image', 'Working')
   const title = checklist.getByRole('button', second)
   await expect(status).toBeVisible()
-  await expect(checklist.getByRole('button', `Reorder ${second}`)).toHaveCount(0)
-  expect(await browser.evaluate(() => getComputedStyle(document.querySelector('[data-slot="checklist-item-status"] [data-slot="task-state-dot"]')!).animationName)).toBe('none')
+  await expect(browser.locator(handleSelector)).toHaveCount(0)
+  expect(await browser.evaluate((selector) => {
+    const grip = document.querySelector(selector)!
+    const { animationName, animationDuration } = getComputedStyle(grip.querySelector('svg')!)
+    return { animationName, animationDuration, touchAction: getComputedStyle(grip).touchAction }
+  }, workingSelector)).toEqual({ animationName: 'pulse', animationDuration: '3s', touchAction: 'auto' })
   await status.tap()
   await expect(title).toHaveAttribute('aria-expanded', 'false')
   expect(await browser.evaluate(() => document.documentElement.dataset.goalWrites ?? '0')).toBe('0')
