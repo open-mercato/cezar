@@ -217,8 +217,33 @@ export type QuestionPreview = z.infer<typeof questionPreviewSchema>;
 
 export const REVIEW_CHAT_REQUIRED = 'A typed reply cannot publish this review. Use Post selected or Discard on the review card.';
 
+/**
+ * The one rule the card and the poster share (#2616 item-bef856): `kind: 'review'`, or no kind with a
+ * recommendation (a state is optional), makes these drafts a review. Returns them as a review, else undefined.
+ */
+export function reviewDraftPreview<P extends QuestionPreview>(preview: P | undefined): (P & { kind: 'review' }) | undefined {
+  if (preview?.kind === 'review') return preview as P & { kind: 'review' };
+  return preview?.kind === undefined && preview?.recommendation !== undefined ? { ...preview, kind: 'review' } : undefined;
+}
+
 export function isReviewPreview(preview: QuestionPreview | undefined): boolean {
-  return preview?.kind === 'review' || (preview?.kind === undefined && preview?.recommendation?.state !== undefined);
+  return reviewDraftPreview(preview) !== undefined;
+}
+
+/** Refusals a publish card can act on: each names why and the next step the card offers. */
+export const REVIEW_CARD_REPLACED = 'Replaced, open the newer card.';
+export const REVIEW_DRAFTS_MISSING = 'This card has no review drafts to post. Redo the review to get fresh drafts.';
+export const REVIEW_HEAD_MOVED = 'The pull request moved past the reviewed commit. Redo the review on the new head.';
+export const REVIEW_DRAFTS_CHANGED = 'The drafts changed since this card loaded. Retry to load them, then choose again.';
+export const REVIEW_ATTEMPT_UNCONFIRMED = 'GitHub has not confirmed the earlier posting attempt. Check its status on the card before posting again.';
+export type ReviewRefusalStep = 'open-newer' | 'redo' | 'retry' | 'check';
+
+export function reviewRefusalStep(error: string | undefined): ReviewRefusalStep | undefined {
+  if (error === REVIEW_CARD_REPLACED) return 'open-newer';
+  if (error === REVIEW_DRAFTS_MISSING || error === REVIEW_HEAD_MOVED) return 'redo';
+  if (error === REVIEW_DRAFTS_CHANGED) return 'retry';
+  if (error === REVIEW_ATTEMPT_UNCONFIRMED) return 'check';
+  return undefined;
 }
 
 export function reviewChoiceNeedsChat(answer: string, preview: QuestionPreview | undefined) {

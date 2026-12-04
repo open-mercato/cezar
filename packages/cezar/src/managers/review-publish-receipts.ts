@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import {
+  newerAskCardId,
   parseQuestionKey,
+  REVIEW_ATTEMPT_UNCONFIRMED,
+  REVIEW_CARD_REPLACED,
+  REVIEW_DRAFTS_CHANGED,
+  REVIEW_DRAFTS_MISSING,
+  REVIEW_HEAD_MOVED,
+  reviewDraftPreview,
   githubReviewPrRef,
   hasReviewDraftBody,
   type QuestionPreview,
@@ -52,6 +59,8 @@ export type ReviewBinding = { prUrl: string; headSha: string; projectId?: string
 export interface ReviewPublishDeps {
   goalMessage(scope: Scope & { goalId: string }): ManagerMessage | undefined;
   workspaceMessage(scope: Scope): ManagerMessage | undefined;
+  /** The card's own chat (the goal's, else the workspace's), to find a newer card that replaced it. */
+  chat?(scope: Scope): readonly ManagerMessage[];
   workspaceGoalMatches?(scope: Scope & { goalId: string }, message: Assistant): Promise<boolean>;
   decorate(managerId: string, message: Assistant): Promise<Assistant>;
   taskQuestions(managerId: string): Promise<QuestionItem[]>;
@@ -75,6 +84,21 @@ export interface ReviewPublishDeps {
 const RESULT_LIMIT_MS = 15 * 60_000;
 const UNCERTAIN = 'The posting result could not be confirmed. Check GitHub before posting again.';
 const QUESTION_CLOSED = { error: 'This review card is closed. Open the latest card.', status: 409 } as const;
+const TASK_STOPPED_ASKING = 'The task is no longer asking about these drafts. Redo the review to post again.';
+type DraftSource = { from: 'workspace' | 'task' | 'card'; preview: QuestionPreview };
+
+/**
+ * The poster's half of the card's draft resolver (#2616 item-bef856): post the stored source whose
+ * bytes the card rendered. Without a rendered copy (discard, chat-only deps) the first source wins.
+ */
+export function resolveShownDraft(sources: readonly DraftSource[], shown: QuestionPreview | undefined): DraftSource | undefined {
+  return shown ? sources.find((source) => exactDraft(source.preview, shown)) : sources[0];
+}
+
+/** A refusal for a stored attempt the user cannot replace from the card. */
+function settledAttempt(receipt: ReviewPublishReceipt): Refusal {
+  return receipt.status === 'failed' && !receipt.retryable ? { error: REVIEW_ATTEMPT_UNCONFIRMED, status: 409 } : QUESTION_CLOSED;
+}
 
 export function reviewResultInstruction(attemptId: string) {
   return [
@@ -250,6 +274,10 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (!source || source.kind !== 'assistant' || !source.ask) return { error: 'Review question not found.', status: 404 };
     const choice = reviewPublishChoice(answer);
     if (!choice) return { error: REVIEW_CHAT_REQUIRED, status: 409 };
+    // An older card a newer one replaced never posts its stale drafts; Discard still settles it.
+    if (choice.action !== 'discard' && !input.replaceAttemptId && deps.chat && newerAskCardId(deps.chat(scope), source.id)) {
+      return { error: REVIEW_CARD_REPLACED, status: 409 };
+    }
     const decorated = await deps.decorate(scope.managerId, source);
     const ask = decorated.ask ?? source.ask;
     const linkedRefs = (ask.about ?? []).flatMap((ref) => 'task' in ref && ref.ask ? [{ task: ref.task, ask: ref.ask }] : []);
@@ -278,7 +306,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (!candidate && (taskQuestionKey || (linked && choice.action !== 'discard'))) {
       return candidates.length && linked
         ? { error: 'This card points to a different review. Open the latest card.', status: 409 }
-        : { error: 'The review draft was replaced or closed. Open the latest card.', status: 409 };
+        : { error: TASK_STOPPED_ASKING, status: 409 };
     }
     const donorScope = draftMessageId ? { managerId: scope.managerId, messageId: draftMessageId } : undefined;
     const donor = donorScope && deps.workspaceMessage(donorScope);
@@ -299,14 +327,23 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
         return { error: 'The saved drafts differ. Open the latest review card.', status: 409 };
       }
     }
-    const rawPreview = borrowed ?? (!input.replaceAttemptId && taskQuestionKey && candidate ? candidate.preview : ask.preview ?? candidate?.preview);
-    const preview = rawPreview?.kind === undefined && rawPreview?.recommendation?.state ? { ...rawPreview, kind: 'review' as const } : rawPreview;
-    if (preview?.kind !== 'review') return { error: 'The review draft is no longer available.', status: 409 };
+    // Every stored copy the card may have rendered, in the order a card without a rendered copy uses.
+    const taskSource = candidate?.preview ? { from: 'task' as const, preview: candidate.preview } : undefined;
+    const sources: DraftSource[] = borrowed ? [{ from: 'workspace', preview: borrowed }] : [
+      ...(!input.replaceAttemptId && taskQuestionKey && taskSource ? [taskSource] : []),
+      ...(ask.preview ? [{ from: 'card' as const, preview: ask.preview }] : []),
+      ...(taskSource ? [taskSource] : []),
+    ];
+    const shown = deps.publish && choice.action !== 'discard' ? input.preview : undefined;
+    if (deps.publish && choice.action !== 'discard' && !shown) return { error: REVIEW_DRAFTS_CHANGED, status: 409 };
+    const picked = resolveShownDraft(sources, shown);
+    if (!picked) {
+      return { error: sources.some((source) => reviewDraftPreview(source.preview)) ? REVIEW_DRAFTS_CHANGED : REVIEW_DRAFTS_MISSING, status: 409 };
+    }
+    const preview = reviewDraftPreview(picked.preview);
+    if (!preview) return { error: REVIEW_DRAFTS_MISSING, status: 409 };
     // hasReviewDraftBody is a type predicate that would otherwise drop report/prUrl/head.
     const review: QuestionPreview = preview;
-    if (deps.publish && choice.action !== 'discard' && (!input.preview || !exactDraft(input.preview, preview))) {
-      return { error: 'The review drafts changed. Open the latest card to approve them.', status: 409 };
-    }
     // A linked question may only receive the approved selection for the draft actually displayed.
     if (choice.action !== 'discard' && candidate?.preview && ask.preview) {
       const taskPr = reviewDraftPrKey(candidate.preview.prUrl);
@@ -314,8 +351,8 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       if (taskPr && cardPr && taskPr !== cardPr) {
         return { error: 'The task and card name different pull requests. Open the latest card.', status: 409 };
       }
-      if (!taskQuestionKey && (candidate.preview.body !== preview.body || JSON.stringify(candidate.preview.items) !== JSON.stringify(preview.items))) {
-        return { error: 'The task’s review drafts changed. Open the latest card to approve them.', status: 409 };
+      if (picked.from !== 'task' && (candidate.preview.body !== preview.body || JSON.stringify(candidate.preview.items) !== JSON.stringify(preview.items))) {
+        return { error: 'The task asked again with different drafts. Open the task’s card to post them.', status: 409 };
       }
     }
     if (choice.action !== 'discard') {
@@ -344,8 +381,8 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const existing = receiptOf(latest);
     const prior = existing?.reviewPublishReceipt;
     const editing = prior?.status === 'failed' && prior.retryable && prior.attemptId === input.replaceAttemptId ? prior : undefined;
-    if (input.replaceAttemptId && !editing) return QUESTION_CLOSED;
-    if (existing && !editing) return existing.askAnswer === answer ? { message: existing } : QUESTION_CLOSED;
+    if (input.replaceAttemptId && !editing) return prior ? settledAttempt(prior) : QUESTION_CLOSED;
+    if (existing && !editing) return existing.askAnswer === answer ? { message: existing } : settledAttempt(existing.reviewPublishReceipt);
     // A held relay may already have expired when its replacement task question was shown.
     const held = taskQuestionKey && latest?.kind === 'assistant'
       && (latest.askClosed?.reason === 'replaced' || latest.askClosed?.reason === 'expired');
@@ -434,7 +471,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     }
     if (pinned && 'error' in pinned) return { error: pinned.error, status: 409 };
     if (pinned && review.reviewHeadSha && review.reviewHeadSha.toLowerCase() !== pinned.headSha.toLowerCase()) {
-      return { error: 'The reviewed commit changed since these drafts were saved.', status: 409 };
+      return { error: REVIEW_HEAD_MOVED, status: 409 };
     }
     const boundPr = githubReviewPrRef(pinned?.prUrl);
     const receiptPr = boundPr?.number ?? declaredNumber;
@@ -475,7 +512,9 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     if (!(await belongsToGoal(scope))) return { error: 'Review question not found in this goal.', status: 404 };
     const existing = receiptOf(stored(scope));
     if (input.operation === 'submit') {
-      if (existing && input.replaceAttemptId === undefined) return existing.askAnswer === input.answer ? { message: existing } : QUESTION_CLOSED;
+      if (existing && input.replaceAttemptId === undefined) {
+        return existing.askAnswer === input.answer ? { message: existing } : settledAttempt(existing.reviewPublishReceipt);
+      }
       return submit(scope, input, authorize);
     }
     if (!existing) return { error: 'Review receipt not found.', status: 404 };

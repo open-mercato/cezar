@@ -5,7 +5,7 @@ import { useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
-import { updateGoalReviewReceipt } from '@/api/goals'
+import { updateGoalReviewReceipt, useGoalMessages } from '@/api/goals'
 import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { readChatDraft, useChatDraft } from '@/components/composer/held-draft'
@@ -18,7 +18,7 @@ import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, type DecideAction 
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
-import { parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewPublishChoice, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewPublishChoice, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
@@ -369,6 +369,11 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   const preview = shown.preview
   const prEnded = via?.prEnded ?? shown.prEnded ?? decision.ask?.prEnded
   const [pending, setPending] = useState(false)
+  // The same replace rule the poster refuses on: an older card links the newer one instead of posting.
+  const goalMessages = useGoalMessages(scope?.workspaceId, scope?.goalId).data?.messages
+  const workspaceChat = useManagerChat(ownerId, !scope)
+  const newerId = newerAskCardId(scope ? goalMessages ?? [] : workspaceChat.messages, decision.id)
+  const newerCardHref = newerId ? `#decision-${newerId}` : undefined
   const publishReceipt = async (text: string, submitPreview?: QuestionPreview) => {
     const receipt = decision.reviewPublishReceipt
     const replaceAttemptId = receipt?.status === 'failed' && receipt.retryable ? receipt.attemptId : undefined
@@ -424,6 +429,13 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
     previousKey: original?.key,
     send: (text: string) => (task ? continueExistingPrRun(task.projectId, task.runId, text) : onAskManager(text)),
   } : undefined
+  if (newerCardHref && !decision.reviewPublishReceipt) {
+    return (
+      <p data-slot="publish-replaced" className="text-ui text-muted-foreground">
+        Replaced, <a href={newerCardHref} className="font-medium text-foreground underline underline-offset-4">open the newer card</a>
+      </p>
+    )
+  }
   return (
     <ManagerAskText ask={shown}>
       <AskForm
@@ -445,6 +457,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
         questionKey={via?.key}
         inboxKeys={via?.key ? [via.key] : undefined}
         rereviewAskId={askId}
+        newerCardHref={newerCardHref}
       />
     </ManagerAskText>
   )

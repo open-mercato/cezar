@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, Loader2Icon } from 'lucide-react'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
+import { githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
 import { updateTaskReviewReceipt } from '@/api/client'
 import { markAnswering, questionKeys, scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { queryKeys, useGithubPrMergeState } from '@/api/queries'
@@ -284,6 +284,29 @@ type AskFormProps = {
   taskStatus?: string | undefined
   /** CEZ:ASK card id for a Re-review continue when it is not `revise.askId`. */
   rereviewAskId?: string | undefined
+  /** A newer card replaced this one: where "Open newer card" goes. */
+  newerCardHref?: string | undefined
+}
+
+/** The next step a publish refusal names (Redo review, Open newer card, Retry): never a bare dead end. */
+function RefusalStep({ error, newerCardHref, onRedo, onRetry }: {
+  error: string
+  newerCardHref: string | undefined
+  onRedo: (() => void) | undefined
+  onRetry: () => void
+}) {
+  const step = reviewRefusalStep(error)
+  const action = 'rounded font-medium text-foreground underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11'
+  if (step === 'open-newer') {
+    return newerCardHref
+      ? <a data-slot="ask-open-newer" href={newerCardHref} className={`mt-1 inline-block text-label ${action}`}>Open newer card</a>
+      : <button type="button" data-slot="ask-open-newer" className={`mt-1 text-label ${action}`} onClick={onRetry}>Open newer card</button>
+  }
+  if (step === 'redo' && onRedo) return <button type="button" data-slot="ask-refusal-redo" className={`mt-1 text-label ${action}`} onClick={onRedo}>Redo review</button>
+  if (step === 'retry' || (step === 'redo' && !onRedo)) {
+    return <button type="button" data-slot="ask-refusal-retry" className={`mt-1 text-label ${action}`} onClick={onRetry}>Retry</button>
+  }
+  return null
 }
 
 /**
@@ -316,15 +339,18 @@ function AskFormBody({
   inboxKeys,
   taskStatus,
   rereviewAskId,
+  newerCardHref,
   transition,
 }: AskFormProps & { transition: ReviewDraftReset | undefined }) {
+  const queryClient = useQueryClient()
   const blocked = delivery.blockedBy !== undefined
   const questions = ask.questions
   // With exact drafts available, show publishing controls in place of the task's own options.
   const publish = questions.length === 1 && hasPublishDrafts(ask.preview)
   const preview = publish ? normalizeReviewPreview(ask.preview) : ask.preview
   const review = publish && preview?.kind === 'review'
-  const reviewState = publish && (review || preview?.recommendation !== undefined)
+  // The shared rule the poster applies (`reviewDraftPreview`): a recommendation makes these drafts a review.
+  const reviewState = publish && (review || isReviewPreview(preview))
   // One-tap only when there is a single single-select question; every other
   // shape needs a combined Send so no question's answer is dropped.
   const oneTap = publish || (questions.length === 1 && questions[0]?.multiSelect !== true)
@@ -760,6 +786,14 @@ function AskFormBody({
           ) : null}
           {reviewRefusal ? <p data-slot="review-chat-required" className="text-label text-muted-foreground">{reviewRefusal}</p> : fixed}
           {publishError ? <p role="alert" className="mt-2 text-label text-danger">{publishError}</p> : null}
+          {publishError ? (
+            <RefusalStep
+              error={publishError}
+              newerCardHref={newerCardHref}
+              onRedo={reviewState && !older ? () => { setPublishError(undefined); sendRereview() } : undefined}
+              onRetry={() => { setPublishError(undefined); void queryClient.invalidateQueries() }}
+            />
+          ) : null}
           {rereviewFailed ? <p role="alert" data-slot="ask-rereview-error" className="mt-2 text-label text-danger">{rereviewFailed}</p> : null}
         </div>
       ) : null}

@@ -837,6 +837,17 @@ export function supersededAskIds(messages: readonly ManagerMessage[]): ReadonlyS
   return superseded;
 }
 
+/** The newest later card that replaces this one, if any: the card to open instead (#2616). */
+export function newerAskCardId(messages: readonly ManagerMessage[], id: string): string | undefined {
+  const cards = [...messages]
+    .filter((message): message is Extract<ManagerMessage, { kind: 'assistant' }> & { ask: ManagerAsk } => message.kind === 'assistant' && message.ask !== undefined)
+    .sort((a, b) => a.seq - b.seq);
+  const index = cards.findIndex((card) => card.id === id);
+  const older = cards[index];
+  if (!older) return undefined;
+  return cards.slice(index + 1).filter((newer) => askReplaces(newer.ask, older.ask)).at(-1)?.id;
+}
+
 export const managerMessagesQuerySchema = z.object({
   /** Page older history: only messages with a lower `seq`. */
   before: z.coerce.number().int().min(0).optional(),

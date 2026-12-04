@@ -288,7 +288,7 @@ describe('review publish receipt', () => {
     deps.pin = async () => ({ prUrl, headSha: headB });
     const service = createReviewPublishReceipts(deps);
     expect(await service.mutate(scope, { operation: 'submit', answer: approval, preview }))
-      .toMatchObject({ status: 409, error: expect.stringContaining('reviewed commit changed') });
+      .toMatchObject({ status: 409, error: expect.stringContaining('moved past the reviewed commit') });
     expect(deliver).not.toHaveBeenCalled();
   });
 
