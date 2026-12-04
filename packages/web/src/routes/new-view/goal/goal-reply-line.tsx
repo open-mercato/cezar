@@ -1,0 +1,652 @@
+import { useQueryClient } from '@tanstack/react-query'
+import { reviewReceiptError } from '@/api/review-receipts'
+import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-react'
+import { useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
+
+import { updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
+import { updateGoalReviewReceipt, useGoalMessages } from '@/api/goals'
+import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
+import { ChatMessageBody } from '@/components/chat/chat-message-body'
+import { readChatDraft, useChatDraft } from '@/components/composer/held-draft'
+import { ReferenceChip } from '@/components/reference-chip'
+import { ReferenceStatusProvider } from '@/components/reference-status'
+import { Button } from '@/components/ui/button'
+import { toast } from '@/components/ui/toaster'
+import { actionTitle, handoffQuestion } from '@/lib/managers'
+import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, type DecideAction } from '@/routes/manager/manager-approval'
+import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
+import { AskForm } from '@/routes/task-thread/ask-card'
+import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
+import { newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewPublishChoice, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { useReviseMark } from '@/routes/task-thread/publish-revise'
+
+import { newViewTaskPath, workspaceSettingsPath } from '../paths'
+import { GoalScopeContext, taskHref } from './goal-panel'
+import type { GoalTask, SplitAnswer } from './goal-data'
+import { DraftsMissing, arrivedCard, draftingTask, draftsCandidates, knownDraftsCard, publishesBlind, safeQuestions, useDraftsRequest } from './drafts-missing'
+import { continueExistingPrRun } from '../pr-task-reuse'
+import type { Decision } from './goal-reply'
+import { useNewViewPhone } from '../new-view-shell'
+import { refreshPhoneQuestions } from '../phone-questions'
+import { QuestionNav, useQuestionKeys, useQuestionSwipe } from './question-nav'
+import { ReviewPublishReceiptLine } from './review-publish-receipt'
+import { GoalCompletionButtons, GoalCompletionEvidence, type GoalCompletionReply } from './goal-completion'
+
+type Action = Extract<ManagerMessage, { kind: 'action' }>
+type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** The reply line's label per kind (prototype `KLABEL`, "Propose merge" for merges). */
+export function replyLabel(decision: Decision): string {
+  if (decision.kind === 'assistant') {
+    // An answered review card stays here only to show its result (item-57061c).
+    const status = decision.reviewPublishReceipt?.status
+    if (status === 'posting') return 'Posting your answer'
+    if (status === 'failed') return 'Needs a check'
+    if (status) return 'Answered'
+    return 'Needs your answer'
+  }
+  if (decision.action.type === 'merge-pr') return 'Propose merge'
+  if (decision.action.type === 'split') return 'Belongs elsewhere?'
+  if (decision.action.type === 'handoff') return 'Needs your call'
+  if (decision.action.type === 'complete-goal') return 'Goal completion'
+  return 'Needs your approval'
+}
+
+/** What its own input says, per kind (prototype `PH`). */
+export function replyPlaceholder(decision: Decision): string {
+  if (decision.kind === 'assistant') return 'Or answer in your own words…'
+  if (decision.action.type === 'merge-pr') return 'Or say what should change before it merges…'
+  if (decision.action.type === 'split') return 'Or say where it goes…'
+  if (decision.action.type === 'handoff') return 'Or say what to do instead…'
+  if (decision.action.type === 'complete-goal') return 'Or say what is still missing…'
+  return 'Or say what you want instead…'
+}
+
+const splitQuestion = (action: { runId?: string | undefined; title: string }) =>
+  action.runId ? `Move “${action.title}” out of this goal?` : 'Where should this go?'
+
+/** The quiet line where a question was asked; its choices sit in the reply line (prototype `msgHTML` `dec`). */
+export function AskedLine({ decision, held = false }: { decision: Decision; held?: boolean }) {
+  const what = decision.kind === 'assistant'
+    ? decision.ask?.questions[0]?.question ?? 'A question'
+    : decision.action.type === 'merge-pr'
+      ? `Merge ${decision.action.title ? `“${decision.action.title}”` : `#${decision.action.number}`}?`
+      : decision.action.type === 'split' ? splitQuestion(decision.action)
+        : decision.action.type === 'handoff' ? handoffQuestion(decision.action) : actionTitle(decision.action)
+  return (
+    <p data-slot="goal-asked" data-decision={decision.id} id={`decision-${decision.id}`} className="block w-full min-w-0 max-w-full wrap-anywhere px-3 text-center text-meta text-muted-foreground max-md:max-w-[100vw] max-md:text-left">
+      Asked you: <b className="font-semibold text-foreground"><ManagerReferenceText text={what} /></b> · {held ? 'waits until you send your draft' : 'in the reply box'}
+    </p>
+  )
+}
+
+/** The reply line's own input: your words answer the question (prototype `.compose.in`). */
+function ReplyInput({ placeholder, label, onSend, draftKey, locked = false }: {
+  placeholder: string
+  label: string
+  onSend: (text: string) => Promise<unknown>
+  draftKey: string | undefined
+  locked?: boolean
+}) {
+  const [text, setText] = useChatDraft(draftKey)
+  const latest = useRef(text)
+  latest.current = text
+  const [busy, setBusy] = useState(false)
+  const send = () => {
+    const value = text.trim()
+    if (!value || busy || locked) return
+    setBusy(true)
+    void onSend(value)
+      .then(() => {
+        const saved = draftKey === undefined ? latest.current : readChatDraft(draftKey)
+        if (latest.current === text && (saved === text || saved === '')) setText('')
+      })
+      .catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <div data-slot="goal-reply-input" className="flex items-end gap-2 rounded-[10px] bg-background py-1 pr-1.5 pl-3">
+      <textarea
+        rows={1}
+        value={text}
+        aria-label={label}
+        placeholder={placeholder}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault()
+            send()
+          }
+        }}
+        className="max-h-40 min-h-8 flex-1 resize-none bg-transparent py-1.5 text-body outline-none placeholder:text-soft-foreground field-sizing-content"
+      />
+      <Button type="button" size="icon-sm" variant="ghost" aria-label="Send" disabled={busy || locked || !text.trim()} onClick={send}>
+        <SendIcon aria-hidden="true" />
+      </Button>
+    </div>
+  )
+}
+
+function MergeButtons({ decision, task, onDecide }: { decision: Action & { action: Extract<Action['action'], { type: 'merge-pr' }> }; task: GoalTask | undefined; onDecide: DecideAction }) {
+  const [method, setMethod] = useState<NonNullable<typeof decision.action.method>>()
+  const selectedMethod = method ?? decision.action.method
+  const [busy, setBusy] = useState<'approve' | 'reject' | false>(false)
+  const [error, setError] = useState<string>()
+  const inFlight = useRef(false)
+  const decide = (verdict: 'approve' | 'reject') => {
+    if (inFlight.current) return
+    if (verdict === 'approve' && !selectedMethod) return
+    inFlight.current = true
+    setBusy(verdict)
+    setError(undefined)
+    void onDecide(decision.id, verdict, verdict === 'approve' && selectedMethod ? mergeChoice(decision.action, selectedMethod) : undefined)
+      .catch((failure: unknown) => {
+        const reason = errorText(failure)
+        setError(reason)
+        toast(reason, { tone: 'danger' })
+      })
+      .finally(() => {
+        inFlight.current = false
+        setBusy(false)
+      })
+  }
+  return (
+    <div data-slot="goal-merge-actions" className="flex min-w-0 max-w-full flex-col gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
+        <MergeMethodSelect method={selectedMethod} onChange={setMethod} disabled={Boolean(busy)} className="max-md:w-full" />
+        <Button size="sm" disabled={Boolean(busy) || !selectedMethod} data-slot="goal-merge-approve" className="max-md:w-full" onClick={() => decide('approve')}>
+          <GitMergeIcon aria-hidden="true" />
+          {busy === 'approve' ? 'Merging…' : 'Approve and merge'}
+        </Button>
+        <Button size="sm" variant="outline" disabled={Boolean(busy)} data-slot="goal-merge-reject" className="max-md:w-full" onClick={() => decide('reject')}>Don’t merge</Button>
+        {task?.prUrl ? (
+          <Button size="sm" variant="ghost" asChild className="max-md:w-full">
+            <a href={task.prUrl} target="_blank" rel="noreferrer" data-slot="goal-merge-github"><ExternalLinkIcon aria-hidden="true" />Open on GitHub</a>
+          </Button>
+        ) : null}
+      </div>
+      {!selectedMethod ? <p data-slot="goal-merge-method-hint" className="text-meta text-muted-foreground">Choose a merge method first.</p> : null}
+      {error ? <p role="alert" data-slot="goal-merge-error" className="break-words text-label text-danger">{error}</p> : null}
+    </div>
+  )
+}
+
+/** An enable, a job or a connector call: approve on the second press, reject, or dismiss it as moot. */
+function ApprovalButtons({ decision, onDecide }: { decision: Action; onDecide: DecideAction }) {
+  const [armed, setArmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const decide = (verdict: 'approve' | 'reject' | 'dismiss') => {
+    setBusy(true)
+    void onDecide(decision.id, verdict).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+  }
+  return (
+    <>
+      <Button size="sm" disabled={busy} data-slot="goal-approval-approve" onClick={() => (armed ? decide('approve') : setArmed(true))} onBlur={() => setArmed(false)}>
+        {armed ? 'Press again to approve' : 'Approve'}
+      </Button>
+      <Button size="sm" variant="outline" disabled={busy} data-slot="goal-approval-reject" onClick={() => decide('reject')}>Reject</Button>
+      <Button size="sm" variant="ghost" disabled={busy} data-slot="goal-approval-dismiss" onClick={() => decide('dismiss')}>Dismiss</Button>
+    </>
+  )
+}
+
+function SplitButtons({ decision, onAnswer }: { decision: Action & { action: Extract<Action['action'], { type: 'split' }> }; onAnswer: (actionId: string, answer: SplitAnswer) => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false)
+  const answer = (choice: SplitAnswer) => {
+    setBusy(true)
+    void onAnswer(decision.id, choice).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+  }
+  return (
+    <>
+      <Button size="sm" disabled={busy} data-slot="goal-split-own" onClick={() => answer('own-goal')}>Make it its own goal</Button>
+      {decision.action.targetTitle ? <Button size="sm" variant="outline" disabled={busy} data-slot="goal-split-move" onClick={() => answer('move')}>Move to “{decision.action.targetTitle}”</Button> : null}
+      <Button size="sm" variant="ghost" disabled={busy} data-slot="goal-split-keep" onClick={() => answer('keep')}>Keep it here</Button>
+    </>
+  )
+}
+
+/** A handoff only proposes: nothing starts in the other workspace until "Hand it over" (#uc=handoff). */
+function HandoffButtons({ decision, onDecide }: { decision: Action; onDecide: DecideAction }) {
+  const [busy, setBusy] = useState(false)
+  const decide = (verdict: 'approve' | 'reject') => {
+    setBusy(true)
+    void onDecide(decision.id, verdict).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+  }
+  return (
+    <>
+      <Button size="sm" disabled={busy} data-slot="goal-handoff-approve" onClick={() => decide('approve')}>Hand it over</Button>
+      <Button size="sm" variant="outline" disabled={busy} data-slot="goal-handoff-reject" onClick={() => decide('reject')}>Not now</Button>
+    </>
+  )
+}
+
+/** The words that close the old card once its re-asked copy was answered in the task. */
+export const answeredInTask = (task: { projectId: string; runId: string }, answer: string) =>
+  `I answered this in [[task:${task.projectId}/${task.runId}]], which re-asked it with the exact drafts: ${answer}\nThe task acts on it; don't post anything for it yourself.`
+
+/**
+ * A publishing card without its drafts (#2616). Never a lock: the picks that publish nothing, your
+ * own words and Skip stay live; the drafts request is a quiet line that survives leaving the page;
+ * and the drafting task's re-asked card, with its preview, takes this card's place as soon as it lands.
+ */
+function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager, onSkip, draftKey }: {
+  decision: Assistant
+  ask: NonNullable<Assistant['ask']>
+  ownerId: string
+  onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
+  onAskManager: (text: string) => Promise<unknown>
+  onSkip?: ((question: Assistant) => void | Promise<unknown>) | undefined
+  draftKey: string | undefined
+}) {
+  const queryClient = useQueryClient()
+  const drafts = useDraftsRequest({ decisionId: decision.id, askedSince: decision.at, ask })
+  const { reasked, task } = drafts
+  const held = decision.askClosed !== undefined
+  const answerDecision = async (question: Assistant, text: string) => {
+    // A held relay is already closed. While the replacement is still coming, reply to its task.
+    if (held && task) await continueExistingPrRun(task.projectId, task.runId, text)
+    else await answerAsk(question, text)
+    drafts.forget()
+  }
+  const closeRelayed = async (question: Assistant, text: string) => {
+    drafts.forget()
+    if (!held) await answerAsk(question, text)
+  }
+  // Drafts cezar already holds (an open card on the same id or task): shown at once, no round trip.
+  const questionList = useQuestions()
+  const chat = useManagerChat(ownerId)
+  const known = useMemo(
+    () => knownDraftsCard(ask, draftsCandidates([
+      ...(questionList.data?.closed ?? []), ...(questionList.data?.open ?? []),
+    ], chat.messages, ownerId), decision.at),
+    [ask, questionList.data, chat.messages, ownerId, decision.at],
+  )
+  const [showKnown, setShowKnown] = useState(false)
+  // Answered on the task's own card (it posts); the old card closes with that answer.
+  const answerReasked = async (text: string) => {
+    if (!reasked || !task) return answerDecision(decision, text)
+    settleQuestion(queryClient, await answerQuestion(reasked.key, text))
+    await closeRelayed(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
+  }
+  const deliver = (answer: (text: string) => Promise<unknown>) => ({
+    mode: 'live' as const,
+    isPending: false,
+    send: async (text: string) => { try { await answer(text); return undefined } catch (error) { return errorText(error) } },
+  })
+  const safe = safeQuestions(ask.questions)
+  return (
+    <>
+      {reasked && task ? (
+        <div data-slot="drafts-arrived" className="mb-2.5">
+          <p className="mb-1.5 flex flex-wrap items-center gap-1.5 text-ui text-muted-foreground">
+            The drafts are here, from <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} />
+          </p>
+          <PublishAsk decision={decision} ownerId={ownerId} card={reasked} task={task} taskCard={reasked} onAnswerAsk={closeRelayed} onAskManager={onAskManager} />
+        </div>
+      ) : showKnown && known ? (
+        <div data-slot="drafts-known" className="mb-2.5">
+          <PublishAsk
+            decision={decision}
+            ownerId={ownerId}
+            card={{ id: decision.id, questions: ask.questions, preview: known.preview, ...(ask.prEnded ? { prEnded: ask.prEnded } : {}) }}
+            task={known.task}
+            taskCard={known.source?.kind === 'task' ? known.source.card : undefined}
+            draftMessageId={known.source?.kind === 'manager' ? known.source.messageId : undefined}
+            reviseAskId={known.cardId}
+            onAnswerAsk={answerDecision}
+            onAskManager={onAskManager}
+          />
+        </div>
+      ) : (
+        <>
+          <DraftsMissing phase={drafts.phase} task={task} error={drafts.error} onRequest={drafts.request} onShow={known ? () => setShowKnown(true) : undefined} />
+          <ManagerAskText ask={ask}>
+            {/* The question in full; only what publishes nothing is a pick until the drafts arrive. */}
+            {safe.length === 0 ? <p data-slot="goal-blind-question" className="mb-1.5 text-body"><ManagerReferenceText text={ask.questions.map((question) => question.question).join(' ')} /></p> : null}
+            {safe.length > 0 ? (
+              <AskForm
+                ask={{ id: decision.id, questions: safe, ...(ask.prEnded ? { prEnded: ask.prEnded } : {}) }}
+                ownerId={ownerId}
+                delivery={deliver((text) => answerDecision(decision, text))}
+                asker="Your decision"
+                framed={false}
+              />
+            ) : null}
+          </ManagerAskText>
+        </>
+      )}
+      {onSkip ? <div className="mb-2.5 flex flex-wrap items-center gap-2"><SkipAsk decision={decision} onSkip={onSkip} /></div> : null}
+      <ReplyInput
+        draftKey={draftKey}
+        placeholder="Or answer in your own words…"
+        label="Answer: Needs your answer"
+        onSend={answerReasked}
+      />
+    </>
+  )
+}
+
+function SkipAsk({ decision, onSkip }: { decision: Assistant; onSkip: (question: Assistant) => void | Promise<unknown> }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      disabled={busy}
+      data-slot="goal-ask-skip"
+      title="Next question"
+      onClick={() => {
+        setBusy(true)
+        void Promise.resolve(onSkip(decision)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
+      }}
+    >
+      Skip
+    </Button>
+  )
+}
+
+type TaskRef = { projectId: string; runId: string }
+type ShownCard = {
+  id?: string | undefined
+  key?: string
+  cardId?: string | undefined
+  questions: NonNullable<Assistant['ask']>['questions']
+  preview?: QuestionPreview | undefined
+  prEnded?: NonNullable<Assistant['ask']>['prEnded']
+}
+
+/**
+ * EVERY publishing card in the reply box: the decision's own drafts, drafts cezar already holds from
+ * another card, or the drafting task's re-asked card. One component, so Post selected, the review
+ * state, Revise, Redo drafts and v1 · v2 reach all three. Revise goes to the task that drafted them
+ * (the manager when none is named); its re-asked card with the new drafts
+ * takes this one's place: answered there, it posts, and the decision closes with that answer.
+ */
+function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager }: {
+  decision: Assistant
+  ownerId: string
+  /** What is shown until a revision lands: the decision's ask, a borrowed preview or the task's card. */
+  card: ShownCard
+  task: TaskRef | undefined
+  /** The task's own open card being shown: an answer settles it and closes the decision. */
+  taskCard?: QuestionItem | undefined
+  draftMessageId?: string | undefined
+  /** The card id the drafting task re-asks on, when it is not the shown card's own. */
+  reviseAskId?: string | undefined
+  onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
+  onAskManager: (text: string) => Promise<unknown>
+}) {
+  const queryClient = useQueryClient()
+  const scope = useContext(GoalScopeContext)
+  // Keyed by the decision, never by the shown card: a revision from any source is its next version.
+  const versionKey = `${ownerId}:${decision.ask?.id ?? decision.id}`
+  const phone = useNewViewPhone()
+  const mark = useReviseMark(versionKey)
+  const open = useQuestions(Boolean(task)).data?.open
+  const newer = mark && task
+    ? arrivedCard(open?.filter((item) => item.key !== mark.previousKey), task, decision.at, mark.askId)
+    : undefined
+  const via = newer ?? taskCard
+  const shown: ShownCard = newer ?? card
+  const preview = shown.preview
+  const prEnded = via?.prEnded ?? shown.prEnded ?? decision.ask?.prEnded
+  const [pending, setPending] = useState(false)
+  // The same replace rule the poster refuses on: an older card links the newer one instead of posting.
+  const goalMessages = useGoalMessages(scope?.workspaceId, scope?.goalId).data?.messages
+  const workspaceChat = useManagerChat(ownerId, !scope)
+  const newerId = newerAskCardId(scope ? goalMessages ?? [] : workspaceChat.messages, decision.id)
+  const newerCardHref = newerId ? `#decision-${newerId}` : undefined
+  const publishReceipt = async (text: string, submitPreview?: QuestionPreview) => {
+    const receipt = decision.reviewPublishReceipt
+    const replaceAttemptId = receipt?.status === 'failed' && receipt.retryable ? receipt.attemptId : undefined
+    const draft = submitPreview ?? preview
+    const input = {
+      operation: 'submit' as const,
+      answer: text,
+      ...(draft ? { preview: draft } : {}),
+      ...(via?.source.kind === 'task' && parseQuestionKey(via.key)?.kind === 'task' ? { taskQuestionKey: via.key } : {}),
+      ...(!via && draftMessageId ? { draftMessageId } : {}),
+      ...(replaceAttemptId ? { replaceAttemptId } : {}),
+    }
+    if (scope) await updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, input)
+    else await updateManagerReviewReceipt(queryClient, ownerId, decision.id, input)
+    if (phone) refreshPhoneQuestions(queryClient, ownerId)
+  }
+  const reviewSubmit = async (answer: string, submitPreview: QuestionPreview) => {
+    try {
+      setPending(true)
+      await publishReceipt(answer, submitPreview)
+      return undefined
+    } catch (error) {
+      return reviewReceiptError(error)
+    } finally {
+      setPending(false)
+    }
+  }
+  const send = async (text: string) => {
+    const publishingReview = reviewPublishChoice(text) !== undefined
+    try {
+      if (publishingReview) {
+        setPending(true)
+        await publishReceipt(text)
+      } else if (via && task) {
+        settleQuestion(queryClient, await answerQuestion(via.key, text))
+        await onAnswerAsk(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
+      } else {
+        await onAnswerAsk(decision, text)
+      }
+      return undefined
+    } catch (error) {
+      return publishingReview ? reviewReceiptError(error) : errorText(error)
+    } finally {
+      setPending(false)
+    }
+  }
+  const linked = task && decision.ask?.about?.find((ref) => 'task' in ref && ref.task === `${task.projectId}/${task.runId}`)
+  const linkedAskId = linked && 'task' in linked ? linked.ask : undefined
+  const original = via ?? arrivedCard(open, task, undefined, reviseAskId ?? linkedAskId)
+  // The card's own ask id before the message id: a re-ask reuses it, and the stack hides by it.
+  const askId = original?.cardId ?? reviseAskId ?? linkedAskId ?? shown.cardId ?? (newer ? shown.id : undefined) ?? decision.ask?.id ?? shown.id ?? decision.id
+  const revise = !decision.reviewPublishReceipt && hasPublishDrafts(preview) ? {
+    askId,
+    previousKey: original?.key,
+    send: (text: string) => (task ? continueExistingPrRun(task.projectId, task.runId, text) : onAskManager(text)),
+  } : undefined
+  if (newerCardHref && !decision.reviewPublishReceipt) {
+    return (
+      <p data-slot="publish-replaced" className="text-ui text-muted-foreground">
+        Replaced, <a href={newerCardHref} className="font-medium text-foreground underline underline-offset-4">open the newer card</a>
+      </p>
+    )
+  }
+  return (
+    <ManagerAskText ask={shown}>
+      <AskForm
+        ask={{
+          id: via ? via.cardId ?? via.key : shown.id ?? decision.id,
+          questions: shown.questions,
+          ...(preview ? { preview } : {}),
+          ...(prEnded ? { prEnded } : {}),
+        }}
+        ownerId={ownerId}
+        delivery={{ mode: 'live', isPending: pending, send }}
+        asker="Your decision"
+        framed={false}
+        versionKey={versionKey}
+        reviewSubmit={reviewSubmit}
+        initialReviewAnswer={decision.reviewPublishReceipt ? decision.askAnswer : undefined}
+        revise={revise}
+        reviseTarget={task ? <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} /> : 'the manager'}
+        questionKey={via?.key}
+        inboxKeys={via?.key ? [via.key] : undefined}
+        rereviewAskId={askId}
+        newerCardHref={newerCardHref}
+      />
+    </ManagerAskText>
+  )
+}
+
+/** Receipts stay actionable in the transcript after Next, including failures that arrive later. */
+export function GoalReviewReceipt({ decision, showNext = false }: { decision: Assistant; showNext?: boolean }) {
+  const scope = useContext(GoalScopeContext)
+  const [editing, setEditing] = useState<string>()
+  const receipt = decision.reviewPublishReceipt
+  const ask = decision.ask
+  if (!scope || !receipt) return null
+  const editActive = receipt.status === 'failed' && receipt.retryable && editing === receipt.attemptId
+  const reviewOnly = async () => { throw new Error(REVIEW_CHAT_REQUIRED) }
+  return (
+    <div className="flex flex-col gap-2">
+      <ReviewPublishReceiptLine id={decision.id} managerId={scope.workspaceId} goalId={scope.goalId} receipt={receipt} showNext={showNext}
+        onEdit={ask && receipt.status === 'failed' ? () => setEditing(receipt.attemptId) : undefined} />
+      {ask && (editActive || (showNext && receipt.status === 'posting')) ? (
+        <fieldset disabled={!editActive} className="min-w-0">
+          <PublishAsk decision={decision} ownerId={scope.workspaceId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={reviewOnly} onAskManager={reviewOnly} />
+        </fieldset>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * The goal's reply line (prototype `responseArea`, restored 3 Dec): while a question or approval is
+ * open, the reply box IS that question: its label and "1 of N", the pull request for a merge, the
+ * question and the manager's reason, its choices, and your own words in its input. Nothing is
+ * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
+ */
+export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext, draftKey, completion }: {
+  decision: Decision
+  position: number
+  total: number
+  /** Move through the open questions (‹ ›, ←/→, a swipe); moving on keeps this one open. */
+  onPrev?: (() => void) | undefined
+  onNext?: (() => void) | undefined
+  tasks: readonly GoalTask[]
+  /** The workspace whose question this is: the options form keeps its picks under it. */
+  ownerId: string
+  onDecide: DecideAction
+  onAnswerSplit: (actionId: string, answer: SplitAnswer) => Promise<unknown>
+  /** A question's answer, delivered where it was asked (its workspace chat or the goal's). */
+  onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
+  /** Navigate past this question in the stack. */
+  onSkipAsk?: ((question: Assistant) => void | Promise<unknown>) | undefined
+  /** Free words for an approval: the goal's chat (a merge reply also sends it back). */
+  onSend: (text: string) => Promise<unknown>
+  draftKey?: string
+  completion?: GoalCompletionReply
+}) {
+  const scope = useContext(GoalScopeContext)
+  const receipt = decision.kind === 'assistant' ? decision.reviewPublishReceipt : undefined
+  const label = `${replyLabel(decision)}${total > 1 ? ` · ${position} of ${total}` : ''}`
+  const box = useRef<HTMLDivElement>(null)
+  const canMove = Boolean(onPrev && onNext) && total > 1
+  const prev = () => onPrev?.()
+  const next = () => onNext?.()
+  useQuestionKeys(box, canMove, prev, next)
+  const swipe = useQuestionSwipe(canMove, prev, next)
+  let sub: ReactNode = null
+  let question: ReactNode = null
+  let evidence: ReactNode = null
+  let buttons: ReactNode = null
+  let send: (text: string) => Promise<unknown> = onSend
+  let input: ReactNode = undefined
+  let skip: ReactNode = null
+  if (decision.kind === 'assistant' && decision.ask) {
+    const ask = decision.ask
+    send = (text) => onAnswerAsk(decision, text)
+    // A card asked before previews existed: never a lock, only its blind picks wait (#2616).
+    if (receipt && scope) {
+      buttons = <GoalReviewReceipt decision={decision} showNext />
+      input = null
+    } else if (publishesBlind(ask)) {
+      buttons = <BlindAsk decision={decision} ask={ask} ownerId={ownerId} onAnswerAsk={onAnswerAsk} onAskManager={onSend} onSkip={onSkipAsk} draftKey={draftKey} />
+      input = null
+    } else {
+      buttons = <PublishAsk decision={decision} ownerId={ownerId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={onAnswerAsk} onAskManager={onSend} />
+      if (onSkipAsk) skip = <SkipAsk decision={decision} onSkip={onSkipAsk} />
+    }
+  } else if (decision.kind === 'action') {
+    const action = decision.action
+    if (action.type === 'merge-pr') {
+      const merge = decision as Action & { action: typeof action }
+      const task = tasks.find((candidate) => candidate.projectId === action.projectId && candidate.prNumber === action.number)
+      sub = (
+        <p data-slot="goal-reply-sub" className="mt-0.5 mb-1.5 flex flex-wrap items-center gap-2 text-ui text-muted-foreground">
+          <DismissWhenPrCloses message={merge} onDecide={onDecide} />
+          <ReferenceChip reference={{ kind: 'PR', number: action.number, ...(task?.prUrl ? { url: task.prUrl } : {}) }} taskTitle={action.title ?? `#${action.number}`} projectId={action.projectId} />
+          {action.title ? <span className="text-foreground">{action.title}</span> : null}
+        </p>
+      )
+      question = `Merge ${action.title ? `“${action.title}”` : `#${action.number}`}?`
+      evidence = task ? <Link to={taskHref(task, scope)} className="underline underline-offset-2 hover:text-foreground">See the changes</Link> : null
+      buttons = <MergeButtons decision={merge} task={task} onDecide={onDecide} />
+    } else if (action.type === 'split') {
+      const split = decision as Action & { action: typeof action }
+      question = splitQuestion(action)
+      buttons = <SplitButtons decision={split} onAnswer={onAnswerSplit} />
+    } else if (action.type === 'handoff') {
+      question = handoffQuestion(action)
+      const found = action.evidence
+      const foundTask = found ? tasks.find((candidate) => candidate.projectId === found.projectId && candidate.runId === found.runId) : undefined
+      evidence = found
+        ? <Link to={foundTask ? taskHref(foundTask, scope) : newViewTaskPath(found.projectId, found.runId)} data-slot="goal-handoff-evidence" className="underline underline-offset-2 hover:text-foreground">See what I found</Link>
+        : null
+      buttons = <HandoffButtons decision={decision} onDecide={onDecide} />
+    } else if (action.type === 'complete-goal') {
+      question = actionTitle(action)
+      evidence = <GoalCompletionEvidence text={action.evidence} />
+      if (completion) {
+        buttons = <GoalCompletionButtons {...completion} />
+        send = (remaining) => completion.decide({ decision: 'reject', remaining })
+      } else {
+        input = null
+      }
+    } else {
+      question = actionTitle(action)
+      buttons = <ApprovalButtons decision={decision} onDecide={onDecide} />
+    }
+  }
+  const publish = Boolean(receipt) || (decision.kind === 'assistant' && hasPublishDrafts(decision.ask?.preview))
+  const body = (
+    <div ref={box} {...swipe} data-slot="goal-reply" data-decision={decision.id} data-kind={decision.kind === 'action' ? decision.action.type : 'ask'} data-publish={publish || undefined} className="flex min-h-0 w-full min-w-0 max-md:max-w-[100vw] flex-col overflow-hidden rounded-[14px] border border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] bg-card">
+      <div className="flex shrink-0 items-center justify-between gap-2.5 px-3.5 pt-[13px] pb-[3px]">
+        <div className="flex min-w-0 items-center gap-1">
+          <p data-slot="goal-reply-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
+          {canMove ? <QuestionNav onPrev={prev} onNext={next} /> : null}
+        </div>
+        {/* Top right, a quiet way to the switch, never a one-click off (user, 2 Dec); a phone shortens it. */}
+        {scope && decision.kind === 'action' && decision.action.type === 'merge-pr' ? (
+          <Link to={`${workspaceSettingsPath(scope.workspaceId)}#merges`} aria-label="Stop proposing merges…" title="Stop proposing merges: workspace settings › Propose merges" data-slot="goal-reply-merge-settings" className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-label font-normal text-soft-foreground underline-offset-2 hover:text-foreground hover:underline">
+            <SettingsIcon aria-hidden="true" className="size-3" />
+            <span>Stop proposing<span className="max-md:hidden"> merges…</span></span>
+          </Link>
+        ) : null}
+      </div>
+      {/* The card's one scroll owner; the publish footer scrolls with the drafts so it cannot cover a focused control. */}
+      <section
+        data-slot="goal-reply-content"
+        aria-label="Decision details"
+        tabIndex={0}
+        className="min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain wrap-anywhere px-3.5 pb-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&_[data-slot=ask-publish-footer]]:static [&_[data-slot=ask-preview-hunk]]:[overflow-wrap:normal] [&_[data-slot=ask-preview-hunk]]:overflow-x-auto"
+      >
+        {sub}
+        {question ? <p data-slot="goal-reply-question" className="mb-[3px] min-w-0 max-w-full wrap-anywhere text-base font-[650] tracking-[-0.01em] max-md:text-lead">{typeof question === 'string' ? <ManagerReferenceText text={question} /> : question}</p> : null}
+        {decision.kind === 'action' && decision.reason ? <div className="mb-[7px] text-ui leading-normal text-muted-foreground"><ChatMessageBody text={decision.reason} taskCards={false} /></div> : null}
+        {evidence ? <div className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</div> : null}
+        {input === null ? buttons : (
+          <>
+            <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
+            {skip ? <div className="mb-2.5 flex flex-wrap items-center gap-2">{skip}</div> : null}
+            <ReplyInput draftKey={draftKey} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={completion?.busy ?? false} />
+          </>
+        )}
+      </section>
+    </div>
+  )
+  return decision.kind === 'action' && decision.action.type === 'merge-pr'
+    ? <ReferenceStatusProvider requests={[{ projectId: decision.action.projectId, kind: 'PR', number: decision.action.number }]}>{body}</ReferenceStatusProvider>
+    : body
+}

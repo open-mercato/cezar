@@ -1,12 +1,13 @@
+import { runInRelayScope } from '../relay/scope.ts';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagerMessage } from '@open-mercato/cezar-contract';
-import { agentProfileResponseSchema, runnerSchema } from '@open-mercato/cezar-contract';
+import { agentProfileResponseSchema, MANAGER_TURN_TOKEN_HEADER, runnerSchema } from '@open-mercato/cezar-contract';
 import { ClaudeCliRunner } from '../core/claude-cli-runner.ts';
 import type { AgentEvent } from '../core/agent-runner.ts';
 import type { ManagerEngine } from '../managers/engine.ts';
@@ -124,6 +125,21 @@ describe('the managers routes', () => {
     expect((await request(`${BASE}/missing/check`, { method: 'POST' })).status).toBe(404);
   });
 
+  it('creates with explicit workspace preferences and honors the existing notification mute', async () => {
+    const base = { name: 'Releases', instructions: 'Ship reliably', projects: 'all', cronMinutes: 0 };
+    const { id } = await createManager({ ...base, autonomy: 'ask', notifyMode: 'off' });
+    const workspace = await request(`${BASE}/${id}`);
+    expect(await workspace.json()).toMatchObject({ ...base, autonomy: 'ask', notifyMode: 'off', notify: false });
+    const bad = await request(BASE, { method: 'POST', body: { ...base, autonomy: 'custom', notifyMode: 'later' } });
+    expect(bad.status).toBe(400);
+
+    const { id: legacyId } = await createManager(base);
+    const legacy = await (await request(`${BASE}/${legacyId}`)).json() as object;
+    expect(legacy).not.toHaveProperty('notify');
+    expect(legacy).not.toHaveProperty('autonomy');
+    expect(legacy).not.toHaveProperty('notifyMode');
+  });
+
   it('writes memory only with its writer named, and lists it (spec 2026-11-21 § 2.1)', async () => {
     const { id } = await createManager();
     expect((await request(`${BASE}/${id}/memory/full-prs`, { method: 'PUT', body: { kind: 'feedback', text: 'Open full PRs' } })).status).toBe(400);
@@ -132,6 +148,63 @@ describe('the managers routes', () => {
     expect(await (await request(`${BASE}/${id}/memory`)).json()).toMatchObject({ entries: [{ key: 'full-prs' }] });
     expect((await request(`${BASE}/${id}/memory/Bad Key`, { method: 'PUT', body: { kind: 'feedback', text: 'x', source: 'user' } })).status).toBe(400);
     expect((await request(`${BASE}/${id}/memory/nope`, { method: 'DELETE' })).status).toBe(404);
+  });
+
+  it('explains memory overflow using actual global instructions without echoing them', async () => {
+    const { id } = await createManager({ instructions: '', projects: 'all', cronMinutes: 0 });
+    const root = `${BASE}/${id}/memory`;
+    const rule = 'Publish Tuesday reports in UTC';
+    const privateText = 'Fictional global instruction sentinel';
+    expect((await request('/api/v1/workspace/config', { method: 'PUT', body: { systemPrompt: `- ${rule}\n- ${privateText}` } })).status).toBe(200);
+    expect((await request(`${root}/workflow-choice`, { method: 'PUT', body: { kind: 'preference', text: 'Pick a workflow by what it can do', source: 'user' } })).status).toBe(200);
+    for (let i = 0; i < 39; i++) {
+      expect((await request(`${root}/rule-${i}`, { method: 'PUT', body: { kind: 'preference', text: `Fixture rule number ${i}`, source: 'user' } })).status).toBe(200);
+    }
+
+    const refused = await request(`${root}/report-time`, { method: 'PUT', body: { kind: 'preference', text: rule, source: 'manager' } });
+    expect(refused.status).toBe(409);
+    const { error } = await refused.json() as { error: string };
+    expect(error).toContain('Global instructions in Settings: report-time');
+    expect(error).toContain('built-in manager rules: workflow-choice');
+    expect(error).toContain('Longest rules');
+    expect(error).not.toContain(privateText);
+    expect(error).not.toContain(rule);
+  });
+
+  it('persists full only after a compact retry and clears it when a user edit makes room', async () => {
+    const { id } = await createManager({ instructions: '', projects: 'all', cronMinutes: 0 });
+    const path = `${BASE}/${id}/memory`;
+    const put = (key: string, text: string, source = 'manager', retryToken?: string) =>
+      request(`${path}/${key}`, { method: 'PUT', body: { kind: 'preference', text, source, ...(retryToken ? { retryToken } : {}) } });
+    const read = async () => (await request(path)).json();
+    for (let i = 0; i < 10; i++) {
+      expect((await put(`rule-${i}`, `${i}${'界'.repeat(190)}`)).status).toBe(200);
+    }
+    const rule = '語'.repeat(100);
+    expect((await put('new-rule', rule)).status).toBe(409);
+    expect((await put('new-rule', rule)).status).toBe(409);
+    expect((await put('new-rule', rule, 'manager', '30fdda6a-4c38-40c3-9dd7-c4d76d1a947e')).status).toBe(409);
+    expect(await read()).not.toHaveProperty('full');
+    const file = join(home, 'managers', id, 'memory.json');
+    const before = readFileSync(file, 'utf8');
+    const compact = await request(`${path}/compact`);
+    expect(compact.status).toBe(200);
+    const review = await compact.json() as { entries: unknown[]; retry: { key: string; token: string } };
+    expect(review.entries).toHaveLength(10);
+    expect(review.retry).toEqual({ key: 'new-rule', token: expect.any(String) });
+    expect(await (await request(`${path}/compact`)).json()).toEqual(review);
+    expect(readFileSync(file, 'utf8')).toBe(before);
+    expect(await read()).not.toHaveProperty('full');
+
+    expect((await put('new-rule', rule, 'manager', review.retry.token)).status).toBe(409);
+    const persisted = readFileSync(file, 'utf8');
+    expect(JSON.parse(persisted)).toMatchObject({ overflow: { key: 'new-rule' } });
+    expect(await read()).toMatchObject({ full: true });
+
+    expect((await put('rule-0', 'Shortened rule', 'user')).status).toBe(200);
+    expect(await read()).not.toHaveProperty('full');
+    expect((await put('new-rule', rule, 'manager', review.retry.token)).status).toBe(200);
+    expect(await read()).toMatchObject({ entries: expect.arrayContaining([expect.objectContaining({ key: 'new-rule' })]) });
   });
 
   it('persists connector grants and discovers connectors with a dry-run probe', async () => {
@@ -188,6 +261,59 @@ describe('the managers routes', () => {
     expect(startRun).toHaveBeenCalledOnce();
     // The choice reaches the run's timeline through the real route.
     expect(startRun.mock.calls[0]?.[1]).toMatchObject({ task: 'Fix the login', managerAgent: { note: expect.stringContaining('Agent chosen by manager') } });
+  });
+
+  it('only carries goal memory provenance into runs started under an owned goal', async () => {
+    const body = { name: 'Documentation', instructions: '', projects: 'all', cronMinutes: 0 };
+    const { id, connectedProjectIds: [projectId] } = await createManager(body);
+    const { id: other } = await createManager({ ...body, name: 'Support' });
+    const created = await request(`${BASE}/${id}/goals`, { method: 'POST', body: { title: 'Map tests' } });
+    expect(created.status).toBe(201);
+    const { goal } = await created.json() as { goal: { id: string; createdAt: string } };
+    const goalIdentity = { id: goal.id, createdAt: goal.createdAt };
+    const input = { projectId, task: 'Update the test examples', goalId: goal.id };
+
+    expect((await request(`${BASE}/${other}/tasks`, { method: 'POST', body: input })).status).toBe(404);
+    expect((await request('/api/v1/runs', {
+      method: 'POST',
+      body: { workflow: 'quick-task', task: input.task, startedByManager: { id, name: body.name, goal: goalIdentity } },
+    })).status).toBe(403);
+    expect(startRun).not.toHaveBeenCalled();
+
+    const run = await request(`${BASE}/${id}/tasks`, { method: 'POST', body: input });
+    expect(run.status).toBe(201);
+    expect(await run.json()).toMatchObject({ goal: { id: goal.id }, runId: 'run-1' });
+    expect(startRun.mock.calls[0]?.[1]).toMatchObject({ task: input.task, startedByManager: { id, goal: goalIdentity } });
+    expect((await request(`${BASE}/${id}/tasks`, { method: 'POST', body: { projectId, task: input.task } })).status).toBe(201);
+    expect(startRun.mock.calls[1]?.[1]).not.toHaveProperty('startedByManager.goal');
+  });
+
+  it('guards goal memory writes and reviews only the owned scope', async () => {
+    const body = { instructions: '', projects: 'all', cronMinutes: 0 };
+    const { id } = await createManager({ ...body, name: 'Documentation' });
+    const { id: other } = await createManager({ ...body, name: 'Support' });
+    const rule = { kind: 'preference', text: 'Use amber markers', why: 'Fixture reason', source: 'user' };
+    const response = await request(`${BASE}/${id}/goals`, { method: 'POST', body: { title: 'Map tests', purpose: rule.text } });
+    expect(response.status).toBe(201);
+    const { goal } = await response.json() as { goal: { id: string } };
+    const memory = `${BASE}/${id}/goals/${goal.id}/memory`;
+    const put = { method: 'PUT', body: rule };
+    expect((await request(`${BASE}/${other}/goals/${goal.id}/memory/compact`)).status).toBe(404);
+    expect((await request(`${BASE}/${other}/goals/${goal.id}/memory/marker`, put)).status).toBe(404);
+    expect((await request(`${memory}/marker`, put)).status).toBe(200);
+    const compact = await request(`${memory}/compact`);
+    expect(compact.status).toBe(200);
+    expect(await compact.json()).toMatchObject({
+      duplicates: [{ source: 'goal scope', keys: ['marker'] }],
+      entries: [{ key: 'marker', kind: rule.kind, text: rule.text }],
+    });
+    expect(await (await request(`${BASE}/${id}/memory/compact`)).json()).toMatchObject({ entries: [], duplicates: [] });
+    const headers = { ...JSON_HEADERS, [MANAGER_TURN_TOKEN_HEADER]: 'finished-turn' };
+    for (const path of [`${memory}/marker`, `${BASE}/${id}/memory/marker`]) {
+      expect((await app.request(path, { method: 'PUT', headers, body: JSON.stringify(rule) })).status).toBe(403);
+      expect((await app.request(path, { method: 'DELETE', headers })).status).toBe(403);
+    }
+    expect(await (await request(memory)).json()).toMatchObject({ entries: [expect.objectContaining({ why: rule.why })] });
   });
 
   it('POST /runs refuses a read-only workflow on an incompatible runner before starting a run, and allows antigravity', async () => {
@@ -427,12 +553,18 @@ describe('the managers routes', () => {
     expect(proposed.status).toBe(201);
     const { actionId } = (await proposed.json()) as { actionId: string };
 
-    const decided = await request(`${BASE}/${id}/actions/${actionId}/decision`, { method: 'POST', body: { decision: 'approve' } });
+    const approve = () => request(`${BASE}/${id}/actions/${actionId}/decision`, { method: 'POST', body: { decision: 'approve', mergeMethod: 'rebase' } });
+    expect((await approve()).status).toBe(403);
+    const decided = await app.request(`${BASE}/${id}/actions/${actionId}/decision`, {
+      method: 'POST',
+      headers: { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' },
+      body: JSON.stringify({ decision: 'approve', mergeMethod: 'rebase' }),
+    }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
     expect(await decided.json()).toEqual({ ok: true });
     const { messages } = (await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; result?: string }> };
     expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'done', result: 'Merged #128' });
 
-    const again = await request(`${BASE}/${id}/actions/${actionId}/decision`, { method: 'POST', body: { decision: 'approve' } });
+    const again = await runInRelayScope({ deviceId: 'fixture' }, approve);
     expect(again.status).toBe(409);
   });
 

@@ -596,6 +596,7 @@ describe('SessionTranscript', () => {
     expect(viewport.getAttribute('aria-label')).toBe('Agent transcript')
     expect(viewport.getAttribute('tabindex')).toBe('0')
     expect(viewport.className).toContain('overflow-y-auto')
+    expect(viewport.className).toContain('min-w-0')
     expect(viewport.className).toContain('[scrollbar-gutter:stable]')
   })
 

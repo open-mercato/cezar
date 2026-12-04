@@ -144,6 +144,19 @@ export async function runEventPollCycle<C extends { timestamp: string }, R exten
   }
 }
 
+/**
+ * A poll that sees an already-handled item again logs it once, not once per tick: a PR re-read
+ * every 15 minutes otherwise buried the routine's real runs under identical duplicate rows.
+ */
+export function appendDuplicateOnce(
+  store: AutomationStore,
+  record: Omit<Parameters<AutomationStore['appendLog']>[0], 'result'> & Pick<import('./types.ts').AutomationLogRecord, 'automationId' | 'event' | 'githubNumber' | 'trackerKey'>,
+): void {
+  const seen = store.logs({ automationId: record.automationId, result: 'duplicate', ...(record.event ? { event: record.event } : {}) })
+    .some(row => row.githubNumber === record.githubNumber && row.trackerKey === record.trackerKey);
+  if (!seen) store.appendLog({ ...record, result: 'duplicate' });
+}
+
 /** Durable event reservation is shared too; facades supply only provider payload/log fields. */
 export async function launchEventCandidate(input: {
   store: AutomationStore;
@@ -156,10 +169,7 @@ export async function launchEventCandidate(input: {
   const identity = { automationId: definition.id, revision: definition.revision };
   const receipt = store.reserveReceipt({ ...identity, ...input.receipt });
   if (!receipt) {
-    store.appendLog({
-      ...identity, ...input.log, result: 'duplicate',
-      reason: 'A durable receipt already exists for this automation and event.',
-    });
+    appendDuplicateOnce(store, { ...identity, ...input.log, reason: 'Already handled: a task was already started for this event.' });
     return;
   }
   try {

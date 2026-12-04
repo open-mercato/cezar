@@ -442,6 +442,13 @@ describe('parseInlineReferences', () => {
     ])
   })
 
+  it('reads an approval title "Merge of beta#12" as a pull request: only a PR merges', () => {
+    expect(parseInlineReferences('Merge of beta#12', projects)).toEqual([
+      { kind: 'text', text: 'Merge of ' },
+      { kind: 'pr', projectId: 'beta', number: 12 },
+    ])
+  })
+
   it('keeps a bare #N as words when no single project owns it', () => {
     expect(parseInlineReferences('Merge #12?', projects)).toEqual([{ kind: 'text', text: 'Merge #12?' }])
   })
@@ -500,5 +507,26 @@ describe('liveAuthFailures (spec 2026-11-18-inline-account-reconnect)', () => {
     expect([...liveAuthFailures([failed('a'), reconnected])]).toEqual([])
     expect([...liveAuthFailures([failed('a'), reconnected, failed('b')])]).toEqual(['b'])
     expect([...liveAuthFailures([failed('w', 'watch')])]).toEqual([])
+  })
+})
+
+describe('parseManagerText: a CEZ:ASK line no card was made from (PR 4242)', () => {
+  const stored = 'The re-review recommends approving.\n\nCEZ:ASK {"id":"pr-4242-final-post","preview":{"items":[{"body":"Core uses `const` (`\\"apiAlias\\": {\\"type\\": \\"string\\"}`)."}]},"questions":[{"header":"4242 post","question":"Approve [[pr:shop/4242]]?","options":[{"label":"Yes"},{"label":"No"}]}]}'
+
+  it('renders only the stored prose', () => {
+    expect(parseManagerText(stored)).toEqual([{ kind: 'markdown', text: 'The re-review recommends approving.' }])
+  })
+
+  it('takes a payload wrapped over lines, and keeps prose after it', () => {
+    const segments = parseManagerText('Hi.\nCEZ:ASK {"questions":[\n{"header":"A"}]}\nAfter it.')
+    expect(segments).toEqual([
+      { kind: 'markdown', text: 'Hi.\nAfter it.' },
+    ])
+  })
+
+  it('leaves a mention in a sentence or fenced code and hides a CEZ:ASK-CLOSE directive', () => {
+    expect(parseManagerText('I wrote CEZ:ASK {} by mistake.').map((segment) => segment.kind)).toEqual(['markdown'])
+    expect(parseManagerText('```\nCEZ:ASK {"a":1}\n```').map((segment) => segment.kind)).toEqual(['markdown'])
+    expect(parseManagerText('CEZ:ASK-CLOSE old done')).toEqual([])
   })
 })

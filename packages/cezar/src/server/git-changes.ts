@@ -100,6 +100,8 @@ export interface ChangesPayload {
   /** The commit the diff is measured against, resolved to a sha so the old side of an image can
    *  be fetched by it (`/files?raw=1&rev=`). Absent when the anchor does not resolve. */
   baseSha?: string;
+  /** The task's worktree was reclaimed: the kept branch these committed changes were read from. */
+  fromBranch?: string;
 }
 
 export type ChangesResult = { ok: true; changes: ChangesPayload } | { ok: false; error: string };
@@ -348,6 +350,39 @@ export async function collectChanges(
   } finally {
     if (scratchIndex) rmSync(scratchIndex, { force: true });
   }
+}
+
+/**
+ * A reclaimed task's changes, read from its kept branch in the repository without a checkout
+ * (spec 2026-11-19-worktree-disk-usage): what the branch committed since it left `baseBranch`.
+ * Tree-to-tree, so it reads no index and writes nothing. Uncommitted work went with the tree.
+ */
+export async function collectBranchChanges(
+  repoRoot: string,
+  baseBranch: string,
+  branch: string,
+  patchCap = PATCH_CAP,
+): Promise<ChangesResult> {
+  if (!isSafeGitRef(baseBranch) || !isSafeGitRef(branch)) return { ok: false, error: 'refusing option-like ref' };
+  const env = { GIT_OPTIONAL_LOCKS: '0' };
+  const mergeBase = await git(repoRoot, ['merge-base', baseBranch, branch], env);
+  const base = mergeBase.ok && mergeBase.stdout.trim() ? mergeBase.stdout.trim() : baseBranch;
+  const [nameStatus, numstat, patchOut] = await Promise.all([
+    git(repoRoot, ['diff', '--name-status', '-z', '-M', base, branch], env),
+    git(repoRoot, ['diff', '--numstat', '-z', '-M', base, branch], env),
+    git(repoRoot, ['diff', '--patch', '-M', '--no-color', base, branch], env),
+  ]);
+  for (const listing of [nameStatus, numstat, patchOut]) {
+    if (!listing.ok) return { ok: false, error: gitReason(listing, 'git diff failed') };
+  }
+  return {
+    ok: true,
+    changes: {
+      ...assemblePayload(nameStatus.stdout, numstat.stdout, patchOut.stdout, patchCap),
+      ...(isCommitSha(base) ? { baseSha: base } : {}),
+      fromBranch: branch,
+    },
+  };
 }
 
 /** Monotonic suffix for scratch index files, so concurrent /api/repo/changes calls never share

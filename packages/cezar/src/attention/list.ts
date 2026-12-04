@@ -8,13 +8,18 @@ import {
   type AttentionOverride,
   type AttentionResponse,
   type AttentionSettled,
+  type Goal,
   type ManagerMessage,
   type ManagerSummary,
   type QuestionItem,
+  deriveTaskState,
+  supersedingPrEnd,
 } from '@open-mercato/cezar-contract';
+import type { GoalPrContext } from '../managers/goal-prs.ts';
 import { taskAttention } from '../managers/snapshot.ts';
 import { activeOverrides } from './overrides.ts';
 import type { RunRecord } from '../runs/store.ts';
+import { attentionDecisionGoals } from './decision-goals.ts';
 
 /**
  * The attention list (spec 2026-11-20-phone-notifications-inbox, variant D): one list per computer,
@@ -27,9 +32,11 @@ type Action = Extract<ManagerMessage, { kind: 'action' }>;
 export interface AttentionSources {
   /** Open questions from the Questions inbox. Older ones are dropped here, as they are not counted. */
   questions: readonly QuestionItem[];
-  managers: readonly Pick<ManagerSummary, 'id' | 'name' | 'notify' | 'inactive' | 'important' | 'headline' | 'lastActivityAt'>[];
+  managers: readonly Pick<ManagerSummary, 'id' | 'name' | 'notify' | 'inactive' | 'important' | 'headline' | 'lastActivityAt' | 'mergeProposals'>[];
   approvals: ReadonlyArray<{ managerId: string; message: Action; title: string }>;
   projects: ReadonlyArray<{ id: string; runs: readonly RunRecord[] }>;
+  goals?: (managerId: string) => readonly Goal[];
+  goalPrContext?: GoalPrContext;
   now: number;
   /** The Questions page's Older days (`0` = off): a question or a paused task open longer is probably done. */
   olderAfterDays?: number;
@@ -97,7 +104,7 @@ const quiet = (since: string, now: number): AttentionSettled => {
 
 const TASK_KIND: Partial<Record<string, AttentionKind>> = { 'task-needs-you': 'task', 'task-review': 'review', 'task-failed': 'failed' };
 
-function questionItem(item: QuestionItem, muted: (managerId: string) => boolean, settled: AttentionSettled | undefined): AttentionItem {
+function questionItem(item: QuestionItem, muted: (managerId: string) => boolean, settled: AttentionSettled | undefined, goalId: string | undefined): AttentionItem {
   const first = item.questions[0];
   const only = item.questions.length === 1 && first && !first.multiSelect && first.options.length > 0 ? first : undefined;
   const source = item.source;
@@ -112,6 +119,7 @@ function questionItem(item: QuestionItem, muted: (managerId: string) => boolean,
       ? { managerId: source.managerId, managerName: source.name }
       : { projectId: source.projectId, runId: source.runId, detail: source.title }),
     questionKey: item.key,
+    ...(goalId ? { goalId } : {}),
     ...(only ? { options: only.options.map((option) => option.label), header: only.header } : {}),
     ...(settled ? { settled } : {}),
   };
@@ -126,8 +134,11 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
   const days = sources.olderAfterDays ?? 0;
   const runs = new Map<string, RunRecord>();
   for (const project of sources.projects) for (const run of project.runs) runs.set(`${project.id}/${run.id}`, run);
+  const decisionGoals = attentionDecisionGoals(sources.goals, (id) => managers.get(id)?.mergeProposals, runs, sources.goalPrContext);
   const prSettled = (projectId: string | undefined, runId: string | undefined, since: string): AttentionSettled | undefined => {
     const run = projectId && runId ? runs.get(`${projectId}/${runId}`) : undefined;
+    const own = run ? supersedingPrEnd(run) : undefined;
+    if (own) return { why: own.state === 'merged' ? 'pr-merged' : 'pr-closed', detail: `PR #${own.number} ${own.state}` };
     const ended = run ? sources.prEnded?.(projectId!, run) : undefined;
     return ended && endedAfter(ended, since) ? { why: ended.state === 'merged' ? 'pr-merged' : 'pr-closed', detail: `PR #${ended.number} ${ended.state}` } : undefined;
   };
@@ -144,11 +155,12 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
       return ended ? { why: ended.state === 'merged' ? 'pr-merged' as const : 'pr-closed' as const, detail: `PR #${pr.number} ${pr.declared ? '' : 'it mentions was '}${ended.state}` } : undefined;
     }).find((found) => found !== undefined);
     const stale = question.stale ? { why: STALE_REASON[question.stale.why] ?? 'overtaken', detail: question.stale.detail } : undefined;
-    items.push(questionItem(question, muted, settled ?? cardPr ?? stale ?? (question.older ? quiet(question.askedAt, sources.now) : undefined)));
+    items.push(questionItem(question, muted, settled ?? cardPr ?? stale ?? (question.older ? quiet(question.askedAt, sources.now) : undefined), decisionGoals.question(question)));
   }
 
   for (const { managerId, message, title } of sources.approvals) {
     const manager = managers.get(managerId);
+    const goalId = decisionGoals.approval(managerId, message.action);
     items.push({
       key: `approval:${managerId}:${message.id}`,
       kind: 'approval',
@@ -158,6 +170,7 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
       managerId,
       ...(manager ? { managerName: manager.name } : {}),
       actionId: message.id,
+      ...(goalId ? { goalId } : {}),
     });
   }
 
@@ -176,9 +189,16 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
   }
 
   for (const project of sources.projects) {
+    // An idle close is housekeeping, not news: the task reads "Closed after …" everywhere, so a wait
+    // it closed on is no row and no count (user decision 2026-12-02, after spec 2026-11-04 § Revision).
+    const idleClosed = new Set(project.runs.filter((run) => deriveTaskState(run, { now: sources.now }) === 'closed_after_inactivity').map((run) => run.id));
+    // Its own PR merged or closed after the wait began: done, so no row and no count (`supersedingPrEnd`).
+    const prDone = new Set(project.runs.filter((run) => supersedingPrEnd(run) !== undefined).map((run) => run.id));
     for (const row of taskAttention(project.id, [...project.runs], sources.now)) {
       const kind = TASK_KIND[row.kind];
       if (!kind || !row.runId) continue;
+      if (kind === 'task' && idleClosed.has(row.runId)) continue;
+      if (prDone.has(row.runId)) continue;
       // Its question is already a row of its own.
       if (kind === 'task' && asked.has(`${project.id}/${row.runId}`)) continue;
       const since = row.since ?? new Date(sources.now).toISOString();

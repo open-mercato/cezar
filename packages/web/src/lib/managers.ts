@@ -3,11 +3,13 @@ import type {
   ManagerAccess,
   ManagerMessage,
   ManagerActionRequest,
-  ManagerCommand as ContractManagerCommand,
+  ManagerActionDecisionInput,
   ManagerConfirm,
   ManagerProjects,
   ManagerSummary,
 } from '@open-mercato/cezar-api-client'
+
+import { parseChatMessage, REFERENCE_TOKEN } from '@/components/chat/chat-message-parser'
 
 /** Pure helpers behind the Manager surface (spec `2026-10-31-managers`): no React, no clock. */
 
@@ -16,297 +18,22 @@ export function isManagerPathname(pathname: string): boolean {
   return pathname === '/manager' || pathname.startsWith('/manager/')
 }
 
-// ---- `[[task:…]]` / `[[pr:…]]` -------------------------------------------------------------
-
-type ManagerCommandRow = Pick<ContractManagerCommand, 'summary' | 'output' | 'isError'>
-
-export type ManagerSegment =
-  | { kind: 'markdown'; text: string }
-  | { kind: 'task'; projectId: string; runId: string }
-
-const TOKEN = /\[\[(task|pr|issue):([^\]/\s]+)\/([^\]\s]+)\]\]/g
-const CARD_LINE = /^\s*(?:[-*]\s+)?((?:\[\[task:[^\]/\s]+\/[^\]\s]+\]\]\s*)+)$/
-/** A reference the stream has only half delivered; shown raw it flickers as literal brackets. */
-const TRAILING_PARTIAL = /\[\[?(?:(?:task|pr|issue)(?::[^\]\n]*)?\]?)?$/
-
-export const TASK_LINK_PREFIX = '#cez-task/'
-export const PR_LINK_PREFIX = '#cez-pr/'
-export const ISSUE_LINK_PREFIX = '#cez-issue/'
-/** A bare `#12` in a chat that spans repositories: still a bubble, just not a link. */
-export const UNKNOWN_PROJECT = '_'
-
-export interface ManagerReferenceProject {
-  id: string
-  name?: string
-  repoUrl?: string
-}
-
-/** Not a fragment, an entity or a markdown link's own text. */
-const BARE_NUMBER = /(?<![\w/#&[])#(\d{1,7})\b/g
-const PR_WORD_BEFORE = /\b(?:PRs?|pull requests?)\s*$/i
-const GITHUB_URL = /(?<![("<[])(https:\/\/github\.com\/[^\s/]+\/[^\s/]+)\/(pull|issues)\/(\d+)(?![\w/])/g
-const INLINE_CODE = /(`[^`]*`)/
-/** `frontends/2902` or `frontends#2902`: it names its project, so it is safe to resolve when that
- *  project is connected. Not a path, a URL, a marker's inside or a markdown link's text or target. */
-const PROJECT_NUMBER = /(?<![\w./:#@[-])(?<!\]\()([A-Za-z0-9][\w.-]*)[/#](\d{1,7})(?![\w/\]])/g
-
-/** A connected project named by its id, else by a name no other connected project shares: two
- *  clones of one repo can both be `frontends`, and a guess would link the wrong one. */
-function namedProject(name: string, projects: readonly ManagerReferenceProject[]): ManagerReferenceProject | undefined {
-  const wanted = name.toLowerCase()
-  const byId = projects.find((project) => project.id.toLowerCase() === wanted)
-  if (byId) return byId
-  const byName = projects.filter((project) => project.name?.toLowerCase() === wanted)
-  return byName.length === 1 ? byName[0] : undefined
-}
-
-/** An inline reference becomes a hash link, which `ManagerLink` paints as a chip: splitting the
- *  markdown around it would break the paragraph or list item it sits in. */
-function inlineReferences(line: string): string {
-  return line.replace(TOKEN, (_match, kind: string, project: string, id: string) => {
-    const path = `${encodeURIComponent(project)}/${encodeURIComponent(id)}`
-    if (kind === 'task') return `[task](${TASK_LINK_PREFIX}${path})`
-    return `[#${id}](${kind === 'pr' ? PR_LINK_PREFIX : ISSUE_LINK_PREFIX}${path})`
-  })
-}
-
-/** The project a bare `#12` belongs to: the one this reply names, else the only one connected. */
-function replyProject(text: string, projects: readonly ManagerReferenceProject[]): string {
-  const named = [...text.matchAll(TOKEN)][0]?.[2]
-  return named ?? (projects.length === 1 ? projects[0]!.id : UNKNOWN_PROJECT)
-}
-
-/** Agents write bare numbers and GitHub URLs as often as tokens, so those become the same bubble.
- *  An unknown kind links as an issue: GitHub redirects `/issues/N` to a pull request. */
-function bareReferences(line: string, project: string, projects: readonly ManagerReferenceProject[]): string {
-  return line.split(INLINE_CODE).map((part, index) => {
-    if (index % 2 === 1) return part
-    const linked = part.replace(GITHUB_URL, (url, repo: string, kind: string, number: string) => {
-      const owner = projects.find((candidate) => candidate.repoUrl === repo)
-      if (!owner) return url
-      return `[#${number}](${kind === 'pull' ? PR_LINK_PREFIX : ISSUE_LINK_PREFIX}${encodeURIComponent(owner.id)}/${number})`
-    }).replace(PROJECT_NUMBER, (match, name: string, number: string, at: number, whole: string) => {
-      const owner = namedProject(name, projects)
-      if (!owner) return match
-      const prefix = PR_WORD_BEFORE.test(whole.slice(0, at)) ? PR_LINK_PREFIX : ISSUE_LINK_PREFIX
-      return `[#${number}](${prefix}${encodeURIComponent(owner.id)}/${number})`
-    })
-    return linked.replace(BARE_NUMBER, (match, number: string, at: number, whole: string) => {
-      const prefix = PR_WORD_BEFORE.test(whole.slice(0, at)) ? PR_LINK_PREFIX : ISSUE_LINK_PREFIX
-      return `[${match}](${prefix}${encodeURIComponent(project)}/${number})`
-    })
-  }).join('')
-}
-
-/** These links arrive in agent text that may quote anyone: a stray `%` must not crash the chat. */
-function decoded(part: string): string | null {
-  try {
-    return decodeURIComponent(part)
-  } catch {
-    return null
-  }
-}
-
-/** Every reference a reply paints, for the status lookup that colours its chips. */
-export function managerReferences(segments: readonly ManagerSegment[]): Array<{ projectId: string; kind: 'PR' | 'Issue'; number: number }> {
-  const seen = new Map<string, { projectId: string; kind: 'PR' | 'Issue'; number: number }>()
-  for (const segment of segments) {
-    if (segment.kind !== 'markdown') continue
-    for (const match of segment.text.matchAll(/\(#cez-(pr|issue)\/([^/)]+)\/(\d+)\)/g)) {
-      const projectId = decoded(match[2]!)
-      if (projectId === null || projectId === UNKNOWN_PROJECT) continue
-      const kind = match[1] === 'pr' ? 'PR' : 'Issue'
-      seen.set(`${projectId} ${kind} ${match[3]}`, { projectId, kind, number: Number(match[3]) })
-    }
-  }
-  return [...seen.values()]
-}
-
-const STARTED_TASK = /^\[\[task:([^\]/\s]+)\/([^\]\s]+)\]\]$/gm
-
-/** What `cez-manager task create` printed. Only that command: other output is text anyone wrote. */
-function startedTasks(commands: readonly ManagerCommandRow[]): Array<{ projectId: string; runId: string }> {
-  return commands
-    .filter((command) => !command.isError && /\btask create\b/.test(command.summary))
-    .flatMap((command) => [...(command.output ?? '').matchAll(STARTED_TASK)])
-    .map((match) => ({ projectId: match[1]!, runId: match[2]! }))
-}
-
-/**
- * Every task a reply names or started gets a card, however the agent worded it: alone on its line
- * the card replaces it, in a sentence the chip stays and the card follows that block, and a task
- * it started without naming closes the reply. One card per task. Fenced code is literal.
- */
-export function parseManagerText(
-  text: string,
-  commands: readonly ManagerCommandRow[] = [],
-  projects: readonly ManagerReferenceProject[] = [],
-): ManagerSegment[] {
-  const project = replyProject(text, projects)
-  const segments: ManagerSegment[] = []
-  const carded = new Set<string>()
-  let pending: Array<{ projectId: string; runId: string }> = []
-  let buffer: string[] = []
-  let fenced = false
-  const card = (projectId: string, runId: string) => {
-    if (carded.has(`${projectId}/${runId}`)) return
-    carded.add(`${projectId}/${runId}`)
-    segments.push({ kind: 'task', projectId, runId })
-  }
-  const flush = () => {
-    const joined = buffer.join('\n').trim()
-    if (joined !== '') segments.push({ kind: 'markdown', text: joined })
-    buffer = []
-    for (const task of pending) card(task.projectId, task.runId)
-    pending = []
-  }
-  for (const line of text.replace(TRAILING_PARTIAL, '').split('\n')) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced
-      buffer.push(line)
-      continue
-    }
-    if (fenced) {
-      buffer.push(line)
-      continue
-    }
-    const alone = CARD_LINE.exec(line)
-    if (!alone) {
-      if (pending.length > 0 && line.trim() === '') flush()
-      for (const match of line.matchAll(TOKEN)) {
-        if (match[1] === 'task') pending.push({ projectId: match[2]!, runId: match[3]! })
-      }
-      buffer.push(inlineReferences(bareReferences(line, project, projects)))
-      continue
-    }
-    flush()
-    for (const match of alone[1]!.matchAll(TOKEN)) card(match[2]!, match[3]!)
-  }
-  flush()
-  for (const task of startedTasks(commands)) card(task.projectId, task.runId)
-  return segments
-}
-
-// ---- references in card text ---------------------------------------------------------------
-
-/** A run of card text: plain words, or a reference that paints as the chat's chip. */
-export type InlineReference =
-  | { kind: 'text'; text: string }
-  | { kind: 'pr' | 'issue'; projectId: string; number: number }
-  | { kind: 'task'; projectId: string; runId: string }
-
-const REFERENCE_NUMBER = /^\d{1,7}$/
-
-/** The project a card's bare `#12` belongs to: the one any of its texts names, else the only one. */
-export function referenceProjectOf(texts: readonly string[], projects: readonly ManagerReferenceProject[]): string {
-  return replyProject(texts.join('\n'), projects)
-}
-
-/** What the user reads where a marker cannot be a chip: `#12`, never brackets or nothing. The
- *  server measures card limits with the same words (`askVisibleText` in `core/ask.ts`). */
-function markerText(kind: string, id: string): string {
-  if (kind === 'task') return `task ${id.slice(0, 8)}`
-  if (REFERENCE_NUMBER.test(id)) return `#${id}`
-  return `${kind === 'pr' ? 'PR' : 'issue'} ${id}`
-}
-
-/** Bare `#12`s, `project/12`s and GitHub URLs in a stretch of card text, resolved as `bareReferences` does. */
-function bareInline(text: string, project: string, projects: readonly ManagerReferenceProject[]): InlineReference[] {
-  const out: InlineReference[] = []
-  const pushText = (value: string) => {
-    if (value === '') return
-    const last = out.at(-1)
-    if (last?.kind === 'text') last.text += value
-    else out.push({ kind: 'text', text: value })
-  }
-  text.split(INLINE_CODE).forEach((part, index) => {
-    if (index % 2 === 1) return pushText(part)
-    const pattern = new RegExp(`${GITHUB_URL.source}|${BARE_NUMBER.source}|${PROJECT_NUMBER.source}`, 'g')
-    let at = 0
-    for (const match of part.matchAll(pattern)) {
-      const start = match.index
-      let reference: InlineReference | null = null
-      if (match[1] !== undefined) {
-        const owner = projects.find((candidate) => candidate.repoUrl === match[1])
-        if (owner) reference = { kind: match[2] === 'pull' ? 'pr' : 'issue', projectId: owner.id, number: Number(match[3]) }
-      } else if (match[5] !== undefined) {
-        const owner = namedProject(match[5], projects)
-        if (owner) reference = { kind: PR_WORD_BEFORE.test(part.slice(0, start)) ? 'pr' : 'issue', projectId: owner.id, number: Number(match[6]) }
-      } else if (project !== UNKNOWN_PROJECT) {
-        // A card has no use for a chip that links nowhere: an unknown project stays words.
-        reference = { kind: PR_WORD_BEFORE.test(part.slice(0, start)) ? 'pr' : 'issue', projectId: project, number: Number(match[4]) }
-      }
-      if (!reference) continue
-      pushText(part.slice(at, start))
-      out.push(reference)
-      at = start + match[0].length
-    }
-    pushText(part.slice(at))
-  })
-  return out
-}
-
-/**
- * Card text (a `CEZ:ASK` question or option, a proposal's reason) is plain, not markdown, so it is
- * split rather than rewritten into links. Markers and bare `#12`s follow the chat's rules, but only
- * a connected project becomes a chip: anything else falls back to the words it stands for.
- */
-export function parseInlineReferences(
-  text: string,
-  projects: readonly ManagerReferenceProject[],
-  project: string = referenceProjectOf([text], projects),
-): InlineReference[] {
-  const out: InlineReference[] = []
-  const pushText = (value: string) => {
-    for (const piece of bareInline(value, project, projects)) {
-      const last = out.at(-1)
-      if (piece.kind === 'text' && last?.kind === 'text') last.text += piece.text
-      else out.push(piece)
-    }
-  }
-  let at = 0
-  for (const match of text.matchAll(TOKEN)) {
-    const [raw, kind, projectId, id] = match as unknown as [string, string, string, string]
-    pushText(text.slice(at, match.index))
-    at = match.index + raw.length
-    const connected = projects.some((candidate) => candidate.id === projectId)
-    if (connected && kind === 'task') out.push({ kind: 'task', projectId, runId: id })
-    else if (connected && REFERENCE_NUMBER.test(id)) out.push({ kind: kind as 'pr' | 'issue', projectId, number: Number(id) })
-    else {
-      const last = out.at(-1)
-      const words = markerText(kind, id)
-      if (last?.kind === 'text') last.text += words
-      else out.push({ kind: 'text', text: words })
-    }
-  }
-  pushText(text.slice(at))
-  return out
-}
-
-/** The words a card text reads as, every marker swapped for what its chip says (`#12`). */
-export function inlineReferenceText(text: string): string {
-  return text.replace(TOKEN, (_raw, kind: string, _project: string, id: string) => markerText(kind, id))
-}
-
-/** Every PR and issue some card texts paint, for the status lookup that colours their chips. */
-export function inlineReferenceRequests(parts: readonly InlineReference[][]): Array<{ projectId: string; kind: 'PR' | 'Issue'; number: number }> {
-  const seen = new Map<string, { projectId: string; kind: 'PR' | 'Issue'; number: number }>()
-  for (const piece of parts.flat()) {
-    if (piece.kind !== 'pr' && piece.kind !== 'issue') continue
-    const kind = piece.kind === 'pr' ? 'PR' : 'Issue'
-    seen.set(`${piece.projectId} ${kind} ${piece.number}`, { projectId: piece.projectId, kind, number: piece.number })
-  }
-  return [...seen.values()]
-}
-
-/** Undo `inlineReferences`' path, or null for a link that is not a cockpit reference. */
-export function parseReferenceLink(href: string | undefined, prefix: string): { projectId: string; id: string } | null {
-  if (!href?.startsWith(prefix)) return null
-  const [project, id] = href.slice(prefix.length).split('/')
-  const projectId = project ? decoded(project) : null
-  const reference = id ? decoded(id) : null
-  return projectId && reference ? { projectId, id: reference } : null
-}
+export {
+  hasReferenceMarker,
+  inlineReferenceRequests,
+  inlineReferenceText,
+  managerReferences,
+  parseChatMessage as parseManagerText,
+  parseInlineReferences,
+  parseReferenceLink,
+  referenceProjectOf,
+  ISSUE_LINK_PREFIX,
+  PR_LINK_PREFIX,
+  TASK_LINK_PREFIX,
+  UNKNOWN_PROJECT,
+  type InlineReference,
+  type ManagerReferenceProject,
+} from '@/components/chat/chat-message-parser'
 
 // ---- `/` commands --------------------------------------------------------------------------
 
@@ -419,6 +146,68 @@ export function actionTitle(action: ManagerActionRequest): string {
     case 'enable-automation': return `Enable automation ${action.name ?? action.automationId}`
     case 'add-job': return `Add job ${action.name}`
     case 'connector-call': return `${action.connectorName ?? action.connector}: ${action.tool}`
+    case 'split': return `Move “${action.title}” out of ${action.goalTitle ?? 'its goal'}`
+    case 'goal-proposal': return goalProposalQuestion(action)
+    case 'handoff': return handoffQuestion(action)
+    case 'complete-goal': return `“${action.goalTitle}” looks reached. Mark it as done?`
+  }
+}
+
+/** A handoff card's question (prototype `handoff` event: "Hand the fix to Delivery?"). */
+export function handoffQuestion(action: Extract<ManagerActionRequest, { type: 'handoff' }>): string {
+  return `Hand the fix to ${action.workspaceName ?? 'another workspace'}?`
+}
+
+type GoalProposal = Extract<ManagerActionRequest, { type: 'goal-proposal' }>
+/** A goal proposal's pick; `keep` is its reject ("Keep it", "Not now"). */
+export type GoalProposalPick = NonNullable<ManagerActionDecisionInput['proposalChoice']> | 'keep'
+
+const short = (title: string) => (title.length > 34 ? `${title.slice(0, 33).trimEnd()}…` : title)
+
+/** The reply line's question (prototype `wcProposal`). */
+export function goalProposalQuestion(action: GoalProposal): string {
+  const goal = action.goalTitle ?? 'that goal'
+  if (action.failure) return action.proposalKind === 'add-to-goal' ? `Add this failure to “${goal}”?` : 'Investigate this failure as a quick task?'
+  switch (action.proposalKind) {
+    case 'add-to-goal': return `Add this to “${goal}”?`
+    case 'new-goal': return `Start a goal: “${action.title}”?`
+    case 'quick-task': return `Start “${action.title}” as a quick task?`
+    case 'complete-goal': return `Mark “${goal}” as done?`
+    case 'close-goal': return `Close “${goal}”?`
+    case 'pass-to-goal': return `Pass this to “${goal}”?`
+    case 'move-tasks': return `${action.title}?`
+    case 'pass-to-workspace': return `Pass this to “${goal}” in ${action.workspaceName ?? 'another workspace'}?`
+  }
+}
+
+/** Its label in the reply line (prototype `rk`). */
+export function goalProposalLabel(action: GoalProposal): string {
+  if (action.failure) return 'A failure'
+  if (action.proposalKind === 'new-goal') return 'New goal'
+  if (action.proposalKind === 'complete-goal') return 'Finish a goal'
+  if (action.proposalKind === 'close-goal') return 'Close a goal'
+  if (action.proposalKind === 'move-tasks') return 'Move work'
+  return 'Where this goes'
+}
+
+/** Its answers, recommended first (prototype `wcProposal` `opts`). */
+export function goalProposalOptions(action: GoalProposal): { pick: GoalProposalPick; label: string }[] {
+  const goal = action.goalTitle ? short(action.goalTitle) : undefined
+  const addTo = goal ? [{ pick: 'add-to-goal' as const, label: `Add to “${goal}”` }] : []
+  if (action.failure) {
+    return action.proposalKind === 'add-to-goal'
+      ? [{ pick: 'add-to-goal', label: `Add it to “${goal ?? 'that goal'}”` }, { pick: 'quick-task', label: 'Investigate as a quick task' }, { pick: 'keep', label: 'Ignore it' }]
+      : [{ pick: 'quick-task', label: 'Investigate it' }, { pick: 'new-goal', label: 'Start a goal for it' }, { pick: 'keep', label: 'Ignore it' }]
+  }
+  switch (action.proposalKind) {
+    case 'add-to-goal': return [...addTo, { pick: 'quick-task', label: 'Make it a quick task' }, { pick: 'new-goal', label: 'Start a new goal' }]
+    case 'new-goal': return [{ pick: 'new-goal', label: 'Start the goal and track it' }, ...addTo, { pick: 'quick-task', label: 'Just a quick task' }]
+    case 'quick-task': return [{ pick: 'quick-task', label: 'Start the quick task' }, ...addTo, { pick: 'new-goal', label: 'Make it a goal' }]
+    case 'complete-goal': return [{ pick: 'complete-goal', label: 'Mark it done' }, { pick: 'keep', label: 'Keep it open' }]
+    case 'close-goal': return [{ pick: 'close-goal', label: 'Close it' }, { pick: 'pause-goal', label: 'Pause it instead' }, { pick: 'keep', label: 'Keep it going' }]
+    case 'pass-to-goal': return [{ pick: 'pass-to-goal', label: 'Pass it on' }, { pick: 'add-to-goal', label: 'Make it a separate task' }, { pick: 'new-goal', label: 'Start a new goal' }]
+    case 'move-tasks': return [{ pick: 'move-tasks', label: 'Move them' }, { pick: 'keep', label: 'Not now' }]
+    case 'pass-to-workspace': return [{ pick: 'pass-to-workspace', label: `Pass it to ${action.workspaceName ?? 'that workspace'}` }, { pick: 'new-goal', label: 'Start a goal here' }, { pick: 'keep', label: 'Not now' }]
   }
 }
 
@@ -536,7 +325,7 @@ export function managerReplyAnnouncement(name: string, message: Extract<ManagerM
   if (message.resumeAt) return `${name} hit a usage limit and resumes automatically at ${new Date(message.resumeAt).toLocaleString()}.`
   const text = message.text
     .replace(/^\s*CEZ:ASK .*$/gm, '')
-    .replace(TOKEN, (_match, kind: string, _project: string, id: string) => (kind === 'task' ? 'a task' : `#${id}`))
+    .replace(REFERENCE_TOKEN, (_match, kind: string, _project: string, id: string) => (kind === 'task' ? 'a task' : `#${id}`))
     .replace(/```[\s\S]*?(```|$)/g, ' code ')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^\s*#+\s/gm, '')
@@ -671,7 +460,7 @@ export function cardedTasks(messages: readonly ManagerMessage[]): Array<{ projec
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!
     if (message.kind !== 'assistant') continue
-    for (const segment of parseManagerText(message.text, message.commands)) {
+    for (const segment of parseChatMessage(message.text, message.commands)) {
       if (segment.kind !== 'task' || seen.has(`${segment.projectId}/${segment.runId}`)) continue
       seen.add(`${segment.projectId}/${segment.runId}`)
       tasks.push({ projectId: segment.projectId, runId: segment.runId })

@@ -42,7 +42,7 @@ export const VIRTUALIZE_THRESHOLD = 300
  * lay flat WebKit rows out normally.
  */
 export function threadRowClass(scrollAnchoring: boolean): string {
-  const base = 'flex w-full flex-col pb-2.5'
+  const base = 'flex w-full min-w-0 flex-col pb-2.5'
   return scrollAnchoring ? `${base} [contain-intrinsic-block-size:auto_3rem] [content-visibility:auto]` : base
 }
 

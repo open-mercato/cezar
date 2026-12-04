@@ -1,4 +1,4 @@
-import { RUN_PR_REF_RANK, stepToolPolicySchema, deferredBindingSchema, modelUsageSchema, queueWaitReasonSchema, runAgentSwitchSchema, taskAskRecordSchema, trackerAccessSchema, type QuestionClosed, type QuestionStale, type TaskAskRecord } from '@open-mercato/cezar-contract';
+import { RUN_PR_REF_RANK, isReviewPreview, reviewRunPrPin, runPrEndedSchema, stepToolPolicySchema, deferredBindingSchema, modelUsageSchema, queueWaitReasonSchema, runAgentSwitchSchema, taskAskRecordSchema, trackerAccessSchema, type QuestionClosed, type QuestionStale, type TaskAskRecord } from '@open-mercato/cezar-contract';
 import { EventEmitter } from 'node:events';
 import { runLifecycleSnapshot, type RunLifecycleObserver, type RunLifecycleSnapshot } from './lifecycle.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -37,14 +37,14 @@ import { track } from '../telemetry.ts';
 import { reportAgentError } from './agent-error-telemetry.ts';
 // Pure, dependency-free reference helpers — the same sanity bound the marker parser applies.
 import { MAX_REF } from './task-refs.ts';
-import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk } from './task-asks.ts';
+import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk, isParkedRereview, mergeTaskAskRecords, REREVIEW_PARK_DETAIL, redactPreview, withoutPreview } from './task-asks.ts';
 import { askClosedEvent } from '../core/ui-events.ts';
 // Type-only module (zod + nothing else), so this cannot cycle back into the store.
 import { workflowDefSchema } from '../workflows/types.ts';
 // A contract VALUE, like `workspaceUiStateSchema` in `workspace/migrations.ts`: the persisted
 // `dispatch` object and its wire half are literally the same schema, so they cannot drift.
 import type { DispatchReport, RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
-import { RUN_TAGS_MAX, runTagSchema } from '@open-mercato/cezar-contract';
+import { ROUTINE_FOLLOW_UPS_MAX, RUN_TAGS_MAX, routineFollowUpSchema, routineResultSchema, runStartedByManagerSchema, runTagSchema } from '@open-mercato/cezar-contract';
 import { dispatchSchema, runParkedSchema, runSubjectSchema, trackerAssociationSchema, trackerAutomationEventSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
 
 import { foldReportedModel, foldRunModels } from './reported-model.ts';
@@ -390,7 +390,7 @@ export const runRecordSchema = z.object({
    */
   idleClosedAt: z.string().datetime().optional().catch(undefined),
   /** The manager whose `task create` started this run (spec 2026-10-31-managers). */
-  startedByManager: z.object({ id: z.string(), name: z.string() }).optional().catch(undefined),
+  startedByManager: runStartedByManagerSchema.optional().catch(undefined),
   /** Why a `cancelled` run was stopped and who stopped it, when the canceller said (`POST /runs/:id/cancel`). */
   cancelReason: z.string().optional(),
   cancelledBy: z.string().optional(),
@@ -487,6 +487,11 @@ export const runRecordSchema = z.object({
   prNumber: z.number().optional(),
   /** Ordered, deduplicated PR associations. Optional for pre-list runs.json records. */
   prRefs: z.array(prRefSchema).max(8).optional().catch(undefined),
+  /** The task's own PR ended, as a GitHub read saw it; it settles an older wait (`deriveTaskState`). */
+  prEnded: runPrEndedSchema.optional().catch(undefined),
+  /** Verified results recorded by integrations. Subject refs and agent prose are display data. */
+  routineResults: z.array(routineResultSchema).optional().catch(undefined),
+  routineFollowUps: z.array(routineFollowUpSchema).max(ROUTINE_FOLLOW_UPS_MAX).optional().catch(undefined),
   issueNumber: z.number().optional(),
   /** Provenance for an `issueNumber` seeded by referenced-issue discovery.
    *  Persisted so ambiguity can revoke only the janitor's own value, including
@@ -719,6 +724,10 @@ export type RepoHandle = { owner: string; name: string };
  *  the worktree, so it never reaches autosave, Changes or a PR, and survives Discard. */
 export function artifactsDir(dataDir: string, runId: string): string {
   return join(dataDir, 'artifacts', runId);
+}
+
+export function reviewPublishDir(dataDir: string, runId: string): string {
+  return join(dataDir, 'runs', `${encodeURIComponent(runId)}.review-publish`);
 }
 
 /** Where an agent records the command that runs the tests related to its change, for the built-in
@@ -2069,6 +2078,8 @@ export class RunStore extends EventEmitter {
   recordTaskAsk(runId: string, ask: TaskAskRecord): TaskAskRecord[] {
     const run = this.runs.get(runId);
     if (!run) return [];
+    const head = reviewRunPrPin(run)?.headSha;
+    const reviewHeadSha = head && /^[a-f0-9]{40}$/i.test(head) && isReviewPreview(ask.preview) ? head : undefined;
     const redacted: TaskAskRecord = {
       ...ask,
       questions: ask.questions.map((question) => ({
@@ -2080,13 +2091,16 @@ export class RunStore extends EventEmitter {
           ...(option.description ? { description: this.redactText(option.description, runId) } : {}),
         })),
       })),
+      ...(ask.preview ? { preview: redactPreview({
+        ...ask.preview, ...(isReviewPreview(ask.preview) ? { reviewHeadSha } : {}),
+      }, (text) => this.redactText(text, runId)) } : {}),
     };
     const replaced = new Set(asksReplacedBy(run.asks, redacted).map((old) => old.requestId));
     const at = new Date().toISOString();
     const closed: TaskAskRecord[] = [];
     const asks = (run.asks ?? []).map((old) => {
       if (!replaced.has(old.requestId)) return old;
-      const next = { ...old, closed: { reason: 'replaced' as const, at, replacedBy: ask.cardId ?? ask.requestId } };
+      const next = { ...withoutPreview(old), closed: { reason: 'replaced' as const, at, replacedBy: ask.cardId ?? ask.requestId, replacedByRequestId: ask.requestId } };
       closed.push(next);
       return next;
     });
@@ -2107,7 +2121,7 @@ export class RunStore extends EventEmitter {
   }
 
   /** Close the run's open asks that `select` picks, with an `ask.closed` event each. */
-  closeTaskAsks(runId: string, select: (ask: TaskAskRecord) => boolean, closed: QuestionClosed): TaskAskRecord[] {
+  closeTaskAsks(runId: string, select: (ask: TaskAskRecord) => boolean, closed: QuestionClosed, options?: { emitEvent?: boolean }): TaskAskRecord[] {
     const run = this.runs.get(runId);
     if (!run?.asks?.some((ask) => isOpenAsk(ask) && select(ask))) return [];
     const bounded: QuestionClosed = {
@@ -2115,16 +2129,47 @@ export class RunStore extends EventEmitter {
       ...(closed.detail ? { detail: this.redactText(closed.detail, runId).slice(0, 300) } : {}),
       ...(closed.answer ? { answer: this.redactText(closed.answer, runId).slice(0, 4000) } : {}),
     };
+    const keepPreview = bounded.reason === 'pr-ended' || bounded.detail === REREVIEW_PARK_DETAIL;
+    const silent = options?.emitEvent === false;
     const done: TaskAskRecord[] = [];
     run.asks = run.asks.map((ask) => {
       if (!isOpenAsk(ask) || !select(ask)) return ask;
-      const next = { ...ask, closed: bounded, stale: undefined };
+      const next = { ...(keepPreview ? ask : withoutPreview(ask)), closed: bounded, stale: undefined };
       done.push(next);
       return next;
     });
-    for (const ask of done) this.appendEvent(runId, { ...askClosedEvent(ask.requestId, bounded) });
+    if (!silent) {
+      for (const ask of done) this.appendEvent(runId, { ...askClosedEvent(ask.requestId, bounded) });
+    }
     this.touch(run);
-    this.emit('asks', { runId, closed: done });
+    // Empty `closed` skips inbox propagate (manager copies stay), while listings omit the parked ask.
+    this.emit('asks', { runId, closed: silent ? [] : done });
+    return done;
+  }
+
+  /** Hide an unanswered review card from listings while a Re-review continue runs. Thread stays a form. */
+  parkTaskAsks(runId: string, select: (ask: TaskAskRecord) => boolean): TaskAskRecord[] {
+    return this.closeTaskAsks(runId, select, {
+      reason: 'retracted',
+      at: new Date().toISOString(),
+      detail: REREVIEW_PARK_DETAIL,
+    }, { emitEvent: false });
+  }
+
+  /** Restore parked Re-review cards (continue failed, or the task ended without a new CEZ:ASK). */
+  reopenTaskAsks(runId: string, select: (ask: TaskAskRecord) => boolean): TaskAskRecord[] {
+    const run = this.runs.get(runId);
+    if (!run?.asks?.some((ask) => ask.closed && select(ask))) return [];
+    const done: TaskAskRecord[] = [];
+    run.asks = run.asks.map((ask) => {
+      if (!ask.closed || !select(ask)) return ask;
+      const { closed: _closed, ...rest } = ask;
+      done.push(rest);
+      return rest;
+    });
+    this.scheduleSave();
+    this.emit('asks', { runId, closed: [] });
+    this.emit('run', run);
     return done;
   }
 
@@ -2164,12 +2209,19 @@ export class RunStore extends EventEmitter {
   }
 
   /** A run that reached done, review or cancelled, or was archived, ends its open asks. `failed`
-   *  does not: idle-closed and awaiting-answer runs can still be answered (#2286). */
+   *  does not: idle-closed and awaiting-answer runs can still be answered (#2286). A parked
+   *  Re-review is restored instead: the continue ended without a new CEZ:ASK. */
   private endTaskAsks(run: RunRecord): void {
-    if (!run.asks?.some(isOpenAsk)) return;
+    const parked = new Set((run.asks ?? []).filter(isParkedRereview).map((ask) => ask.requestId));
     const how = run.archived ? 'archived' : ASK_ENDING_STATUSES.has(run.status) ? run.status : undefined;
-    if (!how) return;
-    this.closeTaskAsks(run.id, () => true, { reason: 'ended', at: new Date().toISOString(), detail: `Task ${how === 'review' ? 'ready for review' : how}` });
+    if (!how) {
+      if (parked.size && run.status === 'failed') this.reopenTaskAsks(run.id, (ask) => parked.has(ask.requestId));
+      return;
+    }
+    if (run.asks?.some((ask) => isOpenAsk(ask) && !parked.has(ask.requestId))) {
+      this.closeTaskAsks(run.id, (ask) => !parked.has(ask.requestId), { reason: 'ended', at: new Date().toISOString(), detail: `Task ${how === 'review' ? 'ready for review' : how}` });
+    }
+    if (parked.size) this.reopenTaskAsks(run.id, (ask) => parked.has(ask.requestId));
   }
 
   appendEvent(runId: string, event: { type: string; stepId?: string; [key: string]: unknown }): RunEvent {
@@ -2732,6 +2784,7 @@ export class RunStore extends EventEmitter {
         rmSync(join(this.dataDir, 'dispatch', tree), { recursive: true, force: true });
       }
       rmSync(this.eventsPath(id), { force: true });
+      rmSync(reviewPublishDir(this.dataDir, id), { recursive: true, force: true });
       rmSync(this.handoffPath(id), { force: true }); // spec 007: the journal goes with the task
       rmSync(this.imagesDir(id), { recursive: true, force: true }); // agent screenshots
       rmSync(artifactsDir(this.dataDir, id), { recursive: true, force: true });
@@ -2831,7 +2884,10 @@ export class RunStore extends EventEmitter {
       const combined = { ...disk } as unknown as Record<string, unknown>;
       for (const key of new Set([...Object.keys(baseline), ...Object.keys(local)])) {
         if (JSON.stringify(local[key]) === JSON.stringify(baseline[key])) continue;
-        if (key in local) combined[key] = local[key];
+        if (key === 'asks') {
+          const previous = (baseline.asks ?? []) as TaskAskRecord[];
+          combined.asks = mergeTaskAskRecords(previous, mine.asks ?? [], disk.asks ?? []);
+        } else if (key in local) combined[key] = local[key];
         else delete combined[key];
       }
       merged.set(mine.id, combined as RunRecord);

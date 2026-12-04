@@ -170,8 +170,10 @@ export function questionItemOf(card: ManagerAskCard): QuestionItem {
     askedAt: message.at,
     questions: message.ask.questions,
     ...(message.ask.about ? { about: message.ask.about } : {}),
+    ...(message.ask.preview && !closed ? { preview: message.ask.preview } : {}),
     ...(sources.size > 0 ? { sourceTasks: [...sources.values()].map(({ projectId, runId }) => ({ projectId, runId })) } : {}),
     ...(message.askStale && !closed ? { stale: message.askStale } : {}),
+    ...(message.ask.prEnded && !closed ? { prEnded: message.ask.prEnded } : {}),
     older: false,
     ...(closed ? { closed } : {}),
   };
@@ -183,22 +185,39 @@ const result = (outcome: ManagerAskResult): QuestionResult =>
 const notFound: QuestionResult = { ok: false, status: 404, error: 'question not found' };
 
 /** The manager engine's questions for the inbox: open cards plus those closed in the last 7 days. */
-export function createManagerQuestionProvider(engine: ManagerEngine): QuestionProvider {
+export function createManagerQuestionProvider(
+  engine: ManagerEngine,
+  reconcile?: (managerId: string, messages: readonly AskMessage[]) => Promise<Map<string, ManagerMessage>>,
+): QuestionProvider {
   const target = (key: string) => {
     const parsed = parseQuestionKey(key);
     return parsed?.kind === 'manager' ? parsed : undefined;
   };
   return {
-    list: async () => {
+    list: async (options) => {
       const cutoff = engine.clock() - QUESTIONS_CLOSED_WINDOW_DAYS * DAY_MS;
-      return engine.askCards(cutoff)
-        .map(questionItemOf)
-        .filter((item) => !item.closed || msOf(item.closed.at) >= cutoff);
+      const byManager = new Map<string, ManagerAskCard[]>();
+      for (const card of engine.askCards(cutoff)) {
+        const cards = byManager.get(card.managerId);
+        if (cards) cards.push(card);
+        else byManager.set(card.managerId, [card]);
+      }
+      const items: QuestionItem[] = [];
+      for (const [id, cards] of byManager) {
+        const closed = options?.reconcileReviews ? await reconcile?.(id, cards.map((card) => card.message)) : undefined;
+        const messages = await engine.withStoredDrafts(id, cards.map((card) => card.message));
+        for (const [index, card] of cards.entries()) {
+          const current = closed?.get(card.message.id);
+          const item = questionItemOf({ ...card, message: current?.kind === 'assistant' && current.ask ? current as AskMessage : messages[index]! });
+          if (!item.closed || msOf(item.closed.at) >= cutoff) items.push(item);
+        }
+      }
+      return items;
     },
     owns: (key) => target(key) !== undefined,
     answer: async (key, text, options) => {
       const parsed = target(key);
-      return parsed ? result(engine.answerAsk(parsed.managerId, parsed.messageId, text, options?.reactivate === true)) : notFound;
+      return parsed ? result(await engine.answerUserAsk(parsed.managerId, parsed.messageId, text, options?.reactivate === true)) : notFound;
     },
     dismiss: async (key) => {
       const parsed = target(key);

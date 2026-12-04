@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HostUsageProvider, useHostUsageStore } from '@/api/host-usage'
 import { createQueryClient } from '@/api/query-client'
 import type { HostUsage } from '@open-mercato/cezar-api-client'
-import { HostUsageWidget, HOST_WIDGET_STALE_MS } from './host-usage-widget'
+import { HostUsageWidget, HOST_WIDGET_STALE_MS, PhoneHostUsageWidget } from './host-usage-widget'
 
 /**
  * The sidebar glance (spec `.ai/specs/2026-09-20-host-telemetry-sidebar-widget.md`, §UI/UX): the
@@ -334,6 +334,35 @@ describe('HostUsageWidget', () => {
       capabilities: { ...HEALTH_LOCAL.capabilities, localHandoff: false },
     })
     render(<HostUsageWidget />, { wrapper: wrapper([sample({ cpuPct: 12 })]) })
+    await waitFor(() => expect(document.querySelector('[data-slot="host-usage-widget"]')).toBeNull())
+    expect(FakeSocket.instances).toHaveLength(0)
+  })
+})
+
+describe('PhoneHostUsageWidget', () => {
+  it('shows the meters below md, subscribing for itself since the root writer is off there', async () => {
+    stubViewport(false)
+    const before = new Map(FakeSocket.all.map((socket) => [socket, socket.sent.length]))
+    render(<PhoneHostUsageWidget />, { wrapper: wrapper([sample({ cpuPct: 41.2 })]) })
+    await waitFor(() => expect(screen.getByText('41%')).toBeTruthy())
+    expect(document.querySelector('[data-slot="host-usage-widget"]')).not.toBeNull()
+    // The app-wide socket may predate this test, so look for the host subscribe on any of them.
+    await waitFor(() => {
+      act(() => {
+        for (const socket of FakeSocket.all) if (socket.readyState === 0) socket.open()
+      })
+      const sentNow = (socket: FakeSocket) => socket.sent.slice(before.get(socket) ?? 0)
+      expect(FakeSocket.all.some((socket) => sentNow(socket).some((frame) => frame.includes('"host"')))).toBe(true)
+    })
+  })
+
+  it('is unmounted in remote, where Settings owns the route read', async () => {
+    stubViewport(false)
+    serve({
+      ...HEALTH_LOCAL,
+      capabilities: { ...HEALTH_LOCAL.capabilities, localHandoff: false },
+    })
+    render(<PhoneHostUsageWidget />, { wrapper: wrapper([sample({ cpuPct: 12 })]) })
     await waitFor(() => expect(document.querySelector('[data-slot="host-usage-widget"]')).toBeNull())
     expect(FakeSocket.instances).toHaveLength(0)
   })

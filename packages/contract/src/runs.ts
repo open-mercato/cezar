@@ -1,4 +1,5 @@
 import { trackerAccessSchema } from './tracker-operations.ts';
+import { ROUTINE_FOLLOW_UPS_MAX, routineFollowUpSchema } from './routine-follow-up.ts';
 import { deferredBindingSchema, queueWaitReasonSchema } from './deferred-start-state.ts';
 import { z } from 'zod';
 import { reasoningEffortSchema } from './agent.ts';
@@ -13,6 +14,7 @@ import { referenceStatusSchema } from './github.ts';
 import { workflowDefSchema, workflowStepDefSchema } from './workflows.ts';
 import { taskAskRecordSchema } from './questions.ts';
 import { RUN_TAGS_MAX, runTagSchema, taskTagRefSchema } from './task-tags.ts';
+import { taskStateSchema } from './task-state.ts';
 
 /** `GET /runs` query: `full=1` keeps each run's `workflowDef` (about 1.3 MB per run), which the list omits by default. */
 export const runsListQuerySchema = z.object({ full: z.enum(['1']).optional() });
@@ -95,6 +97,14 @@ export const runPrRefSchema = z.object({
 });
 export type RunPrRef = z.infer<typeof runPrRefSchema>;
 /** Which of a task's PR associations speaks for it, best first: one it created, then one it declared. */
+/** The task's own pull request ended (merged or closed), as a GitHub read saw it. A wait that began
+ *  before `at` is stale: the work landed or was dropped, so the task reads done (`deriveTaskState`). */
+export const runPrEndedSchema = z.object({
+  number: z.number().int().positive(),
+  state: z.enum(['merged', 'closed']),
+  at: z.string(),
+});
+export type RunPrEnded = z.infer<typeof runPrEndedSchema>;
 export const RUN_PR_REF_RANK: Record<RunPrRef['origin'], number> = { created: 0, marker: 1, legacy: 2, derived: 3 };
 
 export const runStatusSchema = z.enum([
@@ -248,6 +258,13 @@ export const runLiveUsageSchema = z.object({
 });
 export type RunLiveUsage = z.infer<typeof runLiveUsageSchema>;
 
+export const runStartedByManagerSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** Launch goal identity for the brief. The rules remain in the goal store. */
+  goal: z.object({ id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/), createdAt: z.string() }).optional(),
+});
+
 /**
  * The stored run record, as `runs.json` holds it (`src/runs/store.ts`).
  *
@@ -395,6 +412,7 @@ export const runRecordSchema = z.object({
   status: runStatusSchema,
   attentionRequest: webhookAttentionRequestSchema.optional(),
   completionReason: webhookCompletionReasonSchema.optional(),
+  routineFollowUps: z.array(routineFollowUpSchema).max(ROUTINE_FOLLOW_UPS_MAX).optional(),
   /** The run's `CEZ:ASK` questions, newest last, at most `TASK_ASKS_MAX` (Questions inbox spec). */
   asks: z.array(taskAskRecordSchema).optional(),
   /** Notes for the next Continue: a question the user skipped while the session was closed. */
@@ -436,7 +454,7 @@ export const runRecordSchema = z.object({
    *  (older records, dispatched children): it settled the run, and the cockpit shows a quiet "idle". */
   idleClosedAt: z.string().optional(),
   /** The manager that started the task (spec 2026-10-31-managers). */
-  startedByManager: z.object({ id: z.string(), name: z.string() }).optional(),
+  startedByManager: runStartedByManagerSchema.optional(),
   /** Why a `cancelled` run was stopped, and who stopped it, when the canceller said so. */
   cancelReason: z.string().optional(),
   cancelledBy: z.string().optional(),
@@ -474,6 +492,7 @@ export const runRecordSchema = z.object({
   /** The PR/issue number this task is ABOUT (task auto-naming spec) — display tier only. */
   prNumber: z.number().optional(),
   prRefs: z.array(runPrRefSchema).max(8).optional(),
+  prEnded: runPrEndedSchema.optional(),
   issueNumber: z.number().optional(),
   /** Server-side provenance: referenced-issue discovery currently owns `issueNumber`. */
   referencedIssueNumberSeeded: z.boolean().optional(),
@@ -592,6 +611,22 @@ export const runRecordSchema = z.object({
 });
 export type RunRecord = z.infer<typeof runRecordSchema>;
 
+/** The PR coordinates persisted by impact runs, head automations and the review workflow. */
+export function reviewRunPrPin(run: Pick<RunRecord, 'workflow' | 'graphState' | 'subject' | 'prHead'>) {
+  const pinned = run.subject?.kind === 'pr' ? run.subject : run.prHead;
+  const checkout = run.workflow === 'review-pr' ? run.graphState?.outputs?.checkout : undefined;
+  const number = Number(checkout?.number);
+  if (typeof checkout?.head === 'string' && /^[a-f0-9]{40}$/i.test(checkout.head) && Number.isSafeInteger(number) && number > 0) {
+    if (!pinned) return { number, headSha: checkout.head };
+    // Continue can review a newer export of the same PR while the original workflow
+    // subject and worktree keep their launch-time pins.
+    if (pinned.number === number && typeof checkout.reviewedPrUrl === 'string') {
+      return { ...pinned, headSha: checkout.head };
+    }
+  }
+  return pinned;
+}
+
 /**
  * What `GET /runs` and `GET /runs/:id` answer: the stored record plus the live `usage` sample the
  * server attaches on the way out (`withUsage`). Absent for finished runs and wherever `ps` yields
@@ -630,6 +665,8 @@ export const runIndexEntrySchema = z.object({
   titleSummary: z.string().optional(),
   titleOrigin: z.enum(['user', 'auto', 'marker']).optional(),
   status: runStatusSchema,
+  /** Derived 7-state user-facing task status (`deriveTaskState`); closed after inactivity is not a failure. */
+  taskState: taskStateSchema.optional(),
   activity: runActivitySchema.optional(),
   createdAt: z.string(),
   finishedAt: z.string().optional(),
@@ -705,6 +742,8 @@ export const runIndexEntrySchema = z.object({
   referencedPrCandidates: z.array(z.string()).optional(),
   prNumber: z.number().optional(),
   prRefs: z.array(runPrRefSchema).max(8).optional(),
+  /** `deriveTaskState` reads it: an ended PR settles an older wait. */
+  prEnded: runPrEndedSchema.optional(),
   issueNumber: z.number().optional(),
   referencedIssueUrl: z.string().optional(),
   referencedIssueCandidates: z.array(z.string()).optional(),
@@ -818,6 +857,8 @@ export type CreateRunResponse = z.infer<typeof createRunResponseSchema>;
 
 /** `POST /runs/:id/cancel` body, optional: why it was stopped and who stopped it, kept on the run. */
 export const cancelRunInputSchema = z.object({
+  /** Internal manager cancellation for one checklist item; the route checks the loopback token. */
+  onlyRun: z.literal(true).optional(),
   reason: z.string().trim().min(1).max(2000).optional(),
   cancelledBy: z.string().trim().min(1).max(200).optional(),
 });
@@ -1445,7 +1486,7 @@ export const createRunInputBaseSchema = z
     dispatch: dispatchIntentSchema.optional(),
     /** The manager starting this task (spec 2026-10-31-managers): provenance for `task cancel`'s
      *  own-tasks rule and the manager's `startedBy`. Never an authorization by itself. */
-    startedByManager: z.object({ id: z.string().min(1).max(64), name: z.string().min(1).max(80) }).optional(),
+    startedByManager: runStartedByManagerSchema.extend({ id: z.string().min(1).max(64), name: z.string().min(1).max(80) }).optional(),
     /** How the starting manager chose the agent: a timeline note, and the manager's other allowed
      *  accounts a usage limit falls back to. Honored only with `startedByManager`. */
     managerAgent: z.object({

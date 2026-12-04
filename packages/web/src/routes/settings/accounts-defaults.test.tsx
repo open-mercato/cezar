@@ -88,6 +88,8 @@ function serve({
     effectiveSkillsAutoUpdate: true,
     orgSkillsRepos: [],
     systemPrompt: null,
+    responseStyle: 'short',
+    workStyle: 'lean',
     composerDefaults: {
       autonomous: null,
       worktree: null,

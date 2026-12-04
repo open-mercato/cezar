@@ -12,12 +12,15 @@ import { cn } from "@/lib/utils"
 function Pill({
   className,
   dot,
+  leading,
   pulse = false,
   children,
   ...props
 }: React.ComponentProps<"span"> & {
   /** Render a leading StatusDot in this tone. Omit for a plain chip. */
   dot?: StatusDotTone
+  /** Render a custom leading indicator (e.g. `TaskStateDot`). Takes precedence over `dot`. */
+  leading?: React.ReactNode
   /** Pulse the dot to mark a transitioning state. Ignored without `dot`. */
   pulse?: boolean
 }) {
@@ -30,7 +33,7 @@ function Pill({
       )}
       {...props}
     >
-      {dot ? <StatusDot tone={dot} pulse={pulse} /> : null}
+      {leading ?? (dot ? <StatusDot tone={dot} pulse={pulse} /> : null)}
       {children}
     </span>
   )

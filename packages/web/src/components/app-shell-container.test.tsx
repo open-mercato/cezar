@@ -320,6 +320,22 @@ describe('sidebar wiring', () => {
     expect(screen.queryByRole('link', { name: /^Questions/ })).toBeNull()
   })
 
+  it('keeps Try the new view in the ⋯ popover only, not as a sidebar or rail card', async () => {
+    serve({
+      '/api/v1/health': { ...HEALTH, capabilities: { ...HEALTH.capabilities, managers: true } },
+      '/api/v1/todos': [],
+      '/api/v1/workspace/managers': { managers: [] },
+    })
+    renderShell()
+    await waitFor(() => expect(healthAnswered()).toBe(true))
+    expect(document.querySelector('[data-slot="try-new-view"]')).toBeNull()
+    expect(document.querySelector('[data-slot="rail-try-new-view"]')).toBeNull()
+    fireEvent.pointerDown(document.querySelector('[data-slot="sidebar"] [data-slot="sidebar-more"]')!, { button: 0, ctrlKey: false })
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getByRole('menuitem', { name: /Try new view/ })).toBeTruthy()
+    expect(menu.querySelector('[data-slot="try-new-view-menu-item"]')).not.toBeNull()
+  })
+
   it('shows the Automations nav item once health reports the capability', async () => {
     serve({
       '/api/v1/health': { ...WITH_FORGE, capabilities: { ...HEALTH.capabilities, automations: true } },

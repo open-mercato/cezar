@@ -1,0 +1,161 @@
+import { QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { createQueryClient } from '@/api/query-client'
+
+import type { Decision } from './goal-reply'
+import { GoalReplyLine } from './goal-reply-line'
+import { useQuestionCursor } from './question-nav'
+
+beforeEach(() => vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {}))))
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+const split = (id: string, title: string, at: string) => ({
+  id,
+  seq: 1,
+  at,
+  kind: 'action',
+  action: { type: 'split', title, runId: `run-${id}`, goalId: 'g1' },
+  status: 'pending',
+}) as unknown as Decision
+
+const STACK = [split('d1', 'Widget docs', '2026-12-01T10:00:00Z'), split('d2', 'Acme banner', '2026-12-01T10:01:00Z'), split('d3', 'Cart icon', '2026-12-01T10:02:00Z')]
+
+/** The goal page's wiring in miniature: the cursor picks the question, an answer drops it. */
+function Stack({ initial = STACK }: { initial?: Decision[] }) {
+  const [items, setItems] = useState(initial)
+  const cursor = useQuestionCursor(items, 'g1')
+  const current = cursor.current
+  if (!current) return <p>No questions</p>
+  return (
+    <GoalReplyLine
+      key={current.id}
+      decision={current}
+      position={cursor.index + 1}
+      total={items.length}
+      tasks={[]}
+      ownerId="ws"
+      onDecide={vi.fn()}
+      onAnswerSplit={(id) => { setItems((list) => list.filter((item) => item.id !== id)); return Promise.resolve() }}
+      onAnswerAsk={vi.fn()}
+      onSend={vi.fn(() => Promise.resolve())}
+      onPrev={cursor.prev}
+      onNext={cursor.next}
+    />
+  )
+}
+
+const mount = (initial?: Decision[]) => render(
+  <QueryClientProvider client={createQueryClient()}>
+    <MemoryRouter><Stack {...(initial ? { initial } : {})} /></MemoryRouter>
+  </QueryClientProvider>,
+)
+const label = () => document.querySelector('[data-slot="goal-reply-label"]')?.textContent
+const question = () => document.querySelector('[data-slot="goal-reply"] p.text-base')?.textContent
+
+describe('question-nav: moving between open questions', () => {
+  it('question-nav-prev-next: ‹ › move through the stack and wrap at both ends', () => {
+    mount()
+    expect(label()).toBe('Belongs elsewhere? · 1 of 3')
+    expect(question()).toContain('Widget docs')
+    fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
+    expect(label()).toBe('Belongs elsewhere? · 2 of 3')
+    expect(question()).toContain('Acme banner')
+    fireEvent.click(screen.getByRole('button', { name: 'Previous question' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Previous question' }))
+    expect(label()).toBe('Belongs elsewhere? · 3 of 3')
+    expect(question()).toContain('Cart icon')
+    fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
+    expect(label()).toBe('Belongs elsewhere? · 1 of 3')
+  })
+
+  it('question-nav-single: one question shows no arrows', () => {
+    mount([STACK[0]!])
+    expect(label()).toBe('Belongs elsewhere?')
+    expect(screen.queryByRole('button', { name: 'Next question' })).toBeNull()
+  })
+
+  it('question-nav-keyboard: ←/→ move from inside or outside an empty reply', () => {
+    mount()
+    fireEvent.keyDown(document.body, { key: 'ArrowRight' })
+    expect(label()).toBe('Belongs elsewhere? · 2 of 3')
+    fireEvent.keyDown(document.body, { key: 'ArrowLeft' })
+    expect(label()).toBe('Belongs elsewhere? · 1 of 3')
+    const reply = () => screen.getByRole('textbox', { name: /^Answer:/ })
+    fireEvent.keyDown(reply(), { key: 'ArrowRight' })
+    expect(label()).toBe('Belongs elsewhere? · 2 of 3')
+    fireEvent.keyDown(reply(), { key: 'ArrowLeft' })
+    expect(label()).toBe('Belongs elsewhere? · 1 of 3')
+    const box = reply()
+    fireEvent.change(box, { target: { value: 'keep it' } })
+    fireEvent.keyDown(box, { key: 'ArrowRight' })
+    fireEvent.keyDown(document.body, { key: 'ArrowRight' })
+    expect(label()).toBe('Belongs elsewhere? · 1 of 3')
+    fireEvent.change(box, { target: { value: '' } })
+    fireEvent.keyDown(document.body, { key: 'ArrowRight', metaKey: true })
+    expect(label()).toBe('Belongs elsewhere? · 1 of 3')
+    fireEvent.keyDown(document.body, { key: 'ArrowRight' })
+    expect(label()).toBe('Belongs elsewhere? · 2 of 3')
+  })
+
+  it('question-nav-swipe: a horizontal swipe moves, a vertical one does not', () => {
+    mount()
+    // Each question is its own line (keyed): find the one on screen for every swipe.
+    const line = () => document.querySelector('[data-slot="goal-reply"]')!
+    fireEvent.touchStart(line(), { touches: [{ clientX: 300, clientY: 100 }] })
+    fireEvent.touchEnd(line(), { changedTouches: [{ clientX: 120, clientY: 110 }] })
+    expect(label()).toBe('Belongs elsewhere? · 2 of 3')
+    fireEvent.touchStart(line(), { touches: [{ clientX: 100, clientY: 100 }] })
+    fireEvent.touchEnd(line(), { changedTouches: [{ clientX: 280, clientY: 100 }] })
+    expect(label()).toBe('Belongs elsewhere? · 1 of 3')
+    fireEvent.touchStart(line(), { touches: [{ clientX: 100, clientY: 100 }] })
+    fireEvent.touchEnd(line(), { changedTouches: [{ clientX: 180, clientY: 300 }] })
+    expect(label()).toBe('Belongs elsewhere? · 1 of 3')
+  })
+
+  it('question-nav-skip-keeps: moving on keeps a question; answering removes it and the next takes its place', async () => {
+    mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
+    expect(question()).toContain('Acme banner')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Keep it here' })) })
+    await waitFor(() => expect(label()).toBe('Belongs elsewhere? · 2 of 2'))
+    expect(question()).toContain('Cart icon')
+    // The skipped first question is still there.
+    fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
+    expect(question()).toContain('Widget docs')
+    expect(label()).toBe('Belongs elsewhere? · 1 of 2')
+  })
+
+  it('question-nav-answer-last: answering the last one goes back to the first still open', async () => {
+    mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Previous question' }))
+    expect(question()).toContain('Cart icon')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Keep it here' })) })
+    await waitFor(() => expect(label()).toBe('Belongs elsewhere? · 1 of 2'))
+    expect(question()).toContain('Widget docs')
+  })
+})
+
+describe('useQuestionCursor links (#2616 item-de2229)', () => {
+  it('question-nav-open-decision: a new navigation to a card selects it, even after paging away from it', () => {
+    const { result, rerender } = renderHook(({ link }: { link?: { id: string; key: string } }) => useQuestionCursor(STACK, 'goal', link), {
+      initialProps: {} as { link?: { id: string; key: string } },
+    })
+    expect(result.current.current?.id).toBe('d1')
+    rerender({ link: { id: 'd3', key: 'k1' } })
+    expect([result.current.current?.id, result.current.index]).toEqual(['d3', 2])
+    act(() => result.current.next())
+    rerender({ link: { id: 'd3', key: 'k1' } })
+    expect(result.current.current?.id).toBe('d1') // the pager owns the cursor until another navigation
+    rerender({ link: { id: 'd3', key: 'k2' } })
+    expect([result.current.current?.id, result.current.index]).toEqual(['d3', 2])
+    rerender({ link: { id: 'gone', key: 'k3' } })
+    expect(result.current.current?.id).toBe('d3') // a card no longer in the stack leaves the selection alone
+  })
+})

@@ -114,7 +114,7 @@ const defaultPost: AccountPost = async (url, { headers, body }) => {
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
-    body,
+    body: new Uint8Array(body),
     signal: AbortSignal.timeout(ACCOUNT_TIMEOUT_MS),
   });
   const text = (await response.text()).slice(0, MAX_ANSWER_BYTES);

@@ -93,6 +93,8 @@ export const dispatchSchema = z.object({
   parentRunId: z.string().optional(),
   /** What this task is for. Absent = `implement`. */
   kind: dispatchKindSchema.optional(),
+  /** The order checked an outcome without owning the implementation, even if it could run tests. */
+  verification: z.literal(true).optional(),
   /** For a `review` task: the run ids or branches it reviews. */
   reviewOf: z.array(z.string().max(120)).max(8).optional(),
   /** This task's spend ceiling in USD, carved out of its parent's. Absent = none of its own. */
@@ -143,6 +145,7 @@ export const dispatchInputSchema = z
     title: z.string().min(1).max(120).optional(),
     objective: z.string().min(1).max(4000),
     kind: dispatchKindSchema.optional(),
+    verification: z.literal(true).optional(),
     review_of: z.array(z.string().max(120)).max(8).optional(),
     scope: z.string().max(1000).optional(),
     allowed_tools: z.array(z.string().max(80)).max(16).optional(),

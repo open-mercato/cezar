@@ -65,9 +65,12 @@ export function githubSsoUrl(error: unknown): string | null {
 export function CloneProjectDialog({
   open,
   onOpenChange,
+  onAdded,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Hand the clone back instead of opening it (the new view's first run). */
+  onAdded?: (projectId: string) => void
 }) {
   const [url, setUrl] = useState('')
   const [name, setName] = useState('')
@@ -124,13 +127,14 @@ export function CloneProjectDialog({
       {
         onSuccess: ({ project }) => {
           onOpenChange(false)
+          if (onAdded) return onAdded(project.id)
           // Raw react-router `useNavigate`, not the scope-aware wrapper — a deliberate
           // cross-project jump, exactly as the folder-browser dialog does.
           navigate(`/p/${encodeURIComponent(project.id)}/`)
         },
       },
     )
-  }, [mutate, isPending, checkoutId, name, navigate, onOpenChange, url])
+  }, [mutate, isPending, checkoutId, name, navigate, onOpenChange, url, onAdded])
 
   // Authorizing an existing OAuth token changes GitHub's server-side token
   // grant; it cannot wake the `gh repo clone` process that already exited.

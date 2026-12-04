@@ -170,6 +170,16 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
       const parent = await parkedRoot();
       const child = dispatchOk(parent.id, order('mock:done no tools', { allowed_tools: [], runner: 'codex' }));
       expect(store.getRun(child.id)?.workflowDef?.steps[0]?.allowedTools).toEqual([]);
+      expect(store.getRun(child.id)?.dispatch?.verification).toBe(true);
+    }, 40_000);
+
+    it('persists verification purpose independently of the title or tool grant', async () => {
+      reboot({ maxParallel: 1, maxMonitoringSessions: 0 });
+      const parent = await parkedRoot();
+      const created = dispatchOk(parent.id, order('mock:done QA', { title: 'Badge integration', verification: true, allowed_tools: ['Bash'] }));
+      const record = runRecordSchema.parse(store.getRun(created.id));
+      expect(record.dispatch?.verification).toBe(true);
+      expect(record.task).toContain('- Purpose: verification');
     }, 40_000);
 
     it('creates a child forked off the parent branch, with its order, budget and tree files', async () => {
@@ -832,6 +842,17 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
     expect(manager.cancel(root.id)).toBe(true);
     expect(store.getRun(grandchild.id)?.status).toBe('cancelled');
     await waitFor(root.id, (r) => r?.status === 'cancelled');
+  }, 40_000);
+
+  it('stops only the selected run when requested by scoped checklist removal', async () => {
+    const root = start('mock:monitoring hold', rootOf('removal'));
+    await waitFor(root.id, (run) => run?.activity === 'monitoring');
+    const child = store.createRun({ title: 'Unrelated work', workflow: '(planned)', task: 't', steps: [] });
+    store.updateRun(child.id, { status: 'queued', dispatch: childOf(root.id) });
+    (manager as unknown as { queue: string[] }).queue.push(child.id);
+    expect(manager.cancel(root.id, { onlyRun: true })).toBe(true);
+    await waitFor(root.id, (run) => run?.status === 'cancelled');
+    expect(store.getRun(child.id)?.status).not.toBe('cancelled');
   }, 40_000);
 
   // ---- the Guard: an autonomous dispatched run never answers its own CEZ:ASK ------------------

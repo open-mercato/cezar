@@ -1,0 +1,173 @@
+import { createHash } from 'node:crypto';
+import { deriveTaskState, type GoalRoutineItem, type ManagerMessage, type RoutineFollowUp } from '@open-mercato/cezar-contract';
+import type { MatchedRoutineRun } from './goal-routine-checklist.ts';
+
+type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>;
+type Match = MatchedRoutineRun & { subject?: GoalRoutineItem['subject'] };
+type Job = { routineId: string; message: Assistant; name: string };
+type Origin = Pick<GoalRoutineItem, 'routineId' | 'task' | 'messageId'>;
+type Observation = { launch: string; at: string; source: string; item: GoalRoutineItem; resolves?: true };
+export type FollowUpQuestionState = {
+  /** The still-open card a `replaced` card's chain ends at. */
+  liveCard?: (message: Assistant) => Assistant | undefined;
+  /** Cards another checklist row already waits on. */
+  held?: ReadonlySet<string>;
+  /** The run's PR has merged or closed. */
+  prEnded?: (match: Match) => boolean;
+};
+
+function itemId(routineId: string | undefined, ...parts: string[]) {
+  return `routine:follow-up:${createHash('sha256').update(JSON.stringify([routineId, ...parts])).digest('hex')}`;
+}
+
+function questionTitle(questions: readonly { question: string }[]) {
+  const question = questions[0]?.question.trim();
+  return question ? question.slice(0, 200) : 'Answer the routine’s question';
+}
+
+function questionIdentity(cardId: string | undefined, questions: readonly { question: string }[]) {
+  return cardId ?? questions.map(({ question }) => question.trim().replace(/\s+/g, ' ').toLowerCase()).join('\n');
+}
+
+/** A read-only reduction over positive evidence. Launch order prevents a late older result from undoing newer work. */
+export function projectRoutineFollowUps(
+  matches: readonly Match[],
+  jobs: readonly Job[],
+  chatAsks: readonly Assistant[],
+  linksAsk: (message: Assistant, match: Match) => boolean,
+  questions: FollowUpQuestionState = {},
+): GoalRoutineItem[] {
+  const observations: Observation[] = [];
+  // Rows that point at a newer card than their own: one row per live card (#2616).
+  const retargeted = new Map<string, string>();
+  /** A chat card's row: answered or closed is done, replaced follows the live card or leaves the list. */
+  const chatQuestion = (launch: string, message: Assistant, origin: Origin, id: string, ended = false) => {
+    const ask = message.ask!;
+    if (message.askClosed?.reason === 'replaced') {
+      const live = questions.liveCard?.(message);
+      if (!live || ended) return;
+      retargeted.set(id, live.id);
+      add(launch, live.at, live.id, { ...origin, id, title: questionTitle(live.ask!.questions), state: 'awaiting-you', decision: { kind: 'goal-message', messageId: live.id } });
+      return;
+    }
+    const done = message.askAnswer !== undefined || message.askClosed !== undefined || ended;
+    const at = message.askClosed?.at ?? message.at;
+    add(launch, at, message.id, {
+      ...origin, id, title: questionTitle(ask.questions), state: done ? 'done' : 'awaiting-you',
+      ...(done ? { doneAt: at } : { decision: { kind: 'goal-message', messageId: message.id } }),
+    });
+  };
+  const add = (launch: string, at: string, source: string, item: GoalRoutineItem, resolves?: true) => {
+    observations.push({ launch, at, source, item, ...(resolves ? { resolves } : {}) });
+  };
+  // A brief re-lists every open item: one its routine's newest snapshot leaves out drops off (item-ebb93d).
+  const snapshots = new Map<string, number>();
+  const listed = new Map<string, { routine: string; launch: number }>();
+  const declared = (origin: Origin, launch: string, at: string, source: string, entries: readonly RoutineFollowUp[] | undefined) => {
+    const routine = origin.routineId ?? '';
+    const launchTime = Date.parse(launch);
+    for (const entry of entries ?? []) {
+      const id = itemId(origin.routineId, 'declared', entry.key);
+      const detail = { ...origin, id, evidence: entry.evidence, ...(entry.url ? { resultUrl: entry.url } : {}) };
+      if (entry.state === 'action') {
+        add(launch, at, source, {
+          ...detail, title: entry.title, state: 'open',
+          ...(entry.due ? { due: entry.due } : {}),
+          ...(entry.owner ? { owner: entry.owner } : {}),
+          ...(entry.source ? { source: entry.source } : {}),
+        });
+        if (entry.snapshot) {
+          snapshots.set(routine, Math.max(snapshots.get(routine) ?? -Infinity, launchTime));
+          if ((listed.get(id)?.launch ?? -Infinity) <= launchTime) listed.set(id, { routine, launch: launchTime });
+        }
+      } else add(launch, at, source, { ...detail, title: '', state: 'done', doneAt: at }, true);
+    }
+  };
+  const droppedFromSnapshot = (item: GoalRoutineItem) => {
+    const seen = listed.get(item.id);
+    return item.state !== 'done' && seen !== undefined && seen.launch < (snapshots.get(seen.routine) ?? -Infinity);
+  };
+
+  for (const { message, routineId, name } of jobs) {
+    if (message.streaming || message.cutOff) continue;
+    const origin = { routineId, messageId: message.id };
+    const ask = message.ask;
+    if (ask) chatQuestion(message.at, message, origin, itemId(routineId, 'job-question', questionIdentity(ask.id, ask.questions)));
+    const id = itemId(routineId, 'job-failure');
+    const title = `Resolve the failure in ${name}`.slice(0, 200);
+    if (message.resumeAt || message.stopped) continue;
+    if (message.error && !message.reconnectedAt) {
+      add(message.at, message.at, message.id, { ...origin, id, title, state: 'failed' });
+    } else {
+      add(message.at, message.reconnectedAt ?? message.at, message.id, { ...origin, id, title, state: 'done', doneAt: message.reconnectedAt ?? message.at }, true);
+      if (!message.error && message.routineFollowUps) declared(origin, message.at, message.at, message.id, message.routineFollowUps);
+    }
+  }
+
+  for (const match of matches) {
+    const { run, routineId, ref, requestedAt, subject } = match;
+    const origin = { routineId, task: ref };
+    const runKey = `${ref.projectId}/${ref.runId}`;
+    const subjectKey = subject?.url?.toLowerCase() ?? (subject?.kind === 'pr' ? `pr:${subject.number}` : subject?.label) ?? '';
+    const settledAt = run.finishedAt ?? run.createdAt;
+    const state = deriveTaskState(run);
+    const prEnded = questions.prEnded?.(match) ?? false;
+    const success = run.status === 'done' || run.status === 'review';
+    const id = itemId(routineId, 'run-failure', ref.projectId, subjectKey);
+    const title = subject?.kind === 'pr' ? `Resolve the routine failure on PR ${subject.number}`
+      : subject?.kind === 'issue' ? `Resolve the routine failure on ${subject.label}` : 'Resolve the routine failure';
+    if (state === 'failed' && !run.archived) {
+      add(requestedAt, settledAt, runKey, { ...origin, id, title, state: 'failed', ...(subject ? { subject } : {}) });
+    } else if (success) {
+      add(requestedAt, settledAt, runKey, { ...origin, id, title, state: 'done', doneAt: settledAt }, true);
+      declared(origin, requestedAt, settledAt, runKey, run.routineFollowUps);
+    }
+
+    // Only the stored question or explicit reply park makes a wait actionable.
+    const asks = run.asks?.filter((ask) => ask.preview?.kind !== 'review' && Date.parse(ask.askedAt) >= Date.parse(requestedAt)) ?? [];
+    for (const ask of asks) {
+      if (ask.closed?.reason === 'replaced' || (!ask.closed && (run.archived || state === 'cancelled'))) continue;
+      const id = itemId(routineId, 'task-question', ref.projectId, subjectKey, questionIdentity(ask.cardId, ask.questions));
+      const at = ask.closed?.at ?? ask.askedAt;
+      const done = Boolean(ask.closed) || prEnded;
+      add(requestedAt, at, runKey, {
+        ...origin, id, title: questionTitle(ask.questions), state: done ? 'done' : 'awaiting-you',
+        ...(done ? { doneAt: at } : { decision: { kind: 'task-question', requestId: ask.requestId } }),
+      });
+    }
+    const waiting = run.awaitingAnswerSince ?? (run.askParked ? run.waitingSince : undefined);
+    if (waiting && state === 'waiting_on_you' && !run.archived && !prEnded && !run.asks?.some((ask) => !ask.closed)) {
+      const id = itemId(routineId, 'task-reply', runKey);
+      add(requestedAt, waiting, runKey, { ...origin, id, title: 'Reply to the routine task', state: 'awaiting-you', decision: { kind: 'task-reply' } });
+    }
+    for (const message of chatAsks) {
+      const ask = message.ask;
+      if (!ask || ask.preview?.kind === 'review' || message.streaming ||
+        Date.parse(message.at) < Date.parse(requestedAt) || !linksAsk(message, match)) continue;
+      chatQuestion(requestedAt, message, origin, itemId(routineId, 'goal-question', ref.projectId, subjectKey, questionIdentity(ask.id, ask.questions)), prEnded);
+    }
+  }
+
+  const items = new Map<string, GoalRoutineItem>();
+  for (const { item, resolves } of observations.sort((a, b) =>
+    Date.parse(a.launch) - Date.parse(b.launch) || Date.parse(a.at) - Date.parse(b.at) || a.source.localeCompare(b.source))) {
+    const previous = items.get(item.id);
+    if (!resolves) items.set(item.id, item);
+    else if (previous?.state !== 'done' && previous) {
+      const { due, owner, source } = previous;
+      items.set(item.id, { ...item, title: previous.title, ...(due ? { due } : {}), ...(owner ? { owner } : {}), ...(source ? { source } : {}) });
+    }
+  }
+  const newest = [...items.values()].reverse();
+  const claimed = new Set([...questions.held ?? [], ...newest.flatMap((item) =>
+    item.state === 'awaiting-you' && item.decision?.kind === 'goal-message' && retargeted.get(item.id) !== item.decision.messageId
+      ? [item.decision.messageId] : [])]);
+  return newest.filter((item) => {
+    if (droppedFromSnapshot(item)) return false;
+    const target = item.state === 'awaiting-you' && item.decision?.kind === 'goal-message' ? item.decision.messageId : undefined;
+    if (!target || retargeted.get(item.id) !== target) return true;
+    if (claimed.has(target)) return false;
+    claimed.add(target);
+    return true;
+  });
+}

@@ -41,6 +41,7 @@ export function AttentionRow({
   triage,
   run: task,
   hint = false,
+  href: hrefOverride,
 }: {
   item: AttentionItem
   actions: AttentionActions
@@ -51,6 +52,8 @@ export function AttentionRow({
   run?: RunRecord | undefined
   /** The phone's one-time swipe peek. */
   hint?: boolean
+  /** Where the row opens, when the page knows better than `itemHref` (the new view's Now). */
+  href?: string | undefined
 }) {
   const menu = useRowMenu()
   const [busy, setBusy] = React.useState(false)
@@ -61,7 +64,7 @@ export function AttentionRow({
       toast(`${failed}: ${error instanceof Error ? error.message : String(error)}`, { tone: 'danger' })
     }).finally(() => setBusy(false))
   }
-  const href = itemHref(item)
+  const href = hrefOverride ?? itemHref(item)
   const why = [KIND_LABEL[item.kind], source ?? item.managerName].filter(Boolean).join(' · ')
   const target = itemTarget(item)
   const settled = item.settled
@@ -84,7 +87,7 @@ export function AttentionRow({
       <StatusDot tone={settled ? 'neutral' : TONE[item.kind]} className="pointer-events-none mt-1.5 md:mt-0" aria-label={KIND_LABEL[item.kind]} />
       <div className="pointer-events-none min-w-0">
         <p data-slot="now-title" className={cn('line-clamp-2 text-ui font-medium wrap-anywhere [&_a]:pointer-events-auto', settled ? 'text-muted-foreground' : 'text-foreground')}>
-          {item.managerId ? <ManagerReferenceText text={item.title} origin={{ id: item.managerId, name: item.managerName ?? '' }} /> : inlineReferenceText(item.title)}
+          <ManagerReferenceText text={item.title} origin={item.managerId ? { id: item.managerId, name: item.managerName ?? '' } : undefined} />
         </p>
         <div data-slot="now-why" className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-muted-foreground">
           {settled ? <SettledReason settled={settled} /> : null}

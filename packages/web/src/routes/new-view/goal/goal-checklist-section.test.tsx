@@ -1,0 +1,617 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import type { GoalItemRemoval, ReferenceStatus } from '@open-mercato/cezar-api-client'
+
+import { workspaceQueryKeys } from '@/api/queries'
+import { managerFixture } from '@/routes/manager/manager-fixtures'
+
+import { GoalChecklistSection } from './goal-checklist-section'
+import type { GoalSummary, GoalTask } from './goal-data'
+import type { WhatsLeftItem } from './goal-whats-left'
+
+const mocks = vi.hoisted(() => ({
+  updateGoal: vi.fn(),
+  updateItem: vi.fn(),
+  removeItem: vi.fn(),
+  requestRemoval: vi.fn(),
+  runs: [] as unknown[],
+  prStatus: {} as Record<string, ReferenceStatus>,
+}))
+
+vi.mock('./goal-data', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useUpdateGoal: () => ({ mutate: mocks.updateGoal, mutateAsync: vi.fn(), isPending: false }),
+}))
+vi.mock('@/api/goals', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  updateGoalChecklistItem: mocks.updateItem,
+  removeGoalChecklistItem: mocks.removeItem,
+}))
+vi.mock('./goal-checklist-removal', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useRequestChecklistRemoval: () => mocks.requestRemoval,
+}))
+vi.mock('@/api/queries', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useReferenceStatuses: () => (ref: { projectId: string; number: number }) =>
+    mocks.prStatus[`${ref.projectId}#${ref.number}`] ? { state: 'ready', status: mocks.prStatus[`${ref.projectId}#${ref.number}`] } : { state: 'idle' },
+}))
+
+vi.mock('@/api/new-view-runs', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  runReferenceQuery: (projectId: string, target: { runId: string }) => ({
+    queryKey: ['run-reference', projectId, target.runId],
+    queryFn: async () => ({ runs: mocks.runs }),
+    initialData: { runs: mocks.runs },
+  }),
+}))
+
+afterEach(() => {
+  cleanup()
+  vi.clearAllMocks()
+  mocks.runs = []
+  mocks.prStatus = {}
+})
+
+const baseGoal = (over: Partial<GoalSummary> = {}): GoalSummary => ({
+  id: 'g1',
+  title: 'Ship checkout',
+  status: 'active',
+  kind: 'once',
+  routineRefs: [],
+  taskRefs: [],
+  taskCount: 0,
+  routineCount: 0,
+  waitingTaskCount: 0,
+  effectiveMergeProposals: 'card',
+  createdAt: '2026-11-01T00:00:00.000Z',
+  updatedAt: '2026-11-10T00:00:00.000Z',
+  ...over,
+} as GoalSummary)
+
+const task = (over: Partial<GoalTask> = {}): GoalTask => ({
+  projectId: 'shop',
+  runId: 'r1',
+  linkedAt: '2026-11-01T00:00:00.000Z',
+  title: 'Checkout retries',
+  status: 'done',
+  taskState: 'done',
+  workflow: 'quick-task',
+  lastActivityAt: '2026-11-10T10:00:00.000Z',
+  createdAt: '2026-11-01T10:00:00.000Z',
+  ...over,
+})
+
+function renderSection(props: {
+  goal: GoalSummary
+  tasks?: GoalTask[]
+  prStatuses?: ReadonlyMap<string, ReferenceStatus>
+  mode?: 'sidebar' | 'done'
+  onShowDone?: () => void
+  onMarkDone?: (open?: readonly string[]) => void
+  renderItemDetail?: (item: WhatsLeftItem) => React.ReactNode
+  focusItem?: { id: string; key: string }
+}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+  const content = (goal: GoalSummary) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <GoalChecklistSection
+          manager={managerFixture({ id: 'ws', connectedProjectIds: ['shop'] })}
+          goal={goal}
+          view={{ tasks: props.tasks ?? [], prStatuses: props.prStatuses ?? new Map() }}
+          scope={{ workspaceId: 'ws', goalId: goal.id }}
+          {...(props.mode ? { mode: props.mode } : {})}
+          {...(props.onShowDone ? { onShowDone: props.onShowDone } : {})}
+          {...(props.onMarkDone ? { onMarkDone: props.onMarkDone } : {})}
+          {...(props.renderItemDetail ? { renderItemDetail: props.renderItemDetail } : {})}
+          {...(props.focusItem ? { focusItem: props.focusItem } : {})}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+  const rendered = render(content(props.goal))
+  return (goal: GoalSummary) => rendered.rerender(content(goal))
+}
+
+const pending = (itemId: string, title: string, over: Partial<GoalItemRemoval> = {}): GoalItemRemoval => ({
+  itemId, title, kind: 'saved', done: false, tasks: [],
+  attemptId: '23ca2ef0-efa9-4bad-a36b-63912cc0d4c3', status: 'pending', ...over,
+})
+
+const mine = (id: string, title: string, done: boolean, over: object = {}) => ({ id, title, done, ...over })
+
+function removalAction(title: string) {
+  fireEvent.keyDown(screen.getByRole('button', { name: `Actions for ${title}` }), { key: 'Enter' })
+  return screen.getByRole('menuitem', { name: 'Remove' })
+}
+
+describe('GoalChecklistSection', () => {
+  it('paints [[pr:…]] and [[task:…]] markers in open and Done row titles as chips, never raw text', () => {
+    const title = 'Follow up on [[pr:shop/466]] after [[task:shop/run-abc12345]]'
+    const goal = baseGoal({ checklist: { mine: [
+      mine('open', title, false),
+      mine('done', title, true, { fromMessageId: 'm1', doneAt: '2026-11-10T00:00:00.000Z' }),
+    ] } })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+    client.setQueryData(workspaceQueryKeys.projects, { projects: [{ id: 'shop', name: 'Shop', repoUrl: 'https://github.com/o/shop' }], bootProject: null, projectsDir: '' })
+    const mount = (mode: 'sidebar' | 'done') => render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <GoalChecklistSection manager={managerFixture({ id: 'ws', connectedProjectIds: ['shop'] })} goal={goal} view={{ tasks: [], prStatuses: new Map() }} scope={{ workspaceId: 'ws', goalId: goal.id }} mode={mode} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    for (const [mode, slot] of [['sidebar', 'whats-left-item-open'], ['done', 'whats-left-item-done']] as const) {
+      const { container, unmount } = mount(mode)
+      const row = container.querySelector(`[data-slot="${slot}"]`)!
+      expect(row.textContent).not.toMatch(/\[\[(pr|task):/)
+      expect(row.querySelector('[data-slot="pr-chip"]')?.getAttribute('href')).toBe('https://github.com/o/shop/pull/466')
+      expect(row.querySelector('[data-slot="task-marker"]')).toBeTruthy()
+      // The chips' links never sit inside the row's own link or button.
+      expect(row.querySelector('a [data-slot="pr-chip"], button [data-slot="pr-chip"]')).toBeNull()
+      unmount()
+    }
+  })
+
+  it('selects and scrolls to the item a chat TODO chip opened, open or done', async () => {
+    const scrolled: string[] = []
+    const scroll = vi.fn(function (this: HTMLElement) { scrolled.push(this.getAttribute('data-slot')!) })
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scroll
+    onTestFinished(() => { Element.prototype.scrollIntoView = original })
+    const goal = baseGoal({ checklist: { mine: [
+      mine('a', 'Titles overlap', false, { fromMessageId: 'm1' }),
+      mine('b', 'Toast hides it', false),
+      mine('c', 'Shipped fix', true, { fromMessageId: 'm1', doneAt: '2026-11-10T00:00:00.000Z' }),
+    ] } })
+    renderSection({ goal, focusItem: { id: 'a', key: 'k1' } })
+    const row = document.querySelector('[data-slot="whats-left-item-a"]')!
+    expect(row.getAttribute('data-highlighted')).toBe('true')
+    expect(row.querySelector('[data-slot="checklist-item-expand"]')!.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector('[data-slot="whats-left-item-b"] [data-slot="checklist-item-expand"]')!.getAttribute('aria-expanded')).toBe('false')
+    await waitFor(() => expect(scrolled).toEqual(['whats-left-item-a']))
+    cleanup()
+
+    renderSection({ goal, mode: 'done', focusItem: { id: 'c', key: 'k2' } })
+    await waitFor(() => expect(scrolled).toEqual(['whats-left-item-a', 'whats-left-item-c']))
+    expect(document.querySelector('[data-slot="whats-left-item-c"]')!.className).toContain('ring-2')
+  })
+
+  it('shows a working indicator for a single running item, without a reorder button', () => {
+    const worker = task({ status: 'running', taskState: 'in_progress' })
+    renderSection({
+      goal: baseGoal({ checklist: { mine: [mine('confirm', 'Confirm the release', false, { task: worker })] } }),
+      tasks: [worker],
+    })
+    expect(screen.getByRole('button', { name: 'Confirm the release', description: 'Working' })).toBeTruthy()
+    expect(screen.queryByRole('img', { name: 'Working' })).toBeNull()
+    const glyph = document.querySelector('[data-slot="goal-checklist-working-indicator"] svg')
+    expect(glyph?.getAttribute('class')).toContain('motion-safe:')
+    expect(screen.queryByRole('button', { name: /^Reorder/ })).toBeNull()
+  })
+
+  it('shows active routine work after its linked task is done and keeps decisions visible during other work', () => {
+    const settled = task({ runId: 'settled' })
+    const worker = task({ status: 'running', taskState: 'in_progress' })
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('confirm', 'Confirm the release', false, { task: worker })] },
+        itemWork: { confirm: { state: 'waiting' } },
+        routineItems: [{ id: 'check-links', title: 'Check the links', state: 'working', task: settled }],
+      }),
+      tasks: [settled, worker],
+    })
+    expect(screen.getByRole('button', { name: 'Reorder Check the links, work is running' }).getAttribute('title')).toContain('Work is running')
+    const confirmation = within(document.querySelector('[data-slot="whats-left-item-confirm"]')!)
+    expect(confirmation.getByText('Awaiting you').hidden).toBe(false)
+    expect(confirmation.getByRole('button', { name: 'Confirm the release', description: 'Awaiting you · work is running' })).toBeTruthy()
+    expect(confirmation.queryByRole('checkbox')).toBeNull()
+  })
+
+  it('lists open items and the Done shortcut without add-item controls', () => {
+    const onShowDone = vi.fn()
+    renderSection({
+      goal: baseGoal({ checklist: { mine: [mine('a', 'Phone rows too small', true), mine('b', 'Drafts card blocks the view', false), mine('c', 'Badge overlaps', false)] } }),
+      onShowDone,
+    })
+    const section = screen.getByRole('region', { name: 'TODO Checklist 2 left' })
+    expect(screen.getByRole('heading', { name: 'TODO Checklist 2 left' })).toBeTruthy()
+    expect(section.querySelector('[data-slot="goal-checklist-count"]')!.textContent).toBe('2 left')
+    const open = section.querySelector('[data-slot="whats-left-open"]')!
+    expect([...open.querySelectorAll('[data-slot="checklist-item-expand"]')].map((el) => el.textContent)).toEqual(['Drafts card blocks the view', 'Badge overlaps'])
+    const toggle = section.querySelector('[data-slot="goal-checklist-done-toggle"]')!
+    expect(toggle.textContent).toBe('Done (1)')
+    expect(section.textContent).not.toContain('Phone rows too small')
+    fireEvent.click(toggle)
+    expect(onShowDone).toHaveBeenCalledOnce()
+    expect(section.textContent).not.toContain('Phone rows too small')
+    expect(within(section).queryByRole('textbox')).toBeNull()
+    expect(within(section).queryByRole('button', { name: 'Add' })).toBeNull()
+    expect(section.querySelector('form')).toBeNull()
+    expect(mocks.updateGoal).not.toHaveBeenCalled()
+  })
+
+  it('shows the empty checklist without add-item controls', () => {
+    renderSection({ goal: baseGoal(), onShowDone: vi.fn() })
+    const section = screen.getByRole('region', { name: 'TODO Checklist' })
+    expect(within(section).getByText('Nothing on the checklist yet.')).toBeTruthy()
+    expect(within(section).queryByRole('textbox')).toBeNull()
+    expect(within(section).queryByRole('button', { name: 'Add' })).toBeNull()
+    expect(section.querySelector('form')).toBeNull()
+  })
+
+  it('keeps a completed item and its read-only status while removal is pending in Done', async () => {
+    const goal = baseGoal({ checklist: { mine: [mine('a', 'Phone rows too small', true), mine('b', 'Drafts card blocks the view', false)] } })
+    const rerender = renderSection({
+      mode: 'done',
+      goal,
+    })
+    expect(screen.queryByText('Drafts card blocks the view')).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('img', { name: 'Done' }))
+    expect(screen.getByText('Phone rows too small')).toBeTruthy()
+    expect(mocks.updateItem).not.toHaveBeenCalled()
+    expect(mocks.updateGoal).not.toHaveBeenCalled()
+    fireEvent.click(removalAction('Phone rows too small'))
+    expect(mocks.requestRemoval).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask manager to remove' }))
+    expect(mocks.requestRemoval).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'a', done: true }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    rerender({ ...goal, checklistRemovals: [pending('a', 'Phone rows too small', { done: true })] })
+    expect(screen.getByText('Phone rows too small')).toBeTruthy()
+    expect(screen.getByText('Removal requested').getAttribute('role')).toBe('status')
+    const remove = removalAction('Phone rows too small')
+    expect(remove.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(remove)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(mocks.removeItem).not.toHaveBeenCalled()
+  })
+
+  it('uses the task list day groups for actual ticks and keeps undated history at the end', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 3, 12))
+    try {
+      const yesterday = new Date(2026, 11, 2, 12).toISOString()
+      const today = new Date(2026, 11, 3, 9).toISOString()
+      renderSection({
+        mode: 'done',
+        goal: baseGoal({ checklist: { mine: [
+          mine('legacy', 'Legacy tick', true, { addedAt: today }),
+          mine('fix', 'Landed yesterday', true, { fixedIn: { at: yesterday } }),
+          mine('manual', 'Manually checked today', true, { doneAt: today, fixedIn: { at: yesterday } }),
+        ] } }),
+      })
+      const list = screen.getByRole('region', { name: 'Done checklist items' })
+      expect([...list.querySelectorAll('[data-slot="goal-list-day"], [data-slot="goal-list-row-title"]')].map((node) => node.textContent)).toEqual([
+        'Today', 'Manually checked today',
+        'Yesterday', 'Landed yesterday',
+        'Date unavailable', 'Legacy tick',
+      ])
+      expect(within(list).getByText('Done · 3h')).toBeTruthy()
+      expect(within(list).getByText('Done')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('highlights new rows at their saved position and leaves first-load rows alone', () => {
+    vi.useFakeTimers()
+    try {
+      const gate = mine('verify', 'Verify checkout', false)
+      const work = mine('work', 'Fix the toast', false)
+      const urgent = mine('urgent', 'Restore checkout', false)
+      const rerender = renderSection({ goal: baseGoal({ checklist: { mine: [gate, work] } }) })
+      const open = document.querySelector('[data-slot="whats-left-open"]')!
+      const titles = () => [...open.querySelectorAll('[data-slot="checklist-item-expand"]')].map((el) => el.textContent)
+      const highlighted = () => [...open.querySelectorAll('[data-highlighted]')].map((el) => el.getAttribute('data-slot'))
+      expect(titles()).toEqual([work.title, gate.title])
+      expect(highlighted()).toEqual([])
+
+      rerender(baseGoal({ checklist: { mine: [gate, work, urgent] }, checklistOrder: [urgent.id, work.id, gate.id] }))
+      expect(titles()).toEqual([urgent.title, work.title, gate.title])
+      expect(highlighted()).toEqual(['whats-left-item-urgent'])
+      expect(screen.getByRole('button', { name: 'Reorder Restore checkout' })).toBeTruthy()
+      act(() => vi.advanceTimersByTime(1800))
+      expect(highlighted()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('expands an item to its status and where it was raised, never to its tasks (item-416b02)', () => {
+    mocks.runs = [{ id: 'child-1', projectId: 'shop', title: 'Fix the drafts card', task: 't', workflow: 'quick-task', status: 'running', createdAt: '2026-11-10T00:00:00.000Z', lastActivityAt: '2026-11-10T00:00:00.000Z' }]
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('item-a', 'Drafts card blocks the view', false, { task: { projectId: 'shop', runId: 'child-1' }, fromMessageId: 'msg 1', addedBy: 'manager' })] },
+      }),
+    })
+    const row = document.querySelector('[data-slot="whats-left-item-item-a"]')!
+    expect(row.querySelector('[data-slot="checklist-item-detail"]')).toBeNull()
+    expect(row.querySelector('[data-slot="goal-item-task"]')).toBeNull()
+    expect(row.querySelector('[data-slot="goal-checklist-project"]')).toBeNull()
+    // Its one task is not "more work" the row can open: the panel lists no tasks.
+    expect(row.querySelector('[data-slot="goal-checklist-more"]')).toBeNull()
+    const expand = row.querySelector('[data-slot="checklist-item-expand"]')!
+    fireEvent.click(expand)
+    expect(expand.getAttribute('aria-expanded')).toBe('true')
+    expect(row.querySelector('[data-slot="whats-left-item-status-text"]')!.textContent).toBe('Being worked on')
+    expect(row.querySelector('[data-slot="goal-item-task"]')).toBeNull()
+    expect(within(row as HTMLElement).queryByRole('link', { name: /Fix the drafts card/ })).toBeNull()
+    expect(within(row as HTMLElement).getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
+    const message = row.querySelector('[data-slot="whats-left-item-message"]')!
+    expect(message.getAttribute('href')).toMatch(/\/goals\/g1#message-msg%201$/)
+    expect(message.textContent).toBe('Raised in the chat')
+
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    fireEvent.click(row.querySelector('[data-slot="goal-checklist-working-indicator"]')!)
+    expect(expand.getAttribute('aria-expanded')).toBe('true')
+    expect(mocks.updateItem).not.toHaveBeenCalled()
+    fireEvent.click(removalAction('Drafts card blocks the view'))
+    expect(screen.getByText('Work may already have started on it.')).toBeTruthy()
+    expect(mocks.requestRemoval).not.toHaveBeenCalled()
+    expect(mocks.removeItem).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(expand.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('lists no task rows anywhere in the panel checklist, with every item expanded (item-416b02)', () => {
+    const lead = task({ runId: 'lead', title: 'Lead task title', prNumber: 70, taskState: 'in_progress', status: 'running', viaItem: true })
+    const child = task({ runId: 'child', title: 'Child task title', viaItem: true })
+    const prTask = task({ runId: 'pr-task', title: 'PR task title', prNumber: 81 })
+    const loose = task({ runId: 'loose', title: 'Loose task title', taskState: 'in_progress', status: 'running' })
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'Item with work', false, { task: { projectId: 'shop', runId: 'lead' } })] },
+        itemWork: { a: { state: 'working', prs: [{ projectId: 'shop', number: 70 }], children: [child] } },
+      }),
+      tasks: [lead, child, prTask, loose],
+    })
+    for (const expand of document.querySelectorAll<HTMLElement>('[data-slot="checklist-item-expand"]')) fireEvent.click(expand)
+    expect(document.querySelectorAll('[data-slot="checklist-item-detail"]').length).toBeGreaterThan(1)
+    expect(document.querySelector('[data-slot="goal-item-task"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-checklist-more"]')).toBeNull()
+    for (const title of ['Lead task title', 'Child task title', 'PR task title', 'Loose task title']) {
+      expect(screen.queryByRole('link', { name: new RegExp(title) })).toBeNull()
+    }
+  })
+
+  it('lists no task fold on Done rows, as in the prototype (item-416b02)', () => {
+    const lead = task({ runId: 'lead', title: 'Lead task title', viaItem: true })
+    const child = task({ runId: 'child', title: 'Child task title', viaItem: true })
+    renderSection({
+      mode: 'done',
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'Shipped item', true, { doneAt: '2026-11-10T00:00:00.000Z', task: { projectId: 'shop', runId: 'lead' } })] },
+        itemWork: { a: { state: 'fixed', prs: [], children: [child] } },
+      }),
+      tasks: [lead, child],
+    })
+    const list = screen.getByRole('region', { name: 'Done checklist items' })
+    expect(within(list).getByText('Shipped item')).toBeTruthy()
+    expect(within(list).queryByRole('button', { name: /\d+ tasks/ })).toBeNull()
+    expect(within(list).queryByText('Child task title')).toBeNull()
+  })
+
+  it('shows the batched PR status even when the checklist PR has no goal task', () => {
+    const url = 'https://github.com/acme/checkout/pull/42'
+    mocks.prStatus['shop#42'] = 'merged'
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'Badge overlaps', false)] },
+        itemWork: { a: { state: 'fixed', prs: [{ projectId: 'shop', number: 42, url }] } },
+      }),
+    })
+    expect(screen.getByRole('link', { name: 'Open the pull request for Badge overlaps — Merged' }).getAttribute('href')).toBe(url)
+    expect(screen.getByRole('img', { name: 'Open' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
+    expect(document.querySelector('[data-slot="goal-checklist-preview-prs"]')?.querySelectorAll(`a[href="${url}"]`)).toHaveLength(1)
+  })
+
+  it('shows only the latest unmerged PR plus the other PRs, never the item\u2019s tasks', () => {
+    const url = (number: number) => `https://github.com/acme/checkout/pull/${number}`
+    const pr = (number: number) => ({ projectId: 'shop', number, url: url(number) })
+    const title = 'Badge overlaps the long checkout title and presses against the compact row actions'
+    const lead = task({ runId: 'lead', title: 'Update checkout', prNumber: 70, taskState: 'in_progress', status: 'running', viaItem: true })
+    const child = task({ runId: 'review', title: 'Review checkout', prNumber: 72, viaItem: true })
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', title, false, { task: { projectId: 'shop', runId: 'lead' } })] },
+        itemWork: { a: { state: 'working', prs: [pr(73), pr(72), pr(71), pr(72)], children: [child, child] } },
+      }),
+      tasks: [lead, child],
+      prStatuses: new Map([['shop#73', 'merged'], ['shop#72', 'draft'], ['shop#71', 'open']]),
+    })
+    const row = document.querySelector<HTMLElement>('[data-slot="whats-left-item-a"]')!
+    const button = within(row).getByRole('button', { name: title })
+    const primary = within(row).getByRole('link')
+    expect(button.getAttribute('title')).toBe(title)
+    expect(primary.getAttribute('href')).toBe(url(72))
+    expect(primary.getAttribute('data-status')).toBe('draft')
+    const more = within(row).getByRole('button', { name: /2 more/ })
+    expect(more.textContent).toBe('+2')
+    expect(within(row).queryByText('In progress')).toBeNull()
+    expect(button.closest('[data-slot="checklist-item-title-line"]')?.nextElementSibling?.contains(primary)).toBe(true)
+
+    fireEvent.click(more)
+    const details = document.getElementById(more.getAttribute('aria-controls')!)!
+    expect(button.getAttribute('aria-controls')).toBe(details.id)
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect([...details.querySelectorAll('[data-slot="pr-chip"]')].map((link) => link.getAttribute('href'))).toEqual([url(73), url(72), url(71)])
+    expect(within(details).getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
+    expect(within(details).queryByRole('link', { name: /Update checkout|Review checkout/ })).toBeNull()
+    expect(within(details).queryByText('#70')).toBeNull()
+    fireEvent.click(button)
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    expect(document.getElementById(details.id)).toBeNull()
+  })
+
+  it('shows the latest worked-on PR when every associated PR is merged or closed', () => {
+    const pr = (number: number) => ({ projectId: 'shop', number })
+    mocks.prStatus = { 'shop#9': 'merged', 'shop#11': 'closed' }
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'Check checkout', false)] },
+        itemWork: { a: { state: 'finished', prs: [pr(9), pr(11)] } },
+      }),
+    })
+    const row = document.querySelector<HTMLElement>('[data-slot="whats-left-item-a"]')!
+    expect(within(row).getByText('#9').getAttribute('data-status')).toBe('merged')
+    expect(within(row).queryByText('#11')).toBeNull()
+    expect(within(row).getByText('+1')).toBeTruthy()
+  })
+
+  it('uses the confirmed open PR when a newer PR has no forge status', () => {
+    const pr = (number: number) => ({ projectId: 'shop', number })
+    mocks.prStatus = { 'shop#11': 'open' }
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'Check checkout', false)] },
+        itemWork: { a: { state: 'working', prs: [pr(12), pr(11)] } },
+      }),
+    })
+    const row = document.querySelector<HTMLElement>('[data-slot="whats-left-item-a"]')!
+    expect(within(row).getByText('#11').getAttribute('data-status')).toBe('open')
+    expect(within(row).queryByText('#12')).toBeNull()
+  })
+
+  it.each([
+    { status: 'ready', mode: 'sidebar', label: 'Ready to merge', tone: 'text-success-strong' },
+    { status: 'merged', mode: 'done', label: 'Merged', tone: 'text-merged' },
+  ] as const)('uses the group title, URL and forge state in the $mode layout', ({ status, mode, label, tone }) => {
+    const url = 'https://github.com/acme/checkout/pull/2641'
+    const title = 'Keep checkout open on retry'
+    renderSection({
+      goal: baseGoal(),
+      mode,
+      tasks: [
+        task({ runId: 'review', title: 'Re-review PR #2641 after CI', prNumber: 2641, prUrl: url, prTitle: title, workflow: 'review', taskState: 'waiting_on_you' }),
+        task({ runId: 'lead', title: 'Change checkout', prNumber: 2641 }),
+      ],
+      prStatuses: new Map([['shop#2641', status]]),
+    })
+    const primary = screen.getByRole(mode === 'done' ? 'link' : 'button', { name: title })
+    const pr = screen.getByRole('link', { name: `Open the pull request for ${title} — ${label}` })
+    expect(pr.getAttribute('href')).toBe(url)
+    expect(pr.classList.contains(tone)).toBe(true)
+    expect(screen.queryByRole('link', { name: 'Tasks in shop' })).toBeNull()
+    expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
+    expect(screen.getByRole('img', { name: mode === 'done' ? 'Done' : 'Awaiting you' })).toBeTruthy()
+    if (mode === 'done') {
+      expect(primary.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
+      // Done rows carry no task fold (item-416b02): the row links its lead task only.
+      expect(screen.queryByRole('button', { name: /\d+ tasks/ })).toBeNull()
+      expect(screen.queryByRole('link', { name: 'Re-review PR #2641 after CI' })).toBeNull()
+      return
+    }
+    fireEvent.click(primary)
+    expect(screen.queryByRole('link', { name: /Change checkout/ })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
+    expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
+  })
+
+  it('keeps a closed PR chip on a stored item with explicit PR work', () => {
+    const url = 'https://github.com/acme/checkout/pull/42'
+    mocks.prStatus['shop#42'] = 'closed'
+    renderSection({
+      goal: baseGoal({
+        checklist: { mine: [mine('a', 'Badge overlaps', false)] },
+        itemWork: { a: { state: 'finished', prs: [{ projectId: 'shop', number: 42, url }] } },
+      }),
+    })
+    const chip = screen.getByRole('link', { name: 'Open the pull request for Badge overlaps — Closed' })
+    expect(chip.getAttribute('href')).toBe(url)
+    expect(chip.querySelector('.lucide-circle-minus')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
+    expect(within(screen.getByRole('link', { name: 'Open the pull request for #42 (Badge overlaps) — Closed' })).getByText('#42')).toBeTruthy()
+    expect(screen.getByRole('img', { name: 'Open' })).toBeTruthy()
+  })
+
+  it('keeps forge closure in Done history with a neutral status and the exact PR', () => {
+    const prUrl = 'https://github.com/example/sample/pull/13'
+    renderSection({
+      goal: baseGoal(),
+      mode: 'done',
+      tasks: [task({ prNumber: 13, prUrl, prStatus: 'closed', prEndedAt: '2026-11-10T10:00:00.000Z', taskState: 'cancelled', status: 'cancelled' })],
+      prStatuses: new Map([['shop#13', 'closed']]),
+    })
+    expect(screen.queryByRole('img', { name: 'Done' })).toBeNull()
+    expect(screen.getByRole('img', { name: 'Closed without merging' }).getAttribute('data-task-state')).toBe('queued')
+    const chip = screen.getByRole('link', { name: /Open the pull request for .* — Closed/ })
+    expect(chip.getAttribute('href')).toBe(prUrl)
+    expect(chip.querySelector('.lucide-circle-minus')).toBeTruthy()
+  })
+
+  it.each(['sidebar', 'done'] as const)('explains why routine items cannot be removed in %s', (mode) => {
+    const title = 'Scheduled review'
+    renderSection({
+      mode,
+      goal: baseGoal({ routineItems: [{
+        id: 'routine:review', title, state: mode === 'done' ? 'done' : 'open', task: { projectId: 'shop', runId: 'review' },
+      }] }),
+    })
+    const remove = removalAction(title)
+    expect(remove.getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByText('Items generated by routines can’t be removed individually.')).toBeTruthy()
+    fireEvent.click(remove)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(mocks.requestRemoval).not.toHaveBeenCalled()
+  })
+
+  it('renders a caller’s item detail in place of the status line', () => {
+    renderSection({
+      goal: baseGoal({ checklist: { mine: [mine('a', 'Badge overlaps', false)] } }),
+      renderItemDetail: (item) => <span data-slot="custom-detail">{`tasks of ${item.id}`}</span>,
+    })
+    fireEvent.click(document.querySelector('[data-slot="checklist-item-expand"]')!)
+    expect(document.querySelector('[data-slot="custom-detail"]')!.textContent).toBe('tasks of a')
+    expect(document.querySelector('[data-slot="whats-left-item-status-text"]')).toBeNull()
+  })
+
+  it('shows derived task status and keeps dismissal and gap task actions separate', () => {
+    renderSection({
+      goal: baseGoal({ checklist: { gaps: [{ id: 'flag', title: 'Drop old feature flag' }] } }),
+      tasks: [task({ taskState: 'waiting_on_you', title: 'Fix checkout crash' })],
+    })
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('img', { name: 'Awaiting you' }))
+    expect(mocks.updateGoal).not.toHaveBeenCalled()
+    fireEvent.click(removalAction('Drop old feature flag'))
+    expect(mocks.updateGoal).not.toHaveBeenCalled()
+    expect(mocks.requestRemoval).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Drop old feature flag' }))
+    expect(document.querySelector('[data-slot="whats-left-start-flag"]')!.textContent).toBe('Start task')
+  })
+
+  it('shows a failed wake without claiming removal is pending', async () => {
+    mocks.requestRemoval.mockRejectedValueOnce(new Error('The manager is inactive.'))
+    renderSection({ goal: baseGoal({ checklist: { mine: [mine('a', 'Keep the callback', false)] } }) })
+    fireEvent.click(removalAction('Keep the callback'))
+    fireEvent.click(screen.getByRole('button', { name: 'Ask manager to remove' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('The manager is inactive.')
+    expect(screen.queryByText('Removal requested')).toBeNull()
+    expect(screen.getByText('Keep the callback')).toBeTruthy()
+    expect(mocks.removeItem).not.toHaveBeenCalled()
+  })
+
+  it('retains a pending derived task after it stops appearing in current work', () => {
+    const title = 'Review the fixture'
+    renderSection({ goal: baseGoal({
+      checklistRemovals: [pending('task:shop/r1', title, { kind: 'task', tasks: [{ projectId: 'shop', runId: 'r1' }] })],
+    }) })
+    expect(screen.getByRole('button', { name: title })).toBeTruthy()
+    expect(screen.getByText('Removal requested').getAttribute('role')).toBe('status')
+    expect(removalAction(title).getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('on a phone, marks the goal done from the list, anyway with its open titles', () => {
+    const onMarkDone = vi.fn()
+    renderSection({ goal: baseGoal({ checklist: { mine: [mine('a', 'Badge overlaps', false)] } }), onMarkDone })
+    fireEvent.click(document.querySelector('[data-slot="whats-left-done-anyway"]')!)
+    expect(onMarkDone).toHaveBeenCalledWith(['Badge overlaps'])
+  })
+})

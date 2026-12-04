@@ -199,6 +199,8 @@ There is a single phase. The engine stamp without the UI rung would change nothi
 
 **Cockpit.** A new idle park needs no special case: it is an ordinary `waiting` run with the ordinary composer. The older `failed` form renders as a neutral, quiet "idle" (no orange, no card, no "Continue to pick it up"), with the footer `done` gets.
 
+**Update 2026-12-02 (user decision, prototype `idle-close`).** An idle-parked wait stays waiting on you until it has seen 7 days without activity; then it reads "Closed after 7 days · write to reopen it" (`deriveTaskState`, `TASK_CLOSE_AFTER_DAYS`) and is no attention item and no count (`attention/list.ts`): idle-close is not news. The manager watch is unchanged. The trade-off below no longer holds for Now.
+
 **Trade-off.** This brings back what #1290 avoided: a markerless wait the user abandons stays under "Needs you" until they archive, finish or cancel it. That is the pre-close state the user asked to keep, and the session's resources are still freed.
 
 **Related PRs.** It supersedes the presentation half of #1935. PR #2055 ("Mark as done for idle-closed tasks") targets the `failed` + `idleClosedAt` form; for new idle parks, Finish already settles them, so #2055 matters only for older records and children. PR #2020 rewrites this spec's original sections; this revision is appended, so the two merge cleanly in content, but whichever lands second must keep the banner at the top.

@@ -15,7 +15,7 @@ import type { ReviewItem } from './diff-comments'
  * The link is built from the route's task id; outside a task route (a fixture, a preview) the
  * path is plain text rather than a link to nowhere.
  */
-export function ReviewCommentsBlock({ items }: { items: readonly ReviewItem[] }) {
+export function ReviewCommentsBlock({ items, taskLinks = true }: { items: readonly ReviewItem[]; taskLinks?: boolean }) {
   const { id } = useParams<{ id: string }>()
   return (
     <div data-slot="review-comments" className="mt-1 flex flex-col gap-2 text-left">
@@ -60,7 +60,7 @@ export function ReviewCommentsBlock({ items }: { items: readonly ReviewItem[] })
             ) : (
               <FileIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
             )}
-            {id ? (
+            {taskLinks && id ? (
               <IconTooltip label={`Open ${item.path} on the ${item.asset ? 'Assets' : 'Changes'} tab`}>
                 <Link
                   to={item.asset ? assetCommentTarget(id, item.path) : reviewTarget(id, item)}
