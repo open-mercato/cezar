@@ -40,17 +40,23 @@ import {
 import { onUsage, registerRunProcess, unregisterRunProcess, type ProcessUsage } from '../core/process-usage.ts';
 import {
   describeReaped,
+  mergeStoppedProcesses,
+  previewedProcesses,
   primeInstanceTag,
   reapTaskProcesses,
+  selectIdleLeftovers,
+  stoppedProcessesNote,
   taskProcessReapEnabled,
   taskProcessTags,
   type RestartPredecessor,
+  type TaskProcess,
 } from '../core/task-processes.ts';
 import { isApiKeyAccountFailure, managedApiKeyFromEnv } from '../core/api-key-session.ts';
 import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
 import { apiKeyAccountState } from '../workspace/agent-api-keys.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText } from '../disk-space.ts';
+import { cloneWorktreeDeps, depsCloneNote } from '../worktree-deps.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
 import { reportAgentError } from '../runs/agent-error-telemetry.ts';
 import { createRunner } from '../core/runner-factory.ts';
@@ -134,6 +140,7 @@ import { backstopRender } from '../impact/publish.ts';
 // takes byte-for-byte the path it took before this feature existed.
 import type { DispatchInput, DispatchIntent, DispatchReport, RunDispatch } from '@open-mercato/cezar-contract';
 import { resolveCapabilities } from '../server/capabilities.ts';
+import { mirroredPorts } from '../server/preview/design-proxy.ts';
 import { composeDispatchPrompt } from '../dispatch/prompts.ts';
 import {
   appendLedger,
@@ -167,7 +174,7 @@ import {
   withPendingReport,
 } from '../dispatch/engine.ts';
 import { enforceArchivedTaskRetention } from '../runs/archived-cleanup.ts';
-import { enforceWorktreeRetention, isReclaimable, reclaimSelectedWorktrees, rematerializeReclaimedWorktree, restoreReclaimedForPublish } from '../runs/retention.ts';
+import { isReclaimable, sweepWorktreeBacklog, reclaimSelectedWorktrees, rematerializeReclaimedWorktree, restoreReclaimedForPublish } from '../runs/retention.ts';
 import {
   AgentTempDirError,
   agentTmpEnv,
@@ -193,6 +200,8 @@ import {
 } from '../workspace/agent-fallback.ts';
 import { DEFAULT_IDLE_TIMEOUT_MINUTES } from '../workspace/config.ts';
 import { WorkspaceSemaphore, type AccountHolds } from '../workspace/semaphore.ts';
+import { acquireHeavySlot, type HeavySlot } from '../workspace/heavy-slots.ts';
+import { heavyShimEnv } from '../core/heavy-shims.ts';
 import { SecretStore } from '../workspace/secrets.ts';
 import { loadWorkspaceConfig, PROJECT_ID_RE } from '../workspace/config.ts';
 import type { ProviderId } from '../core/provider-auth.ts';
@@ -349,6 +358,11 @@ const CANCEL_GRACE_MS = 1_000;
 export const MONITORING_LIVENESS_MS = 4 * DEFAULT_IDLE_TIMEOUT_MINUTES * 60_000;
 /** How long a settled task's agent CLI gets to exit on its own before its leftovers are reaped (#1411). */
 const LEFTOVER_SETTLE_GRACE_MS = 5_000;
+/** How long a live session may sit with no turn running before its dev servers, watchers and
+ *  browsers are stopped. A monitoring park waits longer and loses only those (it may be watching
+ *  a long command it started); a run waiting on the user also loses what left the session's tree. */
+const IDLE_PROCESS_STOP_MS = { waiting: 10 * 60_000, monitoring: 30 * 60_000 } as const;
+type IdleStopKind = keyof typeof IDLE_PROCESS_STOP_MS;
 /** `runs/<id><suffix>` holds how many messages `deferMessage` is holding for that run. */
 const DEFERRED_MARKER_SUFFIX = '.deferred-messages';
 /** How long a fork waits for the namer's branch (spec 2026-10-11-branch-naming-instructions).
@@ -1020,8 +1034,10 @@ export const AUTO_RESUME_MISSED_WINDOW_MS = 24 * 60 * 60_000;
  * in-memory checks), unref'd, and it only ever acts when idling has no justification left.
  */
 export const QUEUE_WATCHDOG_MS = 60_000;
-/** How often age retention re-checks idle worktrees. */
-const RETENTION_SWEEP_MS = 60 * 60_000;
+/** How often the worktree sweep (orphans, retention, Spotlight markers, slimming) runs. Cheap. */
+const RETENTION_SWEEP_MS = 15 * 60_000;
+/** Archived-task deletion may ask `gh`: at most hourly, whatever the sweep cadence. */
+const ARCHIVED_RETENTION_MS = 60 * 60_000;
 /** Archive stops the task's terminals first; give them a moment to release the tree. */
 export let ARCHIVE_RECLAIM_DELAY_MS = 1_000;
 /** Test seam. */
@@ -1873,6 +1889,12 @@ export class RunManager {
    * variant cleanup, and future callers cannot forget the second half of a mutation. */
   private readonly offStoreLifecycle: () => void;
 
+  /** One idle-stop timer per live session resting with no turn (`armIdleProcessStop`); `done`
+   *  once that rest was swept, until the run leaves it. */
+  private readonly idleStops = new Map<string, { kind: IdleStopKind; timer?: NodeJS.Timeout; done?: true }>();
+  private readonly idleProcessStopMs: Record<IdleStopKind, number>;
+  private readonly previewedPorts: (runId: string) => Iterable<number>;
+
   /** The stalled-queue watchdog (see `rescueStalledQueue`). */
   private readonly queueWatchdog: ReturnType<typeof setInterval>;
   /** Hourly retention sweep (age retention); cleared by dispose(). */
@@ -1947,9 +1969,15 @@ export class RunManager {
       /** Park a rejected login for a reconnect (spec 2026-11-18-inline-account-reconnect). Off for a
        *  headless `cezar run`: no reconnect can reach it, so it fails as before. */
       parkOnAuth?: boolean;
+      /** Idle-stop grace per rest kind; tests shorten it. */
+      idleProcessStopMs?: Partial<Record<IdleStopKind, number>>;
+      /** Ports the cockpit mirrors (Design Mode); the idle stop spares the server behind one. */
+      previewedPorts?: (runId: string) => Iterable<number>;
     } = {},
   ) {
     this.dataDir = join(repoRoot, '.ai/cezar');
+    this.idleProcessStopMs = { ...IDLE_PROCESS_STOP_MS, ...options.idleProcessStopMs };
+    this.previewedPorts = options.previewedPorts ?? ((runId) => mirroredPorts(undefined, undefined, runId));
     this.hosted = options.hosted ?? (() => false);
     this.parkOnAuth = options.parkOnAuth ?? true;
     this.branchNameWaitMs = options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS;
@@ -1959,6 +1987,7 @@ export class RunManager {
     this.semaphore = options.semaphore ?? new WorkspaceSemaphore();
     this.offSemaphore = this.semaphore.register({
       busySlots: () => this.busySlots(),
+      activeWorktrees: () => this.activeWorktrees(),
       pump: () => this.pump(),
       oldestQueuedAt: () => this.oldestQueuedAt(),
       newestPromotionAt: () => this.newestPromotionAt(),
@@ -2012,9 +2041,13 @@ export class RunManager {
       // #2003: a run that finishes outside `dropActive` (Finish on a settled review, an opened PR,
       // boot recovery) adds a reclaimable worktree too; an active one is left to `dropActive`.
       if (before !== run.status && isReclaimable(run) && !this.isActive(run.id)) this.scheduleRetention();
+      // A parent changing status may have merged a child's work: its tree can go now (landed reclaim).
+      else if (before !== undefined && before !== run.status && this.store.listRuns().some((c) => c.dispatch?.parentRunId === run.id && c.worktreePath && !c.worktreeReclaimedAt)) this.scheduleRetention();
+      this.armIdleProcessStop(run);
     };
     const onDeleted = (runId: string): void => {
       lastStatus.delete(runId);
+      this.clearIdleProcessStop(runId);
       this.releaseCheckState(runId);
     };
     this.store.on('run', onRun);
@@ -2026,7 +2059,7 @@ export class RunManager {
     this.queueWatchdog = setInterval(() => void this.rescueStalledQueue(), QUEUE_WATCHDOG_MS);
     this.queueWatchdog.unref?.();
     // Age retention has no terminal transition to ride: an idle `review` run ages on its own.
-    this.retentionTimer = setInterval(() => this.scheduleRetention(), RETENTION_SWEEP_MS);
+    this.retentionTimer = setInterval(() => this.scheduleRetention(true), RETENTION_SWEEP_MS);
     this.retentionTimer.unref?.();
     // Preserve holds written by older versions before a source task can be deleted.
     for (const run of this.store.listRuns()) {
@@ -2057,6 +2090,7 @@ export class RunManager {
     this.offSemaphore();
     clearInterval(this.queueWatchdog);
     clearInterval(this.retentionTimer);
+    for (const runId of [...this.idleStops.keys()]) this.clearIdleProcessStop(runId);
     for (const [runId, state] of this.active) {
       this.clearIdleTimer(state);
       this.clearMonitoringWakeTimer(state, runId);
@@ -2186,7 +2220,7 @@ export class RunManager {
       ...(process.env.CEZ_HANDOFF_SOCKET ? { CEZ_HANDOFF_SOCKET: '' } : {}), // Clear a parent task's writer.
       CEZ_TASK_ID: runId,
       // Who may reap this agent later: this home and this cezar process only (task-processes.ts).
-      ...taskProcessTags(),
+      ...taskProcessTags(process.env, runId),
       CEZ_TODOS_FILE: generateFollowups ? todosPath(this.dataDir) : '',
       CEZ_ARTIFACTS_DIR: artifactsDir(this.dataDir, runId),
       // The built-in `Run tests` check runs what the agent records here (templates.ts).
@@ -2204,6 +2238,8 @@ export class RunManager {
       CEZ_BIN: cezBinPath(),
       // The tree directory — brief, notes, inbox — for a run in a dispatch tree only.
       ...(tree ? { CEZ_TREE_DIR: tree } : {}),
+      // Installs, builds and test runners an agent starts wait for a machine-wide heavy slot.
+      ...heavyShimEnv({ runId }),
     };
   }
 
@@ -2660,6 +2696,28 @@ export class RunManager {
   }
 
   /**
+   * Task worktrees this manager holds open with a live session — the machine-wide worktree gate
+   * (spec 2026-12-04-machine-resource-caps). Unlike `busySlots`, waiting and monitoring sessions
+   * count: their tree, dev servers and watchers are still there. A finished task, an idle-closed
+   * session and an in-place run hold none, so ending or idling out is this gate's exit; a parent
+   * parked on its own dispatch is exempt, as in `busySlots`, or a tree would wait on itself.
+   */
+  private repoIsGit: boolean | undefined;
+  private activeWorktrees(): number {
+    // A non-git root never makes a worktree (spec 006 degradation); the pump records which it is.
+    if (this.repoIsGit === false) return 0;
+    let count = 0;
+    for (const id of new Set([...this.active.keys(), ...this.starting])) {
+      if (this.unitParents.has(id)) continue;
+      const run = this.store.getRun(id);
+      // Counted from the start, not from when `prepare` lands, so a burst cannot slip past the cap.
+      if (!run || run.worktree === false || isIdleParked(run)) continue;
+      count += 1;
+    }
+    return count;
+  }
+
+  /**
    * Runs a restart would cut off mid-work, by title. Unlike `busySlots`, a run monitoring its CI
    * or its children counts — it is still working — and so does every queued run the pending
    * restart does not hold. A run waiting on the user does not: boot resumes it as it was.
@@ -2834,6 +2892,7 @@ export class RunManager {
       do {
         this.pumpAgain = false;
         const repo = await getRepoInfo(this.repoRoot);
+        this.repoIsGit = repo !== null;
         const maxParallel = this.semaphore.maxParallel();
         // Per-project ceiling (spec 2026-07-22-per-project-concurrency): this
         // project never runs more than its own configured `maxParallel`; absent
@@ -2846,6 +2905,12 @@ export class RunManager {
           this.semaphore.busy() < maxParallel &&
           this.busySlots() < projectMax &&
           (repo !== null || this.busySlots() < 1);
+        // The second, machine-wide gate (spec 2026-12-04-machine-resource-caps): a start that would
+        // materialize one more live worktree waits while the cap is full. Only a git root makes one.
+        const worktreeRoom = (run: RunRecord | undefined) =>
+          repo === null || run?.worktree === false
+          || this.semaphore.activeWorktrees() < this.semaphore.maxActiveWorktrees();
+        const worktreeBlocked = new Set<string>();
         // The usage-limit hold (spec 2026-08-03-auto-resume-after-usage-limit).
         //
         // A limit closes an ACCOUNT, not a run — so starting the next queued task walks it into
@@ -2883,7 +2948,13 @@ export class RunManager {
           if (accountWait && !this.startNowRequested.has(id)) return false;
           // "Start now" goes over `maxParallel` on purpose, but a non-git root still runs one at a time.
           if (this.startNowRequested.has(id)) return repo !== null || this.busySlots() < 1;
-          return capacity();
+          if (!capacity()) return false;
+          if (!worktreeRoom(queued)) {
+            worktreeBlocked.add(id);
+            return false;
+          }
+          worktreeBlocked.delete(id);
+          return true;
         };
         // The catalog as it is NOW (#1078), read once per sweep and only when a fresh run can
         // actually start — never inside the loop, whose dequeue must stay in one synchronous tick.
@@ -2945,9 +3016,28 @@ export class RunManager {
             if (state && !state.cancelled) this.dropActive(runId, state);
           });
         }
+        this.markWorktreeWaits(worktreeBlocked);
       } while (this.pumpAgain);
     } finally {
       this.pumping = false;
+    }
+  }
+
+  /** The queued-reason half of the worktree gate: the pump alone knows which runs wait on it. */
+  private markWorktreeWaits(blocked: ReadonlySet<string>): void {
+    for (const id of this.queue) {
+      const run = this.store.getRun(id);
+      if (!run) continue;
+      const kind = run.queueWaitReason?.kind;
+      if (blocked.has(id)) {
+        if (kind === undefined) this.store.updateRun(id, { queueWaitReason: { kind: 'worktree-slot', limit: this.semaphore.maxActiveWorktrees() } });
+      } else if (kind === 'worktree-slot') {
+        this.store.updateRun(id, { queueWaitReason: undefined });
+      }
+    }
+    // A run that just left the queue keeps no stale reason.
+    for (const id of this.starting) {
+      if (this.store.getRun(id)?.queueWaitReason?.kind === 'worktree-slot') this.store.updateRun(id, { queueWaitReason: undefined });
     }
   }
 
@@ -3380,8 +3470,12 @@ export class RunManager {
     // there is no keep-count to respect and nothing left to recover from it. A
     // Continue (or an auto-resume) re-creates it through `agentEnv`.
     removeAgentTmpDir(this.dataDir, runId);
-    // Whatever the task started and left running (#1411) — same single terminal hook.
-    this.reapLeftoverProcesses([runId], LEFTOVER_SETTLE_GRACE_MS, 'still running after the task settled');
+    // Whatever the task started and left running (#1411) — same single terminal hook, which an
+    // idle-closed park also reaches (its session is gone even though the status stays `waiting`).
+    const settledRun = this.store.getRun(runId);
+    this.reapLeftoverProcesses([runId], LEFTOVER_SETTLE_GRACE_MS, settledRun && isIdleParked(settledRun)
+      ? 'still running after the session closed on inactivity'
+      : 'still running after the task settled');
     // Last, so the Continue starts from exactly the state a Continue posted just after the drop would.
     if (queuedContinue) {
       const resumed = this.continueRun(runId, queuedContinue.opts, queuedContinue.deferForCapacity);
@@ -3498,10 +3592,15 @@ export class RunManager {
     }
   }
 
-  /** Is this run settled and not owned by a session again (a Continue inside the grace)? */
+  /**
+   * Is this run without a session, and not owned by one again (a Continue inside the grace)? An
+   * idle-closed park counts: its session is gone, so the dev servers and browsers it left are
+   * stopped like a settled run's. A live session — a `waiting` turn end, a parked
+   * `CEZ:MONITORING` — keeps them until it closes.
+   */
   private runSettled(runId: string): boolean {
     const run = this.store.getRun(runId);
-    return !!run && !this.active.has(runId) && isTerminalStatus(run.status);
+    return !!run && !this.active.has(runId) && !this.starting.has(runId) && (isTerminalStatus(run.status) || isIdleParked(run));
   }
 
   /**
@@ -3530,6 +3629,17 @@ export class RunManager {
   }
 
   /**
+   * A resumed or Continued tree that lost `node_modules` (slimmed, rematerialized) gets it back
+   * from cezar's dependency cache (worktree-deps.ts); never overwrites, never throws.
+   */
+  private async restoreWorktreeDeps(runId: string, worktreePath: string | undefined): Promise<void> {
+    if (!worktreePath || !existsSync(worktreePath)) return;
+    const prHead = !!this.store.getRun(runId)?.prHead;
+    const deps = await cloneWorktreeDeps(worktreePath, prHead ? { allowInstall: false } : {}).catch(() => undefined);
+    if (deps?.status === 'cloned') this.store.appendEvent(runId, { type: 'lifecycle', message: depsCloneNote(deps) });
+  }
+
+  /**
    * Stop every process still carrying one of these runs' `CEZ_TASK_ID` (#1411) after `graceMs`,
    * skipping any run that became live again, and note what was stopped on the run.
    * Fire-and-forget: never delays or throws into the lifecycle.
@@ -3538,20 +3648,105 @@ export class RunManager {
     if (!taskProcessReapEnabled() || runIds.length === 0) return;
     const ids = new Set(runIds);
     const timer = setTimeout(() => {
-      void reapTaskProcesses({ match: (id) => ids.has(id), stillSettled: (id) => this.runSettled(id) })
+      void reapTaskProcesses({ match: (id) => ids.has(id), stillSettled: (id) => this.runSettled(id), withCwd: true })
         .then((reaped) => {
-          for (const runId of ids) {
-            const mine = reaped.filter((p) => p.taskId === runId);
-            if (mine.length === 0) continue;
-            this.store.appendEvent(runId, {
-              type: 'lifecycle',
-              message: `stopped ${describeReaped(mine)} — ${reason}`,
-            });
-          }
+          for (const runId of ids) this.noteStoppedProcesses(runId, reaped.filter((p) => p.taskId === runId), reason);
         })
         .catch(() => undefined);
     }, graceMs);
     timer.unref?.();
+  }
+
+  /** Note what was stopped on the run and keep it for the next turn (`takeStoppedProcessesNote`). */
+  private noteStoppedProcesses(runId: string, stopped: TaskProcess[], reason: string): void {
+    if (stopped.length === 0 || this.disposed || !this.store.getRun(runId)) return;
+    this.store.appendEvent(runId, { type: 'lifecycle', message: `stopped ${describeReaped(stopped)} — ${reason}` });
+    const previous = this.store.getRun(runId)?.stoppedProcesses?.processes ?? [];
+    this.store.updateRun(runId, {
+      stoppedProcesses: { at: new Date().toISOString(), processes: mergeStoppedProcesses(previous, stopped) },
+    });
+  }
+
+  /** The note telling the next turn what was stopped while it rested; clears the record. */
+  private takeStoppedProcessesNote(runId: string): string | undefined {
+    const stopped = this.store.getRun(runId)?.stoppedProcesses;
+    if (!stopped) return undefined;
+    this.store.updateRun(runId, { stoppedProcesses: undefined });
+    return stoppedProcessesNote(stopped.processes);
+  }
+
+  /** The rest a live session is in with no turn running, or `undefined` when a turn may run. */
+  private idleStopKind(run: RunRecord): IdleStopKind | undefined {
+    const state = this.active.get(run.id);
+    if (!state || state.cancelled || this.starting.has(run.id) || isIdleParked(run)) return undefined;
+    if (run.status === 'waiting') return 'waiting';
+    if (run.status === 'running' && run.activity === 'monitoring') return 'monitoring';
+    return undefined;
+  }
+
+  /**
+   * Arm the idle stop for a live session that rests with no turn running (a `waiting` turn end or
+   * a `CEZ:MONITORING` park); any other state clears it. Called on every run write, so a timer
+   * exists only while such a run does.
+   */
+  private armIdleProcessStop(run: RunRecord): void {
+    const kind = taskProcessReapEnabled() && !this.disposed ? this.idleStopKind(run) : undefined;
+    const current = this.idleStops.get(run.id);
+    if (current && current.kind === kind) return;
+    this.clearIdleProcessStop(run.id);
+    if (!kind) return;
+    const entry: { kind: IdleStopKind; timer?: NodeJS.Timeout; done?: true } = { kind };
+    this.idleStops.set(run.id, entry);
+    this.startIdleTimer(run.id, entry);
+  }
+
+  private startIdleTimer(runId: string, entry: { kind: IdleStopKind; timer?: NodeJS.Timeout; done?: true }): void {
+    delete entry.done;
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      entry.done = true;
+      void this.stopIdleProcesses(runId, entry.kind).catch(() => undefined);
+    }, this.idleProcessStopMs[entry.kind]);
+    entry.timer.unref?.();
+  }
+
+  private clearIdleProcessStop(runId: string): void {
+    const entry = this.idleStops.get(runId);
+    if (entry?.timer) clearTimeout(entry.timer);
+    this.idleStops.delete(runId);
+  }
+
+  /** Still resting the same way, with no turn started since: re-asked right before every signal. */
+  private stillIdle(runId: string, kind: IdleStopKind): boolean {
+    const run = this.store.getRun(runId);
+    return !!run && this.waiting.has(runId) && this.idleStopKind(run) === kind && this.idleStops.get(runId)?.kind === kind;
+  }
+
+  /** Stop the resting session's dev servers, watchers and browsers — never the session itself. */
+  private async stopIdleProcesses(runId: string, kind: IdleStopKind): Promise<void> {
+    if (!this.stillIdle(runId, kind)) return;
+    const session = this.active.get(runId)?.session;
+    const sessionPid = session?.open ? session.pid : undefined;
+    let spared = false;
+    const stopped = await reapTaskProcesses({
+      match: (id) => id === runId,
+      stillSettled: (id) => this.stillIdle(id, kind),
+      select: async (owned, all, table) => {
+        const picked = selectIdleLeftovers(owned, all, table, { sessionPid, orphans: kind === 'waiting' });
+        if (picked.length === 0) return picked;
+        // Never take down a server the cockpit's Preview or Design Mode is showing (PR #2657 review).
+        const keep = await previewedProcesses(runId, all, table, { ports: this.previewedPorts(runId) });
+        spared = picked.some((p) => keep.has(p.pid));
+        return picked.filter((p) => !keep.has(p.pid));
+      },
+      withCwd: true,
+    }).catch(() => [] as TaskProcess[]);
+    // Re-armed, so the server stops one grace after the preview closes.
+    const entry = this.idleStops.get(runId);
+    if (spared && entry && !entry.timer && this.stillIdle(runId, kind)) this.startIdleTimer(runId, entry);
+    this.noteStoppedProcesses(runId, stopped, kind === 'waiting'
+      ? 'left running while the task waited on you; the agent is told on its next turn and restarts what it needs'
+      : 'left running while the task was parked monitoring; the agent is told on its next turn and restarts what it needs');
   }
 
   // ---- task dispatch (spec 2026-09-10-dispatch) ----------------------------------------------
@@ -5140,12 +5335,14 @@ export class RunManager {
   private applyQueueReason(run: RunRecord, holds: AccountHolds, defaultRunner: RunnerId): void {
     const key = runAccountKey(run, defaultRunner, this.askingAccounts());
     const until = holds.deadlines?.get(key);
-    const reason: RunRecord['queueWaitReason'] = run.status !== 'queued' ? undefined
+    const reason: RunRecord['queueWaitReason'] = run.status !== 'queued'
+      // A running check waiting on a heavy-run slot owns its reason (`runCheckStep`).
+      ? (run.queueWaitReason?.kind === 'heavy-slot' && this.heavyWaits.has(run.id) ? run.queueWaitReason : undefined)
       : until !== undefined ? { kind: 'usage-reset', until: new Date(until).toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
       : (holds.inFlight.has(key) && !resumeInFlight(run)) || waitingForManagerResume(this.queueAccountWaits.get(run.id), holds)
         ? { kind: 'account-resume' }
-      // The pump owns endpoint and capacity waits; it knows which accounts are available.
-      : run.queueWaitReason?.kind === 'account-busy' || run.queueWaitReason?.kind === 'api-key-hold' ? run.queueWaitReason : undefined;
+      // The pump owns endpoint, capacity and worktree-slot waits; it knows which accounts are available.
+      : run.queueWaitReason?.kind === 'account-busy' || run.queueWaitReason?.kind === 'api-key-hold' || run.queueWaitReason?.kind === 'worktree-slot' ? run.queueWaitReason : undefined;
     if (JSON.stringify(reason) !== JSON.stringify(run.queueWaitReason)) this.store.updateRun(run.id, { queueWaitReason: reason });
   }
 
@@ -5428,9 +5625,12 @@ export class RunManager {
    *  lifecycle. `review`/live runs are excluded by the selector. */
   /** The latest terminal retention pass — tests await it before pinning refs it may sweep. */
   private retentionPass: Promise<void> = Promise.resolve();
+  private archivedRetentionAt = 0;
   private async enforceRetention(): Promise<void> {
     try {
-      await enforceWorktreeRetention(this.repoRoot, this.store, {lifecycle: this.lifecycle, isLive: (id) => this.isActive(id)});
+      await sweepWorktreeBacklog(this.repoRoot, this.store, {lifecycle: this.lifecycle, isLive: (id) => this.isActive(id)});
+      if (Date.now() - this.archivedRetentionAt < ARCHIVED_RETENTION_MS) return;
+      this.archivedRetentionAt = Date.now();
       const archived = await enforceArchivedTaskRetention(this.repoRoot, this.store, {lifecycle: this.lifecycle, isLive: (id) => this.isActive(id)});
       // A deleted pull-request head run's `refs/cezar/pr/<n>` goes with it, as on `DELETE /runs/:id`.
       if (archived.deleted.length > 0) await this.sweepPrHeadRefs();
@@ -5452,7 +5652,8 @@ export class RunManager {
       await new Promise((resolve) => setTimeout(resolve, ARCHIVE_RECLAIM_DELAY_MS));
       // Re-read per run right before removal: an unarchive inside the delay keeps the tree.
       const keep = (id: string) => this.isActive(id) || this.store.getRun(id)?.archived !== true;
-      out = await reclaimSelectedWorktrees(this.repoRoot, this.store, runIds, {lifecycle: this.lifecycle, isLive: keep});
+      // Archiving is the user's own ask to free the tree: no grace period; content checks still hold.
+      out = await reclaimSelectedWorktrees(this.repoRoot, this.store, runIds, {lifecycle: this.lifecycle, isLive: keep, graceMs: 0});
     }).catch(() => undefined);
     return this.retentionPass.then(() => out);
   }
@@ -5486,7 +5687,9 @@ export class RunManager {
 
   private retentionScheduled = false;
   /** One retention pass on the next tick, however many runs finished in this one (#2003). */
-  scheduleRetention(): void {
+  scheduleRetention(periodic = false): void {
+    // Only the quarter-hourly tick is throttled for the archived pass; any other trigger runs it.
+    if (!periodic) this.archivedRetentionAt = 0;
     if (this.retentionScheduled || this.disposed) return;
     this.retentionScheduled = true;
     setImmediate(() => {
@@ -6357,9 +6560,13 @@ export class RunManager {
       : withSkills;
     // Every turn names the run's open questions so the agent can close stale ones (Questions inbox spec).
     const asksBlock = openAsksBlock(this.store.getRun(runId)?.asks, answering);
-    const deliverable = asksBlock ? [...withAttachments, { type: 'text' as const, text: asksBlock }] : withAttachments;
+    const withAsks = asksBlock ? [...withAttachments, { type: 'text' as const, text: asksBlock }] : withAttachments;
+    // Leftovers the idle stop took while the session rested: the agent restarts what it needs.
+    const stopped = this.store.getRun(runId)?.stoppedProcesses;
+    const deliverable = stopped ? [...withAsks, { type: 'text' as const, text: stoppedProcessesNote(stopped.processes) }] : withAsks;
     const delivered = state.session.sendMessage(deliverable);
     if (delivered) {
+      if (stopped) this.store.updateRun(runId, { stoppedProcesses: undefined });
       if (prepared?.skills?.missingShared.length) {
         this.store.appendEvent(runId, missingSharedSkillsEvent(state.currentStepId, prepared.skills.missingShared));
       }
@@ -7031,6 +7238,7 @@ export class RunManager {
       if (this.abandonCancelledStart(runId)) return;
     }
     const record = this.store.getRun(runId);
+    if (record?.worktree !== false && record?.worktreePath !== this.repoRoot) await this.restoreWorktreeDeps(runId, record?.worktreePath);
     const continuationReasoningEffort = agentModelsLocked(this.repoRoot)
       ? undefined
       : record?.steps.find((step) => step.id === stepId)?.reasoningEffort;
@@ -7609,7 +7817,8 @@ export class RunManager {
     // Questions the user skipped while the session was closed, then the ones still open (Questions inbox spec).
     const askNotes = this.store.takeAskNotes(runId);
     const asksBlock = openAsksBlock(this.store.getRun(runId)?.asks);
-    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock].filter((block): block is string => Boolean(block));
+    const stoppedNote = this.takeStoppedProcessesNote(runId);
+    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote].filter((block): block is string => Boolean(block));
     // A fresh read must not be anchored on earlier verdicts, the handoff's included (#2513).
     const freshPrompt = freshContext ? `${FRESH_CONTEXT_NOTE}\n\n${expandedPrompt}` : expandedPrompt;
     const openingPrompt = treeBlocks.length ? `${treeBlocks.join('\n\n')}\n\n---\n\n${freshPrompt}` : freshPrompt;
@@ -7922,6 +8131,7 @@ export class RunManager {
       await rematerializeReclaimedWorktree(this.repoRoot, this.store, runId);
       const worktreePath = this.store.getRun(runId)?.worktreePath;
       if (worktreePath && existsSync(worktreePath)) state.cwd = worktreePath;
+      if (state.cwd !== this.repoRoot) await this.restoreWorktreeDeps(runId, worktreePath);
     }
     if ((resumeStep || resumedWorkflow) && state.cwd !== this.repoRoot) {
       // Reuse the tree as the agent left it, including a branch it checked out itself — under the
@@ -8017,6 +8227,7 @@ export class RunManager {
         });
         emit({ type: 'note', message: `worktree ready — branch ${wt.branch} (base ${wt.baseBranch})` });
         if (wt.seeded?.length) emit({ type: 'note', message: `seeded personal agent config: ${wt.seeded.join(', ')}` });
+        if (wt.deps) emit({ type: 'note', message: depsCloneNote(wt.deps) });
         // Seed from this manager's project root: each multi-project context has
         // its own manager/repoRoot and must never copy another project's layer.
         this.armAutosave(runId, state);
@@ -9853,7 +10064,8 @@ export class RunManager {
     // Questions the user skipped while the session was closed, then the ones still open (Questions inbox spec).
     const askNotes = this.store.takeAskNotes(runId);
     const asksBlock = openAsksBlock(this.store.getRun(runId)?.asks);
-    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock].filter((block): block is string => Boolean(block));
+    const stoppedNote = this.takeStoppedProcessesNote(runId);
+    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote].filter((block): block is string => Boolean(block));
     if (treeBlocks.length) userPrompt = `${treeBlocks.join('\n\n')}\n\n---\n\n${userPrompt}`;
     if (checkFailure) {
       userPrompt += `\n\nA verification command failed after the previous attempt. Fix the cause. Failing output:\n\n${checkFailure}`;
@@ -12079,37 +12291,85 @@ export class RunManager {
     emit({ type: 'note', stepId: step.id, message: `$ ${command}` });
     // A cancel that landed during the read had no child to interrupt; do not spawn one now.
     if (state.cancelled) return { ok: false, output: 'cancelled', exitCode: -1, recordedTests };
-    return new Promise((resolve) => {
-      // Check steps run in the same cwd as the agent steps — the worktree.
-      const child = spawnCheck(command, state.cwd, env);
-      state.interrupt = () => signalCheck(child, 'SIGTERM');
+    const slot = await this.takeHeavySlot(runId, state, step.id, emit);
+    if (slot.outcome === 'aborted' || state.cancelled) {
+      slot.release();
+      return { ok: false, output: 'cancelled', exitCode: -1, recordedTests };
+    }
+    try {
+      return await new Promise<{ ok: boolean; output: string; exitCode: number; recordedTests: string }>((resolve) => {
+        // Check steps run in the same cwd as the agent steps — the worktree.
+        // The step already holds (or gave up on) a slot: its own npm/vitest must not wait again.
+        const child = spawnCheck(command, state.cwd, { ...env, CEZ_HEAVY_HELD: '1', CEZAR_HEAVY_HELD: '1' });
+        // Also for a script that clears its env: only this child's subtree shares the slot, never an agent.
+        if (child.pid) void slot.markInheritable(child.pid);
+        state.interrupt = () => signalCheck(child, 'SIGTERM');
 
-      let output = '';
-      const collect = (chunk: Buffer) => {
-        if (output.length < CHECK_OUTPUT_CAP) {
-          output += chunk.toString('utf8');
-          if (output.length >= CHECK_OUTPUT_CAP) output += '\n… (output truncated)';
-        }
-      };
-      child.stdout.on('data', collect);
-      child.stderr.on('data', collect);
-      child.on('error', (err) => {
-        state.interrupt = () => undefined;
-        const message = `failed to spawn: ${err.message}`;
-        emit({ type: 'check-output', stepId: step.id, command, text: message, exitCode: -1 });
-        resolve({ ok: false, output: message, exitCode: -1, recordedTests });
+        let output = '';
+        const collect = (chunk: Buffer) => {
+          if (output.length < CHECK_OUTPUT_CAP) {
+            output += chunk.toString('utf8');
+            if (output.length >= CHECK_OUTPUT_CAP) output += '\n… (output truncated)';
+          }
+        };
+        child.stdout.on('data', collect);
+        child.stderr.on('data', collect);
+        child.on('error', (err) => {
+          state.interrupt = () => undefined;
+          const message = `failed to spawn: ${err.message}`;
+          emit({ type: 'check-output', stepId: step.id, command, text: message, exitCode: -1 });
+          resolve({ ok: false, output: message, exitCode: -1, recordedTests });
+        });
+        child.on('close', (code) => {
+          state.interrupt = () => undefined;
+          const trimmed = preface + (output.trim() || '(no output)');
+          // `code` is null when a signal killed the child; -1 then, the same value an
+          // unspawnable command reports, and one no `retryOn` list can name — neither
+          // is a verdict on the diff, so neither buys the agent another attempt.
+          const exitCode = code ?? -1;
+          emit({ type: 'check-output', stepId: step.id, command, text: trimmed, exitCode });
+          resolve({ ok: code === 0, output: trimmed, exitCode, recordedTests });
+        });
       });
-      child.on('close', (code) => {
-        state.interrupt = () => undefined;
-        const trimmed = preface + (output.trim() || '(no output)');
-        // `code` is null when a signal killed the child; -1 then, the same value an
-        // unspawnable command reports, and one no `retryOn` list can name — neither
-        // is a verdict on the diff, so neither buys the agent another attempt.
-        const exitCode = code ?? -1;
-        emit({ type: 'check-output', stepId: step.id, command, text: trimmed, exitCode });
-        resolve({ ok: code === 0, output: trimmed, exitCode, recordedTests });
+    } finally {
+      slot.release();
+    }
+  }
+
+  /** Runs whose check step is waiting on a heavy-run slot; their `heavy-slot` reason is theirs. */
+  private readonly heavyWaits = new Set<string>();
+
+  /**
+   * The machine-wide heavy-run gate (spec 2026-12-04-machine-resource-caps): a check step takes a
+   * slot shared by every project and cezar process, and shows the wait as the task's queued reason.
+   * Cancel aborts the wait; after the lock's own limit it runs anyway rather than wedge the task.
+   */
+  private async takeHeavySlot(
+    runId: string,
+    state: ActiveRun,
+    stepId: string,
+    emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
+  ): Promise<HeavySlot> {
+    const limit = this.semaphore.maxHeavyRuns();
+    const controller = new AbortController();
+    state.interrupt = () => controller.abort();
+    try {
+      const slot = await acquireHeavySlot({
+        limit,
+        label: `${runId} ${stepId}`,
+        signal: controller.signal,
+        onWait: () => {
+          this.heavyWaits.add(runId);
+          this.store.updateRun(runId, { queueWaitReason: { kind: 'heavy-slot', limit } });
+          emit({ type: 'note', stepId, message: `waiting for a heavy-run slot (${limit} at a time on this machine)` });
+        },
       });
-    });
+      if (slot.outcome === 'timeout') emit({ type: 'note', stepId, message: 'still no free heavy-run slot — running the check anyway' });
+      return slot;
+    } finally {
+      state.interrupt = () => undefined;
+      if (this.heavyWaits.delete(runId)) this.store.updateRun(runId, { queueWaitReason: undefined });
+    }
   }
 
   /** A fork's head never steers its own checks (Phase 3): its file names are untrusted input. */

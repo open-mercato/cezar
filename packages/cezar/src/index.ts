@@ -3,7 +3,7 @@ import { initCommand } from './init.ts';
 import { installCrashLogging } from './crash-logging.ts';
 import { guardChildProcessKill } from './core/child-kill-guard.ts';
 import { sweepOrphanedServers } from './core/opencode-server-registry.ts';
-import { primeInstanceTag, setRestartHandoff, takeRestartPredecessor, type RestartPredecessor } from './core/task-processes.ts';
+import { describeReaped, primeInstanceTag, reapOrphanTaskProcesses, setRestartHandoff, takeRestartPredecessor, type RestartPredecessor } from './core/task-processes.ts';
 import { WebhookCoordinator } from './webhooks/coordinator.ts';
 import { webhooksEnabled } from './webhooks/service.ts';
 import { allocateProjectSlug, listProjects, shouldRegisterProject } from './workspace/projects.ts';
@@ -20,10 +20,12 @@ import {
 } from './core/provider-auth.ts';
 import { applyProviderEnablement } from './core/provider-availability.ts';
 import { ensureDataGitignore } from './data-gitignore.ts';
-import { pruneOrphans } from './git-worktree.ts';
+import { pruneOrphans, WORKTREES_DIR } from './git-worktree.ts';
 import { getRepoInfo } from './server/git.ts';
 import { loadConfig } from './config.ts';
-import { enforceWorktreeRetention } from './runs/retention.ts';
+import { enforceWorktreeRetention, markWorktreesNeverIndex } from './runs/retention.ts';
+import { setDefaultCanRecloneNodeModules } from './runs/worktree-slim.ts';
+import { enableDepsCacheInstalls, hasCachedDeps, sweepStaleDepsStaging } from './worktree-deps.ts';
 import { armRepoHandle } from './runs/arm-repo-handle.ts';
 import { isIdleParked, RunStore } from './runs/store.ts';
 import { RunManager } from './workflows/run.ts';
@@ -229,6 +231,13 @@ async function main(): Promise<void> {
       cwd: process.cwd(),
       env: process.env,
     });
+    return;
+  }
+  // `cez heavy [label] -- <cmd>` (spec 2026-12-04-machine-resource-caps): run under a machine-wide
+  // heavy-run slot. The agents' npm/vitest/tsc shims land here; no server, no repo.
+  if (process.argv[2] === 'heavy') {
+    const { runHeavyCommand } = await import('./core/heavy-shims.ts');
+    process.exitCode = await runHeavyCommand(process.argv.slice(3), { reraise: true });
     return;
   }
   // `cez usage` (plan-limit usage, design rev 3): reads the local ledger, no server, own flags.
@@ -568,6 +577,17 @@ async function serveCommand(
   );
   if (recovered > 0) console.log(`  recovered ${recovered} run(s) from the previous session`);
   bootMark('recover');
+  // Leftovers of tasks no registered project still runs (deleted, settled, or in a project not
+  // opened yet) — each project's recover only sees its own store. Background, never blocks boot.
+  setImmediate(() => void (async () => {
+    const projects = (await loadWorkspaceConfig()).projects;
+    const reaped = await reapOrphanTaskProcesses({
+      dataDirs: [join(repoRoot, '.ai/cezar'), ...projects.map((project) => join(project.root, '.ai/cezar'))],
+      liveTaskIds: store.listRuns().filter((r) => ['queued', 'waiting', 'running'].includes(r.status) && !isIdleParked(r)).map((r) => r.id),
+      ...(restartPredecessor ? { predecessor: restartPredecessor } : {}),
+    });
+    if (reaped.length > 0) console.log(`  stopped ${describeReaped(reaped)} — left running by tasks that are no longer running`);
+  })().catch(() => undefined));
 
   webhooks?.ready(repoRoot);
 
@@ -667,6 +687,12 @@ async function serveCommand(
     console.log(`  ${bootTimingLine()}`);
     // Off the boot path: the cockpit answers first, the disk sweeps follow (they read git per worktree).
     if (repo) setImmediate(() => void reconcileWorktrees(repoRoot, store, manager));
+    // Dependency cache (worktree-deps.ts): misses install in the background, kept trees drop
+    // node_modules only when it re-clones, and a killed clone/install's staging goes.
+    // Dry run stays offline: no background npm ci (AGENTS.md § Zero config).
+    if (process.env.CEZ_DRY_RUN !== '1') enableDepsCacheInstalls({ heavyLimit: () => semaphore.maxHeavyRuns() });
+    setDefaultCanRecloneNodeModules((path) => hasCachedDeps(path));
+    setImmediate(() => void sweepStaleDepsStaging(repo ? { worktreesParent: join(repoRoot, WORKTREES_DIR) } : {}).catch(() => []));
     const publication = cockpitLease
       ? publishCockpitRuntime(cockpitLease, { runtimeId, port, bindHost, version })
       : Promise.resolve();
@@ -773,6 +799,11 @@ async function reconcileWorktrees(repoRoot: string, store: RunStore, manager: Ru
     .catch(() => [] as string[]);
   // Archived-task deletion may ask `gh` per task: queued off the boot path, with the rest of a pass.
   manager.scheduleRetention();
+  // Other registered projects are swept once their context is built; their existing trees leave
+  // Spotlight now (no run records needed for that).
+  for (const project of await listProjects().catch(() => [])) {
+    if (project.status === 'ok' && project.root !== repoRoot) await markWorktreesNeverIndex(project.root).catch(() => []);
+  }
   if (reclaimed.length > 0) {
     console.log(`  reclaimed ${reclaimed.length} old worktree(s), branch kept: ${reclaimed.map((id) => id.slice(0, 8)).join(', ')}`);
   }

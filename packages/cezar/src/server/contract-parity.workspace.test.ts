@@ -52,6 +52,8 @@ import type {
   selfUpdateStatusSchema,
   starCountSchema,
   designProxyResponseSchema,
+  previewHeartbeatRequestSchema,
+  previewHeartbeatResponseSchema,
   setTelemetryConsentInputSchema,
   telemetryConsentSchema,
   uiStateSchema,
@@ -184,6 +186,8 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
 
   // ---- Design Mode --------------------------------------------------------------------------
   type DesignProxy200 = InferResponseType<(typeof client.api.v1.preview)['design-proxy']['$post'], 200>;
+  type PreviewHeartbeat200 = InferResponseType<typeof client.api.v1.preview.heartbeat.$post, 200>;
+  type PreviewHeartbeatBody = InferRequestType<typeof client.api.v1.preview.heartbeat.$post>['json'];
 
   // ---- telemetry consent --------------------------------------------------------------------
   type TelemetryConsent200 = InferResponseType<typeof client.api.v1.telemetry.consent.$get, 200>;
@@ -319,6 +323,8 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
     Assert<Exact<z.infer<typeof starCountSchema>, StarCount200>>,
     // Design Mode
     Assert<Exact<z.infer<typeof designProxyResponseSchema>, DesignProxy200>>,
+    Assert<Exact<z.infer<typeof previewHeartbeatResponseSchema>, PreviewHeartbeat200>>,
+    Assert<Exact<z.input<typeof previewHeartbeatRequestSchema>, PreviewHeartbeatBody>>,
     // telemetry consent
     Assert<Exact<z.infer<typeof telemetryConsentSchema>, TelemetryConsent200>>,
     Assert<Exact<z.infer<typeof telemetryConsentSchema>, SetTelemetryConsent200>>,

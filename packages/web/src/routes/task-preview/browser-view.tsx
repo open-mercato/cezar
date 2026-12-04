@@ -32,6 +32,7 @@ import {
   type BrowserState,
 } from '../task-workspace/layout-state'
 import { parseDesignPick, type NewDesignPick } from './design-picks'
+import { usePreviewHeartbeat } from './use-preview-heartbeat'
 
 /**
  * The task's Preview tab (spec `.ai/specs/2026-10-09-design-mode.md`): its own tabs,
@@ -70,6 +71,7 @@ export function BrowserView({
   onDesignEscape,
   designTray,
   renderEmpty,
+  runId,
 }: {
   state: BrowserState
   /** Called only for changes worth keeping — a successful load, a tab opened or closed — never
@@ -102,6 +104,8 @@ export function BrowserView({
   /** What an empty tab shows instead of the bare hint — the task's "Run the app". Handed the
    *  same `open` the address bar uses. Only on a cockpit that can frame a local address. */
   renderEmpty?: (open: (url: string) => void) => React.ReactNode
+  /** The task this Preview belongs to; its heartbeat spares only that task's dev server. */
+  runId?: string
 }) {
   const tabs = state.tabs.length > 0 ? state.tabs : ['']
   const active = Math.min(state.active, tabs.length - 1)
@@ -186,6 +190,8 @@ export function BrowserView({
    *  task's host. Session-only: a tunnel does not outlive the shell that opened it. */
   const [tunneled, setTunneled] = useState<ReadonlySet<string>>(() => new Set())
   const refused = target !== '' && !canPreview && isLoopback(target) && !tunneled.has(originOf(target) ?? '')
+  // Plain Preview frames the dev server directly; this keeps the idle process stop off it.
+  usePreviewHeartbeat(canPreview && target !== '' && isLoopback(target) ? target : null, runId)
 
   /**
    * Design Mode.

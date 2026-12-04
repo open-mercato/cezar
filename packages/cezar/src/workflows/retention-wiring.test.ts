@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -114,6 +114,9 @@ async function seedWithId(
 ): Promise<{ recId: string; path: string }> {
   const wt = await createWorktree(repoRoot, id, 'main');
   const rec = store.createRun({ title: id, workflow: 'w', task: 't', steps: [] });
-  store.updateRun(rec.id, { status, finishedAt, worktreePath: wt.path, branch: wt.branch });
+  // Activity at the finish time: past the 24 h removal grace (PR #2657 safety rules).
+  store.updateRun(rec.id, { status, createdAt: finishedAt, finishedAt, worktreePath: wt.path, branch: wt.branch });
+  const events = join(repoRoot, '.ai/cezar/runs', `${rec.id}.ndjson`);
+  if (existsSync(events)) utimesSync(events, new Date(finishedAt), new Date(finishedAt));
   return { recId: rec.id, path: wt.path };
 }
