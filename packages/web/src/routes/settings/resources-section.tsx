@@ -33,6 +33,11 @@ import { CardNote, FormRow, SettingsCard, useSavedFlash } from './form-row'
 const MAX_PARALLEL_MIN = 1
 const MAX_PARALLEL_MAX = 16
 const MAX_MONITORING_MAX = 16
+/** Machine-wide caps (spec 2026-12-04-machine-resource-caps); defaults for a server predating them. */
+const MAX_ACTIVE_WORKTREES_MAX = 64
+const MAX_ACTIVE_WORKTREES_DEFAULT = 6
+const MAX_HEAVY_RUNS_MAX = 16
+const MAX_HEAVY_RUNS_DEFAULT = 2
 const IDLE_TIMEOUT_MAX = 1440
 const WAKE_INTERVAL_MIN = 1
 const WAKE_INTERVAL_MAX = 60
@@ -55,6 +60,9 @@ const IDLE_DAYS_DEFAULT = 7
 /** Archived-task lifetime bounds and default in days — 0 = never, matching the config schema. */
 const ARCHIVED_DELETE_DAYS_MAX = 3650
 const ARCHIVED_DELETE_DAYS_DEFAULT = 90
+/** Worktree removal grace bounds and default in hours — 0 = immediate, matching the config schema. */
+const REMOVE_GRACE_HOURS_MAX = 720
+const REMOVE_GRACE_HOURS_DEFAULT = 24
 
 export function ResourcesCards() {
   const config = useWorkspaceConfig()
@@ -114,6 +122,7 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
   const triState = (value: boolean | null) => (value === null ? 'inherit' : value ? 'on' : 'off')
   const idleDaysDefault = config.resources.worktreeIdleDaysDefault ?? IDLE_DAYS_DEFAULT
   const archivedDeleteDaysDefault = config.resources.archivedTaskDeleteDaysDefault ?? ARCHIVED_DELETE_DAYS_DEFAULT
+  const removeGraceHours = config.resources.worktreeRemoveGraceHours ?? REMOVE_GRACE_HOURS_DEFAULT
   const diskGuard = config.resources.diskGuard ?? DISK_GUARD_DEFAULTS
   const saveGuard = (key: keyof typeof DISK_GUARD_DEFAULTS, value: number | null) =>
     save.mutateAsync({ resources: { diskGuard: { [key]: value ?? 0 } } })
@@ -161,6 +170,36 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
             min={0}
             max={MAX_MONITORING_MAX}
             onCommit={(sessions) => save.mutateAsync({ resources: { maxMonitoringSessions: sessions ?? 0 } })}
+          />
+        </FormRow>
+
+        <FormRow
+          saved={savedFor('maxActiveWorktrees')}
+          label="Max active worktrees"
+          description="How many task worktrees may have a live session at once on this computer, waiting and monitoring sessions included. A new task beyond it waits in the queue until a session ends or idles out. Finished tasks never count."
+        >
+          <IntegerStepper
+            aria-label="Max active worktrees"
+            data-slot="resources-max-active-worktrees"
+            value={config.resources.maxActiveWorktrees ?? MAX_ACTIVE_WORKTREES_DEFAULT}
+            min={1}
+            max={MAX_ACTIVE_WORKTREES_MAX}
+            onCommit={(limit) => save.mutateAsync({ resources: { maxActiveWorktrees: limit ?? MAX_ACTIVE_WORKTREES_DEFAULT } })}
+          />
+        </FormRow>
+
+        <FormRow
+          saved={savedFor('maxHeavyRuns')}
+          label="Max heavy runs"
+          description="How many workflow checks (test suites, type checks, builds) run at once on this computer, across every project. A check beyond it waits for a free slot."
+        >
+          <IntegerStepper
+            aria-label="Max heavy runs"
+            data-slot="resources-max-heavy-runs"
+            value={config.resources.maxHeavyRuns ?? MAX_HEAVY_RUNS_DEFAULT}
+            min={1}
+            max={MAX_HEAVY_RUNS_MAX}
+            onCommit={(limit) => save.mutateAsync({ resources: { maxHeavyRuns: limit ?? MAX_HEAVY_RUNS_DEFAULT } })}
           />
         </FormRow>
 
@@ -269,6 +308,21 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
             onCommit={(days) => save.mutateAsync({ resources: { worktreeIdleDaysDefault: days ?? 0 } })}
           />
           <span className="text-label text-muted-foreground">days</span>
+        </FormRow>
+        <FormRow
+          saved={savedFor('worktreeRemoveGraceHours')}
+          label="Keep a finished task's worktree for"
+          description={`No automatic cleanup removes a task's worktree until this long after the task last did anything, and never while it holds uncommitted, unpushed or other unsaved work. Build output may still be slimmed sooner. 0 = remove as soon as it is safe. ${removeGraceHours === 0 ? 'Immediate.' : `Currently ${removeGraceHours} hour${removeGraceHours === 1 ? '' : 's'}.`}`}
+        >
+          <IntegerStepper
+            aria-label="Keep a finished task's worktree for hours"
+            data-slot="resources-worktree-remove-grace-hours"
+            value={removeGraceHours}
+            min={0}
+            max={REMOVE_GRACE_HOURS_MAX}
+            onCommit={(hours) => save.mutateAsync({ resources: { worktreeRemoveGraceHours: hours ?? 0 } })}
+          />
+          <span className="text-label text-muted-foreground">hours</span>
         </FormRow>
         <FormRow
           saved={savedFor('archivedTaskDeleteDaysDefault')}

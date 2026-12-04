@@ -13,9 +13,9 @@
 
 import { execFile } from './process-launch.ts';
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { readdir, readFile, readlink } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { processStarts } from '../runtime/process-identity.ts';
 import { trialMode } from '../trial.ts';
@@ -29,6 +29,9 @@ const HOME_TAG = 'CEZ_HOME_ID';
 const INSTANCE_PID_TAG = 'CEZ_INSTANCE_PID';
 const INSTANCE_START_TAG = 'CEZ_INSTANCE_START';
 const SCAN_BATCH = 64;
+/** All four tags in one variable whose name does not start with `CEZ_`: scripts that drop every
+ *  inherited `CEZ_*` (a nested sandbox cockpit) otherwise leave untagged dev servers behind. */
+const SURVIVOR_TAG = 'CEZAR_TASK_TAG';
 
 export interface TaskProcess {
   pid: number;
@@ -44,6 +47,8 @@ export interface TaskProcess {
   instanceStart?: string;
   /** Parent pid, when the listing knows it. */
   ppid?: number;
+  /** Working directory, read before the stop when the caller asked for it (`withCwd`). */
+  cwd?: string;
 }
 
 /** This cezar's home tag: a short hash of its resolved `cezarHomeDir()`, symlinks followed. */
@@ -73,11 +78,13 @@ export async function primeInstanceTag(): Promise<void> {
 }
 
 /** The tags every agent process gets beside `CEZ_TASK_ID`, so only its own cezar reaps it. */
-export function taskProcessTags(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function taskProcessTags(env: NodeJS.ProcessEnv = process.env, taskId?: string): Record<string, string> {
+  const homeId = ownHomeId(env);
   return {
-    [HOME_TAG]: ownHomeId(env),
+    [HOME_TAG]: homeId,
     [INSTANCE_PID_TAG]: String(process.pid),
     [INSTANCE_START_TAG]: ownStart ?? '',
+    ...(taskId ? { [SURVIVOR_TAG]: [taskId, homeId, process.pid, ownStart ?? ''].join(',') } : {}),
   };
 }
 
@@ -203,9 +210,23 @@ export function taskProcessReapEnabled(env: NodeJS.ProcessEnv = process.env): bo
   return env.CEZ_TASK_PROCESS_REAP !== '0' && !trialMode(env);
 }
 
-/** The `CEZ_TASK_ID` value in a NUL-separated `/proc/<pid>/environ` blob. */
+/** The `CEZ_TASK_ID` value in a NUL-separated `/proc/<pid>/environ` blob, else the survivor tag's. */
 export function taskIdFromEnviron(environ: string): string | undefined {
-  return envValue(environ, MARKER);
+  return envValue(environ, MARKER) ?? survivor(envValue(environ, SURVIVOR_TAG)).taskId;
+}
+
+/** Split `CEZAR_TASK_TAG=<taskId>,<homeId>,<pid>,<start>`. */
+function survivor(value: string | undefined): { taskId?: string; get: (key: string) => string | undefined } {
+  const [taskId, homeId, pid, ...start] = (value ?? '').split(',');
+  const byKey: Record<string, string | undefined> = { [HOME_TAG]: homeId, [INSTANCE_PID_TAG]: pid, [INSTANCE_START_TAG]: start.join(',') };
+  return { ...(taskId ? { taskId } : {}), get: (key) => byKey[key] || undefined };
+}
+
+/** Tags from the `CEZ_*` variables, falling back to the survivor tag when they were scrubbed. */
+function withSurvivor(get: (key: string) => string | undefined): (key: string) => string | undefined {
+  if (get(MARKER)) return get;
+  const fallback = survivor(get(SURVIVOR_TAG)).get;
+  return (key) => get(key) ?? fallback(key);
 }
 
 function envValue(environ: string, key: string): string | undefined {
@@ -254,9 +275,9 @@ export function parsePsEnvOutput(text: string): { procs: TaskProcess[]; parents:
     const pid = Number(match[1]);
     parents.set(pid, Number(match[2]));
     const rest = match[3] ?? '';
-    const marker = lastPsValue(rest, MARKER);
+    const marker = lastPsValue(rest, MARKER) ?? survivor(lastPsValue(rest, SURVIVOR_TAG)).taskId;
     if (!marker) continue;
-    const tags = tagsOf((key) => lastPsValue(rest, key));
+    const tags = tagsOf(withSurvivor((key) => lastPsValue(rest, key)));
     procs.push({ pid, taskId: marker, command: '', ...tags, ppid: Number(match[2]) });
   }
   return { procs, parents };
@@ -355,7 +376,7 @@ async function listLinux(): Promise<TaskProcess[]> {
             pid: Number(name),
             taskId,
             command: capCommand(cmdline.split('\0').join(' ')),
-            ...tagsOf((key) => envValue(environ, key)),
+            ...tagsOf(withSurvivor((key) => envValue(environ, key))),
             ...(ppid !== undefined ? { ppid } : {}),
           });
         } catch {
@@ -437,9 +458,79 @@ export async function listTaskProcesses(): Promise<TaskProcess[]> {
   return [];
 }
 
+/** One row of the whole process table: parent and argv (capped, masked). */
+export interface ProcessRow {
+  ppid: number;
+  command: string;
+}
+
+async function tableLinux(): Promise<Map<number, ProcessRow>> {
+  const table = new Map<number, ProcessRow>();
+  const pids = (await readdir('/proc').catch(() => [] as string[])).filter((name) => /^\d+$/.test(name));
+  for (let i = 0; i < pids.length; i += SCAN_BATCH) {
+    await Promise.all(pids.slice(i, i + SCAN_BATCH).map(async (name) => {
+      const stat = await readFile(`/proc/${name}/stat`, 'utf8').catch(() => '');
+      const ppid = stat ? ppidFromStat(stat) : undefined;
+      if (ppid === undefined) return;
+      const cmdline = await readFile(`/proc/${name}/cmdline`, 'utf8').catch(() => '');
+      table.set(Number(name), { ppid, command: capCommand(cmdline.split('\0').join(' ')) });
+    }));
+  }
+  return table;
+}
+
+/** Parse `ps -axww -o pid=,ppid=,command=` (argv only, no environment). */
+export function parsePsTable(text: string): Map<number, ProcessRow> {
+  const table = new Map<number, ProcessRow>();
+  for (const line of text.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s?(.*)$/.exec(line);
+    if (match) table.set(Number(match[1]), { ppid: Number(match[2]), command: capCommand(match[3] ?? '') });
+  }
+  return table;
+}
+
+/** Every process's parent, for the descendant sweep. Never throws; empty when unknown. */
+export async function listProcessTable(): Promise<Map<number, ProcessRow>> {
+  try {
+    if (process.platform === 'linux') return await tableLinux();
+    if (process.platform === 'darwin') return parsePsTable(await darwinPs(['-axww', '-o', 'pid=,ppid=,command=']));
+  } catch {
+    // degrade to nothing
+  }
+  return new Map();
+}
+
+/**
+ * Untagged descendants of the processes being stopped: a child that scrubbed its environment
+ * (`env -i`, some daemons and browsers) has no marker, but it is still part of the task's tree.
+ * Each untagged process is attributed to its NEAREST tagged ancestor, and swept only when that
+ * ancestor is one of `targets` — a nested cezar's agent (another home) keeps its own children.
+ */
+export function untaggedDescendants(
+  targets: TaskProcess[],
+  tagged: Set<number>,
+  table: Map<number, ProcessRow>,
+): TaskProcess[] {
+  const byPid = new Map(targets.map((p) => [p.pid, p]));
+  if (byPid.size === 0 || table.size === 0) return [];
+  const excluded = excludedPids((pid) => table.get(pid)?.ppid);
+  const out: TaskProcess[] = [];
+  for (const [pid, row] of table) {
+    if (tagged.has(pid) || excluded.has(pid)) continue;
+    let up: number | undefined = row.ppid;
+    for (let depth = 0; up !== undefined && up > 1 && depth < 64; depth++) {
+      if (tagged.has(up)) break;
+      up = table.get(up)?.ppid;
+    }
+    const owner = up !== undefined ? byPid.get(up) : undefined;
+    if (owner) out.push({ pid, taskId: owner.taskId, command: row.command, ppid: row.ppid });
+  }
+  return out;
+}
+
 export interface ReapOptions {
-  /** Which task ids to reap. */
-  match: (taskId: string) => boolean;
+  /** Which task ids (and, for the orphan sweep, which processes) to reap. */
+  match: (taskId: string, proc: TaskProcess) => boolean;
   /** Re-asked before each signal; false aborts (the task became live again). */
   stillSettled?: (taskId: string) => boolean;
   /** Who this cezar is, for `ownedByThisInstance`: only its own processes are ever signalled. */
@@ -449,6 +540,15 @@ export interface ReapOptions {
   /** Injection seams for tests. */
   list?: () => Promise<TaskProcess[]>;
   kill?: (pid: number, signal: NodeJS.Signals) => void;
+  /** The whole process table, for untagged descendants; defaults to none when `list` is injected. */
+  table?: () => Promise<Map<number, ProcessRow>>;
+  /** Start tokens fencing a descendant's SIGKILL against a reused pid (`processStarts`). */
+  starts?: (pids: number[]) => Promise<Map<number, string>>;
+  /** Narrow the owned candidates further (the idle stop keeps the live agent session's own tree). */
+  select?: (owned: TaskProcess[], all: TaskProcess[], table: Map<number, ProcessRow>) => TaskProcess[] | Promise<TaskProcess[]>;
+  /** Read each target's working directory before stopping it (`TaskProcess.cwd`). */
+  withCwd?: boolean;
+  cwdOf?: (pids: number[]) => Promise<Map<number, string>>;
 }
 
 const sleep = (ms: number): Promise<void> =>
@@ -458,24 +558,43 @@ const sleep = (ms: number): Promise<void> =>
   });
 
 /**
- * SIGTERM every matching process, wait, then SIGKILL whatever is left. Re-lists before each pass so a
- * reused pid is never signalled. Returns the processes that were signalled. Never throws.
+ * SIGTERM every matching process and its untagged descendants, wait, then SIGKILL whatever is
+ * left. Tagged processes are re-listed before each pass and descendants are fenced by start token,
+ * so a reused pid is never signalled. Returns the processes that were signalled. Never throws.
  */
 export async function reapTaskProcesses(opts: ReapOptions): Promise<TaskProcess[]> {
   const list = opts.list ?? listTaskProcesses;
   const kill = opts.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
+  const table = opts.table ?? (opts.list ? async () => new Map<number, ProcessRow>() : listProcessTable);
+  const startsOf = opts.starts ?? processStarts;
   const settled = opts.stillSettled ?? (() => true);
   const ownership = { homeId: ownHomeId(), ...opts.ownership };
-  const pick = async (): Promise<TaskProcess[]> => {
+  let tagged = new Set<number>();
+  let snapshot: Map<number, ProcessRow> | undefined;
+  const tableOnce = async (): Promise<Map<number, ProcessRow>> =>
+    (snapshot ??= await table().catch(() => new Map<number, ProcessRow>()));
+  const pick = async (first: boolean): Promise<TaskProcess[]> => {
     const all = await list().catch(() => [] as TaskProcess[]);
-    const candidates = all.filter((p) => opts.match(p.taskId) && settled(p.taskId));
+    tagged = new Set(all.map((p) => p.pid));
+    const candidates = all.filter((p) => opts.match(p.taskId, p) && settled(p.taskId));
     if (candidates.length === 0) return [];
     // The whole listing, not just the candidates: a legacy task's tree is judged as a whole.
     const owns = await ownedByThisInstance(all, ownership).catch(() => () => false);
-    return candidates.filter(owns);
+    const owned = candidates.filter(owns);
+    return first && opts.select && owned.length > 0 ? await opts.select(owned, all, await tableOnce()) : owned;
   };
+  // Read BEFORE the SIGTERM: once a parent dies its children re-parent and the link is gone.
+  const descendantsOf = async (targets: TaskProcess[]): Promise<{ procs: TaskProcess[]; starts: Map<number, string> }> => {
+    const procs = untaggedDescendants(targets, tagged, await tableOnce());
+    if (procs.length === 0) return { procs, starts: new Map() };
+    const starts = await startsOf(procs.map((p) => p.pid)).catch(() => undefined);
+    // Without a start token a SIGKILL could not be fenced against pid reuse: leave them alone.
+    return starts ? { procs: procs.filter((p) => starts.has(p.pid)), starts } : { procs: [], starts: new Map() };
+  };
+  // Re-asked per process right at the signal: a turn that started during the listing aborts.
   const signal = (procs: TaskProcess[], sig: NodeJS.Signals): TaskProcess[] =>
     procs.filter((p) => {
+      if (!settled(p.taskId)) return false;
       try {
         kill(p.pid, sig);
         return true;
@@ -484,12 +603,323 @@ export async function reapTaskProcesses(opts: ReapOptions): Promise<TaskProcess[
       }
     });
 
-  const terminated = signal(await pick(), 'SIGTERM');
-  if (terminated.length === 0) return [];
+  let targets = await pick(true);
+  if (targets.length === 0) return [];
+  const descendants = await descendantsOf(targets);
+  if (opts.withCwd) {
+    const cwds = await (opts.cwdOf ?? processCwds)(targets.map((p) => p.pid)).catch(() => new Map<number, string>());
+    targets = targets.map((p) => (cwds.has(p.pid) ? { ...p, cwd: cwds.get(p.pid) } : p));
+  }
+  const terminated = signal(targets, 'SIGTERM');
+  const termedDescendants = signal(descendants.procs, 'SIGTERM');
+  if (terminated.length === 0 && termedDescendants.length === 0) return [];
   await sleep(opts.killGraceMs ?? 3_000);
   const termed = new Set(terminated.map((p) => `${p.pid}:${p.taskId}`));
-  signal((await pick()).filter((p) => termed.has(`${p.pid}:${p.taskId}`)), 'SIGKILL');
-  return terminated;
+  signal((await pick(false)).filter((p) => termed.has(`${p.pid}:${p.taskId}`)), 'SIGKILL');
+  const survivors = termedDescendants.filter((p) => settled(p.taskId));
+  if (survivors.length > 0) {
+    const now = await startsOf(survivors.map((p) => p.pid)).catch(() => new Map<number, string>());
+    signal(survivors.filter((p) => now.get(p.pid) === descendants.starts.get(p.pid)), 'SIGKILL');
+  }
+  return [...terminated, ...termedDescendants];
+}
+
+/** The ids of runs a `runs.json` holds that still own a session or will get one (queued/running/
+ *  a waiting session that was not idle-closed). `undefined` when the file exists but cannot be read. */
+export function liveRunIdsIn(dataDir: string): Set<string> | undefined {
+  const file = join(dataDir, 'runs.json');
+  if (!existsSync(file)) return new Set();
+  try {
+    const rows: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (!Array.isArray(rows)) return undefined;
+    const live = new Set<string>();
+    for (const row of rows as Array<{ id?: unknown; status?: unknown; idleClosedAt?: unknown }>) {
+      if (typeof row?.id !== 'string') continue;
+      const parked = row.status === 'waiting' && row.idleClosedAt !== undefined;
+      if (['queued', 'running', 'waiting'].includes(String(row.status)) && !parked) live.add(row.id);
+    }
+    return live;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface OrphanSweepOptions {
+  /** Every registered project's data dir (`<root>/.ai/cezar`), the boot project's included. */
+  dataDirs: string[];
+  /** Live run ids already known in memory (the boot project's store, fresher than its file). */
+  liveTaskIds?: Iterable<string>;
+  /** The verified cezar this process replaced, so its exiting agents count as orphaned too. */
+  predecessor?: RestartPredecessor;
+  /** Injection seams, passed through to `reapTaskProcesses`. */
+  reap?: Partial<Pick<ReapOptions, 'list' | 'kill' | 'table' | 'starts' | 'killGraceMs' | 'ownership'>>;
+}
+
+/**
+ * Boot: stop processes a previous cezar on THIS home left behind for a task that is no longer
+ * live in any registered project — deleted, settled, or in a project nobody opens (a project's
+ * own `recover` only sees its own store, and only once it is opened). A live run's leftovers stay
+ * for its project's `recover`, which notes them and resumes the run. Never touches this process's
+ * own agents, an untagged (older cezar) process, or another live instance's. Refuses to guess when
+ * any project's run list is unreadable. Never throws.
+ */
+export async function reapOrphanTaskProcesses(opts: OrphanSweepOptions): Promise<TaskProcess[]> {
+  if (!taskProcessReapEnabled()) return [];
+  const live = new Set<string>(opts.liveTaskIds ?? []);
+  for (const dir of new Set(opts.dataDirs)) {
+    const ids = liveRunIdsIn(dir);
+    if (!ids) return [];
+    for (const id of ids) live.add(id);
+  }
+  return reapTaskProcesses({
+    ...opts.reap,
+    match: (taskId, p) => !live.has(taskId) && p.homeId !== undefined && p.instancePid !== process.pid,
+    ownership: { ...(opts.predecessor ? { predecessor: opts.predecessor } : {}), ...opts.reap?.ownership },
+  }).catch(() => []);
+}
+
+/** Dev servers, watchers and browsers: what an idle task may lose and restart on demand. Matched
+ *  on the argv as `ps` shows it, so an executable token, not a path that merely mentions one. */
+const IDLE_LEFTOVER: RegExp[] = [
+  /(?:^|[\s/])(?:vite|vite\.js)(?:\s+(?:dev|serve|preview))?(?:\s|$)/,
+  /(?:^|[\s/])(?:next|nuxt|nuxi|astro|remix|wrangler|turbo|svelte-kit)\s+(?:dev|start|preview)\b/,
+  /\b(?:webpack-dev-server|webpack\s+serve|start-storybook|storybook\s+dev|ng\s+serve|react-scripts\s+start|http-server|live-server|browser-sync)\b/,
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview|storybook|watch)(?:\s|$|:)/,
+  /\bpython[\d.]*\s+-m\s+http\.server\b|\b(?:uvicorn|gunicorn)\b|\bflask\s+run\b|\bmanage\.py\s+runserver\b|\brails\s+s(?:erver)?\b/,
+  /\bcez(?:ar)?(?:\.[cm]?[jt]s)?\s+serve\b/,
+  // Watchers.
+  /\s--watch(?:[=\s]|$)|\b(?:nodemon|chokidar|watchexec)\b|\b(?:tsc|tsup)\b.*\s-w(?:\s|$)|\b(?:tsx|vitest|jest|cargo|turbo)\s+watch\b/,
+  // Browsers (headless or not) and their drivers.
+  /\b(?:chrome|chromium|headless_shell|chromedriver|firefox|geckodriver|msedge|webkit|agent-browser)\b/i,
+];
+
+export function isIdleLeftoverCommand(command: string): boolean {
+  return command !== '' && IDLE_LEFTOVER.some((re) => re.test(command));
+}
+
+export interface IdleLeftoverOptions {
+  /** The live agent session's own process: never stopped, nor its ancestors. */
+  sessionPid?: number;
+  /** Also stop processes outside the session's tree whatever they run (a `nohup`ed server). */
+  orphans: boolean;
+}
+
+/**
+ * The idle stop's selection (`ReapOptions.select`): a process whose own command, or an ancestor's
+ * below the session, looks like a dev server, watcher or browser; with `orphans`, anything no
+ * longer under the session. An MCP server and its subtree belong to the session and stay.
+ */
+export function selectIdleLeftovers(
+  owned: TaskProcess[],
+  all: TaskProcess[],
+  table: Map<number, ProcessRow>,
+  opts: IdleLeftoverOptions,
+): TaskProcess[] {
+  const tagged = new Map(all.map((p) => [p.pid, p]));
+  const parent = (pid: number): number | undefined => table.get(pid)?.ppid ?? tagged.get(pid)?.ppid;
+  const command = (pid: number): string => tagged.get(pid)?.command || table.get(pid)?.command || '';
+  const session = opts.sessionPid;
+  const above = new Set<number>();
+  for (let pid = session !== undefined ? parent(session) : undefined, d = 0; pid !== undefined && pid > 1 && d < 64; d++) {
+    above.add(pid);
+    pid = parent(pid);
+  }
+  return owned.filter((p) => {
+    if (p.pid === session || above.has(p.pid)) return false;
+    const path: string[] = [];
+    let inSession = false;
+    for (let pid: number | undefined = p.pid, d = 0; pid !== undefined && pid > 1 && d < 64; d++) {
+      if (pid === session) { inSession = true; break; }
+      path.push(command(pid));
+      pid = parent(pid);
+    }
+    if (path.some((c) => /mcp/i.test(c))) return false;
+    if (path.some(isIdleLeftoverCommand)) return true;
+    return opts.orphans && session !== undefined && !inSession;
+  });
+}
+
+export interface TaskTcp {
+  /** Loopback/any-address TCP ports each task pid listens on. */
+  listening: Map<number, number[]>;
+  /** Ports among those with an established client connection from OUTSIDE the task's tree. */
+  viewed: Set<number>;
+}
+
+/** One task tree's listening ports and who is connected to them. Never throws; unknown platform → nothing. */
+export async function taskTcp(pids: number[]): Promise<TaskTcp> {
+  const out: TaskTcp = { listening: new Map(), viewed: new Set() };
+  if (pids.length === 0) return out;
+  try {
+    if (process.platform === 'linux') return await taskTcpLinux(pids);
+    if (process.platform === 'darwin') return await taskTcpDarwin(pids);
+  } catch {
+    // degrade to "nothing is listening"
+  }
+  return out;
+}
+
+const lsof = (args: string[]): Promise<string> =>
+  new Promise((resolve) => {
+    execFile('/usr/sbin/lsof', args, { timeout: 5_000, maxBuffer: 4 * 1024 * 1024 },
+      (_err, stdout) => resolve(typeof stdout === 'string' ? stdout : ''));
+  });
+
+/** `lsof -F pn` records: `[pid, name]` pairs. */
+function lsofNames(text: string): Array<[number, string]> {
+  const out: Array<[number, string]> = [];
+  let pid: number | undefined;
+  for (const line of text.split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    else if (line.startsWith('n') && pid !== undefined) out.push([pid, line.slice(1)]);
+  }
+  return out;
+}
+
+const portAfterColon = (address: string): number => Number(address.slice(address.lastIndexOf(':') + 1));
+
+async function taskTcpDarwin(pids: number[]): Promise<TaskTcp> {
+  const out: TaskTcp = { listening: new Map(), viewed: new Set() };
+  for (const [pid, name] of lsofNames(await lsof(['-nP', '-a', '-iTCP', '-sTCP:LISTEN', '-p', pids.join(','), '-Fpn']))) {
+    const port = portAfterColon(name);
+    if (Number.isInteger(port) && port > 0) out.listening.set(pid, [...(out.listening.get(pid) ?? []), port]);
+  }
+  const ports = new Set([...out.listening.values()].flat());
+  if (ports.size === 0) return out;
+  const inTree = new Set(pids);
+  for (const [pid, name] of lsofNames(await lsof(['-nP', `-iTCP:${[...ports].join(',')}`, '-sTCP:ESTABLISHED', '-Fpn']))) {
+    const remote = name.split('->')[1];
+    const port = remote ? portAfterColon(remote) : NaN;
+    if (ports.has(port) && !inTree.has(pid)) out.viewed.add(port);
+  }
+  return out;
+}
+
+async function taskTcpLinux(pids: number[]): Promise<TaskTcp> {
+  const out: TaskTcp = { listening: new Map(), viewed: new Set() };
+  const owner = new Map<string, number>();
+  await Promise.all(pids.map(async (pid) => {
+    const fds = await readdir(`/proc/${pid}/fd`).catch(() => [] as string[]);
+    await Promise.all(fds.map(async (fd) => {
+      const m = /^socket:\[(\d+)\]$/.exec(await readlink(`/proc/${pid}/fd/${fd}`).catch(() => ''));
+      if (m) owner.set(m[1]!, pid);
+    }));
+  }));
+  if (owner.size === 0) return out;
+  const rows: Array<{ local: number; remote: number; state: string; inode: string }> = [];
+  for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    const text = await readFile(file, 'utf8').catch(() => '');
+    for (const line of text.split('\n').slice(1)) {
+      const f = line.trim().split(/\s+/);
+      if (f.length < 10) continue;
+      rows.push({ local: parseInt(f[1]!.split(':')[1]!, 16), remote: parseInt(f[2]!.split(':')[1]!, 16), state: f[3]!, inode: f[9]! });
+    }
+  }
+  for (const r of rows) {
+    const pid = owner.get(r.inode);
+    if (r.state === '0A' && pid !== undefined) out.listening.set(pid, [...(out.listening.get(pid) ?? []), r.local]);
+  }
+  const ports = new Set([...out.listening.values()].flat());
+  // A client end not owned by the task's tree: someone else is looking at the server.
+  for (const r of rows) if (r.state === '01' && ports.has(r.remote) && !owner.has(r.inode)) out.viewed.add(r.remote);
+  return out;
+}
+
+export interface PreviewedOptions {
+  /** Ports the cockpit mirrors or previews right now (Design Mode), beside live outside clients. */
+  ports?: Iterable<number>;
+  /** Injection seam for tests. */
+  tcp?: (pids: number[]) => Promise<TaskTcp>;
+}
+
+/**
+ * Pids of a task's tree that serve something being looked at — a port with a client from outside
+ * the tree (the cockpit's Preview, Design Mode's proxy) or a port Design Mode mirrors — plus their
+ * ancestors, so stopping a parent cannot take the server down with it. Never throws.
+ */
+export async function previewedProcesses(
+  taskId: string,
+  all: TaskProcess[],
+  table: Map<number, ProcessRow>,
+  opts: PreviewedOptions = {},
+): Promise<Set<number>> {
+  const own = all.filter((p) => p.taskId === taskId);
+  const tree = [...new Set([...own.map((p) => p.pid), ...untaggedDescendants(own, new Set(all.map((p) => p.pid)), table).map((p) => p.pid)])];
+  const tcp = await (opts.tcp ?? taskTcp)(tree).catch(() => ({ listening: new Map<number, number[]>(), viewed: new Set<number>() }));
+  const watched = new Set([...tcp.viewed, ...(opts.ports ?? [])]);
+  const spared = new Set<number>();
+  const parent = (pid: number): number | undefined => table.get(pid)?.ppid ?? all.find((p) => p.pid === pid)?.ppid;
+  const servers = new Set([...tcp.listening].filter(([, ports]) => ports.some((port) => watched.has(port))).map(([pid]) => pid));
+  if (servers.size === 0) return spared;
+  const inTree = new Set(tree);
+  for (const pid of servers) {
+    for (let up: number | undefined = pid, d = 0; up !== undefined && inTree.has(up) && d < 64 && !spared.has(up); d++) {
+      spared.add(up);
+      up = parent(up);
+    }
+  }
+  // The server's own children (a bundler service, a worker) go with it, so they stay with it too.
+  for (const pid of tree) {
+    for (let up: number | undefined = parent(pid), d = 0; up !== undefined && up > 1 && d < 64; d++) {
+      if (servers.has(up)) { spared.add(pid); break; }
+      up = parent(up);
+    }
+  }
+  return spared;
+}
+
+/** Working directories by pid: `/proc/<pid>/cwd` on Linux, one bounded `lsof` on macOS. Never throws. */
+export async function processCwds(pids: number[]): Promise<Map<number, string>> {
+  const out = new Map<number, string>();
+  if (pids.length === 0) return out;
+  if (process.platform === 'linux') {
+    const { readlink } = await import('node:fs/promises');
+    await Promise.all(pids.map(async (pid) => {
+      const cwd = await readlink(`/proc/${pid}/cwd`).catch(() => undefined);
+      if (cwd) out.set(pid, cwd);
+    }));
+    return out;
+  }
+  if (process.platform !== 'darwin') return out;
+  const text = await new Promise<string>((resolve) => {
+    execFile('/usr/sbin/lsof', ['-a', '-d', 'cwd', '-Fn', '-p', pids.join(',')], { timeout: 5_000, maxBuffer: 4 * 1024 * 1024 },
+      (_err, stdout) => resolve(typeof stdout === 'string' ? stdout : ''));
+  });
+  let pid: number | undefined;
+  for (const line of text.split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    else if (line.startsWith('n') && pid !== undefined) out.set(pid, line.slice(1));
+  }
+  return out;
+}
+
+export interface StoppedProcess {
+  command: string;
+  cwd?: string;
+}
+
+const STOPPED_KEEP = 10;
+
+/** The run's record of stopped processes: deduped by command and cwd, newest kept, capped. */
+export function mergeStoppedProcesses(previous: StoppedProcess[], stopped: TaskProcess[]): StoppedProcess[] {
+  const out = new Map<string, StoppedProcess>();
+  for (const p of [...previous, ...stopped.map((s) => ({ command: s.command, ...(s.cwd ? { cwd: s.cwd } : {}) }))]) {
+    if (!p.command) continue;
+    const key = `${p.command}\0${p.cwd ?? ''}`;
+    out.delete(key);
+    out.set(key, p);
+  }
+  return [...out.values()].slice(-STOPPED_KEEP);
+}
+
+/** What the next turn is told: which leftovers were stopped, and to restart only what it needs. */
+export function stoppedProcessesNote(processes: StoppedProcess[]): string {
+  const lines = processes.map((p) => `- \`${p.command}\`${p.cwd ? ` (in ${p.cwd})` : ''}`);
+  return [
+    'While this task had no turn running, cezar stopped processes it had left running (dev servers, watchers, browsers) to free machine resources:',
+    ...(lines.length ? lines : ['- (commands unknown)']),
+    'They are no longer running. Restart one only if your next step needs it.',
+  ].join('\n');
 }
 
 /** "2 processes: program (pid 41), sleep 100000 (pid 42)" — the run's lifecycle note. */

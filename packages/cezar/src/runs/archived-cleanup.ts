@@ -6,7 +6,8 @@ import { execFile } from '../core/process-launch.ts';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { ghEnv } from '../core/gh-env.ts';
-import { localBranchExists, removeWorktree, worktreeHasUnpreservedWork } from '../git-worktree.ts';
+import { localBranchExists, removeWorktree } from '../git-worktree.ts';
+import { worktreeHoldsUserWork } from '../worktree-removal.ts';
 import { isSafeGitRef } from '../git-refs.ts';
 import { resolveArchivedTaskDeleteDays } from '../config.ts';
 import { lastActivityAt } from './retention.ts';
@@ -145,7 +146,7 @@ export async function deleteExpiredArchivedTasks(
       const run = store.getRun(id);
       if (!run?.archived || opts.isLive(id) || run.status === 'running' || run.status === 'queued') continue;
       const tree = run.worktreePath && existsSync(run.worktreePath) ? run.worktreePath : undefined;
-      if (tree && await (opts.hasUnpreservedWork ?? worktreeHasUnpreservedWork)(tree)) {
+      if (tree && await (opts.hasUnpreservedWork ?? ((path: string) => worktreeHoldsUserWork(path, repoRoot, run.branch)))(tree)) {
         result.skipped.push({ runId: id, reason: 'worktree has uncommitted changes' });
         continue;
       }
@@ -178,7 +179,8 @@ export async function deleteExpiredArchivedTasks(
 
 /**
  * The configured pass — at boot and with the retention sweeps (hourly). Logs one summary line
- * when it deleted anything. Never throws.
+ * when it deleted anything. Never throws. Never-reclaim (`worktreeRetention: 0`) does not stop it:
+ * `archivedTaskDeleteDays` is its own setting. The branch goes only with no unpreserved commits.
  */
 export async function enforceArchivedTaskRetention(
   repoRoot: string,
