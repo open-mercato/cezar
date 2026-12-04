@@ -231,6 +231,13 @@ async function main(): Promise<void> {
     });
     return;
   }
+  // `cez heavy [label] -- <cmd>` (spec 2026-12-04-machine-resource-caps): run under a machine-wide
+  // heavy-run slot. The agents' npm/vitest/tsc shims land here; no server, no repo.
+  if (process.argv[2] === 'heavy') {
+    const { runHeavyCommand } = await import('./core/heavy-shims.ts');
+    process.exitCode = await runHeavyCommand(process.argv.slice(3), { reraise: true });
+    return;
+  }
   // `cez usage` (plan-limit usage, design rev 3): reads the local ledger, no server, own flags.
   if (process.argv[2] === 'usage') {
     process.exitCode = await runUsageCommand(process.argv.slice(3));

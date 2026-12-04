@@ -254,7 +254,8 @@ describe('RunManager agent-profile resolution', () => {
     const { env, profileId } = await seam().agentEnvForStep(run.id, 'claude');
     expect(profileId).toBe('default');
     // The base run env only: the handoff contract (spec 007) plus the task-scoped
-    // temp directory (#785), artifacts directory, related-tests record and cezar's own binary. No ACCOUNT variable, which is this test's subject.
+    // temp directory (#785), artifacts directory, related-tests record and cezar's own binary, plus
+    // the heavy-run shims' PATH and Claude env file. No ACCOUNT variable, which is this test's subject.
     expect(Object.keys(env).sort()).toEqual([
       'CEZ_ARTIFACTS_DIR',
       'CEZ_BIN',
@@ -265,6 +266,8 @@ describe('RunManager agent-profile resolution', () => {
       'CEZ_TASK_ID',
       'CEZ_TEST_COMMAND_FILE',
       'CEZ_TODOS_FILE',
+      'CLAUDE_ENV_FILE',
+      'PATH',
       'TEMP',
       'TMP',
       'TMPDIR',

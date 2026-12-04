@@ -13,7 +13,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 
@@ -110,14 +110,79 @@ function stale(path: string, raw: string | undefined, staleAfterMs: number, now:
   try { return now - statSync(path).mtimeMs > staleAfterMs; } catch { return true; }
 }
 
-/** Move a stale lock aside; restore it if another waiter replaced it between the read and the rename. */
-function reclaim(path: string, expected: string | undefined): void {
-  const aside = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.stale`;
-  try { renameSync(path, aside); } catch { return; }
-  if (readRaw(aside) !== expected) {
-    try { linkSync(aside, path); } catch { /* a third waiter took the path; it keeps it */ }
+/**
+ * Reclaim and release both unlink a lock someone else may be replacing, so each runs under a
+ * per-slot mutex (`slot-<i>.lock.mx`, created exclusively). Taking a slot never needs it: the
+ * path only disappears through a mutex holder, so a holder that re-reads the lock and finds the
+ * bytes it expects unlinks exactly that lock — never a fresh one another run just created.
+ * The critical sections are synchronous and microseconds long; a mutex left by a crashed process
+ * (dead pid, or older than MUTEX_STALE_MS) is cleared.
+ */
+const MUTEX_STALE_MS = 30_000;
+
+function lockMutex(path: string): (() => void) | undefined {
+  const mx = `${path}.mx`;
+  const take = () => {
+    try {
+      writeFileSync(mx, String(process.pid), { flag: 'wx' });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!take()) {
+    const pid = Number(readRaw(mx));
+    let age = 0;
+    try { age = Date.now() - statSync(mx).mtimeMs; } catch { /* gone */ }
+    if ((Number.isInteger(pid) && pid > 0 && !alive(pid)) || age > MUTEX_STALE_MS) {
+      try { unlinkSync(mx); } catch { /* another waiter cleared it */ }
+    }
+    if (!take()) return undefined;
   }
-  try { unlinkSync(aside); } catch { /* gone */ }
+  return () => { try { unlinkSync(mx); } catch { /* gone */ } };
+}
+
+/** Synchronous short sleep for the release path, which must stay synchronous (exit handlers). */
+function sleepSync(ms: number): void {
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* best-effort */ }
+}
+
+/**
+ * Remove a stale lock iff it still carries `expected` and is still stale. Returns true when it was
+ * removed. Exported for the race tests.
+ */
+export function reclaimStaleLock(path: string, expected: string | undefined, staleAfterMs: number): boolean {
+  const unlock = lockMutex(path);
+  if (!unlock) return false;
+  try {
+    const raw = readRaw(path);
+    if (raw === undefined || raw !== expected || !stale(path, raw, staleAfterMs, Date.now())) return false;
+    unlinkSync(path);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    unlock();
+  }
+}
+
+/** Unlink the lock only while it still carries `token`. Exported for the race tests. */
+export function releaseLock(path: string, token: string): boolean {
+  let unlock = lockMutex(path);
+  for (let i = 0; !unlock && i < 50; i += 1) {
+    sleepSync(10);
+    unlock = lockMutex(path);
+  }
+  try {
+    // Without the mutex (a wedged peer) the owner check still keeps us off a lock we never held.
+    if (parse(readRaw(path))?.token !== token) return false;
+    unlinkSync(path);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    unlock?.();
+  }
 }
 
 /** Live holders right now, for a status line. Never throws. */
@@ -156,8 +221,7 @@ export async function acquireHeavySlot(options: HeavySlotOptions): Promise<Heavy
       let created = create(path, body);
       if (created === 'held') {
         const raw = readRaw(path);
-        if (stale(path, raw, staleAfterMs, Date.now())) {
-          reclaim(path, raw);
+        if (stale(path, raw, staleAfterMs, Date.now()) && reclaimStaleLock(path, raw, staleAfterMs)) {
           created = create(path, body);
         }
       }
@@ -177,9 +241,7 @@ export async function acquireHeavySlot(options: HeavySlotOptions): Promise<Heavy
           if (done) return;
           done = true;
           clearInterval(timer);
-          if (parse(readRaw(path))?.token === body.token) {
-            try { unlinkSync(path); } catch { /* gone */ }
-          }
+          releaseLock(path, body.token);
           released.emit('release');
         },
       };
