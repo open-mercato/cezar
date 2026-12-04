@@ -5652,7 +5652,8 @@ export class RunManager {
       await new Promise((resolve) => setTimeout(resolve, ARCHIVE_RECLAIM_DELAY_MS));
       // Re-read per run right before removal: an unarchive inside the delay keeps the tree.
       const keep = (id: string) => this.isActive(id) || this.store.getRun(id)?.archived !== true;
-      out = await reclaimSelectedWorktrees(this.repoRoot, this.store, runIds, {lifecycle: this.lifecycle, isLive: keep});
+      // Archiving is the user's own ask to free the tree: no grace period; content checks still hold.
+      out = await reclaimSelectedWorktrees(this.repoRoot, this.store, runIds, {lifecycle: this.lifecycle, isLive: keep, graceMs: 0});
     }).catch(() => undefined);
     return this.retentionPass.then(() => out);
   }

@@ -7551,8 +7551,9 @@ export function createAppParts(deps: ServerDeps) {
         // The real pass's removal verdict (worktree-removal.ts); the preview must not list a kept tree.
         return c.json({ reclaimed: await previewReclaim(repoRoot, store, candidates, { explicit: targets !== null }), dryRun: true });
       }
+      // "Reclaim now" is the user's own ask: no grace period; never-reclaim and content checks hold.
       const reclaimed = targets === null
-        ? await enforceWorktreeRetention(repoRoot, store, opts)
+        ? await enforceWorktreeRetention(repoRoot, store, { ...opts, graceMs: 0 })
         : await reclaimSelectedWorktrees(repoRoot, store, targets, { ...opts, explicit: true });
       return c.json({ reclaimed });
     })

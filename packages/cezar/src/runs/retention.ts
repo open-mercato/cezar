@@ -64,6 +64,8 @@ export interface RetentionStore {
   appendEvent?(runId: string, event: { type: string; message: string }): unknown;
   /** The run's event-log mtime (ms) — its truest "last activity". Optional for test fakes. */
   eventsMtimeMs?(id: string): number | undefined;
+  /** Put the event-log mtime back (a cezar note is not task activity). Optional for test fakes. */
+  setEventsMtimeMs?(id: string, ms: number): void;
   /** Where a run's PR review export lives (`prCheckoutDir`). Optional for test fakes. */
   prCheckoutDir?(id: string): string;
   /** The run's artifacts (`artifactsDir`), which hold the user's copy of `pr-N.json`. Optional for test fakes. */
@@ -380,7 +382,14 @@ function flagKept(store: RetentionStore, run: RunRecord, verdict: WorktreeRemova
   const reason: WorktreeKeptReason = content.every((r) => r === 'unpushed') ? 'unpushed' : 'uncommitted';
   if (run.worktreeKeptReason === reason) return;
   store.updateRun(run.id, { worktreeKeptReason: reason });
-  store.appendEvent?.(run.id, { type: 'note', message: `${KEPT_NOTE[reason]} (${describeKeep(verdict)})` });
+  appendKeptNote(store, run, `${KEPT_NOTE[reason]} (${describeKeep(verdict)})`);
+}
+
+/** The kept note is cezar's, not the task's activity: it must not restart the removal grace clock. */
+function appendKeptNote(store: RetentionStore, run: RunRecord, message: string): void {
+  const before = store.eventsMtimeMs?.(run.id) ?? Date.parse(lastActivityAt(run));
+  store.appendEvent?.(run.id, { type: 'note', message });
+  if (Number.isFinite(before)) store.setEventsMtimeMs?.(run.id, before);
 }
 
 async function sweepPrHeadRefs(repoRoot: string, store: RetentionStore): Promise<void> {
@@ -582,7 +591,7 @@ export async function reclaimLandedWorktrees(
       if (verdict.safe) { ids.push(run.id); continue; }
       if (!ended || !verdict.reason || run.worktreeKeptReason === verdict.reason) continue;
       store.updateRun(run.id, { worktreeKeptReason: verdict.reason });
-      store.appendEvent?.(run.id, { type: 'note', message: KEPT_NOTE[verdict.reason] });
+      appendKeptNote(store, run, KEPT_NOTE[verdict.reason]);
     }
     if (ids.length === 0) return [];
     const reclaimed = await reclaimRunWorktrees(repoRoot, store, ids, (run) => landedCandidate(run, opts.isLive), opts);

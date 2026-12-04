@@ -18,6 +18,7 @@ import {
   readlinkSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -2626,6 +2627,11 @@ export class RunStore extends EventEmitter {
   /** The event log's mtime in ms, or undefined when it has none — age retention's activity clock. */
   eventsMtimeMs(runId: string): number | undefined {
     try { return statSync(this.eventsPath(runId)).mtimeMs; } catch { return undefined; }
+  }
+
+  /** Restore the event log's mtime after a note that is not task activity (retention's kept note). */
+  setEventsMtimeMs(runId: string, ms: number): void {
+    try { const at = new Date(ms); utimesSync(this.eventsPath(runId), at, at); } catch { /* best-effort */ }
   }
 
   private eventsPath(runId: string): string {
