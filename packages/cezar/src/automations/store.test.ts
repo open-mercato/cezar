@@ -38,6 +38,11 @@ describe('AutomationStore', () => {
     expect(warnings).toHaveLength(1);
   });
 
+  it('still refuses to open when the receipts that dedupe launches cannot be read', async () => {
+    const dir = await directory();
+    mkdirSync(join(dir, 'automation-receipts.ndjson'));
+    expect(() => AutomationStore.open(dir).receipts()).toThrow();
+  });
 
   it('writes definitions atomically at private permissions and preserves unknown fields', async () => {
     const dir = await directory();

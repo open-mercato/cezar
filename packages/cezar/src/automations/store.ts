@@ -542,8 +542,10 @@ export class AutomationStore {
     let text: string;
     try {
       text = readFileSync(path, 'utf8');
-    } catch {
-      // EPERM (macOS TCC) / EACCES: an unreadable log degrades to empty, never fails the project.
+    } catch (error) {
+      // Receipts dedupe launches: reading them as empty would re-launch every match, so only the
+      // display-only log degrades (EPERM/TCC, telemetry 73c6e796).
+      if (filename !== LOG) throw error;
       this.warnOnce(filename, `Could not read ${filename}; continuing without it.`);
       return rows;
     }
