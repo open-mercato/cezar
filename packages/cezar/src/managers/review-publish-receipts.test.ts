@@ -208,6 +208,31 @@ describe('review publish receipt', () => {
     expect(deliver).not.toHaveBeenCalled();
   });
 
+  it.each(['inline', 'stored'])('discards the displayed %s card when the linked task question has already closed', async (draftSource) => {
+    const { deps, deliver, closeTask } = fixture();
+    const [linked] = await deps.taskQuestions(scope.managerId);
+    const unrelated = { ...linked!, key: 'r:widget:run:unrelated', cardId: 'unrelated' };
+    deps.taskQuestions = async () => [
+      { ...linked!, closed: { reason: 'answered', at: asked.at } },
+      unrelated,
+    ];
+    if (draftSource === 'stored') {
+      const { preview, ...ask } = asked.ask!;
+      deps.persist(scope, { ...asked, ask });
+      deps.decorate = async (_id, message) => ({ ...message, ask: { ...ask, preview } });
+    }
+    const publish = vi.fn(async () => ({ reviewUrl }));
+    const service = createReviewPublishReceipts({ ...deps, publish });
+    const discardInput = { operation: 'submit', answer: discard } as const;
+    expect(await service.mutate(scope, { ...discardInput, taskQuestionKey: unrelated.key })).toMatchObject({ status: 409 });
+    expect(receiptFrom(await service.mutate(scope, discardInput))).toMatchObject({ status: 'discarded', prNumber: 42 });
+    expect(deps.goalMessage(scope)).toMatchObject({ id: scope.messageId, askAnswer: discard });
+    expect(receiptFrom(await service.refresh(scope))).toMatchObject({ status: 'discarded' });
+    expect(closeTask).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it.each(['refused', 'threw'] as const)('keeps discard when task closure %s and checks only that request again', async (failure) => {
     const { deps, closeTask, deliver } = fixture();
     const publish = vi.fn(async () => ({ reviewUrl }));
