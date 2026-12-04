@@ -65,7 +65,7 @@ function setup(dataDir?: string) {
       { id: 'disabled', name: 'Disabled job', prompt: 'Check the repo', everyMinutes: 5, enabled: false },
     ],
   });
-  const jobResult = (jobName: string, seq: number, error?: string): ManagerMessage => ({
+  const jobResult = (jobName: string, seq: number, error?: string): Extract<ManagerMessage, { kind: 'assistant' }> => ({
     kind: 'assistant', id: String(seq), at, seq, text: error ?? 'Passed',
     turn: 'job', jobName, streaming: false, commands: [], ...(error ? { error } : {}),
   });

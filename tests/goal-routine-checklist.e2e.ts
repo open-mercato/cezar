@@ -231,7 +231,7 @@ test('recurring goals show the checklist, the prior task, and the verified revie
   }
   await openRowMenu(fallbackTaskTitle)
   await screen.getByRole('menuitem', 'Open pull request #43').tap()
-  await expect.poll(() => browser.evaluate(() => document.documentElement.dataset.openedLink)).toBe(fallbackPr)
+  await expect.poll(() => browser.evaluate(() => document.documentElement.dataset.openedLink ?? null)).toBe(fallbackPr)
   await openRowMenu(routine.name)
   await screen.getByRole('menuitem', 'Run now').tap()
   await expect.poll(() => routineRuns).toBe(1)

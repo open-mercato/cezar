@@ -141,6 +141,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await browser.evaluate(async () => {
       const panel = document.querySelector('[data-slot="manager-memory"]')!
       await Promise.all(panel.getAnimations().map((animation) => animation.finished))
+      return null
     })
     await app.screenshot(`goal-and-shared-memory-${size}`)
 
