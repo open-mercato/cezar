@@ -107,7 +107,7 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
     const workspace = [...chat.messages, ...(manager.pendingActions > 0 ? pending.data ?? [] : [])]
     const withdrawn = new Set(workspace.flatMap((message) => (isMergeAction(message) && message.result === MERGE_PROPOSALS_OFF_RESULT ? [message.id] : [])))
     const decisions = selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId)
-      .filter((decision) => decision.kind !== 'assistant' || !isRereviewingAskId(decision.ask?.id ?? decision.id))
+      .filter((decision) => decision.kind !== 'assistant' || !isRereviewingAskId(decision.ask?.id ?? decision.id, decision.ask?.preview))
     return { decisions, merges: selectGoalMerges(tasks, workspace), withdrawn }
   }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, draftsAsked, rereviewTick])
 }

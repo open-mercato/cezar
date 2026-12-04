@@ -8,6 +8,8 @@ import { workspaceQueryKeys } from '@/api/queries'
 import { resetDismissals } from '@/api/questions'
 import { supersededAskIds, type ManagerMessage } from '@open-mercato/cezar-api-client'
 
+import { previewFingerprint, writeRereviewMark } from '@/routes/task-thread/publish-revise'
+
 import { actionMessage, assistantMessage, userMessage } from './manager-fixtures'
 import { answersShownOnCard, askAnswerLines, CommandsRow, ManagerChatActionsContext, ManagerMessageRow, PrTitlesContext, usePrTitles } from './manager-message'
 
@@ -531,6 +533,24 @@ describe('ManagerMessageRow', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
       await waitFor(() => expect(sent()).toHaveLength(1))
       expect(String(sent()[0]![0])).toContain('/review-receipts/')
+    })
+
+    it('a Re-review re-ask on a new message shows, with v1 · v2, while the old version stays hidden (#2616 walk)', () => {
+      localStorage.clear()
+      const card = (summary: string) => ({
+        id: 'pr-9-post',
+        questions: [{ header: '9 POST', question: 'Post these?', options: [{ label: 'Comment' }, { label: 'Don’t post' }] }],
+        preview: { kind: 'review' as const, summary, items: [{ id: 'a', file: 'a.ts', line: 3, body: 'Off by one.' }] },
+      })
+      const v1 = card('First pass.')
+      renderMessage(assistantMessage(2, { text: 'Drafts.', ask: v1 }), vi.fn(), projects)
+      cleanup()
+      writeRereviewMark('global:pr-9-post', { at: new Date().toISOString(), from: previewFingerprint(v1.preview), askId: 'pr-9-post', state: 'inflight' })
+      renderMessage(assistantMessage(2, { text: 'Drafts.', ask: v1 }), vi.fn(), projects)
+      expect(document.querySelector('[data-slot="manager-ask"]')).toBeNull()
+      cleanup()
+      renderMessage(assistantMessage(3, { text: 'Again.', ask: card('Second pass.') }), vi.fn(), projects)
+      expect(document.querySelector('[data-slot="ask-preview-versions"]')).not.toBeNull()
     })
 
     it('resolves a bare #N against the only connected project, never a plain number', () => {

@@ -195,7 +195,7 @@ const out = (value) => { process.stdout.write(typeof value === 'string' ? value 
 const fail = (text) => { process.stderr.write(text + '\\n'); process.exit(1); };
 const numberOf = (value) => Number(String(value).split('/').pop());
 const jsonFields = () => (args[args.indexOf('--json') + 1] || '').split(',');
-const pr = (n) => prs[n] || { state: 'OPEN', head: ${JSON.stringify(MERGE_HEAD)} };
+const pr = (n) => prs[n] || { state: 'OPEN', head: ${JSON.stringify(HEAD)} };
 const url = (n) => 'https://github.com/shopware/shopware/pull/' + n;
 if (args[0] === 'pr' && args[1] === 'view') {
   const n = numberOf(args[2]); const p = pr(n); const fields = jsonFields();
@@ -215,6 +215,11 @@ if (args[0] === 'api') {
     const query = args.find((arg) => arg.startsWith('query=')) || '';
     const target = (args.find((arg) => arg.startsWith('url=')) || '').slice(4);
     if (query.includes('isInMergeQueue')) { const n = numberOf(target); const p = pr(n); out({ data: { resource: { number: n, url: url(n), state: p.state, headRefOid: p.head, isInMergeQueue: false } } }); }
+    if (query.includes('reviewThreads')) {
+      const numberArg = args.find((arg) => arg.startsWith('number=')) || '';
+      const n = Number(numberArg.slice(7)); const p = pr(n);
+      out({ data: { repository: { pullRequest: { url: url(n), headRefOid: p.head, author: { login: 'author' }, reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } });
+    }
     fail('gh: GraphQL is not faked here');
   }
   if (/\\/protection\\//.test(path)) fail('gh: Branch not protected (HTTP 404)');
@@ -618,6 +623,7 @@ const flows: Flow[] = [
       const v2Id = `card-${pr}-v2`;
       const v2 = reviewCard(v2Id, pr, { preview: { reviewHeadSha: MOVED, summary: 'Re-reviewed at the new head: one finding resolved, one new.', items: template.ask!.preview!.items!.slice(1) } });
       forge.heads[pr] = MOVED;
+      writeFileSync(ghState, JSON.stringify({ [pr]: { state: 'OPEN', head: MOVED } }));
       await appendRow(walk.surface === 'goal' ? 'goal' : 'manager', v2);
       await open(walk);
       const fresh = await cardOf(walk, v2Id);

@@ -267,7 +267,7 @@ function ManagerQuestions({
       setPending(false)
     }
   }
-  if (!receipt && effectiveAnswer === undefined && !closed && isRereviewingAskId(ask.id)) return null
+  if (!receipt && effectiveAnswer === undefined && !closed && isRereviewingAskId(ask.id, ask.preview)) return null
   if (newerCardHref && !receipt && hasPublishDrafts(ask.preview)) {
     return (
       <p data-slot="publish-replaced" className="min-w-0 wrap-anywhere text-ui text-muted-foreground">
@@ -322,6 +322,8 @@ function ManagerQuestions({
           questionKey={key}
           inboxKeys={[key]}
           rereviewAskId={ask.id}
+          // A re-ask is a new message on the same card id: key versions by the id, as the goal does.
+          {...(ask.id ? { versionKey: `${managerId}:${ask.id}` } : {})}
           newerCardHref={newerCardHref}
         />
       </ManagerAskText>
