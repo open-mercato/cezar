@@ -542,7 +542,10 @@ function AskFormBody({
       aria-busy={delivery.isPending || undefined}
       data-tone={ASKING.tone}
       data-publish-card={publish || undefined}
-      className={framed ? 'rounded-lg border border-info/30 bg-info/5 px-4 pt-3.5 pb-3.5' : undefined}
+      className={cn(
+        framed && 'rounded-lg border border-info/30 bg-info/5 px-4 pt-3.5 pb-3.5',
+        review && 'w-full min-w-0',
+      )}
     >
       {framed || delivery.isPending ? (
         <div className="mb-2.5 flex items-center gap-2">
@@ -869,7 +872,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       aria-describedby={review && !postable ? hintId : undefined}
       className={cn(
         'pointer-coarse:min-h-11 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]',
-        review && 'h-auto min-h-[30px] max-w-full whitespace-normal text-left',
+        review && 'h-auto min-h-[30px] max-w-full whitespace-normal py-1.5 text-left',
       )}
       onClick={onPost}
     >
@@ -877,8 +880,17 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
     </Button>
   )
   const decline = (
-    <Button type="button" size="sm" variant={review ? 'ghost' : 'outline'} data-slot="ask-dont-post" disabled={disabled} className="pointer-coarse:min-h-11" onClick={onDecline}>
-      {review ? 'Discard review (post nothing)' : 'Don’t post'}
+    <Button
+      type="button"
+      size="sm"
+      variant={review ? 'ghost' : 'outline'}
+      data-slot="ask-dont-post"
+      disabled={disabled}
+      aria-label={review ? 'Discard review (post nothing)' : undefined}
+      className="pointer-coarse:min-h-11"
+      onClick={onDecline}
+    >
+      {review ? 'Discard' : 'Don’t post'}
     </Button>
   )
   return (
@@ -922,15 +934,13 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
         </div>
       ) : null}
       {review ? (
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             {primary}
-            {postable ? null : <p id={hintId} className="text-meta text-muted-foreground">Select the review summary or a comment to submit this review.</p>}
-          </div>
-          <div className="w-full border-t border-border/70 pt-1.5 sm:ml-auto sm:w-auto sm:border-t-0 sm:border-l sm:pt-0 sm:pl-2">
             {decline}
           </div>
-        </div>
+          {postable ? null : <p id={hintId} className="text-meta text-muted-foreground">Select the review summary or a comment to submit this review.</p>}
+        </>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           {primary}
