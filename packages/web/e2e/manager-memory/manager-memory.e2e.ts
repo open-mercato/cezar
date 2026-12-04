@@ -36,7 +36,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await browser.setViewport(viewport)
     const settings = `/ws/${id}/settings#memory`
     await app.open(settings)
-    const open = screen.getByRole('button', 'Open shared memory')
+    const open = screen.getByRole('link', 'Open shared memory')
     await open.click()
     const dialog = screen.getByRole('dialog', 'Memory')
     await expect(dialog.getByText('Keep the sample checklist concise.')).toBeVisible()
@@ -119,7 +119,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 
     await browser.setViewport(viewport)
     const goalPath = `/ws/${id}/goals/${goal}`
-    const memoryPath = `${goalPath}/settings#memory`
+    const memoryPath = `${goalPath}/settings?memory=edit`
+    const workspaceSettings = `/ws/${id}/settings`
     await app.open(goalPath)
     const checklist = screen.getByRole('dialog', 'TODO checklist')
     if (viewport.width < 768) {
@@ -162,8 +163,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await app.open(memoryPath)
     await expect(shared.getByText('Use UTC dates.')).toBeVisible()
     await shared.getByRole('link', 'Manage shared memory').click()
-    await expect(browser).toHaveURL(`/ws/${id}/settings#memory`)
-    await screen.getByRole('button', 'Open shared memory').click()
+    await expect(browser).toHaveURL(`${workspaceSettings}?memory=edit#memory`)
     const settings = screen.getByRole('dialog', 'Memory')
     await settings.getByRole('button', 'Edit marker').click()
     await settings.getByLabel('What to remember').fill('Use ISO dates.')
@@ -172,6 +172,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     expect((await (await request(`${workspace}/memory`)).json()).entries[0].text).toBe('Use ISO dates.')
     expect((await (await request(`${goalApi}/memory`)).json()).entries[0].text).toBe(rule)
     await settings.getByRole('button', 'Close').click()
+    await expect(browser).toHaveURL(memoryPath)
+    await expect(shared.getByText('Use ISO dates.')).toBeVisible()
 
     for (let i = 0; i < 39; i++) {
       expect((await put(goalApi, `sample-${i}`, `Check map example ${i}.`)).status).toBe(200)
@@ -181,7 +183,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     expect(review.retry.key).toBe('legend')
     expect((await put(goalApi, 'legend', 'Use a short legend.', undefined, review.retry.token)).status).toBe(409)
 
-    await screen.getByRole('button', 'Open shared memory').click()
+    await app.open(`${workspaceSettings}#memory`)
+    await screen.getByRole('link', 'Open shared memory').click()
     await expect(settings.getByText('Use ISO dates.')).toBeVisible()
     await expect(settings.getByText('Goal memory full')).toHaveCount(0)
     const scope = settings.getByRole('combobox', 'Memory scope')

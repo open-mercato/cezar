@@ -135,9 +135,10 @@ test('a sole working item has a pulsing grip and no reorder control', async ({ a
   await app.open('/ws/fixture/goals/checkout?reorder&single')
   if (await browser.evaluate(() => innerWidth < 768)) await screen.getByRole('button', 'Checklist').tap()
   const checklist = screen.getByRole('region', /TODO Checklist/)
-  const status = checklist.getByRole('image', 'Working')
+  const status = browser.locator(workingSelector)
   const title = checklist.getByRole('button', second)
   await expect(status).toBeVisible()
+  await expect(status).toHaveAttribute('aria-hidden', 'true')
   await expect(browser.locator(handleSelector)).toHaveCount(0)
   expect(await browser.evaluate((selector) => {
     const grip = document.querySelector(selector)!
