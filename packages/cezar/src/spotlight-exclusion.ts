@@ -2,8 +2,8 @@
 // own node_modules and build output, and indexing them all is what pins mds/fseventsd (#resource
 // caution goal, item 5). A `.metadata_never_index` marker in a directory asks Spotlight to skip it.
 // Best-effort and idempotent: any failure leaves the worktree exactly as usable as before.
-import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { execFile } from './core/process-launch.ts';
+import { mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -12,8 +12,8 @@ const EXCLUDE_PATTERN = `/${SPOTLIGHT_MARKER}`;
 const execFileAsync = promisify(execFile);
 
 function touch(dir: string): void {
-  const marker = join(dir, SPOTLIGHT_MARKER);
-  if (!existsSync(marker)) writeFileSync(marker, '');
+  // Append mode creates the marker or leaves an existing one as is — no check-then-write race.
+  writeFileSync(join(dir, SPOTLIGHT_MARKER), '', { flag: 'a' });
 }
 
 /** Hide the marker from `git status` (and so from autosave commits) through the repository's
@@ -23,7 +23,8 @@ async function excludeMarker(worktreeDir: string): Promise<void> {
   const common = stdout.trim();
   const infoDir = join(isAbsolute(common) ? common : join(worktreeDir, common), 'info');
   const exclude = join(infoDir, 'exclude');
-  const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
+  let current = '';
+  try { current = readFileSync(exclude, 'utf8'); } catch { /* no exclude file yet */ }
   if (current.split(/\r?\n/).includes(EXCLUDE_PATTERN)) return;
   mkdirSync(infoDir, { recursive: true });
   appendFileSync(exclude, `${current && !current.endsWith('\n') ? '\n' : ''}${EXCLUDE_PATTERN}\n`);

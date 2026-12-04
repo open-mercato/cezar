@@ -128,11 +128,15 @@ describe('cloneWorktreeDeps', () => {
     const root = repo();
     const worktree = join(root, WORKTREES_DIR, 'manual');
     execFileSync('git', ['worktree', 'add', '-q', '-b', 'manual', worktree], { cwd: root });
+    let staged = '';
     const outcome = await cloneWorktreeDeps(worktree, root, join(root, WORKTREES_DIR), {
       env: {}, probe: ok,
-      clone: async (_src, dest) => { mkdirSync(dest); throw new Error('boom'); },
+      clone: async (_src, dest) => { staged = dest; mkdirSync(dest); throw new Error('boom'); },
     });
     expect(outcome).toEqual({ status: 'skipped', reason: 'clone failed for node_modules' });
     expect(readdirSync(worktree).filter((n) => n.includes('node_modules'))).toEqual([]);
+    // Staged outside the worktree, so a crash mid-clone never leaves a tree autosave would commit.
+    expect(staged.startsWith(`${worktree}/`)).toBe(false);
+    expect(existsSync(staged)).toBe(false);
   });
 });

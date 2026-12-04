@@ -4,8 +4,9 @@
 // `cp --reflink=always` on Linux; no symlinks (one task's install would mutate another's) and no
 // plain copies (a second full tree on disk). Best-effort and time-bounded: any miss or failure
 // leaves the worktree exactly as a plain checkout, and the agent installs as before.
-import { execFile } from 'node:child_process';
-import { lstatSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { execFile } from './core/process-launch.ts';
+import { chmodSync, type Dirent, lstatSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { basename, join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import { diskLevel, probeDiskSpace, type DiskSpace } from './disk-space.ts';
@@ -49,6 +50,22 @@ function readBytes(path: string): Buffer | undefined {
 
 function exists(path: string): boolean {
   try { lstatSync(path); return true; } catch { return false; }
+}
+
+/** Remove a staged clone. `cp -a` keeps source modes, so an unreadable dir is made writable first. Never throws. */
+function removeStaged(temp: string): void {
+  try {
+    rmSync(temp, { recursive: true, force: true });
+  } catch {
+    const open = (dir: string) => {
+      try { chmodSync(dir, 0o700); } catch { return; }
+      let entries: Dirent[] = [];
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const entry of entries) if (entry.isDirectory()) open(join(dir, entry.name));
+    };
+    open(temp);
+    try { rmSync(temp, { recursive: true, force: true }); } catch { /* left beside the worktree, never in it */ }
+  }
 }
 
 /** The worktree's lockfile and the marker that proves a source finished installing. */
@@ -156,15 +173,16 @@ export async function cloneWorktreeDeps(
       const left = budget - (Date.now() - started);
       if (left <= 0) break;
       const dest = join(worktree, rel, 'node_modules');
-      const temp = `${dest}.cez-clone-${process.pid}`;
+      // Staged beside the worktree, not in it: a crash or a failed cleanup must never leave a
+      // half-cloned, non-ignored tree for autosave to commit.
+      const temp = join(worktreesParent, `.cez-deps-${basename(worktree)}-${process.pid}-${randomBytes(4).toString('hex')}`);
       try {
         await clone(join(source, rel, 'node_modules'), temp, left);
         if (exists(dest)) throw new Error('appeared meanwhile');
         renameSync(temp, dest);
         cloned.push(rel || '.');
       } catch {
-        // Only the temp dir this call created is removed; the worktree is otherwise untouched.
-        rmSync(temp, { recursive: true, force: true });
+        removeStaged(temp);
         if (!cloned.length) return { status: 'skipped', reason: `clone failed for ${join(rel, 'node_modules')}` };
         break;
       }
