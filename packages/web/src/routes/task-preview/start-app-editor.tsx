@@ -152,7 +152,7 @@ export function StartAppEditor({
                   onChange={(event) =>
                     setServices((current) => current.map((entry, at) => (at === index ? event.target.value : entry)))
                   }
-                  placeholder={index === 0 ? 'npm run dev' : 'npm run api'}
+                  placeholder={index === 0 ? 'The command that starts the app' : 'Another service'}
                   aria-label={`Service ${index + 1}`}
                   spellCheck={false}
                   className="h-8 font-mono text-xs md:text-xs"
