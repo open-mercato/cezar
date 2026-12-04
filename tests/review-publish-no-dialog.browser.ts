@@ -11,13 +11,12 @@ import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import { chromium } from 'playwright-core';
-import { build } from 'vite';
+import { build, createServer as createViteServer } from 'vite';
 import { MANAGER_TURN_TOKEN_HEADER, type ManagerMessage } from '@open-mercato/cezar-contract';
 import { GoalsStore } from '../packages/cezar/src/managers/goals-store.ts';
 import { ManagerStore } from '../packages/cezar/src/managers/store.ts';
 import { runInRelayScope } from '../packages/cezar/src/relay/scope.ts';
 import { RunStore } from '../packages/cezar/src/runs/store.ts';
-import { createReviewPublishTask } from '../packages/cezar/src/server/forge/review-publish-task.ts';
 import { createApp } from '../packages/cezar/src/server/server.ts';
 import type { RunManager } from '../packages/cezar/src/workflows/run.ts';
 
@@ -28,8 +27,11 @@ const prUrl = (pr: number) => `https://github.com/${forgeRepo}/pull/${pr}`;
 const reviewUrl = (pr: number) => `${prUrl(pr)}#pullrequestreview-88`;
 const desktopSecret = randomBytes(32).toString('hex');
 const ingressSecret = randomBytes(32).toString('hex');
+const devReviewSecret = randomBytes(32).toString('hex');
 const fixtureCookie = randomBytes(16).toString('hex');
 const scenarios = [
+  { managerId: 'goal-local-preview', goal: true, width: 1440, height: 900, authority: 'preview', empty: true },
+  { managerId: 'manager-local-preview', goal: false, width: 390, height: 844, authority: 'preview', empty: true },
   { managerId: 'goal-desktop', goal: true, width: 1440, height: 900, authority: 'desktop', empty: true, linked: true },
   { managerId: 'manager-desktop', goal: false, width: 1440, height: 900, authority: 'desktop', empty: true },
   { managerId: 'goal-hosted', goal: true, width: 1440, height: 900, authority: 'hosted', empty: false, reviewer: true },
@@ -39,6 +41,7 @@ const scenarios = [
   { managerId: 'goal-wrong-project', goal: true, width: 390, height: 844, authority: 'hosted', empty: true, wrongProject: true },
   { managerId: 'goal-unverified', goal: true, width: 1440, height: 900, authority: 'none', empty: true },
   { managerId: 'manager-unverified-phone', goal: false, width: 390, height: 844, authority: 'none', empty: true },
+  { managerId: 'goal-trial-default', goal: true, width: 1440, height: 900, authority: 'trial-default', empty: true },
 ].map((sample, index) => ({ ...sample, pr: index + 41 }));
 
 const draft = (sample: typeof scenarios[number]): Extract<ManagerMessage, { kind: 'assistant' }> => ({
@@ -110,8 +113,25 @@ try {
   const tools = join(scratch, 'bin');
   mkdirSync(root);
   mkdirSync(tools);
-  // Disallow any unplanned gh invocation, including unrelated test UI reads.
-  writeFileSync(join(tools, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  // The actual publication adapter runs this stub in place of gh. Every other
+  // invocation fails locally, including unrelated GitHub reads from the SPA.
+  writeFileSync(join(tools, 'gh'), `#!/usr/bin/env node
+const args = process.argv.slice(2)
+if (args[0] !== 'api' || args[1] !== '--include' || args[2] !== '--method'
+  || !['GET', 'POST'].includes(args[3]) || args[4] !== '--hostname' || args[5] !== 'github.com'
+  || !args[6]?.startsWith('repos/fixture-owner/review-fixture/pulls/')) process.exit(1)
+async function request() {
+  const chunks = []
+  for await (const chunk of process.stdin) chunks.push(chunk)
+  const response = await fetch(process.env.REVIEW_QA_FORGE_ORIGIN + '/' + args[6], {
+    method: args[3], body: args[7] === '--input' ? Buffer.concat(chunks) : undefined,
+    signal: AbortSignal.timeout(3000),
+  })
+  process.stdout.write('HTTP/1.1 ' + response.status + ' Stub\\r\\nContent-Type: application/json\\r\\n\\r\\n' + await response.text())
+  if (!response.ok) process.exitCode = 1
+}
+request().catch(() => { process.exitCode = 1 })
+`, { mode: 0o700 });
   process.env.PATH = `${tools}${delimiter}${process.env.PATH}`;
   process.env.GH_CONFIG_DIR = join(scratch, 'gh-home');
   for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']) delete process.env[key];
@@ -143,13 +163,18 @@ try {
         graphState: { loops: {}, taken: [], outputs: { checkout: { number: sample.pr, head: headSha } } },
       });
     }
-    const route = `/workspace/managers/${sample.managerId}${goal ? `/goals/${goal.id}` : ''}/review-receipts/publish`;
-    return { ...sample, path: `/${sample.managerId}${goal ? `/${goal.id}` : ''}`, receiptPath: `/api/v1${route}` };
+    const workspacePath = `/workspace/managers/${sample.managerId}`;
+    const goalPath = goal ? `/goals/${goal.id}` : '';
+    const path = sample.authority === 'preview' ? `/ws/${sample.managerId}${goal ? goalPath : '/chat'}#decision-publish`
+      : `/${sample.managerId}${goal ? `/${goal.id}` : ''}`;
+    return { ...sample, path, receiptPath: `/api/v1${workspacePath}${goalPath}/review-receipts/publish` };
   });
   store.flush({ throwOnError: true });
 
   type Payload = { commit_id: string; event: string; body?: string; comments?: Array<{ path: string; line: number; side: string; body: string }> };
   const writes = new Map<number, Payload[]>();
+  const readbacks = new Set<number>();
+  const commentReadbacks = new Set<number>();
   const forge = new Hono();
   const pulls = `/repos/${forgeRepo}/pulls/:pr`;
   forge.get(pulls, (c) => c.json({ state: 'open', html_url: prUrl(Number(c.req.param('pr'))), head: { sha: headSha } }));
@@ -161,6 +186,7 @@ try {
   });
   forge.get(`${pulls}/reviews/88`, (c) => {
     const pr = Number(c.req.param('pr'));
+    readbacks.add(pr);
     const payload = writes.get(pr)?.[0];
     assert.ok(payload);
     return c.json({
@@ -168,27 +194,32 @@ try {
       state: payload.event === 'APPROVE' ? 'APPROVED' : 'CHANGES_REQUESTED', body: payload.body ?? '',
     });
   });
-  forge.get(`${pulls}/reviews/88/comments`, (c) => c.json(
-    (writes.get(Number(c.req.param('pr')))?.[0]?.comments ?? []).map(({ line, ...comment }) => ({ ...comment, original_line: line })),
-  ));
-  const forgeOrigin = await listen(forge);
-  const publisher = createReviewPublishTask(async (host, method, endpoint, body) => {
-    assert.equal(host, 'github.com');
-    const result = await fetch(`${forgeOrigin}/${endpoint}`, {
-      method, ...(body ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}),
-      signal: AbortSignal.timeout(3000),
-    });
-    assert.equal(result.ok, true, 'unexpected synthetic forge request');
-    return result.text();
+  forge.get(`${pulls}/reviews/88/comments`, (c) => {
+    const pr = Number(c.req.param('pr'));
+    commentReadbacks.add(pr);
+    return c.json((writes.get(pr)?.[0]?.comments ?? []).map(({ line, ...comment }) => ({ ...comment, original_line: line })));
   });
-  const appFor = (bindHost?: string) => createApp({
+  process.env.REVIEW_QA_FORGE_ORIGIN = await listen(forge);
+  const appFor = (connection: Pick<Parameters<typeof createApp>[0], 'bindHost' | 'desktopReviewSecret' | 'devReviewSecret' | 'reviewIngressSecret'>) => createApp({
     repoRoot: root, bootProjectId: projectId, store, version: 'test',
     manager: { isActive: () => false, startRun: () => { throw new Error('Review publication reached an agent'); } } as unknown as RunManager,
-    bindHost, desktopReviewSecret: desktopSecret, reviewIngressSecret: ingressSecret, reviewPublishTask: publisher,
+    ...connection,
     onDispose: (dispose) => disposers.push(dispose),
   });
-  const local = appFor();
-  const hosted = appFor('0.0.0.0');
+  const local = appFor({ desktopReviewSecret: desktopSecret });
+  const hosted = appFor({ bindHost: '0.0.0.0', reviewIngressSecret: ingressSecret });
+  const defaultTrial = appFor({});
+  const previewApi = await listen(appFor({ devReviewSecret }));
+  process.env.CEZ_API_PORT = new URL(previewApi).port;
+  process.env.CEZ_DEV_REVIEW_SECRET = devReviewSecret;
+  const vite = await createViteServer({
+    configFile: resolve('packages/web/vite.config.ts'), logLevel: 'error',
+    server: { host: '127.0.0.1', port: 0, strictPort: true, hmr: false, watch: null },
+  });
+  delete process.env.CEZ_DEV_REVIEW_SECRET;
+  disposers.push(() => vite.close());
+  await vite.listen();
+  const previewOrigin = `http://127.0.0.1:${(vite.httpServer?.address() as AddressInfo).port}`;
   const app = new Hono();
   app.all('/api/v1/*', async (c) => {
     const id = /\/managers\/([^/]+)/.exec(c.req.path)?.[1];
@@ -196,7 +227,8 @@ try {
     if (sample?.authority === 'relay') {
       return runInRelayScope({ deviceId: 'fixture-relay' }, () => local.fetch(c.req.raw));
     }
-    if (sample?.authority !== 'hosted' && sample?.managerId !== 'manager-unverified-phone') return local.fetch(c.req.raw);
+    if (sample?.authority === 'trial-default') return defaultTrial.fetch(c.req.raw);
+    if (sample?.authority !== 'hosted' && sample?.authority !== 'none') return local.fetch(c.req.raw);
     // The test ingress strips caller input and supplies its assertion only for a valid session.
     const headers = new Headers(c.req.raw.headers);
     headers.delete('x-cezar-ingress-review');
@@ -219,20 +251,26 @@ try {
   const staticRoot = resolve(buildDir).slice(1);
   process.chdir('/');
   app.get('/assets/*', serveStatic({ root: staticRoot }));
-  for (const { path } of samples) app.get(path, serveStatic({ root: staticRoot, path: 'index.html' }));
-  const origin = await listen(app);
+  for (const { path, authority } of samples) {
+    if (authority !== 'preview') app.get(path, serveStatic({ root: staticRoot, path: 'index.html' }));
+  }
+  const fixtureOrigin = await listen(app);
   const challenge = randomBytes(32).toString('hex');
-  const response = await fetch(`${origin}/api/v1/health`, { headers: { 'x-cezar-desktop-challenge': challenge } });
+  const response = await fetch(`${fixtureOrigin}/api/v1/health`, { headers: { 'x-cezar-desktop-challenge': challenge } });
   assert.equal(response.headers.get('x-cezar-desktop-proof'), createHmac('sha256', desktopSecret).update(challenge).digest('hex'));
   const executablePath = process.env.REVIEW_QA_CHROMIUM;
   const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   disposers.push(() => browser.close());
 
   for (const sample of samples) {
+    // The try-my-data launcher keeps the rest of the cockpit in dry-run.
+    process.env.CEZ_TRIAL = process.env.CEZ_DRY_RUN = ['preview', 'trial-default'].includes(sample.authority) ? '1' : '0';
+    const origin = sample.authority === 'preview' ? previewOrigin : fixtureOrigin;
     const context = await browser.newContext({
       viewport: { width: sample.width, height: sample.height },
       isMobile: sample.width === 390, hasTouch: sample.width === 390, serviceWorkers: 'block',
     });
+    let receiptResponse: string | undefined;
     try {
       context.setDefaultTimeout(12_000);
       await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -242,6 +280,11 @@ try {
       const dialogs: string[] = [];
       const nativeCalls: string[] = [];
       page.on('dialog', (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
+      page.on('response', async (response) => {
+        if (new URL(response.url()).pathname === sample.receiptPath) {
+          receiptResponse = `${response.status()} ${await response.text().catch(() => '')}`;
+        }
+      });
       if (sample.authority === 'desktop') {
         // Only the simulated native bridge can send this proof. React uses its normal desktop ABI.
         await page.exposeBinding('fixtureNativeReceipt', async (_source, path: string, body: string) => {
@@ -275,15 +318,30 @@ try {
       const button = page.getByRole('button', {
         name: sample.empty ? 'Approve, no comments' : 'Request changes with summary and 1 comment', exact: true,
       });
-      assert.doesNotMatch(await page.locator('main').innerText(), /paired device|no linked task/i);
+      assert.doesNotMatch(await page.locator('main').first().innerText(), /paired device|no linked task/i);
+      if (sample.authority === 'preview') {
+        const forwarded = await fetch(`${origin}${sample.receiptPath}`, {
+          method: 'POST', signal: AbortSignal.timeout(3000),
+          headers: {
+            origin, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors',
+            'x-forwarded-host': new URL(origin).host, 'x-cezar-dev-review': '1'.repeat(64),
+          },
+          body: JSON.stringify({ operation: 'submit', answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip' }),
+        });
+        assert.equal(forwarded.status, 403);
+        assert.equal(writes.has(sample.pr), false);
+      }
       await button.click();
 
-      if (sample.authority === 'none' || sample.wrongProject) {
+      if (sample.authority === 'none' || sample.authority === 'trial-default' || sample.wrongProject) {
         const reason = sample.wrongProject ? 'This pull request does not match a writable project in this chat.'
-          : 'This session could not be verified. Sign in again and reopen the review.';
+          : 'Publishing is unavailable in this session. Your selection is still on this card.';
         await page.getByText(reason, { exact: true }).first().waitFor();
         assert.equal(await button.isEnabled(), true);
         assert.equal(writes.has(sample.pr), false);
+        assert.equal(await page.getByRole('radio', { name: 'Approve', exact: true }).isChecked(), true);
+        assert.equal(await page.getByRole('checkbox', { name: 'Post review summary' }).isChecked(), false);
+        assert.equal(await page.locator('[data-slot="ask-preview-keep"]:checked').count(), 0);
       } else {
         const receipt = page.locator('[data-slot="goal-review-receipt"][data-status="posted"]');
         await receipt.waitFor();
@@ -298,9 +356,11 @@ try {
           commit_id: headSha, event: 'REQUEST_CHANGES', body: 'Exact synthetic summary.',
           comments: [{ path: 'sample.ts', line: 9, side: 'LEFT', body: 'Exact synthetic finding.' }],
         }]);
+        assert.ok(readbacks.has(sample.pr));
+        assert.ok(commentReadbacks.has(sample.pr));
       }
       assert.equal(nativeCalls.length, sample.authority === 'desktop' ? 1 : 0);
-      assert.doesNotMatch(await page.locator('main').innerText(), /paired device|no linked task/i);
+      assert.doesNotMatch(await page.locator('main').first().innerText(), /paired device|no linked task/i);
       assert.deepEqual(dialogs, []);
       assert.equal(await page.getByRole('alertdialog').count(), 0);
       assert.equal(await page.getByRole('dialog').count(), 0);
@@ -312,6 +372,12 @@ try {
       });
       assert.equal(invalid.status, 403);
       console.log(`Pass ${sample.managerId} ${sample.width}x${sample.height}`);
+    } catch (error) {
+      const current = await fetch(`${origin}${sample.receiptPath.replace('/review-receipts/publish', '/messages')}`,
+        { signal: AbortSignal.timeout(3000) }).then((res) => res.json()).catch(() => undefined) as {
+          messages?: Array<Extract<ManagerMessage, { kind: 'assistant' }>>,
+        } | undefined;
+      throw new Error(`${sample.managerId} failed\nReview API: ${receiptResponse ?? 'no response'}\nSaved receipt: ${JSON.stringify(current?.messages?.[0]?.reviewPublishReceipt)}`, { cause: error });
     } finally {
       await context.close();
     }

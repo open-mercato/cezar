@@ -29,6 +29,41 @@ export const reactRuntimeChunk = {
 // before `/api`; GET-only, so the origin guard's Host check (loopback) is all that applies.
 export const artifactsProxyKey = '^/api/v1/(?:p/[^/]+/)?runs/[^/]+/artifacts/'
 
+const reviewReceiptPath = /^\/api\/v1\/workspace\/managers\/[^/]+\/(?:goals\/[^/]+\/)?review-receipts\/[^/?]+$/
+const loopbackAddress = (address?: string | null) => address === '::1'
+  || /^(?:::ffff:)?127\.\d+\.\d+\.\d+$/.test(address ?? '')
+
+function localReviewPreview(): Plugin {
+  return {
+    name: 'cezar-local-review-preview',
+    apply: 'serve',
+    configureServer({ httpServer, middlewares }) {
+      const secret = process.env.CEZ_DEV_REVIEW_SECRET
+      middlewares.use((req, _res, next) => {
+        delete req.headers['x-cezar-dev-review']
+        const bound = httpServer?.address()
+        if (secret && /^[a-f0-9]{64}$/.test(secret) && bound && typeof bound !== 'string'
+          && loopbackAddress(bound.address) && loopbackAddress(req.socket.remoteAddress)
+          && req.method === 'POST' && reviewReceiptPath.test(req.url ?? '')
+          && req.headers['sec-fetch-site'] === 'same-origin'
+          && !Object.keys(req.headers).some((name) => name === 'forwarded' || name === 'via'
+            || name === 'x-real-ip' || name.startsWith('x-forwarded-')
+            || name === 'x-cezar-ingress-review' || name === 'x-cezar-desktop-review')) {
+          // Check the browser-facing authority before changeOrigin rewrites Host
+          // for the API hop. Only the server-side proxy receives the launch proof.
+          const port = bound.port === 80 ? '' : `:${bound.port}`
+          const host = req.headers.host
+          if (host && ['localhost', '127.0.0.1', '[::1]'].some((name) => host === name + port)
+            && req.headers.origin === `http://${host}`) {
+            req.headers['x-cezar-dev-review'] = secret
+          }
+        }
+        next()
+      })
+    },
+  }
+}
+
 /** `<version>+<commit>.<build time>`: unique per build, so a rebuild of the same version and
  *  commit in place still reads as a different build. */
 function webBuildId(): string {
@@ -62,7 +97,7 @@ export default defineConfig({
   root: appDir,
   base: '/',
   // Tailwind v4 is CSS-first: the whole theme lives in src/styles/index.css, there is no tailwind.config.js.
-  plugins: [react(), tailwindcss(), buildIdentity()],
+  plugins: [react(), tailwindcss(), buildIdentity(), localReviewPreview()],
   // `@/…` → packages/web/src — the alias shadcn/ui components import `cn` through. Mirrored in
   // tsconfig.json `paths`.
   //

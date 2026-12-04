@@ -21,6 +21,8 @@ const localOrigin = 'http://127.0.0.1:5050';
 const hostedOrigin = 'https://cockpit.fixture.invalid';
 const desktopSecret = 'a'.repeat(64);
 const ingressSecret = 'b'.repeat(64);
+const previewSecret = 'e'.repeat(64);
+const unverified = 'Publishing is unavailable in this session. Your selection is still on this card.';
 const browserHeaders = (origin: string) => ({ origin, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' });
 const managerHeaders = [MANAGER_TURN_TOKEN_HEADER, 'x-cezar-manager-agent'];
 const submit = { operation: 'submit', answer: approved.answer } as const;
@@ -31,14 +33,14 @@ const receiptControls = [
 ] satisfies GoalReviewReceiptInput[];
 const paired = (fn: () => Response | Promise<Response>) => runInRelayScope({ deviceId: 'fixture-phone' }, fn);
 
-function fixture(origin = localOrigin, configureIngress = true) {
+function fixture(origin = localOrigin, sessions: NonNullable<Parameters<typeof createReviewApproval>[2]> = { desktopSecret, ingressSecret }) {
   const app = new Hono();
   const post = vi.fn();
   const mutate = vi.fn();
   const approval = createReviewApproval(
     (c) => managerHeaders.some((name) => c.req.header(name) !== undefined),
     (_c, value) => value === origin,
-    { desktopSecret, ...(configureIngress ? { ingressSecret } : {}), hosted: () => origin === hostedOrigin },
+    { hosted: () => origin === hostedOrigin, ...sessions },
   );
   app.get('/read', (c) => c.json({ ok: true }));
   app.post('/confirm', async (c) => {
@@ -55,8 +57,9 @@ function fixture(origin = localOrigin, configureIngress = true) {
     return c.json({ ok: true });
   });
   const read = () => app.request('/read', { headers: { referer: `${origin}/manager/fixture` } });
-  const confirm = (headers: HeadersInit = {}, input: GoalReviewReceiptInput = submit) =>
-    app.request('/confirm', { method: 'POST', headers, body: JSON.stringify(input) });
+  const confirm = (headers: HeadersInit = {}, input: GoalReviewReceiptInput = submit, socket?: {
+    localAddress: string; remoteAddress: string; localPort: number;
+  }) => app.request('/confirm', { method: 'POST', headers, body: JSON.stringify(input) }, socket && { incoming: { socket } });
   return { post, mutate, read, confirm };
 }
 
@@ -66,7 +69,7 @@ describe('review approval principal', () => {
     expect((await read()).headers.get('set-cookie')).toBeNull();
     const response = await confirm(browserHeaders(origin));
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'This session could not be verified. Sign in again and reopen the review.' });
+    expect(await response.json()).toEqual({ error: unverified });
     expect(response.headers.get('set-cookie')).toBeNull();
     expect((await confirm(browserHeaders(origin), { operation: 'retry', attemptId: approved.receipt.attemptId })).status).toBe(403);
     expect(mutate).not.toHaveBeenCalled();
@@ -115,12 +118,42 @@ describe('review approval principal', () => {
     expect(post).toHaveBeenCalledExactlyOnceWith(approved);
   });
 
-  it('explains why an unconfigured hosted cockpit cannot verify the approval', async () => {
-    const { confirm, mutate } = fixture(hostedOrigin, false);
+  it('keeps recovery available when a hosted cockpit has no ingress key configured', async () => {
+    const { confirm, mutate } = fixture(hostedOrigin, {});
     const response = await confirm(browserHeaders(hostedOrigin));
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'Review publishing is unavailable in this cockpit.' });
+    expect(await response.json()).toEqual({ error: unverified });
     expect(mutate).not.toHaveBeenCalled();
+  });
+
+  const localSocket = { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1', localPort: 5050 };
+  const localHeaders = { ...browserHeaders(localOrigin), host: '127.0.0.1:5050' };
+
+  it('requires the private launch proof for a cross-port preview and for the local trial', async () => {
+    const { confirm, post } = fixture(localOrigin, { previewSecret, previewOnly: () => true });
+    const proxied = { ...localHeaders, host: '127.0.0.1:5051' };
+    const socket = { ...localSocket, localPort: 5051 };
+    const attested = { ...proxied, 'x-cezar-dev-review': previewSecret };
+    expect((await confirm(localHeaders, submit, localSocket)).status).toBe(403);
+    expect((await confirm(proxied, submit, socket)).status).toBe(403);
+    expect((await confirm(attested)).status).toBe(403);
+    expect((await confirm(attested, submit, { ...socket, remoteAddress: '192.0.2.1' })).status).toBe(403);
+    expect((await confirm({ ...attested, 'x-forwarded-host': localHeaders.host }, submit, socket)).status).toBe(403);
+    expect((await confirm({ ...attested, 'x-cezar-dev-review': ingressSecret }, submit, socket)).status).toBe(403);
+    expect((await confirm({ ...attested, 'sec-fetch-site': 'cross-site' }, submit, socket)).status).toBe(403);
+    expect((await confirm({ ...attested, [MANAGER_TURN_TOKEN_HEADER]: 'fixture-agent' }, submit, socket)).status).toBe(403);
+    expect((await confirm(attested, submit, socket)).status).toBe(200);
+    expect(post).toHaveBeenCalledExactlyOnceWith(approved);
+  });
+
+  it('keeps hosted and native requirements on a loopback connection', async () => {
+    const hosted = fixture(localOrigin, { hosted: () => true, ingressSecret, previewSecret });
+    const desktop = fixture(localOrigin);
+    expect((await hosted.confirm(localHeaders, submit, localSocket)).status).toBe(403);
+    expect((await hosted.confirm({ ...localHeaders, 'x-cezar-dev-review': previewSecret }, submit, localSocket)).status).toBe(403);
+    expect((await desktop.confirm(localHeaders, submit, localSocket)).status).toBe(403);
+    expect(hosted.post).not.toHaveBeenCalled();
+    expect(desktop.post).not.toHaveBeenCalled();
   });
 
   it('lets the authenticated paired relay approve without browser metadata', async () => {

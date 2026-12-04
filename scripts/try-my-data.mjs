@@ -5,9 +5,11 @@
 // with each repo as a `git clone --shared --no-checkout` (objects borrowed read-only, no working-tree
 // files checked out), and rewrites every path to the copies. Later runs reuse that copy; `--reset`
 // rebuilds it, `--delete` removes it. The server runs CEZ_DRY_RUN=1 + CEZ_TRIAL=1: only the AI sort
-// and manager chat turns reach the real agent CLIs. Nothing here writes to the real home or real repos.
+// and manager chat turns reach the real agent CLIs. With --publish-reviews, an explicit review
+// card click reaches GitHub. Nothing here writes to the original home or checkouts.
 
 import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { appendFileSync, chmodSync, constants, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
@@ -323,6 +325,7 @@ const freePort = async (from) => {
 };
 const apiPort = await freePort(4421);
 const webPort = await freePort(5273);
+const publishReviews = flag('--publish-reviews');
 
 // Every inherited CEZ_* goes (a cezar task's shell carries its own), then the trial's switches.
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CEZ_')));
@@ -331,6 +334,7 @@ Object.assign(env, {
   CEZ_DRY_RUN: '1',
   CEZ_TRIAL: '1',
   CEZ_API_PORT: String(apiPort),
+  ...(publishReviews ? { CEZ_DEV_REVIEW_SECRET: randomBytes(32).toString('hex') } : {}),
   CEZ_PROJECTS_DIR: path.join(trialDir, 'new-projects'),
   CEZ_TELEMETRY: '0',
   DO_NOT_TRACK: '1',
@@ -374,6 +378,7 @@ while (Date.now() < deadline) {
 
 const web = server.exitCode === null ? run('dev:web', ['--port', String(webPort), '--strictPort', ...(flag('--no-open') ? [] : ['--open', '/w'])]) : null;
 log(`trial copy (CEZ_HOME=${trialHome}): tasks are dry runs, the AI sort and manager chats are real`);
+if (publishReviews) log('Review cards publish to GitHub when you click Publish.');
 log(`new view → http://localhost:${webPort}/w   (API on ${apiPort}). Ctrl-C stops; --reset starts over.\n`);
 
 const children = [server, web].filter(Boolean);

@@ -165,7 +165,9 @@ workflows in .ai/cezar/workflows/.`;
 
 async function main(): Promise<void> {
   const reviewIngressSecret = process.env.CEZ_REVIEW_INGRESS_SECRET;
+  const devReviewSecret = process.env.CEZ_DEV_REVIEW_SECRET;
   delete process.env.CEZ_REVIEW_INGRESS_SECRET;
+  delete process.env.CEZ_DEV_REVIEW_SECRET;
   // A cezar started from an agent process is a new cockpit or CLI client.
   // Provider runners receive their own selected account through the launch spec.
   const inheritedEndpointVar = inheritedEndpointEnvFilter(process.env);
@@ -313,7 +315,8 @@ async function main(): Promise<void> {
         }
         previewUrl = parsed.url;
       }
-      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host'], previewUrl, await restartPredecessor, reviewIngressSecret);
+      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host'], previewUrl, await restartPredecessor,
+        { reviewIngressSecret, devReviewSecret });
       return;
     }
     case 'run':
@@ -402,7 +405,7 @@ async function serveCommand(
   bindHost?: string,
   previewUrl?: string,
   restartPredecessor?: RestartPredecessor,
-  reviewIngressSecret?: string,
+  { reviewIngressSecret, devReviewSecret }: Pick<Parameters<typeof startServer>[0], 'reviewIngressSecret' | 'devReviewSecret'> = {},
 ): Promise<void> {
   bootMark('modules');
   const desktopReviewSecret = readDesktopReviewSecret();
@@ -615,7 +618,11 @@ async function serveCommand(
         void flushTelemetry(1_000).finally(() => void releaseRuntime().finally(() =>
           restartProcess({
             server: httpServer, args: process.argv.slice(2), port, supervised: isSupervised(),
-            ...(reviewIngressSecret ? { env: { ...process.env, CEZ_REVIEW_INGRESS_SECRET: reviewIngressSecret } } : {}),
+            ...(reviewIngressSecret || devReviewSecret ? { env: {
+              ...process.env,
+              ...(reviewIngressSecret ? { CEZ_REVIEW_INGRESS_SECRET: reviewIngressSecret } : {}),
+              ...(devReviewSecret ? { CEZ_DEV_REVIEW_SECRET: devReviewSecret } : {}),
+            } } : {}),
           }),
         ));
       }).catch((error: unknown) => {
@@ -679,6 +686,7 @@ async function serveCommand(
     runtimeHandoffToken: cockpitLease?.ownership.identity.token,
     ...(desktopReviewSecret ? { desktopReviewSecret } : {}),
     ...(reviewIngressSecret ? { reviewIngressSecret } : {}),
+    ...(devReviewSecret ? { devReviewSecret } : {}),
     update,
     bootProjectId,
     semaphore,

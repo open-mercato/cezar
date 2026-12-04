@@ -5,7 +5,7 @@ type ReviewShell = {
   reviewReceipt?: (path: string, body: string) => Promise<{ status: number; body: string }>
 }
 
-const SESSION_ERROR = 'This session could not be verified. Reopen the cockpit and try again.'
+const SESSION_ERROR = 'Publishing is unavailable in this session. Your selection is still on this card.'
 const CONNECTION_ERROR = 'The cockpit did not answer. Check the card’s status before trying again.'
 
 export function desktopReviewReceiptOptions(input: GoalReviewReceiptInput) {
@@ -35,7 +35,7 @@ export function desktopReviewReceiptOptions(input: GoalReviewReceiptInput) {
 export function reviewReceiptError(error: unknown) {
   if (!(error instanceof ApiError)) return 'The review card could not be updated. Open it again and check its status.'
   if (error.status === 0 || error.status >= 500) return CONNECTION_ERROR
-  if (error.status === 401) return 'Sign in to this cockpit and reopen the review card.'
+  if (error.status === 401) return SESSION_ERROR
   if (error.status === 404) return 'This review card is no longer available. Open the latest card.'
   if (error.status === 400 || error.status === 413) return 'The cockpit could not read this selection. Open the latest card.'
   if (error.status === 403 && (/^403\b/.test(error.message) || /^forbidden:/i.test(error.message))) {

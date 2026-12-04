@@ -402,7 +402,11 @@ export async function resolveReviewPublishTarget(task: ReviewTask, number: numbe
  * resolutions can reach the forge. The drafting workflow never receives a write capability. */
 export function createReviewPublishTask(
   request: ForgeRequest = forgeRequest, threads = fetchGithubReviewThreads, sleep: (ms: number) => Promise<unknown> = delay,
+  allowTrialPublish = () => false,
 ) {
+  // The local trial permits an explicit publication and its readback. A dry-run
+  // fixture still stays offline, and redoing a review still follows dry-run mode.
+  const publishingDisabled = () => process.env.CEZ_DRY_RUN === '1' && !allowTrialPublish();
   function pullEndpoint(target: Target) {
     return `repos/${target.owner}/${target.repo}/pulls/${target.number}`;
   }
@@ -417,7 +421,7 @@ export function createReviewPublishTask(
 
   async function verify(receipt: Receipt, journal: Journal, retry: ReturnType<typeof retryBudget> = retryBudget(sleep)) {
     const target = githubReviewPrRef(receipt.prUrl);
-    if (!target || process.env.CEZ_DRY_RUN === '1') return undefined;
+    if (!target || publishingDisabled()) return undefined;
     const read = (host: string, endpoint: string) => retry(() => request(host, 'GET', endpoint), true);
     if (journal.kind === 'comment' && receipt.publication === 'pr-comment') {
       const id = journal.commentId ?? (receipt.status === 'failed' ? receipt.forgeCommentId : undefined);
@@ -437,7 +441,7 @@ export function createReviewPublishTask(
       const raw = await read(host, endpoint);
       if (journal.content) body = z.object({ body: z.string().nullish() }).parse(JSON.parse(raw)).body ?? undefined;
       return raw;
-    }, receipt.headSha);
+    }, receipt.headSha, allowTrialPublish());
     if (!verified || !journal.content) return verified;
     const id = journal.reviewId ?? journal.pendingId ?? (receipt.status === 'failed' ? receipt.forgeReviewId : undefined);
     const comments = publishedComments.parse(JSON.parse(await read(target.host, `${pullEndpoint(target)}/reviews/${id}/comments?per_page=100`)));
@@ -523,7 +527,7 @@ export function createReviewPublishTask(
     },
     async run(project: ReviewPublishProject, approved: ApprovedReview, prepareWrite: PrepareReviewWrite): Promise<ReviewPostingOutcome> {
       const { receipt, answer } = approved;
-      if (process.env.CEZ_DRY_RUN === '1') return fail('Review publishing is unavailable in dry-run mode.');
+      if (publishingDisabled()) return fail('Review publishing is unavailable in dry-run mode.');
       const target = githubReviewPrRef(receipt.prUrl);
       const headSha = receipt.headSha;
       if (!target || target.number !== receipt.prNumber || !headSha || !sha.safeParse(headSha).success) {
