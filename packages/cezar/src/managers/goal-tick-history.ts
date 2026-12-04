@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
-import type { Goal, GoalChecklistUserItem } from '@open-mercato/cezar-contract';
+import { goalChecklistDoneBySchema, isAutomaticDoneBy, type Goal, type GoalChecklistUserItem } from '@open-mercato/cezar-contract';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
 import type { GoalRunsByProject } from './goal-prs.ts';
 
@@ -18,7 +18,7 @@ const tickSchema = z.object({
   ]),
   runId: z.string().optional(),
   previousRunId: z.string().optional(),
-  doneBy: z.enum(['user', 'manager', 'landed']).optional(),
+  doneBy: goalChecklistDoneBySchema.optional(),
   runStatus: z.string().optional(),
   projectId: z.string().optional(),
   prUrl: z.string().optional(),
@@ -76,7 +76,7 @@ export function observedTickChecks(goal: Goal, visible: Goal, runs: GoalRunsByPr
   return (visible.checklist?.mine ?? []).map<TickCheck>((item) => {
     const saved = originals.get(item.id);
     const run = item.task && runs.get(item.task.projectId)?.get(item.task.runId);
-    const reason = item.done ? item.doneBy === 'landed' ? 'landing-observed' : 'saved-tick'
+    const reason = item.done ? isAutomaticDoneBy(item.doneBy) ? 'landing-observed' : 'saved-tick'
       : saved?.reopened || !item.task ? 'saved-untick'
         : savedDone(saved) ? 'landing-rejected'
           : !run ? 'linked-task-unavailable' : 'landing-unverified';

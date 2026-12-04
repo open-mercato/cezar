@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import {
   GOAL_CHECKLIST_ORDER_MAX,
+  isAutomaticDoneBy,
   goalSchema,
   managerMessageSchema,
   routineIdOf,
@@ -144,7 +145,7 @@ function updateChecklist(next: Omit<GoalChecklist, 'tickedAt'>, stored: GoalChec
       const sameWorker = item.task && saved?.task?.projectId === item.task.projectId && saved.task.runId === item.task.runId;
       const fixedIn = sameWorker && !item.reopened && saved.fixedIn;
       const proof = fixedIn ? { fixedIn } : {};
-      if (item.doneBy !== 'landed') return { ...item, ...proof };
+      if (!isAutomaticDoneBy(item.doneBy)) return { ...item, ...proof };
       const { doneAt: _doneAt, doneBy: _doneBy, ...open } = item;
       return { ...open, ...proof, done: false };
     }),
@@ -660,7 +661,7 @@ export class GoalsStore {
     itemId: string,
     input: UpdateGoalChecklistItemInput,
     at: string,
-    /** The item read ticked by its task's landed work (`withLandedChecklist`); only then does an untick reopen it. */
+    /** The item read ticked automatically (`withLandedChecklist`: landed or in the goal PR); only then does an untick reopen it. */
     readLanded = false,
   ): { goal: Goal; item: GoalChecklistUserItem } | null | undefined {
     let result: { goal: Goal; item: GoalChecklistUserItem } | null | undefined;
@@ -685,12 +686,12 @@ export class GoalsStore {
           ...(task ? { task } : {}),
           ...(keepFixed ? { fixedIn } : {}),
           ...(done
-            ? input.done === true && (!current.done || current.doneBy === 'landed')
+            ? input.done === true && (!current.done || isAutomaticDoneBy(current.doneBy))
               ? { doneAt: at, doneBy: input.by ?? 'user' }
               : { ...(current.doneAt ? { doneAt: current.doneAt } : {}), ...(current.doneBy ? { doneBy: current.doneBy } : {}) }
             : {}),
           // Unticking an item its task's landed work ticked keeps it open; a new task starts over.
-          ...(!done && ((input.done === false && (readLanded || Boolean(fixedIn) || current.doneBy === 'landed')) || (current.reopened && input.task === undefined)) ? { reopened: true as const } : {}),
+          ...(!done && ((input.done === false && (readLanded || Boolean(fixedIn) || isAutomaticDoneBy(current.doneBy))) || (current.reopened && input.task === undefined)) ? { reopened: true as const } : {}),
         };
         const next = { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt: at };
         result = { goal: next, item };
@@ -704,7 +705,7 @@ export class GoalsStore {
    * Records that an item's dispatched child landed in its parent's branch (`goal-items.ts`).
    * Idempotent; skipped once the item was reopened, relinked or already carries a `fixedIn`.
    */
-  markItemFixed(managerId: string, goalId: string, itemId: string, fixedIn: { sha?: string; at: string }, runId: string, updatedAt = fixedIn.at): boolean {
+  markItemFixed(managerId: string, goalId: string, itemId: string, fixedIn: NonNullable<GoalChecklistUserItem['fixedIn']>, runId: string, updatedAt = fixedIn.at): boolean {
     let marked = false;
     this.mutate(managerId, (goals) =>
       goals.map((goal) => {
@@ -713,7 +714,7 @@ export class GoalsStore {
         const current = mine.find((item) => item.id === itemId);
         if (!current || current.done || current.fixedIn || current.reopened || current.task?.runId !== runId) return goal;
         marked = true;
-        const item: GoalChecklistUserItem = { ...current, fixedIn: { ...(fixedIn.sha ? { sha: fixedIn.sha } : {}), at: fixedIn.at } };
+        const item: GoalChecklistUserItem = { ...current, fixedIn: { ...(fixedIn.sha ? { sha: fixedIn.sha } : {}), at: fixedIn.at, ...(fixedIn.goalPr ? { goalPr: fixedIn.goalPr } : {}) } };
         return { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt };
       }),
     );

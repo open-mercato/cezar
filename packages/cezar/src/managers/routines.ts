@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import {
   deriveTaskState,
   goalChecklistOutcome,
+  isAutomaticDoneBy,
   legacyGoalChecklistPrNumber,
   routineIdOf,
   schedulesOf,
@@ -36,7 +37,7 @@ import type { RunRecord } from '../runs/store.ts';
 import { automaticChecklistItemTitle, canFixChecklistItem, goalItemWork, hasImplementationFiles, taskChecklistOutcome } from './goal-items.ts';
 import type { GoalRoutineProjection, GoalRoutineTask } from './goal-routine-checklist.ts';
 import { withRoutineChecklistIds } from './goal-tick-history.ts';
-import { goalRunBranch, goalRunTaskState, goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
+import { goalPrOf, goalRunBranch, goalRunTaskState, goalTaskPr, isGoalPr, ownedGoalPrs, type GoalPr, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { openGoalDecisions, projectGoalAttention } from './goal-attention.ts';
 
@@ -813,6 +814,8 @@ export function withLandedChecklist(
 ): Goal {
   const mine = goal.checklist?.mine;
   if (!mine?.length) return goal;
+  let goalPr: GoalPr | undefined | null = null;
+  const goalPrNow = () => goalPr === null ? (goalPr = goalPrOf(goal, runsByProject, context)) : goalPr;
   const next = mine.map((stored) => {
     const item = stored.addedBy === 'manager' && legacyGoalChecklistPrNumber(stored.title) !== undefined
       ? { ...stored, title: automaticChecklistItemTitle(goal, stored, runsByProject, context), finalRole: 'merge' as const }
@@ -821,7 +824,7 @@ export function withLandedChecklist(
     const run = item.task && runs?.get(item.task.runId);
     if (run && !canFixChecklistItem(run)) {
       // Old links can include a stale automatic tick. Keep the saved row and any explicit tick.
-      if (item.doneBy === 'landed') {
+      if (isAutomaticDoneBy(item.doneBy)) {
         const { fixedIn: _fixedIn, doneAt: _doneAt, doneBy: _doneBy, ...open } = item;
         return { ...open, done: false };
       }
@@ -829,6 +832,17 @@ export function withLandedChecklist(
       return fixedIn ? withoutFix : item;
     }
     if (item.done || item.reopened) return item;
+    if (item.fixedIn?.goalPr) {
+      // Pushed into the goal PR: done there while it is open, landed once it merges, open again if it closes.
+      const pr = goalPrNow();
+      const own = isGoalPr(pr, item.fixedIn.goalPr) ? pr : undefined;
+      if (own?.status === 'merged') return { ...item, done: true, doneAt: own.endedAt ?? item.fixedIn.at, doneBy: 'landed' as const };
+      if (own?.status === 'closed') {
+        const { fixedIn: _closed, ...open } = item;
+        return open;
+      }
+      return { ...item, done: true, doneAt: item.fixedIn.at, doneBy: 'goal-pr' as const };
+    }
     if (item.fixedIn) {
       return { ...item, done: true, doneAt: item.fixedIn.at, doneBy: 'landed' as const };
     }

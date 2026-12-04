@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Hono, type Context, type Next } from 'hono';
 import { withStackedAsksAll } from '../managers/stacked-asks.ts';
 import {
+  isAutomaticDoneBy,
   type AttachmentEntry,
   type AttachmentInput,
   addGoalChecklistItemInputSchema,
@@ -184,7 +185,7 @@ async function withFixedItems(
   const found = await detectFixedItems(goal, runsByProject, (projectId) => roots.get(projectId), undefined, prContext);
   let marked = false;
   for (const fix of found) {
-    marked = goalsStore.markItemFixed(managerId, goal.id, fix.itemId, { ...(fix.sha ? { sha: fix.sha } : {}), at: fix.at ?? at }, fix.runId, at) || marked;
+    marked = goalsStore.markItemFixed(managerId, goal.id, fix.itemId, { ...(fix.sha ? { sha: fix.sha } : {}), at: fix.at ?? at, ...(fix.goalPr ? { goalPr: fix.goalPr } : {}) }, fix.runId, at) || marked;
   }
   return marked ? goalsStore.get(managerId, goal.id) ?? goal : goal;
 }
@@ -856,7 +857,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
           if (!canFixChecklistItem(target)) return c.json({ error: CHECKLIST_FIXER_REQUIRED }, 409);
         }
         const stored = deps.goalsStore.get(id, goalId);
-        const readLanded = stored ? withLandedChecklist(stored, runs, cachedGoalPrContext(projectRootsOf(sources))).checklist?.mine?.find((item) => item.id === itemId)?.doneBy === 'landed' : false;
+        const readLanded = stored ? isAutomaticDoneBy(withLandedChecklist(stored, runs, cachedGoalPrContext(projectRootsOf(sources))).checklist?.mine?.find((item) => item.id === itemId)?.doneBy) : false;
         const updated = deps.goalsStore.updateChecklistItem(id, goalId, itemId, input, iso(), readLanded);
         if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
         if (updated === null) return c.json(ITEM_NOT_FOUND, 404);

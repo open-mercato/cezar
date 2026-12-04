@@ -335,3 +335,155 @@ describe('childLandedInParent against a real repository', () => {
     expect(await childLandedInParent(repo, 'prior-fork', 'cez/lead')).toEqual({ landed: false });
   });
 });
+
+describe('a goal shipped as one PR ticks items once their work is pushed into it (#2616)', () => {
+  let repo: string;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', timeout: 5_000 }).trim();
+  const commitFile = (name: string) => {
+    writeFileSync(join(repo, name), `${name}\n`);
+    git('add', name);
+    git('commit', '-qm', name);
+  };
+  const at = '2026-12-01T12:00:00.000Z';
+  const goalPrUrl = 'https://github.com/o/r/pull/2616';
+  const separateUrl = 'https://github.com/o/r/pull/2700';
+  const leadRun = run({ id: 'lead', status: 'running', branch: 'cez/lead', dispatch: { rootRunId: 'lead' }, pullRequestUrl: goalPrUrl });
+  const separate = run({ id: 'separate', title: 'Stacked feature', status: 'done', branch: 'cez/separate', pullRequestUrl: separateUrl });
+  const runsOf = (...extra: RunRecord[]) => new Map([['p1', new Map([leadRun, separate, ...extra].map((r) => [r.id, r]))]]);
+  const contextOf = (goalPr: { status?: 'open' | 'merged' | 'closed'; headSha?: string } = {}, separatePr: { status?: 'open' | 'merged'; headSha?: string } = {}): GoalPrContext => {
+    const status = goalPr.status ?? 'open';
+    const pr = { number: 2616, url: goalPrUrl, status, checkedAt: 1, updatedAt: at, ...(status !== 'open' ? { endedAt: '2026-12-02T09:00:00.000Z' } : {}), ...(goalPr.headSha ? { headSha: goalPr.headSha } : {}) };
+    const other = { number: 2700, url: separateUrl, status: separatePr.status ?? 'open', checkedAt: 1, updatedAt: at, ...(separatePr.status === 'merged' ? { endedAt: '2026-12-02T10:00:00.000Z' } : {}), ...(separatePr.headSha ? { headSha: separatePr.headSha } : {}) };
+    return new Map([['p1', { root: repo, prs: new Map([['cez/lead', [pr]], ['cez/separate', [other]]]), byNumber: new Map([[2616, pr], [2700, other]]) }]]);
+  };
+  const goalWith = (mine: GoalChecklistUserItem[]): Goal => ({
+    id: 'g1', managerId: 'm1', title: 'Ship the new view', kind: 'once', status: 'active', routineRefs: [],
+    taskRefs: [{ projectId: 'p1', runId: 'lead', linkedAt: at }, { projectId: 'p1', runId: 'separate', linkedAt: at }],
+    createdAt: at, updatedAt: at, checklist: { mine },
+  });
+  const stamp = (goal: Goal, fixes: Awaited<ReturnType<typeof detectFixedItems>>): Goal => {
+    const byId = new Map(fixes.map((fix) => [fix.itemId, fix]));
+    return { ...goal, checklist: { mine: goal.checklist!.mine!.map((entry) => {
+      const fix = byId.get(entry.id);
+      return fix ? { ...entry, fixedIn: { ...(fix.sha ? { sha: fix.sha } : {}), at: fix.at ?? at, ...(fix.goalPr ? { goalPr: fix.goalPr } : {}) } } : entry;
+    }) } };
+  };
+  const ticks = (goal: Goal, runs: ReturnType<typeof runsOf>, context: GoalPrContext) =>
+    withLandedChecklist(goal, runs, context).checklist!.mine!.map(({ id, done, doneBy }) => [id, done, doneBy]);
+
+  beforeEach(() => {
+    clearChildLandedCache();
+    repo = mkdtempSync(join(tmpdir(), 'cez-goal-pr-'));
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 't@example.com');
+    git('config', 'user.name', 't');
+    git('config', 'commit.gpgsign', 'false');
+    writeFileSync(join(repo, 'a.txt'), 'a\n');
+    git('add', '.');
+    git('commit', '-qm', 'init');
+    for (const branch of ['cez/lead', 'cez/child', 'cez/review', 'cez/separate']) git('branch', branch);
+  });
+  afterEach(() => rmSync(repo, { recursive: true, force: true }));
+
+  it('ticks a child the lead integrated, once that merge is pushed onto the goal PR head', async () => {
+    const before = git('rev-parse', 'cez/lead');
+    git('checkout', '-q', 'cez/child');
+    commitFile('child.ts');
+    git('checkout', '-q', 'cez/lead');
+    git('merge', '-q', '--no-ff', '-m', 'merge child', 'cez/child');
+    const merge = git('rev-parse', 'HEAD');
+    const integrated = child('child', { status: 'done' });
+    const runs = runsOf(integrated);
+    const goal = goalWith([item('child-item', 'child')]);
+    // Integrated locally but not pushed yet: no tick, not even the old "landed" one.
+    expect(await detectFixedItems(goal, runs, () => repo, undefined, contextOf({ headSha: before }))).toEqual([]);
+    clearChildLandedCache();
+    const context = contextOf({ headSha: merge });
+    const fixes = await detectFixedItems(goal, runs, () => repo, undefined, context);
+    expect(fixes).toEqual([{ itemId: 'child-item', runId: 'child', sha: merge, goalPr: { projectId: 'p1', number: 2616 } }]);
+    const shown = withLandedChecklist(stamp(goal, fixes), runs, context);
+    expect(shown.checklist!.mine![0]).toMatchObject({ done: true, doneBy: 'goal-pr', doneAt: at });
+    expect(itemWorkOf(shown.checklist!.mine![0]!, runs, context).state).toBe('done');
+  });
+
+  it("ticks an item linked to the lead once the lead's own commit is on the pushed goal PR head", async () => {
+    git('checkout', '-q', 'cez/lead');
+    commitFile('lead.ts');
+    const head = git('rev-parse', 'HEAD');
+    const runs = runsOf();
+    const goal = goalWith([item('lead-item', 'lead')]);
+    expect(await detectFixedItems(goal, runs, () => repo, undefined, contextOf())).toEqual([]);
+    const fixes = await detectFixedItems(goal, runs, () => repo, undefined, contextOf({ headSha: head }));
+    expect(fixes).toEqual([{ itemId: 'lead-item', runId: 'lead', sha: head, goalPr: { projectId: 'p1', number: 2616 } }]);
+    expect(ticks(stamp(goal, fixes), runs, contextOf({ headSha: head }))).toEqual([['lead-item', true, 'goal-pr']]);
+  });
+
+  it('upgrades in-goal-PR ticks to landed when the goal PR merges, and reopens them when it closes unmerged', () => {
+    const runs = runsOf(child('child', { status: 'done' }));
+    const goalPr = { projectId: 'p1', number: 2616 };
+    const goal = goalWith([
+      item('child-item', 'child', { fixedIn: { sha: 'abc1234', at, goalPr } }),
+      item('lead-item', 'lead', { fixedIn: { sha: 'def5678', at, goalPr } }),
+    ]);
+    expect(ticks(goal, runs, contextOf())).toEqual([['child-item', true, 'goal-pr'], ['lead-item', true, 'goal-pr']]);
+    const merged = withLandedChecklist(goal, runs, contextOf({ status: 'merged' })).checklist!.mine!;
+    expect(merged.map(({ id, done, doneBy, doneAt }) => [id, done, doneBy, doneAt])).toEqual([
+      ['child-item', true, 'landed', '2026-12-02T09:00:00.000Z'], ['lead-item', true, 'landed', '2026-12-02T09:00:00.000Z'],
+    ]);
+    const closed = withLandedChecklist(goal, runs, contextOf({ status: 'closed' })).checklist!.mine!;
+    expect(closed.map(({ id, done, doneBy, fixedIn }) => [id, done, doneBy, fixedIn])).toEqual([
+      ['child-item', false, undefined, undefined], ['lead-item', false, undefined, undefined],
+    ]);
+  });
+
+  it('keeps manager, user and landed-on-main ticks done while the goal PR is open or after it closes (item-1c6d34)', () => {
+    const runs = runsOf(child('child', { status: 'done' }));
+    const goal = goalWith([
+      item('by-user', 'child', { done: true, doneBy: 'user', doneAt: at }),
+      item('by-manager', 'lead', { done: true, doneBy: 'manager', doneAt: at }),
+      item('landed', 'child', { fixedIn: { sha: 'abc1234', at } }),
+    ]);
+    for (const status of ['open', 'closed'] as const) {
+      expect(ticks(goal, runs, contextOf({ status }))).toEqual([['by-user', true, 'user'], ['by-manager', true, 'manager'], ['landed', true, 'landed']]);
+    }
+  });
+
+  it('leaves an item whose task has its own separate PR on the merge rule', async () => {
+    git('checkout', '-q', 'cez/separate');
+    commitFile('separate.ts');
+    const separateHead = git('rev-parse', 'HEAD');
+    git('checkout', '-q', 'cez/child');
+    commitFile('child.ts');
+    git('checkout', '-q', 'cez/lead');
+    git('merge', '-q', '--no-ff', '-m', 'merge child', 'cez/child');
+    const merge = git('rev-parse', 'HEAD');
+    const runs = runsOf(child('child', { status: 'done' }));
+    const goal = goalWith([item('child-item', 'child'), item('separate-item', 'separate')]);
+    const open = contextOf({ headSha: merge }, { headSha: separateHead });
+    const fixes = await detectFixedItems(goal, runs, () => repo, undefined, open);
+    expect(fixes.map((fix) => fix.itemId)).toEqual(['child-item']);
+    expect(ticks(stamp(goal, fixes), runs, open)).toEqual([['child-item', true, 'goal-pr'], ['separate-item', false, undefined]]);
+    const merged = contextOf({ headSha: merge }, { status: 'merged', headSha: separateHead });
+    expect(ticks(stamp(goal, fixes), runs, merged)).toEqual([['child-item', true, 'goal-pr'], ['separate-item', true, 'landed']]);
+  });
+
+  it('never ticks review or merge gates from the goal PR', async () => {
+    git('checkout', '-q', 'cez/review');
+    commitFile('review-fix.ts');
+    git('checkout', '-q', 'cez/lead');
+    commitFile('lead.ts');
+    git('merge', '-q', '--no-ff', '-m', 'merge review', 'cez/review');
+    const head = git('rev-parse', 'HEAD');
+    const reviewer = child('review', { status: 'done', title: 'Review the new view' });
+    const runs = runsOf(reviewer);
+    const goal = goalWith([
+      item('review-gate', 'review', { title: 'Review the new view', finalRole: 'review' }),
+      item('merge-gate', 'lead', { title: 'Merge the goal PR', finalRole: 'merge' }),
+    ]);
+    const context = contextOf({ headSha: head });
+    expect(await detectFixedItems(goal, runs, () => repo, undefined, context)).toEqual([]);
+    expect(ticks(goal, runs, context)).toEqual([['review-gate', false, undefined], ['merge-gate', false, undefined]]);
+    // The merge gate ticks only on the real merge.
+    expect(ticks(goal, runs, contextOf({ status: 'merged', headSha: head }))).toEqual([['review-gate', false, undefined], ['merge-gate', true, 'landed']]);
+  });
+});

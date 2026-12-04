@@ -264,6 +264,8 @@ describe('GoalWhatsLeftControl', () => {
     expect(links.rowPr.get('a')?.number).toBe(1)
     expect(links.rowPr.get('b')?.number).toBe(3)
     expect(itemStatusText({ state: 'finished' }, { done: false })).toBe('Finished · not merged yet')
+    expect(itemStatusText({ state: 'done' }, { done: true, doneBy: 'goal-pr' })).toBe('Done · in goal PR')
+    expect(itemStatusText({ state: 'done' }, { done: true, doneBy: 'landed' })).toBe('Done · its work landed')
   })
 
   it('renders a compact check icon button with count badge on phone that opens the checklist', () => {

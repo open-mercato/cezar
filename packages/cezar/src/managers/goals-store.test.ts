@@ -370,6 +370,21 @@ describe('GoalsStore', () => {
     expect(store.updateChecklistItem('m1', goal.id, id, { task: { projectId: 'p1', runId: 'c2' } }, '2026-12-01T11:11:00Z')?.item.fixedIn).toBeUndefined();
   });
 
+  it('keeps which goal PR the work was pushed into, and never stores the in-goal-PR tick a client sends back', () => {
+    const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
+    const added = store.addChecklistItem('m1', goal.id, { title: 'Fix', task: { projectId: 'p1', runId: 'c1' } }, '2026-12-01T10:01:00Z');
+    if (!added || 'error' in added) throw new Error('not added');
+    const goalPr = { projectId: 'p1', number: 2616 };
+    expect(store.markItemFixed('m1', goal.id, added.item.id, { sha: 'abc1234', at: '2026-12-01T11:00:00Z', goalPr }, 'c1')).toBe(true);
+    const stored = store.get('m1', goal.id)!.checklist!.mine![0]!;
+    expect(stored.fixedIn).toEqual({ sha: 'abc1234', at: '2026-12-01T11:00:00Z', goalPr });
+    const echoed = store.update('m1', goal.id, { checklist: { mine: [{ ...stored, done: true, doneBy: 'goal-pr', doneAt: '2026-12-01T11:00:00Z' }] } }, '2026-12-01T11:01:00Z');
+    expect(echoed?.checklist?.mine?.[0]).toMatchObject({ done: false, fixedIn: { goalPr } });
+    expect(echoed?.checklist?.mine?.[0]?.doneBy).toBeUndefined();
+    // Unticking it keeps it open against that tick, like a landed one.
+    expect(store.updateChecklistItem('m1', goal.id, added.item.id, { done: false }, '2026-12-01T11:02:00Z', true)?.item).toMatchObject({ done: false, reopened: true });
+  });
+
   it('keeps stored items when a goal-level checklist patch leaves `mine` out, and never stores a landed tick', () => {
     const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
     const added = store.addChecklistItem('m1', goal.id, { title: 'Added by the manager meanwhile', addedBy: 'manager' }, '2026-12-01T10:01:00Z');

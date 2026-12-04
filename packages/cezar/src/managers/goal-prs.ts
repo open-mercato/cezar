@@ -1,4 +1,4 @@
-import { deriveTaskState, RUN_PR_REF_RANK, type ReferenceStatus, type RunPrRef } from '@open-mercato/cezar-contract';
+import { deriveTaskState, goalChecklistFinalRole, RUN_PR_REF_RANK, type Goal, type GoalChecklistUserItem, type ReferenceStatus, type RunPrRef } from '@open-mercato/cezar-contract';
 import { checkedOutWorktreeBranches } from '../git-worktree.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { fetchGithubBranchPrs, readCachedGithubBranchPrs, readCachedPrStatus, type GithubBranchPr } from '../server/forge/github.ts';
@@ -197,4 +197,104 @@ export function goalRunTaskState(run: RunRecord, pr: GoalRunPr | undefined) {
   }
   const { prEnded: _stale, ...current } = run;
   return deriveTaskState(current);
+}
+
+// ---- the goal PR: one PR the goal ships as (#2616) -----------------------------------------------
+
+/** The PR a goal ships as, with what its lead task's branch read says about it. */
+export interface GoalPr extends GoalRunPr {
+  projectId: string;
+  /** The goal's own task that owns the PR. */
+  runId: string;
+  branch?: string;
+  /** The PR head as the forge last saw it: what has been pushed. */
+  pushedSha?: string;
+}
+
+const goalPrKey = (projectId: string, number: number) => `${projectId}#${number}`;
+
+function isRoutineRun(run: RunRecord): boolean {
+  return Boolean(run.automation || run.automationTracker || run.automationTrigger);
+}
+
+/** The first PR that `run` or its nearest dispatch ancestor owns, from `start` levels up. */
+function flowPr(projectId: string, run: RunRecord, runs: ReadonlyMap<string, RunRecord> | undefined, context: GoalPrContext | undefined, start: number): GoalRunPr | undefined {
+  let current: RunRecord | undefined = run;
+  for (let depth = 0; current && depth < 8; depth += 1) {
+    if (depth >= start) {
+      const owned = ownedGoalPrs(current, context?.get(projectId), runs)[0];
+      if (owned) return owned;
+    }
+    const parentId: string | undefined = current.dispatch?.parentRunId;
+    current = parentId && parentId !== current.id ? runs?.get(parentId) : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * The goal PR: a merge-gate PR row (`pr:<project>#<n>`, an own non-routine, non-review task's PR,
+ * or a merge-gate item's task's PR).
+ * With several rows (stacked ones aside) it is the one most checklist items' dispatched work flows
+ * into, then the one most items link directly; a tie has none, so separate PRs keep the merge rule.
+ */
+export function goalPrOf(
+  goal: Pick<Goal, 'taskRefs' | 'checklist'>,
+  runsByProject: GoalRunsByProject,
+  context?: GoalPrContext,
+): GoalPr | undefined {
+  const candidates = new Map<string, GoalPr>();
+  // A merge-gate item the user or manager added names the goal PR through its linked task too.
+  const gates = (goal.checklist?.mine ?? []).flatMap((item) =>
+    item.task && goalChecklistFinalRole(item) === 'merge' ? [{ ...item.task, job: undefined }] : []);
+  for (const ref of [...goal.taskRefs, ...gates]) {
+    if (ref.job) continue;
+    const runs = runsByProject.get(ref.projectId);
+    const run = runs?.get(ref.runId);
+    if (!run || isRoutineRun(run) || /review/i.test(run.workflow) || run.readOnly) continue;
+    const source = context?.get(ref.projectId);
+    const pr = ownedGoalPrs(run, source, runs)[0];
+    if (!pr) continue;
+    const key = goalPrKey(ref.projectId, pr.number);
+    if (candidates.has(key) || goal.checklist?.dismissed?.[`pr:${key}`]) continue;
+    const branch = goalRunBranch(run, source);
+    const pushedSha = verifiedBranchPrs(run, source)?.find((seen) => seen.number === pr.number)?.headSha;
+    candidates.set(key, { ...pr, projectId: ref.projectId, runId: run.id, ...(branch ? { branch } : {}), ...(pushedSha ? { pushedSha } : {}) });
+  }
+  // A PR stacked on another candidate's head ships through it.
+  for (const [key, pr] of candidates) {
+    if (pr.basePr && candidates.has(goalPrKey(pr.projectId, pr.basePr.number))) candidates.delete(key);
+  }
+  if (candidates.size <= 1) return candidates.values().next().value;
+  // Rank by items whose dispatched work flows in, then by items linked to the PR's own task.
+  const score = new Map<string, number>();
+  for (const item of goal.checklist?.mine ?? []) {
+    if (!item.task) continue;
+    const runs = runsByProject.get(item.task.projectId);
+    const run = runs?.get(item.task.runId);
+    const via = run && flowPr(item.task.projectId, run, runs, context, 1);
+    const own = run && !via ? flowPr(item.task.projectId, run, runs, context, 0) : undefined;
+    const pr = via ?? own;
+    const key = pr && goalPrKey(item.task.projectId, pr.number);
+    if (key && candidates.has(key)) score.set(key, (score.get(key) ?? 0) + (via ? 1000 : 1));
+  }
+  const ranked = [...score].sort((a, b) => b[1] - a[1]);
+  if (!ranked.length || ranked[1]?.[1] === ranked[0]![1]) return undefined;
+  return candidates.get(ranked[0]![0]);
+}
+
+/** Whether an item's task's work goes into the goal PR: its own PR is it, or it has none and an ancestor's is. */
+export function itemFlowsIntoGoalPr(
+  item: Pick<GoalChecklistUserItem, 'task'>,
+  goalPr: GoalPr | undefined,
+  runsByProject: GoalRunsByProject,
+  context?: GoalPrContext,
+): boolean {
+  if (!goalPr || !item.task || item.task.projectId !== goalPr.projectId) return false;
+  const runs = runsByProject.get(item.task.projectId);
+  const run = runs?.get(item.task.runId);
+  return run !== undefined && flowPr(item.task.projectId, run, runs, context, 0)?.number === goalPr.number;
+}
+
+export function isGoalPr(goalPr: GoalPr | undefined, ref: { projectId: string; number: number } | undefined): boolean {
+  return Boolean(goalPr && ref && goalPr.projectId === ref.projectId && goalPr.number === ref.number);
 }
