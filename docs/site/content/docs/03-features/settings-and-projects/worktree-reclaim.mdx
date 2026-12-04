@@ -29,6 +29,10 @@ Project settings → Worktrees → Reclaim now
 
 > **Good to know**: A pinned task's worktree is never reclaimed automatically and does not count toward the limit. Unpin (or archive) the task to make it eligible again.
 
-> **Good to know**: Tasks in review and waiting are reclaimed too once they pass the age limit (default 7 days). The diff keeps working, read from the kept branch. Opening a pull request and Continue restore the worktree.
+> **Good to know**: Tasks in review are reclaimed too once they pass the age limit (default 7 days). The diff keeps working, read from the kept branch. Opening a pull request and Continue restore the worktree. A task waiting on you is never touched.
 
 > **Good to know**: Archiving a task also frees its worktree. The branch is kept.
+
+> **Good to know**: No automatic cleanup removes a worktree that holds your work: uncommitted or untracked files, gitignored files that are not build output (such as `.env` or notes), a stash made on its branch, or commits that are neither pushed nor merged. It also waits **Keep a finished task's worktree for** (Settings → Resources, default 24 hours) after the task last did anything, and skips a worktree a terminal or editor has open. A kept worktree only loses regenerable output (builds, caches, test reports). Each removal is noted on the task with the branch Continue recreates it from.
+
+> **Good to know**: With **Keep last N worktrees** set to unlimited (0), nothing is removed automatically — orphaned worktrees are only reported. Reclaim now on chosen tasks still works.
