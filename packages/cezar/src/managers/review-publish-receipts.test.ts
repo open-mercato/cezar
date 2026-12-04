@@ -416,7 +416,7 @@ describe('review publish receipt', () => {
       expect(hint).toEqual({ number: 42, url: prUrl, headSha: undefined });
       return { prUrl, headSha, liveHead: true as const, projectId: 'widget' };
     };
-    const publish = vi.fn(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
+    const publish = vi.fn<NonNullable<ReviewPublishDeps['publish']>>(async () => ({ reviewUrl, submittedAt: '2026-12-03T10:01:07.000Z' }));
     const service = createReviewPublishReceipts({ ...deps, publish });
     const answer = 'Publish: Post selected\nPost items: none · state: approve · body: skip';
     const receipt = receiptFrom(await service.mutate(scope, { operation: 'submit', answer, preview }, async () => undefined));

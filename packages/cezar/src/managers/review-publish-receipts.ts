@@ -301,6 +301,8 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     const rawPreview = borrowed ?? (!input.replaceAttemptId && taskQuestionKey && candidate ? candidate.preview : ask.preview ?? candidate?.preview);
     const preview = rawPreview?.kind === undefined && rawPreview?.recommendation?.state ? { ...rawPreview, kind: 'review' as const } : rawPreview;
     if (preview?.kind !== 'review') return { error: 'The review draft is no longer available.', status: 409 };
+    // hasReviewDraftBody is a type predicate that would otherwise drop report/prUrl/head.
+    const review: QuestionPreview = preview;
     if (deps.publish && choice.action !== 'discard' && (!input.preview || !exactDraft(input.preview, preview))) {
       return { error: 'The review drafts changed. Open the latest card to approve them.', status: 409 };
     }
@@ -346,13 +348,13 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     // A held relay may already have expired when its replacement task question was shown.
     const held = taskQuestionKey && latest?.kind === 'assistant'
       && (latest.askClosed?.reason === 'replaced' || latest.askClosed?.reason === 'expired');
-    const recovered = source.askClosed !== undefined && decorated.askClosed === undefined && preview.report !== undefined;
+    const recovered = source.askClosed !== undefined && decorated.askClosed === undefined && review.report !== undefined;
     if (!latest || latest.id !== source.id || latest.kind !== 'assistant' || (!openAsk(latest) && !held && !editing && !recovered)) return QUESTION_CLOSED;
     if (JSON.stringify(latest.ask) !== JSON.stringify(source.ask)) return QUESTION_CLOSED;
     if (recovered && JSON.stringify(latest) !== JSON.stringify(source)) return QUESTION_CLOSED;
 
     const subjects = (candidate?.questions ?? ask.questions).map((question) => question.question).join('\n');
-    const savedUrls = [preview.prUrl, candidate?.preview?.prUrl].filter((url): url is string => url !== undefined);
+    const savedUrls = [review.prUrl, candidate?.preview?.prUrl].filter((url): url is string => url !== undefined);
     const targets = (savedUrls.length ? savedUrls : parsePrUrls(subjects).map(({ url }) => url)).map(githubReviewPrRef);
     const pr = targets[0];
     const aboutPr = [...(candidate?.about ?? []), ...(ask.about ?? [])].find((ref) => 'pr' in ref);
@@ -384,8 +386,8 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
 
     const threadPr = threads ? githubReviewPrRef(threads.prUrl) : undefined;
     if (threads) {
-      const report = preview.report ?? candidate?.preview?.report;
-      const links = [preview.prUrl, candidate?.preview?.prUrl, pr?.url].filter((link) => link !== undefined);
+      const report = review.report ?? candidate?.preview?.report;
+      const links = [review.prUrl, candidate?.preview?.prUrl, pr?.url].filter((link) => link !== undefined);
       if (!threadPr || report !== threads.report || (prNumber !== undefined && prNumber !== threadPr.number)
         || links.some((link) => githubReviewPrRef(link)?.url.toLowerCase() !== threadPr.url.toLowerCase())
         || verifiedThreadTarget === false || (!links.length && verifiedThreadTarget !== true)) {
@@ -398,7 +400,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     }
     const candidateRef = candidate?.source.kind === 'task' ? `${candidate.source.projectId}/${candidate.source.runId}` : undefined;
     const refs = new Set([
-      preview.report, candidateRef,
+      review.report, candidateRef,
       ...(ask.about ?? []).flatMap((ref) => 'task' in ref ? [ref.task] : []),
       ...[...subjects.matchAll(/\[\[task:([^/\]\s]+\/[^/\]\s]+)\]\]/g)].map((match) => match[1]),
     ].filter((ref): ref is string => ref !== undefined));
@@ -420,7 +422,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
     // longer exists, an independent saved draft can still pin its own commit.
     // A number in prose can check a recorded target but only a saved reference can select one.
     const number = pr?.number ?? aboutPr?.pr ?? (prMarkers.length ? declaredNumber : threadPr?.number);
-    const hint = { number, url: proposedUrl, headSha: preview.reviewHeadSha };
+    const hint = { number, url: proposedUrl, headSha: review.reviewHeadSha };
     const taskPin = report ? await deps.pin?.(scope, report, hint) : undefined;
     const fallback = !report || (taskPin && 'error' in taskPin && taskPin.missingTask && !taskQuestionKey && !linked && !threads && !authorize?.queued);
     const pinned = fallback && deps.locate
@@ -430,7 +432,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
       return { error: 'This review card does not identify a GitHub pull request.', status: 409 };
     }
     if (pinned && 'error' in pinned) return { error: pinned.error, status: 409 };
-    if (pinned && preview.reviewHeadSha && preview.reviewHeadSha.toLowerCase() !== pinned.headSha.toLowerCase()) {
+    if (pinned && review.reviewHeadSha && review.reviewHeadSha.toLowerCase() !== pinned.headSha.toLowerCase()) {
       return { error: 'The reviewed commit changed since these drafts were saved.', status: 409 };
     }
     const boundPr = githubReviewPrRef(pinned?.prUrl);

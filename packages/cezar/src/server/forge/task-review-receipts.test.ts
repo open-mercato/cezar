@@ -41,7 +41,7 @@ describe('task review receipts', () => {
     execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/fixture-owner/review-fixture.git'], { cwd: root, timeout: 5000 });
     writeFileSync(join(home, 'config.json'), JSON.stringify({ projects: [{ id: projectId, root, name: 'Fixture' }] }));
     store = RunStore.open(join(root, '.ai/cezar'));
-    request = vi.fn(async (_host: string, method: 'GET' | 'POST', path: string) => {
+    request = vi.fn(async (_host: string, method: 'GET' | 'POST', path: string, _body?: object) => {
       if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
       if (method === 'POST' && path === `${endpoint}/reviews`) return JSON.stringify({ id: 88 });
       if (method === 'GET' && path === `${endpoint}/reviews/88`) return JSON.stringify({
