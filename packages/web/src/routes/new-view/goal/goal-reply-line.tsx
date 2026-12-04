@@ -4,7 +4,7 @@ import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-r
 import { useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { useManagerChat } from '@/api/managers'
+import { updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
 import { updateGoalReviewReceipt } from '@/api/goals'
 import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
@@ -17,8 +17,8 @@ import { actionTitle, handoffQuestion } from '@/lib/managers'
 import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm } from '@/routes/task-thread/ask-card'
-import { hasPublishDrafts, normalizeReviewPreview } from '@/routes/task-thread/draft-selection'
-import { parseQuestionKey, reviewPublishChoice, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
+import { parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewPublishChoice, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
@@ -369,20 +369,39 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   const preview = shown.preview
   const prEnded = via?.prEnded ?? shown.prEnded ?? decision.ask?.prEnded
   const [pending, setPending] = useState(false)
+  const publishReceipt = async (text: string, submitPreview?: QuestionPreview) => {
+    const receipt = decision.reviewPublishReceipt
+    const replaceAttemptId = receipt?.status === 'failed' && receipt.retryable ? receipt.attemptId : undefined
+    const draft = submitPreview ?? preview
+    const input = {
+      operation: 'submit' as const,
+      answer: text,
+      ...(draft ? { preview: draft } : {}),
+      ...(via?.source.kind === 'task' && parseQuestionKey(via.key)?.kind === 'task' ? { taskQuestionKey: via.key } : {}),
+      ...(!via && draftMessageId ? { draftMessageId } : {}),
+      ...(replaceAttemptId ? { replaceAttemptId } : {}),
+    }
+    if (scope) await updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, input)
+    else await updateManagerReviewReceipt(queryClient, ownerId, decision.id, input)
+    if (phone) refreshPhoneQuestions(queryClient, ownerId)
+  }
+  const reviewSubmit = async (answer: string, submitPreview: QuestionPreview) => {
+    try {
+      setPending(true)
+      await publishReceipt(answer, submitPreview)
+      return undefined
+    } catch (error) {
+      return reviewReceiptError(error)
+    } finally {
+      setPending(false)
+    }
+  }
   const send = async (text: string) => {
-    const publishingReview = scope && normalizeReviewPreview(preview)?.kind === 'review' && reviewPublishChoice(text)
+    const publishingReview = reviewPublishChoice(text) !== undefined
     try {
       if (publishingReview) {
         setPending(true)
-        const receipt = decision.reviewPublishReceipt
-        const replaceAttemptId = receipt?.status === 'failed' && receipt.retryable ? receipt.attemptId : undefined
-        await updateGoalReviewReceipt(queryClient, scope.workspaceId, scope.goalId, decision.id, {
-          operation: 'submit', answer: text, ...(preview ? { preview } : {}),
-          ...(via?.source.kind === 'task' && parseQuestionKey(via.key)?.kind === 'task' ? { taskQuestionKey: via.key } : {}),
-          ...(!via && draftMessageId ? { draftMessageId } : {}),
-          ...(replaceAttemptId ? { replaceAttemptId } : {}),
-        })
-        if (phone) refreshPhoneQuestions(queryClient, ownerId)
+        await publishReceipt(text)
       } else if (via && task) {
         settleQuestion(queryClient, await answerQuestion(via.key, text))
         await onAnswerAsk(decision, answeredInTask(task, text)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
@@ -419,6 +438,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
         asker="Your decision"
         framed={false}
         versionKey={versionKey}
+        reviewSubmit={reviewSubmit}
         initialReviewAnswer={decision.reviewPublishReceipt ? decision.askAnswer : undefined}
         revise={revise}
         reviseTarget={task ? <ManagerReferenceText text={`[[task:${task.projectId}/${task.runId}]]`} /> : 'the manager'}
@@ -438,7 +458,7 @@ export function GoalReviewReceipt({ decision, showNext = false }: { decision: As
   const ask = decision.ask
   if (!scope || !receipt) return null
   const editActive = receipt.status === 'failed' && receipt.retryable && editing === receipt.attemptId
-  const reviewOnly = async () => { throw new Error('Use the review card’s post or discard controls.') }
+  const reviewOnly = async () => { throw new Error(REVIEW_CHAT_REQUIRED) }
   return (
     <div className="flex flex-col gap-2">
       <ReviewPublishReceiptLine id={decision.id} managerId={scope.workspaceId} goalId={scope.goalId} receipt={receipt} showNext={showNext}

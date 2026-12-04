@@ -973,6 +973,81 @@ describe('Re-review on an unanswered review publish card', () => {
   })
 })
 
+describe('Post selected on an inline review card (#4009d7)', () => {
+  const ask: ThreadAsk = {
+    kind: 'ask',
+    id: 'ask_review',
+    resolved: false,
+    questions: [{ header: 'Review', question: 'Post these drafts?', options: [{ label: 'Comment' }, { label: "Don't post" }] }],
+    preview: {
+      summary: 'Five findings remain.',
+      recommendation: { reason: 'Needs a comment.' },
+      prUrl: 'https://github.com/acme/shop/pull/2616',
+      items: [
+        { file: 'a.ts', line: 1, body: 'One' },
+        { file: 'b.ts', line: 2, body: 'Two' },
+        { file: 'c.ts', line: 3, body: 'Three' },
+        { file: 'd.ts', line: 4, body: 'Four' },
+        { file: 'e.ts', line: 5, body: 'Five' },
+        { file: 'f.ts', line: 6, body: 'Six' },
+      ],
+    },
+  }
+
+  it('Post selected hits reviewSubmit, not the chat send path', async () => {
+    const reviewSubmit = vi.fn().mockResolvedValue(undefined)
+    const send = vi.fn().mockResolvedValue(undefined)
+    queryClient = new QueryClient()
+    render(wrap(
+      <AskForm ask={ask} ownerId="r1" delivery={{ mode: 'live', isPending: false, send }} asker="The agent is asking" reviewSubmit={reviewSubmit} />,
+    ))
+    expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('checkbox', { name: 'Post' })[5]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(reviewSubmit).toHaveBeenCalledWith(
+      expect.stringMatching(/^Review: Post selected\nPost items: 1, 2, 3, 4, 5 · skip: 6 · state: comment/),
+      expect.objectContaining({ items: expect.any(Array) }),
+    ))
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('Don’t post hits reviewSubmit, not send', async () => {
+    const reviewSubmit = vi.fn().mockResolvedValue(undefined)
+    const send = vi.fn().mockResolvedValue(undefined)
+    queryClient = new QueryClient()
+    render(wrap(
+      <AskForm ask={ask} ownerId="r1" delivery={{ mode: 'live', isPending: false, send }} asker="The agent is asking" reviewSubmit={reviewSubmit} />,
+    ))
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t post' }))
+    await waitFor(() => expect(reviewSubmit).toHaveBeenCalledWith(
+      `Review: ${DONT_POST_ANSWER}`,
+      expect.objectContaining({ items: expect.any(Array) }),
+    ))
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('Discard on a merged PR hits reviewSubmit, not send', async () => {
+    const reviewSubmit = vi.fn().mockResolvedValue(undefined)
+    const send = vi.fn().mockResolvedValue(undefined)
+    queryClient = new QueryClient()
+    render(wrap(
+      <AskForm
+        ask={{ ...ask, prEnded: { state: 'merged', number: 2616 } }}
+        ownerId="r1"
+        delivery={{ mode: 'live', isPending: false, send }}
+        asker="The agent is asking"
+        reviewSubmit={reviewSubmit}
+      />,
+    ))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Discard review (post nothing)' })[0]!)
+    await waitFor(() => expect(reviewSubmit).toHaveBeenCalledWith(
+      expect.stringContaining(DONT_POST_ANSWER),
+      expect.objectContaining({ items: expect.any(Array) }),
+    ))
+    expect(send).not.toHaveBeenCalled()
+  })
+})
+
 describe('staleReviewHeadLine / rereviewRequest', () => {
   it('names both SHAs only when they differ', () => {
     expect(staleReviewHeadLine('a'.repeat(40), 'a'.repeat(40))).toBeUndefined()

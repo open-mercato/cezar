@@ -48,7 +48,6 @@ import { reviewReceiptError } from '@/api/review-receipts'
 
 import { DismissingNote, QuestionDetails, StaleNote } from './question-states'
 import {
-  isReviewPreview,
   parseQuestionKey,
   questionSummary,
   QUESTIONS_OLDER_DEFAULT_DAYS,
@@ -578,7 +577,7 @@ function QuestionCard({ item, state, now, managerById, onDismiss, onUndo, answer
   const linked = item.linked
   const linkedManager = linked?.source.kind === 'manager' ? linked.source : undefined
   const reviewChat = item.source.kind === 'manager' ? item : linkedManager && linked ? linked : undefined
-  const reviewSubmit = isReviewPreview(item.preview) && (key?.kind === 'task' || key?.kind === 'manager')
+  const reviewSubmit = key?.kind === 'task' || key?.kind === 'manager'
     ? async (text: string, preview: QuestionPreview) => {
       try {
         if (key.kind === 'task') {
