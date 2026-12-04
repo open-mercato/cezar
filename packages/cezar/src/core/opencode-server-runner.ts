@@ -171,10 +171,10 @@ export function unsupportedServerMessage(status: number): string {
   );
 }
 
-/** One live `opencode serve` process driving a single session. */
 /** Root sessions of runners alive in this process: never settled as another task's leftovers (#2468). */
 const LIVE_SESSIONS = new Set<string>();
 
+/** One live `opencode serve` process driving a single session. */
 class OpencodeSession implements AgentSession {
   readonly result: Promise<AgentRunResult>;
 
