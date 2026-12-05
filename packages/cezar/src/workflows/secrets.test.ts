@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildChildEnv } from '../core/agent-env.ts';
+import { taskIdFromEnviron } from '../core/task-processes.ts';
 import { RunStore } from '../runs/store.ts';
 import { SecretStore } from '../workspace/secrets.ts';
 import { CHECK_CONTEXT_VARS, RunManager } from './run.ts';
@@ -312,6 +313,20 @@ describe('run context for check steps', () => {
       const env = await contextOf(record.id, 'verify', repoRoot);
       for (const name of Object.keys(inherited)) expect(env).not.toHaveProperty(name);
       expect(env.OPENAI_API_KEY).toBe('synthetic-host-key');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('tags a check for the leftover-process reaper without handing it CEZ_TASK_ID (#2467)', async () => {
+    vi.stubEnv('CEZ_TASK_ID', 'parent-task');
+    vi.stubEnv('CEZAR_TASK_TAG', 'parent-task,h,1,s');
+    try {
+      const record = store.createRun({ title: 't', workflow: 'w', task: 'x', steps: [{ id: 'verify', name: 'Verify', kind: 'check' }] });
+      const env = await contextOf(record.id, 'verify', repoRoot);
+      expect(env).not.toHaveProperty('CEZ_TASK_ID');
+      const blob = Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\0');
+      expect(taskIdFromEnviron(blob)).toBe(record.id);
     } finally {
       vi.unstubAllEnvs();
     }
