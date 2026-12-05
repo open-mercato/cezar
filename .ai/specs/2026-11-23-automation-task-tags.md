@@ -43,8 +43,9 @@ Tags stay a lens. Scheduling, admission, dispatch and managers never read them.
 - CLI: `cez automation add … --tag <name>`, repeatable, plus the JSON `task.tags` in
   `cez automation schema`.
 - Cockpit: a "Tag each run" row in the automation editor. A tag that no longer exists shows
-  as a gray chip, with a line saying runs start without it and that saving recreates it
-  (decision 2), so the user removes it first to keep it deleted. Copy as CLI emits `--tag <name>`.
+  as a gray chip, as does a template tag from another project, with a line saying runs start
+  without it and that saving creates it (decisions 2 and 4); remove it to keep it out. Nothing
+  is called missing until the registry has loaded. Copy as CLI emits `--tag <name>`.
 
 ## Tests
 

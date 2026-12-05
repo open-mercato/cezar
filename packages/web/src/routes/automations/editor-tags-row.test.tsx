@@ -4,14 +4,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { EditorTagsRow } from './editor-tags-row'
 
+const registry = vi.hoisted(() => ({
+  loaded: true as boolean,
+  data: {
+    tags: [{ id: 'tt-live00001', name: 'Release', color: 'green', createdAt: '2026-11-01T00:00:00.000Z' }],
+    deletedIds: [] as string[],
+  },
+}))
+
 vi.mock('@/api/task-tags', () => ({
   useActiveProjectId: () => 'proj',
-  useTaskTags: () => ({
-    data: {
-      tags: [{ id: 'tt-live00001', name: 'Release', color: 'green', createdAt: '2026-11-01T00:00:00.000Z' }],
-      deletedIds: [],
-    },
-  }),
+  useTaskTags: () => ({ data: registry.loaded ? registry.data : undefined }),
   useCreateTaskTag: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 
@@ -21,12 +24,15 @@ vi.mock('@/components/task-tag-picker', async (importOriginal) => ({
   TaskTagPicker: ({ children }: { children: ReactNode }) => <>{children}</>,
 }))
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  registry.loaded = true
+})
 
 const swatch = (chip: Element) => chip.querySelector('span[aria-hidden="true"]')?.className ?? ''
 
 describe('EditorTagsRow (spec 2026-11-23-automation-task-tags)', () => {
-  it('paints a live tag in its color and a gone tag gray, with the "no longer exist" line', () => {
+  it('paints a live tag in its color and a gone tag gray, with the missing-tag line', () => {
     const { container } = render(
       <EditorTagsRow
         tags={[{ id: 'tt-live00001', name: 'Release' }, { id: 'tt-gone00001', name: 'Old sprint' }]}
@@ -38,8 +44,16 @@ describe('EditorTagsRow (spec 2026-11-23-automation-task-tags)', () => {
     expect(swatch(chips[0]!)).toContain('bg-tag-green')
     expect(swatch(chips[1]!)).toContain('bg-tag-gray')
     expect(container.querySelector('[data-slot="editor-tags-missing"]')?.textContent).toBe(
-      'A gray tag no longer exists; runs start without it. Saving creates it again unless you remove it here.',
+      "A gray tag doesn't exist in this project; runs start without it. Saving creates it unless you remove it here.",
     )
+  })
+
+  // QA on #2448: an unloaded or failed registry painted live tags gray and called them missing.
+  it('calls no tag missing while the registry is not loaded', () => {
+    registry.loaded = false
+    const { container } = render(<EditorTagsRow tags={[{ id: 'tt-live00001', name: 'Release' }]} onChange={() => undefined} />)
+    expect(container.querySelector('[data-slot="task-tag-chip"]')?.textContent).toBe('Release')
+    expect(container.querySelector('[data-slot="editor-tags-missing"]')).toBeNull()
   })
 
   it('falls back to a live tag of the same name, and shows no missing line', () => {
