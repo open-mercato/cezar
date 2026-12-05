@@ -32,7 +32,8 @@ export function EditorTagsRow({ tags, onChange }: { tags: AutomationTaskTag[]; o
       </div>
       {missing > 0 ? (
         <p data-slot="editor-tags-missing" className="m-0 text-label text-muted-foreground">
-          {missing === 1 ? 'A gray tag no longer exists' : 'Gray tags no longer exist'}; runs start without {missing === 1 ? 'it' : 'them'}.
+          {/* Saving recreates a gone tag by name (spec 2026-11-23-automation-task-tags, decision 2). */}
+          {missing === 1 ? 'A gray tag no longer exists' : 'Gray tags no longer exist'}; runs start without {missing === 1 ? 'it' : 'them'}. Saving creates {missing === 1 ? 'it' : 'them'} again unless you remove {missing === 1 ? 'it' : 'them'} here.
         </p>
       ) : null}
     </div>

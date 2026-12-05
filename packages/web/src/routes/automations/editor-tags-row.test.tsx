@@ -38,7 +38,7 @@ describe('EditorTagsRow (spec 2026-11-23-automation-task-tags)', () => {
     expect(swatch(chips[0]!)).toContain('bg-tag-green')
     expect(swatch(chips[1]!)).toContain('bg-tag-gray')
     expect(container.querySelector('[data-slot="editor-tags-missing"]')?.textContent).toBe(
-      'A gray tag no longer exists; runs start without it.',
+      'A gray tag no longer exists; runs start without it. Saving creates it again unless you remove it here.',
     )
   })
 
