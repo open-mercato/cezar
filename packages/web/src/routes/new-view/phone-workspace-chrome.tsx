@@ -1,5 +1,5 @@
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
-import { ChevronLeftIcon, ChevronRightIcon, ClockIcon, EllipsisIcon, LayoutGridIcon, ListChecksIcon, PlusIcon, SquareCheckIcon, TargetIcon } from 'lucide-react'
+import { ChevronLeftIcon, ChevronRightIcon, ClockIcon, EllipsisIcon, LayoutGridIcon, ListChecksIcon, PlusIcon, SquareCheckIcon } from 'lucide-react'
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
@@ -12,11 +12,11 @@ import { cn } from '@/lib/utils'
 import { useQuestionCursor } from './goal/question-nav'
 import { NEW_VIEW_MORE } from './paths'
 import { usePhoneTabs, type PhoneTabTapState } from './phone-back'
-import { emptyPhoneTabs, phoneGoalContext, type PhoneMoreState, phoneTabHref, phoneWorkspaceContext, type PhoneTabId } from './phone-navigation'
+import { emptyPhoneTabs, phoneGoalContext, type PhoneMoreState, phonePlaceTab, phoneTabHref, phoneWorkspaceContext, type PhoneTabId } from './phone-navigation'
 import { usePhoneQuestions, type PhoneQuestion } from './phone-questions'
 import { SAY_SOMETHING_LABEL } from './say-something'
 import { checklistTasksOf, goalTodoItems, openTodoCount, openTodoGroups } from './todos-model'
-import type { WorkspaceIndex } from './workspace-index'
+import { placeTasks, type WorkspaceIndex } from './workspace-index'
 
 export const PhoneWorkspacesContext = createContext<{
   active: ManagerSummary | undefined
@@ -118,11 +118,18 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
   const needsYou = groups.some((group) => group.goals.some((entry) => entry.rows.some((row) => row.needsYou)))
   const goalOpen = goal && workspace ? goalTodoItems(workspace, goal, checklistTasksOf(index, workspace.id, goal.id)).filter((item) => !item.done && !item.closedPrHistory).length : 0
   const running = runs?.filter((run) => taskState(run) === 'in_progress').length ?? 0
-  const item = (id: PhoneTabId, label: string, Icon: typeof ClockIcon, count: number, opts: { strong?: boolean; context?: boolean; wide?: boolean; unit: string }) => {
+  const place = phonePlaceTab(tabs, url, {
+    workspace: (id) => index.workspaces.find((candidate) => candidate.id === id)?.name,
+    goal: (wsId, goalId) => index.goals.get(wsId)?.find((candidate) => candidate.id === goalId)?.title,
+  }, (projectId, runId) => {
+    const found = placeTasks([{ projectId, id: runId }], index).get(`${projectId}/${runId}`)
+    return found?.workspace ? { workspaceId: found.workspace.id, ...(found.goal ? { goalId: found.goal.id } : {}) } : undefined
+  })
+  const item = (id: PhoneTabId, label: string, Icon: typeof ClockIcon, count: number, opts: { strong?: boolean; context?: boolean; wide?: boolean; unit: string; to?: string }) => {
     const current = tabs.tab === id
     return (
       <Link
-        to={phoneTabHref(id, tabs, url)}
+        to={opts.to ?? phoneTabHref(id, tabs, url)}
         state={{ phoneTab: true } satisfies PhoneTabTapState}
         aria-current={current ? 'page' : undefined}
         aria-label={count ? `${label}, ${count} ${opts.unit}` : label}
@@ -143,7 +150,8 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
       {goalAt
         ? item('tasks', 'To-do', ListChecksIcon, goalOpen, { context: true, unit: 'open in this goal' })
         : item('tasks', 'Tasks', ClockIcon, running, { unit: 'running' })}
-      {item('workspaces', goalAt ? goal?.title ?? 'Goal' : workspace?.name ?? 'Workspaces', goalAt ? TargetIcon : LayoutGridIcon, 0, { context: Boolean(workspaceId), wide: Boolean(goalAt), unit: '' })}
+      {/* Names where a tap goes, one level up from here (item-4beeca); one icon on every screen. */}
+      {item('workspaces', place.label, LayoutGridIcon, 0, { context: place.label !== 'Workspaces', wide: place.label !== 'Workspaces', unit: '', to: place.href })}
       <div className="my-2 flex w-[72px] flex-none items-center justify-center border-l border-border">
         <button
           type="button"

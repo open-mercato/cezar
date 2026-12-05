@@ -41,7 +41,7 @@ th{color:#8b8b93;font-weight:600}
 <td><div class="bar"><span>To-dos 8</span><span>To-do 4</span><span class="on">New view on phones</span><span class="say">+</span></div>The bar names the goal, and Tasks turns into that goal's to-do list.</td></tr>
 <tr><td>First tab</td><td>Now: a needs-you feed with a red count.</td><td>To-dos: open checklist items grouped by workspace and goal, with Open / Done to see what got done. Needs-you items are bold; there are no dots or badges.</td></tr>
 <tr><td>Tasks</td><td>The project's task table.</td><td>Running / Queued switch (the count is on each side), with "All tasks" one step away.</td></tr>
-<tr><td>Third tab</td><td>Manager: goes to the last workspace.</td><td>Workspaces → workspace name → goal name. Tapping it again goes up one level (goal → workspace → list), so the way back is always the tab you are looking at.</td></tr>
+<tr><td>Third tab</td><td>Manager: goes to the last workspace.</td><td>Names the place a tap opens, one level up from here, never the current page: on the list or a workspace "Workspaces"; in a goal its workspace's name; on a task its goal (or its workspace). Tapping it goes there (goal → workspace → list). Decided by the user after testing on a phone (item-4beeca); it replaced naming the current place.</td></tr>
 <tr><td>More</td><td>Its own tab.</td><td>B: the ⋯ in each tab's header. A: still a tab.</td></tr>
 </table>
 
@@ -88,7 +88,7 @@ th{color:#8b8b93;font-weight:600}
 <h2>Open questions</h2>
 <ul>
 <li>Label inside a goal: "To-do 4" (chosen) or the goal checklist's own name? The goal name is already on the third tab.</li>
-<li>Should the third tab name the workspace while you are inside one (chosen), or stay "Workspaces" until you open a goal?</li>
+<li>Third tab label: decided (item-4beeca). It names the destination of a tap, one level up, never the current place.</li>
 <li>Should the goal context survive a visit to To-dos (chosen), or reset so the bar always describes the current screen?</li>
 <li>To-dos "Done": all time or the last 7 days? The prototype shows each item's day.</li>
 <li>Variant B moves Switch to Classic into ⋯. Is that acceptable while Classic is still the safety net?</li>

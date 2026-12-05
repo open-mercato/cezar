@@ -59,6 +59,9 @@ vi.mock('./new-view-sidebar', () => ({
 const goal = { id: 'g1', title: 'New view on phones', status: 'active' }
 vi.mock('./workspace-index', () => ({
   useWorkspaceIndex: () => mocks.index,
+  // Task p1/r1 belongs to goal g1 in workspace m1.
+  placeTasks: (runs: { projectId: string; id: string }[]) => new Map(runs.filter((run) => run.projectId === 'p1' && run.id === 'r1')
+    .map((run) => [`${run.projectId}/${run.id}`, { workspace: { id: 'm1' }, goal: { id: 'g1' } }])),
 }))
 vi.mock('./todos-model', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -139,20 +142,27 @@ describe('NewViewTabBar', () => {
     expect(tab(id).getAttribute('aria-current')).toBe('page')
   })
 
-  it('names the third tab Workspaces, then the workspace, then the goal; Tasks becomes To-do N in a goal', () => {
+  it('names the place a tap opens, one level up, never the current page; Tasks becomes To-do N in a goal (item-4beeca)', () => {
     renderShell('/w/workspaces')
     expect(tab('workspaces').textContent).toBe('Workspaces')
     cleanup()
     sessionStorage.clear()
     renderShell('/ws/m1')
-    expect(tab('workspaces').textContent).toBe('cezar')
+    expect(tab('workspaces').textContent).toBe('Workspaces')
+    expect(tab('workspaces').getAttribute('href')).toBe('/w/workspaces')
     expect(tab('tasks').textContent).toBe('Tasks3')
     cleanup()
     sessionStorage.clear()
     renderShell('/ws/m1/goals/g1')
-    expect(tab('workspaces').textContent).toBe('New view on phones')
+    expect(tab('workspaces').textContent).toBe('cezar')
+    expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1')
     expect(tab('tasks').textContent).toBe('To-do4')
     expect(tab('tasks').getAttribute('href')).toBe('/ws/m1/goals/g1/todo')
+    cleanup()
+    sessionStorage.clear()
+    renderShell('/w/tasks/p1/r1')
+    expect(tab('workspaces').textContent).toBe('New view on phones')
+    expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/goals/g1')
   })
 
   it('goes up one level when the Workspaces tab is tapped again', () => {

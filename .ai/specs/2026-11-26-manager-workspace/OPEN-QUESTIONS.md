@@ -751,12 +751,13 @@ The folded icon rail has no entry yet. A Settings › View row is planned with t
 The prototype keeps a fixed order; Manager's most-recent-first list would make rows jump while you work.
 
 ## nv-phone-tab · What is the phone's third tab called?
-- default: Manager, as in the prototype and Classic; it opens the workspace you were in, and the workspace list from inside one
-- options: Manager | Workspaces | Goals
+- decision: Decided by the user (item-4beeca). The tab names the place a tap opens, one level up, never the current page: "Workspaces" on the list or a workspace, the workspace's name in a goal, the goal's name (or the workspace's) on a task.
+- default: as decided
+- options: Name the destination | Name the current place | Always "Workspaces"
 - scenario: pnav-tabs
 - from: cez/78b662fd (shell)
-- status: open
-Now and Tasks are placeholders in the shell PR; they span every workspace.
+- status: decided
+The bar is To-dos · Tasks · <destination> · + (spec 2026-12-04-phone-bottom-nav, Variant B).
 
 ## nv-no-managers · What does the new view do with managers turned off (CEZ_MANAGERS=0)?
 - default: The entry is hidden and /w sends you back to Classic

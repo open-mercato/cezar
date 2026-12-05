@@ -133,6 +133,43 @@ export function phoneTabHref(tab: PhoneTabId, state: PhoneTabState, currentUrl: 
   return stack[0]!
 }
 
+/** The Workspaces tab names where a tap takes you, never where you are (item-4beeca). */
+export interface PhonePlaceTab {
+  href: string
+  label: string
+}
+
+const TASK_PAGE = /^\/w\/tasks\/([^/]+)\/([^/]+)/
+
+/**
+ * The third tab's destination and label. On it, a tap goes one level up (goal chat → its workspace →
+ * Workspaces). On a task page it opens the task's goal, else its workspace (`taskPlace`). From any
+ * other tab it returns to where the Workspaces tab was left.
+ */
+export function phonePlaceTab(
+  state: PhoneTabState,
+  currentUrl: string,
+  names: { workspace: (id: string) => string | undefined; goal: (workspaceId: string, goalId: string) => string | undefined },
+  taskPlace?: (projectId: string, runId: string) => { workspaceId: string; goalId?: string } | undefined,
+): PhonePlaceTab {
+  const path = pathOf(currentUrl)
+  const task = TASK_PAGE.exec(path)
+  const place = task && taskPlace ? taskPlace(decodeURIComponent(task[1]!), decodeURIComponent(task[2]!)) : undefined
+  const href = place
+    ? place.goalId ? goalPath(place.workspaceId, place.goalId) : workspacePath(place.workspaceId)
+    : phoneTabHref('workspaces', state, currentUrl)
+  return { href, label: placeLabel(href, names) }
+}
+
+function placeLabel(url: string, names: Parameters<typeof phonePlaceTab>[2]): string {
+  const path = pathOf(url)
+  const workspaceId = workspaceIdOf(path)
+  const goalId = goalIdOf(path)
+  if (workspaceId && goalId) return names.goal(workspaceId, goalId) ?? 'Goal'
+  if (workspaceId) return names.workspace(workspaceId) ?? 'Workspace'
+  return 'Workspaces'
+}
+
 /** The page under this one in the current tab's stack, or null at a tab's root. */
 export function phoneStackBack(state: PhoneTabState): string | null {
   if (!state.tab) return null
