@@ -12357,7 +12357,9 @@ export class RunManager {
     // Match case-insensitively as agent env filtering does (and Windows requires).
     const accountOnly = inheritedEndpointEnvFilter(base);
     for (const name of Object.keys(base)) {
-      if (name.toUpperCase() === 'CEZ_TRACKER_CAPABILITY' || accountOnly(name)) delete base[name];
+      const upper = name.toUpperCase();
+      // An inherited task id would make the reaper attribute this check to the parent task (#2467).
+      if (upper === 'CEZ_TRACKER_CAPABILITY' || upper === 'CEZ_TASK_ID' || upper === 'CEZAR_TASK_TAG' || accountOnly(name)) delete base[name];
     }
     for (const name of CHECK_CONTEXT_VARS) {
       // `CEZ_PROJECT_ID` is the one context name that is ALSO a documented CLI input
@@ -12368,7 +12370,10 @@ export class RunManager {
       if (name === 'CEZ_PROJECT_ID' && !this.projectId) continue;
       delete base[name];
     }
-    return { ...base, ...resolved.values, ...(await this.checkContextEnv(runId, state, step.id)) };
+    // The survivor tag (no CEZ_TASK_ID, so no CLI task authority) lets the settled-run reaper find
+    // a check's setsid'ed descendants like an agent's (#2467).
+    await primeInstanceTag();
+    return { ...base, ...resolved.values, ...taskProcessTags(process.env, runId), ...(await this.checkContextEnv(runId, state, step.id)) };
   }
 
   /**
