@@ -289,10 +289,43 @@ function issuesOf(error: z.ZodError): AskParseIssue[] {
  * normalization pass (`normalizeAskRequest`). Structural violations remain
  * rejected so the raw fallback stays readable.
  */
-/** Did the last `CEZ:ASK` begin a card (`{`)? A refusal is reported only then; a prose mention is not an ask. */
+/**
+ * Did the turn END on a card attempt? Only then is a refusal reported or the text replaced (#2586).
+ * The last `CEZ:ASK` must open its own line, and nothing but whitespace may follow its JSON object
+ * once it closes (an unclosed object counts: the stream cut it); a non-object payload must be the
+ * last line. `Use CEZ:ASK {…} for questions` in prose is not an ask.
+ */
 export function askMarkerAttempted(turnText: string): boolean {
-  const candidate = lastMarkerCandidate(turnText.trimEnd(), 'CEZ:ASK');
-  return candidate !== null && trimTrailingControlMarkers(candidate).trimStart().startsWith('{');
+  const text = turnText.trimEnd();
+  const re = /CEZ:ASK[ \t]+/g;
+  let last: RegExpExecArray | null = null;
+  for (const match of text.matchAll(re)) last = match;
+  if (!last) return false;
+  const lineStart = text.lastIndexOf('\n', last.index - 1) + 1;
+  if (text.slice(lineStart, last.index).trim() !== '') return false;
+  const payload = trimTrailingControlMarkers(text.slice(last.index + last[0].length)).trimStart();
+  // `CEZ:ASK not-json` as the turn's last line is a broken card, not prose.
+  if (!payload.startsWith('{')) return !payload.includes('\n');
+  const end = objectEnd(payload);
+  return end === undefined || payload.slice(end).trim() === '';
+}
+
+/** Where the leading JSON object closes (string-aware), or `undefined` when it never does. */
+function objectEnd(text: string): number | undefined {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{' || ch === '[') depth += 1;
+    else if ((ch === '}' || ch === ']') && --depth === 0) return index + 1;
+  }
+  return undefined;
 }
 
 export function parseAskMarkerResult(turnText: string): AskMarkerParseResult {
@@ -395,6 +428,8 @@ export function parseAskMarker(turnText: string): AskRequest | null {
 export function stripAskMarker(text: string): string {
   const { result, raw, clipped } = parseMarker(text);
   if (result.kind === 'none' || result.kind === 'invalid-json') return text;
+  // A refused payload the turn did not end on is a prose mention: left as written.
+  if (result.kind === 'invalid-structure' && !askMarkerAttempted(text)) return text;
   const before = stripLastMarker(text, 'CEZ:ASK');
   const after = result.kind === 'valid' ? clipped.join('\n\n') : askFallbackProse(raw);
   return [before, after].filter(Boolean).join('\n\n');

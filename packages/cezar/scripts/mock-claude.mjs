@@ -458,7 +458,10 @@ async function respond(userText, imageCount) {
   // over the old 4/4 caps, which refused the whole payload and showed the user
   // raw JSON. It must now render as exactly one card, and a dispatched child
   // parking on it must still write a run record its index parser can read.
-  const askMarker = userText.includes('mock:ask-many')
+  // `mock:ask-prose` → `CEZ:ASK {…}` mentioned mid-sentence: prose, not a card, so no refusal note.
+  const askMarker = userText.includes('mock:ask-prose')
+    ? '\n\nLast time I wrote CEZ:ASK {"questions":[]} by mistake; nothing to ask now.'
+    : userText.includes('mock:ask-many')
     ? '\n\nCEZ:ASK ' +
       JSON.stringify({
         questions: Array.from({ length: 6 }, (_, index) => ({
