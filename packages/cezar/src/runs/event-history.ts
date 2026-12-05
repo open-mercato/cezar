@@ -1,5 +1,5 @@
 import { createReadStream, type Stats } from 'node:fs';
-import { open, stat } from 'node:fs/promises';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 
@@ -246,17 +246,25 @@ async function reverseEventsUntil(
   endOffsets: Map<number, number>;
   canonical?: CanonicalItem[];
 }> {
+  const empty = { events: [], fileSize: 0, fileHighWater: 0, reachedStart: true, bytesRead: 0, endOffsets: new Map() };
+  let handle: FileHandle;
+  try {
+    handle = await open(filePath, 'r');
+  } catch {
+    return empty;
+  }
+  // Size the opened descriptor, never the pathname (CodeQL js/file-system-race, #2005).
   let fileSize = 0;
   try {
-    fileSize = (await stat(filePath)).size;
+    fileSize = (await handle.stat()).size;
   } catch {
-    return { events: [], fileSize: 0, fileHighWater: 0, reachedStart: true, bytesRead: 0, endOffsets: new Map() };
+    await handle.close();
+    return empty;
   }
   if (fileSize === 0) {
-    return { events: [], fileSize, fileHighWater: 0, reachedStart: true, bytesRead: 0, endOffsets: new Map() };
+    await handle.close();
+    return { ...empty, fileSize };
   }
-
-  const handle = await open(filePath, 'r');
   let position = fileSize;
   let suffix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   const reversed: RunHistoryEvent[] = [];
@@ -323,14 +331,23 @@ async function reverseEventsUntil(
 }
 
 async function readFileTail(filePath: string): Promise<{ fileSize: number; fileHighWater: number; bytesRead: number }> {
-  let fileSize = 0;
+  let handle: FileHandle;
   try {
-    fileSize = (await stat(filePath)).size;
+    handle = await open(filePath, 'r');
   } catch {
     return { fileSize: 0, fileHighWater: 0, bytesRead: 0 };
   }
-  if (fileSize === 0) return { fileSize, fileHighWater: 0, bytesRead: 0 };
-  const handle = await open(filePath, 'r');
+  let fileSize = 0;
+  try {
+    fileSize = (await handle.stat()).size;
+  } catch {
+    await handle.close();
+    return { fileSize: 0, fileHighWater: 0, bytesRead: 0 };
+  }
+  if (fileSize === 0) {
+    await handle.close();
+    return { fileSize, fileHighWater: 0, bytesRead: 0 };
+  }
   let position = fileSize;
   let suffix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let totalBytesRead = 0;
