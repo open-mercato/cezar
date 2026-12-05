@@ -1,5 +1,5 @@
 import { queueWaitLabel } from '@/lib/queue-wait-label'
-import { MessageSquareTextIcon, SearchXIcon } from 'lucide-react'
+import { LoaderCircleIcon, MessageSquareTextIcon, SearchXIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useParams } from 'react-router'
 
@@ -41,7 +41,8 @@ import { useDraft } from './thread-draft'
 import { useDiffComments } from './diff-comments'
 import { ReplySelection, useReplyQuoteActions, type ReplyScope } from './reply-selection'
 import { TaskComposer, TaskDock } from './task-composer'
-import { WorkingIndicator } from './thread-items'
+import { UserBubble, WorkingIndicator } from './thread-items'
+import { usePendingMessages, type PendingMessage } from './pending-messages'
 import { useContinueAction } from './follow-up-engine'
 import { useDeliverPrompt } from './deliver-prompt'
 import { AgentsDock } from './agents-dock'
@@ -314,6 +315,8 @@ export function ThreadView({
     [queued, patchRunAsync, editQueuedAsync, removeQueuedAsync],
   )
 
+  // Sends the server has not written yet, drawn under the transcript until theirs lands (#2668).
+  const pendingMessages = usePendingMessages(run.id, thread.turns)
   const sections = useMemo(() => mainTranscriptSections(run, thread), [run, thread])
   const artifacts = useRunArtifacts(run.id).data?.artifacts
   const rows = useMemo(
@@ -438,7 +441,11 @@ export function ThreadView({
           rowModels={rows}
         />
 
-        {thread.turns.length === 0 ? (
+        {pendingMessages.map((message) => (
+          <PendingUserBubble key={message.id} message={message} />
+        ))}
+
+        {thread.turns.length === 0 && pendingMessages.length === 0 ? (
           run.status === 'queued' ? (
             <QueuedPlaceholder run={run} />
           ) : (
@@ -630,6 +637,19 @@ export function ThreadView({
       </TaskDock>
     </div>
     </ReconnectSurfaceContext.Provider>
+  )
+}
+
+/** A sent message the transcript does not hold yet: the user's bubble, dimmed, with its state. */
+function PendingUserBubble({ message }: { message: PendingMessage }) {
+  return (
+    <div data-slot="pending-user-message" data-accepted={message.accepted} className="opacity-70">
+      <UserBubble text={message.text} imageCount={message.attachmentCount} />
+      <div className="flex items-center justify-end gap-1.5 px-1 text-xs text-soft-foreground">
+        <LoaderCircleIcon role="status" aria-label="Sending" className="size-3 shrink-0 animate-spin" />
+        <span>{message.accepted ? 'Sent — waiting for the session…' : 'Sending…'}</span>
+      </div>
+    </div>
   )
 }
 

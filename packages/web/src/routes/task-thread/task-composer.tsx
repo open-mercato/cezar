@@ -1,7 +1,7 @@
 import { useMemo, type CSSProperties, type ReactNode, type Ref } from 'react'
 
 import { useSkills } from '@/api/queries'
-import type { ApiRun } from '@open-mercato/cezar-api-client'
+import type { ApiRun, AttachmentEntry } from '@open-mercato/cezar-api-client'
 import { Composer } from '@/components/composer/composer'
 import type { ComposerOptionRow } from '@/components/composer/composer-options'
 import { toast } from '@/components/ui/toaster'
@@ -20,6 +20,7 @@ import {
   type DiffComments,
 } from './diff-comments'
 import type { ContinueAction } from './follow-up-engine'
+import { trackPendingSend } from './pending-messages'
 import { useStopRun } from './run-confirm-dialog'
 import { RunEnginePills } from './run-engine'
 import type { Draft } from './thread-draft'
@@ -65,7 +66,10 @@ export function TaskComposer({
 
   // One delivery path for both modes, because the record that picks between them can be stale:
   // a 409 refetches it and, when the truth names the other endpoint, delivers there instead.
-  const deliverPrompt = useDeliverPrompt(run, continueAction.continueWith)
+  const deliver = useDeliverPrompt(run, continueAction.continueWith)
+  // Shown in the thread at once, before the server writes its `user-message` (#2668).
+  const deliverPrompt = (text: string, images: AttachmentEntry[]) =>
+    trackPendingSend(run.id, text, images.length, () => deliver(text, images))
 
   const hasDiffComments = diffComments.all.length > 0
   // Only to tell a registry skill from a backend's own slash command (`commentsRideWith`) —
