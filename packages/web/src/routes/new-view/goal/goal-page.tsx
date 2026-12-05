@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { BrainIcon, GitMergeIcon, ListChecksIcon, ListIcon, MoreHorizontalIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { BrainIcon, GitMergeIcon, ListIcon, MoreHorizontalIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
@@ -843,13 +843,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       ) : null}
     </>
   )
-  const actions = phone ? (
-    <Button ref={checklistButton} variant="ghost" size="sm" className="h-11 px-2.5" data-slot="goal-panel-toggle"
-      aria-haspopup="dialog" aria-expanded={showPanel} onClick={() => showPanel ? setPanel(false) : showChecklist()}>
-      <ListChecksIcon aria-hidden="true" />
-      Checklist
-    </Button>
-  ) : (
+  // The phone's Checklist is a bottom-bar tab while a goal is open (item-0f5839), not a header button.
+  const actions = phone ? undefined : (
     <>
       {paused ? (
         // Prototype `header()`: a paused workspace shows "Paused · Resume" in the title row.

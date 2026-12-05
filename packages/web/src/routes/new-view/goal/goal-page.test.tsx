@@ -206,7 +206,7 @@ describe('GoalPage on a phone', () => {
     const page = <GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
-        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+        <MemoryRouter initialEntries={[{ pathname: '/ws/ws/goals/g1', state: { phoneGoalList: { kind: 'rail' }, phoneChecklistFrom: true } }]}>
           <Routes>
             <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
             <Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} />
@@ -214,7 +214,7 @@ describe('GoalPage on a phone', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Checklist' }))
+    // The bar's Checklist tab opens the sheet through route state (item-0f5839).
     expect(screen.getByRole('dialog', { name: 'TODO checklist' })).toBeTruthy()
     // The sheet lists no tasks of its own (item-70e2dc): its pinned See all tasks opens the full list.
     expect(screen.queryByRole('link', { name: 'Fix the thing' })).toBeNull()
@@ -263,14 +263,14 @@ describe('GoalPage on a phone', () => {
     const page = <GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
-        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+        <MemoryRouter initialEntries={[{ pathname: '/ws/ws/goals/g1', state: { phoneGoalList: { kind: 'rail' }, phoneChecklistFrom: true } }]}>
           <Routes>
             <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Checklist' }))
+    // The bar's Checklist tab opens the sheet through route state (item-0f5839).
     fireEvent.pointerDown(document.querySelector('[data-slot="goal-more-menu"]')!)
     const renameBtn = await screen.findByRole('menuitem', { name: /Rename/ })
     fireEvent.click(renameBtn)
@@ -321,7 +321,7 @@ describe('GoalPage on a phone', () => {
     const page = <GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
-        <MemoryRouter initialEntries={[phone ? '/ws/ws/goals/g1' : '/ws/ws/goals/g1/tasks/alpha/r1']}>
+        <MemoryRouter initialEntries={phone ? ['/ws/ws/goals/g1', { pathname: '/ws/ws/goals/g1', state: { phoneGoalList: { kind: 'rail' }, phoneChecklistFrom: true } }] : ['/ws/ws/goals/g1/tasks/alpha/r1']} initialIndex={phone ? 1 : 0}>
           <Routes>
             <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
             <Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} />
@@ -329,8 +329,8 @@ describe('GoalPage on a phone', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    if (phone) fireEvent.click(screen.getByRole('button', { name: 'Checklist' }))
-    else expect(screen.getByText('The task view')).toBeTruthy()
+    // phone: the sheet is already open from the Checklist tab's route state (item-0f5839).
+    if (!phone) expect(screen.getByText('The task view')).toBeTruthy()
     expect(document.querySelector('[data-slot="goal-panel"]')).toBeTruthy()
     expect(screen.getAllByRole('region', { name: /TODO Checklist/ })).toHaveLength(1)
     expect(screen.queryByRole('region', { name: 'Done checklist items' })).toBeNull()
@@ -346,7 +346,7 @@ describe('GoalPage on a phone', () => {
     expect(within(doneRow).queryByRole('checkbox')).toBeNull()
     expect(screen.queryByText('The task view')).toBeNull()
     expect(Boolean(document.querySelector('[data-slot="goal-panel"]'))).toBe(!phone)
-    if (phone) expect(screen.getByRole('button', { name: 'Checklist' }).getAttribute('aria-expanded')).toBe('false')
+    if (phone) expect(document.querySelector('[data-slot="goal-panel-toggle"]')).toBeNull()
     else expect(screen.getByRole('button', { name: /^Tasks/ }).getAttribute('aria-pressed')).toBe('true')
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to the chat' }))
@@ -449,14 +449,14 @@ describe('GoalPage on a phone', () => {
     const page = <GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
-        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+        <MemoryRouter initialEntries={phone ? ['/ws/ws/goals/g1', { pathname: '/ws/ws/goals/g1', state: { phoneGoalList: { kind: 'rail' }, phoneChecklistFrom: true } }] : ['/ws/ws/goals/g1']} initialIndex={phone ? 1 : 0}>
           <Routes><Route path="/ws/:workspaceId/goals/:goalId" element={page} /></Routes>
         </MemoryRouter>
       </QueryClientProvider>,
     )
     const transcript = document.querySelector<HTMLElement>('[data-slot="goal-transcript"]')!
     transcript.scrollTop = 137
-    if (phone) fireEvent.click(screen.getByRole('button', { name: 'Checklist' }))
+    // phone: the sheet is already open from the Checklist tab's route state (item-0f5839).
     fireEvent.click(screen.getByRole('button', { name: 'Done (1)' }))
     expect(screen.getByRole('heading', { name: 'Done checklist items' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Done (1)' }))

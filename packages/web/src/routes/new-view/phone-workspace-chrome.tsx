@@ -10,7 +10,8 @@ import { taskState } from '@/lib/task-state'
 import { cn } from '@/lib/utils'
 
 import { useQuestionCursor } from './goal/question-nav'
-import { NEW_VIEW_MORE } from './paths'
+import type { PhoneGoalList } from './goal/goal-panel'
+import { goalPath, NEW_VIEW_MORE } from './paths'
 import { usePhoneTabs, type PhoneTabTapState } from './phone-back'
 import { emptyPhoneTabs, phoneGoalContext, type PhoneMoreState, phonePlaceTab, phoneTabHref, phoneWorkspaceContext, type PhoneTabId } from './phone-navigation'
 import { usePhoneQuestions, type PhoneQuestion } from './phone-questions'
@@ -94,8 +95,9 @@ export function PhoneSetupMenu() {
 /** The current tab's icon pill: prototype B's neutral #2a2d3d / #c9d2ff, a neutral grey in the light theme. */
 export const TAB_PILL = 'bg-[#2a2d3d] text-[#c9d2ff] [.light_&]:bg-[#e6e7ee] [.light_&]:text-foreground'
 
+// Equal fixed slots (flex: 1 1 0): a longer label truncates inside its slot, so no tab moves (item-0f5839).
 const TAB =
-  'relative flex h-[58px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl text-micro font-medium text-muted-foreground outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
+  'relative flex h-[58px] min-w-0 flex-[1_1_0] flex-col items-center justify-center gap-0.5 rounded-xl text-micro font-medium text-muted-foreground outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
 /**
  * The phone bottom bar (spec 2026-12-04-phone-bottom-nav, Variant B): To-dos · Tasks · Workspaces,
@@ -125,16 +127,18 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
     const found = placeTasks([{ projectId, id: runId }], index).get(`${projectId}/${runId}`)
     return found?.workspace ? { workspaceId: found.workspace.id, ...(found.goal ? { goalId: found.goal.id } : {}) } : undefined
   })
-  const item = (id: PhoneTabId, label: string, Icon: typeof ClockIcon, count: number, opts: { strong?: boolean; context?: boolean; wide?: boolean; unit: string; to?: string }) => {
-    const current = tabs.tab === id
+  // The goal's checklist sheet is open: the Checklist slot is where you are, not the page under it.
+  const checklistOpen = (location.state as { phoneGoalList?: PhoneGoalList | null } | null)?.phoneGoalList?.kind === 'rail'
+  const item = (id: PhoneTabId, label: string, Icon: typeof ClockIcon, count: number, opts: { strong?: boolean; context?: boolean; unit: string; to?: string; state?: object; current?: boolean }) => {
+    const current = opts.current ?? (tabs.tab === id && !(checklistOpen && goalAt))
     return (
       <Link
         to={opts.to ?? phoneTabHref(id, tabs, url)}
-        state={{ phoneTab: true } satisfies PhoneTabTapState}
+        state={opts.state ?? ({ phoneTab: true } satisfies PhoneTabTapState)}
         aria-current={current ? 'page' : undefined}
         aria-label={count ? `${label}, ${count} ${opts.unit}` : label}
         data-slot={`new-view-tab-${id}`}
-        className={cn(TAB, opts.wide && 'flex-[1.7]', current && 'font-[650] text-foreground')}
+        className={cn(TAB, current && 'font-[650] text-foreground')}
       >
         <Icon aria-hidden="true" className={cn('h-7 w-[52px] rounded-full px-3.5 py-[3px]', current && TAB_PILL)} />
         <span className="flex max-w-full items-center px-1">
@@ -148,10 +152,16 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
     <nav aria-label="App" data-slot="new-view-tab-bar" className="relative z-50 flex border-t border-border bg-background/95 px-1 backdrop-blur select-none [-webkit-touch-callout:none]">
       {item('todos', 'To-dos', SquareCheckIcon, todos, { strong: needsYou, unit: 'open' })}
       {goalAt
-        ? item('tasks', 'To-do', ListChecksIcon, goalOpen, { context: true, unit: 'open in this goal' })
+        // In a goal the Tasks slot is that goal's Checklist (it replaced the header's Checklist button, item-0f5839).
+        // It opens the goal's checklist sheet (with its ⋯ menu and See all tasks), as the header button did.
+        ? item('tasks', 'Checklist', ListChecksIcon, goalOpen, {
+            context: true, unit: 'open in this goal', current: checklistOpen,
+            to: goalPath(goalAt.workspaceId, goalAt.goalId),
+            state: { phoneGoalList: { kind: 'rail' } satisfies PhoneGoalList, phoneChecklistFrom: true },
+          })
         : item('tasks', 'Tasks', ClockIcon, running, { unit: 'running' })}
       {/* Names where a tap goes, one level up from here (item-4beeca); one icon on every screen. */}
-      {item('workspaces', place.label, LayoutGridIcon, 0, { context: place.label !== 'Workspaces', wide: place.label !== 'Workspaces', unit: '', to: place.href })}
+      {item('workspaces', place.label, LayoutGridIcon, 0, { context: place.label !== 'Workspaces', unit: '', to: place.href })}
       <div className="my-2 flex w-[72px] flex-none items-center justify-center border-l border-border">
         <button
           type="button"

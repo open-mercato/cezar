@@ -142,7 +142,7 @@ describe('NewViewTabBar', () => {
     expect(tab(id).getAttribute('aria-current')).toBe('page')
   })
 
-  it('names the place a tap opens, one level up, never the current page; Tasks becomes To-do N in a goal (item-4beeca)', () => {
+  it('names the place a tap opens, one level up, never the current page; Tasks becomes Checklist N in a goal (item-4beeca)', () => {
     renderShell('/w/workspaces')
     expect(tab('workspaces').textContent).toBe('Workspaces')
     cleanup()
@@ -156,13 +156,36 @@ describe('NewViewTabBar', () => {
     renderShell('/ws/m1/goals/g1')
     expect(tab('workspaces').textContent).toBe('cezar')
     expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1')
-    expect(tab('tasks').textContent).toBe('To-do4')
-    expect(tab('tasks').getAttribute('href')).toBe('/ws/m1/goals/g1/todo')
+    expect(tab('tasks').textContent).toBe('Checklist4')
+    expect(tab('tasks').getAttribute('href')).toBe('/ws/m1/goals/g1')
     cleanup()
     sessionStorage.clear()
     renderShell('/w/tasks/p1/r1')
     expect(tab('workspaces').textContent).toBe('New view on phones')
     expect(tab('workspaces').getAttribute('href')).toBe('/ws/m1/goals/g1')
+  })
+
+  it('in a goal the Checklist tab opens its checklist sheet; no two tabs share a name (item-0f5839)', () => {
+    renderShell('/ws/m1/goals/g1')
+    const names = ['todos', 'tasks', 'workspaces'].map((id) => tab(id).querySelector('.truncate')!.textContent)
+    expect(names).toEqual(['To-dos', 'Checklist', 'cezar'])
+    expect(new Set(names).size).toBe(3)
+    tap(tab('tasks'))
+    expect(at()).toBe('/ws/m1/goals/g1')
+    expect(tab('tasks').getAttribute('aria-current')).toBe('page')
+    expect(tab('workspaces').getAttribute('aria-current')).toBeNull()
+  })
+
+  it('gives every tab the same fixed slot, whatever its label (item-0f5839)', () => {
+    for (const path of ['/w/todos', '/ws/m1', '/ws/m1/goals/g1']) {
+      renderShell(path)
+      for (const id of ['todos', 'tasks', 'workspaces']) {
+        expect(tab(id).className, `${path} ${id}`).toContain('flex-[1_1_0]')
+        expect(tab(id).className, `${path} ${id}`).not.toMatch(/flex-\[1\.7\]/)
+      }
+      cleanup()
+      sessionStorage.clear()
+    }
   })
 
   it('goes up one level when the Workspaces tab is tapped again', () => {

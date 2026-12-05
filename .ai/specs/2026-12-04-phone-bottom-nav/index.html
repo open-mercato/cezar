@@ -38,7 +38,7 @@ th{color:#8b8b93;font-weight:600}
 <td><div class="bar"><span class="on">To-dos 8</span><span>Tasks 3</span><span>Workspaces</span><span class="say">+</span></div>Say something is in the bar on every screen (variant B).</td></tr>
 <tr><td>Inside a goal</td>
 <td><div class="bar"><span>Now</span><span>Tasks</span><span class="on">Manager</span><span>More</span></div>The checklist opens from a button at the top of the goal. The bar does not say where you are.</td>
-<td><div class="bar"><span>To-dos 8</span><span>To-do 4</span><span class="on">New view on phones</span><span class="say">+</span></div>The bar names the goal, and Tasks turns into that goal's to-do list.</td></tr>
+<td><div class="bar"><span>To-dos 8</span><span>Checklist 4</span><span class="on">cezar</span><span class="say">+</span></div>Inside a goal, Tasks becomes that goal's Checklist (open count; it opens the goal's checklist sheet, which replaced the header's Checklist button). The third tab names where it goes: the goal's workspace.</td></tr>
 <tr><td>First tab</td><td>Now: a needs-you feed with a red count.</td><td>To-dos: open checklist items grouped by workspace and goal, with Open / Done to see what got done. Needs-you items are bold; there are no dots or badges.</td></tr>
 <tr><td>Tasks</td><td>The project's task table.</td><td>Running / Queued switch (the count is on each side), with "All tasks" one step away.</td></tr>
 <tr><td>Third tab</td><td>Manager: goes to the last workspace.</td><td>Names the place a tap opens, one level up from here, never the current page: on the list or a workspace "Workspaces"; in a goal its workspace's name; on a task its goal (or its workspace). Tapping it goes there (goal → workspace → list). Decided by the user after testing on a phone (item-4beeca); it replaced naming the current place.</td></tr>
@@ -61,7 +61,9 @@ th{color:#8b8b93;font-weight:600}
 <ul>
 <li>Each tab keeps its own stack. Tapping the current tab goes up one level.</li>
 <li>The goal context is the goal the Workspaces stack is inside. It stays while you visit To-dos, so the goal is one tap away, and it ends when you go up to the workspace.</li>
-<li>Inside a goal, Tasks becomes "To-do" with the open count: open items, Done folded, and a card with the goal's running/queued tasks plus "Running and queued everywhere".</li>
+<li>Inside a goal, Tasks becomes "Checklist" with the open count. It opens the goal's checklist sheet (open items, Done folded, the goal's ⋯ menu and See all tasks). No two tabs share a name (item-0f5839).</li>
+<li>Tabs are equal, fixed slots: a long label ends in "…" inside its slot, so no tab or icon moves between screens; ＋ stays at the end (item-0f5839).</li>
+<li>Phone headers are the title, its kind or status line, and ⋯ only: no Back, no "back to" name. The bar's place tab is the way up; the More page keeps Back (item-a85792).</li>
 <li>A to-do opens a detail page with its tasks, Mark done / Reopen and Open goal. Open goal enters that goal's context.</li>
 <li>Say something targets the current goal, else the current workspace. It lands in that chat.</li>
 <li>Empty states: Nothing open (with a link to Done), Nothing running (offers Queued when something waits), Nothing queued, and a goal with no to-dos.</li>
@@ -87,7 +89,7 @@ th{color:#8b8b93;font-weight:600}
 
 <h2>Open questions</h2>
 <ul>
-<li>Label inside a goal: "To-do 4" (chosen) or the goal checklist's own name? The goal name is already on the third tab.</li>
+<li>Label inside a goal: decided (item-0f5839). "Checklist N", so it can't be mistaken for To-dos.</li>
 <li>Third tab label: decided (item-4beeca). It names the destination of a tap, one level up, never the current place.</li>
 <li>Should the goal context survive a visit to To-dos (chosen), or reset so the bar always describes the current screen?</li>
 <li>To-dos "Done": all time or the last 7 days? The prototype shows each item's day.</li>
