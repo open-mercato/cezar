@@ -204,15 +204,15 @@ describe('NewViewTabBar', () => {
     }
   })
 
-  it('names the page Back returns to from the tab’s stack', () => {
-    renderShell('/ws/m1/goals/g1', createElement(NewViewPage, { title: 'New view on phones' }))
-    const back = document.querySelector('[data-slot="new-view-back"]')!
-    expect(back.textContent).toBe('cezar')
-    expect(back.getAttribute('aria-label')).toBe('Back to cezar')
-    cleanup()
-    sessionStorage.clear()
-    renderShell('/w/todos', createElement(NewViewPage, { title: 'To-dos' }))
-    expect(document.querySelector('[data-slot="new-view-back"]')).toBeNull()
+  it('keeps the phone header to the title and ⋯: no Back on a goal, a workspace, a task or a tab root (item-a85792)', () => {
+    for (const path of ['/ws/m1/goals/g1', '/ws/m1', '/w/tasks/p1/r1', '/w/todos']) {
+      renderShell(path, createElement(NewViewPage, { title: 'Page', back: { to: '/w/workspaces', label: 'Back to Workspaces' } }))
+      const header = document.querySelector('[data-slot="new-view-header"]')!
+      expect(header.querySelector('[data-slot="new-view-back"]'), path).toBeNull()
+      expect(within(header as HTMLElement).getByRole('link', { name: 'More' }), path).toBeTruthy()
+      cleanup()
+      sessionStorage.clear()
+    }
   })
 
   it.each([

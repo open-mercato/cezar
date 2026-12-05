@@ -245,8 +245,9 @@ export function NewViewPage({
   const { pathname } = useLocation()
   const phoneBack = usePhoneBack(back?.to)
   const stacked = phoneBack.fromStack === true
-  // A tab's root has no Back; any page deeper in a tab's stack names the page it returns to (prototype `.back`).
-  const showBack = phone && (back || stacked || pathname === NEW_VIEW_MORE)
+  // The phone header is the title and ⋯ only: the bar's place tab is the way up (item-a85792). More,
+  // reached from ⋯ and outside every tab, keeps its Back.
+  const showBack = phone && pathname === NEW_VIEW_MORE
   const backClass = cn('-ml-1 inline-flex h-11 min-w-0 shrink-0 items-center gap-0.5 rounded-md pr-1.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', stacked ? 'max-w-[150px] text-base text-muted-foreground' : 'text-ui font-semibold')
   return (
     <div data-slot={slot ?? 'new-view-page'} data-fill-page={fill || undefined} className={cn('flex min-w-0 flex-col', fill ? 'h-full' : 'min-h-full')}>

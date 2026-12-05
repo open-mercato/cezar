@@ -56,7 +56,8 @@ export function GoalTaskView({
   return (
     <div data-slot="goal-task-view" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
       <div className="flex min-w-0 items-center gap-2 border-b border-border px-4 py-1.5 md:px-6">
-        {goBack ? (
+        {/* No Back on a phone: the bar's place tab names and opens the goal (item-a85792). */}
+        {phone && !onBack ? null : goBack ? (
           <Button type="button" variant="ghost" size="sm" className="-ml-2 h-8 gap-1 px-2 text-meta text-muted-foreground" data-slot="goal-task-back" onClick={goBack}>
             {backContents}
           </Button>
