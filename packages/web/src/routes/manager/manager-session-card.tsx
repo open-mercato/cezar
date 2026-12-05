@@ -20,7 +20,8 @@ export function TaskChipLabel({ projectId, runId }: { projectId: string; runId: 
     return (
       <span className="max-w-56 truncate">
         <span className="sr-only">Loading task</span>
-        <Skeleton className="inline-block h-3 w-24 align-middle" />
+        {/* A <span>, not the <div> Skeleton: the chip sits inside a markdown <p>. */}
+        <span data-slot="skeleton" aria-hidden="true" className="inline-block h-3 w-24 rounded-md bg-foreground/8 align-middle motion-safe:animate-pulse" />
       </span>
     )
   }
