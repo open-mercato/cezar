@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { loadPty, resetPtyCache, setPtyBindingForTest, type PtyBinding } from './pty-module.ts';
+import { loadPty, resetPtyCache, setPtyBindingForTest, type PtyBinding, type PtyProcess } from './pty-module.ts';
 
 afterEach(() => {
   resetPtyCache();
@@ -11,6 +11,30 @@ afterEach(() => {
  *  the cockpit can render — AGENTS.md § Zero config: "degrade to a smaller working cockpit, never
  *  fail the boot". */
 describe('loadPty', () => {
+  it('filters launch options through an aliased module or destructured spawn', async () => {
+    const child = { pid: 123 } as PtyProcess;
+    const nativeModule = { spawn: vi.fn(() => child) };
+    const binding = await loadPty(async () => ({ default: nativeModule }));
+    if (!binding.available) throw new Error(binding.reason);
+    const alias = binding.module;
+    const { spawn } = alias;
+    const options = {
+      cwd: '/fixture', name: 'xterm-256color', cols: 80, rows: 24,
+      env: {
+        TERM: 'xterm-256color', CEZAR_MANAGED_ANTHROPIC_KEY: '1',
+        ANTHROPIC_AUTH_TOKEN: 'synthetic-claude', CEZAR_ENDPOINT_API_KEY: 'synthetic-codex',
+      },
+    };
+    expect(alias.spawn('fixture-shell', ['--fixture'], options)).toBe(child);
+    expect(spawn('fixture-shell', ['--fixture'], options)).toBe(child);
+    const filtered = { ...options, env: { TERM: 'xterm-256color' } };
+    expect(nativeModule.spawn.mock.calls).toEqual([
+      ['fixture-shell', ['--fixture'], filtered],
+      ['fixture-shell', ['--fixture'], filtered],
+    ]);
+    expect(nativeModule.spawn.mock.contexts).toEqual([nativeModule, nativeModule]);
+  });
+
   it('reports the real binding when the package is there', async () => {
     const spawn = () => {
       throw new Error('not called');

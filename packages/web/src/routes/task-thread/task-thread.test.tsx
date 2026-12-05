@@ -178,7 +178,7 @@ describe('ThreadView', () => {
       ]
       renderView(<ThreadView run={run('running')} thread={reduceThread(events, { activeTurn: true })} />)
       expect(document.querySelector('[data-slot="working-elapsed"]')?.textContent).toBe('1m 00s')
-      expect(document.querySelector('[data-slot="working-last-activity"]')?.textContent).toContain('(20s ago)')
+      expect(document.querySelector('[data-slot="working-last-activity"]')?.textContent).toContain('last activity 20s ago')
 
       cleanup()
       renderView(<ThreadView run={run('done')} thread={reduceThread(events)} />)
@@ -270,8 +270,11 @@ describe('ThreadView', () => {
     expect(bubble?.textContent).not.toContain('**')
   })
 
-  it('dims lifecycle lines and shows the tool card + folded reasoning', () => {
+  it('folds lifecycle lines into one setup row and shows the tool card + folded reasoning', () => {
     renderView(<ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />)
+    expect(document.querySelector('[data-slot="note-group-summary"]')?.textContent)
+      .toBe('Set up: worktree cez/r1 from main · runner Claude')
+    fireEvent.click(screen.getByRole('button', { name: /^Set up: / }))
     const notes = [...document.querySelectorAll('[data-slot="note-line"]')]
     expect(notes.map((n) => n.getAttribute('data-tone'))).toEqual(['dim', 'dim'])
     expect(notes[1]!.textContent).toContain('worktree ready')
@@ -1221,6 +1224,42 @@ describe('ThreadView', () => {
       expect(commentWrites()).toEqual([])
     })
 
+    it('adds a passage of the reply as ONE quote chip, however often Add to chat is pressed', async () => {
+      const { commentWrites, posted, composer, sendButton } = withDiffCommentDraft(ok)
+      await screen.findByText('page.tsx +11')
+      const box = Range.prototype.getBoundingClientRect
+      Range.prototype.getBoundingClientRect = () =>
+        ({ top: 300, bottom: 320, left: 100, width: 200, height: 20, right: 300, x: 100, y: 300, toJSON: () => ({}) }) as DOMRect
+      try {
+        const paragraph = screen.getByText('cockpit').closest('p')!
+        const addTwice = async () => {
+          for (let i = 0; i < 2; i++) {
+            const range = document.createRange()
+            range.selectNodeContents(paragraph)
+            window.getSelection()!.removeAllRanges()
+            window.getSelection()!.addRange(range)
+            await act(async () => {
+              fireEvent.pointerUp(paragraph)
+              await new Promise((resolve) => setTimeout(resolve, 0))
+            })
+            fireEvent.click(await screen.findByRole('button', { name: /Add to chat/ }))
+          }
+        }
+        await addTwice()
+        await waitFor(() => expect(document.querySelectorAll('[data-slot="diff-comment-chip"][data-kind="quote"]')).toHaveLength(1))
+        await waitFor(() => expect(commentWrites().at(-1)).toContain('"kind":"quote"'))
+        expect(JSON.parse(commentWrites().at(-1)!).filter((c: { kind?: string }) => c.kind === 'quote')).toHaveLength(1)
+
+        // Held back from a backend command with the line comments — and named for what they are.
+        fireEvent.change(composer(), { target: { value: '/compact' } })
+        fireEvent.click(sendButton())
+        await waitFor(() => expect(posted()).toMatchObject({ text: '/compact' }))
+        expect(await screen.findByText(/^Comments kept — \/compact is a command/)).not.toBeNull()
+      } finally {
+        Range.prototype.getBoundingClientRect = box
+      }
+    })
+
     it('lets the diff comments ride a registry skill, which the server expands', async () => {
       const { commentWrites, posted, composer, sendButton } = withDiffCommentDraft(ok, [{ name: 'fix-review' }])
       await screen.findByText('page.tsx +11')
@@ -1674,6 +1713,14 @@ describe('ThreadView', () => {
     expect(placeholder?.textContent).toContain('Waiting for a free agent slot')
     expect(placeholder?.textContent).toContain('quick-task · starts automatically')
     expect(document.querySelector('[data-slot="thread-empty"]')).toBeNull()
+  })
+
+  it('a queued run waiting for a worktree slot says so and keeps Start now (spec 2026-12-04-machine-resource-caps)', () => {
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'worktree-slot', limit: 6 } })} thread={reduceThread([])} />)
+    const placeholder = document.querySelector('[data-slot="queued-state"]')
+    expect(placeholder?.textContent).toContain('Waiting for a worktree slot: 6 active on this computer')
+    expect(placeholder?.textContent).toContain('starts automatically when a task session ends or idles out')
+    expect(document.querySelector('[data-slot="start-now"]')).not.toBeNull()
   })
 
   it('the queued placeholder\'s Start now posts start-now; a usage-limit hold hides it', async () => {

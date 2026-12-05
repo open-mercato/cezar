@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './process-launch.ts';
 import { promisify } from 'node:util';
 import { resolveCursorAgentBin } from './cursor-agent-runner.ts';
 import type { ModelOption } from './runner-model-catalog.ts';

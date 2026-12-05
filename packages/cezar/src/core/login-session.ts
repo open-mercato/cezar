@@ -154,7 +154,12 @@ export class LoginSessionManager {
     const key = `${provider}\u0000${profile.id}`;
 
     const running = this.byAccount.get(key);
-    if (running && !ENDED.has(running.session.phase)) return { ok: true, session: this.view(running) };
+    if (running && !ENDED.has(running.session.phase)) {
+      // Asking for another method (desktop "Sign in with a code instead") replaces a sign-in still in progress.
+      const switching = input.method !== undefined && input.method !== running.session.method && running.session.phase !== 'verifying';
+      if (!switching) return { ok: true, session: this.view(running) };
+      this.finish(running, 'cancelled');
+    }
 
     const remote = !ctx.local;
     const entry: Entry = {

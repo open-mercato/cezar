@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './core/process-launch.ts';
 import { constants } from 'node:fs';
 import { access, mkdir, open, readFile, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';

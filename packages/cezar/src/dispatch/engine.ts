@@ -14,6 +14,7 @@ import {
   type DispatchReport,
   type RunDispatch,
 } from '@open-mercato/cezar-contract';
+import { REDACTED, type CredentialPublication } from '../core/secret-redaction.ts';
 import type { RunRecord } from '../runs/store.ts';
 
 /**
@@ -96,6 +97,29 @@ export function usd(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
+/** Replacing these values could change permissions, model selection or tag identity. */
+export function dispatchCredentialRefusal(
+  input: Pick<DispatchInput, 'allowed_tools' | 'model' | 'account' | 'tags'>,
+  publication: CredentialPublication | undefined,
+): string | undefined {
+  if (!publication) return undefined;
+  const contains = (value: string | undefined) => value !== undefined && publication.containsCredential(value);
+  if (input.allowed_tools?.some(contains)) return 'dispatch received a credential in --tools';
+  if (contains(input.model)) return 'dispatch received a credential in --model';
+  if (contains(input.account)) return 'dispatch received a credential in --account';
+  if (input.tags?.some((tag) => ('name' in tag && contains(tag.name)) || ('id' in tag && contains(tag.id)))) {
+    return 'dispatch received a credential in --tag';
+  }
+}
+
+/** Cap the published title without clipping a redaction marker. */
+export function childTaskTitle(order: DispatchInput): string {
+  const title = order.title ?? order.objective.split('\n')[0] ?? 'dispatched task';
+  const limit = 120;
+  const marker = title.lastIndexOf(REDACTED, limit - 1);
+  return marker >= 0 && marker + REDACTED.length > limit ? title.slice(0, marker).trimEnd() : title.slice(0, limit);
+}
+
 /**
  * The task order one child receives: the objective it was given, then everything the parent
  * decided ABOUT it as a labelled block.
@@ -166,7 +190,7 @@ function statusToReportStatus(status: string): DispatchReport['status'] {
  */
 export function childSettleReport(
   child: RunRecord,
-  context: { resumeNotes?: string } = {},
+  context: { resumeNotes?: string; publish?: (report: DispatchReport) => DispatchReport } = {},
 ): { text: string; report: DispatchReport } {
   const own = child.dispatch?.report;
   // A run that settled while still parked on its own question never got its answer: that is a
@@ -174,7 +198,7 @@ export function childSettleReport(
   // `done`, and reporting that upward as success would turn "I stopped and asked before doing
   // something irreversible" into a clean `done` nobody ever answered — the Guard's whole premise.
   const unanswered = own ? undefined : child.dispatch?.pendingAsk;
-  const report: DispatchReport =
+  const draft: DispatchReport =
     own ??
     (unanswered
       ? ({
@@ -198,6 +222,7 @@ export function childSettleReport(
           errors: child.error ? [child.error] : [],
           suggestions: [],
         } satisfies DispatchReport));
+  const report = context.publish?.(draft) ?? draft;
 
   const where = child.branch
     ? `${child.id}, branch ${child.branch}${child.baseBranch ? ` off ${child.baseBranch}` : ''}`

@@ -61,9 +61,14 @@ import { taskAgentSelection } from '../runs/agent-selection.ts';
 import { loadConfig } from '../config.ts';
 import { loadWorkspaceConfig } from '../workspace/config.ts';
 import { agentModelsLocked } from '../core/agent-model-policy.ts';
-import { parseAskCloseMarkers, parseAskMarker, stripAskCloseMarkers, stripAskMarker, type AskCloseMarker } from '../core/ask.ts';
+import { askMarkerAttempted, describeAskIssues, parseAskCloseMarkers, parseAskMarkerResult, stripAskCloseMarkers, stripAskMarker, type AskCloseMarker } from '../core/ask.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { isIdleParked } from '../runs/store.ts';
+import type { ManagerAccountLimit } from './account-limit.ts';
+import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
+import { ENDPOINT_KEY } from '../core/api-key-endpoint.ts';
+import { managedApiKeyFromEnv, type ApiKeySessionOptions } from '../core/api-key-session.ts';
+import type { CredentialPublication } from '../core/secret-redaction.ts';
 import { chooseTaskAgent, type AccountOption, type RoleRouting, type TaskAgentChoice } from './task-agent-choice.ts';
 import { fiveHourUsedPercent } from '../workspace/usage-windows.ts';
 import {
@@ -131,6 +136,8 @@ import {
   type ObservedConnectors,
 } from './connectors.ts';
 import { taskModelIssue, type TaskModelCatalog } from './task-model.ts';
+import { closestAntigravityEffort, isAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
+import { readAgentModelSettings } from '../agent-config/models.ts';
 import { TurnStatsCollector } from './turn-stats.ts';
 import { chatPrompt, followupPrompt, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, sessionPreamble, watchPrompt } from './prompts.ts';
 import { claudeAutoMemory, memoryBytes, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
@@ -185,7 +192,7 @@ export interface ManagerEngineDeps {
   accountError: (runner: RunnerId, agentProfile: string) => Promise<string | null>;
   /** An account's resolved id, label and usage-limit reset (epoch ms) from the workspace holds.
    *  Absent: every account has capacity. */
-  accountLimit?: (runner: RunnerId, agentProfile: string | undefined, repoRoot?: string) => Promise<{ account: string; label: string; until?: number }>;
+  accountLimit?: (runner: RunnerId, agentProfile: string | undefined, repoRoot?: string) => Promise<ManagerAccountLimit>;
   /** Running tasks per `runner:account` across the workspace (spec 2026-11-25-manager-task-routing). Absent: none. */
   accountLoad?: () => ReadonlyMap<string, number>;
   /** The cockpit's own routes, in process: POST /runs, merge, enable have exactly one implementation. */
@@ -239,6 +246,7 @@ interface RowInfo {
   accountKey: string;
   /** A workspace hold on this account (a task hit its limit), epoch ms. */
   workspaceUntil?: number;
+  endpointState?: ManagerAccountLimit['endpointState'];
 }
 
 interface ChainPlan {
@@ -364,6 +372,7 @@ type QueueItem =
 interface ActiveTurn {
   sourceTasks?: ReturnType<typeof taskSources>;
   kind: ManagerTurnKind;
+  publication: CredentialPublication;
   /** Screenshots the user sent with this message, for the model to see. */
   images?: ContentBlock[];
   /** The user messages this chat turn answers, oldest first: `fromMessage: 'last'` is the newest. */
@@ -534,11 +543,11 @@ export function ensureManagerShim(): string {
   return dir;
 }
 
-function commandSummary(input: unknown): string {
+function commandSummary(input: unknown, publication: CredentialPublication): string {
   if (typeof input === 'object' && input !== null) {
     for (const key of ['command', 'pattern', 'file_path', 'path', 'query']) {
       const value = (input as Record<string, unknown>)[key];
-      if (typeof value === 'string' && value) return value.slice(0, 300);
+      if (typeof value === 'string' && value) return publication.redactText(value).slice(0, 300);
     }
   }
   return '';
@@ -579,14 +588,20 @@ interface Judged {
   ask?: ManagerAsk;
   /** `CEZ:ASK-CLOSE` lines, stripped from `text` (Questions inbox spec). */
   closes: AskCloseMarker[];
+  /** Why a `CEZ:ASK` line became no card: the agent hears it on its next turn. */
+  askRefused?: string;
 }
 
 function judged(raw: string): Judged {
   const closes = parseAskCloseMarkers(raw);
   // Before the ask parse: a close line after `CEZ:ASK` would end up in its JSON.
   const plain = closes.length > 0 ? stripAskCloseMarkers(raw) : raw;
-  const ask = parseAskMarker(plain) ?? undefined;
-  const body = ask ? stripAskMarker(plain) : plain;
+  const parsed = parseAskMarkerResult(plain);
+  const ask = parsed.kind === 'valid' ? parsed.request : undefined;
+  // Unparseable is only a refused card when the agent began one: "CEZ:ASK" in prose is not an ask.
+  const askRefused = askMarkerAttempted(plain) ? describeAskIssues(parsed) : undefined;
+  // A refused card reads as prose, never as its JSON.
+  const body = stripAskMarker(plain);
   const match = IMPORTANT_LINE.exec(body);
   const headline = (match?.[1] ?? '').trim().slice(0, HEADLINE_LIMIT);
   return {
@@ -595,8 +610,13 @@ function judged(raw: string): Judged {
     ...(headline ? { headline } : {}),
     ...(ask ? { ask } : {}),
     closes,
+    ...(askRefused ? { askRefused } : {}),
   };
 }
+
+/** What the agent hears next turn about a card that rendered as text instead. */
+const askRefusedNote = (issues: string): string =>
+  `Your last CEZ:ASK line was refused, so the user saw it as text with no card: ${issues}. Ask again with a corrected CEZ:ASK line (same id) if you still need the answer.`.slice(0, 2_000);
 
 const judgedFields = ({ important, headline, ask }: Judged) => ({
   ...(important ? { important } : {}),
@@ -956,7 +976,10 @@ export class ManagerEngine {
   }
 
   private publish(id: string, message: ManagerMessage, persist: boolean): ManagerMessage {
-    const written = persist ? this.deps.store.persistMessage(id, message) : this.deps.store.setLiveMessage(id, message);
+    const publication = this.runtimes.get(id)?.active?.publication;
+    const written = persist
+      ? this.deps.store.persistMessage(id, message, publication)
+      : this.deps.store.setLiveMessage(id, message, publication);
     this.deps.emit('manager-message', { managerId: id, message: written });
     return written;
   }
@@ -1484,6 +1507,7 @@ export class ManagerEngine {
     const turn: ActiveTurn = {
       // A follow-up acts like a chat turn, in the chat's session: it may start and steer tasks.
       kind: item.kind === 'resume' || item.kind === 'followup' ? 'chat' : item.kind,
+      publication: this.deps.store.createPublication(),
       started: false,
       stopped: false,
       ...(item.kind === 'chat' && item.images.length > 0 ? { images: item.images } : {}),
@@ -1640,9 +1664,9 @@ export class ManagerEngine {
         const { output: _output, ...rest } = command;
         return rest;
       });
-      const text = judged(latest.text).text.replace(STREAMING_ASK, '').trim();
+      const text = judged(turn.publication.redactText(latest.text)).text.replace(STREAMING_ASK, '').trim();
       // Diffed after redaction: a secret completing mid-stream rewrites the prefix, a full frame.
-      const live = store.setLiveMessage(id, { ...base, text, commands, streaming: true });
+      const live = store.setLiveMessage(id, { ...base, text, commands, streaming: true }, turn.publication);
       if (live.kind !== 'assistant' || sent.kind !== 'assistant') return;
       const before = sent;
       sent = live;
@@ -1724,6 +1748,7 @@ export class ManagerEngine {
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
     this.settleAsks(id, final, judgement.closes);
+    if (judgement.askRefused && !turn.stopped) this.addNote(id, askRefusedNote(judgement.askRefused));
     if (resetAt) {
       this.armResume(id, resetAt, base.id, chat);
       return 'limited';
@@ -2359,6 +2384,7 @@ export class ManagerEngine {
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
     this.settleAsks(id, written, closes);
+    if (judgement.askRefused) this.addNote(id, askRefusedNote(judgement.askRefused));
     const body = alertBody(judgement);
     if (body) this.alert(id, written, body, judgement.important ? 'message' : 'question');
   }
@@ -2381,9 +2407,10 @@ export class ManagerEngine {
   /** Keeps a failed turn's real cause in the cockpit log and the manager's state; returns the line a user may see. */
   private recordFailure(id: string, turn: ManagerTurnKind, cause: string, runner: RunnerId | undefined): string {
     const kind: ManagerFailureKind = classifyManagerFailure(cause);
-    console.warn(`[cezar] manager ${id}: ${turn} turn failed (${kind}): ${cause}`);
-    this.deps.store.updateState(id, (state) => ({ ...state, lastFailure: { at: this.iso(), turn, kind, cause: cause.slice(0, OUTPUT_LIMIT) } }));
-    return managerFailureMessage(kind, cause, runner, kind === 'usage-limit' ? parseUsageLimit(cause, this.now())?.resetAt : undefined);
+    const safeCause = this.runtimes.get(id)?.active?.publication.redactText(cause) ?? cause;
+    console.warn(`[cezar] manager ${id}: ${turn} turn failed (${kind}): ${safeCause}`);
+    this.deps.store.updateState(id, (state) => ({ ...state, lastFailure: { at: this.iso(), turn, kind, cause: safeCause.slice(0, OUTPUT_LIMIT) } }));
+    return managerFailureMessage(kind, safeCause, runner, kind === 'usage-limit' ? parseUsageLimit(cause, this.now())?.resetAt : undefined);
   }
 
   /** Logged for the settings menu, where the user can allow the pattern when it is read-only. */
@@ -2392,11 +2419,13 @@ export class ManagerEngine {
     if (!manager) return;
     const verdict = isManagerBashAllowed(command, manager.bashAllow);
     const reason = verdict.ok ? 'Claude Code refused it' : verdict.reason;
-    const text = command.trim().slice(0, DENIAL_COMMAND_LIMIT);
+    const publication = this.runtimes.get(id)?.active?.publication;
+    const text = (publication?.redactText(command) ?? command).trim().slice(0, DENIAL_COMMAND_LIMIT);
+    const safeReason = publication?.redactText(reason) ?? reason;
     this.deps.store.updateState(id, (state) => {
       const previous = state.bashDenials.find((denial) => denial.command === text);
       const rest = state.bashDenials.filter((denial) => denial.command !== text);
-      return { ...state, bashDenials: [{ command: text, reason, at: this.iso(), count: (previous?.count ?? 0) + 1 }, ...rest].slice(0, DENIALS_KEPT) };
+      return { ...state, bashDenials: [{ command: text, reason: safeReason, at: this.iso(), count: (previous?.count ?? 0) + 1 }, ...rest].slice(0, DENIALS_KEPT) };
     });
   }
 
@@ -2465,12 +2494,14 @@ export class ManagerEngine {
     const profile = supportsProfiles(runner) ? await resolveProfileEnvForRoot(undefined, runner, manager.agentProfile) : { env: {} };
     const planProvider = runner === 'claude' || runner === 'codex' ? runner : undefined;
     const planProfile = 'profile' in profile ? profile.profile : undefined;
-    turn.planAccount = planProvider && planProfile
+    turn.planAccount = planProvider && planProfile && !planProfile.apiKeyAccount
       ? await ledgerAccountRef(planProvider, planProfile).catch(() => undefined)
       : undefined;
     const planAccount = turn.planAccount;
     // Stopped or deleted during setup: building the spec would recreate the workdir.
     if (turn.stopped) return { text: '', commands: [], costUsd: 0 };
+    const managedKey = managedApiKeyFromEnv(profile.env);
+    if (managedKey) turn.publication.register([managedKey.key]);
     const apiUrl = process.env.CEZ_API_URL;
     let shimDir: string | undefined;
     try {
@@ -2504,6 +2535,7 @@ export class ManagerEngine {
     // Read per turn, so an edit in Settings reaches a resumed session too.
     const globalInstructions = (await loadWorkspaceConfig().catch(() => null))?.systemPrompt;
     const base: AgentRunSpec = {
+      publication: turn.publication,
       systemPrompt: managerSystemPrompt(
         manager,
         sources.map((source) => ({ id: source.id, name: source.name, access: managerAccessOf(manager, source.id) })),
@@ -2548,8 +2580,13 @@ export class ManagerEngine {
       // Another backend refuses an explicit effort, so a manager moved off one drops it.
       ...(manager.effort && runnerSupportsReasoningEffort(runner) ? { reasoningEffort: manager.effort } : {}),
     };
-    // Claude's Bash inherits the cockpit's env plus the turn's; the broker runs Codex's commands in the same.
-    if (runner === 'codex') base.brokeredShell = codexManagerShell(manager.bashAllow, { ...process.env, ...base.env });
+    // The broker inherits the host environment, with turn vars taking precedence.
+    if (runner === 'codex') {
+      const accountOnly = inheritedEndpointEnvFilter(process.env);
+      const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !accountOnly(name)));
+      const { [ENDPOINT_KEY]: _endpointKey, ...turnEnv } = base.env ?? {};
+      base.brokeredShell = codexManagerShell(manager.bashAllow, { ...hostEnv, ...turnEnv });
+    }
     // A retry is the same user turn: it counts once, measured from the session as it stood before.
     const origin: TurnOrigin = { startedAt: this.now(), ...(resumeId && state.sessions[turn.kind] ? { prior: state.sessions[turn.kind]! } : {}) };
     const first = await this.session(id, base, sessionKey, runner, resumeId, turn, onProgress, origin);
@@ -2586,6 +2623,7 @@ export class ManagerEngine {
     let costUsd = 0;
     let error: string | undefined;
     let saved = false;
+    let resumeHandle: string | undefined;
     const commands: ManagerCommand[] = [];
     const bashCommands = new Map<string, string>();
     const text = () => [committed, draft].filter(Boolean).join('\n\n');
@@ -2614,10 +2652,11 @@ export class ManagerEngine {
       switch (event.type) {
         case 'session':
           saved = false;
-          saveSession(event.sessionId);
+          saveSession(resumeHandle ?? event.sessionId);
+          resumeHandle = undefined;
           break;
         case 'text':
-          committed = [committed, event.text].filter(Boolean).join('\n\n');
+          committed = [committed, turn.publication.redactText(event.text)].filter(Boolean).join('\n\n');
           draft = '';
           progress();
           break;
@@ -2625,7 +2664,7 @@ export class ManagerEngine {
           if (event.tool === 'Bash' && typeof (event.input as { command?: unknown } | undefined)?.command === 'string') {
             bashCommands.set(event.id, (event.input as { command: string }).command);
           }
-          commands.push({ id: event.id, tool: event.tool, summary: commandSummary(event.input) || event.tool });
+          commands.push({ id: event.id, tool: event.tool, summary: commandSummary(event.input, turn.publication) || event.tool });
           progress();
           break;
         case 'tool-result': {
@@ -2634,7 +2673,8 @@ export class ManagerEngine {
           const index = commands.findIndex((command) => command.id === event.toolCallId);
           const command = commands[index];
           if (command) {
-            commands[index] = { ...command, output: event.result.slice(0, OUTPUT_LIMIT), ...(event.isError ? { isError: true } : {}) };
+            const output = turn.publication.redactText(event.result).slice(0, OUTPUT_LIMIT);
+            commands[index] = { ...command, output, ...(event.isError ? { isError: true } : {}) };
             progress();
           }
           break;
@@ -2669,10 +2709,13 @@ export class ManagerEngine {
     }, { part: turn.kind, ...(turn.ledgerMessageId ? { messageId: turn.ledgerMessageId } : {}), endOnClose: true }) : undefined;
     try {
       const runner = (this.deps.runnerFor ?? createRunner)(runnerId);
-      const session = runner.startSession(spec, (event) => { planUsage?.event(event); onEvent(event); }, {
+      const options: ApiKeySessionOptions = {
         autoEndAfterFirstTurn: true,
+        joinTextDeltas: true,
+        onResumeSession: ({ sessionId }) => { resumeHandle = sessionId; },
         onUiEvent: (event) => { planUsage?.ui(event); onUiEvent(event); },
-      });
+      };
+      const session = runner.startSession(spec, (event) => { planUsage?.event(event); onEvent(event); }, options);
       turn.session = session;
       if (turn.stopped) session.interrupt();
       await session.result;
@@ -2708,7 +2751,7 @@ export class ManagerEngine {
         };
       });
     }
-    return { text: committed || draft, commands, costUsd, ...(error ? { error } : {}) };
+    return { text: turn.publication.redactText(committed || draft), commands, costUsd, ...(error ? { error } : {}) };
   }
 
   // ---- the timer ---------------------------------------------------------------------------
@@ -2823,13 +2866,17 @@ export class ManagerEngine {
       key: rowKey(runner, account),
       accountKey: `${runner}:${account}`,
       ...(limit?.until !== undefined ? { workspaceUntil: limit.until } : {}),
+      ...(limit?.endpointState ? { endpointState: limit.endpointState } : {}),
     };
   }
 
   /** Why this row cannot answer now: its own hold, or a workspace hold on its account. */
   private rowHold(id: string, info: RowInfo, now: number): ChainHold | undefined {
+    if (info.endpointState && info.endpointState !== 'connected') {
+      return { reason: info.endpointState === 'no-credit' ? 'billing' : 'auth', until: '' };
+    }
     const own = this.deps.store.state(id).chain?.holds[info.key];
-    if (own && msOf(own.until) > now) return own;
+    if (own && msOf(own.until) > now && !(info.endpointState === 'connected' && (own.reason === 'auth' || own.reason === 'billing'))) return own;
     if (info.workspaceUntil !== undefined && info.workspaceUntil > now) return { until: new Date(info.workspaceUntil).toISOString(), reason: 'held' };
     return undefined;
   }
@@ -2994,7 +3041,7 @@ export class ManagerEngine {
       agent: info.ref,
       reason: active.reason,
       since: active.since,
-      ...(hold ? { primaryBackAt: hold.until } : {}),
+      ...(hold?.until ? { primaryBackAt: hold.until } : {}),
     };
   }
 
@@ -3131,6 +3178,8 @@ export class ManagerEngine {
     try {
       session = (this.deps.runnerFor ?? createRunner)(runner).startSession({
         userPrompt: 'Reply with OK.',
+        // A connector probe: it answers nothing the user reads, so nothing can steer it.
+        globalInstructions: false,
         cwd: this.deps.store.workdir(id),
         allowedTools: [],
         env: { ...profile.env, CEZ_MANAGER_ID: id },
@@ -3184,6 +3233,8 @@ export class ManagerEngine {
       session = (this.deps.runnerFor ?? createRunner)(runner).startSession({
         systemPrompt: 'You run one tool call the user approved in cezar, exactly as approved, and nothing else.',
         userPrompt: connectorCallPrompt(tool, action.args),
+        // The user approved this exact call; instructions must not rewrite it after the fact.
+        globalInstructions: false,
         cwd: store.workdir(id),
         allowedTools: [tool],
         env: { ...profile.env, CEZ_MANAGER_ID: id },
@@ -3345,8 +3396,8 @@ export class ManagerEngine {
     return { text, ...(forward ? { forward } : {}) };
   }
 
-  /** `retry`: the task being retried — its pair ranks first while still allowed, and its model and effort stay only on its runner. */
-  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; allowed: boolean }): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+  /** A retry prefers its old account while allowed and uses the selected account's configured model. */
+  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; model?: string; allowed: boolean }): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
     const readOnly = managerAccessOf(scope.manager, input.projectId) === 'read';
@@ -3393,10 +3444,12 @@ export class ManagerEngine {
       const allowed = await Promise.all([...compatibleAgents].sort((a, b) => rank(a) - rank(b)).map(async (agent) => {
         const option = await this.accountOption(agent.runner, agent.agentProfile, root);
         if (!roles) return option;
-        const usage = fiveHourUsedPercent(option.runner, option.account, now);
+        const usage = option.endpointState ? undefined : fiveHourUsedPercent(option.runner, option.account, now);
         return { ...option, role: agent.role ?? 'main', load: load?.get(`${option.runner}:${option.account}`) ?? 0, ...(usage !== undefined ? { usage } : {}) };
       }));
-      const options = ordered.map((agent) => allowed.find((option) => option.runner === agent.runner && option.agentProfile === agent.agentProfile)!);
+      const options = ordered.map((agent) => allowed.find((option) => option.runner === agent.runner && option.agentProfile === agent.agentProfile)!)
+        .filter((option) => !option.endpointState || option.endpointState === 'connected');
+      if (options.length === 0) return { error: 'The selected API-key accounts need a valid key or credit. Check them in Settings → Agents → Accounts.', status: 409 };
       const own = roles && retry?.allowed && input.agentProfile === undefined
         ? options.find((option) => option.runner === retry.runner && option.agentProfile === retry.agentProfile && option.role === 'main')
         : undefined;
@@ -3426,15 +3479,60 @@ export class ManagerEngine {
     }
     const accountIssue = await this.accountIssue(runner, agentProfile);
     if (accountIssue) return accountIssue;
-    choice ??= chooseTaskAgent([await this.accountOption(runner, agentProfile, root)], { explicitAccount: agentProfile !== undefined, fromSettings: false, now });
+    if (!choice) {
+      const option = await this.accountOption(runner, agentProfile, root);
+      if (option.endpointState && option.endpointState !== 'connected') return { error: 'This API-key account needs a valid key or credit. Check it in Settings → Agents → Accounts.', status: 409 };
+      choice = chooseTaskAgent([option], { explicitAccount: agentProfile !== undefined, fromSettings: false, now });
+    }
     // --model/--effort are checked on the runner the task really landed on. A runner the flags did not
     // pin (a limit skip off the first listed runner, a retry on another runner) drops only what fails
     // there; anywhere else a bad flag is refused with the valid choices, as before.
     const unpinned = (firstRunner !== undefined && !input.runner && firstRunner !== runner)
       || (retry?.runner !== undefined && retry.runner !== runner);
+    // Default models from Settings → Agents (when not locked) and per-row pins on `taskAgents`.
+    const modelsLocked = agentModelsLocked(root);
+    const projectConfig = !modelsLocked && root ? await loadConfig(root).catch(() => undefined) : undefined;
+    const configuredModelFor = (candidateRunner: RunnerId, candidateProfile?: string) => modelsLocked ? undefined
+      : agents?.find((agent) => agent.runner === candidateRunner && agent.agentProfile === candidateProfile)?.model;
+    const defaultModelFor = (candidateRunner: RunnerId, candidateProfile?: string): string | undefined => {
+      const projectModel = projectConfig?.defaultModelsAuto?.[candidateRunner] ? undefined : projectConfig?.defaultModels?.[candidateRunner];
+      return configuredModelFor(candidateRunner, candidateProfile) ?? projectModel;
+    };
+    const requestedModel = input.model;
+    const retryAccount = !modelsLocked && retry?.model && retry.runner && isRunnerId(retry.runner)
+      ? await this.accountOption(retry.runner, retry.agentProfile, root)
+      : undefined;
+    const inheritedModelFor = (option: AccountOption) => {
+      if (!retryAccount || configuredModelFor(option.runner, option.agentProfile)) return undefined;
+      if ((retryAccount.endpointState || option.endpointState)
+        && (retryAccount.runner !== option.runner || retryAccount.account !== option.account)) return undefined;
+      return retry?.model;
+    };
+    const inheritedModel = inheritedModelFor(choice.chosen);
+    if (!requestedModel && inheritedModel) input = { ...input, model: inheritedModel };
+    // Antigravity's effort is a model variant: --effort becomes the matching model id. Asked for
+    // explicitly (--runner antigravity, an antigravity --model, the first listed agent) a missing
+    // variant is refused; reached by a limit fallback it takes the closest variant, or is dropped.
+    let effortNote: string | undefined;
+    if (runner === 'antigravity' && input.effort) {
+      const models = await this.antigravityModels();
+      const viaFallback = unpinned && input.runner !== 'antigravity' && !(input.model && isAntigravityModel(input.model, models ?? []));
+      if (viaFallback) {
+        const mapped = closestAntigravityEffort({ effort: input.effort, model: await this.antigravityDefault(defaultModelFor(runner, agentProfile), root), models });
+        effortNote = mapped.note;
+        input = { ...input, ...(mapped.model ? { model: mapped.model } : {}), effort: undefined };
+      } else {
+        const mapped = await this.antigravityEffort(input.model, input.effort, defaultModelFor(runner, agentProfile), root, models);
+        if ('error' in mapped && !retry) return mapped;
+        // A retry's flags are the old run's, so one that cannot apply here is dropped, as below.
+        effortNote = 'error' in mapped ? `--effort ${input.effort} dropped: ${mapped.error}` : mapped.note;
+        input = { ...input, ...('error' in mapped ? {} : { model: mapped.model }), effort: undefined };
+      }
+      choice = { ...choice, reason: `${choice.reason}; ${effortNote}` };
+    }
     let carried = input;
     if (input.model || input.effort) {
-      const issue = await this.modelIssue(runner, input.model, input.effort);
+      const issue = await this.modelIssue(runner, input.model, input.effort, choice.chosen.endpointState !== undefined);
       if (issue && !unpinned) return issue;
       if (issue) {
         // Dropped only when another allowed runner can use it: a flag the manager typed that no listed
@@ -3445,7 +3543,7 @@ export class ManagerEngine {
           for (const other of runners) if (!(await check(other))) return true;
           return false;
         };
-        const refusedHere = (model?: string, effort?: string) => this.modelIssue(runner, model, effort);
+        const refusedHere = (model?: string, effort?: string) => this.modelIssue(runner, model, effort, choice!.chosen.endpointState !== undefined);
         // Refused as if nothing had moved: the valid choices of the first listed runner, not the landed one.
         const asFirst = (firstRunner ?? runner) as RunnerId;
         if (!retry && input.model && (await refusedHere(input.model)) && !(await usable((other) => this.modelIssue(other, input.model, undefined)))) {
@@ -3454,31 +3552,24 @@ export class ManagerEngine {
         if (!retry && input.effort && (await refusedHere(undefined, input.effort)) && !(await usable((other) => this.modelIssue(other, undefined, input.effort)))) {
           return (await this.modelIssue(asFirst, undefined, input.effort)) ?? issue;
         }
-        const model = input.model && !(await this.modelIssue(runner, input.model, undefined)) ? input.model : undefined;
-        const effort = input.effort && !(await this.modelIssue(runner, model, input.effort)) ? input.effort : undefined;
+        const model = input.model && !(await refusedHere(input.model)) ? input.model : undefined;
+        const effort = input.effort && !(await refusedHere(model, input.effort)) ? input.effort : undefined;
         carried = { ...input, model, effort };
         const dropped = [input.model && !model && `--model ${input.model}`, input.effort && !effort && `--effort ${input.effort}`].filter(Boolean).join(' and ');
         choice = { ...choice, reason: `${choice.reason}; ${dropped} dropped: not valid on ${runner}` };
       }
     }
-    // Default models from Settings → Agents (when not locked) and per-row pins on `taskAgents`.
-    const modelsLocked = agentModelsLocked(root);
-    const projectConfig = !modelsLocked && root ? await loadConfig(root).catch(() => undefined) : undefined;
-    const defaultModelFor = (candidateRunner: RunnerId, candidateProfile?: string): string | undefined => {
-      if (modelsLocked) return undefined;
-      const row = agents?.find((agent) => agent.runner === candidateRunner && agent.agentProfile === candidateProfile);
-      if (row?.model) return row.model;
-      if (projectConfig?.defaultModelsAuto?.[candidateRunner]) return undefined;
-      return projectConfig?.defaultModels?.[candidateRunner];
-    };
     const effectiveModel = carried.model ?? defaultModelFor(runner, agentProfile);
-    // A fallback entry carries the requested model only where that runner accepts it, else its row/settings default.
+    // Resolve each fallback's model before any Antigravity effort mapping changes the selected model.
     const modelValidOn = new Map<string, boolean>();
     const fallback: Array<{ provider: RunnerId; profileId: string; model?: string }> | undefined = fallbackOptions && [];
     for (const option of fallbackOptions ?? []) {
-      if (input.model && !modelValidOn.has(option.runner)) modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, input.model, undefined)));
-      const entryModel = input.model
-        ? (modelValidOn.get(option.runner) ? input.model : undefined)
+      const model = requestedModel || inheritedModelFor(option);
+      if (model && !option.endpointState && !modelValidOn.has(option.runner)) {
+        modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, model, undefined)));
+      }
+      const entryModel = model
+        ? (option.endpointState || modelValidOn.get(option.runner) ? model : undefined)
         : defaultModelFor(option.runner, option.agentProfile);
       fallback!.push({ provider: option.runner, profileId: option.account, ...(entryModel ? { model: entryModel } : {}) });
     }
@@ -3508,7 +3599,9 @@ export class ManagerEngine {
           ...(fallback ? { fallback: fallback.slice(0, 10) } : {}),
           // The queue may move a routed task to an account that frees up; an explicit --account or
           // --runner stays, since the queue's targets span every agent on the list.
-          ...(roles && input.agentProfile === undefined && input.runner === undefined ? { routed: true } : {}),
+          ...(roles && input.agentProfile === undefined && input.runner === undefined
+            ? { routed: true, modelExplicit: Boolean(requestedModel && carried.model) }
+            : {}),
         },
       },
     });
@@ -3526,7 +3619,7 @@ export class ManagerEngine {
       projectId: input.projectId,
       runId: run.id,
       ...(forward ? { forwarded: forward.forwarded } : {}),
-      ...(dispatchIgnored ? { notice: `dispatch ignored: ${input.projectId} runs tasks in place` } : {}),
+      ...(dispatchIgnored || effortNote ? { notice: [dispatchIgnored && `dispatch ignored: ${input.projectId} runs tasks in place`, effortNote].filter(Boolean).join('; ') } : {}),
       agent: {
         runner: choice.chosen.runner,
         ...(choice.chosen.agentProfile !== undefined ? { agentProfile: choice.chosen.agentProfile } : {}),
@@ -3548,6 +3641,7 @@ export class ManagerEngine {
       account: state?.account ?? agentProfile ?? 'default',
       label: state?.label ?? agentProfile ?? 'automatic account',
       ...(state?.until !== undefined ? { until: state.until } : {}),
+      ...(state?.endpointState ? { endpointState: state.endpointState } : {}),
     };
   }
 
@@ -3583,41 +3677,76 @@ export class ManagerEngine {
     const { forward } = composed;
     const body = { text: composed.text, ...(forward && forward.images.length > 0 ? { images: forward.images } : {}) };
     this.rememberTaskSource(id, input.projectId, input.runId);
-    const sent = { ok: true as const, ...(forward ? { forwarded: forward.forwarded } : {}) };
-    this.managerActed(id, { tasks: [followKey(input.projectId, input.runId)] }, 'you messaged that task since');
+    // Recorded only once the task took the message: a refusal changed nothing to report.
+    const sent = () => {
+      this.managerActed(id, { tasks: [followKey(input.projectId, input.runId)] }, 'you messaged that task since');
+      return { ok: true as const, ...(forward ? { forwarded: forward.forwarded } : {}) };
+    };
     const path = `/p/${encodeURIComponent(input.projectId)}/runs/${encodeURIComponent(input.runId)}`;
-    if (input.model || input.effort) {
-      // A live session cannot change engine mid-turn: only a Continue takes a model.
+    if (input.model || input.effort || input.freshContext) {
+      // A live session cannot change engine or drop its conversation mid-turn: only a Continue can.
       const run = scope.source?.runs().find((candidate) => candidate.id === input.runId);
       if (!run) return { error: 'task not found', status: 404 };
       // An idle park has no live session, so a Continue may change its engine like a finished task's.
       if (LIVE_STATUSES.has(run.status) && !isIdleParked(run)) {
-        return { error: `task ${input.runId} is ${run.status}: --model and --effort apply only when continuing a finished task. Send the message without them, or wait for it to finish`, status: 409 };
+        const flags = [input.model || input.effort ? '--model and --effort' : '', input.freshContext ? '--fresh' : ''].filter(Boolean).join(' and ');
+        return { error: `task ${input.runId} is ${run.status}: ${flags} apply only when continuing a finished task. Send the message without them, or wait for it to finish`, status: 409 };
       }
-      const issue = await this.modelIssue(run.runner ?? 'claude', input.model, input.effort);
+      let { model, effort } = input;
+      let notice: string | undefined;
+      if (effort && run.runner === 'antigravity') {
+        const mapped = await this.antigravityEffort(model, effort, model ? undefined : run.model, scope.source?.root);
+        if ('error' in mapped) return mapped;
+        ({ model, note: notice } = mapped);
+        effort = undefined;
+      }
+      const issue = model || effort ? await this.modelIssue(run.runner ?? 'claude', model, effort) : undefined;
       if (issue) return issue;
       const continued = await this.forward(`${path}/continue`, {
         method: 'POST',
-        body: { ...body, ...(input.model ? { model: input.model } : {}), ...(input.effort ? { reasoningEffort: input.effort } : {}) },
+        body: {
+          ...body,
+          ...(model ? { model } : {}),
+          ...(effort ? { reasoningEffort: effort } : {}),
+          ...(input.freshContext ? { freshContext: true } : {}),
+        },
       });
-      return continued.ok ? sent : ManagerEngine.refusalOf(continued);
+      return continued.ok ? { ...sent(), ...(notice ? { notice } : {}) } : ManagerEngine.refusalOf(continued);
     }
     const delivered = await this.forward(`${path}/messages`, { method: 'POST', body });
-    if (delivered.ok) return sent;
+    if (delivered.ok) return sent();
     if (delivered.status !== 409) return ManagerEngine.refusalOf(delivered);
     const continued = await this.forward(`${path}/continue`, { method: 'POST', body });
-    return continued.ok ? sent : ManagerEngine.refusalOf(continued);
+    return continued.ok ? sent() : ManagerEngine.refusalOf(continued);
+  }
+
+  /** `--effort` on antigravity as the model variant that carries it (core/antigravity-effort.ts); a 400 naming the valid ones. */
+  private async antigravityEffort(model: string | undefined, effort: string, defaultModel: string | undefined, root: string | undefined, models?: string[]): Promise<{ model: string; note: string } | ManagerRefusal> {
+    models ??= await this.antigravityModels();
+    const resolved = resolveAntigravityEffort({ effort, model, defaultModel: model ? undefined : await this.antigravityDefault(defaultModel, root), models });
+    return 'error' in resolved ? { error: resolved.error, status: 400 } : resolved;
+  }
+
+  private async antigravityModels(): Promise<string[] | undefined> {
+    const response = await this.forward(`/models?${new URLSearchParams({ runner: 'antigravity' })}`).catch(() => undefined);
+    const catalog = response?.ok ? (await response.json().catch(() => undefined)) as TaskModelCatalog | undefined : undefined;
+    return catalog?.models.map((entry) => entry.id);
+  }
+
+  /** With no Settings default, the family is the one agy itself would run. */
+  private async antigravityDefault(defaultModel: string | undefined, root: string | undefined): Promise<string | undefined> {
+    return defaultModel ?? (root ? (await readAgentModelSettings('antigravity', root).catch(() => undefined))?.model : undefined);
   }
 
   /** `--model`/`--effort` against the runner and the host's model catalog; a 400 naming the valid ones. */
-  private async modelIssue(runner: string, model: string | undefined, effort: string | undefined): Promise<ManagerRefusal | undefined> {
+  private async modelIssue(runner: string, model: string | undefined, effort: string | undefined, apiKeyAccount = false): Promise<ManagerRefusal | undefined> {
     if (!isRunnerId(runner)) return undefined;
     let catalog: TaskModelCatalog | undefined;
-    if ((MODEL_DISCOVERY_RUNNERS as readonly string[]).includes(runner)) {
+    if (!apiKeyAccount && (MODEL_DISCOVERY_RUNNERS as readonly string[]).includes(runner)) {
       const response = await this.forward(`/models?${new URLSearchParams({ runner })}`).catch(() => undefined);
       if (response?.ok) catalog = (await response.json().catch(() => undefined)) as TaskModelCatalog | undefined;
     }
-    const issue = taskModelIssue({ runner, model, effort, catalog });
+    const issue = taskModelIssue({ runner, model: apiKeyAccount ? undefined : model, effort, catalog });
     return issue ? { error: issue, status: 400 } : undefined;
   }
 
@@ -3694,14 +3823,36 @@ export class ManagerEngine {
     }
     const accountIssue = await this.accountIssue(runner, agentProfile);
     if (accountIssue) return accountIssue;
-    // Send only explicit pins. The workflow resolves inherited pins independently for each step.
-    const { model, effort } = input;
-    const issue = model || effort ? await this.modelIssue(runner, model, effort) : undefined;
-    if (issue) return issue;
+    const row = candidates?.find((agent) => agent.agentProfile === agentProfile)
+      ?? candidates?.find((agent) => agent.agentProfile === undefined && automatic === agentProfile);
+    const configuredModel = agentModelsLocked(repoRoot) ? undefined : row?.model;
+    let { model, effort } = input;
+    let effortNote: string | undefined;
+    if (effort && runner === 'antigravity') {
+      const defaultModel = configuredModel ?? (run.runner === 'antigravity' ? run.model : undefined);
+      const mapped = await this.antigravityEffort(model, effort, defaultModel, repoRoot);
+      if ('error' in mapped) return mapped;
+      ({ model, note: effortNote } = mapped);
+      effort = undefined;
+    }
+    const changedAccount = runner === current.runner && agentProfile !== undefined && agentProfile !== currentAccount;
+    const account = model || effort || (changedAccount && !configuredModel)
+      ? await this.accountOption(runner, agentProfile, repoRoot)
+      : undefined;
+    if (model || effort) {
+      const issue = await this.modelIssue(runner, model, effort, account?.endpointState !== undefined);
+      if (issue) return issue;
+    }
+    // An unpinned endpoint uses its own default when the same CLI switches accounts.
+    const previous = changedAccount && !model && !configuredModel && account
+      ? await this.accountOption(runner, currentAccount, repoRoot)
+      : undefined;
+    const clearModel = previous && account && previous.account !== account.account
+      && (previous.endpointState || account.endpointState);
     const response = await this.forward(`/p/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(run.id)}/switch-agent`, {
       method: 'POST',
       body: {
-        runner, agentProfile, model,
+        runner, agentProfile, model: model ?? configuredModel ?? (clearModel ? '' : undefined),
         reasoningEffort: effort,
         changedBy: manager.name,
       },
@@ -3710,7 +3861,7 @@ export class ManagerEngine {
     const { summary } = (await response.json()) as SwitchRunAgentResponse;
     this.rememberTaskSource(manager.id, projectId, run.id);
     this.managerActed(manager.id, { tasks: [followKey(projectId, run.id)] }, 'you switched that task’s agent since');
-    return { projectId, runId: run.id, notice: summary };
+    return { projectId, runId: run.id, notice: effortNote ? `${summary} (${effortNote})` : summary };
   }
 
   /** With agent flags, reopen the same failed task. A plain retry repeats the workflow from scratch. */
@@ -3741,9 +3892,8 @@ export class ManagerEngine {
       ...(run.titleOrigin === 'user' ? { title: run.title } : {}),
       ...(pinned && run.runner ? { runner: run.runner } : {}),
       ...(pinned && run.agentProfile ? { agentProfile: run.agentProfile } : {}),
-      ...(run.model ? { model: run.model } : {}),
       ...(effort ? { effort } : {}),
-    }, { runner: run.runner, agentProfile: run.agentProfile, allowed });
+    }, { runner: run.runner, agentProfile: run.agentProfile, model: run.model, allowed });
     if (!('error' in created)) this.managerActed(id, { tasks: [followKey(input.projectId, run.id)] }, 'you retried that task since');
     return created;
   }

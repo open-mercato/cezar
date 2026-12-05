@@ -14,7 +14,6 @@ import {
   mergeWriteTaskTags,
   resolveTagRefs,
   TaskTagError,
-  TaskTagWriteError,
   toWireTaskTag,
   updateTaskTag,
   type StoredTaskTag,
@@ -30,10 +29,10 @@ export interface TaskTagRouteDeps {
 }
 
 /** Map a registry refusal or a failed write to the route's `{ error }` answer. */
-export function taskTagError(c: Context, error: unknown) {
-  if (error instanceof TaskTagError) return c.json({ error: error.message }, error.status);
-  if (error instanceof TaskTagWriteError) return c.json({ error: error.message }, 500);
-  return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+export function taskTagError(c: Context, error: unknown, publish: (text: string) => string = (text) => text) {
+  const message = publish(error instanceof Error ? error.message : String(error));
+  if (error instanceof TaskTagError) return c.json({ error: message }, error.status);
+  return c.json({ error: message }, 500);
 }
 
 async function rootIndex(deps: TaskTagRouteDeps) {
@@ -117,8 +116,14 @@ export function runTagsRoutes() {
     let added: Awaited<ReturnType<typeof resolveTagRefs>>['tags'];
     try {
       // Resolve FIRST — it may write the registry and await. Only then read the run's tags and
-      // write the delta with no await in between, so concurrent edits compose (D8).
-      added = (await resolveTagRefs(body.add ?? [], root)).tags;
+      // write the delta with no await in between, so concurrent edits compose (D8). The guard
+      // pre-checks the cap so a refused add creates no tag; the delta below re-checks it.
+      const remove = body.remove ?? [];
+      added = (
+        await resolveTagRefs(body.add ?? [], root, new Date(), (tags) => {
+          applyRunTagDelta(store.getRun(id)?.tags, tags, remove);
+        })
+      ).tags;
     } catch (error) {
       return taskTagError(c, error);
     }

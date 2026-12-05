@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import type { AgentBackend, AgentRunner, AgentRunSpec, RunnerId } from './agent-runner.ts';
+import type { AgentBackend, AgentEvent, AgentRunner, AgentRunSpec, RunnerId } from './agent-runner.ts';
 import { ClaudeCliRunner } from './claude-cli-runner.ts';
 import { CodexAppServerRunner } from './codex-app-server-runner.ts';
 import { JunieRunner } from './junie-runner.ts';
@@ -12,6 +12,9 @@ import { PiRunner } from './pi-runner.ts';
 import { OmpRpcRunner } from './omp-rpc-runner.ts';
 import { AntigravityRunner } from './antigravity-runner.ts';
 import { diskFloorRefusal } from '../disk-space.ts';
+import { instructSpec } from './global-instructions.ts';
+import { apiKeySession } from './api-key-session.ts';
+import { ENDPOINT_ACCOUNT, ENDPOINT_STATE } from './api-key-endpoint.ts';
 
 /**
  * The single place that maps a backend id onto a concrete runner. Everything
@@ -105,15 +108,37 @@ function guardWorkingDirectory(runner: AgentRunner): AgentRunner {
   const guarded = Object.create(runner) as AgentRunner;
   guarded.startSession = function (spec, onEvent, opts) {
     check(spec);
-    return runner.startSession.call(this, spec, onEvent, opts);
+    // The one place every model call passes, so no caller can forget Settings → Global instructions.
+    const prepared = apiKeySession(runner.backend, spec, onEvent, opts);
+    try {
+      const publish = prepared?.onEvent ?? onEvent;
+      const reportResume = opts?.onResumeSession;
+      // Claude and Codex deliver their internal handles directly. The other
+      // runners still expose the confirmed ID through the legacy event.
+      const handleEvent = reportResume && runner.backend !== 'claude' && runner.backend !== 'codex'
+        ? (event: AgentEvent) => {
+          if (event.type === 'session') reportResume({ sessionId: event.sessionId });
+          publish?.(event);
+        }
+        : publish;
+      const runnerSpec = prepared ? { ...spec, publication: prepared.publication } : spec;
+      const session = runner.startSession.call(this, instructSpec(runnerSpec), handleEvent, prepared?.options ?? opts);
+      if (prepared) session.result = prepared.settle(session.result);
+      return session;
+    } catch (error) {
+      throw prepared ? prepared.startError(error) : error;
+    }
   };
   guarded.run = function (spec, onEvent) {
     try {
       check(spec);
+      if (spec.env?.[ENDPOINT_ACCOUNT] || spec.env?.[ENDPOINT_STATE] || spec.publication?.hasManagedCredentials) {
+        return guarded.startSession.call(this, spec, onEvent, { autoEndAfterFirstTurn: true }).result;
+      }
     } catch (err) {
       return Promise.reject(err);
     }
-    return runner.run.call(this, spec, onEvent);
+    return runner.run.call(this, instructSpec(spec), onEvent);
   };
   return guarded;
 }
