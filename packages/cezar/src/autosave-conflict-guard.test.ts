@@ -73,7 +73,7 @@ describe('autosave conflict guard (#471 follow-up)', () => {
     writeFileSync(join(repo, 'a.txt'), 'resolved\n');
     await git(['add', 'a.txt']);
     expect(await autosaveCommit(repo, 'turn end')).toBe('committed');
-    expect(await subject()).toBe('cezar autosave (turn end)');
+    expect(await subject()).toBe('chore(cezar): autosave (turn end)');
   });
 
   /**
@@ -95,7 +95,7 @@ describe('autosave conflict guard (#471 follow-up)', () => {
     // refuse legitimate autosaves of this repo's own docs.
     await trackThenRewrite('doc.md', 'Title\n=======\n\nbody\n');
     expect(await autosaveCommit(repo, 'turn end')).toBe('committed');
-    expect(await subject()).toBe('cezar autosave (turn end)');
+    expect(await subject()).toBe('chore(cezar): autosave (turn end)');
   });
 
   it('does not trip on a file that merely documents conflict markers', async () => {

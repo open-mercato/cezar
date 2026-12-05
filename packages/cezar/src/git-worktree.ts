@@ -557,9 +557,9 @@ function hasConflictMarkers(text: string): boolean {
  * (janitor pattern) — the agent's progress is always recoverable from the
  * `cez/<id8>` branch history. Quietly a no-op when nothing changed.
  *
- * The message carries `reason` so the opt-in periodic timer and the always-on
- * flushes are distinguishable in `git log`; the `cezar autosave` prefix is kept
- * so existing log greps still match.
+ * The Conventional Commits subject carries `reason` so the opt-in periodic timer
+ * and always-on flushes remain distinguishable in `git log`. Keep checkpoint
+ * messages deterministic; no model call or repository-specific configuration.
  *
  * Refuses to commit a worktree that is mid-merge or still carries conflict
  * markers: the incident behind #471 was an autosave capturing a half-resolved
@@ -613,7 +613,7 @@ export async function autosaveCommit(
     'commit',
     '--no-verify',
     '-m',
-    `cezar autosave (${reason})`,
+    `chore(cezar): autosave (${reason})`,
   ]);
   return commit.ok ? 'committed' : 'failed';
 }

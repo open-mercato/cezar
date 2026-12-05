@@ -94,7 +94,7 @@ describe('createDraftPr pre-PR autosave (#471 follow-up)', () => {
     expect(outcome.ok).toBe(true);
     // The final state landed on the branch before publishing.
     const { stdout } = await run('git', ['log', '-1', '--format=%s'], { cwd: repo });
-    expect(stdout.trim()).toBe('cezar autosave (pre-PR)');
+    expect(stdout.trim()).toBe('chore(cezar): autosave (pre-PR)');
   });
 
   it('publishes when there was nothing left to flush', async () => {

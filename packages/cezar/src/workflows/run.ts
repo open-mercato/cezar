@@ -595,11 +595,11 @@ function markerlessTurn(turnText: string): boolean {
   // of the keyword also counts as spoken) errs towards parking, which is today's behavior.
   return parseAskMarkerResult(markerText).kind === 'none';
 }
-/** Periodic "cezar autosave" commit in the task worktree (spec 006). */
+/** Periodic "chore(cezar): autosave" commit in the task worktree (spec 006). */
 export const AUTOSAVE_INTERVAL_MS = 90_000;
 
 /** The periodic autosave timer is opt-in (#471): off, a task branch carries only the
- *  agent's own commits plus the turn-end/pre-PR flushes — no mid-run "cezar autosave"
+ *  agent's own commits plus the turn-end/pre-PR flushes — no mid-run "chore(cezar): autosave"
  *  noise interleaving PR history. The flushes (`autosaveCommit` at turn end and before
  *  a draft PR) are NOT gated: the branch must still end holding the finished state. */
 export function periodicAutosaveEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
