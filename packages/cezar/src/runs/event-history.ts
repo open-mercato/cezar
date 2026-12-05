@@ -1,5 +1,5 @@
-import { createReadStream, type Stats } from 'node:fs';
-import { open, stat } from 'node:fs/promises';
+import { constants, createReadStream, type Stats } from 'node:fs';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 
@@ -235,88 +235,83 @@ export function canonicalSessionItems(events: readonly RunEvent[]): CanonicalIte
   return [...items.values()].sort((a, b) => a.firstSeq - b.firstSeq);
 }
 
+async function openHistoryFile(filePath: string) {
+  try {
+    // Opening must not wait on a special file before its type can be checked.
+    return await open(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+    throw error;
+  }
+}
+
+async function historyFileSize(handle: FileHandle): Promise<number> {
+  // Size and reads must describe the same file, even if the pathname is replaced.
+  const info = await handle.stat();
+  return info.isFile() ? info.size : 0;
+}
+
 async function reverseEventsUntil(
-  filePath: string,
+  handle: FileHandle | undefined,
+  fileSize: number,
   beforeSeq: number,
   wantedItems: number,
 ): Promise<{
   events: RunHistoryEvent[];
-  fileSize: number;
-  fileHighWater: number;
   reachedStart: boolean;
   bytesRead: number;
   endOffsets: Map<number, number>;
   canonical?: CanonicalItem[];
 }> {
-  let fileSize = 0;
-  try {
-    fileSize = (await stat(filePath)).size;
-  } catch {
-    return { events: [], fileSize: 0, fileHighWater: 0, reachedStart: true, bytesRead: 0, endOffsets: new Map() };
+  if (handle === undefined) {
+    return { events: [], reachedStart: true, bytesRead: 0, endOffsets: new Map() };
   }
-  if (fileSize === 0) {
-    return { events: [], fileSize, fileHighWater: 0, reachedStart: true, bytesRead: 0, endOffsets: new Map() };
-  }
-
-  const handle = await open(filePath, 'r');
-  let position = fileSize;
   let suffix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   const reversed: RunHistoryEvent[] = [];
   const endOffsets = new Map<number, number>();
   let reachedStart = false;
   let totalBytesRead = 0;
-  let fileHighWater = 0;
   let canonical: CanonicalItem[] | undefined;
-  try {
-    while (position > 0) {
-      const length = Math.min(READ_CHUNK_BYTES, position);
-      position -= length;
-      const buffer = Buffer.allocUnsafe(length);
-      const { bytesRead } = await handle.read(buffer, 0, length, position);
-      totalBytesRead += bytesRead;
-      const split = completeReverseLines(buffer.subarray(0, bytesRead), suffix);
-      suffix = split.prefix;
-      const { lines } = split;
-      let lineEnd = position + suffix.length + 1;
-      const lineEnds = lines.map((line) => (lineEnd += Buffer.byteLength(line, 'utf8') + 1));
-      for (let index = lines.length - 1; index >= 0; index -= 1) {
-        const event = parseLine(lines[index]!);
-        if (event) {
-          fileHighWater = Math.max(fileHighWater, event.seq);
-          if (event.seq < beforeSeq) {
-            reversed.push(event);
-            endOffsets.set(event.seq, lineEnds[index]!);
-          }
-        }
-      }
-      const chronological = [...reversed].reverse();
-      canonical = canonicalSessionItems(chronological);
-      if (
-        canonical.length >= wantedItems + 1 &&
-        chronological.some((event) => event.type === 'user-message' || event.type === 'turn.started')
-      ) {
-        break;
+  let position = fileSize;
+  while (position > 0) {
+    const length = Math.min(READ_CHUNK_BYTES, position);
+    position -= length;
+    const buffer = Buffer.allocUnsafe(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, position);
+    totalBytesRead += bytesRead;
+    const split = completeReverseLines(buffer.subarray(0, bytesRead), suffix);
+    suffix = split.prefix;
+    const { lines } = split;
+    let lineEnd = position + suffix.length + 1;
+    const lineEnds = lines.map((line) => (lineEnd += Buffer.byteLength(line, 'utf8') + 1));
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const event = parseLine(lines[index]!);
+      if (event && event.seq < beforeSeq) {
+        reversed.push(event);
+        endOffsets.set(event.seq, lineEnds[index]!);
       }
     }
-    if (position === 0) {
-      reachedStart = true;
-      const event = parseLine(suffix.toString('utf8'));
-      if (event) {
-        fileHighWater = Math.max(fileHighWater, event.seq);
-        if (event.seq < beforeSeq) {
-          reversed.push(event);
-          endOffsets.set(event.seq, suffix.length + 1);
-          canonical = undefined;
-        }
-      }
+    const chronological = [...reversed].reverse();
+    canonical = canonicalSessionItems(chronological);
+    if (
+      canonical.length >= wantedItems + 1 &&
+      chronological.some((event) => event.type === 'user-message' || event.type === 'turn.started')
+    ) {
+      break;
     }
-  } finally {
-    await handle.close();
+  }
+  if (position === 0) {
+    reachedStart = true;
+    const event = parseLine(suffix.toString('utf8'));
+    if (event && event.seq < beforeSeq) {
+      reversed.push(event);
+      endOffsets.set(event.seq, suffix.length + 1);
+      canonical = undefined;
+    }
   }
   return {
     events: reversed.reverse(),
-    fileSize,
-    fileHighWater,
     reachedStart,
     bytesRead: totalBytesRead,
     endOffsets,
@@ -324,45 +319,45 @@ async function reverseEventsUntil(
   };
 }
 
-async function readFileTail(filePath: string): Promise<{ fileSize: number; fileHighWater: number; bytesRead: number }> {
-  let fileSize = 0;
-  try {
-    fileSize = (await stat(filePath)).size;
-  } catch {
-    return { fileSize: 0, fileHighWater: 0, bytesRead: 0 };
+async function readFileTail(
+  handle: FileHandle | undefined,
+  fileSize: number,
+): Promise<{ fileHighWater: number; resumeOffset: number; bytesRead: number }> {
+  if (handle === undefined) {
+    return { fileHighWater: 0, resumeOffset: 0, bytesRead: 0 };
   }
-  if (fileSize === 0) return { fileSize, fileHighWater: 0, bytesRead: 0 };
-  const handle = await open(filePath, 'r');
-  let position = fileSize;
   let suffix: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let totalBytesRead = 0;
-  try {
-    while (position > 0) {
-      const length = Math.min(READ_CHUNK_BYTES, position);
-      position -= length;
-      const buffer = Buffer.allocUnsafe(length);
-      const { bytesRead } = await handle.read(buffer, 0, length, position);
-      totalBytesRead += bytesRead;
-      const split = completeReverseLines(buffer.subarray(0, bytesRead), suffix);
-      suffix = split.prefix;
-      const { lines } = split;
-      for (let index = lines.length - 1; index >= 0; index -= 1) {
-        const event = parseLine(lines[index]!);
-        if (event) return { fileSize, fileHighWater: event.seq, bytesRead: totalBytesRead };
-      }
+  let resumeOffset: number | undefined;
+  let position = fileSize;
+  while (position > 0) {
+    const length = Math.min(READ_CHUNK_BYTES, position);
+    position -= length;
+    const buffer = Buffer.allocUnsafe(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, position);
+    totalBytesRead += bytesRead;
+    const chunk = buffer.subarray(0, bytesRead);
+    const split = completeReverseLines(chunk, suffix);
+    suffix = split.prefix;
+    const { lines } = split;
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const event = parseLine(lines[index]!);
+      // The first line encountered may still be appending. Resume from its first byte.
+      resumeOffset ??= event ? fileSize : position + chunk.lastIndexOf(0x0a) + 1;
+      if (event) return { fileHighWater: event.seq, resumeOffset, bytesRead: totalBytesRead };
     }
-    return {
-      fileSize,
-      fileHighWater: parseLine(suffix.toString('utf8'))?.seq ?? 0,
-      bytesRead: totalBytesRead,
-    };
-  } finally {
-    await handle.close();
   }
+  const first = parseLine(suffix.toString('utf8'));
+  return {
+    fileHighWater: first?.seq ?? 0,
+    resumeOffset: resumeOffset ?? (first ? fileSize : 0),
+    bytesRead: totalBytesRead,
+  };
 }
 
 async function forwardEventsUntil(
-  filePath: string,
+  handle: FileHandle | undefined,
+  fileSize: number,
   afterSeq: number,
   wantedItems: number,
 ): Promise<{
@@ -374,13 +369,14 @@ async function forwardEventsUntil(
 }> {
   const events: RunHistoryEvent[] = [];
   const endOffsets = new Map<number, number>();
+  if (!handle || fileSize === 0) return { events, reachedEnd: true, bytesRead: 0, endOffsets };
   let offset = 0;
   let canonical: CanonicalItem[] | undefined;
   let previousBoundary: RunHistoryEvent | undefined;
   let reachedEnd = true;
   let input: ReturnType<typeof createReadStream> | undefined;
   try {
-    input = createReadStream(filePath, { encoding: 'utf8' });
+    input = handle.createReadStream({ encoding: 'utf8', start: 0, end: fileSize - 1 });
     const lines = createInterface({ input, crlfDelay: Infinity });
     for await (const line of lines) {
       offset += Buffer.byteLength(line, 'utf8') + 1;
@@ -450,17 +446,33 @@ export async function readRunHistoryPage(
   onRead?: (instrumentation: HistoryReadInstrumentation) => void,
 ): Promise<RunHistoryPage> {
   const decoded = cursor === undefined ? undefined : decodePageCursor(cursor);
-  const currentSize = await stat(filePath).then(({ size }) => size).catch(() => 0);
-  if (decoded && decoded.fileSize > currentSize) {
+  const handle = await openHistoryFile(filePath);
+  try {
+    const fileSize = handle === undefined ? 0 : await historyFileSize(handle);
+    return await readHistoryPageFromFile(handle, fileSize, decoded, onRead);
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function readHistoryPageFromFile(
+  handle: FileHandle | undefined,
+  fileSize: number,
+  decoded: ReturnType<typeof decodePageCursor> | undefined,
+  onRead: ((instrumentation: HistoryReadInstrumentation) => void) | undefined,
+): Promise<RunHistoryPage> {
+  if (decoded && decoded.fileSize > fileSize) {
     throw new HistoryCursorError(409, 'history cursor is no longer valid — reload the newest page');
   }
-  const highWaterRead = await readFileTail(filePath);
+  // Keep the cursor and both scan directions within the same opened file and size.
+  const highWaterRead = await readFileTail(handle, fileSize);
   const forward = decoded?.direction === 'newer'
-    ? await forwardEventsUntil(filePath, decoded.boundarySeq, RUN_HISTORY_PAGE_ITEMS)
+    ? await forwardEventsUntil(handle, fileSize, decoded.boundarySeq, RUN_HISTORY_PAGE_ITEMS)
     : undefined;
   const reverse = forward === undefined
     ? await reverseEventsUntil(
-        filePath,
+        handle,
+        fileSize,
         decoded?.boundarySeq ?? Number.MAX_SAFE_INTEGER,
         RUN_HISTORY_PAGE_ITEMS,
       )
@@ -489,9 +501,9 @@ export async function readRunHistoryPage(
     : (forward?.endOffsets ?? reverse?.endOffsets)?.get(pageEnd.seq);
   const bounded = pageEnd !== undefined && pageEndOffset !== undefined;
   const asOfSeq = bounded ? pageEnd.seq : highWaterRead.fileHighWater;
-  const liveOffset = bounded ? Math.min(pageEndOffset, highWaterRead.fileSize) : highWaterRead.fileSize;
+  const liveOffset = Math.min(pageEndOffset ?? fileSize, highWaterRead.resumeOffset);
   onRead?.({
-    fileSize: highWaterRead.fileSize,
+    fileSize,
     bytesRead: (reverse?.bytesRead ?? forward?.bytesRead ?? 0) + highWaterRead.bytesRead,
     retainedEvents: scannedEvents.length,
   });
@@ -504,7 +516,7 @@ export async function readRunHistoryPage(
             v: 1,
             kind: 'page',
             direction: 'older',
-            fileSize: highWaterRead.fileSize,
+            fileSize,
             boundarySeq: oldest.firstSeq,
           }),
         }
@@ -515,7 +527,7 @@ export async function readRunHistoryPage(
             v: 1,
             kind: 'page',
             direction: 'newer',
-            fileSize: highWaterRead.fileSize,
+            fileSize,
             boundarySeq: newest.lastSeq,
           }),
         }
