@@ -184,39 +184,147 @@ try {
       await page.clock.setFixedTime(new Date(at))
       await page.goto(origin + workspacePath)
       assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight]), [width, height])
-      // Workspace home V1 (workspace-home/DECISIONS.md): heading, one fixed input, no waiting items.
-      const heading = 'What should Paper Studio do next?'
-      const brief = page.locator('[data-slot="workspace-brief"]')
-      const composer = brief.locator('[data-slot="ws-say"]')
-      const input = composer.getByRole('textbox', { name: heading, exact: true })
-      await brief.getByRole('heading', { name: heading, exact: true }).waitFor()
-      await input.waitFor()
-      assert.equal(await brief.getByRole('textbox').count(), 1)
-      assert.equal(await page.locator('[data-slot="ws-changed"]').count(), 0)
-      assert.equal(await brief.getByText(/question waiting|Nothing new\./).count(), 0)
+      const line = page.locator('[data-slot="ws-changed"]')
+      const sheet = page.getByRole('dialog', { name: 'What changed' })
+      const summary = line.getByRole('button', { name: 'One change landed, routines reported 5 times', exact: true })
+      const seen = (id = workspaceId) => page.evaluate((key) => JSON.parse(localStorage.getItem(`cez-new-view-seen:${key}`)), id)
       if (phone) {
         await page.getByRole('heading', { name: 'Active and recent goals' }).waitFor()
-        assert.equal(await page.getByRole('link', { name: /^Questions/ }).count(), 0)
+        await page.getByRole('link', { name: 'Questions 1', exact: true }).waitFor()
+        await page.locator('[data-slot="new-view-tab-say"]').waitFor()
+      }
+      await summary.click()
+      await sheet.waitFor()
+      const rows = sheet.getByRole('listitem')
+      assert.equal(await rows.count(), 6)
+      assert.equal(await rows.nth(0).getByRole('link', { name: /Paper feed fix/ }).getAttribute('href'), `${workspacePath}/goals/${paper.id}/tasks/${projectId}/rolled-out`)
+      assert.equal(await sheet.getByRole('link', { name: 'Open pull request #42' }).getAttribute('href'), prUrl)
+      assert.equal(await rows.nth(1).getByRole('link', { name: /All trays passed/ }).getAttribute('href'), `${workspacePath}/goals/${paper.id}#message-passed`)
+      assert.equal(await rows.nth(2).getByRole('link', { name: /Test tray jammed/ }).getAttribute('href'), `${workspacePath}/routines?routine=job%3Anightly`)
+      assert.equal(await sheet.getByRole('link', { name: /Guide check from pull request/ }).getAttribute('href'), `${workspacePath}/goals/${paper.id}/tasks/paper-lab/guide-task`)
+      assert.equal(await sheet.getByRole('link', { name: 'Open pull request #73' }).getAttribute('href'), eventPr)
+      const issue = sheet.getByRole('link', { name: /The issue could not be checked/ })
+      assert.equal(await issue.getAttribute('href'), eventIssue)
+      assert.equal(await issue.getAttribute('target'), '_blank')
+      assert.equal(await sheet.getByRole('link', { name: /Unusable destination/ }).getAttribute('href'), `${workspacePath}/routines?routine=job%3Anightly`)
+      assert.equal(await sheet.getByText('Yesterday only').count(), 0)
+      await page.clock.setFixedTime(new Date(secondClickAt))
+      await sheet.getByRole('button', { name: 'Close', exact: true }).click()
+      await sheet.waitFor({ state: 'hidden' })
+      await summary.click()
+      await sheet.getByRole('link', { name: /Paper feed fix/ }).waitFor()
+      assert(!readCutoffs.some((read) => read.isCurrent && read.since !== midnight))
+      await page.clock.setFixedTime(new Date(at))
+      await sheet.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
+      const bounds = await sheet.boundingBox()
+      assert(bounds && bounds.x >= -1 && bounds.y >= -1 && bounds.x + bounds.width <= width + 1 && bounds.y + bounds.height <= height + 1, JSON.stringify(bounds))
+      if (process.env.CEZ_ARTIFACTS_DIR) await page.screenshot({ path: join(process.env.CEZ_ARTIFACTS_DIR, `workspace-brief-activity-${width}x${height}.png`), animations: 'disabled' })
+      await rows.nth(2).getByRole('link', { name: /Test tray jammed/ }).click()
+      await page.getByRole('dialog', { name: 'Nightly check' }).waitFor()
+      await page.goBack()
+      await summary.click()
+      await sheet.getByRole('button', { name: 'Close', exact: true }).click()
+      await sheet.waitFor({ state: 'hidden' })
+      assert.equal(await seen(), null)
+      await summary.click()
+      transitionFinished = true
+      await sheet.getByRole('button', { name: 'Mark as seen', exact: true }).click()
+      await sheet.getByRole('link', { name: /Align the feeder/ }).waitFor()
+      assert.deepEqual(await seen(), { since: midnight, seenAt: at, tasksSeenThrough: firstReadAt, seenFacts: [landing, ...history.slice(1, 3), ...eventOutcomes].map(factReceipt) })
+      assert(readCutoffs.some((read) => read.isCurrent && read.tasksSeenThrough === firstReadAt && !('seenAt' in read)))
+      await sheet.getByRole('button', { name: 'Mark as seen', exact: true }).click()
+      await sheet.getByText('Nothing new.', { exact: true }).waitFor()
+      await sheet.getByRole('button', { name: 'Close', exact: true }).click()
+      await sheet.waitFor({ state: 'hidden' })
+      await page.reload()
+      await line.getByText('Nothing new.', { exact: true }).waitFor()
+      if (phone) {
+        // The phone switches workspaces from the tab bar's Workspaces list (2ddfcc9f2).
+        await page.locator('[data-slot="new-view-tab-workspaces"]').click()
+        await page.getByRole('link', { name: new RegExp(`^${other.name}`) }).first().click()
       } else {
+        await page.getByRole('link', { name: other.name, exact: true }).click()
+      }
+      await line.getByText('Today', { exact: true }).waitFor()
+      await line.getByRole('button', { name: 'One change landed', exact: true }).waitFor()
+      assert.equal(await seen(other.id), null)
+      assert(readCutoffs.some((read) => !read.isCurrent && read.since === midnight))
+      const rollover = await context.newPage()
+      rollover.setDefaultTimeout(10_000)
+      await rollover.clock.install({ time: new Date('2026-12-03T23:59:30.000Z') })
+      await rollover.goto(origin + `/ws/${other.id}`)
+      const rolloverLine = rollover.locator('[data-slot="ws-changed"]')
+      await rolloverLine.getByRole('button', { name: 'One change landed', exact: true }).waitFor()
+      await rollover.clock.runFor(30_001)
+      await rolloverLine.getByText('Nothing new.', { exact: true }).waitFor()
+      assert(readCutoffs.some((read) => !read.isCurrent && read.since === nextMidnight))
+      await rollover.clock.setSystemTime(new Date('2026-12-05T12:00:00.000Z'))
+      const resumed = rollover.waitForResponse((response) => response.url().includes('since=2026-12-05'))
+      await rollover.evaluate(() => window.dispatchEvent(new Event('pageshow')))
+      await resumed
+      await rollover.close()
+      await page.clock.setFixedTime(new Date(overnight))
+      await page.goto(origin + workspacePath)
+      await line.getByText('Nothing new.', { exact: true }).waitFor()
+      assert(readCutoffs.filter((read) => read.isCurrent).every((read) => read.since === midnight))
+      await page.clock.setFixedTime(new Date(secondClickAt))
+      includeFresh = true
+      await page.goto(origin + workspacePath)
+      await line.getByRole('button', { name: 'One change landed, routines reported once' }).click()
+      await sheet.getByRole('link', { name: /Alignment verified/ }).waitFor()
+      await sheet.getByRole('link', { name: /Paper guide fix/ }).waitFor()
+      assert.equal(await sheet.getByRole('listitem').count(), 2)
+      assert.equal((await seen()).seenAt, at)
+      await sheet.getByRole('button', { name: 'Close', exact: true }).click()
+      await line.getByRole('button', { name: 'Mark as seen' }).click()
+      await line.getByText('Nothing new.', { exact: true }).waitFor()
+      assert.equal((await seen()).seenAt, secondClickAt)
+      await page.reload()
+      await line.getByText('Nothing new.', { exact: true }).waitFor()
+      assert.equal(writes.length, 0)
+      // On the phone Say lives in the tab bar's ＋ composer (phone-say.tsx, covered by e2e/phone-workflow).
+      if (phone) {
+        console.log(`${width}x${height}: safe routine links and scoped task, midnight timer and resume, marked flow, skewed click, late facts and reload/isolation passed`)
+        continue
+      }
+      const brief = page.locator('[data-slot="workspace-brief"]')
+      const composer = brief.locator('[data-slot="ws-say"]')
+      const input = composer.getByPlaceholder('What do you want done?', { exact: true })
+      const waiting = brief.getByRole('link', { name: '1 question waiting · open', exact: true })
+      await input.waitFor()
+      assert.equal(await brief.getByRole('textbox').count(), 1)
+      if (phone) {
+        assert.equal(await waiting.count(), 0)
+      } else {
+        await waiting.waitFor()
+        assert.equal(await waiting.getAttribute('href'), `${workspacePath}/goals/paper-samples`)
         await page.getByRole('link', { name: /^Chat/ }).waitFor()
         await page.getByRole('link', { name: 'Settings for Paper Studio' }).waitFor()
       }
 
       const dimensions = await composer.evaluate((element) => {
-        const { top, left, right, width, height } = element.getBoundingClientRect()
-        const body = element.closest('[data-slot="new-view-body"]').getBoundingClientRect()
-        return { top, left, right, width, height, viewportWidth: innerWidth, viewportHeight: innerHeight, bodyMidX: body.left + body.width / 2 }
+        const { top, bottom, left, right, width, height } = element.getBoundingClientRect()
+        const body = element.closest('[data-slot="new-view-body"], [role=dialog]').getBoundingClientRect()
+        return {
+          top, bottom, left, right, width, height, viewportWidth: innerWidth, viewportHeight: innerHeight,
+          bodyTop: body.top, bodyMidY: body.top + body.height / 2, bodyMidX: body.left + body.width / 2,
+          focused: element.contains(document.activeElement),
+        }
       })
       assert.equal(dimensions.viewportWidth, width)
       assert.equal(dimensions.viewportHeight, height)
+      assert(dimensions.height >= 120)
       assert(dimensions.left >= 0 && dimensions.right <= width)
       assert(Math.abs((dimensions.left + dimensions.right) / 2 - dimensions.bodyMidX) <= 2)
-      assert(dimensions.width >= (phone ? 340 : 560))
-      // The input never moves: every later state is checked against this top.
-      // Measured inside the page body: the shell's connection banner may appear above it in this fixture.
-      const inputTop = () => composer.evaluate((element) =>
-        element.getBoundingClientRect().top - element.closest('[data-slot="new-view-body"]').getBoundingClientRect().top)
-      const fixedTop = await inputTop()
+      if (phone) {
+        assert(dimensions.focused)
+        assert(dimensions.top - dimensions.bodyTop <= 84)
+        assert(dimensions.width >= 340)
+        await page.getByRole('dialog', { name: 'Tell Paper Studio what you need' }).waitFor()
+      } else {
+        assert(Math.abs((dimensions.top + dimensions.bottom) / 2 - dimensions.bodyMidY) < 30)
+        assert(dimensions.width >= 560)
+      }
 
       if (process.env.CEZ_ARTIFACTS_DIR) await page.screenshot({ path: join(process.env.CEZ_ARTIFACTS_DIR, `workspace-brief-${width}x${height}.png`) })
 
@@ -236,21 +344,17 @@ try {
       await send.click()
       const receipt = brief.locator('[data-slot="ws-say-done"]')
       await receipt.getByText('Added to Paper samples', { exact: true }).waitFor()
-      assert.equal(await receipt.getByRole('link', { name: /^Open goal: Paper samples/ }).getAttribute('href'), `${workspacePath}/goals/paper-samples`)
-      assert.equal(await inputTop(), fixedTop)
+      assert.equal(await receipt.getByRole('link', { name: 'Open' }).getAttribute('href'), `${workspacePath}/goals/paper-samples`)
       assert.equal(writes.filter(({ path }) => path === `${managerPath}/messages`).length, 1)
       assert.equal(await brief.getByRole('button', { name: 'Undo' }).count(), 0)
 
       await input.fill('Make the trays easier to reload')
       await send.click()
-      await receipt.getByText(/New goal: Make the trays easier to reload/).first().waitFor()
-      assert.equal(await receipt.getByRole('link', { name: /^Open goal: Make the trays/ }).getAttribute('href'), `${workspacePath}/goals/new-trays`)
-      await brief.getByRole('button', { name: 'Back to suggestions' }).click()
-      assert.equal(await receipt.count(), 0)
-      assert.equal(await inputTop(), fixedTop)
+      await receipt.getByText('New goal: Make the trays easier to reload', { exact: true }).waitFor()
+      assert.equal(await receipt.getByRole('link', { name: 'Open' }).getAttribute('href'), `${workspacePath}/goals/new-trays`)
       assert.equal(writes.filter(({ path }) => path === `${managerPath}/goals`).length, 1)
       assert.equal(writes.filter(({ path }) => path === `${managerPath}/goals/new-trays/messages`).length, 1)
-      console.log(`${width}x${height}: V1 home, fixed input and Say routing passed`)
+      console.log(`${width}x${height}: safe routine links and scoped task, midnight timer and resume, marked flow, skewed click, late facts, reload/isolation and Say routing passed`)
     } finally {
       await context.close()
     }
