@@ -1709,3 +1709,59 @@ describe('worktreeGitStatus — what has not left the worktree', () => {
     }
   });
 });
+
+
+describe('repo git API routes on an unborn HEAD (a repository before its first commit)', () => {
+  let repoRoot: string;
+  let app: Hono;
+  let store: RunStore;
+
+  beforeEach(() => {
+    // `initRepo` makes one initial commit; this fixture deliberately stops at `git init`,
+    // the state a fresh `git init` checkout is in until the user commits for the first time.
+    repoRoot = mkdtempSync(join(tmpdir(), 'cez-unborn-'));
+    g(repoRoot, 'init', '-q', '-b', 'main');
+    writeFileSync(join(repoRoot, 'index.js'), 'console.log(1)\n');
+    store = RunStore.open(join(repoRoot, '.ai/cezar'));
+    app = createApp({
+      repoRoot,
+      store,
+      manager: {} as unknown as RunManager,
+      version: '0.0.0-test',
+    });
+  });
+
+  afterEach(() => {
+    store.flush();
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  it('GET /api/v1/repo reports the repository identity instead of "not a git repository"', async () => {
+    const res = await apiRequest(app, '/api/v1/repo');
+    const body = (await res.json()) as {
+      info: { root: string; branch: string } | null;
+      log: unknown[];
+      status: { path: string }[];
+    };
+    expect(res.status).toBe(200);
+    expect(body.info).not.toBeNull();
+    expect(body.info?.branch).toBe('main');
+    expect(body.log).toEqual([]);
+    expect(body.status.some((entry) => entry.path === 'index.js')).toBe(true);
+  });
+
+  it('GET /api/v1/repo/changes lists the files as added instead of answering 409', async () => {
+    const res = await apiRequest(app, '/api/v1/repo/changes');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ChangesPayload;
+    const byPath = new Map(body.files.map((f) => [f.path, f]));
+    expect(byPath.get('index.js')).toMatchObject({ status: 'added' });
+    expect(byPath.get('index.js')?.patch).toContain('+console.log(1)');
+  });
+
+  it('GET /api/v1/repo/tree lists the (untracked) files instead of answering 409', async () => {
+    const res = await apiRequest(app, '/api/v1/repo/tree');
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { paths: string[] }).paths).toContain('index.js');
+  });
+});
