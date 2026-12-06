@@ -314,12 +314,13 @@ describe('ChecklistSidebarItem', () => {
 describe('checklist title layout (headless Chromium)', () => {
   it('keeps one non-overlapping title per row at desktop and phone sizes', async () => {
     const { spawnSync } = await import('node:child_process')
-    const { mkdirSync, writeFileSync, existsSync } = await import('node:fs')
+    const { mkdirSync, mkdtempSync, writeFileSync, existsSync } = await import('node:fs')
     const { join } = await import('node:path')
-    const artifacts = process.env.CEZ_ARTIFACTS_DIR
-    expect(artifacts).toBeTruthy()
-    mkdirSync(artifacts!, { recursive: true })
-    const htmlPath = join(artifacts!, 'checklist-title-fixture.html')
+    const { tmpdir } = await import('node:os')
+    // Inside a cezar task the screenshots land in its Assets; on CI a temp dir holds them.
+    const artifacts = process.env.CEZ_ARTIFACTS_DIR || mkdtempSync(join(tmpdir(), 'cez-checklist-titles-'))
+    mkdirSync(artifacts, { recursive: true })
+    const htmlPath = join(artifacts, 'checklist-title-fixture.html')
     writeFileSync(htmlPath, checklistTitleFixtureHtml())
     const chrome = [
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -329,9 +330,11 @@ describe('checklist title layout (headless Chromium)', () => {
     expect(chrome).toBeTruthy()
 
     for (const [name, width, height] of [['desktop', 1440, 900], ['phone', 390, 844]] as const) {
-      const shot = join(artifacts!, `checklist-titles-${name}.png`)
+      const shot = join(artifacts, `checklist-titles-${name}.png`)
       const ran = spawnSync(chrome!, [
         '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
+        // Ubuntu runners block the unprivileged user namespaces Chrome's sandbox needs.
+        ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
         `--window-size=${width},${height}`,
         `--screenshot=${shot}`,
         '--virtual-time-budget=4000',

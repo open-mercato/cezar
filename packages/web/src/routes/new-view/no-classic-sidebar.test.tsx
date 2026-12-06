@@ -22,7 +22,7 @@ vi.mock('@/lib/use-task-switch-shortcut', () => ({ TaskSwitchShortcut: () => nul
 vi.mock('./new-view-sidebar', () => ({
   NewViewSidebar: () => <div data-slot="new-view-sidebar-stub">New view sidebar</div>,
   NewViewSidebarFooter: () => <div data-slot="new-view-sidebar-footer-stub" />,
-  useWorkspaces: () => ({ workspaces: [{ id: 'w1', name: 'Delivery' }], loading: false }),
+  useWorkspaces: () => ({ workspaces: [{ id: 'w1', name: 'Delivery', projects: 'all', followedTasks: [] }], loading: false }),
 }))
 
 beforeEach(() => {

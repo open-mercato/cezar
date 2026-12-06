@@ -127,7 +127,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
           type="button"
           onClick={() => openCommandPalette()}
           data-slot="new-view-search"
-          className="flex h-8 w-full items-center gap-2 rounded-[9px] bg-foreground/5 px-2.5 text-[12.5px] text-soft-foreground outline-none transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="flex h-8 w-full items-center gap-2 rounded-[9px] bg-foreground/5 px-2.5 text-label text-soft-foreground outline-none transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
           <SearchIcon className="size-3.5" aria-hidden="true" />
           <span className="flex-1 text-left">Search everything</span>
@@ -136,7 +136,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
       </div>
       <nav aria-label="Workspaces" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2.5">
         <div className="flex items-center pt-2.5 pr-0.5 pb-1.5 pl-2">
-          <h2 className="flex-1 text-[11.5px] font-normal text-soft-foreground">Workspaces</h2>
+          <h2 className="flex-1 text-label font-normal text-soft-foreground">Workspaces</h2>
           <IconTooltip label="New workspace" side="right">
             <Link to={NEW_VIEW_WELCOME} aria-label="New workspace" onClick={onNavigate} className="flex size-[22px] items-center justify-center rounded-md text-soft-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
               <PlusIcon className="size-3" aria-hidden="true" />
@@ -202,7 +202,7 @@ function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavig
         )}
       >
         <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={Boolean(workspace.closed) || isInactive(workspace)} className="size-[22px]" sizes="22px" />
-        <span className={cn('min-w-0 flex-1 truncate text-[13.5px] leading-[1.25]', needsYou ? 'font-bold text-foreground' : cn('font-medium', current ? 'text-foreground' : 'text-muted-foreground'))}>
+        <span className={cn('min-w-0 flex-1 truncate text-body leading-[1.25]', needsYou ? 'font-bold text-foreground' : cn('font-medium', current ? 'text-foreground' : 'text-muted-foreground'))}>
           {workspace.name}
           {attention ? <span className="sr-only">{MANAGER_ATTENTION_TEXT[attention]}</span> : null}
         </span>

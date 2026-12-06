@@ -12,6 +12,7 @@ import { routeSay } from '@/api/say-route'
 import { releaseStaged, sendWithStaged, stageAttachment } from '@/components/composer/attachment-staging'
 import { attachedImageBytes, fileToPendingAttachment, screenFiles, type PendingAttachment } from '@/components/composer/composer-attachments'
 import { Kbd } from '@/components/kbd'
+import { DialogOverlay } from '@/components/ui/dialog'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
@@ -264,7 +265,7 @@ function SayModalBody() {
 
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay data-slot="say-overlay" className="fixed inset-0 z-50 bg-black/55 data-[state=open]:animate-in data-[state=open]:fade-in-0" />
+      <DialogOverlay data-slot="say-overlay" />
       <DialogPrimitive.Content
         data-slot="say-modal"
         aria-describedby={undefined}
@@ -308,9 +309,9 @@ function SayModalBody() {
               onPaste={onPaste}
               placeholder="What do you want done?"
               aria-label="What do you want done?"
-              className="block max-h-[260px] min-h-24 w-full resize-none [field-sizing:content] bg-transparent px-4 pt-3 pb-2 text-[15px] leading-normal outline-none placeholder:text-soft-foreground"
+              className="block max-h-[260px] min-h-24 w-full resize-none [field-sizing:content] bg-transparent px-4 pt-3 pb-2 text-lead leading-normal outline-none placeholder:text-soft-foreground"
             />
-            <div data-slot="say-route" className="relative flex flex-wrap items-center gap-x-2 gap-y-1.5 px-4 pt-0.5 pb-2.5 text-[12.5px] text-muted-foreground">
+            <div data-slot="say-route" className="relative flex flex-wrap items-center gap-x-2 gap-y-1.5 px-4 pt-0.5 pb-2.5 text-label text-muted-foreground">
               {destination && label && (has || destination.pinned || firstRun) ? (
                 <>
                   <span>Goes to</span>
@@ -368,7 +369,7 @@ function SayModalBody() {
                   <span key={`${file.name}:${index}`} className="inline-flex h-6 max-w-[260px] items-center gap-1.5 rounded-[7px] border border-border bg-card-2 pr-1 pl-2 text-label">
                     <FileIcon className="size-3 shrink-0" aria-hidden="true" />
                     <span className="truncate">{file.name}</span>
-                    {PASTED.test(file.name) ? <button type="button" className={cn(LINK, 'text-[11px]')} onClick={() => keepAsText(index)}>Keep as text</button> : null}
+                    {PASTED.test(file.name) ? <button type="button" className={cn(LINK, 'text-meta')} onClick={() => keepAsText(index)}>Keep as text</button> : null}
                     <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(index)} className="flex size-[18px] items-center justify-center rounded-[5px] text-soft-foreground hover:bg-muted hover:text-foreground">
                       <XIcon className="size-3" aria-hidden="true" />
                     </button>
@@ -377,15 +378,15 @@ function SayModalBody() {
               </div>
             ) : null}
             {phase === 'queued' ? (
-              <div data-slot="say-pending" className="flex items-baseline gap-2.5 px-4 pb-2.5 text-[12.5px] text-muted-foreground">
+              <div data-slot="say-pending" className="flex items-baseline gap-2.5 px-4 pb-2.5 text-label text-muted-foreground">
                 <span role="status">Sending shortly…</span>
                 <button type="button" className={LINK} onClick={cancelSend}>Undo</button>
                 <span className="text-soft-foreground">esc</span>
               </div>
             ) : null}
-            {phase === 'sending' ? <p role="status" className="m-0 px-4 pb-2.5 text-[12.5px] text-muted-foreground">Sending…</p> : null}
-            {refused ? <p role="alert" className="m-0 px-4 pb-2.5 text-[12.5px]">{pausedLine(refused, false)}</p> : null}
-            {error ? <p role="alert" className="m-0 px-4 pb-2.5 text-[12.5px] text-danger">{error}</p> : null}
+            {phase === 'sending' ? <p role="status" className="m-0 px-4 pb-2.5 text-label text-muted-foreground">Sending…</p> : null}
+            {refused ? <p role="alert" className="m-0 px-4 pb-2.5 text-label">{pausedLine(refused, false)}</p> : null}
+            {error ? <p role="alert" className="m-0 px-4 pb-2.5 text-label text-danger">{error}</p> : null}
             {optionsOpen ? (
               <SayOptionsRow
                 options={options}
@@ -401,7 +402,7 @@ function SayModalBody() {
               <button type="button" aria-expanded={optionsOpen} onClick={() => setOptionsOpen((value) => !value)} className="inline-flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-label font-medium text-muted-foreground hover:bg-muted">
                 Options{custom.length ? <span className="font-normal text-soft-foreground">· {custom.join(' · ')}</span> : null}
               </button>
-              <span className="ml-1.5 flex items-center gap-2.5 text-[11.5px] text-soft-foreground">
+              <span className="ml-1.5 flex items-center gap-2.5 text-label text-soft-foreground">
                 <span><Kbd>↵</Kbd> send</span>
                 <span><Kbd>⇧↵</Kbd> new line</span>
               </span>

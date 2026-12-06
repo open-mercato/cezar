@@ -51,7 +51,7 @@ export function TodosPage() {
             onClick={() => setShow(value)}
             className={cn(
               'min-h-9 flex-1 rounded-lg text-ui text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
-              show === value && 'bg-background font-semibold text-foreground shadow-xs dark:bg-foreground/10',
+              show === value && 'bg-foreground/10 font-semibold text-foreground shadow-xs [.light_&]:bg-background',
             )}
           >
             {value === 'open' ? 'Open' : 'Done'}

@@ -62,7 +62,7 @@ export function SaySomethingButton({ className }: { className?: string | undefin
       <PlusIcon className="size-3.5" aria-hidden="true" />
       <span>{SAY_SOMETHING_LABEL}</span>
       {SAY_SOMETHING_SHORTCUT_LABEL ? (
-        <kbd data-slot="say-something-shortcut" className="ml-auto rounded-[5px] border border-background/25 px-1.5 font-sans text-[11px] font-medium leading-[18px] text-background/70">{SAY_SOMETHING_SHORTCUT_LABEL}</kbd>
+        <kbd data-slot="say-something-shortcut" className="ml-auto rounded-[5px] border border-background/25 px-1.5 font-sans text-meta font-medium leading-[18px] text-background/70">{SAY_SOMETHING_SHORTCUT_LABEL}</kbd>
       ) : null}
     </button>
   )

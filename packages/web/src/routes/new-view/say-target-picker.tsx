@@ -64,7 +64,7 @@ export function SayTargetPicker({ groups, current, index, query, filter, avatarO
         {groups.length === 0 ? <p className="m-0 px-2.5 py-2 text-ui text-soft-foreground">No match.</p> : null}
         {groups.map((group) => (
           <div key={group.workspace.id} role="group" aria-label={group.workspace.name}>
-            <div className="flex items-center gap-1.5 px-2 pt-2 pb-[3px] text-[11.5px] text-soft-foreground">
+            <div className="flex items-center gap-1.5 px-2 pt-2 pb-[3px] text-label text-soft-foreground">
               {avatarOf?.(group.workspace.id)}
               <span className="truncate">{group.workspace.name}</span>
               {group.workspace.paused ? <span>· paused</span> : null}

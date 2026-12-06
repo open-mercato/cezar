@@ -92,8 +92,8 @@ export function PhoneSetupMenu() {
   )
 }
 
-/** The current tab's icon pill: prototype B's neutral #2a2d3d / #c9d2ff, a neutral grey in the light theme. */
-export const TAB_PILL = 'bg-[#2a2d3d] text-[#c9d2ff] [.light_&]:bg-[#e6e7ee] [.light_&]:text-foreground'
+/** The current tab's icon pill: prototype B's neutral pill, a neutral grey in the light theme. */
+export const TAB_PILL = 'bg-tab-pill text-tab-pill-foreground'
 
 // Equal fixed slots (flex: 1 1 0): a longer label truncates inside its slot, so no tab moves (item-0f5839).
 const TAB =

@@ -542,7 +542,7 @@ function FoldedBar({ decision, label, onUnfold }: { decision: Decision; label: s
       <span aria-hidden="true" className="mx-auto h-1 w-9 shrink-0 rounded-full bg-[color-mix(in_srgb,var(--foreground)_28%,transparent)]" />
       <span className="truncate text-label text-soft-foreground">{label}</span>
       <span className="flex min-h-7 min-w-0 items-center gap-2">
-        {chip ? <span data-slot="goal-reply-folded-chip" className="shrink-0 rounded-full bg-violet px-2 py-0.5 text-label font-semibold uppercase tracking-wide text-white">{chip}</span> : null}
+        {chip ? <span data-slot="goal-reply-folded-chip" className="shrink-0 eyebrow rounded-full bg-violet px-2 py-0.5 text-violet-foreground">{chip}</span> : null}
         <span data-slot="goal-reply-folded-question" className="min-w-0 flex-1 truncate text-ui font-semibold">{text}</span>
         {questions.length > 1 ? <span data-slot="goal-reply-folded-count" className="shrink-0 text-label text-muted-foreground">{questions.length} questions</span> : null}
       </span>

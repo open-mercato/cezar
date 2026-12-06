@@ -15,6 +15,14 @@ const api = vi.hoisted(() => ({
   resume: vi.fn(),
 }))
 
+
+// Options are the repo's Radix Select (design guardian: no native <select>); jsdom has no scrollIntoView.
+Element.prototype.scrollIntoView = () => {}
+function pickOption(name: string, option: RegExp) {
+  fireEvent.click(screen.getByRole('combobox', { name }))
+  fireEvent.click(screen.getByRole('option', { name: option }))
+}
+
 vi.mock('@/api/say-route', () => ({ routeSay: api.routeSay }))
 vi.mock('@/api/goals', async (original) => ({
   ...await original<typeof import('@/api/goals')>(),
@@ -208,9 +216,9 @@ describe('PhoneSay', () => {
     openSheet()
     await type('Fix the search')
     fireEvent.click(screen.getByRole('button', { name: 'Options' }))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Runner' }), { target: { value: 'codex' } })
+    pickOption('Runner', /^Codex$/)
     fireEvent.change(screen.getByPlaceholderText('Default'), { target: { value: 'gpt-5' } })
-    fireEvent.change(screen.getByRole('combobox', { name: 'Workflow' }), { target: { value: 'bugfix' } })
+    pickOption('Workflow', /^bugfix$/)
     expect(screen.getByRole('button', { name: /Options/ }).textContent).toBe('Options · Codex · gpt-5 · bugfix')
     await sendNow()
     expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('docs', 'Fix the search', [], undefined, {

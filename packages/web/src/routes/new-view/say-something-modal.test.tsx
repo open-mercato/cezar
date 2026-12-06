@@ -18,6 +18,14 @@ const api = vi.hoisted(() => ({
   setActive: vi.fn(),
 }))
 
+
+// Options are the repo's Radix Select (design guardian: no native <select>); jsdom has no scrollIntoView.
+Element.prototype.scrollIntoView = () => {}
+function pickOption(name: string, option: RegExp) {
+  fireEvent.click(screen.getByRole('combobox', { name }))
+  fireEvent.click(screen.getByRole('option', { name: option }))
+}
+
 vi.mock('@/api/say-route', () => ({ routeSay: api.routeSay }))
 vi.mock('./new-view-sidebar', () => ({ useWorkspaces: () => ({ workspaces: api.workspaces, loading: false, confirmedEmpty: api.workspaces.length === 0 }) }))
 vi.mock('@/api/goals', async (original) => ({
@@ -242,9 +250,9 @@ describe('SaySomethingModal', () => {
     await open()
     await type('Fix the login redirect')
     fireEvent.click(screen.getByRole('button', { name: 'Options' }))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Runner' }), { target: { value: 'codex' } })
+    pickOption('Runner', /^Codex$/)
     fireEvent.change(screen.getByPlaceholderText('Default'), { target: { value: ' gpt-5 ' } })
-    fireEvent.change(screen.getByRole('combobox', { name: 'Workflow' }), { target: { value: 'bugfix' } })
+    pickOption('Workflow', /^bugfix$/)
     await sendAndWait()
     expect(api.sendGoalMessage).toHaveBeenCalledWith('alpha', 'login', {
       text: 'Fix the login redirect', idempotencyKey: expect.any(String), taskDefaults: { runner: 'codex', model: 'gpt-5', workflow: 'bugfix' },

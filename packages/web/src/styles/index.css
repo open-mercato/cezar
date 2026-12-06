@@ -131,6 +131,9 @@
    * never lightens enough for ink to pass AA against it. */
   --violet-foreground: #ffffff;
   --ring: var(--violet);
+  /* The phone tab bar's current-tab pill (phone nav prototype B). */
+  --tab-pill: #2a2d3d;
+  --tab-pill-foreground: #c9d2ff;
 
   /* status */
   --danger: #ef4444;
@@ -245,6 +248,8 @@
   --primary-foreground: #ffffff;
   --violet: #5b52c7;
   --ring: #5b52c7;
+  --tab-pill: #e6e7ee;
+  --tab-pill-foreground: var(--foreground);
 
   /* blue-700, not blue-300 — the same per-theme darkening the syntax blue already makes. */
   --info: #1d4ed8;
@@ -415,6 +420,8 @@
   --color-primary-foreground: var(--primary-foreground);
   --color-violet: var(--violet);
   --color-violet-foreground: var(--violet-foreground);
+  --color-tab-pill: var(--tab-pill);
+  --color-tab-pill-foreground: var(--tab-pill-foreground);
   --color-ring: var(--ring);
 
   --color-danger: var(--danger);
