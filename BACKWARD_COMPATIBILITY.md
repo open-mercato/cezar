@@ -226,6 +226,46 @@ Breaking: removing/renaming a route; making a previously optional body field req
 
 ## 3. `.ai/cezar/` state files (`packages/cezar/src/runs/store.ts` and friends)
 
+<<<<<<< HEAD
+=======
+Automation dispatch authorization (#2382, security correction): runs may carry an optional
+`dispatchAuthorized` boolean, recorded durably before queue admission for every automation
+trigger and variant. `false` refuses agent-created cezar children through the engine, HTTP
+(`409 { error }`) and CLI (exit 1), including Continue and restart recovery. It omits child-creation
+instructions; shared transport for tracker commands, automations and existing child reports
+remains available. Graph-workflow fan-out remains an internal workflow operation.
+
+Old records remain readable. An ordinary task without the field keeps default-on dispatch.
+A legacy automation root without the field is allowed only if its saved `dispatch.intent`
+proves Dispatch was on; otherwise it fails closed, including its existing descendants.
+A retained legacy child whose root is missing also fails closed for creation while keeping reports.
+The current automation definition is never consulted to reconstruct a past grant. To authorize
+new work, launch a new run from an automation with Dispatch on; editing the definition does
+not grant an existing run permission. A malformed stored authorization is treated as false.
+This corrects the off switch's missing enforcement; it adds no flag, required configuration,
+new endpoint or startup behavior. Downgrading to a version without this fix removes enforcement
+of the field and must not be used for automation runs that require Dispatch off.
+
+- Task tags (spec `.ai/specs/2026-11-23-task-tags.md`, additive). Run records gain optional
+  `tags: [{id, name, color?}]` (at most 10): the registry id plus a display snapshot. Omitted,
+  never `[]`, when a run has none; an unreadable value drops to absent rather than evicting the
+  record. The workspace runs index carries the same optional `tags`. **Downgrade loss, accepted:**
+  an older cezar strips the unknown key on parse, so its next rewrite of `runs.json` drops the
+  tags. Tags are a lens and nothing else reads them.
+
+- The model that actually ran (additive). `runs.json` steps gain optional `actualModel` (the
+  latest main model the agent reported) and `modelsUsed` (`{ model, inputTokens?, outputTokens?,
+  costUsd? }[]`, first-seen order); run records gain optional `actualModel` and `modelsUsed`
+  (`string[]`). The store folds them from the step's own `session.started.model` and
+  `turn.completed.models` events (`src/runs/reported-model.ts`). Absent means "not reported" —
+  every older record, and backends that never name their model. An unreadable value drops to
+  absent rather than evicting the record. They ride the run JSON in `GET /runs` and `GET /runs/:id`;
+  the workspace runs index adds optional `model`/`actualModel`, and the manager task snapshot adds
+  optional `actualModel`. Older runs are not rewritten: the cockpit falls back to the thread's
+  `session.started.model` for the badge. Making any of these required, or reading `actualModel`
+  as the request, is breaking.
+
+>>>>>>> 72bdc8b (fix(automations): enforce Dispatch-off authorization at the engine boundary (#2382) (#2675))
 - `ui-state.json` optionally stores `automationList: { sort?: 'manual' | 'name' | 'nextRun',
   order?: string[] }` (#1819). The existing project-scoped GET/PUT UI-state routes preserve
   unknown sibling fields; new writes bound the order to 200 IDs of 1–200 characters. Missing

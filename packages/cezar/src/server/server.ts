@@ -5105,7 +5105,25 @@ export function createApp(deps: ServerDeps) {
         const account = await resolveWorkspaceProfile(runner, input.account);
         if ('error' in account) return c.json({ error: `dispatch refused — ${account.error}` }, 409);
       }
+<<<<<<< HEAD
       const outcome = manager.dispatch(c.req.param('id'), input, {
+=======
+      let tags: RunTag[] = [];
+      if (input.tags && input.tags.length > 0) {
+        if (!store.getRun(parentId)) return c.json({ error: `no such run: ${parentId}` }, 409);
+        const refused = manager.dispatchAuthorizationRefusal(parentId);
+        if (refused) return c.json({ error: refused }, 409);
+        try {
+          tags = (await resolveTagRefs(input.tags, c.get('project').root, undefined, (resolved) => {
+            const refusal = dispatchCredentialRefusal({ tags: resolved }, publication);
+            if (refusal) throw new TaskTagError(409, refusal);
+          })).tags;
+        } catch (error) {
+          return taskTagError(c, error, publish);
+        }
+      }
+      const outcome = manager.dispatch(parentId, input, {
+>>>>>>> 72bdc8b (fix(automations): enforce Dispatch-off authorization at the engine boundary (#2382) (#2675))
         automationPaused: (id) => pauseHoldsDispatch(automationStore.get(id)),
       });
       if ('refused' in outcome) return c.json({ error: outcome.refused }, 409);
