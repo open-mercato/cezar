@@ -1,6 +1,6 @@
 import { execFile } from '../core/process-launch.ts';
-import { rmSync } from 'node:fs';
-import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { constants as fsConstants, rmSync } from 'node:fs';
+import { lstat, open, readFile, readdir, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
@@ -708,17 +708,12 @@ export function isOsOpenableImage(path: string): boolean {
 }
 
 /** True when the first 8 KB contain a NUL byte — good enough for a viewer flag. */
-async function sniffBinary(path: string, size: number): Promise<boolean> {
-  const handle = await open(path, 'r');
-  try {
-    const len = Math.min(size, 8192);
-    if (len === 0) return false;
-    const buf = Buffer.alloc(len);
-    await handle.read(buf, 0, len, 0);
-    return buf.includes(0);
-  } finally {
-    await handle.close();
-  }
+async function sniffBinary(handle: FileHandle, size: number): Promise<boolean> {
+  const len = Math.min(size, 8192);
+  if (len === 0) return false;
+  const buf = Buffer.alloc(len);
+  await handle.read(buf, 0, len, 0);
+  return buf.includes(0);
 }
 
 /**
@@ -790,13 +785,26 @@ export async function readWorktreePath(
 
   if (!info.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
 
-  const binary = await sniffBinary(target, info.size).catch(() => true);
-  const tooLarge = info.size > contentCap;
-  if (binary || tooLarge) {
-    return { kind: 'file', path: display, size: info.size, binary, tooLarge };
+  // Read through one no-follow handle so a swap after the checks above is never served.
+  let handle: FileHandle;
+  try {
+    handle = await open(target, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch {
+    return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
   }
-  const content = await readFile(target, 'utf8');
-  return { kind: 'file', path: display, size: info.size, binary: false, tooLarge: false, content };
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
+    const binary = await sniffBinary(handle, opened.size).catch(() => true);
+    const tooLarge = opened.size > contentCap;
+    if (binary || tooLarge) {
+      return { kind: 'file', path: display, size: opened.size, binary, tooLarge };
+    }
+    const content = await handle.readFile('utf8');
+    return { kind: 'file', path: display, size: opened.size, binary: false, tooLarge: false, content };
+  } finally {
+    await handle.close();
+  }
 }
 
 // ---- branches -------------------------------------------------------------

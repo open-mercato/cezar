@@ -1,6 +1,6 @@
 import { execFile } from './core/process-launch.ts';
 import { existsSync, realpathSync, type Dirent } from 'node:fs';
-import { lstat, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
+import { lstat, open, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { stripInheritedEndpointEnv } from './core/agent-env.ts';
 import { diskFloorRefusal } from './disk-space.ts';
@@ -736,9 +736,14 @@ export async function unresolvedConflicts(dir: string, porcelain: string): Promi
     // pattern; unreadable paths (races, symlinks) are skipped, not fatal.
     let text: string;
     try {
-      const full = join(dir, path);
-      if ((await stat(full)).size > MARKER_SCAN_MAX_BYTES) continue;
-      text = await readFile(full, 'utf8');
+      // One handle for the size check and the read, so the file checked is the file read.
+      const handle = await open(join(dir, path), 'r');
+      try {
+        if ((await handle.stat()).size > MARKER_SCAN_MAX_BYTES) continue;
+        text = await handle.readFile('utf8');
+      } finally {
+        await handle.close();
+      }
     } catch {
       continue;
     }

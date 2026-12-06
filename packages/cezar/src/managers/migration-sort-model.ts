@@ -222,7 +222,8 @@ export async function resolveSortAccounts(
     const holds = deps.managerState?.(m.id)?.chain?.holds;
     if (!holds) continue;
     for (const [rawKey, entry] of Object.entries(holds)) {
-      const colonKey = entry.accountKey ?? rawKey.replace('|', ':');
+      const pipe = rawKey.indexOf('|');
+      const colonKey = entry.accountKey ?? (pipe < 0 ? rawKey : `${rawKey.slice(0, pipe)}:${rawKey.slice(pipe + 1)}`);
       const untilMs = entry.until ? Date.parse(entry.until) : undefined;
       if (untilMs !== undefined && Number.isFinite(untilMs) && untilMs <= now) continue;
       const prev = chainHolds.get(colonKey);

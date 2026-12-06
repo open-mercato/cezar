@@ -382,12 +382,12 @@ export function reviewCardMatchesGoal(
   const text = (ask?.questions ?? []).map(({ header, question }) => `${header} ${question}`).join('\n');
   const reports = new Set([
     ...(ask?.about ?? []).flatMap((ref) => 'task' in ref ? [ref.task] : []),
-    ...[...text.matchAll(/\[\[task:([^/\]\s]+\/[^/\]\s]+)\]\]/g)].map((match) => match[1]!),
+    ...[...text.matchAll(/\[\[task:([^/[\]\s]+\/[^/[\]\s]+)\]\]/g)].map((match) => match[1]!),
     ...[ask?.preview?.report, receipt?.report].filter((report): report is string => report !== undefined),
   ]);
   if (reports.size > 1) return false;
   const report = [...reports][0];
-  const qualifiedPr = /\[\[pr:([^/\]\s]+)\/(\d+)\]\]/g;
+  const qualifiedPr = /\[\[pr:([^/[\]\s]+)\/(\d+)\]\]/g;
   const questionPrs = [...text.matchAll(qualifiedPr)];
   const qualified = questionPrs.length ? questionPrs : [...message.text.matchAll(qualifiedPr)];
   const projects = new Set(qualified.map((match) => match[1]!));

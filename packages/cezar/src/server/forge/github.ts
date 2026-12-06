@@ -4180,7 +4180,7 @@ function mergeCliRefusal(error: unknown): ForgeMergeRefusal | undefined {
     return { merged: false, status: 409, code: 'github-blocked', error: detail ?? 'GitHub refused the merge.' };
   }
   const reason = stderr.split('\n').map((line) => line.trim()).find((line) =>
-    /^GraphQL: | is not mergeable: /i.test(line));
+    /(?:^GraphQL: )|(?: is not mergeable: )/i.test(line));
   if (reason) {
     const detail = reason.replace(/^GraphQL:\s*/i, '').replace(/\s*\([\w.]+\)$/, '').slice(0, 500);
     // Transport and internal errors can't tell us whether the mutation ran.

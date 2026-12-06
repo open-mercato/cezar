@@ -11,7 +11,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, chmodSync, constants, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, constants, cpSync, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -140,14 +140,20 @@ function rewritePaths(dir, swaps, skipFiles = new Set()) {
     if (entry.isDirectory()) rewritePaths(file, swaps, skipFiles);
     else if (entry.isFile() && entry.name.endsWith('.json')) {
       if (skipFiles.has(file)) continue;
-      const st = statSync(file);
-      if (st.size >= 64 * 1024 * 1024) continue;
-      const text = readFileSync(file, 'utf8');
-      let next = text;
-      for (const [from, to] of swaps) next = next.replace(from, to);
-      if (next !== text) {
-        if ((st.mode & 0o200) === 0) chmodSync(file, st.mode | 0o200);
-        writeFileSync(file, next);
+      // One descriptor for the check, the read and the write, so they all see the same file.
+      const fd = openSync(file, 'r');
+      try {
+        const st = fstatSync(fd);
+        if (st.size >= 64 * 1024 * 1024) continue;
+        const text = readFileSync(fd, 'utf8');
+        let next = text;
+        for (const [from, to] of swaps) next = next.replace(from, to);
+        if (next !== text) {
+          if ((st.mode & 0o200) === 0) fchmodSync(fd, st.mode | 0o200);
+          writeFileSync(file, next);
+        }
+      } finally {
+        closeSync(fd);
       }
     }
   }
@@ -204,7 +210,16 @@ const readJson = (file, fallback) => {
   }
 };
 const writeJson = (file, value) => {
-  if (existsSync(file)) chmodSync(file, statSync(file).mode | 0o200);
+  // The copied home may carry read-only modes; widen through the open descriptor, not the path.
+  let fd;
+  try {
+    fd = openSync(file, 'r');
+    fchmodSync(fd, fstatSync(fd).mode | 0o200);
+  } catch {
+    // Missing or unreadable: writeFileSync below creates it or reports why it cannot.
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
   writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 };
 
