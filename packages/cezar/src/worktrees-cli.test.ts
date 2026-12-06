@@ -95,6 +95,50 @@ describe('cez worktrees', () => {
       }
     });
 
+    it('reclaim with no selector skips the grace period, as the cockpit\'s Reclaim now, and the dry run agrees', async () => {
+      writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ worktreeRetention: 1 }), 'utf8');
+      const recent = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+      const older = await seed('done', { finishedAt: recent(30) });
+      const newer = await seed('done', { finishedAt: recent(10) });
+      expect(await runWorktreesCommand(['reclaim', '--dry-run'], io())).toBe(0);
+      expect(out[0]).toMatch(/^would reclaim 1 worktree /);
+      expect(out.join('\n')).toContain(older.slice(0, 8));
+      expect(out.join('\n')).not.toContain(newer.slice(0, 8));
+      expect(existsSync(reread().getRun(older)!.worktreePath!)).toBe(true);
+      expect(reread().getRun(older)!.worktreeReclaimedAt).toBeUndefined();
+      out = [];
+      expect(await runWorktreesCommand(['reclaim'], io())).toBe(0);
+      expect(out.join('\n')).toContain(older.slice(0, 8));
+      const after = reread();
+      expect(after.getRun(older)!.worktreeReclaimedAt).toBeTruthy();
+      expect(existsSync(after.getRun(older)!.worktreePath!)).toBe(false);
+      expect(existsSync(after.getRun(newer)!.worktreePath!)).toBe(true);
+    });
+
+    it('reclaim with no selector leaves out a count candidate with an untracked file or an unpushed commit', async () => {
+      writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ worktreeRetention: 1 }), 'utf8');
+      const recent = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+      const untracked = await seed('done', { finishedAt: recent(40) });
+      const unpushed = await seed('done', { finishedAt: recent(30) });
+      await seed('done', { finishedAt: recent(5) });
+      const wtOf = (id: string) => store.getRun(id)!.worktreePath!;
+      writeFileSync(join(wtOf(untracked), 'notes.txt'), 'mine\n');
+      await run('git', ['checkout', '-q', '--detach'], { cwd: wtOf(unpushed) });
+      writeFileSync(join(wtOf(unpushed), 'u.txt'), 'u\n');
+      await run('git', ['add', '-A'], { cwd: wtOf(unpushed) });
+      await run('git', [...GIT_ID, 'commit', '-q', '-m', 'u'], { cwd: wtOf(unpushed) });
+      for (const args of [['reclaim', '--dry-run'], ['reclaim']]) {
+        out = [];
+        expect(await runWorktreesCommand(args, io())).toBe(0);
+        expect(out.join('\n')).toContain('nothing to reclaim');
+      }
+      const after = reread();
+      for (const id of [untracked, unpushed]) {
+        expect(existsSync(after.getRun(id)!.worktreePath!)).toBe(true);
+        expect(after.getRun(id)!.worktreeReclaimedAt).toBeUndefined();
+      }
+    });
+
     it('reclaim --older-than picks only trees idle that long and keeps their branches', async () => {
       const old = await seed('review');
       const running = await seed('running');

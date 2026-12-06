@@ -171,6 +171,17 @@ describe('claude', () => {
     expect(h.last()).toMatchObject({ method: 'browser', phase: 'waiting', url: urls[0] });
   });
 
+  it('gives a local cockpit the paste flow when it asks for a code, never the browser', async () => {
+    const urls = ['https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A5555%2Fcallback'];
+    const h = harness({ browserShim: async () => ({ dir: '/tmp/shim', urls: async () => urls, dispose: async () => {} }) });
+    await h.manager.start({ provider: 'claude', method: 'paste' }, LOCAL);
+    await flush();
+    h.children[0]!.print('visit: https://claude.com/cai/oauth/authorize?code=true\n');
+    await flush();
+    expect(h.last()).toMatchObject({ method: 'paste', phase: 'needs-input' });
+    expect(h.sessions().some((row) => row.method === 'browser' && row.url)).toBe(false);
+  });
+
   it('swallows the browser remotely: the shim is on PATH, but the phone gets the paste flow', async () => {
     const urls = ['https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A5555%2Fcallback'];
     const h = harness({ browserShim: async () => ({ dir: '/tmp/shim', urls: async () => urls, dispose: async () => {} }) });
@@ -385,6 +396,20 @@ describe('lifecycle', () => {
     expect(h.children).toHaveLength(1);
   });
 
+  it('replaces a running sign-in when another method is asked for (desktop "with a code")', async () => {
+    const h = harness();
+    const a = await h.manager.start({ provider: 'codex' }, LOCAL);
+    await flush();
+    const same = await h.manager.start({ provider: 'codex', method: 'browser' }, LOCAL);
+    const b = await h.manager.start({ provider: 'codex', method: 'device' }, LOCAL);
+    if (!a.ok || !same.ok || !b.ok) throw new Error('start failed');
+    expect(same.session.sessionId).toBe(a.session.sessionId);
+    expect(b.session.sessionId).not.toBe(a.session.sessionId);
+    expect(h.children[0]!.killed).toBe(true);
+    expect(h.children[1]!.args).toContain('--device-auth');
+    expect(h.sessions().some((row) => row.sessionId === a.session.sessionId && row.phase === 'cancelled')).toBe(true);
+  });
+
   it('cancel kills the process and ends the session', async () => {
     const h = harness();
     const started = await h.manager.start({ provider: 'cursor' }, LOCAL);
@@ -441,5 +466,40 @@ describe('dry run', () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(h.last().phase).toBe('connected');
     expect(JSON.stringify(h.events)).not.toContain(SECRET);
+  });
+});
+
+describe('accounts added from the cockpit (spec 2026-11-24-add-account-in-cockpit)', () => {
+  it('marks a named account signed in once the sign-in is confirmed, never the default', async () => {
+    const markSignedIn = vi.fn(async () => {});
+    const h = harness({ markSignedIn });
+    await h.manager.start({ provider: 'cursor', profileId: 'work' }, LOCAL);
+    expect(h.manager.isLive('cursor', 'work')).toBe(true);
+    h.children[0]!.exit(0);
+    await flush();
+    expect(h.last().phase).toBe('connected');
+    expect(markSignedIn).toHaveBeenCalledWith('cursor', 'work');
+    expect(h.manager.isLive('cursor', 'work')).toBe(false);
+
+    await h.manager.accountConnected('claude', 'default');
+    expect(markSignedIn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not mark an account whose sign-in was rejected', async () => {
+    const markSignedIn = vi.fn(async () => {});
+    const h = harness({ markSignedIn, confirmConnected: async () => false });
+    await h.manager.start({ provider: 'cursor', profileId: 'work' }, LOCAL);
+    h.children[0]!.exit(0);
+    await flush();
+    expect(h.last()).toMatchObject({ phase: 'failed', reason: 'rejected' });
+    expect(markSignedIn).not.toHaveBeenCalled();
+  });
+
+  it('cancelAccount stops a running sign-in and kills its process', async () => {
+    const h = harness();
+    await h.manager.start({ provider: 'cursor', profileId: 'work' }, LOCAL);
+    h.manager.cancelAccount('cursor', 'work');
+    expect(h.last().phase).toBe('cancelled');
+    expect(h.children[0]!.killed).toBe(true);
   });
 });

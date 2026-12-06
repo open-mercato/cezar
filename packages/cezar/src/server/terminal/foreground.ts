@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../../core/process-launch.ts';
 import { readLinuxProcesses } from './linux-proc.ts';
 
 /**

@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../../core/process-launch.ts';
 import { readLinuxProcessTreeSync } from './linux-proc.ts';
 
 /**

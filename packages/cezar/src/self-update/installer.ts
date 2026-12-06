@@ -12,7 +12,7 @@
  * exists, so a killed install never leaves a half version `listInstalled` could offer.
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnWindowsNpm } from '../core/process-launch.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -206,21 +206,20 @@ export function npmFallbackCache(env: NodeJS.ProcessEnv = process.env): string {
 
 /**
  * Run npm the way the repo's scripts do: through `npm_execpath` under the current node when we
- * were started by npm, else the `npm` on PATH (`npm.cmd` via a shell on Windows). Output is
+ * were started by npm, else the `npm` on PATH (`npm.cmd` or `npm.exe` on Windows). Output is
  * streamed line by line to `onLog` so the cockpit can show progress.
  */
 export function runNpm(args: string[], cwd: string, onLog?: (line: string) => void): Promise<void> {
   const npmExecpath = process.env.npm_execpath;
-  const viaNode = npmExecpath !== undefined && npmExecpath !== '';
-  const file = viaNode ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const full = npmExecpath ? [npmExecpath, ...args] : args;
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(file, full, {
+    const options = {
       cwd,
-      shell: !viaNode && process.platform === 'win32',
       env: { ...process.env, NO_UPDATE_NOTIFIER: '1', npm_config_update_notifier: 'false' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+      stdio: ['ignore', 'pipe', 'pipe'] satisfies ['ignore', 'pipe', 'pipe'],
+    };
+    const child = npmExecpath
+      ? spawn(process.execPath, [npmExecpath, ...args], options)
+      : process.platform === 'win32' ? spawnWindowsNpm(args, options) : spawn('npm', args, options);
     let tail = '';
     const feed = (chunk: Buffer) => {
       const lines = chunk.toString('utf8').split(/\r?\n/);

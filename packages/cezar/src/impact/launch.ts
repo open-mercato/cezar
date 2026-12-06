@@ -8,7 +8,7 @@
  * never gains a fetch-from-GitHub field. A spec must be a tracked `.ai/specs/**.md` file; its blob
  * sha at HEAD is pinned. Every refusal is one human line.
  */
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import type { ImpactSubjectInput, RunSubject } from '@open-mercato/cezar-contract';
 import { resolvePrHead, runCommand, type CommandRunner } from '../automations/pr-head.ts';
 import { resolveBaseRef } from '../git-worktree.ts';

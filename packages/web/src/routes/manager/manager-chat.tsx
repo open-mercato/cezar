@@ -52,13 +52,17 @@ import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered, useManagerChatOpened } from '@/lib/manager-telemetry'
 import { isNearBottom } from '@/routes/task-thread/thread-scroll'
-import { managerAccessOf, supersededAskIds, type ManagerListResponse, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { QuoteChips } from '@/routes/task-thread/diff-comment-chips'
+import { messageWithReview, useHeldQuotes } from '@/routes/task-thread/diff-comments'
+import { ReplySelection, useReplyQuoteActions, type ReplyScope } from '@/routes/task-thread/reply-selection'
+import { managerAccessOf, supersededAskIds, type ManagerListResponse, type ManagerMessage, type ManagerSummary, type PlanUsageProvider } from '@open-mercato/cezar-api-client'
 
 import { useDismissStaleMerges, type DecideAction } from './manager-approval'
 import { ManagerCompanion } from './manager-companion'
 import { cameFromManagerList, FOCUS_COMPOSER, opensManagerSettings, shouldFocusComposer } from './manager-focus'
 import { useManagerActivityActions } from './manager-activity'
 import { ManagerAvatar } from './manager-avatar'
+import { ActiveAgentInfo } from './manager-agent-chain'
 import { ManagerChatLoading, useHideShellTopBar } from './manager-loading'
 import { ReconnectSurfaceContext, type ReconnectSurface } from '@/components/reconnect/surface'
 import { answersShownOnCard, ManagerChatActionsContext, ManagerMessageRow, PrTitlesContext, usePrTitles, type ManagerChatActions } from './manager-message'
@@ -67,7 +71,7 @@ import type { ManagerPatch } from './manager-pickers'
 import { ManagerSettings, useCheckNow, type ManagerSettingsHandle } from './manager-settings'
 import { ManagerListRail } from './manager-sidebar'
 import { startedTaskCount, WatchingPanel, WatchingSheet } from './manager-watching'
-import { ManagerUsageChip, useManagerPlanUsage } from './manager-plan-usage'
+import { ManagerLimitStrip, ManagerUsageChip, useManagerPlanUsage } from './manager-plan-usage'
 import { PLAN_LIMIT_RUNNERS } from '@/lib/plan-usage'
 
 /** Older history loads this far before the reader reaches the top. */
@@ -78,6 +82,9 @@ const HISTORY_SLACK_PX = 400
 const STOP_AFTER_SEND_GUARD_MS = 600
 
 /** What an empty draft offers on a phone, where typing `/` is slow (mobile spec, Composer). */
+
+/** Text selected in a reply's body (not its cards or meta line) can be quoted (#2554). */
+const REPLY_SCOPE: ReplyScope = { within: '[data-route="manager-chat"]', replies: '[data-slot="manager-assistant"] .thread-markdown' }
 
 /** Per-manager drafts for the session: switching chats must not eat what was typed. */
 const drafts = new Map<string, string>()
@@ -566,7 +573,10 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const questionOpen = chat.messages.some((message) => message.kind === 'assistant' && message.ask !== undefined && message.askAnswer === undefined && message.askClosed === undefined && !superseded.has(message.id))
   const asking = manager.pendingActions > 0 || questionOpen
   const now = useNow(30_000)
-  const planUsage = useManagerPlanUsage(id, chat.messages, now, PLAN_LIMIT_RUNNERS.has(manager.runner ?? 'claude'))
+  const usageRunner = manager.runner ?? 'claude'
+  const usageProvider = PLAN_LIMIT_RUNNERS.has(usageRunner) ? (usageRunner as PlanUsageProvider) : null
+  const planUsage = useManagerPlanUsage({ managerId: id, provider: usageProvider, agentProfile: manager.agentProfile }, chat.messages, now)
+  const usageProps = usageProvider ? { usage: planUsage.usage, account: planUsage.account, provider: usageProvider, now } : null
   const subline = watchingLine({
     names: connected.map((project) => project.name),
     access: connected.map((project) => managerAccessOf(manager, project.id)),
@@ -670,7 +680,22 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     if (questionOpen) trackManagerQuestionAnswered('typed')
     return sent
   }
-  const submit = (text: string, attachments: AttachmentEntry[]) => deliver(text, attachments, 'composer')
+  // Quoted passages of replies ride the next message as one review block, like a task's (#2554).
+  // A command (/stop, /check) is not a message: the quotes wait for the next one.
+  const quotes = useHeldQuotes(id)
+  const focusBox = useCallback(() => {
+    document.querySelector<HTMLTextAreaElement>('[data-route="manager-chat"] [data-slot="composer"] textarea')?.focus()
+  }, [])
+  const replyQuotes = useReplyQuoteActions({ held: quotes.all, addQuote: quotes.addQuote, focusComposer: focusBox })
+  const submit = (text: string, attachments: AttachmentEntry[]) => {
+    if (quotes.all.length === 0) return deliver(text, attachments, 'composer')
+    const command = attachments.length > 0 ? null : parseManagerCommand(text)
+    if (command) {
+      toast(`Comments kept — /${command.name} is a command, so they go with your next message.`)
+      return deliver(text, attachments, 'composer')
+    }
+    return quotes.submit((held) => deliver(messageWithReview(text, held), attachments, 'composer'))
+  }
 
   // A chip stays drawn after a tap, so a double tap must not spend a second turn.
   const sendChip = (prompt: string) => {
@@ -687,6 +712,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     <div className="flex min-h-0 min-w-0 flex-1">
     {/* `--kb` is the iOS lift; the shell's bottom safe-area row already sits under the keyboard. */}
     <div data-route="manager-chat" className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col pb-[max(0px,calc(var(--kb,0px)-env(safe-area-inset-bottom)))]">
+      <ReplySelection scope={REPLY_SCOPE} onAddToChat={replyQuotes.onAddToChat} onComment={replyQuotes.onComment} canComment />
       {/* One row on a phone (spec, Phones); the sub line, Check now and the panel fold are desktop. */}
       <header className="flex items-center gap-3 border-b border-border bg-card px-3 py-2.5 max-md:box-content max-md:h-13 max-md:gap-1 max-md:px-1 max-md:py-0 max-md:pt-[env(safe-area-inset-top)] md:px-5">
         <BackToList />
@@ -699,13 +725,14 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <h1 className="truncate text-body font-semibold md:text-base">{manager.name}</h1>
+            <ActiveAgentInfo manager={manager} onOpenSettings={() => settings.current?.openAgent()} />
             {working ? <WorkingSpinner label={turnKindLabel(streamingReply(chat.messages))} /> : null}
           </div>
           <p data-slot="manager-watching-line" className="truncate text-xs text-muted-foreground max-md:hidden">{inactive ? inactiveLine(manager) : subline}</p>
           {inactive ? <p className="text-xs text-muted-foreground md:hidden">Inactive</p> : null}
           <CacheStatusChip queryKey={managerKeys.messages(id)} isFetching={chat.isFetching} isError={chat.isError} className="mt-0.5 max-w-full" />
         </div>
-        <ManagerUsageChip name={manager.name} usage={planUsage.today} />
+        {usageProps ? <ManagerUsageChip {...usageProps} /> : null}
         <Button variant="outline" size="sm" className="max-md:hidden" data-slot="manager-check-now" disabled={inactive} title={inactive ? 'Reactivate to check' : undefined} onClick={checkNow}>
           <RefreshCwIcon aria-hidden="true" className="size-3.5" />
           Check now
@@ -839,8 +866,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
                   projects={connected}
                   superseded={superseded.has(message.id)}
                   authLive={authLive.has(message.id)}
+                  {...(usageProvider ? { planUsage: planUsage.replies.get(message.id) } : {})}
                   answerOnCard={onCard.has(chat.messages[index + 1]?.id ?? '')}
-                  planUsage={planUsage.replies.get(message.id)}
                   {...(retry?.messageId === message.id ? { onRetry: () => resend(retry.text) } : {})}
                 />
               )))}
@@ -867,7 +894,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
           ) : null}
         </div>
         {/* The user's own prompts (gear → Prompt buttons), plus the phone's Tasks chip; neither, no row and no room kept. */}
-        {(quickPrompts.length > 0 || (startedCount > 0 && !tasksTab)) && draft.trim() === '' && !asking ? (
+        {(quickPrompts.length > 0 || (startedCount > 0 && !tasksTab)) && draft.trim() === '' && quotes.all.length === 0 && !asking ? (
           // Scrolls sideways rather than wrapping: a narrow phone keeps one row above the composer.
           <div data-slot="manager-chips" className={cn('flex gap-1.5 overflow-x-auto pt-1 pb-2.5 [scrollbar-width:none]', quickPrompts.length === 0 && 'md:hidden')}>
             {startedCount > 0 && !tasksTab ? (
@@ -900,6 +927,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             ))}
           </div>
         ) : null}
+        {usageProps ? <ManagerLimitStrip {...usageProps} /> : null}
         <Composer
           key={id}
           dictation={false}
@@ -910,6 +938,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             drafts.set(id, text)
           }}
           onSubmit={submit}
+          draftItems={quotes.all.length > 0 ? <QuoteChips comments={quotes.all} onRemove={quotes.remove} /> : undefined}
+          allowEmptySubmit={quotes.all.length > 0}
           slashCommands={MANAGER_COMMANDS}
           placeholder={inactive ? `${manager.name} is inactive — write anyway; sending reactivates it` : `Message ${manager.name}, or / for commands`}
           {...(inactive ? { sendLabel: 'Reactivate and send', sendAriaLabel: 'Reactivate and send' } : {})}

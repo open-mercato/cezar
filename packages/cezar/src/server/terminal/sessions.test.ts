@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { PtyBinding, PtyProcess, PtySpawnOptions } from './pty-module.ts';
-import { MAX_SERVICE_SESSIONS, MAX_SESSIONS, SCROLLBACK_LIMIT, TerminalSessions } from './sessions.ts';
+import { MAX_SERVICE_SESSIONS, MAX_SESSIONS, SCROLLBACK_LIMIT, TerminalSessions, projectTerminalOwner } from './sessions.ts';
 
 /** A PTY that records what it was told, so no test forks a real shell. */
 class FakePty implements PtyProcess {
@@ -49,6 +49,45 @@ const open = async (sessions: TerminalSessions, runId = 'run-1', cwd = '/tmp/wt'
 };
 
 describe('creating a session', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['run-1', true],
+    [projectTerminalOwner('/tmp/project'), true],
+    [projectTerminalOwner('/tmp/project'), false],
+  ] as const)('isolates endpoint credentials in %s (managed Anthropic: %s)', async (runId, managed) => {
+    vi.stubEnv('Cezar_Endpoint_Api_Key', 'fixture-key');
+    vi.stubEnv('CEZAR_ENDPOINT_URL', 'https://endpoint.example.invalid/v1');
+    vi.stubEnv('Cezar_Managed_Anthropic_Key', managed ? '1' : undefined);
+    vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'fixture-token');
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://claude.example.invalid');
+    vi.stubEnv('CEZ_TEST_SHELL_VAR', 'host');
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const { sessions, spawn } = harness();
+    try {
+      const created = await sessions.create({
+        runId,
+        cwd: '/tmp/wt',
+        env: {
+          CEZ_TEST_SHELL_VAR: 'override',
+          CEZAR_ENDPOINT_ACCOUNT: 'fixture-account',
+          Cezar_Managed_Anthropic_Key: '0',
+        },
+      });
+      expect(created.ok).toBe(true);
+      const [, , { env }] = spawn.mock.calls[0]!;
+      expect(env).toMatchObject({ TERM: 'xterm-256color', COLORTERM: 'truecolor', CEZ_TEST_SHELL_VAR: 'override' });
+      const keys = Object.keys(env).map((name) => name.toUpperCase());
+      expect(keys.some((name) => name.startsWith('CEZAR_ENDPOINT_'))).toBe(false);
+      expect(keys).not.toContain('CEZAR_MANAGED_ANTHROPIC_KEY');
+      expect(keys.includes('ANTHROPIC_AUTH_TOKEN')).toBe(!managed);
+      expect(keys.includes('ANTHROPIC_BASE_URL')).toBe(!managed);
+    } finally {
+      sessions.dispose();
+      kill.mockRestore();
+    }
+  });
+
   it('spawns one PTY in the task worktree, with a real terminal type', async () => {
     const { sessions, spawn } = harness();
     const session = await open(sessions);
