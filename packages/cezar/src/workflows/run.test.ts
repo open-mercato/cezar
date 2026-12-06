@@ -1320,7 +1320,7 @@ describe('check-step mutations stay out of autosave commits (#1079)', () => {
     expect(finished?.worktreePath).toBeTruthy();
     const worktreePath = finished?.worktreePath as string;
     const { stdout: subjects } = await run('git', ['log', '--format=%s', '-5'], { cwd: worktreePath });
-    expect(subjects.trim().split('\n')).toEqual(['cezar autosave (turn end)', 'base']);
+    expect(subjects.trim().split('\n')).toEqual(['chore(cezar): autosave (turn end)', 'base']);
     const { stdout: files } = await run('git', ['show', '--format=', '--name-only', 'HEAD'], { cwd: worktreePath });
     expect(files.trim().split('\n')).toEqual(['notes.md']);
     expect(readFileSync(join(worktreePath, 'debug_test.txt'), 'utf8')).toBe('base\ndebug from check\n');

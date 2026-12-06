@@ -502,7 +502,7 @@ describe('graph system nodes', () => {
     const id = manager.startRun(def(FORK), { task: 'x', worktree: true }).id;
     const final = await until(id, terminal, 60_000);
     const { stdout } = await run('git', ['log', '--format=%s', final.branch as string], { cwd: repoRoot });
-    expect(stdout).toContain('cezar autosave (pre-dispatch)');
+    expect(stdout).toContain('chore(cezar): autosave (pre-dispatch)');
     // The child's worktree starts from the task branch as it stood at the fork.
     const child = store.listRuns().find((r) => r.dispatch?.parentRunId === id);
     const shown = await run('git', ['show', `${child?.branch}:made.txt`], { cwd: repoRoot });
