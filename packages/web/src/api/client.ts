@@ -1877,6 +1877,17 @@ export async function markRunSeen(id: string): Promise<RunRecord> {
   )
 }
 
+/** Acknowledge an informational waiting turn (#690): seen, not closed. Bodyless; 409 when the
+ *  wait is a question, park or budget stop. */
+export async function acknowledgeRunAttention(id: string): Promise<RunRecord> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].runs[':id']['acknowledge-attention'].$post({
+      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+    }),
+    runPath(id, '/acknowledge-attention'),
+  )
+}
+
 /** Put a finished task back to unread (#775): the inverse of `markRunSeen`. Bodyless — the
  *  server CLEARS `seenAt` (an absent receipt is what every reader already treats as unread)
  *  and answers with the updated record. */
