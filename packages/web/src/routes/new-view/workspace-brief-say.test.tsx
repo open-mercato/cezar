@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { questionKey, type AttentionItem, type ManagerSummary } from '@open-mercato/cezar-api-client'
 import { ApiError } from '@/api/client'
+import type { WorkspacePrediction } from './workspace-predictions'
 
 const api = vi.hoisted(() => ({
   goals: [] as unknown[],
@@ -19,6 +20,7 @@ const api = vi.hoisted(() => ({
   updateManager: vi.fn(),
   sendManagerMessage: vi.fn(),
   reviewReceipt: vi.fn(),
+  predictions: { predictions: [] as WorkspacePrediction[], loading: false },
 }))
 
 vi.mock('@/api/attention', () => ({ useAttention: () => ({ data: { items: api.attention } }) }))
@@ -49,6 +51,10 @@ vi.mock('@/api/queries', async (original) => ({
   useProjects: () => ({ data: { projects: [{ id: 'sample', name: 'Sample project' }] } }),
 }))
 vi.mock('./new-view-shell', () => ({ useNewViewPhone: () => false }))
+vi.mock('./workspace-predictions', async (original) => ({
+  ...await original<typeof import('./workspace-predictions')>(),
+  useWorkspacePredictions: () => api.predictions,
+}))
 
 import { WorkspaceBrief } from './workspace-brief'
 
@@ -72,7 +78,7 @@ function renderBrief() {
   return render(<QueryClientProvider client={client}><MemoryRouter><WorkspaceBrief workspace={workspace} /></MemoryRouter></QueryClientProvider>)
 }
 
-const input = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'What do you want done?' })
+const input = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'What should Sample workspace do next?' })
 const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name })
 
 function queue(text: string) {
@@ -86,12 +92,18 @@ async function send(text: string) {
 }
 
 const receipt = () => document.querySelector('[data-slot="ws-say-done"]')?.textContent
-const open = () => screen.getByRole('link', { name: /^Open$/ }).getAttribute('href')
+const open = () => document.querySelector('[data-slot="ws-say-done"] a')?.getAttribute('href')
+const suggestions = () => document.querySelector('[data-slot="ws-suggestions"]')
+const predictions: WorkspacePrediction[] = [
+  { id: 'fix', icon: 'fix', label: 'Fix', title: 'failing CI on PR 12', detail: 'Prefills the request; you press Send', action: { kind: 'prefill', text: 'Fix failing CI on PR 12' } },
+  { id: 'open', icon: 'open', label: 'Open', title: 'Paper samples', detail: 'Opens the goal', action: { kind: 'open', to: '/ws/sample-workspace/goals/paper' } },
+]
 
 beforeEach(() => {
   vi.useFakeTimers()
   api.goals = []
   api.attention = []
+  api.predictions = { predictions: [], loading: false }
   api.sendManagerMessage.mockResolvedValue({ ok: true, routing: null })
 })
 afterEach(() => {
@@ -102,47 +114,77 @@ afterEach(() => {
 })
 
 describe('workspace delegation', () => {
-  it('keeps the composer available and hides the questions link when there is no exact open card', () => {
-    api.goals = [goal('paper', 'Paper samples', { attention: {
-      ...attention({ questions: 0, approvals: 0 }),
-      unread: true, pullRequests: [{ projectId: 'sample', number: 2 }],
-      tasks: [{ projectId: 'sample', runId: 'failed', failure: 'failed' }],
-    } })]
-    api.attention = [
-      item('review', 'Ready to review'), item('failed', 'Task failed'), item('task', 'Waiting on you'), item('message', 'New message'),
-      { ...question('settled'), settled: { why: 'quiet', detail: 'Quiet' } },
-      item('question', 'Task question', { projectId: 'sample', runId: 'sample-task' }),
-      item('question', 'Other workspace', { managerId: 'other', questionKey: 'm:other:foreign' }),
-    ]
-    const { container } = renderBrief()
-    expect(input().placeholder).toBe('What do you want done?')
-    expect(container.querySelectorAll('textarea')).toHaveLength(1)
-    expect(screen.getByText('Nothing new.')).toBeTruthy()
-    expect(screen.queryByRole('link')).toBeNull()
-  })
-
-  it('counts exact cards once across goal and workspace copies and opens a goal that has one', () => {
+  it('asks what to do next and never lists waiting items or the activity line', () => {
     api.goals = [
       goal('paper', 'Paper samples', { attention: attention({ questions: 1, approvals: 1, messageIds: ['shared', 'approve'] }) }),
-      goal('print', 'Print samples', { attention: attention({ questions: 1, approvals: 0, messageIds: ['shared'] }) }),
     ]
-    api.attention = [question('shared'), question('workspace-only')]
-    renderBrief()
-    const link = screen.getByRole('link', { name: '3 questions waiting · open' })
-    expect(link.getAttribute('href')).toBe('/ws/sample-workspace/goals/paper')
+    api.attention = [question('shared'), question('workspace-only'), item('review', 'Ready to review')]
+    const { container } = renderBrief()
+    expect(screen.getByRole('heading', { name: 'What should Sample workspace do next?' })).toBeTruthy()
+    expect(input().placeholder).toBe('Describe the work, ask a question, or say “every Monday…”')
+    expect(screen.getByText('Becomes a goal, joins one, or asks you to decide')).toBeTruthy()
+    expect(button('Send').textContent).toContain('Send')
+    expect(container.querySelectorAll('textarea')).toHaveLength(1)
+    expect(screen.queryByText(/waiting/)).toBeNull()
+    expect(screen.queryByText('Nothing new.')).toBeNull()
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(suggestions()).toBeNull()
   })
 
-  it('opens the exact workspace card when it is the only one', () => {
-    api.attention = [question('finish')]
+  it('shows predicted rows: a prefill fills and focuses the input without sending, an open row links', async () => {
+    api.predictions = { predictions, loading: false }
     renderBrief()
-    expect(screen.getByRole('link', { name: '1 question waiting · open' }).getAttribute('href')).toBe('/w/now?ws=sample-workspace#now-decision-finish')
+    expect(screen.getByText('Suggested from your workspace')).toBeTruthy()
+    const rows = document.querySelectorAll('[data-slot="ws-suggestion"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]?.textContent).toBe('Fix: failing CI on PR 12Prefills the request; you press Send')
+    expect(rows[1]?.tagName).toBe('A')
+    expect(rows[1]?.getAttribute('href')).toBe('/ws/sample-workspace/goals/paper')
+    fireEvent.click(rows[0]!)
+    expect(input().value).toBe('Fix failing CI on PR 12')
+    expect(document.activeElement).toBe(input())
+    await act(() => vi.advanceTimersByTimeAsync(4_000))
+    expect(api.sendManagerMessage).not.toHaveBeenCalled()
   })
 
-  it('counts a goal with the counts-only projection and avoids counting the scoped workspace copy', () => {
-    api.goals = [goal('paper', 'Paper samples', { attention: attention({ questions: 1, approvals: 0 }) })]
-    api.attention = [question('shared', 'paper')]
+  it('renders no rows while predictions load', () => {
+    api.predictions = { predictions, loading: true }
     renderBrief()
-    expect(screen.getByRole('link', { name: '1 question waiting · open' }).getAttribute('href')).toBe('/ws/sample-workspace/goals/paper')
+    expect(suggestions()).toBeNull()
+  })
+
+  it('replaces the rows with the answer card and Back to suggestions brings them back', async () => {
+    api.predictions = { predictions, loading: false }
+    api.goals = [goal('paper', 'Paper samples', { color: 'teal' })]
+    api.sendManagerMessage.mockResolvedValue({ routing: {
+      kind: 'assistant', text: 'Passed to “Paper samples”.', routedGoal: { workspaceId: workspace.id, goalId: 'paper' },
+    } })
+    renderBrief()
+    queue('Check the guides')
+    expect(suggestions()).toBeNull()
+    await act(() => vi.advanceTimersByTimeAsync(4_000))
+    expect(suggestions()).toBeNull()
+    const card = document.querySelector('[data-slot="ws-say-done"]')!
+    expect(card.textContent).toContain('“Check the guides”')
+    expect(card.textContent).toContain('Added to Paper samples')
+    expect(screen.getByRole('link', { name: 'Open goal: Paper samples' }).getAttribute('href')).toBe('/ws/sample-workspace/goals/paper')
+    fireEvent.click(button('Back to suggestions'))
+    expect(document.querySelector('[data-slot="ws-say-done"]')).toBeNull()
+    expect(suggestions()).toBeTruthy()
+  })
+
+  it('offers Move for a task filed in one of this workspace’s goals', async () => {
+    api.goals = [goal('paper', 'Paper samples'), goal('print', 'Print samples')]
+    api.linkTaskToGoal.mockResolvedValue({})
+    api.sendManagerMessage.mockResolvedValue({ routing: {
+      kind: 'assistant', text: 'Sent to Repair the rollers', sourceTasks: [{ projectId: 'sample', runId: 'run-12' }],
+      routedGoal: { workspaceId: workspace.id, goalId: 'paper' },
+    } })
+    renderBrief()
+    await send('Repair the rollers')
+    expect(receipt()).toContain('Added to Paper samples')
+    expect(open()).toBe('/ws/sample-workspace/goals/paper/tasks/sample/run-12')
+    expect(screen.getByRole('combobox', { name: 'Move to another goal' })).toBeTruthy()
   })
 
   it('undoes a queued send and gives Change back the exact draft before dispatch', async () => {
