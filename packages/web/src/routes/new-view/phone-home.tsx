@@ -7,9 +7,8 @@ import { RelativeAge } from '@/lib/live-now'
 import { GoalIcon } from './goal-icon'
 import { NewViewPage } from './new-view-shell'
 import { goalPath, workspacePath } from './paths'
-import type { PhoneQuestionState } from './phone-navigation'
 import { phoneGoals, usePhoneQuestions } from './phone-questions'
-import { WorkspaceBriefActivity } from './workspace-brief-activity'
+import { WorkspaceBrief } from './workspace-brief'
 
 export function PhoneHome({ workspace }: { workspace: ManagerSummary }) {
   const { goals, cards, loading } = usePhoneQuestions(workspace)
@@ -20,17 +19,8 @@ export function PhoneHome({ workspace }: { workspace: ManagerSummary }) {
   const home = workspacePath(workspace.id)
   return (
     <NewViewPage title={workspace.name} {...(all ? { back: { to: home, label: 'Back' } } : {})} slot="new-view-phone-home">
-      {cards[0] ? (
-        <Link
-          to={cards[0].href}
-          state={{ phoneQuestions: workspace.id } satisfies PhoneQuestionState}
-          className="mb-6 flex min-h-14 items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-2.5 text-foreground hover:bg-primary/15 focus-visible:outline-2 focus-visible:outline-primary"
-        >
-          <span className="font-semibold">Questions <span className="ml-1 tabular-nums text-primary">{cards.length}</span></span>
-          <ChevronRightIcon className="size-4 text-primary" aria-hidden="true" />
-        </Link>
-      ) : null}
-      {!all ? <div className="mb-5"><WorkspaceBriefActivity key={workspace.id} workspaceId={workspace.id} phone /></div> : null}
+      {/* Workspace home V1: waiting questions live under the Now tab, never here (workspace-home/DECISIONS.md). */}
+      {!all ? <div className="mb-6"><WorkspaceBrief workspace={workspace} /></div> : null}
       {!loading && recent.length > 0 ? (
         <section aria-labelledby="phone-recent-goals">
           <h2 id="phone-recent-goals" className="mb-1 text-label font-medium text-muted-foreground">{all ? 'Open goals' : 'Active and recent goals'}</h2>
