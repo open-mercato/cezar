@@ -20,6 +20,7 @@
 - 🐛 A manager's scheduled checks follow its instructions: a manager set up for something other than watching repositories, such as a self-assessment, no longer raises open pull requests or offers to merge them, and stays silent when nothing serves its goal. A manager with no instructions, or one created from the watch presets, checks as before. *(@martaradziszewska)*
 - 🐛 A session closed for inactivity no longer changes the task: it keeps its state (usually **needs you**), its thread ends on the agent's last message, and writing to it reopens the session. No failure, no "closed · idle" mark, no notification, and managers are not woken or told about it. Dispatched child tasks still settle so their parent gets a report. *(@patzick)*
 - 🐛 `review-council` asks you before opening a draft PR, also when the judge says ship, and a Draft PR node on a branch with no new commits opens nothing and ends the run as a success instead of failing. A saved copy of `review-council` keeps its old graph; the Draft PR change protects it too. *(@patzick)*
+- 🐛 Worktree lifecycle scripts run under Git Bash on Windows instead of booting WSL: a bare `bash` resolved to `System32\bash.exe`, the WSL launcher, so every setup and teardown command started a Linux distro. cezar now skips that launcher, falls back to Git for Windows when it is installed but off `PATH`, and reports a visible failure when no real Bash exists. (#2680) *(@anismagdouli19)*
 
 ## 👥 Contributors
 
