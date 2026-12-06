@@ -1,4 +1,5 @@
 import { execFile } from '../core/process-launch.ts';
+import { isAutosaveSubject } from '../git-worktree.ts';
 
 import { questionCardPartlyReasked, questionCardReplaces, questionCardSharedHeaders, TASK_ASKS_MAX, type QuestionClosed, type TaskAskRecord } from '@open-mercato/cezar-contract';
 
@@ -140,7 +141,7 @@ export function hasCommitsSince(cwd: string, iso: string): Promise<boolean> {
   return new Promise((resolve) => {
     execFile('git', ['log', `--since=${iso}`, '--format=%s', '-n', '20', 'HEAD'], { cwd, timeout: GIT_TIMEOUT_MS }, (error, stdout) => {
       if (error) return resolve(false);
-      resolve(stdout.split('\n').some((subject) => subject.trim() !== '' && !subject.startsWith('cezar autosave')));
+      resolve(stdout.split('\n').some((subject) => subject.trim() !== '' && !isAutosaveSubject(subject)));
     });
   });
 }

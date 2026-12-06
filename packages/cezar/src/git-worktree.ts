@@ -553,7 +553,7 @@ function hasConflictMarkers(text: string): boolean {
 }
 
 /**
- * Stage and commit everything in the worktree as a "cezar autosave" commit
+ * Stage and commit everything in the worktree as a `chore(cezar): autosave` commit
  * (janitor pattern) — the agent's progress is always recoverable from the
  * `cez/<id8>` branch history. Quietly a no-op when nothing changed.
  *
@@ -565,6 +565,12 @@ function hasConflictMarkers(text: string): boolean {
  * markers: the incident behind #471 was an autosave capturing a half-resolved
  * merge, and a blind `git add -A` would do it again.
  */
+/** Is `subject` an autosave commit? Recognizes the current `chore(cezar): autosave (…)` subject and
+ *  the legacy `cezar autosave …` one, which older branches still carry. */
+export function isAutosaveSubject(subject: string): boolean {
+  return subject.startsWith('chore(cezar): autosave') || subject.startsWith('cezar autosave');
+}
+
 export async function autosaveCommit(
   dir: string,
   reason: AutosaveReason,

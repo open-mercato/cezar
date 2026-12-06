@@ -316,6 +316,9 @@ describe('turn-end flags (Questions inbox § May be out of date)', () => {
     const id = await setup();
     writeFileSync(join(repoRoot, 'b.txt'), 'two\n');
     await run('git', ['add', '-A'], { cwd: repoRoot });
+    await run('git', [...GIT_ID, 'commit', '-q', '-m', 'chore(cezar): autosave (turn end)'], { cwd: repoRoot });
+    writeFileSync(join(repoRoot, 'b.txt'), 'legacy\n');
+    await run('git', ['add', '-A'], { cwd: repoRoot });
     await run('git', [...GIT_ID, 'commit', '-q', '-m', 'cezar autosave (turn end)'], { cwd: repoRoot });
     review(id, 'turn');
     await until(() => store.getRun(id)?.asks?.[0]?.stale !== undefined);
