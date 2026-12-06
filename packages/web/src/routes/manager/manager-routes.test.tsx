@@ -1279,6 +1279,77 @@ describe('/manager/:id', () => {
     await waitFor(() => expect(posted('/global/messages')[0]?.body).toEqual({ text: 'hello there', idempotencyKey: SEND_KEY }))
   })
 
+  describe('quoting a reply (#2554)', () => {
+    const PASSAGE = 'It applies one rule: a colored SplitPill beats outline.'
+    let box: typeof Range.prototype.getBoundingClientRect
+    beforeEach(() => {
+      box = Range.prototype.getBoundingClientRect
+      Range.prototype.getBoundingClientRect = () =>
+        ({ top: 300, bottom: 320, left: 100, width: 200, height: 20, right: 300, x: 100, y: 300, toJSON: () => ({}) }) as DOMRect
+    })
+    afterEach(() => {
+      Range.prototype.getBoundingClientRect = box
+    })
+    const selectReply = async (node: Element) => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(range)
+      await act(async () => {
+        fireEvent.pointerUp(node)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    const quoteChips = () => document.querySelectorAll('[data-slot="diff-comment-chip"][data-kind="quote"]')
+
+    it('adds a selected passage as one quote chip and sends it with the next message', async () => {
+      server.messages = [assistantMessage(1, { text: PASSAGE })]
+      renderAt('/manager/global')
+      const paragraph = (await screen.findByText(PASSAGE)).closest('p')!
+      for (let i = 0; i < 2; i++) {
+        await selectReply(paragraph)
+        fireEvent.click(await screen.findByRole('button', { name: /Add to chat/ }))
+      }
+      await waitFor(() => expect(quoteChips()).toHaveLength(1))
+
+      send('why that order?')
+      await waitFor(() => expect(posted('/global/messages')).toHaveLength(1))
+      const text = (posted('/global/messages')[0]?.body as { text: string }).text
+      expect(text).toBe(`why that order?\n\nComments on your reply:\n\n- On this passage of your reply:\n\n  \`\`\`\n  ${PASSAGE}\n  \`\`\``)
+      await waitFor(() => expect(quoteChips()).toHaveLength(0))
+    })
+
+    it('keeps the quotes out of a command, and drops one on its ✕', async () => {
+      server.messages = [assistantMessage(1, { text: PASSAGE })]
+      renderAt('/manager/global')
+      await selectReply((await screen.findByText(PASSAGE)).closest('p')!)
+      fireEvent.click(await screen.findByRole('button', { name: /Add to chat/ }))
+      await waitFor(() => expect(quoteChips()).toHaveLength(1))
+      send('/check')
+      await waitFor(() => expect(posted('/global/check')).toHaveLength(1))
+      expect(quoteChips()).toHaveLength(1)
+      fireEvent.click(screen.getByRole('button', { name: /^Remove quote/ }))
+      expect(quoteChips()).toHaveLength(0)
+    })
+
+    it('offers nothing for text outside a reply body', async () => {
+      server.messages = [userMessage(1, 'my own words'), assistantMessage(2, { text: PASSAGE })]
+      renderAt('/manager/global')
+      await selectReply(await screen.findByText('my own words'))
+      expect(screen.queryByRole('toolbar', { name: 'Selected text' })).toBeNull()
+    })
+
+    it('shows a sent message\'s quotes as cards', async () => {
+      server.messages = [userMessage(1, `look\n\nComments on your reply:\n\n- On this passage of your reply:\n\n  \`\`\`\n  ${PASSAGE}\n  \`\`\`\n\n  why?`)]
+      renderAt('/manager/global')
+      await waitFor(() => expect(document.querySelector('[data-slot="review-comment"][data-kind="quote"]')).not.toBeNull())
+      const card = document.querySelector('[data-slot="review-comment"][data-kind="quote"]')!
+      expect(card.querySelector('[data-slot="review-comment-quote"]')?.textContent).toBe(PASSAGE)
+      expect(card.querySelector('[data-slot="review-comment-body"]')?.textContent).toBe('why?')
+      expect(screen.getByText('look')).not.toBeNull()
+    })
+  })
+
   it('expands a prompt command and routes /check and /stop', async () => {
     renderAt('/manager/global')
     await screen.findByRole('heading', { name: 'Global Manager' })

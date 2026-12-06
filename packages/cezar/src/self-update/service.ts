@@ -362,6 +362,25 @@ export class SelfUpdateService {
   }
 
   /**
+   * Restart into the already-active managed installation, or into a pending "when idle" target that
+   * already passed `apply`'s checks — no version input, so hosted cockpits and paired phones may call it.
+   */
+  restartActive(opts: { whenIdle?: boolean } = {}): void {
+    const { canSelfUpdate, reason } = this.capability();
+    if (!canSelfUpdate) throw new Error(reason ?? 'self-update is not available for this install');
+    // A pending "when idle" update wins: restarting now applies it, restarting when idle keeps it.
+    const scheduled = this.scheduled?.target;
+    if (scheduled) {
+      if (!opts.whenIdle) this.apply(scheduled);
+      return;
+    }
+    const active = listInstalled(this.env).find((entry) => entry.active);
+    if (!active) throw new Error('no active managed install to restart');
+    if (opts.whenIdle) this.scheduleWhenIdle(active.id);
+    else this.apply(active.id);
+  }
+
+  /**
    * "Update when idle": apply `target` once nothing is working — no task running, monitoring or
    * starting, no manager mid-turn, no setup terminal (`RestartGate`) — so the user can close the
    * dialog and keep working. New tasks and timed manager turns are held meanwhile, so the wait

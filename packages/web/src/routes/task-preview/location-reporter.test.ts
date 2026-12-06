@@ -14,7 +14,7 @@ let page: Window & typeof globalThis
 let posted: Array<{ message: { source: string; url: string; how: string }; origin: string }>
 
 function boot() {
-  page.eval(locationReporterScript(COCKPIT))
+  page.eval(locationReporterScript([COCKPIT]))
 }
 
 // jsdom ships no types and this workspace keeps none for it; the constructor is all that is used.
@@ -38,6 +38,14 @@ describe('location reporter', () => {
     expect(posted).toEqual([
       { message: { source: 'cezar-preview', type: 'location', url: 'http://localhost:5173/orders#status=open', how: 'load' }, origin: COCKPIT },
     ])
+  })
+
+  it('posts to every listed parent origin', () => {
+    posted = []
+    const fresh = new JSDOM('<p>x</p>', { url: 'http://localhost:5173/', runScripts: 'outside-only' }).window as unknown as Window & typeof globalThis
+    Object.defineProperty(fresh, 'parent', { value: { postMessage: (message: never, origin: string) => posted.push({ message, origin }) }, configurable: true })
+    fresh.eval(locationReporterScript([COCKPIT, 'https://cezar-1.apps.example']))
+    expect(posted.map(({ origin }) => origin)).toEqual([COCKPIT, 'https://cezar-1.apps.example'])
   })
 
   it('reports replaceState, pushState and hash changes as they happen', async () => {

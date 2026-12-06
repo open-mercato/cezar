@@ -668,6 +668,70 @@ describe('RunStore — secret redaction before persistence (#427)', () => {
     expect(raw).toContain('[REDACTED]');
   });
 
+  it('scrubs managed credentials in nested tool input property names on disk and live', () => {
+    delete process.env.CEZ_REDACT_SECRETS;
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    const key = 'synthetic-managed-credential-for-store';
+    store.registerRunSecrets(run.id, [key]);
+    const live: unknown[] = [];
+    store.on('event', (event) => live.push(event));
+    store.appendEvent(run.id, {
+      type: 'item.started',
+      item: {
+        id: 'tool', kind: 'tool', name: 'Bash', toolKind: 'execute', title: 'Run a command', status: 'running',
+        input: { entries: [{ [`header-${key}`]: 'value', ordinary: true }] },
+      },
+    });
+
+    const expected = { item: { input: { entries: [{ 'header-[REDACTED]': 'value', ordinary: true }] } } };
+    const raw = eventsFile(dataDir, run.id);
+    expect(raw).not.toContain(key);
+    expect(JSON.parse(raw.trim())).toMatchObject(expected);
+    expect(live).toEqual([{ runId: run.id, event: expect.objectContaining({ item: expect.objectContaining(expected.item) }) }]);
+  });
+
+  it('preserves protocol fields and discriminants on disk and live with overlapping short keys', () => {
+    delete process.env.CEZ_REDACT_SECRETS;
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    store.registerRunSecrets(run.id, ['type', 'text', 'tool', 'input', 'kind', 'end_turn', 'output']);
+    const live: unknown[] = [];
+    store.on('event', ({ event }) => live.push(event));
+    const input = { entries: [{ type: 'text', 'kind-input': 'tool' }] };
+    const safeInput = { entries: [{ '[REDACTED]': '[REDACTED]', '[REDACTED]-[REDACTED]': '[REDACTED]' }] };
+    const call = { type: 'tool-call', id: 'a', tool: 'Bash', input };
+    const item = { kind: 'tool', id: 'a', toolKind: 'execute', name: 'Bash', title: 'Run a command', status: 'running', input };
+    const delta = { type: 'item.delta', itemId: 'a', field: 'output', delta: 'input' };
+    const end = { type: 'session.ended', reason: 'end_turn' };
+    store.appendEvent(run.id, call);
+    store.appendEvent(run.id, { type: 'item.started', item });
+    store.emitEphemeral(run.id, delta);
+    store.appendEvent(run.id, end);
+
+    const safeCall = { ...call, input: safeInput };
+    const safeItem = { type: 'item.started', item: { ...item, input: safeInput } };
+    expect(live).toMatchObject([safeCall, safeItem, { ...delta, delta: '[REDACTED]' }, end]);
+    expect(eventsFile(dataDir, run.id).trim().split('\n').map(line => JSON.parse(line)))
+      .toMatchObject([safeCall, safeItem, end]);
+  });
+
+  it('preserves the fixed install-skills note action on disk and live while scrubbing its text', () => {
+    delete process.env.CEZ_REDACT_SECRETS;
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    const action = 'install-skills';
+    store.registerRunSecrets(run.id, [action]);
+    const live: unknown[] = [];
+    store.on('event', ({ event }) => live.push(event));
+    const note = { type: 'note', action, message: `Example: ${action}`, skillNames: [action] };
+    store.appendEvent(run.id, note);
+
+    const expected = { ...note, message: 'Example: [REDACTED]', skillNames: ['[REDACTED]'] };
+    expect(live).toMatchObject([expected]);
+    expect(JSON.parse(eventsFile(dataDir, run.id).trim())).toMatchObject(expected);
+  });
+
   it('scrubs a token shape even when it never lived in cezar’s env', () => {
     delete process.env.CEZ_REDACT_SECRETS;
     const store = RunStore.open(dataDir);

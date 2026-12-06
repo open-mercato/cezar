@@ -170,6 +170,18 @@ function AssetCommentChip({
   )
 }
 
+/** Reply quotes only — a chat with no diff or assets to comment on (the manager). */
+export function QuoteChips({ comments, onRemove }: { comments: readonly QuoteComment[]; onRemove: (id: string) => void }) {
+  if (comments.length === 0) return null
+  return (
+    <TooltipProvider delayDuration={300}>
+      {comments.map((comment) => (
+        <QuoteCommentChip key={comment.id} comment={comment} onRemove={onRemove} />
+      ))}
+    </TooltipProvider>
+  )
+}
+
 /** The passage on one line, for a chip label: whitespace folded, cut at `max` characters. */
 export function quoteSnippet(excerpt: string, max = 32): string {
   const flat = excerpt.replace(/\s+/g, ' ').trim()
