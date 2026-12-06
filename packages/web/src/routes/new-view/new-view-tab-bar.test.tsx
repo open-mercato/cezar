@@ -124,10 +124,11 @@ describe('NewViewTabBar', () => {
   it('paints the current tab’s pill prototype B’s neutral grey, never the primary tint', () => {
     renderShell('/w/todos')
     const pill = tab('todos').querySelector('svg')!.getAttribute('class')!
-    expect(pill).toContain('bg-[#2a2d3d]')
-    expect(pill).toContain('text-[#c9d2ff]')
+    // Prototype B's #2a2d3d / #c9d2ff live in the --tab-pill tokens (design guardian: no raw hex).
+    expect(pill).toContain('bg-tab-pill')
+    expect(pill).toContain('text-tab-pill-foreground')
     expect(pill).not.toMatch(/\bbg-primary|\btext-primary/)
-    expect(tab('tasks').querySelector('svg')!.getAttribute('class')).not.toContain('#2a2d3d')
+    expect(tab('tasks').querySelector('svg')!.getAttribute('class')).not.toContain('bg-tab-pill')
   })
 
   it.each([
