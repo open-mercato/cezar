@@ -50,13 +50,13 @@ Freeing a worktree (reclaiming it) removes only the directory. The task's branch
 
 1. Open Project settings → Worktrees and check the total size and the **Last activity** column.
 2. Choose **Reclaim now** to free every worktree past the count or age limit, or **Delete** on one row.
-3. Adjust **Reclaim idle worktrees after** (per project, or for every project in Settings → Resources) so the space stays free.
+3. Adjust **Reclaim idle worktrees after** (per project, or for every project in Settings → Behaviour → Resources) so the space stays free.
 
 ## Age retention
 
 A task that is not running gives back its worktree after a number of days without activity. The default is **7 days**. Set `0` to turn it off.
 
-- It covers tasks in **review**, **waiting**, **done**, **failed** and **cancelled**.
+- It covers tasks in **review**, **done**, **failed** and **cancelled**. A task **waiting** on you is never touched.
 - It skips running, queued and parked tasks, pinned tasks, tasks with a scheduled auto-resume or monitoring wake-up, and worktrees a running process uses.
 - Last activity is the newest of the task's own timestamps and its event log.
 - A reclaimed task keeps its diff and commits, read from the kept branch without checking the worktree out again. The Changes tab says the worktree was reclaimed. Opening a pull request restores the worktree first, but only if the branch still exists.

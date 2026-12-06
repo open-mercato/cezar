@@ -366,7 +366,9 @@ of them is the one case where the shell must ship BEFORE the cezar version that 
   health, npm installs into a prefix with a space in it. What NO automated run covers is the
   window itself — nobody has clicked through the installed app on Windows. Do that once,
   from the first release's installer, before the download link goes public.
-- Windows signing, Flathub, universal macOS binary (two dmgs today).
+- Flathub, universal macOS binary (two dmgs today). Windows signing is no longer open in code: since #2547
+  `publish` refuses an unsigned Windows build (Signing above); the SignPath secrets and the
+  `desktop-release` environment remain maintainer setup.
 - A `cezar desktop` version chip somewhere in the cockpit (the sidecar knows `CEZ_DESKTOP`,
   the shell version could ride along in an env var) so a bug report names both versions.
 - Windows/Linux title bar: native today; the macOS overlay treatment needs a custom bar there.
