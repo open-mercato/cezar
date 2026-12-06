@@ -37,6 +37,7 @@ export const UNKNOWN_PROJECT = '_'
 
 export interface ManagerReferenceProject {
   id: string
+  name?: string
   repoUrl?: string
 }
 
@@ -45,6 +46,19 @@ const BARE_NUMBER = /(?<![\w/#&[])#(\d{1,7})\b/g
 const PR_WORD_BEFORE = /\b(?:PRs?|pull requests?)\s*$/i
 const GITHUB_URL = /(?<![("<[])(https:\/\/github\.com\/[^\s/]+\/[^\s/]+)\/(pull|issues)\/(\d+)(?![\w/])/g
 const INLINE_CODE = /(`[^`]*`)/
+/** `frontends/2902` or `frontends#2902`: it names its project, so it is safe to resolve when that
+ *  project is connected. Not a path, a URL, a marker's inside or a markdown link's text or target. */
+const PROJECT_NUMBER = /(?<![\w./:#@[-])(?<!\]\()([A-Za-z0-9][\w.-]*)[/#](\d{1,7})(?![\w/\]])/g
+
+/** A connected project named by its id, else by a name no other connected project shares: two
+ *  clones of one repo can both be `frontends`, and a guess would link the wrong one. */
+function namedProject(name: string, projects: readonly ManagerReferenceProject[]): ManagerReferenceProject | undefined {
+  const wanted = name.toLowerCase()
+  const byId = projects.find((project) => project.id.toLowerCase() === wanted)
+  if (byId) return byId
+  const byName = projects.filter((project) => project.name?.toLowerCase() === wanted)
+  return byName.length === 1 ? byName[0] : undefined
+}
 
 /** An inline reference becomes a hash link, which `ManagerLink` paints as a chip: splitting the
  *  markdown around it would break the paragraph or list item it sits in. */
@@ -71,6 +85,11 @@ function bareReferences(line: string, project: string, projects: readonly Manage
       const owner = projects.find((candidate) => candidate.repoUrl === repo)
       if (!owner) return url
       return `[#${number}](${kind === 'pull' ? PR_LINK_PREFIX : ISSUE_LINK_PREFIX}${encodeURIComponent(owner.id)}/${number})`
+    }).replace(PROJECT_NUMBER, (match, name: string, number: string, at: number, whole: string) => {
+      const owner = namedProject(name, projects)
+      if (!owner) return match
+      const prefix = PR_WORD_BEFORE.test(whole.slice(0, at)) ? PR_LINK_PREFIX : ISSUE_LINK_PREFIX
+      return `[#${number}](${prefix}${encodeURIComponent(owner.id)}/${number})`
     })
     return linked.replace(BARE_NUMBER, (match, number: string, at: number, whole: string) => {
       const prefix = PR_WORD_BEFORE.test(whole.slice(0, at)) ? PR_LINK_PREFIX : ISSUE_LINK_PREFIX
@@ -191,7 +210,7 @@ function markerText(kind: string, id: string): string {
   return `${kind === 'pr' ? 'PR' : 'issue'} ${id}`
 }
 
-/** Bare `#12`s and GitHub URLs in a stretch of card text, resolved as `bareReferences` does. */
+/** Bare `#12`s, `project/12`s and GitHub URLs in a stretch of card text, resolved as `bareReferences` does. */
 function bareInline(text: string, project: string, projects: readonly ManagerReferenceProject[]): InlineReference[] {
   const out: InlineReference[] = []
   const pushText = (value: string) => {
@@ -202,7 +221,7 @@ function bareInline(text: string, project: string, projects: readonly ManagerRef
   }
   text.split(INLINE_CODE).forEach((part, index) => {
     if (index % 2 === 1) return pushText(part)
-    const pattern = new RegExp(`${GITHUB_URL.source}|${BARE_NUMBER.source}`, 'g')
+    const pattern = new RegExp(`${GITHUB_URL.source}|${BARE_NUMBER.source}|${PROJECT_NUMBER.source}`, 'g')
     let at = 0
     for (const match of part.matchAll(pattern)) {
       const start = match.index
@@ -210,6 +229,9 @@ function bareInline(text: string, project: string, projects: readonly ManagerRef
       if (match[1] !== undefined) {
         const owner = projects.find((candidate) => candidate.repoUrl === match[1])
         if (owner) reference = { kind: match[2] === 'pull' ? 'pr' : 'issue', projectId: owner.id, number: Number(match[3]) }
+      } else if (match[5] !== undefined) {
+        const owner = namedProject(match[5], projects)
+        if (owner) reference = { kind: PR_WORD_BEFORE.test(part.slice(0, start)) ? 'pr' : 'issue', projectId: owner.id, number: Number(match[6]) }
       } else if (project !== UNKNOWN_PROJECT) {
         // A card has no use for a chip that links nowhere: an unknown project stays words.
         reference = { kind: PR_WORD_BEFORE.test(part.slice(0, start)) ? 'pr' : 'issue', projectId: project, number: Number(match[4]) }
@@ -324,6 +346,19 @@ export function retryOf(messages: readonly ManagerMessage[]): { messageId: strin
     if (message.kind === 'user' && message.text.trim()) asked.unshift(message.text.trim())
   }
   return asked.length > 0 ? { messageId: last.id, text: asked.join('\n\n') } : undefined
+}
+
+/** Ids of the newest auth-failed chat turn per account since its last reconnect: those draw the
+ *  live reconnect card, older ones a quiet line (spec 2026-11-18-inline-account-reconnect, one card
+ *  per account). Only chat turns: a reconnect replays those, never a watch or a job. */
+export function liveAuthFailures(messages: readonly ManagerMessage[]): ReadonlySet<string> {
+  const newest = new Map<string, string>()
+  for (const message of messages) {
+    if (message.kind !== 'assistant' || message.turn !== 'chat') continue
+    if (message.authFailure) newest.set(`${message.authFailure.provider}:${message.authFailure.profileId}`, message.id)
+    else if (message.reconnectedFrom) newest.delete(`${message.reconnectedFrom.provider}:${message.reconnectedFrom.profileId}`)
+  }
+  return new Set(newest.values())
 }
 
 // ---- labels --------------------------------------------------------------------------------
@@ -447,10 +482,11 @@ export function managerAttention(manager: AttentionCounts): ManagerAttention | n
 }
 
 /** The strongest reason across managers: one waiting approval outranks any amount of news. */
-export function managersAttention(managers: readonly AttentionCounts[] | undefined): ManagerAttention | null {
+export function managersAttention(managers: readonly (AttentionCounts & Pick<ManagerSummary, 'inactive'>)[] | undefined): ManagerAttention | null {
   let found: ManagerAttention | null = null
   for (const manager of managers ?? []) {
-    const attention = managerAttention(manager)
+    // An inactive manager's approvals still wait on the user; its questions and news do not.
+    const attention = isInactive(manager) ? (manager.pendingActions > 0 ? 'needs-you' : null) : managerAttention(manager)
     if (attention === 'needs-you') return attention
     found ??= attention
   }
@@ -463,7 +499,25 @@ export const MANAGER_ATTENTION_DOT: Record<ManagerAttention, string> = { 'needs-
 /** Screen-reader words for the dot, read as part of the row's name. */
 export const MANAGER_ATTENTION_TEXT: Record<ManagerAttention, string> = { 'needs-you': ', needs you', unread: ', unread' }
 
+// ---- deactivation (spec 2026-11-19-manager-deactivate) -------------------------------------
+
+export const isInactive = (manager: Pick<ManagerSummary, 'inactive'> | undefined): boolean => manager?.inactive !== undefined
+
+/** The dot an inactive manager shows while it holds cards: grey, never the blue that waits on you. */
+export const MANAGER_INACTIVE_DOT = 'bg-muted-foreground'
+
+/** Active managers, then the inactive ones under their divider; each half keeps its order. */
+export function splitByActivity<T extends Pick<ManagerSummary, 'inactive'>>(managers: readonly T[]): { active: T[]; inactive: T[] } {
+  return { active: managers.filter((manager) => !isInactive(manager)), inactive: managers.filter(isInactive) }
+}
+
+export function inactiveSinceLabel(manager: Pick<ManagerSummary, 'inactive'>, now: Date = new Date()): string {
+  const since = manager.inactive ? managerMessageTime(manager.inactive.since, now) : ''
+  return since ? `Inactive · since ${since}` : 'Inactive'
+}
+
 export function managerRowPreview(manager: ManagerSummary): string {
+  if (isInactive(manager)) return inactiveSinceLabel(manager)
   // Counts open ask cards, and one card can hold several questions: word it per answer.
   if (manager.pendingQuestions > 0) {
     return manager.pendingQuestions === 1 ? 'Waiting for your answer' : `Waiting for ${manager.pendingQuestions} answers`

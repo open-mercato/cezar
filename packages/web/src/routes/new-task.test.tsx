@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { createQueryClient } from '@/api/query-client'
 import { workspaceQueryKeys } from '@/api/queries'
 import type {
+  AgentFallbackPolicy,
   AgentProfilesResponse,
   ConfigResponse,
   HealthResponse,
@@ -155,7 +156,7 @@ const CONFIG: ConfigResponse = {
   modelsLocked: false,
   maxParallel: 2,
   memoryLimitMb: null,
-  worktreeRetention: 10,
+  worktreeRetention: 10, worktreeIdleDays: 7, worktreeIdleDaysOwn: false, archivedTaskDeleteDays: 90, archivedTaskDeleteDaysOwn: false,
   liveTitleUpdates: null,
   reviewGate: null,
   profile: null, taskWorkspace: null, landing: null, landingBlocked: null, requiredChecks: [], defaultSkill: null, askSkill: null, teamSkills: true, bypassPermissions: false, bypassPermissionsBlocked: null,
@@ -181,10 +182,11 @@ const WORKSPACE_CONFIG: WorkspaceConfigResponse = {
     maxParallel: 2,
     maxMonitoringSessions: 2,
     idleTimeoutMinutes: 15,
+    stallTimeoutMinutes: 10,
     monitoringWakeIntervalMinutes: null,
     autoResumeOnUsageLimit: true,
     memoryLimitMb: null,
-    worktreeRetentionDefault: 10,
+    maxActiveWorktrees: 6, maxHeavyRuns: 2, worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, worktreeRemoveGraceHours: 24, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
   },
 }
 
@@ -233,6 +235,7 @@ function serve(overrides: {
   /** Agent accounts (spec 2026-07-29-agent-profiles). Omitted answers a 404, which is how every
    *  pre-existing test here keeps a composer with no account pill at all. */
   agentProfiles?: AgentProfilesResponse
+  fallbackPolicy?: AgentFallbackPolicy
   /** What `GET …/agent-profiles/:id/status` probes, per account id — read per request. */
   accountStatus?: Record<string, 'connected' | 'disconnected'>
 } = {}) {
@@ -317,6 +320,9 @@ function serve(overrides: {
       if (url === '/api/v1/workspace/config' && method === 'GET') return json(data.workspaceConfig)
       if (url === '/api/v1/workspace/agent-profiles' && method === 'GET' && data.agentProfiles) {
         return json(data.agentProfiles)
+      }
+      if (url === '/api/v1/workspace/agent-profiles/fallback-policy?projectId=default' && data.fallbackPolicy) {
+        return json(data.fallbackPolicy)
       }
       const accountStatus = url.match(/^\/api\/v1\/workspace\/agent-profiles\/([^/?]+)\/status/)
       if (accountStatus && data.accountStatus?.[accountStatus[1]!]) {
@@ -2075,6 +2081,29 @@ const ACCOUNTS: AgentProfilesResponse = {
   ],
 }
 
+const DISCOVERED_SIGNED_OUT: ProviderStatusResponse = {
+  providers: [{ provider: 'claude', status: 'disconnected', enabled: true }],
+}
+const BACKUP_POLICY: AgentFallbackPolicy = {
+  enabled: true,
+  candidates: [{ provider: 'claude', profileId: 'default' }],
+  revision: 1,
+  incarnation: null,
+  revocation: null,
+}
+
+function endpointProfiles(state: 'connected' | 'no-credit' | 'key-rejected', models: string[] = []): AgentProfilesResponse {
+  return {
+    ...ACCOUNTS,
+    profiles: ACCOUNTS.profiles.map((profile) => profile.isDefault ? profile : {
+      ...profile,
+      status: { provider: 'claude', profileId: profile.id, status: state === 'connected' ? 'connected' : 'disconnected' },
+      apiKey: { endpoint: 'https://gateway.example.test', state, models },
+      endpointModels: models,
+    }),
+  }
+}
+
 /** The one pill that now carries both: which agent, and which of that agent's logins. */
 const runnerPill = () => document.querySelector('[data-slot="runner-pill"]') as HTMLElement | null
 
@@ -2202,6 +2231,110 @@ describe('the composer runner pill carries the account', () => {
     expect(postedBody()).toMatchObject({ agentProfile: 'default' })
   })
 
+  it('offers the connected endpoint while the selected discovered account is signed out', async () => {
+    serve({ agentProfiles: endpointProfiles('connected'), providerStatus: DISCOVERED_SIGNED_OUT })
+    renderNewTask()
+    await pillReady()
+    await waitFor(() => expect(runnerPill()?.textContent).toContain('claude · Default'))
+    fireEvent.change(textarea(), { target: { value: 'use the intended account' } })
+    expect(await screen.findByText(/account "Default" is not signed in/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Start task' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(postedBody()).toBeUndefined()
+
+    await pickFrom(runnerPill()!, 'Klaudiusz')
+    await startTask()
+    expect(postedBody()).toMatchObject({ runner: 'claude', agentProfile: 'klaudiusz' })
+  })
+
+  it.each([['git repo', REPO, HEALTH], ['non-git project', REPO_NO_GIT, HEALTH_NO_GIT]] as const)(
+    'can start on a connected %s endpoint while the discovered account is signed out', async (_, repo, health) => {
+      serve({
+        repo, health,
+        agentProfiles: { ...endpointProfiles('connected'), selections: { '/repo': { claude: 'klaudiusz' } } },
+        providerStatus: DISCOVERED_SIGNED_OUT,
+      })
+      renderNewTask()
+      await pillReady()
+      expect(runnerPill()?.textContent).toContain('claude · Klaudiusz')
+      fireEvent.change(textarea(), { target: { value: 'use this project’s endpoint' } })
+      await startTask()
+      expect(postedBody()).not.toHaveProperty('agentProfile')
+    },
+  )
+
+  it('keeps an explicit account selected when it becomes held, even with fallback enabled', async () => {
+    const profiles = endpointProfiles('connected')
+    serve({
+      agentProfiles: profiles,
+      providerStatus: { providers: [...DISCOVERED_SIGNED_OUT.providers, { provider: 'codex', status: 'connected', enabled: true }] },
+      fallbackPolicy: BACKUP_POLICY,
+      accountStatus: { klaudiusz: 'disconnected' },
+    })
+    const { client } = renderNewTask()
+    await pillReady()
+    await pickFrom(runnerPill()!, 'Klaudiusz')
+    fireEvent.change(textarea(), { target: { value: 'stay on the pinned account' } })
+    act(() => client.setQueryData(workspaceQueryKeys.agentProfiles, endpointProfiles('no-credit')))
+
+    expect(await screen.findByText(/account "Klaudiusz" has no API credit/)).toBeTruthy()
+    expect(runnerPill()?.textContent).toContain('claude · Klaudiusz')
+    expect((screen.getByRole('button', { name: 'Start task' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(postedBody()).toBeUndefined()
+
+    await pickFrom(runnerPill()!, 'codex')
+    await startTask()
+    expect(postedBody()).toMatchObject({ runner: 'codex' })
+    expect(postedBody()).not.toHaveProperty('agentProfile')
+  })
+
+  it('offers the selected endpoint’s models and submits the verified model after a same-runner switch', async () => {
+    writeDraft({ ...readDraft(), text: 'use the endpoint model', runner: 'claude', model: 'opus', reasoningEffort: 'high' })
+    serve({ agentProfiles: endpointProfiles('connected', ['gateway/task-model']) })
+    renderNewTask()
+    await pillReady()
+    await pickFrom(runnerPill()!, 'Klaudiusz')
+
+    const modelPill = () => document.querySelector<HTMLElement>('[data-slot="model-pill"]')!
+    await waitFor(() => expect(modelPill().textContent).toContain('gateway/task-model'))
+    fireEvent.pointerDown(modelPill())
+    const endpointModel = await screen.findByRole('menuitemradio', { name: /gateway\/task-model/ })
+    expect(screen.queryByRole('menuitemradio', { name: /opus/i })).toBeNull()
+    fireEvent.click(endpointModel)
+    await startTask()
+    expect(postedBody()).toMatchObject({ agentProfile: 'klaudiusz', model: 'gateway/task-model' })
+    expect(postedBody()).not.toHaveProperty('reasoningEffort')
+  })
+
+  it('drops an endpoint model when switching back to the discovered account', async () => {
+    writeDraft({
+      ...readDraft(), text: 'use the discovered account', runner: 'claude',
+      agentProfile: 'klaudiusz', model: 'gateway/task-model',
+    })
+    serve({ agentProfiles: endpointProfiles('connected', ['gateway/task-model']) })
+    renderNewTask()
+    await pillReady()
+    await pickFrom(runnerPill()!, 'Default')
+    await startTask()
+    expect(postedBody()).toMatchObject({ agentProfile: 'default' })
+    expect(postedBody()).not.toHaveProperty('model')
+  })
+
+  it('preserves a removed explicit account until the user picks another', async () => {
+    writeDraft({ ...readDraft(), text: 'keep this draft', runner: 'claude', agentProfile: 'removed-account' })
+    serve({ agentProfiles: ACCOUNTS, providerStatus: PROVIDERS_MULTI })
+    renderNewTask()
+    await pillReady()
+
+    expect(await screen.findByText(/account "removed-account" is unavailable/)).toBeTruthy()
+    expect(runnerPill()?.textContent).toContain('claude · removed-account')
+    expect((screen.getByRole('button', { name: 'Start task' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(postedBody()).toBeUndefined()
+
+    await pickFrom(runnerPill()!, 'Default')
+    await startTask()
+    expect(postedBody()).toMatchObject({ agentProfile: 'default' })
+  })
+
   // Telemetry ac53a6ef (0.15.2): `GET /providers/status` describes the discovered login only, so a
   // project on a signed-out named account looked startable and every Start came back a 409 that
   // pointed at a Providers card showing Claude connected.
@@ -2258,6 +2391,83 @@ describe('the composer runner pill carries the account', () => {
       fireEvent.change(textarea(), { target: { value: 'do the thing' } })
       await startTask()
       expect(document.querySelector('[data-slot="account-signed-out"]')).toBeNull()
+    })
+
+    it('lets the server try an automatic backup for an implicit held API-key account', async () => {
+      serve({
+        agentProfiles: { ...endpointProfiles('no-credit'), selections: signedOut().selections },
+        fallbackPolicy: BACKUP_POLICY,
+        accountStatus: { klaudiusz: 'disconnected' },
+      })
+      renderNewTask()
+      await pillReady()
+      await waitFor(() => expect(requests.some((r) => r.url.includes('/fallback-policy'))).toBe(true))
+
+      fireEvent.change(textarea(), { target: { value: 'do the thing' } })
+      const start = () => screen.getByRole('button', { name: 'Start task' }) as HTMLButtonElement
+      await waitFor(() => expect(start().disabled).toBe(false))
+      await startTask()
+      expect(postedBody()).not.toHaveProperty('agentProfile')
+      expect(document.querySelector('[data-slot="account-signed-out"]')).toBeNull()
+    })
+
+    it.each([
+      [{ ...BACKUP_POLICY, enabled: false }, /Automatic fallback is off/],
+      [{ ...BACKUP_POLICY, candidates: [] }, /No backup account is configured/],
+      [{ ...BACKUP_POLICY, candidates: [{ provider: 'claude', profileId: 'klaudiusz' }] }, /No backup account is configured/],
+    ] satisfies [AgentFallbackPolicy, RegExp][])('explains an implicit hold when policy is %j', async (fallbackPolicy, notice) => {
+      serve({
+        agentProfiles: { ...endpointProfiles('key-rejected'), selections: signedOut().selections },
+        providerStatus: DISCOVERED_SIGNED_OUT,
+        fallbackPolicy,
+        accountStatus: { klaudiusz: 'disconnected' },
+      })
+      renderNewTask()
+      await pillReady()
+      fireEvent.change(textarea(), { target: { value: 'show why the task cannot start' } })
+
+      expect((await screen.findByText(notice)).textContent).toContain('has a rejected API key')
+      expect((screen.getByRole('button', { name: 'Start task' }) as HTMLButtonElement).disabled).toBe(true)
+      expect(postedBody()).toBeUndefined()
+    })
+
+    it('leaves automatic fallback to the server on a paired phone', async () => {
+      serve({
+        agentProfiles: { ...endpointProfiles('no-credit'), hostPaths: false, defaults: { claude: 'klaudiusz' } },
+        providerStatus: DISCOVERED_SIGNED_OUT,
+        accountStatus: { klaudiusz: 'disconnected' },
+      })
+      renderNewTask()
+      await pillReady()
+      fireEvent.change(textarea(), { target: { value: 'start from a paired phone' } })
+      await startTask()
+
+      expect(requests.some((r) => r.url.includes('/fallback-policy'))).toBe(false)
+      expect(postedBody()).not.toHaveProperty('agentProfile')
+    })
+
+    it('sends an explicit held account to the scheduled preflight without substituting a backup', async () => {
+      writeDraft({ ...readDraft(), text: 'preview on the selected account', runner: 'claude', agentProfile: 'klaudiusz' })
+      serve({
+        agentProfiles: endpointProfiles('no-credit'),
+        providerStatus: DISCOVERED_SIGNED_OUT,
+        fallbackPolicy: BACKUP_POLICY,
+        health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } },
+        deferredPreview: async () => Response.json({
+          available: false, reason: 'account-unverifiable', message: 'The selected account cannot be checked.',
+        }),
+      })
+      renderNewTask()
+      await pillReady()
+      await openScheduleMenu()
+      await waitFor(() => expect((screen.getByLabelText('After usage limit resets') as HTMLInputElement).disabled).toBe(false))
+      fireEvent.click(screen.getByLabelText('After usage limit resets'))
+
+      expect(await screen.findAllByText('The selected account cannot be checked.')).not.toHaveLength(0)
+      const preview = requests.find((r) => r.url.endsWith('/deferred-start/preview'))
+      expect(preview?.body).toMatchObject({ task: { runner: 'claude', agentProfile: 'klaudiusz' } })
+      expect((screen.getByRole('button', { name: 'Schedule task' }) as HTMLButtonElement).disabled).toBe(true)
+      expect(postedBody()).toBeUndefined()
     })
   })
 
@@ -2628,6 +2838,24 @@ it('keeps the start-time menu in Options → Start, one labelled Start button, a
   await screen.findByLabelText('After usage limit resets')
 })
 
+// #2434 review: a deferred start drops its tags in phase 1, so the composer says so up front.
+it('notes that a scheduled start drops the draft tags', async () => {
+  serve({
+    health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } },
+    deferredPreview: async () => new Response(JSON.stringify({ available: true, notBefore: '2099-01-01T09:00:00Z', timeZone: 'UTC', previewRevision: 'r' }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  })
+  writeDraft({ ...readDraft(), tags: [{ id: 'tt-batch000001', name: 'batch', color: 'blue' }] })
+  renderNewTask()
+  await pillReady()
+  const note = () => document.querySelector('[data-slot="composer-tags-scheduled"]')
+  expect(note()).toBeNull()
+  fireEvent.change(textarea(), { target: { value: 'Later' } })
+  await openScheduleMenu()
+  await waitFor(() => expect((screen.getByLabelText('After usage limit resets') as HTMLInputElement).disabled).toBe(false))
+  fireEvent.click(screen.getByLabelText('After usage limit resets'))
+  await waitFor(() => expect(note()?.textContent).toBe('Scheduled tasks start untagged'))
+})
+
 it('gates scheduling while unchecked, checking, unavailable and changed, including keyboard submit', async () => {
   const delayed = deferredJson<unknown>()
   serve({ health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } }, deferredPreview: delayed.fetch })
@@ -2681,6 +2909,48 @@ it('gates scheduling while unchecked, checking, unavailable and changed, includi
 
 
 describe('lost schedule response recovery', () => {
+  it('stores the public endpoint model in the frozen schedule request', async () => {
+    const profiles = endpointProfiles('connected', ['catalog/model'])
+    serve({
+      health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } },
+      agentProfiles: {
+        ...profiles,
+        profiles: profiles.profiles.map((profile) => profile.apiKey
+          ? { ...profile, apiKey: { ...profile.apiKey, models: ['older/catalog-model'] } }
+          : profile),
+      },
+      deferredPreview: async () => Response.json({
+        available: true, notBefore: '2099-01-01T09:00:00Z', timeZone: 'UTC', previewRevision: 'r1',
+      }),
+    })
+    const originalFetch = globalThis.fetch
+    let responseLost = false
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/deferred-start') && !responseLost) {
+        responseLost = true
+        throw new Error('Accepted, but response lost')
+      }
+      return originalFetch(input, init)
+    })
+    writeDraft({ ...readDraft(), text: 'Schedule the endpoint task', runner: 'claude', agentProfile: 'klaudiusz' })
+    renderNewTask()
+    await pillReady()
+    await openScheduleMenu()
+    fireEvent.click(screen.getByLabelText('Pick date & time'))
+    fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2099-01-01' } })
+    const schedule = screen.getByRole('button', { name: 'Schedule task' }) as HTMLButtonElement
+    await waitFor(() => expect(schedule.disabled).toBe(false))
+    fireEvent.click(schedule)
+    await screen.findByRole('button', { name: 'Recover original schedule' })
+
+    const saved = sessionStorage.getItem('cez-pending-schedule:default')
+    expect(saved).not.toBeNull()
+    expect(JSON.parse(saved!)).toMatchObject({ task: { agentProfile: 'klaudiusz', model: 'catalog/model' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Recover original schedule' }))
+    await waitFor(() => expect(location()).toBe('/'))
+    expect(sessionStorage.getItem('cez-pending-schedule:default')).toBeNull()
+  })
+
   it.each(['preview', 'settings', 'now', 'remount', 'retry-error', 'server-error', 'disabled-replay'])('replays only the frozen creation after changing %s', async (change) => {
     let revision = 'r1'
     serve({ health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } },

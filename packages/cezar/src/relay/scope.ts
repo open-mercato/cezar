@@ -24,8 +24,10 @@ export const outsideRelayScope = <T>(fn: () => T): T => storage.exit(fn);
 /** The one place capabilities narrow; `createApp`'s `capabilities()` closure routes through it. */
 export function narrowForRelay(capabilities: Capabilities): Capabilities {
   if (!inRelayScope()) return capabilities;
+  // `designPicker` goes with `designMode`: the preview routes gate on it.
+  const { designPicker: _designPicker, ...rest } = capabilities;
   return {
-    ...capabilities,
+    ...rest,
     localHandoff: false,
     terminal: false,
     designMode: false,

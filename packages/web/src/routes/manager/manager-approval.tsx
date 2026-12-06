@@ -35,6 +35,15 @@ const ACTION_STATUS: Record<ManagerActionStatus, { tone: StatusDotTone; label: s
   dismissed: { tone: 'neutral', label: 'Dismissed' },
 }
 
+/** A merge says what it did: "Merging…" then "Merged" (the Approvals page shows it live). */
+const MERGE_STATUS: Partial<Record<ManagerActionStatus, string>> = { running: 'Merging…', done: 'Merged' }
+
+const statusOf = (message: ActionMessage) => {
+  const base = ACTION_STATUS[message.status]
+  const merge = message.action.type === 'merge-pr' ? MERGE_STATUS[message.status] : undefined
+  return merge ? { ...base, label: merge } : base
+}
+
 /** Keyed by string: a type from a newer server must still get a sheet, never a crash. */
 const SHEET_COPY: Record<string, { title: string; confirm: string; effect: string } | undefined> = {
   'merge-pr': { title: 'Merge this pull request?', confirm: 'Merge', effect: 'The merge is refused if the pull request changed after this proposal.' },
@@ -173,7 +182,8 @@ function PrTasks({ projectId, number, projectName, origin }: { projectId: string
             >
               <StatusDot tone={attention.tone} pulse={attention.pulse} className="shrink-0" />
               <span className="min-w-0 truncate">{runTitle(record)}</span>
-              {projectName ? <span className="shrink-0 text-muted-foreground">· {projectName}</span> : null}
+              {/* Capped, so a long project name never squeezes the task title to an ellipsis. */}
+              {projectName ? <span className="max-w-[45%] shrink-0 truncate text-muted-foreground">· {projectName}</span> : null}
               <span className="sr-only">, {attention.label}</span>
             </Link>
           )
@@ -343,7 +353,7 @@ export function forgetStaleChecks(): void {
 export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigin; message: ActionMessage; onDecide: DecideAction }) {
   const managerId = origin.id
   const { action } = message
-  const status = ACTION_STATUS[message.status]
+  const status = statusOf(message)
   const detail = actionPreview(action)
   const own = useManagers().data?.managers.find((entry) => entry.id === managerId)?.confirm
   const setting = managerConfirmOf(own, useWorkspaceUiState().data?.managerConfirm)

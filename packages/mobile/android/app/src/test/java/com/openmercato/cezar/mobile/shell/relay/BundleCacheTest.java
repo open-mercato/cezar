@@ -155,4 +155,15 @@ public class BundleCacheTest {
         assertNull(cache.get(BundleCache.Kind.ASSET, "/assets/i.js"));
         assertFalse(file.exists());
     }
+
+    @Test
+    public void reloadCacheDirectivesBypassTheBundleCache() {
+        assertTrue(BundleCache.mayReuse(headers("accept", "text/html")));
+        assertTrue(BundleCache.mayReuse(headers("cache-control", "max-age=60")));
+        assertFalse(BundleCache.mayReuse(headers("cache-control", "no-cache")));
+        assertFalse(BundleCache.mayReuse(headers("cache-control", "no-store")));
+        assertFalse(BundleCache.mayReuse(headers("cache-control", "max-age=0")));
+        assertFalse(BundleCache.mayReuse(headers("cache-control", "private, max-age = 0")));
+        assertFalse(BundleCache.mayReuse(headers("pragma", "no-cache")));
+    }
 }

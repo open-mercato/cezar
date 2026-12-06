@@ -12,7 +12,7 @@
  * exists, so a killed install never leaves a half version `listInstalled` could offer.
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnWindowsNpm } from '../core/process-launch.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +20,7 @@ import { z } from 'zod';
 
 import { cezarHomeDir } from '../paths.ts';
 import { assertSafeId, installId, PACKAGE_NAME, versionDir, versionEntry, versionsDir, writeManifest } from './layout.ts';
+import { acquireVersionsLock } from './versions-prune.ts';
 
 const packageJsonSchema = z.object({ name: z.string(), version: z.string().min(1) }).passthrough();
 
@@ -149,11 +150,19 @@ async function installSpec(
     }
     const entry = join(staging, 'node_modules', ...PACKAGE_NAME.split('/'), 'dist', 'index.js');
     if (!existsSync(entry)) throw new Error('install finished but the entry file is missing');
-    // A stale complete install of the same id (registry re-install after a manual delete of
-    // the manifest, say) is replaced wholesale.
-    rmSync(versionDir(id, env), { recursive: true, force: true });
-    renameSync(staging, versionDir(id, env));
-    writeManifest(id, { ...manifest, installedAt: new Date().toISOString() }, env);
+    // The commit runs under the prune's lock, so a prune never trashes the id mid-swap. A lock
+    // still held after the wait is not worth failing an update over.
+    const release = await acquireVersionsLock({ env, waitMs: 30_000 });
+    if (!release) opts.onLog?.('versions/.lock is still held — installing anyway');
+    try {
+      // A stale complete install of the same id (registry re-install after a manual delete of
+      // the manifest, say) is replaced wholesale.
+      rmSync(versionDir(id, env), { recursive: true, force: true });
+      renameSync(staging, versionDir(id, env));
+      writeManifest(id, { ...manifest, installedAt: new Date().toISOString() }, env);
+    } finally {
+      release?.();
+    }
     opts.onLog?.(`installed ${id}`);
   } catch (error) {
     rmSync(staging, { recursive: true, force: true });
@@ -197,21 +206,20 @@ export function npmFallbackCache(env: NodeJS.ProcessEnv = process.env): string {
 
 /**
  * Run npm the way the repo's scripts do: through `npm_execpath` under the current node when we
- * were started by npm, else the `npm` on PATH (`npm.cmd` via a shell on Windows). Output is
+ * were started by npm, else the `npm` on PATH (`npm.cmd` or `npm.exe` on Windows). Output is
  * streamed line by line to `onLog` so the cockpit can show progress.
  */
 export function runNpm(args: string[], cwd: string, onLog?: (line: string) => void): Promise<void> {
   const npmExecpath = process.env.npm_execpath;
-  const viaNode = npmExecpath !== undefined && npmExecpath !== '';
-  const file = viaNode ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const full = npmExecpath ? [npmExecpath, ...args] : args;
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(file, full, {
+    const options = {
       cwd,
-      shell: !viaNode && process.platform === 'win32',
       env: { ...process.env, NO_UPDATE_NOTIFIER: '1', npm_config_update_notifier: 'false' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+      stdio: ['ignore', 'pipe', 'pipe'] satisfies ['ignore', 'pipe', 'pipe'],
+    };
+    const child = npmExecpath
+      ? spawn(process.execPath, [npmExecpath, ...args], options)
+      : process.platform === 'win32' ? spawnWindowsNpm(args, options) : spawn('npm', args, options);
     let tail = '';
     const feed = (chunk: Buffer) => {
       const lines = chunk.toString('utf8').split(/\r?\n/);

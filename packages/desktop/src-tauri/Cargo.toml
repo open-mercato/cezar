@@ -1,6 +1,6 @@
 [package]
 name = "cezar-desktop"
-version = "0.1.11"
+version = "0.1.17"
 description = "Desktop shell for cezar (PoC)"
 edition = "2021"
 publish = false
@@ -28,7 +28,7 @@ flate2 = "1"
 tar = "0.4"
 zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
 
-# The macOS agent trampoline (`disclaim.rs`) calls posix_spawn directly. The notch (`notch.rs`) is
+# The macOS agent trampoline (`child_process.rs`) calls posix_spawn directly. The notch (`notch.rs`) is
 # an NSPanel, which tao does not build: the same objc2 crates wry already links.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
@@ -39,3 +39,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 # Windows links `current` with a junction — a directory link that needs no privilege.
 [target.'cfg(windows)'.dependencies]
 junction = "1"
+
+[dev-dependencies]
+proc-macro2 = "1"
+syn = { version = "2", features = ["full", "visit"] }

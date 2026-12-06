@@ -27,7 +27,11 @@ export function canRemoveTaskWorktree(run: RunRecord): boolean {
 
 /** The latest agent session across steps — what Continue/Terminal resume. */
 export function lastSessionId(run: RunRecord): string | undefined {
-  return [...run.steps].reverse().find((step) => step.sessionId)?.sessionId
+  return lastSessionStep(run)?.sessionId
+}
+
+function lastSessionStep(run: RunRecord) {
+  return [...run.steps].reverse().find((step) => step.sessionId)
 }
 
 /**
@@ -77,9 +81,9 @@ export function resumeCommand(runner: Runner | undefined, sessionId: string): st
  *  `resumeCommand` refuses (#431), exactly as for a run that never recorded a session. */
 export function resumeHint(run: RunRecord): string | undefined {
   if (isRunActive(run.status) || run.worktreeLifecycle?.activeOperationId) return undefined
-  const sessionId = lastSessionId(run)
-  if (sessionId === undefined) return undefined
-  const command = resumeCommand(run.runner, sessionId)
+  const session = lastSessionStep(run)
+  if (!session?.sessionId || session.sessionIdProjected) return undefined
+  const command = resumeCommand(run.runner, session.sessionId)
   if (command === undefined) return undefined
   return run.worktreePath ? `cd ${run.worktreePath} && ${command}` : command
 }
@@ -97,7 +101,8 @@ export function cliTargetResumes(run: RunRecord, targetId: string): boolean {
   const runner = cliTargetRunner(targetId)
   if (!runner) return false
   if (isRunActive(run.status) || run.worktreeLifecycle?.activeOperationId) return false
-  return runner === (run.runner ?? 'claude') && lastSessionId(run) !== undefined
+  const session = lastSessionStep(run)
+  return runner === (run.runner ?? 'claude') && !!session?.sessionId && !session.sessionIdProjected
 }
 
 export interface RunActionFlags {
@@ -138,12 +143,13 @@ export interface RunActionFlags {
 
 export function runActionFlags(run: RunRecord): RunActionFlags {
   const active = isRunActive(run.status)
-  const hasSession = lastSessionId(run) !== undefined
+  const session = lastSessionStep(run)
+  const hasSession = session !== undefined
   const gated = !!run.worktreeLifecycle?.activeOperationId
   return {
     finish: !gated && (run.status === 'waiting' || run.status === 'review'),
     continueRun: !gated && !active && hasSession,
-    terminal: !gated && !active && hasSession,
+    terminal: !gated && !active && hasSession && !session.sessionIdProjected,
     notes: true,
     archive: !active,
     pin: !run.archived,
@@ -198,6 +204,17 @@ export function updateBranchPrompt(base?: string): string {
  *  in the checkout on the base branch, so the agent moves it to a branch and puts the checkout back. */
 export function inPlacePrPrompt(draft: boolean, base: string): string {
   return `${draft ? 'Create draft PR' : 'Create PR'} against ${base} instead of landing: move these changes to a new branch, commit and push it, open the PR, then switch the checkout back to ${base}`
+}
+
+/** Commit to the base from a worktree task in a trunk-based project: the server lands only in-place
+ *  tasks, so the agent does what `landInPlace` does — rebase, required checks, push. The remote is
+ *  the one `git/status` counted `ahead` against (`baseRemote`, the resolved PR target): pushing
+ *  anywhere else — a fork clone's `origin` — leaves the button offering the same land again. */
+export function landBranchPrompt(base: string, remote: string, requiredChecks: readonly string[] = []): string {
+  const checks = requiredChecks.length > 0
+    ? `run the required checks (${requiredChecks.map((check) => `\`${check}\``).join(', ')}) and stop without pushing if any fails`
+    : `run the project's checks and stop without pushing if any fails`
+  return `Commit to ${base}: commit what is left, fetch ${remote} and rebase this branch onto ${remote}/${base}, ${checks}, then push it with \`git push ${remote} HEAD:${base}\``
 }
 
 /** Update branch for an in-place task: bring the checkout up to date, keeping the task's changes. */

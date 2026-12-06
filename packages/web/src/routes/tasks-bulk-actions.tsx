@@ -1,0 +1,134 @@
+import * as React from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { ArchiveIcon, SquareIcon, Trash2Icon } from 'lucide-react'
+import type { BulkRunsResponse, RunRecord } from '@open-mercato/cezar-api-client'
+import { bulkRunAction, type BulkRunAction } from '@/api/client'
+import { queryKeys, workspaceQueryKeys } from '@/api/queries'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { toast } from '@/components/ui/toaster'
+import { isRunActive } from '@/lib/run-status'
+import { runTitle } from '@/lib/task-groups'
+
+/** Running or queued: the agent is at work or about to be. */
+export function isLiveRun(run: RunRecord): boolean {
+  return run.status === 'running' || run.status === 'queued'
+}
+
+/** What Stop acts on, and what bulk Archive or Delete stops first: the single Stop's own rule (`run-actions.ts`). */
+export function isStoppableRun(run: RunRecord): boolean {
+  return isRunActive(run.status)
+}
+
+const plural = (n: number) => `${n} task${n === 1 ? '' : 's'}`
+
+const verbs: Record<BulkRunAction, { label: string; done: string }> = {
+  cancel: { label: 'Stop', done: 'Stopped' },
+  archive: { label: 'Archive', done: 'Archived' },
+  delete: { label: 'Delete', done: 'Deleted' },
+}
+
+/** The confirmation copy for one action over the selection; exported for tests. */
+export function bulkConfirmation(action: BulkRunAction, runs: readonly RunRecord[]) {
+  const live = runs.filter(isLiveRun).length
+  const stoppable = runs.filter(isStoppableRun)
+  const liveLine = stoppable.length > 0
+    ? `${plural(stoppable.length)} running, queued or waiting will be stopped first.`
+    : 'None of them is running, queued or waiting.'
+  if (action === 'cancel') {
+    const waiting = stoppable.length - live
+    const skipped = runs.length - stoppable.length
+    return {
+      count: stoppable.length,
+      title: `Stop ${plural(stoppable.length)}`,
+      description: [
+        `${live} running or queued${waiting > 0 ? `, ${waiting} waiting on you` : ''}.`,
+        skipped > 0 ? `${plural(skipped)} not running will be skipped.` : '',
+        'Stopping a task also stops the tasks it dispatched.',
+      ].filter(Boolean).join(' '),
+    }
+  }
+  if (action === 'archive') {
+    return {
+      count: runs.length,
+      title: `Archive ${plural(runs.length)}`,
+      description: `${liveLine} Archiving frees each task’s worktree (branch kept; Continue restores it).`,
+    }
+  }
+  return {
+    count: runs.length,
+    title: `Delete ${plural(runs.length)}`,
+    description: `${liveLine} Each task is removed with its worktree and branch. This cannot be undone.`,
+  }
+}
+
+/** One toast for the batch; failures are listed with their reason and toned as danger. */
+export function bulkResultMessage(action: BulkRunAction, response: BulkRunsResponse, runs: readonly RunRecord[]): { message: string; failed: boolean } {
+  const titles = new Map(runs.map((run) => [run.id, runTitle(run)]))
+  const ok = response.results.filter((r) => r.status === 'ok').length
+  const skipped = response.results.filter((r) => r.status === 'skipped').length
+  const failures = response.results.filter((r) => r.status === 'error')
+  const parts = [`${verbs[action].done} ${plural(ok)}`]
+  if (skipped > 0) parts.push(`${skipped} skipped`)
+  if (failures.length > 0) parts.push(`${failures.length} failed: ${failures.map((f) => `${titles.get(f.id) ?? f.id}: ${f.reason ?? 'error'}`).join('; ')}`)
+  return { message: `${parts.join(', ')}.`, failed: failures.length > 0 }
+}
+
+/** Stop / Archive / Delete over the selected tasks, each behind a confirmation (Tasks page only). */
+export function TasksBulkActions({ selected, archived, disabled, onDone }: {
+  selected: readonly RunRecord[]
+  archived: boolean
+  disabled: boolean
+  onDone: () => void
+}) {
+  const queryClient = useQueryClient()
+  const [pending, setPending] = React.useState<{ action: BulkRunAction; runs: readonly RunRecord[] }>()
+  const mutation = useMutation({
+    mutationFn: ({ action, runs }: { action: BulkRunAction; runs: readonly RunRecord[] }) =>
+      bulkRunAction(action, runs.map((run) => run.id)),
+    onSuccess: (response, { action, runs }) => {
+      const { message, failed } = bulkResultMessage(action, response, runs)
+      toast(message, failed ? { tone: 'danger' } : {})
+    },
+    onError: (error: Error) => toast(error.message, { tone: 'danger' }),
+    onSettled: () => {
+      setPending(undefined)
+      onDone()
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runs.all })
+      void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.runsIndex })
+    },
+  })
+  const confirmation = pending ? bulkConfirmation(pending.action, pending.runs) : undefined
+  const stoppable = selected.filter(isStoppableRun).length
+  const open = (action: BulkRunAction) => setPending({ action, runs: [...selected] })
+  const busy = disabled || mutation.isPending
+
+  return <>
+    <Button type="button" size="sm" variant="outline" data-slot="bulk-stop" disabled={busy || stoppable === 0} onClick={() => open('cancel')}>
+      <SquareIcon className="size-3.5" aria-hidden="true" />Stop ({stoppable})
+    </Button>
+    {archived ? null : <Button type="button" size="sm" variant="outline" data-slot="bulk-archive" disabled={busy} onClick={() => open('archive')}>
+      <ArchiveIcon className="size-3.5" aria-hidden="true" />Archive ({selected.length})
+    </Button>}
+    <Button type="button" size="sm" variant="outline" data-slot="bulk-delete" disabled={busy} onClick={() => open('delete')}
+      className="text-danger">
+      <Trash2Icon className="size-3.5" aria-hidden="true" />Delete ({selected.length})
+    </Button>
+    <Dialog open={pending !== undefined} onOpenChange={(next) => { if (!next && !mutation.isPending) setPending(undefined) }}>
+      <DialogContent data-slot="bulk-confirm">
+        <DialogHeader>
+          <DialogTitle>{confirmation?.title}</DialogTitle>
+          <DialogDescription>{confirmation?.description}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={mutation.isPending} onClick={() => setPending(undefined)}>Cancel</Button>
+          <Button type="button" variant={pending?.action === 'delete' ? 'destructive' : 'primary'}
+            disabled={mutation.isPending || !confirmation || confirmation.count === 0}
+            onClick={() => pending && mutation.mutate(pending)}>
+            {mutation.isPending ? 'Working…' : confirmation?.title}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </>
+}

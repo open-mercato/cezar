@@ -35,6 +35,7 @@ describe('every mutating route carries a typed body into AppType', () => {
   // mount is the same sub-app, so it stands or falls with this one.
   type _Checks = [
     Assert<HasTypedBody<'/api/v1/runs', '$post'>>,
+    Assert<HasTypedBody<'/api/v1/preview/heartbeat', '$post'>>,
     Assert<HasTypedBody<'/api/v1/impact', '$post'>>,
     Assert<HasTypedBody<'/api/v1/deferred-start/options', '$post'>>,
     Assert<HasTypedBody<'/api/v1/deferred-start/preview', '$post'>>,
@@ -65,6 +66,7 @@ describe('every mutating route carries a typed body into AppType', () => {
     Assert<HasTypedBody<'/api/v1/workspace/managers/:id/task-cancel', '$post'>>,
     Assert<HasTypedBody<'/api/v1/workspace/managers/:id/task-retry', '$post'>>,
     Assert<HasTypedBody<'/api/v1/workspace/managers/:id/actions', '$post'>>,
+    Assert<HasTypedBody<'/api/v1/workspace/questions/:key/answer', '$post'>>,
     Assert<HasTypedBody<'/api/v1/projects', '$post'>>,
     Assert<HasTypedBody<'/api/v1/projects/checkout', '$post'>>,
     Assert<HasTypedBody<'/api/v1/projects/:projectId', '$patch'>>,
@@ -104,6 +106,7 @@ describe('every mutating route carries a typed body into AppType', () => {
     Assert<HasTypedBody<'/api/v1/workspace/skills-update/apply', '$post'>>,
     Assert<HasTypedBody<'/api/v1/workspace/self-update/channel', '$put'>>,
     Assert<HasTypedBody<'/api/v1/workspace/self-update/apply', '$post'>>,
+    Assert<HasTypedBody<'/api/v1/workspace/self-update/restart', '$post'>>,
   ];
 
   type WorkspaceUiStatePutBody = Schema['/api/v1/workspace/ui-state']['$put']['input']['json'];

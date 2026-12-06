@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PENDING_ASK_MAX_QUESTIONS, type DispatchInput, type RunDispatch } from '@open-mercato/cezar-contract';
+import { handoffPath } from '../handoff.ts';
 import { runRecordSchema, RunStore, type RunRecord } from '../runs/store.ts';
+import { mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
+import { removeApiKeyAccount, saveApiKeyAccount } from '../workspace/agent-api-keys.ts';
 import { WorkspaceSemaphore, type WorkspaceResourceLimits } from '../workspace/semaphore.ts';
 import { RunManager } from './run.ts';
 import type { WorkflowDef } from './types.ts';
@@ -162,6 +165,13 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
   // ---- dispatch ------------------------------------------------------------------------------
 
   describe('dispatch()', () => {
+    it('preserves an explicit empty child tool grant instead of restoring unrestricted defaults', async () => {
+      reboot({ maxParallel: 1, maxMonitoringSessions: 0 });
+      const parent = await parkedRoot();
+      const child = dispatchOk(parent.id, order('mock:done no tools', { allowed_tools: [], runner: 'codex' }));
+      expect(store.getRun(child.id)?.workflowDef?.steps[0]?.allowedTools).toEqual([]);
+    }, 40_000);
+
     it('creates a child forked off the parent branch, with its order, budget and tree files', async () => {
       reboot({ maxParallel: 1, maxMonitoringSessions: 0 });
       const parent = await parkedRoot(20);
@@ -486,6 +496,107 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
       const plain = store.createRun({ title: 'plain', workflow: 'quick-task', task: 't', steps: [] });
       expect(manager.recordReport(plain.id, { status: 'done', result: 'x', evidence: [], side_effects: [], errors: [], suggestions: [] })).toBe(false);
     });
+
+    it('uses the parent credential context for child state, prompts and tree files', async () => {
+      const parent = await parkedRoot();
+      const key = 'synthetic-dispatch-order-key';
+      store.registerManagedRunSecret(parent.id, key);
+      const dispatched = manager.dispatch(parent.id, {
+        objective: `${'x'.repeat(112)} ${key}\nImplement the fixture.`,
+        scope: `Scope ${key}`,
+        success_criteria: `Success ${key}`,
+        required_evidence: `Evidence ${key}`,
+        allowed_tools: ['Read'],
+      });
+      expect('id' in dispatched).toBe(true);
+      if (!('id' in dispatched)) return;
+      started.push(dispatched.id);
+      const record = store.getRun(dispatched.id);
+      const orderFile = readFileSync(join(treeDirOf(parent.id), 'units', dispatched.id.slice(0, 8), 'order.md'), 'utf8');
+      expect(record?.title).toBe('x'.repeat(112));
+      expect(record?.workflowDef?.steps[0]?.allowedTools).toEqual(['Read']);
+      expect(record?.task).toContain('Implement the fixture.');
+      expect(record?.task).toContain('Evidence [REDACTED]');
+      expect(orderFile).toContain('Success [REDACTED]');
+      expect(JSON.stringify(record)).not.toContain(key);
+      expect(orderFile).not.toContain(key);
+    });
+
+    it.each(['--tools', '--model'] as const)('rejects a credential-bearing %s before it reaches child state', (flag) => {
+      const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
+      const key = 'synthetic-control-key';
+      store.registerManagedRunSecret(parent.id, key);
+      const dispatched = manager.dispatch(parent.id, {
+        objective: 'continue work',
+        ...(flag === '--tools' ? { allowed_tools: [`Bash(fixtures/${key})`] } : { model: `custom-${key}` }),
+      });
+      if ('id' in dispatched) started.push(dispatched.id);
+      expect(dispatched).toEqual({ refused: `dispatch received a credential in ${flag}` });
+      expect(childrenOf(parent.id)).toEqual([]);
+      expect(notes(parent.id).join('\n')).not.toContain(key);
+    });
+
+    it.each(['explicit report', 'handoff fallback'] as const)('sanitizes a managed credential before publishing the %s', async (source) => {
+      const dataDir = join(repoRoot, '.ai/cezar');
+      const stdinFile = join(repoRoot, 'mock-stdin-dispatch-publication.ndjson');
+      for (const name of ['CEZ_MOCK_STDIN_FILE', 'CEZ_REDACT_SECRETS']) savedEnv[name] = process.env[name];
+      process.env.CEZ_MOCK_STDIN_FILE = stdinFile;
+      process.env.CEZ_REDACT_SECRETS = '0';
+      const key = 'fixture-dispatch-"credential';
+      const endpoint = 'https://gateway.example.test';
+      const account = {
+        id: source === 'explicit report' ? 'dispatch-explicit-fixture' : 'dispatch-fallback-fixture',
+        provider: 'claude' as const,
+        path: join(repoRoot, '.agent-fixture'),
+        addedAt: '2026-12-03T00:00:00.000Z',
+      };
+      mkdirSync(account.path);
+      await saveApiKeyAccount(account, { endpoint, key }, { endpoint, models: [], auth: 'bearer', state: 'connected' }, async () => {
+        await mergeWriteAgentAccounts((registry) => {
+          registry.accounts.push({
+            id: account.id, provider: account.provider, configDir: account.path, label: 'Fixture',
+            addedAt: account.addedAt, managed: true, apiKeyAccount: true,
+          });
+        });
+      });
+
+      try {
+        const parent = await parkedRoot();
+        const child = start('mock:pause mock:done publication fixture work', childOf(parent.id), { agentProfile: account.id });
+        await waitFor(child.id, () => stdin(stdinFile).includes('publication fixture work'));
+        if (source === 'explicit report') {
+          expect(manager.recordReport(child.id, {
+            status: 'done',
+            result: `Finished ${key}`,
+            evidence: [JSON.stringify({ diagnostic: key })],
+            side_effects: [key], errors: [key], suggestions: [key], recommended_next_action: key,
+            verdict: 'approve',
+          })).toBe(true);
+          const report = store.getRun(child.id)?.dispatch?.report;
+          expect(report).toMatchObject({ status: 'done', verdict: 'approve', result: 'Finished [REDACTED]' });
+          expect(JSON.stringify(report)).not.toContain('fixture-dispatch-');
+          store.flush();
+          expect(readFileSync(join(dataDir, 'runs.json'), 'utf8')).not.toContain('fixture-dispatch-');
+        } else {
+          writeFileSync(handoffPath(dataDir, child.id), `## Resume notes\n\nFinished ${key}\n`);
+        }
+
+        await waitFor(child.id, settled, 40_000);
+        await waitFor(parent.id, () => stdin(stdinFile).includes('Report from task'));
+        const text = delivered(stdinFile, 'Report from task');
+        expect(text).toContain('Finished [REDACTED]');
+        expect(text).not.toContain('fixture-dispatch-');
+        const reportFile = readFileSync(join(treeDirOf(parent.id), 'units', child.id.slice(0, 8), 'report.md'), 'utf8');
+        expect(reportFile).toContain('Finished [REDACTED]');
+        expect(reportFile).not.toContain('fixture-dispatch-');
+      } finally {
+        await removeApiKeyAccount(account, async () => {
+          await mergeWriteAgentAccounts((registry) => {
+            registry.accounts = registry.accounts.filter(({ id }) => id !== account.id);
+          });
+        });
+      }
+    }, 60_000);
 
     it('persists a pending report for a parent with no session, and flushes it into its next prompt', async () => {
       const stdinFile = join(repoRoot, 'mock-stdin-flush.ndjson');
