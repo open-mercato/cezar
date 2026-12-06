@@ -341,7 +341,7 @@ import { deleteUpload, readUpload, writeUpload } from '../uploads.ts';
 import { diskHealth } from './disk-health.ts';
 import { DiskGuard, type DiskGuardStatus } from '../runs/disk-guard.ts';
 import { workspaceDiskGuardDeps } from '../runs/disk-guard-workspace.ts';
-import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, pruneOrphans, removeWorktree, worktreeDiff, worktreeDiffStat, worktreeSizeBytes } from '../git-worktree.ts';
+import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, pruneOrphans, removeWorktree, resolveBaseRef, worktreeDiff, worktreeDiffStat, worktreeSizeBytes } from '../git-worktree.ts';
 import { enforceWorktreeRetention, isIdleReclaimable, previewConfiguredReclaim, previewReclaim, reclaimSelectedWorktrees, selectManualReclaim, storeActivity, worktreesInUse } from '../runs/retention.ts';
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
@@ -6090,6 +6090,17 @@ export function createAppParts(deps: ServerDeps) {
       }
       const images = resolveAttachments(parsed.data.images);
       if (typeof images === 'string') return c.json({ error: images }, 400);
+      // Resolved (fetched) before the run exists, so an unknown branch creates nothing (#2660).
+      let forkBase: string | undefined;
+      if (parsed.data.baseBranch) {
+        if (parsed.data.worktree === false || parsed.data.readOnly) {
+          return c.json({ error: 'baseBranch needs an isolated worktree — drop worktree:false / readOnly' }, 400);
+        }
+        forkBase = (await resolveBaseRef(repoRoot, parsed.data.baseBranch)) ?? undefined;
+        if (!forkBase) {
+          return c.json({ error: `baseBranch "${parsed.data.baseBranch}" not found (locally or on the base remote)` }, 400);
+        }
+      }
       // Resolved before the run exists, so a bad ref creates nothing (spec 2026-11-23-task-tags § 5).
       let tags: RunTag[] = [];
       if (parsed.data.tags && parsed.data.tags.length > 0) {
@@ -6101,6 +6112,7 @@ export function createAppParts(deps: ServerDeps) {
       }
       const input = {
         ...(tags.length > 0 ? { tags } : {}),
+        ...(forkBase ? { forkBase } : {}),
         task: parsed.data.task,
         model: replacement ? replacement.model : parsed.data.model,
         reasoningEffort: replacement ? undefined : parsed.data.reasoningEffort,
