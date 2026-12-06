@@ -125,6 +125,7 @@ function serve(answers: Answers = {}) {
       maxParallel: 2,
       maxMonitoringSessions: 2,
       idleTimeoutMinutes: 15,
+      stallTimeoutMinutes: 10,
       monitoringWakeIntervalMinutes: null,
       autoResumeOnUsageLimit: true,
       memoryLimitMb: null,

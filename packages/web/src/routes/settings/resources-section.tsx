@@ -219,6 +219,21 @@ function ResourcesForm({ config }: { config: WorkspaceConfigResponse }) {
         </FormRow>
 
         <FormRow
+          saved={savedFor('stallTimeoutMinutes')}
+          label="Stalled-task timeout"
+          description="Minutes a running task may produce no agent output, with no running children, before cezar restarts its agent once; a second stall hands it to you. A restart spends a model turn. 0 turns it off."
+        >
+          <IntegerStepper
+            aria-label="Stalled-task timeout"
+            data-slot="resources-stall-timeout"
+            value={config.resources.stallTimeoutMinutes ?? 0}
+            min={0}
+            max={IDLE_TIMEOUT_MAX}
+            onCommit={(minutes) => save.mutateAsync({ resources: { stallTimeoutMinutes: minutes ?? 0 } })}
+          />
+        </FormRow>
+
+        <FormRow
           saved={savedFor('memoryLimitMb')}
           label="Per-task memory limit"
           description="When a task’s whole process tree crosses this, the engine pauses it with a warning and starts the next queued task. Leave empty for no limit. Applies to newly started tasks."

@@ -41,15 +41,12 @@ describe('retention on a finished transition outside dropActive (#2003)', () => 
   async function seed(): Promise<{ oldest: { id: string; path: string; branch: string }; review: string }> {
     store = RunStore.open(join(repoRoot, '.ai/cezar'));
     const seeded: Array<{ id: string; path: string; branch: string }> = [];
-    const graceMs = 24 * 60 * 60 * 1000;
-    const hour = 60 * 60 * 1000;
-    const now = Date.now();
     for (let i = 0; i < 11; i++) {
       const rec = store.createRun({ title: `t${i}`, workflow: 'w', task: 't', steps: [] });
       const wt = await createWorktree(repoRoot, rec.id, 'main');
-      // Past the 24 h grace (count cap can reclaim overflow) and inside the 7-day idle
-      // window (PR #2657), so age retention cannot steal the leftover the cap leaves.
-      const at = new Date(now - graceMs - (11 - i) * hour).toISOString();
+      // Past the 24 h removal grace (PR #2657 safety rules), inside the 7-day age retention, so only
+      // the count pass may act: July dates let age retention take the whole pool on Linux CI.
+      const at = new Date(Date.now() - 4 * 86_400_000 + i * 3_600_000).toISOString();
       store.updateRun(rec.id, {
         status: i === 10 ? 'review' : 'done',
         createdAt: at,

@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { DEFAULT_IDLE_TIMEOUT_MINUTES, DEFAULT_MAX_ACTIVE_WORKTREES, DEFAULT_MAX_HEAVY_RUNS, DEFAULT_MONITORING_WAKE_MINUTES, loadWorkspaceConfig } from './config.ts';
+import { DEFAULT_IDLE_TIMEOUT_MINUTES, DEFAULT_MAX_ACTIVE_WORKTREES, DEFAULT_MAX_HEAVY_RUNS, DEFAULT_MONITORING_WAKE_MINUTES, DEFAULT_STALL_TIMEOUT_MINUTES, loadWorkspaceConfig } from './config.ts';
 import { RestartGate } from './restart-gate.ts';
 
 /**
@@ -46,6 +46,8 @@ export interface WorkspaceResourceLimits {
   maxHeavyRuns?: number;
   /** Plain waiting/ASK session idle timeout in minutes; null/0 disables it. */
   idleTimeoutMinutes?: number | null;
+  /** Stall watchdog window in minutes; null/0 disables it. Absent reads as the default. */
+  stallTimeoutMinutes?: number | null;
   /** Automatic monitoring re-check cadence in minutes. Default ON at
    *  `DEFAULT_MONITORING_WAKE_MINUTES`; explicit `null` means stay parked; absent means
    *  "this loader predates the key" and reads as the default. */
@@ -145,6 +147,7 @@ const DEFAULT_LIMITS: WorkspaceResourceLimits = {
   maxActiveWorktrees: DEFAULT_MAX_ACTIVE_WORKTREES,
   maxHeavyRuns: DEFAULT_MAX_HEAVY_RUNS,
   idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
+  stallTimeoutMinutes: DEFAULT_STALL_TIMEOUT_MINUTES,
   monitoringWakeIntervalMinutes: DEFAULT_MONITORING_WAKE_MINUTES,
   autoResumeOnUsageLimit: true,
   memoryLimitMb: null,
@@ -168,6 +171,7 @@ async function loadResourceLimits(): Promise<WorkspaceResourceLimits> {
     maxActiveWorktrees: resources.maxActiveWorktrees,
     maxHeavyRuns: resources.maxHeavyRuns,
     idleTimeoutMinutes: resources.idleTimeoutMinutes,
+    stallTimeoutMinutes: resources.stallTimeoutMinutes,
     monitoringWakeIntervalMinutes: resources.monitoringWakeIntervalMinutes,
     autoResumeOnUsageLimit: resources.autoResumeOnUsageLimit,
     memoryLimitMb: resources.memoryLimitMb,
@@ -289,6 +293,11 @@ export class WorkspaceSemaphore {
     return this.limits.idleTimeoutMinutes === undefined
       ? DEFAULT_IDLE_TIMEOUT_MINUTES
       : this.limits.idleTimeoutMinutes;
+  }
+
+  stallTimeoutMinutes(): number | null {
+    const configured = this.limits.stallTimeoutMinutes;
+    return configured === undefined ? DEFAULT_STALL_TIMEOUT_MINUTES : configured;
   }
 
   /** Cadence for automatic monitoring re-checks, or null when the operator chose "park

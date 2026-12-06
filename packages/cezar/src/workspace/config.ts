@@ -83,6 +83,7 @@ export const DEFAULT_MONITORING_WAKE_MINUTES = 5;
 
 /** Plain user-wait sessions retain a bounded liveness safeguard by default (#992). */
 export const DEFAULT_IDLE_TIMEOUT_MINUTES = 15;
+export const DEFAULT_STALL_TIMEOUT_MINUTES = 10;
 
 /** Days without activity before a non-active task's worktree is reclaimed (age retention). */
 export const DEFAULT_WORKTREE_IDLE_DAYS = 7;
@@ -123,6 +124,9 @@ const resourcesSchema = z
     maxHeavyRuns: z.number().int().min(1).max(16).default(DEFAULT_MAX_HEAVY_RUNS).catch(DEFAULT_MAX_HEAVY_RUNS),
     /** Plain `waiting`/`CEZ:ASK` session idle timeout; null or 0 disables this safeguard. */
     idleTimeoutMinutes: z.number().int().min(0).max(1440).nullable().default(DEFAULT_IDLE_TIMEOUT_MINUTES).catch(DEFAULT_IDLE_TIMEOUT_MINUTES),
+    /** Silence after which a `running` turn with no children is stalled and restarted once (the stall
+     *  watchdog, `workflows/stall-watchdog.ts`); null or 0 disables it. */
+    stallTimeoutMinutes: z.number().int().min(0).max(1440).nullable().default(DEFAULT_STALL_TIMEOUT_MINUTES).catch(DEFAULT_STALL_TIMEOUT_MINUTES),
     /**
      * Cadence for re-checking monitored work; `null` parks at zero model cost until a
      * user (or an external integration) resumes the session.

@@ -29,9 +29,9 @@ import { resolveWorktreeIdleDays, resolveWorktreeRetention } from './config.ts';
 import { pruneOrphans, worktreeSizeBytes } from './git-worktree.ts';
 import { deleteExpiredArchivedTasks } from './runs/archived-cleanup.ts';
 import {
-  configuredReclaimCandidates,
   enforceWorktreeRetention,
   isIdleReclaimable,
+  previewConfiguredReclaim,
   previewReclaim,
   reclaimSelectedWorktrees,
   selectManualReclaim,
@@ -364,13 +364,16 @@ function offlineBackend(root: string, io: WorktreesCliIo): Backend {
       if (!store) return [];
       const targets = selectManualReclaim(store.listRuns(), request, liveById, storeActivity(store), now());
       if (request.dryRun) {
-        const candidates = targets ?? await configuredReclaimCandidates(root, store, liveById, now());
-        // As the server's preview: the real pass's removal verdict (worktree-removal.ts).
-        return previewReclaim(root, store, candidates, { explicit: targets !== null, ...(io.holders ? { holders: io.holders } : {}) });
+        // As the server's preview: exactly what the real pass below would remove.
+        const holders = io.holders ? { holders: io.holders } : {};
+        return targets === null
+          ? previewConfiguredReclaim(root, store, liveById, { ...holders, nowMs: now })
+          : previewReclaim(root, store, targets, { explicit: true, ...holders });
       }
       const writeStore = await writable();
+      // The user's own ask, as the cockpit's Reclaim now: no grace period; never-reclaim and content checks hold.
       const reclaimed = targets === null
-        ? await enforceWorktreeRetention(root, writeStore, opts())
+        ? await enforceWorktreeRetention(root, writeStore, { ...opts(), graceMs: 0 })
         : await reclaimSelectedWorktrees(root, writeStore, targets, { ...opts(), explicit: true });
       dirty ||= reclaimed.length > 0;
       return reclaimed;

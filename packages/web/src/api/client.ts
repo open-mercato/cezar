@@ -2845,6 +2845,9 @@ export async function getWorkspaceConfig(opts?: ReadOptions): Promise<WorkspaceC
       idleTimeoutMinutes: answer.resources.idleTimeoutMinutes === undefined
         ? 15
         : answer.resources.idleTimeoutMinutes,
+      stallTimeoutMinutes: answer.resources.stallTimeoutMinutes === undefined
+        ? 10
+        : answer.resources.stallTimeoutMinutes,
     },
   }
 }
