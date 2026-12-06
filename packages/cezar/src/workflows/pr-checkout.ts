@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ghEnv } from '../core/gh-env.ts';

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execNpmGlobalPrefix } from '../core/process-launch.ts';
 import { constants as fsConstants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
@@ -36,7 +36,7 @@ const PROBE_TIMEOUT_MS = 10_000;
 function npmGlobalPrefix(platform: NodeJS.Platform): Promise<string | null> {
   return new Promise((resolve) => {
     try {
-      execFile('npm', ['prefix', '-g'], { timeout: PROBE_TIMEOUT_MS, shell: platform === 'win32' }, (error, stdout) => {
+      execNpmGlobalPrefix(platform, PROBE_TIMEOUT_MS, (error, stdout) => {
         const prefix = stdout?.toString().trim();
         resolve(error || !prefix ? null : prefix);
       });

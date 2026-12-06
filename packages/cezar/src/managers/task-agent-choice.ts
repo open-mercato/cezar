@@ -3,6 +3,7 @@
  * default, in order; an account waiting out a usage limit is skipped for the next with capacity.
  * Limit state is the workspace's account holds — the same the queue enforces — never a second source.
  */
+import type { ApiKeyAccountState } from '@open-mercato/cezar-contract';
 import type { RunnerId } from '../core/agent-runner.ts';
 
 export interface AccountOption {
@@ -14,6 +15,7 @@ export interface AccountOption {
   label: string;
   /** Epoch ms the account's usage limit resets; absent = capacity now. */
   until?: number;
+  endpointState?: ApiKeyAccountState;
   /** Set when the manager's list carries roles (spec 2026-11-25-manager-task-routing). */
   role?: 'main' | 'backup';
   /** Tasks running on the account across the workspace. */

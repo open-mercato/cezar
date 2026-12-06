@@ -108,11 +108,11 @@ describe('switching a task agent', { timeout: 20_000 }, () => {
     expect(store.getRun(id)?.steps.map((step) => [step.id, step.status])).toEqual(steps.map((step) => [step, 'done']));
   }
 
-  async function addWorkAccount(runner: 'claude' | 'codex') {
+  async function addWorkAccount(runner: 'claude' | 'codex', addedAt = '') {
     const configDir = join(root, `${runner}-work`);
     mkdirSync(configDir);
     await mergeWriteAgentAccounts((state) => {
-      state.accounts.push({ id: 'work', provider: runner, configDir, label: 'Work', addedAt: '' });
+      state.accounts.push({ id: 'work', provider: runner, configDir, label: 'Work', addedAt });
     });
   }
 
@@ -581,6 +581,38 @@ describe('switching a task agent', { timeout: 20_000 }, () => {
     expect(sessions[0]!.spec.userPrompt).toContain('Focus on the tests');
     expect(store.listRuns()).toHaveLength(1);
     expect(store.getRun(id)?.steps.map((step) => step.id)).toEqual(['work', 'continue-1']);
+  });
+
+  it.each([false, true])('opens a new session on a recreated account with the same ID (restart: %s)', async (withRestart) => {
+    const originalAddedAt = '2026-10-21T00:00:00.000Z';
+    const addedAt = '2026-10-22T00:00:00.000Z';
+    const configDir = join(root, 'replacement-claude-work');
+    await addWorkAccount('claude', originalAddedAt);
+    const id = finishedRun();
+    store.updateRun(id, { agentProfile: 'work', agentProfileAddedAt: originalAddedAt });
+    store.updateStep(id, 'work', { profileId: 'work' });
+    store.appendEvent(id, { type: 'text', stepId: 'work', text: 'The build is ready for review.' });
+    mkdirSync(configDir);
+    await mergeWriteAgentAccounts(({ accounts }) => {
+      accounts.splice(0, 1, { id: 'work', provider: 'claude', configDir, label: 'Work', addedAt });
+    });
+
+    expect(manager.continueRun(id, { text: 'Keep going', agentProfile: 'work', agentProfileAddedAt: addedAt }, true)).toEqual({ ok: true });
+    expect(store.getRun(id)).toMatchObject({ status: 'queued', agentProfile: 'work', agentProfileAddedAt: addedAt });
+    expect(sessions).toHaveLength(0);
+    if (withRestart) await restart();
+    else await semaphore.release();
+
+    await vi.waitFor(() => expect(sessions).toHaveLength(1), wait);
+    const { spec } = sessions[0]!;
+    expect(spec.resume).toBe(false);
+    expect(spec.sessionId).toBeDefined();
+    expect(spec.sessionId).not.toBe('original');
+    expect(spec.env?.CLAUDE_CONFIG_DIR).toBe(configDir);
+    expect(spec.userPrompt).toContain('The build is ready for review.');
+    expect(spec.userPrompt).not.toContain(FRESH_CONTEXT_NOTE);
+    sessions[0]!.settle();
+    await expectFinished(id, ['work', 'continue-1']);
   });
 
   it.each([false, true])('keeps a queued fresh Continue fresh through a switch (restart: %s, #2513)', async (withRestart) => {
