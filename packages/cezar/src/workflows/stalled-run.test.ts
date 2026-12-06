@@ -156,6 +156,28 @@ describe('a running task that goes silent (live run 78b662fd)', () => {
     expect(lifecycle(runId).some((m) => m.startsWith('needs you: stalled'))).toBe(true);
   });
 
+  it('bounds an interactive turn the user restarted with a message, counting silence from the reply (#1499)', async () => {
+    const runId = await busyRun();
+    const t0 = Date.now();
+    // The turn ended and the session rests on the user: the watchdog stays out, however long it waits.
+    (manager as unknown as { waiting: Set<string> }).waiting.add(runId);
+    store.updateRun(runId, { status: 'waiting' });
+    manager!.checkStalls(t0);
+    manager!.checkStalls(t0 + 90 * MIN);
+    expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+    // The user replies and the agent then goes silent mid-turn: the time spent parked is not silence...
+    expect(manager!.sendMessage(runId, text('and now?'))).toBe(true);
+    expect(store.getRun(runId)?.status).toBe('running');
+    const t1 = Date.now() + 90 * MIN;
+    manager!.checkStalls(t1);
+    expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+    // ...but the silence after it is, and the session is restarted rather than left "Working…" forever.
+    manager!.checkStalls(t1 + 11 * MIN);
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+    expect(store.getRun(runId)?.stalledAt).toBeDefined();
+    expect(store.getRun(runId)?.status).not.toBe('failed');
+  });
+
   it('leaves a turn alone while it produces output, and a run parked on the user', async () => {
     const runId = await busyRun();
     const t0 = Date.now();
