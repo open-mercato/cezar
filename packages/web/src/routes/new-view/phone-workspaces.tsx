@@ -4,6 +4,7 @@ import { Link } from 'react-router'
 
 import { ScreenLoading } from '@/components/loading-state'
 import { cn } from '@/lib/utils'
+import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
 import { NewViewPage } from './new-view-shell'
 import { NEW_VIEW_WELCOME, workspacePath } from './paths'
@@ -33,6 +34,7 @@ export function PhoneWorkspaces() {
           return (
             <li key={workspace.id}>
               <Link to={workspacePath(workspace.id)} className={ROW} data-slot="phone-workspace-row">
+                <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} inactive={Boolean(workspace.closed)} className="size-8 shrink-0" sizes="32px" />
                 <span className="min-w-0 flex-1">
                   <span className={cn('block truncate', needsYou ? 'font-[650] text-foreground' : 'font-medium')}>
                     {workspace.name}{workspace.closed ? ' (closed)' : ''}
@@ -46,7 +48,7 @@ export function PhoneWorkspaces() {
         })}
         <li>
           <Link to={NEW_VIEW_WELCOME} className={cn(ROW, 'border-b-0 text-muted-foreground')}>
-            <PlusIcon className="size-4" aria-hidden="true" />New workspace
+            <span className="flex size-8 shrink-0 items-center justify-center"><PlusIcon className="size-4" aria-hidden="true" /></span>New workspace
           </Link>
         </li>
       </ul>

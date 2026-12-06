@@ -3,6 +3,7 @@ import { ChevronRightIcon } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router'
 
 import { RelativeAge } from '@/lib/live-now'
+import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
 import { GoalIcon } from './goal-icon'
 import { NewViewPage } from './new-view-shell'
@@ -19,7 +20,10 @@ export function PhoneHome({ workspace }: { workspace: ManagerSummary }) {
   const hasMore = !all && goals.filter((goal) => goal.status !== 'done').length > recent.length
   const home = workspacePath(workspace.id)
   return (
-    <NewViewPage title={workspace.name} {...(all ? { back: { to: home, label: 'Back' } } : {})} slot="new-view-phone-home">
+    <NewViewPage
+      title={workspace.name}
+      leading={<ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-6" sizes="24px" />}
+      {...(all ? { back: { to: home, label: 'Back' } } : {})} slot="new-view-phone-home">
       {cards[0] ? (
         <Link
           to={cards[0].href}

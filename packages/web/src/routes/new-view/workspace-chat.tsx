@@ -18,6 +18,7 @@ import { toast } from '@/components/ui/toaster'
 import { goalProposalLabel, goalProposalOptions, goalProposalQuestion, type GoalProposalPick } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manager-approval'
+import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
@@ -397,7 +398,7 @@ export function WorkspaceChatRoute({ workspace, back }: { workspace: ManagerSumm
     return <Navigate to={goalDecisionPath(workspace.id, owners[0].id, decisionId)} state={state} replace />
   }
   return (
-    <NewViewPage {...crumb} title={phone ? workspace.name : crumb.title} back={back} fill slot="new-view-workspace-chat-page">
+    <NewViewPage {...crumb} title={phone ? workspace.name : crumb.title} {...(phone ? { leading: <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-6" sizes="24px" /> } : {})} back={back} fill slot="new-view-workspace-chat-page">
       <WorkspaceChat workspace={workspace} />
     </NewViewPage>
   )
