@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,7 +34,7 @@ describe('Questions inbox provider gate', () => {
   const saved = { home: process.env.CEZ_HOME, dry: process.env.CEZ_DRY_RUN };
   let home: string;
   let repoRoot: string;
-  let projectRoot: string;
+  let bootRoot: string;
   let store: RunStore;
   let contexts: ProjectContexts;
   let app: ReturnType<typeof createApp>;
@@ -43,20 +43,19 @@ describe('Questions inbox provider gate', () => {
   beforeEach(async () => {
     home = mkdtempSync(join(tmpdir(), 'cez-qgate-home-'));
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-qgate-'));
-    // A project other than the boot one: the boot project never enters the lazy map (PR #2430).
-    projectRoot = mkdtempSync(join(tmpdir(), 'cez-qgate-project-'));
+    bootRoot = mkdtempSync(join(tmpdir(), 'cez-qgate-boot-'));
     process.env.CEZ_HOME = home;
     process.env.CEZ_DRY_RUN = '1';
-    mkdirSync(join(repoRoot, '.ai/cezar'), { recursive: true });
-    writeFileSync(join(repoRoot, '.ai/cezar', 'config.json'), '{"skillsRepos": []}\n', 'utf8');
-    mkdirSync(join(projectRoot, '.ai/cezar'), { recursive: true });
-    writeFileSync(join(projectRoot, '.ai/cezar', 'config.json'), '{"skillsRepos": []}\n', 'utf8');
+    for (const root of [repoRoot, bootRoot]) {
+      mkdirSync(join(root, '.ai/cezar'), { recursive: true });
+      writeFileSync(join(root, '.ai/cezar', 'config.json'), '{"skillsRepos": []}\n', 'utf8');
+    }
     clearProjectProbeCache();
-    store = RunStore.open(join(repoRoot, '.ai/cezar'), { keepLive: true });
+    store = RunStore.open(join(bootRoot, '.ai/cezar'), { keepLive: true });
     contexts = new ProjectContexts({ listProjects });
-    const project = await registerProject(projectRoot);
+    await registerProject(repoRoot);
     app = createApp({
-      repoRoot,
+      repoRoot: bootRoot,
       store,
       manager: { isActive: () => false } as unknown as RunManager,
       version: '0.0.0-test',
@@ -64,7 +63,8 @@ describe('Questions inbox provider gate', () => {
       providerAuth: providerAuth(),
       workspaceConfig: memoryWorkspaceConfig(['codex']),
     });
-    ctx = await contexts.context(project.id);
+    const project = (await listProjects()).find((p) => p.root === realpathSync(repoRoot));
+    ctx = await contexts.context(project!.id);
   });
 
   afterEach(() => {
@@ -72,20 +72,20 @@ describe('Questions inbox provider gate', () => {
     store.flush();
     rmSync(home, { recursive: true, force: true });
     rmSync(repoRoot, { recursive: true, force: true });
-    rmSync(projectRoot, { recursive: true, force: true });
+    rmSync(bootRoot, { recursive: true, force: true });
     for (const [key, value] of [['CEZ_HOME', saved.home], ['CEZ_DRY_RUN', saved.dry]] as const) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
   });
 
-  const parkedCodexRun = () => {
+  const parkedCodexRun = (target: { id: string; store: RunStore } = ctx) => {
     const question = { header: 'Base', question: 'Which base?', options: [{ label: 'main' }, { label: 'dev' }] };
-    const run = ctx.store.createRun({ title: 't', workflow: 'quick-task', task: 't', runner: 'codex', steps: [{ id: 'task', name: 'Task', kind: 'agent' }] });
+    const run = target.store.createRun({ title: 't', workflow: 'quick-task', task: 't', runner: 'codex', steps: [{ id: 'task', name: 'Task', kind: 'agent' }] });
     const askedAt = new Date().toISOString();
-    ctx.store.updateRun(run.id, { status: 'waiting', attentionRequest: { requestId: 'ask-1', askedAt, questions: [{ question: question.question }] } });
-    ctx.store.recordTaskAsk(run.id, { requestId: 'ask-1', askedAt, questions: [question] });
-    return { runId: run.id, key: questionKey({ kind: 'task', projectId: ctx.id, runId: run.id, requestId: 'ask-1' }) };
+    target.store.updateRun(run.id, { status: 'waiting', attentionRequest: { requestId: 'ask-1', askedAt, questions: [{ question: question.question }] } });
+    target.store.recordTaskAsk(run.id, { requestId: 'ask-1', askedAt, questions: [question] });
+    return { runId: run.id, key: questionKey({ kind: 'task', projectId: target.id, runId: run.id, requestId: 'ask-1' }) };
   };
   const post = (path: string, body?: unknown) =>
     apiRequest(app, path, { method: 'POST', headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -104,5 +104,15 @@ describe('Questions inbox provider gate', () => {
     expect(res.status).toBe(200);
     expect(ctx.store.getRun(runId)?.asks?.[0]?.closed?.reason).toBe('dismissed');
     expect(ctx.store.getRun(runId)?.askNotes).toHaveLength(1);
+  });
+
+  it('acts on a boot-project question through the boot context, never a second one that would recover its runs', async () => {
+    const bootId = (await registerProject(bootRoot)).id;
+    const { runId, key } = parkedCodexRun({ id: bootId, store });
+    const res = await post(`/api/v1/workspace/questions/${encodeURIComponent(key)}/answer`, { text: 'main' });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: DISABLED_MESSAGE });
+    expect(store.getRun(runId)?.asks?.[0]?.closed).toBeUndefined();
+    expect(contexts.peek(bootId)).toBeUndefined();
   });
 });

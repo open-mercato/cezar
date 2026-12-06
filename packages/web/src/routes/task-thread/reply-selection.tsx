@@ -11,21 +11,29 @@ import {
 import { createPortal } from 'react-dom'
 
 import { Kbd } from '@/components/kbd'
+import { toast } from '@/components/ui/toaster'
 import { isApplePlatform } from '@/lib/keybindings'
 import { cn } from '@/lib/utils'
 
-import { trimBlankEdges } from './diff-comments'
+import { holdsBareQuote, trimBlankEdges, type NewQuoteComment, type ReviewComment } from './diff-comments'
 
 /**
- * Text selected in the agent's replies gets a small toolbar (the screenshot in task 26a7603d):
- * **Add to chat** puts the passage in the composer as a quote chip; **Reply** opens a comment box
- * under the quote first. Either rides the next message like a diff comment does (`addQuote`).
+ * Text selected in the agent's replies gets a small toolbar (#2554): **Add to chat** puts the
+ * passage in the composer as a quote chip; **Reply** opens a comment box under the quote first.
+ * Either rides the next message as a review quote (`addQuote`). Hosted by the task thread and the
+ * manager chat alike — a host names its transcript (`within`) and its reply bodies (`replies`).
  *
- * One listener set per thread, not per message: the toolbar follows the document selection and
- * only answers when BOTH ends of it sit in assistant messages of this run's thread.
+ * One listener set per chat, not per message: the toolbar follows the document selection and only
+ * answers when BOTH ends of it sit in reply bodies of this chat.
  */
 
-const REPLY_SLOT = '[data-slot="assistant-message"]'
+/** Where a chat's replies are and what counts as one. */
+export interface ReplyScope {
+  /** A selector for this chat's transcript (one element on the page). */
+  within: string
+  /** A selector for a reply body inside it — what may be quoted. */
+  replies: string
+}
 /** How long a touch selection must stay unchanged before the toolbar reads it. */
 export const SETTLE_MS = 250
 
@@ -62,15 +70,15 @@ export function selectedExtent(range: Range): Range {
   return trimmed
 }
 
-/** The selected text when the whole selection lies in this run's assistant replies, else undefined. */
-export function replySelectionText(selection: Selection | null, runId: string): string | undefined {
+/** The selected text when the whole selection lies in this chat's replies, else undefined. */
+export function replySelectionText(selection: Selection | null, scope: ReplyScope): string | undefined {
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return undefined
   const range = selectedExtent(selection.getRangeAt(0))
-  const start = elementOf(range.startContainer)?.closest(REPLY_SLOT)
-  const end = elementOf(range.endContainer)?.closest(REPLY_SLOT)
+  const start = elementOf(range.startContainer)?.closest(scope.replies)
+  const end = elementOf(range.endContainer)?.closest(scope.replies)
   if (!start || !end) return undefined
-  const thread = start.closest('[data-route="task-thread"]')
-  if (!thread || thread.getAttribute('data-run-id') !== runId || !thread.contains(end)) return undefined
+  const chat = start.closest(scope.within)
+  if (!chat || !chat.contains(end)) return undefined
   const text = trimBlankEdges(selection.toString())
   return text.trim() === '' ? undefined : text
 }
@@ -81,13 +89,43 @@ function rectOf(range: Range): Anchor['rect'] | undefined {
   return { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width }
 }
 
+/**
+ * The two actions, wired the same way for every host: Add to chat keeps ONE bare quote per passage
+ * and focuses the composer; Reply keeps a quote with its note and says where it went.
+ */
+export function useReplyQuoteActions({
+  held,
+  addQuote,
+  focusComposer,
+}: {
+  held: readonly ReviewComment[]
+  addQuote: (comment: NewQuoteComment) => boolean
+  focusComposer: () => void
+}) {
+  const onAddToChat = useCallback(
+    (excerpt: string) => {
+      if (holdsBareQuote(held, excerpt) || addQuote({ excerpt, body: '' })) focusComposer()
+    },
+    [held, addQuote, focusComposer],
+  )
+  const onComment = useCallback(
+    (comment: NewQuoteComment) => {
+      const kept = addQuote(comment)
+      if (kept) toast('Comment added — it goes with your next message.')
+      return kept
+    },
+    [addQuote],
+  )
+  return { onAddToChat, onComment }
+}
+
 export function ReplySelection({
-  runId,
+  scope,
   onAddToChat,
   onComment,
   canComment,
 }: {
-  runId: string
+  scope: ReplyScope
   /** Attach the passage to the next message as a quote chip. */
   onAddToChat: (excerpt: string) => void
   /** Keep a comment on the passage; `false` when it could not be kept (the box stays open). */
@@ -95,6 +133,7 @@ export function ReplySelection({
   /** The comment list has loaded — until then both actions are off, like the diff's "+". */
   canComment: boolean
 }) {
+  const { within, replies } = scope
   const [anchor, setAnchor] = useState<Anchor | null>(null)
   const [mode, setMode] = useState<'toolbar' | 'reply'>('toolbar')
   const [body, setBody] = useState('')
@@ -115,7 +154,7 @@ export function ReplySelection({
   const read = useCallback(() => {
     if (modeRef.current === 'reply') return
     const selection = window.getSelection()
-    const text = replySelectionText(selection, runId)
+    const text = replySelectionText(selection, { within, replies })
     const picked = text !== undefined && selection ? selectedExtent(selection.getRangeAt(0)).cloneRange() : undefined
     const rect = picked ? rectOf(picked) : undefined
     if (text === undefined || !picked || !rect) {
@@ -124,7 +163,7 @@ export function ReplySelection({
     }
     range.current = picked
     setAnchor({ text, rect })
-  }, [close, runId])
+  }, [close, within, replies])
 
   useEffect(() => {
     // Read once the gesture ends, not on every `selectionchange` of a drag; a selection that

@@ -254,14 +254,21 @@ describe('RunManager agent-profile resolution', () => {
     const { env, profileId } = await seam().agentEnvForStep(run.id, 'claude');
     expect(profileId).toBe('default');
     // The base run env only: the handoff contract (spec 007) plus the task-scoped
-    // temp directory (#785), artifacts directory, related-tests record and cezar's own binary. No ACCOUNT variable, which is this test's subject.
+    // temp directory (#785), artifacts directory, related-tests record and cezar's own binary, plus
+    // the heavy-run shims' PATH and Claude env file. No ACCOUNT variable, which is this test's subject.
     expect(Object.keys(env).sort()).toEqual([
+      'CEZAR_TASK_TAG',
       'CEZ_ARTIFACTS_DIR',
       'CEZ_BIN',
       'CEZ_HANDOFF_FILE',
+      'CEZ_HOME_ID',
+      'CEZ_INSTANCE_PID',
+      'CEZ_INSTANCE_START',
       'CEZ_TASK_ID',
       'CEZ_TEST_COMMAND_FILE',
       'CEZ_TODOS_FILE',
+      'CLAUDE_ENV_FILE',
+      'PATH',
       'TEMP',
       'TMP',
       'TMPDIR',
@@ -286,6 +293,9 @@ describe('RunManager agent-profile resolution', () => {
     expect(env.CLAUDE_CONFIG_DIR).toBe(join(home, 'claude-klaudiusz'));
     // The handoff plumbing still rides along — the account is additive, not a replacement.
     expect(env.CEZ_TASK_ID).toBe(run.id);
+    if (process.platform === 'linux' || process.platform === 'darwin') {
+      expect(env.CEZ_INSTANCE_START).toMatch(/^\d+$/);
+    }
   });
 
   it('resolves each step of a MIXED-backend workflow against its own provider', async () => {

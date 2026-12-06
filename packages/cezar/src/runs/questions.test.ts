@@ -168,7 +168,8 @@ describe('createTaskQuestionProvider', () => {
       home.store.closeTaskAsks(runId, () => true, { reason: 'answered', at: new Date().toISOString(), answer: 'A' });
       return true;
     });
-    const p = createTaskQuestionProvider({ contexts, listProjects: async () => registry, boot: async () => home });
+    const context = async (id: string) => (id === 'home' ? home : contexts.context(id));
+    const p = createTaskQuestionProvider({ contexts, context, listProjects: async () => registry });
     disposers.push(() => p.dispose());
 
     const result = await p.answer(questionKey({ kind: 'task', projectId: 'home', runId, requestId: 'r1' }), 'A');

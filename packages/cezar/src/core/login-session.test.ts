@@ -171,6 +171,17 @@ describe('claude', () => {
     expect(h.last()).toMatchObject({ method: 'browser', phase: 'waiting', url: urls[0] });
   });
 
+  it('gives a local cockpit the paste flow when it asks for a code, never the browser', async () => {
+    const urls = ['https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A5555%2Fcallback'];
+    const h = harness({ browserShim: async () => ({ dir: '/tmp/shim', urls: async () => urls, dispose: async () => {} }) });
+    await h.manager.start({ provider: 'claude', method: 'paste' }, LOCAL);
+    await flush();
+    h.children[0]!.print('visit: https://claude.com/cai/oauth/authorize?code=true\n');
+    await flush();
+    expect(h.last()).toMatchObject({ method: 'paste', phase: 'needs-input' });
+    expect(h.sessions().some((row) => row.method === 'browser' && row.url)).toBe(false);
+  });
+
   it('swallows the browser remotely: the shim is on PATH, but the phone gets the paste flow', async () => {
     const urls = ['https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A5555%2Fcallback'];
     const h = harness({ browserShim: async () => ({ dir: '/tmp/shim', urls: async () => urls, dispose: async () => {} }) });
@@ -383,6 +394,20 @@ describe('lifecycle', () => {
     if (!a.ok || !b.ok) throw new Error('start failed');
     expect(b.session.sessionId).toBe(a.session.sessionId);
     expect(h.children).toHaveLength(1);
+  });
+
+  it('replaces a running sign-in when another method is asked for (desktop "with a code")', async () => {
+    const h = harness();
+    const a = await h.manager.start({ provider: 'codex' }, LOCAL);
+    await flush();
+    const same = await h.manager.start({ provider: 'codex', method: 'browser' }, LOCAL);
+    const b = await h.manager.start({ provider: 'codex', method: 'device' }, LOCAL);
+    if (!a.ok || !same.ok || !b.ok) throw new Error('start failed');
+    expect(same.session.sessionId).toBe(a.session.sessionId);
+    expect(b.session.sessionId).not.toBe(a.session.sessionId);
+    expect(h.children[0]!.killed).toBe(true);
+    expect(h.children[1]!.args).toContain('--device-auth');
+    expect(h.sessions().some((row) => row.sessionId === a.session.sessionId && row.phase === 'cancelled')).toBe(true);
   });
 
   it('cancel kills the process and ends the session', async () => {

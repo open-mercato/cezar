@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationStore } from '../automations/store.ts';
 import { emitUsageForTest } from '../core/process-usage.ts';
+import { setRestartHandoff } from '../core/task-processes.ts';
 import { ProjectContextError, ProjectContexts, type ProjectContextSource } from './project-context.ts';
 
 /**
@@ -295,6 +296,15 @@ describe('ProjectContexts', () => {
     contexts.onContextBuilt(() => { order.push('ready'); });
     try { await contexts.context('a'); expect(order).toEqual(['prepared', 'recover', 'ready']); }
     finally { off(); contexts.disposeAll(); recovered.mockRestore(); }
+  });
+
+  it('recovers every project with the process’s verified restart handoff, not only the boot one', async () => {
+    const contexts = makeContexts([{ id: 'a', root: rootA, status: 'not-git' }]);
+    const predecessor = { pid: 4242, start: '' };
+    const recovered = vi.spyOn(RunManager.prototype, 'recover').mockImplementation(async () => {});
+    setRestartHandoff(Promise.resolve(predecessor));
+    try { await contexts.context('a'); expect(recovered).toHaveBeenCalledWith(predecessor); }
+    finally { setRestartHandoff(Promise.resolve(undefined)); contexts.disposeAll(); recovered.mockRestore(); }
   });
 
 });

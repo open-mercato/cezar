@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { AutomationStore } from '../automations/store.ts';
 import { reconcileAutomationReceipts } from '../automations/task-template.ts';
 import { pruneOrphans } from '../git-worktree.ts';
+import { restartHandoff } from '../core/task-processes.ts';
 import { armRepoHandle } from '../runs/arm-repo-handle.ts';
 import { enforceWorktreeRetention } from '../runs/retention.ts';
 import { RunStore } from '../runs/store.ts';
@@ -332,7 +333,8 @@ export class ProjectContexts {
         );
         await enforceWorktreeRetention(project.root, store, {lifecycle: manager.lifecycle, isLive: (id) => manager.isActive(id)});
       }
-      await manager.recover();
+      // Every project the predecessor served shares its verified handoff, not just the boot one.
+      await manager.recover(await restartHandoff());
       // Archived-task deletion may ask `gh` per task: queued off the build, after recovery.
       manager.scheduleRetention();
       // Which repository this project IS (#945), so the referenced tier stops adopting another

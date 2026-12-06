@@ -8,6 +8,11 @@ import { managerAccessOf, type GithubData, type ManagerAsk, type ManagerMessage 
 import type { AgentEvent, AgentRunner, AgentRunSpec, AgentSession, RunnerId } from '../core/agent-runner.ts';
 import { inRelayScope, runInRelayScope } from '../relay/scope.ts';
 import { buildClaudeArgs, ClaudeCliRunner } from '../core/claude-cli-runner.ts';
+import { CodexAppServerRunner } from '../core/codex-app-server-runner.ts';
+import { createRunner } from '../core/runner-factory.ts';
+import { ENDPOINT_ACCOUNT, ENDPOINT_KEY, ENDPOINT_REVISION, ENDPOINT_STATE, ENDPOINT_URL } from '../core/api-key-endpoint.ts';
+import type { UiEvent } from '../core/ui-events.ts';
+import { saveApiKeyAccount } from '../workspace/agent-api-keys.ts';
 import { fileURLToPath } from 'node:url';
 import { MANAGER_BASH_FILTERS, MANAGER_TEXT_IN_FILES } from './bash-policy.ts';
 import { compileCodexRestrictedPolicy } from '../core/codex-restricted-policy.ts';
@@ -137,6 +142,20 @@ describe('ManagerEngine', () => {
 
   const assistants = (id: string) => store.messages(id).filter((message): message is Extract<ManagerMessage, { kind: 'assistant' }> => message.kind === 'assistant');
   const actions = (id: string) => store.messages(id).filter((message): message is Extract<ManagerMessage, { kind: 'action' }> => message.kind === 'action');
+
+  const endpointKey = 'synthetic-manager-endpoint-key';
+  const useCodexKey = async (engine: ManagerEngine, id: string) => {
+    const configDir = join(home, 'codex-endpoint');
+    const endpoint = 'https://gateway.example.test/v1';
+    const account = { id: 'key-account', provider: 'codex', label: 'Key', configDir, addedAt: '', apiKeyAccount: true } as const;
+    mkdirSync(configDir);
+    await mergeWriteAgentAccounts((accounts) => ({ ...accounts, accounts: [account] }));
+    await saveApiKeyAccount({ ...account, path: configDir }, { endpoint, key: endpointKey }, {
+      endpoint, auth: 'bearer', state: 'connected', models: ['vendor/fixture-model'],
+    });
+    expect(await engine.update(id, { runner: 'codex', agentProfile: account.id })).not.toHaveProperty('error');
+    return configDir;
+  };
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'cez-manager-engine-'));
@@ -685,6 +704,78 @@ describe('ManagerEngine', () => {
     });
   });
 
+  it('redacts joined API key draft deltas across item boundaries in streaming and settled replies', async () => {
+    const engine = makeEngine({ runnerFor: createRunner });
+    const id = await create(engine, 0);
+    await useCodexKey(engine, id);
+    let emit: ((event: UiEvent) => void) | undefined;
+    let finish!: () => void;
+    const start = vi.spyOn(CodexAppServerRunner.prototype, 'startSession').mockImplementation((_spec, _onEvent, opts) => {
+      emit = opts?.onUiEvent;
+      const result = new Promise<Awaited<AgentSession['result']>>((resolve) => {
+        finish = () => resolve({ text: '', toolCalls: [], tokensUsed: 0 });
+      });
+      return { result, sendMessage: () => false, end: finish, interrupt: finish, open: true };
+    });
+    try {
+      engine.send(id, 'hi');
+      await vi.waitFor(() => expect(emit).toBeDefined());
+      const [prefix, suffix] = [endpointKey.slice(0, 7), endpointKey.slice(7)];
+      emit!({ type: 'item.delta', itemId: 'a', field: 'text', delta: `before ${prefix}` });
+      emit!({ type: 'item.delta', itemId: 'a', field: 'reasoning', delta: 'reasoning stays separate' });
+      emit!({ type: 'item.delta', itemId: 'a', field: 'output', delta: 'tool output stays separate' });
+      emit!({ type: 'item.completed', item: { id: 'a', kind: 'message', role: 'assistant', text: `before ${prefix}` } });
+      await vi.waitFor(() => expect(assistants(id)[0]).toMatchObject({ streaming: true, text: 'before' }));
+      emit!({ type: 'item.delta', itemId: 'b', field: 'text', delta: `${suffix} after` });
+      emit!({ type: 'item.updated', item: { id: 'b', kind: 'message', role: 'assistant', text: `ignored snapshot ${prefix}` } });
+      await vi.waitFor(() => expect(assistants(id)[0]).toMatchObject({ streaming: true, text: 'before [REDACTED] after' }));
+      finish();
+      await settled(engine);
+      expect(assistants(id)[0]).toMatchObject({ streaming: false, text: 'before [REDACTED] after' });
+      expect(JSON.stringify(events)).not.toContain(endpointKey);
+    } finally {
+      start.mockRestore();
+    }
+  });
+
+  it('publishes safe command displays while preserving the Codex handle for the next turn', async () => {
+    const engine = makeEngine({ runnerFor: createRunner });
+    const id = await create(engine, 0);
+    await useCodexKey(engine, id);
+    const resumeId = `thread-${endpointKey}`;
+    const command = `${'x'.repeat(291)} ${endpointKey}`;
+    const specs: AgentRunSpec[] = [];
+    const start = vi.spyOn(CodexAppServerRunner.prototype, 'startSession').mockImplementation((spec, emit, opts) => {
+      specs.push(spec);
+      const result = Promise.resolve().then(() => {
+        opts?.onResumeSession?.({ sessionId: resumeId });
+        emit?.({ type: 'session', sessionId: resumeId });
+        emit?.({ type: 'tool-call', id: 'tool-fixture', tool: 'Bash', input: { command } });
+        emit?.({ type: 'tool-result', toolCallId: 'tool-fixture', result: JSON.stringify({ fixture: endpointKey }), isError: false });
+        emit?.({ type: 'text', text: `Finished ${endpointKey}` });
+        return { text: '', toolCalls: [], tokensUsed: 0 };
+      });
+      return { result, sendMessage: () => false, end: () => undefined, interrupt: () => undefined, open: true };
+    });
+    try {
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(assistants(id)[0]).toMatchObject({
+        text: 'Finished [REDACTED]',
+        commands: [{ id: 'tool-fixture', summary: expect.stringContaining('[REDACT'), output: '{"fixture":"[REDACTED]"}' }],
+      });
+      expect(assistants(id)[0]?.commands[0]?.summary).not.toContain('synthe');
+      expect(JSON.stringify(events)).not.toContain(endpointKey);
+      expect(store.state(id).sessionId).toBe(resumeId);
+
+      engine.send(id, 'again');
+      await settled(engine);
+      expect(specs[1]).toMatchObject({ resume: true, sessionId: resumeId });
+    } finally {
+      start.mockRestore();
+    }
+  });
+
   describe('failures', () => {
     /** The Claude CLI's order: its own error frame, then the exit line. */
     const cliFails = (cause: string): Script => ({
@@ -1017,6 +1108,48 @@ describe('ManagerEngine', () => {
         expect(shell.env.PATH?.split(delimiter)[0]).toMatch(/bin$/);
       }
       expect(backend.specs.map((spec) => spec.env?.CEZ_MANAGER_TURN)).toEqual(['watch', 'chat']);
+    });
+
+    it.each(['marked', 'inferred', 'unmanaged'])('filters the broker environment with a %s host endpoint', async (host) => {
+      const managed = host !== 'unmanaged';
+      vi.stubEnv('CEZAR_MANAGED_ANTHROPIC_KEY', host === 'marked' ? '1' : undefined);
+      vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'synthetic-host-token');
+      vi.stubEnv('ANTHROPIC_API_KEY', 'synthetic-host-key');
+      vi.stubEnv('ANTHROPIC_BASE_URL', 'https://parent.example.test');
+      vi.stubEnv(ENDPOINT_ACCOUNT, 'parent-account');
+      vi.stubEnv(ENDPOINT_REVISION, 'parent-revision');
+      vi.stubEnv(ENDPOINT_URL, managed ? 'https://parent.example.test' : 'https://other.example.test');
+      vi.stubEnv(ENDPOINT_STATE, 'key-rejected');
+      vi.stubEnv(ENDPOINT_KEY, 'synthetic-parent-endpoint-key');
+      vi.stubEnv('CEZ_TRACKER_CAPABILITY', 'synthetic-existing-authority');
+      vi.stubEnv('CODEX_HOME', join(home, 'inherited'));
+      vi.stubEnv('GH_TOKEN', 'synthetic-gh-token');
+      try {
+        const engine = makeEngine();
+        const id = await create(engine, 0);
+        const configDir = await useCodexKey(engine, id);
+        engine.send(id, 'hi');
+        await settled(engine);
+        const spec = backend.specs[0]!;
+        expect(spec.env?.[ENDPOINT_KEY]).toBe(endpointKey);
+        const env = spec.brokeredShell!.env;
+        expect(env.CODEX_HOME).toBe(configDir);
+        expect(env.GH_TOKEN).toBe('synthetic-gh-token');
+        expect(env.CEZ_TRACKER_CAPABILITY).toBe('synthetic-existing-authority');
+        expect(env.CEZ_MANAGER_ID).toBe(id);
+        expect(env.CEZ_MANAGER_TURN).toBe('chat');
+        expect(env.CEZAR_MANAGED_ANTHROPIC_KEY).toBeUndefined();
+        expect(env[ENDPOINT_KEY]).toBeUndefined();
+        expect(env[ENDPOINT_STATE]).toBeUndefined();
+        expect(env[ENDPOINT_ACCOUNT]).toBe('key-account');
+        expect(env[ENDPOINT_REVISION]).not.toBe('parent-revision');
+        expect(env[ENDPOINT_URL]).toBe('https://gateway.example.test/v1');
+        expect(env.ANTHROPIC_AUTH_TOKEN).toBe(managed ? undefined : 'synthetic-host-token');
+        expect(env.ANTHROPIC_API_KEY).toBe(managed ? undefined : 'synthetic-host-key');
+        expect(env.ANTHROPIC_BASE_URL).toBe(managed ? undefined : 'https://parent.example.test');
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it.skipIf(process.platform === 'win32')('a Codex manager\'s production shell, network off: cez-manager and its filters run, every gh is refused', async () => {
@@ -1662,14 +1795,63 @@ describe('ManagerEngine', () => {
       expect(store.messages(id).filter((m) => m.kind === 'user').map((m) => m.text)).toEqual(['Shell: Tauri']);
     });
 
-    it('leaves a malformed marker readable rather than losing the question', async () => {
+    it('never tells the agent a CEZ:ASK it only mentioned in prose was refused', async () => {
       const engine = makeEngine();
       const id = await create(engine, 0);
-      backend.scripts.push(say('CEZ:ASK {"questions":[]}'));
+      const text = 'Task 1a2b3c4d ended its turn with CEZ:ASK and is waiting for your answer.';
+      backend.scripts.push(say(text));
+      backend.scripts.push(say('It emitted CEZ:ASK "card"'));
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(assistants(id)[0]?.text).toBe(text);
+      engine.send(id, 'again');
+      await settled(engine);
+      expect(assistants(id)[1]?.text).toBe('It emitted CEZ:ASK "card"');
+      expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
+    });
+
+    it('leaves a mid-sentence CEZ:ASK {…} mention as written, with no refusal note', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const text = 'Last time I wrote CEZ:ASK {"questions":[]} by mistake; nothing to ask now.';
+      backend.scripts.push(say(text));
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(assistants(id)[0]?.text).toBe(text);
+      expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
+    });
+
+    it('tells the agent when its CEZ:ASK line was not valid JSON', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      backend.scripts.push(say('Pick.\nCEZ:ASK {"questions": [}'));
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(store.state(id).notes.at(-1)).toMatch(/^Your last CEZ:ASK line was refused, so the user saw it as text.*not valid JSON/);
+    });
+
+    it('shows a refused card as readable prose, never its JSON, and tells the agent next turn', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const refused = { id: 'pr-2909-replies-all', about: [{ pr: 2909 }], questions: [{ header: 'Replies', question: 'Post the "drafts" on [[pr:shop/2909]]?', options: [{ label: 'Post' }] }] };
+      backend.scripts.push(say(`Drafts ready.\nCEZ:ASK ${JSON.stringify(refused)}`));
       engine.send(id, 'hi');
       await settled(engine);
       expect(assistants(id)[0]?.ask).toBeUndefined();
-      expect(assistants(id)[0]?.text).toContain('CEZ:ASK');
+      expect(assistants(id)[0]?.text).toBe('Drafts ready.\n\n**Replies** — Post the "drafts" on [[pr:shop/2909]]?\n- Post');
+      expect(store.state(id).notes.at(-1)).toMatch(/^Your last CEZ:ASK line was refused.*questions\.0\.options: /);
+    });
+
+    it('renders an 800-character question with id, about and PR markers as a card, with no refusal note', async () => {
+      const engine = makeEngine();
+      const id = await create(engine, 0);
+      const question = `Post these replies on [[pr:shop/2909]]? ${'1) "Thanks — fixed in the latest push." '.repeat(20)}`;
+      backend.scripts.push(say(`CEZ:ASK ${JSON.stringify({ id: 'pr-2909-replies-all', about: [{ pr: 2909 }], questions: [{ header: 'Replies', question, options: [{ label: 'Post all' }, { label: 'Edit' }] }] })}`));
+      engine.send(id, 'hi');
+      await settled(engine);
+      expect(assistants(id)[0]?.ask).toMatchObject({ id: 'pr-2909-replies-all', about: [{ pr: 2909 }], questions: [{ question }] });
+      expect(assistants(id)[0]?.text).toBe('');
+      expect(store.state(id).notes.some((note) => note.includes('refused'))).toBe(false);
     });
   });
 
@@ -3525,7 +3707,9 @@ describe('ManagerEngine', () => {
           const id = await managerWith(engine, roles);
           const created = await engine.createTask(id, { projectId: 'alpha', task: 'Fix it' });
           expect(created).toMatchObject({ agent: { agentProfile: 'second', reason: expect.stringMatching(/^main: claude second login had 0 running/) } });
-          expect(requests.at(-1)?.body).toMatchObject({ agentProfile: 'second', managerAgent: { routed: true } });
+          expect(requests.at(-1)?.body).toMatchObject({ agentProfile: 'second', managerAgent: { routed: true, modelExplicit: false } });
+          await engine.createTask(id, { projectId: 'alpha', task: 'Fix it with a model', model: 'opus' });
+          expect(requests.at(-1)?.body).toMatchObject({ model: 'opus', managerAgent: { routed: true, modelExplicit: true } });
         });
 
         it('Backup only once every Main is out of limits (the default), or also busy when set', async () => {
@@ -3619,11 +3803,68 @@ describe('ManagerEngine', () => {
         });
         const id = await managerWith(engine);
         await engine.retryTask(id, { projectId: 'alpha', runId: 'old' });
-        expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'second' });
+        expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'second', model: 'opus' });
         held = { second: RESET };
         const retried = await engine.retryTask(id, { projectId: 'alpha', runId: 'old' });
         expect(retried).toMatchObject({ agent: { agentProfile: 'first' } });
         expect(retried).not.toHaveProperty('warning');
+        expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'first', model: 'opus' });
+      });
+
+      it('a retry uses the selected account’s current model, including when its old account is held', async () => {
+        const old = { id: 'old', task: 'Retry this', workflow: 'quick-task', status: 'failed', runner: 'claude', agentProfile: 'second', model: 'gateway/old-model', steps: [] } as unknown as RunRecord;
+        let holdSecond = false;
+        const engine = makeEngine({
+          projects: async () => [{ ...connected, runs: () => [old] }],
+          accountLimit: async (_runner, agentProfile = 'default') => ({
+            account: agentProfile, label: agentProfile, endpointState: 'connected',
+            ...(holdSecond && agentProfile === 'second' ? { until: RESET } : {}),
+          }),
+        });
+        const id = await managerWith(engine, [
+          { runner: 'claude', agentProfile: 'first', model: 'gateway/first-model' },
+          { runner: 'claude', agentProfile: 'second', model: 'gateway/second-model' },
+        ]);
+        const input = { projectId: 'alpha', runId: 'old' };
+        expect(await engine.retryTask(id, input)).toMatchObject({ agent: { agentProfile: 'second' } });
+        expect(requests.at(-1)?.body).toMatchObject({ agentProfile: 'second', model: 'gateway/second-model' });
+
+        holdSecond = true;
+        expect(await engine.retryTask(id, input)).toMatchObject({ agent: { agentProfile: 'first' } });
+        expect(requests.at(-1)?.body).toMatchObject({
+          agentProfile: 'first', model: 'gateway/first-model',
+          managerAgent: { fallback: [
+            { provider: 'claude', profileId: 'second', model: 'gateway/second-model' },
+            { provider: 'claude', profileId: 'first', model: 'gateway/first-model' },
+          ] },
+        });
+      });
+
+      it('does not send an old endpoint model to an unpinned fallback account', async () => {
+        const old = { id: 'old', task: 'Retry this', workflow: 'quick-task', status: 'failed', runner: 'claude', agentProfile: 'second', model: 'gateway/old-model', steps: [] } as unknown as RunRecord;
+        const engine = makeEngine({
+          projects: async () => [{ ...connected, runs: () => [old] }],
+          accountLimit: async (_runner, agentProfile = 'default') => ({
+            account: agentProfile, label: agentProfile, endpointState: agentProfile === 'second' ? 'no-credit' : 'connected',
+          }),
+        });
+        const id = await managerWith(engine);
+        expect(await engine.retryTask(id, { projectId: 'alpha', runId: 'old' })).toMatchObject({ agent: { agentProfile: 'first' } });
+        expect(requests.at(-1)?.body).not.toHaveProperty('model');
+      });
+
+      it('refuses task creation with a 409 when every configured API-key account is unavailable', async () => {
+        const engine = makeEngine({
+          accountLimit: async (_runner, agentProfile = 'default') => ({
+            account: agentProfile, label: agentProfile, endpointState: agentProfile === 'first' ? 'no-credit' : 'key-rejected',
+          }),
+        });
+        const id = await managerWith(engine);
+        expect(await engine.createTask(id, { projectId: 'alpha', task: 'Fix it' })).toEqual({
+          status: 409,
+          error: 'The selected API-key accounts need a valid key or credit. Check them in Settings → Agents → Accounts.',
+        });
+        expect(requests).toEqual([]);
       });
 
       describe('antigravity effort: closest variant on a limit fallback, refusal when asked for', () => {
@@ -3919,17 +4160,41 @@ describe('ManagerEngine', () => {
       const id = await create(withRuns([]), 0);
       const engine = withRuns([run('owned', { runner: 'claude', startedByManager: { id, name: 'Manager' } })],
         async () => ({ account: 'project-work', label: 'Work' }));
-      await engine.update(id, { taskAgents: [{ runner: 'codex' }] });
+      await engine.update(id, { taskAgents: [{ runner: 'codex', model: 'gpt-5.1-codex' }] });
       const input = { projectId: 'alpha', runId: 'owned', runner: 'codex' };
       expect(await engine.switchTask(id, { ...input, agentProfile: 'default' })).toMatchObject({ status: 403 });
       expect(await engine.switchTask(id, input)).toMatchObject({ runId: 'owned' });
-      expect(requests.at(-1)?.body).toMatchObject({ runner: 'codex', agentProfile: 'project-work' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'codex', agentProfile: 'project-work', model: 'gpt-5.1-codex' });
       expect(await engine.switchTask(id, { ...input, agentProfile: 'project-work' })).toMatchObject({ runId: 'owned' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'codex', agentProfile: 'project-work', model: 'gpt-5.1-codex' });
       await engine.update(id, { taskAgents: [{ runner: 'codex', agentProfile: 'default' }] });
       expect(await engine.switchTask(id, { ...input, agentProfile: 'project-work' })).toMatchObject({ status: 403 });
     });
 
-    it('forwards only explicit model and effort pins so an account switch preserves per-step settings', async () => {
+    it('applies the selected account’s model on a same-runner switch or flagged retry, with explicit model precedence', async () => {
+      const id = await create(withRuns([]), 0);
+      const engine = withRuns([run('owned', {
+        status: 'failed', runner: 'claude', agentProfile: 'old-account', model: 'opus', startedByManager: { id, name: 'Manager' },
+      })], async (_runner, agentProfile = 'default') => ({ account: agentProfile, label: agentProfile, endpointState: 'connected' }));
+      await engine.update(id, { taskAgents: [{ runner: 'claude', agentProfile: 'api-account', model: 'gateway/configured-model' }] });
+      const input = { projectId: 'alpha', runId: 'owned', agentProfile: 'api-account' };
+      expect(await engine.switchTask(id, input)).toMatchObject({ runId: 'owned' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'api-account', model: 'gateway/configured-model' });
+      expect(await engine.retryTask(id, input)).toMatchObject({ runId: 'owned' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'api-account', model: 'gateway/configured-model' });
+
+      const override = { ...input, model: 'gateway/override-model' };
+      expect(await engine.switchTask(id, override)).toMatchObject({ runId: 'owned' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'api-account', model: override.model });
+      expect(await engine.retryTask(id, override)).toMatchObject({ runId: 'owned' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'api-account', model: override.model });
+
+      await engine.update(id, { taskAgents: [{ runner: 'claude', agentProfile: 'api-account' }] });
+      expect(await engine.switchTask(id, input)).toMatchObject({ runId: 'owned' });
+      expect(requests.at(-1)?.body).toMatchObject({ runner: 'claude', agentProfile: 'api-account', model: '' });
+    });
+
+    it('forwards only explicit model and effort pins when there is no configured account model', async () => {
       const id = await create(withRuns([]), 0);
       const engine = withRuns([run('owned', { runner: 'claude', model: 'opus', reasoningEffort: 'high', startedByManager: { id, name: 'Manager' } })]);
       const input = { projectId: 'alpha', runId: 'owned' };

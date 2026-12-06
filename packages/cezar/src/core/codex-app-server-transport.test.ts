@@ -1,21 +1,37 @@
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { parse } from 'smol-toml';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EOF_KILL_GRACE_MS, EOF_TERM_GRACE_MS } from './claude-cli-runner.js';
+import { ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
+import { prepareRestrictedCodexHome } from './codex-restricted-home.ts';
+import { verifyRestrictedCodexConfig } from './codex-restricted-preflight.ts';
 import {
   buildCodexAppServerEnv,
   CodexAppServerRpc,
   endCodexAppServer,
   resolveCodexExecutable,
+  spawnCodexAppServer,
   waitForCodexAppServerExit,
 } from './codex-app-server-transport.ts';
+
+const spawnMock = vi.hoisted(() => vi.fn<(bin: string, args: string[], opts: { env: NodeJS.ProcessEnv }) => ChildProcessWithoutNullStreams>());
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
+  spawn: spawnMock,
+}));
 
 const originalBin = process.env.CEZ_CODEX_BIN;
 
 afterEach(() => {
   if (originalBin === undefined) delete process.env.CEZ_CODEX_BIN;
   else process.env.CEZ_CODEX_BIN = originalBin;
+  vi.unstubAllEnvs();
+  spawnMock.mockReset();
 });
 
 function fakeChild(): { child: ChildProcessWithoutNullStreams; writes: string[] } {
@@ -46,6 +62,92 @@ describe('Codex app-server transport', () => {
     } finally {
       if (previousSecret === undefined) delete process.env.UNRELATED_TRANSPORT_SECRET;
       else process.env.UNRELATED_TRANSPORT_SECRET = previousSecret;
+    }
+  });
+
+  it('grants the selected key to the provider and disables shell snapshots for that launch', () => {
+    vi.stubEnv('CEZ_DISCLAIM_EXEC', undefined);
+    vi.stubEnv(ENDPOINT_KEY, 'fixture-inherited');
+    spawnMock.mockReturnValue(fakeChild().child);
+    const endpoint = 'https://codex.example.invalid/v1';
+    const cwd = process.cwd();
+    spawnCodexAppServer('codex-fixture', cwd, {
+      [ENDPOINT_URL]: endpoint,
+      [ENDPOINT_KEY]: 'fixture-selected',
+      CODEX_HOME: '/fixture/codex',
+      CEZ_TASK_ID: 'ordinary-task',
+    });
+    const [, args, options] = spawnMock.mock.calls[0]!;
+    const flags = args.flatMap((arg, index) => arg === '-c' ? [args[index + 1]!] : []);
+    expect(parse(flags.join('\n'))).toMatchObject({
+      features: { shell_snapshot: false, shell_snapshot_v2: false },
+      model_providers: { 'cezar-endpoint': { base_url: endpoint, env_key: ENDPOINT_KEY } },
+    });
+    expect(options.env).toMatchObject({ [ENDPOINT_KEY]: 'fixture-selected', CODEX_HOME: '/fixture/codex', CEZ_TASK_ID: 'ordinary-task' });
+    expect(options.env).not.toHaveProperty(ENDPOINT_URL);
+    expect(args.join(' ')).not.toContain('fixture-selected');
+    expect(args).not.toContain('--strict-config');
+
+    spawnCodexAppServer('codex-fixture', cwd, { [ENDPOINT_KEY]: 'fixture-unbound' });
+    const [, plainArgs, plainOptions] = spawnMock.mock.calls[1]!;
+    expect(plainArgs).toEqual(['app-server']);
+    expect(plainOptions.env).not.toHaveProperty(ENDPOINT_KEY);
+  });
+
+  it.skipIf(process.platform === 'win32')('pins the restricted Codex endpoint across a post-preflight config replacement', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'cez-endpoint-transport-'));
+    vi.stubEnv('CEZ_DISCLAIM_EXEC', undefined);
+    spawnMock.mockReturnValue(fakeChild().child);
+    try {
+      const host = { CEZ_HOME: join(cwd, 'cezar'), CODEX_HOME: join(cwd, 'native') };
+      const originalEndpoint = 'https://first.example.invalid/v1';
+      const replacementEndpoint = 'https://second.example.invalid/v1';
+      const firstEnv = { [ENDPOINT_URL]: originalEndpoint, [ENDPOINT_KEY]: 'fixture-first' };
+      const first = prepareRestrictedCodexHome({ cwd, env: firstEnv }, host);
+      expect(first.env).not.toHaveProperty(ENDPOINT_KEY);
+      expect(first.toolEnv).not.toHaveProperty(ENDPOINT_KEY);
+      spawnCodexAppServer('codex-fixture', cwd, firstEnv, first.env);
+
+      const [, args, options] = spawnMock.mock.calls[0]!;
+      const flags = args.flatMap((arg, index) => arg === '-c' ? [args[index + 1]!] : []);
+      const sessionFlags = parse(flags.join('\n'));
+      const path = join(first.path, 'config.toml');
+      const user = parse(readFileSync(path, 'utf8'));
+      const layers = [
+        { name: { type: 'user', file: path }, config: user },
+        ...(flags.length ? [{ name: { type: 'sessionFlags' }, config: sessionFlags }] : []),
+      ];
+      verifyRestrictedCodexConfig({ config: { mcp_servers: {}, plugins: {}, ...user, ...sessionFlags }, layers }, first);
+
+      const replacement = prepareRestrictedCodexHome({
+        cwd, env: { [ENDPOINT_URL]: replacementEndpoint, [ENDPOINT_KEY]: 'fixture-second' },
+      }, host);
+      expect(replacement.path).toBe(first.path);
+      expect(parse(readFileSync(path, 'utf8'))).toMatchObject({
+        model_providers: { 'cezar-endpoint': { base_url: replacementEndpoint } },
+      });
+      expect(args).toContain('--strict-config');
+      expect(options.env[ENDPOINT_KEY]).toBe('fixture-first');
+      expect(args.join(' ')).not.toContain('fixture-first');
+      expect(sessionFlags).toMatchObject({
+        model_provider: 'cezar-endpoint',
+        model_providers: { 'cezar-endpoint': { base_url: originalEndpoint, env_key: ENDPOINT_KEY } },
+      });
+      expect(() => verifyRestrictedCodexConfig({
+        config: { mcp_servers: {}, plugins: {}, ...user, ...sessionFlags },
+        layers: [layers[0], { name: { type: 'sessionFlags' }, config: { ...sessionFlags, approval_policy: 'on-request' } }],
+      }, first)).toThrow(/overrides differ/);
+      expect(() => verifyRestrictedCodexConfig({
+        config: { mcp_servers: {}, plugins: {}, ...user, ...sessionFlags },
+        layers: [{ name: { type: 'user', file: path }, config: replacement.config }, ...layers.slice(1)],
+      }, first)).toThrow(/isolated configuration changed/);
+
+      const noLaunchKey = prepareRestrictedCodexHome({ cwd, env: { [ENDPOINT_URL]: originalEndpoint } }, {
+        ...host, [ENDPOINT_KEY]: 'fixture-inherited',
+      });
+      expect(noLaunchKey.env).not.toHaveProperty(ENDPOINT_KEY);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
     }
   });
 

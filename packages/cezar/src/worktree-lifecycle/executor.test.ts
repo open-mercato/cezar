@@ -17,6 +17,34 @@ describe('supervised lifecycle executor', () => {
     expect(frames.map(frame => frame.text).join('')).toContain('closed');
     expect(await probeLifecycleProcess(result.identity!)).toBe('quiescent');
   });
+  it('strips inherited account variables and tracker authority before launching Bash', async () => {
+    vi.stubEnv('CEZAR_ENDPOINT_API_KEY', 'fixture-endpoint-key');
+    vi.stubEnv('Cezar_Endpoint_Account', 'fixture-parent-account');
+    vi.stubEnv('CEZAR_MANAGED_ANTHROPIC_KEY', '1');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'fixture-managed-key');
+    vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'fixture-managed-token');
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://fixture.invalid');
+    vi.stubEnv('CEZ_TRACKER_CAPABILITY', 'fixture-parent-grant');
+    vi.stubEnv('LIFECYCLE_TEST_HOST_VAR', 'fixture-host');
+    const command = [
+      'test -z "${CEZAR_ENDPOINT_API_KEY+x}${Cezar_Endpoint_Account+x}${CEZAR_MANAGED_ANTHROPIC_KEY+x}"',
+      'test -z "${ANTHROPIC_API_KEY+x}${ANTHROPIC_AUTH_TOKEN+x}${ANTHROPIC_BASE_URL+x}${CEZ_TRACKER_CAPABILITY+x}"',
+      'test "$LIFECYCLE_TEST_HOST_VAR" = fixture-host',
+    ].join(' && ');
+    expect(await executeLifecycleCommand({ command, cwd })).toMatchObject({ state: 'succeeded', exitCode: 0 });
+  });
+  it('passes through ordinary Anthropic host settings without a managed account marker', async () => {
+    vi.stubEnv('CEZAR_MANAGED_ANTHROPIC_KEY', undefined);
+    vi.stubEnv('ANTHROPIC_API_KEY', 'fixture-host-key');
+    vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'fixture-host-token');
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://fixture.invalid');
+    const command = [
+      'test "$ANTHROPIC_API_KEY" = fixture-host-key',
+      'test "$ANTHROPIC_AUTH_TOKEN" = fixture-host-token',
+      'test "$ANTHROPIC_BASE_URL" = https://fixture.invalid',
+    ].join(' && ');
+    expect(await executeLifecycleCommand({ command, cwd })).toMatchObject({ state: 'succeeded', exitCode: 0 });
+  });
   it('does not execute the command until its start identity is durably saved', async () => {
     const result = await executeLifecycleCommand({ command: 'echo unsafe > marker', cwd, onStart: async () => { throw new Error('read-only state'); } });
     expect(result).toMatchObject({ state: 'failed', quiescent: true });
