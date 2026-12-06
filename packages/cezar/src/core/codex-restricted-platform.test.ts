@@ -39,7 +39,8 @@ describe.each([['windows', WINDOWS_PLATFORM], ['linux', LINUX_PLATFORM]] as cons
   });
   it('refuses an unverified client', () => {
     const f = fixture(platform);
-    for (const userAgent of ['cezar/0.171.0-alpha.13', 'cezar/99.0.0', 'codex/0.169.0']) {
+    // Main's floor (#2458): newer builds pass identity and are held by the live feature check instead.
+    for (const userAgent of ['cezar/0.168.9', 'codex/0.169.0']) {
       expect(() => verifyRestrictedCodexIdentity({ ...f.identity, userAgent }, f.home, platform)).toThrow('protocol has not been verified');
     }
     expect(() => verifyRestrictedCodexIdentity({ userAgent: 'cezar/0.169.0' }, f.home, platform)).toThrow('not been verified');

@@ -25,7 +25,7 @@ import {
   type ManagerAttachment,
   type ManagerMessage,
 } from '@open-mercato/cezar-contract';
-import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
+import { collectSecretValues, CredentialPublication } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir, managersPath } from '../paths.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
 
@@ -118,6 +118,33 @@ const stateSchema = z
         messageId: z.string(),
         chat: z.object({ text: z.string(), paths: z.array(z.string()), messageIds: z.array(z.string()) }),
       })
+      .optional()
+      .catch(undefined),
+    /** The agent chain (spec 2026-11-25-manager-agent-chain): the row answering now and the rows that cannot. */
+    chain: z
+      .object({
+        /** Absent = #1. */
+        active: z.object({ slot: z.number().int().min(0).max(3), reason: z.string(), since: z.string() }).optional(),
+        /** `runner|account` → why that row is skipped and until when. */
+        holds: z.record(z.string(), z.object({
+          until: z.string(),
+          reason: z.enum(['usage-limit', 'held', 'auth', 'billing', 'missing-cli']),
+          streak: z.number().int().min(1).optional(),
+          accountKey: z.string().optional(),
+        })).catch({}),
+      })
+      .optional()
+      .catch(undefined),
+    /** Transcripts of the other chain rows, by session key: going back resumes a still-young one. */
+    parkedSessions: z
+      .record(z.string(), z.object({
+        sessionId: z.string().optional(),
+        watchSessionId: z.string().optional(),
+        jobSessionId: z.string().optional(),
+        sessions: z.object({ chat: sessionMetaSchema, watch: sessionMetaSchema, job: sessionMetaSchema }).catch({}),
+        /** The chat's last seq when it was parked: a reply after it means the transcript missed turns. */
+        parkedSeq: z.number().int().optional(),
+      }))
       .optional()
       .catch(undefined),
   })
@@ -224,6 +251,7 @@ export class ManagerStore {
   private readonly logs = new Map<string, ChatLog>();
   private readonly warned = new Set<string>();
   private readonly secrets = collectSecretValues();
+  private readonly hostPublication = this.createPublication();
 
   constructor(private readonly warn: (message: string) => void = (message) => console.warn(message)) {}
 
@@ -349,16 +377,65 @@ export class ManagerStore {
     return this.log(id).nextSeq();
   }
 
-  /** Command output and agent text can quote a token; the chat file outlives the turn. */
-  persistMessage(id: string, message: ManagerMessage): ManagerMessage {
-    const clean = redactDeep(message, this.secrets) as ManagerMessage;
+  createPublication(): CredentialPublication {
+    return new CredentialPublication(this.secrets);
+  }
+
+  /** Apply the same text policy to live and durable messages while keeping routing values intact. */
+  private publishableMessage(message: ManagerMessage, publication: CredentialPublication): ManagerMessage {
+    const text = (value: string) => publication.redactText(value);
+    const optionalText = (value: string | undefined) => value === undefined ? undefined : text(value);
+    if (message.kind === 'action') {
+      const action = message.action;
+      const safeAction = action.type === 'add-job' ? { ...action, name: text(action.name).slice(0, 80), prompt: text(action.prompt).slice(0, 20_000) }
+        : action.type === 'enable-automation' ? { ...action, name: optionalText(action.name)?.slice(0, 1000), summary: optionalText(action.summary)?.slice(0, 20_000) }
+        : action.type === 'merge-pr' ? { ...action, title: optionalText(action.title)?.slice(0, 1000) }
+        : { ...action, connectorName: optionalText(action.connectorName)?.slice(0, 200), args: publication.redactValue(action.args) };
+      return { ...message, action: safeAction, reason: optionalText(message.reason), result: optionalText(message.result) };
+    }
+    if (message.kind === 'assistant') {
+      const ask = message.ask && {
+        ...message.ask,
+        questions: message.ask.questions.map((question) => ({
+          ...question, header: text(question.header), question: text(question.question),
+          options: question.options.map((option) => ({
+            ...option, label: text(option.label), description: optionalText(option.description),
+          })),
+        })),
+      };
+      return {
+        ...message, text: text(message.text), ask,
+        headline: optionalText(message.headline), error: optionalText(message.error),
+        askAnswer: optionalText(message.askAnswer), jobName: optionalText(message.jobName),
+        askClosed: message.askClosed && {
+          ...message.askClosed,
+          detail: optionalText(message.askClosed.detail)?.slice(0, 300),
+          answer: optionalText(message.askClosed.answer)?.slice(0, 4000),
+        },
+        askStale: message.askStale && { ...message.askStale, detail: text(message.askStale.detail).slice(0, 300) },
+        commands: (message.commands ?? []).map((command) => ({
+          ...command, tool: text(command.tool), summary: text(command.summary), output: optionalText(command.output),
+        })),
+      };
+    }
+    if (message.kind === 'user' && message.attachments) {
+      return {
+        ...message, text: text(message.text),
+        attachments: message.attachments.map((file) => ({ ...file, name: optionalText(file.name) })),
+      };
+    }
+    return { ...message, text: text(message.text) };
+  }
+
+  persistMessage(id: string, message: ManagerMessage, publication = this.hostPublication): ManagerMessage {
+    const clean = this.publishableMessage(message, publication);
     this.ensureDir(id);
     this.log(id).persist(clean);
     return clean;
   }
 
-  setLiveMessage(id: string, message: ManagerMessage): ManagerMessage {
-    const clean = redactDeep(message, this.secrets) as ManagerMessage;
+  setLiveMessage(id: string, message: ManagerMessage, publication = this.hostPublication): ManagerMessage {
+    const clean = this.publishableMessage(message, publication);
     this.log(id).setLive(clean);
     return clean;
   }

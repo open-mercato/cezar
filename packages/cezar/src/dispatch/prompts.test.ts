@@ -83,6 +83,13 @@ describe('the dispatch prompt', () => {
     expect(REVIEW_PROMPT).toMatch(/The verdict is required/);
   });
 
+  it('tells parents and reviewers to run tests related to the change rather than the whole repository suite', () => {
+    expect(DISPATCH_PROMPT).toContain('re-running the tests related to your change after each');
+    expect(DISPATCH_PROMPT).not.toContain("re-running the repository's checks");
+    expect(REVIEW_PROMPT).toContain('Run the tests related to the change against that branch yourself');
+    expect(REVIEW_PROMPT).not.toContain("Run the repository's tests and checks");
+  });
+
   describe('the intent block (the composer’s Dispatch toggle)', () => {
     it('is appended to the root’s prompt only when an intent is given', () => {
       expect(composeDispatchPrompt(undefined)).not.toContain('Dispatch mode.');

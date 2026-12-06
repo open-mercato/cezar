@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 import { initCommand } from './init.ts';
+import { installCrashLogging } from './crash-logging.ts';
+import { guardChildProcessKill } from './core/child-kill-guard.ts';
 import { sweepOrphanedServers } from './core/opencode-server-registry.ts';
+import { describeReaped, primeInstanceTag, reapOrphanTaskProcesses, setRestartHandoff, takeRestartPredecessor, type RestartPredecessor } from './core/task-processes.ts';
 import { WebhookCoordinator } from './webhooks/coordinator.ts';
 import { webhooksEnabled } from './webhooks/service.ts';
 import { allocateProjectSlug, listProjects, shouldRegisterProject } from './workspace/projects.ts';
 import { listServerInstances as webhookServerInstances } from './server-install/state.ts';
 import { parseArgs } from 'node:util';
-import { spawn, execFileSync } from 'node:child_process';
+import { readLoginShellPath, spawn, windowsStartCommand } from './core/process-launch.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,10 +20,12 @@ import {
 } from './core/provider-auth.ts';
 import { applyProviderEnablement } from './core/provider-availability.ts';
 import { ensureDataGitignore } from './data-gitignore.ts';
-import { pruneOrphans } from './git-worktree.ts';
+import { pruneOrphans, WORKTREES_DIR } from './git-worktree.ts';
 import { getRepoInfo } from './server/git.ts';
 import { loadConfig } from './config.ts';
-import { enforceWorktreeRetention } from './runs/retention.ts';
+import { enforceWorktreeRetention, markWorktreesNeverIndex } from './runs/retention.ts';
+import { setDefaultCanRecloneNodeModules } from './runs/worktree-slim.ts';
+import { enableDepsCacheInstalls, hasCachedDeps, sweepStaleDepsStaging } from './worktree-deps.ts';
 import { armRepoHandle } from './runs/arm-repo-handle.ts';
 import { isIdleParked, RunStore } from './runs/store.ts';
 import { RunManager } from './workflows/run.ts';
@@ -49,7 +54,8 @@ import { initServeWorkspace, initWorkspace } from './workspace/boot.ts';
 import { loadWorkspaceConfig } from './workspace/config.ts';
 import { runProjectsCommand } from './workspace/projects-cli.ts';
 import { WorkspaceSemaphore } from './workspace/semaphore.ts';
-import { flushTelemetry, initTelemetry, installCrashReporter, registerDailyInventory, registerTelemetryContext, startDailyPing, track } from './telemetry.ts';
+import { flushTelemetry, initTelemetry, installCrashReporter, registerDailyInventory, registerTelemetryContext, reportError, startDailyPing, telemetryEnvelope, telemetryRuntime, track } from './telemetry.ts';
+import { reportUncleanExits, startLiveMarker, supervisorGoneError } from './unclean-exit.ts';
 import { collectFeatureInventory } from './feature-telemetry.ts';
 import { runTaskCommand } from './dispatch/task-cli.ts';
 import { runAutomationCommand } from './automations/automation-cli.ts';
@@ -68,6 +74,7 @@ import { runTrackerConnectionsCommand } from './server/tracker/connections-cli.t
 import { runTrackerCommand } from './server/tracker/task-cli.ts';
 import { runSecretsCommand } from './workspace/secrets-cli.ts';
 import { launchPageUrl } from './cockpit-address.ts';
+import { parsePreviewUrl, projectWorkspacePath } from './preview-launch.ts';
 import {
   claimCockpitSlot,
   inspectCockpitRuntime,
@@ -81,6 +88,8 @@ import {
   type CockpitRuntimeRecord,
 } from './runtime/cockpit-runtime.ts';
 import { handoffMarkerLine, handoffProject } from './runtime/cockpit-handoff.ts';
+import { bootMark, bootTimingLine } from './boot-timing.ts';
+import { inheritedEndpointEnvFilter } from './core/agent-env.ts';
 
 const HELP = `cezar — local cockpit for AI agent tasks in your repo
 
@@ -129,6 +138,9 @@ Options:
       --model <model>         model override for \`run\`
       --effort <value>        Codex/Claude reasoning-effort override for \`run\`
       --no-open               don't open the browser
+      --preview-url <url>     serve: open the project's workspace — this app in the Preview and
+                              a terminal in the project checkout — before any task exists
+                              (http/https only; no task, worktree or agent is started)
       --platform <id>         server-install target (ubuntu-vps | macosx-ngrok)
       --domain <host>         server-install (ubuntu-vps): host a SECOND, independent
                               cockpit for this domain (own nginx site + service + port).
@@ -152,6 +164,14 @@ Skills live in .ai/skills/, .ai/cezar/skills/ and your team skills repo
 workflows in .ai/cezar/workflows/.`;
 
 async function main(): Promise<void> {
+  // A cezar started from an agent process is a new cockpit or CLI client.
+  // Provider runners receive their own selected account through the launch spec.
+  const inheritedEndpointVar = inheritedEndpointEnvFilter(process.env);
+  for (const name of Object.keys(process.env)) {
+    if (inheritedEndpointVar(name)) delete process.env[name];
+  }
+  const restartPredecessor = takeRestartPredecessor();
+  setRestartHandoff(restartPredecessor);
   if (process.argv[2] === 'tracker') {
     process.exitCode = await runTrackerCommand(process.argv.slice(3));
     return;
@@ -213,6 +233,13 @@ async function main(): Promise<void> {
     });
     return;
   }
+  // `cez heavy [label] -- <cmd>` (spec 2026-12-04-machine-resource-caps): run under a machine-wide
+  // heavy-run slot. The agents' npm/vitest/tsc shims land here; no server, no repo.
+  if (process.argv[2] === 'heavy') {
+    const { runHeavyCommand } = await import('./core/heavy-shims.ts');
+    process.exitCode = await runHeavyCommand(process.argv.slice(3), { reraise: true });
+    return;
+  }
   // `cez usage` (plan-limit usage, design rev 3): reads the local ledger, no server, own flags.
   if (process.argv[2] === 'usage') {
     process.exitCode = await runUsageCommand(process.argv.slice(3));
@@ -236,6 +263,7 @@ async function main(): Promise<void> {
       model: { type: 'string' },
       effort: { type: 'string' },
       'no-open': { type: 'boolean', default: false },
+      'preview-url': { type: 'string' },
       platform: { type: 'string' },
       domain: { type: 'string' },
       'bind-host': { type: 'string' },
@@ -267,13 +295,27 @@ async function main(): Promise<void> {
 
   const command = positionals[0] ?? 'serve';
   const cwd = resolve(values.repo ?? process.cwd());
-  const repoInfo = await getRepoInfo(cwd);
+  const [repoInfo] = await Promise.all([
+    getRepoInfo(cwd),
+    command === 'serve' || command === 'run' ? primeInstanceTag() : undefined,
+  ]);
   const repoRoot = repoInfo?.root ?? cwd;
 
   switch (command) {
-    case 'serve':
-      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host']);
+    case 'serve': {
+      let previewUrl: string | undefined;
+      if (values['preview-url'] !== undefined) {
+        const parsed = parsePreviewUrl(values['preview-url']);
+        if ('error' in parsed) {
+          console.error(`cezar: ${parsed.error}`);
+          process.exitCode = 1;
+          return;
+        }
+        previewUrl = parsed.url;
+      }
+      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host'], previewUrl, await restartPredecessor);
       return;
+    }
     case 'run':
       await runCommand(repoRoot, positionals.slice(1).join(' ').trim(), values.workflow, values.model, values.effort);
       return;
@@ -346,7 +388,12 @@ async function serveCommand(
   preferredPort: number,
   openBrowser: boolean,
   bindHost?: string,
+  previewUrl?: string,
+  restartPredecessor?: RestartPredecessor,
 ): Promise<void> {
+  bootMark('modules');
+  // A failing request or task must not take the whole cockpit down, and must leave a trace.
+  installCrashLogging({ report: (reason) => reportError(reason, { source: 'process', handler: 'unhandledRejection' }) });
   const runtimeId = newRuntimeId();
   let cockpitLease: CockpitLease | undefined;
   let runtimeReleased = false;
@@ -359,9 +406,11 @@ async function serveCommand(
   };
   const joinRunningCockpit = async (runtime: CockpitRuntimeRecord): Promise<void> => {
     if (await shouldRegisterProject(repoRoot).catch(() => false)) {
-      await handoffProject(runtime, repoRoot, { openBrowser, open: openUrl });
+      await handoffProject(runtime, repoRoot, { openBrowser, open: openUrl, previewUrl });
       return;
     }
+    // Without a registered project there is no scope to put a workspace in.
+    if (previewUrl) console.warn('  --preview-url ignored: this folder cannot be registered as a project');
     const url = launchPageUrl(runtime.origin);
     console.log(`  cockpit already running (pid ${runtime.owner.pid}) — launch root is not registrable`);
     console.log(`  cockpit → ${url}`);
@@ -421,6 +470,10 @@ async function serveCommand(
     );
   }
 
+  bootMark('singleton');
+  // Agent CLI `--version` probes run beside the rest of the boot, never in front of the listen:
+  // health's pre-warm shares this same round, and the banner prints it when it lands.
+  const checks = detectEnvironment();
   const bootProjectId = await initServeWorkspace(repoRoot);
   // Lets a second cezar on this machine see which worktree this one runs from (worktree-in-use.ts).
   await registerRunningInstance();
@@ -430,6 +483,7 @@ async function serveCommand(
   // cache hook's first call; PUT /api/workspace/config (step 2.7) re-fires it.
   const semaphore = new WorkspaceSemaphore();
   await semaphore.refresh();
+  bootMark('workspace');
   // keepLive + recover() (#367): runs that were queued/running/waiting when
   // the previous process exited are re-queued or resumed instead of failed.
   const store = openStore(repoRoot, { keepLive: true });
@@ -438,12 +492,15 @@ async function serveCommand(
     projectId: bootProjectId,
     hosted: () => !resolveCapabilities(process.env, bindHost).localHandoff,
   });
+  bootMark('store');
   let httpServer: ReturnType<typeof startServer> | null = null;
   let stopping = false;
   // Owned lifecycle scripts drain first; then the store and telemetry flush as before.
   const shutdown = (reason: 'signal' | 'supervisor_gone') => {
     if (stopping) process.exit(0); // a second Ctrl-C never waits on scripts or telemetry
     stopping = true;
+    // A quitting shell stops its cockpit first (SIGTERM); a vanished one was killed or crashed.
+    if (reason === 'supervisor_gone') reportError(supervisorGoneError(), {}, { code: 'supervisor_gone' });
     store.flush({ pretty: true }); // before the drain too: a second Ctrl-C must not lose run state
     void (httpServer?.shutdownLifecycle() ?? manager.lifecycle.shutdown())
       .catch((error: unknown) => {
@@ -459,6 +516,9 @@ async function serveCommand(
   };
   process.on('SIGINT', () => shutdown('signal'));
   process.on('SIGTERM', () => shutdown('signal'));
+  // A closed terminal (or, on Windows, console window): Node resets SIGHUP to its default at
+  // startup, which ends the process with no exit event and would read as an unclean shutdown.
+  process.on('SIGHUP', () => shutdown('signal'));
   const providerAuth = new ProviderAuthService({ cwd: repoRoot, onInconclusive: (probe) => void reportInconclusiveProbe(probe) });
   const workspaceEvents = new WorkspaceEventBus();
   const providerRuntimeAuth = new ProviderRuntimeAuthObserver(providerAuth, (status) => {
@@ -471,11 +531,20 @@ async function serveCommand(
   await initTelemetry({ version: readOwnVersion() });
   installCrashReporter();
   track('app_start');
+  // A previous cockpit that never shut down (SIGKILL, OOM) can only be reported by the next one.
+  reportUncleanExits();
+  startLiveMarker({
+    version: readOwnVersion(),
+    reportVersion: telemetryEnvelope().version ?? 'unknown',
+    runtime: telemetryRuntime(),
+    runsRunning: () => store.listRuns().filter((r) => r.status === 'running').length,
+  });
   registerDailyInventory(collectFeatureInventory);
   startDailyPing();
+  bootMark('telemetry');
 
-  const checks = await detectEnvironment();
   const repo = await getRepoInfo(repoRoot);
+  bootMark('repo-info');
 
   // Task files whose task is gone (spec 2026-11-19-worktree-disk-usage); never blocks boot.
   setImmediate(() => {
@@ -485,24 +554,6 @@ async function serveCommand(
       if (count > 0) console.log(`  removed ${count} leftover task file set(s) of deleted tasks`);
     } catch { /* best effort */ }
   });
-  // Startup reconcile (spec 006): sweep worktrees whose run no longer exists.
-  if (repo) {
-    const orphans = await pruneOrphans(repoRoot, new Set(store.listRuns().map((r) => r.id)), id => manager.lifecycle.allowOrphanPrune(id)).catch(
-      () => [] as string[],
-    );
-    if (orphans.length > 0) {
-      console.log(`  cleaned ${orphans.length} orphaned worktree(s): ${orphans.map((id) => id.slice(0, 8)).join(', ')}`);
-    }
-    // Count-based worktree retention (#483): reclaim finished worktrees beyond
-    // the keep-limit (directory only — `cez/<id8>` branch kept, so recoverable).
-    // Best-effort; never blocks boot.
-    const reclaimed = await enforceWorktreeRetention(repoRoot, store, {lifecycle: manager.lifecycle, isLive: (id) => manager.isActive(id)});
-    // Archived-task deletion may ask `gh` per task: queued off the boot path, with the rest of a pass.
-    manager.scheduleRetention();
-    if (reclaimed.length > 0) {
-      console.log(`  reclaimed ${reclaimed.length} old worktree(s), branch kept: ${reclaimed.map((id) => id.slice(0, 8)).join(', ')}`);
-    }
-  }
 
   let webhookPort = preferredPort;
   const webhooks = webhooksEnabled() ? new WebhookCoordinator({
@@ -521,10 +572,22 @@ async function serveCommand(
     .filter((r) => ['queued', 'waiting', 'running'].includes(r.status) && !isIdleParked(r)).length;
   await recoverWithProviderRuntimeAuthObservation(
     store,
-    () => manager.recover(),
+    () => manager.recover(restartPredecessor),
     providerRuntimeAuth,
   );
   if (recovered > 0) console.log(`  recovered ${recovered} run(s) from the previous session`);
+  bootMark('recover');
+  // Leftovers of tasks no registered project still runs (deleted, settled, or in a project not
+  // opened yet) — each project's recover only sees its own store. Background, never blocks boot.
+  setImmediate(() => void (async () => {
+    const projects = (await loadWorkspaceConfig()).projects;
+    const reaped = await reapOrphanTaskProcesses({
+      dataDirs: [join(repoRoot, '.ai/cezar'), ...projects.map((project) => join(project.root, '.ai/cezar'))],
+      liveTaskIds: store.listRuns().filter((r) => ['queued', 'waiting', 'running'].includes(r.status) && !isIdleParked(r)).map((r) => r.id),
+      ...(restartPredecessor ? { predecessor: restartPredecessor } : {}),
+    });
+    if (reaped.length > 0) console.log(`  stopped ${describeReaped(reaped)} — left running by tasks that are no longer running`);
+  })().catch(() => undefined));
 
   webhooks?.ready(repoRoot);
 
@@ -536,6 +599,8 @@ async function serveCommand(
   const selfUpdate = buildSelfUpdateService({
     // Workspace-wide, every project's manager — not the boot repo's store (#1524).
     runs: semaphore,
+    // What "when idle" waits for: tasks, manager turns and setup terminals, not just held slots.
+    gate: semaphore.restartGate,
     // The server's own predicate, not a second spelling of it: the `/apply` guard decides hosted
     // mode through `resolveCapabilities`, and the two must never disagree (they did, on 127.0.0.2).
     trimPaths: () => !narrowForRelay(resolveCapabilities(process.env, bindHost)).localHandoff,
@@ -572,7 +637,9 @@ async function serveCommand(
       'runs.total': runs.length,
     };
   });
+  bootMark('self-update');
   const port = await pickStartupPort(preferredPort, process.env.CEZ_REMOTE === '1', bindHost);
+  bootMark('port');
   webhookPort = port;
   // SECURITY: cezar executes agents. A non-loopback bind exposes that box to
   // whatever can reach the interface, and cezar itself has NO auth — it is only
@@ -614,7 +681,18 @@ async function serveCommand(
     webhooks,
     selfUpdate,
   }, port);
+  bootMark('server-init');
   httpServer.once('listening', () => {
+    bootMark('listening');
+    console.log(`  ${bootTimingLine()}`);
+    // Off the boot path: the cockpit answers first, the disk sweeps follow (they read git per worktree).
+    if (repo) setImmediate(() => void reconcileWorktrees(repoRoot, store, manager));
+    // Dependency cache (worktree-deps.ts): misses install in the background, kept trees drop
+    // node_modules only when it re-clones, and a killed clone/install's staging goes.
+    // Dry run stays offline: no background npm ci (AGENTS.md § Zero config).
+    if (process.env.CEZ_DRY_RUN !== '1') enableDepsCacheInstalls({ heavyLimit: () => semaphore.maxHeavyRuns() });
+    setDefaultCanRecloneNodeModules((path) => hasCachedDeps(path));
+    setImmediate(() => void sweepStaleDepsStaging(repo ? { worktreesParent: join(repoRoot, WORKTREES_DIR) } : {}).catch(() => []));
     const publication = cockpitLease
       ? publishCockpitRuntime(cockpitLease, { runtimeId, port, bindHost, version })
       : Promise.resolve();
@@ -625,13 +703,16 @@ async function serveCommand(
       .finally(() => manager.lifecycle.start());
   });
   const url = `http://localhost:${port}`;
-  const launchUrl = bootProjectId
-    ? `${url}/p/${encodeURIComponent(bootProjectId)}/`
-    : launchPageUrl(url);
+  // `default` is the boot-project alias, so a workspace landing needs no registry id.
+  const launchUrl = previewUrl
+    ? `${url}${projectWorkspacePath(bootProjectId ?? 'default', previewUrl)}`
+    : bootProjectId
+      ? `${url}/p/${encodeURIComponent(bootProjectId)}/`
+      : launchPageUrl(url);
 
   console.log(`\n  cezar v${version} — ${repoRoot}`);
   console.log(`  ${repo ? `branch ${repo.branch}` : 'not a git repository (tasks run in place, one at a time; repo view is empty)'}`);
-  for (const check of checks) {
+  for (const check of await checks) {
     const mark = check.available ? '✓' : '✗';
     const detail = check.available ? (check.version ?? 'ok') : (check.hint ?? 'missing');
     console.log(`  ${mark} ${check.name.padEnd(6)} ${detail}`);
@@ -696,6 +777,35 @@ async function serveCommand(
   if (openBrowser) {
     const healthy = await waitForHealth(`${url}/api/v1/health`, 5_000);
     if (healthy) openUrl(launchUrl);
+  }
+}
+
+/**
+ * Startup reconcile (spec 006, #483), run once the server listens: sweep worktrees whose run no
+ * longer exists, then reclaim finished ones past retention. Best effort; a run created meanwhile
+ * is in the store, so it is never an orphan.
+ */
+async function reconcileWorktrees(repoRoot: string, store: RunStore, manager: RunManager): Promise<void> {
+  const orphans = await pruneOrphans(
+    repoRoot,
+    new Set(store.listRuns().map((r) => r.id)),
+    async (id) => !store.getRun(id) && await manager.lifecycle.allowOrphanPrune(id),
+  ).catch(() => [] as string[]);
+  if (orphans.length > 0) {
+    console.log(`  cleaned ${orphans.length} orphaned worktree(s): ${orphans.map((id) => id.slice(0, 8)).join(', ')}`);
+  }
+  // Directory only — the `cez/<id8>` branch is kept, so a reclaimed task is recoverable.
+  const reclaimed = await enforceWorktreeRetention(repoRoot, store, { lifecycle: manager.lifecycle, isLive: (id) => manager.isActive(id) })
+    .catch(() => [] as string[]);
+  // Archived-task deletion may ask `gh` per task: queued off the boot path, with the rest of a pass.
+  manager.scheduleRetention();
+  // Other registered projects are swept once their context is built; their existing trees leave
+  // Spotlight now (no run records needed for that).
+  for (const project of await listProjects().catch(() => [])) {
+    if (project.status === 'ok' && project.root !== repoRoot) await markWorktreesNeverIndex(project.root).catch(() => []);
+  }
+  if (reclaimed.length > 0) {
+    console.log(`  reclaimed ${reclaimed.length} old worktree(s), branch kept: ${reclaimed.map((id) => id.slice(0, 8)).join(', ')}`);
   }
 }
 
@@ -859,7 +969,7 @@ async function runCommand(
  */
 function augmentPathFromLoginShell(): void {
   try {
-    const out = execFileSync('bash', ['-lc', 'printf %s "$PATH"'], { timeout: 5000, encoding: 'utf8' });
+    const out = readLoginShellPath();
     const loginPath = out.split('\n').map((s) => s.trim()).filter(Boolean).pop() ?? '';
     if (!loginPath) return;
     const seen = new Set<string>();
@@ -1023,7 +1133,7 @@ function openStore(repoRoot: string, opts?: { keepLive?: boolean }): RunStore {
 
 /** The self-update service over THIS process: its package, version and entry file. */
 function buildSelfUpdateService(
-  overrides: Partial<Pick<ConstructorParameters<typeof SelfUpdateService>[0], 'restart' | 'runs' | 'trimPaths'>> & {
+  overrides: Partial<Pick<ConstructorParameters<typeof SelfUpdateService>[0], 'restart' | 'runs' | 'gate' | 'trimPaths'>> & {
     restart: () => void;
   },
 ): SelfUpdateService {
@@ -1065,11 +1175,11 @@ function readOwnVersion(): string {
 }
 
 function openUrl(url: string): void {
-  const cmd =
-    process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
-  const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
   try {
-    const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
+    const [cmd, args, options] = process.platform === 'win32'
+      ? windowsStartCommand(url)
+      : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { stdio: 'ignore', detached: true }] as const;
+    const child = spawn(cmd, args, options);
     // A missing opener (e.g. no `xdg-open` on a headless Linux VPS) surfaces
     // asynchronously as an 'error' event, NOT a synchronous throw — without a
     // listener Node promotes it to an unhandled error and hard-crashes the whole
@@ -1095,6 +1205,9 @@ function firstLine(s: string): string {
   const line = s.split('\n')[0] ?? '';
   return line.length > 120 ? `${line.slice(0, 117)}…` : line;
 }
+
+// Before anything spawns: a kill of a child that failed to start must never reach our group.
+guardChildProcessKill();
 
 main().catch((err: unknown) => {
   console.error(err instanceof Error ? err.message : String(err));

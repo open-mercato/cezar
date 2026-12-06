@@ -1,12 +1,16 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './core/process-launch.ts';
 import { existsSync, realpathSync, type Dirent } from 'node:fs';
-import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import { lstat, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
+import { stripInheritedEndpointEnv } from './core/agent-env.ts';
 import { diskFloorRefusal } from './disk-space.ts';
 import { resolveTaskDiffBase } from './git-diff-base.ts';
 import { isSafeGitRef } from './git-refs.ts';
 import { resolveTaskRemotes, splitRemoteRef, type TaskRemotes } from './git-remotes.ts';
+import { excludeWorktreeFromSpotlight } from './spotlight-exclusion.ts';
+import { cloneWorktreeDeps, isStaleDepsStage, removeStaleDepsStage, type DepsCloneOutcome } from './worktree-deps.ts';
 import { worktreeInUse } from './worktree-in-use.ts';
+import { worktreeRemovalVerdict, type WorktreeKeepReason } from './worktree-removal.ts';
 
 /**
  * Git worktree per task (spec 006). Each run gets its own branch
@@ -45,7 +49,7 @@ function git(
     execFile(
       'git',
       args,
-      { cwd, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', ...opts },
+      { cwd, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', ...opts, env: stripInheritedEndpointEnv(process.env, opts.env) },
       (err, stdout, stderr) => resolve({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
     );
   });
@@ -77,7 +81,7 @@ async function fetchBase(repoRoot: string, remote: string, base: string): Promis
   // can still ask on the controlling TTY — the timeout is what bounds that.
   await git(repoRoot, ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', remote, refspec], {
     timeout: FETCH_TIMEOUT_MS,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    env: { GIT_TERMINAL_PROMPT: '0' },
   });
 }
 
@@ -236,6 +240,8 @@ export interface WorktreeInfo {
   branch: string;
   /** Branch name the worktree was forked from (commit sha when HEAD was detached). */
   baseBranch: string;
+  /** Present only when a fresh checkout got `node_modules` cloned in (worktree-deps.ts). */
+  deps?: Extract<DepsCloneOutcome, { status: 'cloned' }>;
 }
 
 /** Parse `git worktree list --porcelain` without assuming paths contain no spaces. */
@@ -315,7 +321,7 @@ export async function createWorktree(
   repoRoot: string,
   runId: string,
   baseBranch: string,
-  opts: { branch?: string } = {},
+  opts: { branch?: string; depsInstall?: boolean } = {},
 ): Promise<WorktreeInfo> {
   const {materialized: _materialized, ...info} = await createWorktreeWithOutcome(repoRoot, runId, baseBranch, opts);
   return info;
@@ -326,7 +332,20 @@ export async function createWorktreeWithOutcome(
   repoRoot: string,
   runId: string,
   baseBranch: string,
-  opts: { branch?: string } = {},
+  opts: { branch?: string; depsInstall?: boolean } = {},
+): Promise<WorktreeInfo & { materialized: boolean }> {
+  const result = await materializeWorktree(repoRoot, runId, baseBranch, opts);
+  await excludeWorktreeFromSpotlight(result.path, join(canonicalPath(repoRoot), WORKTREES_DIR));
+  const deps = result.materialized ? await cloneWorktreeDeps(result.path, opts.depsInstall === false ? { allowInstall: false } : {}) : undefined;
+  if (deps?.status === 'cloned') result.deps = deps;
+  return result;
+}
+
+async function materializeWorktree(
+  repoRoot: string,
+  runId: string,
+  baseBranch: string,
+  opts: { branch?: string },
 ): Promise<WorktreeInfo & { materialized: boolean }> {
   let base = baseBranch;
   if (!base || base === 'HEAD') {
@@ -421,7 +440,7 @@ export async function createWorktreeWithOutcome(
  */
 export function worktreeSizeBytes(path: string): Promise<number | null> {
   return new Promise((resolve) => {
-    execFile('du', ['-sk', path], { encoding: 'utf8' }, (err, stdout) => {
+    execFile('du', ['-sk', path], { encoding: 'utf8', env: stripInheritedEndpointEnv() }, (err, stdout) => {
       if (err) {
         resolve(null);
         return;
@@ -432,6 +451,30 @@ export function worktreeSizeBytes(path: string): Promise<number | null> {
   });
 }
 
+/** Unlink a junction without visiting its target. Report whether this path is an ordinary directory. */
+async function detachDirectoryLink(path: string): Promise<boolean> {
+  const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  });
+  if (entry?.isSymbolicLink()) {
+    await unlink(path);
+    return false;
+  }
+  return entry?.isDirectory() ?? false;
+}
+
+async function detachWindowsSkillLinks(worktreePath: string): Promise<void> {
+  if (!await detachDirectoryLink(worktreePath)) return;
+  for (const agentDir of ['.claude', '.agents']) {
+    const parent = join(worktreePath, agentDir);
+    if (!await detachDirectoryLink(parent)) continue;
+    const skills = join(parent, 'skills');
+    if (!await detachDirectoryLink(skills)) continue;
+    for (const name of await readdir(skills)) await detachDirectoryLink(join(skills, name));
+  }
+}
+
 /** Remove a task worktree and its branch. Best effort — never throws. A worktree a running cezar
  *  or node process uses is left alone (`worktree-in-use.ts`); callers already check the dir is gone. */
 export async function removeWorktree(
@@ -440,6 +483,12 @@ export async function removeWorktree(
   branch?: string,
 ): Promise<void> {
   if (existsSync(worktreePath) && await worktreeInUse(worktreePath).catch(() => null)) return;
+  if (process.platform === 'win32') {
+    // Git for Windows can recurse into provisioned skill junctions (#2476).
+    // If a link cannot be detached, leave the worktree registered for retry.
+    const detached = await detachWindowsSkillLinks(worktreePath).then(() => true, () => false);
+    if (!detached) return;
+  }
   await git(repoRoot, ['worktree', 'remove', '--force', worktreePath]);
   await rm(worktreePath, { recursive: true, force: true }).catch(() => undefined);
   await git(repoRoot, ['worktree', 'prune']);
@@ -917,15 +966,45 @@ export async function worktreeShortstat(
   return { ...parseShortstat(res.stdout), ...(repointedHead ? { repointed: true } : {}) };
 }
 
+/** Why an orphaned worktree stays (`worktree-removal.ts`): its work, timing, or never-reclaim. */
+export type OrphanKeptReason = WorktreeKeepReason;
+
+/** When an orphan was last touched: the newest of its directory, `.git` link and per-worktree git
+ *  state (HEAD, index, reflog) — a commit or checkout there moves these. */
+async function orphanLastTouchMs(repoRoot: string, path: string, gitdirName: string): Promise<number | undefined> {
+  const candidates = [path, join(path, '.git')];
+  const gitdir = join(repoRoot, '.git', 'worktrees', gitdirName);
+  for (const name of ['HEAD', 'index', join('logs', 'HEAD')]) candidates.push(join(gitdir, name));
+  let latest: number | undefined;
+  for (const candidate of candidates) {
+    const at = await stat(candidate).then((st) => st.mtimeMs, () => undefined);
+    if (at !== undefined && (latest === undefined || at > latest)) latest = at;
+  }
+  return latest;
+}
+
+export interface PruneOrphansOptions {
+  onKept?: (runId: string, reason: OrphanKeptReason) => void;
+  /** Wait after an orphan was last touched; default Settings' grace (`worktreeRemoveGraceHours`). */
+  graceMs?: number;
+  /** False under never-reclaim (`worktreeRetention: 0`): orphans are only reported. Default: resolved. */
+  autoReclaim?: boolean;
+  nowMs?: number;
+}
+
 /**
  * Startup reconcile: `git worktree prune` + remove every directory under
  * `.ai/cezar/worktrees/` whose run id is no longer in the store (and its
- * branch). Returns the removed run ids for the boot log. Never throws.
+ * branch) — only when `worktreeRemovalVerdict` finds nothing to lose: clean, no
+ * user files, no stash, every commit pushed or on another branch, past the grace
+ * period, unused. Everything else stays and is reported (`onKept`); under
+ * never-reclaim every orphan is only reported. Returns the removed run ids. Never throws.
  */
 export async function pruneOrphans(
   repoRoot: string,
   validIds: ReadonlySet<string>,
   canRemove?: (runId: string) => Promise<boolean>,
+  opts: PruneOrphansOptions = {},
 ): Promise<string[]> {
   await git(repoRoot, ['worktree', 'prune']);
   let entries: Dirent[];
@@ -934,16 +1013,35 @@ export async function pruneOrphans(
   } catch {
     return []; // no worktrees dir yet
   }
+  // Dot-prefixed entries are cezar's own, never a run id: a crashed `.cez-deps-*` clone stage goes
+  // quietly once its owner is gone, and nothing else there is ever reported as a removed task.
+  for (const entry of entries) if (entry.isDirectory() && isStaleDepsStage(entry.name)) removeStaleDepsStage(join(repoRoot, WORKTREES_DIR, entry.name));
+  const orphans = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !validIds.has(entry.name));
+  if (orphans.length === 0) return [];
+  // Lazy: config.ts reaches the agent runners, which must not load with this module.
+  const config = (opts.autoReclaim === undefined || opts.graceMs === undefined) ? await import('./config.ts') : undefined;
+  const autoReclaim = opts.autoReclaim ?? await config!.resolveWorktreeRetention(repoRoot).then((keep) => keep > 0, () => true);
+  const graceMs = opts.graceMs ?? await config!.resolveWorktreeRemoveGraceMs().catch(() => 24 * 3_600_000);
   const removed: string[] = [];
   const registered = await registeredWorktrees(repoRoot);
-  for (const entry of entries) {
-    if (!entry.isDirectory() || validIds.has(entry.name)) continue;
+  for (const entry of orphans) {
     if (canRemove && !await canRemove(entry.name).catch(() => false)) continue;
+    if (!autoReclaim) { opts.onKept?.(entry.name, 'never-reclaim'); continue; }
     const path = worktreePathFor(repoRoot, entry.name);
     // An orphan has no record, so its branch is whatever the worktree has checked out — a
     // named branch (spec 2026-10-11-branch-naming-instructions) is not derivable from the id.
     const checkedOut = registered.find((item) => canonicalPath(item.path) === canonicalPath(path))?.branch;
     const branch = checkedOut?.startsWith('refs/heads/') ? checkedOut.slice('refs/heads/'.length) : branchFor(entry.name);
+    const verdict = await worktreeRemovalVerdict(path, {
+      repoRoot,
+      ...(isSafeGitRef(branch) ? { branch } : {}),
+      remotes: true,
+      otherLocalBranches: true,
+      lastActivityMs: await orphanLastTouchMs(repoRoot, path, entry.name),
+      graceMs,
+      ...(opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
+    });
+    if (!verdict.remove) { opts.onKept?.(entry.name, verdict.reasons[0] ?? 'unreadable'); continue; }
     await removeWorktree(repoRoot, path, branch);
     if (!existsSync(path)) removed.push(entry.name); // a worktree in use stays (worktree-in-use.ts)
   }
