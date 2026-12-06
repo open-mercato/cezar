@@ -5732,6 +5732,8 @@ export function createAppParts(deps: ServerDeps) {
       let tags: RunTag[] = [];
       if (input.tags && input.tags.length > 0) {
         if (!store.getRun(parentId)) return c.json({ error: `no such run: ${parentId}` }, 409);
+        const refused = manager.dispatchAuthorizationRefusal(parentId);
+        if (refused) return c.json({ error: refused }, 409);
         try {
           tags = (await resolveTagRefs(input.tags, c.get('project').root, undefined, (resolved) => {
             const refusal = dispatchCredentialRefusal({ tags: resolved }, publication);
