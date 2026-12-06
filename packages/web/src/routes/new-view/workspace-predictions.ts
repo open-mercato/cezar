@@ -1,29 +1,41 @@
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+import { useMemo, useState } from 'react'
 
-/**
- * Workspace home V1 (spec 2026-11-26-manager-workspace/workspace-home, DECISIONS.md): the rows under
- * the input are predicted next actions, never waiting questions, decisions, merges or proposals —
- * those live in To-dos and the goal chats.
- */
-export type WorkspacePredictionIcon = 'merge' | 'fix' | 'continue' | 'review' | 'release' | 'open' | 'start'
+import { useGoals } from '@/api/goals'
+import { useManagerUserMessages } from '@/api/managers'
+import { useBriefRuns } from '@/api/new-view-runs'
 
-export type WorkspacePrediction = {
-  /** Stable across refetches, so a row never re-mounts while the user reads it. */
-  id: string
-  icon: WorkspacePredictionIcon
-  /** The bold lead word(s), e.g. "Fix", "Continue", "Open". */
-  label: string
-  /** The object of the action, e.g. "failing CI on PR 2616". */
-  title: string
-  /** What a click does, e.g. "Prefills the request; you press Send". */
-  detail: string
-  /** Prefill puts `text` in the home input (it then goes through the normal Say routing); open navigates. */
-  action: { kind: 'prefill'; text: string } | { kind: 'open'; to: string }
+import { useSeenAt } from './seen-at'
+import { predictWorkspaceActions, userRequests, type WorkspacePrediction } from './workspace-predictions-model'
+
+// The pure model lives beside it so its tests load no API client.
+export { MAX_PREDICTIONS, predictWorkspaceActions } from './workspace-predictions-model'
+export type { WorkspacePrediction, WorkspacePredictionIcon } from './workspace-predictions-model'
+
+function localMidnight(date: Date): string {
+  const midnight = new Date(date)
+  midnight.setHours(0, 0, 0, 0)
+  return midnight.toISOString()
 }
 
-/** At most this many rows: the home stays one calm place to look. */
-export const MAX_PREDICTIONS = 3
-
-export function useWorkspacePredictions(_workspace: ManagerSummary): { predictions: WorkspacePrediction[]; loading: boolean } {
-  return { predictions: [], loading: false }
+export function useWorkspacePredictions(workspace: ManagerSummary): { predictions: WorkspacePrediction[]; loading: boolean } {
+  const goals = useGoals(workspace.id)
+  const userMessages = useManagerUserMessages(workspace.id, true)
+  // The same query key as the home's activity line, so both read one cached brief.
+  const [selection] = useSeenAt(workspace.id)
+  const [today] = useState(() => localMidnight(new Date()))
+  const since = selection?.since ?? today
+  const brief = useBriefRuns(workspace.id, since, selection && {
+    since,
+    tasksSeenThrough: selection.tasksSeenThrough,
+    seenFacts: selection.seenFacts.map(({ id }) => id),
+  })
+  const predictions = useMemo(() => predictWorkspaceActions({
+    workspaceId: workspace.id,
+    goals: goals.data?.goals ?? [],
+    tasks: goals.data?.checklistTasks ?? {},
+    changes: brief.data?.changes ?? [],
+    userMessages: userRequests(userMessages.data),
+  }, Date.now()), [workspace.id, goals.data, brief.data, userMessages.data])
+  return { predictions, loading: goals.isPending }
 }
