@@ -34,5 +34,12 @@ export type DeferredCreationRecord = z.infer<typeof deferredCreationRecordSchema
 export const queueWaitReasonSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('usage-reset'), until: z.string().datetime(), timeZone: z.string().optional() }),
   z.object({ kind: z.literal('account-resume') }),
+  /** Every account a manager may route this task to already runs as many tasks as it allows. */
+  z.object({ kind: z.literal('account-busy') }),
+  /** Machine-wide live-worktree cap is full (spec 2026-12-04-machine-resource-caps). */
+  z.object({ kind: z.literal('worktree-slot'), limit: z.number() }),
+  /** A running check step waits for one of the machine's heavy-run slots. */
+  z.object({ kind: z.literal('heavy-slot'), limit: z.number() }),
+  z.object({ kind: z.literal('api-key-hold'), reason: z.enum(['no-credit', 'key-rejected', 'signed-out']) }),
 ]);
 export type QueueWaitReason = z.infer<typeof queueWaitReasonSchema>;

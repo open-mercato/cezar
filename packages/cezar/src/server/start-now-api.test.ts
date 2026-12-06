@@ -58,11 +58,11 @@ describe('POST /runs/:id/start-now', () => {
     expect(await res.json()).toEqual({ error: 'run is not queued' });
   });
 
-  it('409s a run whose account is held by a usage limit', async () => {
+  it('409s a run whose account is on hold', async () => {
     outcome = 'held';
     const res = await post(queued());
     expect(res.status).toBe(409);
-    expect(((await res.json()) as { error: string }).error).toContain('usage limit');
+    expect(await res.json()).toEqual({ error: 'the agent account is on hold' });
   });
 
   it('404s an unknown id without asking the manager', async () => {

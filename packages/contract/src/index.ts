@@ -7,6 +7,7 @@ export * from './health.ts';
 export * from './runners.ts';
 export * from './agent.ts';
 export * from './runs.ts';
+export * from './task-tags.ts';
 export * from './drafts.ts';
 export * from './repo.ts';
 export * from './github.ts';
@@ -46,7 +47,9 @@ export * from './assets.ts';
 export * from './deferred-start-state.ts';
 export * from './deferred-start.ts';
 export * from './questions.ts';
+export * from './attention.ts';
 export * from './usage-windows.ts';
+export * from './plan-usage.ts';
 
 export * from './tracker-operations.ts';
 export * from './transfer.ts';

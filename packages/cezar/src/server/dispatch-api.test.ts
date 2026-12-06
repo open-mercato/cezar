@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RunStore } from '../runs/store.ts';
+import { loadTaskTags, resolveTagRefs } from '../workspace/task-tags.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { createApp } from './server.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
@@ -70,6 +71,69 @@ describe('the dispatch routes', () => {
     const res = await apiRequest(app, '/api/v1/runs/parent-1/dispatch', json({ objective: 'x', account: 'ghost', runner: 'codex' }));
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: string }).error).toContain('unknown codex account: ghost');
+    expect(calls).toEqual([]);
+  });
+
+  it.each(['--tag', '--model', '--account'] as const)('refuses a credential in %s before writing the tag registry', async (flag) => {
+    const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
+    const key = 'synthetic-parent-tag-key';
+    store.registerManagedRunSecret(parent.id, key);
+    const before = await loadTaskTags();
+    const res = await apiRequest(app, `/api/v1/runs/${parent.id}/dispatch`, json({
+      objective: 'continue the work',
+      tags: [{ name: 'otherwise valid' }, ...(flag === '--tag' ? [{ name: key }] : [])],
+      ...(flag === '--model' ? { model: key } : {}),
+      ...(flag === '--account' ? { account: key } : {}),
+    }));
+    expect(res.status).toBe(409);
+    const error = await res.text();
+    expect(error).toContain(flag);
+    expect(error).not.toContain(key);
+    expect(await loadTaskTags()).toEqual(before);
+    expect(calls).toEqual([]);
+  });
+
+  it.each(['literal', 'escaped'] as const)('refuses a %s credential spanning JSON tokens in a control string', async (encoding) => {
+    const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
+    const key = 'fixture":"synthetic-value';
+    store.registerManagedRunSecret(parent.id, key);
+    const control = JSON.stringify({ fixture: 'synthetic-value' });
+    const res = await apiRequest(app, `/api/v1/runs/${parent.id}/dispatch`, json({
+      objective: 'continue the work',
+      allowed_tools: [encoding === 'literal' ? control : JSON.stringify(control)],
+    }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'dispatch received a credential in --tools' });
+    expect(calls).toEqual([]);
+  });
+
+  it('checks a tag resolved by ID before adding it to a child', async () => {
+    const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
+    const key = 'synthetic-resolved-tag-key';
+    const { tags: [existing] } = await resolveTagRefs([{ name: key }], repoRoot);
+    if (!existing) throw new Error('test tag was not created');
+    store.registerManagedRunSecret(parent.id, key);
+    const before = await loadTaskTags();
+    const res = await apiRequest(app, `/api/v1/runs/${parent.id}/dispatch`, json({
+      objective: 'continue the work', tags: [{ id: existing.id }],
+    }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'dispatch received a credential in --tag' });
+    expect(await loadTaskTags()).toEqual(before);
+    expect(calls).toEqual([]);
+  });
+
+  it('redacts a tag name in a registry refusal', async () => {
+    const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
+    const key = 'synthetic-foreign-tag-key';
+    const { tags: [existing] } = await resolveTagRefs([{ name: key }], join(repoRoot, 'another-project'));
+    if (!existing) throw new Error('test tag was not created');
+    store.registerManagedRunSecret(parent.id, key);
+    const res = await apiRequest(app, `/api/v1/runs/${parent.id}/dispatch`, json({
+      objective: 'continue the work', tags: [{ id: existing.id }],
+    }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'task tag "[REDACTED]" belongs to another project' });
     expect(calls).toEqual([]);
   });
 

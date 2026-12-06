@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -236,11 +236,26 @@ describe('pruneOrphans (spec 2026-10-11-branch-naming-instructions, real git)', 
     const repo = await fixtureRepo('cez-prune-named-');
     const runId = '88888888-8888-4888-8888-888888888888';
     await createWorktree(repo, runId, 'main', { branch: 'feature/orphaned' });
-    const removed = await pruneOrphans(repo, new Set());
+    const removed = await pruneOrphans(repo, new Set(), undefined, { graceMs: 0 });
     expect(removed).toEqual([runId]);
     await expect(run('git', ['show-ref', '--verify', '--quiet', 'refs/heads/feature/orphaned'], { cwd: repo })).rejects.toMatchObject({
       code: 1,
     });
+  });
+
+  it('never reports a dot-prefixed entry as a removed task, and quietly drops a crashed deps stage', async () => {
+    const repo = await fixtureRepo('cez-prune-dot-');
+    const dir = join(repo, '.ai/cezar/worktrees');
+    // A dead owner (pid 2^22 + 1 is above every default pid_max) and a live one (this process).
+    const stale = join(dir, `.cez-deps-${'9'.repeat(8)}-4194305-0badc0de`);
+    const live = join(dir, `.cez-deps-${'9'.repeat(8)}-${process.pid}-0badc0de`);
+    mkdirSync(join(stale, 'pkg'), { recursive: true });
+    mkdirSync(join(live, 'pkg'), { recursive: true });
+    mkdirSync(join(dir, '.other'), { recursive: true });
+    expect(await pruneOrphans(repo, new Set())).toEqual([]);
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(live)).toBe(true);
+    expect(existsSync(join(dir, '.other'))).toBe(true);
   });
 });
 
