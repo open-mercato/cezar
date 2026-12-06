@@ -3,9 +3,14 @@ import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const state = vi.hoisted(() => ({ phonePairing: true as boolean | undefined, managers: true, paired: true }))
+const state = vi.hoisted(() => ({ phonePairing: true as boolean | undefined, managers: true, paired: true, shell: false, opened: [] as string[] }))
 
+vi.mock('@/lib/phone-app', () => ({
+  isCezarShell: () => state.shell,
+  shellRequest: { open: (url: string) => { state.opened.push(url) } },
+}))
 vi.mock('@/api/queries', () => ({
+  useWorkspaceConfig: () => ({ data: { computerName: 'Studio Mac' } }),
   useHealth: () => ({ data: state.phonePairing === undefined ? undefined : { capabilities: { phonePairing: state.phonePairing, managers: state.managers } } }),
 }))
 vi.mock('@/api/phones', () => ({
@@ -33,6 +38,8 @@ afterEach(() => {
   state.phonePairing = true
   state.managers = true
   state.paired = true
+  state.shell = false
+  state.opened = []
 })
 
 describe('PhoneMore', () => {
@@ -89,5 +96,20 @@ describe('PhoneMore', () => {
       expect(link('First-visit setup')).toBeNull()
       cleanup()
     }
+  })
+
+  it('offers Servers right after the Classic switch in CezarBot, opening the native list that switches and pairs (item-dfdb84)', () => {
+    state.shell = true
+    render(<PhoneMore />, { wrapper: MemoryRouter })
+    const row = document.querySelector<HTMLButtonElement>('[data-slot="more-servers"]')!
+    expect(row.textContent).toBe('ServersOn Studio Mac · switch or connect a new one')
+    expect(document.querySelector('[data-slot="more-switch-classic"]')!.nextElementSibling).toBe(row)
+    row.click()
+    expect(state.opened).toEqual(['cezar://servers'])
+  })
+
+  it('shows no Servers row outside the CezarBot shell, where there is one server', () => {
+    render(<PhoneMore />, { wrapper: MemoryRouter })
+    expect(document.querySelector('[data-slot="more-servers"]')).toBeNull()
   })
 })

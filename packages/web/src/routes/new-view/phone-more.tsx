@@ -1,4 +1,4 @@
-import { BotIcon, ChevronRightIcon, CircleCheckIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersHorizontalIcon, SmartphoneIcon } from 'lucide-react'
+import { BotIcon, ChevronRightIcon, CircleCheckIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SearchIcon, ServerIcon, SettingsIcon, SlidersHorizontalIcon, SmartphoneIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 
@@ -16,6 +16,7 @@ import { NewViewPage } from './new-view-shell'
 import { useWorkspaces } from './new-view-sidebar'
 import { doneGoalsPath, NEW_VIEW_SETUP, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, routinesPath, workspaceChatPath, workspaceIdOf, workspaceSettingsPath } from './paths'
 import { activePhoneWorkspace, phoneMoreOrigin } from './phone-navigation'
+import { openServers, useServerSwitching } from './phone-servers'
 import { useSwitchView } from './view-preference'
 
 // Prototype `.pmore`: one row per destination, a hairline under each, a chevron on the right
@@ -44,6 +45,7 @@ function Row({ icon, children, to, onClick, slot, chevron = true }: { icon: Reac
  */
 export function PhoneMore() {
   const switchView = useSwitchView()
+  const servers = useServerSwitching()
   // F7's review: offer the setup only while it can run.
   const setupOn = useSetupAvailability() === 'on'
   // The meters sample this computer; a hosted cockpit reads them from Settings instead.
@@ -72,6 +74,13 @@ export function PhoneMore() {
         <span className="block font-semibold">Switch to Classic view</span>
         <span className="block text-label text-muted-foreground">You can come back any time</span>
       </Row>
+      {servers.available ? (
+        // item-dfdb84: the native list switches servers and connects a new one (existing pairing).
+        <Row icon={<ServerIcon aria-hidden="true" />} onClick={openServers} slot="more-servers">
+          <span className="block">Servers</span>
+          <span className="block truncate text-label text-muted-foreground">{servers.name ? `On ${servers.name} · switch or connect a new one` : 'Switch or connect a new one'}</span>
+        </Row>
+      ) : null}
       {local ? (
         <div className="border-b border-border px-1 py-3" data-slot="more-host">
           <p className="mb-1.5 text-label text-soft-foreground">This machine</p>

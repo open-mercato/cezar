@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 
 import { NewViewPage } from './new-view-shell'
 import { NEW_VIEW_WELCOME, workspacePath } from './paths'
+import { PhoneServerSwitcher } from './phone-servers'
 import { openTodoGroups } from './todos-model'
 import { useWorkspaceIndex } from './workspace-index'
 
@@ -21,6 +22,7 @@ export function PhoneWorkspaces() {
   if (index.loading) return <ScreenLoading label="Loading workspaces…" />
   return (
     <NewViewPage title="Workspaces" slot="new-view-phone-workspaces">
+      <PhoneServerSwitcher />
       <ul>
         {index.workspaces.map((workspace) => {
           const goals = (index.goals.get(workspace.id) ?? []).filter((goal) => goal.status !== 'done')
