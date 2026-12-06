@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, promises as fsp, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fsyncSync, mkdirSync, promises as fsp, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { z } from 'zod';
-import { readFileWithRetry, renameSyncWithRetry, renameWithRetry } from '../fs-rename.ts';
+import { openSyncWithRetry, openWithRetry, readFileWithRetry, renameSyncWithRetry, renameWithRetry } from '../fs-rename.ts';
 // Contract VALUES, like `workspaceUiStateSchema` in workspace/migrations.ts: the tag bounds this
 // file must not `.catch` away are the same constants the PATCH route validates against, so they
 // are imported rather than repeated.
@@ -83,12 +83,22 @@ export const DEFAULT_MONITORING_WAKE_MINUTES = 5;
 
 /** Plain user-wait sessions retain a bounded liveness safeguard by default (#992). */
 export const DEFAULT_IDLE_TIMEOUT_MINUTES = 15;
+export const DEFAULT_STALL_TIMEOUT_MINUTES = 10;
 
 /** Days without activity before a non-active task's worktree is reclaimed (age retention). */
 export const DEFAULT_WORKTREE_IDLE_DAYS = 7;
 
+/** Hours a task's worktree waits after the task ends before automatic removal (0 = immediate). */
+export const DEFAULT_WORKTREE_REMOVE_GRACE_HOURS = 24;
+
 /** Days an archived task is kept before it is deleted. */
 export const DEFAULT_ARCHIVED_TASK_DELETE_DAYS = 90;
+
+/** Machine-wide cap on task worktrees with a live agent session (spec 2026-12-04-machine-resource-caps). */
+export const DEFAULT_MAX_ACTIVE_WORKTREES = 6;
+
+/** Machine-wide cap on concurrent heavy runs — workflow check steps (spec 2026-12-04-machine-resource-caps). */
+export const DEFAULT_MAX_HEAVY_RUNS = 2;
 
 /** The disk guard's shipped thresholds: act when free space drops below the SMALLER of
  *  `minFreePercent` of the volume and `minFreeGb`, or when task worktrees exceed `maxWorktreesGb`. */
@@ -108,8 +118,15 @@ const resourcesSchema = z
     maxParallel: z.number().int().min(1).max(16).default(2).catch(2),
     /** Extra durable `CEZ:MONITORING` sessions exempt from the active-task cap. */
     maxMonitoringSessions: z.number().int().min(0).max(16).default(2).catch(2),
+    /** Task worktrees with a live session, across every project; a fresh start beyond it queues. */
+    maxActiveWorktrees: z.number().int().min(1).max(64).default(DEFAULT_MAX_ACTIVE_WORKTREES).catch(DEFAULT_MAX_ACTIVE_WORKTREES),
+    /** Check steps running at once on this machine (every cezar process sharing `~/.cezar`). */
+    maxHeavyRuns: z.number().int().min(1).max(16).default(DEFAULT_MAX_HEAVY_RUNS).catch(DEFAULT_MAX_HEAVY_RUNS),
     /** Plain `waiting`/`CEZ:ASK` session idle timeout; null or 0 disables this safeguard. */
     idleTimeoutMinutes: z.number().int().min(0).max(1440).nullable().default(DEFAULT_IDLE_TIMEOUT_MINUTES).catch(DEFAULT_IDLE_TIMEOUT_MINUTES),
+    /** Silence after which a `running` turn with no children is stalled and restarted once (the stall
+     *  watchdog, `workflows/stall-watchdog.ts`); null or 0 disables it. */
+    stallTimeoutMinutes: z.number().int().min(0).max(1440).nullable().default(DEFAULT_STALL_TIMEOUT_MINUTES).catch(DEFAULT_STALL_TIMEOUT_MINUTES),
     /**
      * Cadence for re-checking monitored work; `null` parks at zero model cost until a
      * user (or an external integration) resumes the session.
@@ -148,6 +165,9 @@ const resourcesSchema = z
     /** Reclaim a non-active task's worktree after this many days without activity (branch kept,
      *  Continue restores it); 0 = off. Seeds projects that set no `worktreeIdleDays`. */
     worktreeIdleDaysDefault: z.number().int().min(0).max(365).default(DEFAULT_WORKTREE_IDLE_DAYS).catch(DEFAULT_WORKTREE_IDLE_DAYS),
+    /** Hours after a task ends before any automatic pass may remove its worktree; 0 = immediate.
+     *  Slimming regenerable output keeps its own shorter delay. */
+    worktreeRemoveGraceHours: z.number().int().min(0).max(720).default(DEFAULT_WORKTREE_REMOVE_GRACE_HOURS).catch(DEFAULT_WORKTREE_REMOVE_GRACE_HOURS),
     /** Delete archived tasks after this many days (record, files, worktree and a branch holding
      *  nothing unique); 0 = never. Seeds projects that set no `archivedTaskDeleteDays`. */
     archivedTaskDeleteDaysDefault: z.number().int().min(0).max(3650).default(DEFAULT_ARCHIVED_TASK_DELETE_DAYS).catch(DEFAULT_ARCHIVED_TASK_DELETE_DAYS),
@@ -482,7 +502,7 @@ export function atomicWriteJsonSync(path: string, value: unknown): void {
   const tmp = atomicTmpPath(path);
   let fd = -1;
   try {
-    fd = openSync(tmp, 'w', 0o600);
+    fd = openSyncWithRetry(tmp, 'w', 0o600);
     writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8' });
     fsyncSync(fd);
     closeSync(fd);
@@ -518,7 +538,7 @@ export async function atomicWriteJson(path: string, value: unknown): Promise<voi
   await fsp.mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = atomicTmpPath(path);
   try {
-    const handle = await fsp.open(tmp, 'w', 0o600);
+    const handle = await openWithRetry(tmp, 'w', 0o600);
     try {
       await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8' });
       await handle.sync();

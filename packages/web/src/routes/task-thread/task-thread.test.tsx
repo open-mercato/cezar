@@ -1715,6 +1715,14 @@ describe('ThreadView', () => {
     expect(document.querySelector('[data-slot="thread-empty"]')).toBeNull()
   })
 
+  it('a queued run waiting for a worktree slot says so and keeps Start now (spec 2026-12-04-machine-resource-caps)', () => {
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'worktree-slot', limit: 6 } })} thread={reduceThread([])} />)
+    const placeholder = document.querySelector('[data-slot="queued-state"]')
+    expect(placeholder?.textContent).toContain('Waiting for a worktree slot: 6 active on this computer')
+    expect(placeholder?.textContent).toContain('starts automatically when a task session ends or idles out')
+    expect(document.querySelector('[data-slot="start-now"]')).not.toBeNull()
+  })
+
   it('the queued placeholder\'s Start now posts start-now; a usage-limit hold hides it', async () => {
     const urlOf = (input: RequestInfo | URL) => (input instanceof Request ? input.url : String(input))
     const fetchMock = vi.fn((input: RequestInfo | URL) =>

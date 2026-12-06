@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildChildEnv } from '../core/agent-env.ts';
+import { taskIdFromEnviron } from '../core/task-processes.ts';
 import { RunStore } from '../runs/store.ts';
 import { SecretStore } from '../workspace/secrets.ts';
 import { CHECK_CONTEXT_VARS, RunManager } from './run.ts';
@@ -306,6 +307,43 @@ describe('run context for check steps', () => {
     (manager as unknown as {
       checkStepEnv(runId: string, state: { cwd: string }, step: { id: string }, emit: () => void): Promise<NodeJS.ProcessEnv>;
     }).checkStepEnv(runId, { cwd }, { id: stepId }, () => undefined);
+
+  it.each([false, true])('strips inherited API account credentials from checks (untrustedHead=%s)', async untrustedHead => {
+    const inherited = {
+      cezAr_endpoint_api_key: 'synthetic-parent-codex-key',
+      CEZAR_ENDPOINT_ACCOUNT: 'parent-codex',
+      cezar_managed_anthropic_key: '1',
+      ANTHROPIC_API_KEY: 'synthetic-parent-claude-key',
+      ANTHROPIC_AUTH_TOKEN: 'synthetic-parent-claude-token',
+      ANTHROPIC_BASE_URL: 'https://parent.example.test',
+    };
+    for (const [name, value] of Object.entries(inherited)) vi.stubEnv(name, value);
+    vi.stubEnv('OPENAI_API_KEY', 'synthetic-host-key');
+    try {
+      const record = store.createRun({ title: 't', workflow: 'w', task: 'x', steps: [{ id: 'verify', name: 'Verify', kind: 'check' }] });
+      store.updateRun(record.id, { untrustedHead });
+      const env = await contextOf(record.id, 'verify', repoRoot);
+      for (const name of Object.keys(inherited)) expect(env).not.toHaveProperty(name);
+      // A fork head's check gets essential variables only (GHSA-rwmp-5wfq-rhxw).
+      expect(env.OPENAI_API_KEY).toBe(untrustedHead ? undefined : 'synthetic-host-key');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('tags a check for the leftover-process reaper without handing it CEZ_TASK_ID (#2467)', async () => {
+    vi.stubEnv('CEZ_TASK_ID', 'parent-task');
+    vi.stubEnv('CEZAR_TASK_TAG', 'parent-task,h,1,s');
+    try {
+      const record = store.createRun({ title: 't', workflow: 'w', task: 'x', steps: [{ id: 'verify', name: 'Verify', kind: 'check' }] });
+      const env = await contextOf(record.id, 'verify', repoRoot);
+      expect(env).not.toHaveProperty('CEZ_TASK_ID');
+      const blob = Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\0');
+      expect(taskIdFromEnviron(blob)).toBe(record.id);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it.each([false, true])('strips inherited tracker capability from checks (untrustedHead=%s)', async untrustedHead => {
     const names = ['CEZ_TRACKER_CAPABILITY', 'cez_tracker_capability', 'NORMAL_HOST_SETTING'];

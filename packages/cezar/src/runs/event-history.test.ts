@@ -1,7 +1,22 @@
-import { appendFileSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// A hook that runs right after a path stat, to swap the file in the old stat-then-open window (#2005).
+const afterPathStat = vi.hoisted(() => ({ run: undefined as undefined | (() => void), calls: 0 }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    stat: (async (...args: Parameters<typeof actual.stat>) => {
+      const result = await actual.stat(...args);
+      afterPathStat.calls += 1;
+      if (afterPathStat.calls === 2) afterPathStat.run?.();
+      return result;
+    }) as typeof actual.stat,
+  };
+});
 
 import type { RunEvent } from '@open-mercato/cezar-contract';
 import {
@@ -614,5 +629,26 @@ describe('readEventsTail', () => {
 
   it('is empty and complete for a missing transcript', async () => {
     expect(await readEventsTail(join(tmpdir(), 'cez-missing-tail.ndjson'), { afterSeq: 0, maxBytes: 10 })).toEqual({ events: [], truncated: false });
+  });
+});
+
+describe('history reads size the opened file (#2005)', () => {
+  it('keeps size and content on one file when the path is replaced mid-read', async () => {
+    const events = Array.from({ length: 20 }, (_, i) => ({ seq: i + 1, type: 'text' as const, text: `line ${i + 1}` }));
+    const file = fixture(events);
+    const replacement = fixture([{ seq: 1, type: 'text', text: 'other' }]);
+    afterPathStat.calls = 0;
+    afterPathStat.run = () => renameSync(replacement, file);
+    try {
+      const page = await readRunHistoryPage(file);
+      expect(page.events.map((event) => event.seq)).toEqual(events.map((event) => event.seq));
+    } finally {
+      afterPathStat.run = undefined;
+    }
+  });
+
+  it('returns an empty page for a missing file', async () => {
+    const page = await readRunHistoryPage(join(tmpdir(), 'cez-history-missing', 'run.ndjson'));
+    expect(page.events).toEqual([]);
   });
 });

@@ -648,6 +648,9 @@ describe('ClaudeCliRunner connectors (spec 2026-11-12-manager-connectors)', () =
     expect(args.slice(args.indexOf('--settings'), args.indexOf('--settings') + 2)).toEqual(['--settings', '/tmp/s.json']);
     expect(args.join(' ')).not.toContain('PreToolUse');
     expect(buildClaudeArgs({ userPrompt: 'x', cwd: '/' }, {}, undefined, undefined, '/tmp/s.json')).not.toContain('--settings');
+    // An API-key endpoint account carries its base URL through the settings file alone.
+    const endpoint = buildClaudeArgs({ userPrompt: 'x', cwd: '/', env: { CEZAR_ENDPOINT_URL: 'https://gateway.example.test' } }, {}, undefined, undefined, '/tmp/s.json');
+    expect(endpoint.slice(endpoint.indexOf('--settings'), endpoint.indexOf('--settings') + 2)).toEqual(['--settings', '/tmp/s.json']);
   });
 
   it('writes the settings to a 0600 file its cleanup removes', () => {

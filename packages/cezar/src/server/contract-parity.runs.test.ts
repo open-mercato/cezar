@@ -5,6 +5,7 @@ import type { z } from 'zod';
 import type {
   apiRunSchema,
   archiveFinishedResponseSchema,
+  bulkRunsResponseSchema,
   cancelResponseSchema,
   continueResponseSchema,
   createPrResponseSchema,
@@ -68,6 +69,9 @@ describe('src/contract/runs.ts matches the runs routes exactly', () => {
   type RunUnread200 = InferResponseType<Run['unread']['$post'], 200>;
   type RunPatch200 = InferResponseType<Run['$patch'], 200>;
   type ArchiveFinished200 = InferResponseType<Runs['archive-finished']['$post'], 200>;
+  type BulkCancel200 = InferResponseType<Runs['bulk-cancel']['$post'], 200>;
+  type BulkArchive200 = InferResponseType<Runs['bulk-archive']['$post'], 200>;
+  type BulkDelete200 = InferResponseType<Runs['bulk-delete']['$post'], 200>;
   type Cancel200 = InferResponseType<Run['cancel']['$post'], 200>;
   type Message200 = InferResponseType<Run['messages']['$post'], 200>;
   type QueuedPatch200 = InferResponseType<Run['queued-messages'][':msgId']['$patch'], 200>;
@@ -115,6 +119,9 @@ describe('src/contract/runs.ts matches the runs routes exactly', () => {
     >,
     // lifecycle
     Assert<Exact<z.infer<typeof archiveFinishedResponseSchema>, ArchiveFinished200>>,
+    Assert<Exact<z.infer<typeof bulkRunsResponseSchema>, BulkCancel200>>,
+    Assert<Exact<z.infer<typeof bulkRunsResponseSchema>, BulkArchive200>>,
+    Assert<Exact<z.infer<typeof bulkRunsResponseSchema>, BulkDelete200>>,
     Assert<Exact<z.infer<typeof cancelResponseSchema>, Cancel200>>,
     Assert<Exact<z.infer<typeof finishResponseSchema>, Finish200>>,
     Assert<Exact<z.infer<typeof startNowResponseSchema>, StartNow200>>,

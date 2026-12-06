@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './core/process-launch.ts';
 import { ghEnv } from './core/gh-env.ts';
 import { isSafeGitRef } from './git-refs.ts';
 import { isGithubHost } from './github-hosts.ts';

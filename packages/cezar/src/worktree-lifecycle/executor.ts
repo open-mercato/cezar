@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawnScript } from '../core/process-launch.ts';
 import type { LifecycleOutputFrame, LifecycleProcessIdentity } from '@open-mercato/cezar-contract';
 export type { LifecycleProcessIdentity } from '@open-mercato/cezar-contract';
 import { hostname } from 'node:os';
 import { promisify } from 'node:util';
+import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
 import { StreamRedaction } from '../runs/stream-redaction.ts';
 
@@ -140,8 +141,13 @@ export async function executeLifecycleCommand(options: LifecycleExecutorOptions)
   const wrapper = windows
     ? `IFS= read -r _cezar_launch || exit 125; "$0" -c "$1" </dev/null; _cezar_status=$?; printf '\\n%s:%s\\n' "$2" "$_cezar_status" >&2; IFS= read -r _cezar_shutdown`
     : 'IFS= read -r _cezar_launch || exit 125; exec "$0" -c "$1"';
-  const child = spawn(bash, ['-c', wrapper, bash, options.command, completionMarker], {
-    cwd: options.cwd, env: process.env, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+  // Setup and teardown have no account or tracker grant of their own.
+  const accountOnly = inheritedEndpointEnvFilter(process.env);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    !accountOnly(name) && name.toUpperCase() !== 'CEZ_TRACKER_CAPABILITY',
+  ));
+  const child = spawnScript(bash, ['-c', wrapper, bash, options.command, completionMarker], {
+    cwd: options.cwd, env, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
   });
   const closed = new Promise<void>(resolve => child.once('close', () => { childClosed = true; resolve(); }));
   child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');

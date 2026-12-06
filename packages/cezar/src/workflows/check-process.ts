@@ -9,7 +9,8 @@
  * Windows has no process group; `detached` there would open a console window instead.
  */
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawnScript } from '../core/process-launch.ts';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { hasSignallablePid } from '../core/child-kill-guard.ts';
 
 const CHECK_GROUPS = process.platform !== 'win32';
@@ -19,7 +20,7 @@ let exitHookInstalled = false;
 export function spawnCheck(command: string, cwd: string, env: NodeJS.ProcessEnv, loginShell = true): ChildProcessWithoutNullStreams {
   // Untrusted forks skip host profiles (GHSA-rwmp-5wfq-rhxw); lifecycle handling stays shared.
   const args = loginShell ? ['-lc', command] : ['--noprofile', '--norc', '-c', command];
-  const child = spawn('bash', args, { cwd, env, detached: CHECK_GROUPS });
+  const child = spawnScript('bash', args, { cwd, env, detached: CHECK_GROUPS });
   liveChecks.add(child);
   const forget = () => liveChecks.delete(child);
   child.once('close', forget);
