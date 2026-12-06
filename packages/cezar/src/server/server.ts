@@ -1894,9 +1894,10 @@ export function createApp(deps: ServerDeps) {
       c.set('project', await contexts.context(raw));
     } catch (err) {
       if (err instanceof ProjectContextError) {
-        return err.reason === 'missing-root'
-          ? c.json({ error: `project folder not found: ${err.projectId}` }, 409)
-          : c.json({ error: err.message }, 404);
+        if (err.reason === 'missing-root') return c.json({ error: `project folder not found: ${err.projectId}` }, 409);
+        // Another live server owns this project's tasks (PR #2430).
+        if (err.reason === 'in-use') return c.json({ error: err.message }, 409);
+        return c.json({ error: err.message }, 404);
       }
       throw err;
     }
@@ -8806,6 +8807,190 @@ export function createApp(deps: ServerDeps) {
     ...(deps.managerRunnerFor ? { runnerFor: deps.managerRunnerFor } : {}),
   });
   deps.onManagerEngine?.(managerEngine);
+<<<<<<< HEAD
+=======
+  // A manager's agent chain shares the usage limits it hits with the task queues (spec 2026-11-25-manager-agent-chain).
+  const unregisterManagerHolds = deps.semaphore?.register({
+    busySlots: () => 0,
+    pump: () => undefined,
+    oldestQueuedAt: () => null,
+    accountHolds: () => managerEngine.accountHolds(),
+  });
+  if (unregisterManagerHolds) deps.onDispose?.(unregisterManagerHolds);
+  // A signed-in-again account resumes what was blocked on it (spec 2026-11-18-inline-account-reconnect).
+  deps.onDispose?.(registerAuthResume({
+    contexts,
+    boot: { context: bootContext, projectId: () => resolveBootProject() },
+    managers: { resumeAuthFailed: (provider, profileId) => (capabilities().managers !== false ? managerEngine.resumeAuthFailed(provider, profileId) : []) },
+  }));
+  // The Questions inbox (spec 2026-11-17-questions-inbox): every open manager and task question. With
+  // managers off the manager provider is gated out and the inbox serves task questions only.
+  const taskQuestions = createTaskQuestionProvider({
+    contexts,
+    // Same mapping as `resolveProjectScope`: the boot project is never built a second time (and the
+    // lazy map refuses it, since this process holds its data-dir lock, PR #2430). Under its registry id.
+    context: async (projectId) => {
+      if (projectId === 'default') return bootContext;
+      const bootId = await resolveBootProject();
+      if (projectId !== bootId) return contexts.context(projectId);
+      return bootId === bootContext.id ? bootContext : { ...bootContext, id: bootId };
+    },
+    // The gate the messages and Continue routes meet before an answer reaches the agent.
+    providerBlocked: (ctx, run) => {
+      const live = ['running', 'waiting'].includes(run.status) && run.idleClosedAt === undefined && run.awaitingAnswerSince === undefined;
+      return providerActionError([live ? providerForActiveRun(run) : providerForExistingRun(run)], {
+        repoRoot: ctx.root,
+        profileFor: (provider) => recordedProfileFor(run, provider),
+      });
+    },
+  });
+  deps.onDispose?.(() => taskQuestions.dispose());
+  const questionInbox = createQuestionInbox({
+    task: deps.questionProviders?.task ?? taskQuestions,
+    manager: deps.questionProviders?.manager ?? createManagerQuestionProvider(managerEngine),
+    managersEnabled: () => capabilities().managers !== false,
+    managerInactive: (managerId) => managerStore.get(managerId)?.inactive !== undefined,
+    olderAfterDays: async () => (await readWorkspaceUiState()).questions?.olderAfterDays,
+  });
+  refreshQuestions = () => questionInbox.refresh();
+  deps.onDispose?.(() => questionInbox.dispose());
+  // Trusted-only like `host`: attention counts are never readable by a foreign local page (BACKWARD_COMPATIBILITY.md).
+  deps.socketHub?.registerTopic('questions', questionsTopic(questionInbox));
+  // The attention list (spec 2026-11-20-phone-notifications-inbox, variant D): Now's Needs you, the Now
+  // badge and every phone's icon are filters of it.
+  const readAttention = async (): Promise<AttentionResponse> => {
+    const managersOn = capabilities().managers !== false;
+    const managers = managersOn ? await managerEngine.list() : [];
+    const approvals = managers.flatMap((manager) => manager.pendingActions > 0
+      ? managerEngine.messages(manager.id, { pending: '1' }).messages.flatMap((message) =>
+        message.kind === 'action' ? [{ managerId: manager.id, message, title: describeAction(message.action) }] : [])
+      : []);
+    const inbox = await questionInbox.list().catch(() => undefined);
+    const sources = await workspaceProjectSources();
+    const available = sources.filter((source) => source.available);
+    const projects = available.map((source) => ({ id: source.id, runs: source.runs() }));
+    const roots = new Map(available.map((source) => [source.id, source.root]));
+    const overrides = await attentionOverrides.list().catch(() => []);
+    armSnoozeWake(overrides);
+    // Fresh forge answers first; what the cache has forgotten, from what cezar saw end (review 2, finding 1).
+    const ends = prEndLookup(await prEnds.load().catch(() => new Map()), {
+      end: (root, number) => readCachedPrEnds(root, [number])[number],
+      isOpen: (root, number) => {
+        const status = readCachedRefStatuses(root, [number]).prs[number];
+        return status !== undefined && status !== 'merged' && status !== 'closed';
+      },
+    });
+    const list = buildAttentionList({
+      questions: inbox?.open ?? [],
+      managers,
+      approvals,
+      projects,
+      now: Date.now(),
+      olderAfterDays: inbox?.olderAfterDays ?? 0,
+      overrides,
+      prState: (projectId, number) => {
+        const root = roots.get(projectId);
+        return root ? ends.lookup(root, number) : undefined;
+      },
+      // The task's CURRENT PR, as cezar already knows it: never a `gh` call. A superseded, closed PR
+      // says nothing about the one the task opened after it.
+      prEnded: (projectId, run) => {
+        const root = roots.get(projectId);
+        const number = root ? currentTaskPr(run) : undefined;
+        const ended = root && number !== undefined ? ends.lookup(root, number) : undefined;
+        return ended && number !== undefined ? { number, ...ended } : undefined;
+      },
+    });
+    await prEnds.note(ends.seen, ends.dropped).catch(() => {});
+    return list;
+  };
+  // The list may have changed where no run, manager or question frame says so (a snooze ending, a
+  // dismissal from a phone, a PR closing): the cockpit re-reads on this, phones on the recount.
+  const announcer = createAttentionAnnouncer({
+    poke: () => attention.poke(),
+    announce: () => workspaceEvents.emit('attention-change', {}),
+  });
+  const attentionChanged = () => announcer.changed();
+  // A snooze end or a dismissal's TTL has no event of its own: one timer for the soonest, so the
+  // badge and a phone hear it.
+  let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
+  const armSnoozeWake = (overrides: Parameters<typeof nextOverrideWake>[0]) => {
+    const soonest = nextOverrideWake(overrides);
+    if (snoozeTimer) clearTimeout(snoozeTimer);
+    snoozeTimer = undefined;
+    if (soonest === undefined) return;
+    // setTimeout overflows past ~24.8 days; a later wake just re-arms on the next read.
+    snoozeTimer = setTimeout(() => { snoozeTimer = undefined; attentionChanged(); }, Math.min(Math.max(0, soonest - Date.now()) + 1_000, 2 ** 31 - 1));
+    snoozeTimer.unref?.();
+  };
+  deps.onDispose?.(() => { if (snoozeTimer) clearTimeout(snoozeTimer); });
+  const attentionOverrides = deps.attentionOverrides ?? createAttentionOverrideStore();
+  const prEnds = deps.prEnds ?? createPrEndMemory();
+  // Recounts only while a phone could hear a count push; health and GET read lazily through the cache.
+  const attention = createAttentionService({ read: readAttention, wanted: () => phonePairing.wantsCounts() });
+  deps.onDispose?.(() => attention.dispose());
+  // The recount is the phone's: a cockpit heard the change itself (`announcer`), or a run/manager frame.
+  attention.onChange(() => phonePairing.noteAttentionChange());
+  questionInbox.onChange(() => attention.poke());
+  const offAttentionEvents = workspaceEvents.on((event) => {
+    if (event === 'manager-change' || event === 'manager-message') attention.poke();
+  });
+  deps.onDispose?.(offAttentionEvents);
+  const watchedStores = new Set<RunStore>();
+  const watchRuns = (store: RunStore) => {
+    if (watchedStores.has(store)) return;
+    watchedStores.add(store);
+    const poke = () => attention.poke();
+    store.on('run', poke);
+    store.on('deleted', poke);
+    deps.onDispose?.(() => { store.off('run', poke); store.off('deleted', poke); });
+  };
+  watchRuns(bootContext.store);
+  for (const id of contexts.ids()) {
+    const built = contexts.peek(id);
+    if (built) watchRuns(built.store);
+  }
+  deps.onDispose?.(contexts.onContextBuilt((ctx) => { watchRuns(ctx.store); attention.poke(); }));
+  // Health's `waiting` for the phone asking: the kinds it counts, as its pushes do.
+  waitingOnUser = async () => {
+    const { items } = await attention.list();
+    const deviceId = relayDeviceId();
+    const prefs = (deviceId ? phonePairing.phonePrefs(deviceId) : null) ?? DEFAULT_PHONE_PUSH_PREFS;
+    return phoneBadgeCount(items, prefs.icon);
+  };
+  phonePairing.attachPush(async (kinds) => phoneBadgeCount((await attention.list()).items, kinds));
+
+  // ---- chained family: attention (workspace-level, single-mount) ----
+  const attentionRoutes = new Hono()
+    .get('/workspace/attention', async (c) => c.json(await attention.list()))
+    // Spec 2026-11-23-needs-you-triage: dismiss, snooze, "Still needs me", and their undo.
+    .post('/workspace/attention/overrides', jsonZodValidator(attentionOverrideInputSchema), async (c) => {
+      const overrides = await attentionOverrides.set(c.req.valid('json'));
+      armSnoozeWake(overrides);
+      attentionChanged();
+      return c.json({ overrides });
+    })
+    .post('/workspace/attention/overrides/clear', jsonZodValidator(attentionOverrideClearInputSchema), async (c) => {
+      const overrides = await attentionOverrides.clear(c.req.valid('json').key);
+      armSnoozeWake(overrides);
+      attentionChanged();
+      return c.json({ overrides });
+    });
+
+  // ---- chained family: Questions inbox (workspace-level, single-mount) ----
+  // Spec 2026-11-17-questions-inbox. A manager copy folded into its task's item answers the task.
+  const questionsRoutes = new Hono()
+    .get('/workspace/questions', async (c) => c.json(await questionInbox.list()))
+    .post('/workspace/questions/:key/answer', paramZodValidator(questionKeyParamSchema), jsonZodValidator(answerQuestionInputSchema), async (c) => {
+      const { text, reactivate } = c.req.valid('json');
+      const result = await questionInbox.answer(c.req.valid('param').key, text, { reactivate: reactivate === true });
+      return result.ok ? c.json({ ok: true as const, item: result.item }) : c.json({ error: result.error }, result.status);
+    })
+    .post('/workspace/questions/:key/dismiss', paramZodValidator(questionKeyParamSchema), async (c) => {
+      const result = await questionInbox.dismiss(c.req.valid('param').key);
+      return result.ok ? c.json({ ok: true as const, item: result.item }) : c.json({ error: result.error }, result.status);
+    });
+>>>>>>> e755414 (fix(serve): keep a test cockpit off a live project's task data (#2430))
   deps.onDispose?.(() => managerEngine.dispose());
 
   // A linked automation's finished run goes straight to its manager's chat (spec § Automation reports).
