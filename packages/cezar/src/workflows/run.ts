@@ -1,4 +1,5 @@
 import { readOnlyEnv } from '../core/read-only-env.ts';
+import { untrustedCheckEnv } from './untrusted-check-env.ts';
 import { AgentUsageHolds } from '../workspace/agent-usage-holds.ts';
 import { completionReason } from './completion-reason.ts';
 import { WorktreeLifecycleCoordinator } from '../worktree-lifecycle/coordinator.ts';
@@ -10235,8 +10236,8 @@ export class RunManager {
     step: WorkflowStepDef,
     emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
   ): Promise<NodeJS.ProcessEnv> {
-    // A fork's head is untrusted code (Phase 3): like GitHub Actions withholding secrets from fork
-    // PRs, its checks get the server env only — the credentials are neither read nor handed over.
+    // A fork's head is untrusted code: withhold both vault values and inherited host
+    // credentials (GHSA-rwmp-5wfq-rhxw). Environment curation is not an OS sandbox.
     const untrusted = this.store.getRun(runId)?.untrustedHead === true;
     const resolved = untrusted
       ? { values: {} as Record<string, string>, notes: [] as string[] }
@@ -10256,10 +10257,19 @@ export class RunManager {
     // The run context wins last (Phase 2). Its names are first removed from what the server
     // inherited — a cezar started inside another cezar task carries that task's `CEZ_*` — so a
     // variable this run does not set is absent, never a stale value from somewhere else. The
+<<<<<<< HEAD
     // login shell `runCheckStep` spawns sources the user's profile after this, so the guarantee
     // is about the server's environment, not about a profile that exports one of these names.
     const base: NodeJS.ProcessEnv = { ...process.env };
     // Parent task authority never belongs to a check, including trusted checks.
+=======
+    // trusted check's login shell can source the user's profile after this, so the guarantee is
+    // about the server's environment. Untrusted checks instead get essential variables only and
+    // skip startup profiles (GHSA-rwmp-5wfq-rhxw).
+    const base: NodeJS.ProcessEnv = untrusted ? untrustedCheckEnv(process.env) : { ...process.env };
+    delete base.CEZ_HANDOFF_SOCKET;
+    // Parent task authority and managed account credentials never belong to a check.
+>>>>>>> 1ac1ac1 (fix(security): withhold host credentials from fork checks (#2109))
     // Match case-insensitively as agent env filtering does (and Windows requires).
     for (const name of Object.keys(base)) {
       if (name.toUpperCase() === 'CEZ_TRACKER_CAPABILITY') delete base[name];
@@ -10334,11 +10344,29 @@ export class RunManager {
     emit({ type: 'note', stepId: step.id, message: `$ ${command}` });
     const env = await this.checkStepEnv(runId, state, step, emit);
     // A cancel that landed during the read had no child to interrupt; do not spawn one now.
+<<<<<<< HEAD
     if (state.cancelled) return { ok: false, output: 'cancelled', exitCode: -1 };
     return new Promise((resolve) => {
       // Check steps run in the same cwd as the agent steps — the worktree.
       const child = spawn('bash', ['-lc', command], { cwd: state.cwd, env });
       state.interrupt = () => child.kill('SIGTERM');
+=======
+    if (state.cancelled) return { ok: false, output: 'cancelled', exitCode: -1, recordedTests };
+    const slot = await this.takeHeavySlot(runId, state, step.id, emit);
+    if (slot.outcome === 'aborted' || state.cancelled) {
+      slot.release();
+      return { ok: false, output: 'cancelled', exitCode: -1, recordedTests };
+    }
+    try {
+      return await new Promise<{ ok: boolean; output: string; exitCode: number; recordedTests: string }>((resolve) => {
+        // Check steps run in the same cwd as the agent steps — the worktree.
+        // The step already holds (or gave up on) a slot: its own npm/vitest must not wait again.
+        const untrusted = this.store.getRun(runId)?.untrustedHead === true;
+        const child = spawnCheck(command, state.cwd, { ...env, CEZ_HEAVY_HELD: '1', CEZAR_HEAVY_HELD: '1' }, !untrusted);
+        // Also for a script that clears its env: only this child's subtree shares the slot, never an agent.
+        if (child.pid) void slot.markInheritable(child.pid);
+        state.interrupt = () => signalCheck(child, 'SIGTERM');
+>>>>>>> 1ac1ac1 (fix(security): withhold host credentials from fork checks (#2109))
 
       let output = '';
       const collect = (chunk: Buffer) => {
