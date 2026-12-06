@@ -59,9 +59,9 @@ export function WorkspaceHomeAnswer({ request, headline, tone = 'done', slot, ch
   )
 }
 
-export function AnswerPrimary({ to, color, children }: { to: string; color?: GoalColor | undefined | null; children: ReactNode }) {
+export function AnswerPrimary({ to, color, children, onClick }: { to: string; color?: GoalColor | undefined | null; children: ReactNode; onClick?: (() => void) | undefined }) {
   return (
-    <Link to={to} className="inline-flex min-h-9 max-w-full items-center gap-2 rounded-md bg-foreground px-3 text-ui font-medium text-background hover:bg-foreground/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+    <Link to={to} onClick={onClick} className="inline-flex min-h-9 max-w-full items-center gap-2 rounded-md bg-foreground px-3 text-ui font-medium text-background hover:bg-foreground/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
       {color !== null ? <GoalSwatch color={color} className="size-3" /> : null}
       <span className="truncate">{children}</span>
       <ArrowRightIcon className="size-3.5 shrink-0" aria-hidden="true" />

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import '@open-mercato/cezar-api-client'
@@ -16,6 +16,9 @@ const api = vi.hoisted(() => ({
   sendManagerMessage: vi.fn(),
   createManager: vi.fn(),
   setActive: vi.fn(),
+  moveTask: vi.fn(),
+  predictions: { predictions: [] as unknown[], loading: false },
+  predictedFor: [] as unknown[],
 }))
 
 
@@ -28,12 +31,17 @@ function pickOption(name: string, option: RegExp) {
 
 vi.mock('@/api/say-route', () => ({ routeSay: api.routeSay }))
 vi.mock('./new-view-sidebar', () => ({ useWorkspaces: () => ({ workspaces: api.workspaces, loading: false, confirmedEmpty: api.workspaces.length === 0 }) }))
-vi.mock('@/api/goals', async (original) => ({
-  ...await original<typeof import('@/api/goals')>(),
-  getGoals: api.getGoals,
-  sendGoalMessage: api.sendGoalMessage,
-  createGoal: api.createGoal,
-}))
+vi.mock('@/api/goals', async (original) => {
+  const { useQuery } = await import('@tanstack/react-query')
+  return {
+    ...await original<typeof import('@/api/goals')>(),
+    getGoals: api.getGoals,
+    // The real hook calls the module's own getGoals, past this mock.
+    useGoals: (id: string | undefined) => useQuery({ queryKey: ['test-goals', id], queryFn: () => api.getGoals(id), enabled: Boolean(id) }),
+    sendGoalMessage: api.sendGoalMessage,
+    createGoal: api.createGoal,
+  }
+})
 vi.mock('@/api/managers', async (original) => ({
   ...await original<typeof import('@/api/managers')>(),
   sendManagerMessage: api.sendManagerMessage,
@@ -45,6 +53,11 @@ vi.mock('@/api/queries', async (original) => ({
   useProjects: () => ({ data: { bootProject: 'sample', projects: [{ id: 'sample', name: 'sample-repo', status: 'ok' }] } }),
   useProviderStatus: () => ({ data: { providers: [{ provider: 'codex', status: 'connected' }] } }),
 }))
+vi.mock('./workspace-predictions', () => ({
+  MAX_PREDICTIONS: 3,
+  useWorkspacePredictions: (workspace: unknown, options: unknown) => { api.predictedFor.push([workspace, options]); return api.predictions },
+}))
+vi.mock('./goal/goal-data', () => ({ useMoveGoalTask: () => ({ mutate: api.moveTask, isPending: false }) }))
 vi.mock('./use-workspace-workflows', () => ({ resolveWorkspaceProjects: () => [], useWorkspaceWorkflows: () => ({ allItems: [{ workflow: { name: 'bugfix' } }] }) }))
 
 import { SaySomethingModal } from './say-something-modal'
@@ -60,10 +73,18 @@ function FlashProbe() {
   return <span data-testid="flash">{flash ? `${flash.workspaceId}:${flash.goalId ?? ''}` : ''}</span>
 }
 
+function LocationProbe() {
+  return <span data-testid="location">{useLocation().pathname}</span>
+}
+
 function renderModal() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/ws/alpha']}><SaySomethingModal /><FlashProbe /></MemoryRouter></QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/ws/alpha']}><SaySomethingModal /><FlashProbe /><LocationProbe /></MemoryRouter></QueryClientProvider>)
 }
+
+const fixCi = { id: 'ci', icon: 'fix', label: 'Fix', title: 'failing CI on PR 12', detail: 'Prefills the request; you press Send', action: { kind: 'prefill', text: 'Fix failing CI on PR 12' } }
+const openGoal = { id: 'pr', icon: 'review', label: 'Review', title: 'changes requested on PR 9', detail: 'Opens the goal', action: { kind: 'open', to: '/ws/alpha/goals/login' } }
+const suggestions = () => document.querySelector('[data-slot="ws-suggestions"]')
 
 const input = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'What do you want done?' })
 const routeLine = () => document.querySelector<HTMLElement>('[data-slot="say-route"]')!
@@ -94,6 +115,9 @@ beforeEach(() => {
   api.createManager.mockReset()
   api.createGoal.mockReset()
   api.setActive.mockReset()
+  api.moveTask.mockReset()
+  api.predictions = { predictions: [], loading: false }
+  api.predictedFor = []
 })
 
 afterEach(() => {
@@ -197,9 +221,9 @@ describe('SaySomethingModal', () => {
     await type('Fix the login redirect')
     await sendAndWait()
     expect(api.sendGoalMessage).toHaveBeenCalledWith('alpha', 'login', { text: 'Fix the login redirect', idempotencyKey: expect.any(String) })
-    expect(screen.getByRole('status').textContent).toBe('Added to “Login flow” in Alpha')
+    expect(screen.getByRole('status').textContent).toBe('Added to Login flow')
     expect(screen.getByTestId('flash').textContent).toBe('alpha:login')
-    fireEvent.click(screen.getByRole('button', { name: 'Say something else' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to suggestions' }))
     expect(input().value).toBe('')
   })
 
@@ -272,5 +296,126 @@ describe('SaySomethingModal', () => {
     expect(api.createManager).toHaveBeenCalledWith(expect.objectContaining({ name: 'sample-repo', projects: ['sample'], cronMinutes: 0 }))
     expect(api.sendGoalMessage).toHaveBeenCalledWith('made', 'g1', { text: 'Fix the login redirect' })
     expect(screen.getByTestId('flash').textContent).toBe('made:g1')
+  })
+
+  it('heads the input with the destination workspace, and stays neutral without one', async () => {
+    api.workspaces = [ws('alpha', 'Alpha'), ws('beta', 'Beta')]
+    const client = new QueryClient()
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/w/todos']}><SaySomethingModal /></MemoryRouter></QueryClientProvider>)
+    await open()
+    expect(document.querySelector('[data-slot="say-heading"]')?.textContent).toBe('What should happen next?')
+    await type('Fix the login redirect')
+    expect(document.querySelector('[data-slot="say-heading"]')?.textContent).toBe('What should Alpha do next?')
+    // The heading is visible text; the textbox keeps its own name.
+    expect(input().getAttribute('aria-label')).toBe('What do you want done?')
+  })
+
+  it('shows predicted rows for the workspace under the input, never echoing the draft or the last send', async () => {
+    api.predictions = { predictions: [fixCi, openGoal], loading: false }
+    renderModal()
+    await open()
+    expect(document.querySelector('[data-slot="say-heading"]')?.textContent).toBe('What should Alpha do next?')
+    expect(screen.getAllByRole('button', { name: /failing CI on PR 12/ })).toHaveLength(1)
+    expect(screen.getByRole('link', { name: /changes requested on PR 9/ })).toBeTruthy()
+    const [workspace, options] = api.predictedFor.at(-1) as [ManagerSummary, { exclude: unknown[] }]
+    expect(workspace.id).toBe('alpha')
+    expect(options.exclude).toEqual(['', undefined])
+    await type('Fix the login redirect')
+    await sendAndWait()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to suggestions' }))
+    expect((api.predictedFor.at(-1) as [unknown, { exclude: unknown[] }])[1].exclude).toEqual(['', 'Fix the login redirect'])
+  })
+
+  it('a prefill row fills and focuses the input and sends nothing', async () => {
+    api.predictions = { predictions: [fixCi], loading: false }
+    renderModal()
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: /failing CI on PR 12/ }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    expect(input().value).toBe('Fix failing CI on PR 12')
+    expect(document.activeElement).toBe(input())
+    expect(api.sendGoalMessage).not.toHaveBeenCalled()
+    expect(api.sendManagerMessage).not.toHaveBeenCalled()
+    expect(screen.queryByText('Sending shortly…')).toBeNull()
+  })
+
+  it('an open row navigates and closes the composer', async () => {
+    api.predictions = { predictions: [openGoal], loading: false }
+    renderModal()
+    await open()
+    fireEvent.click(screen.getByRole('link', { name: /changes requested on PR 9/ }))
+    expect(screen.getByTestId('location').textContent).toBe('/ws/alpha/goals/login')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('renders no suggestion section at all when the list is empty or loading', async () => {
+    renderModal()
+    await open()
+    expect(suggestions()).toBeNull()
+    expect(screen.queryByText('Suggested from your workspace')).toBeNull()
+    cleanup()
+    api.predictions = { predictions: [fixCi], loading: true }
+    renderModal()
+    await open()
+    expect(suggestions()).toBeNull()
+  })
+
+  it('the answer card: request, headline, Open, Move for a started task, Back to suggestions', async () => {
+    api.predictions = { predictions: [fixCi], loading: false }
+    api.sendGoalMessage.mockResolvedValue({ routing: { kind: 'assistant', text: 'Started.', sourceTasks: [{ projectId: 'sample', runId: 'r1' }] } })
+    api.getGoals.mockImplementation(async () => ({ goals: [{ id: 'login', title: 'Login flow', status: 'active', color: 'teal' }, { id: 'search', title: 'Search speed', status: 'active' }] }))
+    renderModal()
+    await open()
+    await type('Fix the login redirect')
+    await sendAndWait()
+    const card = document.querySelector<HTMLElement>('[data-slot="say-answer"]')!
+    expect(card.textContent).toContain('“Fix the login redirect”')
+    expect(within(card).getByRole('status').textContent).toBe('Added to Login flow')
+    expect(within(card).getByText('Sent to Alpha › Login flow')).toBeTruthy()
+    expect(within(card).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/alpha/goals/login/tasks/sample/r1')
+    // The rows give way to the answer.
+    expect(suggestions()).toBeNull()
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(card.querySelector('.bg-goal-teal')).toBeTruthy()
+    pickOption('Move to another goal', /Search speed/)
+    expect(api.moveTask).toHaveBeenCalledWith({ targetGoalId: 'search', projectId: 'sample', runId: 'r1' }, expect.anything())
+    const [, handlers] = api.moveTask.mock.calls[0] as [unknown, { onSuccess: () => void }]
+    act(() => handlers.onSuccess())
+    expect(screen.getByRole('status').textContent).toBe('Moved to Search speed')
+    expect(screen.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/alpha/goals/search/tasks/sample/r1')
+    fireEvent.click(screen.getByRole('link', { name: 'Open' }))
+    expect(screen.getByTestId('location').textContent).toBe('/ws/alpha/goals/search/tasks/sample/r1')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('offers no Move when the send started no task', async () => {
+    renderModal()
+    await open()
+    await type('Fix the login redirect')
+    await sendAndWait()
+    expect(screen.queryByRole('combobox', { name: 'Move to another goal' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to suggestions' }))
+    expect(document.querySelector('[data-slot="say-answer"]')).toBeNull()
+    expect(document.activeElement).toBe(input())
+  })
+
+  it('keeps the input in place: heading and input lead, the answer and rows only grow below', async () => {
+    api.predictions = { predictions: [fixCi], loading: false }
+    renderModal()
+    await open()
+    const modal = document.querySelector<HTMLElement>('[data-slot="say-modal"]')!
+    // Anchored from the top, so content below can never push the input.
+    expect(modal.className).toContain('top-[13vh]')
+    expect(modal.className).not.toMatch(/(^|\s)(top-1\/2|-translate-y-1\/2|bottom-)/)
+    const box = input()
+    const order = () => [...modal.querySelectorAll('[data-slot="say-heading"], [data-slot="say-input"], [data-slot="say-below"]')].map((el) => el.getAttribute('data-slot'))
+    expect(order()).toEqual(['say-heading', 'say-input', 'say-below'])
+    expect(modal.querySelector('[data-slot="say-below"]')!.contains(suggestions())).toBe(true)
+    await type('Fix the login redirect')
+    await sendAndWait()
+    // The same textbox stays mounted above the answer card.
+    expect(input()).toBe(box)
+    expect(order()).toEqual(['say-heading', 'say-input', 'say-below'])
+    expect(modal.querySelector('[data-slot="say-below"]')!.contains(document.querySelector('[data-slot="say-answer"]'))).toBe(true)
   })
 })

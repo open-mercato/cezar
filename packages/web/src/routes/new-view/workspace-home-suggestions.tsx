@@ -1,5 +1,5 @@
 import { ArrowUpRightIcon, EyeIcon, GitMergeIcon, PlayIcon, PlusIcon, RocketIcon, WrenchIcon, type LucideIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import type { WorkspacePrediction, WorkspacePredictionIcon } from './workspace-predictions'
@@ -17,19 +17,23 @@ const ICONS: Record<WorkspacePredictionIcon, LucideIcon> = {
 const ROW = 'flex w-full min-w-0 items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-primary'
 
 /** Workspace home V1: predicted next actions under the input (workspace-home/DECISIONS.md). Nothing while loading or empty. */
-export function WorkspaceHomeSuggestions({ predictions, onPrefill }: {
+export function WorkspaceHomeSuggestions({ predictions, onPrefill, onOpen, className = 'mt-4' }: {
   predictions: readonly WorkspacePrediction[]
   onPrefill: (text: string) => void
+  /** An open row was clicked (the composer closes itself; the link navigates). */
+  onOpen?: (() => void) | undefined
+  className?: string
 }) {
+  const titleId = useId()
   if (predictions.length === 0) return null
   return (
-    <section data-slot="ws-suggestions" aria-labelledby="ws-suggestions-title" className="mt-4">
-      <h2 id="ws-suggestions-title" className="eyebrow mb-1.5 px-2 text-soft-foreground">Suggested from your workspace</h2>
+    <section data-slot="ws-suggestions" aria-labelledby={titleId} className={className}>
+      <h2 id={titleId} className="eyebrow mb-1.5 px-2 text-soft-foreground">Suggested from your workspace</h2>
       <ul className="flex flex-col gap-0.5">
         {predictions.map((prediction) => (
           <li key={prediction.id}>
             {prediction.action.kind === 'open'
-              ? <Link to={prediction.action.to} className={ROW} data-slot="ws-suggestion"><RowBody prediction={prediction} /></Link>
+              ? <Link to={prediction.action.to} className={ROW} data-slot="ws-suggestion" onClick={onOpen}><RowBody prediction={prediction} /></Link>
               : <PrefillRow prediction={prediction} text={prediction.action.text} onPrefill={onPrefill} />}
           </li>
         ))}

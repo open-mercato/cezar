@@ -2,12 +2,11 @@ import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstac
 import type { AttachmentEntry, ManagerSummary, SayTarget } from '@open-mercato/cezar-api-client'
 import { CheckIcon, ChevronDownIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Link } from 'react-router'
 
 import { getGoals, goalQueryKeys } from '@/api/goals'
 import { sendManagerMessage, useCreateManager, useManagers, useSetManagerActive } from '@/api/managers'
 import { routeSay } from '@/api/say-route'
-import { Composer } from '@/components/composer/composer'
+import { Composer, type ComposerHandle } from '@/components/composer/composer'
 import type { AttachmentsChangeReason, PendingAttachment } from '@/components/composer/composer-attachments'
 import { useChatDraft } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
@@ -16,9 +15,10 @@ import { useKeyboardOpen } from '@/lib/keyboard-inset'
 
 import { workspacePath } from './paths'
 import { SayOptionsRow, sayOptionsSummary } from './say-options'
-import { deliverSay, NO_SAY_OPTIONS, SayPausedError, sayTaskDefaults, type SayOptions } from './say-send'
+import { SayAnswerCard, SayHeading, SaySuggestions } from './say-answer'
+import { deliverSay, NO_SAY_OPTIONS, routedSayReceipt, SayPausedError, sayTaskDefaults, type SayOptions, type SayReceipt } from './say-send'
 import { SAY_SOMETHING_LABEL, SAY_SOMETHING_UNDO_MS } from './say-something'
-import { sameSayTarget, sayAtQuery, sayDestination, sayPickerGroups, sayTargetHref, sayTargetLabel, stripSayAt, type SayDestination } from './say-target'
+import { sameSayTarget, sayAtQuery, sayDestination, sayPickerGroups, sayTargetLabel, stripSayAt, type SayDestination } from './say-target'
 
 const LINK = 'text-muted-foreground underline decoration-foreground/30 underline-offset-2 hover:text-foreground'
 const LINE = 'flex flex-wrap items-baseline gap-x-2 gap-y-1 px-1 text-meta text-muted-foreground'
@@ -26,7 +26,7 @@ const DRAFT_KEY = 'phone-say'
 const ROUTE_DEBOUNCE_MS = 300
 const FIRST_WORKSPACE = { name: 'All projects', instructions: '', projects: 'all' as const }
 
-type Receipt = { text: string; to: string; paused?: SayTarget }
+type Receipt = SayReceipt & { paused?: SayTarget }
 type Phase = 'queued' | 'sending' | null
 
 /**
@@ -85,6 +85,8 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
   const [phase, setPhase] = useState<Phase>(null)
   const [receipt, setReceipt] = useState<Receipt | null>(null)
   const [blocked, setBlocked] = useState<SayTarget | null>(null)
+  // The last request sent from here: a predicted row never echoes it.
+  const [lastSent, setLastSent] = useState<string>()
 
   useEffect(() => () => undo.current?.(), [])
 
@@ -102,11 +104,15 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
     }
     if (!target) {
       const created = await createManager.mutateAsync(FIRST_WORKSPACE)
-      await sendManagerMessage(created.id, body, wire, undefined, { propose: true, taskDefaults: sayTaskDefaults(options) })
-      return { text: `Sent to ${created.name}, your first workspace`, to: workspacePath(created.id) }
+      const result = await sendManagerMessage(created.id, body, wire, undefined, { propose: true, taskDefaults: sayTaskDefaults(options) })
+      return routedSayReceipt({
+        request: body, headline: `Sent to ${created.name}`, text: `Sent to ${created.name}, your first workspace`,
+        to: workspacePath(created.id), workspaceId: created.id,
+      }, result?.routing)
     }
+    let receipt: SayReceipt
     try {
-      await deliverSay(target, body, wire, options)
+      receipt = await deliverSay(target, body, wire, options)
     } catch (failure) {
       if (failure instanceof SayPausedError) {
         setBlocked(target)
@@ -116,7 +122,8 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
     }
     void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(target.workspaceId), exact: true })
     const { workspace: name, rest } = sayTargetLabel(target)
-    return { text: `Sent to ${name} › ${rest}`, to: sayTargetHref(target), ...(target.paused ? { paused: target } : {}) }
+    // The goal line names the workspace too (e2e phone-workflow reads it).
+    return { ...receipt, ...(target.goalId ? { text: `Sent to ${name} › ${rest}` } : {}), ...(target.paused ? { paused: target } : {}) }
   }
 
   const submit = async (body: string, wire: AttachmentEntry[], line: SayDestination | null, options: SayOptions) => {
@@ -142,6 +149,7 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
     setPhase('sending')
     try {
       setReceipt(await deliver(body, wire, line, options))
+      setLastSent(body.trim())
     } finally {
       setPhase(null)
     }
@@ -159,26 +167,29 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
             <Button className="min-h-11 w-full max-w-64"><PlusIcon aria-hidden="true" /> {SAY_SOMETHING_LABEL}</Button>
           </SheetTrigger>
         ) : null}
-        <SheetContent side="bottom" aria-describedby={undefined} className="max-h-[85dvh] gap-0 rounded-t-2xl" data-slot="phone-say-sheet">
+        {/* A fixed height: the sheet grows from the bottom, so a growing one would push the input up. */}
+        <SheetContent side="bottom" aria-describedby={undefined} className="h-[85dvh] gap-0 rounded-t-2xl" data-slot="phone-say-sheet">
           <SheetHeader><SheetTitle>{SAY_SOMETHING_LABEL}</SheetTitle></SheetHeader>
           <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto px-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-left" onClick={(event) => {
             if (event.target instanceof Element && event.target.closest('a[href^="/"]')) setOpen(false)
           }}>
-            {receipt ? (
-              <SayReceipt receipt={receipt} onAnother={() => setReceipt(null)} />
-            ) : (
-              <SayBody
-                current={workspace}
-                text={text}
-                onText={setText}
-                images={images}
-                onImagesChange={onImagesChange}
-                busy={phase !== null}
-                status={status}
-                blocked={blocked}
-                onSubmit={submit}
-              />
-            )}
+            <SayBody
+              current={workspace}
+              text={text}
+              onText={(next) => {
+                setText(next)
+                if (next.trim()) setReceipt(null)
+              }}
+              images={images}
+              onImagesChange={onImagesChange}
+              busy={phase !== null}
+              status={status}
+              blocked={blocked}
+              onSubmit={submit}
+              receipt={receipt}
+              onReceipt={setReceipt}
+              lastSent={lastSent}
+            />
           </div>
         </SheetContent>
       </Sheet>
@@ -198,7 +209,7 @@ function PhaseLine({ phase, onUndo }: { phase: Phase; onUndo: () => void }) {
   return phase === 'sending' ? <p className={LINE} role="status">Sending…</p> : null
 }
 
-function SayBody({ current, text, onText, images, onImagesChange, busy, status, blocked, onSubmit }: {
+function SayBody({ current, text, onText, images, onImagesChange, busy, status, blocked, onSubmit, receipt, onReceipt, lastSent }: {
   current: ManagerSummary | undefined
   text: string
   onText: (text: string) => void
@@ -208,8 +219,12 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
   status: ReactNode
   blocked: SayTarget | null
   onSubmit: (body: string, wire: AttachmentEntry[], line: SayDestination | null, options: SayOptions) => Promise<void>
+  receipt: Receipt | null
+  onReceipt: (receipt: Receipt | null) => void
+  lastSent: string | undefined
 }) {
   const managers = useManagers().data?.managers
+  const composer = useRef<ComposerHandle>(null)
   const [override, setOverride] = useState<SayTarget | null>(null)
   // Options reset on every open (the user's decision): this body unmounts with the sheet.
   const [options, setOptions] = useState<SayOptions>(NO_SAY_OPTIONS)
@@ -241,6 +256,14 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
     if (query !== null) setPicker({ query, fromAt: true })
     else if (picker?.fromAt) setPicker(null)
   }
+  const hasText = text.trim() !== '' || images.length > 0
+  // The heading and rows follow where the draft goes, else the workspace on screen.
+  const targetId = line?.target && (hasText || line.pinned) ? line.target.workspaceId : current?.id
+  const targetWorkspace = managers?.find((entry) => entry.id === targetId) ?? (targetId === current?.id ? current : undefined)
+  const prefill = (next: string) => {
+    onText(next)
+    requestAnimationFrame(() => composer.current?.focusAt(next.length))
+  }
   const choose = (target: SayTarget) => {
     setOverride(target)
     if (picker?.fromAt) onText(stripSayAt(text).text)
@@ -249,7 +272,9 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
 
   return (
     <>
+      <SayHeading workspaceName={noWorkspaces ? undefined : targetWorkspace?.name} className="px-1 pt-1" />
       <Composer
+        ref={composer}
         compact
         autoFocus
         dictation={false}
@@ -275,7 +300,7 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
           onClose={() => setPicker(null)}
         />
       ) : (
-        <TargetLine line={line} hasText={text.trim() !== '' || images.length > 0} onPicker={() => setPicker({ query: '', fromAt: false })} onPin={setOverride} onUnpin={() => setOverride(null)} />
+        <TargetLine line={line} hasText={hasText} onPicker={() => setPicker({ query: '', fromAt: false })} onPin={setOverride} onUnpin={() => setOverride(null)} />
       )}
       {status}
       {blocked ? <PausedLine target={blocked} /> : null}
@@ -287,6 +312,22 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
       {optionsOpen ? (
         <SayOptionsRow compact options={options} onChange={setOptions} workspace={managers?.find((entry) => entry.id === line?.target?.workspaceId) ?? current} />
       ) : null}
+      {receipt ? (
+        <div className="pt-1">
+          <SayAnswerCard
+            receipt={receipt}
+            onMoved={(moved) => onReceipt({ ...moved, ...(receipt.paused ? { paused: receipt.paused } : {}) })}
+            onBack={() => {
+              onReceipt(null)
+              requestAnimationFrame(() => composer.current?.focusAt(text.length))
+            }}
+          >
+            {receipt.paused ? <PausedLine target={receipt.paused} /> : null}
+          </SayAnswerCard>
+        </div>
+      ) : busy || noWorkspaces ? null : (
+        <SaySuggestions className="pt-1" workspace={targetWorkspace} exclude={[text, lastSent]} onPrefill={prefill} />
+      )}
     </>
   )
 }
@@ -388,20 +429,6 @@ function SayPicker({ workspaces, query, onQuery, current, onPick, onClose }: {
           </div>
         ))}
       </div>
-    </div>
-  )
-}
-
-function SayReceipt({ receipt, onAnother }: { receipt: Receipt; onAnother: () => void }) {
-  return (
-    <div data-slot="phone-say-done" className="flex flex-col gap-2 py-2">
-      <p className="flex items-center gap-2 text-ui">
-        <CheckIcon className="size-4 shrink-0 text-success" aria-hidden="true" />
-        <span role="status" className="min-w-0 flex-1 wrap-anywhere">{receipt.text}</span>
-        <Link to={receipt.to} className={LINK}>Open</Link>
-      </p>
-      {receipt.paused ? <PausedLine target={receipt.paused} /> : null}
-      <p className={LINE}><button type="button" className={LINK} onClick={onAnother}>{SAY_SOMETHING_LABEL} else</button></p>
     </div>
   )
 }

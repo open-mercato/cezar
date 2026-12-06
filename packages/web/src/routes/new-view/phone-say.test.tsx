@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ManagerSummary, SayRouteResponse, SayTarget } from '@open-mercato/cezar-api-client'
@@ -13,6 +13,8 @@ const api = vi.hoisted(() => ({
   sendGoalMessage: vi.fn(),
   createManager: vi.fn(),
   resume: vi.fn(),
+  predictions: { predictions: [] as unknown[], loading: false },
+  predictedFor: [] as unknown[],
 }))
 
 
@@ -34,6 +36,10 @@ vi.mock('@/api/queries', async (original) => ({
   useProjects: () => ({ data: { bootProject: 'docs', projects: [] } }),
   useProviderStatus: () => ({ data: { providers: [{ provider: 'codex', status: 'connected' }] } }),
 }))
+vi.mock('./workspace-predictions', () => ({
+  MAX_PREDICTIONS: 3,
+  useWorkspacePredictions: (workspace: unknown, options: unknown) => { api.predictedFor.push([workspace, options]); return api.predictions },
+}))
 vi.mock('./use-workspace-workflows', () => ({ resolveWorkspaceProjects: () => [], useWorkspaceWorkflows: () => ({ allItems: [{ workflow: { name: 'bugfix' } }] }) }))
 vi.mock('@/api/managers', async (original) => ({
   ...await original<typeof import('@/api/managers')>(),
@@ -50,10 +56,19 @@ const shop = { id: 'shop', name: 'Storefront', inactive: false } as unknown as M
 const target = (fields: Partial<SayTarget> & { workspaceId: string; workspaceName: string }): SayTarget => ({ paused: false, ...fields })
 const routed = (response: Omit<SayRouteResponse, 'reason'> & { reason?: string }) => api.routeSay.mockResolvedValue({ reason: '', ...response })
 
+function LocationProbe() {
+  return <span data-testid="location">{useLocation().pathname}</span>
+}
+
 function renderSay(workspace: ManagerSummary | undefined = docs) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}><MemoryRouter><PhoneSay workspace={workspace} /></MemoryRouter></QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><MemoryRouter><PhoneSay workspace={workspace} /><LocationProbe /></MemoryRouter></QueryClientProvider>)
 }
+
+const fixCi = { id: 'ci', icon: 'fix', label: 'Fix', title: 'failing CI on PR 12', detail: 'Prefills the request; you press Send', action: { kind: 'prefill', text: 'Fix failing CI on PR 12' } }
+const openGoal = { id: 'pr', icon: 'review', label: 'Review', title: 'changes requested on PR 9', detail: 'Opens the goal', action: { kind: 'open', to: '/ws/docs/goals/guides' } }
+const suggestions = () => document.querySelector('[data-slot="ws-suggestions"]')
+const heading = () => document.querySelector('[data-slot="say-heading"]')?.textContent
 
 const box = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'What do you want done?' })
 const routeLine = () => document.querySelector('[data-slot="phone-say-route"]')?.textContent ?? ''
@@ -73,6 +88,8 @@ beforeEach(() => {
   api.managers = [docs, shop]
   api.sendManagerMessage.mockResolvedValue({ ok: true })
   api.sendGoalMessage.mockResolvedValue({ message: {} })
+  api.predictions = { predictions: [], loading: false }
+  api.predictedFor = []
 })
 afterEach(() => {
   cleanup()
@@ -98,7 +115,9 @@ describe('PhoneSay', () => {
     expect(api.sendGoalMessage).toHaveBeenCalledExactlyOnceWith('shop', 'checkout', expect.objectContaining({ text: 'The checkout button is grey' }))
     expect(api.sendGoalMessage.mock.calls[0]![2]).not.toHaveProperty('reactivate')
     expect(api.sendGoalMessage.mock.calls[0]![2]).not.toHaveProperty('taskDefaults')
-    expect(screen.getByRole('status').textContent).toBe('Sent to Storefront › Checkout flow')
+    const card = document.querySelector<HTMLElement>('[data-slot="say-answer"]')!
+    expect(within(card).getByRole('status').textContent).toBe('Added to Checkout flow')
+    expect(screen.getByText('Sent to Storefront › Checkout flow')).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/shop/goals/checkout')
   })
 
@@ -228,5 +247,82 @@ describe('PhoneSay', () => {
     await act(() => vi.advanceTimersByTimeAsync(500))
     openSheet()
     expect(screen.getByRole('button', { name: 'Options' }).textContent).toBe('Options')
+  })
+
+  it('heads the input with the workspace and shows its predicted rows; nothing else moves above the input', async () => {
+    api.predictions = { predictions: [fixCi, openGoal], loading: false }
+    renderSay()
+    openSheet()
+    await act(() => vi.advanceTimersByTimeAsync(10))
+    expect(heading()).toBe('What should Docs do next?')
+    expect(box().getAttribute('aria-label')).toBe('What do you want done?')
+    expect(screen.getByRole('button', { name: /failing CI on PR 12/ })).toBeTruthy()
+    const [workspace, options] = api.predictedFor.at(-1) as [ManagerSummary, { exclude: unknown[] }]
+    expect(workspace.id).toBe('docs')
+    expect(options.exclude).toEqual(['', undefined])
+    // A fixed-height sheet: it grows from the bottom, so content below must never resize it.
+    const sheet = document.querySelector<HTMLElement>('[data-slot="phone-say-sheet"]')!
+    expect(sheet.className).toMatch(/(^|\s)h-\[85dvh\]/)
+    expect(sheet.className).not.toContain('max-h-')
+    const headingEl = document.querySelector('[data-slot="say-heading"]')!
+    expect(headingEl.compareDocumentPosition(box()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(box().compareDocumentPosition(suggestions()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('a prefill row fills and focuses the input and sends nothing', async () => {
+    api.predictions = { predictions: [fixCi], loading: false }
+    renderSay()
+    openSheet()
+    await act(() => vi.advanceTimersByTimeAsync(10))
+    fireEvent.click(screen.getByRole('button', { name: /failing CI on PR 12/ }))
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    expect(box().value).toBe('Fix failing CI on PR 12')
+    expect(document.activeElement).toBe(box())
+    expect(api.sendManagerMessage).not.toHaveBeenCalled()
+    expect(api.sendGoalMessage).not.toHaveBeenCalled()
+  })
+
+  it('an open row navigates and closes the sheet', async () => {
+    api.predictions = { predictions: [openGoal], loading: false }
+    renderSay()
+    openSheet()
+    await act(() => vi.advanceTimersByTimeAsync(10))
+    fireEvent.click(screen.getByRole('link', { name: /changes requested on PR 9/ }))
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(screen.getByTestId('location').textContent).toBe('/ws/docs/goals/guides')
+    expect(document.querySelector('[data-slot="phone-say-sheet"]')).toBeNull()
+  })
+
+  it('renders no suggestion section when the list is empty or loading', async () => {
+    renderSay()
+    openSheet()
+    await act(() => vi.advanceTimersByTimeAsync(10))
+    expect(suggestions()).toBeNull()
+    expect(screen.queryByText('Suggested from your workspace')).toBeNull()
+    cleanup()
+    api.predictions = { predictions: [fixCi], loading: true }
+    renderSay()
+    openSheet()
+    await act(() => vi.advanceTimersByTimeAsync(10))
+    expect(suggestions()).toBeNull()
+  })
+
+  it('shows the answer card under the input, and Back to suggestions brings the rows back', async () => {
+    api.predictions = { predictions: [fixCi], loading: false }
+    routed({ target: target({ workspaceId: 'docs', workspaceName: 'Docs' }), sure: true, alternative: null })
+    renderSay()
+    openSheet()
+    await type('Tidy the guides')
+    await sendNow()
+    const card = document.querySelector<HTMLElement>('[data-slot="say-answer"]')!
+    expect(card.textContent).toContain('“Tidy the guides”')
+    expect(within(card).getByRole('status').textContent).toBe('Sent to Docs')
+    expect(screen.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/docs/chat')
+    expect(box().compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(suggestions()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to suggestions' }))
+    expect(document.querySelector('[data-slot="say-answer"]')).toBeNull()
+    expect(suggestions()).not.toBeNull()
+    expect((api.predictedFor.at(-1) as [unknown, { exclude: unknown[] }])[1].exclude).toEqual(['', 'Tidy the guides'])
   })
 })

@@ -1,6 +1,6 @@
 import { useQueries } from '@tanstack/react-query'
 import type { ManagerSummary, SayRouteResponse, SayTarget } from '@open-mercato/cezar-api-client'
-import { ArrowRightIcon, CheckIcon, ChevronDownIcon, FileIcon, PaperclipIcon, PlusIcon, XIcon } from 'lucide-react'
+import { ArrowRightIcon, ChevronDownIcon, FileIcon, PaperclipIcon, PlusIcon, XIcon } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router'
@@ -19,6 +19,7 @@ import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
 import { useWorkspaces } from './new-view-sidebar'
 import { workspaceIdOf } from './paths'
+import { SayAnswerCard, SayHeading, SaySuggestions } from './say-answer'
 import { SayOptionsRow, sayOptionsSummary } from './say-options'
 import { deliverFirstSay, deliverSay, NO_SAY_OPTIONS, SayPausedError, type SayOptions, type SayReceipt } from './say-send'
 import { SAY_SOMETHING_LABEL, SAY_SOMETHING_UNDO_MS } from './say-something'
@@ -86,6 +87,8 @@ function SayModalBody() {
   const [options, setOptions] = useState<SayOptions>(NO_SAY_OPTIONS)
   const [phase, setPhase] = useState<'queued' | 'sending' | null>(null)
   const [receipt, setReceipt] = useState<Receipt | null>(null)
+  // The last request sent from here: a predicted row never echoes it.
+  const [lastSent, setLastSent] = useState<string>()
   const [error, setError] = useState<string>()
   const [refused, setRefused] = useState<SayTarget | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -128,6 +131,7 @@ function SayModalBody() {
 
   const onText = (text: string, caret: number) => {
     setSayDraft({ text })
+    if (text.trim()) setReceipt(null)
     setError(undefined)
     setRefused(null)
     const at = firstRun ? null : sayAtQuery(text, caret)
@@ -187,6 +191,7 @@ function SayModalBody() {
         ? deliverSay(to, text.trim(), wire, options)
         : deliverFirstSay(text, wire, projects?.projects ?? [], projects?.bootProject, options))
       releaseStaged(files)
+      setLastSent(text.trim())
       clearSayDraft()
       setReceipt({ ...delivered, paused: to?.paused ? to : null })
       flashSayTarget(delivered)
@@ -203,6 +208,7 @@ function SayModalBody() {
     setError(undefined)
     setRefused(null)
     setPicker(null)
+    setReceipt(null)
     setPhase('queued')
     timer.current = setTimeout(() => void send(), SAY_SOMETHING_UNDO_MS)
   }
@@ -230,7 +236,9 @@ function SayModalBody() {
     if (picker?.via === 'at' && sayPickerKey(event, entries, picker.index, (index) => setPicker({ ...picker, index }), pick)) return
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
-      queueSend()
+      // With the answer showing and nothing new typed, Enter opens it (as the old receipt's ↵).
+      if (receipt && !has) openResult()
+      else queueSend()
     }
   }
 
@@ -260,6 +268,22 @@ function SayModalBody() {
     </div>
   )
 
+  const prefill = (text: string) => {
+    setSayDraft({ text })
+    setReceipt(null)
+    requestAnimationFrame(() => {
+      const box = input.current
+      if (!box) return
+      box.focus({ preventScroll: true })
+      box.setSelectionRange(text.length, text.length)
+    })
+  }
+  const backToSuggestions = () => { setReceipt(null); focusInput() }
+  // The heading and rows follow where the draft goes, else the workspace on screen.
+  const targetWorkspace = destination?.target && (has || destination.pinned)
+    ? byId.get(destination.target.workspaceId)
+    : currentWorkspaceId ? byId.get(currentWorkspaceId) : undefined
+
   const label = destination ? sayTargetLabel(destination.target) : null
   const alternative = destination?.alternative
 
@@ -272,33 +296,18 @@ function SayModalBody() {
         onEscapeKeyDown={onEscape}
         onPointerDownOutside={(event) => { if (phase === 'queued') { event.preventDefault(); cancelSend() } }}
         onOpenAutoFocus={(event) => { event.preventDefault(); input.current?.focus() }}
-        onKeyDown={(event) => { if (receipt && event.key === 'Enter') { event.preventDefault(); openResult() } }}
         onDragOver={(event: DragEvent) => { event.preventDefault(); setDragging(true) }}
         onDragLeave={(event: DragEvent) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false) }}
         onDrop={(event: DragEvent) => { event.preventDefault(); setDragging(false); void addFiles([...event.dataTransfer.files]) }}
-        className="fixed top-[13vh] left-1/2 z-50 flex w-[620px] max-w-[calc(100%-40px)] -translate-x-1/2 flex-col rounded-[14px] border border-border bg-card text-foreground shadow-modal outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[.98]"
+        className="fixed top-[13vh] left-1/2 z-50 flex max-h-[84vh] w-[620px] max-w-[calc(100%-40px)] -translate-x-1/2 flex-col rounded-[14px] border border-border bg-card text-foreground shadow-modal outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[.98]"
       >
         {dragging ? (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-[14px] border-2 border-dashed border-violet bg-card/90 font-medium">Drop files to attach</div>
         ) : null}
         {header}
-        {receipt ? (
-          <div data-slot="say-done" className="flex flex-col gap-2.5 px-4 py-3.5 text-ui">
-            <div className="flex flex-wrap items-baseline gap-2.5">
-              <span className="flex size-[18px] shrink-0 translate-y-[3px] items-center justify-center rounded-full bg-success/20 text-success"><CheckIcon className="size-[11px]" aria-hidden="true" /></span>
-              <span role="status" className="min-w-0 flex-1 wrap-anywhere">{receipt.text}</span>
-              <button type="button" className={LINK} onClick={openResult}>Open</button>
-              <Kbd>↵</Kbd>
-            </div>
-            {receipt.paused ? <p className="m-0 text-meta">{pausedLine(receipt.paused, true)}</p> : null}
-            <div className="flex items-center gap-1.5 text-meta text-soft-foreground">
-              <button type="button" className={LINK} onClick={() => { setReceipt(null); focusInput() }}>{SAY_SOMETHING_LABEL} else</button>
-              <span>·</span>
-              <span>esc to close</span>
-            </div>
-          </div>
-        ) : (
-          <>
+        <SayHeading workspaceName={firstRun ? undefined : targetWorkspace?.name} className="px-4 pt-3" />
+        {/* The input block keeps its place: the answer card, rows and errors only ever grow below it. */}
+        <div data-slot="say-input" className="flex shrink-0 flex-col">
             <textarea
               ref={input}
               rows={3}
@@ -411,8 +420,24 @@ function SayModalBody() {
                 <ArrowRightIcon className="size-3.5" aria-hidden="true" />
               </button>
             </div>
-          </>
-        )}
+        </div>
+        <div data-slot="say-below" className="min-h-0 overflow-y-auto empty:hidden">
+          {receipt ? (
+            <div className="border-t border-border px-4 py-3.5">
+              <SayAnswerCard receipt={receipt} onOpen={closeSaySomething} onMoved={(moved) => setReceipt({ ...moved, paused: receipt.paused })} onBack={backToSuggestions}>
+                {receipt.paused ? <p className="m-0 text-meta">{pausedLine(receipt.paused, true)}</p> : null}
+              </SayAnswerCard>
+            </div>
+          ) : busy || firstRun ? null : (
+            <SaySuggestions
+              className="border-t border-border px-2 pt-2.5 pb-2"
+              workspace={targetWorkspace}
+              exclude={[draft.text, lastSent]}
+              onPrefill={prefill}
+              onOpen={closeSaySomething}
+            />
+          )}
+        </div>
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
   )
