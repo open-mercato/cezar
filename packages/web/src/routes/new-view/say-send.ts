@@ -1,11 +1,11 @@
-import type { AttachmentEntry, ProjectListEntry, ProviderId, SayTarget, SayTaskDefaults } from '@open-mercato/cezar-api-client'
+import type { AttachmentEntry, ManagerMessage, ProjectListEntry, ProviderId, SayTarget, SayTaskDefaults } from '@open-mercato/cezar-api-client'
 
 import { ApiError } from '@/api/client'
 import { createGoal, sendGoalMessage } from '@/api/goals'
 import { createManager, sendManagerMessage } from '@/api/managers'
 
 import { workspaceNameFor } from './onboarding/goal-step'
-import { goalPath, workspaceChatPath } from './paths'
+import { goalPath, goalTaskPath, newViewTaskPath, workspaceChatPath } from './paths'
 import { tidyTitle } from './say-route'
 
 /** The Options row: empty means the workspace's own default (item-7d3375: reset on every open). */
@@ -17,11 +17,47 @@ export interface SayOptions {
 
 export const NO_SAY_OPTIONS: SayOptions = { runner: '', model: '', workflow: '' }
 
+/** What the composer's answer card shows after a send (workspace-home/DECISIONS.md Round 2). */
 export interface SayReceipt {
+  /** The request, quoted at the top of the card. */
+  request: string
+  /** "Added to <goal>", "New goal: …", "Started task: …", "Sent to <workspace>". */
+  headline: string
+  /** A goal title the headline ends with: its colour swatch goes before it. */
+  goalTitle?: string | undefined
+  /** The one explanation line. */
   text: string
+  /** Where Open goes. */
   to: string
   workspaceId: string
   goalId?: string | undefined
+  /** A task the send started: Move can file it under another goal of the workspace. */
+  task?: { projectId: string; runId: string } | undefined
+}
+
+/** A routed send that started a task or landed in another goal (the V1 brief's `showRouted`). */
+export function routedSayReceipt(base: SayReceipt, routing: ManagerMessage | null | undefined): SayReceipt {
+  if (routing?.kind !== 'assistant') return base
+  const task = routing.sourceTasks?.[0]
+  const goal = routing.routedGoal
+  const goalId = goal?.goalId ?? base.goalId
+  const workspaceId = goal?.workspaceId ?? base.workspaceId
+  const goalTitle = goal && goal.goalId !== base.goalId ? /^Passed to “(.+?)”(?: in .*)?\.$/s.exec(routing.text)?.[1] : base.goalTitle
+  if (task) {
+    return {
+      ...base,
+      workspaceId,
+      goalId,
+      goalTitle,
+      headline: goalId && goalTitle ? `Added to ${goalTitle}` : `Started task: ${tidyTitle(base.request.split('\n', 1)[0] ?? base.request)}`,
+      to: goalId ? goalTaskPath(workspaceId, goalId, task.projectId, task.runId) : newViewTaskPath(task.projectId, task.runId),
+      task,
+    }
+  }
+  if (goal && goal.goalId !== base.goalId) {
+    return { ...base, workspaceId, goalId, goalTitle, headline: goalTitle ? `Added to ${goalTitle}` : base.headline, to: goalPath(workspaceId, goal.goalId) }
+  }
+  return base
 }
 
 /** The workspace is paused and an older server refused the message (current servers hold it with `hold`). */
@@ -52,13 +88,23 @@ export async function deliverSay(target: SayTarget, text: string, images: Attach
     const hold = target.paused ? { hold: true as const } : {}
     const taskDefaults = sayTaskDefaults(options)
     const extra = { ...hold, ...(taskDefaults ? { taskDefaults } : {}) }
+    const request = text || images[0]?.name || 'Attached files'
     if (target.goalId) {
-      await sendGoalMessage(target.workspaceId, target.goalId, { text, ...(images.length ? { images } : {}), idempotencyKey: crypto.randomUUID(), ...extra })
-      return { text: `Added to “${target.goalTitle ?? 'the goal'}” in ${target.workspaceName}`, to: goalPath(target.workspaceId, target.goalId), workspaceId: target.workspaceId, goalId: target.goalId }
+      const goalTitle = target.goalTitle ?? 'the goal'
+      const result = await sendGoalMessage(target.workspaceId, target.goalId, { text, ...(images.length ? { images } : {}), idempotencyKey: crypto.randomUUID(), ...extra })
+      return routedSayReceipt({
+        request, headline: `Added to ${goalTitle}`, goalTitle,
+        text: `Sent to ${target.workspaceName} › ${goalTitle}`,
+        to: goalPath(target.workspaceId, target.goalId), workspaceId: target.workspaceId, goalId: target.goalId,
+      }, result?.routing)
     }
     // The workspace chat's own send: work-like words come back as a goal proposal there.
-    await sendManagerMessage(target.workspaceId, text, images, undefined, { propose: true, ...extra })
-    return { text: `Sent to ${target.workspaceName}`, to: workspaceChatPath(target.workspaceId), workspaceId: target.workspaceId }
+    const result = await sendManagerMessage(target.workspaceId, text, images, undefined, { propose: true, ...extra })
+    return routedSayReceipt({
+      request, headline: `Sent to ${target.workspaceName}`,
+      text: 'It went to the workspace chat; new work comes back there as a goal to approve.',
+      to: workspaceChatPath(target.workspaceId), workspaceId: target.workspaceId,
+    }, result?.routing)
   } catch (failure) {
     if (pausedRefusal(failure)) throw new SayPausedError(target.workspaceName)
     throw failure
@@ -100,5 +146,9 @@ export async function deliverFirstSay(
   })
   const taskDefaults = sayTaskDefaults(options)
   await sendGoalMessage(manager.id, goal.id, { text: text.trim(), ...(images.length ? { images } : {}), ...(taskDefaults ? { taskDefaults } : {}) })
-  return { text: `New workspace ${manager.name} › ${goal.title}`, to: goalPath(manager.id, goal.id), workspaceId: manager.id, goalId: goal.id }
+  return {
+    request: said, headline: `New goal: ${goal.title}`, goalTitle: goal.title,
+    text: `New workspace ${manager.name} › ${goal.title}`,
+    to: goalPath(manager.id, goal.id), workspaceId: manager.id, goalId: goal.id,
+  }
 }
