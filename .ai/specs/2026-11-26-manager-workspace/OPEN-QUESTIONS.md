@@ -885,3 +885,19 @@ Settled means a discarded receipt, on the goal chat card or the task's own card,
 - from: cez/new-view (task 12709acb)
 - status: open
 The prototype has no new-message state for the navigator, so this follows the task page's Latest control.
+
+## nv-home-undo-after-send · Does the home's answer card offer Undo after work has started?
+- default: No. Undo exists only in the 4-second window before the request is sent; the answer card offers Open, Move (to another goal) and Back to suggestions.
+- options: Keep pre-send Undo only | Add Undo that cancels the started task and unlinks it
+- scenario: full
+- from: cez/new-view (workspace home V1, tasks 0e80b566 and 36a78187)
+- status: open
+The V1 prototype shows Undo on the routed card, but there is no cancel-after-start path yet.
+
+## nv-home-predictions-coverage · Which predicted shortcuts need server data?
+- default: Built from client data only: failing CI, requested changes, goals with open items and recent activity, follow-ups after a landing, repeated requests, recently used goals.
+- options: Keep client-only | Add a server read for PRs behind main or conflicting, and for new PRs without a review task
+- scenario: full
+- from: cez/new-view (task 36a78187)
+- status: open
+"Merge main into PR N" and "Review PR N" need PR mergeability and an open-PR list the cockpit does not cache today.

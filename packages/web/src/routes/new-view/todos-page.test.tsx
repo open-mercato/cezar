@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GoalChecklistUserItem, GoalSummary, ManagerSummary } from '@open-mercato/cezar-api-client'
 
@@ -46,6 +46,21 @@ describe('TodosPage', () => {
     expect(working!.hasAttribute('data-needs-you')).toBe(false)
     expect(within(working!).getByText('Editing question-nav.tsx')).toBeTruthy()
     expect(screen.queryByText('Old')).toBeNull()
+  })
+
+  it('opens a row that needs you inside the workspace question pager', () => {
+    mocks.index = {
+      ...mocks.index,
+      workspaces: [ws('cezar')],
+      goals: new Map([['cezar', [goal('Phones', [mine('Answer: keep More?', { fromMessageId: 'm1' }), mine('Fix paging')], {
+        attention: { unread: false, tasks: [], pullRequests: [], decisions: [{ messageId: 'm1', kind: 'question', title: 'q' }] },
+      })]]]),
+    }
+    const Landed = () => <p data-testid="landed">{JSON.stringify(useLocation().state)}</p>
+    render(<MemoryRouter initialEntries={['/w/todos']}><Routes><Route path="/w/todos" element={<TodosPage />} /><Route path="*" element={<Landed />} /></Routes></MemoryRouter>)
+    const [asking] = screen.getAllByRole('link').filter((link) => link.getAttribute('data-needs-you') === 'true')
+    fireEvent.click(asking!)
+    expect(JSON.parse(screen.getByTestId('landed').textContent!)).toEqual({ phoneQuestions: 'cezar' })
   })
 
   it('shows the empty state and switches to Done from it', () => {

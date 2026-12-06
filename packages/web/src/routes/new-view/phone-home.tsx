@@ -19,7 +19,7 @@ export function PhoneHome({ workspace }: { workspace: ManagerSummary }) {
   const home = workspacePath(workspace.id)
   return (
     <NewViewPage title={workspace.name} {...(all ? { back: { to: home, label: 'Back' } } : {})} slot="new-view-phone-home">
-      {/* Workspace home V1: waiting questions live under the Now tab, never here (workspace-home/DECISIONS.md). */}
+      {/* Workspace home V1: waiting questions live under To-dos, never here (workspace-home/DECISIONS.md). */}
       {!all ? <div className="mb-6"><WorkspaceBrief workspace={workspace} /></div> : null}
       {!loading && recent.length > 0 ? (
         <section aria-labelledby="phone-recent-goals">

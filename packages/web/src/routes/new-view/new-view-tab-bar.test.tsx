@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
-import { Link, MemoryRouter, useLocation } from 'react-router'
+import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 
@@ -82,7 +82,9 @@ afterEach(() => {
 /** Shows where the router is, and lets a test follow an in-page link. */
 function Page() {
   const { pathname, search } = useLocation()
+  const navigate = useNavigate()
   return createElement('div', null,
+    createElement('button', { type: 'button', id: 'go-back', onClick: () => void navigate(-1) }, 'back'),
     createElement('output', { 'data-testid': 'at' }, `${pathname}${search}`),
     createElement(Link, { to: '/ws/m1/goals/g1?item=i1', id: 'to-goal' }, 'goal'),
     createElement(Link, { to: '/w/tasks/p1/r1', id: 'to-task' }, 'task'),
@@ -175,6 +177,15 @@ describe('NewViewTabBar', () => {
     expect(at()).toBe('/ws/m1/goals/g1')
     expect(tab('tasks').getAttribute('aria-current')).toBe('page')
     expect(tab('workspaces').getAttribute('aria-current')).toBeNull()
+  })
+
+  it('opening the Checklist pushes, so Back or closing the sheet returns to the goal, not past it', () => {
+    render(createElement(MemoryRouter, { initialEntries: ['/ws/m1', '/ws/m1/goals/g1'], initialIndex: 1 }, createElement(NewViewShell, null, createElement(Page))))
+    tap(tab('tasks'))
+    expect(tab('tasks').getAttribute('aria-current')).toBe('page')
+    tap(document.getElementById('go-back')!)
+    expect(at()).toBe('/ws/m1/goals/g1')
+    expect(tab('tasks').getAttribute('aria-current')).toBeNull()
   })
 
   it('gives every tab the same fixed slot, whatever its label (item-0f5839)', () => {

@@ -135,6 +135,9 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
       <Link
         to={opts.to ?? phoneTabHref(id, tabs, url)}
         state={opts.state ?? ({ phoneTab: true } satisfies PhoneTabTapState)}
+        // A Link to the current URL replaces by default; the Checklist sheet must push, or closing it
+        // (navigate(-1)) or Back skips the goal page under it.
+        {...(opts.state ? { replace: false } : {})}
         aria-current={current ? 'page' : undefined}
         aria-label={count ? `${label}, ${count} ${opts.unit}` : label}
         data-slot={`new-view-tab-${id}`}

@@ -59,7 +59,7 @@ const goal = (id: string, title: string) => ({
 })
 const goals = [
   { ...goal('paper', 'Prepare paper samples'), checklist: { mine: [{ id: 'proof', title: 'Check the first proof', done: false }] } },
-  { ...goal('checkout', 'Simplify checkout'), taskCount: 2, activeTaskCount: 1, taskRefs: [{ projectId: 'sample', runId: task.runId, linkedAt: at }, { projectId: 'sample', runId: prTask.runId, linkedAt: at }] },
+  { ...goal('checkout', 'Simplify checkout'), checklist: { mine: [{ id: 'review-item', title: 'Decide the delivery form review', done: false, fromMessageId: 'review' }] }, taskCount: 2, activeTaskCount: 1, taskRefs: [{ projectId: 'sample', runId: task.runId, linkedAt: at }, { projectId: 'sample', runId: prTask.runId, linkedAt: at }] },
   goal('studio', 'Publish the studio notes'),
   { ...goal('archive-proof', 'Archive the first proof'), updatedAt: '2025-01-01T00:00:00Z' },
 ]

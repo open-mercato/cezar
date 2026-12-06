@@ -13,6 +13,7 @@ import { routineChecklistStatusText } from './goal/goal-checklist-sidebar-item'
 import { itemStatusText } from './goal/goal-whats-left'
 import { NewViewPage } from './new-view-shell'
 import { goalPath } from './paths'
+import type { PhoneQuestionState } from './phone-navigation'
 import { doneTodoDays, openTodoGroups, TODOS_SHOW_PARAM, type TodoRow } from './todos-model'
 import { useWorkspaceIndex } from './workspace-index'
 
@@ -114,6 +115,8 @@ export function TodoRowLink({ row, status }: { row: TodoRow; status?: string }) 
   return (
     <Link
       to={row.href}
+      // A row that needs you opens the workspace's question pager, now that the home lists no questions (workspace-home/DECISIONS.md).
+      {...(row.needsYou ? { state: { phoneQuestions: row.workspace.id } satisfies PhoneQuestionState } : {})}
       data-slot="todos-item"
       data-needs-you={row.needsYou || undefined}
       className="flex min-h-[52px] w-full items-center gap-3 border-b border-border py-2 text-left outline-none last:border-b-0 focus-visible:ring-[3px] focus-visible:ring-ring/50"
