@@ -21,12 +21,16 @@ export type RunsListQuery = z.infer<typeof runsListQuerySchema>;
 const workflowAgentBaseSchema = z.object({
   runner: runnerSchema,
   agentProfile: z.string().optional(),
+  agentProfileAddedAt: z.string().optional(),
+  agentProfileIncarnation: z.uuid().optional(),
   model: z.string().optional(),
   reasoningEffort: z.string().optional(),
 });
 const workflowAgentOverrideSchema = z.object({
   runner: runnerSchema,
   agentProfile: z.string(),
+  agentProfileAddedAt: z.string().optional(),
+  agentProfileIncarnation: z.uuid().optional(),
   // Omission keeps the original step selection. Null uses the new runner's default.
   model: z.string().nullable().optional(),
   reasoningEffort: z.string().nullable().optional(),
@@ -163,8 +167,9 @@ export const stepStateSchema = z.object({
   startedAt: z.string().optional(),
   finishedAt: z.string().optional(),
   error: z.string().optional(),
-  /** Latest agent session id — `claude --resume <id>` and friends. */
+  /** Latest agent session reference. A projected value is an opaque UI id. */
   sessionId: z.string().optional(),
+  sessionIdProjected: z.literal(true).optional(),
   /** Backend that owns `sessionId`; absent on records written before backend affinity. */
   backend: runnerSchema.optional(),
   /** Reasoning level selected when this agent step started. Absent means the native default. */
@@ -174,6 +179,8 @@ export const stepStateSchema = z.object({
    *  that created it, so resume and Continue read this rather than the project's current
    *  selection. Absent on records written before accounts existed. */
   profileId: z.string().optional(),
+  /** A queued Continue that dropped the old session when the selected account was replaced. */
+  startNewSession: z.literal(true).optional(),
   /** A Continue opened in a new session with no prior conversation; absent otherwise. */
   freshContext: z.literal(true).optional(),
   /** A queued fresh Continue's instruction until its session opens. */
@@ -277,6 +284,12 @@ export const runRecordSchema = z.object({
   /** The composer's per-task agent account (spec 2026-07-29-agent-profiles), applying to steps
    *  on `runner`. Absent = the run follows the project's own selection. */
   agentProfile: z.string().optional(),
+  /** Creation timestamp of the explicitly selected or admitted registry account. */
+  agentProfileAddedAt: z.string().optional(),
+  /** Registry enrollment of a managed API-key account. */
+  agentProfileIncarnation: z.uuid().optional(),
+  /** Older startup fallback records only bound the account ID. */
+  requireAgentProfile: z.literal(true).optional(),
   /** Task tags: id plus a display snapshot (spec 2026-11-23-task-tags D4). Omitted, never `[]`,
    *  when the run has none. */
   tags: z.array(runTagSchema).max(RUN_TAGS_MAX).optional(),
@@ -293,6 +306,8 @@ export const runRecordSchema = z.object({
     source: z.literal('manager').optional(),
     /** The manager whose current list a `manager` policy is checked against at fallback time. */
     managerId: z.string().optional(),
+    routed: z.boolean().optional(),
+    modelExplicit: z.boolean().optional(),
   }).optional(),
   /** Echo of the extra system prompt the run used (POST override or config default). */
   systemPrompt: z.string().optional(),
@@ -420,6 +435,10 @@ export const runRecordSchema = z.object({
    *  On a `waiting` run: housekeeping, no live process, and a message reopens it. On a `failed` run
    *  (older records, dispatched children): it settled the run, and the cockpit shows a quiet "idle". */
   idleClosedAt: z.string().optional(),
+  /** ISO-8601 instant the agent last finished a turn inside a session. */
+  lastTurnAt: z.string().optional(),
+  /** ISO-8601 instant the stall watchdog restarted the run on its own; cleared by the next completed turn. */
+  stalledAt: z.string().optional(),
   /** The manager that started the task (spec 2026-10-31-managers). */
   startedByManager: z.object({ id: z.string(), name: z.string() }).optional(),
   /** Why a `cancelled` run was stopped, and who stopped it, when the canceller said so. */
@@ -509,6 +528,13 @@ export const runRecordSchema = z.object({
   /** Set when count-based retention (#483) reclaimed the worktree DIRECTORY (the branch is
    *  kept): the dir is gone but recoverable. */
   worktreeReclaimedAt: z.string().optional(),
+  /** Why an ended task's worktree was kept rather than auto-removed (uncommitted or unpushed work). */
+  worktreeKeptReason: z.enum(['uncommitted', 'unpushed']).optional(),
+  /** Leftover processes stopped while the task had no turn running; cleared once the agent is told. */
+  stoppedProcesses: z.object({
+    at: z.string(),
+    processes: z.array(z.object({ command: z.string(), cwd: z.string().optional() })),
+  }).optional(),
   /** Parallel variants (spec 010): runs sharing a groupId are one group. */
   groupId: z.string().optional(),
   /** Variant letter within the group — 'A' | 'B' | 'C'. */
@@ -1430,6 +1456,7 @@ export const createRunInputBaseSchema = z
       note: z.string().min(1).max(500),
       /** Chosen by the manager's roles: the queue may move it to an account that frees up. */
       routed: z.literal(true).optional(),
+      modelExplicit: z.boolean().optional(),
       fallback: z.array(z.object({
         provider: runnerSchema,
         profileId: z.string().min(1).max(64),

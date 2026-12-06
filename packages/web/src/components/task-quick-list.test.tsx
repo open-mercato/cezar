@@ -107,6 +107,14 @@ describe('TaskQuickList', () => {
     expect(rowsIn('Recent')).toEqual(['README parallel-agents tagline1m'])
   })
 
+  it('shows a queued worktree wait and a running check step heavy-run wait under the row title (spec 2026-12-04-machine-resource-caps)', () => {
+    const queued = run({ status: 'queued', queueWaitReason: { kind: 'worktree-slot', limit: 6 } })
+    const checking = run({ status: 'running', queueWaitReason: { kind: 'heavy-slot', limit: 2 } })
+    renderList({ runs: [queued, checking] })
+    expect(row(queued.id)?.textContent).toContain('Waiting for a worktree slot: 6 active on this computer')
+    expect(row(checking.id)?.textContent).toContain('Waiting for a heavy-run slot: 2 at a time on this computer')
+  })
+
   it('links every row to its task', () => {
     renderList({ runs: [run({ id: 'abc123', title: 'Bump zod to v4' })] })
     expect(screen.getByRole('link', { name: /Bump zod to v4/ }).getAttribute('href')).toBe('/tasks/abc123')

@@ -20,7 +20,7 @@ import type { WorkflowDef } from './types.ts';
  * It records that command in `$CEZ_TEST_COMMAND_FILE`, and the check re-runs it for an exit code
  * of its own. No record (or only blanks and comments), the whole suite. The record is trusted
  * input: an agent can narrow it or neuter it, just as it could edit the tests, so the check
- * prints it first and `implement-review-pr`'s gate shows it (`recordedTests`). cezar clears it at
+ * prints it first and `implement-review-pr`'s gate shows it under Details (`recordedTests`, #2477). cezar clears it at
  * every agent round (`clearTestCommandRecord`), so a stale narrow command never outlives its round.
  * Sourced in a subshell of the outer `bash -lc`, so profile functions such as nvm are there and the
  * profile is loaded once, never under errexit; `-eo pipefail` then makes a failing line or a failing
@@ -112,7 +112,7 @@ export const IMPLEMENT_REVIEW_PR = builtIn(
         session: { continue: 'implement' },
         prompt: 'The reviewer asked for changes:\n\n{{nodes.review.summary}}\n\nMake them.' + UPDATE_TESTS_NOTE,
       },
-      { id: 'gate', type: 'gate.human', name: 'Your review', message: 'Review verdict: {{nodes.review.verdict}}.\n\nRun tests ran the agent\'s related-tests command (blank: the whole suite ran):\n{{nodes.tests.recordedTests}}\n\nOpen a PR for “{{task}}”?' },
+      { id: 'gate', type: 'gate.human', name: 'Your review', message: 'Review verdict: {{nodes.review.verdict}}. Open a PR for “{{task}}”?\n---\nRun tests ran the agent\'s related-tests command (blank: the whole suite ran):\n{{nodes.tests.recordedTests}}' },
       { id: 'pr', type: 'github.draft-pr', name: 'Draft PR' },
       { id: 'done', type: 'end', name: 'PR opened', status: 'success' },
       { id: 'stopped', type: 'end', name: 'Stopped', status: 'failed' },
@@ -207,7 +207,8 @@ export const REVIEW_COUNCIL = builtIn(
         id: 'gate',
         type: 'gate.human',
         name: 'Your call',
-        message: 'Council verdict: {{nodes.judge.verdict}}.\n\n{{nodes.judge.summary}}\n\nOpen a PR for “{{task}}”?',
+        // The question comes first: the judge's summary folds under Details, so a `---` in it can never hide the question (#2477).
+        message: 'Council verdict: {{nodes.judge.verdict}}. Open a PR for “{{task}}”?\n---\n{{nodes.judge.summary}}',
       },
       { id: 'pr', type: 'github.draft-pr', name: 'Draft PR' },
       { id: 'done', type: 'end', name: 'PR opened', status: 'success' },

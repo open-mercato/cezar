@@ -43,6 +43,27 @@ describe('toWorkspaceRunEvent', () => {
 });
 
 describe('onRunFrames', () => {
+  it('projects private resume handles in every frame shape', () => {
+    const store = new FakeStore();
+    const run = record({ steps: [{
+      id: 'step', name: 'Work', kind: 'agent', status: 'done', iterations: 1, tokensUsed: 0,
+      sessionId: 'thread-synthetic-private', publicSessionId: 'ref_fixture',
+    }] });
+    const received: string[] = [];
+    const off = onRunFrames(asStore(store), (_run, frames) => {
+      received.push(frames.record(), frames.workspace('p1'), frames.workspace('p1', false));
+    });
+    store.run(run);
+    off();
+    expect(received).toHaveLength(3);
+    for (const frame of received) {
+      expect(frame).not.toContain('thread-synthetic-private');
+    }
+    expect(JSON.parse(received[1]!)).not.toHaveProperty('steps');
+    for (const frame of [received[0]!, received[2]!]) {
+      expect(JSON.parse(frame)).toMatchObject({ steps: [{ sessionId: 'ref_fixture', sessionIdProjected: true }] });
+    }
+  });
   it('uses one store listener however many subscribers join', () => {
     const store = new FakeStore();
     const offA = onRunFrames(asStore(store), () => undefined);

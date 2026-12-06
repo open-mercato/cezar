@@ -21,7 +21,7 @@
  * returned untouched (bar a Windows `.cmd` shim, unwrapped by `spawnableCommand`), so a missing
  * binary still fails the spawn with the usual ENOENT and hint.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, PROVIDER_DISCLAIM_CAPABILITY, PROVIDER_DISCLAIM_EXEC_FLAG } from './process-launch.ts';
 import { createHash } from 'node:crypto';
 import {
   accessSync,
@@ -53,6 +53,8 @@ export interface DisclaimOptions {
   cloneDir?: string;
   /** The name a privacy prompt should show; defaults to `program`'s file name. */
   name?: string;
+  /** Managed credentials need the desktop's private fd handoff to survive exec. */
+  managedProvider?: boolean;
   /** Clones `from` to `to`; defaults to `cp -c`. A test seam: `cp -c` exists only on macOS. */
   clone?: CloneFn;
 }
@@ -75,8 +77,12 @@ export function disclaimedCommand(
   childEnv: NodeJS.ProcessEnv | undefined,
   opts: DisclaimOptions = {},
 ): [string, string[]] {
-  if (!disclaimActive(opts)) return spawnableCommand(program, args, { platform: opts.platform });
-  const trampoline = (opts.hostEnv ?? process.env).CEZ_DISCLAIM_EXEC!;
+  const hostEnv = opts.hostEnv ?? process.env;
+  if (!disclaimActive(opts) || (opts.managedProvider && hostEnv[PROVIDER_DISCLAIM_CAPABILITY] !== '1')) {
+    return spawnableCommand(program, args, { platform: opts.platform });
+  }
+  const flag = opts.managedProvider ? PROVIDER_DISCLAIM_EXEC_FLAG : DISCLAIM_EXEC_FLAG;
+  const trampoline = hostEnv.CEZ_DISCLAIM_EXEC!;
   const path = childEnv?.PATH ?? process.env.PATH;
   const resolved = resolveProgram(program, path);
   if (!resolved) return [program, [...args]];
@@ -86,9 +92,9 @@ export function disclaimedCommand(
   const shebang = nodeShebang(resolved);
   const node = shebang && resolveProgram(shebang[0]!, path);
   if (shebang && node && isRealNode(node)) {
-    return [trampoline, [DISCLAIM_EXEC_FLAG, namedAfterAgent(node, name, cloneDir, copy), ...shebang.slice(1), resolved, ...args]];
+    return [trampoline, [flag, namedAfterAgent(node, name, cloneDir, copy), ...shebang.slice(1), resolved, ...args]];
   }
-  return [trampoline, [DISCLAIM_EXEC_FLAG, namedAfterAgent(resolved, name, cloneDir, copy), ...args]];
+  return [trampoline, [flag, namedAfterAgent(resolved, name, cloneDir, copy), ...args]];
 }
 
 /** `[node, …flags]` from a `#!/usr/bin/env node` (or `-S node …`, or `/path/node`) script, else null. */

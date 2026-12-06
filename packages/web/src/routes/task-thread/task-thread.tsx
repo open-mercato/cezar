@@ -410,6 +410,11 @@ export function ThreadView({
           this gap only separates the sections — rows, empty state, footer, review panel. */}
       <div className="mx-auto flex w-full max-w-[var(--measure)] flex-1 flex-col gap-2.5 px-3 py-3 md:gap-3.5 md:px-6 md:py-5">
         {run.worktreeLifecycle ? <TaskLifecycleCard worktreeId={run.worktreeLifecycle.worktreeId} operationId={run.worktreeLifecycle.activeOperationId} worktreePath={run.worktreePath} taskTitle={run.title ?? run.task} /> : null}
+        {run.worktreeKeptReason ? (
+          <p data-testid="worktree-kept" className="text-meta text-muted-foreground">
+            Worktree kept on disk: {run.worktreeKeptReason === 'uncommitted' ? 'it has uncommitted changes' : 'its branch has commits that are not pushed or merged'}. It is removed automatically once that work lands.
+          </p>
+        ) : null}
         {history ? (
           <HistoryBoundary
             hasOlder={history.hasOlder}
@@ -735,6 +740,8 @@ function QueuedPlaceholder({ run }: { run: ApiRun }) {
   const position = queuePosition(runs.data ?? [], run.id)
   const startNow = useStartRunNow(run.id)
   const promote = usePromoteRun(run.id)
+  // A full worktree cap is a soft limit, like `maxParallel`: Start now still goes over it.
+  const slotWait = run.queueWaitReason === undefined || run.queueWaitReason.kind === 'worktree-slot'
   return (
     <div data-slot="queued-state" className="flex flex-col items-center gap-1.5 py-10 text-center">
       <StatusDot tone="pending" pulse />
@@ -742,11 +749,13 @@ function QueuedPlaceholder({ run }: { run: ApiRun }) {
         {queueWaitLabel(run.queueWaitReason) ?? `Waiting for a free agent slot${position !== undefined ? ` — #${position} in queue` : ''}`}
       </p>
       <p className="text-label text-muted-foreground">
-        {run.workflow} · {run.queueWaitReason ? 'starts automatically when the account and a slot are available' : 'starts automatically when a slot frees up'}
+        {run.workflow} · {run.queueWaitReason?.kind === 'worktree-slot'
+          ? 'starts automatically when a task session ends or idles out'
+          : run.queueWaitReason ? 'starts automatically when the account and a slot are available' : 'starts automatically when a slot frees up'}
       </p>
       <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
         {/* A usage-limit hold still applies to a forced start, so the button would do nothing there. */}
-        {!run.queueWaitReason && (
+        {slotWait && (
           <IconTooltip label="Start this task now, over the parallel-task limit">
             <Button
               data-slot="start-now"

@@ -8,12 +8,15 @@ import type { brandingLogoUploadSchema } from './server.ts';
 import type {
   agentAccountDetailsResponseSchema,
   agentAccountStatusResponseSchema,
+  apiKeyProblemResponseSchema,
+  apiKeyRecheckInputSchema,
   agentProfileResponseSchema,
   agentProfileSelectionsResponseSchema,
   agentProfilesResponseSchema,
   openAgentAccountFileResponseSchema,
   agentFallbackPolicySchema,
   removeAgentProfileResponseSchema,
+  signOutApiKeyAccountResponseSchema,
 } from '@open-mercato/cezar-contract';
 import type {
   fsBrowseResponseSchema,
@@ -49,6 +52,8 @@ import type {
   selfUpdateStatusSchema,
   starCountSchema,
   designProxyResponseSchema,
+  previewHeartbeatRequestSchema,
+  previewHeartbeatResponseSchema,
   setTelemetryConsentInputSchema,
   telemetryConsentSchema,
   uiStateSchema,
@@ -181,6 +186,8 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
 
   // ---- Design Mode --------------------------------------------------------------------------
   type DesignProxy200 = InferResponseType<(typeof client.api.v1.preview)['design-proxy']['$post'], 200>;
+  type PreviewHeartbeat200 = InferResponseType<typeof client.api.v1.preview.heartbeat.$post, 200>;
+  type PreviewHeartbeatBody = InferRequestType<typeof client.api.v1.preview.heartbeat.$post>['json'];
 
   // ---- telemetry consent --------------------------------------------------------------------
   type TelemetryConsent200 = InferResponseType<typeof client.api.v1.telemetry.consent.$get, 200>;
@@ -216,6 +223,14 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
     (typeof client.api.v1.workspace)['agent-profiles']['$post'],
     201
   >;
+  type CreateApiKey201 = InferResponseType<(typeof client.api.v1.workspace)['agent-profiles']['api-key']['$post'], 201>;
+  type CreateApiKey422 = InferResponseType<(typeof client.api.v1.workspace)['agent-profiles']['api-key']['$post'], 422>;
+  type ReplaceApiKey200 = InferResponseType<(typeof client.api.v1.workspace)['agent-profiles'][':id']['api-key']['$put'], 200>;
+  type ReplaceApiKey422 = InferResponseType<(typeof client.api.v1.workspace)['agent-profiles'][':id']['api-key']['$put'], 422>;
+  type RecheckApiKeyBody = InferRequestType<(typeof client.api.v1.workspace)['agent-profiles'][':id']['api-key']['recheck']['$post']>['json'];
+  type RecheckApiKey200 = InferResponseType<(typeof client.api.v1.workspace)['agent-profiles'][':id']['api-key']['recheck']['$post'], 200>;
+  type RecheckApiKey422 = InferResponseType<(typeof client.api.v1.workspace)['agent-profiles'][':id']['api-key']['recheck']['$post'], 422>;
+  type SignOutApiKey200 = InferResponseType<(typeof client.api.v1.workspace)['agent-profiles'][':id']['api-key']['$delete'], 200>;
   type UpdateAgentProfile200 = InferResponseType<
     (typeof client.api.v1.workspace)['agent-profiles'][':id']['$patch'],
     200
@@ -308,6 +323,8 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
     Assert<Exact<z.infer<typeof starCountSchema>, StarCount200>>,
     // Design Mode
     Assert<Exact<z.infer<typeof designProxyResponseSchema>, DesignProxy200>>,
+    Assert<Exact<z.infer<typeof previewHeartbeatResponseSchema>, PreviewHeartbeat200>>,
+    Assert<Exact<z.input<typeof previewHeartbeatRequestSchema>, PreviewHeartbeatBody>>,
     // telemetry consent
     Assert<Exact<z.infer<typeof telemetryConsentSchema>, TelemetryConsent200>>,
     Assert<Exact<z.infer<typeof telemetryConsentSchema>, SetTelemetryConsent200>>,
@@ -326,6 +343,14 @@ describe('src/contract projects/workspace schemas match the routes exactly', () 
     Assert<Exact<z.infer<typeof agentProfilesResponseSchema>, AgentProfiles200>>,
     Assert<Exact<z.infer<typeof agentProfileResponseSchema>, CreateAgentProfile201>>,
     Assert<Exact<z.infer<typeof agentProfileResponseSchema>, UpdateAgentProfile200>>,
+    Assert<Exact<z.infer<typeof agentProfileResponseSchema>, CreateApiKey201>>,
+    Assert<Exact<z.infer<typeof apiKeyProblemResponseSchema>, CreateApiKey422>>,
+    Assert<Exact<z.infer<typeof agentProfileResponseSchema>, ReplaceApiKey200>>,
+    Assert<Exact<z.infer<typeof apiKeyProblemResponseSchema>, ReplaceApiKey422>>,
+    Assert<Exact<z.input<typeof apiKeyRecheckInputSchema>, RecheckApiKeyBody>>,
+    Assert<Exact<z.infer<typeof agentProfileResponseSchema>, RecheckApiKey200>>,
+    Assert<Exact<z.infer<typeof apiKeyProblemResponseSchema>, RecheckApiKey422>>,
+    Assert<Exact<z.infer<typeof signOutApiKeyAccountResponseSchema>, SignOutApiKey200>>,
     Assert<Exact<z.infer<typeof removeAgentProfileResponseSchema>, RemoveAgentProfile200>>,
     Assert<Exact<z.infer<typeof agentProfileSelectionsResponseSchema>, SelectAgentProfile200>>,
     Assert<Exact<z.infer<typeof agentAccountDetailsResponseSchema>, AgentAccountDetails200>>,

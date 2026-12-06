@@ -1,10 +1,39 @@
 import type { SwitchRunAgentInput, WorkflowAgentSwitch } from '@open-mercato/cezar-contract';
 import { stepKind } from '../workflows/types.ts';
 import { RUNNER_IDS, type RunnerId } from '../core/agent-runner.ts';
+import type { AgentAccountStore } from '../workspace/agent-accounts.ts';
+import { selectProfile, type ResolvedAgentProfile } from '../workspace/agent-profiles.ts';
 import type { RunRecord } from './store.ts';
 
+export type RunAccountBinding = {
+  agentProfileAddedAt?: string;
+  agentProfileIncarnation?: string;
+};
+
+export function runAccountBinding(profile: Pick<ResolvedAgentProfile, 'addedAt' | 'apiKeyIncarnation'> | undefined): RunAccountBinding {
+  return {
+    agentProfileAddedAt: profile?.addedAt,
+    agentProfileIncarnation: profile?.apiKeyIncarnation,
+  };
+}
+
+export function matchesRunAccountBinding(binding: RunAccountBinding | undefined, profile: ResolvedAgentProfile): boolean {
+  if (binding?.agentProfileIncarnation !== undefined) {
+    return profile.apiKeyAccount === true && binding.agentProfileIncarnation === profile.apiKeyIncarnation;
+  }
+  return binding?.agentProfileAddedAt === undefined || binding.agentProfileAddedAt === profile.addedAt;
+}
+
+/** Bind a selected API-key account without opting a non-key task out of project defaults. */
+export function selectedApiKeyBinding(accounts: AgentAccountStore, repoRoot: string, runner: RunnerId, profileId?: string) {
+  const profile = selectProfile(accounts, { provider: runner, repoRoot, profileId });
+  return profile.apiKeyAccount ? { runner, agentProfile: profile.id, ...runAccountBinding(profile) } : undefined;
+}
+
 type AgentPin = { runner?: RunnerId; model?: string; reasoningEffort?: string };
-type WorkflowSwitchInput = Pick<SwitchRunAgentInput, 'runner' | 'model' | 'reasoningEffort'> & { agentProfile: string };
+type WorkflowSwitchInput = Pick<SwitchRunAgentInput, 'runner' | 'model' | 'reasoningEffort'> & RunAccountBinding & {
+  agentProfile: string;
+};
 
 export function workflowAgentSwitch(
   run: RunRecord,
@@ -18,6 +47,8 @@ export function workflowAgentSwitch(
   const original = previous?.original ?? {
     runner: run.runner ?? defaultRunner,
     agentProfile: run.agentProfile,
+    ...(run.agentProfileAddedAt !== undefined ? { agentProfileAddedAt: run.agentProfileAddedAt } : {}),
+    ...(run.agentProfileIncarnation !== undefined ? { agentProfileIncarnation: run.agentProfileIncarnation } : {}),
     model: run.model,
     reasoningEffort: run.reasoningEffort,
   };
@@ -30,6 +61,8 @@ export function workflowAgentSwitch(
     overrides[slot] = {
       runner: target.runner,
       agentProfile: target.agentProfile,
+      ...(target.agentProfileAddedAt !== undefined ? { agentProfileAddedAt: target.agentProfileAddedAt } : {}),
+      ...(target.agentProfileIncarnation !== undefined ? { agentProfileIncarnation: target.agentProfileIncarnation } : {}),
       model: target.model === undefined ? (keepsRunner ? old?.model : null) : target.model || null,
       reasoningEffort: target.reasoningEffort ?? (keepsRunner && target.model === undefined ? old?.reasoningEffort : null),
     };
@@ -43,7 +76,10 @@ export function switchedWorkflowAgent(run: RunRecord, pin: AgentPin) {
   if (!plan) {
     // Older records applied the selected agent to every node.
     return run.agentSwitch?.workflow && run.runner
-      ? { runner: run.runner, model: run.model, reasoningEffort: run.reasoningEffort, agentProfile: run.agentProfile, replaced: true }
+      ? {
+        runner: run.runner, model: run.model, reasoningEffort: run.reasoningEffort, agentProfile: run.agentProfile,
+        agentProfileAddedAt: run.agentProfileAddedAt, agentProfileIncarnation: run.agentProfileIncarnation, replaced: true,
+      }
       : undefined;
   }
   const { original, overrides } = plan;
@@ -52,9 +88,12 @@ export function switchedWorkflowAgent(run: RunRecord, pin: AgentPin) {
   const usesTaskDefaults = runner === original.runner;
   const model = pin.model ?? (usesTaskDefaults ? original.model : undefined);
   const reasoningEffort = pin.reasoningEffort ?? (usesTaskDefaults ? original.reasoningEffort : undefined);
+  const account = override ?? (usesTaskDefaults ? original : undefined);
   return {
     runner: override?.runner ?? runner,
-    agentProfile: override ? override.agentProfile : usesTaskDefaults ? original.agentProfile : undefined,
+    agentProfile: account?.agentProfile,
+    agentProfileAddedAt: account?.agentProfileAddedAt,
+    agentProfileIncarnation: account?.agentProfileIncarnation,
     model: override?.model === undefined ? model : override.model ?? undefined,
     reasoningEffort: override?.reasoningEffort === undefined ? reasoningEffort : override.reasoningEffort ?? undefined,
     replaced: Boolean(override),
@@ -78,18 +117,23 @@ export function taskAgentSelection(run: RunRecord, defaultRunner: RunnerId = 'cl
       ?? run.workflowDef?.steps.find((step) => stepKind(step) === 'agent') : undefined;
   const planned = definition && switchedWorkflowAgent(run, definition);
   if (planned && (!live?.backend || planned.runner === live.backend)) {
+    const recordedOtherAccount = live?.profileId !== undefined && live.profileId !== planned.agentProfile;
     return {
       ...planned,
       agentProfile: live?.profileId ?? planned.agentProfile,
+      ...(recordedOtherAccount ? runAccountBinding(undefined) : {}),
       actualModel: live?.actualModel,
     };
   }
   const taskRunner = run.runner ?? defaultRunner;
   const runner = live?.backend ?? definition?.runner ?? taskRunner;
   const usesTaskAgent = runner === taskRunner;
+  const usesBoundAccount = usesTaskAgent && (live?.profileId === undefined || live.profileId === run.agentProfile);
   return {
     runner,
     agentProfile: live?.profileId ?? (usesTaskAgent ? run.agentProfile : undefined),
+    agentProfileAddedAt: usesBoundAccount ? run.agentProfileAddedAt : undefined,
+    agentProfileIncarnation: usesBoundAccount ? run.agentProfileIncarnation : undefined,
     model: live?.model ?? definition?.model ?? (usesTaskAgent ? run.model : undefined),
     reasoningEffort: live?.reasoningEffort ?? definition?.reasoningEffort ?? (usesTaskAgent ? run.reasoningEffort : undefined),
     actualModel: live?.actualModel ?? (usesTaskAgent ? run.actualModel : undefined),

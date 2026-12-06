@@ -1,3 +1,4 @@
+import { apiKeyProblemResponseSchema, type ApiKeyConnectionInput, type ApiKeyRecheckInput, type CreateApiKeyAccountInput, type SignOutApiKeyAccountResponse } from '@open-mercato/cezar-api-client'
 import type { GithubAssetResponse } from '@open-mercato/cezar-api-client'
 import type { z } from 'zod'
 import type {
@@ -161,6 +162,8 @@ import type {
   StarCountPayload,
   DesignProxyRequest,
   DesignProxyResponse,
+  PreviewHeartbeatRequest,
+  PreviewHeartbeatResponse,
   SetTelemetryConsentInput,
   TelemetryConsentPayload,
   WorktreeEntry,
@@ -552,6 +555,12 @@ export async function getStarCount(opts?: ReadOptions): Promise<StarCountPayload
  */
 export async function openDesignProxy(input: DesignProxyRequest): Promise<DesignProxyResponse> {
   return unwrap(await cez.api.v1.preview['design-proxy'].$post({ json: input }), '/preview/design-proxy')
+}
+
+/** The Preview tab still shows this loopback address (`POST /api/v1/preview/heartbeat`), so the
+ *  idle process stop spares its dev server. Workspace-level, like the design proxy. */
+export async function sendPreviewHeartbeat(input: PreviewHeartbeatRequest): Promise<PreviewHeartbeatResponse> {
+  return unwrap(await cez.api.v1.preview.heartbeat.$post({ json: input }), '/preview/heartbeat')
 }
 
 /** The opt-in telemetry answer (`~/.cezar/config.json`), behind the consent bar and
@@ -2804,6 +2813,9 @@ export async function getWorkspaceConfig(opts?: ReadOptions): Promise<WorkspaceC
       idleTimeoutMinutes: answer.resources.idleTimeoutMinutes === undefined
         ? 15
         : answer.resources.idleTimeoutMinutes,
+      stallTimeoutMinutes: answer.resources.stallTimeoutMinutes === undefined
+        ? 10
+        : answer.resources.stallTimeoutMinutes,
     },
   }
 }
@@ -2893,6 +2905,35 @@ export async function createAgentProfile(
     await cez.api.v1.workspace['agent-profiles'].$post({ json: input }),
     '/workspace/agent-profiles',
   )
+}
+
+export async function connectApiKeyAccount(input: CreateApiKeyAccountInput | { id: string; connection: ApiKeyConnectionInput }) {
+  const routes = cez.api.v1.workspace['agent-profiles']
+  const response = 'id' in input
+    ? await routes[':id']['api-key'].$put({ param: { id: encodeURIComponent(input.id) }, json: input.connection })
+    : await routes['api-key'].$post({ json: input })
+  if (response.status === 422) {
+    const problem = apiKeyProblemResponseSchema.safeParse(await response.clone().json().catch(() => undefined))
+    if (problem.success) return problem.data
+  }
+  return unwrap(response, '/workspace/agent-profiles/api-key')
+}
+
+export async function recheckApiKeyAccount(id: string, input: ApiKeyRecheckInput) {
+  const response = await cez.api.v1.workspace['agent-profiles'][':id']['api-key'].recheck.$post({
+    param: { id: encodeURIComponent(id) },
+    json: input,
+  })
+  if (response.status === 422) {
+    const problem = apiKeyProblemResponseSchema.safeParse(await response.clone().json().catch(() => undefined))
+    if (problem.success) return problem.data
+  }
+  return unwrap(response, '/workspace/agent-profiles/:id/api-key/recheck')
+}
+
+export async function signOutApiKeyAccount(id: string): Promise<SignOutApiKeyAccountResponse> {
+  const response = await cez.api.v1.workspace['agent-profiles'][':id']['api-key'].$delete({ param: { id: encodeURIComponent(id) } })
+  return unwrap(response, '/workspace/agent-profiles/:id/api-key')
 }
 
 /** One account's auth state, probed for real (spec 2026-07-29-agent-profiles). Off the listing on
@@ -3053,6 +3094,14 @@ export async function scheduleSelfUpdate(version: string): Promise<SelfUpdateSta
   return unwrap(
     await cez.api.v1.workspace['self-update'].apply.$post({ json: { version, whenIdle: true } }),
     '/workspace/self-update/apply',
+  )
+}
+
+/** Restart into the already-active managed install (works over the relay and in hosted mode too). */
+export async function restartCezar(opts?: { whenIdle?: boolean }): Promise<SelfUpdateStatus> {
+  return unwrap(
+    await cez.api.v1.workspace['self-update'].restart.$post({ json: opts?.whenIdle ? { whenIdle: true } : {} }),
+    '/workspace/self-update/restart',
   )
 }
 
