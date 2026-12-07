@@ -399,5 +399,7 @@ describe('cancelling a continuation still awaiting its lifecycle gate', { timeou
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(launched.length).toBe(launchedBefore);
     expect(p.store.getRun(run.id)?.status).toBe('cancelled');
+    // The folded follow-up dies with the cancel, and says so.
+    expect(p.store.readEvents(run.id).some((e) => String(e.message).includes('could not be delivered — the run was cancelled'))).toBe(true);
   });
 });
