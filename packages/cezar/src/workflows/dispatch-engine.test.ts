@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PENDING_ASK_MAX_QUESTIONS, type DispatchInput, type RunDispatch } from '@open-mercato/cezar-contract';
+import { handoffPath } from '../handoff.ts';
 import { runRecordSchema, RunStore, type RunRecord } from '../runs/store.ts';
+import { mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
+import { removeApiKeyAccount, saveApiKeyAccount } from '../workspace/agent-api-keys.ts';
 import { WorkspaceSemaphore, type WorkspaceResourceLimits } from '../workspace/semaphore.ts';
 import { RunManager } from './run.ts';
 import type { WorkflowDef } from './types.ts';
@@ -41,7 +44,7 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
 
   beforeEach(async () => {
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-dispatch-'));
-    for (const key of ['CEZ_DRY_RUN', 'CEZ_DISPATCH', 'CEZ_WEBHOOKS', 'CEZ_CODEX_BIN']) savedEnv[key] = process.env[key];
+    for (const key of ['CEZ_DRY_RUN', 'CEZ_DISPATCH', 'CEZ_AUTOMATIONS', 'CEZ_API_URL', 'CEZ_WEBHOOKS', 'CEZ_CODEX_BIN']) savedEnv[key] = process.env[key];
     delete process.env.CEZ_WEBHOOKS;
     process.env.CEZ_DRY_RUN = '1';
     process.env.CEZ_DISPATCH = '1';
@@ -132,6 +135,89 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
     (manager as unknown as {
       active: Map<string, { monitoringWakeTimer?: NodeJS.Timeout }>;
     }).active.get(id);
+
+  it('refuses unauthorized child creation before any run, tree, git or budget mutation (#2382)', async () => {
+    reboot({ maxParallel: 0 });
+    const parent = start('use subagents', undefined, { dispatchAuthorized: false });
+    store.updateRun(parent.id, { dispatch: { rootRunId: parent.id, budgetUsd: 10 } });
+    const before = JSON.stringify(store.listRuns());
+    const refs = (await run('git', ['show-ref'], { cwd: repoRoot })).stdout;
+    expect(refusal(parent.id, order('child', { max_cost: 2 }))).toContain('disabled for this automation run');
+    expect(JSON.stringify(store.listRuns())).toBe(before);
+    expect(existsSync(treeDirOf(parent.id))).toBe(false);
+    expect((await run('git', ['show-ref'], { cwd: repoRoot })).stdout).toBe(refs);
+    expect(RunStore.open(join(repoRoot, '.ai/cezar')).getRun(parent.id)?.dispatchAuthorized).toBe(false);
+  });
+
+  it('withholds creation capability but retains shared transport and existing child report instructions (#2382)', () => {
+    reboot({ maxParallel: 0 });
+    process.env.CEZ_API_URL = 'http://127.0.0.1:4321';
+    process.env.CEZ_AUTOMATIONS = '0';
+    const parent = start('denied', undefined, { dispatchAuthorized: false });
+    const seam = manager as unknown as {
+      agentEnv(id: string): Record<string, string>;
+      prepareDispatchSession(id: string, state: { dispatchPrompt?: string }): void;
+    };
+    expect(seam.agentEnv(parent.id).CEZ_API_URL).toBe('');
+    expect(seam.agentEnv(parent.id).CEZ_BIN).toBeTruthy();
+    process.env.CEZ_AUTOMATIONS = '1';
+    expect(seam.agentEnv(parent.id).CEZ_API_URL).toBe(process.env.CEZ_API_URL);
+    process.env.CEZ_AUTOMATIONS = '0';
+    const child = store.createRun({ title: 'old child', workflow: '(planned)', task: 'report', steps: [] });
+    store.updateRun(child.id, { dispatch: { rootRunId: parent.id, parentRunId: parent.id, kind: 'review' } });
+    const state: { dispatchPrompt?: string } = {};
+    seam.prepareDispatchSession(child.id, state);
+    expect(state.dispatchPrompt).toContain('task report');
+    expect(state.dispatchPrompt).toContain('Your KIND is review');
+    expect(state.dispatchPrompt).not.toContain('task create');
+    expect(seam.agentEnv(child.id).CEZ_API_URL).toBe(process.env.CEZ_API_URL);
+  });
+
+  it('denies legacy children with missing roots while preserving their reports (#2382)', () => {
+    reboot({ maxParallel: 0 });
+    const child = start('retained old child', { rootRunId: 'missing-root', parentRunId: 'missing-root' });
+    expect(refusal(child.id, order('grandchild'))).toContain('disabled for this automation run');
+    expect(manager.recordReport(child.id, { status: 'done', result: 'complete', evidence: [], side_effects: [], errors: [], suggestions: [] })).toBe(true);
+    expect(store.listRuns()).toHaveLength(1);
+  });
+
+  it('denies malformed stored authorization without dropping a run (#2382)', () => {
+    reboot({ maxParallel: 0 });
+    const parent = start('malformed authorization');
+    const parsed = runRecordSchema.parse({ ...parent, dispatchAuthorized: 'true' });
+    expect(parsed.dispatchAuthorized).toBe(false);
+    store.updateRun(parent.id, { dispatchAuthorized: parsed.dispatchAuthorized });
+    expect(refusal(parent.id, order('child'))).toContain('disabled for this automation run');
+  });
+
+  it('retains default-on ordinary tasks, explicit grants, and saved legacy automation intent (#2382)', () => {
+    reboot({ maxParallel: 0 });
+    const ordinary = start('ordinary');
+    const enabled = start('enabled automation', undefined, { dispatchAuthorized: true });
+    const legacy = start('old enabled automation');
+    store.updateRun(legacy.id, { automation: { automationId: 'a', automationRevision: 1, receiptId: 'r', event: 'issue.opened', githubUrl: 'https://github.com/a/b/issues/1' }, dispatch: { rootRunId: legacy.id, intent: {} } });
+    for (const parent of [ordinary, enabled, legacy]) {
+      const child = dispatchOk(parent.id, order('child'));
+      started.push(child.id);
+      expect(store.getRun(child.id)?.dispatchAuthorized).toBe(true);
+    }
+  });
+
+  it('fails closed for legacy automation provenance and fences existing descendants, but preserves graph fan-out and reports (#2382)', () => {
+    reboot({ maxParallel: 0 });
+    const legacy = start('old automation');
+    store.updateRun(legacy.id, { automationTrigger: { automationId: 'a', automationRevision: 1, receiptId: 'r', trigger: 'schedule', occurrenceAt: new Date().toISOString() } });
+    expect(refusal(legacy.id, order('child'))).toContain('disabled for this automation run');
+    const graph = manager.dispatch(legacy.id, order('graph node'), { workflow: SINGLE_STEP });
+    if ('refused' in graph) throw new Error(graph.refused);
+    started.push(graph.id);
+    expect(store.getRun(graph.id)?.dispatchAuthorized).toBe(false);
+    expect(refusal(graph.id, order('grandchild'))).toContain('disabled for this automation run');
+    // A pre-fix child with no grant is fenced by its root too.
+    store.updateRun(graph.id, { dispatchAuthorized: undefined });
+    expect(refusal(graph.id, order('grandchild'))).toContain('disabled for this automation run');
+    expect(manager.recordReport(graph.id, { status: 'done', result: 'node complete', evidence: [], side_effects: [], errors: [], suggestions: [] })).toBe(true);
+  });
 
   /** A root's dispatch record — it names itself. */
   const rootOf = (id: string, budgetUsd?: number): RunDispatch => ({
@@ -244,7 +330,7 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
       reboot({ maxParallel: 1, maxMonitoringSessions: 0 });
       const parent = await parkedRoot();
       const trigger = { automationId: 'auto-1', automationRevision: 1, receiptId: 'r1', occurrenceAt: '2026-11-04T15:00:00.000Z' };
-      store.updateRun(parent.id, { automationTrigger: { ...trigger, trigger: 'schedule' } });
+      store.updateRun(parent.id, { dispatchAuthorized: true, automationTrigger: { ...trigger, trigger: 'schedule' } });
       // A queued descendant of that tree is held too: the root decides, not the direct parent.
       const child = store.createRun({ title: 'descendant', workflow: '(planned)', task: 't', steps: [] });
       store.updateRun(child.id, { status: 'running', dispatch: childOf(parent.id) });
@@ -493,6 +579,107 @@ describe('the dispatch engine (spec 2026-09-10-dispatch)', () => {
       const plain = store.createRun({ title: 'plain', workflow: 'quick-task', task: 't', steps: [] });
       expect(manager.recordReport(plain.id, { status: 'done', result: 'x', evidence: [], side_effects: [], errors: [], suggestions: [] })).toBe(false);
     });
+
+    it('uses the parent credential context for child state, prompts and tree files', async () => {
+      const parent = await parkedRoot();
+      const key = 'synthetic-dispatch-order-key';
+      store.registerManagedRunSecret(parent.id, key);
+      const dispatched = manager.dispatch(parent.id, {
+        objective: `${'x'.repeat(112)} ${key}\nImplement the fixture.`,
+        scope: `Scope ${key}`,
+        success_criteria: `Success ${key}`,
+        required_evidence: `Evidence ${key}`,
+        allowed_tools: ['Read'],
+      });
+      expect('id' in dispatched).toBe(true);
+      if (!('id' in dispatched)) return;
+      started.push(dispatched.id);
+      const record = store.getRun(dispatched.id);
+      const orderFile = readFileSync(join(treeDirOf(parent.id), 'units', dispatched.id.slice(0, 8), 'order.md'), 'utf8');
+      expect(record?.title).toBe('x'.repeat(112));
+      expect(record?.workflowDef?.steps[0]?.allowedTools).toEqual(['Read']);
+      expect(record?.task).toContain('Implement the fixture.');
+      expect(record?.task).toContain('Evidence [REDACTED]');
+      expect(orderFile).toContain('Success [REDACTED]');
+      expect(JSON.stringify(record)).not.toContain(key);
+      expect(orderFile).not.toContain(key);
+    });
+
+    it.each(['--tools', '--model'] as const)('rejects a credential-bearing %s before it reaches child state', (flag) => {
+      const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
+      const key = 'synthetic-control-key';
+      store.registerManagedRunSecret(parent.id, key);
+      const dispatched = manager.dispatch(parent.id, {
+        objective: 'continue work',
+        ...(flag === '--tools' ? { allowed_tools: [`Bash(fixtures/${key})`] } : { model: `custom-${key}` }),
+      });
+      if ('id' in dispatched) started.push(dispatched.id);
+      expect(dispatched).toEqual({ refused: `dispatch received a credential in ${flag}` });
+      expect(childrenOf(parent.id)).toEqual([]);
+      expect(notes(parent.id).join('\n')).not.toContain(key);
+    });
+
+    it.each(['explicit report', 'handoff fallback'] as const)('sanitizes a managed credential before publishing the %s', async (source) => {
+      const dataDir = join(repoRoot, '.ai/cezar');
+      const stdinFile = join(repoRoot, 'mock-stdin-dispatch-publication.ndjson');
+      for (const name of ['CEZ_MOCK_STDIN_FILE', 'CEZ_REDACT_SECRETS']) savedEnv[name] = process.env[name];
+      process.env.CEZ_MOCK_STDIN_FILE = stdinFile;
+      process.env.CEZ_REDACT_SECRETS = '0';
+      const key = 'fixture-dispatch-"credential';
+      const endpoint = 'https://gateway.example.test';
+      const account = {
+        id: source === 'explicit report' ? 'dispatch-explicit-fixture' : 'dispatch-fallback-fixture',
+        provider: 'claude' as const,
+        path: join(repoRoot, '.agent-fixture'),
+        addedAt: '2026-12-03T00:00:00.000Z',
+      };
+      mkdirSync(account.path);
+      await saveApiKeyAccount(account, { endpoint, key }, { endpoint, models: [], auth: 'bearer', state: 'connected' }, async () => {
+        await mergeWriteAgentAccounts((registry) => {
+          registry.accounts.push({
+            id: account.id, provider: account.provider, configDir: account.path, label: 'Fixture',
+            addedAt: account.addedAt, managed: true, apiKeyAccount: true,
+          });
+        });
+      });
+
+      try {
+        const parent = await parkedRoot();
+        const child = start('mock:pause mock:done publication fixture work', childOf(parent.id), { agentProfile: account.id });
+        await waitFor(child.id, () => stdin(stdinFile).includes('publication fixture work'));
+        if (source === 'explicit report') {
+          expect(manager.recordReport(child.id, {
+            status: 'done',
+            result: `Finished ${key}`,
+            evidence: [JSON.stringify({ diagnostic: key })],
+            side_effects: [key], errors: [key], suggestions: [key], recommended_next_action: key,
+            verdict: 'approve',
+          })).toBe(true);
+          const report = store.getRun(child.id)?.dispatch?.report;
+          expect(report).toMatchObject({ status: 'done', verdict: 'approve', result: 'Finished [REDACTED]' });
+          expect(JSON.stringify(report)).not.toContain('fixture-dispatch-');
+          store.flush();
+          expect(readFileSync(join(dataDir, 'runs.json'), 'utf8')).not.toContain('fixture-dispatch-');
+        } else {
+          writeFileSync(handoffPath(dataDir, child.id), `## Resume notes\n\nFinished ${key}\n`);
+        }
+
+        await waitFor(child.id, settled, 40_000);
+        await waitFor(parent.id, () => stdin(stdinFile).includes('Report from task'));
+        const text = delivered(stdinFile, 'Report from task');
+        expect(text).toContain('Finished [REDACTED]');
+        expect(text).not.toContain('fixture-dispatch-');
+        const reportFile = readFileSync(join(treeDirOf(parent.id), 'units', child.id.slice(0, 8), 'report.md'), 'utf8');
+        expect(reportFile).toContain('Finished [REDACTED]');
+        expect(reportFile).not.toContain('fixture-dispatch-');
+      } finally {
+        await removeApiKeyAccount(account, async () => {
+          await mergeWriteAgentAccounts((registry) => {
+            registry.accounts = registry.accounts.filter(({ id }) => id !== account.id);
+          });
+        });
+      }
+    }, 60_000);
 
     it('persists a pending report for a parent with no session, and flushes it into its next prompt', async () => {
       const stdinFile = join(repoRoot, 'mock-stdin-flush.ndjson');

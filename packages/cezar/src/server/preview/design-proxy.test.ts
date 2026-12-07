@@ -3,7 +3,7 @@ import { connect, type AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { allowFramingBy, DesignProxies, injectPicker, parseDesignTarget } from './design-proxy.ts';
+import { allowFramingBy, DesignProxies, injectPicker, mirroredPorts, parseDesignTarget } from './design-proxy.ts';
 import { PICKER_PATH, pickerScript } from './picker-script.ts';
 
 /**
@@ -127,7 +127,7 @@ describe('the Design Mode proxy', () => {
     const picker = await get(`${origin}${PICKER_PATH}`);
     expect(picker.status).toBe(200);
     expect(picker.headers['content-type']).toContain('javascript');
-    expect(picker.body).toContain(`"parentOrigin":"${COCKPIT}"`);
+    expect(picker.body).toContain(`"parentOrigins":["${COCKPIT}"]`);
     expect(picker.body).toContain(`"upstreamOrigin":"${upstreamOrigin}"`);
     // Never forwarded: the app has no such file, and must not be asked for it.
     expect(seen.some((entry) => entry.url === PICKER_PATH)).toBe(false);
@@ -206,6 +206,17 @@ describe('the Design Mode proxy', () => {
     proxies.closeAll();
     expect(proxies.size).toBe(0);
     await expect(get(`${first}/`)).rejects.toThrow();
+  });
+
+  // The idle process stop asks this so it never stops a server Design Mode is showing (PR #2657).
+  it('reports the mirrored port while it was used recently, and forgets it once closed', async () => {
+    const port = (upstream.address() as AddressInfo).port;
+    expect(mirroredPorts().has(port)).toBe(false);
+    await get(`${await open()}/`);
+    expect(mirroredPorts().has(port)).toBe(true);
+    expect(mirroredPorts(60_000, Date.now() + 120_000).has(port)).toBe(false);
+    proxies.closeAll();
+    expect(mirroredPorts().has(port)).toBe(false);
   });
 
   it('evicts the least recently used listener at the cap', async () => {
@@ -308,13 +319,13 @@ describe('injectPicker', () => {
 
 describe('pickerScript', () => {
   it('is syntactically valid JavaScript with the config inlined', () => {
-    const source = pickerScript({ parentOrigin: COCKPIT, upstreamOrigin: 'http://localhost:5173' });
+    const source = pickerScript({ parentOrigins: [COCKPIT], upstreamOrigin: 'http://localhost:5173' });
     expect(source).not.toContain('__CEZAR_DESIGN_CONFIG__');
     expect(() => new Function(source)).not.toThrow();
   });
 
   it('keeps a hostile origin string inert', () => {
-    const source = pickerScript({ parentOrigin: '</script><script>alert(1)', upstreamOrigin: '$&$1' });
+    const source = pickerScript({ parentOrigins: ['</script><script>alert(1)'], upstreamOrigin: '$&$1' });
     expect(source).not.toContain('</script>');
     expect(source).toContain('"upstreamOrigin":"$&$1"');
     expect(() => new Function(source)).not.toThrow();

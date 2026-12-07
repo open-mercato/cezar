@@ -1,6 +1,7 @@
 /**
  * The process a check step (and a landing check) runs: the repo's own commands, its test suite
- * included, in a login `bash`. It gets a process group of its own, so a group signal from inside it
+ * included, in login `bash` for trusted code and without profiles for fork heads. Its own process
+ * group means a group signal from inside it
  * (`kill(0)`, `kill(-pgid)`) stays in the check. Sharing the cockpit's group, one test killed a
  * stage it never started and SIGKILLed the cockpit, its agents and the desktop app, twice on
  * 2026-11-25 (`core/child-kill-guard.ts`). `detached` is `setsid()`: the check also leaves the
@@ -8,15 +9,18 @@
  * Windows has no process group; `detached` there would open a console window instead.
  */
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawnScript } from '../core/process-launch.ts';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { hasSignallablePid } from '../core/child-kill-guard.ts';
 
 const CHECK_GROUPS = process.platform !== 'win32';
 const liveChecks = new Set<ChildProcessWithoutNullStreams>();
 let exitHookInstalled = false;
 
-export function spawnCheck(command: string, cwd: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
-  const child = spawn('bash', ['-lc', command], { cwd, env, detached: CHECK_GROUPS });
+export function spawnCheck(command: string, cwd: string, env: NodeJS.ProcessEnv, loginShell = true): ChildProcessWithoutNullStreams {
+  // Untrusted forks skip host profiles (GHSA-rwmp-5wfq-rhxw); lifecycle handling stays shared.
+  const args = loginShell ? ['-lc', command] : ['--noprofile', '--norc', '-c', command];
+  const child = spawnScript('bash', args, { cwd, env, detached: CHECK_GROUPS });
   liveChecks.add(child);
   const forget = () => liveChecks.delete(child);
   child.once('close', forget);
