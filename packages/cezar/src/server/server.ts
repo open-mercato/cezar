@@ -15,10 +15,11 @@ import { createAttentionAnnouncer, createAttentionService } from '../attention/s
 import { bulkRunsInputSchema, deleteExpiredArchivedInputSchema, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
 import { bulkArchive, bulkCancel, bulkDelete, waitUntilIdle, type BulkRunDeps } from './bulk-runs.ts';
 import { deleteExpiredArchivedTasks } from '../runs/archived-cleanup.ts';
+import { effectiveHistoryPools } from '../runs/history-pools.ts';
 import {
   trackerWatchInputSchema, trackerWatchParamsSchema, trackerWatchQuerySchema,
   trackerCandidatesQuerySchema, trackerListQuerySchema, trackerSearchQuerySchema, trackerItemQuerySchema, trackerReadScope,
-  trackerCredentialsSchema, trackerItemParamsSchema, trackerAssociationInputSchema, type TrackerChangedEvent,
+  trackerConnectionInputSchema, trackerSharedConnectionLinkSchema, trackerItemParamsSchema, trackerAssociationInputSchema, type TrackerChangedEvent,
   trackerContextSchema, trackerOperationInputSchema, trackerOperationResultSchema,
   secretParamsSchema, secretValueInputSchema, type SecretsList, type SecretValueInput,
   e2eSetupInputSchema, type E2eStatus, taskActionSurfaceSchema,
@@ -2045,9 +2046,10 @@ export function createAppParts(deps: ServerDeps) {
       c.set('project', await contexts.context(raw));
     } catch (err) {
       if (err instanceof ProjectContextError) {
-        return err.reason === 'missing-root'
-          ? c.json({ error: `project folder not found: ${err.projectId}` }, 409)
-          : c.json({ error: err.message }, 404);
+        if (err.reason === 'missing-root') return c.json({ error: `project folder not found: ${err.projectId}` }, 409);
+        // Another live server owns this project's tasks (PR #2430).
+        if (err.reason === 'in-use') return c.json({ error: err.message }, 409);
+        return c.json({ error: err.message }, 404);
       }
       throw err;
     }
@@ -4392,6 +4394,7 @@ export function createAppParts(deps: ServerDeps) {
       worktreeRetentionDefault: config.resources.worktreeRetentionDefault,
       worktreeIdleDaysDefault: config.resources.worktreeIdleDaysDefault,
       archivedTaskDeleteDaysDefault: config.resources.archivedTaskDeleteDaysDefault,
+      ...effectiveHistoryPools(config.resources),
       worktreeRemoveGraceHours: config.resources.worktreeRemoveGraceHours,
       diskGuard: {
         minFreePercent: config.resources.diskGuard.minFreePercent,
@@ -4529,6 +4532,10 @@ export function createAppParts(deps: ServerDeps) {
           }
           if (resources?.archivedTaskDeleteDaysDefault !== undefined) {
             config.resources.archivedTaskDeleteDaysDefault = resources.archivedTaskDeleteDaysDefault;
+          }
+          if (resources?.runsKept !== undefined) config.resources.runsKept = resources.runsKept;
+          if (resources?.automationRunsKept !== undefined) {
+            config.resources.automationRunsKept = resources.automationRunsKept;
           }
           if (resources?.worktreeRemoveGraceHours !== undefined) {
             config.resources.worktreeRemoveGraceHours = resources.worktreeRemoveGraceHours;
@@ -5732,6 +5739,8 @@ export function createAppParts(deps: ServerDeps) {
       let tags: RunTag[] = [];
       if (input.tags && input.tags.length > 0) {
         if (!store.getRun(parentId)) return c.json({ error: `no such run: ${parentId}` }, 409);
+        const refused = manager.dispatchAuthorizationRefusal(parentId);
+        if (refused) return c.json({ error: refused }, 409);
         try {
           tags = (await resolveTagRefs(input.tags, c.get('project').root, undefined, (resolved) => {
             const refusal = dispatchCredentialRefusal({ tags: resolved }, publication);
@@ -8244,7 +8253,7 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(result, 200);
     })
     .get('/tracker/connection', async c => c.json(await trackers.connection(c.get('project').root)))
-    .put('/tracker/connection', jsonZodValidator(trackerCredentialsSchema, { message: 'Invalid tracker credentials. Check the required fields.' }), async c => {
+    .put('/tracker/connection', jsonZodValidator(trackerConnectionInputSchema, { message: 'Invalid tracker credentials. Check the required fields.' }), async c => {
       const project = c.get('project');
       return mutateTracker(project.dataDir, async () => {
         const result = await trackers.saveConnection(project.root, c.req.valid('json'));
@@ -8259,6 +8268,27 @@ export function createAppParts(deps: ServerDeps) {
         if (!await trackers.removeConnection(project.root)) return c.json({ error: 'Could not remove project credentials.' }, 409);
         await trackerChanged(project);
         return c.json({ cleared: true as const }, 200);
+      });
+    })
+    // Spec 2026-11-18-shared-tracker-connections. Two segments, so never shadowed by `/tracker/:id`.
+    .get('/tracker/connection/shared', async c => c.json(await trackers.sharedConnections(c.get('project').root), 200))
+    .put('/tracker/connection/shared', jsonZodValidator(trackerSharedConnectionLinkSchema), async c => {
+      const project = c.get('project');
+      return mutateTracker(project.dataDir, async () => {
+        const result = await trackers.linkSharedConnection(project.root, c.req.valid('json').id);
+        if ('missing' in result) return c.json({ error: 'This shared connection no longer exists. Refresh and pick another one.' }, 404);
+        if ('saveFailure' in result) return c.json({ error: result.saveFailure ?? 'Could not use the shared connection. Check local storage permissions. Demo mode cannot save credentials.' }, 409);
+        await trackerChanged(project);
+        return c.json(result, 200);
+      });
+    })
+    .post('/tracker/connection/promote', async c => {
+      const project = c.get('project');
+      return mutateTracker(project.dataDir, async () => {
+        const result = await trackers.promoteConnection(project.root);
+        if ('saveFailure' in result) return c.json({ error: result.saveFailure ?? 'Could not share these credentials. Check local storage permissions. Demo mode cannot save credentials.' }, 409);
+        await trackerChanged(project);
+        return c.json(result, 200);
       });
     })
     .get('/tracker/candidates', queryZodValidator(trackerCandidatesQuerySchema), async c => {
@@ -9809,9 +9839,14 @@ export function createAppParts(deps: ServerDeps) {
   // managers off the manager provider is gated out and the inbox serves task questions only.
   const taskQuestions = createTaskQuestionProvider({
     contexts,
-    // Same mapping as `resolveProjectScope`: the boot project is never built a second time.
-    context: async (projectId) =>
-      projectId === 'default' || projectId === (await resolveBootProject()) ? bootContext : contexts.context(projectId),
+    // Same mapping as `resolveProjectScope`: the boot project is never built a second time (and the
+    // lazy map refuses it, since this process holds its data-dir lock, PR #2430). Under its registry id.
+    context: async (projectId) => {
+      if (projectId === 'default') return bootContext;
+      const bootId = await resolveBootProject();
+      if (projectId !== bootId) return contexts.context(projectId);
+      return bootId === bootContext.id ? bootContext : { ...bootContext, id: bootId };
+    },
     // The gate the messages and Continue routes meet before an answer reaches the agent.
     providerBlocked: (ctx, run) => {
       const live = ['running', 'waiting'].includes(run.status) && run.idleClosedAt === undefined && run.awaitingAnswerSince === undefined;
