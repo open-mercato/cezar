@@ -8545,7 +8545,7 @@ export function createAppParts(deps: ServerDeps) {
     project: ProjectContext,
     action: (root: string) => Promise<SyncActionResult>,
   ): Promise<{ error: string } | { message: string; sync: RepoSync }> => {
-    const info = await getRepoInfo(project.root);
+    const info = await repoInfo(project.root);
     if (!info) return { error: 'not a git repository' };
     // A pull moves HEAD and the working files: never under an in-place run's agent.
     if (action === pullRepo || action === syncRepo) {
@@ -8560,10 +8560,15 @@ export function createAppParts(deps: ServerDeps) {
   };
 
   // ---- chained family: repo / git (project-scoped) ----
+  // The Git page's own answer: a repository before its first commit (unborn HEAD) IS this
+  // project's repository — it reports its branch and empty history instead of "not a git
+  // repository". The DEFAULT getRepoInfo stays commit-requiring on purpose: RunManager reads
+  // that null to pick serial in-place execution (pinned in git.test.ts).
+  const repoInfo = (root: string) => getRepoInfo(root, { allowUnborn: true });
   const repoRoutes = new Hono<ProjectApiEnv>()
     .get('/repo', async (c) => {
       const { root: repoRoot, store } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info)
         return c.json({
           info: null,
@@ -8593,7 +8598,7 @@ export function createAppParts(deps: ServerDeps) {
 
     .get('/repo/diff', async (c) => {
       const { root: repoRoot } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.text('not a git repository');
       return c.text(await getDiff(info.root));
     })
@@ -8615,7 +8620,7 @@ export function createAppParts(deps: ServerDeps) {
         structured !== undefined
           ? structured === '1'
           : negotiate(c.req.header('accept'), COMMIT_FORMATS) === 'application/json';
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (wantsJson) {
         if (!info) return c.json({ error: 'not a git repository' }, 409);
         const result = await collectCommitChanges(info.root, c.req.param('sha'));
@@ -8636,7 +8641,7 @@ export function createAppParts(deps: ServerDeps) {
     // HEAD (redesign R5 Step 1.3 — §"Git/session API additions").
     .get('/repo/changes', async (c) => {
       const { root: repoRoot } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
       // The user's REAL working tree — never stage into their index (a GET must not write).
       const result = await collectChanges(info.root, 'HEAD', {
@@ -8653,7 +8658,7 @@ export function createAppParts(deps: ServerDeps) {
     // and the set it returns is the membership guard the content route below enforces.
     .get('/repo/tree', async (c) => {
       const { root: repoRoot } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       // Same status AND the same words as /repo/changes: the Files tab reads this 409 as "the
       // whole Git view has nothing to show", exactly as the Changes tab does.
       if (!info) return c.json({ error: 'not a git repository' }, 409);
@@ -8684,7 +8689,7 @@ export function createAppParts(deps: ServerDeps) {
         query.raw !== undefined
           ? query.raw === '1'
           : negotiate(c.req.header('accept'), FILE_FORMATS) === 'image/*';
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
       const index = await repoIndexContains(info.root, query.path);
       if (!index.ok) return c.json({ error: index.error }, 409);
@@ -8739,7 +8744,7 @@ export function createAppParts(deps: ServerDeps) {
 
     .post('/repo/branch', jsonZodValidator(() => repoBranchSchema), async (c) => {
       const { root: repoRoot } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
       const parsed = { data: c.req.valid('json') };
       const result = await createOrSwitchBranch(info.root, parsed.data.name, parsed.data.from);
@@ -8750,7 +8755,7 @@ export function createAppParts(deps: ServerDeps) {
     // Source-Control sync (spec 2026-10-19-repo-git-sync): offline status, explicit network.
     .get('/repo/sync', async (c) => {
       const { root: repoRoot, store } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
       return c.json(await repoSyncStatus(info.root, taskOwnedBranches(store)));
     })

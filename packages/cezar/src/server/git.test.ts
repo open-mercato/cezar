@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getBranches, getHeadCommit, getRepoInfo } from './git.ts';
+import { getBranches, getHeadCommit, getLog, getRepoInfo } from './git.ts';
 
 /**
  * getRepoInfo remote discovery: the forge seam (and so the GitHub tab) hangs
@@ -113,6 +113,19 @@ it('preserves the default non-isolated path for repositories before their first 
     g(dir, 'init', '-q', '-b', 'main');
     // RunManager uses this null result to select serial in-place execution.
     expect(await getRepoInfo(dir)).toBeNull();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('reads an unborn repository with allowUnborn and logs an empty history', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cez-unborn-'));
+  try {
+    g(dir, 'init', '-q', '-b', 'main');
+    // The Git page's route: identity yes (`symbolic-ref`), history no (`git log` exits 128).
+    const info = await getRepoInfo(dir, { allowUnborn: true });
+    expect(info).toMatchObject({ branch: 'main' });
+    expect(await getLog(dir)).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
