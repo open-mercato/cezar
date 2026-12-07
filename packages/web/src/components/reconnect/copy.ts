@@ -11,10 +11,11 @@ export const agentName = (provider: ProviderId): string => PROVIDER_LABELS[provi
 /** Per-agent sign-in traits, one row per runner so a new runner must decide its own.
  *  `terminal`: no headless login, the card hands off to a terminal and watches it.
  *  `key`: stores a pasted API key itself (decision 4), the only ones offered a key field.
+ *  `code`: the method a phone gets, offered on desktop as "Sign in with a code instead" over the browser sign-in.
  *  `mono`/`ring`: the brand mark, as the design draws it; its colour is `--runner-mark-<id>`. */
-const RUNNER_TRAITS: Record<ProviderId, { terminal?: true; key?: true; mono: string; ring?: true }> = {
-  claude: { mono: 'C' },
-  codex: { key: true, mono: 'X', ring: true },
+const RUNNER_TRAITS: Record<ProviderId, { terminal?: true; key?: true; code?: LoginMethod; mono: string; ring?: true }> = {
+  claude: { code: 'paste', mono: 'C' },
+  codex: { key: true, code: 'device', mono: 'X', ring: true },
   cursor: { mono: 'Cu' },
   copilot: { mono: 'Co' },
   opencode: { key: true, mono: 'O' },
@@ -31,6 +32,7 @@ const runnersWith = (trait: 'terminal' | 'key'): ReadonlySet<ProviderId> =>
 
 export const TERMINAL_ONLY = runnersWith('terminal')
 export const KEY_CAPABLE = runnersWith('key')
+export const codeMethod = (provider: ProviderId): LoginMethod | undefined => RUNNER_TRAITS[provider].code
 
 /** The agents' brand marks: monogram, an optional light ring, and the theme-stable colour token. */
 export function runnerMark(provider: ProviderId): { mono: string; color: string; ring: boolean } {

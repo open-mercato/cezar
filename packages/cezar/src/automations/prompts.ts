@@ -45,7 +45,7 @@ A GitHub poll:
     "maxRecords": 25                                 //   1-100 (default 25): the most candidates one poll considers
   },
   "task": {                                          // the ordinary cezar task each match launches
-    "prompt": "Review pull request #{{github.number}} ({{github.title}}) at {{github.url}}: read the diff, run the tests, and post your findings as a review.",
+    "prompt": "Review pull request #{{github.number}} ({{github.title}}) at {{github.url}}: read the diff, run the tests related to the change, and post your findings as a review.",
     "workflow": "quick-task",                        // a workflow name — OR inline "steps", never both
     "steps": [{ "id": "task", "skill": "om-auto-review-pr", "prompt": "{{task}}" }],  // to run a skill: one agent step naming it
     "runner": "claude",                              // optional: ${RUNNER_IDS.join(' | ')}
@@ -84,7 +84,7 @@ ID below with the exact values returned by options, then create via automation c
     }
   },
   "filters": { "lookbackDays": 7, "maxRecords": 25 },
-  "task": { "prompt": "Implement {{tracker.key}}: {{tracker.title}}. Run tests and open a draft PR.", "worktree": true, "autonomous": true }
+  "task": { "prompt": "Implement {{tracker.key}}: {{tracker.title}}. Run the tests related to your change and open a draft PR.", "worktree": true, "autonomous": true }
 }
 
 Use optional trackerTrigger.requiredLabels for an ALL-of exact, case-sensitive label-name filter before agent launch (empty means no filter). Labels are read at polling time; this is not a label-added event or historical creation snapshot. Recent events may be reconsidered during the two-minute overlap. CLI add supports repeated --require-label.
@@ -109,7 +109,7 @@ A schedule — same "name", "description" and "task", but "kind": "schedule" and
   "name": "Nightly dependency bump",
   "kind": "schedule",
   "schedule": { "type": "daily", "hour": 4, "minute": 0 },   // "daily" | "weekdays" (Mon-Fri) at hour:minute; "weekly" adds "day" (1 = Monday … 7 = Sunday); "hours" uses "every" (1 | 2 | 3 | 4 | 6 | 8 | 12), from 00:00; "once" adds "date" ("YYYY-MM-DD") and runs a single time at date hour:minute, then pauses itself
-  "task": { "prompt": "Run npm outdated, bump patch and minor versions, run the tests, open a draft PR if anything changed. Today is {{date}}." }
+  "task": { "prompt": "Run npm outdated, bump patch and minor versions, run the tests related to your change, open a draft PR if anything changed. Today is {{date}}." }
 }
 
 Only "filters" decide which items launch a task; the prompt never does. A condition the user states — "when user octocat opens a PR", "review requests for octocat" (\`filters.reviewers\` on a review event), "only bugs", "unless labelled wip" — goes into authors, reviewers, labels or the other filters, never only into the prompt text: a condition left in prose launches a task for every item.
