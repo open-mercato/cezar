@@ -447,6 +447,7 @@ function AssetSwitcher({
 function CopyAssetButton({ text, resetKey }: { text: string | undefined; resetKey: string }) {
   const [copied, setCopied] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mountedRef = useRef(true)
   const latestKeyRef = useRef(resetKey)
   latestKeyRef.current = resetKey
 
@@ -458,12 +459,13 @@ function CopyAssetButton({ text, resetKey }: { text: string | undefined; resetKe
     }
   }, [resetKey])
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
       if (timerRef.current !== null) clearTimeout(timerRef.current)
-    },
-    [],
-  )
+    }
+  }, [])
 
   const handleCopy = () => {
     if (text === undefined) return
@@ -471,12 +473,12 @@ function CopyAssetButton({ text, resetKey }: { text: string | undefined; resetKe
     void writeClipboard(text)
       .then(() => {
         toast('Copied to clipboard')
-        if (latestKeyRef.current !== keyAtClick) return
+        if (!mountedRef.current || latestKeyRef.current !== keyAtClick) return
         setCopied(true)
         if (timerRef.current !== null) clearTimeout(timerRef.current)
         timerRef.current = setTimeout(() => {
           timerRef.current = null
-          setCopied(false)
+          if (mountedRef.current) setCopied(false)
         }, 1500)
       })
       .catch(() => {
