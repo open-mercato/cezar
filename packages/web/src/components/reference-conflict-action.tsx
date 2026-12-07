@@ -199,12 +199,15 @@ export function TaskReferenceChip({
   className,
   compact = false,
   projectId: rowProjectId,
+  repoBase,
 }: TaskReferenceChipRun & {
   reference: { kind: 'PR' | 'Issue'; number?: number; url?: string }
   className?: string
   /** The narrow sidebar row — the chip's own abbreviation. The panel it opens is the full one:
    *  there is room for words in a panel wherever the row it hangs off is. */
   compact?: boolean
+  /** The project's repo base, so the `+N` overflow links like the primary chip (#2678). */
+  repoBase?: string
 }) {
   const statuses = useReferenceStatusLookup()
   const { lookup } = statuses
@@ -215,7 +218,7 @@ export function TaskReferenceChip({
   // links reachable on surfaces that do not carry project metadata.
   const additional =
     reference.kind === 'PR'
-      ? taskReferences(run).filter(
+      ? taskReferences(run, repoBase).filter(
           (candidate) =>
             candidate.kind === 'PR' &&
             (candidate.number !== reference.number ||
