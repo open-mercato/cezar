@@ -91,17 +91,20 @@ async function diskBuild(url: string, signal?: AbortSignal): Promise<string | nu
 
 const RELOAD_ATTEMPT = 'cez:build-reload-from'
 
-/** A manual reload came back to the same bundle, as older CezarBot proxies can do. */
+/** A manual reload came back to the same bundle: a CezarBot older than #2263 (iOS) / #2618 (Android)
+ *  answers every page load from its own cached shell, and only a new app process asks cezar again. */
 export function buildReloadWarning(): string | null {
   try {
     if (pageBuild && window.sessionStorage.getItem(RELOAD_ATTEMPT) === pageBuild) {
-      return 'The previous reload returned this old page. In CezarBot, close and reopen this server, then try again. You may need to update CezarBot.'
+      return 'Refresh came back with the old page: this CezarBot keeps its own copy of it. Update CezarBot so Refresh works next time. For now, close CezarBot completely (swipe it away) and open it again.'
     }
   } catch { /* Storage is optional; reload never depends on it. */ }
   return null
 }
 
-/** Keep the working page on screen until the paired computer can serve a newer shell. */
+/** Keep the working page on screen until the paired computer can serve a newer shell.
+ *  A real reload, never a `?v=` navigation: only a reload sends `Cache-Control: max-age=0`, which is
+ *  what lets CezarBot's relay proxy skip its cached shell (it keys the shell by server, not by URL). */
 export async function reloadUpdatedPage(reload = () => window.location.reload()): Promise<void> {
   const shell = serverShellUrl()
   if (!shell) throw new Error('Cannot find the updated cockpit. Reopen this server and try again.')

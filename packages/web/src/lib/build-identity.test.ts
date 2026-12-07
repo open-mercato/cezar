@@ -153,7 +153,7 @@ describe('build skew between the cockpit and its server', () => {
     await reloadUpdatedPage(reload)
     expect(fetchMock).toHaveBeenCalledWith('/cezar/', expect.objectContaining({ cache: 'no-store', credentials: 'include', signal: expect.any(AbortSignal) }))
     expect(reload).toHaveBeenCalledOnce()
-    expect(buildReloadWarning()).toContain('previous reload returned this old page')
+    expect(buildReloadWarning()).toContain('close CezarBot completely')
     resetBuildIdentityForTest('new')
     expect(buildReloadWarning()).toBeNull()
   })
