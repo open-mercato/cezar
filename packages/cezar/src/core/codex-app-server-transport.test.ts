@@ -26,6 +26,8 @@ vi.mock('node:child_process', async (importOriginal) => ({
 }));
 
 const originalBin = process.env.CEZ_CODEX_BIN;
+// Codex reports layers over JSON-RPC; smol-toml ≥1.9 parses to null-prototype objects.
+const parseLayer = (text: string) => JSON.parse(JSON.stringify(parse(text))) as Record<string, unknown>;
 
 afterEach(() => {
   if (originalBin === undefined) delete process.env.CEZ_CODEX_BIN;
@@ -110,9 +112,9 @@ describe('Codex app-server transport', () => {
 
       const [, args, options] = spawnMock.mock.calls[0]!;
       const flags = args.flatMap((arg, index) => arg === '-c' ? [args[index + 1]!] : []);
-      const sessionFlags = parse(flags.join('\n'));
+      const sessionFlags = parseLayer(flags.join('\n'));
       const path = join(first.path, 'config.toml');
-      const user = parse(readFileSync(path, 'utf8'));
+      const user = parseLayer(readFileSync(path, 'utf8'));
       const layers = [
         { name: { type: 'user', file: path }, config: user },
         ...(flags.length ? [{ name: { type: 'sessionFlags' }, config: sessionFlags }] : []),
