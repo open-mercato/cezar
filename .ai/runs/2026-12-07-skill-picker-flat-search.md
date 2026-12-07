@@ -40,9 +40,9 @@ When a user types a search query in any grouped skill picker (`SourcePill`, `Ski
 
 ### Phase 1: Search scoring and flat picker search mode
 
-- [ ] 1.1 Restrict description subsequence matching and add `searchPickerSources`
-- [ ] 1.2 Switch grouped skill pickers to flat relevance-ranked search mode
-- [ ] 1.3 Add unit and component regression tests
+- [x] 1.1 Restrict description subsequence matching and add `searchPickerSources` — f9a57d44f
+- [x] 1.2 Switch grouped skill pickers to flat relevance-ranked search mode — f9a57d44f
+- [x] 1.3 Add unit and component regression tests — f9a57d44f
 
 ### Phase 2: Validation
 
