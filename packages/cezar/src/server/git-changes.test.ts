@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Hono } from 'hono';
@@ -308,6 +308,76 @@ describe('collectChanges — structured diff vs base', () => {
     if (!result.ok) return;
     expect(result.changes.repointedHead?.headBranch).toBe('review/pr-42');
     expect(readFileSync(join(dir, '.git', 'index'))).toEqual(indexBefore);
+  });
+
+  it('seeds the scratch index from the real index, so index-only flags stay honoured', async () => {
+    // `read-tree HEAD` rebuilds entries from the tree, which drops the index-only flags. Copying
+    // the real index keeps them, so these paths report what the user's own `git diff` reports.
+    writeFileSync(join(dir, 'tracked.txt'), 'a\n');
+    writeFileSync(join(dir, 'pinned.txt'), 'p\n');
+    g(dir, 'add', '-A');
+    g(dir, 'commit', '-m', 'base');
+    g(dir, 'update-index', '--skip-worktree', 'tracked.txt');
+    g(dir, 'update-index', '--assume-unchanged', 'pinned.txt');
+    writeFileSync(join(dir, 'tracked.txt'), 'edited under skip-worktree\n');
+    writeFileSync(join(dir, 'pinned.txt'), 'edited under assume-unchanged\n');
+    writeFileSync(join(dir, 'fresh.txt'), 'untracked\n');
+
+    const result = await collectChanges(dir, 'main', { intentToAdd: false });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.changes.files.map((f) => f.path)).toEqual(['fresh.txt']);
+  });
+
+  it('seeds the scratch index by copying, not `read-tree` (the tree route zeroes the stat cache)', async () => {
+    // `read-tree HEAD` leaves every entry without stat data, so the `update-index --refresh` that
+    // follows re-stats the whole worktree — ~1s on a repo this size, on every poll of an in-place
+    // run's Changes tab. GIT_TRACE (pass-through env, git-changes-env.test.ts) records which git
+    // commands ran; the seed must not be one of them.
+    writeFileSync(join(dir, 'tracked.txt'), 'a\n');
+    g(dir, 'add', '-A');
+    g(dir, 'commit', '-m', 'base');
+
+    const trace = join(tmpdir(), `cez-git-trace-${process.pid}.log`);
+    rmSync(trace, { force: true });
+    const previousTrace = process.env.GIT_TRACE;
+    process.env.GIT_TRACE = trace;
+    try {
+      const result = await collectChanges(dir, 'main', { intentToAdd: false });
+      expect(result.ok).toBe(true);
+    } finally {
+      if (previousTrace === undefined) delete process.env.GIT_TRACE;
+      else process.env.GIT_TRACE = previousTrace;
+    }
+    const logged = existsSync(trace) ? readFileSync(trace, 'utf8') : '';
+    rmSync(trace, { force: true });
+    expect(logged).toContain('rev-parse'); // the trace channel worked — guards a vacuous pass
+    expect(logged).not.toContain('read-tree');
+  });
+
+  it('unborn HEAD: the scratch index falls back to read-tree (the real-index copy must not kick in)', async () => {
+    // The copy is skipped when HEAD is unborn — a staged file's index equals its worktree, so a
+    // copy would hide it from a fresh repository's first Changes view. Passes with and without
+    // the fix: a guard on the fallback, not a proof of it. Asserted through GIT_TRACE because the
+    // diff itself only answers once a first commit exists (#2686).
+    writeFileSync(join(dir, 'staged.txt'), 's\n');
+    g(dir, 'add', 'staged.txt');
+    writeFileSync(join(dir, 'loose.txt'), 'l\n');
+
+    const trace = join(tmpdir(), `cez-git-trace-unborn-${process.pid}.log`);
+    rmSync(trace, { force: true });
+    const previousTrace = process.env.GIT_TRACE;
+    process.env.GIT_TRACE = trace;
+    try {
+      await collectChanges(dir, 'main', { intentToAdd: false });
+    } finally {
+      if (previousTrace === undefined) delete process.env.GIT_TRACE;
+      else process.env.GIT_TRACE = previousTrace;
+    }
+    const logged = existsSync(trace) ? readFileSync(trace, 'utf8') : '';
+    rmSync(trace, { force: true });
+    expect(logged).toContain('rev-parse'); // the trace channel worked — guards a vacuous pass
+    expect(logged).toContain('read-tree'); // the fallback seed, not the real-index copy
   });
 });
 
