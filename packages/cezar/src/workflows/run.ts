@@ -3579,10 +3579,11 @@ export class RunManager {
     };
     if (stoppedBy) return undelivered(stoppedBy);
     if (this.isQueued(runId)) {
-      for (const { content } of pending) {
+      for (const { content, engine } of pending) {
         const run = this.store.getRun(runId);
         const refusal = run ? queuedStackRefusal(this.dataDir, run, content) : 'the task is gone';
         if (refusal || !this.enqueueMessage(runId, content)) undelivered(refusal ?? 'the task already started', 1);
+        else engine?.onDelivered?.();
       }
       return;
     }
@@ -3591,7 +3592,9 @@ export class RunManager {
     const refusal = continuePromptRefusal(text, blocks);
     if (refusal) return undelivered(refusal);
     const resumed = this.continueRun(runId, { text, images: blocks.filter((b) => b.type !== 'text') });
-    if (!resumed.ok) undelivered(resumed.error ?? 'continue could not start');
+    if (!resumed.ok) return undelivered(resumed.error ?? 'continue could not start');
+    // Acked before the continuation builds its opening prompt, which would otherwise repeat a report.
+    for (const message of pending) message.engine?.onDelivered?.();
   }
 
   /**
@@ -6629,8 +6632,10 @@ export class RunManager {
       }
       delivered = true;
       message.engine?.onDelivered?.();
-      // This one is still being prepared: the rest wait for its turn to end.
-      if (this.active.get(runId)?.skillMessageDelivery) {
+      // This one is still being prepared: without steering, the rest wait for its turn to end.
+      // A steering backend chains them behind it instead, which keeps their order.
+      const state = this.active.get(runId);
+      if (state?.skillMessageDelivery && state.session?.acceptsMessages !== undefined) {
         unsent.push(...pending.slice(at + 1));
         break;
       }
@@ -6643,8 +6648,11 @@ export class RunManager {
    * Both turn-end handlers: a held message becomes the next turn BEFORE any close or park, so
    * this turn's `CEZ:DONE` (written without having seen it) cannot end the session under it.
    */
-  private continueWithDeferred(runId: string, sessionOpen: boolean): boolean {
-    if (!sessionOpen || !this.flushDeferred(runId)) return false;
+  private continueWithDeferred(runId: string, sessionOpen: boolean, beforeDelivery: () => void): boolean {
+    if (!sessionOpen || !this.deferredMessages.get(runId)?.length) return false;
+    if (this.active.get(runId)?.session?.acceptsMessages === false) return false;
+    beforeDelivery();
+    if (!this.flushDeferred(runId)) return false;
     // This turn did complete — see the twin note on `autoResumeAttempts` further down.
     if (this.store.getRun(runId)?.autoResumeAttempts !== undefined) {
       this.store.updateRun(runId, { autoResumeAttempts: undefined, autoResumeReason: undefined, autoResumeWindowOpen: undefined });
@@ -6813,6 +6821,11 @@ export class RunManager {
         // have been closed by Finish, so retry only on an explicit user action.
         this.store.appendEvent(runId, { type: 'lifecycle', message: 'the session closed while preparing the message. Continue the task to retry it.' });
       }).catch(() => {
+        // Without steering a turn-end may have skipped its park for this message: send it
+        // unprepared rather than leave the run `running` with nothing to wake it.
+        const unprepared = { ...message, skills: message.skills ?? NO_TASK_SKILLS, prCheckoutNote: message.prCheckoutNote ?? '' };
+        if (this.active.get(runId) === state && state.session?.acceptsMessages === true
+          && this.deliverMessage(runId, content, userAuthored, unprepared, answering)) return;
         this.store.appendEvent(runId, { type: 'lifecycle', message: 'a message could not be delivered after preparing its context' });
       });
       state.skillMessageDelivery = delivery;
@@ -7833,7 +7846,8 @@ export class RunManager {
           state.askPark = undefined;
           if (this.store.getRun(runId)?.askParked) this.store.updateRun(runId, { askParked: undefined });
         }
-        if (this.continueWithDeferred(runId, Boolean(sessionOpen))) return;
+        // Recorded first: the park that would have is skipped, and the next turn is told it is open.
+        if (this.continueWithDeferred(runId, Boolean(sessionOpen), () => { if (ask) this.recordAsk(runId, sink, ask); })) return;
         if (done) {
           // Goal achieved (agent contract, #347) — same as in runAgentStep.
           const close = () => {
@@ -10575,7 +10589,8 @@ export class RunManager {
         turnText = '';
         turnHadToolCall = false;
         for (const note of askNotes) emit({ type: 'note', stepId: step.id, ...note });
-        if (this.continueWithDeferred(runId, Boolean(sessionOpen))) return;
+        // Recorded first: the park that would have is skipped, and the next turn is told it is open.
+        if (this.continueWithDeferred(runId, Boolean(sessionOpen), () => { if (ask) this.recordAsk(runId, sink, ask); })) return;
         if (done) {
           // Goal achieved (agent contract, #347): close the session instead
           // of parking at `waiting` — the run completes and frees its slot.
@@ -11600,7 +11615,9 @@ export class RunManager {
           close();
           return outcome;
         }
-        if (!this.deliverMessage(runId, [{ type: 'text', text: this.store.redactRunText(runId, landFailurePrompt(outcome)) }], false)) {
+        const retry: PastedContent[] = [{ type: 'text', text: this.store.redactRunText(runId, landFailurePrompt(outcome)) }];
+        // A turn started while landing (no steering): hold the failure for its end, never close under it.
+        if (!this.deliverMessage(runId, retry, false) && !(state.session?.open && this.deferMessage(runId, retry, {}, { engine: {} }))) {
           close();
           return outcome;
         }

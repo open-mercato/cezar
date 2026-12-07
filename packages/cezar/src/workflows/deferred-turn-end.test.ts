@@ -21,7 +21,7 @@ interface Fake {
   finishTurn: (text: string) => void;
   end: () => void;
 }
-const fake = vi.hoisted(() => ({ sessions: [] as unknown[], oneShot: false }));
+const fake = vi.hoisted(() => ({ sessions: [] as unknown[], oneShot: false, steering: false }));
 
 vi.mock('../git-worktree.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../git-worktree.ts')>()),
@@ -43,6 +43,7 @@ vi.mock('../core/runner-factory.ts', () => ({
         busy: true,
         result,
         get acceptsMessages() {
+          if (fake.steering) return undefined;
           return !fake.oneShot && session.open && !session.busy;
         },
         sendMessage: (blocks: ContentBlock[]) => {
@@ -78,6 +79,7 @@ describe('a message held for a backend that cannot steer', { timeout: 30_000 }, 
   beforeEach(async () => {
     fake.sessions.length = 0;
     fake.oneShot = false;
+    fake.steering = false;
     repoRoot = realpathSync(mkdtempSync(join(tmpdir(), 'cez-deferred-turn-')));
     await run('git', ['init', '-q', '-b', 'main'], { cwd: repoRoot });
     writeFileSync(join(repoRoot, 'a.txt'), 'one\n');
@@ -215,6 +217,70 @@ describe('a message held for a backend that cannot steer', { timeout: 30_000 }, 
       expect(next.spec.userPrompt).toContain('follow up');
       expect(held(runId)).toBeUndefined();
     });
+  });
+
+  it('keeps a CEZ:ASK that ended the turn, and names it to the next one', async () => {
+    const runId = await startStep();
+    const live = await session();
+    send(runId, 'also this');
+    const ask = { questions: [{ header: 'db', question: 'Which db?', options: [{ label: 'pg' }, { label: 'sqlite' }] }] };
+    live.finishTurn(`one question\nCEZ:ASK ${JSON.stringify(ask)}`);
+    expect(store.getRun(runId)?.asks).toHaveLength(1);
+    expect(live.sent[0]).toContain('also this');
+    expect(live.sent[0]).toContain('Your open questions');
+  });
+
+  it('keeps the order on a steering backend when the first needs its skill prepared', async () => {
+    fake.steering = true;
+    // A continuation takes messages while its session is still launching.
+    const runId = await startContinuation();
+    expect(manager!.deferMessage(runId, text('/probe-skill first'))).toBe(true);
+    expect(manager!.deferMessage(runId, text('second'))).toBe(true);
+    const live = await session();
+    expect(manager!.sendMessage(runId, text('third'))).toBe(true);
+    await expect.poll(() => live.sent.length, { timeout: 15_000 }).toBe(3);
+    expect(live.sent.map((m) => /first|second|third/.exec(m)?.[0])).toEqual(['first', 'second', 'third']);
+  });
+
+  it('sends a held message unprepared when preparing it throws', async () => {
+    const runId = await startStep();
+    const live = await session();
+    send(runId, '/probe-skill go');
+    vi.spyOn(manager as unknown as { provisionTaskSkills: () => Promise<never> }, 'provisionTaskSkills')
+      .mockRejectedValue(new Error('disk'));
+    live.finishTurn('CEZ:DONE');
+    await expect.poll(() => live.sent.length, { timeout: 15_000 }).toBe(1);
+  });
+
+  it('holds an auto-land failure for the turn that started while landing', async () => {
+    const runId = await startStep();
+    const live = await session();
+    live.finishTurn('ready');
+    expect(manager!.sendMessage(runId, text('one more'))).toBe(true);
+    const internals = manager as unknown as {
+      active: Map<string, { autoLand?: unknown }>;
+      landNow: () => Promise<unknown>;
+      landWithAgent: (id: string, state: unknown, step: string, close: () => void) => Promise<unknown>;
+    };
+    const state = internals.active.get(runId)!;
+    state.autoLand = { attempts: 0, baseLabel: 'main' };
+    vi.spyOn(internals, 'landNow').mockResolvedValue({ result: 'failed', stage: 'commit', error: 'hook said no' });
+    const close = vi.fn();
+    await internals.landWithAgent(runId, state, 'a', close);
+    expect(close).not.toHaveBeenCalled();
+    live.finishTurn('noted');
+    expect(live.sent[1]).toContain('hook said no');
+  });
+
+  it('acks a held child report that has to resume the run instead', async () => {
+    const runId = await startStep();
+    const live = await session();
+    const onDelivered = vi.fn();
+    manager!.deferMessage(runId, text('child report'), {}, { engine: { onDelivered } });
+    live.end();
+    const next = await session(1);
+    expect(next.spec.userPrompt).toContain('child report');
+    expect(onDelivered).toHaveBeenCalledOnce();
   });
 
   it('delivers at an intermediate step before closing it', async () => {
