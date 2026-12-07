@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { parseQuestionKey, type ManagerMessage, type ManagerSummary, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { controlFreePreview, parseQuestionKey, stripControlLines, type ManagerMessage, type ManagerSummary, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { PlusIcon, SendIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
@@ -137,11 +137,11 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
       const to = goal
         ? goalTaskPath(goal.workspaceId, goal.goalId, task.projectId, task.runId)
         : newViewTaskPath(task.projectId, task.runId)
-      setResponse({ kind: 'receipt', text: reply.text.split('\n', 1)[0] ?? 'Sent to task', to })
+      setResponse({ kind: 'receipt', text: controlFreePreview(reply.text.split('\n').find((line) => controlFreePreview(line)) ?? '') || 'Sent to task', to })
     } else if (goal) {
       const title = (goal.workspaceId === workspace.id && goals.find((entry) => entry.id === goal.goalId)?.title)
         || /^Passed to “(.+?)”(?: in .*)?\.$/s.exec(reply.text)?.[1]
-      setResponse({ kind: 'receipt', text: title ? `Added to ${title}` : reply.text, to: goalPath(goal.workspaceId, goal.goalId) })
+      setResponse({ kind: 'receipt', text: title ? `Added to ${title}` : controlFreePreview(reply.text), to: goalPath(goal.workspaceId, goal.goalId) })
     } else {
       setResponse({ kind: 'routed', reply })
     }
@@ -414,7 +414,7 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
               composerBelow={false}
               reviewSubmit={reviewSubmit}
             />
-          ) : <p className={LINE} role="status">{response.reply.text}</p>
+          ) : <p className={LINE} role="status">{stripControlLines(response.reply.text)}</p>
         ) : null}
         {response?.kind === 'asked' ? <AskReply workspaceId={workspace.id} text={response.text} floor={response.floor} /> : null}
         {response?.kind === 'routine' ? (
@@ -548,5 +548,5 @@ export function askReplyText(messages: readonly ChatLine[], text: string, floor:
   const asked = messages.filter((message) => message.kind === 'user' && message.text === text)
   const mine = floor === null ? asked.at(-1) : asked.find((message) => message.seq > floor)
   const reply = mine ? messages.find((message) => message.kind === 'assistant' && message.seq > mine.seq) : undefined
-  return reply?.text ?? ''
+  return reply?.text ? stripControlLines(reply.text) : ''
 }

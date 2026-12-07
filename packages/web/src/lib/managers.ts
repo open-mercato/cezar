@@ -1,3 +1,4 @@
+import { stripControlLines } from '@open-mercato/cezar-api-client'
 import type {
   ManagerTurnKind,
   ManagerAccess,
@@ -323,8 +324,7 @@ const ANNOUNCE_LIMIT = 200
 export function managerReplyAnnouncement(name: string, message: Extract<ManagerMessage, { kind: 'assistant' }>): string {
   if (message.error) return `${name} failed: ${message.error}`
   if (message.resumeAt) return `${name} hit a usage limit and resumes automatically at ${new Date(message.resumeAt).toLocaleString()}.`
-  const text = message.text
-    .replace(/^\s*CEZ:ASK .*$/gm, '')
+  const text = stripControlLines(message.text)
     .replace(REFERENCE_TOKEN, (_match, kind: string, _project: string, id: string) => (kind === 'task' ? 'a task' : `#${id}`))
     .replace(/```[\s\S]*?(```|$)/g, ' code ')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')

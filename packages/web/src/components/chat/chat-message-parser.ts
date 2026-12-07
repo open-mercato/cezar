@@ -1,8 +1,6 @@
-import type { ManagerCommand } from '@open-mercato/cezar-api-client'
+import { controlNoteText, splitControlLines, type ManagerCommand } from '@open-mercato/cezar-api-client'
 
 import { parseReviewMessage, type ReviewItem } from '@/routes/task-thread/diff-comments'
-
-import { stripChatDirectives } from './chat-protocol'
 
 type ManagerCommandRow = Pick<ManagerCommand, 'summary' | 'output' | 'isError'>
 
@@ -10,6 +8,8 @@ export type ChatMessageSegment =
   | { kind: 'markdown'; text: string }
   | { kind: 'task'; projectId: string; runId: string }
   | { kind: 'review'; items: ReviewItem[] }
+  /** A control line shown as a calm line (`follow-up`), or one cezar does not know (`system`, item-c466d0). */
+  | { kind: 'note'; tone: 'follow-up' | 'system'; text: string }
 
 export const REFERENCE_TOKEN = /\[\[(task|pr|issue):([^\]/\s]+)\/([^\]\s]+)\]\]/g
 /** A reference the stream has only half delivered; shown raw it flickers as literal brackets. */
@@ -88,6 +88,30 @@ function startedTasks(commands: readonly ManagerCommandRow[]): Array<{ projectId
     }))
 }
 
+/** Where a control line stood, for the note drawn in its place; no text can contain a NUL. */
+const NOTE_LINE = /^\u0000note:(\d+)$/
+
+/** The reply's prose, every control line gone (the contract's one parser, item-c466d0); a line
+ *  worth a note leaves a placeholder the line loop turns into a `note` segment. */
+function proseWithNotes(text: string, streaming: boolean, notes: Array<Extract<ChatMessageSegment, { kind: 'note' }>>): string {
+  const pieces = splitControlLines(text, { streaming })
+  if (pieces.length === 1 && pieces[0]!.kind === 'text') return text
+  let out = ''
+  for (const piece of pieces) {
+    if (piece.kind === 'text') {
+      out += piece.text
+      continue
+    }
+    const note = piece.render === 'note' ? controlNoteText(piece) : null
+    if (!piece.known && import.meta.env?.DEV) console.warn('cezar: hid an unknown control line', piece.name)
+    // A half-streamed directive is still growing into a known one: no chip for it yet.
+    if (!note && (piece.known || streaming)) continue
+    notes.push(note ? { kind: 'note', tone: 'follow-up', text: note } : { kind: 'note', tone: 'system', text: 'System note' })
+    out += `${out && !out.endsWith('\n') ? '\n' : ''}\u0000note:${notes.length - 1}\n`
+  }
+  return out.trimEnd()
+}
+
 /**
  * Every task a reply names or started gets a card, however the agent worded it: alone on its line
  * the card replaces it, in a sentence the chip stays and the card follows that block, and a task
@@ -100,7 +124,8 @@ export function parseChatMessage(
   { user = false, streaming = false, taskCards = true }: { user?: boolean; streaming?: boolean; taskCards?: boolean } = {},
 ): ChatMessageSegment[] {
   const review = user ? parseReviewMessage(text) : undefined
-  const body = user ? review?.lead ?? text : stripChatDirectives(text, streaming)
+  const notes: Array<Extract<ChatMessageSegment, { kind: 'note' }>> = []
+  const body = user ? review?.lead ?? text : proseWithNotes(text, streaming, notes)
   const project = replyProject(body, projects)
   const segments: ChatMessageSegment[] = []
   const carded = new Set<string>()
@@ -122,6 +147,13 @@ export function parseChatMessage(
   const lines = body.split('\n')
   for (let at = 0; at < lines.length; at += 1) {
     const line = lines[at]!
+    const note = fence ? undefined : NOTE_LINE.exec(line)
+    if (note) {
+      flush()
+      const entry = notes[Number(note[1])]
+      if (entry) segments.push(entry)
+      continue
+    }
     if (fence) {
       const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(line)?.[1]
       if (closing?.startsWith(fence)) fence = undefined

@@ -92,6 +92,7 @@ import {
   reviewRunPrPin,
   sanitizeAttachmentName,
   storedAttachmentExtension,
+  stripControlLines,
 } from '@open-mercato/cezar-contract';
 import type { AgentEvent, AgentRunResult, AgentRunSpec, ContentBlock } from '../core/agent-runner.ts';
 import { discoverSkills, parseFrontmatter, type Skill } from '../skills.ts';
@@ -7548,7 +7549,7 @@ export class RunManager {
         // `CEZ:TITLE=` lines, so running it first lets the two trailing-marker strippers see a
         // `CEZ:MONITORING` / `CEZ:DONE` that an agent put ABOVE its task references. Outside-in
         // they saw those references and left the protocol marker in the transcript.
-        const text = stripAskMarkers(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(readRoutineFollowUps(event.text).text)))));
+        const text = stripControlLines(stripAskMarkers(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(readRoutineFollowUps(event.text).text))))));
         if (text) this.store.appendEvent(runId, { type: 'text', text, stepId });
         return;
       }
@@ -10248,7 +10249,7 @@ export class RunManager {
         // `CEZ:MONITORING` / `CEZ:DONE` that an agent put ABOVE its task references. Outside-in
         // they saw those references and left the protocol marker in the transcript.
         const text = stripVerdictMarker(
-          stripAskMarkers(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(readRoutineFollowUps(event.text).text))))),
+          stripControlLines(stripAskMarkers(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(readRoutineFollowUps(event.text).text)))))),
         );
         if (text) emit({ type: 'text', text, stepId: step.id });
         return;

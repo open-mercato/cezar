@@ -26,6 +26,7 @@ import {
   type RoutineRunRef,
   type RoutineTrigger,
   type RoutineWeekStats,
+  stripControlLines,
 } from '@open-mercato/cezar-contract';
 import {
   automationDefinitionsFileSchema,
@@ -188,7 +189,8 @@ export function automationReportMode(def: AutomationDefinition, servesGoal = fal
 }
 
 function clipLine(text: string, max = 180): string {
-  const firstLine = text.split(/\r?\n/).find((line) => line.trim())?.trim() ?? '';
+  // A summary is prose: a control line is never its first line (item-c466d0).
+  const firstLine = stripControlLines(text).split(/\r?\n/).find((line) => line.trim())?.trim() ?? '';
   if (!firstLine) return '';
   return firstLine.length <= max ? firstLine : `${firstLine.slice(0, max - 1).trimEnd()}…`;
 }

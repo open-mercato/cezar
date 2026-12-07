@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AutomationDefinition } from '@open-mercato/cezar-contract';
+import { stripControlLines, type AutomationDefinition } from '@open-mercato/cezar-contract';
 import type { RunRecord, RunStore } from '../runs/store.ts';
 import { readRoutineFollowUps } from './routine-follow-up.ts';
 import { stripTaskMarkers } from '../runs/task-markers.ts';
@@ -57,7 +57,8 @@ export function finalAssistantText(dataDir: string, runId: string): string | und
       try {
         const event = JSON.parse(line) as { type?: unknown; text?: unknown };
         if (event.type !== 'text' || typeof event.text !== 'string') continue;
-        const text = stripTaskMarkers(readRoutineFollowUps(event.text).text).replace(/^[ \t]*CEZ:(?:DONE|MONITORING)[ \t]*$/gm, '').trim();
+        // Follow-ups are read first (they feed the checklist); then every control line goes (item-c466d0).
+        const text = stripControlLines(stripTaskMarkers(readRoutineFollowUps(event.text).text)).trim();
         return text ? text.slice(0, TEXT_LIMIT) : undefined;
       } catch {
         // a torn first line of the window

@@ -526,7 +526,9 @@ describe('parseManagerText: a CEZ:ASK line no card was made from (PR 4242)', () 
 
   it('leaves a mention in a sentence or fenced code and hides a CEZ:ASK-CLOSE directive', () => {
     expect(parseManagerText('I wrote CEZ:ASK {} by mistake.').map((segment) => segment.kind)).toEqual(['markdown'])
-    expect(parseManagerText('```\nCEZ:ASK {"a":1}\n```').map((segment) => segment.kind)).toEqual(['markdown'])
+    expect(parseManagerText('```\nconst marker = 1\nCEZ:ASK {"a":1}\n```').map((segment) => segment.kind)).toEqual(['markdown'])
+    // A fence that holds nothing but a directive is the directive, wrapped (item-c466d0).
+    expect(parseManagerText('```\nCEZ:ASK {"a":1}\n```')).toEqual([])
     expect(parseManagerText('CEZ:ASK-CLOSE old done')).toEqual([])
   })
 })

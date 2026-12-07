@@ -1215,9 +1215,10 @@ describe('reduceThread — AskUser cards (#473)', () => {
   })
 
   it('hides a legacy v1 ask with no structured event and keeps adjacent prose and code', () => {
-    const raw = 'Before.\n\n```text\nCEZ:PR=2616\n```\n\nCEZ:ASK {"questions":[]}\nAfter.'
+    // A fence with real code stays literal; one that only wraps a directive would go (item-c466d0).
+    const raw = 'Before.\n\n```text\n# declare it\nCEZ:PR=2616\n```\n\nCEZ:ASK {"questions":[]}\nAfter.'
     const msg = allItems([line(1, 'text', { text: raw })]).find((i) => i.kind === 'message')
-    expect(msg).toMatchObject({ text: 'Before.\n\n```text\nCEZ:PR=2616\n```\n\nAfter.' })
+    expect(msg).toMatchObject({ text: 'Before.\n\n```text\n# declare it\nCEZ:PR=2616\n```\n\nAfter.' })
   })
 
   it('keeps the raw marker hidden when the active turn settles without a card', () => {

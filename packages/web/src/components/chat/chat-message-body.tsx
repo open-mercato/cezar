@@ -67,6 +67,10 @@ export const ChatMessageBody = memo(function ChatMessageBody({
         return <SessionCard key={index} projectId={segment.projectId} runId={segment.runId} origin={origin} />
       case 'review':
         return <ReviewCommentsBlock key={index} items={segment.items} taskLinks={taskReviewLinks} />
+      case 'note':
+        return segment.tone === 'follow-up'
+          ? <p key={index} data-slot="chat-control-note" className="my-1.5 text-label text-muted-foreground">{segment.text}</p>
+          : <span key={index} data-slot="chat-control-note-system" title="cezar hid a control line it does not recognise" className="my-1 inline-flex rounded-full border border-border px-1.5 py-px text-micro text-soft-foreground">{segment.text}</span>
     }
   })
   return (

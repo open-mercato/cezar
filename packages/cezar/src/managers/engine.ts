@@ -67,6 +67,7 @@ import {
   questionCardSharedHeaders,
   MERGE_PROPOSALS_OFF_RESULT,
   supersedingPrEnd,
+  controlFreePreview,
 } from '@open-mercato/cezar-contract';
 import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalChecklistPriorityItem, GoalMessageResponse, GoalTaskRef, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice } from '@open-mercato/cezar-contract';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
@@ -3171,7 +3172,8 @@ export class ManagerEngine {
       this.alerts.delete(timer);
       const manager = store.get(id);
       if (!manager || manager.notify === false || manager.inactive || !unseen(store.state(id), message)) return;
-      notifySystem?.(manager.name, body);
+      // The OS shows this verbatim: no control line, ever (item-c466d0).
+      notifySystem?.(manager.name, controlFreePreview(body) || 'New message');
       pushSignal?.(id, kind);
     }, SYSTEM_NOTIFY_DELAY_MS));
     timer.unref?.();

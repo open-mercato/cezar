@@ -72,43 +72,48 @@ describe('chat directive filtering', () => {
     expect(parse(partial, { streaming: true })).toEqual([markdown('Ready.')])
   })
 
-  it('keeps ordinary malformed prose, human-readable reports, and unknown keywords', () => {
+  it('keeps directives mentioned mid-sentence and ordinary prose (item-c466d0)', () => {
     const prose = [
       'I wrote CEZ:ASK {} by mistake.',
-      'CEZ:ASK {} is the empty-object example.',
-      'CEZ:ASK handles questions.',
-      'CEZ:VERDICT is a marker.',
-      'CEZ:PR=<number>',
-      'CEZ:DONE means done.',
-      'CEZ:REPORT {"madeUp":true}',
+      'The marker is CEZ:DONE, written alone on a line.',
       'PR: #12 (link: https://example.com/pull/12)',
     ].join('\n')
     const [result] = parse(prose)
     expect(result).toEqual(markdown(prose.replace('#12', '[#12](#cez-issue/_/12)')))
   })
 
-  it('keeps fenced and inline code, including multiline code spans', () => {
+  it('never shows a line that starts with a directive, known or not (item-c466d0)', () => {
+    const text = [
+      'Before.',
+      'CEZ:ASK handles questions.',
+      'CEZ:PR=<number>',
+      'CEZ:REPORT {"madeUp":true}',
+      'MANAGER:SOMETHING-NEW',
+      'CEZ:',
+      'After.',
+    ].join('\n')
+    expect(parse(text)).toEqual([markdown('Before.\nAfter.')])
+  })
+
+  it('keeps inline code and fences with real code, drops a fence that only wraps directives', () => {
     const examples = [
       '`CEZ:DONE` and ``CEZ:ASK {"questions":[`placeholder`]}``',
       '',
       '```text',
+      'run this first',
       'CEZ:ISSUE=12',
-      'CEZ:ASK {"questions":[]}',
       '```',
-      '',
-      '~~~',
-      'MANAGER:IMPORTANT literal',
-      '~~~',
       '',
       '`example',
       'CEZ:ASK-CLOSE old',
       'as literal code`',
     ].join('\n')
-    expect(parse(`${examples}\nCEZ:DONE`)).toEqual([markdown(examples)])
+    const wrapped = ['', '~~~', 'MANAGER:IMPORTANT literal', '~~~', '', '```', 'CEZ:ASK {"questions":[]}', '```'].join('\n')
+    expect(parse(`${examples}\n${wrapped}\nCEZ:DONE`)).toEqual([markdown(examples)])
   })
 
-  it('keeps a fenced example even after a stray backtick run in the preceding prose', () => {
-    const text = 'An unmatched ``` example.\n```text\nCEZ:ASK {"questions":[]}\n```'
+  it('keeps a fenced example with code even after a stray backtick run in the preceding prose', () => {
+    const text = 'An unmatched ``` example.\n```text\n# the card line\nCEZ:ASK {"questions":[]}\n```'
     expect(parse(`${text}\nCEZ:DONE`)).toEqual([markdown(text)])
   })
 
