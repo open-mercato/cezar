@@ -1,5 +1,7 @@
 import {
+  CheckIcon,
   ChevronDownIcon,
+  CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
   FileIcon,
@@ -24,6 +26,7 @@ import { CommentCount } from '@/components/comment-count'
 import { useResolvedTheme } from '@/components/theme-provider'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
+import { toast } from '@/components/ui/toaster'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,6 +35,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { writeClipboard } from '@/lib/clipboard'
 import { shortAge } from '@/lib/format'
 import { useNavigate } from '@/lib/project-router'
 import { holdSidebarRail } from '@/lib/sidebar-rail'
@@ -59,7 +63,7 @@ export const ASSETS_EMPTY_SUBTITLE =
 
 /**
  * The task's Assets view (spec 2026-10-22-html-artifacts-and-impact § UI/UX, R2): ONE toolbar row —
- * the asset switcher, Focus, Open, Download, Reload — and the asset at full width below it.
+ * the asset switcher, Focus, Copy (text assets), Open, Download, Reload — and the asset at full width below it.
  *
  * `routed`: the view fills its layout on its own (the Assets tab), so the selection lives in the
  * URL (`tasks/:id/assets/:name`). In a split layout it stays local — navigating there would swap
@@ -112,6 +116,12 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
   const countsByAsset = new Map<string, number>()
   for (const comment of comments.assetComments) countsByAsset.set(comment.asset, (countsByAsset.get(comment.asset) ?? 0) + 1)
   const frameKey = current ? `${current.name}@${current.updatedAt}#${reloads}v${viewing ?? ''}` : ''
+  const isTextAsset = current?.kind === 'markdown' || current?.kind === 'json'
+  const artifactText = useRunArtifactText(
+    runId,
+    isTextAsset ? current.name : undefined,
+    isTextAsset ? current.updatedAt : undefined,
+  )
 
   if (listing.isPending) {
     return (
@@ -215,7 +225,7 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
               data-action="assets-focus"
               aria-pressed={focus}
               aria-label={focus ? 'Leave focus' : 'Focus'}
-              className={cn('text-muted-foreground', focus && 'bg-muted text-foreground')}
+              className={cn('text-muted-foreground max-sm:hidden', focus && 'bg-muted text-foreground')}
               onClick={() => setFocus(!focus)}
             >
               {focus ? <PanelLeftOpenIcon aria-hidden="true" /> : <PanelLeftCloseIcon aria-hidden="true" />}
@@ -223,6 +233,12 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
           </IconTooltip>
           {current ? (
             <>
+              {isTextAsset ? (
+                <CopyAssetButton
+                  text={artifactText.data}
+                  resetKey={`${current.name}@${current.updatedAt}`}
+                />
+              ) : null}
               <Button asChild variant="ghost" size="sm" className="text-muted-foreground max-sm:size-[30px] max-sm:px-0">
                 <a
                   data-action="assets-open"
@@ -254,7 +270,10 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
                 data-action="assets-reload"
                 aria-label="Reload"
                 className="text-muted-foreground max-sm:size-[30px] max-sm:px-0"
-                onClick={() => setReloads((count) => count + 1)}
+                onClick={() => {
+                  setReloads((count) => count + 1)
+                  if (isTextAsset) void artifactText.refetch()
+                }}
               >
                 <RotateCwIcon aria-hidden="true" />
                 <span className="max-sm:sr-only">Reload</span>
@@ -285,7 +304,7 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
           ) : null}
         </div>
       ) : current ? (
-        <AssetBody key={frameKey} runId={runId} artifact={current} version={viewing} frameRef={frameRef} />
+        <AssetBody key={frameKey} runId={runId} artifact={current} version={viewing} frameRef={frameRef} textQuery={artifactText} />
       ) : (
         <CenteredState
           icon={<LayersIcon />}
@@ -424,6 +443,67 @@ function AssetSwitcher({
   )
 }
 
+/** Copies a text asset's raw content synchronously inside the click handler (required on iOS). */
+function CopyAssetButton({ text, resetKey }: { text: string | undefined; resetKey: string }) {
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mountedRef = useRef(true)
+  const latestKeyRef = useRef(resetKey)
+  latestKeyRef.current = resetKey
+
+  useEffect(() => {
+    setCopied(false)
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [resetKey])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (timerRef.current !== null) clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  const handleCopy = () => {
+    if (text === undefined) return
+    const keyAtClick = resetKey
+    void writeClipboard(text)
+      .then(() => {
+        toast('Copied to clipboard')
+        if (!mountedRef.current || latestKeyRef.current !== keyAtClick) return
+        setCopied(true)
+        if (timerRef.current !== null) clearTimeout(timerRef.current)
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null
+          if (mountedRef.current) setCopied(false)
+        }, 1500)
+      })
+      .catch(() => {
+        toast('Copy failed — the browser blocked clipboard access.', { tone: 'danger' })
+      })
+  }
+
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      data-action="assets-copy"
+      disabled={text === undefined}
+      aria-label={copied ? 'Copied' : 'Copy'}
+      title={copied ? 'Copied' : 'Copy raw content'}
+      className={cn('text-muted-foreground max-sm:size-[30px] max-sm:px-0', copied && 'text-foreground')}
+      onClick={handleCopy}
+    >
+      {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
+      <span className="max-sm:sr-only">{copied ? 'Copied' : 'Copy'}</span>
+    </Button>
+  )
+}
+
 /** One asset, by kind. Keyed by name + `updatedAt` + reloads above, so a rewrite or Reload
  *  remounts it — the frame re-requests the page. */
 function AssetBody({
@@ -432,6 +512,7 @@ function AssetBody({
   version,
   frameRef,
   picker = false,
+  textQuery,
 }: {
   runId: string
   artifact: RunArtifact
@@ -440,6 +521,7 @@ function AssetBody({
   frameRef?: RefObject<HTMLIFrameElement | null>
   /** Serve the page with the element picker, for comment mode. */
   picker?: boolean
+  textQuery?: ReturnType<typeof useRunArtifactText>
 }) {
   const theme = useResolvedTheme()
   const raw = runArtifactRawUrl(runId, artifact.name, version)
@@ -466,7 +548,7 @@ function AssetBody({
       )
     case 'markdown':
     case 'json':
-      return <TextAsset runId={runId} artifact={artifact} />
+      return <TextAsset runId={runId} artifact={artifact} query={textQuery} />
     case 'other':
       return (
         <CenteredState
@@ -488,8 +570,21 @@ function AssetBody({
   }
 }
 
-function TextAsset({ runId, artifact }: { runId: string; artifact: RunArtifact }) {
-  const text = useRunArtifactText(runId, artifact.name, artifact.updatedAt)
+function TextAsset({
+  runId,
+  artifact,
+  query,
+}: {
+  runId: string
+  artifact: RunArtifact
+  query?: ReturnType<typeof useRunArtifactText>
+}) {
+  const fallback = useRunArtifactText(
+    runId,
+    query ? undefined : artifact.name,
+    query ? undefined : artifact.updatedAt,
+  )
+  const text = query ?? fallback
   if (text.isPending) {
     return <p className="px-4 py-6 text-center text-label text-soft-foreground">Loading {artifact.name}…</p>
   }
