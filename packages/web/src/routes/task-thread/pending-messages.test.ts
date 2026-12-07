@@ -1,4 +1,5 @@
-import { act, renderHook } from '@testing-library/react'
+import type { ApiRun } from '@open-mercato/cezar-api-client'
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -7,9 +8,11 @@ import {
   landedPendingIds,
   noteThreadSeq,
   resetPendingMessages,
+  serverDeferredMessages,
   trackPendingSend,
   usePendingMessages,
   type PendingMessage,
+  type ServerDeferredMessage,
 } from './pending-messages'
 import type { ThreadTurn } from './thread-state'
 
@@ -24,6 +27,7 @@ const pending = (id: string, text: string, baseline?: number): PendingMessage =>
 })
 
 afterEach(() => {
+  cleanup()
   resetPendingMessages()
   vi.useRealTimers()
 })
@@ -101,7 +105,7 @@ describe('trackPendingSend', () => {
     vi.useFakeTimers()
     const { result } = renderHook(() => usePendingMessages('r1', []))
     await act(async () => {
-      await trackPendingSend('r1', 'held', 1, () => Promise.resolve({ deferred: true }))
+      await trackPendingSend('r1', 'sent', 1, () => Promise.resolve({ delivered: true }))
     })
     expect(result.current).toHaveLength(1)
     act(() => { vi.advanceTimersByTime(PENDING_ACCEPTED_TTL_MS) })
@@ -112,5 +116,107 @@ describe('trackPendingSend', () => {
     addPendingMessage('r2', 'elsewhere', 0)
     const { result } = renderHook(() => usePendingMessages('r1', []))
     expect(result.current).toEqual([])
+  })
+})
+
+describe('deferred sends', () => {
+  const send = (text: string) => act(async () => {
+    await trackPendingSend('r1', text, 0, () => Promise.resolve({ deferred: true }))
+  })
+  type Props = { turns: ThreadTurn[]; status: ApiRun['status']; server?: ServerDeferredMessage[] }
+  const mount = (initial: Partial<Props> = {}) =>
+    renderHook(({ turns, status, server }: Props) => usePendingMessages('r1', turns, status, server), {
+      initialProps: { turns: [], status: 'running', ...initial } as Props,
+    })
+  const noteTurn = (seq: number, noteSeq: number, text: string): ThreadTurn => ({
+    id: `turn-seq-${seq}`,
+    items: [{ kind: 'note', id: `v1:${noteSeq}`, text, tone: 'dim' }],
+  })
+  const LOST = 'a message sent while the session was closing could not be delivered — the run was cancelled'
+
+  it.each(['running', 'queued', 'waiting'] as const)('has no TTL while the run is %s', async (status) => {
+    vi.useFakeTimers()
+    const { result } = mount({ status })
+    await send('held')
+    act(() => { vi.advanceTimersByTime(PENDING_ACCEPTED_TTL_MS * 5) })
+    expect(result.current).toMatchObject([{ text: 'held', accepted: true, deferred: true }])
+  })
+
+  it.each(['done', 'failed', 'cancelled', 'review'] as const)('is retired once the run is %s', async (status) => {
+    const { result, rerender } = mount()
+    await send('held')
+    rerender({ turns: [], status })
+    expect(result.current).toEqual([])
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('a finished run keeps a non-deferred send: that is a Continue preparing', async () => {
+    const { result } = mount({ status: 'done' })
+    await act(async () => {
+      await trackPendingSend('r1', 'go on', 0, () => Promise.resolve({ continued: true }))
+    })
+    expect(result.current).toHaveLength(1)
+  })
+
+  it('is retired by a newer "could not be delivered" note, not by one already shown', async () => {
+    const { result, rerender } = mount({ turns: [noteTurn(5, 6, LOST)] })
+    await send('held')
+    expect(result.current).toHaveLength(1)
+    rerender({ turns: [noteTurn(5, 6, LOST), noteTurn(8, 9, LOST)], status: 'running' })
+    expect(result.current).toEqual([])
+  })
+
+  it('survives a reload through sessionStorage, and is deduplicated against the landed turn', async () => {
+    noteThreadSeq('r1', 5)
+    mount().unmount()
+    await send('held')
+    vi.resetModules()
+    const fresh = await import('./pending-messages')
+    const reloaded = renderHook(({ turns }) => fresh.usePendingMessages('r1', turns, 'running'), {
+      initialProps: { turns: [] as ThreadTurn[] },
+    })
+    expect(reloaded.result.current).toMatchObject([{ text: 'held', deferred: true, baseline: 5 }])
+    reloaded.rerender({ turns: [userTurn(9, 'held')] })
+    expect(reloaded.result.current).toEqual([])
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('does not persist in-flight or delivered sends', async () => {
+    addPendingMessage('r1', 'in flight', 0)
+    await act(async () => {
+      await trackPendingSend('r1', 'sent', 0, () => Promise.resolve({ delivered: true }))
+    })
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('several deferred messages resumed as one joined turn all land', async () => {
+    noteThreadSeq('r1', 5)
+    const { result, rerender } = mount()
+    await send('one')
+    await send('two\n\nwith a paragraph')
+    await send('three')
+    rerender({ turns: [userTurn(9, 'one\n\ntwo\n\nwith a paragraph\n\nthree')], status: 'running' })
+    expect(result.current).toEqual([])
+  })
+
+  it('hands a message the server records over to the server list, keeping the others', async () => {
+    const { result, rerender } = mount()
+    await send('held')
+    await send('not recorded yet')
+    rerender({ turns: [], status: 'running', server: [{ id: 'd1', text: 'held', imageCount: 0 }] })
+    expect(result.current).toMatchObject([{ text: 'not recorded yet' }])
+    // Gone for good: the server emptying its list must not bring the client copy back.
+    rerender({ turns: [], status: 'running', server: [] })
+    expect(result.current).toMatchObject([{ text: 'not recorded yet' }])
+  })
+})
+
+describe('serverDeferredMessages', () => {
+  it('reads a well-formed list and ignores an absent or malformed one', () => {
+    expect(serverDeferredMessages({} as ApiRun)).toEqual([])
+    expect(serverDeferredMessages({ deferredMessages: 'x' } as unknown as ApiRun)).toEqual([])
+    expect(serverDeferredMessages({
+      deferredMessages: [{ id: 'd1', text: 'held', imageCount: 2, createdAt: 'now' }, null, { id: 3 }],
+    } as unknown as ApiRun)).toEqual([{ id: 'd1', text: 'held', imageCount: 2 }])
   })
 })
