@@ -325,10 +325,12 @@ export function ThreadView({
     queryFn: ({ signal }) => getRunUserMessages(run.id, { signal }),
     // Returning to a long turn: the held message's own turn may be older than the loaded page.
     enabled: useHasHeldMessages(run.id),
+    staleTime: 0,
     refetchOnMount: 'always',
   })
   const pendingMessages = usePendingMessages(run.id, thread.turns, {
-    lastSeq: thread.lastSeq, status: run.status, server: serverDeferred, indexed: heldIndex.data?.messages,
+    lastSeq: thread.lastSeq, status: run.status, server: serverDeferred,
+    indexed: heldIndex.data?.messages, indexPending: heldIndex.isFetching,
   })
   const queuedLabel = run.status === 'running' ? 'Queued — waiting for current turn…' : 'Queued — waiting for the session…'
   const pendingBubbles = [

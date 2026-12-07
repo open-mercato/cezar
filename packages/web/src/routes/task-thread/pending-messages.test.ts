@@ -127,10 +127,11 @@ describe('deferred sends', () => {
   })
   type Props = {
     turns: ThreadTurn[]; status: ApiRun['status']; server?: ServerDeferredMessage[]; lastSeq?: number
-    indexed?: RunUserMessage[]
+    indexed?: RunUserMessage[]; indexPending?: boolean
   }
   const mount = (initial: Partial<Props> = {}) =>
-    renderHook(({ turns, status, server, lastSeq, indexed }: Props) => usePendingMessages('r1', turns, { status, server, lastSeq, indexed }), {
+    renderHook(({ turns, status, server, lastSeq, indexed, indexPending }: Props) =>
+      usePendingMessages('r1', turns, { status, server, lastSeq, indexed, indexPending }), {
       initialProps: { turns: [], status: 'running', ...initial } as Props,
     })
   const noteTurn = (seq: number, noteSeq: number, text: string): ThreadTurn => ({
@@ -297,6 +298,31 @@ describe('deferred sends', () => {
     await send('three')
     rerender({ turns: [userTurn(9, 'one\n\ntwo\n\nwith a paragraph\n\nthree')], status: 'running' })
     expect(result.current).toEqual([])
+  })
+
+  it('sent before any thread was seen: waits for the index before ruling older turns out', async () => {
+    await send('held')
+    const { result, rerender } = mount({ lastSeq: 400, indexPending: true })
+    expect(result.current[0]?.baseline).toBeUndefined()
+    rerender({ turns: [], status: 'running', lastSeq: 400, indexed: [{ seq: 9, text: 'held', images: 0, files: 0 }] })
+    expect(result.current).toEqual([])
+  })
+
+  it('a cut-off preview does not retire a message it visibly does not hold', async () => {
+    noteThreadSeq('r1', 5)
+    const long = `first\n\n${'x'.repeat(500)}`
+    const { result, rerender } = mount()
+    await send('first')
+    await send('something else')
+    rerender({ turns: [], status: 'running', indexed: [{ seq: 9, text: long.slice(0, 400), images: 0, files: 0 }] })
+    expect(result.current).toMatchObject([{ text: 'something else' }])
+  })
+
+  it('an older server item does not stand in for a later send of the same text', async () => {
+    const older = [{ id: 'd1', text: 'ok', imageCount: 0 }]
+    const { result } = mount({ server: older })
+    await send('ok')
+    expect(result.current).toMatchObject([{ text: 'ok', serverBefore: ['d1'] }])
   })
 
   it('hands over a held send that was not answered as deferred, never drawing it twice', async () => {

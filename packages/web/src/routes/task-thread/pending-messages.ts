@@ -20,6 +20,8 @@ export interface PendingMessage {
   baseline?: number
   /** When it was sent, so an older turn with the same text cannot answer it. */
   sentAt?: number
+  /** Server-held message ids already listed when it was sent; none of them is this one. */
+  serverBefore?: readonly string[]
   /** The server accepted it; it is waiting for its `user-message`. */
   accepted: boolean
   /** The server answered `deferred`: held until the current turn ends or a session opens, which
@@ -60,6 +62,7 @@ const CLOCK_SLACK_MS = 60_000
 
 const pendingByRun = new Map<string, readonly PendingMessage[]>()
 const knownSeqByRun = new Map<string, number>()
+const knownServerByRun = new Map<string, readonly string[]>()
 const hydrated = new Set<string>()
 const listeners = new Set<() => void>()
 const EMPTY: readonly PendingMessage[] = []
@@ -130,6 +133,7 @@ export function addPendingMessage(runId: string, text: string, attachmentCount: 
   // The time keeps ids apart from entries restored after a reload.
   const id = `pending-${Date.now().toString(36)}-${nextId}`
   const baseline = knownSeqByRun.get(runId)
+  const serverBefore = knownServerByRun.get(runId)
   const entry: PendingMessage = {
     id,
     text,
@@ -137,6 +141,7 @@ export function addPendingMessage(runId: string, text: string, attachmentCount: 
     accepted: false,
     sentAt: Date.now(),
     ...(baseline !== undefined ? { baseline } : {}),
+    ...(serverBefore?.length ? { serverBefore } : {}),
   }
   update(runId, (list) => [...list, entry])
   return id
@@ -214,7 +219,7 @@ function userTurnsOf(turns: readonly ThreadTurn[], indexed: readonly RunUserMess
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
 }
 
-function sentBefore(entry: PendingMessage, turn: UserTurn): boolean {
+function recentEnough(entry: PendingMessage, turn: UserTurn): boolean {
   const at = turn.ts === undefined ? Number.NaN : Date.parse(turn.ts)
   return entry.sentAt === undefined || Number.isNaN(at) || at >= entry.sentAt - CLOCK_SLACK_MS
 }
@@ -237,8 +242,10 @@ export function landedPendingIds(
     const joinable = entry.deferred || !entry.accepted
     if (joinable && merged !== undefined && (entry.baseline === undefined || merged.seq > entry.baseline)) {
       const rest = afterPart(merged.rest, text)
-      if (merged.truncated || rest !== undefined) {
-        merged = { ...merged, rest: rest ?? merged.rest }
+      // A cut-off preview can only vouch for what is still visible of it.
+      const cutOff = merged.truncated === true && text.startsWith(merged.rest)
+      if (rest !== undefined || cutOff) {
+        merged = { ...merged, rest: rest ?? '' }
         landed.set(entry.id, merged.seq)
         continue
       }
@@ -247,13 +254,16 @@ export function landedPendingIds(
       !claimed.has(turn.seq)
       && (entry.baseline !== undefined
         ? turn.seq > entry.baseline
-        : sentBefore(entry, turn)
+        : recentEnough(entry, turn)
           && (normalized(turn.text) === text || (entry.deferred && afterPart(normalized(turn.text), text) !== undefined))))
     if (match === undefined) continue
     claimed.add(match.seq)
     landed.set(entry.id, match.seq)
     const rest = afterPart(normalized(match.text), text)
-    merged = match.truncated || rest ? { seq: match.seq, rest: rest ?? '', truncated: match.truncated } : undefined
+    const continues = match.truncated === true && text.startsWith(normalized(match.text))
+    merged = rest || continues || (match.truncated && rest === '')
+      ? { seq: match.seq, rest: rest ?? '', truncated: match.truncated }
+      : undefined
   }
   return landed
 }
@@ -293,7 +303,8 @@ export function undeliveredPendingIds(
 function serverBackedIds(pending: readonly PendingMessage[], server: readonly ServerDeferredMessage[]): Set<string> {
   const backed = new Set<string>()
   for (const message of server) {
-    const same = pending.filter((entry) => !backed.has(entry.id) && normalized(entry.text) === normalized(message.text))
+    const same = pending.filter((entry) =>
+      !backed.has(entry.id) && !entry.serverBefore?.includes(message.id) && normalized(entry.text) === normalized(message.text))
     const match = same.find((entry) => entry.deferred || !entry.accepted) ?? same[0]
     if (match) backed.add(match.id)
   }
@@ -312,11 +323,13 @@ export function useHasHeldMessages(runId: string): boolean {
 export function usePendingMessages(
   runId: string,
   turns: readonly ThreadTurn[],
-  { lastSeq, status, server = NO_SERVER_MESSAGES, indexed = NO_INDEXED_MESSAGES }: {
+  { lastSeq, status, server = NO_SERVER_MESSAGES, indexed = NO_INDEXED_MESSAGES, indexPending = false }: {
     lastSeq?: number
     status?: ApiRun['status']
     server?: readonly ServerDeferredMessage[]
     indexed?: readonly RunUserMessage[]
+    /** The index is still on its way: too early to rule older turns out. */
+    indexPending?: boolean
   } = {},
 ): readonly PendingMessage[] {
   const pending = useSyncExternalStore(subscribe, () => read(runId))
@@ -337,15 +350,19 @@ export function usePendingMessages(
     if (newest >= 0) noteThreadSeq(runId, newest)
   }, [runId, newest])
   useEffect(() => {
+    knownServerByRun.set(runId, server.map((message) => message.id))
+  }, [runId, server])
+  useEffect(() => {
     // A turn or notice answers once: what it left behind must wait for a later one. An entry sent
     // before any thread was seen is anchored here, after its first look at the history.
-    const anchor = (entry: PendingMessage) => Math.max(consumed, entry.baseline ?? newest)
+    const anchor = (entry: PendingMessage) =>
+      Math.max(consumed, entry.baseline ?? (entry.deferred && indexPending ? -1 : newest))
     const moves = (entry: PendingMessage) => anchor(entry) >= 0 && anchor(entry) !== entry.baseline
     if (retired.size === 0 && !pending.some(moves)) return
     update(runId, (list) => list
       .filter((entry) => !retired.has(entry.id))
       .map((entry) => (moves(entry) ? { ...entry, baseline: anchor(entry) } : entry)))
-  }, [runId, pending, retired, consumed, newest])
+  }, [runId, pending, retired, consumed, newest, indexPending])
   const held = pending.filter((entry) => entry.deferred).map((entry) => entry.id).join(' ')
   const settled = status !== undefined && SETTLED.has(status)
   useEffect(() => {
@@ -362,6 +379,7 @@ export function usePendingMessages(
 export function resetPendingMessages(): void {
   pendingByRun.clear()
   knownSeqByRun.clear()
+  knownServerByRun.clear()
   hydrated.clear()
   try {
     for (const key of Object.keys(sessionStorage)) {

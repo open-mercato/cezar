@@ -48,7 +48,8 @@ may land as one joined turn), a cancel, a "could not be delivered" note, or the 
 retiring it, because an ordinary settle re-sends held messages as a Continue.
 
 Known limit: a follow-up sent while a Continue is preparing goes through `/continue`, which does not
-answer `deferred`, so it reads "Sent" and keeps the 2-minute bound until the server lists it.
+answer `deferred`, so it reads "Sent" and keeps the 2-minute bound. A server list of held messages
+(the companion backend, #2720) would lift that.
 
 ## Implementation Plan
 
