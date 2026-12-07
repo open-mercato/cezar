@@ -1,0 +1,6 @@
+{
+  "heldTexts": ["late", "and later"],
+  "resentText": "late\n\nand later",
+  "lostOne": "a message sent while the session was closing could not be delivered — the task was finished",
+  "lostSeveral": "2 messages sent while the session was closing could not be delivered — cezar restarted; send it again"
+}
