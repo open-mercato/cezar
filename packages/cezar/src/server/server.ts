@@ -146,6 +146,8 @@ import {
   type WorkspaceConfigResponse,
   workspaceBrandingLogoResponseSchema,
   githubAssetInputSchema,
+  githubActionRunParamsSchema,
+  githubActionRunQuerySchema,
   githubListQuerySchema,
 } from '@open-mercato/cezar-contract';
 // A contract VALUE, like `workspaceUiStateSchema` in workspace/migrations.ts — the request
@@ -459,7 +461,7 @@ import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
 import { parseRemote, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { isGithubHost } from '../github-hosts.ts';
-import { createGithubDriver } from './forge/github.ts';
+import { createGithubDriver, fetchGithubActionRun } from './forge/github.ts';
 import { onPrClosed, reportPrClosed } from './forge/pr-closed.ts';
 import { fetchGithub, fetchGithubChecks, fetchGithubComments, fetchGithubPrDiff, fetchGithubRefStatus, forgetRefStatus, readCachedPrEnds, readCachedRefStatuses, refNumberFromUrl, searchGithubItems, GithubPrNotFoundError, GH_CHECKS_MAX, GH_SEARCH_MAX, GH_REF_STATUS_MAX, forgetGithubListCache } from './github.ts';
 import { ensureLaunchKey } from './launch-key.ts';
@@ -8370,6 +8372,18 @@ export function createAppParts(deps: ServerDeps) {
     });
 
   const githubRoutes = new Hono<ProjectApiEnv>()
+    .get(
+      '/github/actions/runs/:runId',
+      paramZodValidator(githubActionRunParamsSchema),
+      queryZodValidator(githubActionRunQuerySchema),
+      async (c) => {
+        c.header('Cache-Control', 'no-store');
+        if (!capabilities().githubActionsWatch) {
+          return c.json({ available: false as const, reason: 'GitHub Actions status updates are disabled.' });
+        }
+        return c.json(await fetchGithubActionRun(c.get('project').root, c.req.valid('param').runId, c.req.valid('query').repo));
+      },
+    )
     // POST deliberately uses the existing CSRF guard and the API client's hosted credentials.
     // JSON raster data cannot execute on the cockpit origin or leak signed redirect URLs.
     .post('/github/asset', jsonZodValidator(githubAssetInputSchema), async (c) => {

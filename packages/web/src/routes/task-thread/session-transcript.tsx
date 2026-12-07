@@ -19,6 +19,7 @@ import {
   UserBubble,
 } from './thread-items'
 import { ThreadCardCache } from './thread-open-cards'
+import { GithubActionsCard } from './github-actions-card'
 import { threadRenderMode } from './thread-scroll'
 import { DaySeparator, TurnTime, localDayKey } from './thread-time'
 import {
@@ -446,6 +447,8 @@ const ThreadBlockRenderer = memo(function ThreadBlockRenderer({
       )
     case 'note-group':
       return <NoteGroup group={block} cacheKey={`${scope}:${block.id}`} />
+    case 'github-actions':
+      return <GithubActionsCard runs={block.runs} cacheKey={`${scope}:${block.id}`} />
     default:
       return assertNever(block)
   }
@@ -524,8 +527,7 @@ function sameThreadBlockProps(
 function containsAsk(block: ThreadBlock): boolean {
   if (block.kind === 'entry') return block.entry.kind === 'ask'
   if (block.kind === 'tool-card') return block.children.some((entry) => entry.kind === 'ask')
-  if (block.kind === 'note-group') return false
-  return block.blocks.some(containsAsk)
+  return block.kind === 'activity' && block.blocks.some(containsAsk)
 }
 
 function sameThreadBlock(previous: ThreadBlock, next: ThreadBlock): boolean {
@@ -548,6 +550,8 @@ function sameThreadBlock(previous: ThreadBlock, next: ThreadBlock): boolean {
       )
     case 'note-group':
       return previous.kind === 'note-group' && sameThreadEntries(previous.notes, next.notes)
+    case 'github-actions':
+      return previous.kind === 'github-actions' && sameData(previous.runs, next.runs)
     default:
       return false
   }
