@@ -8591,7 +8591,7 @@ export function createAppParts(deps: ServerDeps) {
           baseBranch: null,
         });
       const taskBranches = taskOwnedBranches(store);
-      const [status, log, branches, held, config] = await Promise.all([
+      const [status, log, listing, held, config] = await Promise.all([
         getStatus(info.root),
         getLog(info.root),
         getBranches(info.root, taskBranches),
@@ -8602,8 +8602,8 @@ export function createAppParts(deps: ServerDeps) {
         info,
         status,
         log,
-        branches,
-        checkedOutElsewhere: Object.fromEntries(branches.flatMap((b) => (held.has(b) ? [[b, held.get(b)!]] : []))),
+        ...listing,
+        checkedOutElsewhere: Object.fromEntries(listing.branches.flatMap((b) => (held.has(b) ? [[b, held.get(b)!]] : []))),
         baseBranch: config.baseBranch ?? null,
       });
     })
