@@ -93,8 +93,12 @@ export function isUsageLimitMessage(message: string): boolean {
 /** An exhausted plan allowance, as opposed to a throttle. Rate-limit wording is excluded on purpose. */
 const EXHAUSTION_PHRASE_RE =
   /\bhit\s+your\s+(?:(?:usage|session|weekly|monthly|daily|hourly|5[\s-]?hour)\s+)?limit\b|\b(?:usage|weekly|monthly|daily|5[\s-]?hour)[\s-]?limit\b|\b(?:session|hourly)\s+limit\s+reached\b|\bquota\s+(?:exceeded|reached)\b|\bout\s+of\s+(?:usage\s+)?(?:credits|quota)\b|\bcredits\s+ran\s+out\b/i;
-/** A billing quota that is gone, even when the provider reports it as an HTTP 429 (OpenAI does). */
-const QUOTA_GONE_RE = /\binsufficient[_\s]quota\b|\bexceeded\s+your\s+current\s+quota\b/i;
+/** A billing quota that is gone, even when the provider reports it as an HTTP 429 (OpenAI, Google/Antigravity). */
+const QUOTA_GONE_RE =
+  /\binsufficient[_\s]quota\b|\bexceeded\s+your\s+current\s+quota\b|\binsufficient_g1_credits_balance\b/i;
+/** Google's and proxies' exhausted status. Google also sends it for per-minute throttles, so throttle wording still vetoes it (#2455). */
+const PROVIDER_EXHAUSTED_RE = /\bresource_exhausted\b|\bmodel_cooldown\b/i;
+const THROTTLE_WORDING_RE = /\b(?:rate[\s_-]?limit|per[\s-]?minute|requests?\s+per|tokens?\s+per\s+minute|too\s+many\s+requests)\b/i;
 const THROTTLE_RE = /\b(?:rate[\s_-]?limit|per[\s-]?minute|requests?\s+per|tokens?\s+per\s+minute|too\s+many\s+requests|429)\b/i;
 
 /**
@@ -106,6 +110,7 @@ const THROTTLE_RE = /\b(?:rate[\s_-]?limit|per[\s-]?minute|requests?\s+per|token
 export function isUsageExhaustion(message: string | undefined): boolean {
   if (!message) return false;
   if (CLAUDE_MARKER_RE.test(message) || QUOTA_GONE_RE.test(message)) return true;
+  if (PROVIDER_EXHAUSTED_RE.test(message) && !THROTTLE_WORDING_RE.test(message)) return true;
   return EXHAUSTION_PHRASE_RE.test(message) && !THROTTLE_RE.test(message);
 }
 

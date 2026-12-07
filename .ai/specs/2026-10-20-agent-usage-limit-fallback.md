@@ -82,7 +82,10 @@ becomes the task's current agent/account; project defaults do not change.
 quota API. It accepts Claude's usage-limit envelope, explicit billing quota exhaustion
 (`insufficient_quota`, “exceeded your current quota”), and recognized usage/session/hourly/
 weekly/monthly/daily limit or exhausted-credit wording. Explicit billing exhaustion can arrive
-with HTTP 429; generic 429, per-minute throttles and rate-limit wording do not initiate transfer.
+with HTTP 429 (Google/Antigravity's `INSUFFICIENT_G1_CREDITS_BALANCE` too). Google's
+`RESOURCE_EXHAUSTED` and a proxy's `model_cooldown` count unless the message also carries
+throttle wording, because Google uses the same status for per-minute throttles (#2455);
+generic 429, per-minute throttles and rate-limit wording do not initiate transfer.
 An exhaustion does not need a parseable reset timestamp to trigger fallback.
 
 Once a failure qualifies:

@@ -164,6 +164,39 @@ describe('parseUsageLimit', () => {
   });
 });
 
+describe('isUsageExhaustion', () => {
+  it('detects Google/Antigravity 429 RESOURCE_EXHAUSTED / INSUFFICIENT_G1_CREDITS_BALANCE', () => {
+    const err =
+      'API Error: 429 {"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED","details":[{"reason":"INSUFFICIENT_G1_CREDITS_BALANCE"}]}}';
+    expect(isUsageExhaustion(err)).toBe(true);
+  });
+
+  it('detects proxy 429 model_cooldown payloads', () => {
+    const err =
+      '429 {"error":{"code":"model_cooldown","message":"All credentials for model claude-opus-5-5 are cooling down","status":"RESOURCE_EXHAUSTED"}}';
+    expect(isUsageExhaustion(err)).toBe(true);
+  });
+
+  it('detects OpenAI insufficient_quota and Claude usage limit markers', () => {
+    expect(isUsageExhaustion('429 You exceeded your current quota (insufficient_quota)')).toBe(true);
+    expect(isUsageExhaustion(`Claude AI usage limit reached|${NOW / 1_000}`)).toBe(true);
+  });
+
+  it('does not treat transient 429 throttles or unrelated errors as quota exhaustion', () => {
+    expect(isUsageExhaustion(undefined)).toBe(false);
+    expect(isUsageExhaustion('429 Too Many Requests')).toBe(false);
+    expect(isUsageExhaustion('429 {"type":"rate_limit_error"}')).toBe(false);
+    expect(isUsageExhaustion('claude CLI exited with code 1 — ENOENT')).toBe(false);
+  });
+
+  it('does not treat a Google per-minute RESOURCE_EXHAUSTED throttle as quota exhaustion', () => {
+    const err =
+      `429 {"error":{"code":429,"message":"Quota exceeded for quota metric 'Generate Content API requests per minute'","status":"RESOURCE_EXHAUSTED"}}`;
+    expect(isUsageExhaustion(err)).toBe(false);
+    expect(isUsageExhaustion('429 RESOURCE_EXHAUSTED: rate limit exceeded')).toBe(false);
+  });
+});
+
 describe('isUsageExhaustion — credits ran out (0fa28a3b)', () => {
   it('counts the message as exhaustion, but not an RPM throttle', () => {
     expect(isUsageExhaustion('API Error: Usage credits ran out before the response was finished.')).toBe(true);
