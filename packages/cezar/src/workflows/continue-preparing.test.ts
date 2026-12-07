@@ -81,7 +81,8 @@ describe('Continue while a reclaimed worktree is restored (#2216)', () => {
     const mid = store.getRun(runId)!;
     expect(mid.status).toBe('queued');
     expect(mid.finishedAt).toBeUndefined();
-    expect(manager!.continueRun(runId, { text: 'again' }).ok).toBe(false);
+    // A repeat click folds into the preparing continuation as a message, never a second one.
+    expect(manager!.continueRun(runId, { text: 'again' }).ok).toBe(true);
     expect(store.getRun(runId)!.steps.filter((s) => s.id.startsWith('continue-'))).toHaveLength(1);
 
     expect(manager!.cancel(runId)).toBe(true);

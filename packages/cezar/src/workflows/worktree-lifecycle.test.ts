@@ -386,9 +386,9 @@ describe('cancelling a continuation still awaiting its lifecycle gate', { timeou
     if (deferred) void (p.manager as unknown as {pump(): Promise<void>}).pump();
     await wait(() => expect(openGate).toBeDefined());
     expect(p.manager.isActive(run.id)).toBe(true);
-    // Both read `queued` while preparing (#2216), which the cockpit messages rather than continues,
-    // so a second Continue is refused instead of starting another continuation.
-    expect(p.manager.continueRun(run.id, {text: 'twice'})).toEqual({ok: false, error: 'run is still active'});
+    // Both read `queued` while preparing (#2216); a second Continue folds in as a message instead of
+    // starting another continuation.
+    expect(p.manager.continueRun(run.id, {text: 'twice'})).toEqual({ok: true});
 
     const cancelled = p.manager.cancelAndWait(run.id);
     expect(p.store.getRun(run.id)?.status).toBe('cancelled');

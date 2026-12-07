@@ -1797,6 +1797,9 @@ const NO_TASK_SKILLS: TaskSkillPreparation = { installed: [], missingShared: [],
  * subject, so the always-on flushes are not mistaken for the opt-in timer.
  * The user's working tree is never touched.
  */
+/** What `continueRun` read before marking the run `queued` (#2216). */
+type SettledBefore = Pick<RunRecord, 'status' | 'error' | 'finishedAt' | 'currentStepId'>;
+
 export class RunManager {
   readonly lifecycle: WorktreeLifecycleCoordinator;
 
@@ -7097,7 +7100,9 @@ export class RunManager {
       // The record already reads settled, but the turn-end autosave is still unwinding: take the
       // Continue now and start it from `dropActive`, the way Finish does (telemetry 77117b95).
       const unwinding = this.active.get(runId);
-      const resumable = run !== undefined && CONTINUABLE_STATUSES.includes(run.status) && run.steps.some((s) => s.sessionId);
+      // A Continue still preparing reads `queued` (#2216): a repeat click folds into it as before.
+      const preparing = this.starting.has(runId) && run?.status === 'queued';
+      const resumable = run !== undefined && (CONTINUABLE_STATUSES.includes(run.status) || preparing) && run.steps.some((s) => s.sessionId);
       // A Continue already owns the run (queued behind this teardown, or starting): a follow-up is
       // one more message for that session, not a second Continue (77117b95). An empty one already
       // happened; an engine override cannot be folded in, so it is still refused.
@@ -7314,7 +7319,7 @@ export class RunManager {
     this.starting.add(runId);
     // #2216: preparation (worktree restore, lifecycle gate) awaits before `runContinuation` writes
     // `running`; a dequeued continuation reads `queued` through the same window, so this one does too.
-    const settledBefore = { status: run.status, error: run.error };
+    const settledBefore: SettledBefore = { status: run.status, error: run.error, finishedAt: run.finishedAt, currentStepId: run.currentStepId };
     this.store.updateRun(runId, { status: 'queued', error: undefined, finishedAt: undefined, currentStepId: undefined });
     this.launchContinuation(runId, {
       stepId, sessionId: resume ? sessionStep?.sessionId : undefined, backend: targetRunner, prompt, images, ...fresh,
@@ -7326,7 +7331,7 @@ export class RunManager {
     runId: string,
     opening: PendingContinuation,
     queued = false,
-    settledBefore?: { status: RunRecord['status']; error?: string },
+    settledBefore?: SettledBefore,
   ): void {
     const ownerToken = Symbol('run-owner');
     this.openingContinuations.set(runId, opening);
@@ -7414,7 +7419,7 @@ export class RunManager {
     effectiveOwnerToken = Symbol('run-owner'),
     freshContext = false,
     /** Status/error the record read before `continueRun` marked it `queued` — the handoff context quotes them. */
-    settledBefore?: { status: RunRecord['status']; error?: string },
+    settledBefore?: SettledBefore,
   ): Promise<void> {
     // Continuation runs in the task's worktree when it still exists (spec
     // 006) — the resumed session sees exactly what the original run left.
@@ -7512,8 +7517,9 @@ export class RunManager {
     if (state.cancelled) { this.dropActive(runId, state); return; }
     // Show the Continue as running and the message in the thread BEFORE any wait for the tree, so
     // a held message is never invisible (#2396). Keep the settled state for a Stop during the wait.
-    const settledRun = record && {
-      status: record.status, error: record.error, finishedAt: record.finishedAt, currentStepId: record.currentStepId,
+    const settledSrc = record && (settledBefore ? { ...record, ...settledBefore } : record);
+    const settledRun = settledSrc && {
+      status: settledSrc.status, error: settledSrc.error, finishedAt: settledSrc.finishedAt, currentStepId: settledSrc.currentStepId,
       activity: record.activity, graphState: record.graphState, agentSwitch: record.agentSwitch,
     };
     const settledStep = record?.steps.find((step) => step.id === stepId);

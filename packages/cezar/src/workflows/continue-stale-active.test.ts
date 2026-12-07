@@ -453,11 +453,11 @@ describe('a continuation parked on the repo-root lease (#798)', () => {
     expect(manager.continueRun(holder, { text: 'hold the tree' })).toEqual({ ok: true });
     await waitFor(() => store.getRun(holder)?.status === 'running');
 
-    // The blocked run parks on the lease: registered as active, record still terminal.
+    // The blocked run parks on the lease: registered as active, record `queued` (preparing, #2216).
     const blocked = rootRunWithSession();
     expect(manager.continueRun(blocked, { text: 'go' })).toEqual({ ok: true });
     await waitFor(() => manager.isActive(blocked));
-    expect(store.getRun(blocked)?.status).toBe('failed');
+    expect(store.getRun(blocked)?.status).toBe('queued');
 
     expect(manager.continueRun(blocked, { text: 'carry on' })).toEqual({ ok: true });
 
