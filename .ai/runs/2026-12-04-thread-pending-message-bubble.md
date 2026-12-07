@@ -74,3 +74,5 @@ PR: #2668
 - [x] 2.1 Right-align the bubble and keep a pinned thread pinned — 810d5fa1a
 - [x] 2.2 State labels, no TTL for deferred sends, reload persistence, server list — 810d5fa1a
 - [x] 2.3 Unit and E2E coverage — 810d5fa1a
+- [x] Post-QA fix: anchor a send on the newest event seq (a first turn has no numbered turn) — 74901cc47
+- [x] Post-QA fix: a press in the composer dock no longer unpins the thread — 5d61220c8
