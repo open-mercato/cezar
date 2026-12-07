@@ -326,10 +326,15 @@ export async function collectChanges(
     await git(dir, ['update-index', '-q', '--refresh'], env);
     const readEnv = { ...env, GIT_OPTIONAL_LOCKS: '0' };
     const scope = opts.excludeCezarData ? ['--', '.', CEZAR_DATA_EXCLUDE] : [];
+    // Before the first commit there is no anchor to diff against (`git diff <base>` exits 128).
+    // The scratch index seeded with intent-to-add above IS the whole history, so diffing it
+    // against the worktree lists every file as added instead of failing the route.
+    const headExists = (await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], readEnv)).ok;
+    const anchor = headExists ? [base] : [];
     const [nameStatus, numstat, patchOut, baseRev] = await Promise.all([
-      git(dir, ['diff', '--name-status', '-z', '-M', base, ...scope], readEnv),
-      git(dir, ['diff', '--numstat', '-z', '-M', base, ...scope], readEnv),
-      git(dir, ['diff', '--patch', '-M', '--no-color', base, ...scope], readEnv),
+      git(dir, ['diff', '--name-status', '-z', '-M', ...anchor, ...scope], readEnv),
+      git(dir, ['diff', '--numstat', '-z', '-M', ...anchor, ...scope], readEnv),
+      git(dir, ['diff', '--patch', '-M', '--no-color', ...anchor, ...scope], readEnv),
       git(dir, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], readEnv),
     ]);
     for (const listing of [nameStatus, numstat, patchOut]) {
