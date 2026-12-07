@@ -338,14 +338,16 @@ export function usePendingMessages(
     [turns, lastSeq],
   )
   const { retired, hidden, consumed } = useMemo(() => {
-    const answered = new Map([...undeliveredPendingIds(pending, turns), ...landedPendingIds(pending, turns, indexed)])
+    // The index only fills in older pages: a newer turn retires its bubble when the thread draws it.
+    const older = indexed.filter((message) => message.seq <= newest)
+    const answered = new Map([...undeliveredPendingIds(pending, turns), ...landedPendingIds(pending, turns, older)])
     const done = new Set(answered.keys())
     const backed = serverBackedIds(pending.filter((entry) => !done.has(entry.id)), server)
     for (const entry of pending) {
       if (backed.has(entry.id) || (entry.deferred && status === 'cancelled')) done.add(entry.id)
     }
     return { retired: done, hidden: new Set([...done, ...backed]), consumed: Math.max(-1, ...answered.values()) }
-  }, [pending, turns, indexed, status, server])
+  }, [pending, turns, indexed, newest, status, server])
   useEffect(() => {
     if (newest >= 0) noteThreadSeq(runId, newest)
   }, [runId, newest])

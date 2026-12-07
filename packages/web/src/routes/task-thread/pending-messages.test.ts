@@ -235,7 +235,7 @@ describe('deferred sends', () => {
     const { result, rerender } = mount()
     await send(long)
     await send('two')
-    rerender({ turns: [], status: 'running', indexed: [{ seq: 9, text: long.slice(0, 400), images: 0, files: 0 }] })
+    rerender({ turns: [], status: 'running', lastSeq: 40, indexed: [{ seq: 9, text: long.slice(0, 400), images: 0, files: 0 }] })
     expect(result.current).toEqual([])
   })
 
@@ -314,7 +314,7 @@ describe('deferred sends', () => {
     const { result, rerender } = mount()
     await send('first')
     await send('something else')
-    rerender({ turns: [], status: 'running', indexed: [{ seq: 9, text: long.slice(0, 400), images: 0, files: 0 }] })
+    rerender({ turns: [], status: 'running', lastSeq: 40, indexed: [{ seq: 9, text: long.slice(0, 400), images: 0, files: 0 }] })
     expect(result.current).toMatchObject([{ text: 'something else' }])
   })
 
@@ -323,6 +323,14 @@ describe('deferred sends', () => {
     const { result } = mount({ server: older })
     await send('ok')
     expect(result.current).toMatchObject([{ text: 'ok', serverBefore: ['d1'] }])
+  })
+
+  it('keeps the bubble until the thread has the turn, even if the index lists it first', async () => {
+    noteThreadSeq('r1', 5)
+    const { result, rerender } = mount()
+    await send('held')
+    rerender({ turns: [], status: 'running', lastSeq: 8, indexed: [{ seq: 9, text: 'held', images: 0, files: 0 }] })
+    expect(result.current).toHaveLength(1)
   })
 
   it('hands over a held send that was not answered as deferred, never drawing it twice', async () => {
