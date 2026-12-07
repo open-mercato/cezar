@@ -288,7 +288,9 @@ spellings), behind the origin guard and the automations gate (now default-on).
     else `createdAt`; `agentSeconds` counts only from `startedAt`, so queue wait is not agent
     time (#1957). It is wall-clock time from `startedAt` to `finishedAt` (or now), parked
     `waiting` turns included, because no record says when a run was parked; the strip labels it
-    "elapsed", not "agent time" (#1988).
+    "elapsed", not "agent time" (#1988). Run steps cannot replace it: a step's `startedAt` is stamped per iteration and nothing records a
+    step entering or leaving `waiting`, so summing them still spans a park. Honest "agent time" needs
+    an optional `activeMs` on `RunRecord` (a contract change), left as a follow-up.
   - each entry: `…definition, state?, latestLog?, counts` (existing) + `nextRunAt?`
     (schedule → `state.nextRunAt`; github → `state.nextCheckAt` when enabled), `lastRun?:
     { runId, status, ts, costUsd? }` (the newest `launched|manual|catch-up|failed` row joined
