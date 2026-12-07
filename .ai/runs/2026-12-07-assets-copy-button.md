@@ -43,8 +43,8 @@ Add a one-click `Copy` button to the task Assets view toolbar for text assets (`
 
 ### Phase 1: Assets Copy button
 
-- [ ] 1.1 Lift text-asset query and add Copy action button to AssetsView toolbar
-- [ ] 1.2 Add unit tests for AssetsView copy behavior and kind gating
+- [x] 1.1 Lift text-asset query and add Copy action button to AssetsView toolbar — c93193cdc
+- [x] 1.2 Add unit tests for AssetsView copy behavior and kind gating — c93193cdc
 
 ### Phase 2: Validation & Review
 
