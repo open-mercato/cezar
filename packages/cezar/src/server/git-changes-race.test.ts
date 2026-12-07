@@ -147,6 +147,25 @@ describe('readWorktreePath — checked file identity (CodeQL 29)', () => {
     });
   });
 
+  it('does not read raw bytes of an image over the content cap', async () => {
+    const png = join(root, 'sub', 'big.png');
+    writeFileSync(png, Buffer.alloc(16, 1));
+    let reads = 0;
+    boundary.afterOpen = () => {
+      const handle = boundary.handles.at(-1);
+      if (!handle) throw new Error('expected an open handle');
+      const original = handle.readFile.bind(handle);
+      vi.spyOn(handle, 'readFile').mockImplementation(((...args: Parameters<typeof original>) => {
+        reads += 1;
+        return original(...args);
+      }) as typeof handle.readFile);
+    };
+    const r = await readWorktreePath(root, 'sub/big.png', 8, true);
+    expect(r).toMatchObject({ kind: 'file', size: 16, tooLarge: true });
+    expect(r).not.toHaveProperty('bytes');
+    expect(reads).toBe(0);
+  });
+
   it('returns raw image bytes from the validated descriptor', async () => {
     const png = join(root, 'sub', 'a.png');
     writeFileSync(png, Buffer.from([0, 1, 2]));

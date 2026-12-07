@@ -770,8 +770,8 @@ export async function readWorktreePath(
     const size = Number(opened.size);
     const binary = await sniffBinary(handle, size).catch(() => true);
     const tooLarge = size > contentCap;
-    // Raw image bytes come from this same descriptor, whatever the viewer caps.
-    const bytes = rawImage ? await handle.readFile() : undefined;
+    // Raw image bytes come from this same descriptor; an over-cap image is never served raw.
+    const bytes = rawImage && !tooLarge ? await handle.readFile() : undefined;
     if (binary || tooLarge) {
       return { kind: 'file', path: display, size, binary, tooLarge, ...(bytes ? { bytes } : {}) };
     }
