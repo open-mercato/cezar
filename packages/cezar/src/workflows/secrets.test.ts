@@ -324,8 +324,12 @@ describe('run context for check steps', () => {
       store.updateRun(record.id, { untrustedHead });
       const env = await contextOf(record.id, 'verify', repoRoot);
       for (const name of Object.keys(inherited)) expect(env).not.toHaveProperty(name);
-      // A fork head's check gets essential variables only (GHSA-rwmp-5wfq-rhxw).
-      expect(env.OPENAI_API_KEY).toBe(untrustedHead ? undefined : 'synthetic-host-key');
+      // A fork head's check gets essential variables only (GHSA-rwmp-5wfq-rhxw); a trusted one
+      // loses credential-shaped host names unless CEZ_ENV_PASSTHROUGH keeps them (#1182).
+      expect(env.OPENAI_API_KEY).toBeUndefined();
+      vi.stubEnv('CEZ_ENV_PASSTHROUGH', 'OPENAI_API_KEY');
+      const kept = await contextOf(record.id, 'verify', repoRoot);
+      expect(kept.OPENAI_API_KEY).toBe(untrustedHead ? undefined : 'synthetic-host-key');
     } finally {
       vi.unstubAllEnvs();
     }
@@ -409,9 +413,10 @@ describe('run context for check steps', () => {
       const result = await (manager as unknown as {
         runCheckStep(runId: string, state: { cwd: string; cancelled: boolean }, step: { id: string; command: string }, emit: () => void): Promise<{ ok: boolean; output: string; exitCode: number }>;
       }).runCheckStep(record.id, { cwd: repoRoot, cancelled: false }, { id: 'verify', command }, () => undefined);
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         ok: true,
         exitCode: 0,
+        timedOut: false,
         recordedTests: '',
         output: untrustedHead ? 'absent/absent/plain' : 'synthetic-host-credential/from-startup-hook/login',
       });
