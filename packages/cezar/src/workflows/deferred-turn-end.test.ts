@@ -258,6 +258,7 @@ describe('a message held for a backend that cannot steer', { timeout: 30_000 }, 
     const runId = await startStep();
     await session();
     send(runId, 'held');
+    expect(held(runId)).toEqual(['held']);
     manager!.dispose();
     manager = new RunManager(store, repoRoot);
     // Settled, so recovery has nothing to resume: only the preview is under test.

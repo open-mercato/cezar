@@ -4270,8 +4270,9 @@ describe("registry /skill expansion on a fresh run's opening prompt (#278)", () 
     );
     runId = record.id;
     // What `deferMessage` buffers while the run starts up; seeded directly to skip the race for that window.
-    (manager as unknown as { deferredMessages: Map<string, ContentBlock[][]> }).deferredMessages.set(record.id, [
-      [{ type: 'text', text: '/rv the diff' }],
+    type Seed = { id: string; createdAt: string; content: ContentBlock[] };
+    (manager as unknown as { deferredMessages: Map<string, Seed[]> }).deferredMessages.set(record.id, [
+      { id: 'seed', createdAt: new Date().toISOString(), content: [{ type: 'text', text: '/rv the diff' }] },
     ]);
     // The backend the variant pick reads (`deliverMessage`), as it stands when the buffer flushes.
     const internals = manager as unknown as {

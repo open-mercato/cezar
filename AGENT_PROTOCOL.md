@@ -85,8 +85,14 @@ interface AgentSession {
   end(): void;                       // graceful: end input, SIGTERM→SIGKILL watchdog
   interrupt(): void;                 // hard stop (cancel)
   readonly open: boolean;
+  readonly acceptsMessages?: boolean;
 }
 ```
+
+A backend that cannot steer a running turn MUST report `acceptsMessages: false` from spawn
+until it emits `turn-end`, and be `true` by the time that event's listener runs. The engine
+holds a message meanwhile and sends it as the next turn, so the earlier turn's `CEZ:DONE`
+cannot close the session under it. A one-shot backend stays `false`; one that steers omits it.
 
 A termination the runner itself caused is **not** an agent failure (#703).
 `end()` arms a SIGTERM→SIGKILL watchdog for CLIs that ignore EOF, and
