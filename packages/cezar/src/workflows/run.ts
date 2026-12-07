@@ -1,24 +1,34 @@
+import type { ApiKeyAccountState, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
+import { readOnlyEnv } from '../core/read-only-env.ts';
+import { untrustedCheckEnv } from './untrusted-check-env.ts';
 import { AgentUsageHolds } from '../workspace/agent-usage-holds.ts';
 import { completionReason } from './completion-reason.ts';
 import { WorktreeLifecycleCoordinator } from '../worktree-lifecycle/coordinator.ts';
-import type { RunSubject, WebhookAttentionRequest, TrackerAssociation, UsageWindowsObservation } from '@open-mercato/cezar-contract';
+import type { RunParked, RunSubject, WebhookAttentionRequest, TrackerAssociation, UsageWindowsObservation } from '@open-mercato/cezar-contract';
 import { saveUsageWindows } from '../workspace/usage-windows.ts';
+import { PlanUsageTracker, recordFailedAttempt, recordUsageObservation, type PlanUsageAccountRef } from '../usage-ledger/recorder.ts';
+import { ledgerAccountRef } from '../usage-ledger/identity.ts';
+import { taskConsumerId } from '../usage-ledger/report.ts';
 import { probeCodexIdentity, probeCodexUsageWindows } from '../core/codex-usage-probe.ts';
 import { TrackerAgentBindingError } from '../server/tracker/agent-credentials.ts';
 import { trackerBindingComplete, trackerContextPath, trackerPrompt, trackerTaskContext } from '../server/tracker/task-access.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { existsSync, renameSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, realpath, access, writeFile } from 'node:fs/promises';
 import { assertCezarHomeWriteIsSandboxed, cezarHomeDir, cezBinPath } from '../paths.ts';
-import { basename, dirname, join, resolve as resolvePath } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 import {
+  parseAskCloseMarkers,
   parseAskMarker,
   parseAskMarkerResult,
+  askMarkerAttempted,
+  stripAskCloseMarkers,
   stripAskMarker,
   type AskMarkerParseResult,
   type AskRequest,
+  ASK_OPTION_LABEL_MAX,
 } from '../core/ask.ts';
+import { askSkippedMessage, asksNamedBy, QUESTION_ALREADY_CLOSED, hasCommitsSince, openAsksBlock, openTaskAsks } from '../runs/task-asks.ts';
 import { AUTO_END_DELAY_MS, type AgentSession } from '../core/claude-cli-runner.ts';
 import { interruptAfterGrace, MISSING_SESSION_NOTE, ResumeFallback, trackFallbackOutcome } from './resume-fallback.ts';
 import {
@@ -29,13 +39,29 @@ import {
   type PrivateMcpServer,
 } from '../core/private-mcp.ts';
 import { onUsage, registerRunProcess, unregisterRunProcess, type ProcessUsage } from '../core/process-usage.ts';
-import { describeReaped, reapTaskProcesses, taskProcessReapEnabled } from '../core/task-processes.ts';
+import {
+  describeReaped,
+  mergeStoppedProcesses,
+  previewedProcesses,
+  primeInstanceTag,
+  reapTaskProcesses,
+  selectIdleLeftovers,
+  stoppedProcessesNote,
+  taskProcessReapEnabled,
+  taskProcessTags,
+  type RestartPredecessor,
+  type TaskProcess,
+} from '../core/task-processes.ts';
+import { isApiKeyAccountFailure, managedApiKeyFromEnv } from '../core/api-key-session.ts';
+import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
+import { apiKeyAccountState } from '../workspace/agent-api-keys.ts';
 import { isUsageExhaustion, parseUsageLimit } from '../core/usage-limit.ts';
 import { diskFullAgentErrorText } from '../disk-space.ts';
+import { cloneWorktreeDeps, depsCloneNote } from '../worktree-deps.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
 import { reportAgentError } from '../runs/agent-error-telemetry.ts';
 import { createRunner } from '../core/runner-factory.ts';
-import { REASONING_EFFORT_UNSUPPORTED_ERROR, type RunnerId } from '../core/agent-runner.ts';
+import { isRunnerId, REASONING_EFFORT_UNSUPPORTED_ERROR, runnerSupportsReasoningEffort, type RunnerId } from '../core/agent-runner.ts';
 import { modelConflictsWithRunner, pinSurvivesRunnerSwitch } from '../core/model-presets.ts';
 import { AGENT_MODELS_LOCKED_ERROR, agentModelsLocked } from '../core/agent-model-policy.ts';
 import {
@@ -49,9 +75,10 @@ import {
   appendHandoffHeartbeat,
   followupsEnabled,
   handoffPath,
-  readHandoff,
+  scrubHandoffFile,
   seedHandoffFile,
 } from '../handoff.ts';
+import { openHandoffWriter, type HandoffWriter } from '../handoff-writer.ts';
 import { todosPath } from '../todos.ts';
 import { continuePromptRefusal, messageText, queuedStackRefusal } from './queued-bounds.ts';
 // Contract VALUES, like `workspaceUiStateSchema` in workspace/migrations.ts: the attachment
@@ -65,18 +92,21 @@ import {
   sanitizeAttachmentName,
   storedAttachmentExtension,
 } from '@open-mercato/cezar-contract';
-import type { AgentEvent, AgentRunResult, ContentBlock } from '../core/agent-runner.ts';
-import { discoverSkills, type Skill } from '../skills.ts';
+import type { AgentEvent, AgentRunResult, AgentRunSpec, ContentBlock } from '../core/agent-runner.ts';
+import { discoverSkills, parseFrontmatter, type Skill } from '../skills.ts';
 import { automationsReachable } from '../automations/builtin-skill.ts';
 import { AUTOMATIONS_PROMPT } from '../automations/prompts.ts';
-import { getTeamSkillsCached, materializeSkillDir, waitForTeamSkills } from '../skills-remote.ts';
-import { provisionSkills } from '../skills-provision.ts';
+import { pausedAutomationHold } from '../automations/paused-work.ts';
+import { getTeamSkillsCached, materializeSkillDir, refreshTeamSkills, waitForTeamSkills } from '../skills-remote.ts';
+import { mentionsSkill, PROVISION_SKILL_DIRS, provisionSkills, skillClosure } from '../skills-provision.ts';
 import { seedAgentConfigLocalLayer } from '../agent-config/seed.ts';
-import { readAgentModelProvider } from '../agent-config/models.ts';
-import { loadConfig, resolveWorktreeRetention, type CezConfig } from '../config.ts';
+import { readAgentModelProvider, readAgentModelSettings } from '../agent-config/models.ts';
+import { antigravityModelIds, closestAntigravityEffort, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
+import { loadConfig, type CezConfig } from '../config.ts';
+import { bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { isLifecycleConfigTracked } from '../worktree-lifecycle/config.ts';
 import { generateCommitMessage } from './commit-message.ts';
-import { hasUnlanded, landInPlace, landingPromptPart, READ_ONLY_PROMPT, READ_ONLY_TOOLS, type LandResult } from './landing.ts';
+import { hasUnlanded, landInPlace, LANDING_PROMPT_LEAD, landingPromptPart, READ_ONLY_PROMPT, READ_ONLY_TOOLS, type LandResult } from './landing.ts';
 import { deleteRunLayouts } from '../runs/layouts.ts';
 import {
   autosaveCommit,
@@ -92,13 +122,18 @@ import {
   worktreeDiff,
   worktreeShortstat,
 } from '../git-worktree.ts';
-import { commentOnIssue, commentOnPr, fetchPrHeadChecks, updatePr } from '../server/forge/github.ts';
+import { commentOnIssue, commentOnPr, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
 import { createDraftPr } from '../server/pr.ts';
-import { createOrSwitchBranch } from '../server/git-changes.ts';
+import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
+import { grantsFileWrites, isReadOnlyWorkflow, readOnlyWorkflowRefusal, workflowSupportsBackend } from './capabilities.ts';
 import { getHeadCommit, getRepoInfo } from '../server/git.ts';
 import { loadWorkflows, newerCatalogWorkflow } from './load.ts';
-import type { QueuedMessage, RunRecord, RunStore, StepState } from '../runs/store.ts';
-import { artifactsDir } from '../runs/store.ts';
+import type { QueuedMessage, RunRecord, RunStatus, RunStore, StepState } from '../runs/store.ts';
+import { matchesRunAccountBinding, runAccountBinding, selectedApiKeyBinding, switchedWorkflowAgent, taskAgentSelection, workflowAgentSwitch, type RunAccountBinding } from '../runs/agent-selection.ts';
+import { GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, readGlobalInstructions } from '../core/global-instructions.ts';
+import { instructionsConcernChecks, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
+import { artifactsDir, authParkForAccount, FRESH_PROMPT_MAX, isIdleParked, prCheckoutDir, testCommandFile } from '../runs/store.ts';
+import { checkoutPr, existingPrCheckout, parsePrUrls, pickPr, prCheckoutPromptNote, remotePrHead } from './pr-checkout.ts';
 import { artifactsPromptPart, scanArtifacts, watchArtifacts } from '../runs/artifacts.ts';
 import { backstopRender } from '../impact/publish.ts';
 // Task dispatch (spec 2026-09-10-dispatch). Every import below is inert unless the feature is
@@ -106,7 +141,8 @@ import { backstopRender } from '../impact/publish.ts';
 // takes byte-for-byte the path it took before this feature existed.
 import type { DispatchInput, DispatchIntent, DispatchReport, RunDispatch } from '@open-mercato/cezar-contract';
 import { resolveCapabilities } from '../server/capabilities.ts';
-import { composeDispatchPrompt } from '../dispatch/prompts.ts';
+import { mirroredPorts } from '../server/preview/design-proxy.ts';
+import { composeDispatchPrompt, DISPATCH_PROMPT, REVIEW_PROMPT } from '../dispatch/prompts.ts';
 import {
   appendLedger,
   inboxDigest,
@@ -126,16 +162,20 @@ import {
   MAX_CHILDREN_IN_FLIGHT,
   childSettleReport,
   childTaskEnvelope,
+  childTaskTitle,
   childrenOf,
+  dispatchCredentialRefusal,
   handoffSectionExcerpt,
   inFlightChildren,
   isTerminalStatus,
   pendingReportsBlock,
+  progressingChildren,
   remainingBudgetUsd,
   usd,
   withPendingReport,
 } from '../dispatch/engine.ts';
-import { reclaimWorktrees, rematerializeReclaimedWorktree } from '../runs/retention.ts';
+import { enforceArchivedTaskRetention } from '../runs/archived-cleanup.ts';
+import { isReclaimable, sweepWorktreeBacklog, reclaimSelectedWorktrees, rematerializeReclaimedWorktree, restoreReclaimedForPublish } from '../runs/retention.ts';
 import {
   AgentTempDirError,
   agentTmpEnv,
@@ -146,19 +186,23 @@ import { extractTaskRefs, refineTaskRefs, titleRefNumber } from '../runs/task-re
 import { parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
 import { autoNamingActive, generateRunName, liveTitleUpdatesEnabled, NAMER_TIMEOUT_MS, postValidateTitle } from '../runs/auto-name.ts';
 import { assessedWithoutChanges, diffHasChanges, reviewGateEnabled } from '../runs/review-gate.ts';
-import { resolveAccountId, resolveProfileEnvForRoot } from '../workspace/agent-profiles.ts';
+import { resolveAccountId, resolveProfileEnvForRoot, selectProfile } from '../workspace/agent-profiles.ts';
 import { recordedProfileFor } from '../server/recorded-profile.ts';
-import { DEFAULT_AGENT_ACCOUNT_ID, loadAgentAccounts, type AgentAccountStore } from '../workspace/agent-accounts.ts';
+import { DEFAULT_AGENT_ACCOUNT_ID, defaultAgentAccountStore, loadAgentAccounts, readCurrentAgentAccountsSync, type AgentAccountStore } from '../workspace/agent-accounts.ts';
 import {
   candidateKey,
   eligibleFallbackCandidates,
+  currentManagerRouting,
   fallbackConsentCurrent,
+  managerFallbackPolicy,
   getAgentFallbackPolicySync,
   loadFallbackAccounts,
   type AgentFallbackPolicy,
 } from '../workspace/agent-fallback.ts';
 import { DEFAULT_IDLE_TIMEOUT_MINUTES } from '../workspace/config.ts';
 import { WorkspaceSemaphore, type AccountHolds } from '../workspace/semaphore.ts';
+import { acquireHeavySlot, type HeavySlot } from '../workspace/heavy-slots.ts';
+import { heavyShimEnv } from '../core/heavy-shims.ts';
 import { SecretStore } from '../workspace/secrets.ts';
 import { loadWorkspaceConfig, PROJECT_ID_RE } from '../workspace/config.ts';
 import type { ProviderId } from '../core/provider-auth.ts';
@@ -167,6 +211,7 @@ import { MIN_SECRET_LEN } from '../core/secret-redaction.ts';
 import { track } from '../telemetry.ts';
 import { skillLabel, taskOriginOf, workflowLabel, type TaskOrigin } from '../feature-telemetry.ts';
 import { UiEventSink } from '../runs/ui-event-sink.ts';
+import { outsideRelayScope } from '../relay/scope.ts';
 import type { UiEvent } from '../core/ui-events.ts';
 import {
   chainStepNote,
@@ -190,6 +235,7 @@ import {
   isFailurePort,
   isTerminalAgent,
   nodeToStep,
+  parseEdgeFrom,
   parseVerdict,
   renderNodeRefs,
   stripVerdictMarker,
@@ -202,11 +248,13 @@ import {
   type GraphTransition,
   type WorkflowGraph,
 } from './graph.ts';
+import { GATE_APPROVE, GATE_FULL_PR, GATE_REJECT, classifyGateReply, gateCardText, gateInstructionsPrompt, gateOpensPr } from './gate-reply.ts';
+import { resolveContinuationModel } from './run-continuation-model.ts';
 
 /** Backends whose runner honors `resume` (AgentRunSpec) — graph `session.continue` and the
- *  verdict nudge need it. OpenCode always starts a new session; Cursor has no resume yet; Gemini
- *  resumes through ACP `session/load` (#581). */
-const RESUMABLE_BACKENDS: ReadonlySet<RunnerId> = new Set<RunnerId>(['claude', 'codex', 'pi', 'gemini']);
+ *  verdict nudge need it. Cursor has no resume yet; omp resumes its RPC session (#1139); Gemini
+ *  resumes through ACP `session/load` (#581); OpenCode reopens its server-side session (#2543). */
+const RESUMABLE_BACKENDS: ReadonlySet<RunnerId> = new Set<RunnerId>(['claude', 'codex', 'pi', 'omp', 'gemini', 'opencode']);
 /**
  * The reply to a one-question ask card without the card's own framing: a click on an option
  * sends `<header>: <label>` (`web/src/routes/task-thread/ask-card.tsx` `formatAnswer`), a typed
@@ -249,12 +297,25 @@ type GraphParkOutcome =
 const RESTART_SENSITIVE: ReadonlySet<RunRecord['status']> = new Set<RunRecord['status']>(['queued', 'waiting', 'running']);
 
 const GRAPH_TAKEN_CAP = 500;
+/** The dim thread line for an idle close (spec 2026-11-04-idle-closed-attention-state): not a failure. */
+const IDLE_CLOSED_LIFECYCLE = 'run closed after inactivity — nobody replied; Continue to resume it';
 
 /** Tail of an agent node's last turn kept as `{{nodes.<id>.summary}}`. */
 const NODE_SUMMARY_CAP = 4_000;
 import { freshContinuationContext } from './continuation-context.ts';
 import { DEFAULT_CHECK_TIMEOUT_MS, checkExitHint, formatCheckFailure, formatDuration, runCheckCommand } from './check-step.ts';
 import { buildCheckEnv } from '../core/agent-env.ts';
+import { laterInstructions, resumeWithContext } from './resume-prompt.ts';
+import {
+  isStalled,
+  noteAgentOutput,
+  STALL_CHECK_INTERVAL_MS,
+  STALL_RESUME_PROMPT,
+  stalledNeedsYouNote,
+  stalledNote,
+  type AgentOutputTracker,
+} from './stall-watchdog.ts';
+import { heavySlotWaiterTaskIds } from '../workspace/heavy-slots.ts';
 
 async function configuredModelProvider(
   backend: RunnerId,
@@ -264,9 +325,9 @@ async function configuredModelProvider(
 }
 
 /**
- * The run-level selection belongs to the task runner, not every Codex-looking step in a mixed
- * workflow. A workflow that starts as Claude and explicitly delegates one step to Codex must opt
- * that step in itself; otherwise a Codex-only setting from the task would leak across engines.
+ * The run-level selection belongs to the task runner, not every effort-capable step in a mixed
+ * workflow: effort vocabularies are per runner (Codex `minimal`, Claude `max`), so a step on
+ * another runner must opt in itself rather than inherit a value its CLI may refuse (#808).
  */
 export function resolveStepReasoningEffort(
   step: Pick<WorkflowStepDef, 'runner' | 'reasoningEffort'>,
@@ -274,8 +335,8 @@ export function resolveStepReasoningEffort(
   runReasoningEffort: string | undefined,
 ): string | undefined {
   const backend = step.runner ?? taskBackend;
-  if (backend !== 'codex') return undefined;
-  return step.reasoningEffort ?? (taskBackend === 'codex' ? runReasoningEffort : undefined);
+  if (!runnerSupportsReasoningEffort(backend)) return undefined;
+  return step.reasoningEffort ?? (backend === taskBackend ? runReasoningEffort : undefined);
 }
 
 /** Return the first configuration error that must stop execution before any agent spawn. */
@@ -286,16 +347,17 @@ export function reasoningEffortIssue(
 ): string | undefined {
   const agentSteps = workflow.steps.filter((step) => stepKind(step) === 'agent');
   const invalidStep = agentSteps.find(
-    (step) => step.reasoningEffort !== undefined && (step.runner ?? taskBackend) !== 'codex',
+    // Antigravity takes a step's effort as a model variant, picked at spawn (core/antigravity-effort.ts).
+    (step) => step.reasoningEffort !== undefined && !runnerSupportsReasoningEffort(step.runner ?? taskBackend) && (step.runner ?? taskBackend) !== 'antigravity',
   );
   if (invalidStep) {
     return `step "${invalidStep.id}": ${REASONING_EFFORT_UNSUPPORTED_ERROR}`;
   }
   if (runReasoningEffort === undefined) return undefined;
-  if (taskBackend !== 'codex') return REASONING_EFFORT_UNSUPPORTED_ERROR;
-  // A run-level effort that every Codex step happens to override is NOT an error: being
+  if (!runnerSupportsReasoningEffort(taskBackend)) return REASONING_EFFORT_UNSUPPORTED_ERROR;
+  // A run-level effort that every step happens to override is NOT an error: being
   // overridable is what a default IS, and the documented precedence (step effort, then run
-  // effort, then Codex's own default) says exactly that. An earlier revision failed the run
+  // effort, then the runner's own default) says exactly that. An earlier revision failed the run
   // here, which killed a workflow whose steps each pinned their own valid effort — a legal
   // configuration — before a single agent spawned. The two cases worth refusing are already
   // above: a step whose backend cannot take an effort, and a non-Codex task backend.
@@ -307,6 +369,11 @@ const CANCEL_GRACE_MS = 1_000;
 export const MONITORING_LIVENESS_MS = 4 * DEFAULT_IDLE_TIMEOUT_MINUTES * 60_000;
 /** How long a settled task's agent CLI gets to exit on its own before its leftovers are reaped (#1411). */
 const LEFTOVER_SETTLE_GRACE_MS = 5_000;
+/** How long a live session may sit with no turn running before its dev servers, watchers and
+ *  browsers are stopped. A monitoring park waits longer and loses only those (it may be watching
+ *  a long command it started); a run waiting on the user also loses what left the session's tree. */
+const IDLE_PROCESS_STOP_MS = { waiting: 10 * 60_000, monitoring: 30 * 60_000 } as const;
+type IdleStopKind = keyof typeof IDLE_PROCESS_STOP_MS;
 /** `runs/<id><suffix>` holds how many messages `deferMessage` is holding for that run. */
 const DEFERRED_MARKER_SUFFIX = '.deferred-messages';
 /** How long a fork waits for the namer's branch (spec 2026-10-11-branch-naming-instructions).
@@ -439,6 +506,12 @@ interface DispatchTurnResult {
   rePrompted: boolean;
 }
 
+/** `CEZ:ASK-CLOSE` lines are protocol, not prose (Questions inbox spec). Only a chunk that holds
+ *  one is rewritten: the stripper trims, and an ordinary chunk must keep its whitespace. */
+function withoutAskCloseMarkers(text: string): string {
+  return text.includes('CEZ:ASK-CLOSE') ? stripAskCloseMarkers(text) : text;
+}
+
 /** Emit the v2 `ask.requested` event for a parsed marker (the cockpit renders
  *  it as an ask card, #473). Returns the minted request id. */
 function emitAskRequested(sink: UiEventSink, ask: AskRequest): string {
@@ -488,9 +561,11 @@ type AskTurnOutcome = {
  * is interactive); when false there is no marker to look for. */
 function resolveAskTurn(turnText: string, enabled: boolean): AskTurnOutcome {
   if (!enabled) return { ask: null, notes: [] };
-  const result = parseAskMarkerResult(turnEndMarkerText(turnText));
+  const markerText = turnEndMarkerText(turnText);
+  const result = parseAskMarkerResult(markerText);
   const notes: AskTurnOutcome['notes'] = [];
-  const rejection = askMarkerRejection(result);
+  // Only a card the turn ended on was refused; `CEZ:ASK` mentioned in prose is not one (#2586).
+  const rejection = askMarkerAttempted(markerText) ? askMarkerRejection(result) : undefined;
   if (rejection) notes.push({ message: rejection, tone: 'danger' });
   const recovery = askMarkerRecovery(result);
   if (recovery) notes.push({ message: recovery, tone: 'danger' });
@@ -546,9 +621,18 @@ export function repositoryRootLockDisabled(env: NodeJS.ProcessEnv = process.env)
 const REPOSITORY_ROOT_LOCK_DISABLED_NOTE =
   'repository-root lock disabled by CEZ_DISABLE_REPO_LOCK=1 (shared checkout is unsafe)';
 
-const CONTINUABLE_STATUSES: readonly string[] = ['done', 'failed', 'cancelled', 'review'];
+interface SendMessageOptions {
+  /** Sent from an ask card: answers that card (Questions inbox spec). */
+  askRequestId?: string;
+  /** The reply was already recorded when the message was accepted (a deferred flush). */
+  replyNoted?: boolean;
+  /** Typed by the user: a buffered message flags open cards replied-in-chat; an engine one never does. */
+  userReply?: boolean;
+}
 
 interface ContinueRunOptions {
+  /** The user's own Continue (the route): it answers `askRequestId`, or flags open cards as replied-in-chat. */
+  reply?: { askRequestId?: string };
   text?: string;
   images?: PastedContent[];
   runner?: RunnerId;
@@ -558,12 +642,42 @@ interface ContinueRunOptions {
   /** Agent account for the reopened session (spec 2026-07-29-agent-profiles). Omitted = the
    *  account the run is already on. */
   agentProfile?: string;
+  /** Registry account identity from the explicit Continue admission. */
+  agentProfileAddedAt?: string;
+  agentProfileIncarnation?: string;
+  /** Open a new session with no prior conversation (#2513 re-reviews): same task, worktree and branch. */
+  freshContext?: boolean;
 }
 
-interface ActiveRun {
+class AgentAccountUnavailableError extends Error {}
+
+type WorkflowStepAccount = RunAccountBinding & { agentProfile?: string; replaced: boolean };
+type AgentHandoff = Pick<SwitchRunAgentInput, 'runner' | 'model' | 'reasoningEffort'> & RunAccountBinding & {
+  agentProfile: string;
+};
+type ApiKeyHold = Exclude<ApiKeyAccountState, 'connected'>;
+type ManagerQueueWait = Extract<NonNullable<RunRecord['queueWaitReason']>, { kind: 'account-busy' | 'api-key-hold' }>
+  | { kind: 'account-resume'; accounts: string[] };
+type QueueAccountWait = ManagerQueueWait | { kind: 'usage-hold' };
+type ManagerQueueRoute = { kind: 'stay'; key?: string } | { kind: 'wait'; reason: ManagerQueueWait }
+  | ({ kind: 'move'; key: string; from: string; ownAvailable: boolean; reason: ManagerQueueWait } & AgentHandoff);
+
+interface ActiveRun extends AgentOutputTracker {
+  /** When the stall watchdog first saw this owner in a running turn (`checkStalls`). */
+  stallEligibleSince?: number;
+  /** The watchdog parked this owner for its user after a second stall (`parkStalled`). */
+  stallParked?: true;
+  /** `instructedCheckCommand`'s answers this session; lazily created, so neither construction site has to know. */
+  checkResolutions?: Map<string, CheckCommandResolution>;
+  /** The actual definition this owner is walking, including the dequeue-time refresh. */
+  workflow?: WorkflowDef;
+  /** A successor already recorded and waiting for this owner to release its session and lease. */
+  switchingAgent?: true;
   /** Skills this session already counted as `skill_used` (telemetry); lazily created, so neither
    *  construction site (`execute`, `runContinuation`) has to know about it. */
   trackedSkills?: Set<string>;
+  /** Live user messages wait in order while a requested shared skill is prepared. */
+  skillMessageDelivery?: Promise<void>;
   /** Identity of this async owner; stale promises must not mutate a replacement owner. */
   ownerToken: symbol;
   cancelled: boolean;
@@ -571,7 +685,7 @@ interface ActiveRun {
   interrupt: () => void;
   /** Where this run's steps execute: the task worktree, or the repo root. */
   cwd: string;
-  /** The live session's backend, from its `session.started` — `skill_missing_in_session`'s label. */
+  /** The live session's backend — set when it opens, confirmed by `session.started`; picks a command's variant. */
   sessionBackend?: string;
   /** `skill_missing_in_session` is counted once per ActiveRun, not per agent retry. */
   skillMissingReported?: boolean;
@@ -587,6 +701,9 @@ interface ActiveRun {
   idleTimer?: NodeJS.Timeout;
   /** The inactivity watchdog closed this session; a plain final wait is not success evidence. */
   idleClosed?: boolean;
+  /** The graph walk ended on the idle-close failure itself. `idleClosed` alone can outlive a
+   *  review-gate pass and would stamp a later, real failure (spec 2026-11-04-idle-closed-attention-state). */
+  idleFailed?: true;
   /** The user pressed Finish on this owner; a repeat while it settles is the same request (6a3cecee). */
   finishRequested?: boolean;
   /** Finish pressed at a graph wait — not `finishRequested`, which would also turn the settle into
@@ -598,10 +715,15 @@ interface ActiveRun {
    *  reads settled really is — a Continue then waits in `continueOnDrop` (telemetry 77117b95). */
   turnSettled?: boolean;
   /** A Continue accepted during that teardown; `dropActive` starts it once the run lets go. */
-  continueOnDrop?: { opts: ContinueRunOptions; deferForCapacity: boolean };
+  continueOnDrop?: { opts: ContinueRunOptions; deferForCapacity: boolean; afterCancel?: true };
   monitoringWakeTimer?: NodeJS.Timeout;
   monitoringWakeIntervalMinutes?: number;
   monitoringWakeups?: number;
+  /** A wake-timer fire was skipped because the run supervises queued or running children (A15,
+   *  in `armMonitoringWakeTimer`). Only gates the one-per-stretch note. */
+  monitoringWakeDeferred?: boolean;
+  /** The declared PR this park watches (#2040); absent = every wake-up is a model turn. */
+  monitoringPrWatch?: MonitoringPrWatch;
   monitoringLivenessTimer?: NodeJS.Timeout;
   /** Whether the current liveness timer was armed at the wake-up cap. A capped run may carry the
    *  liveness bound even with a wake interval configured, and every re-arm from the timer callback
@@ -622,10 +744,26 @@ interface ActiveRun {
    *  never opened look identical. This distinguishes "still starting up, buffer
    *  the message" from "genuinely closed, 409". */
   sessionEverOpened?: boolean;
+  /** `releaseStaleActive` displaced this registration (#798): the run belongs to its next owner,
+   *  and this session's settle paths say so on the transcript instead of writing the record. */
+  released?: boolean;
   /** Autonomous mode (#autonomous): never park at `waiting` — auto-nudge the agent to keep
    *  going until it signals done or the safety cap is hit. */
   autonomous?: boolean;
   autoContinues?: number;
+  /** Turns nudged or re-prompted while the run SUPERVISES progressing children, bounded by
+   *  `MAX_SUPERVISED_CONTINUES`. They do not spend `autoContinues`; this is their own ceiling,
+   *  reset by every settled child's report and every user message — the evidence that the
+   *  stretch is still moving. */
+  supervisedContinues?: number;
+  /** Consecutive turn-ends that produced no agent output (no text and no tool
+   *  calls). Maintained at BOTH turn-end sites for every turn — monitoring, re-prompted and
+   *  nudged alike — so it means what it says; the empty-turn breaker in `tryAutonomousNudge`
+   *  only reads it and parks the run when it reaches `MAX_CONSECUTIVE_EMPTY_TURNS`. A stuck
+   *  agent answering every nudge with an instantly-ending empty turn would otherwise spin the
+   *  nudge loop at full speed, each iteration doing the turn-end git/diff/namer work. In-memory;
+   *  a user message resets it (`sendMessage`), and a human Continue rebuilds the state. */
+  emptyTurnStreak?: number;
   /** Number of consecutive structured questions overridden by the autonomous nudge. A clean
    * turn resets this counter, while `lastOverriddenAsk` intentionally remains sticky for the
    * existing verbatim-repeat guard. */
@@ -693,11 +831,19 @@ interface ActiveRun {
    *  Worktree-backed runs never need it; root runs ordinarily do unless the
    *  explicit unsafe bypass is active. */
   releaseRepoRoot?: () => void;
+  /** Set while a Continue is waiting for the working tree: it already shows as running, and a
+   *  Stop restores the previous status instead of cancelling (#2396). */
+  continuationWait?: boolean;
   /** Auto-land policy of an in-place run (spec 2026-10-20-trunk-based-projects). Set at BOTH
    *  construction sites (`execute`, `runContinuation`) through `landingPolicy`. */
   autoLand?: { checks: string[]; baseBranch?: string; baseLabel: string; attempts: number; inFlight?: Promise<LandResult> };
+  /** The project's opt-in `bypassPermissions` (Claude skips every prompt). Set at BOTH
+   *  construction sites through `bypassPolicy`. */
+  bypassPermissions?: boolean;
   /** A read-only Ask task: read-only tools, no repo-root lease. */
   readOnly?: boolean;
+  /** A manager's read-only task: the backend enforces it too (`AgentRunSpec.enforceReadOnly`). */
+  enforceReadOnly?: boolean;
   /** An in-place run (`cwd === repoRoot`) that parked — on a question, or as a monitor waiting
    *  for its dispatched children — gives the exclusive working-tree lease back while it sits
    *  (`parkRepoRoot`), so other in-place tasks are not stuck behind a session that is not
@@ -717,9 +863,90 @@ interface ActiveRun {
   };
 }
 
+/**
+ * Whether `def` exports the reviewed PR into `prCheckoutDir`. Includes legacy built-in `review-pr`
+ * snapshots recorded before `github.pr-checkout` was added, so continuing an older review task
+ * still gets a fresh PR checkout.
+ */
+function workflowChecksOutPr(def: WorkflowDef | undefined): boolean {
+  return !!def && (
+    !!def.graph?.nodes.some((n) => n.type === 'github.pr-checkout')
+    || (def.name === 'review-pr' && def.source === 'built-in')
+  );
+}
+
+/**
+ * What a workflow's own shape changes about an agent launch. A read-only workflow (review-pr) —
+ * one that can neither publish nor grant a file-writing tool — never runs with Claude's
+ * bypassPermissions, and its Claude steps may write the run's own artifacts directory; an Ask task
+ * gets neither widening. A workflow that checks a PR out lets every step read the PR's folder
+ * (`prCheckoutDir`) once it exists — read, never run in, and never written: the agents' working
+ * directory stays the task's own tree.
+ */
+export function workflowLaunchSpec(
+  def: WorkflowDef | undefined,
+  state: Pick<ActiveRun, 'readOnly'>,
+  dirs: { artifacts: string; prCheckout: string },
+  exists: (path: string) => boolean = existsSync,
+): { readOnlyWorkflow: boolean; artifactsWriteDir?: string; prDirs: string[]; readOnlyPaths: string[] } {
+  const readOnlyWorkflow = !!def && isReadOnlyWorkflow(def) && !grantsFileWrites(def);
+  const checksOutPr = workflowChecksOutPr(def);
+  return {
+    readOnlyWorkflow,
+    ...(readOnlyWorkflow && !state.readOnly ? { artifactsWriteDir: dirs.artifacts } : {}),
+    // The folder itself, never its `tree/`; and only once made — `--add-dir` of a missing path fails.
+    prDirs: checksOutPr && exists(dirs.prCheckout) ? [dirs.prCheckout] : [],
+    // What the judge and the user read must stay what the checkout wrote.
+    readOnlyPaths: checksOutPr
+      ? [`${dirs.prCheckout}/**`, `${dirs.artifacts}/pr-*.diff`, `${dirs.artifacts}/pr-*.json`]
+      : [],
+  };
+}
+
+function savedContinuationTools(run: RunRecord | undefined, owner?: StepState): StepToolPolicy | undefined {
+  return owner ? owner.toolPolicy : [...(run?.steps ?? [])].reverse().find((step) => step.kind === 'agent' && step.toolPolicy)?.toolPolicy;
+}
+
+function resolveAgentStepTools(
+  state: Pick<ActiveRun, 'readOnly' | 'enforceReadOnly'>,
+  definition?: Pick<WorkflowStepDef, 'allowedTools' | 'bashAllowlist'>,
+  saved?: StepToolPolicy,
+): StepToolPolicy {
+  const enforceReadOnly = state.enforceReadOnly || saved?.enforceReadOnly;
+  const enforcement = enforceReadOnly ? { enforceReadOnly: true } : {};
+  if (state.readOnly) return { allowedTools: [...READ_ONLY_TOOLS], ...enforcement };
+  if (saved) return { ...saved, ...enforcement };
+  return {
+    allowedTools: [...(definition?.allowedTools ?? DEFAULT_ALLOWED_TOOLS)],
+    ...(definition?.bashAllowlist !== undefined ? { bashAllowlist: [...definition.bashAllowlist] } : {}),
+    ...enforcement,
+  };
+}
+
 /** Safety cap on autonomous auto-continues per run — stops a stuck agent from nudging forever.
- *  Exported so the tests assert against the real cap instead of restating `40`. */
+ *  Turns taken while the run supervises progressing children spend `MAX_SUPERVISED_CONTINUES`
+ *  instead (spec 2026-09-10-dispatch, A15). Exported so the tests assert against the real cap
+ *  instead of restating `40`. */
 export const MAX_AUTO_CONTINUES = 40;
+/** Ceiling on turns nudged or re-prompted while a run supervises queued or running children
+ *  (spec 2026-09-10-dispatch, A15). The supervision exemption WIDENS the unattended bound rather
+ *  than removing it: a commander that forgets `CEZ:MONITORING` and narrates every turn is still
+ *  stopped, at about two hours of one-minute turns, which covers the 1–2 h orchestrations the
+ *  exemption exists for. Every settled child's report and every user message reset it, so a
+ *  tree that keeps making progress never reaches it. Exported for the tests. */
+export const MAX_SUPERVISED_CONTINUES = 120;
+/** Consecutive output-free turns after which an autonomous run parks instead of
+ *  taking another nudge. A turn counts as empty when the agent emitted no text
+ *  AND made no tool calls — a stuck agent answering every nudge with an
+ *  instantly-ending empty turn spins `tryAutonomousNudge` at full speed, and
+ *  every iteration pays the turn-end git/diff/namer/SSE work (live incident:
+ *  tens of thousands of empty turns wedged the host). Five tolerates the odd
+ *  blank turn while stopping a tight spin in seconds; the run parks `waiting`,
+ *  and a user message resets the streak (`sendMessage`). Applies whether or not the run
+ *  supervises children — five straight silent turns are evidence of stuckness either way, and a
+ *  healthy supervisor narrates or polls (spec 2026-09-10-dispatch, A16). Exported so the tests
+ *  assert against the real threshold instead of restating `5`. */
+export const MAX_CONSECUTIVE_EMPTY_TURNS = 5;
 /** Auto-land failures handed back to the agent before the run gives up (spec 2026-10-20-trunk-based-projects). */
 export const MAX_LAND_ATTEMPTS = 3;
 
@@ -762,6 +989,22 @@ export const MAX_CONSECUTIVE_OVERRIDDEN_ASKS = 2;
  *  pins the coupling so the drift is caught here rather than there. */
 export const AUTONOMOUS_NUDGE =
   'Continue working autonomously until the task is fully complete. Do not ask me for confirmation or clarification — make reasonable assumptions and proceed. When everything is done, end the session with your done signal.';
+/** A monitoring park's PR fingerprint as it parked (#2040). `check` marks the one in-flight
+ *  timer check; clearing the wake timer drops it so a late answer cannot wake the run twice. */
+interface MonitoringPrWatch {
+  pr: number;
+  baseline: Promise<string | null>;
+  quietChecks: number;
+  check?: object;
+}
+/** Reads a PR's watch fingerprint (`fetchPrWatchFingerprint`); `null` when it cannot tell. */
+export type PrWatchProbe = (repoRoot: string, pr: number) => Promise<string | null>;
+/** Consecutive unchanged checks before a wake-up runs anyway (#2040): a park on a PR run may be
+ *  waiting on something the fingerprint cannot see, so it still gets a turn every ~30 min at 5. */
+export const MONITORING_PR_QUIET_CHECKS = 5;
+/** A PR probe that has not answered by then reads as unavailable: with an interval configured
+ *  the pending check is the park's only exit, so it must settle. */
+export const MONITORING_PR_PROBE_TIMEOUT_MS = 60_000;
 const MONITORING_WAKE_NUDGE =
   'Re-check the downstream work you were monitoring. Continue toward the task goal; emit CEZ:MONITORING again only if it is still pending.';
 /**
@@ -807,8 +1050,51 @@ export const AUTO_RESUME_MISSED_WINDOW_MS = 24 * 60 * 60_000;
  * in-memory checks), unref'd, and it only ever acts when idling has no justification left.
  */
 export const QUEUE_WATCHDOG_MS = 60_000;
+/** How often the worktree sweep (orphans, retention, Spotlight markers, slimming) runs. Cheap. */
+const RETENTION_SWEEP_MS = 15 * 60_000;
+/** Archived-task deletion may ask `gh`: at most hourly, whatever the sweep cadence. */
+const ARCHIVED_RETENTION_MS = 60 * 60_000;
+/** Archive stops the task's terminals first; give them a moment to release the tree. */
+export let ARCHIVE_RECLAIM_DELAY_MS = 1_000;
+/** Test seam. */
+export function setArchiveReclaimDelayForTests(ms: number): void { ARCHIVE_RECLAIM_DELAY_MS = ms; }
 /** Shared empty holds for the common "nothing is held" pump — avoids allocating per sweep. */
 const NO_HOLDS: AccountHolds = { deadline: new Set(), inFlight: new Set() };
+
+async function loadApiKeyHolds(accounts: AgentAccountStore): Promise<ReadonlyMap<string, ApiKeyHold>> {
+  const states = await Promise.all(accounts.accounts.filter((account) => account.apiKeyAccount).map(async (account) => {
+    const state = await apiKeyAccountState(account);
+    return [candidateKey({ provider: account.provider, profileId: account.id }), state] as const;
+  }));
+  const holds = new Map<string, ApiKeyHold>();
+  for (const [key, state] of states) {
+    if (state !== 'connected') holds.set(key, state);
+  }
+  return holds;
+}
+
+function blocksStartNow(wait: QueueAccountWait | undefined): boolean {
+  return wait !== undefined && wait.kind !== 'account-busy';
+}
+
+function waitingForManagerResume(wait: QueueAccountWait | undefined, holds: AccountHolds): boolean {
+  return wait?.kind === 'account-resume'
+    && wait.accounts.some((key) => holds.inFlight.has(key))
+    && wait.accounts.every((key) => holds.deadline.has(key) || holds.inFlight.has(key));
+}
+
+/**
+ * The statuses a run can be continued from — the record's own way of saying "this run has
+ * settled". `review` is in the list because "Send back" is a continuation (spec 009).
+ *
+ * Also one of the conditions `staleActive` reads (#798).
+ */
+const CONTINUABLE_STATUSES: readonly RunStatus[] = ['done', 'failed', 'cancelled', 'review'];
+
+/** Posted when a released session finally settles — see `releaseStaleActive` (#798). */
+const RELEASED_SESSION_SETTLED_NOTE =
+  'a previously stalled agent session finished after it had been released — the task record was'
+  + ' left to whichever session owns it now';
 
 /**
  * May this run start, given what its account is holding?
@@ -823,11 +1109,14 @@ const NO_HOLDS: AccountHolds = { deadline: new Set(), inFlight: new Set() };
  *    it blocks fresh work but not other resumes. Blocking those deadlocked a live workspace.
  */
 function accountHeldFor(
-  run: Pick<RunRecord, 'runner' | 'agentProfile' | 'status' | 'autoResumeAttempts'>,
+  run: Pick<RunRecord, 'runner' | 'agentProfile' | 'status' | 'autoResumeAttempts' | 'autoResumeWindowOpen'>,
   holds: AccountHolds,
   fallbackRunner: RunnerId,
   accounts?: AccountResolution,
+  workflow?: WorkflowDef,
 ): boolean {
+  // A workflow with no agent step spends no account budget, so a closed window cannot concern it (#2094).
+  if (workflow && !workflow.steps.some((s) => stepKind(s) === 'agent')) return false;
   const key = runAccountKey(run, fallbackRunner, accounts);
   if (holds.deadline.has(key)) return true;
   return holds.inFlight.has(key) && !resumeInFlight(run);
@@ -880,9 +1169,10 @@ export interface AccountResolution {
  *
  * The hold exists to stop NEW work walking into a closed window. A resume is not new work.
  */
-function resumeInFlight(run: Pick<RunRecord, 'status' | 'autoResumeAttempts'>): boolean {
+function resumeInFlight(run: Pick<RunRecord, 'status' | 'autoResumeAttempts' | 'autoResumeWindowOpen'>): boolean {
+  // Once the resumed session has observed the window open, nothing is left to test (#2525).
   return (
-    run.autoResumeAttempts !== undefined && (run.status === 'queued' || run.status === 'running')
+    run.autoResumeAttempts !== undefined && !run.autoResumeWindowOpen && (run.status === 'queued' || run.status === 'running')
   );
 }
 
@@ -933,6 +1223,7 @@ function deferredBindingActive(run: Pick<RunRecord, 'id' | 'deferredBinding' | '
 const AUTO_RESUME_PROMPT =
   'The provider usage limit that interrupted this task has reset. Read the handoff file (CEZ_HANDOFF_FILE) to recover context, then continue the task from where you left off.';
 type AutoResumeReason = NonNullable<RunRecord['autoResumeReason']>;
+const AUTH_RECONNECTED_PROMPT = 'Your sign-in was renewed. Continue where you stopped.';
 const TRANSIENT_RETRY_PROMPT =
   'Your previous turn stopped on a temporary provider error (overloaded, unreachable or a login refresh race), not on anything in the task. Read the handoff file (CEZ_HANDOFF_FILE) to recover context, then continue the task from where you left off.';
 
@@ -952,11 +1243,26 @@ function autoResumeCap(reason: AutoResumeReason | undefined, error?: string): nu
  * copy lives on `RunRecord.autoResumeAt`. Server-side formatting is honest here because cezar is
  * local-first: the process and the browser reading it are the same machine.
  */
+/** A dispatched child's copy of its parent's manager policy — the manager's whole list, so admission
+ *  skips the child's own account and keeps the parent's. On the child's runner a fallback keeps the
+ *  CHILD's model (or the runner default); elsewhere the model the engine checked for that runner. */
+function childFallbackPolicy(policy: NonNullable<RunRecord['fallbackPolicy']>, runner: RunnerId, model: string | undefined): NonNullable<RunRecord['fallbackPolicy']> {
+  return {
+    ...policy,
+    candidates: policy.candidates.map(({ model: parentModel, ...candidate }) => ({
+      ...candidate,
+      ...(candidate.provider === runner ? (model ? { model } : {}) : parentModel ? { model: parentModel } : {}),
+    })),
+  };
+}
+
 function formatWakeInstant(at: Date): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' }).format(at);
 }
 
 export interface StartRunInput {
+  /** Resolved task tags (spec 2026-11-23-task-tags). A lens only: the engine never reads them. */
+  tags?: RunRecord['tags'];
   /** Internal scheduled launch identity, persisted before any naming or execution side effect. */
   scheduledLaunch?: { id: string; provenance: NonNullable<RunRecord['automationTrigger']>; binding: NonNullable<RunRecord['deferredBinding']> };
   /** Internal child admission: inherit the launch guard without the scheduler's run identity. */
@@ -975,6 +1281,11 @@ export interface StartRunInput {
    *  on `runner`. Unset = the project's own selection. Persisted on the record so the choice
    *  survives into resume and Continue, and so the thread can say which account did the work. */
   agentProfile?: string;
+  /** Creation timestamp from the exact profile admitted alongside `agentProfile`. */
+  agentProfileAddedAt?: string;
+  agentProfileIncarnation?: string;
+  /** Automatic pre-launch replacement. Keep the admitted profile bound through the queue. */
+  startupFallback?: { from: string; to: string };
   /** Attachments pasted into the new-task form — persisted when the run is created and
    *  delivered once, with the first agent step's opening message. Images ride along as blocks the
    *  model can view; a file (#950) only ever reaches the agent as the path it was written to. */
@@ -983,6 +1294,13 @@ export interface StartRunInput {
    *  Replaces the `config.json` default for this run — see
    *  `resolveExtraSystemPrompt` for the precedence contract. */
   systemPrompt?: string;
+  /** Manager provenance also carries the task's restrictions to descendants and continuations. */
+  startedByManager?: RunRecord['startedByManager'];
+  /** A dispatched child of a manager's task keeps its parent's manager fallback policy. */
+  inheritedFallbackPolicy?: RunRecord['fallbackPolicy'];
+  /** The manager's agent choice: a timeline note, and its other allowed accounts for a usage limit
+   *  (absent: the project's own fallback policy). */
+  managerAgent?: { note: string; routed?: true; modelExplicit?: boolean; fallback?: Array<{ provider: RunnerId; profileId: string; model?: string }> };
   /** Composer opt-out (#worktree-toggle): `false` runs the task in the repo
    *  working tree instead of an isolated worktree. Undefined/`true` keeps the
    *  default per-task worktree. Ignored for variants (they always isolate). */
@@ -994,6 +1312,9 @@ export interface StartRunInput {
   /** A read-only Ask task (spec 2026-10-20-trunk-based-projects): in place, read-only tools,
    *  no repo-root lease, never lands. Wins over `worktree`, `newBranch` and dispatch. */
   readOnly?: boolean;
+  /** With `readOnly`: the backend enforces it too, with no `gh` login and no private MCP, or the
+   *  run refuses to start (spec 2026-10-31-managers). Only a manager sets it; Ask never does. */
+  enforceReadOnly?: boolean;
   /** Autonomous mode (#autonomous): the run never parks at `waiting` for the
    *  user — turn-ends auto-continue until the agent signals done or the safety
    *  cap is hit. No "needs you" is ever raised. */
@@ -1009,6 +1330,8 @@ export interface StartRunInput {
    *  dispatch tree with the user's limits. Persisted as `dispatch.intent`; a worktree opt-out is
    *  overridden, because children fork the root's commits and an in-place run has no branch. */
   dispatchIntent?: DispatchIntent;
+  /** Launch-time child-creation authorization, independent of the optional fan-out intent. */
+  dispatchAuthorized?: boolean;
   /** Attachments from the queued prompt stack (#472), re-encoded from disk by
    *  `hydrateQueuedInput` at dequeue. Kept separate from `images` because those
    *  are persisted into `taskImages` by `startRun()` — folding
@@ -1038,8 +1361,8 @@ export interface StartRunInput {
  * `config.json` default — they are the same knob at two scopes, so the more
  * specific one wins outright; they never concatenate. The global instructions
  * (`~/.cezar/config.json` `systemPrompt`) are a different knob: they always
- * ride along, placed FIRST and labelled as yielding to the project's. Whichever
- * wins is ADDITIVE to the skill body and the handoff contract (see
+ * ride along, placed FIRST and take precedence over repository and workflow guidance.
+ * The result is ADDITIVE to the skill body and the handoff contract (see
  * `composeSystemPrompt`). Blank strings count as unset.
  */
 export function resolveExtraSystemPrompt(
@@ -1049,24 +1372,94 @@ export function resolveExtraSystemPrompt(
 ): string | undefined {
   const project = override?.trim() || configDefault?.trim() || undefined;
   const global = globalDefault?.trim() || undefined;
-  if (!global || !project) return project ?? global;
+  if (!global) return project;
+  if (!project) return `${GLOBAL_INSTRUCTIONS_HEADING}\n\n${global}`;
   return [
     `${GLOBAL_INSTRUCTIONS_HEADING}\n\n${global}`,
     `${PROJECT_INSTRUCTIONS_HEADING}\n\n${project}`,
   ].join('\n\n---\n\n');
 }
 
-export const GLOBAL_INSTRUCTIONS_HEADING =
-  '## Global instructions\n\nThese apply to every project. Where they conflict with the project instructions below, the project instructions win.';
+export { GLOBAL_INSTRUCTIONS_HEADING };
 export const PROJECT_INSTRUCTIONS_HEADING =
-  '## Project instructions\n\nThese are specific to this project and take precedence over the global instructions above.';
+  '## Project instructions\n\nThese apply to this project unless they conflict with the global instructions above.';
+
+const MANAGER_TASK_SYSTEM_PROMPT = 'A cezar manager started this task. Do not merge pull requests or enable automations: leave that to the user.';
+
+const PART_DIVIDER = '\n\n---\n\n';
+
+/** Every heading a record may have been saved under (#1693, #2257, #2488), so an old record still parses. */
+const GLOBAL_HEADINGS: readonly string[] = [GLOBAL_INSTRUCTIONS_HEADING, ...LEGACY_GLOBAL_HEADINGS];
+const PROJECT_HEADING_TITLE = '## Project instructions\n\n';
+
+/** Peels the task rules `execute` composes after the extra prompt off the END, in their fixed order
+ *  (manager line, landing, read-only), so the same words inside instruction text are never taken. */
+function splitTaskRules(text: string): { extra: string; rules: string[] } {
+  const matchers: Array<(part: string) => boolean> = [
+    (part) => part === READ_ONLY_PROMPT,
+    (part) => part.startsWith(LANDING_PROMPT_LEAD),
+    (part) => part === MANAGER_TASK_SYSTEM_PROMPT,
+  ];
+  let extra = text;
+  const rules: string[] = [];
+  for (const matches of matchers) {
+    const at = extra.lastIndexOf(PART_DIVIDER);
+    const part = at < 0 ? extra : extra.slice(at + PART_DIVIDER.length);
+    if (!matches(part)) continue;
+    rules.unshift(part);
+    extra = at < 0 ? '' : extra.slice(0, at);
+  }
+  return { extra, rules };
+}
+
+/** The project text inside a recorded extra prompt: a global block is recognised only by a heading
+ *  cezar wrote, or by the project part after it, so repository text that merely starts with
+ *  `## Global instructions` stays project text. */
+function recordedProjectText(extra: string): string {
+  const known = GLOBAL_HEADINGS.find((heading) => extra === heading || extra.startsWith(`${heading}\n\n`));
+  const split = (known || extra.startsWith('## Global instructions\n\n'))
+    ? extra.indexOf(`${PART_DIVIDER}${PROJECT_HEADING_TITLE}`)
+    : -1;
+  if (split >= 0) {
+    const project = extra.slice(split + PART_DIVIDER.length);
+    const explained = project.indexOf('\n\n', PROJECT_HEADING_TITLE.length);
+    return explained < 0 ? '' : project.slice(explained + 2);
+  }
+  return known ? '' : extra;
+}
+
+/** `withCurrentGlobalInstructions`, split so a session can put `globalBlock` above the skill and
+ *  dispatch parts (#2617); `combined` is what the run record echoes. */
+export function splitExtraSystemPrompt(
+  stored: string | undefined,
+  current: string | undefined,
+): { globalBlock: string | undefined; rest: string | undefined; combined: string | undefined } {
+  const { extra, rules } = splitTaskRules(stored?.trim() ?? '');
+  const project = recordedProjectText(extra).trim() || undefined;
+  const global = current?.trim() || undefined;
+  const globalBlock = global ? `${GLOBAL_INSTRUCTIONS_HEADING}\n\n${global}` : undefined;
+  const projectBlock = project
+    ? (globalBlock ? `${PROJECT_INSTRUCTIONS_HEADING}\n\n${project}` : project)
+    : undefined;
+  const rest = composeSystemPrompt(projectBlock, ...rules) || undefined;
+  const combined = composeSystemPrompt(globalBlock, rest) || undefined;
+  return { globalBlock, rest, combined };
+}
 
 /**
- * Joins the parts of one agent step's system prompt in fixed order — skill
- * body (most task-specific), then the run's extra prompt (user guidance, can
- * amend the skill), then the handoff contract (always last, never optional in
- * practice). Blank parts drop out; survivors join with the same `\n\n---\n\n`
- * divider the skill+handoff composition has always used.
+ * A run's recorded extra prompt rebuilt around the CURRENT global instructions. The record snapshots
+ * them at start, so a Continue, resume or agent switch would otherwise keep the text from before the
+ * user edited Settings, or none when they were set later. The project text and the task rules after
+ * it (manager line, landing, read-only) are kept as recorded.
+ */
+export function withCurrentGlobalInstructions(stored: string | undefined, current: string | undefined): string | undefined {
+  return splitExtraSystemPrompt(stored, current).combined;
+}
+
+/**
+ * Joins the parts of a system prompt in the order given — at the session sites: the global
+ * rules, the skill body, dispatch/automations guidance, the rest of the run's extra prompt, then
+ * the handoff contract (#2617). Blank parts drop out; survivors join with `\n\n---\n\n`.
  */
 export function composeSystemPrompt(...parts: Array<string | undefined>): string {
   return parts
@@ -1080,10 +1473,8 @@ export function composeSystemPrompt(...parts: Array<string | undefined>): string
  * BOTH session sites, so a task knows how to dispatch and report on its first step, on every
  * Continue, and after a restart.
  *
- * De-duplicated against the run's extra system prompt, and that is not a micro-optimisation:
- * `dispatch()` seeds a child's extra prompt with the very same text, so composing both would
- * hand the backend the same instructions twice. Containment, not equality: with global
- * instructions set, `resolveExtraSystemPrompt` wraps that seed under its own heading.
+ * Older dispatched runs stored this text in their extra prompt. Keep those snapshots from
+ * repeating it on Continue; new children receive it only from `prepareDispatchSession`.
  */
 export function dispatchPromptPart(prompt: string | undefined, extra: string | undefined): string | undefined {
   const part = prompt?.trim();
@@ -1329,6 +1720,23 @@ export const VARIANT_HINTS: Record<string, string | undefined> = {
 
 const RESTART_CONTINUATION_PROMPT =
   'The cezar process restarted while you were working on this task. Read the handoff file (CEZ_HANDOFF_FILE) to recover context, then continue the task from where you left off.';
+/** Opens a `freshContext` continuation, ahead of the instruction. */
+export const FRESH_CONTEXT_NOTE =
+  'This is a fresh session on the same task, worktree and branch: the earlier conversation was cleared on purpose. Form your own judgement from the code as it is now, and do not rely on earlier verdicts or conclusions, including any in the handoff file.';
+/** A queued fresh Continue revived without its persisted instruction (a record from before `freshPrompt`). */
+const FRESH_RESTART_PROMPT =
+  'The cezar process restarted before this session opened, and the instruction it was opened with was lost. Work out what the task needs now from its objective and the current state of its branch and pull request, then do it.';
+const SWITCH_AGENT_PROMPT =
+  'Continue this task on the newly selected agent. Use the handoff, conversation and existing worktree to pick up the work. If a user decision was pending, wait for their answer.';
+/** Openings cezar sends on its own; recorded like the user's messages, but not instructions. */
+const CEZAR_OPENINGS = [
+  RESTART_CONTINUATION_PROMPT,
+  SWITCH_AGENT_PROMPT,
+  AUTO_RESUME_PROMPT,
+  TRANSIENT_RETRY_PROMPT,
+  AUTH_RECONNECTED_PROMPT,
+  'Sent automatically by cezar',
+];
 
 interface PendingContinuation {
   stepId: string;
@@ -1338,6 +1746,14 @@ interface PendingContinuation {
   /** Attachments the user pasted into the follow-up composer — images to view, files (#950) to
    *  be given the path of. Persisted when the continuation actually opens, not here. */
   images: PastedContent[];
+  attachmentUrls?: string[];
+  /** `ContinueRunOptions.freshContext`: no resume and no portable transcript. */
+  freshContext?: true;
+}
+
+interface ManualAgentHandoff {
+  summary: string;
+  previousContinuation?: PendingContinuation;
 }
 
 /** What re-reading a message's persisted attachments yields: viewable blocks for the images, and
@@ -1354,7 +1770,18 @@ interface PreparedUserMessage {
   text: string;
   persisted: PersistedAttachment[];
   imageLibraryWrites: Array<() => void>;
+  skills?: TaskSkillPreparation;
+  /** The refreshed-checkout note; `''` once checked or not applicable — the sentinel `awaitingPrep` reads so re-entry does not re-fetch. */
+  prCheckoutNote?: string;
 }
+
+interface TaskSkillPreparation {
+  installed: string[];
+  missingShared: string[];
+  guidance: string[];
+}
+
+const NO_TASK_SKILLS: TaskSkillPreparation = { installed: [], missingShared: [], guidance: [] };
 
 /**
  * The mini workflow engine: executes a `WorkflowDef` against a repo, one step
@@ -1428,7 +1855,7 @@ export class RunManager {
    * `enterMonitoring` / `leaveMonitoring` — nothing else writes either set.
    */
   private readonly unitParents = new Set<string>();
-  private readonly pendingJobs = new Map<string, { workflow: WorkflowDef; input: StartRunInput }>();
+  private readonly pendingJobs = new Map<string, { workflow: WorkflowDef; input: StartRunInput; admission?: Promise<void> }>();
   /** The creation-time namer's branch answer per queued run (spec
    *  2026-10-11-branch-naming-instructions) — `execute` awaits it, bounded, before the fork. */
   private readonly pendingBranchNames = new Map<string, Promise<string | undefined>>();
@@ -1437,6 +1864,8 @@ export class RunManager {
    *  explicit user Continue, these are bulk scheduler work and must re-enter
    *  through `pump()` so both workspace and per-project caps are honored. */
   private readonly pendingContinuations = new Map<string, PendingContinuation>();
+  // Keep the unhydrated input through the startup awaits, until its user-message reaches the log.
+  private readonly openingContinuations = new Map<string, PendingContinuation>();
   /** Per-run image counter behind `pasted-<n>` / `screenshot-<n>` (#472). Lives on
    *  the manager rather than the `ActiveRun` so a *queued* run — which has no
    *  `ActiveRun` at all — can persist attachments. Seeded lazily from disk. */
@@ -1473,6 +1902,8 @@ export class RunManager {
    *  means the tree is free right now, which is what lets a parked in-place run take it back
    *  synchronously (`claimFreeRepoRoot`) instead of round-tripping through a promise. */
   private repoRootBusy = 0;
+  /** Run ids behind the leases in `repoRootBusy`, oldest first — so a waiter can name who is ahead of it (#2396). */
+  private repoRootOwners: string[] = [];
 
   /** `.ai/cezar` — where the per-task handoff files and todos.json live. */
   private readonly dataDir: string;
@@ -1489,8 +1920,18 @@ export class RunManager {
    * variant cleanup, and future callers cannot forget the second half of a mutation. */
   private readonly offStoreLifecycle: () => void;
 
+  /** One idle-stop timer per live session resting with no turn (`armIdleProcessStop`); `done`
+   *  once that rest was swept, until the run leaves it. */
+  private readonly idleStops = new Map<string, { kind: IdleStopKind; timer?: NodeJS.Timeout; done?: true }>();
+  private readonly idleProcessStopMs: Record<IdleStopKind, number>;
+  private readonly previewedPorts: (runId: string) => Iterable<number>;
+
   /** The stalled-queue watchdog (see `rescueStalledQueue`). */
   private readonly queueWatchdog: ReturnType<typeof setInterval>;
+  /** The stall watchdog's scan (`checkStalls`). */
+  private readonly stallWatchdog: ReturnType<typeof setInterval>;
+  /** Hourly retention sweep (age retention); cleared by dispose(). */
+  private readonly retentionTimer: ReturnType<typeof setInterval>;
 
   /** Set by the watchdog for exactly one sweep: ignore the usage-limit hold and make progress. */
   private forceNextPump = false;
@@ -1499,8 +1940,8 @@ export class RunManager {
    *  otherwise hand them straight back and the rescue would undo itself in a millisecond. */
   private readonly forceStarted = new Set<string>();
 
-  /** Queued runs the user asked to start now (`startNow`): they skip the parallel caps, never
-   *  the usage-limit hold. Retired at dequeue and when the run leaves the queue any other way. */
+  /** Queued runs the user asked to start now (`startNow`): they skip capacity limits. Retired at
+   *  dequeue, on an account hold, and when the run leaves the queue any other way. */
   private readonly startNowRequested = new Set<string>();
 
   /** The workspace-wide parallel-cap semaphore + cached resource config
@@ -1515,12 +1956,20 @@ export class RunManager {
   /** The workspace-registry id of this manager's project — what a dispatched agent's `cez task`
    *  CLI needs to address the right project over the API (spec 2026-09-10-dispatch). */
   private readonly projectId: string | undefined;
+  /** Each task's plan-limit account and the start of its current attempt, for the retry flag. */
+  private readonly planAttempts = new Map<string, { account: string; since?: number }>();
 
   /** See the constructor option of the same name. */
   private readonly secrets: SecretStore;
 
+  /** See the constructor option of the same name. */
+  private readonly prWatchProbe: PrWatchProbe;
+  private readonly hosted: () => boolean;
+  private readonly parkOnAuth: boolean;
+
   /** Per-execution grants retained while a live session waits for follow-up. */
   private readonly trackerCapabilities = new Map<string, { epoch: unknown; tokens: Set<string> }>();
+  private readonly handoffWriters = new Map<string, Promise<HandoffWriter | undefined>>();
 
   /** A session capability never authorizes another run, project, child or terminal task. */
   trackerTaskForCapability(token: string | undefined) {
@@ -1546,21 +1995,40 @@ export class RunManager {
       /** How long a fork waits for the namer's branch (spec 2026-10-11-branch-naming-instructions).
        *  Tests shorten it; the default is the slow-model budget. */
       branchNameWaitMs?: number;
+      /** Reads a monitored PR's fingerprint (#2040); tests inject a fake forge. */
+      prWatchProbe?: PrWatchProbe;
+      /** A hosted cockpit (`capabilities().localHandoff` false): `bypassPermissions` stays off. */
+      hosted?: () => boolean;
+      /** Park a rejected login for a reconnect (spec 2026-11-18-inline-account-reconnect). Off for a
+       *  headless `cezar run`: no reconnect can reach it, so it fails as before. */
+      parkOnAuth?: boolean;
+      /** Idle-stop grace per rest kind; tests shorten it. */
+      idleProcessStopMs?: Partial<Record<IdleStopKind, number>>;
+      /** Ports the cockpit mirrors (Design Mode); the idle stop spares the server behind one. */
+      previewedPorts?: (runId: string) => Iterable<number>;
     } = {},
   ) {
     this.dataDir = join(repoRoot, '.ai/cezar');
+    this.idleProcessStopMs = { ...IDLE_PROCESS_STOP_MS, ...options.idleProcessStopMs };
+    this.previewedPorts = options.previewedPorts ?? ((runId) => mirroredPorts(undefined, undefined, runId));
+    this.hosted = options.hosted ?? (() => false);
+    this.parkOnAuth = options.parkOnAuth ?? true;
     this.branchNameWaitMs = options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS;
+    this.prWatchProbe = options.prWatchProbe ?? fetchPrWatchFingerprint;
     this.projectId = options.projectId;
     this.secrets = options.secrets ?? new SecretStore();
     this.semaphore = options.semaphore ?? new WorkspaceSemaphore();
     this.offSemaphore = this.semaphore.register({
       busySlots: () => this.busySlots(),
+      activeWorktrees: () => this.activeWorktrees(),
       pump: () => this.pump(),
       oldestQueuedAt: () => this.oldestQueuedAt(),
       newestPromotionAt: () => this.newestPromotionAt(),
       accountHolds: () => this.accountHolds(),
+      accountLoad: () => this.accountLoad(),
       refreshQueueReasons: () => this.refreshQueueReasons(),
-      activeRuns: () => this.store.listRuns().filter((r) => RESTART_SENSITIVE.has(r.status)).length,
+      activeRuns: () => this.store.listRuns().filter((r) => RESTART_SENSITIVE.has(r.status) && !isIdleParked(r)).length,
+      restartBlockers: () => this.restartBlockers(),
     });
     this.lifecycle = new WorktreeLifecycleCoordinator(repoRoot, store, {
       semaphore: this.semaphore,
@@ -1573,7 +2041,7 @@ export class RunManager {
       cancelPending: id => {
         const queued = this.queue.indexOf(id);
         if (queued >= 0) this.queue.splice(queued, 1);
-        this.pendingJobs.delete(id); this.pendingContinuations.delete(id); this.startNowRequested.delete(id);
+        this.pendingJobs.delete(id); this.cancelPendingHandoff(id); this.startNowRequested.delete(id);
       },
       resume: async (id, launch) => {
         const run = this.store.getRun(id);
@@ -1581,7 +2049,11 @@ export class RunManager {
         if (this.queue.includes(id)) { void this.pump(); return; }
         if (this.isActive(id)) throw new Error('Task cannot be resumed while active');
         this.store.updateRun(id, {status: 'queued', error: undefined, finishedAt: undefined});
-        if (launch?.kind === 'continuation' && typeof launch.stepId === 'string' && typeof launch.backend === 'string' && typeof launch.prompt === 'string') {
+        // A switch made while setup was still opening the old Continue owns this reservation.
+        // Recover it from the run rather than reopening the setup operation's old backend.
+        if (launch?.kind === 'continuation' && typeof launch.stepId === 'string'
+          && run.agentSwitch?.continuationStepId !== launch.stepId
+          && typeof launch.backend === 'string' && typeof launch.prompt === 'string') {
           this.pendingContinuations.set(id, launch as unknown as PendingContinuation);
           this.queue.push(id);
         } else await this.reviveQueuedRun(this.store.getRun(id)!, 'worktree setup recovery');
@@ -1594,10 +2066,23 @@ export class RunManager {
     // Memory guard (#memory-guard): the shared process-tree sampler already ticks ~every 2 s for
     // the runs table; piggyback on it to enforce the per-task memory ceiling.
     this.offUsage = onUsage((snapshot) => void this.enforceMemoryLimit(snapshot));
+    const lastStatus = new Map(this.store.listRuns().map((run) => [run.id, run.status]));
     const onRun = (run: RunRecord): void => {
       if (run.archived) this.releaseCheckState(run.id);
+      const before = lastStatus.get(run.id);
+      lastStatus.set(run.id, run.status);
+      // #2003: a run that finishes outside `dropActive` (Finish on a settled review, an opened PR,
+      // boot recovery) adds a reclaimable worktree too; an active one is left to `dropActive`.
+      if (before !== run.status && isReclaimable(run) && !this.isActive(run.id)) this.scheduleRetention();
+      // A parent changing status may have merged a child's work: its tree can go now (landed reclaim).
+      else if (before !== undefined && before !== run.status && this.store.listRuns().some((c) => c.dispatch?.parentRunId === run.id && c.worktreePath && !c.worktreeReclaimedAt)) this.scheduleRetention();
+      this.armIdleProcessStop(run);
     };
-    const onDeleted = (runId: string): void => this.releaseCheckState(runId);
+    const onDeleted = (runId: string): void => {
+      lastStatus.delete(runId);
+      this.clearIdleProcessStop(runId);
+      this.releaseCheckState(runId);
+    };
     this.store.on('run', onRun);
     this.store.on('deleted', onDeleted);
     this.offStoreLifecycle = () => {
@@ -1606,6 +2091,11 @@ export class RunManager {
     };
     this.queueWatchdog = setInterval(() => void this.rescueStalledQueue(), QUEUE_WATCHDOG_MS);
     this.queueWatchdog.unref?.();
+    this.stallWatchdog = setInterval(() => this.checkStalls(), STALL_CHECK_INTERVAL_MS);
+    this.stallWatchdog.unref?.();
+    // Age retention has no terminal transition to ride: an idle `review` run ages on its own.
+    this.retentionTimer = setInterval(() => this.scheduleRetention(true), RETENTION_SWEEP_MS);
+    this.retentionTimer.unref?.();
     // Preserve holds written by older versions before a source task can be deleted.
     for (const run of this.store.listRuns()) {
       for (const hold of run.usageLimitHolds ?? []) this.usageHolds.remember(hold);
@@ -1625,6 +2115,7 @@ export class RunManager {
    */
   dispose(): void {
     this.disposed = true;
+    for (const id of this.handoffWriters.keys()) this.closeHandoffWriter(id);
     ++this.queueReasonRevision;
     this.store.off('run', this.onRunHoldInputs);
     this.store.off('deleted', this.onRunDeletedHolds);
@@ -1633,11 +2124,25 @@ export class RunManager {
     this.offStoreLifecycle();
     this.offSemaphore();
     clearInterval(this.queueWatchdog);
+    clearInterval(this.stallWatchdog);
+    clearInterval(this.retentionTimer);
+    for (const runId of [...this.idleStops.keys()]) this.clearIdleProcessStop(runId);
     for (const [runId, state] of this.active) {
       this.clearIdleTimer(state);
       this.clearMonitoringWakeTimer(state, runId);
       this.clearMonitoringLivenessTimer(state);
       this.clearAutosaveTimer(state);
+      // A cancel's grace timer bails once `active` is cleared below, so keep its hard stop
+      // alive on its own: a cancelled agent that ignores SIGTERM must not outlive the manager.
+      const session = state.session;
+      if (state.cancelled && state.cancellationTimer && session?.hardStop) {
+        clearTimeout(state.cancellationTimer);
+        let settled = false;
+        const markSettled = () => { settled = true; };
+        void session.result.then(markSettled, markSettled);
+        state.cancellationTimer = setTimeout(() => { if (!settled) session.hardStop?.(); }, CANCEL_GRACE_MS);
+        state.cancellationTimer.unref?.();
+      }
       // Project disposal deliberately leaves providers alive. Their directory lease must
       // survive the manager too, until the actual provider result confirms its exit.
       const releaseWorktree = state.releaseWorktree;
@@ -1665,9 +2170,11 @@ export class RunManager {
     this.pendingJobs.clear();
     this.pendingBranchNames.clear();
     this.pendingContinuations.clear();
+    this.openingContinuations.clear();
     this.startNowRequested.clear();
     this.memoryPausing.clear();
     this.lastNamerKey.clear();
+    this.namerInFlight.clear();
   }
 
   /**
@@ -1731,19 +2238,35 @@ export class RunManager {
    *  turning into empty command output inside a running agent. */
   private agentEnv(runId: string, generateFollowups = true): Record<string, string> {
     const dispatch = this.dispatchOf(runId);
-    // The same ONE gate the dispatch prompt uses, so an agent is never told about a CLI whose
-    // address it was not given (and never given an address it was not told about).
-    const apiUrl = this.dispatchReachable() ? process.env.CEZ_API_URL : undefined;
+    const authorized = this.dispatchAuthorized(runId);
+    // Shared transport still serves automations, tracker mediation (restored below), and reports.
+    const needsDispatchTransport = this.dispatchReachable() && (authorized || Boolean(dispatch?.parentRunId));
+    const apiUrl = needsDispatchTransport || automationsReachable() ? process.env.CEZ_API_URL : undefined;
+    // The tree dir is otherwise made on the first child dispatch; `--add-dir` of a missing path
+    // kills Claude/Antigravity at spawn (#1485). Best-effort, like the rest of this env.
+    const tree = dispatch ? treeDir(this.dataDir, dispatch.rootRunId) : undefined;
+    if (tree) {
+      try {
+        mkdirSync(tree, { recursive: true });
+      } catch {
+        /* a read-only data dir degrades to today's behavior */
+      }
+    }
     return {
       CEZ_HANDOFF_FILE: handoffPath(this.dataDir, runId),
+      ...(process.env.CEZ_HANDOFF_SOCKET ? { CEZ_HANDOFF_SOCKET: '' } : {}), // Clear a parent task's writer.
       CEZ_TASK_ID: runId,
+      // Who may reap this agent later: this home and this cezar process only (task-processes.ts).
+      ...taskProcessTags(process.env, runId),
       CEZ_TODOS_FILE: generateFollowups ? todosPath(this.dataDir) : '',
       CEZ_ARTIFACTS_DIR: artifactsDir(this.dataDir, runId),
+      // The built-in `Run tests` check runs what the agent records here (templates.ts).
+      CEZ_TEST_COMMAND_FILE: testCommandFile(this.dataDir, runId),
       ...agentTmpEnv(this.dataDir, runId),
       // Task dispatch (spec 2026-09-10-dispatch): where the `cez task` CLI reaches this server and
-      // which project the run belongs to. Absent (not empty) while the feature is off, so the env
-      // is byte-for-byte as before.
-      ...(apiUrl ? { CEZ_API_URL: apiUrl } : {}),
+      // which project the run belongs to. A denied run shadows inherited transport when no
+      // shared capability needs it; the engine remains the authorization boundary.
+      ...(apiUrl ? { CEZ_API_URL: apiUrl } : !authorized ? { CEZ_API_URL: '' } : {}),
       ...(apiUrl && this.projectId ? { CEZ_PROJECT_ID: this.projectId } : {}),
       // The cockpit's OWN entrypoint, so an agent runs `node "$CEZ_BIN" task …` and never an older
       // `cez` that happens to be on its PATH without the command (observed on the first live run).
@@ -1751,8 +2274,16 @@ export class RunManager {
       // (spec 2026-10-22 Q7).
       CEZ_BIN: cezBinPath(),
       // The tree directory — brief, notes, inbox — for a run in a dispatch tree only.
-      ...(dispatch ? { CEZ_TREE_DIR: treeDir(this.dataDir, dispatch.rootRunId) } : {}),
+      ...(tree ? { CEZ_TREE_DIR: tree } : {}),
+      // Installs, builds and test runners an agent starts wait for a machine-wide heavy slot.
+      ...heavyShimEnv({ runId }),
     };
+  }
+
+  private closeHandoffWriter(runId: string): void {
+    const writer = this.handoffWriters.get(runId);
+    this.handoffWriters.delete(runId);
+    void writer?.then((active) => active?.close());
   }
 
   /**
@@ -1798,16 +2329,29 @@ export class RunManager {
   private async agentEnvForStep(
     runId: string,
     backend: RunnerId,
-    options: { generateFollowups?: boolean; recordedProfileId?: string; namingOnly?: boolean } = {},
-  ): Promise<{ env: Record<string, string>; trackerContext?: string; profileId: string; onUsageWindows?: (observation: UsageWindowsObservation) => void }> {
+    options: { generateFollowups?: boolean; recordedProfileId?: string; namingOnly?: boolean; workflowAgent?: WorkflowStepAccount } = {},
+  ): Promise<{ env: Record<string, string>; trackerContext?: string; profileId: string; apiKeyAccount?: true; publication?: AgentRunSpec['publication']; onUsageWindows?: (observation: UsageWindowsObservation) => void; planUsageAccount?: PlanUsageAccountRef }> {
     const run = this.store.getRun(runId);
     const owner = this.active.get(runId);
     const ownsTrackerContext = () => this.active.get(runId) === owner
       && !owner?.cancelled && Boolean(this.store.getRun(runId))
       && this.store.getRun(runId)?.status !== 'cancelled';
-    const profileId = options.recordedProfileId
-      ?? (backend === (run?.runner ?? 'claude') ? run?.agentProfile : undefined);
+    const selection = options.workflowAgent ?? (backend === (run?.runner ?? 'claude') ? run : undefined);
+    const profileId = options.recordedProfileId ?? selection?.agentProfile;
+    const binding = profileId === selection?.agentProfile ? selection : undefined;
     const resolved = await resolveProfileEnvForRoot(this.repoRoot, backend, profileId);
+    const usesRunAccount = backend === run?.runner && profileId === run?.agentProfile;
+    // Older startup fallback and workflow switch records tracked only the account ID.
+    const requireKnownId = (run?.requireAgentProfile && usesRunAccount)
+      || (options.workflowAgent?.replaced ?? (run?.agentSwitch && backend === run.runner))
+      || (usesRunAccount && run?.fallbackPolicy?.routed && !run.steps.some((step) => step.profileId !== undefined));
+    if (profileId !== undefined && (binding?.agentProfileAddedAt !== undefined || binding?.agentProfileIncarnation !== undefined
+      || requireKnownId) && profileId !== resolved.profile.id) {
+      throw new AgentAccountUnavailableError(`The selected ${backend} account no longer exists (${profileId}). Switch the task to an available account.`);
+    }
+    if (!matchesRunAccountBinding(binding, resolved.profile)) {
+      throw new AgentAccountUnavailableError(`The selected ${backend} account was replaced (${profileId}). Select the current account to use it.`);
+    }
     const bound = run?.deferredBinding?.accounts.find(a => a.runner === backend);
     if (run && deferredBindingActive(run, this.store.listRuns())) {
       const nativePi = backend === 'pi';
@@ -1886,8 +2430,19 @@ export class RunManager {
       }
       trackerContext = trackerPrompt({ binding, ...(context && contextFile ? { context, contextFile } : {}), ...(unavailable ? { unavailable } : {}), commands });
     }
-    const usageProvider = backend === 'claude' ? 'claude' : boundIdentity ? 'codex' : undefined;
-    const onUsageWindows = usageProvider ? async (observation: UsageWindowsObservation) => {
+    const usageProvider = resolved.profile.apiKeyAccount ? undefined : backend === 'claude' ? 'claude' : boundIdentity ? 'codex' : undefined;
+    // The plan-usage ledger reads every Claude/Codex account (design rev 3); the reset store
+    // above stays limited to accounts whose identity it can bind.
+    const ledgerProvider = !resolved.profile.apiKeyAccount && (backend === 'claude' || backend === 'codex') ? backend : undefined;
+    const planUsageAccount = ledgerProvider
+      ? await ledgerAccountRef(ledgerProvider, { id: resolved.profile.id, label: resolved.profile.label, path: profilePath }).catch(() => undefined)
+      : undefined;
+    const onUsageWindows = ledgerProvider ? async (observation: UsageWindowsObservation) => {
+      if (planUsageAccount && !(ledgerProvider === 'codex' && attributionDisabled)) {
+        try { recordUsageObservation(planUsageAccount, observation); } catch { /* metadata only */ }
+      }
+      this.markResumeWindowOpen(runId, observation);
+      if (!usageProvider) return;
       try {
         if (usageProvider === 'codex') {
           if (attributionDisabled) return;
@@ -1907,12 +2462,42 @@ export class RunManager {
         attributionDisabled = true;
       }
     } : undefined;
+    await primeInstanceTag();
+    const managedKey = managedApiKeyFromEnv(resolved.env);
+    if (managedKey) this.store.registerManagedRunSecret(runId, managedKey.key);
+    const publication = this.store.publicationForRun(runId);
+    let handoffWriter: HandoffWriter | undefined;
+    if (publication?.hasManagedCredentials) {
+      const publish = (text: string) => publication.redactText(text);
+      let opening = this.handoffWriters.get(runId);
+      if (!opening) {
+        opening = openHandoffWriter(handoffPath(this.dataDir, runId), publish).catch(() => undefined);
+        this.handoffWriters.set(runId, opening);
+      }
+      handoffWriter = await opening;
+    }
     return {
-      env: { ...this.agentEnv(runId, options.generateFollowups), ...resolved.env, ...trackerEnv },
+      env: {
+        ...this.agentEnv(runId, options.generateFollowups), ...resolved.env, ...trackerEnv,
+        ...(publication?.hasManagedCredentials ? { CEZ_HANDOFF_SOCKET: handoffWriter?.address ?? 'unavailable' } : {}),
+      },
       ...(trackerContext ? { trackerContext } : {}),
       profileId: resolved.profile.id,
+      ...(resolved.profile.apiKeyAccount ? { apiKeyAccount: true } : {}),
+      publication,
       ...(onUsageWindows ? { onUsageWindows } : {}),
+      ...(planUsageAccount ? { planUsageAccount } : {}),
     };
+  }
+
+  /** A resumed run that observes an open window (some `allowed`, none `blocked`) has proven it, so its
+   *  in-flight account hold ends now instead of at turn end (#2525). Deadline holds are untouched. */
+  private markResumeWindowOpen(runId: string, observation: UsageWindowsObservation): void {
+    const run = this.store.getRun(runId);
+    if (!run || !resumeInFlight(run) || run.autoResumeReason === 'transient') return;
+    const w = observation.windows;
+    if (!w.some((x) => x.status === 'allowed') || w.some((x) => x.status === 'blocked')) return;
+    this.store.updateRun(runId, { autoResumeWindowOpen: true });
   }
 
   startRun(
@@ -1922,6 +2507,13 @@ export class RunManager {
   ): RunRecord {
     if (input.readOnly && !group) {
       input = { ...input, worktree: false, newBranch: undefined, dispatchIntent: undefined, forkRef: undefined };
+    }
+    const admissionAccounts = input.agentProfile === DEFAULT_AGENT_ACCOUNT_ID
+      || input.agentProfileIncarnation !== undefined || input.agentProfileAddedAt !== undefined
+      || !workflow.steps.some((step) => stepKind(step) === 'agent') ? undefined : readCurrentAgentAccountsSync();
+    if (admissionAccounts && input.runner) {
+      const binding = selectedApiKeyBinding(admissionAccounts, this.repoRoot, input.runner, input.agentProfile);
+      if (binding) input = { ...input, ...binding };
     }
     // Sanitize at the manager boundary so CLI runs, workflows, variants, and
     // direct callers cannot bypass the HTTP policy.
@@ -1947,8 +2539,16 @@ export class RunManager {
       // The composer's per-task account (spec 2026-07-29-agent-profiles). Persisted at creation
       // so a queued run picks it up at dequeue and every later resume reads the same answer.
       agentProfile: input.agentProfile,
+      agentProfileAddedAt: input.agentProfileAddedAt,
+      agentProfileIncarnation: input.agentProfileIncarnation,
+      ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {}),
       // Snapshotted only when on: an absent snapshot already means "this task never uses fallback".
-      fallbackPolicy: ((policy) => (policy.enabled ? policy : undefined))(getAgentFallbackPolicySync(this.repoRoot)),
+      // A manager's task falls back within the manager's own allowed accounts (spec 2026-10-31-managers).
+      // An allowed-accounts list never falls back outside itself, so `[]` means no fallback at all.
+      fallbackPolicy: input.startedByManager && input.inheritedFallbackPolicy?.source === 'manager' ? input.inheritedFallbackPolicy
+        : input.startedByManager && input.managerAgent?.fallback
+        ? managerFallbackPolicy(input.managerAgent.fallback, input.startedByManager.id, input.managerAgent.routed === true, input.managerAgent.modelExplicit)
+        : ((policy) => (policy.enabled ? policy : undefined))(getAgentFallbackPolicySync(this.repoRoot)),
       // The global inbox is the ceiling on the per-run flag (#471). Enforced here rather than
       // at the HTTP route because `cezar run`, the inbox's own "▶ Run" and variants all reach
       // startRun directly — a route-level gate would leave those writing todos.json.
@@ -1958,6 +2558,7 @@ export class RunManager {
       // auto-nudge reads `input.autonomous` (`execute`), but the record is the
       // only source those after-the-fact consumers have.
       autonomous: input.autonomous === true,
+      dispatchAuthorized: input.dispatchAuthorized,
       // Persist the explicit opt-out so queued-run restart recovery and the
       // session Git routes can distinguish it from a removed isolated worktree.
       worktree: !group && !input.dispatchIntent && !input.forkRef && input.worktree === false ? false : undefined,
@@ -1969,13 +2570,31 @@ export class RunManager {
     });
     // Persist the full definition so a queued run survives a restart (#367) —
     // ad-hoc "(planned)" chains exist nowhere else to re-resolve from.
-    this.store.updateRun(run.id, { workflowDef: workflow });
+    this.store.updateRun(run.id, {
+      workflowDef: workflow,
+      ...(input.startedByManager ? { startedByManager: input.startedByManager } : {}),
+      ...(input.startupFallback && input.agentProfileAddedAt === undefined && input.agentProfileIncarnation === undefined
+        ? { requireAgentProfile: true as const } : {}),
+    });
     // On the record, not only the input: restart recovery rebuilds the run from it.
     if (run.worktree === false && input.newBranch) {
       this.store.updateRun(run.id, { inPlaceBranch: true, ...(input.branch ? { branch: input.branch } : {}) });
     }
-    if (run.worktree === false && input.readOnly) this.store.updateRun(run.id, { readOnly: true });
+    if (run.worktree === false && input.readOnly) {
+      this.store.updateRun(run.id, { readOnly: true, ...(input.enforceReadOnly ? { enforceReadOnly: true as const } : {}) });
+    }
     if (input.subject) this.store.updateRun(run.id, { subject: input.subject });
+    if (input.startedByManager && input.managerAgent) {
+      this.store.appendEvent(run.id, { type: 'lifecycle', tone: 'info', message: input.managerAgent.note });
+    }
+    if (input.startupFallback) {
+      const { from, to } = input.startupFallback;
+      this.store.appendEvent(run.id, {
+        type: 'lifecycle',
+        tone: 'info',
+        message: `Automatic fallback: ${from} is unavailable. Starting on ${to} with ${effectiveInput.model ?? 'the default model'} and default reasoning effort.`,
+      });
+    }
     // A pull-request head run (spec 2026-10-06-agentic-e2e-checks Phase 3): the fetched sha is
     // recorded as the fork point BEFORE the run is queued, so `execute` — and a restart that
     // revives the queued run — forks from it through the "recorded fork point wins" rule rather
@@ -2023,10 +2642,23 @@ export class RunManager {
         ...(input.scheduledLaunch ? { automationTrigger: input.scheduledLaunch.provenance } : {}),
         deferredBinding: binding,
       });
-      // Children need the same durable guard before naming or queue admission, but retain
-      // their own fresh id and never masquerade as the scheduler's idempotent launch.
-      this.store.flushCreatedRun(run);
     }
+    const job: { workflow: WorkflowDef; input: StartRunInput; admission?: Promise<void> } = { workflow, input: effectiveInput };
+    if (admissionAccounts?.accounts.some((account) => account.apiKeyAccount) && input.runner === undefined) {
+      // Resolve the configured runner against the accounts as they were when this task arrived.
+      // Queue checks wait for that binding before using the task's account.
+      job.admission = loadConfig(this.repoRoot).then(({ defaultRunner }) => {
+        delete job.admission;
+        if (this.disposed || this.pendingJobs.get(run.id) !== job) return;
+        const binding = selectedApiKeyBinding(admissionAccounts, this.repoRoot, defaultRunner, input.agentProfile);
+        if (binding) {
+          job.input = { ...job.input, ...binding };
+          this.store.updateRun(run.id, binding);
+        }
+      });
+    }
+    // Commit both the launch binding and Dispatch decision before admitting the run to the queue.
+    if (binding || input.dispatchAuthorized !== undefined) this.store.flushCreatedRun(run);
     // Fire-and-forget LLM naming (task auto-naming spec): the heuristic title
     // above shows instantly; the namer's short title replaces it when (and if)
     // the model answers. Never awaited here, never fails the run. The same call
@@ -2050,7 +2682,7 @@ export class RunManager {
     track('task_origin', { label: origin }, { sid: input.deviceSid });
     track('workflow_used', { label: workflowLabel(workflow, Boolean(input.dispatch?.parentRunId)) }, { sid: input.deviceSid });
     if (input.dispatchIntent && !group) track('dispatch_tree_started', { label: 'toggle' }, { sid: input.deviceSid });
-    this.pendingJobs.set(run.id, { workflow, input: effectiveInput });
+    this.pendingJobs.set(run.id, job);
     this.queue.push(run.id);
     void this.pump();
     return run;
@@ -2101,6 +2733,56 @@ export class RunManager {
   }
 
   /**
+   * Task worktrees this manager holds open with a live session — the machine-wide worktree gate
+   * (spec 2026-12-04-machine-resource-caps). Unlike `busySlots`, waiting and monitoring sessions
+   * count: their tree, dev servers and watchers are still there. A finished task, an idle-closed
+   * session and an in-place run hold none, so ending or idling out is this gate's exit; a parent
+   * parked on its own dispatch is exempt, as in `busySlots`, or a tree would wait on itself.
+   */
+  private repoIsGit: boolean | undefined;
+  private activeWorktrees(): number {
+    // A non-git root never makes a worktree (spec 006 degradation); the pump records which it is.
+    if (this.repoIsGit === false) return 0;
+    let count = 0;
+    for (const id of new Set([...this.active.keys(), ...this.starting])) {
+      if (this.unitParents.has(id)) continue;
+      const run = this.store.getRun(id);
+      // Counted from the start, not from when `prepare` lands, so a burst cannot slip past the cap.
+      if (!run || run.worktree === false || isIdleParked(run)) continue;
+      count += 1;
+    }
+    return count;
+  }
+
+  /**
+   * Runs a restart would cut off mid-work, by title. Unlike `busySlots`, a run monitoring its CI
+   * or its children counts — it is still working — and so does every queued run the pending
+   * restart does not hold. A run waiting on the user does not: boot resumes it as it was.
+   */
+  private restartBlockers(): string[] {
+    const names: string[] = [];
+    for (const run of this.store.listRuns()) {
+      const working = run.status === 'running' || this.starting.has(run.id)
+        || (run.status === 'queued' && !this.heldForRestart(run));
+      if (working) names.push(run.title || run.task.slice(0, 60));
+    }
+    return names;
+  }
+
+  /**
+   * A pending "restart when idle" holds new tasks in the queue, so the wait can end. Not held:
+   * continuations (a resume of work already under way — restart recovery, a usage-limit resume, the
+   * user's own Continue), a dispatched child (its parent is waiting on it, and the parent blocks the
+   * restart until it reports), and a run the user told to Start now.
+   */
+  private heldForRestart(run: RunRecord): boolean {
+    return this.semaphore.restartGate.holding
+      && !this.pendingContinuations.has(run.id)
+      && !run.dispatch?.parentRunId
+      && !this.startNowRequested.has(run.id);
+  }
+
+  /**
    * Park a run in the monitoring set — the ONE entry, so `unitParents ⊆ monitoring` cannot be
    * half-applied across the two near-identical turn-end handlers (AGENTS.md § "Find every
    * construction site of a shared in-memory object").
@@ -2130,7 +2812,10 @@ export class RunManager {
     this.monitoring.delete(runId);
     this.unitParents.delete(runId);
     const state = this.active.get(runId);
-    if (state) this.clearMonitoringLivenessTimer(state);
+    if (state) {
+      this.clearMonitoringLivenessTimer(state);
+      state.monitoringPrWatch = undefined;
+    }
   }
 
   /** Epoch ms of this manager's queue head (the semaphore's fairness key when a
@@ -2244,6 +2929,7 @@ export class RunManager {
       do {
         this.pumpAgain = false;
         const repo = await getRepoInfo(this.repoRoot);
+        this.repoIsGit = repo !== null;
         const maxParallel = this.semaphore.maxParallel();
         // Per-project ceiling (spec 2026-07-22-per-project-concurrency): this
         // project never runs more than its own configured `maxParallel`; absent
@@ -2256,6 +2942,12 @@ export class RunManager {
           this.semaphore.busy() < maxParallel &&
           this.busySlots() < projectMax &&
           (repo !== null || this.busySlots() < 1);
+        // The second, machine-wide gate (spec 2026-12-04-machine-resource-caps): a start that would
+        // materialize one more live worktree waits while the cap is full. Only a git root makes one.
+        const worktreeRoom = (run: RunRecord | undefined) =>
+          repo === null || run?.worktree === false
+          || this.semaphore.activeWorktrees() < this.semaphore.maxActiveWorktrees();
+        const worktreeBlocked = new Set<string>();
         // The usage-limit hold (spec 2026-08-03-auto-resume-after-usage-limit).
         //
         // A limit closes an ACCOUNT, not a run — so starting the next queued task walks it into
@@ -2273,24 +2965,40 @@ export class RunManager {
         // leaks into the next ordinary one.
         const forced = this.forceNextPump;
         this.forceNextPump = false;
-        if (this.queue.length > 0 && !forced) await this.refreshAccounts();
+        const admissions = this.queue.flatMap((id) => this.pendingJobs.get(id)?.admission ?? []);
+        if (admissions.length > 0) await Promise.all(admissions);
+        if (this.queue.length > 0) await this.refreshAccounts();
         const holds = this.queue.length > 0 && !forced ? this.semaphore.accountHolds() : NO_HOLDS;
-        const anyHold = holds.deadline.size > 0 || holds.inFlight.size > 0;
-        // Only pay for the config read when something is actually held: a queued record may name
-        // no runner, and then the account it would use is the configured default.
-        const defaultRunner = anyHold ? (await loadConfig(this.repoRoot)).defaultRunner : undefined;
+        const accountWaits = await this.refreshQueueAccountWaits(holds, forced);
+        if (this.disposed) return;
         const startable = (id: string): boolean => {
           const queued = this.store.getRun(id);
-          if (queued && anyHold && accountHeldFor(queued, holds, defaultRunner ?? 'claude', this.askingAccounts())) return false;
+          if (queued && this.heldForRestart(queued)) return false;
+          if (this.pendingJobs.get(id)?.admission) return false;
+          if (!accountWaits.has(id)) return false;
+          const accountWait = accountWaits.get(id);
+          if (blocksStartNow(accountWait)) {
+            // A hold discovered after "Start now" also retires the override. Recovery uses normal capacity.
+            this.startNowRequested.delete(id);
+            return false;
+          }
+          if (accountWait && !this.startNowRequested.has(id)) return false;
           // "Start now" goes over `maxParallel` on purpose, but a non-git root still runs one at a time.
           if (this.startNowRequested.has(id)) return repo !== null || this.busySlots() < 1;
-          return capacity();
+          if (!capacity()) return false;
+          if (!worktreeRoom(queued)) {
+            worktreeBlocked.add(id);
+            return false;
+          }
+          worktreeBlocked.delete(id);
+          return true;
         };
         // The catalog as it is NOW (#1078), read once per sweep and only when a fresh run can
         // actually start — never inside the loop, whose dequeue must stay in one synchronous tick.
         const catalog = this.queue.some((id) => this.pendingJobs.has(id) && startable(id))
           ? await loadWorkflows(this.repoRoot).then((loaded) => loaded.workflows, () => undefined)
           : undefined;
+        if (this.pumpAgain && !forced) continue;
         while (this.queue.length > 0) {
           // FIFO among the runs that CAN start; a held one keeps its place in the queue rather
           // than being dequeued and re-queued (which would churn its position and its record).
@@ -2315,24 +3023,7 @@ export class RunManager {
           if (continuation && this.retireRevokedFallback(runId, continuation.stepId)) continue;
           this.starting.add(runId);
           if (continuation) {
-            const hydrated = this.hydrateQueuedContinuation(runId, continuation);
-            const ownerToken = Symbol('run-owner');
-            void this.runContinuation(
-              runId,
-              hydrated.stepId,
-              hydrated.sessionId,
-              hydrated.backend,
-              hydrated.prompt,
-              hydrated.images,
-              hydrated.persistedImages,
-              hydrated.persistedAttachments,
-              ownerToken,
-            ).catch((err: unknown) => {
-              const message = err instanceof Error ? err.message : String(err);
-              this.failOwnedContinuation(runId, ownerToken, message);
-              // A cancel that landed before the throw still owes the parent its report.
-              if (!this.abandonCancelledStart(runId)) this.starting.delete(runId);
-            });
+            this.launchContinuation(runId, continuation, true);
             continue;
           }
           if (!job) continue;
@@ -2345,10 +3036,12 @@ export class RunManager {
           // it is now, exactly as a run started now would be.
           const workflow = catalog ? this.refreshQueuedWorkflow(runId, job.workflow, catalog) : job.workflow;
           const ownerToken = Symbol('run-owner');
-          void this.execute(runId, workflow, input, ownerToken).catch((err: unknown) => {
+          void outsideRelayScope(() => this.execute(runId, workflow, input, ownerToken)).catch((err: unknown) => {
             const message = err instanceof Error ? err.message : String(err);
             const state = this.active.get(runId);
-            if (!state || state.ownerToken !== ownerToken || state.cancelled) return;
+            if (!state || state.ownerToken !== ownerToken) return;
+            if (state.switchingAgent) { this.dropActive(runId, state); return; }
+            if (state.cancelled) return;
             this.publishRunFailure(runId, {
               status: 'failed',
               error: `engine crashed: ${message}`,
@@ -2360,9 +3053,28 @@ export class RunManager {
             if (state && !state.cancelled) this.dropActive(runId, state);
           });
         }
+        this.markWorktreeWaits(worktreeBlocked);
       } while (this.pumpAgain);
     } finally {
       this.pumping = false;
+    }
+  }
+
+  /** The queued-reason half of the worktree gate: the pump alone knows which runs wait on it. */
+  private markWorktreeWaits(blocked: ReadonlySet<string>): void {
+    for (const id of this.queue) {
+      const run = this.store.getRun(id);
+      if (!run) continue;
+      const kind = run.queueWaitReason?.kind;
+      if (blocked.has(id)) {
+        if (kind === undefined) this.store.updateRun(id, { queueWaitReason: { kind: 'worktree-slot', limit: this.semaphore.maxActiveWorktrees() } });
+      } else if (kind === 'worktree-slot') {
+        this.store.updateRun(id, { queueWaitReason: undefined });
+      }
+    }
+    // A run that just left the queue keeps no stale reason.
+    for (const id of this.starting) {
+      if (this.store.getRun(id)?.queueWaitReason?.kind === 'worktree-slot') this.store.updateRun(id, { queueWaitReason: undefined });
     }
   }
 
@@ -2391,19 +3103,27 @@ export class RunManager {
     // A reserved fallback successor may have no session yet (its predecessor ran out first);
     // it re-queues as a fresh continuation rather than reviving the workflow from the top.
     const reservedFallback = queuedContinuation !== undefined && run.fallbackEpisode?.current?.stepId === queuedContinuation.id;
-    if (queuedContinuation && (sessionStep?.sessionId || reservedFallback)) {
+    const switched = queuedContinuation !== undefined && run.agentSwitch?.continuationStepId === queuedContinuation.id;
+    if (queuedContinuation && (sessionStep?.sessionId || reservedFallback || switched)) {
       const backend = run.runner ?? 'claude';
       const sessionBackend = sessionStep?.backend ?? backend;
       // Same rule as `continueRun`: a session created under another account than the run's
       // chosen one cannot be resumed without silently switching the login back.
       const sessionAccount = sessionStep?.profileId ?? DEFAULT_AGENT_ACCOUNT_ID;
       const accountMatches = run.agentProfile === undefined || run.agentProfile === sessionAccount;
+      const switchedInput = switched ? run.agentSwitch?.continuationInput : undefined;
+      const fresh = queuedContinuation.freshContext === true;
+      const resume = !switched && !fresh && !queuedContinuation.startNewSession && sessionBackend === backend && accountMatches;
+      // RESTART_CONTINUATION_PROMPT says to pick up from the handoff, which a fresh read must not.
+      const restartPrompt = fresh ? queuedContinuation.freshPrompt ?? FRESH_RESTART_PROMPT : RESTART_CONTINUATION_PROMPT;
       this.pendingContinuations.set(run.id, {
         stepId: queuedContinuation.id,
-        sessionId: sessionStep?.sessionId && sessionBackend === backend && accountMatches ? sessionStep.sessionId : undefined,
+        sessionId: resume ? sessionStep?.sessionId : undefined,
         backend,
-        prompt: RESTART_CONTINUATION_PROMPT,
+        prompt: switchedInput?.prompt ?? (switched ? SWITCH_AGENT_PROMPT : restartPrompt),
         images: [],
+        attachmentUrls: switchedInput?.attachmentUrls,
+        ...(fresh ? { freshContext: true as const } : {}),
       });
       this.enqueue(run.id);
       this.store.appendEvent(run.id, {
@@ -2462,25 +3182,23 @@ export class RunManager {
    *    session via the Continue path, pointing the agent at its handoff file.
    * Call once, before the server starts taking requests.
    */
-  async recover(): Promise<void> {
+  async recover(restartPredecessor?: RestartPredecessor): Promise<void> {
     await this.lifecycle.reconcile();
     this.noteDeferredLostInRestart();
     const live = this.store
       .listRuns()
-      .filter((r) => ['queued', 'waiting', 'running'].includes(r.status))
+      // An idle park has no process to recover: it rests as it is until a message reopens it.
+      .filter((r) => ['queued', 'waiting', 'running'].includes(r.status) && !isIdleParked(r))
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     // A crash never reaches `dropActive`, so its temp directory (#785) outlived the run.
     // Startup is the one moment we know which runs are still live, so sweep every other
-    // per-run directory here — bounded to `<dataDir>/tmp`, never a sibling.
+    // per-run directory here — bounded to this project's scratch namespace, never a sibling.
     sweepAgentTmpDirs(this.dataDir, live.map((r) => r.id));
     // Same moment for processes (#1411): a run that settled while cezar was down, or whose
-    // session crashed, never reached `dropActive`'s reap.
-    const liveIds = new Set(live.map((r) => r.id));
-    this.reapLeftoverProcesses(
-      this.store.listRuns().filter((r) => !liveIds.has(r.id)).map((r) => r.id),
-      0,
-      'left running by a settled task (found at startup)',
-    );
+    // session crashed, never reached `dropActive`'s reap. A LIVE run's process is the previous
+    // cezar's agent, orphaned mid-turn: it must be gone before the resume below starts a second
+    // session in the same worktree, so this one is awaited.
+    await this.stopPreviousProcessSessions(new Set(live.map((r) => r.id)), restartPredecessor);
     for (const run of live) {
       if (this.lifecycle.isBlocked(run.id)) {
         this.store.updateRun(run.id, {status: 'waiting', error: 'Worktree scripts need an explicit recovery action'});
@@ -2499,13 +3217,18 @@ export class RunManager {
       // reads the persisted cursor, loop counters and node outputs. A live interactive tail
       // (`waiting` without `askParked`) keeps the settlement below, as it always had.
       //
-      // NOT for an agent node: its interrupted session keeps the Continue path below (#1076's
-      // guarantee — a parked agent resumes in its session and the graph does not walk past it on
-      // a markerless restart turn). Resuming the walk is for nodes cezar itself runs.
+      // An agent node interrupted mid-turn (`running`) rejoins the walk too (#2001): the executor
+      // reopens its own session (`resumeInterruptedAgent`), so verify/review/delivery still run.
+      // A standalone Continue would settle the run `done` with those steps pending. An agent
+      // parked on a question or a monitor keeps the Continue path below (#1076): the walk must
+      // not move past work the agent said was still open.
       const cursor = run.graphState?.cursor;
       const walkedGraph = run.workflowDef ? (run.workflowDef.graph ?? compileV1(run.workflowDef.steps)) : undefined;
       const cursorNode = walkedGraph?.nodes.find((n) => n.id === cursor);
-      if (cursor && cursorNode && cursorNode.type !== 'agent' && (run.status === 'running' || (run.status === 'waiting' && run.askParked))) {
+      const parkedAgent = cursorNode?.type === 'agent' && (run.status === 'waiting' || run.activity === 'monitoring');
+      const applyingGate = cursorNode?.type === 'gate.human' && Boolean(run.graphState?.outputs?.[cursorNode.id]?.instructions);
+      const graphWaiting = run.status === 'waiting' && (run.askParked || applyingGate);
+      if (cursor && cursorNode && !parkedAgent && (run.status === 'running' || graphWaiting)) {
         for (const step of run.steps) {
           if (step.status === 'running' || step.status === 'waiting') {
             this.store.updateStep(run.id, step.id, { status: 'pending' });
@@ -2676,8 +3399,12 @@ export class RunManager {
   private abandonCancelledStart(runId: string): boolean {
     if (!this.cancelledStarting.delete(runId)) return false;
     this.starting.delete(runId);
-    this.redeliverDeferred(runId, 'the run was cancelled');
-    this.reportSettledChildToParent(runId);
+    if (this.pendingContinuations.has(runId) && this.store.getRun(runId)?.status === 'queued') {
+      this.enqueue(runId);
+    } else {
+      this.redeliverDeferred(runId, 'the run was cancelled');
+      this.reportSettledChildToParent(runId);
+    }
     this.releaseSlot();
     return true;
   }
@@ -2685,7 +3412,9 @@ export class RunManager {
   /** Fence a continuation failure to the async owner that started it. */
   private failOwnedContinuation(runId: string, ownerToken: symbol, message: string): void {
     const state = this.active.get(runId);
-    if (!state || state.ownerToken !== ownerToken || state.cancelled) return;
+    if (!state || state.ownerToken !== ownerToken) return;
+    if (state.switchingAgent) { this.dropActive(runId, state); return; }
+    if (state.cancelled) return;
     this.publishRunFailure(runId, {
       status: 'failed',
       error: `continue crashed: ${message}`,
@@ -2700,8 +3429,17 @@ export class RunManager {
     // Cancellation can retire a state while its async startup/teardown is still unwinding. A
     // continuation (or another owner) may have claimed the same run id by the time that old
     // promise reaches finally; never let stale cleanup release the newer owner's slot.
-    if (expectedState !== undefined && state !== expectedState) return;
-    const queuedContinue = state && !state.cancelled ? state.continueOnDrop : undefined;
+    if (expectedState !== undefined && state !== expectedState) {
+      // Not ours any more: release what this state alone holds, and touch nothing shared —
+      // the slot, the tmp dir and the retention sweep all belong to the live registration now.
+      expectedState.releaseWorktree?.();
+      expectedState.releaseWorktree = undefined;
+      expectedState.releaseRepoRoot?.();
+      expectedState.releaseRepoRoot = undefined;
+      return;
+    }
+    // A Continue queued before a cancel dies with it; one posted after the cancel is the next intent.
+    const queuedContinue = state && (!state.cancelled || state.continueOnDrop?.afterCancel) ? state.continueOnDrop : undefined;
     // A Continue taken in the same teardown window sends the review back, so it supersedes an accept.
     const acceptReview = !queuedContinue && state?.acceptReviewOnDrop && !state.cancelled && this.store.getRun(runId)?.status === 'review';
     // An in-place run's accept lands its changes (spec 2026-10-20-trunk-based-projects) — once
@@ -2714,6 +3452,7 @@ export class RunManager {
       this.store.appendEvent(runId, { type: 'lifecycle', message: 'review accepted — finished without a PR' });
     }
     state?.releaseWorktree?.();
+    if (state) state.releaseWorktree = undefined;
     state?.releaseRepoRoot?.();
     if (state) state.releaseRepoRoot = undefined;
     if (state?.cancellationTimer) clearTimeout(state.cancellationTimer);
@@ -2729,13 +3468,20 @@ export class RunManager {
       if (!this.active.has(runId)) this.artifactSignatures.delete(runId);
     });
     this.active.delete(runId);
+    this.closeHandoffWriter(runId);
+    const publication = this.store.publicationForRun(runId);
+    if (publication?.hasManagedCredentials) scrubHandoffFile(this.dataDir, runId, (text) => publication.redactText(text));
     this.releaseCheckStateIfUncontinuable(runId);
-    // Session result has settled and its sink has flushed before terminal cleanup.
-    this.store.clearRunSecrets(runId);
     this.memoryPausing.delete(runId);
     this.lastNamerKey.delete(runId);
     this.pendingBranchNames.delete(runId);
     this.forceStarted.delete(runId);
+    if (state?.switchingAgent && this.store.getRun(runId)?.status === 'queued') {
+      this.store.clearRunSecrets(runId);
+      this.enqueue(runId);
+      this.releaseSlot();
+      return;
+    }
     // The run's slot is gone from busySlots() as of the deletes above — hand it
     // to the workspace's oldest queued run, in ANY project. Every terminal path
     // funnels through here, so this one call covers them all.
@@ -2755,6 +3501,8 @@ export class RunManager {
     // the run it is waiting for has ended. BEFORE `releaseSlot`, so a parent that has to be
     // resumed through the queue is already queued when the pump sweeps.
     this.reportSettledChildToParent(runId);
+    // The session sink and the last report have both used the publication context.
+    this.store.clearRunSecrets(runId);
     this.releaseSlot();
     if (landOnAccept) void this.finishReview(runId);
     // A run leaving the active registry is a terminal transition (done/review/
@@ -2762,14 +3510,18 @@ export class RunManager {
     // Enforce count-based retention (#483) here so a single hook covers every
     // terminal path. Fire-and-forget: retention must never delay or throw into
     // the lifecycle.
-    this.retentionPass = this.enforceRetention();
+    this.retentionPass = this.retentionPass.then(() => this.enforceRetention());
     // The run's temp directory (#785) goes on the same terminal transition, and
     // unconditionally — it is scratch, not an artifact, so unlike a worktree
     // there is no keep-count to respect and nothing left to recover from it. A
     // Continue (or an auto-resume) re-creates it through `agentEnv`.
     removeAgentTmpDir(this.dataDir, runId);
-    // Whatever the task started and left running (#1411) — same single terminal hook.
-    this.reapLeftoverProcesses([runId], LEFTOVER_SETTLE_GRACE_MS, 'still running after the task settled');
+    // Whatever the task started and left running (#1411) — same single terminal hook, which an
+    // idle-closed park also reaches (its session is gone even though the status stays `waiting`).
+    const settledRun = this.store.getRun(runId);
+    this.reapLeftoverProcesses([runId], LEFTOVER_SETTLE_GRACE_MS, settledRun && isIdleParked(settledRun)
+      ? 'still running after the session closed on inactivity'
+      : 'still running after the task settled');
     // Last, so the Continue starts from exactly the state a Continue posted just after the drop would.
     if (queuedContinue) {
       const resumed = this.continueRun(runId, queuedContinue.opts, queuedContinue.deferForCapacity);
@@ -2886,10 +3638,51 @@ export class RunManager {
     }
   }
 
-  /** Is this run settled and not owned by a session again (a Continue inside the grace)? */
+  /**
+   * Is this run without a session, and not owned by one again (a Continue inside the grace)? An
+   * idle-closed park counts: its session is gone, so the dev servers and browsers it left are
+   * stopped like a settled run's. A live session — a `waiting` turn end, a parked
+   * `CEZ:MONITORING` — keeps them until it closes.
+   */
   private runSettled(runId: string): boolean {
     const run = this.store.getRun(runId);
-    return !!run && !this.active.has(runId) && isTerminalStatus(run.status);
+    return !!run && !this.active.has(runId) && !this.starting.has(runId) && (isTerminalStatus(run.status) || isIdleParked(run));
+  }
+
+  /**
+   * Recover owned processes carrying this store's run ids before any of its sessions start.
+   * Every project inherits the process's verified restart handoff (`restartHandoff`).
+   */
+  private async stopPreviousProcessSessions(liveIds: Set<string>, predecessor?: RestartPredecessor): Promise<void> {
+    if (!taskProcessReapEnabled()) return;
+    const ids = new Set(this.store.listRuns().map((r) => r.id));
+    if (ids.size === 0) return;
+    const reaped = await reapTaskProcesses({
+      match: (id) => ids.has(id),
+      stillSettled: (id) => !this.active.has(id),
+      ownership: { predecessor, legacyTaskIds: liveIds },
+    }).catch(() => []);
+    for (const runId of ids) {
+      const mine = reaped.filter((p) => p.taskId === runId);
+      if (mine.length === 0) continue;
+      this.store.appendEvent(runId, {
+        type: 'lifecycle',
+        message: liveIds.has(runId)
+          ? `stopped ${describeReaped(mine)} — left running by the previous cezar process; stopped before resuming so two sessions never share the worktree`
+          : `stopped ${describeReaped(mine)} — left running by a task that was not running (found at startup)`,
+      });
+    }
+  }
+
+  /**
+   * A resumed or Continued tree that lost `node_modules` (slimmed, rematerialized) gets it back
+   * from cezar's dependency cache (worktree-deps.ts); never overwrites, never throws.
+   */
+  private async restoreWorktreeDeps(runId: string, worktreePath: string | undefined): Promise<void> {
+    if (!worktreePath || !existsSync(worktreePath)) return;
+    const prHead = !!this.store.getRun(runId)?.prHead;
+    const deps = await cloneWorktreeDeps(worktreePath, prHead ? { allowInstall: false } : {}).catch(() => undefined);
+    if (deps?.status === 'cloned') this.store.appendEvent(runId, { type: 'lifecycle', message: depsCloneNote(deps) });
   }
 
   /**
@@ -2901,20 +3694,105 @@ export class RunManager {
     if (!taskProcessReapEnabled() || runIds.length === 0) return;
     const ids = new Set(runIds);
     const timer = setTimeout(() => {
-      void reapTaskProcesses({ match: (id) => ids.has(id), stillSettled: (id) => this.runSettled(id) })
+      void reapTaskProcesses({ match: (id) => ids.has(id), stillSettled: (id) => this.runSettled(id), withCwd: true })
         .then((reaped) => {
-          for (const runId of ids) {
-            const mine = reaped.filter((p) => p.taskId === runId);
-            if (mine.length === 0) continue;
-            this.store.appendEvent(runId, {
-              type: 'lifecycle',
-              message: `stopped ${describeReaped(mine)} — ${reason}`,
-            });
-          }
+          for (const runId of ids) this.noteStoppedProcesses(runId, reaped.filter((p) => p.taskId === runId), reason);
         })
         .catch(() => undefined);
     }, graceMs);
     timer.unref?.();
+  }
+
+  /** Note what was stopped on the run and keep it for the next turn (`takeStoppedProcessesNote`). */
+  private noteStoppedProcesses(runId: string, stopped: TaskProcess[], reason: string): void {
+    if (stopped.length === 0 || this.disposed || !this.store.getRun(runId)) return;
+    this.store.appendEvent(runId, { type: 'lifecycle', message: `stopped ${describeReaped(stopped)} — ${reason}` });
+    const previous = this.store.getRun(runId)?.stoppedProcesses?.processes ?? [];
+    this.store.updateRun(runId, {
+      stoppedProcesses: { at: new Date().toISOString(), processes: mergeStoppedProcesses(previous, stopped) },
+    });
+  }
+
+  /** The note telling the next turn what was stopped while it rested; clears the record. */
+  private takeStoppedProcessesNote(runId: string): string | undefined {
+    const stopped = this.store.getRun(runId)?.stoppedProcesses;
+    if (!stopped) return undefined;
+    this.store.updateRun(runId, { stoppedProcesses: undefined });
+    return stoppedProcessesNote(stopped.processes);
+  }
+
+  /** The rest a live session is in with no turn running, or `undefined` when a turn may run. */
+  private idleStopKind(run: RunRecord): IdleStopKind | undefined {
+    const state = this.active.get(run.id);
+    if (!state || state.cancelled || this.starting.has(run.id) || isIdleParked(run)) return undefined;
+    if (run.status === 'waiting') return 'waiting';
+    if (run.status === 'running' && run.activity === 'monitoring') return 'monitoring';
+    return undefined;
+  }
+
+  /**
+   * Arm the idle stop for a live session that rests with no turn running (a `waiting` turn end or
+   * a `CEZ:MONITORING` park); any other state clears it. Called on every run write, so a timer
+   * exists only while such a run does.
+   */
+  private armIdleProcessStop(run: RunRecord): void {
+    const kind = taskProcessReapEnabled() && !this.disposed ? this.idleStopKind(run) : undefined;
+    const current = this.idleStops.get(run.id);
+    if (current && current.kind === kind) return;
+    this.clearIdleProcessStop(run.id);
+    if (!kind) return;
+    const entry: { kind: IdleStopKind; timer?: NodeJS.Timeout; done?: true } = { kind };
+    this.idleStops.set(run.id, entry);
+    this.startIdleTimer(run.id, entry);
+  }
+
+  private startIdleTimer(runId: string, entry: { kind: IdleStopKind; timer?: NodeJS.Timeout; done?: true }): void {
+    delete entry.done;
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      entry.done = true;
+      void this.stopIdleProcesses(runId, entry.kind).catch(() => undefined);
+    }, this.idleProcessStopMs[entry.kind]);
+    entry.timer.unref?.();
+  }
+
+  private clearIdleProcessStop(runId: string): void {
+    const entry = this.idleStops.get(runId);
+    if (entry?.timer) clearTimeout(entry.timer);
+    this.idleStops.delete(runId);
+  }
+
+  /** Still resting the same way, with no turn started since: re-asked right before every signal. */
+  private stillIdle(runId: string, kind: IdleStopKind): boolean {
+    const run = this.store.getRun(runId);
+    return !!run && this.waiting.has(runId) && this.idleStopKind(run) === kind && this.idleStops.get(runId)?.kind === kind;
+  }
+
+  /** Stop the resting session's dev servers, watchers and browsers — never the session itself. */
+  private async stopIdleProcesses(runId: string, kind: IdleStopKind): Promise<void> {
+    if (!this.stillIdle(runId, kind)) return;
+    const session = this.active.get(runId)?.session;
+    const sessionPid = session?.open ? session.pid : undefined;
+    let spared = false;
+    const stopped = await reapTaskProcesses({
+      match: (id) => id === runId,
+      stillSettled: (id) => this.stillIdle(id, kind),
+      select: async (owned, all, table) => {
+        const picked = selectIdleLeftovers(owned, all, table, { sessionPid, orphans: kind === 'waiting' });
+        if (picked.length === 0) return picked;
+        // Never take down a server the cockpit's Preview or Design Mode is showing (PR #2657 review).
+        const keep = await previewedProcesses(runId, all, table, { ports: this.previewedPorts(runId) });
+        spared = picked.some((p) => keep.has(p.pid));
+        return picked.filter((p) => !keep.has(p.pid));
+      },
+      withCwd: true,
+    }).catch(() => [] as TaskProcess[]);
+    // Re-armed, so the server stops one grace after the preview closes.
+    const entry = this.idleStops.get(runId);
+    if (spared && entry && !entry.timer && this.stillIdle(runId, kind)) this.startIdleTimer(runId, entry);
+    this.noteStoppedProcesses(runId, stopped, kind === 'waiting'
+      ? 'left running while the task waited on you; the agent is told on its next turn and restarts what it needs'
+      : 'left running while the task was parked monitoring; the agent is told on its next turn and restarts what it needs');
   }
 
   // ---- task dispatch (spec 2026-09-10-dispatch) ----------------------------------------------
@@ -2936,6 +3814,15 @@ export class RunManager {
    * `availablePromptTemplates` hides the dispatching template when the capability is off: a
    * capability an agent cannot use must not be described to it.
    */
+  /**
+   * May a backend permission prompt park this run for a human (#2042)? Only an attended run with a
+   * cockpit to answer in: a native ask parks mid-turn with no nudge and no idle timer, so for an
+   * autonomous run or a headless `cezar run` (no `CEZ_API_URL`) that park would have no exit.
+   */
+  private canAskPermission(state: ActiveRun): boolean {
+    return !state.autonomous && !state.cancelled && Boolean(process.env.CEZ_API_URL);
+  }
+
   private dispatchReachable(): boolean {
     return this.dispatchEnabled() && Boolean(process.env.CEZ_API_URL);
   }
@@ -2958,6 +3845,32 @@ export class RunManager {
     this.store.updateRun(runId, { dispatch: patch(dispatch) });
   }
 
+  /** #2382: saved launch decisions fence descendants too. Legacy automation roots with no intent
+   * fail closed: today's editable automation definition cannot prove yesterday's permission. */
+  private dispatchAuthorized(runId: string): boolean {
+    const run = this.store.getRun(runId);
+    if (!run) return false;
+    const root = run.dispatch?.rootRunId ? this.store.getRun(run.dispatch.rootRunId) : undefined;
+    // A retained legacy child cannot prove its grant after its root disappeared. Reports survive.
+    if (run.dispatch?.parentRunId && !root && run.dispatchAuthorized === undefined) return false;
+    return [run, ...(root && root.id !== run.id ? [root] : [])].every((record) =>
+      record.dispatchAuthorized ?? (!(record.automation || record.automationTrigger || record.automationTracker) || record.dispatch?.intent !== undefined));
+  }
+
+  /** The HTTP route also checks this before resolving tags, which can update the registry. */
+  dispatchAuthorizationRefusal(runId: string): string | undefined {
+    if (!this.dispatchAuthorized(runId)) {
+      return 'dispatch is disabled for this automation run — its launch did not authorize cezar child creation.';
+    }
+  }
+
+  private dispatchExtraPrompt<T extends { globalBlock: string | undefined; rest: string | undefined; combined: string | undefined }>(runId: string, parts: T): T {
+    // Old children stored the standard dispatch instructions inside their extra prompt.
+    if (this.dispatchAuthorized(runId)) return parts;
+    const strip = (value: string | undefined) => value?.replace(DISPATCH_PROMPT, '');
+    return { ...parts, globalBlock: strip(parts.globalBlock), rest: strip(parts.rest), combined: strip(parts.combined) };
+  }
+
   /**
    * Resolve what a session needs before it opens: the dispatch prompt (with the review addendum
    * for a review child). Called from BOTH `ActiveRun` construction sites.
@@ -2966,8 +3879,20 @@ export class RunManager {
    * gets no dispatch prompt and behaves exactly as it did before this feature existed.
    */
   private prepareDispatchSession(runId: string, state: ActiveRun): void {
-    if (!this.dispatchReachable()) return;
     const dispatch = this.store.getRun(runId)?.dispatch;
+    if (!this.dispatchAuthorized(runId)) {
+      // An existing child still owes its report, even when child creation is denied.
+      if (dispatch?.parentRunId) {
+        state.dispatchPrompt = [
+          'Report your assignment before finishing with node "$CEZ_BIN" task report --status done|partial|failed|blocked --result "<result>" --evidence "<evidence>".',
+          'Read brief.md and your order in "$CEZ_TREE_DIR".',
+          ...(dispatch.kind === 'review' ? [REVIEW_PROMPT] : []),
+        ].join('\n\n');
+      }
+      return;
+    }
+    // A child keeps its reporting instructions even if transport disappears before it starts.
+    if (!dispatch?.parentRunId && !this.dispatchReachable()) return;
     // The intent block belongs to the ROOT the user started; a child reads its order instead.
     state.dispatchPrompt = composeDispatchPrompt(dispatch?.kind, dispatch?.parentRunId ? undefined : dispatch?.intent);
   }
@@ -3086,14 +4011,17 @@ export class RunManager {
   private deliverOwnInbox(runId: string, state: ActiveRun, stepId: string, turnText: string): boolean {
     if (!state.autonomous || state.cancelled || !state.session?.open) return false;
     if (parseAskMarker(turnEndMarkerText(turnText)) !== null) return false;
-    if ((state.autoContinues ?? 0) >= MAX_AUTO_CONTINUES) return false;
+    // Same budget split as `tryAutonomousNudge` (spec 2026-09-10-dispatch, A15): while the run
+    // supervises progressing children a re-prompt spends the supervised ceiling, not the
+    // unattended one.
+    const supervising = this.supervisedChildCount(runId) > 0;
+    if (!this.hasContinueBudget(state, supervising)) return false;
     const digest = this.flushInbox(runId);
     if (!digest || !state.session.sendMessage([{ type: 'text', text: digest }])) return false;
-    state.autoContinues = (state.autoContinues ?? 0) + 1;
     this.store.appendEvent(runId, {
       type: 'note',
       stepId,
-      message: `tree inbox digest delivered into the session at turn end (${state.autoContinues}/${MAX_AUTO_CONTINUES})`,
+      message: `tree inbox digest delivered into the session at turn end (${this.spendContinue(state, supervising)})`,
     });
     return true;
   }
@@ -3152,6 +4080,20 @@ export class RunManager {
   private recordAsk(runId: string, sink: UiEventSink, ask: AskRequest): WebhookAttentionRequest {
     const requestId = emitAskRequested(sink, ask);
     const attention = this.recordAttention(requestId, ask.questions);
+    // The Questions inbox's copy (spec 2026-11-17-questions-inbox); a newer card replaces older ones.
+    this.store.recordTaskAsk(runId, {
+      requestId,
+      askedAt: attention.askedAt,
+      ...(ask.id ? { cardId: ask.id } : {}),
+      ...(ask.about ? { about: ask.about } : {}),
+      questions: ask.questions.map((question) => ({
+        ...(question.id ? { id: question.id } : {}),
+        header: question.header,
+        question: question.question,
+        ...(question.multiSelect ? { multiSelect: true } : {}),
+        options: question.options.map((option) => ({ label: option.label, ...(option.description ? { description: option.description } : {}) })),
+      })),
+    });
     const dispatch = this.dispatchOf(runId);
     if (!dispatch) return attention;
     const questions = ask.questions.map((question) => question.question.slice(0, 400));
@@ -3187,13 +4129,79 @@ export class RunManager {
     return attention;
   }
 
+  /**
+   * A task turn ended (Questions inbox spec), in BOTH turn-end handlers: `CEZ:ASK-CLOSE` lines
+   * withdraw the agent's own cards, and an earlier question still open without an answer is
+   * flagged "may be out of date" — `new-commits` when HEAD moved since it was asked, else
+   * `task-moved-on`. A compaction boundary is not a turn of its own, so it flags nothing.
+   */
+  private reviewTaskAsksAtTurnEnd(runId: string, state: ActiveRun, turnText: string, compacted: boolean): void {
+    const at = new Date().toISOString();
+    for (const marker of parseAskCloseMarkers(turnText)) {
+      const named = new Set(asksNamedBy(this.store.getRun(runId)?.asks, marker).map((ask) => ask.requestId));
+      if (named.size === 0) continue;
+      this.store.closeTaskAsks(runId, (ask) => named.has(ask.requestId), { reason: 'retracted', at, ...(marker.reason ? { detail: marker.reason } : {}) });
+    }
+    if (compacted) return;
+    const pending = openTaskAsks(this.store.getRun(runId)?.asks).filter((ask) => !ask.stale);
+    for (const ask of pending) {
+      void hasCommitsSince(state.cwd, ask.askedAt).then((moved) => {
+        this.store.flagTaskAsks(runId, (open) => open.requestId === ask.requestId, moved
+          ? { why: 'new-commits', detail: 'the task committed since it asked', since: at }
+          : { why: 'task-moved-on', detail: 'the task had another turn without an answer', since: at });
+      });
+    }
+  }
+
+  /**
+   * A user message reached the run (Questions inbox spec): sent from an ask card it answers that
+   * card; typed in the composer it closes nothing and flags every open card `replied-in-chat`.
+   * Public for the Continue route, which delivers through `continueRun`.
+   */
+  noteAskReply(runId: string, text: string, askRequestId?: string): void {
+    const at = new Date().toISOString();
+    if (askRequestId) {
+      const answer = text.trim();
+      this.store.closeTaskAsks(runId, (ask) => ask.requestId === askRequestId, { reason: 'answered', at, ...(answer ? { answer } : {}) });
+      return;
+    }
+    this.store.flagTaskAsks(runId, () => true, { why: 'replied-in-chat', detail: 'you replied in the chat after it was asked', since: at });
+  }
+
+  /**
+   * Dismiss a task's question from the inbox (spec § Telling the agent on dismiss). Parked on that
+   * question with its session open: the agent is told, which wakes it for one turn. Its session
+   * closed (idle or awaiting an answer): the note waits for the next Continue. Otherwise the
+   * question just closes.
+   */
+  dismissAsk(runId: string, requestId: string, options: { holdNote?: boolean } = {}): { ok: true; delivered: 'session' | 'next-continue' | 'none' } | { ok: false; status: 404 | 409; error: string } {
+    const run = this.store.getRun(runId);
+    const ask = run?.asks?.find((candidate) => candidate.requestId === requestId);
+    if (!run || !ask) return { ok: false, status: 404, error: 'question not found' };
+    if (ask.closed) return { ok: false, status: 409, error: QUESTION_ALREADY_CLOSED };
+    const parkedOnIt = run.status === 'waiting' && run.attentionRequest?.requestId === requestId;
+    const sessionClosed = isIdleParked(run) || run.awaitingAnswerSince !== undefined;
+    this.store.closeTaskAsks(runId, (candidate) => candidate.requestId === requestId, { reason: 'dismissed', at: new Date().toISOString() });
+    const note = askSkippedMessage(ask);
+    if (parkedOnIt && !sessionClosed && !options.holdNote && this.deliverMessage(runId, [{ type: 'text', text: note }], false)) {
+      this.store.appendEvent(runId, { type: 'note', message: 'question skipped in the Questions inbox — the agent was told' });
+      return { ok: true, delivered: 'session' };
+    }
+    // A parked session that refused the note (lifecycle blocked, provider unavailable) hears it on the next Continue.
+    if (sessionClosed || parkedOnIt) {
+      this.store.pushAskNote(runId, note);
+      return { ok: true, delivered: 'next-continue' };
+    }
+    return { ok: true, delivered: 'none' };
+  }
+
   /** Snapshot all attention sources; only explicit CEZ:ASK carries dispatch Guard semantics. */
   private recordAttention(requestId: string, input: readonly { question: string; options?: readonly { label: string; description?: string }[] }[]): WebhookAttentionRequest {
     const attention: WebhookAttentionRequest = {
       requestId, askedAt: new Date().toISOString(),
       questions: input.slice(0, 20).map(q => ({
         question: q.question.slice(0, 2000),
-        ...(q.options ? { options: q.options.slice(0, 10).map(o => ({ label: o.label.slice(0, 120), ...(o.description ? { description: o.description.slice(0, 500) } : {}) })) } : {}),
+        ...(q.options ? { options: q.options.slice(0, 10).map(o => ({ label: o.label.slice(0, ASK_OPTION_LABEL_MAX), ...(o.description ? { description: o.description.slice(0, 500) } : {}) })) } : {}),
       })),
     };
     return attention;
@@ -3244,16 +4252,44 @@ export class RunManager {
     input: DispatchInput,
     /** Internal only (graph nodes — never the route): run the child as this workflow instead of
      *  the single synthetic step an agent's order gets. */
-    opts: { workflow?: WorkflowDef } = {},
+    opts: {
+      workflow?: WorkflowDef;
+      /** Live read of the automation store (#1980): an agent's own dispatch under a tree its
+       *  automation launched is refused while that automation is paused. Graph nodes are exempt. */
+      automationPaused?: (automationId: string) => boolean;
+      /** A graph node's dispatch runs between agent turns, so it must not mark the next turn as
+       *  "dispatched" and park it as a monitor (#2289). Graph nodes are also exempt from the
+       *  Dispatch-off authorization guard (#2382), like workflow/fork nodes. */
+      fromNode?: boolean;
+      /** The child's task tags, resolved by the route from `input.tags` (spec 2026-11-23-task-tags).
+       *  Never the parent's: a child gets tags only through `--tag` (D13). */
+      tags?: RunRecord['tags'];
+    } = {},
   ): { id: string; branch?: string } | { refused: string } {
     if (!this.dispatchEnabled()) return { refused: 'dispatch is disabled on this cockpit (CEZ_DISPATCH=0) — the operator turned it off. Do not substitute sub-agents or do the delegated work yourself: stop and report that dispatch is disabled.' };
     const parent = this.store.getRun(parentId);
     if (!parent) return { refused: `no such run: ${parentId}` };
+    if (!opts.workflow && !opts.fromNode) {
+      const refused = this.dispatchAuthorizationRefusal(parentId);
+      if (refused) return { refused };
+    }
     if (isTerminalStatus(parent.status)) return { refused: `run ${parentId} has already settled (${parent.status})` };
     const note = (message: string, tone?: 'danger') =>
       this.store.appendEvent(parentId, { type: 'note', stepId: this.active.get(parentId)?.currentStepId, message, ...(tone ? { tone } : {}) });
 
+    const publish = (value: string) => this.store.redactRunText(parentId, value);
+    const credentialRefusal = dispatchCredentialRefusal(input, this.store.publicationForRun(parentId));
+    if (credentialRefusal) {
+      note(credentialRefusal, 'danger');
+      return { refused: credentialRefusal };
+    }
+
     const runs = this.store.listRuns();
+    const held = !opts.workflow && opts.automationPaused ? pausedAutomationHold(runs, parent, opts.automationPaused) : undefined;
+    if (held) {
+      note(`dispatch refused — ${held}`, 'danger');
+      return { refused: held };
+    }
     // The user's limits, when the root was started with the composer's Dispatch toggle: they may
     // only tighten the engine's own caps, and the child defaults they name fill an order's gaps.
     const intent = runs.find((r) => r.id === (parent.dispatch?.rootRunId ?? parent.id))?.dispatch?.intent;
@@ -3294,7 +4330,19 @@ export class RunManager {
       return { refused: budget.refused };
     }
 
-    const title = input.title ?? input.objective.split('\n')[0]?.slice(0, 120) ?? 'dispatched task';
+    // The parent supplied the order. The child can run on a different account
+    // and may be persisted or sent to its provider before it has any context of its own.
+    const order: DispatchInput = {
+      ...input,
+      objective: publish(input.objective),
+      ...(input.title !== undefined ? { title: publish(input.title) } : {}),
+      ...(input.scope !== undefined ? { scope: publish(input.scope) } : {}),
+      ...(input.success_criteria !== undefined ? { success_criteria: publish(input.success_criteria) } : {}),
+      ...(input.required_evidence !== undefined ? { required_evidence: publish(input.required_evidence) } : {}),
+      ...(input.review_of ? { review_of: input.review_of.map(publish) } : {}),
+      ...(input.allowed_tools ? { allowed_tools: input.allowed_tools.map(publish) } : {}),
+    };
+    const title = childTaskTitle(order);
     const workflow: WorkflowDef = {
       name: '(planned)',
       source: 'built-in',
@@ -3305,7 +4353,7 @@ export class RunManager {
           prompt: '{{task}}',
           // The order's own tool list when it names one (#430: `allowedTools` is the only tool
           // seam a step has), else the run-wide default.
-          ...(input.allowed_tools?.length ? { allowedTools: input.allowed_tools } : {}),
+          ...(order.allowed_tools !== undefined ? { allowedTools: order.allowed_tools } : {}),
         },
       ],
     };
@@ -3313,23 +4361,31 @@ export class RunManager {
     // An inherited model only follows its own runner: a codex parent's `gpt-*` handed to a
     // `--runner claude` child fails at spawn (telemetry 43bdda11). Otherwise the child's runner picks.
     const sameRunner = (runner: RunnerId | undefined) => (runner ?? 'claude') === (childRunner ?? 'claude');
-    const childModel = input.model
+    const childModel = order.model
       ?? (intent?.model && sameRunner(intent.runner ?? parent.runner) ? intent.model : undefined)
       ?? (parent.model && sameRunner(parent.runner) ? parent.model : undefined);
+    // Like the model: the parent's account only follows its own runner; `--account` overrides.
+    const childAccount = input.account ?? (sameRunner(parent.runner) ? parent.agentProfile : undefined);
     const record = this.startRun(opts.workflow ?? workflow, {
       // The tree directory lines are composed against the id the run is ABOUT to get: `startRun`
       // mints it, so the envelope is finished below once it exists.
-      task: childTaskEnvelope(input, { id: parentId, branch: parent.branch }, ['{{TREE_PATHS}}']),
-      systemPrompt: composeDispatchPrompt(input.kind),
+      task: childTaskEnvelope(order, { id: parentId, branch: parent.branch }, ['{{TREE_PATHS}}']),
+      ...(parent.startedByManager ? { startedByManager: parent.startedByManager } : {}),
+      // Never the project's policy: that could move the child to an account outside the manager's list.
+      ...(parent.startedByManager && parent.fallbackPolicy?.source === 'manager'
+        ? { inheritedFallbackPolicy: childFallbackPolicy(parent.fallbackPolicy, childRunner ?? 'claude', childModel) } : {}),
       ...(deferredBindingActive(parent, runs) ? { deferredBinding: parent.deferredBinding } : {}),
       runner: childRunner,
       ...(childModel ? { model: childModel } : {}),
+      ...(childAccount ? { agentProfile: childAccount } : {}),
+      ...(opts.tags && opts.tags.length > 0 ? { tags: opts.tags } : {}),
       autonomous: true,
+      dispatchAuthorized: this.dispatchAuthorized(parentId),
       dispatch: {
         rootRunId,
         parentRunId: parentId,
         ...(input.kind && input.kind !== 'implement' ? { kind: input.kind } : {}),
-        ...(input.review_of?.length ? { reviewOf: input.review_of } : {}),
+        ...(order.review_of?.length ? { reviewOf: order.review_of } : {}),
         ...(budget.budgetUsd !== undefined ? { budgetUsd: budget.budgetUsd } : {}),
       },
     });
@@ -3369,7 +4425,7 @@ export class RunManager {
     note(`dispatched "${title}" (${input.kind ?? 'implement'}, ${record.id})${budget.budgetUsd !== undefined ? ` with ${usd(budget.budgetUsd)}` : ''}`);
     // This turn parks as a monitor for the child when it ends (see `handleDispatchTurn`).
     const state = this.active.get(parentId);
-    if (state) state.dispatchedThisTurn = true;
+    if (state && !opts.fromNode) state.dispatchedThisTurn = true;
     return { id: child.id, ...(child.branch ? { branch: child.branch } : {}) };
   }
 
@@ -3379,7 +4435,8 @@ export class RunManager {
    * working, and its parent hears from it once, with the branch and the cost attached.
    */
   recordReport(runId: string, report: DispatchReport): boolean {
-    if (!this.dispatchOf(runId)) return false;
+    const run = this.store.getRun(runId);
+    if (!run?.dispatch || !this.dispatchEnabled() || isTerminalStatus(run.status)) return false;
     this.updateDispatch(runId, (current) => ({ ...current, report }));
     this.store.appendEvent(runId, {
       type: 'note',
@@ -3448,8 +4505,7 @@ export class RunManager {
       const parent = this.store.getRun(parentId);
       if (!parent?.dispatch) return;
 
-      const resumeNotes = handoffSectionExcerpt(readHandoff(this.dataDir, runId), '## Resume notes');
-      const { text, report } = childSettleReport(child, { resumeNotes });
+      const { text, report } = this.childPublicationReport(child);
       const at = new Date().toISOString();
       this.updateDispatch(parentId, (dispatch) =>
         withPendingReport(dispatch, { fromRunId: child.id, title: child.title, report, at }),
@@ -3458,7 +4514,7 @@ export class RunManager {
       try {
         writeReport(this.dataDir, rootRunId, child.id, text, report);
         const suggestions = [...report.suggestions];
-        const fromNotes = notesSuggestions(this.dataDir, rootRunId, child.id);
+        const fromNotes = this.store.redactRunText(child.id, notesSuggestions(this.dataDir, rootRunId, child.id));
         if (fromNotes) suggestions.push(fromNotes);
         if (suggestions.length && child.id !== rootRunId) {
           writeInboxMessage(this.dataDir, rootRunId, 'root', {
@@ -3499,6 +4555,11 @@ export class RunManager {
       // parent is already cancelled — or about to be — and every live rung below would fight that.
       if (child.status === 'cancelled') return;
 
+      // A settled child is progress: the supervised stretch starts over (A15). The monitoring
+      // wake-up cap is a lifetime budget a report no longer refills (#1183).
+      const parentState = this.active.get(parentId);
+      if (parentState) parentState.supervisedContinues = 0;
+
       const blocks: PastedContent[] = [{ type: 'text', text }];
       if (this.deliverMessage(parentId, blocks, false) || this.enqueueMessage(parentId, blocks)) {
         this.ackPendingReport(parentId, child.id, at);
@@ -3507,13 +4568,23 @@ export class RunManager {
       if (this.deferMessage(parentId, blocks)) return;
       // `cancelled` is deliberately NOT continuable from a child's report: nothing a child says may
       // restart a task a human cancelled.
-      if (['done', 'failed', 'review'].includes(parent.status)) {
+      // An idle park has no session to deliver into; a report reopens it like a message would.
+      if (['done', 'failed', 'review'].includes(parent.status) || isIdleParked(parent)) {
         this.continueRun(parentId, { text }, true);
       }
     } catch {
       // A terminal transition must never fail over its bookkeeping. The pending report is already
       // on the record by the time anything below it can throw, so the parent still learns.
     }
+  }
+
+  private childPublicationReport(child: RunRecord): ReturnType<typeof childSettleReport> {
+    const handoff = this.store.readPublishedHandoff(child.id);
+    const resumeNotes = handoffSectionExcerpt(handoff, '## Resume notes');
+    return childSettleReport(child, {
+      resumeNotes,
+      publish: (report) => this.store.redactDispatchReport(child.id, report),
+    });
   }
 
   /**
@@ -3528,6 +4599,92 @@ export class RunManager {
       this.cancelDescendants(child.id, seen);
       this.cancelOne(child.id);
     }
+  }
+
+  /**
+   * The registration Continue may release instead of refusing (#798), or `undefined`.
+   *
+   * Every terminal transition is supposed to funnel through `dropActive`, which is why
+   * `continueRun` could treat `active` as authoritative. But `dropActive` sits at the END of a
+   * session's teardown, behind `await session.result` — and a provider session that never settles
+   * once a usage window closes stalls there without bound. The record then says the run finished
+   * while the registry says it is live: the cockpit offers Continue off the record, and the engine
+   * refused it off memory, permanently.
+   *
+   * Only that shape is stale: a session that has opened, a record that has settled, and a step the
+   * record still shows `running`/`waiting` — the turn nobody closed. Anything else that holds a
+   * settled run in `active` is the engine working as designed and keeps its refusal: a
+   * continuation still in its run-up (the lease, skill discovery, the profile probe) is about to
+   * write `running` itself; a cancellation in its grace window holds the slot on purpose until
+   * the provider is reaped; and a session whose steps have all settled is inside its ordinary
+   * teardown (the closing autosave commit).
+   */
+  private staleActive(runId: string): ActiveRun | undefined {
+    const state = this.active.get(runId);
+    if (!state?.sessionEverOpened || state.cancelled || state.cancellationTimer) return undefined;
+    if (state.turnSettled || state.continueOnDrop) return undefined;
+    const run = this.store.getRun(runId);
+    if (!run || !CONTINUABLE_STATUSES.includes(run.status)) return undefined;
+    const ownSteps = state.currentStepId ? run.steps.filter((step) => step.id === state.currentStepId) : run.steps;
+    const turnLeftOpen = ownSteps.some((step) => step.status === 'running' || step.status === 'waiting');
+    return turnLeftOpen ? state : undefined;
+  }
+
+  /** Hand a `staleActive` registration's run to the next owner (#798). */
+  private releaseStaleActive(runId: string, state: ActiveRun, settledStatus: RunStatus): void {
+    console.warn(
+      `[cez] releasing a stale session registration for run ${runId} — the record settled to`
+      + ` ${settledStatus} while the engine still held it`,
+    );
+    // `cancelled` keeps the released session's handlers from writing, `released` tells its settle
+    // paths the record is no longer theirs. A stalled provider ignores `end()`, and the newcomer
+    // resumes the same session id in the same worktree, so it is hard-stopped outright rather than
+    // given the grace a cancellation gets.
+    state.released = true;
+    state.cancelled = true;
+    try {
+      state.interrupt();
+      state.session?.end();
+      state.session?.hardStop?.();
+    } catch {
+      // A wedged session may throw on teardown — releasing the run must not depend on it.
+    }
+    this.clearIdleTimer(state);
+    this.clearAutosaveTimer(state);
+    this.dropActive(runId, state);
+    this.store.appendEvent(runId, {
+      type: 'lifecycle',
+      message: `released a stale session registration (the task had already settled to ${settledStatus})`,
+    });
+  }
+
+  /**
+   * Write a session's terminal outcome onto the run record — but only while that session is still
+   * the registered one. A session that lost its registration (cancelled, or released by
+   * `releaseStaleActive`) leaves the record to whoever owns the run now; a released one says so
+   * on the transcript.
+   */
+  private settleOwnedOrRelease(runId: string, state: ActiveRun, write: () => void): void {
+    if (this.active.get(runId) === state) write();
+    else if (state.released) this.store.appendEvent(runId, { type: 'note', message: RELEASED_SESSION_SETTLED_NOTE });
+    this.dropActive(runId, state);
+  }
+
+  /**
+   * A continuation's run-up checkpoint: has this registration been displaced (a cancellation drops
+   * a session-less continuation from `active` at once) while it awaited? Then it stops its timers
+   * and lets go of what it alone holds, and the caller returns without touching the run record.
+   */
+  private bailIfDisplaced(runId: string, state: ActiveRun, stepId: string): boolean {
+    if (this.active.get(runId) === state) return false;
+    this.clearIdleTimer(state);
+    this.clearAutosaveTimer(state);
+    if (state.released) {
+      this.store.updateStep(runId, stepId, { status: 'cancelled', finishedAt: new Date().toISOString() });
+      this.store.appendEvent(runId, { type: 'note', message: RELEASED_SESSION_SETTLED_NOTE });
+    }
+    this.dropActive(runId, state);
+    return true;
   }
 
   // ---- usage-limit auto-resume (spec 2026-08-03-auto-resume-after-usage-limit) --------------
@@ -3655,30 +4812,76 @@ export class RunManager {
     const successorFailedToStart = episode?.current?.stepId === failed.id
       && !isUsageExhaustion(run.error)
       && !this.stepProducedOutput(run.id, failed.id);
-    if (!successorFailedToStart && !isUsageExhaustion(run.error)) return undefined;
+    if (!successorFailedToStart && !isUsageExhaustion(run.error) && !isApiKeyAccountFailure(run.error)) return undefined;
     if (!failed.id.startsWith('continue-')) {
       const defined = run.workflowDef?.steps ?? [];
       const index = defined.findIndex((step) => step.id === failed.id);
       if (index !== -1 && index < defined.length - 1) return undefined;
     }
+    if (snapshot.source === 'manager' && !successorFailedToStart && !this.managerFallbackHasCapacity(run, failed)) return undefined;
     const live = getAgentFallbackPolicySync(this.repoRoot);
     if (!fallbackConsentCurrent(snapshot as AgentFallbackPolicy, live)) return undefined;
     return { failed, successorFailedToStart };
   }
 
-  /** Publish one honest state: either a final failure, or a durable wait for agent selection.
-   * The successor starts only after dropActive releases the old session and worktree leases. */
-  private publishRunFailure(runId: string, patch: Partial<Omit<RunRecord, 'id' | 'steps'>>): void {
+  /** Publish one honest state: a final failure, a durable wait for agent selection, or an auth
+   * park. The successor starts only after dropActive releases the old session and worktree leases.
+   * Returns true when the run parked on a rejected login instead of failing. */
+  private publishRunFailure(runId: string, patch: Partial<Omit<RunRecord, 'id' | 'steps'>>): boolean {
     const run = this.store.getRun(runId);
-    if (!run) return;
+    if (!run) return false;
     if (!this.disposed && !run.archived && this.fallbackFailure({ ...run, ...patch })) {
       this.store.updateRun(runId, {
         ...patch, status: 'queued', finishedAt: undefined, currentStepId: undefined,
         fallbackEpisode: { ...run.fallbackEpisode, attempted: run.fallbackEpisode?.attempted ?? [], pending: true, done: undefined },
       });
-    } else {
-      this.store.updateRun(runId, patch);
+      return false;
     }
+    const parked = patch.status === 'failed' && patch.idleClosedAt === undefined ? this.authParkFor({ ...run, ...patch }) : undefined;
+    if (!parked) {
+      this.store.updateRun(runId, patch);
+      return false;
+    }
+    // Waiting with its session closed, exactly like an idle park: no slot, survives a restart, and
+    // Continue resumes the same session. Autonomous runs park too: a login is not a question the
+    // nudge could answer. A reconnect resumes it (`server/auth-resume.ts`).
+    this.store.updateRun(runId, {
+      ...(patch.error !== undefined ? { error: patch.error } : {}),
+      status: 'waiting', activity: undefined, finishedAt: undefined, currentStepId: undefined,
+      idleClosedAt: parked.at, parked,
+    });
+    this.store.appendEvent(runId, {
+      type: 'lifecycle',
+      message: 'agent sign-in expired — the task resumes once the account is reconnected',
+    });
+    return true;
+  }
+
+  /**
+   * The park for a failure that is a rejected login (spec 2026-11-18-inline-account-reconnect):
+   * the runtime-auth observer's `provider-auth-required` on the failed step, or an auth-shaped
+   * error. Undefined when there is no session a Continue could resume — that run fails as before.
+   */
+  private authParkFor(run: RunRecord): RunParked | undefined {
+    if (run.archived || this.disposed) return undefined;
+    // A dispatch parent waits on a settled child, never on a reconnect.
+    if (!this.parkOnAuth || run.dispatch?.parentRunId) return undefined;
+    const failed = [...run.steps].reverse().find((step) => step.status === 'failed');
+    if (!failed || failed.kind === 'check') return undefined;
+    if (!run.steps.some((step) => step.sessionId)) return undefined;
+    const provider = (failed.backend ?? run.runner ?? 'claude') as ProviderId;
+    const required = [...this.store.readEvents(run.id)].reverse().find((event) =>
+      event.type === 'provider-auth-required' && event.stepId === failed.id && event.provider === provider);
+    if (!required && classifyAgentFailure(run.error) !== 'auth') return undefined;
+    const authFailureId = typeof required?.authFailureId === 'string' ? required.authFailureId : undefined;
+    return {
+      kind: 'auth',
+      provider,
+      profileId: failed.profileId ?? recordedProfileFor(run, provider) ?? DEFAULT_AGENT_ACCOUNT_ID,
+      ...(authFailureId ? { authFailureId } : {}),
+      stepId: failed.id,
+      at: new Date().toISOString(),
+    };
   }
 
   private claimAgentFallback(run: RunRecord): boolean {
@@ -3724,6 +4927,27 @@ export class RunManager {
     return true;
   }
 
+  /**
+   * A manager's task moves only to an allowed account with capacity now. With every one waiting out
+   * a limit it keeps the reset-time auto-resume instead of failing (manager task agents, #5).
+   */
+  private managerFallbackHasCapacity(run: RunRecord, failed: RunRecord['steps'][number]): boolean {
+    const origin = `${failed.backend ?? run.runner ?? 'claude'}:${failed.profileId ?? run.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID}`;
+    const attempted = new Set([...(run.fallbackEpisode?.attempted ?? []), origin]);
+    const held = this.semaphore.accountHolds().deadline;
+    const policy = run.fallbackPolicy as AgentFallbackPolicy | undefined;
+    if (!policy) return false;
+    // Admission's own filter (held, removed, out of the manager's list). An unread accounts file
+    // cannot prove removal here; admission re-checks it, plus disabled providers and sign-in, and
+    // arms the reset-time resume when nothing is left.
+    const accounts = this.accountStore ?? {
+      ...defaultAgentAccountStore(),
+      accounts: policy.candidates.map((c) => ({ id: c.profileId, provider: c.provider, configDir: '', label: '', addedAt: '' })),
+    } as AgentAccountStore;
+    const workflowDef = run.enforceReadOnly ? undefined : run.workflowDef;
+    return eligibleFallbackCandidates(policy, attempted, held, accounts, this.repoRoot, failed.backend ?? run.runner ?? 'claude', undefined, workflowDef).eligible.length > 0;
+  }
+
   private finishFallbackAdmission(runId: string, message: string): void {
     const run = this.store.getRun(runId);
     if (!run) return;
@@ -3756,6 +4980,8 @@ export class RunManager {
   private async fallbackProviderRefusal(provider: RunnerId, profileId: string): Promise<string | null> {
     const workspace = await loadWorkspaceConfig().catch(() => undefined);
     if (workspace?.disabledProviders?.includes(provider as ProviderId)) return 'provider is disabled in Settings';
+    const named = (await loadAgentAccounts()).accounts.find((entry) => entry.id === profileId && entry.provider === provider);
+    if (named?.apiKeyAccount && (await apiKeyAccountState(named)) !== 'connected') return 'API-key account is unavailable';
     return fallbackProviderCheck ? fallbackProviderCheck(provider as ProviderId, profileId, this.repoRoot).catch(() => null) : null;
   }
 
@@ -3769,14 +4995,18 @@ export class RunManager {
     const attempted = new Set(run.fallbackEpisode?.attempted ?? []);
     if (!snapshot) return;
     const label = (key: string) => fallbackLabel(key, accounts);
+    const failureReason = startFailure !== undefined ? 'could not start'
+      : isApiKeyAccountFailure(run.error) ? 'lost access to its API endpoint' : 'reached its usage limit';
     if (startFailure !== undefined) {
       this.store.appendEvent(runId, { type: 'note', message: `${label(fromKey)} could not start — ${startFailure}` });
     }
     // Say why a listed agent is not used when it is the one that just ran out.
-    if (startFailure === undefined && snapshot.candidates.some((candidate) => candidateKey(candidate) === fromKey)) {
-      this.store.appendEvent(runId, { type: 'note', message: `fallback skipped ${label(fromKey)} — it is the agent that just reached its limit` });
+    // A manager list always holds the task's own account; skipping it there is expected, not news.
+    if (startFailure === undefined && snapshot.source !== 'manager' && snapshot.candidates.some((candidate) => candidateKey(candidate) === fromKey)) {
+      this.store.appendEvent(runId, { type: 'note', message: `fallback skipped ${label(fromKey)} — it is the agent that just ${isApiKeyAccountFailure(run.error) ? 'lost access to its API endpoint' : 'reached its limit'}` });
     }
-    const { eligible, skipped } = eligibleFallbackCandidates(snapshot, attempted, this.semaphore.accountHolds().deadline, accounts);
+    const workflowDef = run.enforceReadOnly ? undefined : run.workflowDef;
+    const { eligible, skipped } = eligibleFallbackCandidates(snapshot, attempted, this.semaphore.accountHolds().deadline, accounts, this.repoRoot, fromKey.split(':')[0], this.semaphore.accountLoad(), workflowDef);
     for (const skip of skipped) {
       attempted.add(candidateKey(skip.candidate));
       this.store.appendEvent(runId, { type: 'note', message: `fallback skipped ${label(candidateKey(skip.candidate))} — ${skip.reason}` });
@@ -3796,36 +5026,64 @@ export class RunManager {
         this.store.appendEvent(runId, { type: 'note', message: `fallback skipped ${label(key)} — ${refusal}` });
         continue;
       }
+      // Antigravity has no effort flag: a handover carries the task's effort as the closest variant, or drops it.
+      let model = candidate.model;
+      let effortNote: string | undefined;
+      if (candidate.provider === 'antigravity' && run.reasoningEffort && !agentModelsLocked(this.repoRoot)) {
+        const mapped = closestAntigravityEffort({
+          effort: run.reasoningEffort,
+          model: model ?? (await readAgentModelSettings('antigravity', this.repoRoot).catch(() => undefined))?.model,
+          models: await antigravityModelIds(),
+        });
+        if (this.disposed || !this.stillAwaitingFallback(runId, failedStepId)) return;
+        // The lookup awaited: fallback may have been switched off meanwhile.
+        if (!fallbackConsentCurrent(snapshot, getAgentFallbackPolicySync(this.repoRoot))) {
+          this.finishFallbackAdmission(runId, 'automatic fallback was switched off before the next agent started');
+          return;
+        }
+        model = mapped.model ?? model;
+        effortNote = mapped.note;
+      }
       // The reservation: written before the continuation exists, so no restart can pick it twice.
       this.store.updateRun(runId, { fallbackEpisode: { pending: true, attempted: [...attempted], ...(run.fallbackEpisode?.current ? { current: run.fallbackEpisode.current } : {}) } });
-      const switched = this.continueRun(runId, {
-        text: AGENT_FALLBACK_PROMPT,
+      const switched = this.queueAgentHandoff(runId, {
         runner: candidate.provider as RunnerId,
-        // Auto clears the previous agent's pin rather than carrying it to another provider.
-        model: candidate.model ?? '',
+        model,
         agentProfile: candidate.profileId,
-      }, true, { freshSessionAllowed: true });
+        ...runAccountBinding(accounts?.accounts.find(({ provider, id }) => provider === candidate.provider && id === candidate.profileId)),
+      }, AGENT_FALLBACK_PROMPT);
       if (!switched.ok) {
         this.store.appendEvent(runId, { type: 'note', message: `fallback skipped ${label(key)} — ${switched.error ?? 'unknown error'}` });
         continue;
       }
+      // Only once the handoff is queued: a skipped candidate never ran on that variant.
+      if (effortNote) this.store.appendEvent(runId, { type: 'note', message: effortNote });
       const stepId = [...(this.store.getRun(runId)?.steps ?? [])].reverse().find((step) => step.id.startsWith('continue-'))?.id;
       this.store.updateRun(runId, { fallbackEpisode: { attempted: [...attempted], ...(stepId ? { current: { key, stepId } } : {}) } });
       this.store.appendEvent(runId, {
         type: 'lifecycle',
         tone: 'info',
-        message: `${label(fromKey)} ${startFailure !== undefined ? 'could not start' : 'reached its usage limit'} — ${label(key)} · ${candidate.model ?? 'auto model'} continues this task`,
+        message: `${label(fromKey)} ${failureReason} — ${label(key)} · ${model ?? 'auto model'} continues this task`,
       });
       void this.pump();
       return;
     }
     this.store.updateRun(runId, { status: 'failed', finishedAt: new Date().toISOString(), fallbackEpisode: { attempted: [...attempted], done: true } });
+    // A manager's list ran out (signed out, removed, disabled): wait for the reset as without fallback.
+    if (snapshot.source === 'manager' && startFailure === undefined) {
+      const failed = this.store.getRun(runId);
+      if (failed && parseUsageLimit(failed.error)) {
+        this.store.appendEvent(runId, { type: 'note', message: 'no other account in the manager’s settings for new tasks can continue now' });
+        this.armUsageLimitResume(failed);
+        if (this.store.getRun(runId)?.autoResumeAt) return;
+      }
+    }
     const resets = (run.usageLimitHolds ?? []).filter((hold) => Date.parse(hold.until) > Date.now())
       .map((hold) => `${label(hold.account)} resets at ${formatWakeInstant(new Date(hold.until))}`).join('; ');
     this.store.appendEvent(runId, {
       type: 'lifecycle',
       tone: 'danger',
-      message: `no fallback agent could continue — every agent in Settings → Agents → Automatic fallback was tried or unavailable${resets ? `; ${resets}` : ''}. Continue this task manually.`,
+      message: `no fallback agent could continue — every ${snapshot.source === 'manager' ? 'account in the manager’s settings for new tasks' : 'agent in Settings → Agents → Automatic fallback'} was tried or unavailable${resets ? `; ${resets}` : ''}. Continue this task manually.`,
     });
   }
 
@@ -3855,7 +5113,10 @@ export class RunManager {
     return true;
   }
 
-  /** Wake the queue when a known fallback account hold expires. */
+  /**
+   * Wake the queue when a known fallback account hold expires. A capped timer that fires early
+   * (a hold past 2^31-1 ms) only re-arms when work is queued: the pump then reads `accountHolds()`.
+   */
   private armHoldExpiry(at: number): void {
     if (this.disposed || this.holdDeadlines.has(at)) return;
     this.holdDeadlines.add(at);
@@ -3873,7 +5134,12 @@ export class RunManager {
     // The hold's key resolves an absent profile through the accounts file (#1722); load it now.
     void this.refreshAccounts().then(() => this.onQueueHoldChange());
     this.store.updateRun(runId, { autoResumeAt: new Date(deadline).toISOString(), autoResumeReason: reason });
-    const timer = setTimeout(() => this.fireAutoResume(runId), Math.max(0, deadline - Date.now()));
+    this.armAutoResumeTimer(runId, deadline);
+  }
+
+  /** Node fires a delay past 2^31-1 ms at once; a monthly reset (#2517) is longer, so cap and re-arm. */
+  private armAutoResumeTimer(runId: string, deadline: number): void {
+    const timer = setTimeout(() => this.fireAutoResume(runId), Math.min(2_147_483_647, Math.max(0, deadline - Date.now())));
     timer.unref?.();
     this.autoResumeTimers.set(runId, timer);
   }
@@ -3887,6 +5153,12 @@ export class RunManager {
     this.autoResumeTimers.delete(runId);
     const run = this.store.getRun(runId);
     if (!run || run.status !== 'failed' || !run.autoResumeAt) return;
+    // A capped timer woke before the reset: wait out the rest.
+    const deadline = Date.parse(run.autoResumeAt);
+    if (deadline > Date.now()) {
+      this.armAutoResumeTimer(runId, deadline);
+      return;
+    }
     // Belt and braces against the one gap `reconcileAutoResumes` cannot close: the setting going
     // off in the window between the last pump and this tick.
     if (!this.semaphore.autoResumeOnUsageLimit()) {
@@ -3930,7 +5202,7 @@ export class RunManager {
     }
     // `clearAutoResume` above retired the reason with the deadline; the resume in flight keeps it,
     // so `accountHolds` knows a transient retry holds no account.
-    this.store.updateRun(runId, { autoResumeAttempts: attempts, autoResumeReason: reason });
+    this.store.updateRun(runId, { autoResumeAttempts: attempts, autoResumeReason: reason, autoResumeWindowOpen: undefined });
     this.store.appendEvent(runId, {
       type: 'lifecycle',
       message: reason === 'transient'
@@ -3950,7 +5222,8 @@ export class RunManager {
     // Only the failed agent is the interruption; a pending retry is not a newer session.
     const step = [...run.steps].reverse().find((candidate) => candidate.kind === 'agent' && candidate.status === 'failed');
     if (!step?.sessionId || !autoResumeReasonFor(step.error)) return undefined;
-    return run.workflowDef?.steps.some((definition) => definition.id === step.id && stepKind(definition) === 'agent')
+    return run.agentSwitch?.checkRepair?.stepId === step.id
+      || run.workflowDef?.steps.some((definition) => definition.id === step.id && stepKind(definition) === 'agent')
       ? { ...step }
       : undefined;
   }
@@ -3962,8 +5235,21 @@ export class RunManager {
    */
   private queuedUsageLimitResume(run: RunRecord): boolean {
     const step = this.interruptedWorkflowStep(run);
+    if (!step) return false;
     const cursor = run.graphState?.cursor;
-    return step !== undefined && (cursor === undefined || cursor === step.id);
+    const repair = run.agentSwitch?.checkRepair;
+    const resumingRepair = repair?.stepId === step.id;
+    const definition = run.workflowDef?.steps.find((candidate) => candidate.id === step.id);
+    const selection = resumingRepair
+      ? { runner: run.runner, agentProfile: run.agentProfile, model: run.model, replaced: true }
+      : definition && switchedWorkflowAgent(run, definition);
+    // A switch on another node leaves this pinned session and its recorded account intact.
+    if (selection?.replaced && (step.backend !== selection.runner
+      || (step.profileId ?? DEFAULT_AGENT_ACCOUNT_ID) !== (selection.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID)
+      || step.model !== selection.model)) {
+      return false;
+    }
+    return cursor === undefined || cursor === (resumingRepair ? repair.checkId : step.id);
   }
 
   /** Rebuild executable input from the durable record, for auto-resume and queued recovery. */
@@ -3974,6 +5260,8 @@ export class RunManager {
       reasoningEffort: run.reasoningEffort,
       runner: run.runner,
       agentProfile: run.agentProfile,
+      agentProfileAddedAt: run.agentProfileAddedAt,
+      agentProfileIncarnation: run.agentProfileIncarnation,
       // No `systemPrompt`: the record keeps only the COMPOSED prompt, never the bare override, so
       // feeding it back would re-compose it; a usage-limit resume reuses it verbatim in `execute`.
       generateFollowups: followupsEnabled() ? run.generateFollowups : false,
@@ -3981,8 +5269,10 @@ export class RunManager {
       // (#489, spec 2026-09-10-dispatch A11, #1597), as well as the task's account.
       autonomous: run.autonomous,
       dispatch: run.dispatch,
+      dispatchAuthorized: run.dispatchAuthorized,
       worktree: run.worktree,
       ...(run.readOnly ? { readOnly: true } : {}),
+      ...(run.readOnly && run.enforceReadOnly ? { enforceReadOnly: true } : {}),
     });
   }
 
@@ -4081,7 +5371,7 @@ export class RunManager {
     // hand an in-place run straight back, re-wedging the queue the rescue had just freed.
     // `dropActive` retires the entry on every terminal path, so the set still cleans itself up.
     if (this.forceStarted.has(runId)) return false;
-    if (!accountHeldFor({ ...run, runner }, this.semaphore.accountHolds(), runner, this.askingAccounts())) return false;
+    if (!accountHeldFor({ ...run, runner }, this.semaphore.accountHolds(), runner, this.askingAccounts(), workflow)) return false;
     state?.releaseRepoRoot?.();
     if (state) state.releaseRepoRoot = undefined;
     this.pendingJobs.set(runId, { workflow, input });
@@ -4137,6 +5427,8 @@ export class RunManager {
       await this.reviveQueuedRun(run, 'queue watchdog');
     }
     if (this.queue.length === 0) return;
+    // A pending restart holds the queue on purpose; cancelling it pumps every manager.
+    if (this.semaphore.restartGate.holding) return;
     if (this.busySlots() > 0 || this.starting.size > 0) return;
     if (this.semaphore.busy() > 0) return;
     // A future deadline is a real reason to sit still: that timer will fire and pump.
@@ -4176,7 +5468,7 @@ export class RunManager {
    *  notification re-derives every participant's queue reasons, so only hold inputs notify (#1340). */
   private readonly holdInputs = new Map<string, string>();
   private readonly onRunHoldInputs = (run: RunRecord) => {
-    const inputs = JSON.stringify([run.status, run.autoResumeAt, run.autoResumeAttempts, run.autoResumeReason, run.runner, run.agentProfile]);
+    const inputs = JSON.stringify([run.status, run.autoResumeAt, run.autoResumeAttempts, run.autoResumeReason, run.autoResumeWindowOpen, run.runner, run.agentProfile]);
     if (this.holdInputs.get(run.id) === inputs) return;
     this.holdInputs.set(run.id, inputs);
     this.onQueueHoldChange();
@@ -4187,6 +5479,8 @@ export class RunManager {
   };
 
   private queueReasonRevision = 0;
+  /** The latest routing waits, including reset holds on backups when the original account is gone. */
+  private queueAccountWaits: ReadonlyMap<string, QueueAccountWait | undefined> = new Map();
   private refreshQueueReasons(): void {
     const revision = ++this.queueReasonRevision;
     const holds = this.semaphore.accountHolds();
@@ -4214,14 +5508,191 @@ export class RunManager {
 
   private applyQueueReasons(defaultRunner: RunnerId): void {
     const holds = this.semaphore.accountHolds();
-    for (const run of this.store.listRuns()) {
-      const key = runAccountKey(run, defaultRunner, this.askingAccounts());
-      const until = holds.deadlines?.get(key);
-      const reason: RunRecord['queueWaitReason'] = run.status !== 'queued' ? undefined
-        : until !== undefined ? { kind: 'usage-reset', until: new Date(until).toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
-        : holds.inFlight.has(key) && !resumeInFlight(run) ? { kind: 'account-resume' } : undefined;
-      if (JSON.stringify(reason) !== JSON.stringify(run.queueWaitReason)) this.store.updateRun(run.id, { queueWaitReason: reason });
+    for (const run of this.store.listRuns()) this.applyQueueReason(run, holds, defaultRunner);
+  }
+
+  private applyQueueReason(run: RunRecord, holds: AccountHolds, defaultRunner: RunnerId): void {
+    const key = runAccountKey(run, defaultRunner, this.askingAccounts());
+    const until = holds.deadlines?.get(key);
+    const reason: RunRecord['queueWaitReason'] = run.status !== 'queued'
+      // A running check waiting on a heavy-run slot owns its reason (`runCheckStep`).
+      ? (run.queueWaitReason?.kind === 'heavy-slot' && this.heavyWaits.has(run.id) ? run.queueWaitReason : undefined)
+      : until !== undefined ? { kind: 'usage-reset', until: new Date(until).toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+      : (holds.inFlight.has(key) && !resumeInFlight(run)) || waitingForManagerResume(this.queueAccountWaits.get(run.id), holds)
+        ? { kind: 'account-resume' }
+      // The pump owns endpoint, capacity and worktree-slot waits; it knows which accounts are available.
+      : run.queueWaitReason?.kind === 'account-busy' || run.queueWaitReason?.kind === 'api-key-hold' || run.queueWaitReason?.kind === 'worktree-slot' ? run.queueWaitReason : undefined;
+    if (JSON.stringify(reason) !== JSON.stringify(run.queueWaitReason)) this.store.updateRun(run.id, { queueWaitReason: reason });
+  }
+
+  /**
+   * Where a manager-routed queued task should start now (spec 2026-11-25-manager-task-routing):
+   * its own account while that is open; else the open Main with the fewest running, else the first
+   * open Backup. Unavailable registry entries cannot take a task.
+   * Only tasks the manager's roles placed: an explicit `--account` never moves.
+   */
+  private managerRoute(
+    run: RunRecord, holds: AccountHolds, accounts: AgentAccountStore,
+    load: ReadonlyMap<string, number>, endpointHolds: ReadonlyMap<string, ApiKeyHold>,
+  ): ManagerQueueRoute {
+    const policy = run.fallbackPolicy as AgentFallbackPolicy | undefined;
+    if (run.status !== 'queued' || policy?.source !== 'manager' || !policy.routed) return { kind: 'stay' };
+    // Continues, auto-resumes and requeues keep their account under the mid-task policy.
+    if (!this.pendingJobs.has(run.id) || this.pendingContinuations.has(run.id) || run.steps.some((step) => step.startedAt)) return { kind: 'stay' };
+    const routing = currentManagerRouting(policy);
+    if (!routing || !routing.agents.some((agent) => agent.role !== undefined)) return { kind: 'stay' };
+    const resolve = (runner: RunnerId, profileId: string | undefined) =>
+      selectProfile(accounts, { provider: runner, repoRoot: this.repoRoot, profileId });
+    const busy = (key: string) => routing.maxRunning !== undefined && (load.get(key) ?? 0) >= routing.maxRunning;
+    const usageHeld = (key: string) => holds.deadline.has(key) || holds.inFlight.has(key);
+    const open = (key: string) => !usageHeld(key) && !endpointHolds.has(key) && !busy(key);
+    const ownRunner = run.runner ?? 'claude';
+    const ownProfile = resolve(ownRunner, run.agentProfile);
+    const own = candidateKey({ provider: ownRunner, profileId: run.agentProfile ?? ownProfile.id });
+    const ownAvailable = (run.agentProfile === undefined || ownProfile.id === run.agentProfile)
+      && matchesRunAccountBinding(run, ownProfile);
+    if (ownAvailable && open(own)) return { kind: 'stay', key: own };
+    // A pinned model or effort belongs to its runner: such a task moves only between its accounts.
+    const pinned = (policy.modelExplicit ?? run.model !== undefined) || run.reasoningEffort !== undefined;
+    const compatible = (runner: RunnerId) => run.enforceReadOnly || workflowSupportsBackend(run.workflowDef, runner);
+    const entries = routing.agents.flatMap((agent, index) => {
+      if (!isRunnerId(agent.runner) || (pinned && agent.runner !== ownRunner) || !compatible(agent.runner)) return [];
+      const profile = resolve(agent.runner, agent.agentProfile);
+      if (agent.agentProfile !== undefined && profile.id !== agent.agentProfile) return [];
+      const key = candidateKey({ provider: agent.runner, profileId: profile.id });
+      if (key === own) return [];
+      return [{ ...agent, runner: agent.runner, profile, index, key }];
+    });
+    const main = entries.filter((entry) => entry.role !== 'backup' && open(entry.key))
+      .sort((a, b) => (load.get(a.key) ?? 0) - (load.get(b.key) ?? 0) || a.index - b.index)[0];
+    const target = main ?? entries.find((entry) => entry.role === 'backup' && open(entry.key));
+    const endpointHold = ownAvailable ? endpointHolds.get(own) : undefined;
+    const reason: ManagerQueueWait = endpointHold ? { kind: 'api-key-hold', reason: endpointHold } : { kind: 'account-busy' };
+    if (target) {
+      const admitted = policy.candidates.find((candidate) => candidateKey(candidate) === target.key);
+      // Keep a verified override, or validate the current explicit model on a newly added target.
+      const taskModel = admitted ? admitted.model : policy.modelExplicit ? run.model : undefined;
+      const model = (policy.modelExplicit === false ? undefined : taskModel) ?? target.model;
+      return {
+        kind: 'move', runner: target.runner, agentProfile: target.profile.id, ...runAccountBinding(target.profile),
+        key: target.key, model, from: own, ownAvailable, reason,
+      };
     }
+    // Let the launch guard explain a removed account when no destination remains.
+    if (usageHeld(own) || (!ownAvailable && entries.length === 0)) return { kind: 'stay' };
+    if (!ownAvailable) {
+      const wait = { kind: 'account-resume' as const, accounts: entries.map((entry) => entry.key) };
+      if (waitingForManagerResume(wait, holds)) return { kind: 'wait', reason: wait };
+    }
+    return { kind: 'wait', reason };
+  }
+
+  /** Shared by the queue and Start now. The latter can bypass only capacity waits. */
+  private queueAccountWait(
+    run: RunRecord, holds: AccountHolds, accounts: AgentAccountStore, defaultRunner: RunnerId,
+    endpointHolds: ReadonlyMap<string, ApiKeyHold>, routeWait?: ManagerQueueWait,
+  ): QueueAccountWait | undefined {
+    const workflow = this.pendingJobs.get(run.id)?.workflow;
+    if (endpointHolds.size > 0 && (!workflow || workflow.steps.some((step) => stepKind(step) === 'agent'))) {
+      const continuation = this.pendingContinuations.get(run.id);
+      const owningStep = continuation?.sessionId ? run.steps.find((step) => step.sessionId === continuation.sessionId) : undefined;
+      const agent = continuation
+        ? { runner: continuation.backend, agentProfile: owningStep?.profileId ?? run.agentProfile,
+          agentProfileAddedAt: run.agentProfileAddedAt, agentProfileIncarnation: run.agentProfileIncarnation }
+        : taskAgentSelection(run, defaultRunner);
+      const profile = selectProfile(accounts, { provider: agent.runner, repoRoot: this.repoRoot, profileId: agent.agentProfile });
+      const binding = continuation && agent.agentProfile !== run.agentProfile ? undefined : agent;
+      // A replacement or removal goes to the launch guard. Holding for the new enrollment
+      // would hide that refusal and keep the task waiting on an account it cannot use.
+      if (profile.apiKeyAccount && matchesRunAccountBinding(binding, profile)) {
+        const reason = endpointHolds.get(candidateKey({ provider: agent.runner, profileId: profile.id }));
+        if (reason) return { kind: 'api-key-hold', reason };
+      }
+    }
+    if ((holds.deadline.size > 0 || holds.inFlight.size > 0)
+      && accountHeldFor(run, holds, defaultRunner, { store: accounts, repoRoot: this.repoRoot }, workflow)) {
+      return { kind: 'usage-hold' };
+    }
+    return routeWait;
+  }
+
+  /** Route Manager tasks first, then publish the common eligibility result for the sweep. */
+  private async refreshQueueAccountWaits(holds: AccountHolds, forced: boolean): Promise<ReadonlyMap<string, QueueAccountWait | undefined>> {
+    const waiting = new Map<string, QueueAccountWait | undefined>();
+    if (this.queue.length === 0) {
+      this.queueAccountWaits = waiting;
+      return waiting;
+    }
+    const accounts = this.accountStore ?? defaultAgentAccountStore();
+    const routed = !forced && this.queue.some((id) => this.store.getRun(id)?.fallbackPolicy?.routed);
+    const hasEndpointAccounts = accounts.accounts.some((account) => account.apiKeyAccount);
+    const modelsLocked = routed && agentModelsLocked(this.repoRoot);
+    const [endpointHolds, projectConfig] = await Promise.all([
+      loadApiKeyHolds(accounts),
+      (routed && !modelsLocked) || hasEndpointAccounts || holds.deadline.size > 0 || holds.inFlight.size > 0
+        ? loadConfig(this.repoRoot) : undefined,
+    ]);
+    if (this.disposed) return waiting;
+    const previousWaits = this.queueAccountWaits;
+    this.queueAccountWaits = waiting;
+    const defaultRunner = projectConfig?.defaultRunner ?? 'claude';
+    const load = routed ? this.semaphore.accountLoad() : new Map<string, number>();
+    for (const id of [...this.queue]) {
+      const run = this.store.getRun(id);
+      if (!run) {
+        waiting.set(id, undefined);
+        continue;
+      }
+      const route: ManagerQueueRoute = routed ? this.managerRoute(run, holds, accounts, load, endpointHolds) : { kind: 'stay' };
+      let routeWait = route.kind === 'stay' ? undefined : route.reason;
+      if (route.kind === 'move') {
+        const projectModel = projectConfig?.defaultModelsAuto?.[route.runner] ? undefined : projectConfig?.defaultModels?.[route.runner];
+        const moved = this.switchAgent(id, {
+          runner: route.runner,
+          agentProfile: route.agentProfile,
+          agentProfileAddedAt: route.agentProfileAddedAt,
+          agentProfileIncarnation: route.agentProfileIncarnation,
+          model: modelsLocked ? undefined : route.model ?? projectModel ?? '',
+          reasoningEffort: modelsLocked ? undefined : run.reasoningEffort,
+          changedBy: 'manager routing',
+        });
+        if (!('error' in moved)) {
+          routeWait = undefined;
+          // Counted as started there, so the next queued task spreads to another account.
+          load.set(route.key, (load.get(route.key) ?? 0) + 1);
+          const reason = !route.ownAvailable ? 'is no longer available'
+            : route.reason.kind === 'api-key-hold' ? 'needs credit or a valid API key'
+            : holds.deadline.has(route.from) ? 'is out of usage limits'
+            : holds.inFlight.has(route.from) ? 'is waiting for a usage-limit resume' : 'is busy';
+          this.store.appendEvent(id, { type: 'note', message: `Routed to ${route.key.replace(':', ' · ')}: ${route.from.replace(':', ' · ')} ${reason}` });
+        }
+      }
+      const current = this.store.getRun(id) ?? run;
+      const wait = this.queueAccountWait(current, holds, accounts, defaultRunner, endpointHolds, routeWait);
+      waiting.set(id, wait);
+      if (!wait && route.kind === 'stay' && route.key) load.set(route.key, (load.get(route.key) ?? 0) + 1);
+      if (wait?.kind === 'account-busy' || wait?.kind === 'api-key-hold') {
+        if (JSON.stringify(current.queueWaitReason) !== JSON.stringify(wait)) this.store.updateRun(id, { queueWaitReason: wait });
+      } else {
+        if (current.queueWaitReason?.kind === 'account-busy' || current.queueWaitReason?.kind === 'api-key-hold') {
+          this.store.updateRun(id, { queueWaitReason: undefined });
+        }
+        if (wait || previousWaits.get(id)?.kind === 'account-resume') this.applyQueueReason(current, holds, defaultRunner);
+      }
+    }
+    return waiting;
+  }
+
+  /** Tasks running or starting per account: queued, waiting and parked ones use nothing. A
+   *  dequeued run is `starting` until `execute` writes `running`, and a burst must see it. */
+  accountLoad(): Map<string, number> {
+    const load = new Map<string, number>();
+    for (const run of this.store.listRuns()) {
+      if (!this.starting.has(run.id) && (run.status !== 'running' || isIdleParked(run))) continue;
+      const key = runAccountKey(run, run.runner ?? 'claude', this.accountStore && { store: this.accountStore, repoRoot: this.repoRoot, holding: true });
+      load.set(key, (load.get(key) ?? 0) + 1);
+    }
+    return load;
   }
 
   accountHolds(now = Date.now()): AccountHolds {
@@ -4284,6 +5755,37 @@ export class RunManager {
     return true;
   }
 
+  /**
+   * An agent account is signed in again (spec 2026-11-18-inline-account-reconnect): continue every
+   * run parked on that login, once — the park is cleared before the Continue, so a repeated
+   * reconnect finds nothing — on the same session, queued under `maxParallel`. A stopped or
+   * archived task is no longer blocked and stays put.
+   */
+  resumeAuthParked(provider: string, profileId: string, parkedBefore?: string): Array<{ runId: string; title: string }> {
+    const resumed: Array<{ runId: string; title: string }> = [];
+    if (this.disposed) return resumed;
+    for (const run of this.store.listRuns()) {
+      const parked = authParkForAccount(run, provider, profileId);
+      if (!parked) continue;
+      // A project opened after the reconnect: only what parked before it is still blocked on it.
+      if (parkedBefore !== undefined && parked.at >= parkedBefore) continue;
+      if (this.active.has(run.id) || this.starting.has(run.id)) continue;
+      this.store.updateRun(run.id, { parked: undefined });
+      this.store.appendEvent(run.id, { type: 'account-reconnected', provider, profileId });
+      const continued = this.continueRun(run.id, { text: AUTH_RECONNECTED_PROMPT }, true);
+      if (!continued.ok) {
+        // Still blocked on something else: the card stays, and a Continue says why.
+        this.store.updateRun(run.id, { parked });
+        this.store.appendEvent(run.id, { type: 'note', message: `automatic resume could not start — ${continued.error ?? 'unknown'}` });
+        continue;
+      }
+      resumed.push({ runId: run.id, title: run.title });
+    }
+    // A deferred continuation only enqueues itself; this is the pump for it (as `fireAutoResume`).
+    if (resumed.length > 0) void this.pump();
+    return resumed;
+  }
+
   /** Retire a pending resume — timer, deadline and counter. The counter goes too because every
    *  caller is a fresh epoch: a human Continue, or a resume that re-stamps its own count. */
   private clearAutoResume(runId: string): void {
@@ -4293,7 +5795,7 @@ export class RunManager {
     const run = this.store.getRun(runId);
     if (!run) return;
     if (run.autoResumeAt !== undefined || run.autoResumeAttempts !== undefined || run.autoResumeReason !== undefined) {
-      this.store.updateRun(runId, { autoResumeAt: undefined, autoResumeAttempts: undefined, autoResumeReason: undefined });
+      this.store.updateRun(runId, { autoResumeAt: undefined, autoResumeAttempts: undefined, autoResumeReason: undefined, autoResumeWindowOpen: undefined });
     }
   }
 
@@ -4302,17 +5804,87 @@ export class RunManager {
    *  lifecycle. `review`/live runs are excluded by the selector. */
   /** The latest terminal retention pass — tests await it before pinning refs it may sweep. */
   private retentionPass: Promise<void> = Promise.resolve();
+  private archivedRetentionAt = 0;
   private async enforceRetention(): Promise<void> {
     try {
-      const keep = await resolveWorktreeRetention(this.repoRoot);
-      await reclaimWorktrees(this.repoRoot, this.store, keep, {lifecycle: this.lifecycle});
+      await sweepWorktreeBacklog(this.repoRoot, this.store, {lifecycle: this.lifecycle, isLive: (id) => this.isActive(id)});
+      if (Date.now() - this.archivedRetentionAt < ARCHIVED_RETENTION_MS) return;
+      this.archivedRetentionAt = Date.now();
+      const archived = await enforceArchivedTaskRetention(this.repoRoot, this.store, {lifecycle: this.lifecycle, isLive: (id) => this.isActive(id)});
+      // A deleted pull-request head run's `refs/cezar/pr/<n>` goes with it, as on `DELETE /runs/:id`.
+      if (archived.deleted.length > 0) await this.sweepPrHeadRefs();
     } catch {
       // retention is best-effort; swallow so terminal transitions never break.
     }
   }
 
+  /**
+   * Reclaim these runs' worktrees now — archive frees disk (branch kept, Continue restores it).
+   * Queued behind the retention pass in flight, after a beat so the task's stopped terminals have
+   * exited; a tree still in use is retried by the hourly sweep (archived trees go regardless of age).
+   */
+  reclaimWorktreesOf(runIds: readonly string[]): Promise<string[]> {
+    if (this.disposed || runIds.length === 0) return Promise.resolve([]);
+    let out: string[] = [];
+    this.retentionPass = this.retentionPass.then(async () => {
+      if (this.disposed) return;
+      await new Promise((resolve) => setTimeout(resolve, ARCHIVE_RECLAIM_DELAY_MS));
+      // Re-read per run right before removal: an unarchive inside the delay keeps the tree.
+      const keep = (id: string) => this.isActive(id) || this.store.getRun(id)?.archived !== true;
+      // Archiving is the user's own ask to free the tree: no grace period; content checks still hold.
+      out = await reclaimSelectedWorktrees(this.repoRoot, this.store, runIds, {lifecycle: this.lifecycle, isLive: keep, graceMs: 0});
+    }).catch(() => undefined);
+    return this.retentionPass.then(() => out);
+  }
+
+  private restoresInFlight = new Map<string, Promise<boolean>>();
+  /**
+   * Bring back a reclaimed task's worktree for the one surface that needs a checkout — publishing
+   * its PR (the PR route and the draft-PR gate) — from its kept branch (spec
+   * 2026-11-19-worktree-disk-usage). The note it appends is activity, so the next sweep leaves the
+   * restored tree alone. True when the tree exists afterwards.
+   */
+  restoreReclaimedWorktree(runId: string): Promise<boolean> {
+    const run = this.store.getRun(runId);
+    if (!run?.worktreePath) return Promise.resolve(false);
+    if (existsSync(run.worktreePath)) return Promise.resolve(true);
+    if (!run.worktreeReclaimedAt) return Promise.resolve(false);
+    let pending = this.restoresInFlight.get(runId);
+    if (!pending) {
+      pending = restoreReclaimedForPublish(this.repoRoot, this.store, runId)
+        .then((restored) => {
+          if (restored) this.store.appendEvent(runId, { type: 'note', message: 'worktree restored from its branch' });
+          const now = this.store.getRun(runId);
+          return !!now?.worktreePath && existsSync(now.worktreePath);
+        })
+        .catch(() => false)
+        .finally(() => this.restoresInFlight.delete(runId));
+      this.restoresInFlight.set(runId, pending);
+    }
+    return pending;
+  }
+
+  private retentionScheduled = false;
+  /** One retention pass on the next tick, however many runs finished in this one (#2003). */
+  scheduleRetention(periodic = false): void {
+    // Only the quarter-hourly tick is throttled for the archived pass; any other trigger runs it.
+    if (!periodic) this.archivedRetentionAt = 0;
+    if (this.retentionScheduled || this.disposed) return;
+    this.retentionScheduled = true;
+    setImmediate(() => {
+      // Queued behind the pass in flight (as `dropActive`'s is): two passes on one id clobber its
+      // `reclaimsInFlight` entry, the guard a Continue waits on (27d2e432). Never rejects.
+      this.retentionPass = this.retentionPass.then(() => {
+        this.retentionScheduled = false;
+        return this.disposed ? undefined : this.enforceRetention();
+      });
+    });
+  }
+
   /** Last live-refresh namer inputs per run — unchanged inputs skip the call. */
   private lastNamerKey = new Map<string, string>();
+  /** The live-refresh namer call still pending per run — one at a time (#1252). */
+  private namerInFlight = new Map<string, Promise<unknown>>();
 
   /**
    * Acquire the one-at-a-time lease for runs executing in `repoRoot`.
@@ -4365,17 +5937,18 @@ export class RunManager {
    * the spot, so the common wake-up (no other in-place task ran meanwhile) resumes the session
    * synchronously — the #347 guarantee that a parked run's resume never queues behind anything.
    */
-  private claimFreeRepoRoot(state: ActiveRun): boolean {
+  private claimFreeRepoRoot(state: ActiveRun, runId?: string): boolean {
     if (this.repoRootBusy > 0 || state.cancelled) return false;
-    state.releaseRepoRoot = this.chainRepoRoot().release;
+    state.releaseRepoRoot = this.chainRepoRoot(runId).release;
     state.repoRootParked = false;
     return true;
   }
 
   /** Chain one more lease onto the tail. `previous` settles when every earlier lease is released;
    *  `release` hands the tree on (idempotent — a lease dropped mid-wait releases exactly once). */
-  private chainRepoRoot(): { previous: Promise<void>; release: () => void } {
+  private chainRepoRoot(owner?: string): { previous: Promise<void>; release: () => void } {
     const previous = this.repoRootTail;
+    if (owner) this.repoRootOwners.push(owner);
     let resolve: () => void = () => undefined;
     this.repoRootTail = new Promise<void>((r) => {
       resolve = r;
@@ -4386,9 +5959,21 @@ export class RunManager {
       if (released) return;
       released = true;
       this.repoRootBusy -= 1;
+      if (owner) {
+        const at = this.repoRootOwners.indexOf(owner);
+        if (at >= 0) this.repoRootOwners.splice(at, 1);
+      }
       resolve();
     };
     return { previous, release };
+  }
+
+  /** The note for a run about to wait on the tree: names the task directly ahead of it (#2396). */
+  private repoRootWaitNote(): string {
+    const ahead = this.repoRootOwners[this.repoRootOwners.length - 1];
+    return ahead
+      ? `waiting for task ${ahead.slice(0, 8)} to release the repository working tree`
+      : 'waiting for exclusive access to the repository working tree';
   }
 
   /**
@@ -4404,7 +5989,7 @@ export class RunManager {
     this.store.appendEvent(runId, {
       type: 'note',
       stepId: state.currentStepId,
-      message: 'resuming — waiting for exclusive access to the repository working tree',
+      message: this.repoRootBusy > 0 ? this.repoRootWaitNote().replace(/^waiting/, 'resuming — waiting') : 'resuming — waiting for exclusive access to the repository working tree',
     });
     try {
       const acquired = await this.acquireRepoRoot(runId, state);
@@ -4419,7 +6004,7 @@ export class RunManager {
     // `cancel()` can land between the run going `running` and reaching here,
     // while `interrupt` is still the default no-op — never enter the chain.
     if (state.cancelled) return false;
-    const { previous, release } = this.chainRepoRoot();
+    const { previous, release } = this.chainRepoRoot(runId);
     // Until `previous` resolves this run does not own the tree yet, so a drop
     // during the wait must not hand the tree to the next waiter — chain our
     // release behind `previous` instead of resolving the tail early.
@@ -4449,22 +6034,28 @@ export class RunManager {
   }
 
   /**
-   * Start a queued run now, over the workspace and project `maxParallel` caps — the queued
-   * placeholder's "Start now". The run still waits out a usage-limit hold on its account (starting
-   * into a closed window only fails it), so a held run is refused rather than marked to jump the
-   * cap later, when nobody is looking.
+   * Start a queued run over the workspace, project and Manager capacity limits — the queued
+   * placeholder's "Start now". Account holds still apply, including before the first routing sweep.
    */
   async startNow(runId: string): Promise<'started' | 'not-queued' | 'held'> {
     if (!this.queue.includes(runId)) return 'not-queued';
-    const holds = this.semaphore.accountHolds();
-    const run = this.store.getRun(runId);
-    if (run && (holds.deadline.size > 0 || holds.inFlight.size > 0)) {
-      const { defaultRunner } = await loadConfig(this.repoRoot);
-      await this.refreshAccounts();
-      if (accountHeldFor(run, this.semaphore.accountHolds(), defaultRunner ?? 'claude', this.askingAccounts())) return 'held';
-    }
-    // The config read above awaited — the run may have started or been cancelled meanwhile.
+    await this.pendingJobs.get(runId)?.admission;
+    await this.refreshAccounts();
+    const accounts = this.accountStore ?? defaultAgentAccountStore();
+    const [endpointHolds, { defaultRunner }] = await Promise.all([loadApiKeyHolds(accounts), loadConfig(this.repoRoot)]);
+    // The run may have started or been cancelled while reading account state.
     if (!this.queue.includes(runId)) return 'not-queued';
+    const run = this.store.getRun(runId);
+    if (run) {
+      const holds = this.semaphore.accountHolds();
+      const route = this.managerRoute(run, holds, accounts, this.semaphore.accountLoad(), endpointHolds);
+      if (route.kind !== 'move' && blocksStartNow(this.queueAccountWait(
+        run, holds, accounts, defaultRunner, endpointHolds, route.kind === 'wait' ? route.reason : undefined,
+      ))) {
+        this.startNowRequested.delete(runId);
+        return 'held';
+      }
+    }
     this.startNowRequested.add(runId);
     void this.pump();
     return 'started';
@@ -4479,9 +6070,16 @@ export class RunManager {
    * this run's own — a cascade that cancelled nothing must not make `cancel` claim it did.
    */
   cancel(runId: string): boolean {
-    if (this.lifecycle.isBlocked(runId)) return false;
+    if (!this.active.get(runId)?.switchingAgent && this.lifecycle.isBlocked(runId)) return false;
     this.cancelDescendants(runId, new Set([runId]));
     return this.cancelOne(runId);
+  }
+
+  /** A fresh Continue cancelled before it opened never needs its instruction again. */
+  private dropFreshPrompts(runId: string): void {
+    for (const step of this.store.getRun(runId)?.steps ?? []) {
+      if (step.freshPrompt !== undefined) this.store.updateStep(runId, step.id, { freshPrompt: undefined });
+    }
   }
 
   /** One run's cancellation, with no regard for a hierarchy — what `cancel` has always done. */
@@ -4492,10 +6090,11 @@ export class RunManager {
       this.queue.splice(queuedAt, 1);
       this.pendingJobs.delete(runId);
       this.pendingBranchNames.delete(runId);
-      this.pendingContinuations.delete(runId);
+      this.cancelPendingHandoff(runId);
       this.startNowRequested.delete(runId);
+      this.dropFreshPrompts(runId);
       this.store.updateRun(runId, { status: 'cancelled', finishedAt: new Date().toISOString() });
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'cancelled while queued' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'cancelled while queued' });
       // A queued run never entered `active`, so it never reaches `dropActive` — the one terminal
       // transition that misses the settle hook. Without this a parent waiting on a child the user
       // cancelled from the queue would wait for a report nobody would ever send.
@@ -4510,8 +6109,17 @@ export class RunManager {
           status: 'cancelled', finishedAt: new Date().toISOString(),
           fallbackEpisode: { attempted: run.fallbackEpisode.attempted, done: true },
         });
-        this.store.appendEvent(runId, { type: 'lifecycle', message: 'cancelled while selecting a fallback agent' });
+        this.noteUserAction(runId, { type: 'lifecycle', message: 'cancelled while selecting a fallback agent' });
         this.reportSettledChildToParent(runId);
+        return true;
+      }
+      if (run && isIdleParked(run) && !this.starting.has(runId)) {
+        const finishedAt = new Date().toISOString();
+        for (const step of run.steps) {
+          if (step.status === 'running' || step.status === 'waiting') this.store.updateStep(runId, step.id, { status: 'cancelled', finishedAt });
+        }
+        this.store.updateRun(runId, { status: 'cancelled', finishedAt, currentStepId: undefined });
+        this.noteUserAction(runId, { type: 'lifecycle', message: 'run cancelled' });
         return true;
       }
       // Dequeued but not yet registered: a continuation awaits its lifecycle gate first (#1495).
@@ -4524,17 +6132,31 @@ export class RunManager {
         return this.cancelAutoResume(runId);
       }
       this.cancelledStarting.add(runId);
+      this.cancelPendingHandoff(runId);
+      this.dropFreshPrompts(runId);
       this.store.updateRun(runId, { status: 'cancelled', finishedAt: new Date().toISOString(), currentStepId: undefined });
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'run cancelled' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'run cancelled' });
+      return true;
+    }
+    if (state.switchingAgent) {
+      this.pendingJobs.delete(runId);
+      this.cancelPendingHandoff(runId);
+      this.store.updateRun(runId, { status: 'cancelled', finishedAt: new Date().toISOString(), currentStepId: undefined });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'run cancelled during agent switch' });
       return true;
     }
     state.cancelled = true;
+    // A Continue posted after an earlier cancel of this owner is cancelled too.
+    state.continueOnDrop = undefined;
     this.clearIdleTimer(state);
     try {
       state.interrupt();
     } catch {
       // Cancellation is terminal even if a provider's interrupt hook is already tearing down.
     }
+    // A Continue still waiting for the tree has touched nothing: `runContinuation` puts the
+    // task back to its settled status when the wait aborts (#2396), so it is not cancelled.
+    if (state.continuationWait) return true;
     const finishedAt = new Date().toISOString();
     for (const step of this.store.getRun(runId)?.steps ?? []) {
       if (step.status === 'running' || step.status === 'waiting') {
@@ -4542,29 +6164,54 @@ export class RunManager {
       }
     }
     this.store.updateRun(runId, { status: 'cancelled', finishedAt, currentStepId: undefined });
-    this.store.appendEvent(runId, { type: 'lifecycle', message: 'run cancelled' });
+    this.noteUserAction(runId, { type: 'lifecycle', message: 'run cancelled' });
     // A startup wedge has no provider session to reap, so release its slot immediately. Once a
     // session has opened, keep the slot until its interrupt/teardown settles; admitting a
     // replacement while a non-cooperative provider is still alive would violate maxParallel.
     if (!state.sessionEverOpened || !state.session) {
       this.dropActive(runId, state);
-    } else {
-      state.cancellationTimer = setTimeout(() => {
-        if (this.active.get(runId) !== state || !state.cancelled) return;
-        const session = state.session;
-        if (!session) return;
-        session.hardStop?.();
-        const reapSettled = () => {
-          if (this.active.get(runId) === state && state.cancelled) this.dropActive(runId, state);
-        };
-        // Handle both fulfillment and rejection: a bare finally() creates a new
-        // rejected promise when a provider teardown fails, producing an orphaned
-        // unhandled rejection during cancellation.
-        void session.result.then(reapSettled, reapSettled);
-      }, CANCEL_GRACE_MS);
-      state.cancellationTimer.unref?.();
-    }
+    } else this.armCancellationGrace(runId, state);
     return true;
+  }
+
+  /** A Finish/Cancel note that must not abort the action: a project deleted from disk throws
+   *  ENOENT here (#1105), and End session then 500'd forever with the agent still alive.
+   *  Swallows (and logs) every write error, not only ENOENT — the action outranks its note. */
+  private noteUserAction(runId: string, event: Parameters<RunStore['appendEvent']>[1]): void {
+    try {
+      this.store.appendEvent(runId, event);
+    } catch (err) {
+      console.error(`[cez] could not record "${event.type}" for ${runId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private cancelPendingHandoff(runId: string): void {
+    this.pendingContinuations.delete(runId);
+    const run = this.store.getRun(runId);
+    const handoff = run?.agentSwitch;
+    if (!run || !handoff?.continuationStepId) return;
+    const step = run.steps.find((candidate) => candidate.id === handoff.continuationStepId);
+    if (step?.status !== 'pending') return;
+    this.store.updateStep(runId, step.id, { status: 'cancelled', finishedAt: new Date().toISOString() });
+    this.store.updateRun(runId, { agentSwitch: { ...handoff, continuationStepId: undefined, continuationInput: undefined } });
+  }
+
+  private armCancellationGrace(runId: string, state: ActiveRun): void {
+    if (state.cancellationTimer) clearTimeout(state.cancellationTimer);
+    state.cancellationTimer = setTimeout(() => {
+      if (this.active.get(runId) !== state || !state.cancelled) return;
+      const session = state.session;
+      if (!session) return;
+      session.hardStop?.();
+      const reapSettled = () => {
+        if (this.active.get(runId) === state && state.cancelled) this.dropActive(runId, state);
+      };
+      void session.result.then(reapSettled, reapSettled);
+      // A confirmed process exit also frees the slot: a descendant holding stdout open can keep
+      // `result` pending forever, and Continue then refuses the run as still active (#1929).
+      void session.processExited?.then(reapSettled, reapSettled);
+    }, CANCEL_GRACE_MS);
+    state.cancellationTimer.unref?.();
   }
 
   /** Process-local proof, not merely a deadline left in the run record. */
@@ -4674,23 +6321,20 @@ export class RunManager {
       return { ...continuation, persistedImages: [], persistedAttachments: [] };
     }
     const stack = run.queuedMessages ?? [];
-    const amendedTask = [run.task, ...stack.map((message) => message.text)]
-      .map((part) => part.trim())
-      .filter((part) => part.length > 0)
-      .join('\n\n');
-    const prompt = amendedTask
-      ? `${continuation.prompt}\n\nCurrent task and queued updates:\n\n${amendedTask}`
-      : continuation.prompt;
+    // The newest instructions win, labelled by age — not the first objective as "current".
+    const later = laterInstructions(this.store.readEvents(runId), run.task, CEZAR_OPENINGS);
+    const prompt = resumeWithContext(continuation.prompt, run.task, later, stack.map((message) => message.text));
     const persisted = this.readPersistedAttachments(
       runId,
       stack.flatMap((message) => message.images ?? []),
       'queued',
     );
+    const opening = this.readPersistedAttachments(runId, continuation.attachmentUrls ?? [], 'continue');
     return {
       ...continuation,
       prompt,
-      persistedImages: persisted.blocks,
-      persistedAttachments: persisted.attachments,
+      persistedImages: [...opening.blocks, ...persisted.blocks],
+      persistedAttachments: [...opening.attachments, ...persisted.attachments],
     };
   }
 
@@ -4711,7 +6355,7 @@ export class RunManager {
   private readPersistedAttachments(
     runId: string,
     urls: string[],
-    kind: 'task' | 'queued',
+    kind: 'task' | 'queued' | 'continue',
   ): PersistedAttachments {
     const blocks: ContentBlock[] = [];
     const attachments: PersistedAttachment[] = [];
@@ -4887,7 +6531,7 @@ export class RunManager {
    * The buffer lives on the manager rather than the `ActiveRun` because the
    * `ActiveRun` does not exist yet for part of this window.
    */
-  deferMessage(runId: string, content: PastedContent[]): boolean {
+  deferMessage(runId: string, content: PastedContent[], options: SendMessageOptions = {}): boolean {
     // The window spans two sub-states: `starting` (no `ActiveRun` yet) and the
     // longer stretch where the `ActiveRun` exists but the backend is still being
     // spawned. `execute()` deletes the run from `starting` as soon as it builds
@@ -4900,9 +6544,19 @@ export class RunManager {
     // says `running`. The next session's open flushes it; `dropActive` resumes with it otherwise
     // (telemetry 1408d7cb). A park (`waiting`: a CI or children wait, the review gate) is not a gap —
     // nothing opens a session there soon, so the message would sit unseen; it answers 409 as before.
-    const sessionGap = state !== undefined && !state.cancelled && !state.session?.open && !this.waiting.has(runId) && !this.lifecycle.isBlocked(runId);
-    if (!startingUp && !sessionGap) return false;
+    // Unless the parked session itself has ended (`turnSettled`): the record still reads `waiting`
+    // through the settle tail, but `dropActive` resumes with the message (telemetry 2a1bd85a).
+    const sessionGap = state !== undefined && !state.cancelled && !state.session?.open
+      && (!this.waiting.has(runId) || state.turnSettled === true) && !this.lifecycle.isBlocked(runId);
+    // A one-shot turn (Cursor print mode) is busy, not closed: hold the message for its end, which
+    // resumes the run with it (`redeliverDeferred`). Without this a busy Cursor task 409'd it.
+    const busyOneShot = state !== undefined && !state.cancelled && state.session?.open === true
+      && state.session.acceptsMessages === false && !this.lifecycle.isBlocked(runId);
+    const switching = (state?.switchingAgent || this.cancelledStarting.has(runId)) && this.store.getRun(runId)?.status === 'queued';
+    if (!startingUp && !sessionGap && !switching && !busyOneShot) return false;
     this.setDeferred(runId, [...(this.deferredMessages.get(runId) ?? []), content]);
+    // Accepted is the reply's moment; the later flush must not count it twice.
+    if (!options.replyNoted && (options.userReply || options.askRequestId)) this.noteAskReply(runId, messageText(content), options.askRequestId);
     return true;
   }
 
@@ -4914,7 +6568,7 @@ export class RunManager {
     // answers false when the session is not open yet — and silently losing a message
     // here would be precisely the failure `deferMessage` exists to prevent. Anything
     // left over is retried by the next session that opens on this run.
-    const unsent = pending.filter((content) => !this.sendMessage(runId, content));
+    const unsent = pending.filter((content) => !this.sendMessage(runId, content, { replyNoted: true }));
     this.setDeferred(runId, unsent);
   }
 
@@ -4923,14 +6577,35 @@ export class RunManager {
    * while `waiting`). Returns false when there is no open session — the GUI
    * then offers "Continue" instead.
    */
-  sendMessage(runId: string, content: PastedContent[]): boolean {
-    const delivered = this.deliverMessage(runId, content, true);
+  sendMessage(runId: string, content: PastedContent[], options: SendMessageOptions = {}): boolean {
+    const delivered = this.deliverMessage(runId, content, true, undefined, options.askRequestId) || this.reopenIdleParked(runId, content, options.askRequestId);
     if (delivered) {
+      if (!options.replyNoted) this.noteAskReply(runId, messageText(content), options.askRequestId);
       const state = this.active.get(runId);
-      if (state) state.monitoringWakeups = 0;
+      if (state) {
+        state.monitoringWakeups = 0;
+        // A human message is attention: the run gets fresh breaker and supervised allowances,
+        // as the empty-turn breaker's park note promises.
+        state.emptyTurnStreak = 0;
+        state.supervisedContinues = 0;
+      }
       this.store.updateRun(runId, { monitoringWakeCapReached: undefined });
     }
     return delivered;
+  }
+
+  /**
+   * A message to an idle park reopens its session exactly as Continue does: to the user the
+   * session never closed (spec 2026-11-04-idle-closed-attention-state § Revision).
+   */
+  private reopenIdleParked(runId: string, content: PastedContent[], askRequestId?: string): boolean {
+    const run = this.store.getRun(runId);
+    if (!run || !isIdleParked(run) || this.active.has(runId) || this.starting.has(runId)) return false;
+    const text = messageText(content);
+    if (continuePromptRefusal(text, content)) return false;
+    // Close the answered card BEFORE the continuation lists the open ones in its opening prompt.
+    if (askRequestId) this.noteAskReply(runId, text, askRequestId);
+    return this.continueRun(runId, { text, images: content.filter((block) => block.type !== 'text') }).ok;
   }
 
   /** Shared live-session delivery. Synthetic scheduler prompts reuse lifecycle
@@ -4940,6 +6615,8 @@ export class RunManager {
     content: PastedContent[],
     userAuthored: boolean,
     preparedUserMessage?: PreparedUserMessage,
+    /** The ask this message answers: left out of the open-questions block it carries. */
+    answering?: string,
   ): boolean {
     if (this.lifecycle.isBlocked(runId)) return false;
     const state = this.active.get(runId);
@@ -4958,6 +6635,9 @@ export class RunManager {
       return true;
     }
     if (!state?.session?.open || state.cancelled) return false;
+    // A one-shot turn cannot take it: refuse BEFORE the bubble, so `deferMessage` holds it for the
+    // turn's end instead of the thread showing a message nothing delivered (live run 78b662fd).
+    if (state.session.acceptsMessages === false) return false;
     // Acceptance and execution are separate when an in-place task has yielded the repository
     // lease. Persist the user's message at acceptance time so the thread acknowledges it at once,
     // even if another task holds the tree for minutes. The prepared payload travels through the
@@ -4984,7 +6664,7 @@ export class RunManager {
     // tree again before its session resumes, and the lease is asynchronous — so the message is
     // ACCEPTED here (the caller's delivery ladder stops, as it would for a sent message) and
     // delivered once the tree is ours. Every wake-up that lands meanwhile rides the same wait.
-    if (state.repoRootParked && !(state.repoRootResume === undefined && this.claimFreeRepoRoot(state))) {
+    if (state.repoRootParked && !(state.repoRootResume === undefined && this.claimFreeRepoRoot(state, runId))) {
       const resume = (state.repoRootResume ??= this.resumeRepoRoot(runId, state));
       void resume.then((acquired) => {
         if (!acquired) return;
@@ -4992,9 +6672,10 @@ export class RunManager {
         // be stale. Delivered as its own engine message, ahead of the one the run woke for, so a
         // user-authored wake-up stays verbatim in the transcript.
         this.deliverMessage(runId, [{ type: 'text', text: REPO_ROOT_RESUMED_NOTE }], false);
-        if (this.deliverMessage(runId, content, userAuthored, prepared)) return;
+        if (this.deliverMessage(runId, content, userAuthored, prepared, answering)) return;
         // The session closed while we waited: keep the message the way the ladder would.
-        if (!this.enqueueMessage(runId, content)) this.deferMessage(runId, content);
+        // `sendMessage` already recorded the reply when this was accepted.
+        if (!this.enqueueMessage(runId, content)) this.deferMessage(runId, content, { replyNoted: true });
       });
       return true;
     }
@@ -5014,18 +6695,67 @@ export class RunManager {
     // at all for a non-image attachment (#950), which is why `contentBlocksOf` drops file blocks
     // here rather than letting one reach a backend that has no idea what it is.
     const blocks = contentBlocksOf(content);
-    const expanded = userAuthored ? expandRegistrySlashSkill(blocks, state.skills ?? []) : blocks;
-    if (expanded !== blocks) {
-      // Delivery is synchronous; the body already rides the message, so the install can trail it.
-      const first = blocks.find((block) => block.type === 'text');
-      void this.provisionTaskSkills(state, { slash: first?.type === 'text' ? leadingSlashSkillName(first.text) : undefined });
+    const text = prepared?.text ?? '';
+    const slash = leadingSlashSkillName(text);
+    const catalog = prepared ? [...(state.skills ?? []), ...getTeamSkillsCached(this.repoRoot)] : [];
+    const needsSkills = prepared !== undefined && !prepared.skills && (
+      requestedOpenMercatoSkills(slash ? [slash] : [], text).length > 0 ||
+      catalog.some((skill) => skill.name === slash || (skill.kind !== 'command' && mentionsSkill(text, skill.name)))
+    );
+    const runRecord = prepared !== undefined ? this.store.getRun(runId) : undefined;
+    const needsPrCheckout = prepared !== undefined && prepared.prCheckoutNote === undefined && workflowChecksOutPr(runRecord?.workflowDef);
+    const awaitingPrep = prepared !== undefined && (!prepared.skills || prepared.prCheckoutNote === undefined);
+    if (prepared && awaitingPrep && (needsSkills || needsPrCheckout || state.skillMessageDelivery)) {
+      const message = prepared;
+      const delivery = (state.skillMessageDelivery ?? Promise.resolve()).then(async () => {
+        const stillLive = () => this.active.get(runId) === state && state.session?.open && !state.cancelled && !state.finishRequested;
+        if (stillLive() && !this.disposed) {
+          if (!message.skills) {
+            message.skills = needsSkills ? await this.provisionTaskSkills(state, { slash, text }) : NO_TASK_SKILLS;
+          }
+          if (stillLive() && !this.disposed && message.prCheckoutNote === undefined) {
+            const latest = this.store.getRun(runId);
+            message.prCheckoutNote = latest ? (await this.refreshPrCheckout(runId, state, latest, text, true)) ?? '' : '';
+          }
+          if (stillLive() && !this.disposed && this.deliverMessage(runId, content, userAuthored, message, answering)) return;
+        }
+        if (this.disposed || !this.store.getRun(runId)) return;
+        // The message is already in the thread. A replacement session has a new owner and may
+        // have been closed by Finish, so retry only on an explicit user action.
+        this.store.appendEvent(runId, { type: 'lifecycle', message: 'the session closed while preparing the message. Continue the task to retry it.' });
+      }).catch(() => {
+        this.store.appendEvent(runId, { type: 'lifecycle', message: 'a message could not be delivered after preparing its context' });
+      });
+      state.skillMessageDelivery = delivery;
+      void delivery.then(() => {
+        if (state.skillMessageDelivery === delivery) state.skillMessageDelivery = undefined;
+      });
+      return true;
     }
-    const deliverable = persisted.length
-      ? [...expanded, pastedAttachmentsNote(persisted, this.attachmentLibraryHint(persisted, state.grantedAttachmentLibrary) ??
-          (imageLibraryWrites.length ? this.usableAttachmentLibrary(state.grantedAttachmentLibrary) : undefined))]
+    const expanded = userAuthored ? expandRegistrySlashSkill(
+      blocks, state.skills ?? [], (state.sessionBackend ?? this.store.getRun(runId)?.runner) as RunnerId | undefined, prepared?.skills?.missingShared,
+    ) : blocks;
+    const withPrCheckout = prepared?.prCheckoutNote
+      ? [{ type: 'text' as const, text: prepared.prCheckoutNote }, ...expanded]
       : expanded;
+    const skillNotes = taskSkillNotes(prepared?.skills ?? NO_TASK_SKILLS);
+    const withSkills = skillNotes.length ? [...withPrCheckout, { type: 'text' as const, text: skillNotes.join('\n\n') }] : withPrCheckout;
+    const withAttachments = persisted.length
+      ? [...withSkills, pastedAttachmentsNote(persisted, this.attachmentLibraryHint(persisted, state.grantedAttachmentLibrary) ??
+          (imageLibraryWrites.length ? this.usableAttachmentLibrary(state.grantedAttachmentLibrary) : undefined))]
+      : withSkills;
+    // Every turn names the run's open questions so the agent can close stale ones (Questions inbox spec).
+    const asksBlock = openAsksBlock(this.store.getRun(runId)?.asks, answering);
+    const withAsks = asksBlock ? [...withAttachments, { type: 'text' as const, text: asksBlock }] : withAttachments;
+    // Leftovers the idle stop took while the session rested: the agent restarts what it needs.
+    const stopped = this.store.getRun(runId)?.stoppedProcesses;
+    const deliverable = stopped ? [...withAsks, { type: 'text' as const, text: stoppedProcessesNote(stopped.processes) }] : withAsks;
     const delivered = state.session.sendMessage(deliverable);
     if (delivered) {
+      if (stopped) this.store.updateRun(runId, { stoppedProcesses: undefined });
+      if (prepared?.skills?.missingShared.length) {
+        this.store.appendEvent(runId, missingSharedSkillsEvent(state.currentStepId, prepared.skills.missingShared));
+      }
       for (const write of imageLibraryWrites) write();
       this.clearPendingAsk(runId);
       this.clearIdleTimer(state);
@@ -5059,7 +6789,7 @@ export class RunManager {
   finish(runId: string): boolean {
     const state = this.active.get(runId);
     if (state?.graphFinish && !state.session?.open) {
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'finished by user at a workflow wait' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'finished by user at a workflow wait' });
       state.finishedAtWait = true;
       state.graphFinish();
       return true;
@@ -5077,7 +6807,7 @@ export class RunManager {
       this.clearIdleTimer(state);
       state.idleClosed = undefined;
       if (state.askPark === 'waiting') state.askPark = 'abandoned';
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'finished by user — landing the changes' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'finished by user — landing the changes' });
       return this.landWithAgent(runId, state, state.currentStepId, () => {
         state.finishRequested = true;
         state.session?.end();
@@ -5095,7 +6825,7 @@ export class RunManager {
       // instead of the `failed` an abandoned live park would settle as.
       if (state.askPark === 'waiting') state.askPark = 'abandoned';
       state.finishRequested = true;
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'session closed by user' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'session closed by user' });
       state.session.end();
       return true;
     }
@@ -5108,7 +6838,7 @@ export class RunManager {
       if (state.askPark === 'waiting') state.askPark = 'abandoned';
       if (!state.finishRequested) {
         state.finishRequested = true;
-        this.store.appendEvent(runId, { type: 'lifecycle', message: 'finished by user while the session was closing' });
+        this.noteUserAction(runId, { type: 'lifecycle', message: 'finished by user while the session was closing' });
       }
       return true;
     }
@@ -5118,16 +6848,205 @@ export class RunManager {
       if (!state.finishRequested) state.acceptReviewOnDrop = true;
       return true;
     }
+    if (run && isIdleParked(run) && !this.isActive(runId)) {
+      const at = new Date().toISOString();
+      for (const step of run.steps) {
+        if (step.status === 'waiting' || step.status === 'running') this.store.updateStep(runId, step.id, { status: 'done', finishedAt: at });
+      }
+      this.clearPendingAsk(runId);
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'finished by user' });
+      void this.settleSuccess(runId);
+      return true;
+    }
     if (run?.status === 'review' && !this.isActive(runId) && run.worktree === false && !run.readOnly) {
       void this.finishReview(runId);
       return true;
     }
     if (run?.status === 'review' && !this.isActive(runId)) {
       this.store.updateRun(runId, { status: 'done', completionReason: 'accepted' });
-      this.store.appendEvent(runId, { type: 'lifecycle', message: 'review accepted — finished without a PR' });
+      this.noteUserAction(runId, { type: 'lifecycle', message: 'review accepted — finished without a PR' });
       return true;
     }
+    // Already finished (agent DONE, an earlier Finish, another cockpit tab): a stale button's
+    // Finish is the intent already met, not a 409 (6a3cecee).
+    if (run?.status === 'done' && !this.isActive(runId)) return true;
     return false;
+  }
+
+  /** `splitExtraSystemPrompt` for one session, echoing `combined` on the record so it shows what ran. */
+  private async refreshedExtraPrompt(
+    runId: string,
+    stored: string | undefined,
+  ): Promise<{ globalBlock: string | undefined; rest: string | undefined; combined: string | undefined }> {
+    const parts = splitExtraSystemPrompt(stored, (await loadWorkspaceConfig().catch(() => null))?.systemPrompt);
+    if (parts.combined !== stored && this.store.getRun(runId)) this.store.updateRun(runId, { systemPrompt: parts.combined });
+    return parts;
+  }
+
+  private apiKeyRunAccount(runner: RunnerId, profileId: string | undefined): boolean {
+    return this.accountStore !== undefined
+      && selectProfile(this.accountStore, { provider: runner, repoRoot: this.repoRoot, profileId }).apiKeyAccount === true;
+  }
+
+  private bindApiKeySelection(runner: RunnerId, profileId: string | undefined) {
+    if (profileId === DEFAULT_AGENT_ACCOUNT_ID) return undefined;
+    const accounts = readCurrentAgentAccountsSync();
+    return accounts && selectedApiKeyBinding(accounts, this.repoRoot, runner, profileId);
+  }
+
+  /** Switch the queued job or hand the live run over after its current owner releases the tree. */
+  switchAgent(
+    runId: string,
+    input: SwitchRunAgentInput & AgentHandoff,
+    defaultRunner?: RunnerId,
+    /** The stall watchdog's restart reuses this handoff with its own opening and lifecycle line. */
+    handoff?: { prompt: string; summary: string },
+  ): { summary: string } | { error: string } {
+    const run = this.store.getRun(runId);
+    if (!run) return { error: 'task not found' };
+    if (input.agentProfileAddedAt === undefined && input.agentProfileIncarnation === undefined) {
+      const binding = this.bindApiKeySelection(input.runner, input.agentProfile);
+      if (binding) input = { ...input, ...binding };
+    }
+    const state = this.active.get(runId);
+    const preparingContinue = state && this.openingContinuations.has(runId)
+      && run.worktreeLifecycle?.phase === 'setup' && !run.worktreeLifecycle.needsAttention;
+    if (!preparingContinue && this.lifecycle.isBlocked(runId)) return { error: 'Resolve the worktree lifecycle operation first' };
+    const modelsLocked = agentModelsLocked(this.repoRoot);
+    if (modelsLocked && (input.model || input.reasoningEffort)) return { error: AGENT_MODELS_LOCKED_ERROR };
+    if (input.model && input.agentProfileIncarnation === undefined
+      && !this.apiKeyRunAccount(input.runner, input.agentProfile) && modelConflictsWithRunner(input.model, input.runner)) {
+      return { error: `model '${input.model}' is not a ${input.runner} model` };
+    }
+    if (input.reasoningEffort && !runnerSupportsReasoningEffort(input.runner)) return { error: REASONING_EFFORT_UNSUPPORTED_ERROR };
+    const refusal = run.enforceReadOnly ? undefined : readOnlyWorkflowRefusal(run.workflowDef, input.runner);
+    if (refusal) return { error: refusal };
+    if (state?.switchingAgent || this.cancelledStarting.has(runId)) return { error: 'the task is already stopping' };
+    const current = taskAgentSelection(run, defaultRunner);
+    const keepsRunner = current.runner === input.runner && !modelsLocked;
+    const sameAccount = current.runner === input.runner && current.agentProfile === input.agentProfile;
+    const selection = {
+      runner: input.runner,
+      agentProfile: input.agentProfile,
+      agentProfileAddedAt: input.agentProfileAddedAt ?? (sameAccount ? current.agentProfileAddedAt : undefined),
+      agentProfileIncarnation: input.agentProfileIncarnation ?? (input.agentProfileAddedAt === undefined && sameAccount
+        ? current.agentProfileIncarnation : undefined),
+      model: input.model === undefined ? (keepsRunner ? current.model : undefined) : input.model || undefined,
+      reasoningEffort: input.reasoningEffort ?? (keepsRunner && input.model === undefined ? current.reasoningEffort : undefined),
+    };
+    const from = [current.actualModel || current.model || 'auto', current.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID];
+    const to = [selection.model || 'auto', input.agentProfile];
+    const summary = handoff?.summary ?? `Switched from ${current.runner} (${from.join(', ')}) to ${input.runner} (${to.join(', ')}) by ${input.changedBy}`;
+    const job = this.pendingJobs.get(runId);
+    const previousContinuation = this.pendingContinuations.get(runId) ?? this.openingContinuations.get(runId);
+    const walk = run.graphState;
+    // Older completed walks clear the cursor even after a failed check or agent.
+    // Find the last step transition, ignoring the routing nodes that led out of it.
+    const lastStepTransition = run.status === 'failed' && !walk?.cursor
+      ? [...walk?.taken ?? []].reverse().find((transition) => {
+        const source = transition.split('->', 1)[0]!;
+        return run.steps.some((step) => step.id === source.slice(0, source.lastIndexOf('.')));
+      })
+      : undefined;
+    const failedStep = lastStepTransition && run.steps.find((step) => step.status === 'failed'
+      && (step.kind === 'check' && lastStepTransition.startsWith(`${step.id}.fail->`)
+        || step.kind === 'agent' && lastStepTransition === `${step.id}.failed->`));
+    const cursor = walk?.cursor ?? (failedStep ? failedStep.id : undefined);
+    const checkpointRecord = run.steps.find((step) => step.id === cursor);
+    const checkpointTime = checkpointRecord?.finishedAt ?? checkpointRecord?.startedAt;
+    // Older records may still carry a workflow cursor after a standalone Continue took over.
+    const newerContinuation = run.steps.some((step) => step.name === 'Continue' && step.id.startsWith('continue-')
+      && step.startedAt && (!checkpointTime || step.startedAt >= checkpointTime));
+    const stoppedBeforeSession = (run.status === 'failed' || run.status === 'cancelled') && !run.steps.some((step) => step.sessionId);
+    const savedWorkflow = (!state || state.workflow && (state.turnSettled || run.status === 'cancelled'))
+      && !this.starting.has(runId) && !previousContinuation && !newerContinuation
+      && (stoppedBeforeSession || (cursor && (run.status === 'failed' || run.status === 'cancelled' || isIdleParked(run))))
+      ? run.workflowDef : undefined;
+    const workflow = job?.workflow ?? (!state?.cancelled && !state?.turnSettled ? state?.workflow : undefined) ?? savedWorkflow;
+    if (workflow) {
+      const graph = workflow.graph ?? compileV1(workflow.steps);
+      const checkpoint = cursor && graph.nodes.find((node) => node.id === cursor && isExecutableNode(node));
+      let checkRepair = run.agentSwitch?.checkRepair;
+      let retryLoop: Extract<GraphNode, { type: 'loop' }> | undefined;
+      if (!checkRepair && savedWorkflow && checkpoint && checkpoint.type === 'check'
+        && run.status === 'failed' && checkpointRecord?.status === 'failed') {
+        checkRepair = { checkId: checkpoint.id, stepId: `check-repair-${randomUUID()}` };
+        this.store.addStep(runId, { id: checkRepair.stepId, name: 'Repair failed check', kind: 'agent' });
+        const loopId = edgeFrom(graph, checkpoint.id, 'fail')?.to;
+        retryLoop = graph.nodes.find((node): node is Extract<GraphNode, { type: 'loop' }> => node.id === loopId && node.type === 'loop');
+        if (retryLoop && !workflow.graph) this.store.updateStep(runId, checkpoint.id, { retriesUsed: 0 });
+      }
+      const requeue = Boolean(savedWorkflow || state && checkpoint && (checkpoint.type === 'agent' || checkRepair?.checkId === checkpoint.id));
+      const workflowSelection = workflowAgentSwitch(run, current.runner, {
+        ...input, agentProfileAddedAt: selection.agentProfileAddedAt, agentProfileIncarnation: selection.agentProfileIncarnation,
+      }, defaultRunner ?? 'claude', !modelsLocked);
+      this.clearAutoResume(runId);
+      this.store.updateRun(runId, {
+        ...selection, modelIdentity: undefined, actualModel: undefined, fallbackEpisode: undefined, requireAgentProfile: undefined,
+        agentSwitch: { summary, workflow: true, workflowSelection, checkRepair },
+        ...(checkpoint && walk && { graphState: {
+          ...walk, cursor: checkpoint.id,
+          ...(retryLoop && { loops: { ...walk.loops, [retryLoop.id]: 0 } }),
+        } }),
+        ...(requeue ? { status: 'queued', currentStepId: undefined, activity: undefined, finishedAt: undefined, error: undefined } : {}),
+      });
+      if (job) this.pendingJobs.set(runId, { workflow, input: { ...job.input, ...selection, usageLimitResume: undefined } });
+      if (requeue) {
+        if (checkpoint) this.store.updateStep(runId, checkpoint.id, {
+          status: 'pending',
+          finishedAt: undefined,
+          ...(checkRepair ? {} : { error: undefined }),
+        });
+        if (checkRepair) this.store.updateStep(runId, checkRepair.stepId, { status: 'pending', finishedAt: undefined, error: undefined });
+        this.pendingJobs.set(runId, { workflow, input: this.workflowInput(run) });
+        if (state) this.stopForAgentSwitch(runId, state);
+        else this.enqueue(runId);
+      }
+    } else {
+      if (!run.worktreePath && run.worktree !== false && !run.steps.some((step) => step.sessionId) && !previousContinuation
+        && !state && !this.starting.has(runId) && run.status !== 'queued') {
+        return { error: 'the task has no worktree or agent session to resume' };
+      }
+      const stoppedSteps = state || this.starting.has(runId) ? run.steps.filter((step) =>
+        step.status === 'running' || step.status === 'waiting' || (step.status === 'pending' && step.id.startsWith('continue-'))) : [];
+      const result = this.queueAgentHandoff(runId, selection, handoff?.prompt ?? SWITCH_AGENT_PROMPT, { summary, previousContinuation });
+      if (!result.ok) return { error: result.error ?? 'could not switch agent' };
+      for (const step of stoppedSteps) {
+        if (step.id === previousContinuation?.stepId) continue;
+        this.store.updateStep(runId, step.id, { status: 'cancelled', finishedAt: new Date().toISOString() });
+      }
+      if (state) this.stopForAgentSwitch(runId, state);
+      else if (this.starting.has(runId)) this.cancelledStarting.add(runId);
+    }
+    this.store.appendEvent(runId, { type: 'lifecycle', tone: 'info', message: summary });
+    this.store.flush();
+    void this.pump();
+    return { summary };
+  }
+
+  private stopForAgentSwitch(runId: string, state: ActiveRun): void {
+    state.switchingAgent = true;
+    state.cancelled = true;
+    state.continueOnDrop = undefined;
+    this.clearIdleTimer(state);
+    try { state.interrupt(); } catch { /* The owner still has to release its lease. */ }
+    if (state.session) this.armCancellationGrace(runId, state);
+  }
+
+  /** Manual switches and admitted fallback candidates use the same continuation and queue. */
+  private queueAgentHandoff(
+    runId: string,
+    selection: AgentHandoff,
+    prompt: string,
+    manual?: ManualAgentHandoff,
+  ): { ok: boolean; error?: string } {
+    return this.startContinuation(runId, {
+      ...selection,
+      // Auto clears the previous agent's model and effort when no new selection pins them.
+      model: selection.model ?? '',
+      text: manual?.previousContinuation?.prompt ?? prompt,
+      images: manual?.previousContinuation?.images,
+    }, true, { freshSessionAllowed: true, agentSwitch: manual });
   }
 
   /**
@@ -5139,42 +7058,77 @@ export class RunManager {
   continueRun(
     runId: string,
     opts: ContinueRunOptions = {},
-    /** Restart recovery may discover several interrupted tasks at once. Those
-     *  continuations are queued; an explicit user Continue remains immediate. */
     deferForCapacity = false,
-    /** Engine-only: the agent fallback may open a fresh session on a task whose agent ran out
-     *  before it ever produced one. Never reachable from the HTTP route. */
     internal: { freshSessionAllowed?: boolean } = {},
   ): { ok: boolean; error?: string } {
-    if (this.lifecycle.isBlocked(runId)) return {ok: false, error: 'Resolve the worktree lifecycle operation first'};
+    const result = this.startContinuation(runId, opts, deferForCapacity, internal);
+    // Recorded only once accepted (a refused Continue answers nothing), and still before the
+    // continuation's opening prompt lists the open cards: that prompt is built after its awaits.
+    if (result.ok && opts.reply) this.noteAskReply(runId, opts.text ?? '', opts.reply.askRequestId);
+    return result;
+  }
+
+  private startContinuation(
+    runId: string,
+    opts: ContinueRunOptions = {},
+    /** Recovery and agent handoffs use the queue. The cockpit's Continue remains immediate. */
+    deferForCapacity = false,
+    /** The fallback and manual switch can open a fresh session even on a pre-launch failure. */
+    internal: { freshSessionAllowed?: boolean; agentSwitch?: ManualAgentHandoff } = {},
+  ): { ok: boolean; error?: string } {
+    if (!internal.agentSwitch && this.lifecycle.isBlocked(runId)) return {ok: false, error: 'Resolve the worktree lifecycle operation first'};
     if (agentModelsLocked(this.repoRoot) && (opts.model?.trim() || opts.reasoningEffort?.trim())) {
       return { ok: false, error: AGENT_MODELS_LOCKED_ERROR };
     }
+    // A registration that `staleActive` recognises as a stalled leftover is released below, once
+    // every other refusal has had its say; any other one keeps the run live (#798).
+    const stale = this.staleActive(runId);
     const run = this.store.getRun(runId);
-    if (this.active.has(runId) || this.starting.has(runId)) {
+    const agentSwitch = internal.agentSwitch;
+    if (run && opts.agentProfileAddedAt === undefined && opts.agentProfileIncarnation === undefined) {
+      const currentRunner = run.runner ?? 'claude';
+      const targetRunner = opts.runner ?? currentRunner;
+      if (opts.agentProfile !== undefined || targetRunner !== currentRunner || (opts.freshContext && run.agentProfile === undefined)) {
+        const binding = this.bindApiKeySelection(targetRunner, opts.agentProfile);
+        if (binding) opts = { ...opts, ...binding };
+      }
+    }
+    if (!agentSwitch && ((this.active.has(runId) && !stale) || this.starting.has(runId))) {
       // The record already reads settled, but the turn-end autosave is still unwinding: take the
       // Continue now and start it from `dropActive`, the way Finish does (telemetry 77117b95).
       const unwinding = this.active.get(runId);
-      const settledTurn = unwinding?.turnSettled && !unwinding.cancelled && !unwinding.continueOnDrop
-        && !this.starting.has(runId) && run !== undefined && CONTINUABLE_STATUSES.includes(run.status)
-        && run.steps.some((s) => s.sessionId);
+      const resumable = run !== undefined && CONTINUABLE_STATUSES.includes(run.status) && run.steps.some((s) => s.sessionId);
+      // A Continue already owns the run (queued behind this teardown, or starting): a follow-up is
+      // one more message for that session, not a second Continue (77117b95). An empty one already
+      // happened; an engine override cannot be folded in, so it is still refused.
+      const continuing = this.starting.has(runId)
+        || (unwinding !== undefined && !unwinding.cancelled && (unwinding.continueOnDrop !== undefined || !unwinding.sessionEverOpened));
+      if (continuing && resumable && !opts.freshContext && !opts.runner && opts.model === undefined && opts.reasoningEffort === undefined && opts.agentProfile === undefined) {
+        const content: PastedContent[] = [...(opts.images ?? []), ...(opts.text?.trim() ? [{ type: 'text' as const, text: opts.text }] : [])];
+        if (content.length === 0 || this.deferMessage(runId, content)) return { ok: true };
+      }
+      // A cancelled owner still reaping its provider: the record is final already, so the Continue
+      // the user posted after the cancel waits for the drop like a settled turn's (77117b95).
+      const settledTurn = unwinding !== undefined && !unwinding.continueOnDrop && !this.starting.has(runId) && resumable
+        && (unwinding.cancelled ? run.status === 'cancelled' : unwinding.turnSettled === true);
       if (!settledTurn) return { ok: false, error: 'run is still active' };
       const runner = opts.runner ?? run.runner ?? 'claude';
-      if (opts.model && modelConflictsWithRunner(opts.model, runner)) {
+      if (opts.model && opts.agentProfileIncarnation === undefined
+        && !this.apiKeyRunAccount(runner, opts.agentProfile ?? recordedProfileFor(run, runner)) && modelConflictsWithRunner(opts.model, runner)) {
         return { ok: false, error: `model '${opts.model}' is not a ${runner} model` };
       }
-      unwinding.continueOnDrop = { opts, deferForCapacity };
+      unwinding.continueOnDrop = { opts, deferForCapacity, ...(unwinding.cancelled ? { afterCancel: true } : {}) };
       return { ok: true };
     }
     if (!run) return { ok: false, error: 'not found' };
     // `review` is continuable too — that's the "Send back" path (spec 009).
-    if (!CONTINUABLE_STATUSES.includes(run.status)
+    if (!agentSwitch && !CONTINUABLE_STATUSES.includes(run.status) && !isIdleParked(run)
       && !(internal.freshSessionAllowed && run.status === 'queued' && run.fallbackEpisode?.pending)) {
       return { ok: false, error: `cannot continue a ${run.status} run` };
     }
     const sessionStep = [...run.steps].reverse().find((s) => s.sessionId);
     if (!sessionStep?.sessionId) {
-      if (run.worktreeLifecycle?.phase === 'setup' && run.worktreeLifecycle.state === 'cancelled') {
+      if (!agentSwitch && run.worktreeLifecycle?.phase === 'setup' && run.worktreeLifecycle.state === 'cancelled') {
         void this.lifecycle.reopenSetup(runId).catch(error => this.store.updateRun(runId, {error: String(error)}));
         return {ok: true};
       }
@@ -5185,7 +7139,7 @@ export class RunManager {
     // affinity; for legacy records, the run's current runner is the conservative
     // owner until a continuation emits a new, attributed session id (#562).
     const sessionBackend = sessionStep?.backend ?? run.runner ?? 'claude';
-    if (opts.reasoningEffort && targetRunner !== 'codex') {
+    if (opts.reasoningEffort && !runnerSupportsReasoningEffort(targetRunner)) {
       return { ok: false, error: REASONING_EFFORT_UNSUPPORTED_ERROR };
     }
     // A session id only resolves inside the config dir that created it (spec
@@ -5200,8 +7154,28 @@ export class RunManager {
     // under the account the user switched away from.
     const targetAccount = opts.agentProfile
       ?? (targetRunner === (run.runner ?? 'claude') ? run.agentProfile : undefined);
-    const accountSwitched = targetAccount !== undefined && targetAccount !== sessionAccount;
-    const resume = Boolean(sessionStep?.sessionId) && sessionBackend === targetRunner && !accountSwitched;
+    const sameAccount = targetRunner === (run.runner ?? 'claude') && targetAccount === run.agentProfile;
+    const bindingSupplied = opts.agentProfileIncarnation !== undefined || opts.agentProfileAddedAt !== undefined;
+    const replacedAccount = sameAccount && bindingSupplied && (
+      opts.agentProfileIncarnation !== run.agentProfileIncarnation
+      || (opts.agentProfileIncarnation === undefined && run.agentProfileAddedAt !== undefined
+        && opts.agentProfileAddedAt !== run.agentProfileAddedAt)
+    );
+    const accountSwitched = targetAccount !== undefined && (targetAccount !== sessionAccount || replacedAccount);
+    const resume = !agentSwitch && !opts.freshContext && Boolean(sessionStep?.sessionId) && sessionBackend === targetRunner && !accountSwitched;
+    // An agent switch replays the queued Continue it replaces, its fresh intent included. Once a
+    // fresh session has run, a manual switch, a backup-agent fallback or a lost session seeds the
+    // whole run's transcript (spec 2026-10-31-managers, `--fresh`), so earlier turns can come back.
+    const freshRequested = agentSwitch ? agentSwitch.previousContinuation?.freshContext === true : opts.freshContext === true;
+    const fresh = freshRequested ? { freshContext: true as const } : {};
+    // Guard the pairing before persisting anything: a model that is recognizably another runner's
+    // preset would corrupt the run; free-form/custom ids pass untouched. It runs before the stale
+    // release below so a refused Continue leaves the registration alone (#798).
+    if (opts.model && opts.agentProfileIncarnation === undefined
+      && !this.apiKeyRunAccount(targetRunner, targetAccount ?? (resume ? sessionAccount : undefined)) && modelConflictsWithRunner(opts.model, targetRunner)) {
+      return { ok: false, error: `model '${opts.model}' is not a ${targetRunner} model` };
+    }
+    if (stale) this.releaseStaleActive(runId, stale, run.status);
 
     // Follow-up runner/model/account override (#401, spec 2026-07-29-agent-profiles): the composer
     // lets the user pick which backend, model and login handle this continuation — the same flat
@@ -5213,13 +7187,6 @@ export class RunManager {
     const runnerChanged = opts.runner !== undefined && opts.runner !== (run.runner ?? 'claude');
     const engineChanged = runnerChanged || opts.model !== undefined;
     if (opts.runner !== undefined || opts.model !== undefined || opts.reasoningEffort !== undefined || opts.agentProfile !== undefined) {
-      // Guard the pairing before persisting anything: the model override applies to the runner
-      // this continuation will actually use (`opts.runner ?? record.runner ?? 'claude'` — the
-      // same resolution `runContinuation` reads off the record). A model that is recognizably
-      // another runner's preset would corrupt the run; free-form/custom ids pass untouched.
-      if (opts.model && modelConflictsWithRunner(opts.model, targetRunner)) {
-        return { ok: false, error: `model '${opts.model}' is not a ${targetRunner} model` };
-      }
       // A runner switch that carries NO explicit model must not leave the previous backend's pin
       // on the record: the guard above only sees `opts.model`, so without this an inherited
       // `opus` would survive a switch to codex and `runContinuation` would hand it to the codex
@@ -5257,9 +7224,14 @@ export class RunManager {
         // Persisted BEFORE scheduling, like the runner/model pair: `runContinuation` resolves the
         // account off the record, and every later continuation then defaults to it.
         ...(opts.agentProfile !== undefined
-          ? { agentProfile: opts.agentProfile }
+          ? {
+            agentProfile: opts.agentProfile,
+            agentProfileAddedAt: bindingSupplied ? opts.agentProfileAddedAt : sameAccount ? run.agentProfileAddedAt : undefined,
+            agentProfileIncarnation: bindingSupplied ? opts.agentProfileIncarnation : sameAccount ? run.agentProfileIncarnation : undefined,
+            requireAgentProfile: sameAccount ? run.requireAgentProfile : undefined,
+          }
           : inheritedAccountIsForeign
-            ? { agentProfile: undefined }
+            ? { agentProfile: undefined, agentProfileAddedAt: undefined, agentProfileIncarnation: undefined, requireAgentProfile: undefined }
             : {}),
       });
     }
@@ -5270,65 +7242,150 @@ export class RunManager {
     // bound UNATTENDED resumes.
     this.clearAutoResume(runId);
     // A human turn resets attempted candidates; the policy snapshot and account holds remain.
-    if (!deferForCapacity && run.fallbackEpisode) this.store.updateRun(runId, { fallbackEpisode: undefined });
+    if ((!deferForCapacity || agentSwitch) && run.fallbackEpisode) this.store.updateRun(runId, { fallbackEpisode: undefined });
 
+    if (isIdleParked(run)) {
+      // The parked turn is over; the reopen is a new step, like any Continue.
+      const at = new Date().toISOString();
+      for (const step of run.steps) {
+        if (step.status === 'waiting' || step.status === 'running') this.store.updateStep(runId, step.id, { status: 'done', finishedAt: at });
+      }
+      if (!agentSwitch) this.clearPendingAsk(runId);
+    }
     const continuations = run.steps.filter((s) => s.id.startsWith('continue-')).length;
-    const stepId = `continue-${continuations + 1}`;
-    this.store.addStep(runId, { id: stepId, name: 'Continue', kind: 'agent' });
+    const priorStep = agentSwitch?.previousContinuation?.stepId;
+    const stepId = priorStep ?? `continue-${continuations + 1}`;
+    // A model picked in the composer is stamped on the turn's step so it outranks the pin of the
+    // step that owns the session (#1488); '' is the explicit "auto".
+    if (!priorStep) this.store.addStep(runId, {
+      id: stepId, name: 'Continue', kind: 'agent', ...(opts.model !== undefined ? { model: opts.model } : {}),
+      ...(deferForCapacity && replacedAccount ? { startNewSession: true as const } : {}), ...fresh,
+    });
     const continuationReasoningEffort = agentModelsLocked(this.repoRoot)
       ? undefined
       : opts.reasoningEffort !== undefined
         ? opts.reasoningEffort || undefined
-        : engineChanged
+        : engineChanged || !runnerSupportsReasoningEffort(targetRunner)
           ? undefined
-          : targetRunner === 'codex'
-            ? sessionStep?.reasoningEffort ?? run.reasoningEffort
-            : undefined;
-    if (continuationReasoningEffort) {
-      this.store.updateStep(runId, stepId, { reasoningEffort: continuationReasoningEffort });
+          // A mixed workflow's last session may be another runner's, whose effort is not ours.
+          : (sessionStep?.backend === undefined || sessionStep.backend === targetRunner
+              ? sessionStep?.reasoningEffort
+              : undefined) ?? run.reasoningEffort;
+    if (continuationReasoningEffort || priorStep) {
+      this.store.updateStep(runId, stepId, { reasoningEffort: continuationReasoningEffort, ...(priorStep ? { model: opts.model } : {}) });
     }
     const prompt = opts.text?.trim() || 'Continue.';
     const images = opts.images ?? [];
     if (deferForCapacity) {
+      const previous = agentSwitch?.previousContinuation;
+      const attachmentUrls = previous?.attachmentUrls
+        ?? (previous ? this.persistPastedAttachments(runId, images).map((attachment) => attachment.url) : undefined);
       this.pendingContinuations.set(runId, {
         stepId,
         sessionId: resume ? sessionStep?.sessionId : undefined,
         backend: targetRunner,
         prompt,
-        images,
+        images: previous ? [] : images,
+        attachmentUrls,
+        ...fresh,
       });
-      this.queue.push(runId);
+      // Only the step survives a restart; it carries the instruction until the session opens.
+      // Past the schema's cap the reload would drop it; the revive then opens with FRESH_RESTART_PROMPT.
+      if (freshRequested && !previous && prompt.length <= FRESH_PROMPT_MAX) this.store.updateStep(runId, stepId, { freshPrompt: prompt });
+      if (!agentSwitch || (!priorStep && !this.active.has(runId) && !this.starting.has(runId))) this.queue.push(runId);
       this.store.updateRun(runId, {
         status: 'queued',
         error: undefined,
         finishedAt: undefined,
         currentStepId: undefined,
+        ...(agentSwitch ? {
+          activity: undefined, modelIdentity: undefined, actualModel: undefined,
+          agentSwitch: {
+            summary: agentSwitch.summary,
+            continuationStepId: stepId,
+            ...(attachmentUrls ? { continuationInput: { prompt, attachmentUrls } } : {}),
+          },
+        } : {}),
       });
       return { ok: true };
     }
-    const ownerToken = Symbol('run-owner');
     // Same window as a dequeued continuation: live (and cancellable) before `runContinuation`
     // registers it in `active`.
     this.starting.add(runId);
-    void this.runContinuation(
-      runId,
-      stepId,
-      resume ? sessionStep?.sessionId : undefined,
-      targetRunner,
-      prompt,
-      images,
-      undefined,
-      undefined,
-      ownerToken,
-    ).catch(
-      (err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
-        this.failOwnedContinuation(runId, ownerToken, message);
-        // A cancel that landed before the throw still owes the parent its report.
-        if (!this.abandonCancelledStart(runId)) this.starting.delete(runId);
-      },
-    );
+    this.launchContinuation(runId, {
+      stepId, sessionId: resume ? sessionStep?.sessionId : undefined, backend: targetRunner, prompt, images, ...fresh,
+    });
     return { ok: true };
+  }
+
+  private launchContinuation(runId: string, opening: PendingContinuation, queued = false): void {
+    const ownerToken = Symbol('run-owner');
+    this.openingContinuations.set(runId, opening);
+    const hydrated = queued ? this.hydrateQueuedContinuation(runId, opening) : undefined;
+    void outsideRelayScope(() => this.runContinuation(
+      runId, opening.stepId, opening.sessionId, opening.backend, hydrated?.prompt ?? opening.prompt, opening.images,
+      hydrated?.persistedImages, hydrated?.persistedAttachments, ownerToken, opening.freshContext === true,
+    )).catch((err: unknown) => {
+      this.failOwnedContinuation(runId, ownerToken, err instanceof Error ? err.message : String(err));
+      if (!this.abandonCancelledStart(runId)) this.starting.delete(runId);
+    }).finally(() => {
+      // Dropping the old owner can start the successor before this callback runs.
+      if (this.openingContinuations.get(runId) === opening) this.openingContinuations.delete(runId);
+    });
+  }
+
+  /**
+   * Re-export the PR head for a continuation or live follow-up of a PR-checkout workflow.
+   * Switches to a PR URL in `followUpText` only when it names exactly one PR, else uses `record.task`.
+   * An unchanged or unreadable head keeps the existing export: `checkoutPr` wipes the folder first,
+   * which would pull the tree from under a running review. `live` (a follow-up into an open
+   * session) returns nothing unless the head actually moved.
+   */
+  private async refreshPrCheckout(
+    runId: string,
+    state: ActiveRun,
+    record: RunRecord,
+    followUpText?: string,
+    live = false,
+  ): Promise<string | undefined> {
+    if (!workflowChecksOutPr(record.workflowDef)) return undefined;
+    const named = followUpText
+      ? new Set(parsePrUrls(followUpText).map((p) => `${p.host}/${p.owner}/${p.repo}/${p.number}`.toLowerCase()))
+      : new Set<string>();
+    const pr = (named.size === 1 ? await pickPr(state.cwd, followUpText!) : undefined)
+      ?? await pickPr(state.cwd, record.task);
+    const note = (message: string, tone?: 'danger') =>
+      this.store.appendEvent(runId, { type: 'note', ...(tone ? { tone } : {}), message });
+    if (!pr) {
+      if (live) return undefined;
+      note('no GitHub pull request URL in the task to check out', 'danger');
+      return prCheckoutPromptNote(undefined, undefined);
+    }
+    const dir = prCheckoutDir(this.dataDir, runId);
+    const offline = process.env.CEZ_DRY_RUN === '1';
+    const existing = offline ? undefined : existingPrCheckout(dir, pr);
+    if (existing) {
+      const remoteHead = await remotePrHead(state.cwd, pr);
+      if (!remoteHead || remoteHead === existing.head) {
+        if (live) return undefined;
+        note(remoteHead
+          ? `PR #${pr.number} is still at ${existing.head.slice(0, 12)}; kept its checkout`
+          : `could not read PR #${pr.number}'s head; kept its checkout at ${existing.head.slice(0, 12)}`);
+        return prCheckoutPromptNote(pr, existing);
+      }
+    }
+    const res = await checkoutPr({
+      cwd: state.cwd,
+      dir,
+      copyTo: artifactsDir(this.dataDir, runId),
+      pr,
+      ...(record.baseBranch ? { baseBranch: record.baseBranch } : {}),
+      offline,
+      refPrefix: `refs/cezar/pr-checkouts/${runId}`,
+    });
+    for (const problem of res.problems) note(problem, 'danger');
+    if (res.checkedOut) note(`checked out PR #${pr.number} at ${res.head.slice(0, 12)} into ${res.tree}`);
+    return prCheckoutPromptNote(pr, res);
   }
 
   private async runContinuation(
@@ -5337,18 +7394,12 @@ export class RunManager {
     sessionId: string | undefined,
     backend: RunnerId,
     prompt: string,
-    /** Attachments pasted into the follow-up composer — delivered with the
-     *  reopened session's opening message, exactly like a live-session
-     *  message's attachments. */
     images: PastedContent[] = [],
-    /** Queued-message screenshots were persisted when they were enqueued and
-     *  reconstructed at dequeue. Keep them separate from fresh `images` so
-     *  opening a recovered continuation does not persist duplicate files. */
     persistedImages: ContentBlock[] = [],
     persistedAttachments: PersistedAttachment[] = [],
-    ownerToken?: symbol,
+    effectiveOwnerToken = Symbol('run-owner'),
+    freshContext = false,
   ): Promise<void> {
-    const effectiveOwnerToken = ownerToken ?? Symbol('run-owner');
     // Continuation runs in the task's worktree when it still exists (spec
     // 006) — the resumed session sees exactly what the original run left.
     // Retention (#483) may have reclaimed this run's worktree directory while
@@ -5364,14 +7415,16 @@ export class RunManager {
       const preparing: ActiveRun = {
         ownerToken: effectiveOwnerToken, cancelled: false, interrupt: () => undefined,
         cwd: beforePreparation.worktreePath, autonomous: beforePreparation.autonomous === true, autoContinues: 0,
+        supervisedContinues: 0, emptyTurnStreak: 0,
         autosaveExcludedPaths: this.checkArtifactSnapshots.get(runId) ?? new Map(),
         checkInProgress: false, autosaveCheckpointBlocked: this.autosaveCheckpointBlockedRuns.has(runId),
       };
       this.active.set(runId, preparing); this.starting.delete(runId);
       const preparationController = new AbortController();
       preparing.interrupt = () => preparationController.abort();
+      const pending = this.openingContinuations.get(runId) ?? { stepId, sessionId, backend, prompt, images, ...(freshContext ? { freshContext: true as const } : {}) };
       const gate = await this.lifecycle.prepare(runId, beforePreparation.baseBranch ?? 'HEAD', {
-        kind: 'continuation', runId, stepId, sessionId, backend, prompt, images, persistedImages, persistedAttachments,
+        kind: 'continuation', runId, ...pending,
       }, preparationController.signal, {branch: beforePreparation.branch});
       if (preparing.cancelled) { this.dropActive(runId, preparing); return; }
       if (!gate.ready) { this.parkLifecycle(runId, preparing, gate.operationId); return; }
@@ -5380,13 +7433,14 @@ export class RunManager {
       if (this.abandonCancelledStart(runId)) return;
     }
     const record = this.store.getRun(runId);
+    if (record?.worktree !== false && record?.worktreePath !== this.repoRoot) await this.restoreWorktreeDeps(runId, record?.worktreePath);
     const continuationReasoningEffort = agentModelsLocked(this.repoRoot)
       ? undefined
       : record?.steps.find((step) => step.id === stepId)?.reasoningEffort;
     // A provider/account switch cannot resume the old provider-owned session. Reconstruct the
     // portable context from Cezar's durable record + redacted event stream before this new turn's
     // user-message is appended. This works even when the interrupted agent never wrote HANDOFF.md.
-    const portableContext = record && sessionId === undefined
+    const portableContext = record && sessionId === undefined && !freshContext
       ? freshContinuationContext(record, this.store.readEvents(runId), this.attachmentsDir(runId))
       : undefined;
     // The record is mutated in place below; a missing-session fallback needs it as it was.
@@ -5420,6 +7474,8 @@ export class RunManager {
       cwd,
       autonomous: record?.autonomous === true,
       autoContinues: 0,
+      supervisedContinues: 0,
+      emptyTurnStreak: 0,
       autosaveExcludedPaths: this.checkArtifactSnapshots.get(runId) ?? new Map(),
       checkInProgress: false,
       autosaveCheckpointBlocked: this.autosaveCheckpointBlockedRuns.has(runId),
@@ -5429,60 +7485,31 @@ export class RunManager {
     this.starting.delete(runId);
     if (record?.worktreePath && state.cwd !== this.repoRoot) state.releaseWorktree = await this.lifecycle.acquireAgentLease(runId);
     state.readOnly = record?.readOnly === true && state.cwd === this.repoRoot;
+    state.enforceReadOnly = state.readOnly && record?.enforceReadOnly === true;
+    const continueConfig = await loadConfig(this.repoRoot);
+    state.bypassPermissions = await this.bypassPolicy(state.readOnly, continueConfig, (message) =>
+      this.store.appendEvent(runId, { type: 'note', message }),
+    );
     if (state.cwd === this.repoRoot) {
-      state.autoLand = await this.landingPolicy(record, await loadConfig(this.repoRoot));
+      state.autoLand = await this.landingPolicy(record, continueConfig);
     }
-    if (state.cwd === this.repoRoot && !state.readOnly) {
-      if (repositoryRootLockDisabled()) {
-        this.store.appendEvent(runId, {
-          type: 'note',
-          message: REPOSITORY_ROOT_LOCK_DISABLED_NOTE,
-        });
-      } else {
-        this.store.appendEvent(runId, {
-          type: 'note',
-          message: 'waiting for exclusive access to the repository working tree',
-        });
-        if (!(await this.acquireRepoRoot(runId, state))) {
-          this.store.updateRun(runId, {
-            status: 'cancelled',
-            finishedAt: new Date().toISOString(),
-            currentStepId: undefined,
-          });
-          this.store.appendEvent(runId, { type: 'lifecycle', message: 'run cancelled' });
-          this.dropActive(runId, state);
-          return;
-        }
-      }
-    }
-    this.armAutosave(runId, state);
-    if (record) seedHandoffFile(this.dataDir, record); // idempotent — normally already there
-    // Registry snapshot for `/skill` expansion. `execute` loads this for the workflow's own
-    // sessions; a continuation builds its OWN ActiveRun, and without this the resumed session
-    // expanded against an empty registry and leaked `/om-...` verbatim to the backend, which
-    // answered "Unknown skill" (#811). Best-effort — discovery must never break Continue.
-    state.skills = await discoverSkills(this.repoRoot).catch(() => [] as Skill[]);
-    // The dispatch session snapshot — the SECOND of the two `ActiveRun` construction
-    // sites (spec 2026-09-10-dispatch; AGENTS.md § "every construction site"). A Continue
-    // that skipped this would resume a task with no dispatch prompt and no way to dispatch:
-    // a run that quietly degrades into an ordinary task.
-    this.prepareDispatchSession(runId, state);
-    this.prepareAutomationsSession(state);
-    this.prepareArtifactsSession(runId, state);
-
-    // Cancellation may have retired this continuation while its async preparation was running.
-    // Do not let the late promise make a durably cancelled run look active again.
-    if (state.cancelled) {
-      this.dropActive(runId, state);
-      return;
-    }
-
+    if (state.cancelled) { this.dropActive(runId, state); return; }
+    // Show the Continue as running and the message in the thread BEFORE any wait for the tree, so
+    // a held message is never invisible (#2396). Keep the settled state for a Stop during the wait.
+    const settledRun = record && {
+      status: record.status, error: record.error, finishedAt: record.finishedAt, currentStepId: record.currentStepId,
+      activity: record.activity, graphState: record.graphState, agentSwitch: record.agentSwitch,
+    };
+    const settledStep = record?.steps.find((step) => step.id === stepId);
+    const settledStepPatch = settledStep && { status: settledStep.status, iterations: settledStep.iterations, startedAt: settledStep.startedAt, finishedAt: settledStep.finishedAt, sessionId: settledStep.sessionId, backend: settledStep.backend };
     this.store.updateRun(runId, {
       status: 'running',
       error: undefined,
       finishedAt: undefined,
       currentStepId: stepId,
       activity: undefined, // resuming a monitoring run — it's actively working again (#490)
+      ...(record?.graphState?.cursor && { graphState: { ...record.graphState, cursor: undefined } }),
+      ...(record?.agentSwitch?.checkRepair && { agentSwitch: { ...record.agentSwitch, checkRepair: undefined } }),
     });
     this.store.updateStep(runId, stepId, {
       status: 'running',
@@ -5491,6 +7518,8 @@ export class RunManager {
       sessionId: spawnSessionId,
       backend,
       ...(continuationReasoningEffort ? { reasoningEffort: continuationReasoningEffort } : {}),
+      // The instruction is the turn's user-message from here on.
+      freshPrompt: undefined,
     });
     this.store.appendEvent(runId, { type: 'step-start', stepId, name: 'Continue', kind: 'agent', iteration: 1 });
     // Attachments pasted into the follow-up composer, on the same terms as a live-session
@@ -5511,18 +7540,97 @@ export class RunManager {
       imageCount: openingImages.filter((b) => b.type === 'image').length,
       ...(attachments.length ? { images: attachments.map((saved) => saved.url) } : {}),
     });
+    this.openingContinuations.delete(runId);
+    const switchRecord = this.store.getRun(runId)?.agentSwitch;
+    if (switchRecord?.continuationStepId === stepId && switchRecord.continuationInput) {
+      this.store.updateRun(runId, { agentSwitch: { ...switchRecord, continuationInput: undefined } });
+    }
+
+    if (state.cwd === this.repoRoot && !state.readOnly) {
+      if (repositoryRootLockDisabled()) {
+        this.store.appendEvent(runId, {
+          type: 'note',
+          message: REPOSITORY_ROOT_LOCK_DISABLED_NOTE,
+        });
+      } else {
+        const waited = this.repoRootBusy > 0;
+        this.store.appendEvent(runId, { type: 'note', message: this.repoRootWaitNote() });
+        state.continuationWait = waited;
+        const acquired = await this.acquireRepoRoot(runId, state);
+        state.continuationWait = false;
+        if (!acquired) {
+          if (state.switchingAgent) { this.dropActive(runId, state); return; }
+          if (this.bailIfDisplaced(runId, state, stepId)) return;
+          // Stopped while waiting: nothing ran, so the task goes back to what it was (#2396).
+          if (waited && settledRun) {
+            this.store.updateRun(runId, settledRun);
+            if (settledStepPatch) this.store.updateStep(runId, stepId, settledStepPatch);
+            this.store.appendEvent(runId, { type: 'lifecycle', message: 'stopped while waiting for the repository working tree — nothing was started' });
+          } else {
+            this.store.updateRun(runId, {
+              status: 'cancelled',
+              finishedAt: new Date().toISOString(),
+              currentStepId: undefined,
+            });
+            this.store.appendEvent(runId, { type: 'lifecycle', message: 'run cancelled' });
+          }
+          this.dropActive(runId, state);
+          return;
+        }
+        if (waited) this.store.appendEvent(runId, { type: 'note', message: 'repository working tree is free — starting' });
+      }
+    }
+    this.armAutosave(runId, state);
+    if (record) seedHandoffFile(this.dataDir, record); // idempotent — normally already there
+    // Registry snapshot for `/skill` expansion. `execute` loads this for the workflow's own
+    // sessions; a continuation builds its OWN ActiveRun, and without this the resumed session
+    // expanded against an empty registry and leaked `/om-...` verbatim to the backend, which
+    // answered "Unknown skill" (#811). Best-effort — discovery must never break Continue.
+    state.skills = await discoverSkills(this.repoRoot).catch(() => [] as Skill[]);
+    // A cancellation that landed during discovery dropped this registration; writing `running`
+    // now would revive a run the user stopped.
+    if (this.bailIfDisplaced(runId, state, stepId)) return;
+    // The dispatch session snapshot — the SECOND of the two `ActiveRun` construction
+    // sites (spec 2026-09-10-dispatch; AGENTS.md § "every construction site"). A Continue
+    // that skipped this would resume a task with no dispatch prompt and no way to dispatch:
+    // a run that quietly degrades into an ordinary task.
+    this.prepareDispatchSession(runId, state);
+    this.prepareAutomationsSession(state);
+    this.prepareArtifactsSession(runId, state);
+
+    // Cancellation may have retired this continuation while its async preparation was running.
+    // Do not let the late promise make a durably cancelled run look active again.
+    if (state.cancelled) {
+      this.dropActive(runId, state);
+      return;
+    }
 
     let stepCost = 0;
     let turnText = '';
+    // Whether the current turn made any tool calls — with `turnText` this is
+    // what the empty-turn breaker reads, and it resets with it. Tracked in
+    // BOTH turn-end handlers so the two cannot drift.
+    let turnHadToolCall = false;
     let sessionError: string | undefined;
+    let resumeHandle: string | undefined;
     const sink = this.makeUiSink(runId, stepId);
     const resumeGuard = new ResumeFallback(
       sessionId !== undefined,
       (event) => this.store.appendEvent(runId, { ...event, stepId }),
       (event) => this.handleRunnerUiEvent(runId, state, sink, event),
+      backend,
     );
+    // The gauges are Claude's; a turn on another backend would otherwise keep showing them.
+    if (backend !== 'claude') this.store.clearLiveUsage(runId);
     const onEvent = (event: AgentEvent) => {
       if (state.cancelled || this.active.get(runId) !== state) return;
+      if (event.type === 'usage-status') {
+        // Record-only: the header gauges read the run record, the transcript never shows it.
+        this.store.setLiveUsage(runId, event.status);
+        return;
+      }
+      // A manager's connector list; a task's transcript has no use for it.
+      if (event.type === 'mcp-servers') return;
       if (resumeGuard.hold(event)) {
         if (sessionError === undefined && event.type === 'error') {
           sessionError = event.message;
@@ -5541,10 +7649,11 @@ export class RunManager {
         // `CEZ:TITLE=` lines, so running it first lets the two trailing-marker strippers see a
         // `CEZ:MONITORING` / `CEZ:DONE` that an agent put ABOVE its task references. Outside-in
         // they saw those references and left the protocol marker in the transcript.
-        const text = stripAskMarker(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(event.text))));
+        const text = stripAskMarker(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(event.text)))));
         if (text) this.store.appendEvent(runId, { type: 'text', text, stepId });
         return;
       }
+      if (event.type === 'tool-call') turnHadToolCall = true;
       this.store.appendEvent(runId, { ...event, stepId });
       if (event.type === 'error') {
         sessionError ??= event.message;
@@ -5560,7 +7669,8 @@ export class RunManager {
       }
       if (sessionError) return;
       if (event.type === 'session') {
-        this.store.updateStep(runId, stepId, { sessionId: event.sessionId, backend });
+        this.store.updateStep(runId, stepId, { sessionId: resumeHandle ?? event.sessionId, backend });
+        resumeHandle = undefined;
       }
       if (event.type === 'token-usage') {
         this.store.updateStep(runId, stepId, { tokensUsed: event.tokensUsed });
@@ -5586,6 +7696,8 @@ export class RunManager {
         // working again, so the anti-spin budget is restored. Before the early returns below,
         // because a turn that finished or dispatched is progress too.
         if (!compacted) state.compactionContinues = 0;
+        // Before this turn's own `CEZ:ASK` is recorded: the twin of `runAgentStep`'s call.
+        this.reviewTaskAsksAtTurnEnd(runId, state, turnText, compacted);
         const done = sessionOpen && endsWithDoneMarker(turnText);
         // The dispatch facts of this turn (spec 2026-09-10-dispatch), through the ONE helper both
         // turn-end handlers call. Inert for a run with no `dispatch`.
@@ -5613,7 +7725,13 @@ export class RunManager {
           !ask &&
           !dispatchTurn.overBudget &&
           (dispatchTurn.dispatched || endsWithMonitoringMarker(turnText));
+        // Snapshot BEFORE the reset below: the empty-turn streak is kept HERE, for every turn
+        // end — monitoring, re-prompted or nudged — so a path that skips the nudge helper can
+        // neither leave a stale streak behind nor hide an empty turn from it.
+        const turnWasEmpty = turnText.trim() === '' && !turnHadToolCall;
+        state.emptyTurnStreak = turnWasEmpty ? (state.emptyTurnStreak ?? 0) + 1 : 0;
         turnText = '';
+        turnHadToolCall = false;
         for (const note of askNotes) this.store.appendEvent(runId, { type: 'note', ...note, stepId });
         // The twin of `runAgentStep`'s rule (#1282): a turn retires the question park an earlier
         // turn left standing, and the waiting branch below sets it again only when THIS turn asks
@@ -5687,7 +7805,7 @@ export class RunManager {
         // 2026-08-03-auto-resume-after-usage-limit). `settleSuccess` does the same for a run that
         // finishes outright; this covers the far more common "parked for the user" ending.
         if (this.store.getRun(runId)?.autoResumeAttempts !== undefined) {
-          this.store.updateRun(runId, { autoResumeAttempts: undefined, autoResumeReason: undefined });
+          this.store.updateRun(runId, { autoResumeAttempts: undefined, autoResumeReason: undefined, autoResumeWindowOpen: undefined });
         }
         // A nudged turn did NOT park, so it must not report that it did: the handoff file is
         // the rolling context the agent reads back on resume (spec 007), not a log, and an
@@ -5760,31 +7878,6 @@ export class RunManager {
       }
       if (refusal) { failBeforeSpawn(refusal); return; }
     }
-    // Apply the SAME canonical-identity gate the first spawn applies (#405, review M1).
-    // A follow-up may switch both runner and model (#401), so without this the record keeps
-    // asserting the identity the run STARTED with while a different model serves the turn —
-    // the exact defect that PR existed to remove — and the raw record string reaches the CLI
-    // in the un-normalised wire form the first step already converted away (`anthropic/opus`
-    // instead of `opus`). Fail loud here too rather than let the backend pick a default.
-    let continueModel: string | undefined;
-    try {
-      const normalized = normalizeModelForBackend(
-        continueBackend,
-        agentModelsLocked(this.repoRoot) ? undefined : record?.model,
-        { configuredProvider: await configuredModelProvider(continueBackend, state.cwd) },
-      );
-      continueModel = normalized?.backendModel;
-      this.store.updateRun(runId, {
-        modelIdentity: normalized ? formatModelIdentity(normalized.identity) : undefined,
-      });
-      if (normalized) {
-        this.store.updateStep(runId, stepId, { modelIdentity: formatModelIdentity(normalized.identity) });
-      }
-    } catch (err) {
-      if (!(err instanceof ModelIdentityError)) throw err;
-      failBeforeSpawn(err.message);
-      return;
-    }
     // Resuming reattaches to a session that lives inside ONE account's config dir, so the
     // continuation must run under the account that created it — not whatever the project has
     // been switched to since. The owning step is the one carrying this session id.
@@ -5808,6 +7901,23 @@ export class RunManager {
         ? undefined
         : defSteps.find((s) => s.id === owningStep?.id)
           ?? [...defSteps].reverse().find((s) => stepKind(s) === 'agent');
+    const savedTools = savedContinuationTools(record, owningStep);
+    if (continueBackend === 'codex' && record?.workflowDef?.graph && !savedTools &&
+      (!owningStep || (!owningStep.id.startsWith('continue-') && !defSteps?.some(s => s.id === owningStep.id)))) {
+      failBeforeSpawn('codex: cannot restore this legacy graph step’s tool policy safely; start a new restricted task');
+      return;
+    }
+    const continuationTools = resolveAgentStepTools(state, toolsStep, savedTools);
+    // Re-export the PR head BEFORE `workflowLaunchSpec` checks whether `prCheckoutDir` exists:
+    // `github.pr-checkout` only runs at workflow start, so a continued, fresh-continued, retried
+    // or switched review task would otherwise read a stale head (or no checkout at all).
+    const prCheckoutNote = record ? await this.refreshPrCheckout(runId, state, record, prompt) : undefined;
+    if (this.disposed || state.cancelled || this.active.get(runId) !== state) {
+      this.dropActive(runId, state);
+      return;
+    }
+    const continueLaunch = workflowLaunchSpec(record?.workflowDef, state, { artifacts: artifactsDir(this.dataDir, runId), prCheckout: prCheckoutDir(this.dataDir, runId) });
+    this.store.updateStep(runId, stepId, { toolPolicy: continuationTools });
     // The temp-directory preflight (#785) rides along with the account resolution: a resumed
     // turn hits the same broken `/tmp` a fresh one would, and an agent whose shell silently
     // returns nothing is worse than a turn that refuses to start and says why.
@@ -5818,22 +7928,68 @@ export class RunManager {
         recordedProfileId: resumedProfileId,
       });
     } catch (err) {
-      if (!(err instanceof AgentTempDirError) && !(err instanceof TrackerAgentBindingError)) throw err;
+      if (!(err instanceof AgentTempDirError || err instanceof TrackerAgentBindingError || err instanceof AgentAccountUnavailableError)) throw err;
       failBeforeSpawn(err.message);
       return;
     }
     this.store.updateStep(runId, stepId, { profileId: continueProfile.profileId });
 
+    // A cancellation during the run-up above finds no session to signal, so it is only felt here:
+    // spawning now would leave an orphan turn writing into a task that has already moved on.
+    if (this.bailIfDisplaced(runId, state, stepId)) return;
+
+    // Apply the SAME canonical-identity gate the first spawn applies (#405, review M1).
+    // A follow-up may switch both runner and model (#401), so without this the record keeps
+    // asserting the identity the run STARTED with while a different model serves the turn —
+    // the exact defect that PR existed to remove — and the raw record string reaches the CLI
+    // in the un-normalised wire form the first step already converted away (`anthropic/opus`
+    // instead of `opus`). Fail loud here too rather than let the backend pick a default.
+    let continueModel: string | undefined;
+    try {
+      // The step that owns the session keeps its own model across Continue, auto-resume and
+      // restart recovery (#1488); every path lands here, so this is the one place to resolve it.
+      const modelsLocked = agentModelsLocked(this.repoRoot);
+      const turnModel = modelsLocked
+        ? undefined
+        : resolveContinuationModel(record, stepId, sessionId, continueBackend);
+      const normalized = normalizeModelForBackend(
+        continueBackend,
+        turnModel,
+        continueProfile.apiKeyAccount ? { apiKeyAccount: true } : { configuredProvider: await configuredModelProvider(continueBackend, state.cwd) },
+      );
+      continueModel = normalized?.backendModel;
+      // A locked turn records nothing, so unlocking later falls back to the step/run pin.
+      if (!modelsLocked) this.store.updateStep(runId, stepId, { model: turnModel ?? '' });
+      this.store.updateRun(runId, {
+        modelIdentity: normalized ? formatModelIdentity(normalized.identity) : undefined,
+      });
+      if (normalized) {
+        this.store.updateStep(runId, stepId, { modelIdentity: formatModelIdentity(normalized.identity) });
+      }
+    } catch (err) {
+      if (!(err instanceof ModelIdentityError)) throw err;
+      failBeforeSpawn(err.message);
+      return;
+    }
+
+    if (!state.enforceReadOnly) {
+      const refusal = readOnlyWorkflowRefusal(record?.workflowDef, continueBackend);
+      if (refusal) {
+        failBeforeSpawn(refusal);
+        return;
+      }
+    }
+    const continuePrivateMcp = !record?.workflowDef || !isReadOnlyWorkflow(record.workflowDef);
     const runner = createRunner(continueBackend);
-    const continueMcp = await this.privateMcpForLaunch(continueBackend, onEvent);
-    if (state.cancelled) return;
+    const continueMcp = continuePrivateMcp ? await this.privateMcpForLaunch(continueBackend, onEvent) : [];
+    if (state.cancelled) { this.dropActive(runId, state); return; }
     state.currentStepId = stepId;
     this.beginUsageInvocation(runId, state, stepId);
     // A continuation's opening message becomes the session's `userPrompt` and never passes
     // through `deliverMessage`, so it needs the SAME delivery-only `/skill` rewrite the
     // live path applies (#811). Delivery-only: the `user-message` event above already
     // persisted the user's original text, and the transcript must keep showing that.
-    await this.provisionTaskSkills(state, { slash: leadingSlashSkillName(prompt) });
+    const continueSkills = await this.provisionTaskSkills(state, { slash: leadingSlashSkillName(prompt), text: prompt });
     // Preparation awaits can outlive consent or this state's ownership. Revalidate after
     // the last await, before consuming inbox messages or opening a provider session.
     if (this.disposed || state.cancelled || this.active.get(runId) !== state) {
@@ -5849,32 +8005,48 @@ export class RunManager {
         return;
       }
     }
-    const expandedPrompt = [continueProfile.trackerContext, expandRegistrySlashSkillText(prompt, state.skills ?? [])].filter(Boolean).join('\n\n');
+    if (continueSkills.missingShared.length) this.store.appendEvent(runId, missingSharedSkillsEvent(stepId, continueSkills.missingShared));
+    const expandedPrompt = [
+      continueProfile.trackerContext,
+      prCheckoutNote,
+      expandRegistrySlashSkillText(prompt, state.skills ?? [], continueBackend, continueSkills.missingShared),
+      ...taskSkillNotes(continueSkills),
+    ].filter(Boolean).join('\n\n');
     // Reports that arrived while this run had no session (spec Q7) open the continuation, ahead
     // of whatever prompted it — a commander resumed by its own children's reports has to be told
     // what they said. Delivery-only, like the `/skill` rewrite above.
     const treeReports = this.flushPendingReports(runId);
     const treeInbox = this.flushInbox(runId);
-    const treeBlocks = [treeReports, treeInbox].filter((block): block is string => Boolean(block));
-    const openingPrompt = treeBlocks.length ? `${treeBlocks.join('\n\n')}\n\n---\n\n${expandedPrompt}` : expandedPrompt;
+    // Questions the user skipped while the session was closed, then the ones still open (Questions inbox spec).
+    const askNotes = this.store.takeAskNotes(runId);
+    const asksBlock = openAsksBlock(this.store.getRun(runId)?.asks);
+    const stoppedNote = this.takeStoppedProcessesNote(runId);
+    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote].filter((block): block is string => Boolean(block));
+    // A fresh read must not be anchored on earlier verdicts, the handoff's included (#2513).
+    const freshPrompt = freshContext ? `${FRESH_CONTEXT_NOTE}\n\n${expandedPrompt}` : expandedPrompt;
+    const openingPrompt = treeBlocks.length ? `${treeBlocks.join('\n\n')}\n\n---\n\n${freshPrompt}` : freshPrompt;
     // The previous runner's portable context (#954) opens the session first, then the tree
     // blocks above, then the instruction that prompted this continuation.
     const withContext = (context: string | undefined) => context
       ? `${context}\n\n---\n\n## New user instruction\n${openingPrompt}`
       : openingPrompt;
     state.grantedAttachmentLibrary = this.prepareAttachmentLibrary();
+    const recordedPrompt = this.dispatchExtraPrompt(runId, await this.refreshedExtraPrompt(runId, record?.systemPrompt));
+    this.clearTestCommandRecord(runId);
+    const planUsage = this.planUsageTracker(runId, continueProfile.planUsageAccount);
     const launch = (launchSessionId: string, resume: boolean, context: string | undefined): AgentSession => {
       const contextualOpeningPrompt = withContext(context);
       const started = runner.startSession(
         {
           // The Continue step is a fresh agent session on the same run — the
-          // run's extra system prompt (already resolved at execute time and
-          // echoed on the record) rides along with the handoff contract, and a
-          // dispatch prompt rides along with both (spec 2026-09-10-dispatch).
+          // user's global rules come FIRST at the top of the system prompt, then
+          // dispatch/automations guidance, then the project/task rules, then the
+          // artifacts and handoff contracts.
           systemPrompt: composeSystemPrompt(
-            dispatchPromptPart(state.dispatchPrompt, record?.systemPrompt),
+            recordedPrompt.globalBlock,
+            dispatchPromptPart(state.dispatchPrompt, recordedPrompt.combined),
             state.automationsPrompt,
-            record?.systemPrompt,
+            recordedPrompt.rest,
             artifactsPromptPart(artifactsDir(this.dataDir, runId)),
             generateFollowups ? HANDOFF_INSTRUCTIONS : HANDOFF_ONLY_INSTRUCTIONS,
           ),
@@ -5883,31 +8055,46 @@ export class RunManager {
             : contextualOpeningPrompt,
           ...(openingImages.length ? { images: openingImages } : {}),
           cwd: state.cwd,
-          allowedTools: state.readOnly ? READ_ONLY_TOOLS : toolsStep?.allowedTools ?? DEFAULT_ALLOWED_TOOLS,
-          bashAllowlist: state.readOnly ? undefined : toolsStep?.bashAllowlist,
-          additionalDirectories: agentDirectories(
-            join(this.dataDir, 'runs'),
-            state.grantedAttachmentLibrary,
-            continueProfile.env,
-          ),
-          env: continueProfile.env,
+          ...continuationTools,
+          ...(state.bypassPermissions && !continuationTools.enforceReadOnly && !continueLaunch.readOnlyWorkflow ? { bypassPermissions: true } : {}),
+          ...(continueLaunch.artifactsWriteDir ? { artifactsWriteDir: continueLaunch.artifactsWriteDir } : {}),
+          ...(continueLaunch.readOnlyWorkflow ? { strictPermissions: true } : {}),
+          ...(continueLaunch.readOnlyPaths.length ? { readOnlyPaths: continueLaunch.readOnlyPaths } : {}),
+          additionalDirectories: [
+            ...agentDirectories(
+              join(this.dataDir, 'runs'),
+              state.grantedAttachmentLibrary,
+              continueProfile.env,
+            ),
+            ...continueLaunch.prDirs,
+          ],
+          env: continuationTools.enforceReadOnly ? { ...continueProfile.env, ...readOnlyEnv() } : continueProfile.env,
+          publication: continueProfile.publication,
           onUsageWindows: continueProfile.onUsageWindows,
-          mcpServers: continueMcp,
+          // A private server's tools are writes nothing here can vouch for.
+          mcpServers: continuationTools.enforceReadOnly ? [] : continueMcp,
           model: continueModel,
           reasoningEffort: continuationReasoningEffort,
           sessionId: launchSessionId,
           resume,
           timeoutMs: 0,
         },
-        onEvent,
+        (event) => { noteAgentOutput(state, event); planUsage?.event(event); onEvent(event); },
         {
+          onResumeSession: ({ sessionId }) => { resumeHandle = sessionId; },
           onUiEvent: (event) => {
+            planUsage?.ui(event);
             if (!resumeGuard.holdUi(event)) this.handleRunnerUiEvent(runId, state, sink, event);
           },
+          canAskPermission: () => this.canAskPermission(state),
         },
       );
       state.session = resume ? resumeGuard.track(started) : started;
       state.sessionEverOpened = true;
+      state.lastOutputAt = Date.now();
+      state.openToolCalls = undefined;
+      // Set before the flush: `session.started` arrives later, and a buffered `/command` picks its variant by it.
+      state.sessionBackend = continueBackend;
       this.flushDeferred(runId);
       state.interrupt = () => started.interrupt();
       if (started.pid !== undefined) registerRunProcess(runId, started.pid);
@@ -5921,9 +8108,10 @@ export class RunManager {
         await session.result;
         if (sessionError) throw new Error(sessionError);
       } catch (err) {
-        // Claude pruned the transcript this task resumes (cleanupPeriodDays): continue in a fresh
+        // The backend lost the session this task resumes (#1193): continue in a fresh
         // session seeded with the task's persisted state instead of failing every Continue.
-        const replay = state.cancelled || this.active.get(runId) !== state ? undefined : resumeGuard.takeFallback();
+        // That state is the whole record, so it also carries turns from before a `--fresh` Continue.
+        const replay = state.cancelled || this.active.get(runId) !== state ? undefined : resumeGuard.takeFallback(err);
         if (!replay || !recordBeforeTurn || sessionId === undefined) throw err;
         sessionError = undefined;
         turnText = '';
@@ -5948,12 +8136,21 @@ export class RunManager {
       // Before any branch below publishes a terminal status: the finally's autosave comes after it.
       state.turnSettled = true;
       sink.sessionEnded(state.cancelled ? 'cancelled' : 'end_turn');
+      if (state.released) {
+        this.store.updateStep(runId, stepId, { status: 'cancelled', finishedAt: finishedAt() });
+        this.store.appendEvent(runId, { type: 'note', message: RELEASED_SESSION_SETTLED_NOTE });
+        return;
+      }
       if (this.active.get(runId) !== state) return;
+      if (state.switchingAgent) return;
       if (state.cancelled) {
         this.store.updateStep(runId, stepId, { status: 'cancelled', finishedAt: finishedAt() });
         this.store.updateRun(runId, { status: 'cancelled', finishedAt: finishedAt(), currentStepId: undefined });
         this.store.appendEvent(runId, { type: 'lifecycle', message: 'run cancelled' });
         appendHandoffHeartbeat(this.dataDir, runId, `step "${stepId}" complete — status=cancelled`);
+      } else if (this.active.get(runId) === state && this.idleParks(runId, state)) {
+        state.askPark = undefined;
+        this.parkIdleClosed(runId, finishedAt());
       } else if (state.askPark === 'waiting' && this.active.get(runId) === state) {
         state.askPark = undefined;
         this.settleUnansweredPark(runId, finishedAt(), state.monitorHandoff === true);
@@ -5969,8 +8166,9 @@ export class RunManager {
           error: message,
           finishedAt: failedAt,
           currentStepId: undefined,
+          idleClosedAt: failedAt,
         });
-        this.store.appendEvent(runId, { type: 'lifecycle', message: `run stopped — ${message}` });
+        this.store.appendEvent(runId, { type: 'lifecycle', message: IDLE_CLOSED_LIFECYCLE });
       } else if (!state.cancelled && this.active.get(runId) === state) {
         this.store.updateStep(runId, stepId, { status: 'done', finishedAt: finishedAt() });
         this.store.appendEvent(runId, { type: 'step-end', stepId, status: 'done' });
@@ -5982,11 +8180,14 @@ export class RunManager {
       const message = err instanceof Error ? err.message : String(err);
       state.turnSettled = true;
       sink.sessionEnded('error', message);
-      if (!state.cancelled && this.active.get(runId) === state) {
+      if (state.released) {
+        this.store.updateStep(runId, stepId, { status: 'failed', error: message, finishedAt: finishedAt() });
+        this.store.appendEvent(runId, { type: 'note', message: RELEASED_SESSION_SETTLED_NOTE });
+      } else if (!state.cancelled && this.active.get(runId) === state) {
         this.store.updateStep(runId, stepId, { status: 'failed', error: message, finishedAt: finishedAt() });
         appendHandoffHeartbeat(this.dataDir, runId, `step "${stepId}" complete — status=failed`);
         const failedAt = finishedAt();
-        this.publishRunFailure(runId, {
+        const parked = this.publishRunFailure(runId, {
           status: 'failed',
           error: `continue failed: ${message}`,
           finishedAt: failedAt,
@@ -5994,9 +8195,10 @@ export class RunManager {
           // A session that crashed while parked on a question leaves that question unanswered.
           ...(state.askPark === 'waiting' ? { awaitingAnswerSince: failedAt } : {}),
         });
-        this.store.appendEvent(runId, { type: 'lifecycle', message: `continue failed — ${message}` });
+        if (!parked) this.store.appendEvent(runId, { type: 'lifecycle', message: `continue failed — ${message}` });
       }
     } finally {
+      planUsage?.close();
       this.recordUsagePeaks(runId, state);
       this.clearIdleTimer(state);
       this.clearAutosaveTimer(state);
@@ -6016,16 +8218,21 @@ export class RunManager {
 
   private async execute(runId: string, workflow: WorkflowDef, input: StartRunInput, ownerToken?: symbol): Promise<void> {
     const original = this.store.getRun(runId);
-    // Only a job queued as a usage-limit resume re-enters its interrupted agent (#1300); the
-    // step/session checkpoint survives missing optional attempt accounting.
+    const switchedWorkflow = original?.agentSwitch?.workflow === true;
+    // The interrupted session and its workflow checkpoint survive missing attempt accounting.
     const resumeStep = input.usageLimitResume && original ? this.interruptedWorkflowStep(original) : undefined;
+    const repair = original?.agentSwitch?.checkRepair;
+    const resumeCursor = repair && repair.stepId === resumeStep?.id ? repair.checkId : resumeStep?.id;
     const state: ActiveRun = {
+      workflow,
       ownerToken: ownerToken ?? Symbol('run-owner'),
       cancelled: false,
       interrupt: () => undefined,
       cwd: this.repoRoot,
       autonomous: input.autonomous === true,
       autoContinues: 0,
+      supervisedContinues: 0,
+      emptyTurnStreak: 0,
       autosaveExcludedPaths: this.checkArtifactSnapshots.get(runId) ?? new Map(),
       checkInProgress: false,
       autosaveCheckpointBlocked: this.autosaveCheckpointBlockedRuns.has(runId),
@@ -6041,8 +8248,8 @@ export class RunManager {
     // Resolve the agent backend for this run: the task choice (GUI) wins over
     // the config default. Per-step `runner` can still override it below.
     const config = await loadConfig(this.repoRoot);
-    const taskBackend: RunnerId = input.runner ?? config.defaultRunner;
-    const effortIssue = agentModelsLocked(this.repoRoot)
+    const taskBackend: RunnerId = (original?.agentSwitch?.workflow ? original.runner : input.runner) ?? config.defaultRunner;
+    const effortIssue = agentModelsLocked(this.repoRoot) || original?.agentSwitch?.workflow
       ? undefined
       : reasoningEffortIssue(workflow, taskBackend, input.reasoningEffort);
     if (effortIssue) {
@@ -6077,7 +8284,11 @@ export class RunManager {
       this.store.updateRun(runId, { worktree: false });
     }
     state.readOnly = input.readOnly === true && input.worktree === false;
+    state.enforceReadOnly = state.readOnly && input.enforceReadOnly === true;
     state.autoLand = await this.landingPolicy(this.store.getRun(runId), config, (message) =>
+      this.store.appendEvent(runId, { type: 'note', message }),
+    );
+    state.bypassPermissions = await this.bypassPolicy(state.readOnly, config, (message) =>
       this.store.appendEvent(runId, { type: 'note', message }),
     );
     // Extra system prompt (R2 2.3): POST override > config default; echoed on
@@ -6085,10 +8296,12 @@ export class RunManager {
     // read-only rule rides along, so a Continue (which reads the record) keeps it.
     // A usage-limit resume reuses the recorded prompt verbatim, as Continue does: the record holds
     // only the composed form, and re-composing it would repeat its landing/read-only parts.
-    const extraSystemPrompt = resumeStep && original?.systemPrompt !== undefined
+    const resumedWorkflow = switchedWorkflow && original?.graphState?.cursor !== undefined;
+    const extraSystemPrompt = (resumeStep || resumedWorkflow) && original?.systemPrompt !== undefined
       ? original.systemPrompt
       : composeSystemPrompt(
         resolveExtraSystemPrompt(input.systemPrompt, config.systemPrompt, (await loadWorkspaceConfig().catch(() => null))?.systemPrompt),
+        this.store.getRun(runId)?.startedByManager ? MANAGER_TASK_SYSTEM_PROMPT : undefined,
         state.autoLand ? landingPromptPart(state.autoLand.baseLabel, state.autoLand.checks, state.autonomous === true) : undefined,
         state.readOnly ? READ_ONLY_PROMPT : undefined,
       ) || undefined;
@@ -6110,8 +8323,8 @@ export class RunManager {
     }
     this.store.updateRun(runId, {
       status: 'running',
-      startedAt: resumeStep ? original?.startedAt : new Date().toISOString(),
-      runner: taskBackend,
+      startedAt: (resumeStep || resumedWorkflow ? original?.startedAt : undefined) ?? new Date().toISOString(),
+      runner: original?.agentSwitch?.workflow ? original.runner : taskBackend,
       systemPrompt: extraSystemPrompt,
       modelIdentity,
     });
@@ -6127,12 +8340,13 @@ export class RunManager {
       return;
     }
     let switchInPlaceTo: string | undefined;
-    if (resumeStep) {
+    if (resumeStep || resumedWorkflow) {
       await rematerializeReclaimedWorktree(this.repoRoot, this.store, runId);
       const worktreePath = this.store.getRun(runId)?.worktreePath;
       if (worktreePath && existsSync(worktreePath)) state.cwd = worktreePath;
+      if (state.cwd !== this.repoRoot) await this.restoreWorktreeDeps(runId, worktreePath);
     }
-    if (resumeStep && state.cwd !== this.repoRoot) {
+    if ((resumeStep || resumedWorkflow) && state.cwd !== this.repoRoot) {
       // Reuse the tree as the agent left it, including a branch it checked out itself — under the
       // same agent lease the fresh path and `runContinuation` hold, so no reclaim races the agent.
       state.releaseWorktree = await this.lifecycle.acquireAgentLease(runId);
@@ -6163,7 +8377,7 @@ export class RunManager {
         emit({ type: 'note', message: 'worktree off — running in the repo working tree' });
         // Pin the starting commit: the session's Changes and Commits views use it
         // as their stable lower bound while reading the current working copy.
-        const startingCommit = resumeStep ? undefined : await getHeadCommit(repo.root);
+        const startingCommit = resumeStep || resumedWorkflow ? undefined : await getHeadCommit(repo.root);
         if (startingCommit) this.store.updateRun(runId, { baseBranch: startingCommit });
       }
     } else if (repo) {
@@ -6226,6 +8440,7 @@ export class RunManager {
         });
         emit({ type: 'note', message: `worktree ready — branch ${wt.branch} (base ${wt.baseBranch})` });
         if (wt.seeded?.length) emit({ type: 'note', message: `seeded personal agent config: ${wt.seeded.join(', ')}` });
+        if (wt.deps) emit({ type: 'note', message: depsCloneNote(wt.deps) });
         // Seed from this manager's project root: each multi-project context has
         // its own manager/repoRoot and must never copy another project's layer.
         this.armAutosave(runId, state);
@@ -6237,14 +8452,15 @@ export class RunManager {
         const message = err instanceof Error ? err.message : String(err);
         const error = `worktree creation failed: ${message}`;
         emit({ type: 'note', message: `${error} — task stopped before workflow execution` });
-        this.publishRunFailure(runId, {
-          status: 'failed',
-          error,
-          finishedAt: new Date().toISOString(),
-          currentStepId: undefined,
+        this.settleOwnedOrRelease(runId, state, () => {
+          this.publishRunFailure(runId, {
+            status: 'failed',
+            error,
+            finishedAt: new Date().toISOString(),
+            currentStepId: undefined,
+          });
+          emit({ type: 'lifecycle', message: `run failed — ${error}` });
         });
-        emit({ type: 'lifecycle', message: `run failed — ${error}` });
-        this.dropActive(runId, state);
         return;
       }
     } else {
@@ -6261,10 +8477,7 @@ export class RunManager {
           message: REPOSITORY_ROOT_LOCK_DISABLED_NOTE,
         });
       } else {
-        emit({
-          type: 'note',
-          message: 'waiting for exclusive access to the repository working tree',
-        });
+        emit({ type: 'note', message: this.repoRootWaitNote() });
         // A cancel during the wait leaves the lease ungranted; the step loop
         // below breaks on `cancelled` before touching the tree and settles the
         // run through the usual path.
@@ -6319,7 +8532,6 @@ export class RunManager {
     this.prepareAutomationsSession(state);
     this.prepareArtifactsSession(runId, state);
     let runError: string | null = null;
-    let idleFailed = false;
     // `startRun` already persisted the task's attachments so a queued bubble can render them
     // (#612). Reuse those files for the agent-facing path note instead of minting
     // duplicate pasted files when execution finally begins.
@@ -6368,12 +8580,17 @@ export class RunManager {
       extraSystemPrompt,
       startImages,
       startAttachments,
-      // #1300: a usage-limit resume re-enters the walk at its interrupted agent node.
-      resume: resumeStep
-        ? { loops: {}, taken: [], ...this.store.getRun(runId)?.graphState, cursor: resumeStep.id }
+      // #1300: a usage-limit resume re-enters the interrupted agent or its repair checkpoint.
+      resume: resumeCursor
+        ? { loops: {}, taken: [], ...this.store.getRun(runId)?.graphState, cursor: resumeCursor }
         : this.store.getRun(runId)?.graphState,
       usageLimitResume: resumeStep,
     });
+    if (state.switchingAgent) {
+      this.clearAutosaveTimer(state);
+      this.dropActive(runId, state);
+      return;
+    }
 
     // How a mid-workflow ask park (#917) ended, read once before the settlement
     // below clears it. A LIVE park never reaches this line: the parked session
@@ -6405,8 +8622,17 @@ export class RunManager {
 
     // The cancellation grace timer may have retired this owner while the async
     // workflow was unwinding, and a same-id continuation may now own the record.
-    // No settlement branch below may touch that newer owner.
-    if (this.active.get(runId) !== state) return;
+    // No settlement branch below may touch that newer owner. A workflow that stalled long enough
+    // for `releaseStaleActive` to hand the run to a newer session (#798) closes out quietly: its
+    // steps are already settled above, and the run record belongs to whoever holds the
+    // registration now.
+    if (this.active.get(runId) !== state) {
+      this.clearIdleTimer(state);
+      if (state.released) emit({ type: 'note', message: RELEASED_SESSION_SETTLED_NOTE });
+      this.dropActive(runId, state);
+      return;
+    }
+    if (state.switchingAgent) { this.dropActive(runId, state); return; }
 
     // Same window as `runContinuation`'s: whatever settles below is final once teardown lets go.
     state.turnSettled = true;
@@ -6421,27 +8647,22 @@ export class RunManager {
       this.store.updateRun(runId, { status: 'cancelled', finishedAt, currentStepId: undefined });
       emit({ type: 'lifecycle', message: 'run cancelled' });
     } else if (runError) {
-      this.publishRunFailure(runId, {
+      const idleClosed = askPark !== 'waiting' && state.idleFailed === true;
+      const parked = this.publishRunFailure(runId, {
         status: 'failed',
         error: runError,
         finishedAt,
         currentStepId: undefined,
         // A crash or a runner timeout while parked on a question does not answer it either.
         ...(askPark === 'waiting' ? { awaitingAnswerSince: finishedAt } : {}),
+        // Keyed on where the walk failed, never the message (spec 2026-11-04-idle-closed-attention-state).
+        ...(idleClosed ? { idleClosedAt: finishedAt } : {}),
       });
-      emit({ type: 'lifecycle', message: `run failed — ${runError}` });
+      if (!parked) emit({ type: 'lifecycle', message: idleClosed ? IDLE_CLOSED_LIFECYCLE : `run failed — ${runError}` });
+    } else if (this.idleParks(runId, state)) {
+      this.parkIdleClosed(runId, finishedAt);
     } else if (askPark === 'waiting') {
       this.settleUnansweredPark(runId, finishedAt, monitorHandoff);
-    } else if (idleFailed) {
-      const error = this.inactivityFailureMessage();
-      const run = this.store.getRun(runId);
-      for (const s of run?.steps ?? []) {
-        if (s.status === 'running' || s.status === 'waiting') {
-          this.store.updateStep(runId, s.id, { status: 'failed', error, finishedAt });
-        }
-      }
-      this.publishRunFailure(runId, { status: 'failed', error, finishedAt, currentStepId: undefined });
-      emit({ type: 'lifecycle', message: `run stopped — ${error}` });
     } else {
       // Includes `askPark === 'abandoned'`: Finish on a parked run ends it the
       // way Finish always does, with the later steps left honestly at `pending`.
@@ -6574,6 +8795,77 @@ export class RunManager {
     };
     const taken: string[] = [...(resume?.taken ?? [])];
 
+    const repairRun = this.store.getRun(runId);
+    const repair = repairRun?.agentSwitch?.checkRepair;
+    if (repairRun && repair && resumeNode?.id === repair.checkId && !state.cancelled) {
+      const step = { id: repair.stepId, name: 'Repair failed check', model: repairRun.model };
+      const repairStep = repairRun.steps.find((candidate) => candidate.id === step.id);
+      const failureTarget = graph.nodes.find((node) => node.id === edgeFrom(graph, repair.checkId, 'fail')?.to);
+      const retryId = failureTarget?.type === 'loop' ? edgeFrom(graph, failureTarget.id, 'repeat')?.to : failureTarget?.id;
+      const retryNode = graph.nodes.find((node) => node.id === retryId);
+      const retryAgent = retryNode?.type === 'agent' ? retryNode : undefined;
+      // Without a retry target, follow the executed path back to the agent that preceded
+      // the check. Older checkpoints can lack that history, so use the preceding definition.
+      let toolsStep: WorkflowStepDef | typeof retryAgent = retryAgent;
+      if (!toolsStep) {
+        for (const transition of [...taken].reverse()) {
+          const source = parseEdgeFrom(transition.split('->', 1)[0]!, graph.nodes);
+          const node = graph.nodes.find((candidate) => candidate.id === source?.node);
+          if (node?.type !== 'agent') continue;
+          toolsStep = node;
+          break;
+        }
+        const checkIndex = workflow.steps.findIndex((candidate) => candidate.id === repair.checkId);
+        if (!toolsStep && checkIndex >= 0) {
+          toolsStep = workflow.steps.slice(0, checkIndex).reverse().find((candidate) => stepKind(candidate) === 'agent');
+        }
+      }
+      const savedTools = toolsStep
+        ? repairRun.steps.find((candidate) => candidate.id === toolsStep?.id)?.toolPolicy
+        : repairStep?.toolPolicy;
+      const iteration = (repairStep?.iterations ?? 0) + 1;
+      this.store.updateRun(runId, { currentStepId: step.id });
+      this.store.updateStep(runId, step.id, { status: 'running', iterations: iteration, startedAt: new Date().toISOString() });
+      emit({ type: 'step-start', stepId: step.id, name: step.name, kind: 'agent', iteration });
+      const label = resumeNode.name ?? resumeNode.id;
+      const events = this.store.readEvents(runId);
+      const checkOutput = [...events].reverse().find((event) => event.type === 'check-output' && event.stepId === repair.checkId)?.text;
+      const output = typeof checkOutput === 'string' ? checkOutput : String(outputs.get(repair.checkId)?.output ?? '');
+      const interrupted = ctx.usageLimitResume?.id === step.id ? ctx.usageLimitResume : undefined;
+      const resumeSessionId = RESUMABLE_BACKENDS.has(taskBackend) ? interrupted?.sessionId : undefined;
+      const failure = await this.runAgentStep(runId, state, {
+        ...step,
+        allowedTools: toolsStep?.allowedTools,
+        bashAllowlist: toolsStep?.bashAllowlist,
+        prompt: `Continue by fixing the failed check "${label}" in this worktree before verification runs again.\n\n{{task}}`,
+      }, input, skills, this.store.redactRunText(runId, output), false, emit, startImages, taskBackend, extraSystemPrompt, undefined, startAttachments, {
+        resumeSessionId,
+        usageLimitResume: interrupted,
+        savedTools,
+        portableContext: resumeSessionId ? undefined : freshContinuationContext(repairRun, events, this.attachmentsDir(runId)),
+        workflowAgent: {
+          agentProfile: repairRun.agentProfile, agentProfileAddedAt: repairRun.agentProfileAddedAt,
+          agentProfileIncarnation: repairRun.agentProfileIncarnation, replaced: true,
+        },
+      });
+      if (state.cancelled || state.askPark === 'waiting' || this.idleParks(runId, state)) return null;
+      const idleFailed = await this.idleClosedFails(runId, state);
+      if (state.cancelled || this.active.get(runId) !== state) return null;
+      if (idleFailed) {
+        const error = this.inactivityFailureMessage();
+        this.finishStep(runId, step.id, 'failed', error, emit, { idleClosed: true });
+        state.idleFailed = true;
+        return error;
+      }
+      this.finishStep(runId, step.id, failure ? 'failed' : 'done', failure ?? undefined, emit);
+      if (failure) return `repair for check "${label}" failed: ${failure}`;
+      if (state.finishRequested || state.askPark === 'abandoned') return null;
+      const agentSwitch = this.store.getRun(runId)?.agentSwitch;
+      if (agentSwitch) this.store.updateRun(runId, { agentSwitch: { ...agentSwitch, checkRepair: undefined } });
+      this.store.flush();
+      startImages = undefined;
+    }
+
     let step: GraphStepResult = resumeNode
       ? { kind: 'node', node: resumeNode, transitions: [] }
       : enterGraph(graph, loopCounts);
@@ -6629,7 +8921,57 @@ export class RunManager {
         port = 'failed';
       } else if (node.type !== 'agent' && node.type !== 'check') {
         // Nodes cezar runs itself: gates, questions, dispatch, git and GitHub (phase 1c).
-        const outcome = await this.runSystemNode(runId, state, node, outputs, input.task, emit, persistWalk, resuming);
+        const opensPr = node.type === 'gate.human' && gateOpensPr(graph, node.id);
+        const prGate = node.type === 'github.draft-pr'
+          ? graph.nodes.find((gate) => gate.type === 'gate.human' && taken.at(-1) === `${gate.id}.approve->${node.id}`)
+          : undefined;
+        const prApproval = prGate ? outputs.get(prGate.id) : undefined;
+        let gateNote: string | undefined;
+        if (resuming && node.type === 'gate.human' && outputs.get(node.id)?.instructions) {
+          gateNote = 'The workflow restarted while applying your instructions. Review the branch, then reply again or choose an option.';
+          outputs.delete(node.id);
+          persistWalk();
+        }
+        let resumeHere = resuming;
+        let outcome: string;
+        for (;;) {
+          outcome = await this.runSystemNode(runId, state, node, outputs, input.task, emit, persistWalk, resumeHere, {
+            opensPr, gateNote, readyPr: prApproval?.pr === 'ready', updateExistingPr: Boolean(prApproval?.instructions),
+          });
+          if (state.cancelled) return null;
+          if (outcome === 'unanswered') {
+            gateNote = 'Reply with instructions in text, or choose an option.';
+            resumeHere = false;
+            continue;
+          }
+          if (node.type !== 'gate.human' || outcome !== 'approve') break;
+          const instructions = outputs.get(node.id)?.instructions;
+          if (typeof instructions !== 'string' || !instructions) break;
+          // An approval with instructions (a typed reply at the gate): apply them, then go on.
+          persistWalk();
+          this.store.flush();
+          const applied = await this.applyGateInstructions(graph, runId, state, node, instructions, outputs, {
+            input, skills, emit, taskBackend, extraSystemPrompt,
+          });
+          if (state.cancelled) return null;
+          if (applied === 'finished') {
+            outcome = 'finished';
+            break;
+          }
+          if (applied === null) break;
+          if (applied === 'declined') {
+            // The agent read the reply as "do not go on": take the reject path, never publish.
+            emit({ type: 'note', stepId: node.id, message: 'your reply asked not to continue — rejected' });
+            outcome = 'reject';
+            break;
+          }
+          // Could not apply them: the gate waits again, saying why, instead of failing the run.
+          gateNote = `Your instructions could not be applied (${applied.failed}). Review the branch, then reply again or choose an option.`;
+          emit({ type: 'note', stepId: node.id, message: gateNote, tone: 'danger' });
+          outputs.delete(node.id);
+          persistWalk();
+          resumeHere = false;
+        }
         if (state.cancelled) return null;
         // Finish on a parked gate/question is "stop here and accept" — the same settlement a
         // Finish on a parked agent step gets (`askPark === 'abandoned'`).
@@ -6646,13 +8988,30 @@ export class RunManager {
         if (rendered.prompt) rendered.prompt = renderNodeRefs(rendered.prompt, outputs);
         const verdicts = node.verdicts ?? [];
         if (verdicts.length) rendered.prompt = `${rendered.prompt ?? '{{task}}'}\n\n${verdictInstruction(verdicts)}`;
-        const backend = node.runner ?? taskBackend;
+        const run = this.store.getRun(runId);
+        const agent = run && switchedWorkflowAgent(run, node);
+        const backend = agent?.runner ?? node.runner ?? taskBackend;
+        const agentInput = agent ? { ...input, model: undefined, reasoningEffort: undefined } : input;
+        if (agent) {
+          rendered.runner = agent.runner;
+          rendered.model = agent.model;
+          rendered.reasoningEffort = agent.reasoningEffort;
+        }
+        const interrupted = resuming && ctx.usageLimitResume?.id === node.id ? ctx.usageLimitResume : undefined;
+        const portableContext = run && agent?.replaced && resuming && !interrupted
+          ? freshContinuationContext(run, this.store.readEvents(runId), this.attachmentsDir(runId))
+          : undefined;
         const lastTurn = { text: '' };
+        const session = interrupted
+          ? { resumeSessionId: RESUMABLE_BACKENDS.has(backend) ? interrupted.sessionId : undefined, usageLimitResume: interrupted }
+          : resuming && !agent?.replaced
+            ? this.resumeInterruptedAgent(runId, node, backend, rendered, lastTurn)
+            : { resumeSessionId: portableContext ? undefined : await this.graphResumeSession(runId, node, backend, emit, agent) };
         const failure = await this.runAgentStep(
           runId,
           state,
           rendered,
-          input,
+          agentInput,
           skills,
           checkFailure,
           isTerminalAgent(graph, node.id),
@@ -6662,15 +9021,7 @@ export class RunManager {
           extraSystemPrompt,
           stepIdx >= 0 ? chainStepNote(workflow.steps, stepIdx) : undefined,
           startAttachments,
-          resuming && ctx.usageLimitResume?.id === node.id
-            ? {
-                ...(RESUMABLE_BACKENDS.has(backend) ? { resumeSessionId: ctx.usageLimitResume.sessionId } : {}),
-                lastTurn,
-                usageLimitResume: ctx.usageLimitResume,
-              }
-            : resuming
-              ? this.resumeInterruptedAgent(runId, node, backend, rendered, lastTurn)
-              : { resumeSessionId: this.graphResumeSession(runId, node, backend, emit), lastTurn },
+          { ...session, lastTurn, portableContext, workflowAgent: agent },
         );
         startImages = undefined;
         checkFailure = null;
@@ -6679,12 +9030,15 @@ export class RunManager {
           if (state.askPark === 'abandoned') this.finishStep(runId, node.id, 'done', undefined, emit);
           return null;
         }
-        // Preserve the v1 safety bound on an ordinary terminal wait: session closure caused by
-        // inactivity is not evidence that the task completed. The review-gate path remains a
-        // needs-you state with its changes available to the user.
+        // Inactivity is not evidence that the task completed: the park stays as it was, and
+        // `execute` settles it as an idle park. A dispatched child still settles below.
+        if (this.idleParks(runId, state)) return null;
+        // The review-gate path remains a needs-you state with its changes available to the user.
         if (await this.idleClosedFails(runId, state)) {
           const error = this.inactivityFailureMessage();
-          this.finishStep(runId, node.id, 'failed', error, emit);
+          // Flagged so the thread does not render the idle close as a red step failure.
+          this.finishStep(runId, node.id, 'failed', error, emit, { idleClosed: true });
+          state.idleFailed = true;
           return error;
         }
         let verdict: string | null = null;
@@ -6698,7 +9052,7 @@ export class RunManager {
               runId,
               state,
               { ...rendered, prompt: `You did not end with a verdict. ${verdictInstruction(verdicts)}` },
-              input,
+              agentInput,
               skills,
               null,
               false,
@@ -6708,7 +9062,7 @@ export class RunManager {
               extraSystemPrompt,
               undefined,
               [],
-              { resumeSessionId: own, lastTurn },
+              { resumeSessionId: own, lastTurn, workflowAgent: agent },
             );
             if (state.cancelled) return null;
             if (!nudge) verdict = parseVerdict(lastTurn.text, verdicts);
@@ -6765,9 +9119,9 @@ export class RunManager {
           // captureCheckArtifacts yields while reading git status.
           state.checkInProgress = false;
         }
-        const { ok, output, failure, exitCode, timedOut } = checkResult;
+        const { ok, output, failure, exitCode, timedOut, recordedTests } = checkResult;
         if (state.cancelled) return null;
-        outputs.set(node.id, { exitCode, output });
+        outputs.set(node.id, { exitCode, output, recordedTests });
         if (ok) {
           this.finishStep(runId, node.id, 'done', undefined, emit);
           port = 'pass';
@@ -6776,6 +9130,7 @@ export class RunManager {
           // scrubbed like an event is: host secrets, this run's registered secrets (project
           // secrets included) and token patterns. Strictly narrowing, for every workflow.
           checkFailure = this.store.redactRunText(runId, failure);
+          this.recordFailedPlanAttempt(runId);
           const timeoutReason = `\`${rendered.command}\` timed out after ${formatDuration(rendered.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS)} and was killed`;
           if (node.retryOn?.length && !node.retryOn.includes(exitCode)) {
             const codes = node.retryOn.join(', ');
@@ -6897,6 +9252,7 @@ export class RunManager {
             ...(a.review ? { kind: 'review' as const, review_of: [reviewOf] } : {}),
           },
           {
+            fromNode: true,
             // The branch's own skill and tool limits ride on the child's single step.
             workflow: {
               name: '(fork branch)',
@@ -6989,7 +9345,9 @@ export class RunManager {
      *  awaited, not sent again. False on every ordinary visit — a loop coming back through a
      *  dispatch is a new round, and its earlier child's result is not this round's. */
     resuming = false,
-  ): Promise<string | 'finished'> {
+    context?: { opensPr: boolean; gateNote?: string; readyPr: boolean; updateExistingPr: boolean },
+  ): Promise<string> {
+    const { opensPr = false, gateNote, readyPr = false, updateExistingPr = false } = context ?? {};
     const render = (text: string) => applyTemplate(renderNodeRefs(text, outputs), task);
     const note = (message: string, tone?: 'danger') =>
       emit({ type: 'note', stepId: node.id, message, ...(tone ? { tone } : {}) });
@@ -7005,14 +9363,25 @@ export class RunManager {
     switch (node.type) {
       case 'gate.human': {
         const header = node.name ?? 'Approval';
-        const outcome = await this.parkForUser(runId, state, node.id, [
-          { header, question: render(node.message), options: [{ label: 'Approve' }, { label: 'Reject' }] },
-        ], node.timeoutMs);
+        const options = [GATE_APPROVE, ...(opensPr ? [GATE_FULL_PR] : []), GATE_REJECT].map((label) => ({ label }));
+        const question = gateCardText(render(node.message), gateNote);
+        const outcome = await this.parkForUser(runId, state, node.id, [{ header, question, options }], node.timeoutMs);
         if (outcome.kind !== 'answer') return outcome.kind === 'timeout' ? 'timeout' : 'finished';
         const reply = cardReply(outcome.text, header);
-        const approved = /^\s*approve\b/i.test(reply);
-        outputs.set(node.id, { comment: reply });
-        return approved ? 'approve' : 'reject';
+        // A typed reply is the gate's answer too: anything but a clear reject approves, and its
+        // text is applied before the workflow goes on (the walk runs that turn).
+        const decided = classifyGateReply(reply, opensPr);
+        if (!decided) return 'unanswered';
+        outputs.set(node.id, {
+          comment: reply,
+          ...(decided.instructions ? { instructions: decided.instructions } : {}),
+          ...(decided.fullPr ? { pr: 'ready' } : {}),
+        });
+        note(
+          decided.decision === 'reject' ? 'rejected'
+            : `approved${decided.fullPr ? ' — open a full PR' : ''}${decided.instructions ? ', with instructions' : ''}`,
+        );
+        return decided.decision;
       }
       case 'ask-user': {
         const header = node.name ?? 'Question';
@@ -7037,7 +9406,7 @@ export class RunManager {
           ...(node.runner ? { runner: node.runner } : {}),
           ...(node.model ? { model: node.model } : {}),
           ...(node.budgetUsd ? { max_cost: node.budgetUsd } : {}),
-        });
+        }, { fromNode: true });
         if ('refused' in spawned) {
           note(`dispatch refused — ${spawned.refused}`, 'danger');
           return 'failed';
@@ -7077,31 +9446,65 @@ export class RunManager {
         return 'failed';
       }
       case 'github.draft-pr': {
+        // A review gate idle long enough for age retention lost its tree; the branch brings it back.
+        if (record()?.worktreeReclaimedAt) await this.restoreReclaimedWorktree(runId);
         const run = record();
         if (!run) return 'failed';
+        // A gate answered "open a full PR": ready for review instead of a draft.
+        const markReady = async (url: string): Promise<boolean> => {
+          // A stored URL can come from the agent's transcript. Confirm the PR belongs
+          // to this task branch before changing a PR we did not just find by branch.
+          if (url === run.pullRequestUrl && process.env.CEZ_DRY_RUN !== '1') {
+            const target = await resolvePrTarget(run);
+            const existing = target && run.worktreePath ? await findBranchPr(run.worktreePath, target) : null;
+            if (existing?.url !== url) {
+              note('could not confirm that the existing PR belongs to this task branch', 'danger');
+              return false;
+            }
+          }
+          const res = await updatePr(this.repoRoot, url, { ready: true });
+          note(res.ok ? `PR marked ready for review: ${url}` : `could not mark PR ready — ${res.error}`, res.ok ? undefined : 'danger');
+          return res.ok;
+        };
         // One PR per task: a PR this run already opened (a resumed walk, or a loop back through
         // this node) is reported, never opened twice.
-        if (run.pullRequestUrl) {
+        if (run.pullRequestUrl && !updateExistingPr) {
           const n = /\/pull\/(\d+)/.exec(run.pullRequestUrl)?.[1];
           outputs.set(node.id, { url: run.pullRequestUrl, number: n ? Number(n) : '' });
-          note(`draft PR already open: ${run.pullRequestUrl}`);
-          return 'created';
+          note(`PR already open: ${run.pullRequestUrl}`);
+          return !readyPr || await markReady(run.pullRequestUrl) ? 'created' : 'failed';
+        }
+        // Nothing to propose — a clean tree with no commits ahead of the base (a review-only
+        // run): succeed without pushing, rather than fail on gh's refusal.
+        if (
+          !run.pullRequestUrl &&
+          run.worktreePath &&
+          (await worktreeChangedPaths(run.worktreePath)).length === 0 &&
+          (await baseDivergence(run.worktreePath, run.baseBranch)).ahead === 0
+        ) {
+          outputs.set(node.id, { url: '', number: '' });
+          note('no commits ahead of the base branch — no PR opened');
+          return 'nothing';
         }
         const title = node.title ? render(node.title) : undefined;
         const outcome = await createDraftPr({
           repoRoot: this.repoRoot,
-          run: title ? { ...run, title } : run,
-          handoffText: readHandoff(this.dataDir, runId),
+          run: { ...run, ...(title ? { title } : {}), task: this.store.redactRunText(runId, run.task) },
+          handoffText: this.store.readPublishedHandoff(runId),
+          ...(readyPr ? { draft: false } : {}),
+          ...(run.pullRequestUrl && updateExistingPr ? { updateExisting: true } : {}),
         });
         if (!outcome.ok) {
-          note(`draft PR failed — ${outcome.error}`, 'danger');
+          note(`${readyPr ? 'PR' : 'draft PR'} failed — ${outcome.error}`, 'danger');
           return 'failed';
         }
         this.store.updateRun(runId, { pullRequestUrl: outcome.url });
         const number = /\/pull\/(\d+)/.exec(outcome.url)?.[1];
         if (number) this.store.recordPrRef(runId, { number: Number(number), url: outcome.url, origin: 'created' });
         outputs.set(node.id, { url: outcome.url, number: number ? Number(number) : '' });
-        note(`draft PR opened: ${outcome.url}`);
+        // An adopted PR (the agent opened one already) keeps its own draft state until told.
+        if (readyPr && outcome.updated && !await markReady(outcome.url)) return 'failed';
+        note(`${readyPr ? 'PR (ready for review)' : 'PR'} ${outcome.updated ? 'already open' : 'opened'}: ${outcome.url}`);
         return 'created';
       }
       case 'github.pr-comment': {
@@ -7136,7 +9539,7 @@ export class RunManager {
               ...(node.runner ? { runner: node.runner } : {}),
               ...(node.budgetUsd ? { max_cost: node.budgetUsd } : {}),
             },
-            { workflow: def },
+            { workflow: def, fromNode: true },
           );
           if ('refused' in spawned) {
             note(`sub-workflow refused — ${spawned.refused}`, 'danger');
@@ -7173,6 +9576,38 @@ export class RunManager {
         }
         note(`pushed ${run.branch}`);
         return 'done';
+      }
+      case 'github.pr-checkout': {
+        const run = record();
+        const pr = await pickPr(state.cwd, task);
+        // Rendered into prompts: a placeholder reads better than an empty path.
+        const NONE = '(none)';
+        if (!run || !pr) {
+          outputs.set(node.id, { number: NONE, head: NONE, tree: NONE, diff: NONE, meta: NONE, checkedOut: 'no — the task names no GitHub pull request URL' });
+          note('no GitHub pull request URL in the task to check out', 'danger');
+          return 'failed';
+        }
+        // Never into the task's tree: its branch, Changes and merge/push/PR gate stay the base's.
+        const res = await checkoutPr({
+          cwd: state.cwd,
+          dir: prCheckoutDir(this.dataDir, runId),
+          copyTo: artifactsDir(this.dataDir, runId),
+          pr,
+          ...(run.baseBranch ? { baseBranch: run.baseBranch } : {}),
+          offline: process.env.CEZ_DRY_RUN === '1',
+          refPrefix: `refs/cezar/pr-checkouts/${runId}`,
+        });
+        outputs.set(node.id, {
+          number: pr.number,
+          head: res.head || NONE,
+          tree: res.tree || NONE,
+          diff: res.diffPath || NONE,
+          meta: res.metaPath || NONE,
+          checkedOut: res.checkedOut ? 'yes' : 'no',
+        });
+        for (const problem of res.problems) note(problem, 'danger');
+        if (res.checkedOut) note(`checked out PR #${pr.number} at ${res.head.slice(0, 12)} into ${res.tree}`);
+        return res.checkedOut ? 'done' : 'failed';
       }
       case 'git.sync-base': {
         const base = record()?.baseBranch;
@@ -7351,8 +9786,7 @@ export class RunManager {
         // The child may have settled before this wait was registered (e.g. across a restart) and
         // so never reached `reportSettledChildToParent`'s waiter hand-off — rebuild the same report
         // text here rather than losing it to an empty summary.
-        const resumeNotes = handoffSectionExcerpt(readHandoff(this.dataDir, id), '## Resume notes');
-        const { text } = childSettleReport(rec, { resumeNotes });
+        const { text } = this.childPublicationReport(rec);
         settled.set(id, { status: rec.status, summary: text });
       }
     }
@@ -7433,6 +9867,7 @@ export class RunManager {
     questions: { header: string; question: string; options: { label: string }[] }[],
     timeoutMs?: number,
   ): Promise<GraphParkOutcome> {
+    state.currentStepId = nodeId;
     const requestId = randomUUID();
     this.makeUiSink(runId, nodeId).handle({ type: 'ask.requested', requestId, questions, source: 'workflow' });
     const attentionRequest = this.recordAttention(requestId, questions);
@@ -7503,7 +9938,7 @@ export class RunManager {
       }
     }
     // Take the working tree back before the graph goes on (the `deliverMessage` twin).
-    if (outcome.kind !== 'cancelled' && state.repoRootParked && !(state.repoRootResume === undefined && this.claimFreeRepoRoot(state))) {
+    if (outcome.kind !== 'cancelled' && state.repoRootParked && !(state.repoRootResume === undefined && this.claimFreeRepoRoot(state, runId))) {
       const acquired = await (state.repoRootResume ??= this.resumeRepoRoot(runId, state));
       if (!acquired) return { kind: 'cancelled' };
     }
@@ -7515,19 +9950,25 @@ export class RunManager {
    * fresh one. Degrades to fresh — with a note, never an error — when the target has no session
    * yet on this path, ran on another backend, or its backend cannot resume.
    */
-  private graphResumeSession(
+  private async graphResumeSession(
     runId: string,
     node: Extract<GraphNode, { type: 'agent' }>,
     backend: RunnerId,
     emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
-  ): string | undefined {
+    agent?: { agentProfile?: string },
+  ): Promise<string | undefined> {
     const target = node.session?.continue;
     if (!target) return undefined;
     const rec = this.store.getRun(runId)?.steps.find((s) => s.id === target);
     let why: string | undefined;
     if (!rec?.sessionId) why = `"${target}" has no session yet`;
     else if ((rec.backend ?? backend) !== backend) why = `"${target}" ran on ${rec.backend}, this node on ${backend}`;
-    else if (!RESUMABLE_BACKENDS.has(backend)) why = `${backend} cannot resume a session`;
+    else if (agent) {
+      const explicitProfile = agent.agentProfile;
+      const profile = explicitProfile ?? (await resolveProfileEnvForRoot(this.repoRoot, backend)).profile.id;
+      if (profile !== (rec.profileId ?? DEFAULT_AGENT_ACCOUNT_ID)) why = `"${target}" used a different account`;
+    }
+    if (!why && !RESUMABLE_BACKENDS.has(backend)) why = `${backend} cannot resume a session`;
     if (why) {
       emit({ type: 'note', stepId: node.id, message: `session.continue: starting fresh — ${why}` });
       return undefined;
@@ -7536,17 +9977,105 @@ export class RunManager {
   }
 
   /**
-   * Install the named skills and every companion they name into the run's cwd (skills-provision.ts).
-   * Once a named skill is known, waits (bounded) for the team-skill load before collecting companions.
-   * Refreshes `state.skills` so expansion sees the same catalog. Never throws.
+   * The turn that applies a gate's typed instructions before the walk goes on, on the gate's own
+   * rail row. Reuse the implementer's session when available. A failed or unconfirmed turn
+   * returns to the same gate so the graph can still continue after the next answer.
+   */
+  private async applyGateInstructions(
+    graph: WorkflowGraph,
+    runId: string,
+    state: ActiveRun,
+    gate: Extract<GraphNode, { type: 'gate.human' }>,
+    instructions: string,
+    outputs: ReadonlyMap<string, Record<string, string | number>>,
+    ctx: {
+      input: StartRunInput;
+      skills: Skill[];
+      emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void;
+      taskBackend: RunnerId;
+      extraSystemPrompt: string | undefined;
+    },
+  ): Promise<null | 'finished' | 'declined' | { failed: string }> {
+    const { input, skills, emit, taskBackend, extraSystemPrompt } = ctx;
+    const steps = this.store.getRun(runId)?.steps ?? [];
+    const worker = graph.nodes.find(
+      (n): n is Extract<GraphNode, { type: 'agent' }> =>
+        n.type === 'agent' && !n.review && !n.verdicts?.length && Boolean(steps.find((s) => s.id === n.id)?.sessionId),
+    );
+    const nextId = edgeFrom(graph, gate.id, 'approve')?.to;
+    const next = nextId ? graph.nodes.find((n) => n.id === nextId) : undefined;
+    const prompt = gateInstructionsPrompt(
+      gate.name ?? gate.id,
+      instructions,
+      next && next.type !== 'end'
+        ? { name: next.name ?? next.id, opensPr: next.type === 'github.draft-pr', fullPr: outputs.get(gate.id)?.pr === 'ready' }
+        : undefined,
+    );
+    const step: WorkflowStepDef = {
+      // Codex enforces only the exact default or a read-only grant; a write subset would refuse (#2330).
+      ...(worker ? nodeToStep(worker) : { allowedTools: taskBackend === 'codex' ? [...DEFAULT_ALLOWED_TOOLS] : ['Read', 'Grep', 'Glob', 'Edit', 'Write'] }),
+      id: gate.id, name: gate.name ?? gate.id, prompt,
+    };
+    const run = this.store.getRun(runId);
+    const agent = run && worker ? switchedWorkflowAgent(run, worker) : undefined;
+    if (agent) {
+      step.runner = agent.runner;
+      step.model = agent.model;
+      step.reasoningEffort = agent.reasoningEffort;
+    }
+    const backend = step.runner ?? taskBackend;
+    const resumeSessionId = worker
+      ? await this.graphResumeSession(runId, { ...worker, id: gate.id, session: { continue: worker.id } }, backend, emit, agent)
+      : undefined;
+    emit({ type: 'note', stepId: gate.id, message: 'applying your instructions before the workflow goes on' });
+    const lastTurn = { text: '' };
+    const failure = await this.runAgentStep(
+      runId, state, step, agent ? { ...input, model: undefined, reasoningEffort: undefined } : input,
+      skills, null, false, emit, undefined, taskBackend, extraSystemPrompt, undefined, [],
+      { resumeSessionId, lastTurn, workflowAgent: agent },
+    );
+    if (state.cancelled || state.finishRequested || state.askPark === 'abandoned') return 'finished';
+    if (state.askPark === 'waiting' || state.idleClosed) {
+      state.askPark = undefined;
+      state.idleClosed = undefined;
+      state.monitorHandoff = undefined;
+      this.clearPendingAsk(runId);
+      return { failed: 'the agent session closed while waiting for a reply' };
+    }
+    if (failure) return { failed: failure };
+    const verdict = parseVerdict(lastTurn.text, ['applied', 'blocked', 'declined']);
+    if (verdict === 'applied') return null;
+    if (verdict === 'declined') return 'declined';
+    return { failed: verdict === 'blocked' ? 'the agent reported a blocker' : 'the agent did not confirm completion' };
+  }
+
+  /**
+   * Install the named skills — a step skill, a leading `/name`, and every catalog skill the
+   * prompt names in prose — plus their companions into the run's cwd (skills-provision.ts).
+   * Once a named skill is known, waits (bounded) for the team-skill load before collecting
+   * companions; a repo extension whose shared skill is missing triggers one bounded team-skill
+   * refresh. Refreshes `state.skills` so expansion sees the same catalog. Never throws.
    */
   private async provisionTaskSkills(
     state: ActiveRun,
-    wantedSkills: { stepSkill?: string; slash?: string },
-  ): Promise<string[]> {
+    wantedSkills: { stepSkill?: string; slash?: string; text?: string },
+  ): Promise<TaskSkillPreparation> {
+    const none = NO_TASK_SKILLS;
     const stepSkill = wantedSkills.stepSkill?.trim() || undefined;
-    const wanted = [stepSkill, wantedSkills.slash].filter((name): name is string => Boolean(name));
-    if (!wanted.length) return [];
+    const named = [stepSkill, wantedSkills.slash].filter((name): name is string => Boolean(name));
+    const text = wantedSkills.text?.trim() || undefined;
+    if (!named.length && !text) return none;
+    const requested = requestedOpenMercatoSkills(named, text);
+    const missingFrom = (roots: readonly Skill[], catalog: readonly Skill[]): string[] => {
+      const available = new Set(catalog.filter((skill) => !skill.missingShared && !skill.kind).map((skill) => skill.name));
+      const dependencies = skillClosure(roots.filter((skill) => !skill.kind && !skill.missingShared), catalog)
+        .flatMap((skill) => openMercatoCompanions(skill.body));
+      return [...new Set([
+        ...roots.filter((skill) => skill.missingShared).map((skill) => skill.name),
+        ...requested.filter((name) => !roots.some((skill) => skill.name === name)),
+        ...dependencies.filter((name) => !available.has(name)),
+      ])];
+    };
     try {
       // Companions resolve against the ungated team list too: curating a skill out of the
       // picker must not break a skill that runs it.
@@ -7556,62 +10085,115 @@ export class RunManager {
         for (const skill of getTeamSkillsCached(this.repoRoot)) if (!seen.has(skill.name)) catalog.push(skill);
         return catalog;
       };
-      const rootsIn = (catalog: readonly Skill[]) => wanted.flatMap((name) => catalog.filter((s) => s.name === name));
-      state.skills = await discoverSkills(this.repoRoot);
-      let catalog = catalogOf(state.skills);
-      let roots = rootsIn(catalog);
-      // An unknown `/name` is most likely a backend's own command (`/compact`): never stall it.
-      // A selected step skill may still arrive with the team load, so that one waits.
-      if (!roots.length && !stepSkill) return [];
-      const inPlace = resolvePath(state.cwd) === resolvePath(this.repoRoot);
-      if (!inPlace || !roots.length) {
-        // A companion (or the step skill itself) often lives only in the team repo: wait, bounded.
+      // A skill the prompt names in prose ("run om-auto-review-pr on #12") is as wanted as a
+      // `/name`: the agent goes looking for it either way.
+      const rootsIn = (catalog: readonly Skill[]) => {
+        const roots = named.flatMap((name) => catalog.filter((s) => s.name === name));
+        if (text) {
+          for (const skill of catalog) {
+            if (skill.kind !== 'command' && !roots.includes(skill) && mentionsSkill(text, skill.name)) roots.push(skill);
+          }
+        }
+        return roots;
+      };
+      const waitBounded = async (work: Promise<unknown>, ms: number) => {
         let timer: NodeJS.Timeout | undefined;
         await Promise.race([
-          waitForTeamSkills(this.repoRoot).catch(() => []),
+          work.catch(() => []),
           new Promise((resolve) => {
-            timer = setTimeout(resolve, TEAM_SKILLS_WAIT_MS);
+            timer = setTimeout(resolve, ms);
             timer.unref?.();
           }),
         ]);
         clearTimeout(timer);
+      };
+      state.skills = await discoverSkills(this.repoRoot);
+      let catalog = catalogOf(state.skills);
+      let roots = rootsIn(catalog);
+      // An unknown `/name` may be a backend command (`/compact`). An explicitly requested
+      // Open Mercato skill is recognizable before its team catalog has loaded.
+      if (!roots.length && !stepSkill && !requested.length) return none;
+      const inPlace = resolvePath(state.cwd) === resolvePath(this.repoRoot);
+      if (!inPlace || !roots.length) {
+        // A companion (or the step skill itself) often lives only in the team repo: wait, bounded.
+        await waitBounded(waitForTeamSkills(this.repoRoot), TEAM_SKILLS_WAIT_MS);
         state.skills = await discoverSkills(this.repoRoot);
         catalog = catalogOf(state.skills);
         roots = rootsIn(catalog);
       }
+      if (missingFrom(roots, catalog).length) {
+        // Retry once even if there is no project extension, such as a fresh VPS with an empty cache.
+        await waitBounded(refreshTeamSkills(this.repoRoot), TEAM_SKILLS_REPAIR_MS);
+        state.skills = await discoverSkills(this.repoRoot);
+        catalog = catalogOf(state.skills);
+        roots = rootsIn(catalog);
+      }
+      const missingShared = missingFrom(roots, catalog);
       // Only a selected step skill can be missing: a leading `/name` that is no skill is a
       // backend's own command (`/compact`), not a miss.
       const stepSkillMissing = Boolean(stepSkill) && !catalog.some((s) => s.name === stepSkill);
       if (!roots.length) {
-        if (stepSkillMissing) track('skills_provisioned', { label: 'root_not_found', value: 0 });
-        return [];
+        if (stepSkillMissing || missingShared.length) track('skills_provisioned', { label: 'root_not_found', value: 0 });
+        return { ...none, missingShared };
       }
+      // Explicit selection still works for a team skill curated out of the cockpit's pickers.
+      const activeNames = new Set(state.skills.map((skill) => skill.name));
+      state.skills.push(...roots.filter((root) => named.includes(root.name) && !activeNames.has(root.name)));
       state.trackedSkills ??= new Set();
       for (const skill of roots) {
-        if (state.trackedSkills.has(skill.name)) continue;
+        if (!named.includes(skill.name) || state.trackedSkills.has(skill.name)) continue;
         state.trackedSkills.add(skill.name);
         track('skill_used', { label: skillLabel(skill) });
       }
+      // An extension without its shared skill is not installed as the skill: it would pose as it.
+      const installable = roots.filter((skill) => !skill.missingShared);
+      const sharedClosure = skillClosure(installable.filter((skill) => isOpenMercatoSkillName(skill.name)), catalog);
       let installed: string[];
       if (inPlace) {
         // In place, the cwd is the user's checkout: its skill dirs are what `discoverSkills` reads
         // first, so a written-out copy would shadow the real skill for good. Keep the pre-provision
         // behavior there — only the selected team skill, refreshed on every run.
         installed = [];
-        for (const skill of roots) {
+        for (const skill of new Set([...installable, ...sharedClosure])) {
           if (skill.source !== 'team' || !skill.team?.dir) continue;
           if (await materializeSkillDir(state.cwd, skill).catch(() => false)) installed.push(skill.name);
         }
       } else {
-        installed = await provisionSkills(state.cwd, roots, catalog);
+        installed = await provisionSkills(state.cwd, installable, catalog.filter((skill) => !skill.missingShared));
+      }
+      // Runners can read the entrypoints directly, including a live session that enumerated
+      // its skills at launch or a backend which uses a different skill lookup directory.
+      const entrypoints: string[] = [];
+      for (const skill of sharedClosure) {
+        if (skill.kind === 'command' || !isOpenMercatoSkillName(skill.name)) continue;
+        // Selected standalone repo skills already get their local path in the system prompt.
+        if (named.includes(skill.name) && !skill.missingShared && (skill.source === 'ai' || skill.source === 'cezar')) continue;
+        const paths = PROVISION_SKILL_DIRS.map((dir) => `${dir}/${skill.name}/SKILL.md`);
+        const relative = paths.find((path) => {
+          const file = join(state.cwd, path);
+          if (!skill.extension && skill.source !== 'team') return existsSync(file);
+          try {
+            return parseFrontmatter(readFileSync(file, 'utf8')).body.trim() === skill.body.trim();
+          } catch {
+            return false;
+          }
+        });
+        const entrypoint = relative ?? (skill.source !== 'team' && isAbsolute(skill.path) && existsSync(skill.path) ? skill.path : undefined);
+        if (skill.missingShared || !entrypoint) missingShared.push(skill.name);
+        else entrypoints.push(`- \`${skill.name}\` at \`${entrypoint}\``);
       }
       track('skills_provisioned', {
-        label: stepSkillMissing ? 'root_not_found' : installed.length ? 'installed' : 'already_present',
+        label: stepSkillMissing || missingShared.length ? 'root_not_found' : installed.length ? 'installed' : 'already_present',
         value: installed.length,
       });
-      return installed;
+      // A skill named only in prose gets no system prompt naming its repo extension: say it here.
+      const guidance = roots
+        .filter((skill) => skill.extension && !named.includes(skill.name))
+        .map((skill) => repoExtensionNote(skill.name, skill.extension!.path));
+      if (entrypoints.length) guidance.push(`Skill files available to read directly from your working directory:\n${entrypoints.join('\n')}`);
+      return { installed, missingShared: [...new Set(missingShared)], guidance };
     } catch {
-      return [];
+      return { ...none, missingShared: requested };
     }
   }
 
@@ -7638,7 +10220,14 @@ export class RunManager {
     /** Graph-workflow hooks (spec 2026-09-30-workflow-node-editor): reopen an earlier session
      *  instead of minting one, and hand back the last turn's text for verdict parsing.
      *  `usageLimitResume` reopens a step a usage limit interrupted (#1300). */
-    graphHooks?: { resumeSessionId?: string; lastTurn?: { text: string }; usageLimitResume?: StepState },
+    graphHooks?: {
+      resumeSessionId?: string;
+      lastTurn?: { text: string };
+      usageLimitResume?: StepState;
+      portableContext?: string;
+      workflowAgent?: WorkflowStepAccount;
+      savedTools?: StepToolPolicy;
+    },
   ): Promise<string | null> {
     const resumeStep = graphHooks?.usageLimitResume;
     let systemPrompt: string | undefined;
@@ -7647,10 +10236,17 @@ export class RunManager {
     const taskText = input.task.trim() === '' && attachments.length ? ATTACHMENT_ONLY_TASK : input.task;
     const rawPrompt = applyTemplate(step.prompt ?? '{{task}}', taskText);
     // Install the selected skill and its companions where the agent's own skill lookup looks.
-    const installed = await this.provisionTaskSkills(state, { stepSkill: step.skill, slash: leadingSlashSkillName(rawPrompt) });
+    const provision = await this.provisionTaskSkills(state, {
+      stepSkill: step.skill,
+      slash: leadingSlashSkillName(rawPrompt),
+      text: rawPrompt,
+    });
+    if (state.cancelled) return 'cancelled';
+    const { installed, missingShared } = provision;
     if (installed.length) {
       emit({ type: 'note', stepId: step.id, message: `skills installed in the task's workspace: ${installed.join(', ')}` });
     }
+    if (missingShared.length) emit(missingSharedSkillsEvent(step.id, missingShared));
     if (step.skill) {
       const skill = (state.skills ?? skills).find((s) => s.name === step.skill);
       if (skill) {
@@ -7658,8 +10254,8 @@ export class RunManager {
         // name and catalog description in the normalized runner payload so a
         // numeric task such as "432" still gives the model enough context to
         // describe the work — and therefore derive a useful title (#432).
-        systemPrompt = skillSystemPrompt(skill);
-      } else {
+        systemPrompt = skillSystemPrompt(skill, { runner: step.runner ?? taskBackend, args: taskText });
+      } else if (!missingShared.includes(step.skill)) {
         emit({
           type: 'note',
           stepId: step.id,
@@ -7676,7 +10272,9 @@ export class RunManager {
     // Cezar lists the skill (#278). `state.skills` was populated by `discoverSkills` earlier in
     // `execute`. Expand before the chain/check/attachment prefixes so the leading slash still
     // matches; a leading `/name` that is not a known skill passes through byte-for-byte.
-    userPrompt = expandRegistrySlashSkillText(userPrompt, state.skills ?? []);
+    userPrompt = expandRegistrySlashSkillText(userPrompt, state.skills ?? [], step.runner ?? taskBackend, missingShared);
+    // The agent must stop and say so rather than improvise the skill from its extension.
+    userPrompt = [userPrompt, ...taskSkillNotes(provision)].join('\n\n');
     if (resumeStep) {
       const resumePrompt = autoResumeReasonFor(resumeStep.error) === 'transient' ? TRANSIENT_RETRY_PROMPT : AUTO_RESUME_PROMPT;
       userPrompt = `${resumePrompt}\n\nCurrent task and queued updates:\n\n${userPrompt}`;
@@ -7687,7 +10285,11 @@ export class RunManager {
     // so a leading `/skill` still matched, and before the failure/attachment suffixes.
     const treeReports = this.flushPendingReports(runId);
     const treeInbox = this.flushInbox(runId);
-    const treeBlocks = [treeReports, treeInbox].filter((block): block is string => Boolean(block));
+    // Questions the user skipped while the session was closed, then the ones still open (Questions inbox spec).
+    const askNotes = this.store.takeAskNotes(runId);
+    const asksBlock = openAsksBlock(this.store.getRun(runId)?.asks);
+    const stoppedNote = this.takeStoppedProcessesNote(runId);
+    const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote].filter((block): block is string => Boolean(block));
     if (treeBlocks.length) userPrompt = `${treeBlocks.join('\n\n')}\n\n---\n\n${userPrompt}`;
     if (checkFailure) {
       userPrompt += `\n\nA verification command failed after the previous attempt. Fix the cause.\n\n${checkFailure}`;
@@ -7709,6 +10311,9 @@ export class RunManager {
     if (attachments.length) {
       userPrompt += `\n\n${pastedAttachmentsText(attachments, this.attachmentLibraryHint(attachments, state.grantedAttachmentLibrary))}`;
     }
+    if (graphHooks?.portableContext) {
+      userPrompt = `${graphHooks.portableContext}\n\n${SWITCH_AGENT_PROMPT}\n\n## Current workflow step\n${userPrompt}`;
+    }
 
     const sessionId = graphHooks?.resumeSessionId ?? randomUUID();
     const backend = step.runner ?? taskBackend;
@@ -7719,21 +10324,35 @@ export class RunManager {
       sessionId,
       backend,
       ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(graphHooks?.workflowAgent ? { reasoningEffort, model: step.model, actualModel: undefined, modelIdentity: undefined } : {}),
     });
 
     const stepRecord = this.store.getRun(runId)?.steps.find((s) => s.id === step.id);
     const startTokens = stepRecord?.tokensUsed ?? 0;
     let stepCost = stepRecord?.costUsd ?? 0;
     let turnText = '';
+    // Twin of `runContinuation`'s flag — see there for what it feeds.
+    let turnHadToolCall = false;
     let sessionError: string | undefined;
+    let resumeHandle: string | undefined;
     const sink = this.makeUiSink(runId, step.id);
     const resumeGuard = new ResumeFallback(
       graphHooks?.resumeSessionId !== undefined,
       (event) => emit({ ...event, stepId: step.id }),
       (event) => this.handleRunnerUiEvent(runId, state, sink, event),
+      backend,
     );
+    // The gauges are Claude's; a turn on another backend would otherwise keep showing them.
+    if (backend !== 'claude') this.store.clearLiveUsage(runId);
     const onEvent = (event: AgentEvent) => {
       if (state.cancelled || this.active.get(runId) !== state) return;
+      if (event.type === 'usage-status') {
+        // Record-only: the header gauges read the run record, the transcript never shows it.
+        this.store.setLiveUsage(runId, event.status);
+        return;
+      }
+      // A manager's connector list; a task's transcript has no use for it.
+      if (event.type === 'mcp-servers') return;
       if (resumeGuard.hold(event)) {
         if (sessionError === undefined && event.type === 'error') {
           sessionError = event.message;
@@ -7753,11 +10372,12 @@ export class RunManager {
         // `CEZ:MONITORING` / `CEZ:DONE` that an agent put ABOVE its task references. Outside-in
         // they saw those references and left the protocol marker in the transcript.
         const text = stripVerdictMarker(
-          stripAskMarker(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(event.text)))),
+          stripAskMarker(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(event.text))))),
         );
         if (text) emit({ type: 'text', text, stepId: step.id });
         return;
       }
+      if (event.type === 'tool-call') turnHadToolCall = true;
       emit({ ...event, stepId: step.id });
       if (event.type === 'error') {
         sessionError ??= event.message;
@@ -7774,7 +10394,8 @@ export class RunManager {
       if (sessionError) return;
       if (event.type === 'session') {
         // Codex/OpenCode mint their own session id — persist it so resume works.
-        this.store.updateStep(runId, step.id, { sessionId: event.sessionId, backend });
+        this.store.updateStep(runId, step.id, { sessionId: resumeHandle ?? event.sessionId, backend });
+        resumeHandle = undefined;
       }
       if (event.type === 'token-usage') {
         this.store.updateStep(runId, step.id, { tokensUsed: startTokens + event.tokensUsed });
@@ -7792,6 +10413,8 @@ export class RunManager {
         const compacted = event.reason === 'context-compaction';
         const markerless = compacted && markerlessTurn(turnText);
         if (!compacted) state.compactionContinues = 0;
+        // Before this turn's own `CEZ:ASK` is recorded: the twin of `runContinuation`'s call.
+        this.reviewTaskAsksAtTurnEnd(runId, state, turnText, compacted);
         const done = interactive && sessionOpen && endsWithDoneMarker(turnText);
         // The dispatch facts, through the same ONE helper `runContinuation` calls (spec
         // 2026-09-10-dispatch A5). Not gated on `interactive`: a report and a dispatch
@@ -7843,6 +10466,9 @@ export class RunManager {
           !dispatchTurn.overBudget &&
           (dispatchTurn.dispatched || endsWithMonitoringMarker(turnText));
         const parksWorkflow = !interactive && (ask !== null || monitoring);
+        // Twin of `runContinuation`'s snapshot and streak bookkeeping — see there.
+        const turnWasEmpty = turnText.trim() === '' && !turnHadToolCall;
+        state.emptyTurnStreak = turnWasEmpty ? (state.emptyTurnStreak ?? 0) + 1 : 0;
         // A turn that does not park retires a park an earlier turn left standing. The park is
         // otherwise cleared only by `sendMessage`, and a parked session can wake without one:
         // Claude Code re-invokes the model itself when a background command or sub-agent it
@@ -7855,6 +10481,7 @@ export class RunManager {
         }
         if (graphHooks?.lastTurn) graphHooks.lastTurn.text = turnText;
         turnText = '';
+        turnHadToolCall = false;
         for (const note of askNotes) emit({ type: 'note', stepId: step.id, ...note });
         if (done) {
           // Goal achieved (agent contract, #347): close the session instead
@@ -7973,7 +10600,7 @@ export class RunManager {
         }
         // The window is proven open — see the twin in `runContinuation`.
         if (this.store.getRun(runId)?.autoResumeAttempts !== undefined) {
-          this.store.updateRun(runId, { autoResumeAttempts: undefined, autoResumeReason: undefined });
+          this.store.updateRun(runId, { autoResumeAttempts: undefined, autoResumeReason: undefined, autoResumeWindowOpen: undefined });
         }
         // Cez's own heartbeat — the handoff stays current even when the
         // agent forgets to write (spec 007).
@@ -7998,18 +10625,52 @@ export class RunManager {
     };
 
     const stepBackend = step.runner ?? taskBackend;
+    // Which agent account this step spawns under, and — recorded on the step before the spawn —
+    // which one its session belongs to. `sessionId` and `profileId` are a pair: a resume that
+    // reads the wrong account's config dir finds no session and silently starts a fresh one.
+    // Resolved together with the temp-directory preflight (#785): the step fails with a named,
+    // actionable error instead of spawning a backend whose shell would return empty output.
+    let stepProfile: Awaited<ReturnType<RunManager['agentEnvForStep']>>;
+    try {
+      stepProfile = await this.agentEnvForStep(runId, stepBackend, {
+        generateFollowups: followupsEnabled() && input.generateFollowups !== false,
+        workflowAgent: graphHooks?.workflowAgent,
+        ...(resumeStep ? { recordedProfileId: resumeStep.profileId ?? DEFAULT_AGENT_ACCOUNT_ID } : {}),
+      });
+    } catch (err) {
+      if (err instanceof AgentTempDirError || err instanceof TrackerAgentBindingError || err instanceof AgentAccountUnavailableError) return err.message;
+      throw err;
+    }
+    if (state.cancelled) return 'cancelled';
+    this.store.updateStep(runId, step.id, { profileId: stepProfile.profileId });
+
     // Normalise the selected model to canonical `provider/model` and back to the
     // backend's own wire form via the ONE shared mapper (#405). Fail-loud: an
     // unresolvable model (e.g. a bare id on opencode) returns the step error
     // instead of letting the backend silently substitute its default.
     let backendModel: string | undefined;
+    // The task's model was picked for the task's runner; a step on another runner gets its own default.
+    let stepModel = agentModelsLocked(this.repoRoot) ? undefined : step.model ?? (stepBackend === taskBackend ? input.model : undefined);
+    if (stepBackend === 'antigravity' && step.reasoningEffort && !agentModelsLocked(this.repoRoot)) {
+      const models = await antigravityModelIds();
+      if (state.cancelled) return 'cancelled';
+      const mapped = resolveAntigravityEffort({
+        effort: step.reasoningEffort,
+        model: stepModel,
+        defaultModel: stepModel ? undefined : (await readAgentModelSettings('antigravity', state.cwd).catch(() => undefined))?.model,
+        models,
+      });
+      if ('error' in mapped) return `step "${step.id}": ${mapped.error}`;
+      stepModel = mapped.model;
+      emit({ type: 'note', stepId: step.id, message: mapped.note });
+    }
     try {
       const normalized = normalizeModelForBackend(
         stepBackend,
-        // The task's model was picked for the task's runner; a step on another runner gets its own default.
-        agentModelsLocked(this.repoRoot) ? undefined : step.model ?? (stepBackend === taskBackend ? input.model : undefined),
-        { configuredProvider: await configuredModelProvider(stepBackend, state.cwd) },
+        stepModel,
+        stepProfile.apiKeyAccount ? { apiKeyAccount: true } : { configuredProvider: await configuredModelProvider(stepBackend, state.cwd) },
       );
+      if (state.cancelled) return 'cancelled';
       backendModel = normalized?.backendModel;
       // Persist the identity of what ACTUALLY runs (#405, review M1). The run-start echo
       // (line ~993) is best-effort from `taskBackend`/`input.model`; a per-step `runner`/`model`
@@ -8025,42 +10686,40 @@ export class RunManager {
       if (err instanceof ModelIdentityError) return err.message;
       throw err;
     }
-    // Which agent account this step spawns under, and — recorded on the step before the spawn —
-    // which one its session belongs to. `sessionId` and `profileId` are a pair: a resume that
-    // reads the wrong account's config dir finds no session and silently starts a fresh one.
-    // Resolved together with the temp-directory preflight (#785): the step fails with a named,
-    // actionable error instead of spawning a backend whose shell would return empty output.
-    let stepProfile: Awaited<ReturnType<RunManager['agentEnvForStep']>>;
-    try {
-      stepProfile = await this.agentEnvForStep(runId, stepBackend, {
-        generateFollowups: followupsEnabled() && input.generateFollowups !== false,
-        ...(resumeStep ? { recordedProfileId: resumeStep.profileId ?? DEFAULT_AGENT_ACCOUNT_ID } : {}),
-      });
-    } catch (err) {
-      if (err instanceof AgentTempDirError || err instanceof TrackerAgentBindingError) return err.message;
-      throw err;
+    // A read-only workflow is only as read-only as the backend holding its tool limits.
+    const stepDef = this.store.getRun(runId)?.workflowDef;
+    if (!state.enforceReadOnly) {
+      const refusal = readOnlyWorkflowRefusal(stepDef, stepBackend);
+      if (refusal) return refusal;
     }
-    this.store.updateStep(runId, step.id, { profileId: stepProfile.profileId });
-
+    const stepTools = resolveAgentStepTools(state, step, graphHooks?.savedTools);
+    const stepLaunch = workflowLaunchSpec(stepDef, state, { artifacts: artifactsDir(this.dataDir, runId), prCheckout: prCheckoutDir(this.dataDir, runId) });
+    this.store.updateStep(runId, step.id, { toolPolicy: stepTools });
+    const stepPrivateMcp = !stepDef || !isReadOnlyWorkflow(stepDef);
     const runner = createRunner(stepBackend);
-    const stepMcp = await this.privateMcpForLaunch(stepBackend, onEvent);
+    const stepMcp = stepPrivateMcp ? await this.privateMcpForLaunch(stepBackend, onEvent) : [];
+    const stepExtraPrompt = this.dispatchExtraPrompt(runId, await this.refreshedExtraPrompt(runId, extraSystemPrompt));
+    this.clearTestCommandRecord(runId);
     let session: AgentSession;
     state.currentStepId = step.id;
     this.beginUsageInvocation(runId, state, step.id);
     if (state.cancelled) return 'cancelled';
+    const planUsage = this.planUsageTracker(runId, stepProfile.planUsageAccount);
     const launch = (launchSessionId: string, resume: boolean, prompt: string): AgentSession =>
       runner.startSession(
         {
-          // Skill body, then the dispatch prompt (spec 2026-09-10-dispatch — how a task dispatches,
+          // User's global rules FIRST at the top of the system prompt, then the skill body,
+          // then the dispatch prompt (spec 2026-09-10-dispatch — how a task dispatches,
           // reports and asks), then the automations prompt (spec 2026-09-13-automations-from-prompt
-          // — how a task creates a GitHub automation), then the run's extra
-          // prompt (POST override or config default, which may amend any of them), then the
-          // handoff/todos contract — every agent step.
+          // — how a task creates a GitHub automation), then the run's remaining extra
+          // prompt (project instructions / override + task rules), then the
+          // artifacts and handoff/todos contracts — every agent step.
           systemPrompt: composeSystemPrompt(
+            stepExtraPrompt.globalBlock,
             systemPrompt,
-            dispatchPromptPart(state.dispatchPrompt, extraSystemPrompt),
+            dispatchPromptPart(state.dispatchPrompt, stepExtraPrompt.combined),
             state.automationsPrompt,
-            extraSystemPrompt,
+            stepExtraPrompt.rest,
             artifactsPromptPart(artifactsDir(this.dataDir, runId)),
             followupsEnabled() && input.generateFollowups !== false
               ? HANDOFF_INSTRUCTIONS
@@ -8069,17 +10728,24 @@ export class RunManager {
           userPrompt: [stepProfile.trackerContext, prompt].filter(Boolean).join('\n\n'),
           images,
           cwd: state.cwd,
-          allowedTools: state.readOnly ? READ_ONLY_TOOLS : step.allowedTools ?? DEFAULT_ALLOWED_TOOLS,
-          bashAllowlist: state.readOnly ? undefined : step.bashAllowlist,
+          ...stepTools,
+          ...(state.bypassPermissions && !stepTools.enforceReadOnly && !stepLaunch.readOnlyWorkflow ? { bypassPermissions: true } : {}),
+          ...(stepLaunch.artifactsWriteDir ? { artifactsWriteDir: stepLaunch.artifactsWriteDir } : {}),
+          ...(stepLaunch.readOnlyWorkflow ? { strictPermissions: true } : {}),
+          ...(stepLaunch.readOnlyPaths.length ? { readOnlyPaths: stepLaunch.readOnlyPaths } : {}),
           // The handoff file lives outside the worktree — grant access.
-          additionalDirectories: agentDirectories(
-            join(this.dataDir, 'runs'),
-            state.grantedAttachmentLibrary,
-            stepProfile.env,
-          ),
-          env: stepProfile.env,
+          additionalDirectories: [
+            ...agentDirectories(
+              join(this.dataDir, 'runs'),
+              state.grantedAttachmentLibrary,
+              stepProfile.env,
+            ),
+            ...stepLaunch.prDirs,
+          ],
+          env: stepTools.enforceReadOnly ? { ...stepProfile.env, ...readOnlyEnv() } : stepProfile.env,
+          publication: stepProfile.publication,
           onUsageWindows: stepProfile.onUsageWindows,
-          mcpServers: stepMcp,
+          mcpServers: stepTools.enforceReadOnly ? [] : stepMcp,
           model: backendModel,
           reasoningEffort,
           sessionId: launchSessionId,
@@ -8098,24 +10764,31 @@ export class RunManager {
           // the `askPark` branch in `execute`), never as a run stuck `waiting`.
           timeoutMs: interactive ? 0 : undefined,
         },
-        onEvent,
+        (event) => { noteAgentOutput(state, event); planUsage?.event(event); onEvent(event); },
         {
           // Ordinary intermediate sessions are closed explicitly at turn-end
           // instead (with the same delay the runners apply). That is what lets
           // the turn-end handler hold an intermediate `CEZ:ASK` session open for
           // the user's answer rather than have the runner close it first (#917).
           autoEndAfterFirstTurn: false,
+          onResumeSession: ({ sessionId }) => { resumeHandle = sessionId; },
           onUiEvent: (event) => {
+            planUsage?.ui(event);
             if (!resumeGuard.holdUi(event)) this.handleRunnerUiEvent(runId, state, sink, event);
           },
+          canAskPermission: () => this.canAskPermission(state),
         },
       );
     const attach = (started: AgentSession, resume: boolean): AgentSession => {
       state.session = resume ? resumeGuard.track(started) : started;
       state.sessionEverOpened = true;
+      state.lastOutputAt = Date.now();
+      state.openToolCalls = undefined;
       // A Finish pressed on an earlier step's session is not a repeat of one on this session.
       state.finishRequested = undefined;
       state.acceptReviewOnDrop = undefined;
+      // Set before the flush: `session.started` arrives later, and a buffered `/command` picks its variant by it.
+      state.sessionBackend = stepBackend;
       this.flushDeferred(runId);
       state.currentStepId = step.id;
       state.interrupt = () => started.interrupt();
@@ -8135,10 +10808,10 @@ export class RunManager {
         result = await session.result;
         if (sessionError) throw new Error(sessionError);
       } catch (err) {
-        // The node's own session was pruned by Claude (cleanupPeriodDays): rerun the node in a
+        // The backend lost the node's own session (#1193): rerun the node in a
         // fresh session seeded with the task's persisted state, as `runContinuation` does.
         const resumedId = graphHooks?.resumeSessionId;
-        const replay = state.cancelled || this.active.get(runId) !== state ? undefined : resumeGuard.takeFallback();
+        const replay = state.cancelled || this.active.get(runId) !== state ? undefined : resumeGuard.takeFallback(err);
         const record = this.store.getRun(runId);
         if (!replay || resumedId === undefined || !record) throw err;
         sessionError = undefined;
@@ -8169,6 +10842,7 @@ export class RunManager {
       sink.sessionEnded('error', message); // alongside v1's fatal `error`
       return message;
     } finally {
+      planUsage?.close();
       this.recordUsagePeaks(runId, state);
       this.clearIdleTimer(state);
       if (this.active.get(runId) === state) {
@@ -8348,10 +11022,10 @@ export class RunManager {
           : scheduled.workflowDef?.steps.find(s => stepKind(s) === 'agent');
         const runner = first?.runner ?? scheduled.runner ?? 'claude';
         const profile = await this.agentEnvForStep(runId, runner, { namingOnly: true });
-        const { namerModel } = await loadConfig(this.repoRoot);
-        execution = { runner, model: runner === 'claude' ? namerModel : undefined, env: profile.env, onUsageWindows: profile.onUsageWindows };
+        execution = { runner, env: profile.env, onUsageWindows: profile.onUsageWindows, ...(profile.planUsageAccount ? { planUsageAccount: profile.planUsageAccount } : {}) };
       }
-      const result = await generateRunName(this.repoRoot, { task, skillName, skillDescription, ...live, nameBranch: !live }, execution);
+      const result = await generateRunName(this.repoRoot, { task, skillName, skillDescription, ...live, nameBranch: !live }, execution,
+        (reason) => this.store.appendEvent(runId, { type: 'note', message: `model naming unavailable — ${reason}` }));
       if (!result) return undefined;
       const run = this.store.getRun(runId);
       // Marker-owned state outranks the namer (spec 2026-07-18-task-ref-markers):
@@ -8361,6 +11035,8 @@ export class RunManager {
       this.store.updateRun(runId, {
         titleSummary: result.titleSummary,
         titleOrigin: 'auto',
+        // The live refresh settles only once it really renamed: a failed namer retries next turn.
+        ...(live ? { titleSettled: true } : {}),
         ...(result.prNumber !== undefined && run.markerRefs?.pr === undefined
           ? { prNumber: result.prNumber }
           : {}),
@@ -8418,6 +11094,8 @@ export class RunManager {
       const run = this.store.getRun(runId);
       if (!run) return;
       if (owner && this.active.get(runId) !== owner) return;
+      // A completed turn is activity, and the proof a watchdog restart worked.
+      this.store.updateRun(runId, { lastTurnAt: new Date().toISOString(), stalledAt: undefined });
       this.applyTurnMarkers(runId, run, turnText);
       // Titles are the namer's job (task auto-naming spec) — turn text is
       // deliberately NEVER a title source; see maybeRefreshTitle below. The
@@ -8436,7 +11114,7 @@ export class RunManager {
           else this.store.appendEvent(runId, { type: 'note', message: 'diff stat unavailable — git diff --shortstat failed in the worktree' });
         }
       }
-      await this.maybeRefreshTitle(runId, turnText);
+      await this.maybeRefreshTitle(runId, turnText, owner);
     } catch {
       // Bookkeeping only — nothing here may disturb the run.
     }
@@ -8449,21 +11127,23 @@ export class RunManager {
    * like `CEZ:DONE` — never from tool output. Declared numbers overwrite the
    * regex/namer display tier (the store re-resolves the referenced-PR chip);
    * a declared title takes `titleOrigin: 'marker'`, which beats the namer but
-   * never a user rename, and silences the live refresh below.
+   * never a user rename, and silences the live refresh below. The first
+   * declared title sticks, and none applies once the title settled: a long
+   * task that moves between topics keeps the name the user learned to look for.
    */
   private applyTurnMarkers(runId: string, run: RunRecord, turnText: string): void {
     const markers = parseTaskMarkers(turnText);
     if (markers.pr !== undefined || markers.issue !== undefined) {
       this.store.applyMarkerRefs(runId, { pr: markers.pr, issue: markers.issue });
     }
-    if (markers.title && run.titleOrigin !== 'user') {
+    if (markers.title && run.titleOrigin !== 'user' && run.titleOrigin !== 'marker' && !run.titleSettled) {
       const current = this.store.getRun(runId);
       const refNumber = current?.prNumber ?? current?.issueNumber;
       const validated = postValidateTitle(markers.title, refNumber);
       // Same junk guard as composeNameResult: a declaration that validates to
       // nothing (or to a bare number prefix) must not blank the title.
       if (validated && validated !== `${refNumber}:`) {
-        this.store.updateRun(runId, { titleSummary: validated, titleOrigin: 'marker' });
+        this.store.updateRun(runId, { titleSummary: validated, titleOrigin: 'marker', titleSettled: true });
       }
     }
   }
@@ -8473,22 +11153,66 @@ export class RunManager {
    * the turn's context. Skips: toggle off (`liveTitleUpdates` config over
    * `CEZ_TITLE_UPDATES` env, default ON), user-owned title, marker-owned title
    * (the agent declares via `CEZ:TITLE` — the token-saving fast path), dry-run
-   * mocks (canned answers add nothing), empty turn text, unchanged namer inputs.
+   * mocks (canned answers add nothing), empty turn text, unchanged namer inputs,
+   * a namer call still in flight, and a title that already settled: the refresh
+   * renames once per task, so a long session that wanders across topics does
+   * not keep renaming itself (#1252).
    */
-  private async maybeRefreshTitle(runId: string, turnText: string): Promise<void> {
+  private async maybeRefreshTitle(runId: string, turnText: string, owner?: ActiveRun): Promise<void> {
     if (!autoNamingActive()) return;
     if (!turnText.trim()) return;
     const config = await loadConfig(this.repoRoot);
     if (!liveTitleUpdatesEnabled(config)) return;
     const run = this.store.getRun(runId);
-    if (!run || run.titleOrigin === 'user' || run.titleOrigin === 'marker') return;
+    if (!run || run.titleOrigin === 'user' || run.titleOrigin === 'marker' || run.titleSettled) return;
+    if (this.namerInFlight.has(runId)) return;
     const statText = run.diffStat ? `${run.diffStat.files} files, +${run.diffStat.adds} -${run.diffStat.dels}` : undefined;
     const key = `${turnText.slice(0, 200)}|${statText ?? ''}`;
     if (this.lastNamerKey.get(runId) === key) return;
     this.lastNamerKey.set(runId, key);
-    const workflow = await this.reviveWorkflow(run);
-    const skillName = workflow?.steps.find((s) => stepKind(s) === 'agent' && s.skill)?.skill?.trim();
-    void this.autoNameRun(runId, skillName, run.task, { turnText, diffStat: statText });
+    const pending = (async () => {
+      const workflow = await this.reviveWorkflow(run);
+      // A superseded session must not spend this run's one refresh.
+      if (owner && this.active.get(runId) !== owner) return;
+      const skillName = workflow?.steps.find((s) => stepKind(s) === 'agent' && s.skill)?.skill?.trim();
+      await this.autoNameRun(runId, skillName, run.task, { turnText, diffStat: statText });
+    })()
+      .catch(() => undefined)
+      .finally(() => this.namerInFlight.delete(runId));
+    this.namerInFlight.set(runId, pending);
+  }
+
+  /** Everything this task spent since its previous failed check was a failed attempt. Only a run
+   *  with a plan-limit account writes one, and only to that account (its tracking switch applies). */
+  private recordFailedPlanAttempt(runId: string): void {
+    const attempt = this.planAttempts.get(runId);
+    if (!attempt) return;
+    const run = this.store.getRun(runId);
+    const now = Date.now();
+    const started = Date.parse(run?.startedAt ?? run?.createdAt ?? '');
+    const since = attempt.since ?? (Number.isFinite(started) ? started : now);
+    this.planAttempts.set(runId, { account: attempt.account, since: now });
+    try { recordFailedAttempt(attempt.account, taskConsumerId(this.projectId ?? 'default', runId), since, now); }
+    catch { /* metadata only */ }
+  }
+
+  /** Plan-limit activity for one agent session (design rev 3); undefined off Claude/Codex. */
+  private planUsageTracker(runId: string, account: PlanUsageAccountRef | undefined): PlanUsageTracker | undefined {
+    if (!account) return undefined;
+    const run = this.store.getRun(runId);
+    const projectId = this.projectId ?? 'default';
+    // Bounded: one entry per run that ran on a plan-limit account, oldest dropped first.
+    const prior = this.planAttempts.get(runId);
+    this.planAttempts.delete(runId);
+    this.planAttempts.set(runId, { account: account.key, ...(prior?.since !== undefined ? { since: prior.since } : {}) });
+    if (this.planAttempts.size > 500) this.planAttempts.delete(this.planAttempts.keys().next().value!);
+    try {
+      return new PlanUsageTracker(account.provider, account, {
+        id: taskConsumerId(projectId, runId), kind: 'task', title: run?.title ?? runId, projectId, runId,
+      });
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -8573,6 +11297,7 @@ export class RunManager {
         currentStepId: undefined,
         autoResumeAttempts: undefined,
         autoResumeReason: undefined,
+        autoResumeWindowOpen: undefined,
       });
       this.store.appendEvent(runId, {
         type: 'lifecycle',
@@ -8604,6 +11329,7 @@ export class RunManager {
       // creep toward the cap forever and stop resuming for no reason anyone could see.
       autoResumeAttempts: undefined,
       autoResumeReason: undefined,
+      autoResumeWindowOpen: undefined,
     });
     this.store.appendEvent(runId, {
       type: 'lifecycle',
@@ -8632,6 +11358,15 @@ export class RunManager {
       return undefined;
     }
     return { checks: config.requiredChecks ?? [], baseBranch: config.baseBranch, baseLabel: config.baseBranch ?? repo.branch, attempts: 0 };
+  }
+
+  /** Whether Claude skips permission prompts for this run. Like auto-land, only local
+   *  configuration can grant it: a cloned repository must not turn approvals off. */
+  private async bypassPolicy(readOnly: boolean | undefined, config: CezConfig, note?: (message: string) => void): Promise<boolean> {
+    if (readOnly || config.bypassPermissions !== true) return false;
+    const blocked = await bypassPermissionsBlocked(this.repoRoot, config, { hosted: this.hosted() });
+    if (blocked) note?.(blocked);
+    return blocked === null;
   }
 
   /** The most recent thing the user asked this task for — context for a commit message. */
@@ -8943,6 +11678,22 @@ export class RunManager {
   }
 
   /**
+   * Whether an idle close leaves the run parked as it was (spec 2026-11-04-idle-closed-attention-state
+   * § Revision): housekeeping, not a state change. A dispatched child still settles, because its
+   * parent waits for a report that only a settled child sends.
+   */
+  private idleParks(runId: string, state: ActiveRun): boolean {
+    // A stall park stays a park even on a child: settling would report a failure (`parkStalled`).
+    return state.idleClosed === true && !state.cancelled
+      && (state.stallParked === true || this.store.getRun(runId)?.dispatch?.parentRunId === undefined);
+  }
+
+  /** The record keeps its status, steps and question; only the "no process" fact is stamped. */
+  private parkIdleClosed(runId: string, at: string): void {
+    this.store.updateRun(runId, { idleClosedAt: at });
+  }
+
+  /**
    * Inactivity is bounded local evidence that the last turn did not explicitly
    * settle the task. DONE/ASK/MONITORING branches run first; this conservative
    * fallback keeps an ordinary unfinished wait from wearing a success badge
@@ -9161,6 +11912,29 @@ export class RunManager {
    *    is not. Named here so the gap is recorded where someone reasoning about autonomous
    *    liveness will look for it.
    */
+  /** How many of this run's children are queued or running — what it SUPERVISES (A15). */
+  private supervisedChildCount(runId: string): number {
+    return progressingChildren(this.store.listRuns(), runId).length;
+  }
+
+  /** Whether one more nudge or re-prompt fits the ceiling that applies right now (A15). */
+  private hasContinueBudget(state: ActiveRun, supervising: boolean): boolean {
+    return supervising
+      ? (state.supervisedContinues ?? 0) < MAX_SUPERVISED_CONTINUES
+      : (state.autoContinues ?? 0) < MAX_AUTO_CONTINUES;
+  }
+
+  /** Spends one continue from the ceiling that applies and returns its position for the note.
+   *  A supervised turn says so, so the frozen unattended counter is never mistaken for a stall. */
+  private spendContinue(state: ActiveRun, supervising: boolean): string {
+    if (!supervising) {
+      state.autoContinues = (state.autoContinues ?? 0) + 1;
+      return `${state.autoContinues}/${MAX_AUTO_CONTINUES}`;
+    }
+    state.supervisedContinues = (state.supervisedContinues ?? 0) + 1;
+    return `supervising subtasks ${state.supervisedContinues}/${MAX_SUPERVISED_CONTINUES}; unattended budget held at ${state.autoContinues ?? 0}/${MAX_AUTO_CONTINUES}`;
+  }
+
   private tryAutonomousNudge(
     runId: string,
     state: ActiveRun,
@@ -9180,8 +11954,35 @@ export class RunManager {
     //  - the budget brake (Q6 ii): a run that has spent its ceiling stops spending.
     if (dispatchTurn.dispatched || dispatchTurn.overBudget) return false;
     if (dispatchTurn.hasDispatch && ask) return false;
-    if ((state.autoContinues ?? 0) >= MAX_AUTO_CONTINUES) return false;
+    // Supervision (spec 2026-09-10-dispatch, A15): a run whose children are queued or running
+    // is blocked on its subtasks, not spinning, so its turns spend `MAX_SUPERVISED_CONTINUES`
+    // — a wider ceiling, reset by every child report — instead of the unattended 40. A `waiting`
+    // child does not count: it is parked on a human and would hold the widening open forever.
+    const supervising = this.supervisedChildCount(runId) > 0;
+    if (!this.hasContinueBudget(state, supervising)) {
+      if (supervising && state.supervisedContinues === MAX_SUPERVISED_CONTINUES) {
+        this.store.appendEvent(runId, {
+          type: 'note',
+          stepId,
+          message: `autonomous — ${MAX_SUPERVISED_CONTINUES} supervised turns without a subtask report, so the run parks instead of continuing`,
+        });
+      }
+      return false;
+    }
     if (state.cancelled) return false;
+    // Empty-turn breaker (A16): a turn with no text and no tool calls is a stuck agent answering
+    // the nudge with an instantly-ending turn. Nudging it again spins the loop at full speed, and
+    // every iteration pays the turn-end git/diff/namer/SSE work — the shape that wedged a host
+    // on tens of thousands of empty turns. Park after MAX_CONSECUTIVE_EMPTY_TURNS instead. The
+    // streak is kept by the turn-end sites; this only reads it. Applies while supervising too.
+    if ((state.emptyTurnStreak ?? 0) >= MAX_CONSECUTIVE_EMPTY_TURNS) {
+      this.store.appendEvent(runId, {
+        type: 'note',
+        stepId,
+        message: `autonomous — ${MAX_CONSECUTIVE_EMPTY_TURNS} consecutive turns produced no output, so the run parks instead of continuing`,
+      });
+      return false;
+    }
     // A question repeated verbatim after a nudge is not a preference the agent can settle on
     // its own — it is a blocker (the cockpit refused `cez task create`, a login is missing) that
     // the nudge would merely make it work around, at full cost. Keep this guard sticky across
@@ -9206,11 +12007,10 @@ export class RunManager {
       return false;
     }
     if (!state.session?.sendMessage([{ type: 'text', text: AUTONOMOUS_NUDGE }])) return false;
-    state.autoContinues = (state.autoContinues ?? 0) + 1;
     this.store.appendEvent(runId, {
       type: 'note',
       stepId,
-      message: `autonomous — continuing without pausing (${state.autoContinues}/${MAX_AUTO_CONTINUES})`,
+      message: `autonomous — continuing without pausing (${this.spendContinue(state, supervising)})`,
     });
     // The nudge deliberately outranks a valid `CEZ:ASK` while budget remains — but
     // `stripAskMarker` has already removed the question from the turn's visible text, and
@@ -9303,11 +12103,19 @@ export class RunManager {
     const timeoutMs = timeoutMinutes * 60_000;
     state.idleTimer = setTimeout(() => {
       if (state.session?.open && !state.cancelled) {
+        if (state.skillMessageDelivery) {
+          this.armIdleTimer(runId, state);
+          return;
+        }
         state.idleClosed = true;
-        this.store.appendEvent(runId, {
-          type: 'lifecycle',
-          message: `session closed after ${Math.round(timeoutMs / 60_000)}m of inactivity`,
-        });
+        // No transcript notice: the thread ends on its last real message (idle park). A child's
+        // settle still records why it stopped.
+        if (this.store.getRun(runId)?.dispatch?.parentRunId !== undefined) {
+          this.store.appendEvent(runId, {
+            type: 'lifecycle',
+            message: `session closed after ${Math.round(timeoutMs / 60_000)}m of inactivity`,
+          });
+        }
         state.session.end();
       }
     }, timeoutMs);
@@ -9337,6 +12145,8 @@ export class RunManager {
       if (!state.monitoringLivenessTimer) this.armMonitoringLivenessTimer(runId, state);
       return;
     }
+    // A PR check is deciding this tick; it re-arms (or wakes) itself when gh answers.
+    if (state.monitoringPrWatch?.check) return;
     if ((state.monitoringWakeups ?? 0) >= MAX_AUTO_CONTINUES) {
       this.clearMonitoringWakeTimer(state, runId);
       this.monitoringWakeCapReached(runId, state);
@@ -9348,6 +12158,7 @@ export class RunManager {
     if (state.monitoringWakeTimer && state.monitoringWakeIntervalMinutes === minutes) return;
     this.clearMonitoringWakeTimer(state, runId);
     state.monitoringWakeIntervalMinutes = minutes;
+    if (!state.monitoringPrWatch) state.monitoringPrWatch = this.startMonitoringPrWatch(runId);
     this.store.updateRun(runId, { monitoringWakeCapReached: undefined });
     const deadline = Date.now() + minutes * 60_000;
     this.store.updateRun(runId, { monitoringWakeAt: new Date(deadline).toISOString() });
@@ -9355,31 +12166,108 @@ export class RunManager {
       state.monitoringWakeTimer = undefined;
       this.store.updateRun(runId, { monitoringWakeAt: undefined });
       if (!this.monitoring.has(runId) || !state.session?.open || state.cancelled) return;
-      // A dispatched child's settle report wakes this run on its own; a blind re-check while
-      // one is still in flight is a model turn that can only re-park.
-      if (this.hasInFlightChildren(runId)) {
+      // Supervision (spec 2026-09-10-dispatch, A15), the wake-timer twin of the nudge rule: a
+      // commander parked on queued or running children is woken by their settle reports
+      // (`reportSettledChildToParent` delivers into the session), so a timed re-check has nothing
+      // to find — it only burns a turn and one of the 40 wake-ups. Re-arm without
+      // waking or counting, so the timer itself stays an exit: the first fire after no child is
+      // progressing wakes the run as before — when the last one is cancelled alone (no report),
+      // or parks `waiting` on a human (it will not settle on its own, so the commander must be
+      // able to notice it). A settled child's report and a user message still wake it at once.
+      if (this.supervisedChildCount(runId) > 0) {
+        if (!state.monitoringWakeDeferred) {
+          state.monitoringWakeDeferred = true;
+          this.store.appendEvent(runId, {
+            type: 'note',
+            message: 'automatic monitoring wake-ups paused while subtasks are running — their reports wake the run',
+          });
+        }
         this.armMonitoringWakeTimer(runId, state);
-        // The child's report is what wakes this run; the re-armed timer is a fallback, so the
-        // cockpit must not promise a scheduled check that a report will pre-empt.
+        // The re-armed timer is a fallback a report will pre-empt; do not advertise it (#1183).
         this.store.updateRun(runId, { monitoringWakeAt: undefined });
         return;
       }
-      const wakeups = state.monitoringWakeups ?? 0;
-      if (wakeups >= MAX_AUTO_CONTINUES) {
-        this.monitoringWakeCapReached(runId, state);
+      state.monitoringWakeDeferred = false;
+      const watch = state.monitoringPrWatch;
+      if (watch) {
+        void this.checkMonitoredPr(runId, state, watch);
         return;
       }
-      state.monitoringWakeups = wakeups + 1;
-      this.store.appendEvent(runId, {
-        type: 'note',
-        message: `automatic monitoring wake-up (${state.monitoringWakeups}/${MAX_AUTO_CONTINUES})`,
-      });
-      this.deliverMessage(runId, [{ type: 'text', text: MONITORING_WAKE_NUDGE }], false);
+      this.monitoringWake(runId, state);
     }, Math.max(0, deadline - Date.now()));
     state.monitoringWakeTimer.unref?.();
   }
 
+  /** The wake-up turn itself: counted against the cap, then the nudge into the parked session. */
+  private monitoringWake(runId: string, state: ActiveRun): void {
+    const wakeups = state.monitoringWakeups ?? 0;
+    if (wakeups >= MAX_AUTO_CONTINUES) {
+      this.monitoringWakeCapReached(runId, state);
+      return;
+    }
+    state.monitoringWakeups = wakeups + 1;
+    this.store.appendEvent(runId, {
+      type: 'note',
+      message: `automatic monitoring wake-up (${state.monitoringWakeups}/${MAX_AUTO_CONTINUES})`,
+    });
+    this.deliverMessage(runId, [{ type: 'text', text: MONITORING_WAKE_NUDGE }], false);
+  }
+
+  /** A park on a run with a declared PR watches that PR's fingerprint (#2040), unless switched
+   *  off or there is no interval to spend a check on. */
+  private startMonitoringPrWatch(runId: string): MonitoringPrWatch | undefined {
+    if (process.env.CEZ_MONITORING_PR_WATCH === '0') return undefined;
+    const pr = this.store.getRun(runId)?.prNumber;
+    if (pr === undefined) return undefined;
+    return { pr, baseline: this.probeMonitoredPr(pr), quietChecks: 0 };
+  }
+
+  private probeMonitoredPr(pr: number): Promise<string | null> {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), MONITORING_PR_PROBE_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    const probe = this.prWatchProbe(this.repoRoot, pr).catch(() => null);
+    return Promise.race([probe, timeout]).finally(() => clearTimeout(timer));
+  }
+
+  /**
+   * A due wake-up on a watched PR (#2040): an unchanged PR spends the tick without a model turn,
+   * still counted against the cap so the park's wall-clock bound is today's. A change, a forge
+   * that cannot answer, or `MONITORING_PR_QUIET_CHECKS` quiet ticks in a row wake as before.
+   */
+  private async checkMonitoredPr(runId: string, state: ActiveRun, watch: MonitoringPrWatch): Promise<void> {
+    const check = {};
+    watch.check = check;
+    const [before, now] = await Promise.all([
+      watch.baseline,
+      this.probeMonitoredPr(watch.pr),
+    ]);
+    // A message, a cancel, a hand-off or a config change while gh answered owns the run now.
+    if (watch.check !== check || state.monitoringPrWatch !== watch) return;
+    watch.check = undefined;
+    if (!this.monitoring.has(runId) || !state.session?.open || state.cancelled) return;
+    if (before === null || now === null || before !== now || watch.quietChecks >= MONITORING_PR_QUIET_CHECKS) {
+      this.monitoringWake(runId, state);
+      return;
+    }
+    const wakeups = state.monitoringWakeups ?? 0;
+    if (wakeups >= MAX_AUTO_CONTINUES) {
+      this.monitoringWakeCapReached(runId, state);
+      return;
+    }
+    state.monitoringWakeups = wakeups + 1;
+    watch.quietChecks += 1;
+    this.store.appendEvent(runId, {
+      type: 'note',
+      message: `automatic monitoring check (${state.monitoringWakeups}/${MAX_AUTO_CONTINUES}): PR #${watch.pr} unchanged — no model turn`,
+    });
+    this.armMonitoringWakeTimer(runId, state);
+  }
+
   private clearMonitoringWakeTimer(state: ActiveRun, runId?: string): void {
+    if (state.monitoringPrWatch) state.monitoringPrWatch.check = undefined;
     if (state.monitoringWakeTimer) clearTimeout(state.monitoringWakeTimer);
     state.monitoringWakeTimer = undefined;
     state.monitoringWakeIntervalMinutes = undefined;
@@ -9457,9 +12345,118 @@ export class RunManager {
   }
 
   /**
+   * The stall watchdog (live run 78b662fd): a `running` turn with no agent output for the window,
+   * no children in flight and no check running is restarted once on the same agent; a second stall
+   * before any turn completes parks it `waiting` ("needs you: stalled") — never `failed`. Silence
+   * counts from the later of the last output and the moment the run became eligible, so a run that
+   * just left a `waiting` park is not judged on the time it spent there.
+   */
+  checkStalls(now: number = Date.now()): void {
+    if (this.disposed) return;
+    const minutes = this.semaphore.stallTimeoutMinutes();
+    if (!minutes) return;
+    const limitMs = minutes * 60_000;
+    let heavyWaiters: Set<string> | undefined;
+    for (const [runId, state] of [...this.active]) {
+      const run = this.store.getRun(runId);
+      const runningTurn = run?.status === 'running' && run.activity !== 'monitoring'
+        && !this.waiting.has(runId) && !this.monitoring.has(runId);
+      const sessionLive = state.session !== undefined && state.sessionEverOpened === true && !state.turnSettled
+        && !state.cancelled && !state.switchingAgent && !state.repoRootParked;
+      if (!runningTurn || !sessionLive) {
+        state.stallEligibleSince = undefined;
+        continue;
+      }
+      state.stallEligibleSince ??= now;
+      // Time queued for a machine-wide heavy slot is not silence (`cez heavy` waits up to 30m).
+      if (heavyWaiters === undefined) heavyWaiters = heavySlotWaiterTaskIds();
+      if (heavyWaiters.has(runId)) state.lastOutputAt = now;
+      const stalled = isStalled({
+        runningTurn,
+        sessionLive,
+        // `waiting` children are parked on a human (a stall park included): the parent is not waiting on them.
+        inFlightChildren: progressingChildren(this.store.listRuns(), runId).length > 0,
+        checkInProgress: state.checkInProgress,
+        lastOutputAt: Math.max(state.lastOutputAt ?? 0, state.stallEligibleSince),
+        openToolCalls: state.openToolCalls?.size ?? 0,
+      }, limitMs, now);
+      if (!stalled) continue;
+      state.stallEligibleSince = undefined;
+      if (run.stalledAt === undefined && this.restartStalled(runId, run, minutes)) continue;
+      this.parkStalled(runId, state, minutes);
+    }
+  }
+
+  /** Restart the stalled agent through the agent-switch handoff, same agent and account. */
+  private restartStalled(runId: string, run: RunRecord, minutes: number): boolean {
+    const current = taskAgentSelection(run);
+    this.store.appendEvent(runId, { type: 'lifecycle', tone: 'info', message: stalledNote(minutes) });
+    const restarted = this.switchAgent(runId, {
+      runner: current.runner,
+      agentProfile: current.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID,
+      agentProfileAddedAt: current.agentProfileAddedAt,
+      agentProfileIncarnation: current.agentProfileIncarnation,
+      model: current.model,
+      reasoningEffort: current.reasoningEffort,
+      changedBy: 'the stall watchdog',
+    }, run.runner, { prompt: STALL_RESUME_PROMPT, summary: `Restarted ${current.runner} after it stalled` });
+    if ('error' in restarted) {
+      this.store.appendEvent(runId, { type: 'lifecycle', message: `the stalled agent could not be restarted — ${restarted.error}` });
+      return false;
+    }
+    this.store.updateRun(runId, { stalledAt: new Date().toISOString() });
+    return true;
+  }
+
+  /**
+   * Hand a stalled run to its owner: `waiting` with attention (a manager sees "needs you", the
+   * cockpit raises it) and the stuck session closed, so the next message reopens it as an idle park.
+   */
+  private parkStalled(runId: string, state: ActiveRun, minutes: number): void {
+    const at = new Date().toISOString();
+    this.store.updateRun(runId, { status: 'waiting', activity: undefined, stalledAt: this.store.getRun(runId)?.stalledAt ?? at });
+    if (state.currentStepId) this.store.updateStep(runId, state.currentStepId, { status: 'waiting' });
+    this.store.appendEvent(runId, { type: 'lifecycle', message: stalledNeedsYouNote(minutes) });
+    this.waiting.add(runId);
+    this.releaseSlot();
+    // Closed as an idle park (`idleParks`): no process, and the next message reopens it.
+    state.idleClosed = true;
+    state.stallParked = true;
+    // Like the idle timer's close; `end()` escalates to SIGKILL on a process that ignores it.
+    try { state.session?.end(); } catch { /* the settle path still runs on exit */ }
+    // A child's owner is its parent, which would otherwise keep waiting on it in silence.
+    const run = this.store.getRun(runId);
+    const parentId = run?.dispatch?.parentRunId;
+    if (parentId && this.store.getRun(parentId)) {
+      this.tellParentChildStalled(parentId, run, minutes);
+    }
+  }
+
+  /**
+   * The stalled child stays `waiting`, so `reportSettledChildToParent` never fires: deliver the
+   * notice like a report would — live session, held, or reopening an idle-parked parent — and
+   * leave it in the parent's inbox when none of those take it.
+   */
+  private tellParentChildStalled(parentId: string, child: RunRecord, minutes: number): void {
+    const text = `Child task "${child.title}" (${child.id}) ${stalledNeedsYouNote(minutes)}`;
+    const blocks: PastedContent[] = [{ type: 'text', text }];
+    if (this.deliverMessage(parentId, blocks, false) || this.enqueueMessage(parentId, blocks) || this.deferMessage(parentId, blocks)) return;
+    const parent = this.store.getRun(parentId);
+    if (parent && (['done', 'failed', 'review'].includes(parent.status) || isIdleParked(parent)) && this.continueRun(parentId, { text }, true).ok) return;
+    const rootRunId = child.dispatch?.rootRunId ?? parent?.dispatch?.rootRunId;
+    if (!rootRunId) return;
+    try {
+      writeInboxMessage(this.dataDir, rootRunId, inboxName(parentId, rootRunId), { from: child.id, subject: `Task "${child.title}" stalled`, body: text });
+      this.notifyTreeInboxes(rootRunId, child.id);
+    } catch {
+      // written state, never required
+    }
+  }
+
+  /**
    * Turn a monitoring park into a `waiting` park: attention raised, idle timer armed if enabled,
    * session left open so a reply still lands in it. Parked like a `CEZ:ASK` (`askPark`), so a
-   * hand-off nobody answers settles `failed` with Continue when the idle timer closes it.
+   * hand-off nobody answers stays an idle park when the idle timer closes it (spec 2026-11-04 § Revision).
    */
   private parkMonitorAsWaiting(runId: string, state: ActiveRun, message: string): void {
     if (!this.monitoring.has(runId) || !state.session?.open || state.cancelled) return;
@@ -9521,8 +12518,8 @@ export class RunManager {
     step: WorkflowStepDef,
     emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
   ): Promise<NodeJS.ProcessEnv> {
-    // A fork's head is untrusted code (Phase 3): like GitHub Actions withholding secrets from fork
-    // PRs, its checks get the scrubbed check env only — no vault secrets are read and no `gh` token is handed over.
+    // A fork's head is untrusted code: withhold both vault values and inherited host
+    // credentials (GHSA-rwmp-5wfq-rhxw). Environment curation is not an OS sandbox.
     const untrusted = this.store.getRun(runId)?.untrustedHead === true;
     const resolved = untrusted
       ? { values: {} as Record<string, string>, notes: [] as string[] }
@@ -9542,14 +12539,19 @@ export class RunManager {
     // The run context wins last (Phase 2). Its names are first removed from what the server
     // inherited — a cezar started inside another cezar task carries that task's `CEZ_*` — so a
     // variable this run does not set is absent, never a stale value from somewhere else. The
-    // login shell `runCheckStep` spawns sources the user's profile after this, so the guarantee
-    // — and the credential scrub — is about the server's environment, not about a profile that
-    // exports one of these names.
-    const base: NodeJS.ProcessEnv = buildCheckEnv(process.env, { untrusted });
-    // Parent task authority never belongs to a check, including trusted checks.
+    // trusted check's login shell can source the user's profile after this, so the guarantee — and
+    // the credential scrub (#1182) — is about the server's environment. Untrusted checks instead get
+    // essential variables only and skip startup profiles (GHSA-rwmp-5wfq-rhxw).
+    const base: NodeJS.ProcessEnv = untrusted ? untrustedCheckEnv(process.env) : buildCheckEnv(process.env);
+    delete base.CEZ_HANDOFF_SOCKET;
+    // Parent task authority and managed account credentials never belong to a check.
     // Match case-insensitively as agent env filtering does (and Windows requires).
+    // The managed-key marker is credential-shaped, so the scrub already dropped it from `base`; read it from the source.
+    const accountOnly = inheritedEndpointEnvFilter(process.env, base);
     for (const name of Object.keys(base)) {
-      if (name.toUpperCase() === 'CEZ_TRACKER_CAPABILITY') delete base[name];
+      const upper = name.toUpperCase();
+      // An inherited task id would make the reaper attribute this check to the parent task (#2467).
+      if (upper === 'CEZ_TRACKER_CAPABILITY' || upper === 'CEZ_TASK_ID' || upper === 'CEZAR_TASK_TAG' || accountOnly(name)) delete base[name];
     }
     for (const name of CHECK_CONTEXT_VARS) {
       // `CEZ_PROJECT_ID` is the one context name that is ALSO a documented CLI input
@@ -9560,7 +12562,10 @@ export class RunManager {
       if (name === 'CEZ_PROJECT_ID' && !this.projectId) continue;
       delete base[name];
     }
-    return { ...base, ...resolved.values, ...(await this.checkContextEnv(runId, state, step.id)) };
+    // The survivor tag (no CEZ_TASK_ID, so no CLI task authority) lets the settled-run reaper find
+    // a check's setsid'ed descendants like an agent's (#2467).
+    await primeInstanceTag();
+    return { ...base, ...resolved.values, ...taskProcessTags(process.env, runId), ...(await this.checkContextEnv(runId, state, step.id)) };
   }
 
   /**
@@ -9577,6 +12582,7 @@ export class RunManager {
       CEZ_WORKTREE: state.cwd,
       CEZ_STEP_ID: stepId,
       CEZ_ATTEMPT: String(run?.steps.find((step) => step.id === stepId)?.iterations ?? 1),
+      CEZ_TEST_COMMAND_FILE: testCommandFile(this.dataDir, runId),
     };
     if (this.projectId) {
       context.CEZ_PROJECT_ID = this.projectId;
@@ -9616,35 +12622,138 @@ export class RunManager {
     state: ActiveRun,
     step: WorkflowStepDef,
     emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
-  ): Promise<{ ok: boolean; output: string; failure: string; exitCode: number; timedOut: boolean }> {
-    const command = step.command as string;
+  ): Promise<{ ok: boolean; output: string; failure: string; exitCode: number; timedOut: boolean; recordedTests: string }> {
     const timeoutMs = step.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
-    emit({ type: 'note', stepId: step.id, message: `$ ${command}` });
     const env = await this.checkStepEnv(runId, state, step, emit);
+    // Global instructions reach a shell check through `resolveCheckCommand` (no-op without any).
+    const resolved = await this.instructedCheckCommand(runId, state, step.command as string);
+    const command = resolved.command;
+    // From what actually runs, so the gate never reports a record a rewritten command skipped.
+    const recordedTests = this.recordedTestCommand(runId, command);
+    if (!resolved.changed && resolved.note) emit({ type: 'note', stepId: step.id, message: resolved.note });
+    const preface = resolved.changed
+      ? `cezar: the global instructions changed this check from \`${step.command as string}\` to \`${command}\` (${resolved.reason}).\n`
+      : '';
+    if (preface) emit({ type: 'note', stepId: step.id, message: preface.trim() });
+    emit({ type: 'note', stepId: step.id, message: `$ ${command}` });
     // A cancel that landed during the read had no child to interrupt; do not spawn one now.
-    if (state.cancelled) return { ok: false, output: 'cancelled', failure: 'cancelled', exitCode: -1, timedOut: false };
-    // Check steps run in the same cwd as the agent steps — the worktree.
-    const check = runCheckCommand({ command, cwd: state.cwd, env, timeoutMs });
-    state.interrupt = check.kill;
-    const result = await check.result;
-    state.interrupt = () => undefined;
-    const hint = checkExitHint(result);
-    const text = result.timedOut
-      ? `${result.output}\n(timed out after ${formatDuration(timeoutMs)} and was killed)`
-      : hint
-        ? `${result.output}\n(${hint})`
-        : result.output;
-    // A timeout is cezar's kill, not a verdict on the diff: report -1, the code no `retryOn`
-    // list can name, whatever status the killed shell managed to exit with.
-    const exitCode = result.timedOut ? -1 : result.exitCode;
-    emit({ type: 'check-output', stepId: step.id, command, text, exitCode });
-    return {
-      ok: result.ok,
-      output: result.output,
-      failure: formatCheckFailure(command, result, timeoutMs),
-      exitCode,
-      timedOut: result.timedOut,
-    };
+    if (state.cancelled) return { ok: false, output: 'cancelled', failure: 'cancelled', exitCode: -1, timedOut: false, recordedTests };
+    const slot = await this.takeHeavySlot(runId, state, step.id, emit);
+    if (slot.outcome === 'aborted' || state.cancelled) {
+      slot.release();
+      return { ok: false, output: 'cancelled', failure: 'cancelled', exitCode: -1, timedOut: false, recordedTests };
+    }
+    try {
+      // Check steps run in the same cwd as the agent steps — the worktree.
+      // The step already holds (or gave up on) a slot: its own npm/vitest must not wait again.
+      const untrusted = this.store.getRun(runId)?.untrustedHead === true;
+      const check = runCheckCommand({
+        command,
+        cwd: state.cwd,
+        env: { ...env, CEZ_HEAVY_HELD: '1', CEZAR_HEAVY_HELD: '1' },
+        timeoutMs,
+        loginShell: !untrusted,
+        // Also for a script that clears its env: only this child's subtree shares the slot, never an agent.
+        onSpawn: (pid) => void slot.markInheritable(pid),
+      });
+      state.interrupt = check.kill;
+      const result = await check.result;
+      state.interrupt = () => undefined;
+      const hint = checkExitHint(result, untrusted);
+      const shown = preface + result.output;
+      const text = result.timedOut
+        ? `${shown}\n(timed out after ${formatDuration(timeoutMs)} and was killed)`
+        : hint
+          ? `${shown}\n(${hint})`
+          : shown;
+      // A timeout is cezar's kill, not a verdict on the diff: report -1, the code no `retryOn`
+      // list can name, whatever status the killed shell managed to exit with. A signal-killed
+      // or unspawnable check reports -1 too.
+      const exitCode = result.timedOut ? -1 : result.exitCode;
+      emit({ type: 'check-output', stepId: step.id, command, text, exitCode });
+      return {
+        ok: result.ok,
+        output: shown,
+        failure: preface + formatCheckFailure(command, result, timeoutMs, untrusted),
+        exitCode,
+        timedOut: result.timedOut,
+        recordedTests,
+      };
+    } finally {
+      slot.release();
+    }
+  }
+
+  /** Runs whose check step is waiting on a heavy-run slot; their `heavy-slot` reason is theirs. */
+  private readonly heavyWaits = new Set<string>();
+
+  /**
+   * The machine-wide heavy-run gate (spec 2026-12-04-machine-resource-caps): a check step takes a
+   * slot shared by every project and cezar process, and shows the wait as the task's queued reason.
+   * Cancel aborts the wait; after the lock's own limit it runs anyway rather than wedge the task.
+   */
+  private async takeHeavySlot(
+    runId: string,
+    state: ActiveRun,
+    stepId: string,
+    emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
+  ): Promise<HeavySlot> {
+    const limit = this.semaphore.maxHeavyRuns();
+    const controller = new AbortController();
+    state.interrupt = () => controller.abort();
+    try {
+      const slot = await acquireHeavySlot({
+        limit,
+        label: `${runId} ${stepId}`,
+        signal: controller.signal,
+        onWait: () => {
+          this.heavyWaits.add(runId);
+          this.store.updateRun(runId, { queueWaitReason: { kind: 'heavy-slot', limit } });
+          emit({ type: 'note', stepId, message: `waiting for a heavy-run slot (${limit} at a time on this machine)` });
+        },
+      });
+      if (slot.outcome === 'timeout') emit({ type: 'note', stepId, message: 'still no free heavy-run slot — running the check anyway' });
+      return slot;
+    } finally {
+      state.interrupt = () => undefined;
+      if (this.heavyWaits.delete(runId)) this.store.updateRun(runId, { queueWaitReason: undefined });
+    }
+  }
+
+  /** A fork's head never steers its own checks (Phase 3): its file names are untrusted input. */
+  private async instructedCheckCommand(runId: string, state: ActiveRun, command: string): Promise<CheckCommandResolution> {
+    const run = this.store.getRun(runId);
+    if (run?.untrustedHead) return { command, changed: false };
+    const instructions = readGlobalInstructions();
+    if (!instructions || !instructionsConcernChecks(instructions) || !rewritableCheck(command, packageScriptReader(state.cwd))) return { command, changed: false };
+    const changedFiles = run?.baseBranch && state.cwd !== this.repoRoot
+      ? await worktreeChangedFiles(state.cwd, run.baseBranch, { taskBranch: run.branch, runStartedAt: run.startedAt }).catch(() => null)
+      : null;
+    // One call per (command, instructions, changed files) per run: an unchanged retry round reuses it.
+    const key = JSON.stringify([command, instructions, changedFiles]);
+    const memo = (state.checkResolutions ??= new Map());
+    const cached = memo.get(key);
+    if (cached) return cached;
+    const resolved = await resolveCheckCommand({ repoRoot: this.repoRoot, cwd: state.cwd, command, changedFiles, instructions });
+    // A transient failure (offline, timeout, unusable answer) is asked again next time.
+    if (!resolved.failed) memo.set(key, resolved);
+    return resolved;
+  }
+
+  /** The related-tests command a check that reads `$CEZ_TEST_COMMAND_FILE` is about to run ('' when none), for the gate. */
+  private recordedTestCommand(runId: string, command: string): string {
+    if (!command.includes('CEZ_TEST_COMMAND_FILE')) return '';
+    try {
+      const text = readFileSync(testCommandFile(this.dataDir, runId), 'utf8');
+      return text.split('\n').some((line) => !/^\s*(#.*)?$/.test(line)) ? this.store.redactRunText(runId, text.trim()).slice(0, 2_000) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  /** Each agent round records its related-tests command afresh, so a stale narrow one never outlives it. */
+  private clearTestCommandRecord(runId: string): void {
+    rmSync(testCommandFile(this.dataDir, runId), { force: true });
   }
 
   private finishStep(
@@ -9653,13 +12762,14 @@ export class RunManager {
     status: 'done' | 'failed',
     error: string | undefined,
     emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
+    extra?: { idleClosed?: true },
   ): void {
     this.store.updateStep(runId, stepId, {
       status,
       error,
       finishedAt: new Date().toISOString(),
     });
-    emit({ type: 'step-end', stepId, status, ...(error ? { error } : {}) });
+    emit({ type: 'step-end', stepId, status, ...(error ? { error } : {}), ...extra });
     appendHandoffHeartbeat(this.dataDir, runId, `step "${stepId}" complete — status=${status}`);
   }
 }
@@ -9677,6 +12787,7 @@ export const CHECK_CONTEXT_VARS = [
   'CEZ_BASE',
   'CEZ_STEP_ID',
   'CEZ_ATTEMPT',
+  'CEZ_TEST_COMMAND_FILE',
   'CEZ_SHARED_CACHE_DIR',
   'CEZ_GITHUB_REPO',
   'CEZ_GITHUB_NUMBER',
@@ -9787,13 +12898,19 @@ export function makeRunTitle(task: string, workflow: WorkflowDef, attachmentCoun
  * they are materialized into the worktree separately (see the call site).
  */
 export function skillSystemPrompt(
-  skill: Pick<Skill, 'name' | 'description' | 'body'> & Partial<Pick<Skill, 'path' | 'source'>>,
+  skill: Pick<Skill, 'name' | 'description' | 'body'> & Partial<Pick<Skill, 'path' | 'source' | 'kind' | 'variants' | 'extension' | 'missingShared'>>,
+  options: { runner?: RunnerId; args?: string } = {},
 ): string {
+  if (skill.missingShared) return missingSharedSkillsNote([skill.name]);
   const lines = [
     `Selected skill: /${skill.name}`,
     ...(skill.description ? [`Description: ${skill.description}`] : []),
   ];
-  if (skill.source && skill.source !== 'team' && skill.path) {
+  const command = skill.kind === 'command';
+  if (command) {
+    // The definition's own directory is the MAIN checkout; the task runs in its worktree.
+    lines.push('', "Repo-relative paths in these instructions resolve against your working directory.");
+  } else if (skill.source && skill.source !== 'team' && skill.path) {
     const dir = dirname(skill.path);
     lines.push(
       '',
@@ -9802,8 +12919,27 @@ export function skillSystemPrompt(
         `It is the current installed copy — use it even though your working directory is a separate worktree that does not contain the skill.`,
     );
   }
-  lines.push('', 'Skill instructions:', skill.body.trim());
+  if (skill.extension) lines.push('', repoExtensionNote(skill.name, skill.extension.path));
+  const body = command ? commandBody(skill, options.runner) : skill.body;
+  lines.push('', command ? 'Command instructions:' : 'Skill instructions:', command ? substituteArguments(body, options.args) : body.trim());
   return lines.join('\n');
+}
+
+/** The body of the variant written for `runner`, else the entry's own (spec 2026-11-05 §3b). */
+function commandBody(skill: Pick<Skill, 'body' | 'variants'>, runner: RunnerId | undefined): string {
+  const variant = runner ? skill.variants?.find((v) => v.runner === runner) : undefined;
+  if (!variant) return skill.body;
+  try {
+    return parseFrontmatter(readFileSync(variant.path, 'utf8')).body;
+  } catch {
+    return skill.body;
+  }
+}
+
+/** `$ARGUMENTS` → the request; without args it is left for the agent as-is. */
+function substituteArguments(body: string, args: string | undefined): string {
+  const text = body.trim();
+  return args === undefined ? text : text.split('$ARGUMENTS').join(args);
 }
 
 /**
@@ -9819,6 +12955,60 @@ export function isUnknownSkillFailure(event: UiEvent): boolean {
 
 /** Bound on waiting for the first team-skill load before installing a task's skills. */
 const TEAM_SKILLS_WAIT_MS = 10_000;
+/** Bound on the clone/fetch a missing shared skill triggers before its agent starts. */
+const TEAM_SKILLS_REPAIR_MS = 30_000;
+
+/** How the agent learns a repo extends a skill it runs. */
+export function repoExtensionNote(name: string, path: string): string {
+  return `This repository extends the \`${name}\` skill: apply ${path} (also at the same repo-relative path in your working directory) on top of the skill's instructions.`;
+}
+
+/** Recognize an invocation with a cold catalog, without blocking unrelated prompts on a clone. */
+function requestedOpenMercatoSkills(named: readonly string[], text?: string): string[] {
+  const names = new Set(named.filter(isOpenMercatoSkillName));
+  const invocation = /(?:^\s*|\b(?:run|use|apply|load|invoke)\s+(?:the\s+)?)`?\/?(om-[a-z0-9]+(?:-[a-z0-9]+)*)(?![\w/-]|\.[\w-])/gim;
+  for (const match of (text ?? '').matchAll(invocation)) names.add(match[1]!.toLowerCase());
+  return [...names];
+}
+
+function openMercatoCompanions(body: string): string[] {
+  const names = new Set(requestedOpenMercatoSkills([], body));
+  const declared = /\bcompanion skills\b[^:\n]*:\s*([^\n]+)/gi;
+  for (const declaration of body.matchAll(declared)) {
+    for (const match of declaration[1]!.matchAll(/`\/?(om-[a-z0-9]+(?:-[a-z0-9]+)*)`/g)) names.add(match[1]!);
+  }
+  return [...names];
+}
+
+function isOpenMercatoSkillName(name: string): boolean {
+  return /^om-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name);
+}
+
+function taskSkillNotes(provision: TaskSkillPreparation): string[] {
+  return provision.missingShared.length ? [missingSharedSkillsNote(provision.missingShared)] : provision.guidance;
+}
+
+function missingSharedSkillsEvent(stepId: string | undefined, names: readonly string[]) {
+  return {
+    type: 'note' as const,
+    stepId,
+    tone: 'danger' as const,
+    action: 'install-skills',
+    skillNames: names,
+    message: names.length === 1
+      ? `The shared skill ${names[0]} is unavailable for this task. Install skills to refresh the catalog.`
+      : `The shared skills ${names.join(', ')} are unavailable for this task. Install skills to refresh the catalog.`,
+  };
+}
+
+/** Instructions for the agent when a requested shared skill could not be loaded. */
+export function missingSharedSkillsNote(names: readonly string[]): string {
+  const list = names.map((name) => `\`${name}\``).join(', ');
+  return (
+    `cezar: the shared skill ${list} is not installed. Stop the requested skill workflow and ask the user to select Install skills in the task transcript. ` +
+    `Wait for the skill to become available before proceeding, even if the repository has an extension for it.`
+  );
+}
 
 /** The `name` of a prompt's leading `/name` slash command, else undefined. */
 export function leadingSlashSkillName(text: string): string | undefined {
@@ -9839,13 +13029,21 @@ export function leadingSlashSkillName(text: string): string | undefined {
  * the session's `userPrompt` and never passes through `deliverMessage` at all
  * (#811).
  */
-export function expandRegistrySlashSkillText(text: string, skills: readonly Skill[]): string {
+export function expandRegistrySlashSkillText(text: string, skills: readonly Skill[], runner?: RunnerId, missingShared?: readonly string[]): string {
   const name = leadingSlashSkillName(text);
   if (!name) return text;
+  // The caller adds the repair instructions. Keep a native CLI from consuming this as an unknown command.
+  if (missingShared?.includes(name)) return `User request:\n${text}`;
   const skill = skills.find((candidate) => candidate.name === name);
   if (!skill) return text;
 
   const request = text.slice(name.length + 1).trim();
+  if (skill.kind === 'command') {
+    // A command carries its request in `$ARGUMENTS`; with no placeholder it trails as the request.
+    const hasPlaceholder = commandBody(skill, runner).includes('$ARGUMENTS');
+    const prompt = skillSystemPrompt(skill, { runner, args: request });
+    return request && !hasPlaceholder ? `${prompt}\n\nUser request:\n${request}` : prompt;
+  }
   return request ? `${skillSystemPrompt(skill)}\n\nUser request:\n${request}` : skillSystemPrompt(skill);
 }
 
@@ -9857,12 +13055,14 @@ export function expandRegistrySlashSkillText(text: string, skills: readonly Skil
 export function expandRegistrySlashSkill(
   content: ContentBlock[],
   skills: readonly Skill[],
+  runner?: RunnerId,
+  missingShared?: readonly string[],
 ): ContentBlock[] {
   const textIndex = content.findIndex((block) => block.type === 'text');
   if (textIndex < 0) return content;
   const block = content[textIndex];
   if (!block || block.type !== 'text') return content;
-  const text = expandRegistrySlashSkillText(block.text, skills);
+  const text = expandRegistrySlashSkillText(block.text, skills, runner, missingShared);
   if (text === block.text) return content;
 
   const expanded = [...content];

@@ -150,6 +150,9 @@ export interface DiffProps {
    * their DOM-based scroll there).
    */
   viewRef?: { current: DiffHandle | null }
+  /** Called with `true` once the renderer (engine or fallback) has published `viewRef`'s handle,
+   *  and `false` when it unmounts — the signal to reveal on, instead of polling the ref (#1286). */
+  onReady?: (ready: boolean) => void
   /**
    * Line comments for the agent (the self-review flow): rendered under the line they anchor to.
    * `onAddComment` absent ⇒ no "+" affordance at all; `onRemoveComment` absent ⇒ read-only

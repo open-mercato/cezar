@@ -26,31 +26,65 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod child_process;
+#[cfg(unix)]
+mod cli_command;
 mod disclaim;
 mod node_runtime;
+#[cfg(target_os = "macos")]
+mod notch;
+#[cfg(any(target_os = "macos", test))]
+mod notch_geometry;
+#[cfg(any(target_os = "macos", test))]
+mod notch_model;
+#[cfg(target_os = "macos")]
+mod provider_handoff;
 mod telemetry;
 pub use disclaim::disclaim_exec_if_asked;
 
+use child_process::{command, ChildCommand};
 use telemetry::Failure;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 /// Exit status the sidecar uses to say "relaunch me" after a self-update (EX_TEMPFAIL).
 const RESTART_EXIT_CODE: i32 = 75;
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
+/// How often the splash asks a starting cockpit for health: each miss is a refused loopback
+/// connect, so a short interval costs nothing and opens the cockpit as soon as it answers.
+const HEALTH_POLL: Duration = Duration::from_millis(50);
+/// The splash's line under "Starting cezar…" — a step, never a local path.
+const STARTING_DETAIL: &str = "Launching the local cockpit.";
 const LOG_TAIL: usize = 60;
+/// The sidecar's whole output, kept on disk: the failure page's tail is gone with the page.
+const SIDECAR_LOG_FILE: &str = "cockpit.log";
+/// Past this size the log moves to `cockpit.log.1` (one generation kept) and starts afresh.
+const SIDECAR_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
 /// The cockpit's conventional port, tried first so `http://localhost:4321` works in a browser
 /// beside the app whenever it can; a busy one falls through to the next few, then to any.
 const PREFERRED_PORTS: std::ops::Range<u16> = 4321..4331;
 const PACKAGE: &str = "@open-mercato/cezar";
-/// System-wide: bring the cockpit forward on its new-task composer from any app.
-const NEW_TASK_SHORTCUT: &str = "CmdOrCtrl+Alt+N";
+/// System-wide: bring the cockpit forward on its new-task composer from any app. Never Ctrl+Alt+key
+/// off macOS: there Ctrl+Alt is AltGr, and a global hotkey on it steals typed characters (Alt+N is
+/// "ń" on a Polish layout) from every app (#2409). Win/Super+Shift+N is unused by the OSes.
+#[cfg(target_os = "macos")]
+const NEW_TASK_SHORTCUT: &str = "Cmd+Alt+N";
+#[cfg(not(target_os = "macos"))]
+const NEW_TASK_SHORTCUT: &str = "Super+Shift+N";
+
+/// True when a chord pairs Ctrl and Alt (AltGr on Windows/Linux) with a key.
+#[cfg(test)]
+fn is_altgr_chord(chord: &str) -> bool {
+    let parts: Vec<String> = chord.split('+').map(|p| p.trim().to_ascii_lowercase()).collect();
+    let has = |names: &[&str]| parts.iter().any(|p| names.contains(&p.as_str()));
+    has(&["ctrl", "control", "cmdorctrl", "commandorcontrol"]) && has(&["alt", "option"])
+}
 
 /// Everything the supervisor thread and the menu handler share.
 struct Shell {
@@ -87,7 +121,8 @@ const INIT_SCRIPT: &str = r#"
     var platform = "__PLATFORM__";
     // `microphone`: this shell is entitled to it — an older macOS one refuses every dictation
     // (telemetry c55c7b0b), so the cockpit disables the mic there instead.
-    window.__CEZ_DESKTOP__ = { platform: platform, microphone: true };
+    // `notch`: this shell has the Manager notch, so Settings offers its toggle.
+    window.__CEZ_DESKTOP__ = { platform: platform, microphone: true, notch: platform === "macos" };
     // At document start the root element may not exist yet; the flag is a convenience, the
     // rest of this script is not.
     if (document.documentElement) document.documentElement.dataset.cezDesktop = platform;
@@ -373,23 +408,21 @@ fn build_menu(app: &AppHandle, shell: &Shell) -> tauri::Result<()> {
     let versions_menu = Submenu::with_id(app, "versions", "Versions", true)?;
     *shell.versions_menu.lock().unwrap() = Some(versions_menu.clone());
     refresh_versions_menu(app, shell);
-    let app_menu = Submenu::with_items(
-        app,
-        "Cezar",
-        true,
-        &[
-            &PredefinedMenuItem::about(app, None, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &update_item,
-            &versions_menu,
-            &open_item,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::hide(app, None)?,
-            &PredefinedMenuItem::hide_others(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::quit(app, None)?,
-        ],
-    )?;
+    let about = PredefinedMenuItem::about(app, None, None)?;
+    let separators = [PredefinedMenuItem::separator(app)?, PredefinedMenuItem::separator(app)?, PredefinedMenuItem::separator(app)?];
+    let (hide, hide_others, quit) = (PredefinedMenuItem::hide(app, None)?, PredefinedMenuItem::hide_others(app, None)?, PredefinedMenuItem::quit(app, None)?);
+    let mut items: Vec<&dyn IsMenuItem<tauri::Wry>> = vec![&about, &separators[0], &update_item, &versions_menu, &open_item];
+    // The terminal command (`cli_command.rs`): the bundle's shim linked onto the PATH, like VS Code's `code`.
+    #[cfg(target_os = "macos")]
+    let cli_items = (
+        PredefinedMenuItem::separator(app)?,
+        MenuItem::with_id(app, "install-cli", "Install 'cez' command in PATH…", true, None::<&str>)?,
+        MenuItem::with_id(app, "uninstall-cli", "Uninstall 'cez' command", true, None::<&str>)?,
+    );
+    #[cfg(target_os = "macos")]
+    items.extend([&cli_items.0 as &dyn IsMenuItem<tauri::Wry>, &cli_items.1, &cli_items.2]);
+    items.extend([&separators[1] as &dyn IsMenuItem<tauri::Wry>, &hide, &hide_others, &separators[2], &quit]);
+    let app_menu = Submenu::with_items(app, "Cezar", true, &items)?;
     // Without an Edit menu the webview has no Cmd+C / Cmd+V on macOS.
     let edit_menu = Submenu::with_items(
         app,
@@ -502,6 +535,16 @@ const SIDECAR_STOP_GRACE: Duration = Duration::from_secs(2);
 /// `SIDECAR_STOP_GRACE`. A bare `kill()` is SIGKILL — it skipped all of that. Only macOS links
 /// `libc` (Cargo.toml); elsewhere this keeps the hard kill.
 fn stop_sidecar(child: &mut Child) {
+    stop_sidecar_with(child, |pid| persist_sidecar_line(&stopped_by_app_line(pid)));
+}
+
+fn stop_sidecar_with(child: &mut Child, on_stop: impl FnOnce(u32)) {
+    // If the cockpit already exited (e.g. SIGKILL just before Quit), do not claim the app stopped
+    // it — the next boot should still report the unclean shutdown.
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    on_stop(child.id());
     #[cfg(target_os = "macos")]
     {
         // SAFETY: `kill(2)` on our own child's pid; a pid that already exited is a harmless ESRCH.
@@ -689,6 +732,10 @@ fn register_task_switch_shortcuts(app: &AppHandle) {
 }
 
 pub fn run() {
+    if let Err(error) = child_process::prepare_tauri_environment() {
+        eprintln!("could not start desktop with a filtered environment: {error}");
+        std::process::exit(1);
+    }
     telemetry::install_panic_hook();
     let shell = Arc::new(Shell {
         child: Mutex::new(None),
@@ -721,15 +768,37 @@ pub fn run() {
     });
 
     let shell_for_state = shell.clone();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(notch::on_page_crashed);
+    builder
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![update_cezar_command, restart_app, show_versions_menu, send_error_report])
+        .invoke_handler(tauri::generate_handler![
+            update_cezar_command,
+            restart_app,
+            show_versions_menu,
+            send_error_report,
+            #[cfg(target_os = "macos")]
+            notch::notch_ready,
+            #[cfg(target_os = "macos")]
+            notch::notch_report_shape,
+            #[cfg(target_os = "macos")]
+            notch::notch_expand,
+            #[cfg(target_os = "macos")]
+            notch::notch_open_manager,
+            #[cfg(target_os = "macos")]
+            notch::notch_enabled,
+            #[cfg(target_os = "macos")]
+            notch::set_notch_enabled,
+        ])
         .setup(move |app| {
             app.manage(shell_for_state.clone());
             let handle = app.handle().clone();
             build_main_window(&handle, &shell_for_setup)?;
             build_menu(&handle, &shell_for_setup)?;
             register_global_shortcuts(&handle, &shell_for_setup);
+            #[cfg(target_os = "macos")]
+            notch::start(&handle, shell_for_setup.clone());
             let shell = shell_for_setup.clone();
             let supervisor_handle = handle.clone();
             std::thread::spawn(move || supervise(supervisor_handle, shell));
@@ -764,6 +833,14 @@ pub fn run() {
                     }
                 });
             }
+            #[cfg(target_os = "macos")]
+            id @ ("install-cli" | "uninstall-cli") => {
+                let Ok(resources) = app.path().resource_dir() else { return };
+                let shim_dir = resources.join("bin");
+                let install = id == "install-cli";
+                // osascript dialogs block until answered: never on the main thread.
+                std::thread::spawn(move || if install { cli_command::install(shim_dir) } else { cli_command::uninstall(shim_dir) });
+            }
             "update-cezar" => {
                 let app = app.clone();
                 let shell = shell_for_menu.clone();
@@ -788,6 +865,10 @@ pub fn run() {
             _ => {}
         })
         .on_window_event(move |window, event| {
+            // Everything below is the main window's; the notch panel never moves on its own account.
+            if window.label() != "main" {
+                return;
+            }
             match event {
                 WindowEvent::Moved(position) => {
                     if cfg!(debug_assertions) {
@@ -906,6 +987,10 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
         return;
     }
 
+    // The sidecar a restart replaced, once `try_wait` reaped it: the next one may adopt its
+    // leftover agents (`takeRestartPredecessor` in task-processes.ts).
+    let mut predecessor: Option<u32> = None;
+    let mut port_retries = 0u8;
     loop {
         let entry = match resolve_entry() {
             Some(entry) => entry,
@@ -927,10 +1012,13 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
         }
         let project = pick_project();
         refresh_versions_menu(&app, &shell);
-        splash_reset(&window, "Starting cezar…", &entry.to_string_lossy());
 
+        // Spawn first: the splash's navigation beat then overlaps Node's own start instead of
+        // delaying it. The entry path goes to the sidecar log only, never on screen.
         let log: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let mut child = match spawn_sidecar(&entry, port, project.as_deref(), log.clone()) {
+        let spawned = spawn_sidecar(&entry, port, project.as_deref(), predecessor.take(), log.clone());
+        splash_reset(&window, "Starting cezar…", STARTING_DETAIL);
+        let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
                 fail(&window, "cezar could not start", &error, "", Some(Failure::new("sidecar_spawn_failed", &error)));
@@ -969,13 +1057,23 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
                 }
             });
         } else {
+            if matches!(child.try_wait(), Ok(Some(status)) if status.code() == Some(0)) && attach_to_running(&window, &shell, &log) {
+                return;
+            }
             let tail = log.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
+            // The port was free when picked and taken before node bound it: pick again (5af5aec6).
+            if port_retries < PORT_RETRIES && matches!(child.try_wait(), Ok(Some(status)) if status.code() != Some(0)) && port_was_taken(&tail) {
+                port_retries += 1;
+                persist_sidecar_line(&format!("--- port {port} was taken before the cockpit bound it; trying another"));
+                continue;
+            }
             let failure = match child.try_wait() {
                 Ok(Some(status)) => Failure::new("sidecar_exited_at_start", format!("The cockpit process exited with {status} before answering."))
                     .with("exit_code", status.code()),
                 _ => Failure::new("sidecar_health_timeout", format!("No answer within {}s.", HEALTH_TIMEOUT.as_secs())),
             };
-            fail(&window, "cezar did not come up", &format!("No answer on {url} within {}s (pid {pid}).", HEALTH_TIMEOUT.as_secs()), &tail, Some(failure));
+            fail(&window, "cezar did not come up", &with_log_hint(&format!("No answer on {url} within {}s (pid {pid}).", HEALTH_TIMEOUT.as_secs())), &tail, Some(failure));
+            persist_sidecar_line(&stopped_by_app_line(pid));
             let _ = child.kill();
             return;
         }
@@ -995,28 +1093,50 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
             std::thread::sleep(Duration::from_millis(250));
         };
         *shell.child.lock().unwrap() = None;
+        if let Some(status) = status {
+            persist_sidecar_line(&format!("--- cockpit process pid {pid} ended: {status}"));
+        }
 
         let requested = shell.restart_requested.swap(false, Ordering::SeqCst);
         match status.and_then(|s| s.code()) {
             Some(RESTART_EXIT_CODE) => {
+                predecessor = Some(pid);
                 splash_reset(&window, "Restarting cezar…", "Switching to the newly activated version.");
                 continue;
             }
             _ if requested => {
+                predecessor = status.map(|_| pid);
                 splash_reset(&window, "Restarting cezar…", "Switching to the newly installed version.");
                 continue;
             }
+            Some(0) if attach_to_running(&window, &shell, &log) => return,
             Some(code) => {
                 let tail = log.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
-                fail(&window, "cezar stopped", &stopped_detail(code), &tail, stopped_failure(code));
+                fail(&window, "cezar stopped", &with_log_hint(&stopped_detail(code)), &tail, stopped_failure(code));
                 return;
             }
-            None => return,
+            // No exit code: a signal death (a stop, not silence), or no status at all because the
+            // app is quitting and took the child.
+            None => {
+                if let Some(signal) = status.and_then(exit_signal) {
+                    let tail = log.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
+                    fail(&window, "cezar stopped", &with_log_hint(&killed_detail(signal)), &tail, Some(killed_failure(signal)));
+                }
+                return;
+            }
         }
     }
 }
 
 // ---- Node.js — the one prerequisite ---------------------------------------------------------
+
+/// Fresh ports tried after the cockpit lost the race for the one the shell picked.
+const PORT_RETRIES: u8 = 2;
+
+/// Whether the cockpit's own output says its port was already in use.
+fn port_was_taken(log: &str) -> bool {
+    log.contains("EADDRINUSE") || log.to_ascii_lowercase().contains("address already in use")
+}
 
 /// The `node` the shell runs: `CEZ_DESKTOP_NODE` when set (a path, or a bogus one to test the
 /// missing-Node page), else whatever the user's PATH resolves.
@@ -1062,7 +1182,7 @@ fn check_node() -> Result<String, String> {
 }
 
 /// Runs `node -p process.versions.node` and judges the answer.
-fn node_version(mut command: Command) -> Result<String, String> {
+fn node_version(mut command: ChildCommand) -> Result<String, String> {
     let not_found = || "Node.js was not found on your PATH.".to_string();
     let (success, stdout) = output_with_timeout(command.stdin(Stdio::null()), Duration::from_secs(30)).ok_or_else(not_found)?;
     let version = stdout.trim().to_string();
@@ -1079,7 +1199,7 @@ fn node_version(mut command: Command) -> Result<String, String> {
 /// The first folder whose own `node` is 20+, asked directly rather than through any PATH.
 fn find_node_in(dirs: &[PathBuf]) -> Option<(PathBuf, String)> {
     dirs.iter().find_map(|dir| {
-        let mut command = Command::new(dir.join(NODE_EXE));
+        let mut command = command(dir.join(NODE_EXE));
         command.arg("-p").arg("process.versions.node");
         hide_console(&mut command);
         node_version(command).ok().map(|version| (dir.clone(), version))
@@ -1090,7 +1210,7 @@ const NODE_EXE: &str = if cfg!(windows) { "node.exe" } else { "node" };
 
 /// Waits at most `timeout` for `command`; `(exit success, stdout)`, or `None` when it could not
 /// start or ran out of time (then it is killed). Stderr is discarded.
-fn output_with_timeout(command: &mut Command, timeout: Duration) -> Option<(bool, String)> {
+fn output_with_timeout(command: &mut ChildCommand, timeout: Duration) -> Option<(bool, String)> {
     let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let (sender, output) = std::sync::mpsc::channel();
@@ -1213,7 +1333,7 @@ fn install_managed_node(window: &WebviewWindow) -> Result<PathBuf, String> {
     let root = managed_node_root();
     splash_reset(window, "Downloading Node.js…", "cezar runs on Node.js. None was found on this machine, so the app is getting its own.");
     let (version, sha) = node_runtime::resolve_release(&asset, None)?;
-    splash_progress(window, 0.0, &format!("Node.js v{version} → {}", root.display()));
+    splash_progress(window, 0.0, &format!("Node.js v{version}"));
     let mut last = Instant::now() - Duration::from_secs(1);
     let dir = node_runtime::install(
         &root,
@@ -1291,7 +1411,7 @@ fn update_cezar(app: &AppHandle, shell: &Shell, title: &str) -> bool {
         return false;
     };
     let versions = cezar_home().join("versions");
-    splash_reset(&window, title, &format!("{PACKAGE}@{tag} → {}", versions.display()));
+    splash_reset(&window, title, &format!("{PACKAGE}@{tag}"));
 
     let mut lines: Vec<String> = Vec::new();
     let installed = install_into(&versions, |staging| {
@@ -1353,7 +1473,24 @@ fn channel_tag(channel: Option<&str>) -> Option<&'static str> {
 
 // ---- process -------------------------------------------------------------------------------
 
-fn spawn_sidecar(entry: &Path, port: u16, project: Option<&Path>, log: Arc<Mutex<VecDeque<String>>>) -> Result<Child, String> {
+/// The restart marker for a sidecar replacing an exited one: cezar verifies it against
+/// `CEZ_SUPERVISOR_PID` and a free pid before adopting that sidecar's leftovers. Without one,
+/// a marker inherited from the launching shell is removed, never passed through.
+fn apply_restart_env(command: &mut ChildCommand, predecessor: Option<u32>) {
+    match predecessor {
+        Some(pid) => command.env("CEZ_RESTARTED_FROM", pid.to_string()),
+        None => command.env_remove("CEZ_RESTARTED_FROM"),
+    };
+}
+
+fn spawn_sidecar(
+    entry: &Path,
+    port: u16,
+    project: Option<&Path>,
+    predecessor: Option<u32>,
+    log: Arc<Mutex<VecDeque<String>>>,
+) -> Result<Child, String> {
+    // The updater uses the lexical entry in argv to recognize managed installs, including links.
     let args = sidecar_args(entry, port, project);
     let mut command = tool_command(&node_program(), &args.iter().map(String::as_str).collect::<Vec<_>>());
     command
@@ -1368,14 +1505,30 @@ fn spawn_sidecar(entry: &Path, port: u16, project: Option<&Path>, log: Arc<Mutex
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    apply_restart_env(&mut command, predecessor);
+    // Its own process group: a group signal from anything the cockpit starts (a task's test
+    // suite run as a check step SIGKILLed the shell's group twice on 2026-11-25) reaches the
+    // cockpit's tree, never this shell, which then shows what happened.
+    #[cfg(unix)]
+    {
+        command.process_group(0);
+    }
     // cezar starts agents through this binary so macOS privacy prompts name the agent, not the
     // app (`disclaim.rs`). The cockpit server itself stays the app's own.
-    if cfg!(target_os = "macos") {
-        if let Ok(exe) = std::env::current_exe() {
-            command.env("CEZ_DISCLAIM_EXEC", exe);
+    #[cfg(target_os = "macos")]
+    {
+        let trampoline = (!disclaim::uses_legacy_provider_launch(entry)).then(std::env::current_exe).and_then(Result::ok);
+        if let Some(exe) = trampoline {
+            command.env("CEZ_DISCLAIM_EXEC", exe).env("CEZAR_DISCLAIM_PROVIDER_EXEC", "1");
+        } else {
+            // The #2642 sidecar already supports direct agent launch. Its selected keys
+            // stay out of the generic native launcher, which always filters them.
+            command.env_remove("CEZ_DISCLAIM_EXEC").env_remove("CEZAR_DISCLAIM_PROVIDER_EXEC");
         }
     }
+    persist_sidecar_line(&format!("--- starting the cockpit: {} (port {port})", entry.display()));
     let mut child = command.spawn().map_err(|error| format!("could not start node: {error}"))?;
+    persist_sidecar_line(&format!("--- cockpit process pid {}", child.id()));
     for reader in [
         child.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>),
         child.stderr.take().map(|err| Box::new(err) as Box<dyn Read + Send>),
@@ -1386,6 +1539,7 @@ fn spawn_sidecar(entry: &Path, port: u16, project: Option<&Path>, log: Arc<Mutex
         let log = log.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                persist_sidecar_line(&line);
                 let mut log = log.lock().unwrap();
                 if log.len() >= LOG_TAIL {
                     log.pop_front();
@@ -1405,11 +1559,11 @@ fn spawn_sidecar(entry: &Path, port: u16, project: Option<&Path>, log: Arc<Mutex
 /// (installers write it to the registry), and `cmd` understands none of POSIX quoting — so
 /// nothing here is ever a script on Windows, only a program and its arguments.
 /// Either way the PATH is the one `check_node` settled on (`ToolPath`).
-fn tool_command(program: &str, args: &[&str]) -> Command {
+fn tool_command(program: &str, args: &[&str]) -> ChildCommand {
     let path = tool_path();
     #[cfg(windows)]
     {
-        let mut command = Command::new(program);
+        let mut command = command(program);
         command.args(args);
         hide_console(&mut command);
         if path.node_dir.is_some() || path.base.is_some() {
@@ -1423,17 +1577,16 @@ fn tool_command(program: &str, args: &[&str]) -> Command {
     #[cfg(not(windows))]
     {
         let node_dir = path.node_dir.map(|dir| dir.to_string_lossy().into_owned());
-        let mut command = Command::new(user_shell());
+        let mut command = command(user_shell());
         command.args(["-lc", &posix_script(node_dir.as_deref(), path.base.as_deref(), program, args)]);
         command
     }
 }
 
 /// No console window flashing up behind the app for every node and npm call.
-fn hide_console(command: &mut Command) {
+fn hide_console(command: &mut ChildCommand) {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
@@ -1475,7 +1628,7 @@ fn resolve_base_path() -> Option<String> {
     {
         let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         let powershell = Path::new(&system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let mut command = Command::new(if powershell.is_file() { powershell } else { PathBuf::from("powershell.exe") });
+        let mut command = command(if powershell.is_file() { powershell } else { PathBuf::from("powershell.exe") });
         command.args([
             "-NoProfile",
             "-NonInteractive",
@@ -1518,7 +1671,7 @@ const PATH_MARKER: &str = "__CEZ_DESKTOP_PATH__";
 #[cfg(not(windows))]
 fn resolve_interactive_path(shell: &str, timeout: Duration) -> Option<String> {
     let script = format!("echo; echo {PATH_MARKER}; printenv PATH; echo {PATH_MARKER}");
-    let mut command = Command::new(shell);
+    let mut command = command(shell);
     command.args(["-ilc", &script]).stdin(Stdio::null());
     parse_marked_path(&output_with_timeout(&mut command, timeout)?.1)
 }
@@ -1704,12 +1857,18 @@ fn active_id(versions: &Path) -> Option<String> {
 
 /// The active version's entry file, or None when nothing usable is installed.
 fn managed_entry(versions: &Path) -> Option<PathBuf> {
-    let through_link = entry_under(&versions.join("current"));
-    if through_link.is_file() {
-        return Some(through_link);
+    let through_link = || {
+        let entry = entry_under(&versions.join("current"));
+        entry.is_file().then_some(entry)
+    };
+    let by_id = || active_id(versions).map(|id| entry_under(&versions.join(id))).filter(|entry| entry.is_file());
+    if cfg!(target_os = "macos") {
+        // Keep the sidecar we inspect stable across a current link flip while keeping
+        // the lexical versions path for the updater, including for a linked checkout.
+        by_id().or_else(through_link)
+    } else {
+        through_link().or_else(by_id)
     }
-    let by_id = entry_under(&versions.join(active_id(versions)?));
-    by_id.is_file().then_some(by_id)
 }
 
 /// Point `current` at an installed id.
@@ -1910,13 +2069,24 @@ fn browser_url(mut url: url::Url) -> String {
     url.to_string()
 }
 
+/// What the OS may be asked to open on a page's behalf (GHSA-7359-xf8g-8826): a web or mail
+/// address, re-serialized by the parser. Any other scheme (`file:`, `ms-msdt:`, `search-ms:`, …)
+/// launches a local handler, so it is dropped.
+fn openable_url(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    matches!(url.scheme(), "http" | "https" | "mailto").then(|| url.to_string())
+}
+
 fn open_url(url: &str) {
+    let Some(url) = openable_url(url) else { return };
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(url).spawn();
+    let _ = command("open").arg(&url).spawn();
+    // Never through `cmd /C start`: cmd.exe re-parses `&`, `|`, `^` in the URL as commands
+    // (GHSA-7359-xf8g-8826). `FileProtocolHandler` takes the URL as one plain argument.
     #[cfg(windows)]
-    let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    let _ = command("rundll32.exe").args(["url.dll,FileProtocolHandler", url.as_str()]).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = Command::new("xdg-open").arg(url).spawn();
+    let _ = command("xdg-open").arg(&url).spawn();
 }
 
 /// A one-shot HTTP GET to `/api/v1/health` without an HTTP client dependency. Answers the
@@ -1947,7 +2117,7 @@ fn wait_for_health(port: u16, child: &mut Child, timeout: Duration) -> Option<St
         if let Ok(Some(_)) = child.try_wait() {
             return None; // died while starting
         }
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(HEALTH_POLL);
     }
     None
 }
@@ -2204,6 +2374,184 @@ fn stopped_failure(code: i32) -> Option<Failure> {
     (code != 0).then(|| Failure::new("sidecar_exited", stopped_detail(code)).with("exit_code", code))
 }
 
+/// The signal that ended the sidecar, when one did (`code()` is then `None`).
+#[cfg(unix)]
+fn exit_signal(status: std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_status: std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+fn signal_name(signal: i32) -> Option<&'static str> {
+    match signal {
+        1 => Some("SIGHUP"),
+        2 => Some("SIGINT"),
+        3 => Some("SIGQUIT"),
+        6 => Some("SIGABRT"),
+        9 => Some("SIGKILL"),
+        11 => Some("SIGSEGV"),
+        13 => Some("SIGPIPE"),
+        15 => Some("SIGTERM"),
+        _ => None,
+    }
+}
+
+/// A signal death used to return silently and leave a blank window (2026-11-25).
+fn killed_detail(signal: i32) -> String {
+    match signal_name(signal) {
+        Some(name) => format!("The cockpit process was killed by signal {signal} ({name})."),
+        None => format!("The cockpit process was killed by signal {signal}."),
+    }
+}
+
+fn killed_failure(signal: i32) -> Failure {
+    Failure::new("sidecar_killed", killed_detail(signal)).with("signal", signal)
+}
+
+/// Every stop page names the file that still holds the whole output once the page is gone.
+fn with_log_hint(detail: &str) -> String {
+    format!("{detail} Its output is saved in {}.", sidecar_log_path().display())
+}
+
+fn sidecar_log_path() -> PathBuf {
+    cezar_home().join("logs").join(SIDECAR_LOG_FILE)
+}
+
+/// The sidecar's output file, opened on first use; one writer for both pipes and every restart.
+struct SidecarLog {
+    path: PathBuf,
+    max: u64,
+    file: Option<std::fs::File>,
+    written: u64,
+}
+
+impl SidecarLog {
+    fn open(path: PathBuf, max: u64) -> Self {
+        let mut log = SidecarLog { path, max, file: None, written: 0 };
+        log.reopen();
+        log
+    }
+
+    /// Rotates a full file to `<name>.1`, then appends to a fresh one. Never fails: a read-only
+    /// home only loses the file, never the cockpit.
+    fn reopen(&mut self) {
+        self.file = None;
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let size = |path: &Path| std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        if size(&self.path) >= self.max {
+            let mut rotated = self.path.clone().into_os_string();
+            rotated.push(".1");
+            let _ = std::fs::rename(&self.path, PathBuf::from(rotated));
+        }
+        self.written = size(&self.path);
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        // Owner-only, like the rest of `~/.cezar`: it holds task output, paths and stacks.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        self.file = options.open(&self.path).ok();
+    }
+
+    fn line(&mut self, text: &str, now: std::time::SystemTime) {
+        if self.written >= self.max {
+            self.reopen();
+        }
+        if let Some(file) = self.file.as_mut() {
+            let entry = format!("{} {text}\n", utc_timestamp(now));
+            if file.write_all(entry.as_bytes()).is_ok() {
+                self.written += entry.len() as u64;
+            }
+        }
+    }
+}
+
+static SIDECAR_LOG: Mutex<Option<SidecarLog>> = Mutex::new(None);
+
+/// The shell is about to stop this cockpit itself (a quit, a restart): the next cockpit reads it
+/// in `unclean-exit.ts` and does not report the stop as an unclean shutdown.
+fn stopped_by_app_line(pid: u32) -> String {
+    format!("--- cockpit process pid {pid} stopped by the app")
+}
+
+fn persist_sidecar_line(text: &str) {
+    let mut guard = SIDECAR_LOG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .get_or_insert_with(|| SidecarLog::open(sidecar_log_path(), SIDECAR_LOG_MAX_BYTES))
+        .line(text, std::time::SystemTime::now());
+}
+
+/// `2026-11-25T12:37:33.147Z`, without a date crate.
+fn utc_timestamp(time: std::time::SystemTime) -> String {
+    let since = time.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let secs = since.as_secs();
+    let (year, month, day) = civil_from_days((secs / 86_400) as i64);
+    let rem = secs % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60,
+        since.subsec_millis()
+    )
+}
+
+/// Howard Hinnant's days-to-civil: days since 1970-01-01 to (year, month, day).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// The URL a sidecar that handed off to an ALREADY-RUNNING cockpit announced before exiting 0
+/// (`cezar-handoff: <url>`, written by the CLI). Only loopback http is ever attached to
+/// (telemetry f3893dd3).
+fn handoff_url(lines: &[String]) -> Option<url::Url> {
+    let raw = lines.iter().rev().find_map(|line| line.trim().strip_prefix("cezar-handoff:"))?.trim();
+    let url = url::Url::parse(raw).ok()?;
+    let loopback = match url.host()? {
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+        url::Host::Domain(name) => name == "localhost",
+    };
+    (url.scheme() == "http" && loopback && url.port().is_some()).then_some(url)
+}
+
+/// A clean exit after a hand-off is not a stop: the window joins the cockpit that is already up.
+/// The pipe readers may trail the exit by a moment, so the log is polled briefly.
+fn attach_to_running(window: &WebviewWindow, shell: &Shell, log: &Mutex<VecDeque<String>>) -> bool {
+    for _ in 0..10 {
+        let lines = log.lock().unwrap().iter().cloned().collect::<Vec<_>>();
+        if let Some(url) = handoff_url(&lines) {
+            // The marker is only a claim: trust the port (and IPC via is_own_origin) once a cezar answers there.
+            let port = url.port().unwrap_or_default();
+            if health_version(port).is_none() {
+                return false;
+            }
+            shell.port.store(port, Ordering::SeqCst);
+            let _ = window.navigate(url);
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
 /// The page's `report` mode, after adding what only the shell knows: the active cezar and where
 /// Node came from.
 fn report_param(failure: Option<Failure>, log: &str) -> &'static str {
@@ -2250,6 +2598,31 @@ fn urlencode(value: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_taken_port_is_recognised_in_the_cockpit_output() {
+        assert!(port_was_taken("Error: listen EADDRINUSE: address already in use 127.0.0.1:4321"));
+        assert!(port_was_taken("bind: Address already in use"));
+        assert!(!port_was_taken("Error: EACCES: permission denied"));
+        assert!(!port_was_taken(""));
+    }
+
+    #[test]
+    fn marks_only_a_sidecar_that_replaces_an_exited_one() {
+        let marker = |predecessor| {
+            let mut command = command("node");
+            apply_restart_env(&mut command, predecessor);
+            command
+                .get_envs()
+                .filter(|(key, _)| *key == "CEZ_RESTARTED_FROM")
+                .map(|(key, value)| (key.to_owned(), value.map(|v| v.to_owned())))
+                .collect::<Vec<_>>()
+        };
+        let key = std::ffi::OsString::from("CEZ_RESTARTED_FROM");
+        assert_eq!(marker(Some(4242)), vec![(key.clone(), Some(std::ffi::OsString::from("4242")))]);
+        // No predecessor: an inherited marker is explicitly removed, not passed through.
+        assert_eq!(marker(None), vec![(key, None)]);
+    }
+
     fn url(raw: &str) -> url::Url {
         url::Url::parse(raw).unwrap()
     }
@@ -2264,6 +2637,125 @@ mod tests {
             sidecar_args(entry, 4321, Some(Path::new("/Users/o/Documents/my app"))),
             ["/c/index.js", "serve", "--no-open", "--port", "4321", "--repo", "/Users/o/Documents/my app"]
         );
+    }
+
+    fn lines(raw: &[&str]) -> Vec<String> {
+        raw.iter().map(|line| line.to_string()).collect()
+    }
+
+    /// Telemetry f3893dd3: exit 0 after "cockpit already running" is a hand-off to attach to.
+    #[test]
+    fn a_handoff_announcement_names_the_cockpit_to_attach_to() {
+        let log = lines(&[
+            "  cockpit already running (pid 1066794) — opened admin-v2",
+            "  cockpit → http://127.0.0.1:4321/p/admin-v2/",
+            "cezar-handoff: http://127.0.0.1:4321/p/admin-v2/",
+        ]);
+        assert_eq!(handoff_url(&log).map(|u| u.to_string()).as_deref(), Some("http://127.0.0.1:4321/p/admin-v2/"));
+        assert!(handoff_url(&lines(&["cezar-handoff: http://localhost:4400/"])).is_some());
+        assert!(handoff_url(&lines(&["cezar-handoff: http://[::1]:4400/"])).is_some());
+    }
+
+    #[test]
+    fn only_loopback_http_with_a_port_is_attached_to() {
+        for bad in [
+            "cezar-handoff: https://127.0.0.1:4321/",
+            "cezar-handoff: http://example.com:4321/",
+            "cezar-handoff: http://127.0.0.1/",
+            "cezar-handoff: file:///etc/passwd",
+            "cezar-handoff: not a url",
+        ] {
+            assert!(handoff_url(&lines(&[bad])).is_none(), "{bad}");
+        }
+        // The human line alone is not a machine contract; a plain stop has no hand-off.
+        assert!(handoff_url(&lines(&["  cockpit → http://127.0.0.1:4321/"])).is_none());
+        assert!(handoff_url(&[]).is_none());
+    }
+
+    #[test]
+    fn a_stop_by_the_app_is_logged_in_the_shape_the_cockpit_reads() {
+        // packages/cezar/src/unclean-exit.ts matches this line exactly.
+        assert_eq!(stopped_by_app_line(87001), "--- cockpit process pid 87001 stopped by the app");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_sidecar_logs_only_when_stopping_a_live_child() {
+        // Already exited before stop_sidecar runs: must not claim the app stopped it.
+        let mut dead = command("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if matches!(dead.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut logged_dead = None;
+        stop_sidecar_with(&mut dead, |pid| logged_dead = Some(pid));
+        assert_eq!(logged_dead, None);
+
+        // Live child: logs its pid and terminates it.
+        let mut live = command("sh").args(["-c", "sleep 30"]).spawn().unwrap();
+        let live_pid = live.id();
+        let mut logged_live = None;
+        stop_sidecar_with(&mut live, |pid| logged_live = Some(pid));
+        let _ = live.wait();
+        assert_eq!(logged_live, Some(live_pid));
+    }
+
+    #[test]
+    fn a_signal_death_is_reported_with_its_name() {
+        assert_eq!(killed_detail(9), "The cockpit process was killed by signal 9 (SIGKILL).");
+        assert_eq!(killed_detail(64), "The cockpit process was killed by signal 64.");
+        let failure = killed_failure(9);
+        assert_eq!(failure.code, "sidecar_killed");
+        assert!(with_log_hint("x").ends_with(&format!("saved in {}.", sidecar_log_path().display())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_child_reports_its_signal_and_an_exited_one_none() {
+        let killed = command("sh").args(["-c", "kill -9 $$"]).status().unwrap();
+        assert_eq!(killed.code(), None);
+        assert_eq!(exit_signal(killed), Some(9));
+        let exited = command("sh").args(["-c", "exit 3"]).status().unwrap();
+        assert_eq!(exit_signal(exited), None);
+    }
+
+    #[test]
+    fn timestamps_are_utc_iso() {
+        let at = |secs: u64, millis: u64| std::time::UNIX_EPOCH + Duration::from_secs(secs) + Duration::from_millis(millis);
+        assert_eq!(utc_timestamp(at(0, 0)), "1970-01-01T00:00:00.000Z");
+        assert_eq!(utc_timestamp(at(1_795_351_053, 147)), "2026-11-22T12:37:33.147Z");
+        assert_eq!(utc_timestamp(at(951_782_400, 0)), "2000-02-29T00:00:00.000Z");
+    }
+
+    #[test]
+    fn the_sidecar_log_appends_and_rotates_one_generation() {
+        let dir = std::env::temp_dir().join(format!("cezar-sidecar-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("logs").join(SIDECAR_LOG_FILE);
+        let now = std::time::UNIX_EPOCH;
+        let mut log = SidecarLog::open(path.clone(), 64);
+        log.line("first line of output", now);
+        log.line("second line, past the cap", now);
+        log.line("third", now);
+        let rotated = std::fs::read_to_string(dir.join("logs").join("cockpit.log.1")).unwrap();
+        assert!(rotated.contains("1970-01-01T00:00:00.000Z first line of output\n"));
+        assert!(rotated.contains("second line, past the cap"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1970-01-01T00:00:00.000Z third\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_start_screen_names_a_step_never_a_path() {
+        assert!(!STARTING_DETAIL.contains('/') && !STARTING_DETAIL.contains('\\'));
+        assert!(HEALTH_POLL <= Duration::from_millis(100));
     }
 
     #[test]
@@ -2282,6 +2774,17 @@ mod tests {
             "window.dispatchEvent(new CustomEvent('cezar:switch-task', { detail: \"next\" }))"
         );
         assert_eq!(TASK_SWITCH_SHORTCUTS.map(|(_, direction)| direction), ["previous", "next"]);
+    }
+
+    /// #2409: Ctrl+Alt is AltGr off macOS, so the new-task chord must never be one.
+    #[test]
+    fn the_new_task_chord_is_not_altgr() {
+        assert!(!is_altgr_chord(NEW_TASK_SHORTCUT));
+        assert!(is_altgr_chord("CmdOrCtrl+Alt+N"));
+        assert!(is_altgr_chord("Ctrl+Alt+N"));
+        assert!(!is_altgr_chord("Cmd+Alt+N"));
+        assert!(!is_altgr_chord("Super+Shift+N"));
+        assert!(NEW_TASK_SHORTCUT.parse::<Shortcut>().is_ok());
     }
 
     #[test]
@@ -2328,6 +2831,14 @@ mod tests {
         assert!(INIT_SCRIPT.contains("microphone: true"));
     }
 
+    #[test]
+    fn app_nap_never_throttles_the_server_it_supervises() {
+        // A locked screen napped the app and paired phones lost the relay (2026-11-15).
+        let info = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Info.plist")).unwrap();
+        let key = info.find("<key>NSAppSleepDisabled</key>").expect("NSAppSleepDisabled is set");
+        assert!(info[key..].trim_start_matches("<key>NSAppSleepDisabled</key>").trim_start().starts_with("<true/>"));
+    }
+
     /// The legacy inset rule matches `div`s under the app shell, and the strip and the row this
     /// script adds ARE `div`s under the app shell. Inset too, the row pushed the version chip
     /// onto the brand row (shell 0.1.1).
@@ -2356,7 +2867,7 @@ mod tests {
         let script = html.split("<script>").nth(1).and_then(|rest| rest.split("</script>").next()).expect("an inline script");
         let file = std::env::temp_dir().join(format!("cezar-splash-{}.js", std::process::id()));
         std::fs::write(&file, script).unwrap();
-        let output = Command::new("node").arg("--check").arg(&file).output().expect("node on PATH");
+        let output = command("node").arg("--check").arg(&file).output().expect("node on PATH");
         let _ = std::fs::remove_file(&file);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     }
@@ -2381,6 +2892,18 @@ mod tests {
         assert!(may_be_a_frame(&url("about:blank")));
         assert!(!may_be_a_frame(&url("mailto:someone@example.com")));
         assert!(!may_be_a_frame(&url("file:///etc/passwd")));
+    }
+
+    /// GHSA-7359-xf8g-8826: a page's `window.open` must not reach a local protocol handler.
+    #[test]
+    fn only_web_and_mail_addresses_are_handed_to_the_os() {
+        assert_eq!(openable_url("http://127.0.0.1/&calc").as_deref(), Some("http://127.0.0.1/&calc"));
+        assert_eq!(openable_url("https://example.com/").as_deref(), Some("https://example.com/"));
+        assert!(openable_url("mailto:someone@example.com").is_some());
+        assert_eq!(openable_url("file:///C:/Windows/System32/calc.exe"), None);
+        assert_eq!(openable_url("ms-msdt:/id PCWDiagnostic"), None);
+        assert_eq!(openable_url("search-ms:query=x"), None);
+        assert_eq!(openable_url("not a url"), None);
     }
 
     #[test]
@@ -2625,7 +3148,7 @@ mod tests {
         fake_node(&root.join("nvm"), "new");
         let base = format!("{}:/usr/bin:/bin", root.join("system").display());
         let script = posix_script(Some(&root.join("nvm").to_string_lossy()), Some(&base), "node", &[]);
-        let output = Command::new("/bin/sh").args(["-c", &script]).output().unwrap();
+        let output = command("/bin/sh").args(["-c", &script]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "new");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2694,29 +3217,106 @@ mod tests {
     #[ignore = "needs Node.js on PATH"]
     fn starts_a_sidecar_and_hears_its_health() {
         let scratch = Scratch::new("side car");
-        // `.cjs`: a temp dir can sit under a package.json that says "type": "module".
-        let entry = scratch.0.join("index.cjs");
-        std::fs::write(
-            &entry,
-            r#"const args = process.argv.slice(2);
+        let script = r#"const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
 const port = Number(args[args.indexOf('--port') + 1]);
-const ok = args[0] === 'serve' && args.includes('--no-open') && process.env.CEZ_DESKTOP === '1'
-  && process.env.CEZ_SUPERVISED === '1' && Number(process.env.CEZ_SUPERVISOR_PID) > 0
-  && require('node:fs').realpathSync(args[args.indexOf('--repo') + 1]) === __dirname && process.cwd() !== __dirname;
+const project = args[args.indexOf('--repo') + 1];
+assert.equal(args[0], 'serve');
+assert.ok(args.includes('--no-open'));
+assert.equal(process.env.CEZ_DESKTOP, '1');
+assert.equal(process.env.CEZ_SUPERVISED, '1');
+assert.ok(Number(process.env.CEZ_SUPERVISOR_PID) > 0);
+assert.notEqual(process.cwd(), fs.realpathSync(project));
+assert.ok(!Object.keys(process.env).some((name) => {
+  const key = name.toUpperCase();
+  return key.startsWith('CEZAR_ENDPOINT_') || key === 'CEZAR_MANAGED_ANTHROPIC_KEY';
+}), 'managed environment reached the sidecar');
+assert.ok(process.env.ANTHROPIC_AUTH_TOKEN !== 'synthetic-desktop-sidecar-token');
+let version = '9.9.9-test';
+if (process.platform === 'darwin') {
+  // The updater classifies the lexical argv entry, while Node loads the linked checkout's code.
+  const versions = path.join(project, 'versions');
+  const active = path.basename(fs.readlinkSync(path.join(versions, 'current')));
+  assert.equal(process.argv[1], path.join(versions, active, 'node_modules', '@open-mercato', 'cezar', 'dist', 'index.js'));
+  version = require('../package.json').version;
+  if (version === '9.9.7') {
+    assert.equal(process.env.CEZ_DISCLAIM_EXEC, undefined, 'legacy sidecar must launch providers directly');
+    assert.equal(process.env.CEZAR_DISCLAIM_PROVIDER_EXEC, undefined, 'legacy sidecar cannot send fd auth');
+    const { spawnSync } = require('node:child_process');
+    // The older sidecar sets only the selected provider's credentials at spawn.
+    for (const [name, env] of [
+      ['ANTHROPIC_AUTH_TOKEN', { CEZAR_MANAGED_ANTHROPIC_KEY: '1', ANTHROPIC_AUTH_TOKEN: 'synthetic-selected-key' }],
+      ['CEZAR_ENDPOINT_API_KEY', { CEZAR_ENDPOINT_API_KEY: 'synthetic-selected-key' }],
+    ]) {
+      const provider = spawnSync(process.execPath, [
+        '-e', "process.exit(process.env[process.argv[1]] === 'synthetic-selected-key' ? 0 : 1)", name,
+      ], { env: { ...process.env, ...env }, timeout: 5000 });
+      assert.equal(provider.status, 0, 'selected credential did not reach provider');
+    }
+  } else {
+    assert.ok(path.isAbsolute(process.env.CEZ_DISCLAIM_EXEC || ''), 'generic trampoline missing');
+    assert.equal(process.env.CEZAR_DISCLAIM_PROVIDER_EXEC, '1', 'provider trampoline missing');
+  }
+} else {
+  assert.equal(fs.realpathSync(project), __dirname);
+}
 require('node:http').createServer((req, res) => {
-  res.writeHead(ok ? 200 : 500, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ version: '9.9.9-test' }));
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ version }));
 }).listen(port, '127.0.0.1');
-"#,
-        )
-        .unwrap();
+"#;
+        #[cfg(target_os = "macos")]
+        {
+            let versions = scratch.0.join("versions");
+            let checkout = scratch.0.join("checkout");
+            std::fs::create_dir_all(checkout.join("dist")).unwrap();
+            std::fs::create_dir(checkout.join("src")).unwrap();
+            std::fs::write(checkout.join("package.json"), r#"{"version":"9.9.9-test"}"#).unwrap();
+            std::fs::write(checkout.join("dist/index.js"), script).unwrap();
+            std::fs::create_dir(checkout.join("dist/core")).unwrap();
+            std::fs::write(checkout.join("dist/core/codex-app-server-transport.js"),
+                "codexEndpointConfig(endpoint);\nreturn spawnProvider(file, argv, { cwd, env }, auth);\n").unwrap();
+            let version = "9.9.9+linked";
+            let scope = versions.join(version).join("node_modules/@open-mercato");
+            std::fs::create_dir_all(&scope).unwrap();
+            std::os::unix::fs::symlink(&checkout, scope.join("cezar")).unwrap();
+            let release = "9.9.8";
+            fake_npm(release)(&versions.join(release)).unwrap();
+            std::fs::write(entry_under(&versions.join(release)), script).unwrap();
+            let legacy = "9.9.7";
+            fake_npm(legacy)(&versions.join(legacy)).unwrap();
+            let legacy_entry = entry_under(&versions.join(legacy));
+            std::fs::write(&legacy_entry, script).unwrap();
+            let core = legacy_entry.parent().unwrap().join("core");
+            std::fs::create_dir(&core).unwrap();
+            std::fs::write(core.join("codex-app-server-transport.js"),
+                "codexEndpointConfig(endpoint);\nreturn nodeSpawn(file, argv, { cwd, env });\n").unwrap();
+
+            for (id, expected) in [(version, "9.9.9-test"), (legacy, legacy), (release, release)] {
+                activate(&versions, id).unwrap();
+                let entry = managed_entry(&versions).unwrap();
+                assert_sidecar_health(&entry, &scratch.0, expected);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            // `.cjs`: a temp dir can sit under a package.json that says "type": "module".
+            let entry = scratch.0.join("index.cjs");
+            std::fs::write(&entry, script).unwrap();
+            assert_sidecar_health(&entry, &scratch.0, "9.9.9-test");
+        }
+    }
+
+    fn assert_sidecar_health(entry: &Path, project: &Path, expected: &str) {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let log = Arc::new(Mutex::new(VecDeque::new()));
-        let mut child = spawn_sidecar(&entry, port, Some(&scratch.0), log.clone()).expect("node starts");
+        let mut child = spawn_sidecar(entry, port, Some(project), None, log.clone()).expect("node starts");
         let version = wait_for_health(port, &mut child, Duration::from_secs(20));
         let _ = child.kill();
         let _ = child.wait();
-        assert_eq!(version.as_deref(), Some("9.9.9-test"), "sidecar output: {:?}", log.lock().unwrap());
+        assert_eq!(version.as_deref(), Some(expected), "sidecar output: {:?}", log.lock().unwrap());
     }
 
     fn log_lines(raw: &str) -> Vec<String> {

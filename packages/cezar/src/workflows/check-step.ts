@@ -1,4 +1,5 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
+import { signalCheckGroup, spawnCheck } from './check-process.ts';
 
 export const CHECK_OUTPUT_CAP = 20_000;
 /** Mirrors the agent runners' own run timeout. */
@@ -106,16 +107,18 @@ export const COMMAND_NOT_FOUND_HINT =
 export const ENV_PASSTHROUGH_HINT =
   'checks run without the host\'s credential variables (names like *_TOKEN, *_SECRET, *_PASSWORD, *_API_KEY): if this failed because one was missing, forward it with CEZ_ENV_PASSTHROUGH=NAME (or keep them all with CEZ_AGENT_ENV_FULL=1)';
 
-export function checkExitHint(result: CheckResult): string | undefined {
+/** `untrusted`: a fork head's check gets an allowlisted env the passthrough flags never widen (#2109). */
+export function checkExitHint(result: CheckResult, untrusted = false): string | undefined {
   if (result.timedOut || result.exitCode === 0) return undefined;
-  return result.exitCode === 127 ? COMMAND_NOT_FOUND_HINT : ENV_PASSTHROUGH_HINT;
+  if (result.exitCode === 127) return COMMAND_NOT_FOUND_HINT;
+  return untrusted ? undefined : ENV_PASSTHROUGH_HINT;
 }
 
-export function formatCheckFailure(command: string, result: CheckResult, timeoutMs: number): string {
+export function formatCheckFailure(command: string, result: CheckResult, timeoutMs: number, untrusted = false): string {
   const status = result.timedOut
     ? `timed out after ${formatDuration(timeoutMs)} and was killed`
     : `exit code ${result.exitCode}`;
-  const hint = checkExitHint(result);
+  const hint = checkExitHint(result, untrusted);
   return `$ ${command}\n(${status})\n${hint ? `${hint}\n` : ''}\n${stripAnsi(result.output)}`;
 }
 
@@ -125,60 +128,31 @@ export function formatDuration(ms: number): string {
   return `${ms} ms`;
 }
 
-const liveGroups = new Set<number>();
-let exitHookInstalled = false;
-
-/**
- * SIGKILLs the process of every check still running. A check lives in its own group, so the
- * terminal's Ctrl-C or hangup no longer reaches it; cezar's shutdown and process exit call this
- * instead. On POSIX the whole group is signalled; on Windows the tree goes through
- * `taskkill /T /F`. Synchronous, so it is safe inside an `exit` handler.
- */
-export function killLiveChecks(): void {
-  const onWindows = process.platform === 'win32';
-  for (const pid of liveGroups) {
-    try {
-      if (onWindows) spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
-      else process.kill(-pid, 'SIGKILL');
-    } catch {
-      // group already gone
-    }
-  }
-  liveGroups.clear();
-}
-
 export interface CheckProcess {
   result: Promise<CheckResult>;
   kill: () => void;
 }
 
 /**
- * Runs `command` under `bash -lc` in its own process group, so a timeout or a cancel reaches every
- * process the command started, not only bash: a backgrounded server or a watcher left by the
- * check would otherwise outlive the step.
+ * Runs `command` through `spawnCheck` (its own process group, profiles per `loginShell`) with a
+ * timeout, so a timeout or a cancel reaches every process the command started, not only bash: a
+ * backgrounded server or a watcher left by the check would otherwise outlive the step.
  */
 export function runCheckCommand(opts: {
   command: string;
   cwd: string;
   env: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  /** False for a fork head's check: no startup profiles (GHSA-rwmp-5wfq-rhxw). */
+  loginShell?: boolean;
+  /** Called with the check's pid right after the spawn (heavy-slot inheritance). */
+  onSpawn?: (pid: number) => void;
 }): CheckProcess {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
   const posix = process.platform !== 'win32';
-  const child = spawn('bash', ['-lc', opts.command], {
-    cwd: opts.cwd,
-    env: opts.env,
-    detached: posix,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const child = spawnCheck(opts.command, opts.cwd, opts.env, opts.loginShell ?? true);
   const pid = child.pid;
-  if (pid !== undefined) {
-    liveGroups.add(pid);
-    if (!exitHookInstalled) {
-      exitHookInstalled = true;
-      process.once('exit', killLiveChecks);
-    }
-  }
+  if (pid !== undefined) opts.onSpawn?.(pid);
   const output = new CheckOutputBuffer();
   let timedOut = false;
   let settled = false;
@@ -192,9 +166,6 @@ export function runCheckCommand(opts: {
     resolveResult = resolve;
   });
 
-  const untrack = () => {
-    if (pid !== undefined) liveGroups.delete(pid);
-  };
   const clearTimers = () => {
     clearTimeout(timer);
     clearTimeout(orphanTimer);
@@ -211,7 +182,6 @@ export function runCheckCommand(opts: {
   const finish = () => {
     if (settled) return;
     settled = true;
-    untrack();
     clearTimers();
     releasePipes();
     const text = output.text().trim() || '(no output)';
@@ -219,12 +189,7 @@ export function runCheckCommand(opts: {
   };
 
   const signalGroup = (signal: NodeJS.Signals) => {
-    if (settled || pid === undefined) return;
-    try {
-      process.kill(-pid, signal);
-    } catch {
-      child.kill(signal);
-    }
+    if (!settled) signalCheckGroup(child, signal);
   };
   const killTree = () => {
     if (settled || pid === undefined) return;
@@ -247,15 +212,14 @@ export function runCheckCommand(opts: {
   child.stderr?.setEncoding('utf8').on('data', (chunk: string) => output.append(chunk));
   child.on('exit', (code) => {
     exitCode = code;
-    // The group stays tracked until `finish`: bash exiting does not end the group, and a process
-    // it backgrounded that still holds the pipe has to remain reachable by killLiveChecks.
+    // `spawnCheck` keeps the group tracked until `close`: bash exiting does not end the group, and
+    // a process it backgrounded that still holds the pipe has to remain reachable by killLiveChecks.
     orphanTimer = setTimeout(killTree, ORPHAN_GRACE_MS);
     orphanTimer.unref?.();
   });
   child.on('error', (err) => {
     if (settled) return;
     settled = true;
-    untrack();
     clearTimers();
     releasePipes();
     resolveResult({ ok: false, exitCode: -1, output: `failed to spawn: ${err.message}`, timedOut: false });

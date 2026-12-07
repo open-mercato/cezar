@@ -1,5 +1,5 @@
 import { constants as osConstants } from 'node:os';
-import { killLiveChecks } from './workflows/check-step.ts';
+import { killLiveChecks } from './workflows/check-process.ts';
 
 /**
  * SIGINT/SIGTERM/SIGHUP handling for headless `cezar run`. Check steps live in their own process

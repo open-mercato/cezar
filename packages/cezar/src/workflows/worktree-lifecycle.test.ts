@@ -64,6 +64,8 @@ describe('RunManager worktree lifecycle admission', { timeout: 20_000 }, () => {
   it.each(['reclaim', 'remove-worktree', 'delete-task', 'discard-variant'] as const)('sweeps the last PR head ref only after %s teardown removes its worktree', async intent => {
     const p = await project();
     await writeLifecycleConfig(p.root, {afterCreate: [entry('true')], beforeRemove: [entry('touch {{ root_path }}/cleanup-started; while [ ! -e {{ root_path }}/release-cleanup ]; do sleep 0.02; done')]}, null);
+    // Unlanded work, so the landed reclaim keeps the tree for the teardown under test.
+    launchCheck = spec => writeFileSync(join(spec.cwd, 'work.txt'), 'work\n');
     const run = p.manager.startRun(workflow, {task: 'PR head cleanup', runner: 'claude'});
     await wait(() => expect(p.manager.isActive(run.id)).toBe(false));
     // The terminal retention pass sweeps PR head refs from its own snapshot; pin after it.
@@ -384,7 +386,9 @@ describe('cancelling a continuation still awaiting its lifecycle gate', { timeou
     if (deferred) void (p.manager as unknown as {pump(): Promise<void>}).pump();
     await wait(() => expect(openGate).toBeDefined());
     expect(p.manager.isActive(run.id)).toBe(true);
-    expect(p.manager.continueRun(run.id, {text: 'twice'})).toEqual({ok: false, error: 'run is still active'});
+    // A follow-up rides the starting continuation instead of a 409 (77117b95) — and dies with its
+    // cancel. A dequeued one still reads `queued`, which the cockpit messages rather than continues.
+    expect(p.manager.continueRun(run.id, {text: 'twice'})).toEqual(deferred ? {ok: false, error: 'run is still active'} : {ok: true});
 
     const cancelled = p.manager.cancelAndWait(run.id);
     expect(p.store.getRun(run.id)?.status).toBe('cancelled');
@@ -395,5 +399,6 @@ describe('cancelling a continuation still awaiting its lifecycle gate', { timeou
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(launched.length).toBe(launchedBefore);
     expect(p.store.getRun(run.id)?.status).toBe('cancelled');
+    if (!deferred) expect(p.store.readEvents(run.id).some((e) => String(e.message).includes('could not be delivered — the run was cancelled'))).toBe(true);
   });
 });

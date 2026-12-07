@@ -8,6 +8,7 @@ import {
   automationScheduleSchema,
   automationSchedulesSchema,
   automationScheduleIssue,
+  automationReportSchema,
   type AutomationSchedule,
 } from '@open-mercato/cezar-contract';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
@@ -18,12 +19,16 @@ export const automationEventSchema = z.enum([
   'issue.opened',
   'issue.labeled',
   'issue.unlabeled',
+  'pull_request.labeled',
+  'pull_request.unlabeled',
   'pull_request.reviewed',
   'pull_request.review_requested',
   'pull_request.rereview_requested',
   'pull_request.closed',
   'pull_request.merged',
 ]);
+
+const LABEL_EVENTS: ReadonlySet<string> = new Set(['issue.labeled', 'issue.unlabeled', 'pull_request.labeled', 'pull_request.unlabeled']);
 
 const boundedString = z.string().trim().min(1).max(200);
 const stringList = z.array(boundedString).max(100).optional();
@@ -55,7 +60,7 @@ export const automationTaskSchema = z
      *  project's selection at launch time. */
     agentProfile: z.string().trim().min(1).max(64).optional(),
     model: z.string().trim().min(1).max(200).optional(),
-    /** Codex effort of the launched runs — `POST /runs`' own `reasoningEffort`. */
+    /** Codex/Claude effort of the launched runs — `POST /runs`' own `reasoningEffort`. */
     reasoningEffort: z.string().trim().min(1).max(64).optional(),
     variants: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
     worktree: z.boolean().optional(),
@@ -83,6 +88,11 @@ export const automationTaskSchema = z
   .passthrough()
   .refine((task) => !(task.workflow && task.steps), {
     message: 'task selects either a named workflow or inline steps, not both',
+  })
+  // `.passthrough()` would keep it and the launch would apply it: tagging an automation's tasks is
+  // a later, separate decision (spec 2026-11-23-task-tags § 5).
+  .refine((task) => !Object.prototype.hasOwnProperty.call(task, 'tags'), {
+    message: 'automation tasks cannot carry task tags',
   });
 
 /**
@@ -112,7 +122,7 @@ export const automationDefinitionObjectSchema = z
     enabled: z.boolean().default(false),
     /** A definition written before schedules (spec 2026-09-14) has no `kind`: it is a poll. */
     kind: z.enum(['github', 'schedule', 'tracker']).default('github'),
-    events: z.array(automationEventSchema).min(1).max(9).optional(),
+    events: z.array(automationEventSchema).min(1).max(11).optional(),
     intervalSeconds: z.number().int().min(60).max(86_400).optional(),
     filters: automationFiltersSchema.optional(),
     trackerTrigger: trackerTriggerSchema.optional(),
@@ -120,6 +130,9 @@ export const automationDefinitionObjectSchema = z
     schedules: automationSchedulesSchema.optional(),
     task: automationTaskSchema,
     deferredStart: deferredStartStateSchema.optional(),
+    /** A manager's chat the server posts each run to. A link this version cannot read is dropped,
+     *  never the definition: losing a report beats losing an automation. */
+    report: automationReportSchema.optional().catch(undefined),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   })
@@ -190,13 +203,13 @@ export const automationDefinitionObjectSchema = z
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['filters'], message: 'a GitHub automation needs its bounded filter' });
     }
     if (
-      definition.events?.some((event) => event === 'issue.labeled' || event === 'issue.unlabeled') &&
+      definition.events?.some((event) => LABEL_EVENTS.has(event)) &&
       !definition.filters?.changedLabels?.length
     ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['filters', 'changedLabels'],
-        message: 'changedLabels is required for issue label events',
+        message: 'changedLabels is required for label events',
       });
     }
   });

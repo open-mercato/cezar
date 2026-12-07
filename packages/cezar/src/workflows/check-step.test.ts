@@ -10,11 +10,11 @@ import {
   CheckOutputBuffer,
   ENV_PASSTHROUGH_HINT,
   formatCheckFailure,
-  killLiveChecks,
   runCheckCommand,
   stripAnsi,
   type CheckResult,
 } from './check-step.ts';
+import { killLiveChecks } from './check-process.ts';
 
 // Fixtures assert exact check output; developer login profiles must not add stderr or alter the
 // env. Keep real Bash/stdio/env and the production -lc login shell.
