@@ -38,9 +38,8 @@ import { useFinishRun } from './use-finish-run'
 import { usePromoteRun, useStartRunNow } from './use-start-run-now'
 import { E2eSetupVerdict } from './e2e-setup-verdict'
 import { useDraft } from './thread-draft'
-import { holdsBareQuote, useDiffComments } from './diff-comments'
-import { ReplySelection } from './reply-selection'
-import { toast } from '@/components/ui/toaster'
+import { useDiffComments } from './diff-comments'
+import { ReplySelection, useReplyQuoteActions, type ReplyScope } from './reply-selection'
 import { TaskComposer, TaskDock } from './task-composer'
 import { WorkingIndicator } from './thread-items'
 import { useContinueAction } from './follow-up-engine'
@@ -354,16 +353,11 @@ export function ThreadView({
   }, [hash, focusComposer, run.id])
   // Text selected in the agent's replies rides the next message as a quote chip — bare (Add to
   // chat) or with a note (Reply), in the same list as the diff comments.
-  const { addQuote, all: pendingComments } = diffComments
-  const addQuoteToChat = useCallback((excerpt: string) => {
-    // The same passage twice is one quote: a second Add to chat only refocuses the box.
-    if (holdsBareQuote(pendingComments, excerpt) || addQuote({ excerpt, body: '' })) focusComposer()
-  }, [addQuote, focusComposer, pendingComments])
-  const addReplyComment = useCallback((comment: { excerpt: string; body: string }) => {
-    const kept = addQuote(comment)
-    if (kept) toast('Comment added — it goes with your next message.')
-    return kept
-  }, [addQuote])
+  const replyQuotes = useReplyQuoteActions({ held: diffComments.all, addQuote: diffComments.addQuote, focusComposer })
+  const replyScope = useMemo<ReplyScope>(
+    () => ({ within: `[data-route="task-thread"][data-run-id="${run.id}"]`, replies: '[data-slot="assistant-message"]' }),
+    [run.id],
+  )
   const mode = threadRenderMode(search, rows.length)
   // A wait can ask for a plain-text reply. Without an open question card to handle #ask,
   // reveal the latest request instead of restoring an unrelated reading position.
@@ -405,9 +399,9 @@ export function ThreadView({
     <ReconnectSurfaceContext.Provider value={reconnectSurface}>
     <div data-route="task-thread" data-run-id={run.id} className="flex min-h-full flex-col">
       <ReplySelection
-        runId={run.id}
-        onAddToChat={addQuoteToChat}
-        onComment={addReplyComment}
+        scope={replyScope}
+        onAddToChat={replyQuotes.onAddToChat}
+        onComment={replyQuotes.onComment}
         canComment={diffComments.ready}
       />
       {embedded ? null : <RunHeader run={run} planTally={planTally} onMarkedUnread={markedUnread} />}
@@ -416,6 +410,11 @@ export function ThreadView({
           this gap only separates the sections — rows, empty state, footer, review panel. */}
       <div className="mx-auto flex w-full max-w-[var(--measure)] flex-1 flex-col gap-2.5 px-3 py-3 md:gap-3.5 md:px-6 md:py-5">
         {run.worktreeLifecycle ? <TaskLifecycleCard worktreeId={run.worktreeLifecycle.worktreeId} operationId={run.worktreeLifecycle.activeOperationId} worktreePath={run.worktreePath} taskTitle={run.title ?? run.task} /> : null}
+        {run.worktreeKeptReason ? (
+          <p data-testid="worktree-kept" className="text-meta text-muted-foreground">
+            Worktree kept on disk: {run.worktreeKeptReason === 'uncommitted' ? 'it has uncommitted changes' : 'its branch has commits that are not pushed or merged'}. It is removed automatically once that work lands.
+          </p>
+        ) : null}
         {history ? (
           <HistoryBoundary
             hasOlder={history.hasOlder}
@@ -741,6 +740,8 @@ function QueuedPlaceholder({ run }: { run: ApiRun }) {
   const position = queuePosition(runs.data ?? [], run.id)
   const startNow = useStartRunNow(run.id)
   const promote = usePromoteRun(run.id)
+  // A full worktree cap is a soft limit, like `maxParallel`: Start now still goes over it.
+  const slotWait = run.queueWaitReason === undefined || run.queueWaitReason.kind === 'worktree-slot'
   return (
     <div data-slot="queued-state" className="flex flex-col items-center gap-1.5 py-10 text-center">
       <StatusDot tone="pending" pulse />
@@ -748,11 +749,13 @@ function QueuedPlaceholder({ run }: { run: ApiRun }) {
         {queueWaitLabel(run.queueWaitReason) ?? `Waiting for a free agent slot${position !== undefined ? ` — #${position} in queue` : ''}`}
       </p>
       <p className="text-label text-muted-foreground">
-        {run.workflow} · {run.queueWaitReason ? 'starts automatically when the account and a slot are available' : 'starts automatically when a slot frees up'}
+        {run.workflow} · {run.queueWaitReason?.kind === 'worktree-slot'
+          ? 'starts automatically when a task session ends or idles out'
+          : run.queueWaitReason ? 'starts automatically when the account and a slot are available' : 'starts automatically when a slot frees up'}
       </p>
       <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
         {/* A usage-limit hold still applies to a forced start, so the button would do nothing there. */}
-        {!run.queueWaitReason && (
+        {slotWait && (
           <IconTooltip label="Start this task now, over the parallel-task limit">
             <Button
               data-slot="start-now"

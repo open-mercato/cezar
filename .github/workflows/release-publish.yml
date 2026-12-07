@@ -19,18 +19,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  rooted-files:
-    if: startsWith(github.ref, 'refs/tags/v')
-    uses: ./.github/workflows/rooted-files.yml
-    with:
-      distribution: true
-
   publish:
     name: Publish ${{ github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: rooted-files
     # Required reviewers and a `v*` deployment tag rule live on this environment.
     environment: production
 
@@ -68,14 +61,6 @@ jobs:
       - name: Build application
         if: steps.verify.outputs.released != 'true'
         run: npm run build
-
-      - name: Stage rooted Files addons
-        if: steps.verify.outputs.released != 'true'
-        uses: ./.github/actions/stage-rooted-files
-
-      - name: Verify the distribution tarball
-        if: steps.verify.outputs.released != 'true'
-        run: npm run check:pack -w @open-mercato/cezar -- --require-rooted-files
 
       # Public releases report telemetry under the real service; every other build uses the
       # development id hard-coded in packages/cezar/src/telemetry.ts.

@@ -29,6 +29,8 @@ import {
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
 import { Markdown, TranscriptLink } from '@/routes/task-thread/markdown'
+import { parseQuoteReview } from '@/routes/task-thread/diff-comments'
+import { ReviewCommentsBlock } from '@/routes/task-thread/review-comments-block'
 import { AskForm } from '@/routes/task-thread/ask-card'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
 import { AskAnswerSummary, askAnswerLines } from '@/routes/task-thread/ask-answer-summary'
@@ -468,6 +470,20 @@ const CLAMP_CHARS = 600
 /** A task card's final message can run long: the first lines, then the rest on request. */
 const isLong = (text: string): boolean => text.length > CLAMP_CHARS || text.split('\n').length > CLAMP_LINES
 
+/** A user message's text; one carrying reply quotes (#2554) shows them as the task thread's quote
+ *  cards under whatever was typed. */
+function UserText({ text }: { text: string }) {
+  const review = useMemo(() => parseQuoteReview(text), [text])
+  const bubble = 'max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm break-words whitespace-pre-wrap'
+  if (!review) return <p data-slot="manager-user-bubble" className={bubble}>{text}</p>
+  return (
+    <div data-slot="manager-user-bubble" className={cn(bubble, 'w-full whitespace-normal')}>
+      {review.lead !== '' ? <p className="whitespace-pre-wrap">{review.lead}</p> : null}
+      <ReviewCommentsBlock items={review.items} />
+    </div>
+  )
+}
+
 function ClampedBody({ clamp, children }: { clamp: boolean; children: ReactNode }) {
   const [expanded, setExpanded] = useState(false)
   if (!clamp) return <>{children}</>
@@ -583,9 +599,7 @@ function MessageBody({
     case 'user':
       return (
         <div data-slot="manager-user" data-message-id={message.id} className="flex flex-col items-end gap-2">
-          {message.text ? (
-            <p data-slot="manager-user-bubble" className="max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm break-words whitespace-pre-wrap">{message.text}</p>
-          ) : null}
+          {message.text ? <UserText text={message.text} /> : null}
           {message.attachments ? <UserAttachments managerId={origin.id} attachments={message.attachments} /> : null}
         </div>
       )

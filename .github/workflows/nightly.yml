@@ -29,17 +29,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  decide:
-    name: Check whether main moved
+  nightly:
+    name: Publish nightly to npm
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     # A scheduled run always uses the default branch; this also pins the manual
     # dispatch to main, so a nightly can never be cut from a feature branch.
     # Publishes are canonical to upstream: forks skip this job so scheduled runs
     # do not fail on missing release secrets.
     if: github.repository == 'open-mercato/cezar' && github.ref == 'refs/heads/main'
-    outputs:
-      publish: ${{ steps.decide.outputs.publish }}
+    permissions:
+      contents: read
+      id-token: write # npm provenance attestation
 
     steps:
       - name: Check out repository
@@ -67,38 +68,15 @@ jobs:
           if [ "$COMMITS" -eq 0 ]; then
             echo "No commits on main in the last 24h — skipping tonight's publish."
             echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "## 🌙 Nightly skipped because main has not moved in the last 24 hours" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "$COMMITS commit(s) on main in the last 24h — publishing."
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
 
-  rooted-files:
-    needs: decide
-    if: needs.decide.outputs.publish == 'true'
-    uses: ./.github/workflows/rooted-files.yml
-    with:
-      distribution: true
-
-  nightly:
-    name: Publish nightly to npm
-    needs: [decide, rooted-files]
-    if: needs.decide.outputs.publish == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      id-token: write # npm provenance attestation
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
       # `lts/*` like every other workflow here: a nightly is built and verified on
       # the Node release line users are actually on that day (see ci.yml).
       - name: Set up Node.js
+        if: steps.decide.outputs.publish == 'true'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: lts/*
@@ -106,6 +84,7 @@ jobs:
           registry-url: https://registry.npmjs.org
 
       - name: Install dependencies
+        if: steps.decide.outputs.publish == 'true'
         run: npm ci
 
       # A nightly is an installable build, not a preview of a proposal — it carries
@@ -114,32 +93,31 @@ jobs:
       # dependency's new major, an expired fixture), and a broken `@nightly` is worse
       # than a missing one.
       - name: Verify before publishing
+        if: steps.decide.outputs.publish == 'true'
         run: |
           npm run typecheck
           npm run test:unit
           npm test
 
       - name: Build application
+        if: steps.decide.outputs.publish == 'true'
         run: npm run build
-
-      - name: Stage rooted Files addons
-        uses: ./.github/actions/stage-rooted-files
-
-      - name: Verify the distribution tarball
-        run: npm run check:pack -w @open-mercato/cezar -- --require-rooted-files
 
       # Public releases report telemetry under the real service; every other build uses the
       # development id hard-coded in packages/cezar/src/telemetry.ts.
       - name: Stamp telemetry service
+        if: steps.decide.outputs.publish == 'true'
         env:
           CEZ_TELEMETRY_SERVICE: ${{ secrets.CEZ_TELEMETRY_SERVICE }}
         run: node packages/cezar/scripts/stamp-telemetry-service.mjs
 
       - name: Run packaged CLI E2E tests
+        if: steps.decide.outputs.publish == 'true'
         run: npm run test:package
 
       - name: Publish nightly
         id: nightly
+        if: steps.decide.outputs.publish == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           # The channel is requested BY NAME, never inferred from the event — that is
@@ -147,12 +125,23 @@ jobs:
           CEZ_RELEASE_CHANNEL: nightly
         run: node scripts/release-snapshot.mjs
 
+      # `always()` so a skipped night still explains itself, but only once the
+      # decision actually ran — a job that died before it has nothing to report.
       - name: Write workflow summary
-        if: always()
+        if: always() && steps.decide.outputs.publish != ''
         env:
+          PUBLISH: ${{ steps.decide.outputs.publish }}
           ATTEMPTED: ${{ steps.nightly.outputs.attempted }}
           RESULT: ${{ steps.nightly.outputs.result }}
         run: |
+          if [ "$PUBLISH" != "true" ]; then
+            {
+              echo "## 🌙 Nightly skipped"
+              echo ""
+              echo "\`main\` has not moved in the last 24 hours — the current \`nightly\` tag is already this build."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [ "$ATTEMPTED" != "true" ]; then
             echo "## 🌙 Nightly did not publish (see the job log)" >> "$GITHUB_STEP_SUMMARY"
             exit 0

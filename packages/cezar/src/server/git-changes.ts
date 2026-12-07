@@ -1,15 +1,16 @@
-import { execFile } from 'node:child_process';
-import { rmSync, type BigIntStats } from 'node:fs';
-import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { execFile } from '../core/process-launch.ts';
+import { constants, rmSync } from 'node:fs';
+import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
+import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
 import { CEZAR_DATA_EXCLUDE } from '../data-gitignore.ts';
 import { resolveTaskDiffBase, type RepointedHead } from '../git-diff-base.ts';
 import { isSafeGitRef } from '../git-refs.ts';
 import { resolveTaskRemotes, splitRemoteRef } from '../git-remotes.ts';
 import { branchesCheckedOutElsewhere, gitHasIdentity, unresolvedConflicts } from '../git-worktree.ts';
 import { FILESYSTEM_LISTING_CONCURRENCY, mapWithConcurrency } from './concurrency.ts';
-import { RootedFilesUnavailableError, readRootedFilePreview } from './rooted-files.ts';
 
 /**
  * Session git plumbing for the cockpit's Changes & Files tabs (redesign spec
@@ -42,7 +43,7 @@ function git(cwd: string, args: string[], env?: Record<string, string>): Promise
         cwd,
         maxBuffer: 32 * 1024 * 1024,
         encoding: 'utf8',
-        ...(env ? { env: { ...process.env, ...env } } : {}),
+        env: stripInheritedEndpointEnv(process.env, env),
       },
       (err, stdout, stderr) => resolvePromise({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
     );
@@ -638,9 +639,13 @@ export async function readImageAtRev(dir: string, rev: string, path: string): Pr
     return { kind: 'refused', error: `file too large to serve raw (${bytes} bytes): ${path}` };
   }
   return new Promise((resolvePromise) => {
-    execFile('git', ['cat-file', 'blob', object], { cwd: dir, encoding: 'buffer', maxBuffer: FILE_CONTENT_CAP + 1 }, (err, stdout) => {
-      resolvePromise(err ? { kind: 'refused', error: `not found at ${rev.slice(0, 8)}: ${path}` } : { kind: 'ok', bytes: stdout, mime });
-    });
+    execFile(
+      'git', ['cat-file', 'blob', object],
+      { cwd: dir, encoding: 'buffer', maxBuffer: FILE_CONTENT_CAP + 1, env: stripInheritedEndpointEnv() },
+      (err, stdout) => {
+        resolvePromise(err ? { kind: 'refused', error: `not found at ${rev.slice(0, 8)}: ${path}` } : { kind: 'ok', bytes: stdout, mime });
+      },
+    );
   });
 }
 
@@ -668,6 +673,15 @@ export function isOsOpenableImage(path: string): boolean {
   return OS_OPENABLE_EXT.has(name.slice(dot + 1).toLowerCase());
 }
 
+/** True when the first 8 KB contain a NUL byte — good enough for a viewer flag. */
+async function sniffBinary(handle: FileHandle, size: number): Promise<boolean> {
+  const len = Math.min(size, 8192);
+  if (len === 0) return false;
+  const buf = Buffer.alloc(len);
+  await handle.read(buf, 0, len, 0);
+  return buf.includes(0);
+}
+
 /**
  * Directory listing or file content from inside `root`, traversal-safe:
  * anything resolving outside the root (dot-segments, absolute paths, NUL) is
@@ -692,10 +706,8 @@ export async function readWorktreePath(
   }
   const display = target === rootAbs ? '' : target.slice(rootAbs.length + 1).split(sep).join('/');
 
-  let rootInfo;
   let info;
   try {
-    rootInfo = await stat(rootAbs, { bigint: true });
     info = await lstat(target, { bigint: true });
   } catch {
     return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
@@ -741,26 +753,33 @@ export async function readWorktreePath(
   if (!info.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
 
   const rawImage = includeImageBytes && imageMimeType(display) !== null;
+  let handle: FileHandle;
   try {
-    const { bytes, binary, size, tooLarge } = await readRootedFilePreview(realRoot, display, contentCap, rawImage, {
-      root: fileIdentity(rootInfo),
-      file: fileIdentity(info),
-    });
-    return {
-      kind: 'file', path: display, size, binary, tooLarge,
-      ...(bytes !== undefined && !binary ? { content: bytes.toString('utf8') } : {}),
-      ...(bytes !== undefined && rawImage ? { bytes } : {}),
-    };
-  } catch (error) {
-    return {
-      kind: 'invalid',
-      error: error instanceof RootedFilesUnavailableError ? error.message : `file changed or is unreadable: ${display}`,
-    };
+    // No-follow guards the leaf; nonblocking avoids hanging on a replacement FIFO.
+    // Neither guards an ancestor swap, so the descriptor is bound to the lstat identity
+    // below (#2006). Flags absent on a platform contribute zero.
+    handle = await open(realTarget, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch {
+    return { kind: 'invalid', error: `file changed or is unreadable: ${display}` };
   }
-}
-
-function fileIdentity({ dev, ino }: BigIntStats): string {
-  return `${BigInt.asUintN(64, dev)}:${BigInt.asUintN(64, ino)}`;
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) {
+      return { kind: 'invalid', error: `file changed while opening: ${display}` };
+    }
+    const size = Number(opened.size);
+    const binary = await sniffBinary(handle, size).catch(() => true);
+    const tooLarge = size > contentCap;
+    // Raw image bytes come from this same descriptor, whatever the viewer caps.
+    const bytes = rawImage ? await handle.readFile() : undefined;
+    if (binary || tooLarge) {
+      return { kind: 'file', path: display, size, binary, tooLarge, ...(bytes ? { bytes } : {}) };
+    }
+    const content = bytes ? bytes.toString('utf8') : await handle.readFile('utf8');
+    return { kind: 'file', path: display, size, binary: false, tooLarge: false, content, ...(bytes ? { bytes } : {}) };
+  } finally {
+    await handle.close();
+  }
 }
 
 // ---- branches -------------------------------------------------------------

@@ -173,6 +173,10 @@ jobs:
         if: runner.os == 'Windows'
         run: npm test -- packages/cezar/src/git-worktree-remove.test.ts
 
+      - name: Test handoff over Windows named pipes
+        if: runner.os == 'Windows'
+        run: npm test -- packages/cezar/src/handoff-cli.test.ts
+
       # A cold Windows PowerShell probe is intentionally fail-closed and expensive. Serial files
       # avoid a worker-start stampede while the first successful probe populates its process cache.
       - name: Run the webhook suite on Windows
@@ -197,20 +201,9 @@ jobs:
   # NOT publish — stable `latest` releases are owner-driven and manual via
   # release.yml, so CI never moves `latest`. Without the NPM_TOKEN secret the
   # script degrades to a loud dry run, so this job stays green on unconfigured forks.
-  rooted-files:
-    needs: scope
-    if: >-
-      needs.scope.outputs.code == 'true' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/develop') ||
-       (github.event_name == 'pull_request' &&
-        github.event.pull_request.head.repo.full_name == github.repository))
-    uses: ./.github/workflows/rooted-files.yml
-    with:
-      distribution: true
-
   publish-snapshot:
     name: Publish npm snapshot
-    needs: [scope, verify, vitest, webhooks-cross-platform, rooted-files]
+    needs: [scope, verify, vitest, webhooks-cross-platform]
     if: >-
       needs.scope.outputs.code == 'true' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/develop') ||
@@ -244,12 +237,6 @@ jobs:
 
       - name: Build application
         run: npm run build
-
-      - name: Stage rooted Files addons
-        uses: ./.github/actions/stage-rooted-files
-
-      - name: Verify the distribution tarball
-        run: npm run check:pack -w @open-mercato/cezar -- --require-rooted-files
 
       - name: Publish snapshot
         id: snapshot
