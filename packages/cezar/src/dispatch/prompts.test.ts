@@ -10,7 +10,7 @@ function containsRunnerToken(text: string, runner: string): boolean {
  *  contract accepts and the rules the engine enforces. */
 describe('the dispatch prompt', () => {
   it('teaches the CLI with every task-order flag the contract accepts', () => {
-    for (const flag of ['--title', '--kind', '--review-of', '--scope', '--budget', '--success', '--evidence', '--tools', '--runner', '--model']) {
+    for (const flag of ['--title', '--kind', '--review-of', '--scope', '--budget', '--success', '--evidence', '--tools', '--runner', '--model', '--tag']) {
       expect(DISPATCH_PROMPT).toContain(flag);
     }
     expect(DISPATCH_PROMPT).toContain('cez task create');
@@ -39,6 +39,12 @@ describe('the dispatch prompt', () => {
     expect(DISPATCH_PROMPT).toContain('--budget is optional: OMIT it unless the user asked for a cost limit');
     expect(DISPATCH_PROMPT).toContain('Never invent a figure');
     expect(DISPATCH_PROMPT).not.toContain('each with its own budget');
+  });
+
+  it('tells parents to pass --tag only when the user explicitly asks, not on every batch', () => {
+    expect(DISPATCH_PROMPT).toContain('Pass it only when the user explicitly asks for tags; never tag on your own initiative.');
+    expect(DISPATCH_PROMPT).toContain('A child never inherits your tags.');
+    expect(DISPATCH_PROMPT).not.toContain('Give every task of one batch the same tag');
   });
 
   it('says when NOT to dispatch — the task-shape gate the evidence demands', () => {

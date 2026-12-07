@@ -1,5 +1,10 @@
 # AskUser — structured questions across claude, codex & opencode
 
+**Status:** implemented in full (marker, parser, `ask.requested`, the card). As built, the
+limits are 1–20 questions and 2–10 options (`ASK_MAX_QUESTIONS`, `ASK_MAX_OPTIONS` in
+`packages/cezar/src/core/ask.ts`) and the marker parser lives in `core/ask.ts`, not
+`workflows/run.ts`; `AGENT_PROTOCOL.md` is the current reference.
+
 ## TLDR
 
 When an agent needs the user to choose between options it currently falls back
@@ -138,10 +143,10 @@ the existing sink, so no per-backend mapper work is required.
 
 - **Payload + validator** — `src/core/ask.ts` (new): the `AskRequest` /
   `AskQuestion` / `AskOption` types + a zod schema, modeled 1:1 on
-  `AskUserQuestion` (1–4 questions; each `{header (≤12 chars), question,
-  options[2..4] of {label, description?}, multiSelect?}`; unique question texts,
+  `AskUserQuestion` (shipped first as 1–4 questions and 2–4 options, now 1–20 questions; each `{header (≤12 chars), question,
+  options[2..10] of {label, description?}, multiSelect?}`; unique question texts,
   unique option labels per question). Shared by the server parser and the web.
-- **Marker + parser** — `src/workflows/run.ts`: add `ASK_MARKER_RE`
+- **Marker + parser** — `src/core/ask.ts` (first planned for `src/workflows/run.ts`): add `ASK_MARKER_RE`
   (`/CEZ:ASK[ \t]+(\{[\s\S]*\})\s*$/`) and a `parseAskMarker(text)` that returns
   `{ request, cleanedText }` or `null` (invalid JSON / schema → `null`, text left
   intact; since #2586 a schema-refused payload is replaced by its questions as readable prose, and only
@@ -203,11 +208,11 @@ Mono, radii 8/10/12px). Mockups embedded here:
 
 **Ask card in the thread (single-select):**
 
-![AskUser card — single select](assets/askuser/askuser-card-single.png)
+![AskUser card — single select](../assets/askuser/askuser-card-single.png)
 
 **Multi-select variant + sidebar "needs you" attention:**
 
-![AskUser card — multi-select and attention](assets/askuser/askuser-card-multi.png)
+![AskUser card — multi-select and attention](../assets/askuser/askuser-card-multi.png)
 
 Behavior: the header renders as a chip; each option is a full-width clickable
 chip showing `label` (bold) + `description` (muted). Single-select resolves on
@@ -293,7 +298,7 @@ are real buttons (keyboard/enter, focus ring `--ring`), the card has
    `web/app/src/protocol/ui-events.ts`. Update `src/server/api-types.test.ts` to
    keep the mirror exact. Unit test: event shape + discriminator.
 3. **Marker parser.** Add `ASK_MARKER_RE` + `parseAskMarker()` +
-   `stripAskMarker()` in `src/workflows/run.ts`. Unit test: extraction, invalid
+   `stripAskMarker()` in `src/core/ask.ts`. Unit test: extraction, invalid
    → `null`, marker stripped from display text.
 4. **Turn-end wiring + park.** Hook `parseAskMarker` into both turn-end sites with
    the `DONE > ASK > MONITORING > plain` precedence; on a valid ask, emit

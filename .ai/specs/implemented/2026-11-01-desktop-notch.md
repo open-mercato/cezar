@@ -1,5 +1,7 @@
 # Desktop notch
 
+Status: **implemented** in #2425 and #2429 (mascots, and a pill on Macs without a notch).
+
 A cezar-only island around the MacBook camera, for Managers (spec `2026-10-31-managers`). macOS
 only, in `packages/desktop`. It shows who is active and takes you to their chat. Approvals stay in
 the cockpit: the notch has no approve control and cannot reach the `decision` route.
@@ -13,7 +15,7 @@ The owner's two reference screenshots had not arrived when this was built. Every
 
 | A manager is active when | Face | Why |
 | --- | --- | --- |
-| `pendingActions + pendingQuestions > 0` | needs-you | Waiting on the user, whatever else it is doing |
+| it still has approvals or questions in Needs you (`needsYou` from `GET /workspace/managers`, after dismissals, snoozes and Probably done — spec `2026-11-23-needs-you-triage`; an older sidecar without `needsYou` falls back to `pendingActions + pendingQuestions > 0`) | needs-you | Waiting on the user, whatever else it is doing |
 | `status: error` and `lastActivityAt` in the last 30 minutes | error | `error` sticks until the next turn, so a stale one would pin the notch open for days |
 | `status: working` | working | A turn is running or queued |
 
@@ -66,7 +68,7 @@ active   [same as primary]                          the open list, primary first
   and macOS reveals the bar, then the pills show in that 24pt strip until the pointer leaves it.
   Only the open list, shown while the pointer is on it, reaches below.
 
-Screenshots: `assets/notch/`, one per state.
+Screenshots: `../assets/notch/`, one per state.
 
 ## Faces
 
@@ -84,7 +86,7 @@ it breathes, sways and glows instead.
 | needs-you | amber ring (a persona widens its eyes) | bounces, the ring pulses / the portrait also swells and glows amber |
 | error | desaturated, red ring; a persona crosses its eyes, a portrait slumps and gets a red × badge | shudders twice; the badge throbs |
 
-`motion-list.gif` and `motion-pills.gif` in `assets/notch/` record one cycle of each.
+`motion-list.gif` and `motion-pills.gif` in `../assets/notch/` record one cycle of each.
 
 Reduce Motion stops all of it and keeps every pose, and replaces the spring with a fade.
 
