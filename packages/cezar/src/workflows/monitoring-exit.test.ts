@@ -324,10 +324,11 @@ describe('a parked monitor always has an exit', () => {
     expect(store.getRun(id)?.monitorHandoff).toBeUndefined();
 
     vi.advanceTimersByTime(IDLE_TIMEOUT_MS);
-    await waitFor(id, (r) => r?.status !== 'waiting');
+    // The idle close keeps the real question pending (spec 2026-11-04 § Revision); no hand-off mark.
+    await waitFor(id, (r) => r?.idleClosedAt !== undefined);
     const settled = store.getRun(id);
-    expect(settled?.status).toBe('failed');
-    expect(settled?.awaitingAnswerSince).toBe(settled?.finishedAt);
+    expect(settled?.status).toBe('waiting');
+    expect(settled?.attentionRequest).toBeDefined();
     expect(settled?.monitorHandoff).toBeUndefined();
   }, 30_000);
 

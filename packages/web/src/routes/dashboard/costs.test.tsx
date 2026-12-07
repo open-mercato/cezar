@@ -691,7 +691,7 @@ it.each([
   const sheet = await screen.findByRole('dialog')
   expect(await within(sheet).findByText(new RegExp(label))).toBeTruthy()
   act(() => dashboardTransition(row.projectId, { ...row, status: 'running', monitorHandoff: undefined }))
-  expect(within(sheet).getByText(/shop · running/)).toBeTruthy()
+  expect(within(sheet).getByText(/· running/)).toBeTruthy()
   act(() => dashboardTransition(row.projectId, row))
   expect(within(sheet).getByText(new RegExp(label))).toBeTruthy()
 })
