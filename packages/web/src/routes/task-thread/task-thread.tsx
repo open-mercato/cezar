@@ -318,7 +318,9 @@ export function ThreadView({
   // Sends the transcript does not hold yet, drawn under it until theirs lands (#2668): the ones
   // the server holds itself, then this tab's own.
   const serverDeferred = useMemo(() => serverDeferredMessages(run), [run])
-  const pendingMessages = usePendingMessages(run.id, thread.turns, run.status, serverDeferred)
+  const pendingMessages = usePendingMessages(run.id, thread.turns, {
+    lastSeq: thread.lastSeq, status: run.status, server: serverDeferred,
+  })
   const queuedLabel = run.status === 'running' ? 'Queued — waiting for current turn…' : 'Queued — waiting for the session…'
   const pendingBubbles = [
     ...serverDeferred.map((message) => ({

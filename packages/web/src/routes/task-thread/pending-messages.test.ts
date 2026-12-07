@@ -123,9 +123,9 @@ describe('deferred sends', () => {
   const send = (text: string) => act(async () => {
     await trackPendingSend('r1', text, 0, () => Promise.resolve({ deferred: true }))
   })
-  type Props = { turns: ThreadTurn[]; status: ApiRun['status']; server?: ServerDeferredMessage[] }
+  type Props = { turns: ThreadTurn[]; status: ApiRun['status']; server?: ServerDeferredMessage[]; lastSeq?: number }
   const mount = (initial: Partial<Props> = {}) =>
-    renderHook(({ turns, status, server }: Props) => usePendingMessages('r1', turns, status, server), {
+    renderHook(({ turns, status, server, lastSeq }: Props) => usePendingMessages('r1', turns, { status, server, lastSeq }), {
       initialProps: { turns: [], status: 'running', ...initial } as Props,
     })
   const noteTurn = (seq: number, noteSeq: number, text: string): ThreadTurn => ({
@@ -159,10 +159,22 @@ describe('deferred sends', () => {
   })
 
   it('is retired by a newer "could not be delivered" note, not by one already shown', async () => {
-    const { result, rerender } = mount({ turns: [noteTurn(5, 6, LOST)] })
+    const { result, rerender } = mount({ turns: [noteTurn(5, 6, LOST)], lastSeq: 6 })
     await send('held')
     expect(result.current).toHaveLength(1)
-    rerender({ turns: [noteTurn(5, 6, LOST), noteTurn(8, 9, LOST)], status: 'running' })
+    rerender({ turns: [noteTurn(5, 6, LOST), noteTurn(8, 9, LOST)], status: 'running', lastSeq: 9 })
+    expect(result.current).toEqual([])
+  })
+
+  it('anchors on the newest event when no turn carries a seq (a first turn still running)', async () => {
+    const opening: ThreadTurn = { id: 'turn-fallback-1', items: [] }
+    const { result, rerender } = renderHook(
+      ({ turns, lastSeq }) => usePendingMessages('r1', turns, { lastSeq, status: 'running' }),
+      { initialProps: { turns: [opening], lastSeq: 4 } },
+    )
+    await send('held')
+    expect(result.current).toMatchObject([{ baseline: 4 }])
+    rerender({ turns: [noteTurn(1, 5, LOST)], lastSeq: 5 })
     expect(result.current).toEqual([])
   })
 
@@ -172,7 +184,7 @@ describe('deferred sends', () => {
     await send('held')
     vi.resetModules()
     const fresh = await import('./pending-messages')
-    const reloaded = renderHook(({ turns }) => fresh.usePendingMessages('r1', turns, 'running'), {
+    const reloaded = renderHook(({ turns }) => fresh.usePendingMessages('r1', turns, { status: 'running' }), {
       initialProps: { turns: [] as ThreadTurn[] },
     })
     expect(reloaded.result.current).toMatchObject([{ text: 'held', deferred: true, baseline: 5 }])

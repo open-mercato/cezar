@@ -14,7 +14,7 @@ export interface PendingMessage {
   id: string
   text: string
   attachmentCount: number
-  /** The highest turn seq this run's thread had shown when the message was sent. A user turn above
+  /** The highest event seq this run's thread had seen when the message was sent. A user turn above
    *  it is this message landing; undefined when no thread was seen, and then the text must match. */
   baseline?: number
   /** The server accepted it; it is waiting for its `user-message`. */
@@ -22,8 +22,6 @@ export interface PendingMessage {
   /** The server answered `deferred`: held until the current turn ends or a session opens, which
    *  can take many minutes, so no TTL applies. */
   deferred?: boolean
-  /** The newest "could not be delivered" note shown when it was sent; only a newer one retires it. */
-  noticeBaseline?: number
 }
 
 /** A message the server itself holds (`RunRecord.deferredMessages`). Read defensively: servers
@@ -56,7 +54,6 @@ const SETTLED: ReadonlySet<string> = new Set(['done', 'failed', 'cancelled', 're
 
 const pendingByRun = new Map<string, readonly PendingMessage[]>()
 const knownSeqByRun = new Map<string, number>()
-const knownNoticeByRun = new Map<string, number>()
 const hydrated = new Set<string>()
 const listeners = new Set<() => void>()
 const EMPTY: readonly PendingMessage[] = []
@@ -117,7 +114,7 @@ export function turnSeq(turn: Pick<ThreadTurn, 'id'>): number | undefined {
   return match ? Number(match[1]) : undefined
 }
 
-/** The thread publishes the newest turn it has shown, so a send knows what "after" means. */
+/** The thread publishes the newest event it has seen, so a send knows what "after" means. */
 export function noteThreadSeq(runId: string, seq: number): void {
   if (seq > (knownSeqByRun.get(runId) ?? -1)) knownSeqByRun.set(runId, seq)
 }
@@ -127,14 +124,12 @@ export function addPendingMessage(runId: string, text: string, attachmentCount: 
   // The time keeps ids apart from entries restored after a reload.
   const id = `pending-${Date.now().toString(36)}-${nextId}`
   const baseline = knownSeqByRun.get(runId)
-  const noticeBaseline = knownNoticeByRun.get(runId)
   const entry: PendingMessage = {
     id,
     text,
     attachmentCount,
     accepted: false,
     ...(baseline !== undefined ? { baseline } : {}),
-    ...(noticeBaseline !== undefined ? { noticeBaseline } : {}),
   }
   update(runId, (list) => [...list, entry])
   return id
@@ -243,7 +238,7 @@ export function undeliveredPendingIds(pending: readonly PendingMessage[], turns:
     for (const entry of pending) {
       if (left === 0) break
       if (!entry.deferred || entry.baseline === undefined || lost.has(entry.id)) continue
-      if (notice.seq <= Math.max(entry.baseline, entry.noticeBaseline ?? -1)) continue
+      if (notice.seq <= entry.baseline) continue
       lost.add(entry.id)
       left -= 1
     }
@@ -264,12 +259,15 @@ function serverBackedIds(pending: readonly PendingMessage[], server: readonly Se
 
 const NO_SERVER_MESSAGES: readonly ServerDeferredMessage[] = []
 
-/** The thread's side: publishes its newest turn, retires finished entries, returns what to draw. */
+/** The thread's side: publishes its newest event, retires finished entries, returns what to draw. */
 export function usePendingMessages(
   runId: string,
   turns: readonly ThreadTurn[],
-  status?: ApiRun['status'],
-  server: readonly ServerDeferredMessage[] = NO_SERVER_MESSAGES,
+  { lastSeq, status, server = NO_SERVER_MESSAGES }: {
+    lastSeq?: number
+    status?: ApiRun['status']
+    server?: readonly ServerDeferredMessage[]
+  } = {},
 ): readonly PendingMessage[] {
   const pending = useSyncExternalStore(subscribe, () => read(runId))
   const { retired, hidden } = useMemo(() => {
@@ -282,11 +280,9 @@ export function usePendingMessages(
     return { retired: done, hidden: new Set([...done, ...backed]) }
   }, [pending, turns, status, server])
   useEffect(() => {
-    const newest = turns.reduce((max, turn) => Math.max(max, turnSeq(turn) ?? -1), -1)
+    const newest = turns.reduce((max, turn) => Math.max(max, turnSeq(turn) ?? -1), lastSeq ?? -1)
     if (newest >= 0) noteThreadSeq(runId, newest)
-    const notice = undeliveredNotices(turns).reduce((max, { seq }) => Math.max(max, seq), -1)
-    if (notice >= 0) knownNoticeByRun.set(runId, notice)
-  }, [runId, turns])
+  }, [runId, turns, lastSeq])
   useEffect(() => {
     if (retired.size > 0) update(runId, (list) => list.filter((entry) => !retired.has(entry.id)))
   }, [runId, retired])
@@ -297,7 +293,6 @@ export function usePendingMessages(
 export function resetPendingMessages(): void {
   pendingByRun.clear()
   knownSeqByRun.clear()
-  knownNoticeByRun.clear()
   hydrated.clear()
   try {
     for (const key of Object.keys(sessionStorage)) {

@@ -132,6 +132,8 @@ export interface ThreadState {
   /** Wall clock of the newest stamped event — any kind, deltas included. The live Working…
    *  indicator reads it as "last activity", so a quiet session is told apart from a busy one. */
   lastEventAt?: string
+  /** The highest event seq reduced, whether or not any turn carries one: "after this" for a send. */
+  lastSeq?: number
   /** The newest `session.started.model` — the actual model of a run recorded before
    *  `RunRecord.actualModel` existed. */
   sessionModel?: string
@@ -445,6 +447,7 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
   // Graph gates and native asks are never tracked nor closed server-side, whatever closed before them.
   const serverClosed = new Set(events.flatMap((event) => event.type === 'ask.closed' && typeof event.requestId === 'string' ? [event.requestId] : []))
   let lastEventAt: string | undefined
+  let lastSeq: number | undefined
   let sessionModel: string | undefined
 
   const newTurn = (sourceSeq?: number): DraftTurn => {
@@ -532,6 +535,7 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
 
   for (const event of events) {
     lastEventAt = stamp(event.ts) ?? lastEventAt
+    if (typeof event.seq === 'number' && (lastSeq === undefined || event.seq > lastSeq)) lastSeq = event.seq
     switch (event.type) {
       // ---- turn boundaries ------------------------------------------------------------
       case 'user-message': {
@@ -959,6 +963,7 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
     }),
     ...(sessionEnded !== undefined ? { sessionEnded } : {}),
     ...(lastEventAt !== undefined ? { lastEventAt } : {}),
+    ...(lastSeq !== undefined ? { lastSeq } : {}),
     ...(sessionModel !== undefined ? { sessionModel } : {}),
   }
 }
