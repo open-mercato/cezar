@@ -225,9 +225,9 @@ Status on 2026-11-17:
 
 ### Production 0.1.2
 
-`0.1.2` (build **10299**) ships the reload fixes merged after `0.1.1`: one Refresh loads a new cockpit
-build instead of the copy the app kept for the session (Android #2618, iOS #2263), plus the Your cezars
-screen (#2340), the black-screen guard (#2362) and the badge fixes (#2361). Checked on 2026-12-07 against
+`0.1.2` (build **10299**) ships the Android reload fix merged after `0.1.1`: one Refresh loads a new
+cockpit build instead of the copy the app kept for the session (#2618; iOS has had it since `0.1.1`,
+#2263), plus the Your cezars screen (#2340), the black-screen guard (#2362) and the badge fixes (#2361). Checked on 2026-12-07 against
 `0.1.1` (`0f3bc7d73`): no new SDK, dependency, permission, entitlement, `Info.plist`/`PrivacyInfo`
 key or network destination (the new probes and badge refresh reach only the user's own paired cezars,
 over the relay or direct link already declared), so `store/data-safety.md`, App Privacy and
