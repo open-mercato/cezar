@@ -39,6 +39,8 @@ Add a one-click `Copy` button to the task Assets view toolbar for text assets (`
 
 ## Progress
 
+PR: #2717
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Assets Copy button
@@ -48,5 +50,6 @@ Add a one-click `Copy` button to the task Assets view toolbar for text assets (`
 
 ### Phase 2: Validation & Review
 
-- [ ] 2.1 Run full validation gate
-- [ ] 2.2 Run om-auto-review-pr and apply fixes
+- [x] 2.1 Run full validation gate — c93193cdc
+- [x] 2.2 Run om-auto-review-pr and apply fixes — 864901ea7
+- [x] Post-review fix: guard CopyAssetButton timer after unmount — 864901ea7
