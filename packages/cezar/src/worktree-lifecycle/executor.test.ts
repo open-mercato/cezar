@@ -1,14 +1,19 @@
-import { mkdtemp, readFile, rm, writeFile, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { executeLifecycleCommand, probeLifecycleProcess, type LifecycleExecutorOutput } from './executor.ts';
+import { executeLifecycleCommand, probeLifecycleProcess, resolveBashPath, type LifecycleExecutorOutput } from './executor.ts';
 
 let cwd: string;
+// These cases assert POSIX semantics a native Windows host cannot provide: MSYS Bash reports
+// /tmp-style paths for a Windows cwd, and taskkill /T cannot shadow taskkill.exe or capture MSYS
+// job-control children the way a POSIX process group does (#2146). They still run on the Linux CI
+// host, which exercises the Windows branches through `platform: 'win32'`.
+const posixHost = process.platform === 'win32' ? it.skip : it;
 beforeEach(async () => { cwd = await mkdtemp(join(tmpdir(), 'lifecycle-executor-')); vi.stubEnv('CEZ_DRY_RUN', '0'); });
 afterEach(async () => { vi.unstubAllEnvs(); await rm(cwd, { recursive: true, force: true }); });
 describe('supervised lifecycle executor', () => {
-  it('runs in the given cwd, closes stdin, and emits stdout/stderr', async () => {
+  posixHost('runs in the given cwd, closes stdin, and emits stdout/stderr', async () => {
     const frames: LifecycleExecutorOutput[] = [];
     const result = await executeLifecycleCommand({ command: 'pwd; echo err >&2; read ignored || echo closed', cwd, onOutput: frame => { frames.push(frame); } });
     expect(result).toMatchObject({ state: 'succeeded', exitCode: 0, quiescent: true });
@@ -54,7 +59,7 @@ describe('supervised lifecycle executor', () => {
     expect(await executeLifecycleCommand({ command: 'exit 7', cwd })).toMatchObject({ state: 'failed', exitCode: 7 });
     expect(await executeLifecycleCommand({ command: 'true', cwd, bashPath: '/missing/cezar-bash' })).toMatchObject({ state: 'failed', quiescent: true });
   });
-  it('times out silent children and confirms process-group quiescence', async () => {
+  posixHost('times out silent children and confirms process-group quiescence', async () => {
     const result = await executeLifecycleCommand({ command: 'sleep 30 & wait', cwd, timeoutSeconds: 1 });
     expect(result).toMatchObject({ state: 'interrupted', quiescent: true });
     expect(result.reason).toContain('timeout');
@@ -89,6 +94,32 @@ describe('supervised lifecycle executor', () => {
 });
 
 
+describe('bash resolution (#2680)', () => {
+  it('keeps the bare name off Windows so PATH lookup still applies', () => {
+    expect(resolveBashPath({ PATH: '/usr/bin:/bin' }, 'linux')).toBe('bash');
+  });
+  it('skips the WSL launcher directories and returns a real bash.exe from PATH', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cez-bash-'));
+    try {
+      const launcher = join(root, 'System32'); const gitBin = join(root, 'Git', 'bin');
+      await mkdir(launcher, { recursive: true }); await mkdir(gitBin, { recursive: true });
+      await writeFile(join(launcher, 'bash.exe'), ''); await writeFile(join(gitBin, 'bash.exe'), '');
+      const env = { PATH: [launcher, gitBin].join(delimiter) };
+      expect(resolveBashPath(env, 'win32')).toBe(join(gitBin, 'bash.exe'));
+      expect(resolveBashPath({ PATH: launcher }, 'win32')).toBeUndefined();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+  it('probes the Git for Windows install locations when bash.exe is off PATH', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cez-bash-'));
+    try {
+      const gitBin = join(root, 'Program Files', 'Git', 'bin');
+      await mkdir(gitBin, { recursive: true }); await writeFile(join(gitBin, 'bash.exe'), '');
+      expect(resolveBashPath({ PATH: '', ProgramFiles: join(root, 'Program Files') }, 'win32')).toBe(join(gitBin, 'bash.exe'));
+      expect(resolveBashPath({ PATH: '', ProgramFiles: join(root, 'Missing') }, 'win32')).toBeUndefined();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
 describe('Windows supervision with a taskkill fixture', () => {
   async function taskkillFixture(fail = false): Promise<void> {
     const path = join(cwd, 'taskkill');
@@ -96,7 +127,7 @@ describe('Windows supervision with a taskkill fixture', () => {
     await chmod(path, 0o700);
     vi.stubEnv('PATH', `${cwd}:${process.env.PATH}`);
   }
-  it('terminates the captured live supervisor tree and preserves the command exit code', async () => {
+  posixHost('terminates the captured live supervisor tree and preserves the command exit code', async () => {
     await taskkillFixture();
     const frames: LifecycleExecutorOutput[] = [];
     const result = await executeLifecycleCommand({command: 'echo command; exit 7', cwd, platform: 'win32', onOutput: frame => { frames.push(frame); }});
@@ -105,7 +136,7 @@ describe('Windows supervision with a taskkill fixture', () => {
     expect(frames.map(frame => frame.text).join('')).toContain('command');
     expect(frames.map(frame => frame.text).join('')).not.toContain('__cezar_');
   });
-  it('returns uncertain quiescence when native taskkill fails', async () => {
+  posixHost('returns uncertain quiescence when native taskkill fails', async () => {
     await taskkillFixture(true);
     const result = await executeLifecycleCommand({command: 'true', cwd, platform: 'win32'});
     expect(result).toMatchObject({state: 'failed', quiescent: false});

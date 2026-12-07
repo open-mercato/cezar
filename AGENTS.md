@@ -6,7 +6,9 @@ cezar is a **parallel coding-agents orchestrator**: a local cockpit (CLI + brows
 
 cezar ships no config file the user must create and no setting they must set before it works. Every capability is discovered from what is already there — the repo, the environment, `gh`, the running processes — or it degrades quietly to a smaller cezar. `.ai/cezar/config.json` is optional and every key has a working default; A repository `.env` is never auto-loaded. Tracker credentials use managed encrypted per-project records
 in `cezarHomeDir()/tracker-connections/`, written by Settings and decrypted only into the
-project connection object, never into `process.env` or agent environments.
+project connection object, never into `process.env` or agent environments. A shared record
+beside them is used by a project only after the user picks it in that project's Settings
+(spec `.ai/specs/2026-11-18-shared-tracker-connections.md`).
 
 New state may be **written**, never **required**: `.ai/cezar/`, `~/.cache/cez/`, `~/.cezar/`. Delete any of them and cezar rebuilds what it needs on the next run. State that a user must author, migrate, or repair is not state — it is configuration, and it needs a reason. One deliberate exception inside that rule: the project registry keeps a `~/.cezar/config.json.bak` snapshot, so deleting `config.json` alone restores instead of resetting — delete the `~/.cezar` directory for a true reset.
 
@@ -45,6 +47,7 @@ Practical rules:
   - **Dependency cache installs:** on a cache miss, cezar runs one background `npm ci` / `pnpm install --frozen-lockfile` (network, a heavy slot) into `cezarHomeDir()/cache/node-modules`. It installs only the inputs (lockfile, manifests) of a commit on the project's base branch: the configured `baseBranch`, else the base remote's default branch, read from the remote-tracking ref (the local branch only when the project has no remote). A run's fork point, a sha or a `cez/*` branch never counts, so a dispatched child's parent branch or an agent-edited lockfile installs nothing. It never installs for a pull-request-head run (forks included), whatever its inputs, and never under `CEZ_DRY_RUN=1`. Those worktrees still get a clone on a cache hit, and their agent installs as before on a miss. This holds against what cezar runs, not against an unsandboxed agent, which can write the cache under `~/.cezar` itself or, without a remote, commit onto the local base branch. `CEZ_WORKTREE_DEPS=0` turns it off, clones included.
   - **Heavy-run shims:** every agent's `PATH` starts with `~/.cezar/heavy-shims/bin`, so its installs, builds, tests and type checks wait briefly for one of `resources.maxHeavyRuns` machine-wide slots and then run anyway; light commands pass straight through. `CEZ_HEAVY_SHIMS=0` turns it off.
   - Listed here because both add processes and the first adds network use on their own. The opt-in version is defaulting each env flag to off.
+- **Pending owner ratification (2026-12-04, PR #2670)**: the stall watchdog is default-on (`resources.stallTimeoutMinutes`, default 10; Settings → Behaviour → Stalled-task timeout, 0 turns it off). A task `running` with no agent output for the window, no progressing children, no check step and no heavy-slot wait (an open tool call gets six windows) is restarted once on its own agent and account, which spends one unattended model turn, possibly on an API-key account. A second stall before a turn completes parks it `waiting` ("needs you: stalled") and tells a parent task; it never fails the run. Listed here because it spends tokens nobody clicked for. The opt-in version is a default of 0 in `DEFAULT_STALL_TIMEOUT_MINUTES`.
 - A missing dependency, an absent peer, a read-only home: degrade to a smaller working cockpit, never fail the boot.
 - Prefer a proxy-free, daemon-free mechanism when one exists — and when it doesn't, keep the mechanism invisible: no process to manage, no port to remember, no file to edit.
 - Never trade a working default for a knob.
@@ -228,7 +231,9 @@ npm run test:e2e    # .ai/scripts/e2e.sh → test-env-up.sh + vitest (packages/w
 It boots the app on a free port with `CEZ_DRY_RUN=1` (agent CLIs mocked — no login, no
 network), reuses an already-healthy instance instead of double-booting, and writes
 `.ai/qa/test-env.json` so QA skills attach to the same instance. Stop it with
-`.ai/scripts/test-env-down.sh`. Exit contract:
+`.ai/scripts/test-env-down.sh`. Run it from a task worktree: in a main checkout that already holds
+cezar tasks (`.ai/cezar/runs.json`) it refuses outside CI, because the test cockpit would serve that
+checkout's live task data (PR #2430). Task data the test env created itself there stays allowed. Exit contract:
 
 | Exit     | Marker                    | Meaning                                                                                                           |
 | -------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------- |

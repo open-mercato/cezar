@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { diskGuardStatusSchema, hostUsageSchema, setWorkspaceConfigInputSchema, type WorkspaceConfigResponse } from '@open-mercato/cezar-contract';
 import { workspaceConfigPath, workspaceUiStatePath } from '../paths.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
+import { runRetentionLimits, setConfiguredRunRetention } from '../runs/history-pools.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
@@ -110,12 +111,15 @@ describe('the workspace settings API (step 2.7)', () => {
         maxActiveWorktrees: 6,
         maxHeavyRuns: 2,
         idleTimeoutMinutes: 15,
+        stallTimeoutMinutes: 10,
         monitoringWakeIntervalMinutes: 5,
         autoResumeOnUsageLimit: true,
         memoryLimitMb: null,
         worktreeRetentionDefault: 10,
         worktreeIdleDaysDefault: 7,
         archivedTaskDeleteDaysDefault: 90,
+        runsKept: 300,
+        automationRunsKept: 300,
         worktreeRemoveGraceHours: 24,
         diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       },
@@ -299,6 +303,7 @@ describe('the workspace settings API (step 2.7)', () => {
         maxActiveWorktrees: 9,
         maxHeavyRuns: 1,
         idleTimeoutMinutes: 15,
+        stallTimeoutMinutes: 10,
         monitoringWakeIntervalMinutes: 5,
         autoResumeOnUsageLimit: false,
         memoryLimitMb: 2048,
@@ -326,12 +331,15 @@ describe('the workspace settings API (step 2.7)', () => {
         maxActiveWorktrees: 9,
         maxHeavyRuns: 1,
         idleTimeoutMinutes: 15,
+        stallTimeoutMinutes: 10,
         monitoringWakeIntervalMinutes: 5,
         autoResumeOnUsageLimit: false,
         memoryLimitMb: 2048,
         worktreeRetentionDefault: 10,
         worktreeIdleDaysDefault: 7,
         archivedTaskDeleteDaysDefault: 90,
+        runsKept: 300,
+        automationRunsKept: 300,
         worktreeRemoveGraceHours: 24,
         diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       },
@@ -372,6 +380,15 @@ describe('the workspace settings API (step 2.7)', () => {
     expect(semaphore.idleTimeoutMinutes()).toBeNull();
   });
 
+  it('#2670 PUT stall timeout persists and reaches the live semaphore; 0 turns the watchdog off', async () => {
+    expect(semaphore.stallTimeoutMinutes()).toBe(10);
+    const res = await putConfig({ resources: { stallTimeoutMinutes: 0 } });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as WorkspaceConfigResponse).resources.stallTimeoutMinutes).toBe(0);
+    expect((rawConfig().resources as Record<string, unknown>).stallTimeoutMinutes).toBe(0);
+    expect(semaphore.stallTimeoutMinutes()).toBe(0);
+  });
+
   /** #810 — the cadence now ships ON, so the write worth pinning is the one that turns it
    *  OFF. `null` must survive the round-trip and reach the semaphore as `null`; re-defaulting
    *  it to 5 would silently overrule an operator who chose "Park until resumed". */
@@ -396,15 +413,29 @@ describe('the workspace settings API (step 2.7)', () => {
       maxActiveWorktrees: 6,
       maxHeavyRuns: 2,
       idleTimeoutMinutes: 15,
+      stallTimeoutMinutes: 10,
       monitoringWakeIntervalMinutes: 5,
       autoResumeOnUsageLimit: true,
       memoryLimitMb: null,
       worktreeRetentionDefault: 3,
       worktreeIdleDaysDefault: 7,
       archivedTaskDeleteDaysDefault: 90,
+      runsKept: 300,
+      automationRunsKept: 300,
       worktreeRemoveGraceHours: 24,
       diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
     });
+  });
+
+  it('PUT sets each task history pool and rejects a size below 1', async () => {
+    const res = await putConfig({ resources: { runsKept: 1200, automationRunsKept: 150 } });
+    expect(res.status).toBe(200);
+    const body = (await (await getConfig()).json()) as WorkspaceConfigResponse;
+    expect(body.resources).toMatchObject({ runsKept: 1200, automationRunsKept: 150 });
+    // Live, without a restart: the semaphore refresh hands the sizes to every project's store.
+    expect(runRetentionLimits()).toMatchObject({ regular: 1200, automation: 150 });
+    setConfiguredRunRetention({});
+    expect((await putConfig({ resources: { automationRunsKept: 0 } })).status).toBe(400);
   });
 
   it('PUT stores explicit auto-update values and null clears back to the inherited env value', async () => {

@@ -62,7 +62,7 @@ import { runAutomationCommand } from './automations/automation-cli.ts';
 import { runManagerCommand } from './managers/manager-cli.ts';
 import { runHandoffCommand } from './handoff-cli.ts';
 import { apiOrigin } from './api-origin.ts';
-import { pickStartupPort } from './startup-port.ts';
+import { handleListenError, pickStartupPort } from './startup-port.ts';
 import { runTelemetryCommand } from './telemetry-cli.ts';
 import { reportInconclusiveProbe } from './server/provider-telemetry.ts';
 import { runRunsCommand } from './runs/runs-cli.ts';
@@ -87,6 +87,7 @@ import {
   type CockpitLease,
   type CockpitRuntimeRecord,
 } from './runtime/cockpit-runtime.ts';
+import { claimDataDirLock, dataDirInUseMessage } from './runtime/data-dir-lock.ts';
 import { handoffMarkerLine, handoffProject } from './runtime/cockpit-handoff.ts';
 import { bootMark, bootTimingLine } from './boot-timing.ts';
 import { inheritedEndpointEnvFilter } from './core/agent-env.ts';
@@ -111,7 +112,7 @@ Usage:
   cezar init                scaffold .ai/cezar/ (example workflow + skill)
   cezar projects            list the projects this cockpit serves
                             (also: projects add [<dir>] · projects remove <id>)
-  cezar tracker-connections <list|remove ID>  inspect or delete local project credentials
+  cezar tracker-connections <list|remove ID>  inspect or delete local tracker credentials (project and shared)
   cezar secrets <list|set NAME|unset NAME>  this project's secrets (--workspace: the user's)
                             (set reads the value from stdin; agents never receive them)
   cezar telemetry [status|enable|disable|inspect]  opt-in usage data (off until you enable it)
@@ -397,7 +398,9 @@ async function serveCommand(
   const runtimeId = newRuntimeId();
   let cockpitLease: CockpitLease | undefined;
   let runtimeReleased = false;
+  let releaseDataLock = async (): Promise<void> => {};
   const releaseRuntime = async (): Promise<void> => {
+    await releaseDataLock();
     if (!cockpitLease || runtimeReleased) return;
     runtimeReleased = true;
     await releaseCockpitRuntime(cockpitLease).catch((error: unknown) => {
@@ -469,6 +472,18 @@ async function serveCommand(
       'Stop that process or wait for it to finish starting; cezar will not launch a duplicate.',
     );
   }
+
+  // One server per project's task data (PR #2430): the slot above lives in CEZ_HOME, so a server
+  // with another home (the dry-run test env) would otherwise adopt this project's live tasks.
+  const bootDataDir = join(repoRoot, '.ai/cezar');
+  const dataLock = await claimDataDirLock(bootDataDir);
+  if (dataLock.kind === 'held') {
+    await releaseRuntime();
+    const next = dataLock.reason === undefined ? ' Stop that process, or open this project in its cockpit.' : '';
+    throw new Error(`${dataDirInUseMessage(dataLock, bootDataDir)} — cezar will not start a second server on the same tasks.${next}`);
+  }
+  if (dataLock.kind === 'degraded') console.warn(`[cez] project lock unavailable (${dataLock.reason}) — starting without it`);
+  else releaseDataLock = dataLock.release;
 
   bootMark('singleton');
   // Agent CLI `--version` probes run beside the rest of the boot, never in front of the listen:
@@ -681,6 +696,14 @@ async function serveCommand(
     webhooks,
     selfUpdate,
   }, port);
+  // A taken port (the probe above races the real bind, and installed/remote mode skips it) must
+  // end as one clear line, never an uncaught exception.
+  handleListenError(httpServer, port, (message) => {
+    console.error(`cezar: ${message}`);
+    process.exitCode = 1;
+    store.flush({ pretty: true });
+    void releaseRuntime().finally(() => process.exit(1));
+  });
   bootMark('server-init');
   httpServer.once('listening', () => {
     bootMark('listening');

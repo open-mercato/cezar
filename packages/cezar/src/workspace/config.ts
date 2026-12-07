@@ -9,6 +9,7 @@ import { openSyncWithRetry, openWithRetry, readFileWithRetry, renameSyncWithRetr
 import { PROJECT_TAGS_MAX, PROJECT_TAG_MAX_LENGTH, perRunner } from '@open-mercato/cezar-contract';
 import { PROVIDER_IDS, type ProviderId } from '../core/provider-auth.ts';
 import { assertCezarHomeWriteIsSandboxed, isAbsolutePath, workspaceConfigPath } from '../paths.ts';
+import { RUNS_KEPT_MAX } from '../runs/history-pools.ts';
 
 /**
  * `~/.cezar/config.json` — the per-user workspace config + project registry
@@ -83,6 +84,7 @@ export const DEFAULT_MONITORING_WAKE_MINUTES = 5;
 
 /** Plain user-wait sessions retain a bounded liveness safeguard by default (#992). */
 export const DEFAULT_IDLE_TIMEOUT_MINUTES = 15;
+export const DEFAULT_STALL_TIMEOUT_MINUTES = 10;
 
 /** Days without activity before a non-active task's worktree is reclaimed (age retention). */
 export const DEFAULT_WORKTREE_IDLE_DAYS = 7;
@@ -123,6 +125,9 @@ const resourcesSchema = z
     maxHeavyRuns: z.number().int().min(1).max(16).default(DEFAULT_MAX_HEAVY_RUNS).catch(DEFAULT_MAX_HEAVY_RUNS),
     /** Plain `waiting`/`CEZ:ASK` session idle timeout; null or 0 disables this safeguard. */
     idleTimeoutMinutes: z.number().int().min(0).max(1440).nullable().default(DEFAULT_IDLE_TIMEOUT_MINUTES).catch(DEFAULT_IDLE_TIMEOUT_MINUTES),
+    /** Silence after which a `running` turn with no children is stalled and restarted once (the stall
+     *  watchdog, `workflows/stall-watchdog.ts`); null or 0 disables it. */
+    stallTimeoutMinutes: z.number().int().min(0).max(1440).nullable().default(DEFAULT_STALL_TIMEOUT_MINUTES).catch(DEFAULT_STALL_TIMEOUT_MINUTES),
     /**
      * Cadence for re-checking monitored work; `null` parks at zero model cost until a
      * user (or an external integration) resumes the session.
@@ -167,6 +172,10 @@ const resourcesSchema = z
     /** Delete archived tasks after this many days (record, files, worktree and a branch holding
      *  nothing unique); 0 = never. Seeds projects that set no `archivedTaskDeleteDays`. */
     archivedTaskDeleteDaysDefault: z.number().int().min(0).max(3650).default(DEFAULT_ARCHIVED_TASK_DELETE_DAYS).catch(DEFAULT_ARCHIVED_TASK_DELETE_DAYS),
+    /** Settled tasks each project's index keeps, per origin (runs/history-pools.ts). Absent =
+     *  `CEZ_RUNS_KEEP` / `CEZ_AUTOMATION_RUNS_KEEP`, else 300. */
+    runsKept: z.number().int().min(1).max(RUNS_KEPT_MAX).optional().catch(undefined),
+    automationRunsKept: z.number().int().min(1).max(RUNS_KEPT_MAX).optional().catch(undefined),
     /** Disk guard thresholds (runs/disk-guard.ts); each 0 = that trigger off. */
     diskGuard: diskGuardSchema.prefault(() => ({})).catch(() => diskGuardSchema.parse({})),
   })
