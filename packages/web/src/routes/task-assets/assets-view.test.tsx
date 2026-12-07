@@ -8,6 +8,7 @@ import { queryKeys } from '@/api/queries'
 import type { ApiRun, RunArtifact, RunArtifactsResponse } from '@open-mercato/cezar-api-client'
 
 import { ARTIFACT_IFRAME_SANDBOX, defaultArtifact, readViewFocus } from './assets-model'
+import { Toaster } from '@/components/ui/toaster'
 import { exitSidebarRail, useSidebarRail } from '@/lib/sidebar-rail'
 import { ASSETS_EMPTY_SUBTITLE, ASSETS_EMPTY_TITLE, AssetsView } from './assets-view'
 
@@ -68,6 +69,7 @@ function mount(path = '/tasks/r1/assets', routed = true, run?: ApiRun) {
           <Route path="/tasks/:id/assets/:name?" element={<><AssetsView runId="r1" routed={routed} run={run} /><Where /></>} />
         </Routes>
       </MemoryRouter>
+      <Toaster />
     </QueryClientProvider>,
   )
   return { ...view, client }
@@ -431,5 +433,109 @@ describe('AssetsView — comments on HTML elements', () => {
     expect(message).toContain('- `demo.html` (HTML asset) element `main > h1` — "Title":')
     await waitFor(() => expect(document.querySelector('[data-slot="assets-ask-comments"]')).toBeNull())
     await waitFor(() => expect(puts.at(-1)).toBe(''))
+  })
+})
+
+describe('AssetsView — Copy button for text assets', () => {
+  beforeEach(() => {
+    listing = { artifacts: [DEMO, NOTES, DATA, SHOT, BLOB], truncated: false }
+  })
+
+  it('shows Copy only for markdown and json assets, never for html, image, or other', async () => {
+    const htmlView = mount('/tasks/r1/assets/demo.html')
+    await waitFor(() => expect(frame()).not.toBeNull())
+    expect(document.querySelector('[data-action="assets-copy"]')).toBeNull()
+    htmlView.unmount()
+
+    const imgView = mount('/tasks/r1/assets/shot.png')
+    await waitFor(() => expect(document.querySelector('[data-slot="assets-image"]')).not.toBeNull())
+    expect(document.querySelector('[data-action="assets-copy"]')).toBeNull()
+    imgView.unmount()
+
+    const binView = mount('/tasks/r1/assets/data.bin')
+    await screen.findByText('No preview for this file')
+    expect(document.querySelector('[data-action="assets-copy"]')).toBeNull()
+    binView.unmount()
+
+    const mdView = mount('/tasks/r1/assets/notes.md')
+    await screen.findByText('Hello notes')
+    expect(document.querySelector('[data-action="assets-copy"]')).not.toBeNull()
+    mdView.unmount()
+
+    mount('/tasks/r1/assets/data.json')
+    await waitFor(() => expect(document.querySelector('[data-slot="assets-json"]')?.textContent).toContain('"a"'))
+    expect(document.querySelector('[data-action="assets-copy"]')).not.toBeNull()
+  })
+
+  it('copies raw Markdown content, shows Copied state and toast, and resets on asset switch', async () => {
+    const writeText = vi.fn(async () => undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+
+    mount('/tasks/r1/assets/notes.md')
+    await screen.findByText('Hello notes')
+
+    const button = screen.getByRole('button', { name: 'Copy' })
+    expect(button.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(button)
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('# Hello notes\n\nBody text.'))
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy()
+    expect(await screen.findByText('Copied to clipboard')).toBeTruthy()
+
+    // Switching to another text asset resets the Copied state immediately.
+    fireEvent.pointerDown(screen.getByRole('button', { name: /switch asset/ }), { button: 0, ctrlKey: false })
+    const item = await waitFor(() => {
+      const found = document.querySelector('[data-asset="data.json"]')
+      if (!found) throw new Error('menu not open')
+      return found as HTMLElement
+    })
+    fireEvent.click(item)
+
+    await waitFor(() => expect(document.querySelector('[data-slot="assets-json"]')?.textContent).toContain('"a"'))
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('{"a": 1}'))
+  })
+
+  it('shows an error toast when clipboard access fails', async () => {
+    const writeText = vi.fn(async () => Promise.reject(new Error('denied')))
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+
+    mount('/tasks/r1/assets/notes.md')
+    await screen.findByText('Hello notes')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(await screen.findByText('Copy failed — the browser blocked clipboard access.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+  })
+
+  it('disables Copy while the text asset is still loading', async () => {
+    let resolveText!: (response: Response) => void
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input)
+        if (path.endsWith('/runs/r1/artifacts')) {
+          return new Response(JSON.stringify(listing), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        if (path.endsWith('/artifacts/notes.md')) {
+          return new Promise<Response>((resolve) => {
+            resolveText = resolve
+          })
+        }
+        return new Response('not found', { status: 404 })
+      }),
+    )
+
+    mount('/tasks/r1/assets/notes.md')
+    const button = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-action="assets-copy"]')
+      if (!found) throw new Error('copy button not mounted')
+      return found
+    })
+    expect(button.disabled).toBe(true)
+
+    resolveText(new Response('# Loaded', { status: 200 }))
+    await waitFor(() => expect(button.disabled).toBe(false))
   })
 })
