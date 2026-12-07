@@ -1348,6 +1348,11 @@ export interface StartRunInput {
    * forces a worktree — testing a PR in the user's own checkout would test the wrong tree.
    */
   forkRef?: { sha: string; label: string; pr: RunRecord['prHead'] & object; prUrl: string; untrusted: boolean };
+  /**
+   * Internal (#2660): the ref `POST /runs` resolved from the caller's `baseBranch`. Recorded as
+   * the run's `baseBranch` before queueing, so a queued or revived run never re-reads the config.
+   */
+  forkBase?: string;
   /** What an impact run assesses, pinned by `POST /impact` (spec 2026-10-22-html-artifacts-and-
    *  impact Q10). Internal like `forkRef`: `POST /runs` has no such field. */
   subject?: RunSubject;
@@ -2607,6 +2612,8 @@ export class RunManager {
         ...(input.forkRef.untrusted ? { untrustedHead: true } : {}),
       });
       this.store.recordPrRef(run.id, { number: input.forkRef.pr.number, url: input.forkRef.prUrl, origin: 'marker' });
+    } else if (input.forkBase && run.worktree !== false) {
+      this.store.updateRun(run.id, { baseBranch: input.forkBase });
     }
     // The run's place in a dispatch tree (spec 2026-09-10-dispatch), written the way
     // automation provenance is (`automations/task-template.ts`): an update straight after create,
