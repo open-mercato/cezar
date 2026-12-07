@@ -1,5 +1,7 @@
 # Auto-resume a task after a provider usage limit
 
+Status: **implemented** (with the in-flight hold refinement of #2525/#2537).
+
 > Depends on: `2026-07-24-monitoring-session-auto-wake.md` (the timer/deadline pattern it reuses)
 
 ## TLDR
@@ -75,7 +77,7 @@ So `pump()` will not start a queued run while any run **on the same agent accoun
 
 - **Keyed, not global** — `runner:account` (`runAccountKey`), where the account is the RESOLVED one: a run with no `agentProfile` keys on the project selection, else `defaults[runner]`, else `default` (#1722). A Claude limit must not stall Codex tasks, and a second login is a second budget.
 - **Derived, not tracked** — `RunManager.heldAccounts()` reads the durable records (`usageLimitHolder`), so the hold survives a restart, expires by itself, and lifts when a user cancels a resume or archives the task. There is no new state and no config key.
-- **Held until a resume PROVES the window** — a run holds its account while parked on a future deadline *and* while its automatic resume is in flight (`autoResumeAttempts` set, status queued or running). Ending the hold when the resume fires ends it at the moment the account is least proven: every cycle then let a queued task dequeue, walk to the repo-root lease and get handed back, which is what filled one reported transcript with six identical `run started … held in the queue` blocks. The counter is retired by the first completed turn — a settled run, or one that parks for the user — which is the only evidence the limit actually lifted.
+- **Held until a resume PROVES the window** — a run holds its account while parked on a future deadline *and* while its automatic resume is in flight (`autoResumeAttempts` set, status queued or running). Ending the hold when the resume fires ends it at the moment the account is least proven: every cycle then let a queued task dequeue, walk to the repo-root lease and get handed back, which is what filled one reported transcript with six identical `run started … held in the queue` blocks. The in-flight hold ends at the first proof the window is open: the resumed session observing its usage windows open (some `allowed`, none `blocked` — `autoResumeWindowOpen`, #2525/#2537), or else the first completed turn — a settled run, or one that parks for the user. A deadline hold is never lifted by that observation.
 - **Two kinds of hold, because they bind different work** (`AccountHolds`, `accountHeldFor`) — and getting this wrong produced a bug in each direction:
   - `deadline` (a run parked on a reset instant that has not arrived) — the window is KNOWN shut, so it blocks everything on that account, **resumes included**. Exempting them let four windows reopen at once, every resume spawn, and each one re-limit: four `scheduled` where two was the answer. The stampede wearing a different hat.
   - `inFlight` (a resume running right now, re-testing the window) — nothing is proven yet, so it blocks fresh work but **not other resumes**. Blocking those deadlocked a live workspace: two resumes fired together, each waiting on the account the other held, both parked `queued` forever with every task behind them.

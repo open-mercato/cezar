@@ -345,6 +345,7 @@ export async function runHeavyCommand(argv: string[], deps: HeavyCommandDeps = {
           maxWaitMs,
           limit,
           inheritable: true,
+          ...(env.CEZ_TASK_ID ? { waiterTaskId: env.CEZ_TASK_ID } : {}),
           label: `${env.CEZ_TASK_ID ?? 'shell'} ${label}: ${command.join(' ').slice(0, 160)}`,
           onWait: () => stderr(`cezar: waiting for a heavy-run slot (${heavySlotsInUse(limit, deps.slot?.dir)} in use, ${limit} at a time on this machine${tool ? `; running anyway after ${Math.round(SHIM_MAX_WAIT_MS / 1000)}s` : ''})`),
         });

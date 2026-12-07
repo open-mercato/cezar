@@ -49,7 +49,7 @@
 - ✨ A hosted cockpit started with `CEZ_REMOTE_AGENT_ACCOUNTS=1` can set the agent fallback policy (fixes #2332). (#2452) *(@pat-lewczuk)*
 - ✨ With telemetry consent, the next launch reports a cockpit that was killed without shutting down. A desktop quit does not count. (#2493, #2498) *(@patzick)*
 - ✨ cezar cleans up after its own tasks and limits their load on the machine. A sweep at boot and every 15 minutes removes the worktrees of finished tasks and orphans 24 hours after their last activity. It never removes uncommitted, unpushed or stashed work or gitignored files it cannot regenerate, and it always keeps the branch. Leftover dev servers, watchers and test runners are stopped once a task settles or has waited a while, but never a server shown in Preview. Settings → Resources caps active worktrees (6) and heavy runs (2). Agents' installs, builds and tests wait briefly for a heavy slot through `PATH` shims (`CEZ_HEAVY_SHIMS=0` turns them off). New worktrees get a copy-on-write `node_modules` from a cache that cezar fills in the background from the base branch's lockfile (`CEZ_WORKTREE_DEPS=0` turns it off). On macOS, Spotlight skips worktrees. **Reclaim now** previews exactly what the real pass removes. (#2657, #2666) *(@patzick)*
-- ✨ Task tags: tag a task when you create it or at any time, and filter the Tasks list by tag. Tags come from a personal registry, and a new tag gets a random colour. (#2434) *(@kmrosiek)*
+- ✨ Task tags: tag a task when you create it or at any time, and filter the Tasks list by tag. Tags come from a personal registry, and a new tag gets a random colour. Dispatching agents add tags only when you ask for them. (#2434, #2630) *(@kmrosiek)*
 - ✨ Quote a passage of an agent's reply, in a task thread or a manager chat: select it, then **Add to chat** (⌘L / Ctrl+L) or **Reply** with a note. The quotes go out with your next message as one review block. (#2554, #2590) *(@martaradziszewska)*
 - ✨ Bulk **Stop**, **Archive** and **Delete** on a project's Tasks list, each confirmed first. Stop also cancels the tasks a parent dispatched. (#2594) *(@patzick)*
 - ✨ Connect Claude Code and Codex accounts with an API key as well as with browser sign-in. cezar checks the key against the endpoint before saving it and keeps it encrypted per account. Pay-per-token accounts show their status, a manager can use an endpoint's model, and a rejected key or exhausted credit moves the task to your configured backups. (#2642, #2647) *(@patzick)*
@@ -58,6 +58,9 @@
 - ✨ `cezar-run --repo X --preview-url http://127.0.0.1:3000` opens a project's Preview beside its terminal before any task exists. (#2539) *(@pat-lewczuk)*
 - ✨ Automations can start on `pull_request.labeled` and `pull_request.unlabeled`, with the same filters as the issue label events (fixes #2475). (#2508) *(@pat-lewczuk)*
 - ✨ Design Mode on a hosted cockpit, opt-in with both `CEZ_REMOTE=1` and `CEZ_DESIGN_MODE=hosted`. The host injects the picker, and the toggle starts off. (#2555) *(@dominikpalatynski)*
+- ✨ Jira and Linear credentials can be reused across projects: untick **Visible only for this project** when saving them, then pick the shared connection under **Use a shared connection** in another project's Settings; **Share with other projects** promotes an existing project connection, and `cez tracker-connections list|remove` covers shared records. A project only uses a shared connection after you pick it. (#2311) *(@pelkamarcin)*
+- ✨ Tasks started by automations keep their own history: the newest 300 settled hand-started tasks and the newest 300 automation tasks are kept separately, so a busy automation no longer deletes the tasks you started. Settings → Behaviour → Task history sets both sizes (`CEZ_RUNS_KEEP` / `CEZ_AUTOMATION_RUNS_KEEP`). (#2479) *(@pat-lewczuk)*
+- ✨ `CEZ:ASK` option labels can be up to 120 characters instead of 60. (#2691) *(@pat-lewczuk)*
 
 ## ⚡ Performance
 - ⚡ Large graph workflows load and start in milliseconds instead of minutes. A ~600-node workflow took about 50 s on every workflow-catalog load and over a minute to start a run, because each edge lookup rescanned every edge and node. (#2445) *(@msuchy96)*
@@ -69,6 +72,10 @@
 - 🔒 The desktop app's Rustls is patched to 0.23.46 (fixes #2393). (#2394)
 - 🔒 The desktop release fails closed on signing: an unsigned, test-signed or ad-hoc-signed build can no longer be published as a release, `desktop-latest` or the Homebrew cask. (#2547) *(@pat-lewczuk)*
 - 🔒 Leftover-process notes mask secret-looking arguments (`API_KEY=…`, `--token …`) before showing an agent's command. (#2638) *(@patzick)*
+- 🔒 Checks on a fork's pull request no longer get your host credentials or login-shell startup files: they run with a minimal environment, vault values withheld, under non-login Bash. (#2109)
+- 🔒 An automation launched with Dispatch off cannot dispatch child tasks, on any path: the engine and `POST …/runs/:id/dispatch` refuse before anything is created, and its sessions get no dispatch instructions (fixes #2382). (#2675) *(@pat-lewczuk)*
+- 🔒 A run's event history reads its size from the file it opened, so a file swapped in between cannot be read with another file's size (fixes #2005). (#2673) *(@pat-lewczuk)*
+- 🔒 `ws` is upgraded to 8.23.0 (fixes #2693) and `@hono/node-server` to 2.1.6, which rejects raw backslash paths before routing. (#2699, #2204)
 
 ## 🐛 Fixes
 - 🐛 Read-only Codex steps run again on Codex 0.170 and newer: `review-pr` and other restricted steps were refused with "the installed Codex protocol has not been verified" because cezar accepted only Codex 0.169.0. A newer Codex now has every native feature turned off for the step, and checked, before the model starts. ChatGPT workspace accounts that set a model policy work too. A refusal that every step repeats is shown once. (#2458) *(@patzick)*
@@ -142,17 +149,35 @@
 - 🐛 Settings → Agents no longer offers to open an account config file that does not exist yet; it shows "(not created yet)". (#2650) *(@pat-lewczuk)*
 - 🐛 The task chip in a manager chat no longer causes a React nesting warning while the task list loads. (#2610) *(@patzick)*
 - 🐛 Error reports leave out superseded request aborts, unreachable-server toasts and errors from scripts injected by Safari extensions. (#2653, #2655) *(@pat-lewczuk)*
+- 🐛 Worktree lifecycle scripts run under Git Bash on Windows instead of booting WSL: a bare `bash` resolved to `System32\bash.exe`, the WSL launcher, so every setup and teardown command started a Linux distro. cezar now skips that launcher, falls back to Git for Windows when it is installed but off `PATH`, and reports a visible failure when no real Bash exists (fixes #2680). (#2682) *(@anismagdouli19)*
+- 🐛 A task stuck at running with no agent output recovers: after `resources.stallTimeoutMinutes` (default 10, Settings → Resources → Stalled-task timeout, 0 turns it off) cezar restarts the agent once, and a second stall parks the task as needing you and tells its parent. A silent Cursor turn is ended, and a message sent to a busy Cursor turn waits for the turn to end instead of being refused. (#2670) *(@patzick)*
+- 🐛 Continue no longer answers "run is still active" forever after a session hung on teardown; it stops the stale session and takes over (fixes #798). (#2676) *(@lbajsarowicz, @wojciechszyjka, via @pat-lewczuk)*
+- 🐛 Background processes a check step leaves behind are cleaned up with the task, like an agent's (fixes #2467). (#2674) *(@pat-lewczuk)*
+- 🐛 A verdict agent after a graph `fork` or `dispatch` node routes its verdict instead of parking as a monitor (fixes #2289). (#2298) *(@pat-lewczuk)*
+- 🐛 Tools that open a Unix socket in `$TMPDIR`, such as `tsx` and Claude Code's Linux sandbox, no longer fail with `listen EINVAL`: a task's temp folder path is now short enough (fixes #1936). (#1955) *(@pat-lewczuk)*
+- 🐛 Automatic Open Mercato skill updates run again: an update check that reports outdated skills was read as a failure. (#2106) *(@fuleinist)*
+- 🐛 When the cockpit port is taken, cezar exits with one line naming the port and `--port <n>` instead of crashing. (#2342) *(@pat-lewczuk)*
+- 🐛 A dry-run test cockpit started in a project's main checkout no longer takes over that project's live tasks: a second cockpit on the same project refuses to start, or answers 409 for that project. (#2430) *(@kmrosiek)*
+- 🐛 While selecting tasks on the Tasks page, a click on a row toggles it instead of opening the task and losing the selection. (#2646) *(@kmrosiek)*
+- 🐛 PR and issue chips known only by number link to GitHub on the Tasks page instead of opening the task (fixes #2678). (#2690) *(@pat-lewczuk)*
+- 🐛 The automations stats strip counts time from a run's start, not its queue wait, keeps the runs of removed automations, and says "elapsed" (fixes #1957, #1988). (#2714) *(@HusnainMaroof, via @pat-lewczuk)*
+- 🐛 A reply that withdraws a question with `CEZ:ASK-CLOSE` renders once, without the protocol line. (#2648) *(@kmrosiek)*
 
 ## 👥 Contributors
 
+- @anismagdouli19
 - @dominikpalatynski
+- @fuleinist
 - @glothriel
 - @HusnainMaroof
 - @kmrosiek
+- @lbajsarowicz
 - @martaradziszewska
 - @msuchy96
 - @pat-lewczuk
 - @patzick
+- @pelkamarcin
+- @wojciechszyjka
 - @wppoland
 
 # 0.19.0 (2026-11-08)

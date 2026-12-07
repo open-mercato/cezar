@@ -316,6 +316,8 @@ export const runRecordSchema = z.object({
   /** Autonomous mode (#autonomous): the run never parks at `waiting` or the terminal `review`
    *  gate. Absent = falsy = not autonomous. */
   autonomous: z.boolean().optional(),
+  /** Launch-time cezar child-creation grant. Absent on old runs; ordinary tasks stay default-on. */
+  dispatchAuthorized: z.boolean().optional(),
   /**
    * Provenance for a task a project GitHub automation launched (#694). Absent on every ordinary
    * run, which is what makes it additive — the cockpit shows the "from automation" link only when
@@ -435,6 +437,10 @@ export const runRecordSchema = z.object({
    *  On a `waiting` run: housekeeping, no live process, and a message reopens it. On a `failed` run
    *  (older records, dispatched children): it settled the run, and the cockpit shows a quiet "idle". */
   idleClosedAt: z.string().optional(),
+  /** ISO-8601 instant the agent last finished a turn inside a session. */
+  lastTurnAt: z.string().optional(),
+  /** ISO-8601 instant the stall watchdog restarted the run on its own; cleared by the next completed turn. */
+  stalledAt: z.string().optional(),
   /** The manager that started the task (spec 2026-10-31-managers). */
   startedByManager: z.object({ id: z.string(), name: z.string() }).optional(),
   /** Why a `cancelled` run was stopped, and who stopped it, when the canceller said so. */

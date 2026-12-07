@@ -13,7 +13,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 
@@ -34,6 +34,8 @@ export interface HeavySlotOptions {
   heartbeatMs?: number;
   /** The holder is a dedicated `cez heavy` process: its descendants count as holding the slot. */
   inheritable?: boolean;
+  /** The task waiting (`CEZ_TASK_ID`): recorded while it waits so the stall watchdog skips that time. */
+  waiterTaskId?: string;
 }
 
 export interface HeavySlot {
@@ -245,9 +247,68 @@ export function inheritableHolderPids(limit: number, dir = heavySlotsDir(), stal
   return pids;
 }
 
+/** A waiter's marker older than this is a crashed waiter (it is touched every poll). */
+const WAITER_STALE_MS = 2 * 60_000;
+
+/** Mark `taskId` as waiting; returns a touch (each poll) and a clear, or undefined when unwritable. */
+function writeWaiter(dir: string, taskId: string): { touch(): void; clear(): void } | undefined {
+  const path = join(dir, `wait-${process.pid}-${randomBytes(4).toString('hex')}.json`);
+  try {
+    writeFileSync(path, JSON.stringify({ pid: process.pid, taskId }), { flag: 'wx' });
+  } catch {
+    return undefined;
+  }
+  return {
+    touch: () => { const now = new Date(); try { utimesSync(path, now, now); } catch { /* gone */ } },
+    clear: () => { try { unlinkSync(path); } catch { /* gone */ } },
+  };
+}
+
+/**
+ * Task ids with a live process waiting for a heavy slot right now. A marker left by a waiter that
+ * died (SIGKILL skips its cleanup) is removed here. Never throws.
+ */
+export function heavySlotWaiterTaskIds(dir = heavySlotsDir(), now = Date.now()): Set<string> {
+  const ids = new Set<string>();
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return ids; }
+  for (const name of names) {
+    if (!name.startsWith('wait-') || !name.endsWith('.json')) continue;
+    const path = join(dir, name);
+    // One descriptor for both the age and the body, so they describe the same file (CodeQL js/file-system-race).
+    let fd: number;
+    try { fd = openSync(path, 'r'); } catch { continue; }
+    let age: number;
+    let body: { pid?: unknown; taskId?: unknown } | undefined;
+    try {
+      try { age = now - fstatSync(fd).mtimeMs; } catch { continue; }
+      try { body = JSON.parse(readFileSync(fd, 'utf8')) as typeof body; } catch { body = undefined; }
+    } finally {
+      try { closeSync(fd); } catch { /* already closed */ }
+    }
+    const live = age <= WAITER_STALE_MS && typeof body?.pid === 'number' && alive(body.pid);
+    if (live && typeof body?.taskId === 'string') ids.add(body.taskId);
+    // Unparseable only counts as junk once it is old: `writeWaiter` may be mid-write.
+    else if (!live && (body !== undefined || age > 5_000)) try { unlinkSync(path); } catch { /* gone */ }
+  }
+  return ids;
+}
+
 const free = (outcome: HeavySlot['outcome'], waited: boolean): HeavySlot => ({ outcome, waited, release: () => undefined, markInheritable: async () => undefined });
 
 export async function acquireHeavySlot(options: HeavySlotOptions): Promise<HeavySlot> {
+  let waiter: ReturnType<typeof writeWaiter>;
+  try {
+    return await acquire(options, (dir) => {
+      if (waiter) waiter.touch();
+      else if (options.waiterTaskId) waiter = writeWaiter(dir, options.waiterTaskId);
+    });
+  } finally {
+    waiter?.clear();
+  }
+}
+
+async function acquire(options: HeavySlotOptions, waiting: (dir: string) => void): Promise<HeavySlot> {
   const dir = options.dir ?? heavySlotsDir();
   const limit = Math.max(1, Math.floor(options.limit));
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
@@ -302,6 +363,7 @@ export async function acquireHeavySlot(options: HeavySlotOptions): Promise<Heavy
       options.onWait?.();
     }
     if (Date.now() - started >= maxWaitMs) return free('timeout', waited);
+    waiting(dir);
     await new Promise<void>((resolve) => {
       const finish = () => {
         clearTimeout(timer);

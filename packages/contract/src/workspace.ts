@@ -62,6 +62,8 @@ export const workspaceConfigResponseSchema = z.object({
     /** Check steps running at once on this machine. */
     maxHeavyRuns: z.number(),
     idleTimeoutMinutes: z.number().nullable(),
+    /** Stall watchdog window (minutes of agent silence); 0 or null = off. */
+    stallTimeoutMinutes: z.number().nullable(),
     monitoringWakeIntervalMinutes: z.number().nullable(),
     /** Resume a run a provider usage limit stopped, once the limit resets. Default `true`. */
     autoResumeOnUsageLimit: z.boolean(),
@@ -71,6 +73,10 @@ export const workspaceConfigResponseSchema = z.object({
     worktreeIdleDaysDefault: z.number(),
     /** Archived tasks are deleted after this many days; 0 = never. */
     archivedTaskDeleteDaysDefault: z.number(),
+    /** Effective settled-task history kept per project for hand-started tasks. */
+    runsKept: z.number(),
+    /** Effective settled-task history kept per project for automation-launched tasks. */
+    automationRunsKept: z.number(),
     /** Hours after a task ends before its worktree may be removed automatically; 0 = immediate. */
     worktreeRemoveGraceHours: z.number(),
     /** Disk guard thresholds; each 0 = that trigger off. */
@@ -135,12 +141,15 @@ export const setWorkspaceConfigInputSchema = z.object({
       maxActiveWorktrees: z.number().int().min(1).max(64).optional(),
       maxHeavyRuns: z.number().int().min(1).max(16).optional(),
       idleTimeoutMinutes: z.number().int().min(0).max(1440).nullable().optional(),
+      stallTimeoutMinutes: z.number().int().min(0).max(1440).nullable().optional(),
       monitoringWakeIntervalMinutes: z.number().int().min(1).max(60).nullable().optional(),
       autoResumeOnUsageLimit: z.boolean().optional(),
       memoryLimitMb: z.number().int().min(0).max(1_048_576).nullable().optional(),
       worktreeRetentionDefault: z.number().int().min(0).max(1000).optional(),
       worktreeIdleDaysDefault: z.number().int().min(0).max(365).optional(),
       archivedTaskDeleteDaysDefault: z.number().int().min(0).max(3650).optional(),
+      runsKept: z.number().int().min(1).max(100_000).optional(),
+      automationRunsKept: z.number().int().min(1).max(100_000).optional(),
       worktreeRemoveGraceHours: z.number().int().min(0).max(720).optional(),
       diskGuard: z
         .object({
