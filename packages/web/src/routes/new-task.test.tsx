@@ -2838,8 +2838,8 @@ it('keeps the start-time menu in Options → Start, one labelled Start button, a
   await screen.findByLabelText('After usage limit resets')
 })
 
-// #2434 review: a deferred start drops its tags in phase 1, so the composer says so up front.
-it('notes that a scheduled start drops the draft tags', async () => {
+// A deferred start keeps its tags (spec 2026-11-23-automation-task-tags), so the phase-1 warning is gone.
+it('does not warn that a scheduled start drops the draft tags', async () => {
   serve({
     health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } },
     deferredPreview: async () => new Response(JSON.stringify({ available: true, notBefore: '2099-01-01T09:00:00Z', timeZone: 'UTC', previewRevision: 'r' }), { status: 200, headers: { 'content-type': 'application/json' } }),
@@ -2853,7 +2853,8 @@ it('notes that a scheduled start drops the draft tags', async () => {
   await openScheduleMenu()
   await waitFor(() => expect((screen.getByLabelText('After usage limit resets') as HTMLInputElement).disabled).toBe(false))
   fireEvent.click(screen.getByLabelText('After usage limit resets'))
-  await waitFor(() => expect(note()?.textContent).toBe('Scheduled tasks start untagged'))
+  await screen.findByLabelText('After usage limit resets')
+  expect(note()).toBeNull()
 })
 
 it('gates scheduling while unchecked, checking, unavailable and changed, including keyboard submit', async () => {
