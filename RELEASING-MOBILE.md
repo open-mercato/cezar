@@ -26,9 +26,10 @@ The app has its own version, `packages/mobile/package.json`. `release-version.mj
 | Android `versionCode`, iOS `CFBundleVersion` | `10099` | `20003` |
 | iOS `CFBundleShortVersionString` | `0.1.0` | `0.2.0` |
 
-For production `0.1.1`, both `package.json` and its lockfile record `0.1.1`. The Android version code
-and iOS build number are **10199**, above `0.1.1-rc.4` (**10104**); the iOS marketing version stays
-`0.1.1`. Confirm in both consoles that no equal or higher build has already been uploaded.
+For production `0.1.2`, both `package.json` and its lockfile record `0.1.2`. The Android version code
+and iOS build number are **10299**, above every earlier upload (the highest is `0.1.1`, **10199**; the
+TestFlight builds `0.1.1-rc.5`…`rc.7` are 10105–10107); the iOS marketing version is `0.1.2`. Confirm in
+both consoles that no equal or higher build has already been uploaded.
 
 Code = major × 1 000 000 + minor × 10 000 + patch × 100 + (rc number, or 99 for the final release), so
 every rc sorts below its release and both stores accept each upload as newer. Minor and patch stay
@@ -221,6 +222,20 @@ Status on 2026-11-17:
   including production APNs delivery and the privacy link; enter reviewer credentials, App Review
   contact and copyright in App Store Connect. Android forms and Firebase apply only to an Android
   submission (not this round).
+
+### Production 0.1.2
+
+`0.1.2` (build **10299**) ships the reload fixes merged after `0.1.1`: one Refresh loads a new cockpit
+build instead of the copy the app kept for the session (Android #2618, iOS #2263), plus the Your cezars
+screen (#2340), the black-screen guard (#2362) and the badge fixes (#2361). Checked on 2026-12-07 against
+`0.1.1` (`0f3bc7d73`): no new SDK, dependency, permission, entitlement, `Info.plist`/`PrivacyInfo`
+key or network destination (the new probes and badge refresh reach only the user's own paired cezars,
+over the relay or direct link already declared), so `store/data-safety.md`, App Privacy and
+`store/export-compliance.md` carry over unchanged.
+
+Android signing and Play secrets (§ 2.4) are not set in the repository, so a tag builds an **unsigned**
+Android release as a run artifact only: no Play upload and no draft GitHub Release (that release is
+created by the signed Android job). iOS (`ASC_*`, `APPLE_TEAM_ID`) is set and uploads to TestFlight.
 
 ## 6. Reviewer demo
 
