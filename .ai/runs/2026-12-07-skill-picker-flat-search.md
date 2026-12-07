@@ -35,6 +35,7 @@ When a user types a search query in any grouped skill picker (`SourcePill`, `Ski
 - Removing subsequence matching on descriptions must not break literal substring matching on descriptions or subsequence matching on skill names (e.g. `omfx` → `om-fix-issue`).
 
 ## Progress
+PR: #2718
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -46,4 +47,4 @@ When a user types a search query in any grouped skill picker (`SourcePill`, `Ski
 
 ### Phase 2: Validation
 
-- [ ] 2.1 Run full validation gate
+- [x] 2.1 Run full validation gate — verified (`typecheck`, `test:unit`, `build`, `test:package`, and all skill/picker web suites pass)
