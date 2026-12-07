@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 
-import type { ApiRun } from '@open-mercato/cezar-api-client'
+import { RUN_USER_MESSAGE_PREVIEW_CHARS, type ApiRun, type RunUserMessage } from '@open-mercato/cezar-api-client'
 import type { ThreadTurn } from './thread-state'
 
 /**
@@ -14,9 +14,12 @@ export interface PendingMessage {
   id: string
   text: string
   attachmentCount: number
-  /** The highest event seq this run's thread had seen when the message was sent. A user turn above
-   *  it is this message landing; undefined when no thread was seen, and then the text must match. */
+  /** The highest event seq already accounted for: seen when it was sent, or since answering an
+   *  older entry. A user turn above it is this message landing; undefined when no thread was seen,
+   *  and then the text must match. */
   baseline?: number
+  /** When it was sent, so an older turn with the same text cannot answer it. */
+  sentAt?: number
   /** The server accepted it; it is waiting for its `user-message`. */
   accepted: boolean
   /** The server answered `deferred`: held until the current turn ends or a session opens, which
@@ -49,8 +52,11 @@ export const PENDING_ACCEPTED_TTL_MS = 120_000
 
 /** Deferred entries outlive a reload here: until the server records them, nothing else does. */
 const STORAGE_PREFIX = 'cez:pending-deferred:'
-/** Statuses with no session left to take a held message. */
-const SETTLED: ReadonlySet<string> = new Set(['done', 'failed', 'cancelled', 'review'])
+/** An ordinary settle re-sends held messages as a Continue (`redeliverDeferred`), so these bound
+ *  a held entry instead of dropping it at once. */
+const SETTLED: ReadonlySet<string> = new Set(['done', 'failed', 'review'])
+/** Allowance between the server's event clock and the browser's. */
+const CLOCK_SLACK_MS = 60_000
 
 const pendingByRun = new Map<string, readonly PendingMessage[]>()
 const knownSeqByRun = new Map<string, number>()
@@ -129,6 +135,7 @@ export function addPendingMessage(runId: string, text: string, attachmentCount: 
     text,
     attachmentCount,
     accepted: false,
+    sentAt: Date.now(),
     ...(baseline !== undefined ? { baseline } : {}),
   }
   update(runId, (list) => [...list, entry])
@@ -185,23 +192,54 @@ function afterPart(turnText: string, text: string): string | undefined {
   return turnText.startsWith(`${text}\n\n`) ? turnText.slice(text.length + 2).trim() : undefined
 }
 
-/** Which pending entries a user turn has already answered, FIFO: each claims the first unclaimed
- *  user turn above its baseline (or, with no baseline, the first with identical text). Several
- *  deferred messages can resume as ONE turn joined by blank lines (`redeliverDeferred`). */
-export function landedPendingIds(pending: readonly PendingMessage[], turns: readonly ThreadTurn[]): Set<string> {
-  const userTurns = turns
-    .map((turn) => ({ seq: turnSeq(turn), text: turn.userMessage?.text }))
-    .filter((turn): turn is { seq: number; text: string } => turn.seq !== undefined && turn.text !== undefined)
+interface UserTurn {
+  seq: number
+  text: string
+  ts?: string
+  /** An index preview: the rest of the text is unknown. */
+  truncated?: boolean
+}
+
+/** Loaded turns plus the whole-run index (a held message's turn can be outside the loaded page). */
+function userTurnsOf(turns: readonly ThreadTurn[], indexed: readonly RunUserMessage[]): UserTurn[] {
+  const bySeq = new Map<number, UserTurn>()
+  for (const { seq, text, ts } of indexed) {
+    // seq 0 is the opening task, never a send.
+    if (seq > 0) bySeq.set(seq, { seq, text, ts, truncated: text.length >= RUN_USER_MESSAGE_PREVIEW_CHARS })
+  }
+  for (const turn of turns) {
+    const seq = turnSeq(turn)
+    if (seq !== undefined && turn.userMessage) bySeq.set(seq, { seq, text: turn.userMessage.text, ts: turn.userMessage.ts })
+  }
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
+}
+
+function sentBefore(entry: PendingMessage, turn: UserTurn): boolean {
+  const at = turn.ts === undefined ? Number.NaN : Date.parse(turn.ts)
+  return entry.sentAt === undefined || Number.isNaN(at) || at >= entry.sentAt - CLOCK_SLACK_MS
+}
+
+/** Which pending entries a user turn has already answered (id → that turn's seq), FIFO: each
+ *  claims the first unclaimed user turn above its baseline (or, with no baseline, the first newer
+ *  one with identical text). Several deferred messages can resume as ONE turn joined by blank
+ *  lines (`redeliverDeferred`). */
+export function landedPendingIds(
+  pending: readonly PendingMessage[],
+  turns: readonly ThreadTurn[],
+  indexed: readonly RunUserMessage[] = [],
+): Map<string, number> {
+  const userTurns = userTurnsOf(turns, indexed)
   const claimed = new Set<number>()
-  const landed = new Set<string>()
-  let merged: { seq: number; rest: string } | undefined
+  const landed = new Map<string, number>()
+  let merged: { seq: number; rest: string; truncated?: boolean } | undefined
   for (const entry of pending) {
     const text = normalized(entry.text)
-    if (entry.deferred && merged !== undefined && (entry.baseline === undefined || merged.seq > entry.baseline)) {
+    const joinable = entry.deferred || !entry.accepted
+    if (joinable && merged !== undefined && (entry.baseline === undefined || merged.seq > entry.baseline)) {
       const rest = afterPart(merged.rest, text)
-      if (rest !== undefined) {
-        merged = { seq: merged.seq, rest }
-        landed.add(entry.id)
+      if (merged.truncated || rest !== undefined) {
+        merged = { ...merged, rest: rest ?? merged.rest }
+        landed.set(entry.id, merged.seq)
         continue
       }
     }
@@ -209,17 +247,18 @@ export function landedPendingIds(pending: readonly PendingMessage[], turns: read
       !claimed.has(turn.seq)
       && (entry.baseline !== undefined
         ? turn.seq > entry.baseline
-        : normalized(turn.text) === text || (entry.deferred && afterPart(normalized(turn.text), text) !== undefined)))
+        : sentBefore(entry, turn)
+          && (normalized(turn.text) === text || (entry.deferred && afterPart(normalized(turn.text), text) !== undefined))))
     if (match === undefined) continue
     claimed.add(match.seq)
-    landed.add(entry.id)
+    landed.set(entry.id, match.seq)
     const rest = afterPart(normalized(match.text), text)
-    merged = rest ? { seq: match.seq, rest } : undefined
+    merged = match.truncated || rest ? { seq: match.seq, rest: rest ?? '', truncated: match.truncated } : undefined
   }
   return landed
 }
 
-const UNDELIVERED = /^(a message|(\d+) messages) .*could not be delivered/
+const UNDELIVERED = /^(a message|(\d+) messages) sent while the session was closing could not be delivered/
 
 function undeliveredNotices(turns: readonly ThreadTurn[]): Array<{ seq: number; count: number }> {
   return turns.flatMap((turn) => turn.items.flatMap((item) => {
@@ -230,62 +269,92 @@ function undeliveredNotices(turns: readonly ThreadTurn[]): Array<{ seq: number; 
   }))
 }
 
-/** Deferred entries the server has since reported lost, oldest first. */
-export function undeliveredPendingIds(pending: readonly PendingMessage[], turns: readonly ThreadTurn[]): Set<string> {
-  const lost = new Set<string>()
+/** Deferred entries the server has since reported lost (id → the notice's seq), oldest first. */
+export function undeliveredPendingIds(
+  pending: readonly PendingMessage[],
+  turns: readonly ThreadTurn[],
+): Map<string, number> {
+  const lost = new Map<string, number>()
   for (const notice of undeliveredNotices(turns)) {
     let left = notice.count
     for (const entry of pending) {
       if (left === 0) break
       if (!entry.deferred || entry.baseline === undefined || lost.has(entry.id)) continue
       if (notice.seq <= entry.baseline) continue
-      lost.add(entry.id)
+      lost.set(entry.id, notice.seq)
       left -= 1
     }
   }
   return lost
 }
 
-/** Entries the server's own deferred list already draws, one each. */
+/** Entries the server's own deferred list already draws, one each. A follow-up folded into a
+ *  preparing Continue is held without a `deferred` answer, so an accepted send can match too. */
 function serverBackedIds(pending: readonly PendingMessage[], server: readonly ServerDeferredMessage[]): Set<string> {
   const backed = new Set<string>()
   for (const message of server) {
-    const match = pending.find((entry) =>
-      !backed.has(entry.id) && (entry.deferred || !entry.accepted) && normalized(entry.text) === normalized(message.text))
+    const same = pending.filter((entry) => !backed.has(entry.id) && normalized(entry.text) === normalized(message.text))
+    const match = same.find((entry) => entry.deferred || !entry.accepted) ?? same[0]
     if (match) backed.add(match.id)
   }
   return backed
 }
 
 const NO_SERVER_MESSAGES: readonly ServerDeferredMessage[] = []
+const NO_INDEXED_MESSAGES: readonly RunUserMessage[] = []
+
+/** Whether this run has a held send, which is when the whole-run message index is worth reading. */
+export function useHasHeldMessages(runId: string): boolean {
+  return useSyncExternalStore(subscribe, () => read(runId).some((entry) => entry.deferred))
+}
 
 /** The thread's side: publishes its newest event, retires finished entries, returns what to draw. */
 export function usePendingMessages(
   runId: string,
   turns: readonly ThreadTurn[],
-  { lastSeq, status, server = NO_SERVER_MESSAGES }: {
+  { lastSeq, status, server = NO_SERVER_MESSAGES, indexed = NO_INDEXED_MESSAGES }: {
     lastSeq?: number
     status?: ApiRun['status']
     server?: readonly ServerDeferredMessage[]
+    indexed?: readonly RunUserMessage[]
   } = {},
 ): readonly PendingMessage[] {
   const pending = useSyncExternalStore(subscribe, () => read(runId))
-  const { retired, hidden } = useMemo(() => {
-    const done = new Set([...landedPendingIds(pending, turns), ...undeliveredPendingIds(pending, turns)])
+  const newest = useMemo(
+    () => turns.reduce((max, turn) => Math.max(max, turnSeq(turn) ?? -1), lastSeq ?? -1),
+    [turns, lastSeq],
+  )
+  const { retired, hidden, consumed } = useMemo(() => {
+    const answered = new Map([...undeliveredPendingIds(pending, turns), ...landedPendingIds(pending, turns, indexed)])
+    const done = new Set(answered.keys())
     const backed = serverBackedIds(pending.filter((entry) => !done.has(entry.id)), server)
     for (const entry of pending) {
-      if (!entry.deferred) continue
-      if (backed.has(entry.id) || (status !== undefined && SETTLED.has(status))) done.add(entry.id)
+      if (backed.has(entry.id) || (entry.deferred && status === 'cancelled')) done.add(entry.id)
     }
-    return { retired: done, hidden: new Set([...done, ...backed]) }
-  }, [pending, turns, status, server])
+    return { retired: done, hidden: new Set([...done, ...backed]), consumed: Math.max(-1, ...answered.values()) }
+  }, [pending, turns, indexed, status, server])
   useEffect(() => {
-    const newest = turns.reduce((max, turn) => Math.max(max, turnSeq(turn) ?? -1), lastSeq ?? -1)
     if (newest >= 0) noteThreadSeq(runId, newest)
-  }, [runId, turns, lastSeq])
+  }, [runId, newest])
   useEffect(() => {
-    if (retired.size > 0) update(runId, (list) => list.filter((entry) => !retired.has(entry.id)))
-  }, [runId, retired])
+    // A turn or notice answers once: what it left behind must wait for a later one. An entry sent
+    // before any thread was seen is anchored here, after its first look at the history.
+    const anchor = (entry: PendingMessage) => Math.max(consumed, entry.baseline ?? newest)
+    const moves = (entry: PendingMessage) => anchor(entry) >= 0 && anchor(entry) !== entry.baseline
+    if (retired.size === 0 && !pending.some(moves)) return
+    update(runId, (list) => list
+      .filter((entry) => !retired.has(entry.id))
+      .map((entry) => (moves(entry) ? { ...entry, baseline: anchor(entry) } : entry)))
+  }, [runId, pending, retired, consumed, newest])
+  const held = pending.filter((entry) => entry.deferred).map((entry) => entry.id).join(' ')
+  const settled = status !== undefined && SETTLED.has(status)
+  useEffect(() => {
+    if (!settled || held === '') return
+    const timer = setTimeout(() => {
+      for (const id of held.split(' ')) removePendingMessage(runId, id)
+    }, PENDING_ACCEPTED_TTL_MS)
+    return () => clearTimeout(timer)
+  }, [runId, settled, held])
   return useMemo(() => pending.filter((entry) => !hidden.has(entry.id)), [pending, hidden])
 }
 

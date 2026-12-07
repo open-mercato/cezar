@@ -1,4 +1,4 @@
-import type { ApiRun } from '@open-mercato/cezar-api-client'
+import type { ApiRun, RunUserMessage } from '@open-mercato/cezar-api-client'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -26,6 +26,8 @@ const pending = (id: string, text: string, baseline?: number): PendingMessage =>
   id, text, attachmentCount: 0, accepted: false, ...(baseline !== undefined ? { baseline } : {}),
 })
 
+const landed = (...args: Parameters<typeof landedPendingIds>) => new Set(landedPendingIds(...args).keys())
+
 afterEach(() => {
   cleanup()
   resetPendingMessages()
@@ -35,22 +37,22 @@ afterEach(() => {
 describe('landedPendingIds', () => {
   it('a user turn above the baseline lands the message, whatever its text', () => {
     // The server may word it differently (a Continue's prompt), so seq — not text — decides.
-    expect(landedPendingIds([pending('a', 'hello', 10)], [userTurn(4, 'hello'), userTurn(12, 'hello\n\nextra')])).toEqual(new Set(['a']))
+    expect(landed([pending('a', 'hello', 10)], [userTurn(4, 'hello'), userTurn(12, 'hello\n\nextra')])).toEqual(new Set(['a']))
   })
 
   it('an older user turn with the same text does not land it', () => {
-    expect(landedPendingIds([pending('a', 'ok', 10)], [userTurn(4, 'ok'), agentTurn(11)])).toEqual(new Set())
+    expect(landed([pending('a', 'ok', 10)], [userTurn(4, 'ok'), agentTurn(11)])).toEqual(new Set())
   })
 
   it('claims user turns first-in first-out, one each', () => {
     const sent = [pending('a', 'one', 10), pending('b', 'two', 10)]
-    expect(landedPendingIds(sent, [userTurn(12, 'one')])).toEqual(new Set(['a']))
-    expect(landedPendingIds(sent, [userTurn(12, 'one'), userTurn(15, 'two')])).toEqual(new Set(['a', 'b']))
+    expect(landed(sent, [userTurn(12, 'one')])).toEqual(new Set(['a']))
+    expect(landed(sent, [userTurn(12, 'one'), userTurn(15, 'two')])).toEqual(new Set(['a', 'b']))
   })
 
   it('without a baseline, only an identical text lands it', () => {
-    expect(landedPendingIds([pending('a', 'hi')], [userTurn(3, 'other')])).toEqual(new Set())
-    expect(landedPendingIds([pending('a', ' hi ')], [userTurn(3, 'hi')])).toEqual(new Set(['a']))
+    expect(landed([pending('a', 'hi')], [userTurn(3, 'other')])).toEqual(new Set())
+    expect(landed([pending('a', ' hi ')], [userTurn(3, 'hi')])).toEqual(new Set(['a']))
   })
 })
 
@@ -123,9 +125,12 @@ describe('deferred sends', () => {
   const send = (text: string) => act(async () => {
     await trackPendingSend('r1', text, 0, () => Promise.resolve({ deferred: true }))
   })
-  type Props = { turns: ThreadTurn[]; status: ApiRun['status']; server?: ServerDeferredMessage[]; lastSeq?: number }
+  type Props = {
+    turns: ThreadTurn[]; status: ApiRun['status']; server?: ServerDeferredMessage[]; lastSeq?: number
+    indexed?: RunUserMessage[]
+  }
   const mount = (initial: Partial<Props> = {}) =>
-    renderHook(({ turns, status, server, lastSeq }: Props) => usePendingMessages('r1', turns, { status, server, lastSeq }), {
+    renderHook(({ turns, status, server, lastSeq, indexed }: Props) => usePendingMessages('r1', turns, { status, server, lastSeq, indexed }), {
       initialProps: { turns: [], status: 'running', ...initial } as Props,
     })
   const noteTurn = (seq: number, noteSeq: number, text: string): ThreadTurn => ({
@@ -142,12 +147,95 @@ describe('deferred sends', () => {
     expect(result.current).toMatchObject([{ text: 'held', accepted: true, deferred: true }])
   })
 
-  it.each(['done', 'failed', 'cancelled', 'review'] as const)('is retired once the run is %s', async (status) => {
+  it('is retired at once when the run is cancelled', async () => {
+    const { result, rerender } = mount()
+    await send('held')
+    rerender({ turns: [], status: 'cancelled' })
+    expect(result.current).toEqual([])
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it.each(['done', 'failed', 'review'] as const)('outlives a %s settle, which re-sends it, then expires', async (status) => {
+    vi.useFakeTimers()
     const { result, rerender } = mount()
     await send('held')
     rerender({ turns: [], status })
+    act(() => { vi.advanceTimersByTime(PENDING_ACCEPTED_TTL_MS - 1) })
+    expect(result.current).toHaveLength(1)
+    act(() => { vi.advanceTimersByTime(1) })
     expect(result.current).toEqual([])
     expect(sessionStorage.length).toBe(0)
+  })
+
+  it('stops that expiry when the run is picked up again', async () => {
+    vi.useFakeTimers()
+    const { result, rerender } = mount()
+    await send('held')
+    rerender({ turns: [], status: 'done' })
+    rerender({ turns: [], status: 'running' })
+    act(() => { vi.advanceTimersByTime(PENDING_ACCEPTED_TTL_MS * 2) })
+    expect(result.current).toHaveLength(1)
+  })
+
+  it('one user turn retires one bubble, however often the thread renders', async () => {
+    noteThreadSeq('r1', 5)
+    const { result, rerender } = mount()
+    await send('one')
+    await send('two')
+    rerender({ turns: [userTurn(9, 'one')], status: 'running' })
+    rerender({ turns: [userTurn(9, 'one'), agentTurn(10)], status: 'running' })
+    expect(result.current).toMatchObject([{ text: 'two', baseline: 9 }])
+    rerender({ turns: [userTurn(9, 'one'), userTurn(12, 'two')], status: 'running' })
+    expect(result.current).toEqual([])
+  })
+
+  it('one single-message loss notice retires one bubble', async () => {
+    noteThreadSeq('r1', 5)
+    const { result, rerender } = mount()
+    await send('one')
+    await send('two')
+    rerender({ turns: [noteTurn(5, 9, LOST)], status: 'running', lastSeq: 9 })
+    rerender({ turns: [noteTurn(5, 9, LOST)], status: 'running', lastSeq: 10 })
+    expect(result.current).toMatchObject([{ text: 'two' }])
+  })
+
+  it('ignores a different "could not be delivered" note', async () => {
+    noteThreadSeq('r1', 5)
+    const { result, rerender } = mount()
+    await send('held')
+    rerender({ turns: [noteTurn(5, 9, 'a message could not be delivered after preparing its context')], status: 'running' })
+    expect(result.current).toHaveLength(1)
+  })
+
+  it('sent before any thread was seen: an older identical turn does not answer it', async () => {
+    await send('continue')
+    const old = userTurn(3, 'continue')
+    old.userMessage!.ts = new Date(Date.now() - 3_600_000).toISOString()
+    const { result, rerender } = mount({ turns: [old], lastSeq: 20 })
+    expect(result.current).toMatchObject([{ text: 'continue', baseline: 20 }])
+    rerender({ turns: [old, noteTurn(5, 21, LOST)], status: 'running', lastSeq: 21 })
+    expect(result.current).toEqual([])
+  })
+
+  it('lands from the whole-run index when its turn is older than the loaded page', async () => {
+    noteThreadSeq('r1', 5)
+    const { result, rerender } = mount()
+    await send('one')
+    await send('two')
+    rerender({ turns: [agentTurn(300)], status: 'running', lastSeq: 400, indexed: [
+      { seq: 9, text: 'one\n\ntwo', images: 0, files: 0 },
+    ] })
+    expect(result.current).toEqual([])
+  })
+
+  it('a cut-off index preview still lands every message joined into that turn', async () => {
+    noteThreadSeq('r1', 5)
+    const long = 'x'.repeat(500)
+    const { result, rerender } = mount()
+    await send(long)
+    await send('two')
+    rerender({ turns: [], status: 'running', indexed: [{ seq: 9, text: long.slice(0, 400), images: 0, files: 0 }] })
+    expect(result.current).toEqual([])
   })
 
   it('a finished run keeps a non-deferred send: that is a Continue preparing', async () => {
@@ -208,6 +296,15 @@ describe('deferred sends', () => {
     await send('two\n\nwith a paragraph')
     await send('three')
     rerender({ turns: [userTurn(9, 'one\n\ntwo\n\nwith a paragraph\n\nthree')], status: 'running' })
+    expect(result.current).toEqual([])
+  })
+
+  it('hands over a held send that was not answered as deferred, never drawing it twice', async () => {
+    const { result, rerender } = mount()
+    await act(async () => {
+      await trackPendingSend('r1', 'folded', 0, () => Promise.resolve({ continued: true }))
+    })
+    rerender({ turns: [], status: 'running', server: [{ id: 'd1', text: 'folded', imageCount: 0 }] })
     expect(result.current).toEqual([])
   })
 

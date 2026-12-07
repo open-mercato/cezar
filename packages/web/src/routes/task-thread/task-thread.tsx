@@ -1,11 +1,13 @@
 import { queueWaitLabel } from '@/lib/queue-wait-label'
+import { queryScope } from '@open-mercato/cezar-api-client'
+import { useQuery } from '@tanstack/react-query'
 import { LoaderCircleIcon, MessageSquareTextIcon, SearchXIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useParams } from 'react-router'
 
 import { Link } from '@/lib/project-router'
 
-import { ApiError } from '@/api/client'
+import { ApiError, getRunUserMessages } from '@/api/client'
 import {
   useEditQueuedMessage,
   useMarkRunSeen,
@@ -42,7 +44,7 @@ import { useDiffComments } from './diff-comments'
 import { ReplySelection, useReplyQuoteActions, type ReplyScope } from './reply-selection'
 import { TaskComposer, TaskDock } from './task-composer'
 import { UserBubble, WorkingIndicator } from './thread-items'
-import { serverDeferredMessages, usePendingMessages } from './pending-messages'
+import { serverDeferredMessages, useHasHeldMessages, usePendingMessages } from './pending-messages'
 import { useContinueAction } from './follow-up-engine'
 import { useDeliverPrompt } from './deliver-prompt'
 import { AgentsDock } from './agents-dock'
@@ -318,8 +320,15 @@ export function ThreadView({
   // Sends the transcript does not hold yet, drawn under it until theirs lands (#2668): the ones
   // the server holds itself, then this tab's own.
   const serverDeferred = useMemo(() => serverDeferredMessages(run), [run])
+  const heldIndex = useQuery({
+    queryKey: ['run-user-messages', queryScope(), run.id],
+    queryFn: ({ signal }) => getRunUserMessages(run.id, { signal }),
+    // Returning to a long turn: the held message's own turn may be older than the loaded page.
+    enabled: useHasHeldMessages(run.id),
+    refetchOnMount: 'always',
+  })
   const pendingMessages = usePendingMessages(run.id, thread.turns, {
-    lastSeq: thread.lastSeq, status: run.status, server: serverDeferred,
+    lastSeq: thread.lastSeq, status: run.status, server: serverDeferred, indexed: heldIndex.data?.messages,
   })
   const queuedLabel = run.status === 'running' ? 'Queued — waiting for current turn…' : 'Queued — waiting for the session…'
   const pendingBubbles = [

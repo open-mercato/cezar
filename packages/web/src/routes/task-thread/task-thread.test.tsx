@@ -1213,7 +1213,7 @@ describe('ThreadView', () => {
         await expectLabel('Queued — waiting for current turn…')
         view.rerender(run('waiting'))
         await expectLabel('Queued — waiting for the session…')
-        view.rerender(run('done'))
+        view.rerender(run('cancelled'))
         await waitFor(() => expect(bubbles()).toEqual([]))
       })
 
