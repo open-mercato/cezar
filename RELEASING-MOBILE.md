@@ -233,7 +233,7 @@ key or network destination (the new probes and badge refresh reach only the user
 over the relay or direct link already declared), so `store/data-safety.md`, App Privacy and
 `store/export-compliance.md` carry over unchanged.
 
-Android signing and Play secrets (§ 2.4) are not set in the repository, so a tag builds an **unsigned**
+As of 2026-12-07, Android signing and Play secrets (§ 2.4) are not set in the repository, so a tag builds an **unsigned**
 Android release as a run artifact only: no Play upload and no draft GitHub Release (that release is
 created by the signed Android job). iOS (`ASC_*`, `APPLE_TEAM_ID`) is set and uploads to TestFlight.
 
