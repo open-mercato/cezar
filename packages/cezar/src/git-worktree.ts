@@ -5,6 +5,7 @@ import { basename, join, resolve } from 'node:path';
 import { stripInheritedEndpointEnv } from './core/agent-env.ts';
 import { diskFloorRefusal } from './disk-space.ts';
 import { resolveTaskDiffBase } from './git-diff-base.ts';
+import { PROVISION_SKILL_DIRS } from './skill-dirs.ts';
 import { isSafeGitRef } from './git-refs.ts';
 import { resolveTaskRemotes, splitRemoteRef, type TaskRemotes } from './git-remotes.ts';
 import { excludeWorktreeFromSpotlight } from './spotlight-exclusion.ts';
@@ -464,14 +465,20 @@ async function detachDirectoryLink(path: string): Promise<boolean> {
   return entry?.isDirectory() ?? false;
 }
 
-async function detachWindowsSkillLinks(worktreePath: string): Promise<void> {
+export async function detachWindowsSkillLinks(worktreePath: string): Promise<void> {
   if (!await detachDirectoryLink(worktreePath)) return;
-  for (const agentDir of ['.claude', '.agents']) {
-    const parent = join(worktreePath, agentDir);
-    if (!await detachDirectoryLink(parent)) continue;
-    const skills = join(parent, 'skills');
-    if (!await detachDirectoryLink(skills)) continue;
-    for (const name of await readdir(skills)) await detachDirectoryLink(join(skills, name));
+  for (const skillDir of PROVISION_SKILL_DIRS) {
+    let current = worktreePath;
+    let ordinary = true;
+    for (const segment of skillDir.split('/')) {
+      current = join(current, segment);
+      if (!await detachDirectoryLink(current)) {
+        ordinary = false;
+        break;
+      }
+    }
+    if (!ordinary) continue;
+    for (const name of await readdir(current)) await detachDirectoryLink(join(current, name));
   }
 }
 
