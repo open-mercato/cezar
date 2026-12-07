@@ -1192,6 +1192,21 @@ describe('ThreadView', () => {
         expect(scroller.scrollTop).toBe(700)
       })
 
+      /** The dock is inside the scroller, and typing grows it: pressing Send must not unpin. */
+      it('stays pinned when Send is pressed after the composer grew', async () => {
+        mountThread(run('waiting'), { delivered: true })
+        const scroller = document.querySelector<HTMLElement>('[data-slot="main"]')!
+        Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 400 })
+        // 200px short of the tail, as after a seven-line draft.
+        Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => 1200 + bubbles().length * 100 })
+        scroller.scrollTop = 600
+        await screen.findByLabelText('Reply to the agent')
+        fireEvent.pointerDown(document.querySelector('[data-slot="composer"] button[aria-label="Send"]')!)
+        await sendReply('seven lines')
+        await expectLabel('Sent — waiting for the session…')
+        expect(scroller.scrollTop).toBe(900)
+      })
+
       it('says a deferred send waits for the current turn, then for the session', async () => {
         const view = mountThread(run('running'), { deferred: true })
         await sendReply('after this turn')

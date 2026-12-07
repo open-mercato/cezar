@@ -96,7 +96,8 @@ const placement = () => browser.evaluate(`(() => {
     top: box.top,
     bottom: box.bottom,
     right: bubble.right,
-    viewportTop: document.querySelector('[data-slot="main"]').getBoundingClientRect().top,
+    // The task column's own scroller, nested inside the shell's.
+    viewportTop: pending.closest('[data-slot="main"]').getBoundingClientRect().top,
     dockTop: document.querySelector('[data-slot="thread-dock"]').getBoundingClientRect().top,
     realRight: real.getBoundingClientRect().right,
   }
@@ -163,7 +164,8 @@ describe('a sent message shows at once (#2668)', () => {
     open(waitingId)
     holdSends()
     const text = `reply on ${name}`
-    send(text)
+    // Multi-line, so the grown composer leaves the thread short of its tail when Send is pressed.
+    send([text, 'two', 'three', 'four', 'five', 'six', 'seven'].join('\n'))
     browser.waitForFunction(`document.querySelector('${PENDING}')?.textContent.includes('Sending…')`)
     browser.screenshot(`${artifactsDir}/pending-bubble-${name}.png`, { viewport: true })
 
