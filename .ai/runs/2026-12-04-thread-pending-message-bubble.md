@@ -26,7 +26,8 @@ in a session gap (`deferMessage`) writes nothing until the next session opens.
 
 ## Non-goals
 
-- Any server, contract or event-shape change (no idempotency key on `user-message`).
+- Any server, contract or event-shape change (no idempotency key on `user-message`). The companion
+  `deferredMessages` field is only read, defensively.
 - Making the provider gate stale-while-revalidate for named accounts (separate follow-up).
 - Attachment previews in the pending bubble (it shows the attachment count).
 - The review panel's Send back and the Questions/ask-card replies.
@@ -38,6 +39,10 @@ A pending entry records the highest turn seq the thread had shown for that run w
 when no baseline was known (thread never mounted) it needs an identical text. Failure removes it;
 a `queued` answer removes it (the queued stack renders from the record); an accepted send that
 never surfaces is dropped after 2 minutes so a lost event cannot leave a ghost.
+
+A `deferred` answer has no TTL (a turn can run 10+ minutes). It is kept in `sessionStorage` and
+retired by its user turn (several may land as one joined turn), a settled run, a "could not be
+delivered" note, or the server's own `run.deferredMessages` taking over.
 
 ## Implementation Plan
 
@@ -63,3 +68,9 @@ PR: #2668
 
 - [x] 1.1 pending-messages store, reconcile and tests — 9c23bc79c
 - [x] 1.2 Wire composer sends and render pending bubbles — 7bb94c8c4
+
+### Phase 2: QA fixes and deferred sends
+
+- [x] 2.1 Right-align the bubble and keep a pinned thread pinned — 810d5fa1a
+- [x] 2.2 State labels, no TTL for deferred sends, reload persistence, server list — 810d5fa1a
+- [x] 2.3 Unit and E2E coverage — 810d5fa1a
