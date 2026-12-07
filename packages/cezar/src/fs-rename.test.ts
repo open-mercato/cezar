@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { readFileWithRetry, renameSyncWithRetry, renameWithRetry } from './fs-rename.ts';
+import { openSyncWithRetry, openWithRetry, readFileWithRetry, renameSyncWithRetry, renameWithRetry } from './fs-rename.ts';
 
 function errno(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(`${code}: operation not permitted, rename`), { code });
@@ -124,5 +124,18 @@ describe('renameWithRetry', () => {
     writeFileSync(join(dir, 'x'), 'old');
     await renameWithRetry(join(dir, 'x.tmp'), join(dir, 'x'));
     expect(readFileSync(join(dir, 'x'), 'utf8')).toBe('new');
+  });
+});
+
+describe('openSyncWithRetry / openWithRetry', () => {
+  it('retries a Windows EPERM on creating the tmp file, and never on POSIX', async () => {
+    let n = 0;
+    const open = (() => { n += 1; if (n < 3) throw errno('EPERM'); return 7; }) as never;
+    expect(openSyncWithRetry('x', 'w', 0o600, { platform: 'win32', open, sleep: () => {} })).toBe(7);
+    let m = 0;
+    const asyncOpen = (async () => { m += 1; if (m < 3) throw errno('EPERM'); return 'h'; }) as never;
+    await expect(openWithRetry('x', 'w', 0o600, { platform: 'win32', open: asyncOpen, sleep: async () => {} })).resolves.toBe('h');
+    const deny = (() => { throw errno('EPERM'); }) as never;
+    expect(() => openSyncWithRetry('x', 'w', 0o600, { platform: 'linux', open: deny })).toThrow('EPERM');
   });
 });

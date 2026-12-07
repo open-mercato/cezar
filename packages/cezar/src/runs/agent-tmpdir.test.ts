@@ -6,10 +6,12 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -17,9 +19,30 @@ import {
   agentTmpDir,
   agentTmpDirEnabled,
   agentTmpEnv,
+  agentTmpRoots,
   removeAgentTmpDir,
+  SOCKET_HEADROOM,
+  securePrivateDir,
   sweepAgentTmpDirs,
 } from './agent-tmpdir.ts';
+import { execFile } from 'node:child_process';
+import { createServer } from 'node:net';
+
+/** Occupy every candidate root's project namespace with a file, so no root can mint a directory. */
+function blockEveryRoot(dataDir: string): void {
+  for (const ns of agentTmpRoots(dataDir)) {
+    mkdirSync(dirname(ns), { recursive: true });
+    writeFileSync(ns, 'not a directory', 'utf8');
+  }
+}
+
+function gitInsideWorktree(path: string): Promise<string> {
+  return new Promise((resolve) => {
+    execFile('git', ['-C', path, 'rev-parse', '--is-inside-work-tree'], (error, stdout) => {
+      resolve(error ? '' : stdout.trim());
+    });
+  });
+}
 
 /**
  * #785: every agent shared the host's temp directory, and when that directory
@@ -42,8 +65,28 @@ describe('agentTmpEnv — per-run temp directory (#785)', () => {
   it('gives the run its own directory and creates it before the backend spawns', () => {
     const env = agentTmpEnv(dataDir, 'run-a', {});
     expect(env.TMPDIR).toBe(agentTmpDir(dataDir, 'run-a'));
-    expect(env.TMPDIR).toBe(join(dataDir, 'tmp', 'run-a'));
+    expect(env.TMPDIR).not.toContain(dataDir);
     expect(existsSync(env.TMPDIR as string)).toBe(true);
+  });
+
+  it('honors an explicit CEZ_HOME and keeps it outside the checkout', () => {
+    const home = mkdtempSync(join(realpathSync(tmpdir()), 'ch-'));
+    const env = { CEZ_HOME: home };
+    try {
+      expect(agentTmpEnv(dataDir, 'explicit-home', env).TMPDIR)
+        .toBe(agentTmpDir(dataDir, 'explicit-home', env));
+      expect(agentTmpDir(dataDir, 'explicit-home', env)).toContain(home);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back outside the checkout when CEZ_HOME is inside it', () => {
+    const inside = join(dataDir, 'state');
+    const env = { CEZ_HOME: inside };
+    const path = agentTmpDir(dataDir, 'inside-home', env);
+    expect(path.startsWith(`${dataDir}/`)).toBe(false);
+    expect(agentTmpEnv(dataDir, 'inside-home', env).TMPDIR).toBe(path);
   });
 
   // A tool that reads TMP (or TEMP) would otherwise follow the host value straight
@@ -59,10 +102,27 @@ describe('agentTmpEnv — per-run temp directory (#785)', () => {
       .not.toBe(agentTmpEnv(dataDir, 'run-b', {}).TMPDIR);
   });
 
+  it('keeps scratch outside a checkout when CEZ_HOME is a sibling repo directory', async () => {
+    const repo = mkdtempSync(join(realpathSync(tmpdir()), 'cez-agent-boundary-repo-'));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        execFile('git', ['init', '-q', repo], (error) => (error ? reject(error) : resolve()));
+      });
+      const checkoutData = join(repo, '.ai', 'cezar');
+      const scratch = agentTmpDir(checkoutData, 'run-boundary', {
+        CEZ_HOME: join(repo, '.cezar'),
+      });
+      expect(relative(repo, scratch)).toMatch(/^\.\./);
+      expect(await gitInsideWorktree(scratch)).not.toBe('true');
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   it('fails with a named, actionable error when the directory cannot be created', () => {
-    // `<dataDir>/tmp` occupied by a FILE — mkdir cannot make the run's directory
-    // under it. Deterministic and portable, unlike simulating a quota.
-    writeFileSync(join(dataDir, 'tmp'), 'not a directory', 'utf8');
+    // The hashed project namespace occupied by a FILE — mkdir cannot make the
+    // run's directory. Deterministic and portable, unlike simulating a quota.
+    blockEveryRoot(dataDir);
     let thrown: unknown;
     try {
       agentTmpEnv(dataDir, 'run-c', {});
@@ -71,7 +131,7 @@ describe('agentTmpEnv — per-run temp directory (#785)', () => {
     }
     expect(thrown).toBeInstanceOf(AgentTempDirError);
     expect((thrown as Error).message).toContain('agent temp directory is not writable');
-    expect((thrown as Error).message).toContain(join(dataDir, 'tmp', 'run-c'));
+    expect((thrown as Error).message).toContain('/run-c');
     // The remedy names the opt-out, so the message alone is enough to act on.
     expect((thrown as Error).message).toContain('CEZ_AGENT_TMPDIR=0');
   });
@@ -82,13 +142,15 @@ describe('agentTmpEnv — per-run temp directory (#785)', () => {
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'fails when the directory exists but rejects writes',
     () => {
-      const dir = agentTmpDir(dataDir, 'run-d');
-      mkdirSync(dir, { recursive: true });
-      chmodSync(dir, 0o500);
+      const dirs = agentTmpRoots(dataDir).map((ns) => join(ns, 'run-d'));
+      for (const dir of dirs) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        chmodSync(dir, 0o500);
+      }
       try {
         expect(() => agentTmpEnv(dataDir, 'run-d', {})).toThrow(AgentTempDirError);
       } finally {
-        chmodSync(dir, 0o700);
+        for (const dir of dirs) chmodSync(dir, 0o700);
       }
     },
   );
@@ -123,7 +185,8 @@ describe('agentTmpEnv — per-run temp directory (#785)', () => {
     });
 
     it('is not fooled by an unusable directory it would otherwise have minted', () => {
-      writeFileSync(join(dataDir, 'tmp'), 'not a directory', 'utf8');
+      mkdirSync(dirname(dirname(agentTmpDir(dataDir, 'run-h'))), { recursive: true });
+      writeFileSync(dirname(agentTmpDir(dataDir, 'run-h')), 'not a directory', 'utf8');
       expect(agentTmpEnv(dataDir, 'run-h', { CEZ_AGENT_TMPDIR: '0' })).toEqual({});
     });
 
@@ -132,6 +195,86 @@ describe('agentTmpEnv — per-run temp directory (#785)', () => {
       expect(agentTmpDirEnabled({ CEZ_AGENT_TMPDIR: '1' })).toBe(true);
       expect(agentTmpDirEnabled({ CEZ_AGENT_TMPDIR: 'false' })).toBe(true);
       expect(agentTmpDirEnabled({ CEZ_AGENT_TMPDIR: '0' })).toBe(false);
+    });
+  });
+});
+
+/**
+ * The scratch tree is the agent's whole `TMPDIR`, and the Claude backend
+ * round-trips each command's stdout and stderr through a file in it. Default
+ * permissions make that world-readable, and the platform-temp fallback root is a
+ * fixed path in a directory every local user can write — the pair CodeQL flagged
+ * as `js/insecure-temporary-file` (high) on #1129.
+ */
+describe('agent scratch is private to its owner (#999)', () => {
+  let dataDir: string;
+
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(realpathSync(tmpdir()), 'cez-agent-tmpdir-perm-'));
+  });
+
+  afterEach(() => {
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it.skipIf(process.platform === 'win32')('mints the run directory owner-only', () => {
+    const dir = agentTmpEnv(dataDir, 'run-private', {}).TMPDIR as string;
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+  });
+
+  // The fallback is reached only through CEZ_HOME-inside-the-checkout, so this is
+  // also the end-to-end proof that agentTmpEnv vets the shared root before use.
+  it.skipIf(process.platform === 'win32')('mints the platform-temp fallback root owner-only', () => {
+    const env = { CEZ_HOME: join(dataDir, 'state') };
+    const dir = agentTmpEnv(dataDir, 'run-fallback', env).TMPDIR as string;
+    expect(dir.startsWith(`${dataDir}/`)).toBe(false);
+    // <platform tmp>/cez-agent/<hashed project>/<runId>
+    expect(statSync(dirname(dirname(dir))).mode & 0o777).toBe(0o700);
+  });
+
+  describe('securePrivateDir', () => {
+    it.skipIf(process.platform === 'win32')('creates a missing base owner-only', () => {
+      const base = join(dataDir, 'nested', 'base');
+      securePrivateDir(base);
+      expect(statSync(base).mode & 0o777).toBe(0o700);
+    });
+
+    // The realistic case on a long-lived box: a base minted before this guard
+    // existed, left group- and world-readable by the ambient umask.
+    it.skipIf(process.platform === 'win32')('re-tightens a loose base it owns', () => {
+      const base = join(dataDir, 'loose');
+      mkdirSync(base, { recursive: true, mode: 0o755 });
+      chmodSync(base, 0o755);
+      securePrivateDir(base);
+      expect(statSync(base).mode & 0o777).toBe(0o700);
+    });
+
+    // The attack the fixed fallback path invites: pre-create it as a symlink into
+    // a directory the attacker reads, and every agent's scratch lands there.
+    it('refuses a symlinked base instead of following it', () => {
+      const target = join(dataDir, 'attacker');
+      const base = join(dataDir, 'link');
+      mkdirSync(target, { recursive: true });
+      symlinkSync(target, base);
+      expect(() => securePrivateDir(base)).toThrow(AgentTempDirError);
+      expect(readdirSync(target)).toEqual([]);
+    });
+
+    // The thread footer renders this message and nothing else, so the one thing it
+    // tells the reader to do has to be the thing that helps.
+    it('names a remedy that fits, not “free disk space”', () => {
+      const base = join(dataDir, 'link-remedy');
+      mkdirSync(join(dataDir, 'elsewhere'), { recursive: true });
+      symlinkSync(join(dataDir, 'elsewhere'), base);
+      expect(() => securePrivateDir(base)).toThrow(/remove or take ownership of that path/);
+      expect(() => securePrivateDir(base)).not.toThrow(/free disk space/);
+      expect(() => securePrivateDir(base)).toThrow(/CEZ_AGENT_TMPDIR=0/);
+    });
+
+    it('is idempotent across runs sharing the base', () => {
+      const base = join(dataDir, 'shared');
+      securePrivateDir(base);
+      expect(() => securePrivateDir(base)).not.toThrow();
     });
   });
 });
@@ -200,32 +343,33 @@ describe('reaping the per-run temp directories (#785)', () => {
     expect(existsSync(join(dataDir, 'runs', 'a.ndjson'))).toBe(true);
   });
 
-  // The recursive delete used to be a synchronous rimraf on the main thread; on a slow volume
-  // an agent temp dir full of browser-profile files froze the cockpit for minutes. The path
-  // must be free the moment the reap returns, so a Continue can re-create it safely, and the
-  // delete must finish in the background.
+  // #1702: the recursive delete used to be a synchronous rimraf on the main thread; on a slow
+  // volume an agent temp dir full of browser-profile files froze the cockpit for minutes. The
+  // path must be free the moment the reap returns, and the delete must finish in the background.
   it('frees the run path at once and deletes the tree in the background', async () => {
     const dir = agentTmpEnv(dataDir, 'run-bg', {}).TMPDIR as string;
+    const root = dirname(dir);
     mkdirSync(join(dir, 'profile', 'Default'), { recursive: true });
     writeFileSync(join(dir, 'profile', 'Default', 'Cookies'), 'x', 'utf8');
     removeAgentTmpDir(dataDir, 'run-bg');
     expect(existsSync(dir)).toBe(false);
     // Nothing was deleted on the calling tick: the tree was only detached.
-    expect(readdirSync(join(dataDir, 'tmp')).filter((n) => n.startsWith('.trash-run-bg-'))).toHaveLength(1);
+    expect(readdirSync(root).filter((n) => n.startsWith('.trash-run-bg-'))).toHaveLength(1);
     // A Continue re-creates the directory while the old tree is still being deleted.
     const again = agentTmpEnv(dataDir, 'run-bg', {}).TMPDIR as string;
+    expect(again).toBe(dir);
     writeFileSync(join(again, 'fresh.txt'), 'x', 'utf8');
     await vi.waitFor(() => {
-      expect(readdirSync(join(dataDir, 'tmp'))).toEqual(['run-bg']);
+      expect(readdirSync(root)).toEqual(['run-bg']);
     });
     expect(existsSync(join(again, 'fresh.txt'))).toBe(true);
   });
 
   it('finishes trash an interrupted background delete left behind', async () => {
-    const trash = join(dataDir, 'tmp', '.trash-run-old-1-1');
+    const root = dirname(agentTmpEnv(dataDir, 'live', {}).TMPDIR as string);
+    const trash = join(root, '.trash-run-old-1-1');
     mkdirSync(join(trash, 'nested'), { recursive: true });
     writeFileSync(join(trash, 'nested', 'f'), 'x', 'utf8');
-    agentTmpEnv(dataDir, 'live', {});
     expect(sweepAgentTmpDirs(dataDir, ['live'])).toEqual([]);
     await vi.waitFor(() => {
       expect(existsSync(trash)).toBe(false);
@@ -235,5 +379,131 @@ describe('reaping the per-run temp directories (#785)', () => {
 
   it('is a no-op before any run has minted a directory', () => {
     expect(sweepAgentTmpDirs(dataDir, [])).toEqual([]);
+  });
+});
+
+/**
+ * #1936: tools bind Unix sockets under TMPDIR — tsx at `$TMPDIR/tsx-<uid>/<pid>.pipe` —
+ * and `sun_path` is 104 bytes on macOS, 108 on Linux. A scratch path built from a long
+ * home and a full run uuid overflowed it, so `tsx` and commit hooks died with
+ * `listen EINVAL` before doing anything.
+ */
+describe('agent scratch leaves room for a Unix socket (#1936)', () => {
+  const runId = 'e3c8a976-1b2f-4c3d-9e8f-0123456789ab';
+  let dataDir: string;
+  let homeRoot: string;
+  let longHome: string;
+  const minted: string[] = [];
+
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(realpathSync(tmpdir()), 'cez-agent-tmpdir-sock-'));
+    // A home that alone eats most of the budget, like `/Users/firstname.lastname/…` —
+    // outside dataDir, or the inside-the-checkout fallback would mask the overflow.
+    homeRoot = mkdtempSync(join(realpathSync(tmpdir()), 'cez-agent-home-'));
+    longHome = join(homeRoot, 'h'.repeat(60), '.cezar');
+  });
+
+  afterEach(() => {
+    for (const dir of minted.splice(0)) rmSync(dirname(dir), { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(homeRoot, { recursive: true, force: true });
+  });
+
+  function mint(id: string, env: NodeJS.ProcessEnv): string {
+    const dir = agentTmpEnv(dataDir, id, env).TMPDIR as string;
+    minted.push(dir);
+    return dir;
+  }
+
+  it.skipIf(process.platform === 'win32')('binds a tsx-shaped socket under a long home and a full run uuid', async () => {
+    const dir = mint(runId, { CEZ_HOME: longHome });
+    const socketDir = join(dir, `tsx-${process.getuid?.() ?? 0}`);
+    mkdirSync(socketDir, { recursive: true });
+    const server = createServer();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(join(socketDir, `${process.pid}.pipe`), resolve);
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  // The Claude Code Linux sandbox bridges its proxy through `$TMPDIR/claude-http-<16 hex>.sock`
+  // (35 bytes with the slash) and loses its shell when that does not bind.
+  it('leaves room for the longest known socket names under a typical home', () => {
+    const limit = process.platform === 'linux' ? 107 : 103;
+    const dir = mint(runId, { CEZ_HOME: join(homeRoot, '.cezar') });
+    for (const name of [`/claude-http-${'f'.repeat(16)}.sock`, `/tsx-4294967295/${'9'.repeat(10)}.pipe`]) {
+      expect(Buffer.byteLength(dir + name)).toBeLessThanOrEqual(limit);
+    }
+    expect(SOCKET_HEADROOM).toBeGreaterThanOrEqual(36);
+  });
+
+  it.skipIf(process.platform === 'win32')('binds a claude-sandbox-shaped socket under a long home', async () => {
+    const dir = mint(runId, { CEZ_HOME: longHome });
+    const server = createServer();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(join(dir, `claude-http-${'a'.repeat(16)}.sock`), resolve);
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  // The preferred short root is a shared path; one we cannot use must not fail the run.
+  it.skipIf(process.platform === 'win32')('quietly falls to the next root when the short root is unusable', () => {
+    const dir = mint(runId, { CEZ_HOME: longHome });
+    const first = dir.split('/').slice(0, -2).join('/');
+    rmSync(first, { recursive: true, force: true });
+    writeFileSync(first, 'x');
+    try {
+      const alt = agentTmpEnv(dataDir, runId, { CEZ_HOME: longHome }).TMPDIR as string;
+      minted.push(alt);
+      expect(alt).not.toBe(dir);
+      expect(existsSync(alt)).toBe(true);
+    } finally {
+      rmSync(first, { force: true });
+    }
+  });
+
+  it('still prefers CEZ_HOME when its path fits', () => {
+    const home = mkdtempSync(join(realpathSync(tmpdir()), 'ch-'));
+    try {
+      expect(mint(runId, { CEZ_HOME: home }).startsWith(`${home}/`)).toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('gives concurrent runs distinct directories, and Continue the same one', () => {
+    const other = 'e3c8a976-77aa-4c3d-9e8f-0123456789ab';
+    const env = { CEZ_HOME: longHome };
+    const a = mint(runId, env);
+    const b = mint(other, env);
+    expect(a).not.toBe(b);
+    expect(agentTmpEnv(dataDir, runId, env).TMPDIR).toBe(a);
+    removeAgentTmpDir(dataDir, other);
+    expect(existsSync(a)).toBe(true);
+  });
+
+  // A run live across the upgrade still has its #1825-layout directory, named by the full id.
+  it('keeps a live run’s pre-#1936 directory and reaps an orphan one', () => {
+    const live = mint(runId, {});
+    const ns = dirname(live);
+    const liveLegacy = join(ns, runId);
+    const orphanLegacy = join(ns, 'aaaaaaaa-1b2f-4c3d-9e8f-0123456789ab');
+    mkdirSync(liveLegacy, { recursive: true });
+    mkdirSync(orphanLegacy, { recursive: true });
+    sweepAgentTmpDirs(dataDir, [runId]);
+    expect(existsSync(live)).toBe(true);
+    expect(existsSync(liveLegacy)).toBe(true);
+    expect(existsSync(orphanLegacy)).toBe(false);
+    removeAgentTmpDir(dataDir, runId);
+    expect(existsSync(live)).toBe(false);
+    expect(existsSync(liveLegacy)).toBe(false);
   });
 });

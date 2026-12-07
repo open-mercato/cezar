@@ -15,6 +15,7 @@ import {
   resumeCommand,
   resumeHint,
   runActionFlags,
+  landBranchPrompt,
 } from './run-actions'
 
 const step = (extra: Partial<StepState> = {}): StepState => ({
@@ -59,6 +60,12 @@ describe('completed task worktree removal (#1600)', () => {
 })
 
 describe('runActionFlags — the visibility matrix, all 7 statuses × archived', () => {
+  it('can Continue a projected session without offering its alias as a CLI resume handle', () => {
+    const record = run('done', { runner: 'codex', steps: [step({ sessionId: 'ref_fixture', sessionIdProjected: true })] })
+    expect(runActionFlags(record)).toMatchObject({ continueRun: true, terminal: false })
+    expect(resumeHint(record)).toBeUndefined()
+    expect(cliTargetResumes(record, 'cli:codex')).toBe(false)
+  })
   // The legacy header's rules verbatim (web/app.js `updateDetail`):
   //   active(running|queued|waiting) → cancel, no delete/archive/continue/terminal;
   //   finish only at the waiting/review gates; continue+terminal need a closed run WITH a
@@ -344,5 +351,20 @@ describe('lifecycle action exclusion', () => {
     expect(runActionFlags(record)).toMatchObject({finish:false,continueRun:false,terminal:false,cancel:false,deleteRun:false})
     expect(resumeHint(record)).toBeUndefined()
     expect(cliTargetResumes(record, 'claude')).toBe(false)
+  })
+})
+
+describe('landBranchPrompt', () => {
+  it('rebases onto and pushes to the remote git status measured against, never a literal origin', () => {
+    const prompt = landBranchPrompt('main', 'upstream', ['npm test', 'npm run lint'])
+    expect(prompt).toContain('fetch upstream and rebase this branch onto upstream/main')
+    expect(prompt).toContain('`git push upstream HEAD:main`')
+    expect(prompt).toContain('run the required checks (`npm test`, `npm run lint`) and stop without pushing if any fails')
+    expect(prompt).not.toMatch(/\borigin\b/)
+  })
+
+  it('still asks for the project checks when none are configured', () => {
+    expect(landBranchPrompt('trunk', 'origin')).toContain("run the project's checks and stop without pushing if any fails")
+    expect(landBranchPrompt('trunk', 'origin')).toContain('`git push origin HEAD:trunk`')
   })
 })

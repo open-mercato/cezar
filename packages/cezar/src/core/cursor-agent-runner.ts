@@ -9,7 +9,9 @@
  * `UiEvent`s alongside (same pattern as claude/codex/opencode).
  */
 
-import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn as nodeSpawn } from './process-launch.ts';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { installHintCommand } from './agent-install.ts';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -90,12 +92,14 @@ export type BuildCursorArgsInput = {
   userPrompt: string;
   systemPrompt?: string;
   model?: string;
+  enforceReadOnly?: boolean;
 };
 
 /** CLI argv for headless write mode (prompt is the final positional). */
 export function buildCursorArgs(input: BuildCursorArgsInput): string[] {
   const prompt = prependSystemPrompt(input.systemPrompt, input.userPrompt);
-  const args = ['-p', '--force', '--trust', '--output-format', 'stream-json'];
+  // `--force` is what lets it run anything, so ask mode goes without it.
+  const args = ['-p', ...(input.enforceReadOnly ? ['--mode', 'ask'] : ['--force']), '--trust', '--output-format', 'stream-json'];
   if (input.model?.trim()) {
     args.push('--model', input.model.trim());
   }
@@ -128,7 +132,7 @@ function wrapSpawnError(err: unknown, bin: string): Error {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ENOENT') {
     return new Error(
-      `\`${bin}\` not found on PATH — install the Cursor CLI (curl https://cursor.com/install -fsS | bash) and run \`agent login\` (or set CEZ_CURSOR_AGENT_BIN)`,
+      `\`${bin}\` not found on PATH — install the Cursor CLI (${installHintCommand('cursor')}) and run \`agent login\` (or set CEZ_CURSOR_AGENT_BIN)`,
     );
   }
   return err instanceof Error ? err : new Error(String(err));
@@ -174,6 +178,7 @@ export class CursorAgentRunner implements AgentRunner {
       userPrompt: spec.userPrompt,
       systemPrompt: spec.systemPrompt,
       model: spec.model,
+      ...(spec.enforceReadOnly ? { enforceReadOnly: true } : {}),
     });
 
     let child: ChildProcessWithoutNullStreams;
@@ -237,7 +242,9 @@ export class CursorAgentRunner implements AgentRunner {
       onEvent?.(event);
     };
 
-    const limitMs = spec.timeoutMs ?? this.timeoutMs;
+    // Interactive sessions pass 0 because they wait for the user between turns. Print mode never
+    // does: the process IS one turn, so silence means stuck, and 0 left a hung turn running forever.
+    const limitMs = spec.timeoutMs !== undefined && spec.timeoutMs > 0 ? spec.timeoutMs : this.timeoutMs;
     let killTimer: NodeJS.Timeout | undefined;
     const deadline = armInactivityDeadline(limitMs, () => {
       timedOut = true;
@@ -333,6 +340,7 @@ export class CursorAgentRunner implements AgentRunner {
     const session: AgentSession = {
       result,
       pid: child.pid,
+      acceptsMessages: false,
       sendMessage(_content: ContentBlock[]): boolean {
         onEvent?.({
           type: 'note',

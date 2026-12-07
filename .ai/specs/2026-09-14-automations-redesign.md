@@ -1,6 +1,6 @@
 # Automations — scheduled triggers, the redesigned surface, and creation from a prompt
 
-> Slug: `automations-redesign` · Status: **designed, awaiting implementation** · Source design:
+> Slug: `automations-redesign` · Status: **implemented** (default-on, `CEZ_AUTOMATIONS=0` turns it off; `server/capabilities.ts`). Since then GitHub polls grew from four events to eleven (#2508 and earlier; see Q6) · Source design:
 > `assets/automations-redesign/` (Claude Design export "cezar Automations", 2026-09-14).
 > Extends `2026-07-25-github-automations.md` (the shipped feature, amended by #801) and absorbs
 > the pending "automations from a prompt" patch (`2026-09-13-automations-from-prompt.md`), which
@@ -31,7 +31,7 @@ form beside its JSON form.
 | Q3 | Budget per run | **Dropped.** No budget field in the editor, no budget in the list's "Runs as" cell. |
 | Q4 | Dispatch per automation | **Dispatch on/off + up to N subtasks → `dispatch.intent.maxSubtasks`; "review child" is a prompt-level instruction**, no contract change. |
 | Q5 | Delivery | **One spec, one PR.** Phases below structure the work and the review, not the PRs. |
-| Q6 | New GitHub events (`pull_request.review_requested`, `release.published`) | **Deferred.** Event chips show the four events the poller reconstructs. |
+| Q6 | New GitHub events (`pull_request.review_requested`, `release.published`) | **Deferred** at design time; the event chips showed the four events the poller reconstructed. As built the poller knows eleven (`automationEventSchema`, `packages/contract/src/automations.ts`): `pull_request.opened`, `pull_request.labeled`, `pull_request.unlabeled`, `pull_request.reviewed`, `pull_request.review_requested`, `pull_request.rereview_requested`, `pull_request.closed`, `pull_request.merged`, `issue.opened`, `issue.labeled`, `issue.unlabeled`. |
 | Q7 | Templates "From your other projects" | **Included.** A workspace-level read-only endpoint lists other registered projects' automations. |
 | Q8 | Gating | **Default-on.** `capabilities.automations = CEZ_AUTOMATIONS !== '0'`. Breaking per `BACKWARD_COMPATIBILITY.md`; takes the deprecation path (README + CHANGELOG + minor bump called out as breaking). |
 | Q9 | Time zone for schedules | Applied default: **server's local zone**, shown in the editor and the header; the structured schedule is stored, the cron string is derived. |
@@ -209,7 +209,7 @@ type AutomationDefinition = {
 ```
 
 Validation (storage `superRefine`, mirrored in the route schema): `kind === 'github'` requires
-`events` (1–4), `intervalSeconds`, `filters` (defaults fill), and the existing `changedLabels`
+`events` (1–4 at design time; 1–11 as built), `intervalSeconds`, `filters` (defaults fill), and the existing `changedLabels`
 rule; `kind === 'schedule'` requires `schedule` and forbids `events`/`filters` (400 "a scheduled
 automation has no GitHub filter"). `schedule.type` decides which keys are read; unknown keys
 survive (`.passthrough()`). `task.dispatch.maxSubtasks` is bounded by
@@ -283,6 +283,14 @@ spellings), behind the origin guard and the automations gate (now default-on).
   - `timeZone`: `Intl.DateTimeFormat().resolvedOptions().timeZone` of the server.
   - `stats` (this calendar week, Monday 00:00 in `timeZone` → now): `{ runs, failed,
     agentSeconds, costUsd? }`; `costUsd` absent when `capabilities.costMetrics` is off.
+    It covers every automation-launched run in the project's store, including runs of a removed
+    or replaced definition, which has no row of its own. A run lands in the week by `startedAt`,
+    else `createdAt`; `agentSeconds` counts only from `startedAt`, so queue wait is not agent
+    time (#1957). It is wall-clock time from `startedAt` to `finishedAt` (or now), parked
+    `waiting` turns included, because no record says when a run was parked; the strip labels it
+    "elapsed", not "agent time" (#1988). Run steps cannot replace it: a step's `startedAt` is stamped per iteration and nothing records a
+    step entering or leaving `waiting`, so summing them still spans a park. Honest "agent time" needs
+    an optional `activeMs` on `RunRecord` (a contract change), left as a follow-up.
   - each entry: `…definition, state?, latestLog?, counts` (existing) + `nextRunAt?`
     (schedule → `state.nextRunAt`; github → `state.nextCheckAt` when enabled), `lastRun?:
     { runId, status, ts, costUsd? }` (the newest `launched|manual|catch-up|failed` row joined
@@ -353,7 +361,7 @@ z-10 — the cockpit's existing route header (`routes/inbox.tsx:84` is the refer
   separators `text-soft-foreground`; `Button` primary `+ New automation`.
 - **Stats strip** (`StatsStrip`): label "THIS WEEK" 600 11px uppercase `.05em` soft; four
   figures `<b>` 600 14px mono tabular + 12.5px label: runs, `$spent` spent (hidden when
-  `costUsd` absent), failed (value in `--danger` when > 0), agent time (`Xh Ym`); then
+  `costUsd` absent), failed (value in `--danger` when > 0), elapsed (`Xh Ym`, #1988); then
   `StatusDot pending pulse` "N GitHub polls continuous" (enabled github automations); spacer;
   `clock-3` 13px "next **HH:MM** <name>" (name ellipsis at 180px); `Button` outline sm
   `calendar-clock` "Next runs" + count 500 11px mono muted → opens the rail.
@@ -451,7 +459,7 @@ soft ellipsis; empty: "Nothing scheduled — GitHub polls still run." 12.5px sof
      row Mon…Sun (`padding 0 9px`); hours shows "every `Select` (1,2,3,4,6,8,12 h) starting at
      00:00" 13px muted; otherwise `TimeRow`: "at" `Input` HH (width 56, mono, centred) ":" `Input`
      MM, `timeZone` mono 12px; last line "cron" 12px mono soft + `BranchChip` `cronOf`. GitHub:
-     `Chip` row of the four events (mono, multi-select — the shipped feature allows several;
+     `Chip` row of the events (four at design time, eleven as built; mono, multi-select — the shipped feature allows several;
      the design's chips read as one but the contract is `events[]`), "poll every `Select` (2, 5,
      10, 15, 30, 60 min) · last `filters.lookbackDays` days · maximum `filters.maxRecords`
      records" 13px muted; the advanced filters (authors, assignees, labels, lookback, max) live in
@@ -820,3 +828,23 @@ Pin weekday 09:00 plus Friday 16:00; duplicate/coincident instants; spring gap/f
 ### Risks & review
 
 High-risk additive API/storage/launch change. No new dependency, env flag, network access or default enabling. Downgrade reduces execution to the mirrored first schedule; re-upgrade refuses conflicting mirrors. Explicit legacy schedule replacement is intentional to avoid hidden extra times. Browser evidence and supported-platform CI must be reported separately from local Windows gate failures. Design-only PR contains this amendment; implementation does not copy it into its branch.
+
+## Amendment — pausing and the work already launched (2026-11-06, #1980)
+
+Pause still only disarms the timer, and queued work stays an ordinary task (Edge cases: "Edit
+changes the schedule while a run is queued"). Two additions make that boundary visible and
+controllable:
+
+- `GET /automations/:id/work` lists the live runs of every tree the automation launched on its own
+  (schedule/catch-up triggers, GitHub and tracker polls — never a by-hand `Run now`): `queued`
+  (each `never-started` or `continuation`) and `active` (running/waiting).
+  `POST /automations/:id/cancel-queued` cancels the queued ones — cancel is durable, so restart
+  recovery cannot revive them — and keeps a queued parent whose children still run, since
+  cancelling it would stop them too. The cockpit asks before pausing a rule with pending work and
+  offers "Pause and cancel queued tasks"; a paused rule's menu offers "Pending tasks…".
+- **Behavior change:** `POST /runs/:id/dispatch` answers `409` while the run's tree root was
+  launched by an automation that is now paused, so surviving parents cannot replenish a queue the
+  user cancelled. Only a pause the user chose holds: a `once` schedule that retired itself after
+  firing, and a composer-scheduled task, never do. The paused flag is read live per dispatch: re-enabling lifts it, a restart cannot
+  lose it. Workflow graph nodes are not gated — they are the declared workflow, not agent
+  replenishment.

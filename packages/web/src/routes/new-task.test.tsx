@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { createQueryClient } from '@/api/query-client'
 import { workspaceQueryKeys } from '@/api/queries'
 import type {
+  AgentFallbackPolicy,
   AgentProfilesResponse,
   ConfigResponse,
   HealthResponse,
@@ -65,7 +66,7 @@ const HEALTH: HealthResponse = {
     { name: 'git', available: true, version: '2.43.0' },
   ],
   forge: null,
-  capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: true, singleProject: false, automations: false, webhooks: false, dispatch: false },
+  capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: true, phonePairing: false, singleProject: false, automations: false, webhooks: false, dispatch: false },
 }
 
 const HEALTH_MULTI: HealthResponse = {
@@ -129,8 +130,8 @@ const SKILLS: Skill[] = [
 
 const WORKFLOWS: WorkflowsResponse = {
   workflows: [
-    { name: 'quick-task', description: 'Single step, no gates', source: 'built-in', steps: [] },
-    { name: 'fix-and-verify', source: 'built-in', steps: [] },
+    { name: 'quick-task', description: 'Single step, no gates', source: 'built-in', capabilities: { push: true, openPr: true, postToGithub: true }, steps: [] },
+    { name: 'fix-and-verify', source: 'built-in', capabilities: { push: true, openPr: true, postToGithub: true }, steps: [] },
   ],
   issues: [],
 }
@@ -155,14 +156,15 @@ const CONFIG: ConfigResponse = {
   modelsLocked: false,
   maxParallel: 2,
   memoryLimitMb: null,
-  worktreeRetention: 10,
+  worktreeRetention: 10, worktreeIdleDays: 7, worktreeIdleDaysOwn: false, archivedTaskDeleteDays: 90, archivedTaskDeleteDaysOwn: false,
   liveTitleUpdates: null,
   reviewGate: null,
-  profile: null, taskWorkspace: null, landing: null, landingBlocked: null, requiredChecks: [], defaultSkill: null, askSkill: null, teamSkills: true,
+  profile: null, taskWorkspace: null, landing: null, landingBlocked: null, requiredChecks: [], defaultSkill: null, askSkill: null, teamSkills: true, bypassPermissions: false, bypassPermissionsBlocked: null,
 }
 
 const WORKSPACE_CONFIG: WorkspaceConfigResponse = {
   branding: { name: 'cezar', logoUrl: null },
+  computerName: 'Test Mac',
   agentDefaults: {},
   browseRoot: '~/',
   projectsDir: '~/cezar/projects',
@@ -180,10 +182,11 @@ const WORKSPACE_CONFIG: WorkspaceConfigResponse = {
     maxParallel: 2,
     maxMonitoringSessions: 2,
     idleTimeoutMinutes: 15,
+    stallTimeoutMinutes: 10,
     monitoringWakeIntervalMinutes: null,
     autoResumeOnUsageLimit: true,
     memoryLimitMb: null,
-    worktreeRetentionDefault: 10,
+    maxActiveWorktrees: 6, maxHeavyRuns: 2, worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, worktreeRemoveGraceHours: 24, runsKept: 300, automationRunsKept: 300, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
   },
 }
 
@@ -232,6 +235,7 @@ function serve(overrides: {
   /** Agent accounts (spec 2026-07-29-agent-profiles). Omitted answers a 404, which is how every
    *  pre-existing test here keeps a composer with no account pill at all. */
   agentProfiles?: AgentProfilesResponse
+  fallbackPolicy?: AgentFallbackPolicy
   /** What `GET …/agent-profiles/:id/status` probes, per account id — read per request. */
   accountStatus?: Record<string, 'connected' | 'disconnected'>
 } = {}) {
@@ -292,7 +296,7 @@ function serve(overrides: {
       }
       // One catalog per discovering runner — the composer reads the selected runner's, so a
       // single shared answer would let a codex-only fixture stand in for claude's picker.
-      if (url === '/api/v1/models?runner=claude') return json({ runner: 'claude', models: [{ id: 'opus', label: 'opus', description: 'Opus 5' }, { id: 'sonnet', label: 'sonnet', description: 'Sonnet 5' }], source: 'live', stale: false })
+      if (url === '/api/v1/models?runner=claude') return json({ runner: 'claude', models: [{ id: 'opus', label: 'opus', description: 'Opus 5', reasoningEfforts: [{ id: 'high', description: '' }, { id: 'max', description: '' }] }, { id: 'sonnet', label: 'sonnet', description: 'Sonnet 5' }], source: 'live', stale: false })
       if (url === '/api/v1/models?runner=cursor') return json({ runner: 'cursor', models: [{ id: 'composer-2.5', label: 'Composer 2.5', description: '' }], source: 'live', stale: false })
       if (url === '/api/v1/skills') {
         if (data.skillsStatus === 'pending') return new Promise<never>(() => {})
@@ -316,6 +320,9 @@ function serve(overrides: {
       if (url === '/api/v1/workspace/config' && method === 'GET') return json(data.workspaceConfig)
       if (url === '/api/v1/workspace/agent-profiles' && method === 'GET' && data.agentProfiles) {
         return json(data.agentProfiles)
+      }
+      if (url === '/api/v1/workspace/agent-profiles/fallback-policy?projectId=default' && data.fallbackPolicy) {
+        return json(data.fallbackPolicy)
       }
       const accountStatus = url.match(/^\/api\/v1\/workspace\/agent-profiles\/([^/?]+)\/status/)
       if (accountStatus && data.accountStatus?.[accountStatus[1]!]) {
@@ -387,9 +394,72 @@ const startTask = async () => {
 
 const postedBody = () => requests.find((r) => r.method === 'POST' && r.url === '/api/v1/runs')?.body
 
+// ---- the Options panel (design Proposal 5) ----------------------------------------------------
+// Everything that is not one of the three value pills lives behind "Options ⌄": the tests reach
+// those controls by opening it first. The panel stays open across the pickers inside it.
+const optionsPanel = () => document.querySelector('[data-slot="composer-options"]') as HTMLElement | null
+async function openOptions(): Promise<HTMLElement> {
+  if (!optionsPanel()) {
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+    await waitFor(() => expect(optionsPanel()).not.toBeNull())
+  }
+  return optionsPanel()!
+}
+/** Pick a row of a menu pill by its label. */
+async function pickPill(slot: string, label: string) {
+  fireEvent.pointerDown(document.querySelector(`[data-slot="${slot}"]`) as HTMLElement)
+  const options = await screen.findAllByRole('menuitemradio')
+  fireEvent.click(options.find((o) => o.textContent?.includes(label)) as HTMLElement)
+  await waitFor(() => expect(screen.queryAllByRole('menuitemradio')).toHaveLength(0))
+}
+/** The panel's own copy of a row picker — the row's copy sits OUTSIDE the popover, so a pointer
+ *  on it dismisses the panel (as any outside click should). */
+const inPanel = (name: string) => within(optionsPanel()!).getByRole('button', { name })
+const isolationPill = () => document.querySelector('[data-slot="isolation-pill"]') as HTMLButtonElement | null
+const modePill = () => document.querySelector('[data-slot="mode-pill"]') as HTMLButtonElement | null
+/** The "Start" row: the schedule menu lives inside Options now. */
+async function openScheduleMenu() {
+  await openOptions()
+  fireEvent.click(screen.getByRole('button', { name: 'Choose task start time' }))
+}
+/** The dispatch settings' Selects (the repo's, not native): read the offered labels, pick one. */
+async function selectOptions(label: string): Promise<string[]> {
+  fireEvent.click(screen.getByLabelText(label))
+  const options = await screen.findAllByRole('option')
+  const labels = options.map((o) => o.textContent ?? '')
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
+  return labels
+}
+async function pickSelect(label: string, option: string) {
+  fireEvent.click(screen.getByLabelText(label))
+  fireEvent.click(await screen.findByRole('option', { name: option }))
+  await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
+}
+
 // ---- the hero surface -------------------------------------------------------------------------
 
 describe('the hero surface', () => {
+  it('prefills Cursor from the connection page without starting a task or keeping another runner\'s model', async () => {
+    writeDraft({ ...readDraft(), text: 'Keep my prompt', runner: 'claude', agentProfile: 'claude-work', model: 'opus', reasoningEffort: 'high' })
+    serve({ health: { ...HEALTH, checks: [...HEALTH.checks, { name: 'cursor', available: true }] },
+      providerStatus: { providers: [
+        { provider: 'claude', status: 'connected', enabled: true },
+        { provider: 'cursor', status: 'connected', enabled: true },
+      ] },
+    })
+    renderNewTask('/new?runner=cursor')
+    await pillReady()
+    await waitFor(() => expect(document.querySelector('[data-slot="runner-pill"]')?.textContent).toContain('cursor'))
+    expect(textarea().value).toBe('Keep my prompt')
+    expect(readDraft()).toMatchObject({ runner: 'cursor', agentProfile: null, model: null, reasoningEffort: null })
+    expect(requests.some((r) => r.method === 'POST' && r.url.endsWith('/runs'))).toBe(false)
+    fireEvent.pointerDown(document.querySelector('[data-slot="model-pill"]') as HTMLElement)
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /Composer 2.5/ }))
+    await startTask()
+    expect(postedBody()).toMatchObject({ runner: 'cursor', model: 'composer-2.5', task: 'Keep my prompt' })
+  })
+
   it('offers one Start action without a plan-mode switcher', async () => {
     serve()
     renderNewTask()
@@ -498,9 +568,14 @@ describe('picker data flows', () => {
     let options = await screen.findAllByRole('menuitemradio')
     fireEvent.click(options.find((option) => option.textContent?.includes('codex')) as HTMLElement)
 
-    // Model auto has no discovered capability, so there is no effort picker yet.
+    // Let the pick land (the closing menu hands focus back to its pill) before opening the
+    // panel, or that focus return would read as leaving the panel and dismiss it.
+    await waitFor(() => expect(document.querySelector('[data-slot="runner-pill"]')?.textContent).toContain('codex'))
+    await openOptions()
+    // Model auto has no discovered capability, so there is no effort picker yet. Effort is an
+    // Options row (design Proposal 5), so the panel is open for the rest of this test.
     expect(document.querySelector('[data-slot="effort-pill"]')).toBeNull()
-    fireEvent.pointerDown(document.querySelector('[data-slot="model-pill"]') as HTMLElement)
+    fireEvent.pointerDown(inPanel('Model'))
     let discovered: HTMLElement | undefined
     await waitFor(() => {
       discovered = screen.getAllByRole('menuitemradio').find((option) => option.textContent?.includes('gpt-future'))
@@ -521,6 +596,32 @@ describe('picker data flows', () => {
       model: 'gpt-future',
       reasoningEffort: 'high',
     })
+  })
+
+  it('offers the Claude CLI\'s own effort levels for a discovered Claude model (#808)', async () => {
+    serve({ health: HEALTH_MULTI, providerStatus: PROVIDERS_MULTI })
+    renderNewTask()
+    await pillReady()
+    await openOptions()
+
+    expect(document.querySelector('[data-slot="effort-pill"]')).toBeNull()
+    fireEvent.pointerDown(inPanel('Model'))
+    let opus: HTMLElement | undefined
+    await waitFor(() => {
+      opus = screen.getAllByRole('menuitemradio').find((option) => option.textContent?.includes('Opus 5'))
+      expect(opus).toBeDefined()
+    })
+    fireEvent.click(opus as HTMLElement)
+    // Value only, inside a row already labelled "Effort": `default`, not "Effort: Claude default".
+    await waitFor(() => expect(document.querySelector('[data-slot="effort-pill"]')?.textContent).toBe('default'))
+
+    fireEvent.pointerDown(document.querySelector('[data-slot="effort-pill"]') as HTMLElement)
+    const options = await screen.findAllByRole('menuitemradio')
+    fireEvent.click(options.find((option) => option.textContent?.includes('max')) as HTMLElement)
+    fireEvent.change(textarea(), { target: { value: 'Think hard' } })
+    await startTask()
+
+    expect(postedBody()).toMatchObject({ task: 'Think hard', model: 'opus', reasoningEffort: 'max' })
   })
 
   it('excludes disconnected providers from the runner choices even when health detects them', async () => {
@@ -618,7 +719,8 @@ describe('picker data flows', () => {
       // Unchecking the chip changes where the work lands, so it has to change what the header
       // says. This is the regression: the line was printed unconditionally, so it kept promising
       // isolation for a run that was about to edit the user's checkout directly.
-      fireEvent.click(document.querySelector('[data-slot="worktree-toggle"]') as HTMLButtonElement)
+      await openOptions()
+      await pickPill('isolation-pill', 'in place')
       await waitFor(() => expect(note())
         .toBe('Runs in the repo working tree — your checkout is modified directly.'))
     })
@@ -653,6 +755,7 @@ describe('picker data flows', () => {
     serve({ health: HEALTH_NO_GIT, repo: REPO_NO_GIT })
     renderNewTask()
     await pillReady()
+    await openOptions()
     const pill = document.querySelector('[data-slot="variants-pill"]') as HTMLButtonElement
     expect(pill.disabled).toBe(true)
     expect(pill.title).toContain('need a git repository')
@@ -666,9 +769,10 @@ describe('picker data flows', () => {
     serve({ health: HEALTH_NO_GIT, repo: REPO })
     renderNewTask()
     await pillReady()
+    await openOptions()
     const pill = document.querySelector('[data-slot="variants-pill"]') as HTMLButtonElement
     expect(pill.disabled).toBe(false)
-    expect(document.querySelector('[data-slot="worktree-toggle"]')).not.toBeNull()
+    expect(isolationPill()).not.toBeNull()
     fireEvent.change(textarea(), { target: { value: 'Fix the composer git detection' } })
     await startTask()
     // `worktree` is sent only when explicitly OFF (new-task-form.ts): an absent key IS the
@@ -680,9 +784,11 @@ describe('picker data flows', () => {
     serve({ repo: { ...REPO, baseBranch: 'develop' } })
     renderNewTask()
     await pillReady()
+    await openOptions()
     const basePill = () => document.querySelector('[data-slot="base-pill"]') as HTMLElement
     await waitFor(() => expect(basePill()).not.toBeNull())
-    expect(basePill().textContent).toContain('base: develop')
+    // Value only: the row is labelled "Base branch", so the pill carries just the branch.
+    expect(basePill().textContent).toBe('develop')
 
     fireEvent.pointerDown(basePill())
     const options = await screen.findAllByRole('menuitemradio')
@@ -705,6 +811,7 @@ describe('picker data flows', () => {
     serve({ repo: { ...REPO, branches: ['main', 'develop', 'feature/searchable-base'] } })
     renderNewTask()
     await pillReady()
+    await openOptions()
 
     fireEvent.pointerDown(document.querySelector('[data-slot="base-pill"]') as HTMLElement)
     const search = await screen.findByRole('searchbox', { name: 'Search branches…' })
@@ -717,7 +824,7 @@ describe('picker data flows', () => {
 
     fireEvent.change(search, { target: { value: 'missing' } })
     expect(screen.queryAllByRole('menuitemradio')).toHaveLength(0)
-    expect(screen.getByText('No branches found.')).not.toBeNull()
+    expect(screen.getByText('No matches found.')).not.toBeNull()
 
     fireEvent.keyDown(search, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('searchbox', { name: 'Search branches…' })).toBeNull())
@@ -1210,7 +1317,7 @@ describe('submit', () => {
           workflows: {
             workflows: [
               ...WORKFLOWS.workflows,
-              { name: 'one-step', source: 'file', steps: [{ id: 'task', name: 'Task', prompt: '{{task}}' }] },
+              { name: 'one-step', source: 'file', capabilities: { push: true, openPr: true, postToGithub: true }, steps: [{ id: 'task', name: 'Task', prompt: '{{task}}' }] },
             ],
             issues: [],
           },
@@ -1226,9 +1333,9 @@ describe('submit', () => {
       serve(testCase.overrides)
       renderNewTask()
       await pillReady(testCase.label)
-      const worktree = document.querySelector('[data-slot="worktree-toggle"]') as HTMLButtonElement
-      fireEvent.click(worktree)
-      expect(worktree.getAttribute('aria-checked')).toBe('false')
+      await openOptions()
+      await pickPill('isolation-pill', 'in place')
+      expect(isolationPill()?.textContent).toContain('in place')
       fireEvent.change(textarea(), { target: { value: `Run ${testCase.label} in place` } })
       await startTask()
       expect(postedBody()).toMatchObject({ ...testCase.expected, worktree: false })
@@ -1247,8 +1354,8 @@ describe('submit', () => {
     })
     renderNewTask()
     await pillReady()
-    const worktree = document.querySelector('[data-slot="worktree-toggle"]') as HTMLButtonElement
-    expect(worktree.getAttribute('aria-checked')).toBe('false')
+    await openOptions()
+    expect(isolationPill()?.textContent).toContain('in place')
     fireEvent.change(textarea(), { target: { value: 'Use the environment seed' } })
     await startTask()
     expect(postedBody()).toMatchObject({ workflow: 'quick-task', worktree: false })
@@ -1264,6 +1371,7 @@ describe('submit', () => {
     fireEvent.click(options.find((o) => o.textContent?.includes('sonnet')) as HTMLElement)
     await waitFor(() => expect(screen.queryAllByRole('menuitemradio')).toHaveLength(0))
 
+    await openOptions()
     fireEvent.pointerDown(document.querySelector('[data-slot="variants-pill"]') as HTMLElement)
     options = await screen.findAllByRole('menuitemradio')
     fireEvent.click(options.find((o) => o.textContent?.includes('×2')) as HTMLElement)
@@ -1354,6 +1462,7 @@ describe('submit', () => {
     serve()
     renderNewTask()
     await pillReady()
+    await openOptions()
     const toggle = document.querySelector(
       '[data-slot="generate-followups-toggle"]',
     ) as HTMLButtonElement
@@ -1376,6 +1485,7 @@ describe('submit', () => {
     serve({ uiState: { lastGenerateFollowups: false } })
     renderNewTask()
     await pillReady()
+    await openOptions()
     expect(
       document
         .querySelector('[data-slot="generate-followups-toggle"]')
@@ -1390,19 +1500,16 @@ describe('submit', () => {
     serve({ skills: [{ ...SKILLS[0]!, interactive: true }, SKILLS[1]!] })
     renderNewTask()
     await pillReady('om-fix')
+    await openOptions()
 
-    const autonomous = document.querySelector(
-      '[data-slot="autonomous-toggle"]',
-    ) as HTMLButtonElement
-    const worktree = document.querySelector('[data-slot="worktree-toggle"]') as HTMLButtonElement
-    expect(autonomous.getAttribute('aria-checked')).toBe('false')
-    expect(worktree.getAttribute('aria-checked')).toBe('false')
+    expect(modePill()?.textContent).toContain('supervised')
+    expect(isolationPill()?.textContent).toContain('in place')
     expect(screen.getByText(/recommends an interactive run in the current checkout/i)).toBeTruthy()
 
-    fireEvent.click(autonomous)
-    fireEvent.click(worktree)
-    expect(autonomous.getAttribute('aria-checked')).toBe('true')
-    expect(worktree.getAttribute('aria-checked')).toBe('true')
+    await pickPill('mode-pill', 'autonomous')
+    await pickPill('isolation-pill', 'worktree')
+    expect(modePill()?.textContent).toContain('autonomous')
+    expect(isolationPill()?.textContent).toContain('worktree')
   })
 
   it('lets a multi-step workflow opt out and submits worktree:false', async () => {
@@ -1414,6 +1521,7 @@ describe('submit', () => {
           {
             name: 'fix-and-verify',
             source: 'file',
+            capabilities: { push: true, openPr: true, postToGithub: true },
             steps: [
               { id: 'fix', name: 'Fix', prompt: '{{task}}' },
               { id: 'verify', name: 'Verify', command: 'npm test' },
@@ -1425,11 +1533,11 @@ describe('submit', () => {
     })
     renderNewTask()
     await pillReady('fix-and-verify')
+    await openOptions()
 
-    const worktree = document.querySelector('[data-slot="worktree-toggle"]') as HTMLButtonElement
-    expect(worktree.disabled).toBe(false)
-    fireEvent.click(worktree)
-    expect(worktree.getAttribute('aria-checked')).toBe('false')
+    expect(isolationPill()?.disabled).toBe(false)
+    await pickPill('isolation-pill', 'in place')
+    expect(isolationPill()?.textContent).toContain('in place')
     fireEvent.change(textarea(), { target: { value: 'Run the whole workflow in place' } })
     await startTask()
     expect(postedBody()).toMatchObject({ workflow: 'fix-and-verify', worktree: false })
@@ -1438,7 +1546,7 @@ describe('submit', () => {
   // #471 — the composer must not offer a switch the server overrides anyway.
   const inboxOffHealth: HealthResponse = {
     ...HEALTH,
-    capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: false, singleProject: false, automations: false, webhooks: false, dispatch: false },
+    capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: false, phonePairing: false, singleProject: false, automations: false, webhooks: false, dispatch: false },
   }
   const followupsToggle = () =>
     document.querySelector('[data-slot="generate-followups-toggle"]')
@@ -1447,9 +1555,10 @@ describe('submit', () => {
     serve({ health: inboxOffHealth })
     renderNewTask()
     await pillReady()
+    await openOptions()
     await waitFor(() => expect(followupsToggle()).toBeNull())
-    // The neighbouring toggles are untouched — the gate owns exactly one control.
-    expect(document.querySelector('[data-slot="autonomous-toggle"]')).not.toBeNull()
+    // The neighbouring controls are untouched — the gate owns exactly one row.
+    expect(modePill()).not.toBeNull()
   })
 
   it('posts generateFollowups:false from an inbox-less server', async () => {
@@ -1546,6 +1655,7 @@ describe('drafts and prefill', () => {
     serve()
     renderNewTask('/new?skill=deploy&ref=ship%20it&todo=t1')
     await pillReady('deploy')
+    await openOptions()
     fireEvent.click(
       document.querySelector('[data-slot="generate-followups-toggle"]') as HTMLElement,
     )
@@ -1971,6 +2081,29 @@ const ACCOUNTS: AgentProfilesResponse = {
   ],
 }
 
+const DISCOVERED_SIGNED_OUT: ProviderStatusResponse = {
+  providers: [{ provider: 'claude', status: 'disconnected', enabled: true }],
+}
+const BACKUP_POLICY: AgentFallbackPolicy = {
+  enabled: true,
+  candidates: [{ provider: 'claude', profileId: 'default' }],
+  revision: 1,
+  incarnation: null,
+  revocation: null,
+}
+
+function endpointProfiles(state: 'connected' | 'no-credit' | 'key-rejected', models: string[] = []): AgentProfilesResponse {
+  return {
+    ...ACCOUNTS,
+    profiles: ACCOUNTS.profiles.map((profile) => profile.isDefault ? profile : {
+      ...profile,
+      status: { provider: 'claude', profileId: profile.id, status: state === 'connected' ? 'connected' : 'disconnected' },
+      apiKey: { endpoint: 'https://gateway.example.test', state, models },
+      endpointModels: models,
+    }),
+  }
+}
+
 /** The one pill that now carries both: which agent, and which of that agent's logins. */
 const runnerPill = () => document.querySelector('[data-slot="runner-pill"]') as HTMLElement | null
 
@@ -2098,12 +2231,116 @@ describe('the composer runner pill carries the account', () => {
     expect(postedBody()).toMatchObject({ agentProfile: 'default' })
   })
 
+  it('offers the connected endpoint while the selected discovered account is signed out', async () => {
+    serve({ agentProfiles: endpointProfiles('connected'), providerStatus: DISCOVERED_SIGNED_OUT })
+    renderNewTask()
+    await pillReady()
+    await waitFor(() => expect(runnerPill()?.textContent).toContain('claude · Default'))
+    fireEvent.change(textarea(), { target: { value: 'use the intended account' } })
+    expect(await screen.findByText(/account "Default" is not signed in/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Start task' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(postedBody()).toBeUndefined()
+
+    await pickFrom(runnerPill()!, 'Klaudiusz')
+    await startTask()
+    expect(postedBody()).toMatchObject({ runner: 'claude', agentProfile: 'klaudiusz' })
+  })
+
+  it.each([['git repo', REPO, HEALTH], ['non-git project', REPO_NO_GIT, HEALTH_NO_GIT]] as const)(
+    'can start on a connected %s endpoint while the discovered account is signed out', async (_, repo, health) => {
+      serve({
+        repo, health,
+        agentProfiles: { ...endpointProfiles('connected'), selections: { '/repo': { claude: 'klaudiusz' } } },
+        providerStatus: DISCOVERED_SIGNED_OUT,
+      })
+      renderNewTask()
+      await pillReady()
+      expect(runnerPill()?.textContent).toContain('claude · Klaudiusz')
+      fireEvent.change(textarea(), { target: { value: 'use this project’s endpoint' } })
+      await startTask()
+      expect(postedBody()).not.toHaveProperty('agentProfile')
+    },
+  )
+
+  it('keeps an explicit account selected when it becomes held, even with fallback enabled', async () => {
+    const profiles = endpointProfiles('connected')
+    serve({
+      agentProfiles: profiles,
+      providerStatus: { providers: [...DISCOVERED_SIGNED_OUT.providers, { provider: 'codex', status: 'connected', enabled: true }] },
+      fallbackPolicy: BACKUP_POLICY,
+      accountStatus: { klaudiusz: 'disconnected' },
+    })
+    const { client } = renderNewTask()
+    await pillReady()
+    await pickFrom(runnerPill()!, 'Klaudiusz')
+    fireEvent.change(textarea(), { target: { value: 'stay on the pinned account' } })
+    act(() => client.setQueryData(workspaceQueryKeys.agentProfiles, endpointProfiles('no-credit')))
+
+    expect(await screen.findByText(/account "Klaudiusz" has no API credit/)).toBeTruthy()
+    expect(runnerPill()?.textContent).toContain('claude · Klaudiusz')
+    expect((screen.getByRole('button', { name: 'Start task' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(postedBody()).toBeUndefined()
+
+    await pickFrom(runnerPill()!, 'codex')
+    await startTask()
+    expect(postedBody()).toMatchObject({ runner: 'codex' })
+    expect(postedBody()).not.toHaveProperty('agentProfile')
+  })
+
+  it('offers the selected endpoint’s models and submits the verified model after a same-runner switch', async () => {
+    writeDraft({ ...readDraft(), text: 'use the endpoint model', runner: 'claude', model: 'opus', reasoningEffort: 'high' })
+    serve({ agentProfiles: endpointProfiles('connected', ['gateway/task-model']) })
+    renderNewTask()
+    await pillReady()
+    await pickFrom(runnerPill()!, 'Klaudiusz')
+
+    const modelPill = () => document.querySelector<HTMLElement>('[data-slot="model-pill"]')!
+    await waitFor(() => expect(modelPill().textContent).toContain('gateway/task-model'))
+    fireEvent.pointerDown(modelPill())
+    const endpointModel = await screen.findByRole('menuitemradio', { name: /gateway\/task-model/ })
+    expect(screen.queryByRole('menuitemradio', { name: /opus/i })).toBeNull()
+    fireEvent.click(endpointModel)
+    await startTask()
+    expect(postedBody()).toMatchObject({ agentProfile: 'klaudiusz', model: 'gateway/task-model' })
+    expect(postedBody()).not.toHaveProperty('reasoningEffort')
+  })
+
+  it('drops an endpoint model when switching back to the discovered account', async () => {
+    writeDraft({
+      ...readDraft(), text: 'use the discovered account', runner: 'claude',
+      agentProfile: 'klaudiusz', model: 'gateway/task-model',
+    })
+    serve({ agentProfiles: endpointProfiles('connected', ['gateway/task-model']) })
+    renderNewTask()
+    await pillReady()
+    await pickFrom(runnerPill()!, 'Default')
+    await startTask()
+    expect(postedBody()).toMatchObject({ agentProfile: 'default' })
+    expect(postedBody()).not.toHaveProperty('model')
+  })
+
+  it('preserves a removed explicit account until the user picks another', async () => {
+    writeDraft({ ...readDraft(), text: 'keep this draft', runner: 'claude', agentProfile: 'removed-account' })
+    serve({ agentProfiles: ACCOUNTS, providerStatus: PROVIDERS_MULTI })
+    renderNewTask()
+    await pillReady()
+
+    expect(await screen.findByText(/account "removed-account" is unavailable/)).toBeTruthy()
+    expect(runnerPill()?.textContent).toContain('claude · removed-account')
+    expect((screen.getByRole('button', { name: 'Start task' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(postedBody()).toBeUndefined()
+
+    await pickFrom(runnerPill()!, 'Default')
+    await startTask()
+    expect(postedBody()).toMatchObject({ agentProfile: 'default' })
+  })
+
   // Telemetry ac53a6ef (0.15.2): `GET /providers/status` describes the discovered login only, so a
   // project on a signed-out named account looked startable and every Start came back a 409 that
   // pointed at a Providers card showing Claude connected.
   describe('a signed-out selected account', () => {
     const SIGNED_OUT_MESSAGE =
-      'Claude Code account "Klaudiusz" is not signed in. Sign it in under Settings → Agent accounts, or choose another account for this task.'
+      'Claude Code account "Klaudiusz" is not signed in. Sign it in under Settings → Agents → Accounts, or choose another account for this task.'
     const signedOut = (): AgentProfilesResponse => ({
       ...ACCOUNTS,
       selections: { '/repo': { claude: 'klaudiusz' } },
@@ -2155,6 +2392,83 @@ describe('the composer runner pill carries the account', () => {
       await startTask()
       expect(document.querySelector('[data-slot="account-signed-out"]')).toBeNull()
     })
+
+    it('lets the server try an automatic backup for an implicit held API-key account', async () => {
+      serve({
+        agentProfiles: { ...endpointProfiles('no-credit'), selections: signedOut().selections },
+        fallbackPolicy: BACKUP_POLICY,
+        accountStatus: { klaudiusz: 'disconnected' },
+      })
+      renderNewTask()
+      await pillReady()
+      await waitFor(() => expect(requests.some((r) => r.url.includes('/fallback-policy'))).toBe(true))
+
+      fireEvent.change(textarea(), { target: { value: 'do the thing' } })
+      const start = () => screen.getByRole('button', { name: 'Start task' }) as HTMLButtonElement
+      await waitFor(() => expect(start().disabled).toBe(false))
+      await startTask()
+      expect(postedBody()).not.toHaveProperty('agentProfile')
+      expect(document.querySelector('[data-slot="account-signed-out"]')).toBeNull()
+    })
+
+    it.each([
+      [{ ...BACKUP_POLICY, enabled: false }, /Automatic fallback is off/],
+      [{ ...BACKUP_POLICY, candidates: [] }, /No backup account is configured/],
+      [{ ...BACKUP_POLICY, candidates: [{ provider: 'claude', profileId: 'klaudiusz' }] }, /No backup account is configured/],
+    ] satisfies [AgentFallbackPolicy, RegExp][])('explains an implicit hold when policy is %j', async (fallbackPolicy, notice) => {
+      serve({
+        agentProfiles: { ...endpointProfiles('key-rejected'), selections: signedOut().selections },
+        providerStatus: DISCOVERED_SIGNED_OUT,
+        fallbackPolicy,
+        accountStatus: { klaudiusz: 'disconnected' },
+      })
+      renderNewTask()
+      await pillReady()
+      fireEvent.change(textarea(), { target: { value: 'show why the task cannot start' } })
+
+      expect((await screen.findByText(notice)).textContent).toContain('has a rejected API key')
+      expect((screen.getByRole('button', { name: 'Start task' }) as HTMLButtonElement).disabled).toBe(true)
+      expect(postedBody()).toBeUndefined()
+    })
+
+    it('leaves automatic fallback to the server on a paired phone', async () => {
+      serve({
+        agentProfiles: { ...endpointProfiles('no-credit'), hostPaths: false, defaults: { claude: 'klaudiusz' } },
+        providerStatus: DISCOVERED_SIGNED_OUT,
+        accountStatus: { klaudiusz: 'disconnected' },
+      })
+      renderNewTask()
+      await pillReady()
+      fireEvent.change(textarea(), { target: { value: 'start from a paired phone' } })
+      await startTask()
+
+      expect(requests.some((r) => r.url.includes('/fallback-policy'))).toBe(false)
+      expect(postedBody()).not.toHaveProperty('agentProfile')
+    })
+
+    it('sends an explicit held account to the scheduled preflight without substituting a backup', async () => {
+      writeDraft({ ...readDraft(), text: 'preview on the selected account', runner: 'claude', agentProfile: 'klaudiusz' })
+      serve({
+        agentProfiles: endpointProfiles('no-credit'),
+        providerStatus: DISCOVERED_SIGNED_OUT,
+        fallbackPolicy: BACKUP_POLICY,
+        health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } },
+        deferredPreview: async () => Response.json({
+          available: false, reason: 'account-unverifiable', message: 'The selected account cannot be checked.',
+        }),
+      })
+      renderNewTask()
+      await pillReady()
+      await openScheduleMenu()
+      await waitFor(() => expect((screen.getByLabelText('After usage limit resets') as HTMLInputElement).disabled).toBe(false))
+      fireEvent.click(screen.getByLabelText('After usage limit resets'))
+
+      expect(await screen.findAllByText('The selected account cannot be checked.')).not.toHaveLength(0)
+      const preview = requests.find((r) => r.url.endsWith('/deferred-start/preview'))
+      expect(preview?.body).toMatchObject({ task: { runner: 'claude', agentProfile: 'klaudiusz' } })
+      expect((screen.getByRole('button', { name: 'Schedule task' }) as HTMLButtonElement).disabled).toBe(true)
+      expect(postedBody()).toBeUndefined()
+    })
   })
 
   it('drops an account belonging to another runner when the runner switches', async () => {
@@ -2188,10 +2502,8 @@ describe('the Dispatch toggle', () => {
   }
   const dispatchToggle = () =>
     document.querySelector('[data-slot="dispatch-toggle"]') as HTMLButtonElement | null
-  const worktreeToggle = () =>
-    document.querySelector('[data-slot="worktree-toggle"]') as HTMLButtonElement
-  const autonomousToggle = () =>
-    document.querySelector('[data-slot="autonomous-toggle"]') as HTMLButtonElement
+  const worktreeToggle = () => isolationPill()!
+  const autonomousToggle = () => modePill()!
   const note = () => document.querySelector('[data-slot="run-mode-note"]')?.textContent
   const hint = () => document.querySelector('[data-slot="dispatch-hint"]')
   const settings = () => document.querySelector('[data-slot="dispatch-settings"]')
@@ -2204,6 +2516,7 @@ describe('the Dispatch toggle', () => {
     serve({ health: HEALTH_DISPATCH, ...overrides })
     renderNewTask()
     await pillReady()
+    await openOptions()
     await waitFor(() => expect(dispatchToggle()).not.toBeNull())
     return dispatchToggle()!
   }
@@ -2227,6 +2540,7 @@ describe('the Dispatch toggle', () => {
     serve()
     renderNewTask()
     await pillReady()
+    await openOptions()
     expect(dispatchToggle()).toBeNull()
     fireEvent.change(textarea(), { target: { value: 'Plain run' } })
     await startTask()
@@ -2256,9 +2570,9 @@ describe('the Dispatch toggle', () => {
 
     // Subtasks fork off this task's commits, so the worktree is no longer the user's call.
     expect(worktreeToggle().disabled).toBe(true)
-    expect(worktreeToggle().getAttribute('aria-checked')).toBe('true')
+    expect(worktreeToggle().textContent).toContain('worktree')
     expect(worktreeToggle().title).toBe("Dispatch forks this task's commits — subtasks need a worktree")
-    expect(autonomousToggle().getAttribute('aria-checked')).toBe('true')
+    expect(autonomousToggle().textContent).toContain('autonomous')
 
     fireEvent.change(textarea(), { target: { value: 'Review every open PR' } })
     await startTask()
@@ -2271,8 +2585,8 @@ describe('the Dispatch toggle', () => {
   it('an explicit Autonomous off survives dispatch, and the note says so', async () => {
     const toggle = await readyWithDispatch()
     fireEvent.click(toggle)
-    fireEvent.click(autonomousToggle())
-    expect(autonomousToggle().getAttribute('aria-checked')).toBe('false')
+    await pickPill('mode-pill', 'supervised')
+    expect(autonomousToggle().textContent).toContain('supervised')
     expect(note()).toBe('Fans work out to subtasks in isolated worktrees.')
 
     // Off again: the ordinary note and an enabled worktree chip come back.
@@ -2291,8 +2605,8 @@ describe('the Dispatch toggle', () => {
     // The chevron is the secondary action — it did not flip the switch.
     expect(toggle.getAttribute('aria-checked')).toBe('false')
 
-    fireEvent.change(screen.getByLabelText('Max subtasks'), { target: { value: '10' } })
-    fireEvent.change(screen.getByLabelText('In flight at once'), { target: { value: '2' } })
+    await pickSelect('Max subtasks', '10')
+    await pickSelect('In flight at once', '2')
     // A limit is a statement about a dispatch that will happen: setting one turns it on.
     expect(toggle.getAttribute('aria-checked')).toBe('true')
     expect(hint()).not.toBeNull()
@@ -2308,29 +2622,29 @@ describe('the Dispatch toggle', () => {
     fireEvent.click(settingsTrigger()!)
     await waitFor(() => expect(settings()).not.toBeNull())
 
-    const runner = screen.getByLabelText('Subtask runner') as HTMLSelectElement
-    expect(Array.from(runner.options).map((o) => o.value)).toEqual(['', 'claude', 'codex'])
+    // The repo's Select, not a native one (design Proposal 9).
+    expect(document.querySelector('select[data-slot="dispatch-runner"]')).toBeNull()
+    expect(await selectOptions('Subtask runner')).toEqual(['same as parent', 'claude', 'codex'])
     // "same as parent" resolves against the parent's (claude) catalog — the live one.
-    const model = () => screen.getByLabelText('Subtask model') as HTMLSelectElement
-    await waitFor(() => expect(Array.from(model().options).map((o) => o.value)).toEqual(['', 'opus', 'sonnet']))
+    expect(await selectOptions('Subtask model')).toEqual(['same as parent', 'opus', 'sonnet'])
 
     // Picking a model, then another runner: the model pin is dropped with it (presets are
     // per-runner), and the list becomes CODEX's — its own discovered catalog, not the parent's
     // and not the `auto`-only static presets discovery replaced (#784/#794).
-    fireEvent.change(model(), { target: { value: 'sonnet' } })
+    await pickSelect('Subtask model', 'sonnet')
     expect(readDraft().dispatch).toEqual({ model: 'sonnet' })
-    fireEvent.change(runner, { target: { value: 'codex' } })
+    await pickSelect('Subtask runner', 'codex')
     expect(readDraft().dispatch).toEqual({ runner: 'codex' })
-    await waitFor(() => expect(Array.from(model().options).map((o) => o.value)).toEqual(['', 'gpt-future']))
-    fireEvent.change(model(), { target: { value: 'gpt-future' } })
+    await waitFor(async () => expect(await selectOptions('Subtask model')).toEqual(['same as parent', 'gpt-future']))
+    await pickSelect('Subtask model', 'gpt-future')
     expect(readDraft().dispatch).toEqual({ runner: 'codex', model: 'gpt-future' })
     fireEvent.change(screen.getByLabelText('Budget per subtask'), { target: { value: '2.5' } })
     expect(readDraft().dispatch).toEqual({ runner: 'codex', model: 'gpt-future', budgetUsd: 2.5 })
 
     // Back to the parent's runner: the pin is dropped again and the parent's catalog returns.
-    fireEvent.change(runner, { target: { value: '' } })
+    await pickSelect('Subtask runner', 'same as parent')
     expect(readDraft().dispatch).toEqual({ budgetUsd: 2.5 })
-    await waitFor(() => expect(Array.from(model().options).map((o) => o.value)).toEqual(['', 'opus', 'sonnet']))
+    await waitFor(async () => expect(await selectOptions('Subtask model')).toEqual(['same as parent', 'opus', 'sonnet']))
 
     // The header switch is the same on/off as the pill.
     fireEvent.click(document.querySelector('[data-slot="dispatch-settings-switch"]')!)
@@ -2344,10 +2658,9 @@ describe('the Dispatch toggle', () => {
     await waitFor(() => expect(settings()).not.toBeNull())
 
     // The composer itself stays on claude — only the SUBTASKS run as codex.
-    fireEvent.change(screen.getByLabelText('Subtask runner'), { target: { value: 'codex' } })
-    const model = () => screen.getByLabelText('Subtask model') as HTMLSelectElement
-    await waitFor(() => expect(Array.from(model().options).map((o) => o.value)).toEqual(['', 'gpt-future']))
-    fireEvent.change(model(), { target: { value: 'gpt-future' } })
+    await pickSelect('Subtask runner', 'codex')
+    await waitFor(async () => expect(await selectOptions('Subtask model')).toEqual(['same as parent', 'gpt-future']))
+    await pickSelect('Subtask model', 'gpt-future')
 
     fireEvent.change(textarea(), { target: { value: 'Fan this out to codex' } })
     await startTask()
@@ -2381,7 +2694,8 @@ describe('the Dispatch toggle', () => {
     await waitFor(() => expect(settings()).not.toBeNull())
     expect(settings()?.getAttribute('data-slot')).toBe('dispatch-settings')
     expect(document.querySelector('[data-slot="sheet-overlay"]')).not.toBeNull()
-    expect(document.querySelector('[data-slot="popover-content"]')).toBeNull()
+    // The Options panel is a popover of its own; the settings are not inside one.
+    expect(document.querySelector('[data-slot="popover-content"] [data-slot="dispatch-settings"]')).toBeNull()
 
     // The sheet's close button is absolutely positioned over the top-right corner, which is where
     // the settings header keeps its on/off switch — without the reserved strip the X swallows it.
@@ -2398,6 +2712,7 @@ describe('the Dispatch toggle', () => {
     serve()
     renderNewTask()
     await pillReady()
+    await openOptions()
     expect(dispatchToggle()).toBeNull()
     expect(worktreeToggle().disabled).toBe(false)
     fireEvent.change(textarea(), { target: { value: 'Server says no' } })
@@ -2442,8 +2757,9 @@ describe('trunk-based projects (spec 2026-10-20-trunk-based-projects)', () => {
     renderNewTask()
     await pillReady('ingest')
     fireEvent.change(textarea(), { target: { value: "what's open with Daniel?" } })
+    await openOptions()
     await waitFor(() => expect(document.querySelector('[data-slot="ask-toggle"]')?.getAttribute('aria-checked')).toBe('true'))
-    expect(document.querySelector('[data-slot="worktree-toggle"]')).toBeNull()
+    expect(isolationPill()).toBeNull()
     await startTask()
     expect(postedBody()).toMatchObject({ readOnly: true, steps: [{ skill: 'ask' }] })
     expect(postedBody()).not.toHaveProperty('worktree')
@@ -2454,17 +2770,18 @@ describe('trunk-based projects (spec 2026-10-20-trunk-based-projects)', () => {
     serve({ config: TRUNK_CONFIG, skills: TRUNK_SKILLS })
     renderNewTask()
     await pillReady('ingest')
-    const chip = () => document.querySelector('[data-slot="worktree-toggle"]')
-    expect(chip()?.getAttribute('aria-checked')).toBe('false')
-    // Ticking it now is a choice made under this setting, so it sticks.
-    fireEvent.click(chip() as HTMLButtonElement)
-    await waitFor(() => expect(chip()?.getAttribute('aria-checked')).toBe('true'))
+    await openOptions()
+    expect(isolationPill()?.textContent).toContain('in place')
+    // Picking it now is a choice made under this setting, so it sticks.
+    await pickPill('isolation-pill', 'worktree')
+    await waitFor(() => expect(isolationPill()?.textContent).toContain('worktree'))
   })
 
   it('leaves a branch-per-task project without the Ask chip', async () => {
     serve()
     renderNewTask()
     await pillReady()
+    await openOptions()
     expect(document.querySelector('[data-slot="ask-toggle"]')).toBeNull()
   })
 })
@@ -2477,7 +2794,7 @@ it.each([['trailing space', 'Later '], ['trailing newline', 'Later\n']])('schedu
   renderNewTask()
   await pillReady()
   fireEvent.change(textarea(), { target: { value: text } })
-  fireEvent.click(screen.getByRole('button', { name: 'Choose task start time' }))
+  await openScheduleMenu()
   await waitFor(() => expect((screen.getByLabelText('After usage limit resets') as HTMLInputElement).disabled).toBe(false))
   fireEvent.click(screen.getByLabelText('After usage limit resets'))
   const send = () => screen.getByRole('button', { name: 'Schedule task' }) as HTMLButtonElement
@@ -2490,24 +2807,53 @@ it.each([['trailing space', 'Later '], ['trailing newline', 'Later\n']])('schedu
   expect((preview.body as { task: { task: string } }).task.task).toBe('Later')
 })
 
-it('puts the start-time menu beside Send, not on the pill row, and summarizes a chosen start', async () => {
+it('keeps the start-time menu in Options → Start, one labelled Start button, and summarizes a chosen start beside it', async () => {
   serve({
     health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } },
     deferredPreview: async () => new Response(JSON.stringify({ available: true, notBefore: '2099-01-01T09:00:00Z', timeZone: 'UTC', previewRevision: 'r' }), { status: 200, headers: { 'content-type': 'application/json' } }),
   })
   renderNewTask()
   await pillReady()
-  const menu = screen.getByRole('button', { name: 'Choose task start time' })
-  expect(menu.closest('[data-slot="composer-footer-start"]')).toBeNull()
-  expect(menu.closest('[data-slot="composer-send"]')?.contains(screen.getByRole('button', { name: 'Start task' }))).toBe(true)
+  // No split button: the control row ends in ONE primary Start (design Proposal 5).
+  expect(screen.queryByRole('button', { name: 'Choose task start time' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Start task' }).textContent).toBe('Start')
   expect(document.querySelector('[data-slot="schedule-summary"]')).toBeNull()
-  // The submit chord lives in Send's tooltip, not on the button.
-  expect(screen.getByRole('button', { name: 'Start task' }).textContent).toBe('')
+  const panel = await openOptions()
+  const menu = screen.getByRole('button', { name: 'Choose task start time' })
+  expect(panel.contains(menu)).toBe(true)
+  expect(menu.closest('[data-option="start"]')).not.toBeNull()
+  expect(menu.textContent).toContain('now')
   fireEvent.change(textarea(), { target: { value: 'Later' } })
   fireEvent.click(menu)
   await waitFor(() => expect((screen.getByLabelText('After usage limit resets') as HTMLInputElement).disabled).toBe(false))
   fireEvent.click(screen.getByLabelText('After usage limit resets'))
   await waitFor(() => expect(document.querySelector('[data-slot="schedule-summary"]')?.textContent).toContain('After reset'), { timeout: 3000 })
+  // The Start row names the choice too, and the summary beside Send reopens the panel on it.
+  expect(screen.getByRole('button', { name: 'Choose task start time' }).textContent).toContain('After reset')
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+  await waitFor(() => expect(optionsPanel()).toBeNull())
+  fireEvent.click(document.querySelector('[data-slot="schedule-summary"]') as HTMLElement)
+  await waitFor(() => expect(optionsPanel()).not.toBeNull())
+  await screen.findByLabelText('After usage limit resets')
+})
+
+// #2434 review: a deferred start drops its tags in phase 1, so the composer says so up front.
+it('notes that a scheduled start drops the draft tags', async () => {
+  serve({
+    health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } },
+    deferredPreview: async () => new Response(JSON.stringify({ available: true, notBefore: '2099-01-01T09:00:00Z', timeZone: 'UTC', previewRevision: 'r' }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  })
+  writeDraft({ ...readDraft(), tags: [{ id: 'tt-batch000001', name: 'batch', color: 'blue' }] })
+  renderNewTask()
+  await pillReady()
+  const note = () => document.querySelector('[data-slot="composer-tags-scheduled"]')
+  expect(note()).toBeNull()
+  fireEvent.change(textarea(), { target: { value: 'Later' } })
+  await openScheduleMenu()
+  await waitFor(() => expect((screen.getByLabelText('After usage limit resets') as HTMLInputElement).disabled).toBe(false))
+  fireEvent.click(screen.getByLabelText('After usage limit resets'))
+  await waitFor(() => expect(note()?.textContent).toBe('Scheduled tasks start untagged'))
 })
 
 it('gates scheduling while unchecked, checking, unavailable and changed, including keyboard submit', async () => {
@@ -2516,7 +2862,7 @@ it('gates scheduling while unchecked, checking, unavailable and changed, includi
   renderNewTask()
   await pillReady()
   fireEvent.change(textarea(), { target: { value: 'Later' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Choose task start time' }))
+  await openScheduleMenu()
   await waitFor(() => expect((screen.getByLabelText('After usage limit resets') as HTMLInputElement).disabled).toBe(false))
   fireEvent.click(screen.getByLabelText('After usage limit resets'))
   const send = () => screen.getByRole('button', { name: 'Schedule task' }) as HTMLButtonElement
@@ -2549,20 +2895,62 @@ it('gates scheduling while unchecked, checking, unavailable and changed, includi
   expect(previews()).toBe(3)
   fireEvent.change(textarea(), { target: { value: 'Later' } })
   expect(send().disabled).toBe(false)
-  const toggle = document.querySelector('[data-slot="autonomous-toggle"]')!
-  fireEvent.click(toggle)
+  await pickPill('mode-pill', 'autonomous')
   expect(send().disabled).toBe(true)
-  fireEvent.click(toggle)
+  await pickPill('mode-pill', 'supervised')
   expect(send().disabled).toBe(true)
   fireEvent.keyDown(textarea(), { key: 'Enter', ctrlKey: true })
   expect(textarea().value).toBe('Later')
   expect(requests.some(r => r.method === 'POST' && !r.url.endsWith('/preview') && !r.url.endsWith('/options'))).toBe(false)
+  await openScheduleMenu()
   fireEvent.click(screen.getByLabelText('Now', { selector: 'input' }))
   expect((screen.getByRole('button', { name: 'Start task' }) as HTMLButtonElement).disabled).toBe(false)
 })
 
 
 describe('lost schedule response recovery', () => {
+  it('stores the public endpoint model in the frozen schedule request', async () => {
+    const profiles = endpointProfiles('connected', ['catalog/model'])
+    serve({
+      health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } },
+      agentProfiles: {
+        ...profiles,
+        profiles: profiles.profiles.map((profile) => profile.apiKey
+          ? { ...profile, apiKey: { ...profile.apiKey, models: ['older/catalog-model'] } }
+          : profile),
+      },
+      deferredPreview: async () => Response.json({
+        available: true, notBefore: '2099-01-01T09:00:00Z', timeZone: 'UTC', previewRevision: 'r1',
+      }),
+    })
+    const originalFetch = globalThis.fetch
+    let responseLost = false
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/deferred-start') && !responseLost) {
+        responseLost = true
+        throw new Error('Accepted, but response lost')
+      }
+      return originalFetch(input, init)
+    })
+    writeDraft({ ...readDraft(), text: 'Schedule the endpoint task', runner: 'claude', agentProfile: 'klaudiusz' })
+    renderNewTask()
+    await pillReady()
+    await openScheduleMenu()
+    fireEvent.click(screen.getByLabelText('Pick date & time'))
+    fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2099-01-01' } })
+    const schedule = screen.getByRole('button', { name: 'Schedule task' }) as HTMLButtonElement
+    await waitFor(() => expect(schedule.disabled).toBe(false))
+    fireEvent.click(schedule)
+    await screen.findByRole('button', { name: 'Recover original schedule' })
+
+    const saved = sessionStorage.getItem('cez-pending-schedule:default')
+    expect(saved).not.toBeNull()
+    expect(JSON.parse(saved!)).toMatchObject({ task: { agentProfile: 'klaudiusz', model: 'catalog/model' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Recover original schedule' }))
+    await waitFor(() => expect(location()).toBe('/'))
+    expect(sessionStorage.getItem('cez-pending-schedule:default')).toBeNull()
+  })
+
   it.each(['preview', 'settings', 'now', 'remount', 'retry-error', 'server-error', 'disabled-replay'])('replays only the frozen creation after changing %s', async (change) => {
     let revision = 'r1'
     serve({ health: { ...HEALTH, capabilities: { ...HEALTH.capabilities, automations: true } },
@@ -2593,7 +2981,7 @@ describe('lost schedule response recovery', () => {
     renderNewTask()
     await pillReady()
     fireEvent.change(textarea(), { target: { value: 'Original task' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Choose task start time' }))
+    await openScheduleMenu()
     await waitFor(() => expect((screen.getByLabelText('After usage limit resets') as HTMLInputElement).disabled).toBe(false))
     fireEvent.click(screen.getByLabelText('After usage limit resets'))
     await waitFor(() => expect((screen.getByRole('button', { name: 'Schedule task' }) as HTMLButtonElement).disabled).toBe(false), { timeout: 3000 })
@@ -2606,13 +2994,13 @@ describe('lost schedule response recovery', () => {
       renderNewTask()
       await pillReady()
       await screen.findByRole('button', { name: 'Recover original schedule' })
-      fireEvent.click(screen.getByRole('button', { name: 'Choose task start time' }))
+      await openScheduleMenu()
       await waitFor(() => expect((screen.getByLabelText('After usage limit resets') as HTMLInputElement).disabled).toBe(false))
       fireEvent.click(screen.getByLabelText('After usage limit resets'))
     }
     if (change === 'settings') {
       fireEvent.change(textarea(), { target: { value: 'Changed task' } })
-      fireEvent.click(document.querySelector('[data-slot="autonomous-toggle"]')!)
+      await pickPill('mode-pill', 'autonomous')
     }
     if (change === 'now') fireEvent.click(screen.getByLabelText('Now', { selector: 'input' }))
     else {
@@ -2658,7 +3046,7 @@ it.each([
   renderNewTask()
   await pillReady()
   fireEvent.change(textarea(), { target: { value: 'Rejected task' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Choose task start time' }))
+  await openScheduleMenu()
   fireEvent.click(screen.getByLabelText('Pick date & time'))
   fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2099-01-01' } })
   await waitFor(() => expect((screen.getByRole('button', { name: 'Schedule task' }) as HTMLButtonElement).disabled).toBe(false))
@@ -2722,4 +3110,190 @@ it.each(['launched', 'cancelled'] as const)('recovers a terminal %s result witho
   expect(sessionStorage.getItem('cez-pending-schedule:default')).toBeNull()
   expect(requests.filter(r => r.url.endsWith('/deferred-start'))).toHaveLength(1)
   expect(postedBody()).toBeUndefined()
+})
+
+// ---- the composer asks one question (design Proposal 5) -----------------------------------------
+
+describe('the composer asks one question (design Proposal 5)', () => {
+  const row = () => document.querySelector('[data-slot="composer-controls"]') as HTMLElement
+  const rowSlots = () => [...row().querySelectorAll('[data-slot]')].map((el) => el.getAttribute('data-slot'))
+
+  it('renders the prompt, three value pills, Options and Start — nothing else, on ONE row', async () => {
+    serve()
+    renderNewTask()
+    await pillReady()
+    // Where it runs · what runs · who runs it, then Options, then Start. The single-project host
+    // shows the project as a plain chip, named after the folder until the registry answers.
+    expect(row().querySelector('[data-slot="project-chip"]')?.textContent).toBe('repo · from main')
+    expect(row().querySelector('[data-slot="source-pill"]')).not.toBeNull()
+    expect(row().querySelector('[data-slot="engine-pill"] [data-slot="model-pill"]')).not.toBeNull()
+    const trigger = row().querySelector('[data-slot="composer-options-trigger"]') as HTMLElement
+    expect(trigger).not.toBeNull()
+    // Options and Start share the row's trailing group (#composer-row-wrap): the pills are the
+    // row's own items, so a long model name truncates instead of pushing Options and Start onto
+    // lines of their own.
+    const start = screen.getByRole('button', { name: 'Start task' })
+    expect(row().contains(start)).toBe(true)
+    expect(document.querySelector('[data-slot="composer-controls-end"]')?.contains(trigger)).toBe(true)
+    expect(document.querySelector('[data-slot="composer-controls-end"]')?.contains(start)).toBe(true)
+    expect(document.querySelector('[data-slot="composer-footer-start"]')?.className).toBe('contents')
+    expect(row().querySelector('[data-slot="engine-pill"]')?.className).toContain('min-w-0')
+    expect(row().querySelector('[data-slot="model-pill"]')?.className).toContain('max-w-[18rem]')
+    // The former pills are gone from the row: they live behind Options.
+    for (const slot of ['variants-pill', 'effort-pill', 'base-pill', 'isolation-pill', 'mode-pill', 'generate-followups-toggle', 'start-time-trigger', 'runner-pill']) {
+      expect(rowSlots()).not.toContain(slot)
+    }
+    expect(document.querySelector('[data-slot="composer-send-hint"]')?.textContent).toBe('↵')
+    expect(start.textContent).toBe('Start')
+  })
+
+  it('a long model id truncates in the pill and keeps its full name on hover', async () => {
+    const long = 'open-mercato-gateway/qwen/qwen3.8-27b-instruct-2507'
+    serve({ config: { ...CONFIG, defaultModels: { claude: long } } })
+    renderNewTask()
+    await pillReady()
+    const pill = row().querySelector('[data-slot="model-pill"]') as HTMLElement
+    expect(pill.textContent).toBe(`claude · ${long}`)
+    expect(pill.getAttribute('title')).toBe(long)
+    expect(pill.querySelector('span')?.className).toContain('truncate')
+  })
+
+  it('Options is a popover that exposes every former pill\'s picker in a labelled row', async () => {
+    serve({ health: HEALTH_MULTI, providerStatus: PROVIDERS_MULTI })
+    renderNewTask()
+    await pillReady()
+    const panel = await openOptions()
+    expect(panel.getAttribute('role')).toBe('dialog')
+    // Below the trigger, never over the prompt; the eyebrow says what the values are keyed by.
+    await waitFor(() => expect(panel.getAttribute('data-side')).toBe('bottom'))
+    expect(panel.getAttribute('data-align')).toBe('start')
+    expect(panel.querySelector('[data-slot="composer-options-eyebrow"]')?.textContent).toBe('Options · remembered for repo')
+    const rowOf = (id: string) => panel.querySelector(`[data-option="${id}"]`) as HTMLElement | null
+    expect(rowOf('source')?.querySelector('[data-slot="source-pill"]')).not.toBeNull()
+    expect(rowOf('variants')?.querySelector('[data-slot="variants-pill"]')).not.toBeNull()
+    expect(rowOf('engine')?.querySelector('[data-slot="runner-pill"]')).not.toBeNull()
+    expect(rowOf('engine')?.querySelector('[data-slot="model-pill"]')).not.toBeNull()
+    expect(rowOf('isolation')?.querySelector('[data-slot="isolation-pill"]')).not.toBeNull()
+    expect(rowOf('mode')?.querySelector('[data-slot="mode-pill"]')).not.toBeNull()
+    expect(rowOf('followups')?.querySelector('[data-slot="generate-followups-toggle"]')).not.toBeNull()
+    expect(rowOf('base')?.querySelector('[data-slot="base-pill"]')).not.toBeNull()
+    expect(rowOf('start')?.querySelector('[data-slot="start-time-trigger"]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Reset to defaults' })).toBeTruthy()
+    // The labels name the setting, the pills carry only the value.
+    expect([...panel.querySelectorAll('[data-option] > span:first-child')].map((el) => el.textContent)).toEqual([
+      'Skill · workflow', 'Variants', 'Agent · model', 'Isolation', 'Mode', 'Follow-ups', 'Base branch', 'Start',
+    ])
+    // Escape closes it and hands focus back to the trigger.
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    await waitFor(() => expect(optionsPanel()).toBeNull())
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Options' }))
+  })
+
+  it('pills show the value only; a label stays only where the value alone is ambiguous', async () => {
+    serve({ health: HEALTH_MULTI, providerStatus: PROVIDERS_MULTI, repo: { ...REPO, baseBranch: 'develop' } })
+    renderNewTask()
+    await pillReady()
+    expect(row().querySelector('[data-slot="runner-pill"]')?.textContent).toBe('claude')
+    expect(row().querySelector('[data-slot="model-pill"]')?.textContent).toBe('auto')
+    await openOptions()
+    expect(document.querySelector('[data-slot="base-pill"]')?.textContent).toBe('develop')
+    expect(isolationPill()?.textContent).toBe('worktree')
+    expect(modePill()?.textContent).toBe('supervised')
+    expect(document.querySelector('[data-slot="variants-pill"]')?.textContent).toBe('×1')
+    expect(document.querySelector('[data-slot="start-time-trigger"]')?.textContent).toBe('now')
+    // Effort's default is the one value that does not explain itself — but inside the labelled
+    // row it reads `default`; the bare pill elsewhere keeps its `Effort:` prefix.
+    fireEvent.pointerDown(inPanel('Model'))
+    const opus = (await screen.findAllByRole('menuitemradio')).find((o) => o.textContent?.includes('opus'))
+    fireEvent.click(opus as HTMLElement)
+    await waitFor(() => expect(document.querySelector('[data-slot="effort-pill"]')?.textContent).toBe('default'))
+  })
+
+  it('a single-backend host folds the agent into the model pill: one `agent · model` value', async () => {
+    serve()
+    renderNewTask()
+    await pillReady()
+    expect(row().querySelector('[data-slot="runner-pill"]')).toBeNull()
+    expect(row().querySelector('[data-slot="model-pill"]')?.textContent).toBe('claude · auto')
+  })
+
+  it('Reset to defaults puts every remembered option back and keeps the prompt', async () => {
+    serve()
+    renderNewTask()
+    await pillReady()
+    fireEvent.change(textarea(), { target: { value: 'keep me' } })
+    await openOptions()
+    await pickPill('variants-pill', '×2')
+    await pickPill('mode-pill', 'autonomous')
+    await waitFor(() => expect(readDraft()).toMatchObject({ variants: 2, autonomous: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }))
+    await waitFor(() => expect(document.querySelector('[data-slot="variants-pill"]')?.textContent).toBe('×1'))
+    expect(modePill()?.textContent).toBe('supervised')
+    expect(readDraft()).toMatchObject({ text: 'keep me', variants: 1, autonomous: null, source: null })
+    expect(textarea().value).toBe('keep me')
+  })
+
+  it('the Options rows are the remembered defaults: a pick survives leaving and coming back', async () => {
+    serve()
+    renderNewTask()
+    await pillReady()
+    await openOptions()
+    // Isolation first: parallel variants force the worktree, so the order matters.
+    await pickPill('isolation-pill', 'in place')
+    await pickPill('mode-pill', 'autonomous')
+    await pickPill('variants-pill', '×3')
+    cleanup()
+
+    renderNewTask()
+    await pillReady()
+    await openOptions()
+    expect(document.querySelector('[data-slot="variants-pill"]')?.textContent).toBe('×3 variants')
+    expect(modePill()?.textContent).toBe('autonomous')
+    // Remembered as "in place", but ×3 forces a worktree while it is picked.
+    expect(isolationPill()?.textContent).toBe('worktree')
+    expect(isolationPill()?.disabled).toBe(true)
+    expect(readDraft()).toMatchObject({ variants: 3, worktree: false, autonomous: true })
+  })
+})
+
+describe('carried-over options are visible without opening Options', () => {
+  const summary = () => document.querySelector('[data-slot="composer-options-summary"]') as HTMLElement | null
+  const trigger = () => document.querySelector('[data-slot="composer-options-trigger"]') as HTMLElement
+
+  it('a fresh composer shows no summary and no marker — defaults stay hidden', async () => {
+    serve()
+    renderNewTask()
+    await pillReady()
+    expect(summary()).toBeNull()
+    expect(trigger().hasAttribute('data-modified')).toBe(false)
+    expect(document.querySelector('[data-slot="composer-options-marker"]')).toBeNull()
+  })
+
+  it('last task\'s ×3 and autonomous show beside Options, which wears a marker; a click opens the panel', async () => {
+    writeDraft({ ...readDraft(), variants: 3, autonomous: true })
+    serve()
+    renderNewTask()
+    await pillReady()
+    await waitFor(() => expect(summary()?.textContent).toBe('×3 variants·autonomous'))
+    expect(trigger().hasAttribute('data-modified')).toBe(true)
+    expect(trigger().querySelector('[data-slot="composer-options-marker"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="run-mode-note"]')?.textContent).toBe(
+      'Runs 3 competing variants on their own, each in its own worktree — pick the diff you keep.',
+    )
+    expect(optionsPanel()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '×3 variants — change in Options' }))
+    await waitFor(() => expect(optionsPanel()).not.toBeNull())
+  })
+
+  it('the interactive-skill hint shows under the composer with Options closed', async () => {
+    draftSource({ source: 'skill', ref: 'om-fix' })
+    serve({ skills: [{ ...SKILLS[0]!, interactive: true }, SKILLS[1]!] })
+    renderNewTask()
+    await pillReady('om-fix')
+    expect(optionsPanel()).toBeNull()
+    const hint = document.querySelector('[data-slot="interactive-skill-hint"]') as HTMLElement
+    expect(hint.textContent).toMatch(/recommends an interactive run in the current checkout/)
+    // The skill's recommendation IS this composer's default, so the hint — not the summary — says it.
+    expect(summary()).toBeNull()
+  })
 })

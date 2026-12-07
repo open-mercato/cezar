@@ -16,6 +16,12 @@ import {
 import { mapCursorStreamEvent } from './cursor-ui-mapper.ts';
 
 describe('buildCursorArgs', () => {
+  it('runs a read-only task in ask mode, without --force', () => {
+    const args = buildCursorArgs({ userPrompt: 'hi', enforceReadOnly: true });
+    expect(args).toEqual(expect.arrayContaining(['--mode', 'ask']));
+    expect(args).not.toContain('--force');
+  });
+
   it('builds print-mode args with force and stream-json', () => {
     expect(buildCursorArgs({ userPrompt: 'hi' })).toEqual(
       expect.arrayContaining(['-p', '--force', '--output-format', 'stream-json']),
@@ -153,6 +159,41 @@ describe('backend child exit', () => {
     if (heldOpen) expect(events).toContainEqual({ type: 'text', text: 'buffered final text' });
     expect(failure).toEqual(new Error('cursor agent exited with code 1'));
     expect(child.kill).not.toHaveBeenCalled();
+  });
+});
+
+describe('a silent print-mode turn (live run 78b662fd)', () => {
+  it('is still bounded when the engine passes timeoutMs 0 for an interactive session', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      exitCode: null as number | null,
+      signalCode: null,
+      pid: 5151,
+      kill: vi.fn((signal?: string) => {
+        child.exitCode = 143;
+        child.stdout.end();
+        child.emit('exit', null, signal ?? 'SIGTERM');
+        child.emit('close', null, signal ?? 'SIGTERM');
+        return true;
+      }),
+    });
+    spawnHook.override = () => child as unknown as ChildProcessWithoutNullStreams;
+    const events: AgentEvent[] = [];
+    try {
+      const session = new CursorAgentRunner({ bin: 'backend', timeoutMs: 50 }).startSession({
+        userPrompt: 'go',
+        cwd: process.cwd(),
+        timeoutMs: 0,
+      }, (event) => events.push(event));
+      expect(session.acceptsMessages).toBe(false);
+      await session.result;
+    } finally {
+      spawnHook.override = null;
+    }
+    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+    expect(events.some((event) => event.type === 'error' && /cursor agent/.test(event.message))).toBe(true);
   });
 });
 

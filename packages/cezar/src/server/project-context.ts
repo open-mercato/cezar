@@ -1,16 +1,19 @@
 import { ensureDataGitignore } from '../data-gitignore.ts';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { AutomationStore } from '../automations/store.ts';
 import { reconcileAutomationReceipts } from '../automations/task-template.ts';
-import { DEFAULT_WORKTREE_RETENTION, resolveWorktreeRetention } from '../config.ts';
 import { pruneOrphans } from '../git-worktree.ts';
+import { restartHandoff } from '../core/task-processes.ts';
 import { armRepoHandle } from '../runs/arm-repo-handle.ts';
-import { reclaimWorktrees } from '../runs/retention.ts';
+import { enforceWorktreeRetention } from '../runs/retention.ts';
 import { RunStore } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { RunManager } from '../workflows/run.ts';
+import { outsideRelayScope } from '../relay/scope.ts';
 import { ensureLaunchKey } from './launch-key.ts';
 import { getRepoInfo } from './git.ts';
+import { claimDataDirLock, dataDirInUseMessage, type DataDirLockClaim } from '../runtime/data-dir-lock.ts';
 
 /**
  * Per-project server context (spec 2026-07-20-multi-project-workspace,
@@ -26,6 +29,9 @@ import { getRepoInfo } from './git.ts';
  * throws a typed `ProjectContextError` the route layer maps to 409 (and
  * `unknown-project` to 404).
  */
+
+/** How long a project another server holds answers `in-use` before the lock is probed again. */
+const HELD_RETRY_MS = 5_000;
 
 /** The per-project bundle the routes operate on. */
 export interface ProjectContext {
@@ -65,9 +71,13 @@ export interface ProjectContextDeps {
    *  When omitted, the map still shares one private instance across the
    *  managers it builds (workspace defaults, never refreshed). */
   semaphore?: WorkspaceSemaphore;
+  /** A hosted cockpit: each project's RunManager keeps `bypassPermissions` off. */
+  hosted?: () => boolean;
+  /** One server per project data dir (PR #2430); injectable so tests can stage a held lock. */
+  claimDataDir?: (dataDir: string) => Promise<DataDirLockClaim>;
 }
 
-export type ProjectContextFailure = 'unknown-project' | 'missing-root';
+export type ProjectContextFailure = 'unknown-project' | 'missing-root' | 'in-use';
 
 /** Typed failure so the route layer can map reasons to statuses (404/409)
  *  without string matching. */
@@ -75,11 +85,15 @@ export class ProjectContextError extends Error {
   constructor(
     readonly reason: ProjectContextFailure,
     readonly projectId: string,
+    /** `in-use` only: who already serves the project's tasks. */
+    inUse?: string,
   ) {
     super(
       reason === 'unknown-project'
         ? `unknown project: ${projectId}`
-        : `project root is missing: ${projectId}`,
+        : reason === 'in-use'
+          ? `project ${projectId} is in use: ${inUse ?? 'another cezar already serves its tasks'}`
+          : `project root is missing: ${projectId}`,
     );
     this.name = 'ProjectContextError';
   }
@@ -105,6 +119,14 @@ export class ProjectContexts {
   /** One semaphore for every manager this map builds — injected by boot,
    *  private-but-shared otherwise. */
   private readonly semaphore: WorkspaceSemaphore;
+  /** Data-dir lock release per built context; dropped on dispose. */
+  private readonly dataLocks = new Map<string, () => Promise<void>>();
+  private readonly pendingReleases = new Set<Promise<void>>();
+  /** A degraded lock warns once per data dir, not once per build attempt. */
+  private readonly warnedDataDirs = new Set<string>();
+  /** A held project is re-probed at most every HELD_RETRY_MS: each probe can spawn `ps`, and an
+   *  open cockpit tab asks for that project on every refresh. */
+  private readonly heldUntil = new Map<string, { until: number; error: ProjectContextError }>();
 
   constructor(private readonly deps: ProjectContextDeps) {
     this.semaphore = deps.semaphore ?? new WorkspaceSemaphore();
@@ -118,12 +140,13 @@ export class ProjectContexts {
     if (existing) return existing;
     const inFlight = this.building.get(projectId);
     if (inFlight) return inFlight;
-    const build = this.build(projectId);
+    // A context outlives the request that first touched it, whoever that was.
+    const build = outsideRelayScope(() => this.build(projectId));
     this.building.set(projectId, build);
     try {
       const ctx = await build;
       this.contexts.set(projectId, ctx);
-      this.notifyBuilt(ctx);
+      outsideRelayScope(() => this.notifyBuilt(ctx));
       return ctx;
     } finally {
       this.building.delete(projectId);
@@ -203,6 +226,7 @@ export class ProjectContexts {
     this.contexts.delete(projectId);
     this.cleanupPreparation(ctx);
     teardown(ctx);
+    this.releaseDataLock(projectId);
     return true;
   }
 
@@ -222,10 +246,21 @@ export class ProjectContexts {
       const newlyBuilt = [...this.contexts.values()].filter(ctx => !opened.has(ctx));
       const results = [...await existing, ...await Promise.allSettled(newlyBuilt.map(ctx => ctx.manager.lifecycle.shutdown()))];
       this.disposeAll();
+      // Before `process.exit`: a stranded owner.lock would 409 this project on a restart.
+      await Promise.allSettled([...this.pendingReleases]);
       const failure = results.find(result => result.status === 'rejected');
       if (failure?.status === 'rejected') throw failure.reason;
     })();
     return this.shutdownPromise;
+  }
+
+  private releaseDataLock(projectId: string): void {
+    const release = this.dataLocks.get(projectId);
+    this.dataLocks.delete(projectId);
+    if (!release) return;
+    const pending = release().catch(() => { /* a dead pid is reclaimed by liveness */ });
+    this.pendingReleases.add(pending);
+    void pending.finally(() => this.pendingReleases.delete(pending));
   }
 
   private cleanupPreparation(context: ProjectContext): void {
@@ -244,6 +279,31 @@ export class ProjectContexts {
 
     ensureDataGitignore(project.root);
     const dataDir = join(project.root, '.ai/cezar');
+    // Before the store opens: a project another live server owns must not be recovered here.
+    const recent = this.heldUntil.get(projectId);
+    if (recent && recent.until > Date.now()) throw recent.error;
+    const lock = await (this.deps.claimDataDir ?? claimDataDirLock)(dataDir);
+    if (lock.kind === 'held') {
+      const error = new ProjectContextError('in-use', projectId, dataDirInUseMessage(lock));
+      this.heldUntil.set(projectId, { until: Date.now() + HELD_RETRY_MS, error });
+      throw error;
+    }
+    this.heldUntil.delete(projectId);
+    if (lock.kind === 'degraded' && !this.warnedDataDirs.has(dataDir)) {
+      this.warnedDataDirs.add(dataDir);
+      console.warn(`[cez] project lock unavailable for ${projectId} (${lock.reason}) — opening it without one`);
+    }
+    if (lock.kind === 'owned') this.dataLocks.set(projectId, lock.release);
+    try {
+      return await this.open(project, dataDir);
+    } catch (err) {
+      // Whatever failed after the claim — store, manager, recovery — must not strand the lock.
+      this.releaseDataLock(projectId);
+      throw err;
+    }
+  }
+
+  private async open(project: ProjectContextSource, dataDir: string): Promise<ProjectContext> {
     // keepLive + recover() (#367), same as serveCommand: runs that were live
     // when this project's context last existed are re-queued or resumed.
     const store = RunStore.open(dataDir, { keepLive: true });
@@ -251,7 +311,7 @@ export class ProjectContexts {
       ?? AutomationStore.open(dataDir);
     reconcileAutomationReceipts(automationStore, store);
     this.notifyStoreCreated(store);
-    const manager = new RunManager(store, project.root, { semaphore: this.semaphore, projectId: project.id });
+    const manager = new RunManager(store, project.root, { semaphore: this.semaphore, projectId: project.id, ...(this.deps.hosted ? { hosted: this.deps.hosted } : {}) });
     let context: ProjectContext | undefined;
     try {
       const launchKey = ensureLaunchKey(dataDir);
@@ -265,16 +325,18 @@ export class ProjectContexts {
       // Startup reconcile (spec 006) + count-based retention (#483) — the same
       // best-effort sweeps serveCommand runs for the boot project, gated on the
       // root actually being a git repo.
+      // Task files whose task is gone (spec 2026-11-19-worktree-disk-usage); never blocks the build.
+      setImmediate(() => { try { store.sweepOrphanTaskFiles(); } catch { /* best effort */ } });
       if (await getRepoInfo(project.root)) {
         await pruneOrphans(project.root, new Set(store.listRuns().map((r) => r.id)), id => manager.lifecycle.allowOrphanPrune(id)).catch(
           () => [] as string[],
         );
-        const keep = await resolveWorktreeRetention(project.root).catch(
-          () => DEFAULT_WORKTREE_RETENTION,
-        );
-        await reclaimWorktrees(project.root, store, keep, {lifecycle: manager.lifecycle}).catch(() => [] as string[]);
+        await enforceWorktreeRetention(project.root, store, {lifecycle: manager.lifecycle, isLive: (id) => manager.isActive(id)});
       }
-      await manager.recover();
+      // Every project the predecessor served shares its verified handoff, not just the boot one.
+      await manager.recover(await restartHandoff());
+      // Archived-task deletion may ask `gh` per task: queued off the build, after recovery.
+      manager.scheduleRetention();
       // Which repository this project IS (#945), so the referenced tier stops adopting another
       // repo's PR/issue as a task's subject. Fire-and-forget on purpose — it costs a `gh` spawn
       // and building a context must not wait on the network. `project.root` is already realpath'd.
@@ -298,6 +360,7 @@ export class ProjectContexts {
 /** Shared teardown for built and half-built contexts. */
 function teardown(ctx: { store: RunStore; manager: RunManager }): void {
   ctx.manager.dispose();
-  ctx.store.flush({ pretty: true });
+  // #2531: flush mkdirs the data dir recursively, resurrecting a project folder deleted on disk.
+  if (existsSync(ctx.store.getDataDir())) ctx.store.flush({ pretty: true });
   ctx.store.removeAllListeners();
 }
