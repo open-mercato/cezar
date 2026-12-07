@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /**
@@ -183,32 +183,88 @@ export function replaceResumeNotes(text: string, notes: string): string {
   return `${text.slice(0, header.index)}${section}${next ? `\n${after.slice(next.index + 1)}` : ''}`;
 }
 
+/** Preserve journal section boundaries even when a short credential matches a heading. */
+export function publishHandoff(text: string, publish: (value: string) => string): string {
+  return text.split(/(^## (?:Goal|Progress log|Resume notes)$)/m)
+    .map((part, index) => index % 2 === 0 ? publish(part) : part)
+    .join('');
+}
+
+export function updateHandoffFile(
+  file: string,
+  operation: 'log' | 'resume',
+  value: string,
+  now: Date,
+  publish: (text: string) => string = (text) => text,
+): void {
+  editHandoffFile(file, (current) => {
+    const text = publishHandoff(current, publish);
+    const safe = publish(value);
+    return operation === 'log' ? insertProgressLine(text, progressLine(safe, now)) : replaceResumeNotes(text, safe);
+  });
+}
+
+/** Use the verified descriptor for I/O. A task may replace the journal's path. */
+function withHandoffFile<T>(file: string, mode: number, use: (fd: number) => T): T {
+  const fd = openSync(file, mode | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = fstatSync(fd);
+    // Verify that the entry is a regular file naming this inode, even on platforms
+    // without O_NOFOLLOW.
+    const entry = lstatSync(file);
+    if (!opened.isFile() || opened.nlink !== 1 || !entry.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) {
+      throw new Error('Invalid handoff journal');
+    }
+    return use(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function editHandoffFile(file: string, edit: (text: string) => string): void {
+  withHandoffFile(file, constants.O_RDWR, (fd) => {
+    const current = readFileSync(fd, 'utf8');
+    const next = edit(current);
+    if (next === current) return;
+    const bytes = Buffer.from(next);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const written = writeSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (written === 0) throw new Error('Could not write handoff journal');
+      offset += written;
+    }
+    ftruncateSync(fd, bytes.length);
+  });
+}
+
 /**
  * Cez's own heartbeat (the janitor pattern): insert a progress line under `## Progress log`, so
  * the file stays current even when the agent forgets to write. Missing file → no-op.
  */
 export function appendHandoffHeartbeat(dataDir: string, runId: string, note: string): void {
-  const file = handoffPath(dataDir, runId);
-  let text: string;
   try {
-    text = readFileSync(file, 'utf8');
-  } catch {
-    return; // not seeded — nothing to heartbeat
-  }
-  try {
-    writeFileSync(file, boundProgressLog(insertProgressLine(text, progressLine(note))), 'utf8');
+    editHandoffFile(handoffPath(dataDir, runId), (text) =>
+      boundProgressLog(insertProgressLine(text, progressLine(note))),
+    );
   } catch {
     // best effort
   }
 }
 
-/** Full handoff markdown, or '' when the file doesn't exist (yet). */
-export function readHandoff(dataDir: string, runId: string): string {
+/** Full handoff markdown, or '' when the journal is unavailable. */
+export function readHandoff(dataDir: string, runId: string, publish?: (text: string) => string): string {
   try {
-    return readFileSync(handoffPath(dataDir, runId), 'utf8');
+    const text = withHandoffFile(handoffPath(dataDir, runId), constants.O_RDONLY, (fd) => readFileSync(fd, 'utf8'));
+    return publish ? publishHandoff(text, publish) : text;
   } catch {
     return '';
   }
+}
+
+export function scrubHandoffFile(dataDir: string, runId: string, publish: (text: string) => string): void {
+  try {
+    editHandoffFile(handoffPath(dataDir, runId), (text) => publishHandoff(text, publish));
+  } catch { /* A missing or read-only journal does not stop the task. */ }
 }
 
 /**
@@ -279,9 +335,9 @@ Still-working marker: if you end a turn while still working on your OWN downstre
     Dispatched 3 sub-agents to investigate the failing migration; I'll continue as soon as they report.
     CEZ:MONITORING
 
-Use CEZ:MONITORING only for that in-progress case; use CEZ:DONE when the goal is done; end plainly (no marker) only when you are genuinely waiting on the user. Never combine CEZ:MONITORING with CEZ:DONE. A park is bounded, not indefinite: with an automatic re-check cadence configured cez wakes you on that cadence and, after the configured number of re-checks with no progress, hands the task to the user unless a dispatched child is still in flight; with no cadence configured it does the same after four times the configured waiting-session idle timeout (60 minutes by default, also the fallback when idle timeout is disabled), unless a dispatched child is still in flight. An unanswered hand-off ends the run as failed with a Continue button when the configured idle timeout closes the session; with idle timeout disabled it raises attention and rests at waiting — so end each re-check turn with CEZ:MONITORING again while the downstream work is still pending.
+Use CEZ:MONITORING only for that in-progress case; use CEZ:DONE when the goal is done; end plainly (no marker) only when you are genuinely waiting on the user. Never combine CEZ:MONITORING with CEZ:DONE. A park is bounded, not indefinite: with an automatic re-check cadence configured cez wakes you on that cadence and, after the configured number of re-checks with no progress, hands the task to the user unless a dispatched child is still in flight; with no cadence configured it does the same after four times the configured waiting-session idle timeout (60 minutes by default, also the fallback when idle timeout is disabled), unless a dispatched child is still in flight. An unanswered hand-off raises attention and rests at waiting; when the configured idle timeout closes the session it stays waiting and the user's next message reopens it — so end each re-check turn with CEZ:MONITORING again while the downstream work is still pending.
 
-Structured question marker: when you are blocked on a decision that is genuinely the user's to make — one you cannot resolve from the request, the code, or sensible defaults — and it comes down to a few concrete choices, end your turn with a single line CEZ:ASK <json> instead of asking in prose. cez renders it as clickable option chips in the cockpit so the user can answer in one tap. The <json> is ONE object on ONE line, the last thing in your message: {"questions":[{"header":"≤12-char label","question":"a clear question ending in ?","multiSelect":false,"options":[{"label":"short choice","description":"what it means / the trade-off"}]}]} — use only those keys (plus an optional non-empty "id" up to 64 characters), with 1–20 questions, 2–10 options per question, unique question text and option labels, header 1–12 characters, question 1–400, option label 1–60, and description at most 280. The JSON must be syntactically valid — every brace and bracket closed, no trailing commas; re-read the line before you send it, because a payload cez cannot parse is shown to the user as raw JSON instead of chips. The card itself gives every question an "Other…" field for the user's own answer and a "Need more info" choice, so never add either as an option yourself. An answer that is not one of your labels is the user's own: act on it. An answer asking for more information means the user cannot decide yet: explain what that question hinges on — the context, the trade-offs, what each option would change — then ask it again with CEZ:ASK; never guess an answer for it. Several decisions that are genuinely all the user's ride ONE card — do not drop any to fit a count, and do not split them across turns. Prefer sensible defaults over asking; use CEZ:ASK only when the choice is truly the user's. Never combine CEZ:ASK with CEZ:DONE or CEZ:MONITORING.
+Structured question marker: when you are blocked on a decision that is genuinely the user's to make — one you cannot resolve from the request, the code, or sensible defaults — and it comes down to a few concrete choices, end your turn with a single line CEZ:ASK <json> instead of asking in prose. cez renders it as clickable option chips in the cockpit so the user can answer in one tap. The <json> is ONE object on ONE line, the last thing in your message: {"questions":[{"header":"≤12-char label","question":"a clear question ending in ?","multiSelect":false,"options":[{"label":"short choice","description":"what it means / the trade-off"}]}]} — use only those keys (plus an optional non-empty per-question "id" up to 64 characters, and the card-level "id" and "about" below), with 1–20 questions, 2–10 options per question, unique question text and option labels, header 1–12 characters, question 1–400, option label 1–60, and description at most 280. The JSON must be syntactically valid — every brace and bracket closed, no trailing commas; re-read the line before you send it, because a payload cez cannot parse is shown to the user as raw JSON instead of chips. The card itself gives every question an "Other…" field for the user's own answer and a "Need more info" choice, so never add either as an option yourself. An answer that is not one of your labels is the user's own: act on it. An answer asking for more information means the user cannot decide yet: explain what that question hinges on — the context, the trade-offs, what each option would change — then ask it again with CEZ:ASK; never guess an answer for it. Several decisions that are genuinely all the user's ride ONE card — do not drop any to fit a count, and do not split them across turns. Give the card itself a stable top-level "id" (1–64 letters, digits, ".", "_" or "-", e.g. {"id":"db-choice","questions":[…]}) and reuse that id when you ask the same thing again: the new card replaces the old one. When the decision is about a pull request, an issue or another task, say so with "about": [{"pr":123}], [{"issue":45}] or [{"task":"<projectId>/<runId>"}]; cez closes the card once that work is merged, closed or finished. A question you no longer need answered is withdrawn with a line of its own, CEZ:ASK-CLOSE <id> <reason> (the card's header when it had no id) — do that whenever cez lists an open question of yours that no longer needs the user. Prefer sensible defaults over asking; use CEZ:ASK only when the choice is truly the user's. Never combine CEZ:ASK with CEZ:DONE or CEZ:MONITORING.
 
 Task reference markers: as soon as you know which GitHub pull request or issue this task is ABOUT (it was named in the task, or you just opened it), declare it by emitting, on its own line in your message text: CEZ:PR=<number> and/or CEZ:ISSUE=<number>. Re-emit with the new number if the subject changes (e.g. you open a PR later in the task). Declare only the task's own subject — never a PR/issue you merely mention, list, or compare against. You may also emit CEZ:TITLE=<terse gerund phrase, max 40 chars, e.g. "implementing comment threads"> once the work has a clearer shape than its current title; cez uses these instead of guessing from the transcript. Emit it at most once per task: the first title sticks so the user can find the task again, and a later one is ignored. Put markers in plain message text, never inside a code fence, and above any CEZ:DONE / CEZ:MONITORING line — those two always come last.
 

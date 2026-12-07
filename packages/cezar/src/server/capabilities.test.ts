@@ -5,6 +5,7 @@ import {
   isLoopbackHost,
   isLoopbackHostHeader,
   normalizeHostname,
+  designPicker,
   resolveCapabilities,
 } from './capabilities.ts';
 
@@ -219,6 +220,18 @@ describe('resolveCapabilities — designMode (spec 2026-10-09-design-mode)', () 
   it('is off on a hosted cockpit, even with CEZ_DESIGN_MODE=1 — a loopback mirror reaches nobody', () => {
     expect(resolveCapabilities({ CEZ_REMOTE: '1', CEZ_DESIGN_MODE: '1' }, undefined).designMode).toBe(false);
     expect(resolveCapabilities({ CEZ_DESIGN_MODE: '1' }, '0.0.0.0').designMode).toBe(false);
+    expect(resolveCapabilities({ CEZ_REMOTE: '1' }, undefined)).not.toHaveProperty('designPicker');
+  });
+
+  it('names the picker: mirror locally, host only for CEZ_REMOTE=1 + CEZ_DESIGN_MODE=hosted (spec 2026-11-28)', () => {
+    expect(designPicker({}, undefined)).toBe('mirror');
+    expect(designPicker({ CEZ_DESIGN_MODE: 'hosted' }, undefined)).toBe('mirror');
+    expect(designPicker({ CEZ_REMOTE: '1', CEZ_DESIGN_MODE: 'hosted' }, undefined)).toBe('host');
+    expect(designPicker({ CEZ_DESIGN_MODE: 'hosted' }, '0.0.0.0')).toBeNull();
+    expect(designPicker({ CEZ_REMOTE: '1', CEZ_DESIGN_MODE: '0' }, undefined)).toBeNull();
+    const hosted = resolveCapabilities({ CEZ_REMOTE: '1', CEZ_DESIGN_MODE: 'hosted' }, undefined);
+    expect(hosted.designMode).toBe(true);
+    expect(hosted.designPicker).toBe('host');
   });
 });
 
@@ -244,6 +257,8 @@ describe('resolveCapabilities — followups (#471)', () => {
       terminal: false,
       designMode: false,
       followups: true,
+      projectWorkspace: true,
+      phonePairing: true,
       singleProject: false,
       automations: true, managers: true, managerSystemNotifications: MANAGER_NOTIFY,
       webhooks: false,
@@ -301,6 +316,8 @@ describe('resolveCapabilities — automations (spec 2026-09-14, default-on)', ()
     expect(resolveCapabilities({})).toMatchObject({
       automations: true, managers: true, managerSystemNotifications: MANAGER_NOTIFY,
       followups: false,
+      projectWorkspace: true,
+      phonePairing: true,
       singleProject: false,
       dispatch: true,
     });
@@ -332,6 +349,8 @@ describe('resolveCapabilities — dispatch (spec 2026-09-10-dispatch)', () => {
       dispatch: true,
       automations: true, managers: true, managerSystemNotifications: MANAGER_NOTIFY,
       followups: false,
+      projectWorkspace: true,
+      phonePairing: true,
       singleProject: false,
     });
   });
@@ -399,7 +418,9 @@ describe('webhook platform availability', () => {
         expect(capabilitiesSchema.strict().parse(capabilities)).toEqual(capabilities);
         expect(capabilities.webhooks).toBe(supported && flag === '1');
         expect(capabilities).toEqual({
-          localHandoff: true, terminal: true, designMode: true, followups: false, singleProject: false, automations: true, managers: true, managerSystemNotifications: MANAGER_NOTIFY,
+          localHandoff: true, terminal: true, designMode: true, designPicker: 'mirror',
+          followups: false, projectWorkspace: true, phonePairing: true, singleProject: false,
+          automations: true, managers: true, managerSystemNotifications: MANAGER_NOTIFY,
           dispatch: true, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true,
           webhooks: supported && flag === '1',
           ...(supported ? {} : { webhooksUnavailableReason: 'unsupported_platform' }),

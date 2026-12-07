@@ -2,9 +2,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Hono } from 'hono';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunStore } from '../runs/store.ts';
-import type { RunManager } from '../workflows/run.ts';
+import { loadTaskTags, resolveTagRefs } from '../workspace/task-tags.ts';
+import { RunManager } from '../workflows/run.ts';
+import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
+import * as taskTags from '../workspace/task-tags.ts';
+import { runTaskCommand } from '../dispatch/task-cli.ts';
 import { createApp } from './server.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { connectedProviderAuth } from './provider-auth.testkit.ts';
@@ -31,6 +35,7 @@ describe('the dispatch routes', () => {
     reportOk = true;
     process.env.CEZ_DISPATCH = '1';
     const manager = {
+      dispatchAuthorizationRefusal: () => undefined,
       dispatch: (runId: string, body: unknown) => {
         calls.push({ kind: 'dispatch', runId, body });
         return outcome;
@@ -66,10 +71,99 @@ describe('the dispatch routes', () => {
     expect(await res.json()).toEqual({ error: 'no budget left' });
   });
 
+  it('refuses direct HTTP and CLI child creation for denied runs with a known address (#2382)', async () => {
+    const manager = new RunManager(store, repoRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 0 } }) });
+    const resolveTags = vi.spyOn(taskTags, 'resolveTagRefs').mockResolvedValue({ tags: [] });
+    try {
+      const parent = manager.startRun({ name: 'auth-test', source: 'built-in', steps: [{ id: 'task', prompt: '{{task}}' }] }, { task: 'use subagents', dispatchAuthorized: false });
+      app = createApp({ repoRoot, store, manager, bootProjectId: 'default', version: 'test', providerAuth: connectedProviderAuth() });
+      const path = `/api/v1/p/default/runs/${parent.id}/dispatch`;
+      const before = JSON.stringify(store.listRuns());
+      const res = await apiRequest(app, path, json({ objective: 'child', tags: [{ id: 'tt-existing001' }] }));
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: expect.stringContaining('disabled for this automation run') });
+      expect(resolveTags).not.toHaveBeenCalled();
+      const errors: string[] = [];
+      const exit = await runTaskCommand(['create', 'child'], { CEZ_API_URL: 'http://127.0.0.1:4321', CEZ_PROJECT_ID: 'default', CEZ_TASK_ID: parent.id }, {
+        fetch: (async (url: string | URL | Request, init?: RequestInit) => apiRequest(app, new URL(String(url)).pathname, init)) as typeof fetch,
+        log: () => {}, error: (line) => errors.push(line),
+      });
+      expect(exit).toBe(1);
+      expect(errors.join(' ')).toContain('disabled for this automation run');
+      expect(JSON.stringify(store.listRuns())).toBe(before);
+    } finally {
+      resolveTags.mockRestore();
+      manager.dispose();
+    }
+  });
+
   it('refuses an unknown --account before the manager is called (#1744)', async () => {
     const res = await apiRequest(app, '/api/v1/runs/parent-1/dispatch', json({ objective: 'x', account: 'ghost', runner: 'codex' }));
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: string }).error).toContain('unknown codex account: ghost');
+    expect(calls).toEqual([]);
+  });
+
+  it.each(['--tag', '--model', '--account'] as const)('refuses a credential in %s before writing the tag registry', async (flag) => {
+    const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
+    const key = 'synthetic-parent-tag-key';
+    store.registerManagedRunSecret(parent.id, key);
+    const before = await loadTaskTags();
+    const res = await apiRequest(app, `/api/v1/runs/${parent.id}/dispatch`, json({
+      objective: 'continue the work',
+      tags: [{ name: 'otherwise valid' }, ...(flag === '--tag' ? [{ name: key }] : [])],
+      ...(flag === '--model' ? { model: key } : {}),
+      ...(flag === '--account' ? { account: key } : {}),
+    }));
+    expect(res.status).toBe(409);
+    const error = await res.text();
+    expect(error).toContain(flag);
+    expect(error).not.toContain(key);
+    expect(await loadTaskTags()).toEqual(before);
+    expect(calls).toEqual([]);
+  });
+
+  it.each(['literal', 'escaped'] as const)('refuses a %s credential spanning JSON tokens in a control string', async (encoding) => {
+    const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
+    const key = 'fixture":"synthetic-value';
+    store.registerManagedRunSecret(parent.id, key);
+    const control = JSON.stringify({ fixture: 'synthetic-value' });
+    const res = await apiRequest(app, `/api/v1/runs/${parent.id}/dispatch`, json({
+      objective: 'continue the work',
+      allowed_tools: [encoding === 'literal' ? control : JSON.stringify(control)],
+    }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'dispatch received a credential in --tools' });
+    expect(calls).toEqual([]);
+  });
+
+  it('checks a tag resolved by ID before adding it to a child', async () => {
+    const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
+    const key = 'synthetic-resolved-tag-key';
+    const { tags: [existing] } = await resolveTagRefs([{ name: key }], repoRoot);
+    if (!existing) throw new Error('test tag was not created');
+    store.registerManagedRunSecret(parent.id, key);
+    const before = await loadTaskTags();
+    const res = await apiRequest(app, `/api/v1/runs/${parent.id}/dispatch`, json({
+      objective: 'continue the work', tags: [{ id: existing.id }],
+    }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'dispatch received a credential in --tag' });
+    expect(await loadTaskTags()).toEqual(before);
+    expect(calls).toEqual([]);
+  });
+
+  it('redacts a tag name in a registry refusal', async () => {
+    const parent = store.createRun({ title: 'parent', workflow: 'w', task: 'work', steps: [] });
+    const key = 'synthetic-foreign-tag-key';
+    const { tags: [existing] } = await resolveTagRefs([{ name: key }], join(repoRoot, 'another-project'));
+    if (!existing) throw new Error('test tag was not created');
+    store.registerManagedRunSecret(parent.id, key);
+    const res = await apiRequest(app, `/api/v1/runs/${parent.id}/dispatch`, json({
+      objective: 'continue the work', tags: [{ id: existing.id }],
+    }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'task tag "[REDACTED]" belongs to another project' });
     expect(calls).toEqual([]);
   });
 

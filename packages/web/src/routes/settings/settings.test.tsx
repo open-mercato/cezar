@@ -89,7 +89,7 @@ const AGENTS_CONFIG = {
   worktreeRetention: 10,
   liveTitleUpdates: null,
   reviewGate: null,
-  profile: null, taskWorkspace: null, landing: null, landingBlocked: null, requiredChecks: [], defaultSkill: null, askSkill: null, teamSkills: true,
+  profile: null, taskWorkspace: null, landing: null, landingBlocked: null, requiredChecks: [], defaultSkill: null, askSkill: null, teamSkills: true, bypassPermissions: false, bypassPermissionsBlocked: null,
 }
 
 /** Seeds the step-3.2 route gates — boot id (legacy redirect) + registry (known-check) — so a
@@ -178,7 +178,7 @@ afterEach(() => {
 const PROJECT_SECTIONS = ['instructions', 'tracker', 'secrets', 'webhooks', 'agents', 'tasks', 'agent-config', 'worktrees', 'bookmarklets', 'integrations']
 /** The global nav, in rail order: "You", then "Workspace" (design doc, Proposal 8). */
 const YOU_SECTIONS = ['appearance', 'keyboard', 'notifications']
-const WORKSPACE_SECTIONS = ['agents', 'behaviour', 'data-privacy', 'projects']
+const WORKSPACE_SECTIONS = ['agents', 'behaviour', 'data-privacy', 'projects', 'task-tags']
 const GLOBAL_SECTIONS = [...YOU_SECTIONS, ...WORKSPACE_SECTIONS]
 /** The pages that merged (Proposal 8): old id → the page and the card it became. */
 const MERGED: Array<[string, string, string]> = [

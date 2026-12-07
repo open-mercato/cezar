@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,6 +10,7 @@ import { deriveAttention } from '@/lib/attention'
 import { resetScheduledTasksGate } from '@/lib/scheduled-tasks-gate'
 
 import { NowRoute, NowView } from './now'
+import { NOW_SCOPE_KEY } from './now-attention-model'
 
 const NOW = Date.parse('2026-11-11T14:00:00.000Z')
 const ago = (ms: number) => new Date(NOW - ms).toISOString()
@@ -206,7 +207,7 @@ describe('NowView — the three sections', () => {
     expect(onArchiveFinished).toHaveBeenCalledTimes(1)
   })
 
-  it('tells done, cancelled and closed · idle apart by shape, not by colour alone (WCAG 1.4.1)', () => {
+  it('tells done, cancelled and idle apart by shape, not by colour alone (WCAG 1.4.1)', () => {
     renderNow({
       runs: [
         run({ id: 'ok', title: 'Shipped it', status: 'done', finishedAt: ago(60_000) }),
@@ -219,7 +220,7 @@ describe('NowView — the three sections', () => {
     expect(mark('ok').getAttribute('data-tone')).toBe('success')
     expect(mark('stop').getAttribute('data-state')).toBe('cancelled')
     expect(mark('idle').getAttribute('data-state')).toBe('idle')
-    expect(within(row('idle')).getByRole('img', { name: 'closed · idle' })).toBe(mark('idle'))
+    expect(within(row('idle')).getByRole('img', { name: 'idle' })).toBe(mark('idle'))
     const shapes = new Set(['ok', 'stop', 'idle'].map((id) => mark(id).querySelector('svg')?.getAttribute('class')))
     expect(shapes.size).toBe(3)
     // The title link is described by the state, so a keyboard user hears it with the task.
@@ -296,6 +297,13 @@ describe('NowView — what main showed on the home', () => {
     renderNow({ runs: [], ...onboarding })
     expect(screen.queryByTestId('welcome-back')).toBeNull()
     expect(screen.queryByTestId('setup-pill')).toBeNull()
+  })
+
+  it('keeps the phone New task button, a phone-only control that opens the composer', () => {
+    renderNow({ runs: [run({ status: 'running' })] })
+    const fab = document.querySelector('[data-slot="new-task-fab"]')
+    expect(fab?.getAttribute('href')).toBe('/p/cezar/new')
+    expect(fab?.className).toContain('md:hidden')
   })
 })
 
@@ -376,5 +384,60 @@ describe('NowRoute', () => {
     await waitFor(() => expect(rowsOf('needs-you')).toEqual(['rv']))
     expect(screen.getByRole('link', { name: 'Needs a look' })).toBeTruthy()
     await waitFor(() => expect(document.querySelector('[data-slot="now-date"]')?.textContent).toContain('cezar · '))
+  })
+
+  // The route reads capabilities from health.
+  function renderRouteWith(
+    capabilities: Record<string, unknown>,
+    entry: string | { pathname: string; state: unknown } = '/p/cezar/',
+    probe: ReactNode = null,
+  ) {
+    const health = {
+      version: 't', repoRoot: '/r', repo: null, checks: [], defaultRunner: 'claude', forge: null,
+      capabilities, projects: [{ id: 'cezar', name: 'cezar' }], bootProject: 'cezar',
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const path = String(input)
+        const body =
+          path.startsWith('/api/v1/runs') ? [run({ id: 'rv', status: 'review', title: 'Needs a look' })]
+          : path === '/api/v1/health' ? health
+          : path === '/api/v1/providers/status' ? PROVIDERS
+          : {}
+        return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }))
+      }),
+    )
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={[entry]}>
+          <Routes>
+            <Route path="/p/:projectId/" element={<><NowRoute />{probe}</>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('takes the scope a navigation hands over, and remembers it (bottom bar quick actions)', async () => {
+    let seen: { pathname: string; state: unknown } | undefined
+    function StateProbe() {
+      const location = useLocation()
+      seen = { pathname: location.pathname, state: location.state }
+      return null
+    }
+    renderRouteWith({}, { pathname: '/p/cezar/', state: { nowScope: 'all' } }, <StateProbe />)
+    await waitFor(() => expect(localStorage.getItem(NOW_SCOPE_KEY)).toBe('all'))
+    // Consumed once: Back or a reload to this entry must not override a later manual choice.
+    await waitFor(() => expect(seen).toEqual({ pathname: '/p/cezar/', state: null }))
+  })
+
+  it('shows the New task button whether Manager is on, off or unmentioned by health', async () => {
+    for (const capabilities of [{ managers: true }, { managers: false }, {}]) {
+      renderRouteWith(capabilities)
+      await waitFor(() => expect(document.querySelector('[data-slot="now-date"]')?.textContent).toContain('cezar · '))
+      expect(screen.getByRole('link', { name: 'New task' }).getAttribute('href')).toBe('/p/cezar/new')
+      cleanup()
+    }
   })
 })

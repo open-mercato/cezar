@@ -1,0 +1,26 @@
+---
+title: "Cap active worktrees and heavy runs"
+description: "Limit how many task worktrees stay live and how many checks run at once on this computer."
+related:
+  links:
+    - guides/parallel-tasks
+    - features/settings-and-projects/monitor-capacity
+sources:
+  - label: "Implementation"
+    path: packages/web/src/routes/settings/resources-section.tsx
+  - label: "Specification"
+    path: .ai/specs/2026-12-04-machine-resource-caps.md
+---
+Every live task worktree costs disk and file-watcher work, and every workflow check (a test suite, a type check, a build) costs CPU. Two limits keep this computer responsive across all projects.
+
+## Where to find it
+
+Settings → Resources → Max active worktrees, and Max heavy runs
+
+## How to use it
+
+1. Set Max active worktrees (default 6). It counts tasks with a live session, waiting and monitoring sessions included. Finished tasks never count.
+2. Set Max heavy runs (default 2). It counts workflow checks running at once on this computer.
+3. Start more tasks than the limit. The extra ones wait in the queue with "Waiting for a worktree slot", and start by themselves when a session ends or idles out. A check over its limit shows "Waiting for a heavy-run slot" on its task.
+
+> **Good to know**: Start now still starts a task over the worktree limit, as it does over Max parallel tasks.

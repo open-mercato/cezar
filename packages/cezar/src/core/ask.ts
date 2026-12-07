@@ -13,6 +13,7 @@
  * is always available via the composer, so it is never an explicit option.
  */
 import { z } from 'zod';
+import { questionAboutSchema, questionCardIdSchema } from '@open-mercato/cezar-contract';
 
 /**
  * How many questions one card may carry, and how many options one question may
@@ -32,12 +33,63 @@ import { z } from 'zod';
 export const ASK_MAX_QUESTIONS = 20;
 export const ASK_MAX_OPTIONS = 10;
 
+/**
+ * A manager writes PRs, issues and tasks as `[[pr:<project>/<n>]]` markers, and the cockpit paints
+ * each as a chip that reads `#n`. The text limits below are what the user reads, so they measure
+ * the text with every marker swapped for that; the raw cap only bounds the payload.
+ */
+const REFERENCE_MARKER_RE = /\[\[(task|pr|issue):[^\]/\s]+\/([^\]\s]+)\]\]/g;
+const RAW_TEXT_FACTOR = 4;
+
+/** What a card text reads as once its reference markers are chips. */
+export function askVisibleText(text: string): string {
+  // The cockpit's fallback words (`markerText` in web `lib/managers.ts`). A PR or issue chip reads the
+  // same `#N`; a task chip shows the task's title instead, truncated to one chip's width.
+  return text.replace(REFERENCE_MARKER_RE, (_marker, kind: string, id: string) => {
+    if (kind === 'task') return `task ${id.slice(0, 8)}`;
+    return /^\d{1,7}$/.test(id) ? `#${id}` : `${kind === 'pr' ? 'PR' : 'issue'} ${id}`;
+  });
+}
+
+function cardText(min: number, max: number) {
+  return z
+    .string()
+    .min(min)
+    .max(max * RAW_TEXT_FACTOR)
+    .refine((text) => askVisibleText(text).length <= max, {
+      message: `must be at most ${max} characters, not counting reference markers`,
+    });
+}
+
+/** Clip a display-only text to `max` visible characters without cutting a marker in half. */
+function clipVisible(text: string, max: number): string {
+  let visible = 0;
+  let at = 0;
+  for (const match of text.matchAll(REFERENCE_MARKER_RE)) {
+    const before = match.index - at;
+    if (visible + before >= max) return text.slice(0, at + (max - visible));
+    const shown = askVisibleText(match[0]).length;
+    if (visible + before + shown > max) return text.slice(0, match.index);
+    visible += before + shown;
+    at = match.index + match[0].length;
+  }
+  return text.slice(0, at + Math.max(0, max - visible));
+}
+
 export const askOptionSchema = z
   .object({
-    label: z.string().min(1).max(60),
-    description: z.string().max(280).optional(),
+    label: cardText(1, 60),
+    description: cardText(0, 280).optional(),
   })
   .strict();
+
+/**
+ * A question's visible length. The prompts ask for 400; the schema tolerates up to the 2000 the
+ * persisted `attentionRequest` keeps, because a refused card used to reach the user as raw JSON
+ * (a manager's 830-character question with five reply drafts). Longer still is clipped by
+ * `normalizeAskRequest`, never refused, and the full text stays in the transcript.
+ */
+export const ASK_QUESTION_MAX = 2000;
 
 export const askQuestionSchema = z
   .object({
@@ -45,7 +97,7 @@ export const askQuestionSchema = z
     id: z.string().min(1).max(64).optional(),
     /** ≤12-char chip label (matches AskUserQuestion's `header`). */
     header: z.string().min(1).max(12),
-    question: z.string().min(1).max(400),
+    question: cardText(1, ASK_QUESTION_MAX),
     options: z
       .array(askOptionSchema)
       .min(2)
@@ -59,6 +111,10 @@ export const askQuestionSchema = z
 
 export const askRequestSchema = z
   .object({
+    /** The card's stable name (Questions inbox spec): re-asking with it replaces the older card. */
+    id: questionCardIdSchema.optional(),
+    /** The PR, issue or task the card is about; its end expires the card. */
+    about: questionAboutSchema.optional(),
     questions: z
       .array(askQuestionSchema)
       .min(1)
@@ -140,13 +196,16 @@ function lastMarkerCandidate(turnText: string, keyword: string): string | null {
  * server's event loop for 85 s (CodeQL js/redos, alert #10). Only a marker on its OWN line is
  * dropped, as before.
  */
+/** A `CEZ:ASK-CLOSE` line after the card is applied separately, never part of the JSON. */
+const ASK_CLOSE_ONE_LINE_RE = /^CEZ:ASK-CLOSE[ \t]+\S/;
+
 function trimTrailingControlMarkers(candidate: string): string {
   let text = candidate.trimEnd();
   for (;;) {
     const newline = text.lastIndexOf('\n');
     if (newline < 0) return text;
     const line = text.slice(newline + 1).trim();
-    if (line !== 'CEZ:MONITORING' && line !== 'CEZ:DONE') return text;
+    if (line !== 'CEZ:MONITORING' && line !== 'CEZ:DONE' && !ASK_CLOSE_ONE_LINE_RE.test(line)) return text;
     text = text.slice(0, newline).trimEnd();
   }
 }
@@ -179,9 +238,12 @@ function hasOwn(record: Record<string, unknown>, key: string): boolean {
  * types, and uniqueness remain schema-enforced; questions/options are never
  * dropped to manufacture validity.
  */
-function normalizeAskRequest(value: unknown): unknown {
+function normalizeAskRequest(value: unknown, clipped: string[] = []): unknown {
   if (!isRecord(value)) return value;
   const request: Record<string, unknown> = {};
+  // An invalid id or about is dropped, never the card: they only help close it later.
+  if (questionCardIdSchema.safeParse(value.id).success) request.id = value.id;
+  if (questionAboutSchema.safeParse(value.about).success) request.about = value.about;
   if (!hasOwn(value, 'questions')) return request;
   request.questions = Array.isArray(value.questions)
     ? value.questions.map((question) => {
@@ -189,6 +251,10 @@ function normalizeAskRequest(value: unknown): unknown {
         const normalized: Record<string, unknown> = {};
         for (const key of ['id', 'question', 'multiSelect'] as const) {
           if (hasOwn(question, key)) normalized[key] = question[key];
+        }
+        if (typeof question.question === 'string' && askVisibleText(question.question).length > ASK_QUESTION_MAX) {
+          normalized.question = `${clipVisible(question.question, ASK_QUESTION_MAX - 1).trimEnd()}…`;
+          clipped.push(question.question);
         }
         if (hasOwn(question, 'header')) {
           normalized.header =
@@ -203,7 +269,7 @@ function normalizeAskRequest(value: unknown): unknown {
                 if (hasOwn(option, 'description')) {
                   next.description =
                     typeof option.description === 'string'
-                      ? option.description.slice(0, 280)
+                      ? clipVisible(option.description, 280)
                       : option.description;
                 }
                 return next;
@@ -277,9 +343,54 @@ function issuesOf(error: z.ZodError): AskParseIssue[] {
  * normalization pass (`normalizeAskRequest`). Structural violations remain
  * rejected so the raw fallback stays readable.
  */
+/**
+ * Did the turn END on a card attempt? Only then is a refusal reported or the text replaced (#2586).
+ * The last `CEZ:ASK` must open its own line, and nothing but whitespace may follow its JSON object
+ * once it closes (an unclosed object counts: the stream cut it); a non-object payload must be the
+ * last line. `Use CEZ:ASK {…} for questions` in prose is not an ask.
+ */
+export function askMarkerAttempted(turnText: string): boolean {
+  const text = turnText.trimEnd();
+  const re = /CEZ:ASK[ \t]+/g;
+  let last: RegExpExecArray | null = null;
+  for (const match of text.matchAll(re)) last = match;
+  if (!last) return false;
+  const lineStart = text.lastIndexOf('\n', last.index - 1) + 1;
+  if (text.slice(lineStart, last.index).trim() !== '') return false;
+  const payload = trimTrailingControlMarkers(text.slice(last.index + last[0].length)).trimStart();
+  // `CEZ:ASK not-json` as the turn's last line is a broken card, not prose.
+  if (!payload.startsWith('{')) return !payload.includes('\n');
+  const end = objectEnd(payload);
+  return end === undefined || payload.slice(end).trim() === '';
+}
+
+/** Where the leading JSON object closes (string-aware), or `undefined` when it never does. */
+function objectEnd(text: string): number | undefined {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{' || ch === '[') depth += 1;
+    else if ((ch === '}' || ch === ']') && --depth === 0) return index + 1;
+  }
+  return undefined;
+}
+
 export function parseAskMarkerResult(turnText: string): AskMarkerParseResult {
+  return parseMarker(turnText).result;
+}
+
+/** The parse result plus what `stripAskMarker` needs: the parsed payload and any clipped question texts. */
+function parseMarker(turnText: string): { result: AskMarkerParseResult; raw?: unknown; clipped: string[] } {
+  const clipped: string[] = [];
   const candidate = lastMarkerCandidate(turnText.trimEnd(), 'CEZ:ASK');
-  if (candidate === null) return { kind: 'none' };
+  if (candidate === null) return { result: { kind: 'none' }, clipped };
   const payload = trimTrailingControlMarkers(candidate);
   let raw: unknown;
   let repaired = false;
@@ -293,19 +404,54 @@ export function parseAskMarkerResult(turnText: string): AskMarkerParseResult {
       repaired = true;
     } catch {
       return {
-        kind: 'invalid-json',
-        message: error instanceof Error ? error.message : 'invalid JSON',
+        result: { kind: 'invalid-json', message: error instanceof Error ? error.message : 'invalid JSON' },
+        clipped,
       };
     }
   }
 
+  // `CEZ:ASK "card"` in prose parses as JSON but is no card: keep the text as written (#2586).
+  if (!isRecord(raw)) return { result: { kind: 'invalid-json', message: 'the payload is not a JSON object' }, clipped };
   const strict = askRequestSchema.safeParse(raw);
-  if (strict.success) return { kind: 'valid', request: strict.data, normalized: false, repaired };
+  if (strict.success) return { result: { kind: 'valid', request: strict.data, normalized: false, repaired }, raw, clipped };
 
-  const normalized = askRequestSchema.safeParse(normalizeAskRequest(raw));
+  const normalized = askRequestSchema.safeParse(normalizeAskRequest(raw, clipped));
   if (normalized.success)
-    return { kind: 'valid', request: normalized.data, normalized: true, repaired };
-  return { kind: 'invalid-structure', issues: issuesOf(normalized.error) };
+    return { result: { kind: 'valid', request: normalized.data, normalized: true, repaired }, raw, clipped };
+  return { result: { kind: 'invalid-structure', issues: issuesOf(normalized.error) }, raw, clipped: [] };
+}
+
+/** One line per issue, for the agent that has to fix its card: `questions.0.question: …`. */
+export function describeAskIssues(result: AskMarkerParseResult, limit = 5): string | undefined {
+  if (result.kind === 'invalid-json') return `the payload is not valid JSON (${result.message})`;
+  if (result.kind !== 'invalid-structure') return undefined;
+  const lines = result.issues.slice(0, limit).map((issue) => `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}`);
+  const more = result.issues.length > limit ? `; and ${result.issues.length - limit} more` : '';
+  return `${lines.join('; ')}${more}`;
+}
+
+const stringOf = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim() ? value.trim() : undefined;
+
+/**
+ * A card the schema refused, as readable prose instead of its JSON: every question and option
+ * the payload carried, so the user can still answer in the composer.
+ */
+function askFallbackProse(raw: unknown): string {
+  const questions = isRecord(raw) && Array.isArray(raw.questions) ? raw.questions.filter(isRecord) : [];
+  const blocks = questions.flatMap((question) => {
+    const header = stringOf(question.header);
+    const text = stringOf(question.question);
+    if (!header && !text) return [];
+    const options = (Array.isArray(question.options) ? question.options : []).filter(isRecord).flatMap((option) => {
+      const label = stringOf(option.label);
+      const description = stringOf(option.description);
+      return label ? [`- ${label}${description ? ` — ${description}` : ''}`] : [];
+    });
+    return [[header && text ? `**${header}** — ${text}` : `**${header ?? text}**`, ...options].join('\n')];
+  });
+  if (blocks.length === 0) return '_(The question card could not be shown.)_';
+  return blocks.join('\n\n');
 }
 
 /**
@@ -320,22 +466,50 @@ export function parseAskMarker(turnText: string): AskRequest | null {
 }
 
 /**
- * Strip a trailing `CEZ:ASK <json>` marker from one text event so transcripts
- * stay free of protocol noise — but ONLY when the payload actually validates.
- * An invalid payload never becomes an ask card (`parseAskMarker` → `null`), so
- * stripping it would delete the agent's question from the transcript with
- * nothing to replace it; it stays visible as raw text instead — degraded but
- * answerable (the prose fallback is never made worse). Delta backends may split
- * the marker across events — then it stays visible; detection on the assembled
- * turn text is unaffected (same best-effort caveat as the `CEZ:DONE` /
- * `CEZ:MONITORING` strippers).
+ * Replace a trailing `CEZ:ASK <json>` marker in one text event so transcripts stay free of
+ * protocol noise. A valid card is stripped (it renders as the ask card), with the full text of any
+ * question `normalizeAskRequest` clipped kept below. A card the schema refused becomes readable
+ * prose — its questions and options, never the JSON — so the user can still answer in the
+ * composer. A payload that is not JSON at all stays as written: nothing in it can be read safely.
+ * Delta backends may split the marker across events — then it stays visible; detection on the
+ * assembled turn text is unaffected (same best-effort caveat as the `CEZ:DONE` / `CEZ:MONITORING`
+ * strippers).
  *
- * The strip runs from the `CEZ:ASK` keyword to end-of-text rather than to a
- * trailing `}`: a repaired payload (#936) may end on `]`, or on the last
- * character before the closers this module appended, and half a marker left
- * under a rendered card is protocol noise the card already replaced.
+ * The strip runs from the `CEZ:ASK` keyword to end-of-text rather than to a trailing `}`: a
+ * repaired payload (#936) may end on `]`, or on the last character before the closers this module
+ * appended, and half a marker left under a rendered card is protocol noise the card replaced.
  */
 export function stripAskMarker(text: string): string {
-  if (parseAskMarker(text) === null) return text;
-  return stripLastMarker(text, 'CEZ:ASK');
+  const { result, raw, clipped } = parseMarker(text);
+  if (result.kind === 'none' || result.kind === 'invalid-json') return text;
+  // A refused payload the turn did not end on is a prose mention: left as written.
+  if (result.kind === 'invalid-structure' && !askMarkerAttempted(text)) return text;
+  const before = stripLastMarker(text, 'CEZ:ASK');
+  const after = result.kind === 'valid' ? clipped.join('\n\n') : askFallbackProse(raw);
+  return [before, after].filter(Boolean).join('\n\n');
+}
+
+/** One `CEZ:ASK-CLOSE <id> [reason]` line: the agent withdraws its own card (Questions inbox spec). */
+export interface AskCloseMarker {
+  /** The card's `id`, or a header when the card had none. */
+  id: string;
+  reason?: string;
+}
+
+const ASK_CLOSE_LINE_RE = /^[ \t]*CEZ:ASK-CLOSE[ \t]+(\S{1,64})(?:[ \t]+([^\n]*?))?[ \t]*$/gm;
+export const ASK_CLOSE_REASON_MAX = 140;
+
+/** Every `CEZ:ASK-CLOSE` line in a turn, each on its own line, in order. */
+export function parseAskCloseMarkers(turnText: string): AskCloseMarker[] {
+  const found: AskCloseMarker[] = [];
+  for (const match of turnText.matchAll(ASK_CLOSE_LINE_RE)) {
+    const reason = match[2]?.trim().slice(0, ASK_CLOSE_REASON_MAX);
+    found.push({ id: match[1]!, ...(reason ? { reason } : {}) });
+  }
+  return found;
+}
+
+/** Drop `CEZ:ASK-CLOSE` lines from text the user reads: protocol, not prose. */
+export function stripAskCloseMarkers(text: string): string {
+  return text.replace(ASK_CLOSE_LINE_RE, '').replace(/\n{3,}/g, '\n\n').trimEnd();
 }

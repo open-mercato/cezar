@@ -7,10 +7,12 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from './agent-runner.js';
+import type { UiEvent } from './ui-events.ts';
 import { KILL_GRACE_MS } from './claude-cli-runner.js';
 import { CodexAppServerRunner, codexThreadOverrides, userInputAnswers } from './codex-app-server-runner.js';
 import { recordOwnSignal, resetOwnSignalsForTests } from './process-signals.ts';
 import { RunStore } from '../runs/store.ts';
+import { ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
 
 const MOCK_BIN = fileURLToPath(
   new URL('./__fixtures__/codex/mock-codex-app-server.mjs', import.meta.url),
@@ -225,27 +227,34 @@ describe('resuming a thread another Codex process still holds', () => {
   );
   const resume = async (locked: string) => {
     const events: AgentEvent[] = [];
+    const uiEvents: UiEvent[] = [];
     const session = new CodexAppServerRunner({ bin: mockBin, timeoutMs: 0, resumeLockRetryMs: [5, 5] }).startSession(
       { userPrompt: 'continue', cwd: process.cwd(), sessionId: 'th_old', resume: true, env: { MOCK_CODEX_RESUME_LOCKED: locked } },
       (event) => events.push(event),
-      { autoEndAfterFirstTurn: true },
+      { autoEndAfterFirstTurn: true, onUiEvent: (event) => uiEvents.push(event) },
     );
     const result = await session.result;
-    return { events, result };
+    return { events, uiEvents, result };
   };
 
   it('resumes the same thread once the other writer lets go', async () => {
-    const { events, result } = await resume('2');
+    const { events, uiEvents, result } = await resume('2');
     expect(result.sessionId).toBe('th_old');
     expect(events).toContainEqual({ type: 'session', sessionId: 'th_old' });
+    expect(uiEvents[0]).toEqual({
+      type: 'session.started', backend: 'codex', sessionId: 'th_old', model: 'gpt-mock-resumed',
+    });
     expect(events.some((e) => e.type === 'error')).toBe(false);
     expect(result.text).toBe('Checking the working tree.');
   }, 15_000);
 
   it('continues in a fork of the thread when the lock is never released', async () => {
-    const { events, result } = await resume('always');
+    const { events, uiEvents, result } = await resume('always');
     expect(result.sessionId).toBe('fork_of_th_old');
     expect(events).toContainEqual({ type: 'session', sessionId: 'fork_of_th_old' });
+    expect(uiEvents[0]).toEqual({
+      type: 'session.started', backend: 'codex', sessionId: 'fork_of_th_old', model: 'gpt-mock-forked',
+    });
     expect(events.some((e) => e.type === 'note' && e.message.includes('continuing in a fork'))).toBe(true);
     expect(events.some((e) => e.type === 'error')).toBe(false);
     expect(result.text).toBe('Checking the working tree.');
@@ -395,6 +404,27 @@ describe('an asynchronous turn/start or turn/steer rejection (#955)', () => {
     new URL('./__fixtures__/codex/mock-codex-app-server.mjs', import.meta.url),
   );
 
+  it('keeps the final answer last when abandoned commentary was never completed (#2197)', async () => {
+    const runner = new CodexAppServerRunner({ bin: mockBin, timeoutMs: 0 });
+    const events: AgentEvent[] = [];
+    let ended: () => void = () => {};
+    const turnEnd = new Promise<void>((resolve) => {
+      ended = resolve;
+    });
+    const session = runner.startSession(
+      { userPrompt: 'mock:abandoned-commentary go', cwd: process.cwd() },
+      (event) => {
+        events.push(event);
+        if (event.type === 'turn-end') ended();
+      },
+    );
+    await turnEnd;
+    const texts = events.filter((e) => e.type === 'text').map((e) => (e as { text: string }).text);
+    expect(texts).toEqual(['abandoned fragment', 'Still working.\nCEZ:MONITORING']);
+    session.end();
+    await session.result.catch(() => undefined);
+  }, 20_000);
+
   it('surfaces a refused follow-up turn/start as an error, not a quiet note', async () => {
     const runner = new CodexAppServerRunner({ bin: mockBin, timeoutMs: 0 });
     const events: AgentEvent[] = [];
@@ -483,6 +513,107 @@ describe('an asynchronous turn/start or turn/steer rejection (#955)', () => {
 
     expect(events.some((e) => e.type === 'error')).toBe(false);
   }, 20_000);
+});
+
+describe('Codex instruction App Server mapping', () => {
+  it.each([
+    { resume: false, instructions: 'Do not run the full test suite.', locked: undefined },
+    { resume: true, instructions: 'Do not run the full test suite.', locked: undefined },
+    { resume: true, instructions: 'Updated instructions: run only focused tests.', locked: 'always' },
+    { resume: true, instructions: undefined, locked: undefined },
+  ])('preserves native guidance and delivers current instructions once ($resume, $instructions, locked=$locked)', async ({ resume, instructions, locked }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cezar-codex-instructions-'));
+    const file = join(dir, 'requests.ndjson');
+    const session = new CodexAppServerRunner({ bin: MOCK_BIN, timeoutMs: 0, resumeLockRetryMs: [1] }).startSession({
+      userPrompt: 'Fix the regression', systemPrompt: instructions, cwd: process.cwd(),
+      ...(resume ? { resume: true, sessionId: 'th_saved' } : {}),
+      env: { CEZ_MOCK_CODEX_REQUESTS_FILE: file, ...(locked ? { MOCK_CODEX_RESUME_LOCKED: locked } : {}) },
+    }, undefined, { autoEndAfterFirstTurn: true });
+    try {
+      await session.result;
+      const requests = requestsFrom(file);
+      expect(paramsFor(requests, resume ? 'thread/resume' : 'thread/start')).not.toHaveProperty('developerInstructions');
+      if (locked) expect(paramsFor(requests, 'thread/fork')).not.toHaveProperty('developerInstructions');
+      const turn = JSON.stringify(paramsFor(requests, 'turn/start'));
+      if (instructions) expect(turn.split(instructions)).toHaveLength(2);
+      else expect(turn).not.toContain('instructions');
+      expect(turn).toContain('Fix the regression');
+    } finally {
+      session.interrupt();
+      await session.result.catch(() => undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('managed Codex shell environment', () => {
+  it.each([
+    {
+      label: 'unset shell policy from Codex 0.173.0', methods: ['thread/start'],
+      policy: {
+        exclude: null, experimental_use_profile: null, filters: null, ignore_default_excludes: null,
+        include_only: null, inherit: null, set: null,
+      },
+      expected: { 'shell_environment_policy.exclude': [ENDPOINT_KEY] },
+    },
+    {
+      label: 'legacy shell filters on start', methods: ['thread/start'],
+      policy: { exclude: ['PRIVATE_FIXTURE'], filters: null, include_only: ['*'] },
+      expected: { 'shell_environment_policy.exclude': ['PRIVATE_FIXTURE', ENDPOINT_KEY] },
+    },
+    {
+      label: 'named filters on resume and fork', methods: ['thread/resume', 'thread/fork'],
+      policy: { filters: { PRIVATE_FIXTURE: 'exclude', PATH: 'include' }, exclude: null },
+      expected: { [`shell_environment_policy.filters.${ENDPOINT_KEY}`]: 'exclude' },
+    },
+  ])('preserves $label and excludes the managed variable', async ({ methods, policy, expected }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cezar-codex-shell-policy-'));
+    const file = join(dir, 'requests.ndjson');
+    try {
+      const resume = methods.includes('thread/resume');
+      await new CodexAppServerRunner({ bin: MOCK_BIN, resumeLockRetryMs: [] }).run({
+        userPrompt: 'Use the account environment', cwd: dir,
+        ...(resume ? { resume: true, sessionId: 'th_saved' } : {}),
+        env: {
+          [ENDPOINT_URL]: 'https://codex.fixture.invalid/v1',
+          [ENDPOINT_KEY]: 'fixture-selected',
+          CEZ_MOCK_CODEX_REQUESTS_FILE: file,
+          MOCK_CODEX_SHELL_CONFIG: JSON.stringify({ shell_environment_policy: policy }),
+          ...(resume ? { MOCK_CODEX_RESUME_LOCKED: 'always' } : {}),
+        },
+      });
+      const requests = requestsFrom(file);
+      expect(requests.map(({ method }) => method)).toEqual([
+        'initialize', 'initialized', 'config/read', ...methods, 'turn/start',
+      ]);
+      for (const method of methods) expect(paramsFor(requests, method).config).toEqual(expected);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['missing config', null],
+    ['invalid named filters', { shell_environment_policy: { filters: [] } }],
+    ['invalid legacy exclusions', { shell_environment_policy: { exclude: ['PRIVATE_FIXTURE', 1] } }],
+  ])('refuses to open a managed thread with %s', async (_label, config) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cezar-codex-shell-policy-'));
+    const file = join(dir, 'requests.ndjson');
+    try {
+      await expect(new CodexAppServerRunner({ bin: MOCK_BIN }).run({
+        userPrompt: 'Use the account environment', cwd: dir,
+        env: {
+          [ENDPOINT_URL]: 'https://codex.fixture.invalid/v1',
+          [ENDPOINT_KEY]: 'fixture-selected',
+          CEZ_MOCK_CODEX_REQUESTS_FILE: file,
+          MOCK_CODEX_SHELL_CONFIG: JSON.stringify(config),
+        },
+      })).rejects.toThrow('could not protect the managed API key from native shell tools');
+      expect(requestsFrom(file).some(({ method }) => method === 'thread/start')).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Codex reasoning effort App Server mapping', () => {
@@ -727,6 +858,66 @@ describe('SIGTERM→SIGKILL escalation for an app-server that survives SIGTERM',
       expect(fake.signals).toEqual(['SIGTERM', 'SIGKILL']);
     });
   });
+
+  it('settles a hard-stopped session whose stdout a descendant keeps open after exit (#1929)', async () => {
+    const fake = signallableChild();
+    const stdout = fake.child.stdout as PassThrough;
+    spawnHook.override = () => fake.child;
+    let firstTurn: () => void = () => {};
+    const started = new Promise<void>((resolve) => { firstTurn = resolve; });
+    fake.child.stdin.on('data', (chunk: Buffer) => {
+      const request = JSON.parse(chunk.toString()) as { id?: number; method: string };
+      if (request.id === undefined) return;
+      const result = request.method === 'thread/start'
+        ? { thread: { id: 'thread-1' } }
+        : request.method === 'turn/start' ? { turn: { id: 'turn-1' } } : {};
+      stdout.write(`${JSON.stringify({ id: request.id, result })}\n`);
+      if (request.method === 'turn/start') firstTurn();
+    });
+    const session = new CodexAppServerRunner({ bin: 'codex', timeoutMs: 0 }).startSession({
+      userPrompt: 'do it', cwd: process.cwd(),
+    });
+    let exited = false;
+    void session.processExited?.then(() => { exited = true; });
+    try {
+      await started;
+      session.hardStop?.();
+      fake.exit(143); // the app-server is gone; stdout stays open, as if a grandchild held it
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(exited).toBe(true);
+      expect(stdout.readableEnded).toBe(false);
+
+      await expect(session.result).resolves.toMatchObject({ sessionId: 'thread-1' });
+      expect(stdout.destroyed).toBe(true);
+    } finally {
+      fake.child.stdin.destroy();
+      fake.child.stderr.destroy();
+      spawnHook.override = null;
+    }
+  }, 15_000);
+
+  it('settles a session hard-stopped mid-handshake whose stdout stays open after exit (#1929)', async () => {
+    const fake = signallableChild();
+    const stdout = fake.child.stdout as PassThrough;
+    spawnHook.override = () => fake.child;
+    let sawInitialize: () => void = () => {};
+    const initializing = new Promise<void>((resolve) => { sawInitialize = resolve; });
+    fake.child.stdin.on('data', () => sawInitialize()); // never answers: the handshake stays in flight
+    const session = new CodexAppServerRunner({ bin: 'codex', timeoutMs: 0 }).startSession({
+      userPrompt: 'do it', cwd: process.cwd(),
+    });
+    try {
+      await initializing;
+      session.hardStop?.();
+      fake.exit(143);
+      await expect(session.result).resolves.toBeDefined();
+      expect(stdout.destroyed).toBe(true);
+    } finally {
+      fake.child.stdin.destroy();
+      fake.child.stderr.destroy();
+      spawnHook.override = null;
+    }
+  }, 15_000);
 });
 
 describe('the artifacts directory under the Codex sandbox (spec 2026-10-22-html-artifacts)', () => {
@@ -742,7 +933,7 @@ describe('the artifacts directory under the Codex sandbox (spec 2026-10-22-html-
     });
   });
 
-  it('leaves the default full-access overrides byte-identical', () => {
+  it('keeps the default full-access policy', () => {
     expect(codexThreadOverrides(spec, undefined, {})).toEqual({
       model: 'gpt-5',
       cwd: '/wt',
@@ -763,6 +954,17 @@ describe('userInputAnswers — the ask card answer read back for requestUserInpu
     expect(userInputAnswers(questions, 'Library: Temporal, once it ships\nParts: A, B')).toEqual({
       library: { answers: ['Temporal, once it ships'] },
       parts: { answers: ['A', 'B'] },
+    });
+  });
+
+  it('maps published headers and labels back to the original Codex answer', () => {
+    const published = [
+      { ...questions[0]!, id: 'public-library', header: '[REDACTED]', options: [{ label: '[REDACTED]' }, { label: 'B' }] },
+      questions[1]!,
+    ];
+    expect(userInputAnswers(questions, '[REDACTED]: [REDACTED]\nParts: B', published)).toEqual({
+      library: { answers: ['A'] },
+      parts: { answers: ['B'] },
     });
   });
 

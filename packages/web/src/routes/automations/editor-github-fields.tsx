@@ -18,6 +18,8 @@ export const EVENT_LABELS: Record<AutomationEvent, string> = {
   'issue.opened': 'An issue opens',
   'issue.labeled': 'An issue gets a label',
   'issue.unlabeled': 'An issue loses a label',
+  'pull_request.labeled': 'A pull request gets a label',
+  'pull_request.unlabeled': 'A pull request loses a label',
   'pull_request.reviewed': 'A review is submitted',
   'pull_request.review_requested': 'A review is requested',
   'pull_request.rereview_requested': 'A re-review is requested',
@@ -27,7 +29,7 @@ export const EVENT_LABELS: Record<AutomationEvent, string> = {
 
 /**
  * The "When GitHub changes" half of the When section (spec 2026-09-14-automations-redesign
- * § UI/UX 4.3, worded for people since spec 2026-10-26 § Automations editor): the nine events
+ * § UI/UX 4.3, worded for people since spec 2026-10-26 § Automations editor): the eleven events
  * as plain sentences (multi-select — the contract is `events[]`), the poll line as a sentence,
  * and the filters under a Collapsible the export does not draw.
  */

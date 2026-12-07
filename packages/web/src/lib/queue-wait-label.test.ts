@@ -21,3 +21,17 @@ it('keeps the account-resume wording and passes no reason through', () => {
 it('uses the server zone carried with a reset reason at both default call sites', () => {
   expect(queueWaitLabel({ ...reason, timeZone: 'Europe/Warsaw' })).toBe('Waiting for usage limit reset · 18:30 · Europe/Warsaw')
 })
+
+it('names the wait for a free account (spec 2026-11-25-manager-task-routing)', () => {
+  expect(queueWaitLabel({ kind: 'account-busy' })).toBe('Waiting for a free account: every account its manager may use is busy')
+})
+
+it('names the machine-wide worktree and heavy-run waits (spec 2026-12-04-machine-resource-caps)', () => {
+  expect(queueWaitLabel({ kind: 'worktree-slot', limit: 6 })).toBe('Waiting for a worktree slot: 6 active on this computer')
+  expect(queueWaitLabel({ kind: 'heavy-slot', limit: 2 })).toBe('Waiting for a heavy-run slot: 2 at a time on this computer')
+})
+
+it('gives an account recovery action for an API-key hold', () => {
+  expect(queueWaitLabel({ kind: 'api-key-hold', reason: 'no-credit' })).toBe('API account needs credit. Add credit, then recheck in Settings → Agent accounts.')
+  expect(queueWaitLabel({ kind: 'api-key-hold', reason: 'key-rejected' })).toBe('API key was rejected. Replace it in Settings → Agent accounts.')
+})

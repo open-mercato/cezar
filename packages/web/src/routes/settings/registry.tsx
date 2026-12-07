@@ -15,6 +15,8 @@ import {
   TicketIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
+  SmartphoneIcon,
+  TagIcon,
 } from 'lucide-react'
 import type { ComponentType, SVGProps } from 'react'
 
@@ -29,7 +31,9 @@ import { InstructionsSection } from './instructions-section'
 import { KeyboardSection } from './keyboard-section'
 import { BookmarkletsSection } from './bookmarklets-section'
 import { NotificationsSection } from './notifications-section'
+import { PhonesSection } from './phones-section'
 import { ProjectsSection } from './projects-section'
+import { TaskTagsSection } from './task-tags-section'
 import { TasksSection } from './tasks-section'
 import { WorktreesSection } from './worktrees-section'
 import { TrackerSection } from './tracker-section'
@@ -64,6 +68,7 @@ export type SettingsSectionId =
   | 'resources'
   | 'worktrees'
   | 'projects'
+  | 'task-tags'
   | 'notifications'
   | 'manager'
   | 'keyboard'
@@ -74,6 +79,7 @@ export type SettingsSectionId =
   | 'webhooks'
   | 'workspace-secrets'
   | 'transfer'
+  | 'phones'
   | 'privacy'
 
 /** Which settings area a section belongs to — and therefore which store it writes. */
@@ -235,7 +241,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     id: 'agents',
     title: 'Agents',
     description:
-      'Which coding agents run your tasks, with which logins, models and skills. A project can override any of this in its own Agents page.',
+      'Global instructions for every task and manager, and which coding agents run your tasks, with which logins, models and skills. A project can override any of this in its own Agents page.',
     icon: BotIcon,
     component: AgentsGlobalSection,
     scope: 'global',
@@ -260,11 +266,29 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     group: 'workspace',
   },
   {
+    id: 'phones',
+    title: 'Connect a phone',
+    description: 'Pair the CezarBot app with this computer through the relay.',
+    icon: SmartphoneIcon,
+    component: PhonesSection,
+    scope: 'global',
+    group: 'workspace',
+  },
+  {
     id: 'projects',
     title: 'Projects',
     description: 'The workspace registry and where GitHub checkouts land.',
     icon: FoldersIcon,
     component: ProjectsSection,
+    scope: 'global',
+    group: 'workspace',
+  },
+  {
+    id: 'task-tags',
+    title: 'Task tags',
+    description: 'Rename, recolor, describe or delete the tags you put on tasks.',
+    icon: TagIcon,
+    component: TaskTagsSection,
     scope: 'global',
     group: 'workspace',
   },
@@ -284,7 +308,7 @@ export const SETTINGS_REDIRECTS: ReadonlyMap<SettingsSectionId, SettingsRedirect
   SETTINGS_SECTIONS.flatMap((section) => (section.redirect ? [[section.id, section.redirect] as const] : [])),
 )
 
-type GateCapabilities = Partial<Pick<Capabilities, 'singleProject' | 'managers'>>
+type GateCapabilities = Partial<Pick<Capabilities, 'singleProject' | 'managers' | 'phonePairing'>>
 
 /**
  * What one settings area's ROUTE TABLE shows: hidden sections drop out, and so does everything
@@ -296,7 +320,8 @@ export function visibleSettingsSections(scope: SettingsScope, capabilities?: Gat
     (section) =>
       !section.hidden &&
       section.scope === scope &&
-      !(capabilities?.singleProject === true && section.id === 'projects'),
+      !(capabilities?.singleProject === true && section.id === 'projects') &&
+      !(capabilities?.phonePairing !== true && section.id === 'phones'),
   )
 }
 

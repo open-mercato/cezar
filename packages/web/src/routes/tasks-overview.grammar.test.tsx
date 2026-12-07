@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ComponentProps } from 'react'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { RunRecord } from '@open-mercato/cezar-api-client'
 
+import { createQueryClient } from '@/api/query-client'
 import { TasksOverview } from './tasks-overview'
 
 /**
@@ -36,6 +38,7 @@ function run(over: Partial<RunRecord> = {}): RunRecord {
 
 function renderOverview(props: Partial<ComponentProps<typeof TasksOverview>> = {}) {
   render(
+    <QueryClientProvider client={createQueryClient()}>
     <MemoryRouter>
       <TasksOverview
         runs={[]}
@@ -47,7 +50,8 @@ function renderOverview(props: Partial<ComponentProps<typeof TasksOverview>> = {
         onRename={vi.fn()}
         {...props}
       />
-    </MemoryRouter>,
+    </MemoryRouter>
+    </QueryClientProvider>,
   )
 }
 
@@ -73,7 +77,7 @@ describe('status grammar', () => {
     const expected = {
       done: { tone: 'success', label: 'done' },
       cancelled: { tone: 'neutral', label: 'cancelled' },
-      idle: { tone: 'idle', label: 'closed · idle' },
+      idle: { tone: 'neutral', label: 'idle' },
     } as const
     const glyphs = new Set<string>()
     for (const id of ['done', 'cancelled', 'idle'] as const) {
@@ -182,8 +186,8 @@ describe('row controls — revealed on hover, focus, or in selection mode', () =
     fireEvent.click(within(tableRow('a')).getByRole('checkbox', { name: 'Select Alpha' }))
     expect(tableRow('b').querySelector('[data-slot="row-controls"]')?.className).not.toContain('opacity-0')
     expect(screen.getByText('1 selected')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Archive (1)' }))
-    await waitFor(() => expect(onTaskAction).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'archive'))
+    fireEvent.click(screen.getByRole('button', { name: 'Mark read (1)' }))
+    await waitFor(() => expect(onTaskAction).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'read'))
   })
 
   it('shows no "Select tasks" bar before anything is picked', () => {
@@ -219,7 +223,7 @@ describe('column headers and the Columns menu', () => {
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
     fireEvent.click(trigger)
     const items = await screen.findAllByRole('menuitemcheckbox')
-    expect(items.map((item) => item.textContent)).toEqual(['Workflow', 'Branch', '±', 'Ref', 'IN / OUT', 'Cost', 'CPU', 'Mem', 'Updated'])
+    expect(items.map((item) => item.textContent)).toEqual(['Workflow', 'Branch', '±', 'Ref', 'IN / OUT', 'Cost', 'Plan limit', 'CPU', 'Mem', 'Updated'])
     expect(items.find((item) => item.textContent === 'Branch')?.getAttribute('aria-checked')).toBe('true')
     expect(items.find((item) => item.textContent === 'Mem')?.getAttribute('aria-checked')).toBe('false')
 

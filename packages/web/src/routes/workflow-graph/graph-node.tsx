@@ -3,6 +3,7 @@ import {
   BotIcon,
   ExternalLinkIcon,
   FlagIcon,
+  GitBranchIcon,
   GitForkIcon,
   GitMergeIcon,
   MergeIcon,
@@ -85,6 +86,7 @@ export const TYPE_CATEGORY: Record<GraphNodeType, Category> = {
   workflow: 'flow',
   'git.push': 'git',
   'git.sync-base': 'git',
+  'github.pr-checkout': 'git',
   'github.pr-update': 'git',
   'github.issue-comment': 'git',
   'notify.webhook': 'scripts',
@@ -109,6 +111,7 @@ export const ICONS: Record<GraphNodeType, LucideIcon> = {
   workflow: WorkflowIcon,
   'git.push': UploadIcon,
   'git.sync-base': GitMergeIcon,
+  'github.pr-checkout': GitBranchIcon,
   'github.pr-update': TagIcon,
   'github.issue-comment': MessageSquareIcon,
   'notify.webhook': WebhookIcon,
@@ -140,6 +143,7 @@ export const TYPE_LABEL: Record<GraphNodeType, string> = {
   workflow: 'Sub-workflow',
   'git.push': 'Push',
   'git.sync-base': 'Sync with base',
+  'github.pr-checkout': 'Check out PR',
   'github.pr-update': 'Update PR',
   'github.issue-comment': 'Issue comment',
   'notify.webhook': 'Webhook',
@@ -189,6 +193,8 @@ export function nodeDetail(node: WorkflowGraphNode, loopCount?: number): string 
       return 'task branch → origin'
     case 'git.sync-base':
       return 'merge latest base'
+    case 'github.pr-checkout':
+      return 'PR head → read-only folder'
     case 'github.pr-update':
       return [node.ready ? 'ready' : '', node.addLabels?.length ? `+${node.addLabels.join(', ')}` : '', node.reviewers?.length ? `@${node.reviewers.join(', @')}` : '']
         .filter(Boolean)
@@ -219,7 +225,7 @@ export function nodeDetail(node: WorkflowGraphNode, loopCount?: number): string 
 }
 
 /** The closing step's label (#2024, #2025): the node's dot, a child card's inner dot, the details panel. */
-export const CLOSED_LABEL: Record<RunClosure, string> = { idle: 'closed · idle', answer: 'needs you' }
+export const CLOSED_LABEL: Record<RunClosure, string> = { idle: 'idle', answer: 'needs you' }
 
 /** A status as a reader sees it: a closing step's label, else the status itself. */
 export const closedLabel = (status: string): string =>
@@ -228,14 +234,14 @@ export const closedLabel = (status: string): string =>
 /**
  * A step's state → the attention grammar. Run statuses go through `deriveAttention` — the same
  * function the task list uses, so a running node pulses the same violet as its run's dot — and
- * the two closures keep their own rule: idle-closed is orange, never a red failure (#2024);
+ * the two closures keep their own rule: idle-closed is a quiet neutral, never a red failure (#2024);
  * closed on an open question wears `waiting`'s "needs you", still, since no session is left
  * (#2025). `pending`, `reached` and `skipped` have no dot at all.
  */
 export function stepAttention(status: NodeRunState['status'] | string): Attention | undefined {
   switch (status) {
     case 'idle':
-      return { bucket: 'none', tone: 'idle', pulse: false, label: CLOSED_LABEL.idle }
+      return { bucket: 'none', tone: 'neutral', pulse: false, label: CLOSED_LABEL.idle }
     case 'answer':
       return { bucket: 'waiting', tone: 'info', pulse: false, label: CLOSED_LABEL.answer }
     case 'running':
@@ -256,7 +262,6 @@ const RING: Record<AttentionTone, string> = {
   violet: 'ring-2 ring-violet shadow-lg shadow-violet/25',
   info: 'ring-2 ring-info',
   danger: 'ring-2 ring-danger',
-  idle: 'ring-2 ring-conflict',
   pending: 'ring-2 ring-pending',
   success: '',
   neutral: '',

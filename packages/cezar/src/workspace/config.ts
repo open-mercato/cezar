@@ -1,14 +1,15 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, promises as fsp, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fsyncSync, mkdirSync, promises as fsp, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { z } from 'zod';
-import { readFileWithRetry, renameSyncWithRetry, renameWithRetry } from '../fs-rename.ts';
+import { openSyncWithRetry, openWithRetry, readFileWithRetry, renameSyncWithRetry, renameWithRetry } from '../fs-rename.ts';
 // Contract VALUES, like `workspaceUiStateSchema` in workspace/migrations.ts: the tag bounds this
 // file must not `.catch` away are the same constants the PATCH route validates against, so they
 // are imported rather than repeated.
 import { PROJECT_TAGS_MAX, PROJECT_TAG_MAX_LENGTH, perRunner } from '@open-mercato/cezar-contract';
 import { PROVIDER_IDS, type ProviderId } from '../core/provider-auth.ts';
 import { assertCezarHomeWriteIsSandboxed, isAbsolutePath, workspaceConfigPath } from '../paths.ts';
+import { RUNS_KEPT_MAX } from '../runs/history-pools.ts';
 
 /**
  * `~/.cezar/config.json` — the per-user workspace config + project registry
@@ -83,6 +84,34 @@ export const DEFAULT_MONITORING_WAKE_MINUTES = 5;
 
 /** Plain user-wait sessions retain a bounded liveness safeguard by default (#992). */
 export const DEFAULT_IDLE_TIMEOUT_MINUTES = 15;
+export const DEFAULT_STALL_TIMEOUT_MINUTES = 10;
+
+/** Days without activity before a non-active task's worktree is reclaimed (age retention). */
+export const DEFAULT_WORKTREE_IDLE_DAYS = 7;
+
+/** Hours a task's worktree waits after the task ends before automatic removal (0 = immediate). */
+export const DEFAULT_WORKTREE_REMOVE_GRACE_HOURS = 24;
+
+/** Days an archived task is kept before it is deleted. */
+export const DEFAULT_ARCHIVED_TASK_DELETE_DAYS = 90;
+
+/** Machine-wide cap on task worktrees with a live agent session (spec 2026-12-04-machine-resource-caps). */
+export const DEFAULT_MAX_ACTIVE_WORKTREES = 6;
+
+/** Machine-wide cap on concurrent heavy runs — workflow check steps (spec 2026-12-04-machine-resource-caps). */
+export const DEFAULT_MAX_HEAVY_RUNS = 2;
+
+/** The disk guard's shipped thresholds: act when free space drops below the SMALLER of
+ *  `minFreePercent` of the volume and `minFreeGb`, or when task worktrees exceed `maxWorktreesGb`. */
+export const DEFAULT_DISK_GUARD = { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 } as const;
+
+const diskGuardSchema = z
+  .object({
+    minFreePercent: z.number().min(0).max(50).default(DEFAULT_DISK_GUARD.minFreePercent).catch(DEFAULT_DISK_GUARD.minFreePercent),
+    minFreeGb: z.number().min(0).max(10_000).default(DEFAULT_DISK_GUARD.minFreeGb).catch(DEFAULT_DISK_GUARD.minFreeGb),
+    maxWorktreesGb: z.number().min(0).max(100_000).default(DEFAULT_DISK_GUARD.maxWorktreesGb).catch(DEFAULT_DISK_GUARD.maxWorktreesGb),
+  })
+  .passthrough();
 
 const resourcesSchema = z
   .object({
@@ -90,8 +119,15 @@ const resourcesSchema = z
     maxParallel: z.number().int().min(1).max(16).default(2).catch(2),
     /** Extra durable `CEZ:MONITORING` sessions exempt from the active-task cap. */
     maxMonitoringSessions: z.number().int().min(0).max(16).default(2).catch(2),
+    /** Task worktrees with a live session, across every project; a fresh start beyond it queues. */
+    maxActiveWorktrees: z.number().int().min(1).max(64).default(DEFAULT_MAX_ACTIVE_WORKTREES).catch(DEFAULT_MAX_ACTIVE_WORKTREES),
+    /** Check steps running at once on this machine (every cezar process sharing `~/.cezar`). */
+    maxHeavyRuns: z.number().int().min(1).max(16).default(DEFAULT_MAX_HEAVY_RUNS).catch(DEFAULT_MAX_HEAVY_RUNS),
     /** Plain `waiting`/`CEZ:ASK` session idle timeout; null or 0 disables this safeguard. */
     idleTimeoutMinutes: z.number().int().min(0).max(1440).nullable().default(DEFAULT_IDLE_TIMEOUT_MINUTES).catch(DEFAULT_IDLE_TIMEOUT_MINUTES),
+    /** Silence after which a `running` turn with no children is stalled and restarted once (the stall
+     *  watchdog, `workflows/stall-watchdog.ts`); null or 0 disables it. */
+    stallTimeoutMinutes: z.number().int().min(0).max(1440).nullable().default(DEFAULT_STALL_TIMEOUT_MINUTES).catch(DEFAULT_STALL_TIMEOUT_MINUTES),
     /**
      * Cadence for re-checking monitored work; `null` parks at zero model cost until a
      * user (or an external integration) resumes the session.
@@ -127,6 +163,21 @@ const resourcesSchema = z
     memoryLimitMb: z.number().int().min(0).max(1_048_576).nullable().default(null).catch(null),
     /** Default worktree retention for projects that don't override it. */
     worktreeRetentionDefault: z.number().int().min(0).max(1000).default(10).catch(10),
+    /** Reclaim a non-active task's worktree after this many days without activity (branch kept,
+     *  Continue restores it); 0 = off. Seeds projects that set no `worktreeIdleDays`. */
+    worktreeIdleDaysDefault: z.number().int().min(0).max(365).default(DEFAULT_WORKTREE_IDLE_DAYS).catch(DEFAULT_WORKTREE_IDLE_DAYS),
+    /** Hours after a task ends before any automatic pass may remove its worktree; 0 = immediate.
+     *  Slimming regenerable output keeps its own shorter delay. */
+    worktreeRemoveGraceHours: z.number().int().min(0).max(720).default(DEFAULT_WORKTREE_REMOVE_GRACE_HOURS).catch(DEFAULT_WORKTREE_REMOVE_GRACE_HOURS),
+    /** Delete archived tasks after this many days (record, files, worktree and a branch holding
+     *  nothing unique); 0 = never. Seeds projects that set no `archivedTaskDeleteDays`. */
+    archivedTaskDeleteDaysDefault: z.number().int().min(0).max(3650).default(DEFAULT_ARCHIVED_TASK_DELETE_DAYS).catch(DEFAULT_ARCHIVED_TASK_DELETE_DAYS),
+    /** Settled tasks each project's index keeps, per origin (runs/history-pools.ts). Absent =
+     *  `CEZ_RUNS_KEEP` / `CEZ_AUTOMATION_RUNS_KEEP`, else 300. */
+    runsKept: z.number().int().min(1).max(RUNS_KEPT_MAX).optional().catch(undefined),
+    automationRunsKept: z.number().int().min(1).max(RUNS_KEPT_MAX).optional().catch(undefined),
+    /** Disk guard thresholds (runs/disk-guard.ts); each 0 = that trigger off. */
+    diskGuard: diskGuardSchema.prefault(() => ({})).catch(() => diskGuardSchema.parse({})),
   })
   .passthrough();
 
@@ -223,6 +274,9 @@ export const workspaceConfigSchema = z
      *  `development` → none: a worktree or PR preview picked by hand). Absent inherits
      *  `CEZ_UPDATE_CHANNEL`, then stable. */
     updateChannel: z.enum(['stable', 'nightly', 'development']).optional().catch(undefined),
+    /** Installed versions kept under `~/.cezar/versions` by the automatic prune, the running one
+     *  included (`self-update/versions-prune.ts`). Absent = 3; 0 = never prune automatically. */
+    versionRetention: z.number().int().min(0).max(100).optional().catch(undefined),
     /** The telemetry install id (random UUIDv7). Written on the first send after consent;
      *  removed when consent is withdrawn. */
     cezarId: z.string().uuid().optional().catch(undefined),
@@ -239,9 +293,13 @@ export const workspaceConfigSchema = z
       .catch(undefined),
     /** Last UTC day (YYYY-MM-DD) cezar checked in — what keeps the daily ping to one a day. */
     lastActiveOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().catch(undefined),
-    /** Global instructions: read by every agent step in every project, merged BEFORE the
-     *  project's own `systemPrompt`, which wins where they conflict (`resolveExtraSystemPrompt`). */
+    /** Global instructions: read by every agent step in every project and take precedence over
+     *  repository, project and workflow instructions (`resolveExtraSystemPrompt`). */
     systemPrompt: z.string().trim().min(1).max(20_000).optional().catch(undefined),
+    /** A custom phone relay, from Settings. Absent means the default, so a new default reaches
+     *  whoever never chose. `CEZ_RELAY_URL` wins over it. Checked where it is
+     *  read (`resolveRelayAddress`), not here, so a form a newer cezar accepts survives this one. */
+    relayAddress: z.string().max(300).optional().catch(undefined),
     /** Global opt-in model policy. The native coding-agent model becomes
      * authoritative while runner choice remains available. */
     modelsLocked: z.boolean().optional().catch(undefined),
@@ -373,10 +431,17 @@ export async function loadWorkspaceConfig(path: string = workspaceConfigPath()):
   return readWorkspaceConfig(path, false);
 }
 
+/** For a caller that must tell "not set" from "could not tell": a file that exists but
+ *  neither reads, parses nor restores throws, while a missing one is still the default. */
+export async function loadWorkspaceConfigOrThrow(path: string = workspaceConfigPath()): Promise<WorkspaceConfig> {
+  return readWorkspaceConfig(path, true, true);
+}
+
 /** `strict` (merge-writes): a file that exists but cannot be read throws
  *  instead of degrading to defaults, which the write would then persist over
- *  both the config and its snapshot — the Windows registry wipe this guards. */
-async function readWorkspaceConfig(path: string, strict: boolean): Promise<WorkspaceConfig> {
+ *  both the config and its snapshot — the Windows registry wipe this guards.
+ *  `refuseCorrupt` throws for a malformed file too; a merge-write replaces one. */
+async function readWorkspaceConfig(path: string, strict: boolean, refuseCorrupt = false): Promise<WorkspaceConfig> {
   let raw: string | null = null;
   let unreadable: { path: string; error: unknown } | undefined;
   try {
@@ -411,6 +476,7 @@ async function readWorkspaceConfig(path: string, strict: boolean): Promise<Works
     return defaultWorkspaceConfig();
   }
   if (raw === null) return defaultWorkspaceConfig();
+  if (refuseCorrupt) throw new WorkspaceConfigUnreadableError(`[cez] ${path} is corrupt`);
   console.warn(
     `[cez] workspace config ${path} is corrupt — using defaults (re-add projects with \`cezar projects add\`)`,
   );
@@ -441,7 +507,7 @@ export function atomicWriteJsonSync(path: string, value: unknown): void {
   const tmp = atomicTmpPath(path);
   let fd = -1;
   try {
-    fd = openSync(tmp, 'w', 0o600);
+    fd = openSyncWithRetry(tmp, 'w', 0o600);
     writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8' });
     fsyncSync(fd);
     closeSync(fd);
@@ -477,7 +543,7 @@ export async function atomicWriteJson(path: string, value: unknown): Promise<voi
   await fsp.mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = atomicTmpPath(path);
   try {
-    const handle = await fsp.open(tmp, 'w', 0o600);
+    const handle = await openWithRetry(tmp, 'w', 0o600);
     try {
       await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8' });
       await handle.sync();

@@ -4,13 +4,15 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { applyManagerEvent, managerKeys, type ManagerEventName } from '@/api/managers'
+import { planUsageKeys } from '@/api/plan-usage'
 import { __clearRememberedStatusesForTests, queryKeys, workspaceQueryKeys } from '@/api/queries'
 import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
+import { runnerSchema } from '@open-mercato/cezar-api-client'
 
 import { AppShell } from '@/components/app-shell'
 import { ThemeProvider } from '@/components/theme-provider'
 
-import { ManagerChatRoute } from './manager-chat'
+import { ManagerChatRoute, forgetChatPlaces } from './manager-chat'
 import { actionMessage, assistantMessage, managerFixture, userMessage } from './manager-fixtures'
 import { ManagerIndexRoute } from './manager-index'
 import { ManagerNewRoute, applySetupPatch, MANAGER_PRESETS, managerNameFrom } from './manager-new'
@@ -85,6 +87,7 @@ function Location() {
       <span data-testid="url" hidden>{pathname + search}</span>
       {/* The system Back, out of the accessibility tree so role queries never see it. */}
       <button type="button" hidden data-testid="history-back" onClick={() => void navigate(-1)} />
+      <button type="button" hidden data-testid="history-forward" onClick={() => void navigate(1)} />
     </>
   )
 }
@@ -143,6 +146,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  forgetChatPlaces()
   vi.unstubAllGlobals()
 })
 
@@ -278,6 +282,56 @@ describe('/manager/new', () => {
   it('folds picker patches, null meaning back to the default', () => {
     const setup = { projects: 'all' as const, model: 'm', effort: 'high' as const }
     expect(applySetupPatch(setup, { model: null, effort: 'low', projects: ['a'] })).toEqual({ projects: ['a'], effort: 'low' })
+    expect(applySetupPatch(setup, { taskRunner: 'codex' })).toMatchObject({ taskRunner: 'codex' })
+    expect(applySetupPatch({ ...setup, taskRunner: 'codex' }, { taskRunner: null })).not.toHaveProperty('taskRunner')
+  })
+
+  it.each(runnerSchema.options)('includes the selected task agent %s when creating a manager from setup', async (runner) => {
+    renderAt('/manager/new', (client) => {
+      client.setQueryData(workspaceQueryKeys.providerStatus, { providers: runnerSchema.options.map((provider) => (
+        { provider, status: 'connected', enabled: true }
+      )) })
+    })
+    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Agent for new tasks' }))
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: `${runner} · Default` }))
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should this manager do?' }), { target: { value: 'Coordinate my tasks' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create manager' }))
+    await waitFor(() => expect(posted('/workspace/managers')[0]?.body).toMatchObject({ taskAgents: [{ runner, agentProfile: 'default' }] }))
+  })
+
+  it('creates a manager with two Claude accounts and one Codex account from setup', async () => {
+    renderAt('/manager/new', (client) => {
+      client.setQueryData(workspaceQueryKeys.providerStatus, { providers: ['claude', 'codex'].map((provider) => ({ provider, status: 'connected', enabled: true })) })
+      client.setQueryData(workspaceQueryKeys.agentProfiles, { profiles: [
+        { provider: 'claude', id: 'one', label: 'One' }, { provider: 'claude', id: 'two', label: 'Two' }, { provider: 'codex', id: 'work', label: 'Work' },
+      ] })
+    })
+    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Agent for new tasks' }))
+    for (const name of ['claude · One', 'claude · Two', 'codex · Work']) fireEvent.click(await screen.findByRole('menuitemcheckbox', { name }))
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should this manager do?' }), { target: { value: 'Coordinate the selected accounts' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create manager' }))
+    await waitFor(() => expect(posted('/workspace/managers')[0]?.body).toMatchObject({ taskAgents: [
+      { runner: 'claude', agentProfile: 'one' }, { runner: 'claude', agentProfile: 'two' }, { runner: 'codex', agentProfile: 'work' },
+    ] }))
+  })
+
+  it('omits the task agent from creation after returning to Automatic', async () => {
+    renderAt('/manager/new', (client) => {
+      client.setQueryData(workspaceQueryKeys.providerStatus, { providers: [
+        { provider: 'codex', status: 'connected', enabled: true },
+      ] })
+    })
+    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Agent for new tasks' }))
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: 'codex · Default' }))
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: 'Automatic' }))
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should this manager do?' }), { target: { value: 'Coordinate automatically' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create manager' }))
+    await waitFor(() => expect(posted('/workspace/managers')).toHaveLength(1))
+    expect(posted('/workspace/managers')[0]?.body).not.toHaveProperty('taskRunner')
+    expect(posted('/workspace/managers')[0]?.body).not.toHaveProperty('taskAgents')
   })
 })
 
@@ -297,9 +351,9 @@ describe('/manager/:id', () => {
     expect(document.querySelector('[data-slot="manager-watching-line"]')?.textContent).toBe('Watching Alpha, Beta · write · every 15 min · next check in 9 min')
     expect(screen.queryByRole('button', { name: 'Connected projects' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Check now' })).toBeTruthy()
-    const footer = document.querySelector('[data-slot="manager-footer"]')!
-    expect(footer.querySelector('[data-slot="manager-model-picker"]')).not.toBeNull()
-    expect(footer.querySelector('[data-slot="manager-chron-picker"]')).toBeNull()
+    expect(document.querySelector('[data-slot="manager-footer"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Model and effort' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Watch check cadence' })).toBeNull()
     expect(screen.queryByRole('status', { name: 'Working' })).toBeNull()
     expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull()
     expect((screen.getByRole('button', { name: 'Attach files' }) as HTMLButtonElement).disabled).toBe(false)
@@ -330,6 +384,26 @@ describe('/manager/:id', () => {
     const sidebar = document.querySelector('[data-slot="sidebar"]')!
     expect([...sidebar.querySelectorAll('[data-slot="manager-row"]')].map((row) => row.getAttribute('href'))).toEqual(['/manager/global', '/manager/shop'])
     expect(document.querySelectorAll('[data-slot="manager-row"]')).toHaveLength(2)
+  })
+
+  // An `sr-only` row positioned against the chat, not the scroller, sat at the transcript's
+  // unscrolled tail and let the shell's <main> scroll far below the composer.
+  it('positions what its scrollers hold inside them, so the page never scrolls past the composer', async () => {
+    seedChat()
+    server.messages = [...server.messages, assistantMessage(3, { text: 'Later', commands: [{ id: 'd', tool: 'Bash', summary: 'gh pr view' }] })]
+    renderAt('/manager/global')
+    await screen.findByText('Later')
+    const positioned = /(^|\s)(relative|absolute|fixed|sticky)(\s|$)/
+    for (const slot of ['manager-transcript', 'manager-watching']) {
+      const scroller = document.querySelector<HTMLElement>(`[data-slot="${slot}"]`)!
+      expect(scroller.className).toMatch(/overflow-y-auto/)
+      expect(scroller.className, slot).toMatch(positioned)
+      for (const hidden of scroller.querySelectorAll<HTMLElement>('.sr-only')) {
+        let block = hidden.parentElement
+        while (block && !positioned.test(block.className)) block = block.parentElement
+        expect(scroller.contains(block), `${slot}: ${hidden.textContent}`).toBe(true)
+      }
+    }
   })
 
   it('checks now from the header', async () => {
@@ -381,6 +455,28 @@ describe('/manager/:id', () => {
       const task = section('Tasks it started')!.querySelector<HTMLAnchorElement>('[data-slot="manager-watching-task"]')!
       expect(task.textContent).toContain('Fix CI')
       expect(task.getAttribute('href')).toBe('/p/alpha/tasks/r1')
+    })
+
+    it('links every task it started or follows to the Tasks table, counted as the table opens', async () => {
+      seedChat({ followedTasks: ['alpha/r1', 'beta/r2', 'alpha/r3', 'alpha/gone'] })
+      const run = (projectId: string, id: string, extra: object = {}) => ({
+        projectId, id, title: id, status: 'done', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z', ...extra,
+      })
+      renderAt('/manager/global', (client) => {
+        client.setQueryData(workspaceQueryKeys.runsIndex, { runs: [
+          run('alpha', 'r1'),
+          run('beta', 'r2', { status: 'failed' }),
+          // Archived: behind the table's Archived view, so not in the count it opens on.
+          run('alpha', 'r3', { archived: true }),
+          run('alpha', 'other'),
+        ] })
+      })
+      await screen.findByRole('heading', { name: 'Global Manager' })
+      // No reply carded a task: the followed ones alone bring the section and its link.
+      await waitFor(() => expect(section('Tasks it started')).not.toBeNull())
+      const all = section('Tasks it started')!.querySelector<HTMLAnchorElement>('[data-slot="manager-watching-all-tasks"]')!
+      expect(all.textContent).toBe('View all (2)')
+      expect(all.getAttribute('href')).toBe('/tasks?manager=global')
     })
 
     it('lists each started task\'s pull requests on a line below it, with their statuses', async () => {
@@ -574,6 +670,33 @@ describe('/manager/:id', () => {
       expect(url()).toBe('/manager/global?watching=1')
     })
 
+    it.each(['task', 'all'])('consumes sheet history on %s navigation so Back and Forward stay closed', async (destination) => {
+      renderAt('/manager/global', seedTasks())
+      fireEvent.click(await screen.findByRole('button', { name: 'Tasks · 2' }))
+      await screen.findByRole('dialog', { name: 'Tasks · Global Manager' })
+      fireEvent.click(destination === 'task'
+        ? sheet()!.querySelector('[data-slot="manager-watching-task"]')!
+        : within(sheet()!).getByRole('link', { name: 'View all tasks' }))
+      await waitFor(() => expect(url()).not.toContain('/manager/global'))
+      expect(sheet()).toBeNull()
+      fireEvent.click(screen.getByTestId('history-back'))
+      await waitFor(() => expect(url()).toBe('/manager/global'))
+      expect(sheet()).toBeNull()
+      fireEvent.click(screen.getByTestId('history-forward'))
+      await waitFor(() => expect(url()).not.toContain('/manager/global'))
+      expect(sheet()).toBeNull()
+    })
+
+    it('offers a visible Close and restores the opener on a legacy deep link', async () => {
+      renderAt('/manager/global?watching=1&filter=mine', seedTasks())
+      const dialog = await screen.findByRole('dialog', { name: 'Tasks · Global Manager' })
+      expect(within(dialog).getByRole('button', { name: 'Close' }).textContent).toBe('Close')
+      expect(dialog.getAttribute('aria-modal')).toBe('true')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+      await waitFor(() => expect(url()).toBe('/manager/global?filter=mine'))
+      expect(sheet()).toBeNull()
+    })
+
     it('offers no tasks chip before a reply cards one', async () => {
       seedChat()
       renderAt('/manager/global')
@@ -583,17 +706,59 @@ describe('/manager/:id', () => {
     })
   })
 
-  it('renders the composer as one row, with Send only once there is a draft', async () => {
+  it('keeps the prompt and message actions together, with configuration only in the header gear', async () => {
     seedChat()
     renderAt('/manager/global')
     await screen.findByRole('heading', { name: 'Global Manager' })
-    const row = document.querySelector('[data-slot="composer-compact-row"]')
-    expect(row?.contains(composer())).toBe(true)
-    // Desktop waits for a draft; the phone's Send pill is always drawn.
-    expect(row?.querySelector('[data-slot="composer-compact-send"]')?.className).toContain('md:hidden')
+    const surface = document.querySelector('[data-slot="composer"]')!
+    const toolbar = surface.querySelector('[data-slot="composer-controls"]')!
+    expect(surface.contains(composer())).toBe(true)
+    expect(toolbar).not.toBeNull()
+    expect(toolbar.contains(composer())).toBe(false)
+    expect(composer().compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    for (const name of ['Attach files', 'Send']) {
+      expect(toolbar.contains(screen.getByRole('button', { name }))).toBe(true)
+    }
+    for (const name of ['Model and effort', 'Agent for new tasks', 'Agent account', 'Options', 'Start dictation']) {
+      expect(screen.queryByRole('button', { name })).toBeNull()
+    }
+    expect(toolbar.querySelector('[data-slot="composer-send-hint"]')?.textContent).toBe('↵')
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(composer(), { target: { value: 'hi' } })
-    expect(row?.querySelector('[data-slot="composer-compact-send"]')?.className).toBe('contents')
-    expect(row?.contains(screen.getByRole('button', { name: 'Send' }))).toBe(true)
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(document.querySelector('[data-slot="composer-compact-row"]')).toBeNull()
+  })
+
+  it('keeps account choices in header settings without composer options or dictation', async () => {
+    const recognition = vi.fn()
+    vi.stubGlobal('SpeechRecognition', recognition)
+    seedChat({ runner: 'codex' })
+    renderAt('/manager/global', (client) => {
+      client.setQueryData(workspaceQueryKeys.agentProfiles, { defaults: { codex: 'work' }, profiles: [
+        { provider: 'codex', id: 'work', label: 'Work' },
+        { provider: 'claude', id: 'personal', label: 'Personal' },
+      ] })
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+    const settings = document.querySelector('[data-slot="manager-settings-menu"]')!
+    expect(within(settings as HTMLElement).getByRole('button', { name: 'Manager agent…' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Model and effort' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Manager agent…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+    // The chain's #1 row opens on its pickers (spec 2026-11-25-manager-agent-chain).
+    fireEvent.click(dialog.querySelector<HTMLElement>('[data-slot="manager-chain-row"]')!)
+    for (const name of ['Model and effort', 'Agent for new tasks', 'Agent account']) {
+      expect(dialog.contains(screen.getByRole('button', { name }))).toBe(true)
+    }
+    expect(screen.getByRole('button', { name: 'Agent account' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Options' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Start dictation' })).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'Dictation language' })).toBeNull()
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Agent account' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Work' }))
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH' && JSON.stringify(call.body) === JSON.stringify({ agentProfile: 'work' }))).toBe(true))
+    expect(screen.queryByRole('menuitemradio', { name: 'Personal' })).toBeNull()
+    expect(recognition).not.toHaveBeenCalled()
   })
 
   it('leaves for the list when the manager it shows is deleted', async () => {
@@ -615,9 +780,39 @@ describe('/manager/:id', () => {
     beforeEach(() => {
       vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
     })
-    const names = () => [...document.querySelectorAll('[data-route="manager-list"] a[href^="/manager/"]')]
+    // The manager cards only: the Workspace rows above them link to Questions and Approvals.
+    const names = () => [...document.querySelectorAll('[data-route="manager-list"] a[href^="/manager/"]:not([data-slot^="manager-index-"])')]
       .map((row) => row.getAttribute('href'))
       .filter((href) => href !== '/manager/new')
+
+    it('shows responsive cards and the native connected-device picker without remote reads', async () => {
+      vi.stubGlobal('navigator', { ...navigator, userAgent: 'CezarMobile/0.1 (ios)' })
+      server.managers = [managerFixture({ pendingQuestions: 2 }), managerFixture({ id: 'other', name: 'Other' })]
+      renderAt('/manager?all=1')
+      const cards = await waitFor(() => {
+        const found = document.querySelectorAll('[data-slot="manager-directory-card"]')
+        expect(found).toHaveLength(2)
+        return found
+      })
+      expect(cards[0]!.textContent).toContain('2 need you')
+      expect(cards[0]!.getAttribute('href')).toBe('/manager/global')
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search managers or device' }), { target: { value: 'Other' } })
+      expect(document.querySelectorAll('[data-slot="manager-directory-card"]')).toHaveLength(1)
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search managers or device' }), { target: { value: '' } })
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Needs you' }))
+      expect(document.querySelectorAll('[data-slot="manager-directory-card"]')).toHaveLength(1)
+      // Layout at large text: the search keeps a 12rem basis (the filter wraps instead of squeezing
+      // it), Needs you is a bordered chip, and a name grows to its own width before the time wraps.
+      expect(screen.getByRole('textbox', { name: 'Search managers or device' }).className).toContain('flex-[1_1_12rem]')
+      const chip = document.querySelector('[data-slot="manager-needs-you-filter"]')!
+      expect(chip.className).toContain('min-h-12')
+      expect(chip.className.split(' ')).toEqual(expect.arrayContaining(['border', 'border-border', 'rounded-md', 'px-3']))
+      const name = [...cards[0]!.querySelectorAll('span')].find((span) => span.textContent === 'Global Manager' && span.children.length === 0)!
+      expect(name.className.split(' ')).toContain('flex-auto')
+      expect(name.className.split(' ')).not.toContain('flex-1')
+      expect(screen.getByRole('link', { name: /^Switch computer/ }).getAttribute('href')).toBe('cezar://servers')
+      expect(calls.filter((call) => call.method === 'GET').every((call) => call.path.startsWith('/api/v1/workspace/managers'))).toBe(true)
+    })
 
     it('opens the only manager straight in its chat', async () => {
       server.managers = [managerFixture({ id: 'solo' })]
@@ -750,13 +945,13 @@ describe('/manager/:id', () => {
     expect(bar.hidden).toBe(true)
   })
 
-  it('keeps the working + on phones, and sizes the controls for a thumb', async () => {
+  it('keeps attachments on phones, and sizes the controls for a thumb', async () => {
     seedChat()
     renderAt('/manager/global')
     await screen.findByRole('heading', { name: 'Global Manager' })
     expect(screen.getByRole('button', { name: 'Attach files' }).className).not.toContain('max-md:hidden')
     expect(composer().className).toContain('max-md:max-h-[calc((100dvh-var(--kb,0px))*0.35)]')
-    expect(screen.getByRole('button', { name: 'Send' }).className).toContain('pointer-coarse:max-md:h-11')
+    expect(screen.getByRole('button', { name: 'Send' }).className).toContain('pointer-coarse:max-md:size-11')
   })
 
   it('draws no chip row, and keeps no room for one, until the user defines quick prompts', async () => {
@@ -824,24 +1019,28 @@ describe('/manager/:id', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 
-  it('hides the Refresh footer while the keyboard is open', async () => {
+  it('keeps one composer Stop while the keyboard opens and closes, without a status footer', async () => {
     Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true })
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query !== '(min-width: 768px)', addEventListener() {}, removeEventListener() {} }))
-    seedChat()
+    seedChat({ status: 'working' })
     renderAt('/manager/global')
     await screen.findByRole('heading', { name: 'Global Manager' })
-    expect(document.querySelector('[data-slot="manager-footer"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="manager-footer"]')).toBeNull()
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    expect(stop.closest('[data-slot="composer"]')).not.toBeNull()
     act(() => {
       composer().focus()
       Object.defineProperty(window, 'innerHeight', { value: 500, configurable: true })
       window.dispatchEvent(new Event('resize'))
     })
     expect(document.querySelector('[data-slot="manager-footer"]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Manager settings' }).closest('header')).not.toBeNull()
     act(() => {
       Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true })
       window.dispatchEvent(new Event('resize'))
     })
-    expect(document.querySelector('[data-slot="manager-footer"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="manager-footer"]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBe(stop)
   })
 
   it('re-pins a reader at the tail once the keyboard settles, and writes --kb', async () => {
@@ -939,6 +1138,65 @@ describe('/manager/:id', () => {
     expect(box.scrollTop).toBe(720)
   })
 
+  it('comes back to where the reader left it, with its older pages, after a task opened from it', async () => {
+    seedChat()
+    const client = renderAt(['/start', '/manager/global'])
+    await screen.findByText('Reply body')
+    const box = () => document.querySelector<HTMLElement>('[data-slot="manager-transcript"]')!
+    Object.defineProperty(box(), 'scrollHeight', { value: 2000, configurable: true })
+    Object.defineProperty(box(), 'clientHeight', { value: 500, configurable: true })
+    box().scrollTop = 1500
+    fireEvent.scroll(box())
+    box().scrollTop = 600
+    fireEvent.scroll(box())
+    const pages = client.getQueryData<{ pages: unknown[] }>(managerKeys.messages('global'))!
+    client.setQueryData(managerKeys.messages('global'), { pages: [...pages.pages, pages.pages[0]], pageParams: [undefined, 'older'] })
+    // Away to another page (`/start` stands in for a task) and back.
+    fireEvent.click(screen.getByTestId('history-back'))
+    await waitFor(() => expect(screen.getByTestId('at').textContent).toBe('/start'))
+    expect(client.getQueryData<{ pages: unknown[] }>(managerKeys.messages('global'))!.pages).toHaveLength(2)
+    fireEvent.click(screen.getByTestId('history-forward'))
+    await screen.findAllByText('Reply body')
+    expect(box().scrollTop).toBe(600)
+    expect(screen.getByRole('button', { name: 'Scroll to bottom' })).toBeTruthy()
+  })
+
+  it('away from the tail, the jump button grows into "your messages", whose list pages back to an older one', async () => {
+    server.pages = (path) => {
+      const url = new URL(path, 'http://x')
+      if (url.searchParams.get('kind') === 'user') {
+        return { messages: [userMessage(20, 'Keep an eye on the release'), userMessage(100, 'What needs me?')], hasMore: false }
+      }
+      if (url.searchParams.get('before') === '100') return { messages: [userMessage(20, 'Keep an eye on the release'), assistantMessage(30, { text: 'Watching it' })], hasMore: false }
+      return { messages: [userMessage(100, 'What needs me?'), assistantMessage(120, { text: 'Reply body' })], hasMore: true }
+    }
+    renderAt('/manager/global')
+    await screen.findByText('Reply body')
+    // At the tail: no control at all.
+    expect(screen.queryByRole('group', { name: 'Your messages' })).toBeNull()
+    const box = document.querySelector<HTMLElement>('[data-slot="manager-transcript"]')!
+    Object.defineProperty(box, 'scrollHeight', { value: 2000, configurable: true })
+    Object.defineProperty(box, 'clientHeight', { value: 500, configurable: true })
+    box.scrollTop = 1500
+    fireEvent.scroll(box)
+    box.scrollTop = 600
+    fireEvent.scroll(box)
+    const group = await screen.findByRole('group', { name: 'Your messages' })
+    // It replaced the round button and kept its name.
+    expect(within(group).getByRole('button', { name: 'Scroll to bottom' })).toBeTruthy()
+    fireEvent.click(within(group).getByRole('button', { name: 'Your messages' }))
+    // The list holds the whole history from `kind=user`, the unloaded message included.
+    const older = await screen.findByRole('option', { name: /Keep an eye on the release/ })
+    expect(calls.some((call) => call.path.includes('kind=user'))).toBe(true)
+    fireEvent.click(older)
+    await waitFor(() => expect(calls.some((call) => call.path.includes('before=100') && !call.path.includes('kind=user'))).toBe(true))
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Keep an eye on the release'))
+    const bubble = document.activeElement as HTMLElement
+    expect(bubble.getAttribute('data-slot')).toBe('manager-user-bubble')
+    expect(bubble.hasAttribute('data-jump-highlight')).toBe(true)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('keeps a reader at the tail pinned when the composer grows, even if a scroll lands first', async () => {
     seedChat()
     renderAt('/manager/global')
@@ -1006,11 +1264,90 @@ describe('/manager/:id', () => {
     expect((await screen.findByText(/what needs you/)).closest('[data-slot="manager-empty"]')).toBeTruthy()
   })
 
+  it('returns focus and scroll to the decision named by a source-task return link', async () => {
+    server.messages = [assistantMessage(99, { ask: { questions: [{ header: 'Ready', question: 'Publish?', options: [{ label: 'Yes' }, { label: 'No' }] }] } })]
+    renderAt('/manager/global#decision-m99')
+    await screen.findByRole('button', { name: 'Yes' })
+    await waitFor(() => expect(document.activeElement?.id).toBe('decision-m99'))
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({ block: 'center' })
+  })
+
   it('sends a message', async () => {
     renderAt('/manager/global')
     await screen.findByRole('heading', { name: 'Global Manager' })
     send('hello there')
     await waitFor(() => expect(posted('/global/messages')[0]?.body).toEqual({ text: 'hello there', idempotencyKey: SEND_KEY }))
+  })
+
+  describe('quoting a reply (#2554)', () => {
+    const PASSAGE = 'It applies one rule: a colored SplitPill beats outline.'
+    let box: typeof Range.prototype.getBoundingClientRect
+    beforeEach(() => {
+      box = Range.prototype.getBoundingClientRect
+      Range.prototype.getBoundingClientRect = () =>
+        ({ top: 300, bottom: 320, left: 100, width: 200, height: 20, right: 300, x: 100, y: 300, toJSON: () => ({}) }) as DOMRect
+    })
+    afterEach(() => {
+      Range.prototype.getBoundingClientRect = box
+    })
+    const selectReply = async (node: Element) => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(range)
+      await act(async () => {
+        fireEvent.pointerUp(node)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    const quoteChips = () => document.querySelectorAll('[data-slot="diff-comment-chip"][data-kind="quote"]')
+
+    it('adds a selected passage as one quote chip and sends it with the next message', async () => {
+      server.messages = [assistantMessage(1, { text: PASSAGE })]
+      renderAt('/manager/global')
+      const paragraph = (await screen.findByText(PASSAGE)).closest('p')!
+      for (let i = 0; i < 2; i++) {
+        await selectReply(paragraph)
+        fireEvent.click(await screen.findByRole('button', { name: /Add to chat/ }))
+      }
+      await waitFor(() => expect(quoteChips()).toHaveLength(1))
+
+      send('why that order?')
+      await waitFor(() => expect(posted('/global/messages')).toHaveLength(1))
+      const text = (posted('/global/messages')[0]?.body as { text: string }).text
+      expect(text).toBe(`why that order?\n\nComments on your reply:\n\n- On this passage of your reply:\n\n  \`\`\`\n  ${PASSAGE}\n  \`\`\``)
+      await waitFor(() => expect(quoteChips()).toHaveLength(0))
+    })
+
+    it('keeps the quotes out of a command, and drops one on its ✕', async () => {
+      server.messages = [assistantMessage(1, { text: PASSAGE })]
+      renderAt('/manager/global')
+      await selectReply((await screen.findByText(PASSAGE)).closest('p')!)
+      fireEvent.click(await screen.findByRole('button', { name: /Add to chat/ }))
+      await waitFor(() => expect(quoteChips()).toHaveLength(1))
+      send('/check')
+      await waitFor(() => expect(posted('/global/check')).toHaveLength(1))
+      expect(quoteChips()).toHaveLength(1)
+      fireEvent.click(screen.getByRole('button', { name: /^Remove quote/ }))
+      expect(quoteChips()).toHaveLength(0)
+    })
+
+    it('offers nothing for text outside a reply body', async () => {
+      server.messages = [userMessage(1, 'my own words'), assistantMessage(2, { text: PASSAGE })]
+      renderAt('/manager/global')
+      await selectReply(await screen.findByText('my own words'))
+      expect(screen.queryByRole('toolbar', { name: 'Selected text' })).toBeNull()
+    })
+
+    it('shows a sent message\'s quotes as cards', async () => {
+      server.messages = [userMessage(1, `look\n\nComments on your reply:\n\n- On this passage of your reply:\n\n  \`\`\`\n  ${PASSAGE}\n  \`\`\`\n\n  why?`)]
+      renderAt('/manager/global')
+      await waitFor(() => expect(document.querySelector('[data-slot="review-comment"][data-kind="quote"]')).not.toBeNull())
+      const card = document.querySelector('[data-slot="review-comment"][data-kind="quote"]')!
+      expect(card.querySelector('[data-slot="review-comment-quote"]')?.textContent).toBe(PASSAGE)
+      expect(card.querySelector('[data-slot="review-comment-body"]')?.textContent).toBe('why?')
+      expect(screen.getByText('look')).not.toBeNull()
+    })
   })
 
   it('expands a prompt command and routes /check and /stop', async () => {
@@ -1039,37 +1376,54 @@ describe('/manager/:id', () => {
     expect(item.textContent).toContain('/attention')
   })
 
-  it('says what it works on in the status line, with Stop beside it, and posts the stop', async () => {
+  it('keeps a single Stop inside the composer and removes the redundant working row', async () => {
     server.managers = [managerFixture({ status: 'working' })]
     server.messages = [userMessage(1), assistantMessage(2, { turn: 'watch', text: '', streaming: true })]
     renderAt('/manager/global')
-    // One beside the name for phones, one in the desktop status line: CSS shows exactly one.
-    const spinners = await waitFor(() => {
-      const found = screen.getAllByRole('status', { name: 'Working' })
-      expect(found).toHaveLength(2)
-      return found
-    })
-    expect(spinners.map((spinner) => spinner.closest('header') ? 'header' : 'footer')).toEqual(['header', 'footer'])
-    expect(spinners[0]!.className).toContain('md:hidden')
-    expect(spinners[1]!.closest('[data-slot="manager-footer"]')!.className).toContain('max-md:hidden')
-    await waitFor(() => expect(spinners[1]!.textContent).toBe('Working on the watch check'))
-    // The composer's own Stop stays for phones and an empty box; the status line adds the design's.
-    expect(screen.getAllByRole('button', { name: 'Stop' }).length).toBeGreaterThanOrEqual(2)
-    fireEvent.click(document.querySelector('[data-slot="manager-footer-stop"]')!)
+    const spinner = await screen.findByRole('status', { name: 'Working' })
+    expect(spinner.closest('header')).not.toBeNull()
+    // The only working signal left, so desktop must see it too.
+    expect(spinner.className).not.toContain('md:hidden')
+    await waitFor(() => expect(spinner.getAttribute('title')).toBe('Working on the watch check'))
+    expect(document.querySelector('[data-slot="manager-footer"]')).toBeNull()
+    expect(screen.queryByText('Working on the watch check')).toBeNull()
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    expect(stop.closest('[data-slot="composer"]')).not.toBeNull()
+    fireEvent.change(composer(), { target: { value: 'A follow-up' } })
+    expect(screen.getByRole('button', { name: 'Stop' })).toBe(stop)
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(stop)
     await waitFor(() => expect(posted('/global/stop')).toHaveLength(1))
   })
 
-  it('keeps the interval in the gear, and the model chip in the status line', async () => {
+  it('groups agent choices in one dialog and restores focus to the settings gear', async () => {
     seedChat()
     renderAt('/manager/global')
     await screen.findByRole('heading', { name: 'Global Manager' })
-    const footer = document.querySelector('[data-slot="manager-footer"]')!
-    expect(footer.className).toContain('max-md:hidden')
-    expect(footer.querySelector('[data-slot="manager-chron-picker"]')).toBeNull()
-    expect(footer.querySelector('[data-slot="manager-model-picker"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="manager-footer"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Model and effort' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Manager settings' }))
     const menu = await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)
     expect(menu.querySelector('[data-slot="manager-chron-picker"]')?.textContent).toContain('Refresh: 15 min')
+    expect(screen.queryByRole('button', { name: 'Agent account' })).toBeNull()
+    fireEvent.click(within(menu).getByRole('button', { name: 'Manager agent…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+    fireEvent.click(dialog.querySelector<HTMLElement>('[data-slot="manager-chain-row"]')!)
+    for (const name of ['Model and effort', 'Agent account', 'Agent for new tasks']) {
+      expect(dialog.contains(screen.getByRole('button', { name }))).toBe(true)
+    }
+    expect(screen.getByRole('button', { name: 'Manager agent' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Manager agent' })).toBeNull())
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Manager settings' }))
+  })
+
+  it('opens the agent dialog on the account field from a failed check', async () => {
+    server.messages = [assistantMessage(1, { turn: 'watch', error: 'Usage limit reached until 14:00', text: '' })]
+    renderAt('/manager/global')
+    fireEvent.click(await screen.findByRole('button', { name: 'Switch account' }))
+    await screen.findByRole('dialog', { name: 'Manager agent' })
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Agent account' })))
   })
 
   const ask = { questions: [
@@ -1127,7 +1481,7 @@ describe('/manager/:id', () => {
     const bubbles = [...document.querySelectorAll('[data-slot="manager-user"]')].map((row) => row.textContent)
     expect(bubbles).toEqual(['questions please', 'cheapest one'])
     const cards = [...document.querySelectorAll('[data-slot="manager-ask"][data-resolved="true"]')].map((card) => card.textContent)
-    expect(cards).toEqual(['AnsweredShell:TauriDefault:No', 'Answered:Shell · Default'])
+    expect(cards).toEqual(['AnsweredShell:CapacitorTauri (chosen)Default:No (chosen)Yes', 'Answered:ShellDefault'])
   })
 
   it('approves through the decision route, never as a chat message', async () => {
@@ -1503,5 +1857,425 @@ describe('/manager/:id', () => {
     const menu = await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)
     fireEvent.click(within(menu).getByRole('button', { name: 'Check now' }))
     await waitFor(() => expect(posted('/global/check')).toHaveLength(1))
+  })
+
+  describe('new-task routing (spec 2026-11-25-manager-task-routing)', () => {
+    const patches = () => calls.filter((call) => call.method === 'PATCH').map((call) => call.body)
+    const openDialog = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      return screen.findByRole('dialog', { name: 'Manager agent' })
+    }
+
+    it('Automatic shows no roles or routing settings', async () => {
+      seedChat()
+      renderAt('/manager/global')
+      const dialog = await openDialog()
+      expect(dialog.querySelector('[data-slot="manager-task-agent-row"]')).toBeNull()
+      expect(dialog.querySelector('[data-slot="manager-task-backup-when"]')).toBeNull()
+      expect(within(dialog).getByRole('button', { name: 'Agent for new tasks' })).toBeTruthy()
+    })
+
+    it('a role, the busy rule and the mid-task setting each save as one PATCH', async () => {
+      seedChat({ taskAgents: [{ runner: 'claude', agentProfile: 'default' }, { runner: 'codex', agentProfile: 'default' }] })
+      renderAt('/manager/global')
+      const dialog = await openDialog()
+      expect(dialog.querySelectorAll('[data-slot="manager-task-agent-row"]')).toHaveLength(2)
+      fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: 'Role of codex · Default' })).getByRole('radio', { name: 'Backup' }))
+      await waitFor(() => expect(patches()).toContainEqual({
+        taskRunner: null,
+        taskAgents: [{ runner: 'claude', agentProfile: 'default', role: 'main' }, { runner: 'codex', agentProfile: 'default', role: 'backup' }],
+      }))
+      fireEvent.click(within(dialog).getByRole('radio', { name: /Out of limits or busy/ }))
+      await waitFor(() => expect(patches()).toContainEqual(expect.objectContaining({ taskBusyAt: 2 })))
+      fireEvent.click(within(dialog).getByRole('radio', { name: /Wait for the reset/ }))
+      await waitFor(() => expect(patches()).toContainEqual({ taskLimitSwitch: 'wait' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove claude · Default' }))
+      await waitFor(() => expect(patches()).toContainEqual({ taskRunner: null, taskAgents: [{ runner: 'codex', agentProfile: 'default' }] }))
+    })
+
+    it('a list without roles says it keeps the original order, and Move up reorders without dragging', async () => {
+      seedChat({ taskAgents: [{ runner: 'claude', agentProfile: 'default' }, { runner: 'codex', agentProfile: 'default' }] })
+      renderAt('/manager/global')
+      const dialog = await openDialog()
+      expect(within(dialog).getByText(/first account with capacity/)).toBeTruthy()
+      expect(within(dialog).queryByText(/share new tasks evenly/)).toBeNull()
+      expect(within(dialog).queryByRole('button', { name: 'Move claude · Default up' })).toBeNull()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Move codex · Default up' }))
+      await waitFor(() => expect(patches()).toContainEqual({
+        taskRunner: null,
+        taskAgents: [{ runner: 'codex', agentProfile: 'default' }, { runner: 'claude', agentProfile: 'default' }],
+      }))
+    })
+
+    it('lets each task-agent row pick a default model and saves it in taskAgents', async () => {
+      seedChat({ taskAgents: [{ runner: 'antigravity', agentProfile: 'default', role: 'main' }] })
+      renderAt('/manager/global')
+      const dialog = await openDialog()
+      const trigger = within(dialog).getByRole('button', { name: 'Model for antigravity · Default' })
+      expect(trigger.textContent).toContain('auto')
+    })
+  })
+
+  describe('agent chain (spec 2026-11-25-manager-agent-chain)', () => {
+    const ref = (slot: number, runner: string, label: string) => ({ slot, runner, profileId: label.toLowerCase(), label })
+    const patches = () => calls.filter((call) => call.method === 'PATCH').map((call) => call.body)
+
+    it('a manager without backups shows no (i), no reply labels, and one #1 row', async () => {
+      seedChat()
+      renderAt('/manager/global')
+      await screen.findByRole('heading', { name: 'Global Manager' })
+      expect(document.querySelector('[data-slot="manager-active-agent"]')).toBeNull()
+      expect(document.querySelector('[data-slot="manager-reply-agent"]')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      expect(dialog.querySelectorAll('[data-slot="manager-chain-row"]')).toHaveLength(1)
+      expect(dialog.querySelector('[data-slot="manager-chain-failback"]')).toBeNull()
+      expect(within(dialog).getByRole('button', { name: 'Add backup agent' })).toBeTruthy()
+    })
+
+    it('#1 that follows the default agent can still pin it, with the same single-field PATCH', async () => {
+      seedChat()
+      renderAt('/manager/global', (client) => {
+        client.setQueryData(workspaceQueryKeys.providerStatus, { providers: ['claude', 'codex'].map((provider) => ({ provider, status: 'connected', enabled: true })) })
+      })
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      fireEvent.click(dialog.querySelector<HTMLElement>('[data-slot="manager-chain-row"]')!)
+      fireEvent.pointerDown(within(dialog).getByRole('button', { name: 'Manager agent' }))
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'claude' }))
+      await waitFor(() => expect(patches()).toContainEqual({ runner: 'claude' }))
+    })
+
+    it('lists the chain, swaps a backup into #1 in one PATCH, and sets failback', async () => {
+      seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'codex', model: 'gpt-5.5' }] })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      const rows = dialog.querySelectorAll<HTMLElement>('[data-slot="manager-chain-row"]')
+      expect(rows).toHaveLength(2)
+      expect(rows[0]!.textContent).toContain('claude')
+      expect(rows[1]!.textContent).toContain('codex')
+      expect(rows[0]!.textContent).toContain('answering')
+      fireEvent.click(rows[1]!)
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Make primary' }))
+      await waitFor(() => expect(patches()).toContainEqual({
+        runner: 'codex', agentProfile: null, model: 'gpt-5.5', effort: null,
+        backups: [{ runner: 'claude', model: 'opus' }],
+      }))
+      fireEvent.pointerDown(within(dialog).getByRole('button', { name: 'When it’s available' }))
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Only when I switch' }))
+      await waitFor(() => expect(patches()).toContainEqual({ failback: 'manual' }))
+    })
+
+    it('a backup answering shows a quiet (i) whose popover explains it and switches back', async () => {
+      seedChat({
+        backups: [{ runner: 'codex' }],
+        runner: 'claude',
+        agentProfile: 'automations',
+        activeAgent: { agent: ref(1, 'codex', 'Work'), reason: 'usage-limit', since: '2026-11-25T16:12:00.000Z', primaryBackAt: '2026-11-25T18:40:00.000Z' },
+      })
+      server.messages = [
+        { id: 'n1', seq: 1, at: '2026-11-25T16:12:00.000Z', kind: 'notice', text: 'switched', agentSwitch: { from: ref(0, 'claude', 'Automations'), to: ref(1, 'codex', 'Work'), reason: 'usage-limit', until: '2026-11-25T18:40:00.000Z' } },
+        assistantMessage(2, { text: 'From the backup', agent: ref(1, 'codex', 'Work') }),
+        assistantMessage(3, { text: 'From #1', agent: ref(0, 'claude', 'Automations') }),
+      ]
+      renderAt('/manager/global', (client) => {
+        client.setQueryData(workspaceQueryKeys.agentProfiles, { profiles: [{ provider: 'claude', id: 'automations', label: 'Automations' }] })
+      })
+      const info = await screen.findByRole('button', { name: 'Answering with backup #2' })
+      expect(info.className).toContain('pointer-coarse:size-11')
+      await screen.findByText('From the backup')
+      expect(document.querySelectorAll('[data-slot="manager-reply-agent"]')).toHaveLength(1)
+      expect(document.querySelector('[data-slot="manager-reply-agent"]')?.textContent).toBe('#2 · codex Work')
+      expect(document.querySelector('[data-slot="manager-agent-switch"]')?.textContent).toContain('#1 · claude Automations is out of usage limits until')
+      fireEvent.click(info)
+      const popover = await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-active-agent-popover"]')!)
+      expect(popover.textContent).toContain('#1 claude · Automations is out of usage limits until')
+      fireEvent.click(within(popover).getByRole('button', { name: 'Switch back now' }))
+      await waitFor(() => expect(patches()).toContainEqual({ switchToPrimary: true }))
+    })
+
+    it('replaces the non-Claude "no connectors" pill with an accessible info popover that opens on hover, focus, and tap', async () => {
+      // jsdom lacks PointerEvent, so fireEvent.pointerEnter drops pointerType; polyfill it for this test.
+      const OrigPointerEvent = globalThis.PointerEvent
+      class TestPointerEvent extends MouseEvent {
+        readonly pointerType: string
+        constructor(type: string, init: PointerEventInit = {}) {
+          super(type, init)
+          this.pointerType = init.pointerType ?? ''
+        }
+      }
+      globalThis.PointerEvent = TestPointerEvent as unknown as typeof PointerEvent
+      try {
+        seedChat({
+          runner: 'claude',
+          backups: [{ runner: 'codex' }],
+          connectors: { github: { level: 'read' } },
+        })
+        renderAt('/manager/global')
+        fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+        fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+        const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+
+        expect(dialog.textContent).not.toContain('no connectors')
+        const items = dialog.querySelectorAll<HTMLElement>('[data-slot="manager-chain"] ol > li')
+        expect(items).toHaveLength(2)
+        expect(items[0]!.querySelector('[data-slot="manager-chain-no-connectors"]')).toBeNull()
+        expect(items[1]!.querySelector('[data-slot="manager-chain-status"]')).toBeNull()
+
+        const info = within(items[1]!).getByRole('button', { name: 'No connectors on this agent' })
+        // Hidden accessible description exposes the explanation to screen readers without reading twice.
+        const describedBy = info.getAttribute('aria-describedby')
+        expect(describedBy).toBeTruthy()
+        const description = document.getElementById(describedBy!)
+        expect(description?.hidden).toBe(true)
+        expect(description?.textContent).toBe('Connectors are Claude-only. While this agent answers, the Manager works without them.')
+        // Dragging belongs to the row button, not the info icon.
+        expect(info.closest('[draggable="true"]')).toBeNull()
+
+        const popover = () => document.querySelector<HTMLElement>('[data-slot="manager-chain-no-connectors-popover"]')
+
+        // Touch pointerenter does not hover-open the popover.
+        fireEvent(info, new TestPointerEvent('pointerover', { bubbles: true, pointerType: 'touch' }))
+        expect(popover()).toBeNull()
+
+        // Tap / Chrome Android sequence (pointerdown -> focus -> click) opens and keeps it open without opening the row editor.
+        fireEvent(info, new TestPointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
+        fireEvent.focus(info)
+        fireEvent.click(info)
+        await waitFor(() => expect(popover()?.textContent).toBe('Connectors are Claude-only. While this agent answers, the Manager works without them.'))
+        expect(dialog.querySelector('[data-slot="manager-chain-editor"]')).toBeNull()
+
+        // Touch pointerleave does not close an open popover.
+        fireEvent(info, new TestPointerEvent('pointerout', { bubbles: true, pointerType: 'touch' }))
+        await new Promise((resolve) => setTimeout(resolve, 130))
+        expect(popover()).not.toBeNull()
+
+        // Escape closes it.
+        fireEvent.keyDown(info, { key: 'Escape' })
+        await waitFor(() => expect(popover()).toBeNull())
+
+        // Hover then click stays open, and mouse pointerleave closes it even when the click focused the button.
+        fireEvent(info, new TestPointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+        await waitFor(() => expect(popover()).not.toBeNull())
+        fireEvent(info, new TestPointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
+        info.focus()
+        fireEvent.click(info)
+        expect(popover()).not.toBeNull()
+        fireEvent(info, new TestPointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+        await waitFor(() => expect(popover()).toBeNull())
+        info.blur()
+
+        // Clicking text inside PopoverContent (tabIndex=-1) does not block hover-close when the pointer leaves.
+        fireEvent(info, new TestPointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+        const content = await waitFor(() => popover()!)
+        fireEvent(content, new TestPointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
+        content.focus()
+        fireEvent(content, new TestPointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+        await waitFor(() => expect(popover()).toBeNull())
+
+        // Safari / Firefox on macOS: pointerdown + click without focus must not poison a subsequent keyboard focus.
+        fireEvent(info, new TestPointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
+        fireEvent.click(info)
+        await waitFor(() => expect(popover()).not.toBeNull())
+        fireEvent.keyDown(info, { key: 'Escape' })
+        await waitFor(() => expect(popover()).toBeNull())
+
+        // Keyboard focus opens it, pointerleave while focused does not close it, activating the button keeps it open (browsers synthesize click on Enter/Space), and blur closes it.
+        info.focus()
+        fireEvent.focus(info)
+        await waitFor(() => expect(popover()).not.toBeNull())
+        fireEvent(info, new TestPointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+        fireEvent(info, new TestPointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+        await new Promise((resolve) => setTimeout(resolve, 130))
+        expect(popover()).not.toBeNull()
+        fireEvent.click(info)
+        expect(popover()).not.toBeNull()
+        info.blur()
+        fireEvent.blur(info)
+        await waitFor(() => expect(popover()).toBeNull())
+
+        // Clicking the row button itself opens the editor (proves the earlier editor-absent check is meaningful).
+        fireEvent.click(items[1]!.querySelector<HTMLElement>('[data-slot="manager-chain-row"]')!)
+        expect(dialog.querySelector('[data-slot="manager-chain-editor"]')).not.toBeNull()
+      } finally {
+        globalThis.PointerEvent = OrigPointerEvent
+      }
+    })
+
+    it('reorders chain rows by dragging the row button', async () => {
+      seedChat({ runner: 'claude', model: 'opus', backups: [{ runner: 'codex', model: 'gpt-5.5' }] })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      const items = dialog.querySelectorAll<HTMLElement>('[data-slot="manager-chain"] ol > li')
+      const rows = dialog.querySelectorAll<HTMLElement>('[data-slot="manager-chain-row"]')
+      expect(rows).toHaveLength(2)
+      expect(rows[0]!.getAttribute('draggable')).toBe('true')
+      expect(rows[1]!.getAttribute('draggable')).toBe('true')
+
+      fireEvent.dragStart(rows[1]!)
+      fireEvent.dragOver(items[0]!)
+      fireEvent.drop(items[0]!)
+      await waitFor(() => expect(patches()).toContainEqual({
+        runner: 'codex', agentProfile: null, model: 'gpt-5.5', effort: null,
+        backups: [{ runner: 'claude', model: 'opus' }],
+      }))
+    })
+
+    it('shows the no-connectors info icon on an answering non-Claude row and hides it when no grants are enabled', async () => {
+      seedChat({
+        runner: 'claude',
+        backups: [{ runner: 'codex' }],
+        connectors: { github: { level: 'read' } },
+        activeAgent: { agent: ref(1, 'codex', 'Work'), reason: 'usage-limit', since: '2026-11-25T16:12:00.000Z' },
+      })
+      const first = renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      const items = dialog.querySelectorAll<HTMLElement>('[data-slot="manager-chain"] ol > li')
+      expect(items[1]!.textContent).toContain('answering')
+      expect(within(items[1]!).getByRole('button', { name: 'No connectors on this agent' })).toBeTruthy()
+      first.unmount()
+
+      seedChat({
+        runner: 'claude',
+        backups: [{ runner: 'codex' }],
+        connectors: { github: { level: 'off' } },
+      })
+      renderAt('/manager/global')
+      fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+      fireEvent.click(within(await waitFor(() => document.querySelector<HTMLElement>('[data-slot="manager-settings-menu"]')!)).getByRole('button', { name: 'Manager agent…' }))
+      const secondDialog = await screen.findByRole('dialog', { name: 'Manager agent' })
+      expect(secondDialog.querySelector('[data-slot="manager-chain-no-connectors"]')).toBeNull()
+    })
+  })
+})
+
+describe('an inactive manager\'s chat (spec 2026-11-19-manager-deactivate)', () => {
+  beforeEach(() => {
+    server.managers = [managerFixture({ inactive: { since: '2026-11-18T23:40:00Z' } })]
+  })
+
+  it('shows the banner, a grey avatar, and keeps Check now off', async () => {
+    renderAt('/manager/global')
+    await screen.findByRole('heading', { name: 'Global Manager' })
+    const banner = document.querySelector('[data-slot="manager-inactive-banner"]')!
+    expect(banner.getAttribute('role')).toBe('status')
+    expect(within(banner as HTMLElement).getByRole('button', { name: 'Reactivate…' })).toBeTruthy()
+    expect(document.querySelector('header [data-slot="manager-avatar-inactive"]')).not.toBeNull()
+    expect((document.querySelector('[data-slot="manager-check-now"]') as HTMLButtonElement).disabled).toBe(true)
+    expect(composer().placeholder).toContain('is inactive — write anyway; sending reactivates it')
+  })
+
+  it('asks before a send: a cancel keeps the draft, a confirm sends with reactivate: true', async () => {
+    renderAt('/manager/global')
+    await screen.findByRole('heading', { name: 'Global Manager' })
+    send('wake up')
+    let dialog = await screen.findByRole('alertdialog', { name: /Reactivate Global Manager and send\?/ })
+    expect(within(dialog).queryByRole('checkbox')).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(composer().value).toBe('wake up'))
+    expect(posted('/global/messages')).toHaveLength(0)
+    send('wake up')
+    dialog = await screen.findByRole('alertdialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reactivate and send' }))
+    await waitFor(() => expect(posted('/global/messages')[0]?.body).toEqual({ text: 'wake up', reactivate: true, idempotencyKey: SEND_KEY }))
+  })
+
+  it('a cancelled reactivate from a question card puts focus back on the option and says “Not sent”', async () => {
+    server.messages = [assistantMessage(99, { ask: { questions: [{ header: 'Ready', question: 'Publish?', options: [{ label: 'Yes' }, { label: 'No' }] }] } })]
+    renderAt('/manager/global')
+    const no = await screen.findByRole('button', { name: 'No' })
+    no.focus()
+    fireEvent.click(no)
+    const dialog = await screen.findByRole('alertdialog', { name: /Reactivate Global Manager and answer\?/ })
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('No'))
+    expect(screen.getByText(/Not sent: Global Manager is still inactive/)).toBeTruthy()
+    expect(posted('/global/messages')).toHaveLength(0)
+  })
+
+  it('/check asks first, then reactivates with Catch me up instead of a check the server would refuse', async () => {
+    renderAt('/manager/global')
+    await screen.findByRole('heading', { name: 'Global Manager' })
+    send('/check')
+    const dialog = await screen.findByRole('alertdialog', { name: /Reactivate Global Manager and check\?/ })
+    expect(dialog.textContent).toContain('A single check runs now: one model call.')
+    expect(dialog.textContent).not.toContain('Your message starts its next turn')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reactivate and check' }))
+    await waitFor(() => expect(calls.find((call) => call.method === 'PATCH')?.body).toEqual({ active: true, catchUp: true }))
+    expect(posted('/global/check')).toHaveLength(0)
+    expect(posted('/global/messages')).toHaveLength(0)
+  })
+
+  it('draws the deactivate line as a divider and the reactivate line with its While inactive counts', async () => {
+    server.managers = [managerFixture()]
+    server.messages = [
+      { id: 'n1', seq: 1, at: '2026-11-18T23:40:00Z', kind: 'notice', text: 'Deactivated by you', activity: { change: 'deactivated' } },
+      { id: 'n2', seq: 2, at: '2026-11-19T08:00:00Z', kind: 'notice', text: 'Reactivated by you', activity: { change: 'reactivated', since: '2026-11-18T23:40:00Z', taskUpdates: 2, automationReports: 1, checksSkipped: 5, jobRunsSkipped: 1 } },
+    ]
+    renderAt('/manager/global')
+    const lines = await waitFor(() => {
+      const found = [...document.querySelectorAll('[data-slot="manager-activity-notice"]')]
+      expect(found).toHaveLength(2)
+      return found
+    })
+    expect(lines[0]!.textContent).toContain('Deactivated by you')
+    expect(lines[0]!.querySelector('[data-slot="manager-activity-summary"]')).toBeNull()
+    const summary = lines[1]!.querySelector('[data-slot="manager-activity-summary"]')!.textContent
+    expect(summary).toContain('While inactive')
+    expect(summary).toContain('2 task updates')
+    expect(summary).toContain('1 automation report')
+    expect(summary).toContain('5 checks skipped')
+    expect(summary).toContain('1 job run skipped')
+    expect(summary).toContain('posted by cezar · no model call')
+  })
+
+  it('says the catch-up check is a model call instead of claiming none', async () => {
+    server.managers = [managerFixture()]
+    server.messages = [
+      { id: 'n2', seq: 1, at: '2026-11-19T08:00:00Z', kind: 'notice', text: 'Reactivated by you', activity: { change: 'reactivated', since: '2026-11-18T23:40:00Z', taskUpdates: 0, automationReports: 0, checksSkipped: 5, jobRunsSkipped: 0, catchUp: true } },
+    ]
+    renderAt('/manager/global')
+    const summary = await waitFor(() => document.querySelector('[data-slot="manager-activity-summary"]')!.textContent)
+    expect(summary).toContain('catching up now')
+    expect(summary).toContain('the catch-up check is one model call')
+    expect(summary).not.toContain('no model call')
+  })
+})
+
+describe('plan usage in the chat (spec 2026-11-20-manager-plan-usage-popover, footnote restored 2026-11-22)', () => {
+  it('puts a reply’s footnote on that reply only, joined by its message id, beside the header chip', async () => {
+    server.managers = [managerFixture({ id: 'global', runner: 'claude' })]
+    server.messages = [userMessage(0, 'status?'), assistantMessage(1, { text: 'First answer.' }), assistantMessage(2, { text: 'Second answer.' })]
+    const now = new Date()
+    const entry = {
+      windowId: 'w-now',
+      account: { key: 'claude:default', provider: 'claude' as const, accountId: 'default', label: 'Claude · default' },
+      kind: 'five-hour' as const,
+      startsAt: new Date(now.getTime() - 60 * 60_000).toISOString(),
+      resetsAt: new Date(now.getTime() + 4 * 60 * 60_000).toISOString(),
+      current: true,
+      consumer: {
+        id: 'mgr:global', kind: 'manager' as const, title: 'Global Manager', estimatePp: 0.7, aloneInferredPp: 0.7, sharedEstimatePp: 0,
+        retryWasteEstimatePp: 0, ranTogetherWith: { tasks: 0, managers: 0, internal: 0 }, evidence: 'account-level' as const,
+        messages: [{ messageId: 'm2', part: 'chat' as const, at: now.toISOString(), estimatePp: 0.7, aloneInferredPp: 0.7, sharedEstimatePp: 0 }],
+      },
+    }
+    renderAt('/manager/global', (client) => client.setQueryData(planUsageKeys.consumers, { entries: [entry] }))
+    const second = (await screen.findByText('Second answer.')).closest('[data-slot="manager-assistant"]')!
+    const first = screen.getByText('First answer.').closest('[data-slot="manager-assistant"]')!
+    expect(within(second as HTMLElement).getByRole('button', { name: /^This reply ≈ 0.7% of 5h/ })).toBeTruthy()
+    expect(first.querySelector('[data-slot="manager-reply-usage"]')).toBeNull()
+    expect(document.querySelectorAll('[data-slot="manager-reply-usage"]')).toHaveLength(1)
+    expect(document.querySelector('[data-slot="manager-usage-chip"]')).toBeTruthy()
   })
 })

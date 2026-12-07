@@ -25,6 +25,7 @@ const HEALTH: HealthResponse = {
     terminal: false,
     designMode: false,
     followups: true,
+    phonePairing: false,
     singleProject: false,
     automations: false, webhooks: false,
     dispatch: false,
@@ -104,6 +105,14 @@ describe('TaskQuickList', () => {
     expect(rowsIn('Needs you')).toEqual(['Structured changes endpoint1m'])
     expect(rowsIn('Working')).toEqual(['Normalize agent-event protocol1m'])
     expect(rowsIn('Recent')).toEqual(['README parallel-agents tagline1m'])
+  })
+
+  it('shows a queued worktree wait and a running check step heavy-run wait under the row title (spec 2026-12-04-machine-resource-caps)', () => {
+    const queued = run({ status: 'queued', queueWaitReason: { kind: 'worktree-slot', limit: 6 } })
+    const checking = run({ status: 'running', queueWaitReason: { kind: 'heavy-slot', limit: 2 } })
+    renderList({ runs: [queued, checking] })
+    expect(row(queued.id)?.textContent).toContain('Waiting for a worktree slot: 6 active on this computer')
+    expect(row(checking.id)?.textContent).toContain('Waiting for a heavy-run slot: 2 at a time on this computer')
   })
 
   it('links every row to its task', () => {
