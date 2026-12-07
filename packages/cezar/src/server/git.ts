@@ -3,6 +3,8 @@ import { promisify } from 'node:util';
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 
+import { gitSingleFlight } from '../git-single-flight.ts';
+
 const exec = promisify(execFile);
 
 export interface RepoInfo {
@@ -28,11 +30,12 @@ async function git(
   args: string[],
   options: { env?: NodeJS.ProcessEnv } = {},
 ): Promise<string> {
-  const { stdout } = await exec('git', args, {
-    cwd: root,
-    maxBuffer: 10 * 1024 * 1024,
-    env: options.env,
-  });
+  const { stdout } = await gitSingleFlight(root, args, options.env !== undefined, () =>
+    exec('git', args, {
+      cwd: root,
+      maxBuffer: 10 * 1024 * 1024,
+      env: options.env,
+    }));
   return stdout;
 }
 
@@ -135,9 +138,11 @@ export async function getStatus(root: string): Promise<StatusEntry[]> {
     .map((line) => ({ status: line.slice(0, 2).trim() || '??', path: line.slice(3) }));
 }
 
-/** Working-tree diff vs HEAD (staged + unstaged), capped for the GUI. */
+/** Working-tree diff vs HEAD (staged + unstaged), capped for the GUI.
+ *  Before the first commit HEAD does not exist: the worktree-vs-index answer (empty on a
+ *  fresh init) stands in, so the legacy text route degrades instead of failing. */
 export async function getDiff(root: string, cap = 400_000): Promise<string> {
-  const diff = await git(root, ['diff', 'HEAD']);
+  const diff = await git(root, ['diff', 'HEAD']).catch(() => git(root, ['diff']));
   if (diff.length > cap) return `${diff.slice(0, cap)}\n… (diff truncated)`;
   return diff;
 }
@@ -178,11 +183,13 @@ export async function getCommit(root: string, sha: string, cap = 200_000): Promi
 }
 
 export async function getLog(root: string, count = 20): Promise<LogEntry[]> {
+  // Before the first commit `git log` exits 128 ("does not have any commits yet") — an empty
+  // history is the honest answer, not a failed route.
   const out = await git(root, [
     'log',
     `-${count}`,
     '--pretty=format:%h%x1f%s%x1f%an%x1f%cr',
-  ]);
+  ]).catch(() => '');
   return out
     .split('\n')
     .filter(Boolean)

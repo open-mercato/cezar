@@ -1,10 +1,13 @@
 # Automatic agent fallback after a usage limit
 
+Status: **implemented** (#2452 for the hosted opt-in).
+
 ## Purpose and scope
 
 Automatic fallback continues an existing task with an ordered, user-selected agent/account
 when its current agent exhausts its usage allowance. It is off by default and configured per
-project in **Settings → Agents → Automatic fallback** on a local cockpit.
+project in **Settings → Agents → Automatic fallback** on a local cockpit, or on a hosted one whose
+operator set `CEZ_REMOTE_AGENT_ACCOUNTS=1` (the states table below).
 
 Fallback retains the task ID, checkout, branch, files, transcript and remaining task budget.
 It uses an ordinary continuation; it does not create a child task or perform an additional

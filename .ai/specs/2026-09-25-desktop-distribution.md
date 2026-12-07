@@ -1,6 +1,6 @@
 # Desktop distribution — where cezar desktop is published and how it updates
 
-**Status:** design + workflow in place, no release cut yet. 2026-09-25. Companion to
+**Status:** partially implemented — releases are cut (`desktop-v0.1.17` is the newest tag); winget, Flathub and the universal macOS binary are not done yet. 2026-09-25. Companion to
 `2026-09-25-self-update-and-desktop.md` (the shell itself and the managed install).
 
 ## TLDR
@@ -335,7 +335,8 @@ of them is the one case where the shell must ship BEFORE the cezar version that 
   pops the Versions list up as a native menu at the pointer. A registry cockpit without the
   update dialog therefore still has a visible, in-window way to any installed version,
   local builds included.
-- **New task from anywhere**: a system-wide **Cmd/Ctrl+Alt+N** (`tauri-plugin-global-shortcut`,
+- **New task from anywhere**: a system-wide **Cmd+Alt+N** on macOS and **Super+Shift+N** elsewhere —
+  never Ctrl+Alt off macOS, where it is AltGr and would steal typed characters (#2409, #2416) — (`tauri-plugin-global-shortcut`,
   registered at launch) brings the main window forward, un-minimized and un-hidden, and moves
   the cockpit client-side to the active project's `/new` (`history.pushState` + `popstate`, so
   the page keeps its state and the composer focuses itself). Before the cockpit is up it only
@@ -365,7 +366,9 @@ of them is the one case where the shell must ship BEFORE the cezar version that 
   health, npm installs into a prefix with a space in it. What NO automated run covers is the
   window itself — nobody has clicked through the installed app on Windows. Do that once,
   from the first release's installer, before the download link goes public.
-- Windows signing, Flathub, universal macOS binary (two dmgs today).
+- Flathub, universal macOS binary (two dmgs today). Windows signing is no longer open in code: since #2547
+  `publish` refuses an unsigned Windows build (Signing above); the SignPath secrets and the
+  `desktop-release` environment remain maintainer setup.
 - A `cezar desktop` version chip somewhere in the cockpit (the sidecar knows `CEZ_DESKTOP`,
   the shell version could ride along in an env var) so a bug report names both versions.
 - Windows/Linux title bar: native today; the macOS overlay treatment needs a custom bar there.

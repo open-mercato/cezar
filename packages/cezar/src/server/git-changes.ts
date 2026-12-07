@@ -1,5 +1,5 @@
 import { execFile } from '../core/process-launch.ts';
-import { rmSync } from 'node:fs';
+import { copyFileSync, rmSync } from 'node:fs';
 import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -7,6 +7,7 @@ import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
 import { CEZAR_DATA_EXCLUDE } from '../data-gitignore.ts';
 import { resolveTaskDiffBase, type RepointedHead } from '../git-diff-base.ts';
 import { isSafeGitRef } from '../git-refs.ts';
+import { gitSingleFlight } from '../git-single-flight.ts';
 import { resolveTaskRemotes, splitRemoteRef } from '../git-remotes.ts';
 import { branchesCheckedOutElsewhere, gitHasIdentity, unresolvedConflicts } from '../git-worktree.ts';
 import { FILESYSTEM_LISTING_CONCURRENCY, mapWithConcurrency } from './concurrency.ts';
@@ -34,19 +35,20 @@ interface GitResult {
 /** Run git, never throw — degradation is the caller's policy. `env` overrides (e.g. a scratch
  *  `GIT_INDEX_FILE`) merge over the process env. */
 function git(cwd: string, args: string[], env?: Record<string, string>): Promise<GitResult> {
-  return new Promise((resolvePromise) => {
-    execFile(
-      'git',
-      args,
-      {
-        cwd,
-        maxBuffer: 32 * 1024 * 1024,
-        encoding: 'utf8',
-        env: stripInheritedEndpointEnv(process.env, env),
-      },
-      (err, stdout, stderr) => resolvePromise({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
-    );
-  });
+  return gitSingleFlight(cwd, args, env !== undefined, () =>
+    new Promise<GitResult>((resolvePromise) => {
+      execFile(
+        'git',
+        args,
+        {
+          cwd,
+          maxBuffer: 32 * 1024 * 1024,
+          encoding: 'utf8',
+          env: stripInheritedEndpointEnv(process.env, env),
+        },
+        (err, stdout, stderr) => resolvePromise({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
+      );
+    }));
 }
 
 /** First line of git's stderr (or stdout) as a one-line human reason. */
@@ -291,15 +293,24 @@ export async function collectChanges(
   // `git add -N .` (intent-to-add) makes untracked files appear in the diff, but it MUTATES the
   // index — fine in a task worktree cezar owns, but forbidden on the user's real main tree (a
   // read-only GET must never stage files, #major-index-mutation). When `intentToAdd` is false we
-  // build a SCRATCH index (GIT_INDEX_FILE) seeded from HEAD + intent-to-add, so untracked files
-  // still show WITHOUT touching the user's real index.
+  // build a SCRATCH index (GIT_INDEX_FILE) seeded from the real index + intent-to-add, so
+  // untracked files still show WITHOUT touching the user's real index.
   let env: Record<string, string> | undefined;
   let scratchIndex: string | undefined;
   try {
     if (opts.intentToAdd === false) {
       scratchIndex = join(tmpdir(), `cez-scratch-index-${process.pid}-${scratchSeq++}`);
       env = { GIT_INDEX_FILE: scratchIndex };
-      await git(dir, ['read-tree', 'HEAD'], env); // seed with tracked files; harmless if no HEAD
+      // Seed by copying the real index, not `read-tree HEAD`: the tree route zeroes every entry's
+      // stat data, so the `update-index --refresh` below re-stats the whole worktree (~1s on a
+      // repo this size) on an index this call discards. The copy keeps the warm stats and still
+      // never writes the user's index (it lives in tmpdir). Without a HEAD — a copy would hide a
+      // staged file from a fresh repo's first diff (#2686) — or with no index to copy, fall back
+      // to `read-tree HEAD`, which leaves the scratch empty so `add -N` lists everything added.
+      const headExists = (await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])).ok;
+      if (!(headExists && await copyRealIndex(dir, scratchIndex))) {
+        await git(dir, ['read-tree', 'HEAD'], env);
+      }
       await git(dir, ['add', '-N', '.'], env);
     } else {
       await git(dir, ['add', '-N', '.']);
@@ -326,10 +337,15 @@ export async function collectChanges(
     await git(dir, ['update-index', '-q', '--refresh'], env);
     const readEnv = { ...env, GIT_OPTIONAL_LOCKS: '0' };
     const scope = opts.excludeCezarData ? ['--', '.', CEZAR_DATA_EXCLUDE] : [];
+    // Before the first commit there is no anchor to diff against (`git diff <base>` exits 128).
+    // The scratch index seeded with intent-to-add above IS the whole history, so diffing it
+    // against the worktree lists every file as added instead of failing the route.
+    const headExists = (await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], readEnv)).ok;
+    const anchor = headExists ? [base] : [];
     const [nameStatus, numstat, patchOut, baseRev] = await Promise.all([
-      git(dir, ['diff', '--name-status', '-z', '-M', base, ...scope], readEnv),
-      git(dir, ['diff', '--numstat', '-z', '-M', base, ...scope], readEnv),
-      git(dir, ['diff', '--patch', '-M', '--no-color', base, ...scope], readEnv),
+      git(dir, ['diff', '--name-status', '-z', '-M', ...anchor, ...scope], readEnv),
+      git(dir, ['diff', '--numstat', '-z', '-M', ...anchor, ...scope], readEnv),
+      git(dir, ['diff', '--patch', '-M', '--no-color', ...anchor, ...scope], readEnv),
       git(dir, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], readEnv),
     ]);
     for (const listing of [nameStatus, numstat, patchOut]) {
@@ -347,6 +363,19 @@ export async function collectChanges(
     };
   } finally {
     if (scratchIndex) rmSync(scratchIndex, { force: true });
+  }
+}
+
+/** Copy the repository's real index to `dest` — false when there is none to copy (no index file
+ *  yet, unreadable, or not a repository), so the caller falls back to `read-tree HEAD`. */
+async function copyRealIndex(dir: string, dest: string): Promise<boolean> {
+  const gitPath = (await git(dir, ['rev-parse', '--git-path', 'index'])).stdout.trim();
+  if (!gitPath) return false;
+  try {
+    copyFileSync(resolve(dir, gitPath), dest);
+    return true;
+  } catch {
+    return false;
   }
 }
 
