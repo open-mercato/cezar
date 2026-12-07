@@ -144,6 +144,10 @@ describe('a run stopped by a usage limit resumes itself', () => {
     // The transcript says so too — the cockpit is not the only place this is auditable.
     const events = store.readEvents(record.id);
     expect(events.some((event) => String(event.message ?? '').includes('resuming automatically at'))).toBe(true);
+    // #1489: the stable code, not the text, is what reports key on.
+    const reached = events.find((event) => event.code === 'usage_limit.reached');
+    expect(reached?.type).toBe('lifecycle');
+    expect(reached?.resumeAt).toBe(failed?.autoResumeAt);
   }, 30_000);
 
   it.each([
@@ -1130,6 +1134,9 @@ describe('a run stopped by a usage limit resumes itself', () => {
     await expect.poll(() => store.getRun(record.id)?.status, { timeout: 5_000 }).toMatch(/^(done|review)$/);
     const events = store.readEvents(record.id);
     expect(events.some((event) => String(event.message ?? '').includes('resuming automatically (1/12)'))).toBe(true);
+    expect(events.find((event) => event.code === 'usage_limit.reset')).toMatchObject({
+      type: 'lifecycle', reason: 'limit', attempt: 1, max: 12,
+    });
   }, 40_000);
 
   type Scheduler = {
