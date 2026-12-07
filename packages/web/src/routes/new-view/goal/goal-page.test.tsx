@@ -33,7 +33,7 @@ const tasks: GoalTask[] = [{
 
 vi.mock('../new-view-shell', () => ({
   useNewViewPhone: () => mocks.phone,
-  NewViewPage: ({ title, actions, children, hideHeader }: { title?: ReactNode; actions?: ReactNode; children?: ReactNode; hideHeader?: boolean }) => <div>{hideHeader ? null : <><h1>{title}</h1>{actions}</>}{children}</div>,
+  NewViewPage: ({ title, leading, actions, children, hideHeader }: { title?: ReactNode; leading?: ReactNode; actions?: ReactNode; children?: ReactNode; hideHeader?: boolean }) => <div>{hideHeader ? null : <><span data-slot="page-leading">{leading}</span><h1>{title}</h1>{actions}</>}{children}</div>,
 }))
 vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -81,8 +81,8 @@ vi.mock('./goal-reply', () => ({
   ),
   isMergeDecision: () => false, useGoalDecisions: () => ({ decisions: mocks.decisions, merges: [] }) }))
 vi.mock('./goal-task-view', () => ({
-  GoalTaskView: ({ backTo, backText = 'Back to the goal’s chat', onBack, otherGoals, onMoveToGoal }: ComponentProps<typeof import('./goal-task-view').GoalTaskView>) => (
-    <div>
+  GoalTaskView: ({ backTo, backText = 'Back to the goal’s chat', onBack, otherGoals, onMoveToGoal, workspace }: ComponentProps<typeof import('./goal-task-view').GoalTaskView>) => (
+    <div data-workspace-avatar={workspace?.avatar}>
       {onBack ? <button type="button" onClick={onBack}>{backText}</button> : <Link to={backTo}>{backText}</Link>}
       <p>The task view</p>
       {otherGoals?.length ? (
@@ -92,6 +92,9 @@ vi.mock('./goal-task-view', () => ({
       ) : null}
     </div>
   ),
+}))
+vi.mock('@/routes/manager/manager-avatar', () => ({
+  ManagerAvatar: ({ avatar }: { avatar: number }) => <span data-slot="manager-avatar" data-avatar={avatar} />,
 }))
 vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions: () => ({ reactivate: vi.fn(), dialog: null }) }))
 
@@ -216,11 +219,14 @@ describe('GoalPage on a phone', () => {
     )
     // The bar's Checklist tab opens the sheet through route state (item-0f5839).
     expect(screen.getByRole('dialog', { name: 'TODO checklist' })).toBeTruthy()
+    // The header names the goal's workspace by its manager's avatar, and so does the task's (item-61b560).
+    expect(document.querySelector('[data-slot="page-leading"] [data-slot="manager-avatar"]')?.getAttribute('data-avatar')).toBe(String(manager.avatar))
     // The sheet lists no tasks of its own (item-70e2dc): its pinned See all tasks opens the full list.
     expect(screen.queryByRole('link', { name: 'Fix the thing' })).toBeNull()
     fireEvent.click(document.querySelector('[data-slot="goal-panel-all"]')!)
     fireEvent.click(screen.getByRole('link', { name: 'Fix the thing' }))
     expect(screen.getByText('The task view')).toBeTruthy()
+    expect(screen.getByText('The task view').parentElement?.getAttribute('data-workspace-avatar')).toBe(String(manager.avatar))
     expect(screen.queryByRole('dialog', { name: 'TODO checklist' })).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Ship it' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Move to Checkout polish' }))

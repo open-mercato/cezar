@@ -51,6 +51,7 @@ export function NewViewTaskRoute() {
   // A link that named no origin (a chat chip, a deep link) returns to the last new-view page shown.
   const from = phone ? undefined : (location.state as TaskFrom | null)?.from ?? lastNewViewPage() ?? undefined
   const goal = useTaskGoal(projectId, id)
+  const { workspaces } = useWorkspaces()
   if (goal === undefined) return <LoadingState label="Loading task…" />
   const page = sub ?? (location.pathname.includes('/commits/') ? 'commits' : location.pathname.includes('/assets/') ? 'assets' : undefined)
   // The goal page shows a task's activity or its changes; deeper views stay on this page.
@@ -63,7 +64,7 @@ export function NewViewTaskRoute() {
   // shrink so long status lines and asset rows cannot widen the page.
   return (
     <div data-slot="new-view-task-page" data-fill-page="" className="flex h-full min-h-0 min-w-0 flex-col overflow-clip">
-      <GoalTaskView key={`${projectId}/${id}`} projectId={projectId} view={page ? VIEW_OF[page] : undefined} backTo={back} backText={backLabel(back)} />
+      <GoalTaskView key={`${projectId}/${id}`} projectId={projectId} view={page ? VIEW_OF[page] : undefined} backTo={back} backText={backLabel(back)} workspace={goal ? workspaces.find((entry) => entry.id === goal.workspaceId) : undefined} />
     </div>
   )
 }

@@ -8,6 +8,8 @@ import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { LinkScope } from '@/lib/project-router'
+import { ManagerAvatar } from '@/routes/manager/manager-avatar'
+import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
 import { usePhoneBack } from '../phone-back'
@@ -36,6 +38,7 @@ export function GoalTaskView({
   otherGoals,
   onMoveToGoal,
   moving = false,
+  workspace,
 }: {
   projectId: string
   view: TaskView | 'notes' | undefined
@@ -45,6 +48,8 @@ export function GoalTaskView({
   otherGoals?: ReadonlyArray<{ id: string; title: string }>
   onMoveToGoal?: (targetGoalId: string) => void
   moving?: boolean
+  /** The task's workspace: its avatar leads the phone header, as on every other phone page (item-61b560). */
+  workspace?: Pick<ManagerSummary, 'avatar' | 'mascot'> | undefined
 }) {
   const projects = useProjects()
   const phone = useNewViewPhone()
@@ -56,6 +61,7 @@ export function GoalTaskView({
   return (
     <div data-slot="goal-task-view" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
       <div className="flex min-w-0 items-center gap-2 border-b border-border px-4 py-1.5 md:px-6">
+        {phone && workspace ? <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-6" sizes="24px" /> : null}
         {/* No Back on a phone: the bar's place tab names and opens the goal (item-a85792). */}
         {phone && !onBack ? null : goBack ? (
           <Button type="button" variant="ghost" size="sm" className="-ml-2 h-8 gap-1 px-2 text-meta text-muted-foreground" data-slot="goal-task-back" onClick={goBack}>

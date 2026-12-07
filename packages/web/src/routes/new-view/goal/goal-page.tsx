@@ -24,6 +24,7 @@ import { Input } from '@/components/ui/input'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
+import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manager-approval'
 import { useManagerActivityActions } from '@/routes/manager/manager-activity'
 import { ChatJumpControl, ChatJumpStrip } from '@/components/my-messages/chat-jump-control'
@@ -932,7 +933,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           {goal.kind === 'ongoing' ? 'Recurring' : 'One-off'}
         </span>
       ) : undefined}
-      leading={phone ? undefined : <GoalColorPicker managerId={manager.id} goalId={goalId} kind={goal.kind} color={goal.color} className="size-4" tone="text-muted-foreground" />}
+      // The phone names the goal's workspace by its manager's avatar (item-61b560); desktop has the sidebar.
+      leading={phone ? <ManagerAvatar avatar={manager.avatar} mascot={manager.mascot} className="size-6" sizes="24px" /> : <GoalColorPicker managerId={manager.id} goalId={goalId} kind={goal.kind} color={goal.color} className="size-4" tone="text-muted-foreground" />}
       actions={actions}
       back={back}
       slot="new-view-goal-page"
@@ -966,6 +968,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 key={`${openTask.projectId}/${taskRun}`}
                 projectId={openTask.projectId}
                 view={openTask.view}
+                workspace={manager}
                 backTo={phone ? workspacePath(manager.id) : taskFrom ?? goalHref}
                 {...(taskOrigin
                   ? { backText: taskOrigin.list.kind === 'rail' ? 'Back to Tasks' : taskOrigin.list.kind === 'tasks' ? 'Back to all tasks' : 'Back to done items', onBack: () => void navigate(-1) }
