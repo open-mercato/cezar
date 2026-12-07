@@ -198,7 +198,11 @@ export function multiWordFilter(value: string, search: string, keywords?: string
  * subsequence. The subsequence fallback keeps `fuzzyMatch`'s permissiveness ("omfx" still
  * finds "om-fix-issue"), just ranked below the literal hits so the best match wins.
  */
-export function matchScore(text: string, query: string): number {
+export function matchScore(
+  text: string,
+  query: string,
+  { allowSubsequence = true }: { allowSubsequence?: boolean } = {},
+): number {
   if (query === '') return 1
   const haystack = text.toLowerCase()
   const needle = query.toLowerCase()
@@ -209,7 +213,7 @@ export function matchScore(text: string, query: string): number {
     const before = haystack[idx - 1]
     return before !== undefined && WORD_BOUNDARY.test(before) ? 4 : 3
   }
-  return fuzzyMatch(haystack, needle) ? 1 : 0
+  return allowSubsequence && fuzzyMatch(haystack, needle) ? 1 : 0
 }
 
 /** Split a skill/workflow name on hyphens so each part is independently searchable as a
@@ -236,7 +240,10 @@ export function queryScore(name: string, description: string | null | undefined,
   let total = 0
   for (const word of words) {
     const nameScore = matchScore(name, word)
-    const descScore = description ? matchScore(description, word) : 0
+    // Descriptions are prose: character-by-character subsequence matches almost any short query
+    // across unrelated sentences, flooding results with noise. Require a literal substring there
+    // while keeping subsequence matching on the skill/workflow name ("omfx" → "om-fix-issue").
+    const descScore = description ? matchScore(description, word, { allowSubsequence: false }) : 0
     if (nameScore === 0 && descScore === 0) return 0 // every word must match somewhere
     total += nameScore > 0 ? nameScore + NAME_MATCH_BONUS : descScore
   }
@@ -290,6 +297,63 @@ export function searchSkills(
 /** Rank workflows for a picker by match quality — the workflow counterpart of `searchSkills`. */
 export function searchWorkflows(workflows: readonly WorkflowDef[], query: string): WorkflowDef[] {
   return rankByQuery(workflows, query)
+}
+
+/** A single ranked entry returned by `searchPickerSources` for the flat search-mode list. */
+export type RankedSourceItem =
+  | { kind: 'none' }
+  | { kind: 'skill'; skill: Skill }
+  | { kind: 'workflow'; workflow: WorkflowDef }
+
+/**
+ * Rank skills, workflows, and the "No skill" option into one flat relevance-ordered list for a
+ * non-empty search query. Uses the same `queryScore` + bounded usage bonus as `searchSkills`, so
+ * the strongest match always lands at the top regardless of whether it is a project skill, a
+ * global skill, a workflow, or "No skill" — without a "Most used" section crowding out hits.
+ */
+export function searchPickerSources({
+  skills,
+  workflows,
+  quickTask,
+  query,
+  usage,
+}: {
+  skills: readonly Skill[]
+  workflows: readonly WorkflowDef[]
+  quickTask?: WorkflowDef
+  query: string
+  usage?: Readonly<Record<string, number>>
+}): RankedSourceItem[] {
+  type Candidate = { item: RankedSourceItem; name: string; description?: string | null; count: number }
+  const candidates: Candidate[] = [
+    ...orderSkills(skills).map((skill) => ({
+      item: { kind: 'skill', skill } as const,
+      name: skill.name,
+      description: skill.description,
+      count: usageCount(usage, skill.name),
+    })),
+    ...workflows.map((workflow) => ({
+      item: { kind: 'workflow', workflow } as const,
+      name: workflow.name,
+      description: workflow.description,
+      count: 0,
+    })),
+    {
+      item: { kind: 'none' } as const,
+      name: 'no skill',
+      description: `none plain ${quickTask?.name ?? 'quick-task'} ${quickTask?.description ?? ''}`,
+      count: 0,
+    },
+  ]
+  return candidates
+    .map((candidate, index) => {
+      const base = queryScore(candidate.name, candidate.description, query)
+      const bonus = Math.min(candidate.count, MOST_USED_LIMIT) * USAGE_BONUS_STEP
+      return { candidate, index, score: base > 0 ? base + bonus : 0 }
+    })
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score || b.candidate.count - a.candidate.count || a.index - b.index)
+    .map((entry) => entry.candidate.item)
 }
 
 /** The `/` autocomplete's list for a typed query: ordered most-used → project → global (#519,
