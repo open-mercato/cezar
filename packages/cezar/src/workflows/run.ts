@@ -27,6 +27,7 @@ import {
   stripAskMarker,
   type AskMarkerParseResult,
   type AskRequest,
+  ASK_OPTION_LABEL_MAX,
 } from '../core/ask.ts';
 import { askSkippedMessage, asksNamedBy, QUESTION_ALREADY_CLOSED, hasCommitsSince, openAsksBlock, openTaskAsks } from '../runs/task-asks.ts';
 import { AUTO_END_DELAY_MS, type AgentSession } from '../core/claude-cli-runner.ts';
@@ -4201,7 +4202,7 @@ export class RunManager {
       requestId, askedAt: new Date().toISOString(),
       questions: input.slice(0, 20).map(q => ({
         question: q.question.slice(0, 2000),
-        ...(q.options ? { options: q.options.slice(0, 10).map(o => ({ label: o.label.slice(0, 120), ...(o.description ? { description: o.description.slice(0, 500) } : {}) })) } : {}),
+        ...(q.options ? { options: q.options.slice(0, 10).map(o => ({ label: o.label.slice(0, ASK_OPTION_LABEL_MAX), ...(o.description ? { description: o.description.slice(0, 500) } : {}) })) } : {}),
       })),
     };
     return attention;
