@@ -61,12 +61,12 @@ function TodoChip({ link }: { link: TodoBacklink }) {
       state={state}
       data-slot="chat-todo-backlink"
       data-status={link.status}
-      title={`TODO item raised from this message · ${label}`}
-      aria-label={`TODO: ${link.title} (${label})`}
+      title={`Checklist item raised from this message · ${label}`}
+      aria-label={`Checklist: ${link.title} (${label})`}
       className={CHAT_CHIP_CLASS}
     >
       <Icon aria-hidden="true" className={cn('size-3 shrink-0', tone)} />
-      <span className="shrink-0">→ TODO:</span>
+      <span className="shrink-0">→ Checklist:</span>
       <span className={cn('min-w-0 truncate', link.status !== 'open' && 'line-through decoration-muted-foreground/50')}>{link.title}</span>
     </Link>
   )
@@ -111,7 +111,7 @@ export function TodoBacklinkChips({ links }: { links: readonly TodoBacklink[] | 
       keyOf={(link) => `${link.goalId}/${link.itemId}`}
       render={(link) => <TodoChip link={link} />}
       slot="chat-todo-backlinks"
-      moreLabel={(hidden) => `Show ${hidden} more TODO items`}
+      moreLabel={(hidden) => `Show ${hidden} more checklist items`}
     />
   )
 }

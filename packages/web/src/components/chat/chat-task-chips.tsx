@@ -79,14 +79,14 @@ function TaskChip({ chip }: { chip: TaskUpdateChip }) {
       data-slot="chat-task-update"
       data-message-id={chip.messageId}
       data-task-state={chip.state}
-      title={[chip.status, chip.item ? `TODO: ${chip.item}` : ''].filter(Boolean).join('\n')}
-      aria-label={`Task: ${chip.title} (${label})${chip.item ? `, for TODO ${chip.item}` : ''}`}
+      title={[chip.status, chip.item ? `Checklist: ${chip.item}` : ''].filter(Boolean).join('\n')}
+      aria-label={`Task: ${chip.title} (${label})${chip.item ? `, for checklist item ${chip.item}` : ''}`}
       className={CHAT_CHIP_CLASS}
     >
       <TaskStateDot state={chip.state} decorative />
       <span className="min-w-0 truncate">{chip.title}</span>
       <span className="shrink-0">· {label}</span>
-      {chip.item ? <span className="hidden min-w-0 max-w-[12rem] truncate sm:inline">→ TODO: {chip.item}</span> : null}
+      {chip.item ? <span className="hidden min-w-0 max-w-[12rem] truncate sm:inline">→ Checklist: {chip.item}</span> : null}
     </Link>
   )
 }

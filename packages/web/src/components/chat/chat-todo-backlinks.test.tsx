@@ -58,7 +58,7 @@ describe('todoBacklinkIndex', () => {
   })
 })
 
-describe('ChatMessageBody TODO chips', () => {
+describe('ChatMessageBody checklist chips', () => {
   const body = (goals: GoalSummary[], messageId = 'm1') => (
     <MemoryRouter>
       <TodoBacklinksContext.Provider value={todoBacklinkIndex('delivery', goals)}>
@@ -72,31 +72,31 @@ describe('ChatMessageBody TODO chips', () => {
 
   it('shows one chip per raised item and follows add, rename, tick and remove', () => {
     const view = render(body([goalWith('checkout', [item('a', 'Titles overlap', { fromMessageId: 'm1' })])]))
-    expect(chips()).toEqual([{ text: '→ TODO:Titles overlap', status: 'open', href: '/ws/delivery/goals/checkout?item=a' }])
+    expect(chips()).toEqual([{ text: '→ Checklist:Titles overlap', status: 'open', href: '/ws/delivery/goals/checkout?item=a' }])
 
     view.rerender(body([goalWith('checkout', [
       item('a', 'Checklist row titles overlap', { fromMessageId: 'm1', done: true, doneBy: 'landed' }),
       item('b', 'Toast hides the button', { fromMessageId: 'm1' }),
     ])]))
     expect(chips()).toEqual([
-      { text: '→ TODO:Checklist row titles overlap', status: 'landed', href: '/ws/delivery/goals/checkout?checklist=done&item=a' },
-      { text: '→ TODO:Toast hides the button', status: 'open', href: '/ws/delivery/goals/checkout?item=b' },
+      { text: '→ Checklist:Checklist row titles overlap', status: 'landed', href: '/ws/delivery/goals/checkout?checklist=done&item=a' },
+      { text: '→ Checklist:Toast hides the button', status: 'open', href: '/ws/delivery/goals/checkout?item=b' },
     ])
-    expect(document.querySelector('[data-slot="chat-todo-backlink"]')!.getAttribute('aria-label')).toBe('TODO: Checklist row titles overlap (Done, work landed)')
+    expect(document.querySelector('[data-slot="chat-todo-backlink"]')!.getAttribute('aria-label')).toBe('Checklist: Checklist row titles overlap (Done, work landed)')
 
     view.rerender(body([goalWith('checkout', [item('b', 'Toast hides the button', { fromMessageId: 'm1' })])]))
-    expect(chips().map((chip) => chip.text)).toEqual(['→ TODO:Toast hides the button'])
+    expect(chips().map((chip) => chip.text)).toEqual(['→ Checklist:Toast hides the button'])
     view.rerender(body([goalWith('checkout', [])]))
     expect(document.querySelector('[data-slot="chat-todo-backlinks"]')).toBeNull()
   })
 
   it('collapses three or more items behind +N, which expands them', () => {
     render(body([goalWith('checkout', ['a', 'b', 'c'].map((id) => item(id, `Item ${id}`, { fromMessageId: 'm1' })))]))
-    expect(chips().map((chip) => chip.text)).toEqual(['→ TODO:Item a'])
+    expect(chips().map((chip) => chip.text)).toEqual(['→ Checklist:Item a'])
     const more = document.querySelector('[data-slot="chat-todo-backlinks-more"]')!
     expect(more.textContent).toBe('+2')
     fireEvent.click(more)
-    expect(chips().map((chip) => chip.text)).toEqual(['→ TODO:Item a', '→ TODO:Item b', '→ TODO:Item c'])
+    expect(chips().map((chip) => chip.text)).toEqual(['→ Checklist:Item a', '→ Checklist:Item b', '→ Checklist:Item c'])
     expect(document.querySelector('[data-slot="chat-todo-backlinks-more"]')).toBeNull()
   })
 
@@ -117,7 +117,7 @@ describe('ChatMessageBody TODO chips', () => {
   })
 })
 
-describe('TODO chips on the goal, workspace and manager chats', () => {
+describe('Checklist chips on the goal, workspace and manager chats', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {
       const data = input.includes('/ref-status') ? { available: true, prs: {}, issues: {}, recheckAfterMs: null } : {}
@@ -154,7 +154,7 @@ describe('TODO chips on the goal, workspace and manager chats', () => {
       surface('/manager/delivery', '/manager/:id', <ManagerChatRoute />, goal),
     ]
     for (const { container } of pages) {
-      await waitFor(() => expect(container.querySelector('[data-message-id="m1"] [data-slot="chat-todo-backlink"]')?.textContent).toBe('→ TODO:Checklist row titles overlap'))
+      await waitFor(() => expect(container.querySelector('[data-message-id="m1"] [data-slot="chat-todo-backlink"]')?.textContent).toBe('→ Checklist:Checklist row titles overlap'))
       expect(container.querySelector('[data-message-id="m2"] [data-slot="chat-todo-backlink"]')).toBeNull()
     }
     const ticked = goalWith('checkout', [item('a', 'Checklist row titles overlap', { fromMessageId: 'm1', done: true, doneBy: 'user' })])

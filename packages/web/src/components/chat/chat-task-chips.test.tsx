@@ -42,7 +42,7 @@ afterEach(() => {
 })
 
 describe('taskUpdateChips (item-f3b833)', () => {
-  it('keeps one chip per task, its newest update, with the live state and the linked TODO', () => {
+  it('keeps one chip per task, its newest update, with the live state and the linked checklist item', () => {
     const chips = taskUpdateChips([
       report(1, 'parser', 'needs-you', 'Fix the parser', 'Waiting for you: which grammar?'),
       report(2, 'lexer', 'review', 'Fix the lexer', 'Finished, ready for review.'),
@@ -112,10 +112,10 @@ describe('goal task updates in the chats', () => {
     fireEvent.click(container.querySelector('[data-slot="chat-task-updates-more"]')!)
     expect(chips().map((chip) => [chip.textContent, chip.getAttribute('data-task-state'), chip.getAttribute('href')])).toEqual([
       ['Fix the parser· Waiting on you', 'waiting_on_you', '/ws/delivery/goals/parser/tasks/alpha/parser'],
-      ['Fix the lexer· Waiting on you→ TODO: Lexer handles tabs', 'waiting_on_you', '/ws/delivery/goals/parser/tasks/alpha/lexer'],
+      ['Fix the lexer· Waiting on you→ Checklist: Lexer handles tabs', 'waiting_on_you', '/ws/delivery/goals/parser/tasks/alpha/lexer'],
       ['Write the docs· Done', 'done', '/ws/delivery/goals/parser/tasks/alpha/docs'],
     ])
-    expect(chips()[1]!.getAttribute('title')).toBe('Waiting for you: tabs or spaces?\nTODO: Lexer handles tabs')
+    expect(chips()[1]!.getAttribute('title')).toBe('Waiting for you: tabs or spaces?\nChecklist: Lexer handles tabs')
 
     act(() => client.setQueryData(goalQueryKeys.detail(workspace.id, goal.id), { goal, tasks: [task('lexer', 'Fix the lexer', 'in_progress')] }))
     await waitFor(() => expect(chips()[1]!.getAttribute('data-task-state')).toBe('in_progress'))
