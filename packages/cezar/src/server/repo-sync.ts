@@ -1,7 +1,8 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { BranchTracking, LogEntry, RepoSync } from '@open-mercato/cezar-contract';
+import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
 import { isSafeGitRef } from '../git-refs.ts';
 import { resolveTaskRemotes } from '../git-remotes.ts';
 import { pushCurrentBranch, syncFailureReason } from './git-changes.ts';
@@ -33,7 +34,7 @@ function git(cwd: string, args: string[], timeout?: number): Promise<GitResult> 
         maxBuffer: 8 * 1024 * 1024,
         encoding: 'utf8',
         ...(timeout ? { timeout } : {}),
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        env: stripInheritedEndpointEnv(process.env, { GIT_TERMINAL_PROMPT: '0' }),
       },
       (err, stdout, stderr) => done({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
     );

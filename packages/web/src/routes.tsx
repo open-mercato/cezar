@@ -41,7 +41,7 @@ import {
   settingsSectionPath,
 } from './routes/settings/settings-shell'
 import { TasksOverviewRoute } from './routes/tasks-overview'
-import { NowRoute } from './routes/now/now'
+import { NowRoute, nowScopeFromState } from './routes/now/now'
 import { GlobalTasksRoute } from './routes/global-tasks'
 
 // Dashboard charts, drag controls and exports are paid for only on this route.
@@ -89,6 +89,10 @@ const WorkflowGraphRoute = lazyRoute('workflow-graph', () =>
   import('./routes/workflow-graph/workflow-graph').then((m) => ({ default: m.WorkflowGraphRoute })),
 )
 
+/** #1608: the Preview beside the project terminal; lazy for the same xterm weight. */
+const ProjectWorkspaceRoute = lazyRoute('workspace', () =>
+  import('./routes/project-workspace/project-workspace').then((m) => ({ default: m.ProjectWorkspaceRoute })),
+)
 /** Lazy: xterm is the heaviest chunk a page can pull in (#1526). */
 const ProjectTerminalRoute = lazyRoute('terminal', () =>
   import('./routes/project-terminal/project-terminal').then((m) => ({ default: m.ProjectTerminalRoute })),
@@ -124,6 +128,10 @@ const managerNew = preloadableRoute('manager', () =>
 )
 const managerChat = preloadableRoute('manager', () =>
   import('./routes/manager/manager-chat').then((m) => m.ManagerChatRoute),
+)
+/** Now in Manager mode: every manager's items, a filter for one (spec 2026-11-23-needs-you-triage). */
+const ManagerNowRoute = lazyRoute('manager', () =>
+  import('./routes/manager/manager-now').then((m) => ({ default: m.ManagerNowRoute })),
 )
 const ManagerApprovalsRoute = lazyRoute('manager', () =>
   import('./routes/manager/manager-approvals').then((m) => ({ default: m.ManagerApprovalsRoute })),
@@ -312,12 +320,11 @@ function LegacyPathRedirect() {
     // its project is still worth waiting for.
     if (projects.data === undefined && !projects.isError) return <ScopeResolving />
 
-    const restored = locationToRestore(
-      readStoredLastLocation(),
-      projects.data,
-      resolvedBoot,
-    )
-    if (restored !== null) return <Navigate to={restored} replace />
+    // A Now scope handoff (the bottom bar) asks for Now itself, not the last page this browser was on.
+    const restored = nowScopeFromState(location.state) === undefined
+      ? locationToRestore(readStoredLastLocation(), projects.data, resolvedBoot)
+      : null
+    if (restored !== null) return <Navigate to={restored} replace state={location.state} />
 
     // Nothing remembered. The boot folder is the landing project only while the registry lists
     // it: since `/api/v1/projects` stopped listing an unregistered boot folder once the user has
@@ -326,7 +333,7 @@ function LegacyPathRedirect() {
     // The most recently opened registered project is what the sidebar leads with, so it is what
     // a bare launch opens. `/p/<bootProject>/` and every legacy deep link below still resolve.
     const landing = bareRootLanding(projects.data, boot)
-    if (landing !== boot) return <Navigate to={`/p/${encodeURIComponent(landing)}/`} replace />
+    if (landing !== boot) return <Navigate to={`/p/${encodeURIComponent(landing)}/`} replace state={location.state} />
   }
 
   // A bare `/p` (or `/p/`) names no project — send it to the boot project's home rather than
@@ -336,6 +343,8 @@ function LegacyPathRedirect() {
     <Navigate
       to={`/p/${encodeURIComponent(boot)}${path}${location.search}${location.hash}`}
       replace
+      // A handoff in state (the bottom bar's Now scope) survives the hop into the project.
+      state={location.state}
     />
   )
 }
@@ -400,6 +409,7 @@ const PAGE_TITLE_ROUTES = [
   { pattern: '/tasks', pageLabel: 'Tasks' },
   { pattern: '/dashboard', pageLabel: 'Dashboard' },
   { pattern: '/manager/new', pageLabel: 'New manager' },
+  { pattern: '/manager/now', pageLabel: 'Now' },
   { pattern: '/manager/approvals', pageLabel: 'Approvals' },
   { pattern: '/manager/questions', pageLabel: 'Questions' },
   { pattern: '/questions', pageLabel: 'Questions' },
@@ -411,6 +421,7 @@ const PAGE_TITLE_ROUTES = [
   { pattern: '/tracker/*', pageLabel: 'Tracker' },
   { pattern: '/assets', pageLabel: 'Assets' },
   { pattern: '/terminal', pageLabel: 'Terminal' },
+  { pattern: '/workspace', pageLabel: 'Workspace' },
   { pattern: '/automations/*', pageLabel: 'Automations' },
   { pattern: '/skills', pageLabel: 'Skills' },
   { pattern: '/inbox', pageLabel: 'Inbox' },
@@ -743,6 +754,8 @@ export const AppRoutes = memo(function AppRoutes() {
         {/* The project Assets page (spec 2026-10-22-html-artifacts-and-impact, Phase 3): a table, no
             preview — light enough to ride the main bundle like the inbox. */}
         <Route path="assets" element={<AssetsRoute />} />
+        {/* #1608: preview + project terminal before any task; `cezar --preview-url` lands here. */}
+        <Route path="workspace" element={<Suspense fallback={<ScopeResolving />}><ProjectWorkspaceRoute /></Suspense>} />
         <Route path="terminal" element={<Suspense fallback={<ScopeResolving />}><ProjectTerminalRoute /></Suspense>} />
 
         {/* The workflow node editor (spec 2026-09-30-workflow-node-editor): /workflows opens a new
@@ -815,6 +828,7 @@ export const AppRoutes = memo(function AppRoutes() {
       {/* Managers are global (spec 2026-10-31-managers): no project owns one. */}
       <Route path="/manager" element={<ManagersGate fallback={<ManagerIndexLoading />}><MobileManagerEntry /></ManagersGate>} />
       <Route path="/manager/new" element={<ManagersGate fallback={<ScreenLoading label="Loading setup…" />}><ManagerNewRoute /></ManagersGate>} />
+      <Route path="/manager/now" element={<ManagersGate fallback={<ScreenLoading label="Loading Now…" />}><ManagerNowRoute /></ManagersGate>} />
       <Route path="/manager/approvals" element={<ManagersGate fallback={<ScreenLoading label="Loading approvals…" />}><ManagerApprovalsRoute /></ManagersGate>} />
       <Route path="/manager/questions" element={<QuestionsGate managersRoute />} />
       <Route path="/questions" element={<QuestionsGate managersRoute={false} />} />

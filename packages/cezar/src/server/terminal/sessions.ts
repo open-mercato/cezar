@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { stripInheritedEndpointEnv } from '../../core/agent-env.ts';
 import { SCAN_OVERLAP, type DetectedUrls } from './detected-urls.ts';
 import { foregroundCommand, hasForeground, type ProcessRow } from './foreground.ts';
 import { descendantGroups, readProcessTreeSync, type TreeRow } from './process-tree.ts';
@@ -192,7 +193,7 @@ export class TerminalSessions {
         cols,
         rows,
         cwd: input.cwd,
-        env: { ...terminalEnv(), ...input.env },
+        env: terminalEnv(input.env),
       });
     } catch (error) {
       // A worktree that was reclaimed between the check and the spawn lands here, as does a shell
@@ -481,16 +482,16 @@ function commandArgs(shell: string, command: string): string[] {
   return ['-c', command];
 }
 
-/** The child's environment: the server's own, plus a TERM the emulator understands.
+/** The child's environment: the filtered host env plus a TERM the emulator understands.
  *
  *  `TERM` is set because a PTY with no TERM makes programs fall back to dumb output — no colours,
  *  no cursor addressing — which would make the terminal look broken rather than plain. */
-function terminalEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
-  env.TERM = 'xterm-256color';
-  env.COLORTERM = 'truecolor';
-  return env;
+function terminalEnv(overrides?: Record<string, string>): Record<string, string> {
+  return stripInheritedEndpointEnv(process.env, {
+    TERM: 'xterm-256color',
+    COLORTERM: 'truecolor',
+    ...overrides,
+  });
 }
 
 function clampDimension(value: number | undefined, fallback: number): number {

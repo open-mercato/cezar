@@ -838,4 +838,72 @@ public class LoopbackProxyTest {
             cachedProxy.close();
         }
     }
+
+    @Test
+    public void reloadBypassesAStaleShellAfterThisListenerAlreadyRevalidated() throws Exception {
+        BundleCache cache = new BundleCache(Files.createTempDirectory("bundle").toFile(), 1 << 20);
+        List<TunnelFrame.Header> html = Arrays.asList(
+                new TunnelFrame.Header("content-type", "text/html"),
+                new TunnelFrame.Header("cache-control", "no-cache"),
+                new TunnelFrame.Header("content-length", "7"));
+        cache.put(BundleCache.Kind.SHELL, "/", html, "old".getBytes(StandardCharsets.UTF_8));
+        LoopbackProxy cachedProxy = cached(cache);
+        try {
+            Socket first = connect(cachedProxy);
+            send(first, gated(cachedProxy, "/manager", "Sec-Fetch-Dest: document\r\n"));
+            String firstHead = readHead(first.getInputStream());
+            assertEquals("old", new String(readBody(first.getInputStream(), contentLength(firstHead)), StandardCharsets.UTF_8));
+            TunnelFrame check = peer.opened.poll(2, TimeUnit.SECONDS);
+            assertNotNull("initial revalidation", check);
+            peer.head(check.stream, 304);
+            peer.reply(TunnelFrame.end(check.stream));
+
+            for (String directive : Arrays.asList("no-cache", "no-store", "max-age=0")) {
+                Socket client = connect(cachedProxy);
+                send(client, gated(cachedProxy, "/manager?tab=tasks",
+                        "Sec-Fetch-Dest: document\r\nCache-Control: " + directive + "\r\nIf-None-Match: old\r\n"));
+                TunnelFrame open = peer.opened.poll(2, TimeUnit.SECONDS);
+                assertNotNull("reload never reached cezar: " + directive, open);
+                assertEquals("/manager?tab=tasks", open.target);
+                for (TunnelFrame.Header header : open.headers) {
+                    assertNotEquals("reload needs whole HTML", "if-none-match", header.name);
+                    assertNotEquals("gate never leaves the phone", "cookie", header.name);
+                }
+                peer.reply(TunnelFrame.head(open.stream, 200, html));
+                peer.data(open.stream, "current".getBytes(StandardCharsets.UTF_8));
+                peer.reply(TunnelFrame.end(open.stream));
+                String head = readHead(client.getInputStream());
+                assertEquals("current", new String(readBody(client.getInputStream(), contentLength(head)), StandardCharsets.UTF_8));
+                long deadline = System.currentTimeMillis() + 2000;
+                while (!"current".equals(new String(cache.get(BundleCache.Kind.SHELL, "/").body, StandardCharsets.UTF_8))
+                        && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(20);
+                }
+                assertEquals("current", new String(cache.get(BundleCache.Kind.SHELL, "/").body, StandardCharsets.UTF_8));
+            }
+            assertNull("no automatic reload or revalidation loop", peer.opened.poll(100, TimeUnit.MILLISECONDS));
+
+            sessionUp = false;
+            Socket offline = connect(cachedProxy);
+            send(offline, gated(cachedProxy, "/manager", "Sec-Fetch-Dest: document\r\nCache-Control: no-cache\r\n"));
+            assertTrue(readHead(offline.getInputStream()).startsWith("HTTP/1.1 502"));
+            assertEquals("current", new String(cache.get(BundleCache.Kind.SHELL, "/").body, StandardCharsets.UTF_8));
+
+            cachedProxy.setSessionWait(3000);
+            Socket retry = connect(cachedProxy);
+            send(retry, gated(cachedProxy, "/manager", "Sec-Fetch-Dest: document\r\nCache-Control: no-cache\r\n"));
+            assertNull("reload waits for reconnect", peer.opened.poll(100, TimeUnit.MILLISECONDS));
+            sessionUp = true;
+            TunnelFrame resumed = peer.opened.poll(2, TimeUnit.SECONDS);
+            assertNotNull("reload did not resume", resumed);
+            assertEquals("/manager", resumed.target);
+            peer.reply(TunnelFrame.head(resumed.stream, 200, html));
+            peer.data(resumed.stream, "current".getBytes(StandardCharsets.UTF_8));
+            peer.reply(TunnelFrame.end(resumed.stream));
+            String resumedHead = readHead(retry.getInputStream());
+            assertEquals("current", new String(readBody(retry.getInputStream(), contentLength(resumedHead)), StandardCharsets.UTF_8));
+        } finally {
+            cachedProxy.close();
+        }
+    }
 }

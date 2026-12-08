@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cezar — Settings → Resources (design prototype, 2026-12-04)</title>
+<style>
+/* Tokens mirror packages/web/src/styles/index.css (dark default, .light flips). System fonts only. */
+:root{
+  color-scheme:dark;
+  --background:#0d0d0d;--foreground:#fff;--card:#171717;--card-2:#1c1c1c;--sidebar:#171717;
+  --muted:#262626;--muted-foreground:#a3a3a3;--soft-foreground:#8a8a8a;--border:#2a2a2a;
+  --contrast:#ebebeb;--contrast-foreground:#171717;
+  --primary:#6457e8;--primary-foreground:#fff;--violet:#8f86e8;
+  --danger:#ef4444;--success:#10b981;--pending:#fbbf24;
+  --pending-strong:#fbbf24;--success-strong:#34d399;--danger-strong:#f87171;
+  --shadow-modal:0 16px 48px 0 rgba(0,0,0,.45);
+  --sans:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;
+  --mono:ui-monospace,'SF Mono',Menlo,Consolas,monospace;
+}
+.light{
+  color-scheme:light;
+  --background:#fff;--foreground:#171717;--card:#fff;--card-2:#fbfbfb;--sidebar:#fafafa;--muted:#f4f4f4;
+  --muted-foreground:#5c5c5c;--soft-foreground:#767676;--border:#ebebeb;
+  --contrast:#262626;--contrast-foreground:#fff;--primary:#5b52c7;--violet:#5b52c7;
+  --pending-strong:#b45309;--success-strong:#047857;--danger-strong:#b91c1c;
+  --shadow-modal:0 16px 48px 0 rgba(0,0,0,.12);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--sans);font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+.mono{font-family:var(--mono);font-size:12px}
+.meta{font-size:11px}.ui{font-size:13px}
+.muted{color:var(--muted-foreground)}.soft{color:var(--soft-foreground)}
+.eyebrow{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--soft-foreground);font-weight:500}
+.row{display:flex;align-items:center;gap:8px}.col{display:flex;flex-direction:column}
+.grow{flex:1;min-width:0}.trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tnum{font-variant-numeric:tabular-nums}
+.ico{width:14px;height:14px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--border);background:var(--card);font-size:12px;font-weight:500;white-space:nowrap}
+.btn:hover{background:var(--muted)}
+.btn.primary{background:var(--primary);border-color:transparent;color:var(--primary-foreground)}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--muted-foreground)}
+.btn.ghost:hover{background:var(--muted);color:var(--foreground)}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.btn:focus-visible,.focus:focus-visible,.sw:focus-visible,.step button:focus-visible{outline:2px solid var(--violet);outline-offset:2px}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;padding:2px;background:var(--card);gap:2px}
+.seg button{border:0;background:transparent;height:22px;padding:0 9px;border-radius:6px;font-size:12px;color:var(--muted-foreground)}
+.seg button[aria-pressed=true]{background:var(--muted);color:var(--foreground);font-weight:500}
+select{font:inherit;font-size:12px;height:26px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--foreground);padding:0 6px}
+.dot{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block}
+.dot.run{background:var(--violet)}.dot.warn{background:var(--pending)}.dot.idle{background:var(--soft-foreground)}.dot.ok{background:var(--success)}
+.chip{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 6px;border-radius:999px;border:1px solid var(--border);font-size:11px;color:var(--muted-foreground);white-space:nowrap}
+
+/* prototype chrome — not part of the design */
+.proto{border-bottom:1px solid var(--border)}
+.proto-in{max-width:1180px;margin:0 auto;padding:10px 24px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 24px 48px}
+.stage{border:1px solid var(--border);border-radius:16px;overflow:hidden;height:820px;display:flex;background:var(--background)}
+
+/* settings frame (settings-shell.tsx) */
+.side{width:248px;flex:none;background:var(--sidebar);border-right:1px solid var(--border);display:flex;flex-direction:column}
+.side-top{padding:14px 14px 10px;display:flex;align-items:center;gap:9px}
+.logo{width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#b4f372 12%,#eefb63 58%,#bc9aff 100%)}
+.brand{font-weight:600;font-size:16px}
+.nav{padding:6px 10px;display:flex;flex-direction:column;gap:2px;overflow:auto}
+.nav .g{padding:12px 10px 4px}
+.nav .n{display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;border-radius:6px;color:var(--muted-foreground);font-weight:500}
+.nav .n:hover{background:var(--muted);color:var(--foreground)}
+.nav .n.on{background:var(--muted);color:var(--foreground);font-weight:600}
+.main{flex:1;min-width:0;overflow:auto}
+.page{max-width:720px;margin:0 auto;padding:24px 32px 40px;display:flex;flex-direction:column;gap:20px}
+.page h1{font-size:20px;margin:0;font-weight:600}
+
+/* SettingsCard / FormRow */
+.card{border:1px solid var(--border);border-radius:10px;background:var(--card);overflow:hidden}
+.card-h{display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--border)}
+.card-h h2{margin:0;font-size:13px;font-weight:600}
+.fr{display:flex;align-items:center;gap:16px;padding:12px 16px;border-top:1px solid var(--border)}
+.fr:first-child{border-top:0}
+.fr .lbl{font-weight:500}
+.fr .desc{font-size:11px;color:var(--muted-foreground);margin-top:1px}
+.fr.off{opacity:.5}
+.note{padding:10px 16px;font-size:11px;color:var(--soft-foreground);border-top:1px solid var(--border)}
+
+.stats{display:grid;grid-template-columns:repeat(3,1fr)}
+.stat{padding:14px 16px;border-right:1px solid var(--border);display:flex;flex-direction:column;gap:3px}
+.stat:last-child{border-right:0}
+.stat .v{font-size:20px;font-weight:600;letter-spacing:-.01em}
+
+.grp{display:flex;align-items:center;gap:8px;padding:8px 16px;background:var(--card-2);border-top:1px solid var(--border)}
+.grp:first-child{border-top:0}
+.li{display:flex;align-items:center;gap:10px;padding:8px 16px;border-top:1px solid var(--border);min-height:42px}
+.li .sub{font-size:11px;color:var(--soft-foreground)}
+.li .why{font-size:11px;color:var(--pending-strong)}
+.li .size{width:64px;text-align:right;color:var(--muted-foreground)}
+.li .act{width:84px;display:flex;justify-content:flex-end}
+.more{width:100%;border:0;border-top:1px solid var(--border);background:transparent;padding:8px 16px;text-align:left;color:var(--muted-foreground);font-size:12px}
+.more:hover{background:var(--card-2);color:var(--foreground)}
+
+/* controls */
+.step{display:inline-flex;align-items:center;border:1px solid var(--border);border-radius:8px;height:28px;overflow:hidden;background:var(--card)}
+.step button{border:0;background:transparent;width:26px;height:100%;color:var(--muted-foreground)}
+.step button:hover{background:var(--muted);color:var(--foreground)}
+.step button[disabled]{opacity:.35;cursor:not-allowed}
+.step span{min-width:34px;text-align:center;font-variant-numeric:tabular-nums}
+.sw{position:relative;width:32px;height:18px;border-radius:999px;border:0;background:var(--muted);flex:none;padding:0;box-shadow:inset 0 0 0 1px var(--border)}
+.sw::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.sw[aria-checked=true]{background:var(--primary);box-shadow:none}
+.sw[aria-checked=true]::after{transform:translateX(14px)}
+.saved{font-size:11px;color:var(--success);font-weight:500}
+
+/* modal + toast */
+.scrim{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:80}
+.light .scrim{background:rgba(0,0,0,.25)}
+.modal{width:540px;max-width:calc(100vw - 32px);max-height:calc(100vh - 64px);display:flex;flex-direction:column;background:var(--card);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-modal)}
+.modal-h{padding:18px 20px 4px}
+.modal-h h2{margin:0;font-size:16px}
+.modal-b{padding:8px 20px 12px;overflow:auto}
+.modal-f{padding:12px 20px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px}
+.list{border:1px solid var(--border);border-radius:10px;overflow:hidden;margin:6px 0 14px}
+.list .li{padding:6px 12px;min-height:34px}
+.list .li:first-child{border-top:0}
+.mnote{padding:9px 12px;border-radius:10px;background:var(--muted);font-size:12px;color:var(--muted-foreground)}
+input[type=checkbox]{accent-color:var(--primary);width:14px;height:14px;margin:0}
+.toast{position:fixed;right:24px;bottom:24px;z-index:90;display:flex;align-items:center;gap:12px;padding:10px 12px 10px 14px;background:var(--contrast);color:var(--contrast-foreground);border-radius:12px;box-shadow:var(--shadow-modal);max-width:520px}
+.toast .btn{background:transparent;border-color:color-mix(in srgb,var(--contrast-foreground) 25%,transparent);color:var(--contrast-foreground)}
+.toast .sub{opacity:.7;font-size:12px}
+
+.doc{max-width:760px;margin:28px auto 0;font-size:13px;line-height:1.6;color:var(--muted-foreground)}
+.doc h3{font-size:14px;margin:0 0 6px;color:var(--foreground)}
+.doc li{margin:2px 0}
+.doc code{font-family:var(--mono);font-size:12px;background:var(--muted);padding:1px 5px;border-radius:6px}
+</style>
+</head>
+<body>
+<div class="proto"><div class="proto-in">
+  <span class="logo" style="width:18px;height:18px"></span><b>Settings → Resources</b><span class="soft">· design prototype · not implemented</span>
+  <div class="grow"></div>
+  <span class="soft">Scenario</span><select id="scenarioSel" aria-label="Scenario"></select>
+  <div class="seg" id="themeSeg"></div>
+  <button class="btn" data-a="reset">Reset demo</button>
+</div></div>
+
+<div class="wrap">
+  <div class="stage" id="stage"></div>
+  <div class="doc">
+    <h3>Design notes</h3>
+    <ul>
+      <li>Lives only in Settings → Workspace → Resources. Nothing on the main screen, sidebar or task view.</li>
+      <li>Three buckets, never mixed: <b>active</b> (a live session), <b>kept</b> (uncommitted files, unpushed commits, or ignored files that cannot be regenerated, such as <code>.env</code>), <b>removable</b> (everything else; removed automatically once the grace period has passed).</li>
+      <li>Clean up takes only the removable bucket, after a confirm that lists what goes and what stays. A removed worktree keeps its branch, so Undo and “Recreate” bring the folder back from it.</li>
+      <li>The caps, the never-reclaim switch and the grace period are the only knobs; every one has a working default (6 · 2 · off · 24 h).</li>
+    </ul>
+    <p class="soft meta">State persists in localStorage; Reset demo restores it, and switching scenario reseeds the data.</p>
+  </div>
+</div>
+<div id="overlay"></div>
+<div id="toastHost"></div>
+
+<script>
+'use strict';
+const I = {
+  back:'<svg class="ico" viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>',
+  gauge:'<svg class="ico" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>',
+  dot:'<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/></svg>',
+  undo:'<svg class="ico" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>',
+  check:'<svg class="ico" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>',
+  x:'<svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  warn:'<svg class="ico" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></svg>',
+};
+
+/* ------------------------------------------------------------------ demo data */
+const PROJECTS = { cezar:'cezar', om:'open-mercato', mob:'cezar-mobile' };
+// ageH: hours since the task finished (removable rows count the grace period from here).
+const w = (id,project,title,status,ageH,size,git,extra) =>
+  Object.assign({id,project,title,status,ageH,size,git,procs:0,ignored:[],removed:false,branch:'cez/'+id},extra||{});
+
+function seed(scenario){
+  const active = [
+    w('a1e0c2f1','cezar','Resource view prototype','running',0,412,{k:'live'},{procs:2}),
+    w('a2b71d04','cezar','Auto-remove finished worktrees','running',0,1434,{k:'live'},{procs:3}),
+    w('a3c9910e','cezar','Stop processes on idle','monitoring',0,1210,{k:'live'},{procs:0}),
+    w('a4f02b7a','om','Checkout tax rounding','waiting',0,2458,{k:'live'},{procs:2}),
+  ];
+  if (scenario==='clear') return { diskFreeGB:212, cacheMB:1240, cacheUsers:2, procs:4, worktrees:[active[0],active[2]] };
+  const removable = [
+    w('b1d44e90','cezar','Keep worktrees out of Spotlight','done',1,1126,{k:'integrated',into:'cez/b407c89c'}),
+    w('b4c0ffee','cezar','Review PR #2630','done',6,180,{k:'clean'}),
+    w('b2a0f6c3','cezar','Fix flaky relay test','done',30,1450,{k:'merged',pr:2611}),
+    w('b37e21aa','cezar','Telemetry consent copy','done',216,1330,{k:'pushed',pr:2601}),
+    w('b5d1e5a9','cezar','Design Mode picker','done',288,1640,{k:'merged',pr:2555}),
+    w('b6aa0b31','cezar','Docs: automations page','cancelled',480,186,{k:'pushed'}),
+    w('b7e3c802','om','Catalog CSV import','done',96,2250,{k:'pushed',pr:418}),
+    w('b8f9a417','om','Search reindex job','failed',360,2050,{k:'pushed'}),
+    w('b9013dd2','mob','iOS relay proxy harness','done',192,940,{k:'merged',pr:77}),
+  ];
+  const kept = [
+    w('c1aa9f30','cezar','Refactor runs store','failed',48,1434,{k:'unpushed',n:2}),
+    w('c2b8e7d1','cezar','Try pnpm store for worktrees','cancelled',120,2150,{k:'uncommitted',n:14}),
+    w('c3d2f0a8','om','Migrate auth module','review',20,2350,{k:'unpushed',n:3},{ignored:['.env.local']}),
+    w('c4e61b55','mob','Android push channel','done',72,1126,{k:'pushed',pr:81},{ignored:['.env','google-services.json']}),
+  ];
+  const d = { diskFreeGB:38, cacheMB:1310, cacheUsers:15, procs:7, worktrees:[...active,...removable,...kept] };
+  if (scenario==='pressure') d.diskFreeGB = 4.1;
+  return d;
+}
+const SCENARIOS = {
+  now:{label:'17 worktrees left behind (the fseventsd case)'},
+  pressure:{label:'Disk almost full'},
+  clear:{label:'All clear: only running work'},
+};
+
+/* ------------------------------------------------------------------ state */
+const KEY='cezar-resource-settings-proto-v2';
+const DEFAULTS = { maxActiveWorktrees:6, maxHeavyRuns:2, neverReclaim:false, graceHours:24 };
+let S = load();
+let ui = { modal:null, toast:null, saved:null, showAll:{} };
+let toastTimer=0, savedTimer=0;
+function fresh(){ return { scenario:'now', theme:'dark', settings:{...DEFAULTS}, data:seed('now'), last:null }; }
+function load(){ try{ const s=JSON.parse(localStorage.getItem(KEY)); if(s&&s.data&&s.settings) return s; }catch(e){} return fresh(); }
+function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
+
+/* ------------------------------------------------------------------ model */
+const D = () => S.data, C = () => S.settings;
+const onDisk = () => D().worktrees.filter(x=>!x.removed);
+function bucket(x){
+  if (['running','monitoring','waiting'].includes(x.status)) return 'active';
+  if (x.git.k==='uncommitted'||x.git.k==='unpushed'||x.ignored.length) return 'kept';
+  return 'removable';
+}
+function keptWhy(x){
+  const r=[]; const g=x.git;
+  if (g.k==='uncommitted') r.push(plural(g.n,'uncommitted file','uncommitted files'));
+  if (g.k==='unpushed') r.push(plural(g.n,'commit','commits')+' not pushed');
+  if (x.ignored.length) r.push(x.ignored.join(', ')+' (ignored, not in any branch)');
+  return r.join(' · ');
+}
+function safeWhy(x){
+  const g=x.git;
+  if (g.k==='integrated') return 'landed in '+g.into;
+  if (g.k==='merged') return 'merged'+(g.pr?' #'+g.pr:'');
+  if (g.k==='pushed') return 'branch pushed'+(g.pr?' · PR #'+g.pr:'');
+  if (g.k==='clean') return 'no changes';
+  return '';
+}
+function whenGoes(x){
+  if (C().neverReclaim) return 'kept: never reclaim is on';
+  const left=C().graceHours-x.ageH;
+  return left>0 ? 'removed automatically in '+hrs(left) : 'due now · next sweep removes it';
+}
+function hrs(h){ return h<48 ? h+' h' : Math.round(h/24)+' days'; }
+function ago(h){ return h<1?'just now':h<48?h+' h ago':Math.round(h/24)+' days ago'; }
+function fmt(mb){ return mb<1000 ? Math.round(mb)+' MB' : (mb/1024).toFixed(1)+' GB'; }
+function plural(n,a,b){ return n+' '+(n===1?a:b); }
+const esc = s => String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const proj = id => PROJECTS[id]||id;
+function summary(){
+  const wts=onDisk();
+  const by=k=>wts.filter(x=>bucket(x)===k);
+  const removable=by('removable').sort((a,b)=>b.ageH-a.ageH);
+  return { wts, active:by('active'), kept:by('kept'), removable,
+    total:wts.reduce((a,x)=>a+x.size,0), freeMb:removable.reduce((a,x)=>a+x.size,0),
+    removed:D().worktrees.filter(x=>x.removed) };
+}
+
+/* ------------------------------------------------------------------ render pieces */
+function sidebar(){
+  const n=(t,on)=>`<div class="n ${on?'on':''}">${on?I.gauge:I.dot}${t}</div>`;
+  return `<aside class="side">
+    <div class="side-top"><span class="logo"></span><span class="brand">cezar</span><button class="btn ghost" style="margin-left:auto;height:26px" data-a="noop">${I.back}Back</button></div>
+    <nav class="nav" aria-label="Settings sections">
+      <div class="g eyebrow">You</div>${n('Appearance')}${n('Keyboard')}${n('Notifications')}
+      <div class="g eyebrow">Workspace</div><div class="meta muted" style="padding:0 10px 6px;margin-top:-2px">Stored in ~/.cezar</div>
+      ${n('Agents')}${n('Behaviour')}${n('Resources',true)}${n('Data &amp; privacy')}${n('Connect a phone')}${n('Projects')}${n('Task tags')}
+      <div class="g eyebrow">Project</div>${n('Worktrees')}${n('Instructions')}
+    </nav></aside>`;
+}
+function usageCard(s){
+  const d=D();
+  const pressure = d.diskFreeGB<5;
+  return `<section class="card">
+    <div class="card-h"><h2>Usage</h2><span class="grow"></span><span class="meta ${pressure?'':'soft'}" style="${pressure?'color:var(--danger-strong)':''}">${d.diskFreeGB} GB free on this disk${pressure?' · below the 5 GB guard, new tasks wait':''}</span></div>
+    <div class="stats">
+      <div class="stat"><span class="meta muted">Worktrees on disk</span><span class="v tnum">${fmt(s.total)}</span><span class="meta soft">${plural(s.wts.length,'worktree','worktrees')}, all projects</span></div>
+      <div class="stat"><span class="meta muted">node_modules cache</span><span class="v tnum">${fmt(d.cacheMB)}</span><span class="meta soft">cloned into ${plural(d.cacheUsers,'worktree','worktrees')}, no extra disk</span></div>
+      <div class="stat"><span class="meta muted">Task processes</span><span class="v tnum">${d.procs}</span><span class="meta soft">${d.procs?'all owned by active tasks':'none running'}</span></div>
+    </div></section>`;
+}
+function wtRow(x){
+  const b=bucket(x);
+  const dot = b==='active'?'run':b==='kept'?'warn':'idle';
+  let sub, act='';
+  if (b==='active') sub=`<span class="sub">${x.status}${x.procs?' · '+plural(x.procs,'process','processes'):''}</span>`;
+  else if (b==='kept') { sub=`<span class="why">${esc(keptWhy(x))}</span>`; act=`<button class="btn ghost" data-a="noop" title="Open the task to commit, push or copy the files">Open task</button>`; }
+  else sub=`<span class="sub">${esc(safeWhy(x))} · ${x.status} ${ago(x.ageH)} · ${whenGoes(x)}</span>`;
+  return `<div class="li"><span class="dot ${dot}"></span><div class="grow col"><span class="trunc">${esc(x.title)} <span class="meta soft">${proj(x.project)}</span>${x.restored?' <span class="chip">recreated</span>':''}</span>${sub}</div><span class="size tnum meta">${fmt(x.size)}</span><span class="act">${act}</span></div>`;
+}
+function group(key,label,items,hint,limit){
+  if (!items.length) return '';
+  const all=ui.showAll[key]||items.length<=limit+1;
+  const shown=all?items:items.slice(0,limit);
+  return `<div class="grp"><span class="eyebrow grow">${label} · ${items.length}</span><span class="meta soft">${hint}</span></div>
+    ${shown.map(wtRow).join('')}
+    ${all?'':`<button class="more" data-a="more" data-k="${key}">Show ${items.length-limit} more</button>`}`;
+}
+function worktreesCard(s){
+  const btn = s.removable.length
+    ? `<button class="btn primary" data-a="cleanup">Clean up ${fmt(s.freeMb)}</button>`
+    : `<button class="btn" disabled>Nothing to clean up</button>`;
+  const removed = s.removed.length ? `<div class="grp"><span class="eyebrow grow">Removed · branch kept · ${s.removed.length}</span></div>${s.removed.map(x=>`<div class="li"><span class="dot idle" style="opacity:.4"></span><div class="grow col"><span class="trunc muted">${esc(x.title)} <span class="meta soft">${proj(x.project)}</span></span><span class="sub mono">${x.branch}</span></div><span class="size tnum meta">0 MB</span><span class="act"><button class="btn ghost" data-a="restore" data-id="${x.id}">Recreate</button></span></div>`).join('')}` : '';
+  return `<section class="card">
+    <div class="card-h"><h2>Worktrees</h2><span class="grow"></span>${btn}</div>
+    ${group('active','Active',s.active,'in use, never touched',6)}
+    ${group('kept','Kept',s.kept,'work that exists only here',6)}
+    ${group('removable','Removable',s.removable,C().neverReclaim?'automatic removal is off':'after a '+hrs(C().graceHours)+' grace period',4)}
+    ${removed}
+    ${!s.wts.length&&!s.removed.length?'<div class="li sub">No task worktrees on this computer.</div>':''}
+  </section>`;
+}
+function stepper(key,label,min,max,suffix){
+  const v=C()[key];
+  return `<span class="step" role="group" aria-label="${label}"><button data-a="dec" data-k="${key}" data-min="${min}" aria-label="Decrease" ${v<=min?'disabled':''}>−</button><span>${v}${suffix||''}</span><button data-a="inc" data-k="${key}" data-max="${max}" aria-label="Increase" ${v>=max?'disabled':''}>+</button></span>`;
+}
+const saved = k => ui.saved===k ? '<span class="saved">Saved</span>' : '';
+function capsCard(s){
+  const heavyNow=Math.min(C().maxHeavyRuns,1);
+  return `<section class="card">
+    <div class="card-h"><h2>Limits</h2></div>
+    <div class="fr"><div class="grow"><div class="lbl">Max active worktrees</div><div class="desc">Task worktrees with a live session at once, across every project. A new task beyond it waits in the queue. ${s.active.length} in use now.</div></div>${saved('maxActiveWorktrees')}${stepper('maxActiveWorktrees','Max active worktrees',1,64)}</div>
+    <div class="fr"><div class="grow"><div class="lbl">Max heavy runs</div><div class="desc">Test suites, type checks and builds running at once. One beyond it waits for a slot. ${heavyNow} running now.</div></div>${saved('maxHeavyRuns')}${stepper('maxHeavyRuns','Max heavy runs',1,16)}</div>
+  </section>`;
+}
+function reclaimCard(){
+  const on=C().neverReclaim;
+  return `<section class="card">
+    <div class="card-h"><h2>Automatic cleanup</h2></div>
+    <div class="fr"><div class="grow"><div class="lbl">Never reclaim worktrees</div><div class="desc">Keep every finished task's worktree until you remove it here. Processes are still stopped when a task ends.</div></div>${saved('neverReclaim')}<button class="sw" role="switch" aria-checked="${on}" aria-label="Never reclaim worktrees" data-a="never"></button></div>
+    <div class="fr ${on?'off':''}"><div class="grow"><div class="lbl">Removal grace period</div><div class="desc">How long a finished, safe worktree stays before cezar removes it, so a quick Continue still finds it.</div></div>${saved('graceHours')}${on?`<span class="step"><span style="padding:0 10px">${C().graceHours} h</span></span>`:stepper('graceHours','Removal grace period in hours',0,720,' h')}</div>
+    <div class="note">Removing a worktree deletes only its folder: the branch stays, and Continue recreates it. Uncommitted files, unpushed commits and ignored files such as .env are never removed.</div>
+  </section>`;
+}
+function render(){
+  document.documentElement.classList.toggle('light', S.theme==='light' || (S.theme==='system' && matchMedia('(prefers-color-scheme: light)').matches));
+  document.getElementById('themeSeg').innerHTML = ['dark','light','system'].map(t=>`<button data-a="theme" data-v="${t}" aria-pressed="${S.theme===t}">${t[0].toUpperCase()+t.slice(1)}</button>`).join('');
+  document.getElementById('scenarioSel').innerHTML = Object.entries(SCENARIOS).map(([k,v])=>`<option value="${k}" ${S.scenario===k?'selected':''}>${v.label}</option>`).join('');
+  const s=summary();
+  const scroll=document.querySelector('.main')?.scrollTop||0;
+  document.getElementById('stage').innerHTML = `${sidebar()}<main class="main"><div class="page">
+    <header class="col" style="gap:4px"><h1>Resources</h1><p class="muted" style="margin:0">cezar cleans up on its own; this is for checking.</p></header>
+    ${usageCard(s)}${worktreesCard(s)}${capsCard(s)}${reclaimCard()}
+  </div></main>`;
+  document.querySelector('.main').scrollTop=scroll;
+  document.getElementById('overlay').innerHTML = modalHtml(s);
+  renderToast();
+}
+function modalHtml(s){
+  const m=ui.modal; if(!m) return '';
+  const sel=m.sel, goes=s.removable.filter(x=>sel[x.id]);
+  const mb=goes.reduce((a,x)=>a+x.size,0);
+  const goList=s.removable.map(x=>`<label class="li" style="cursor:pointer"><input type="checkbox" data-a="sel" data-id="${x.id}" ${sel[x.id]?'checked':''}><div class="grow col"><span class="trunc">${esc(x.title)} <span class="meta soft">${proj(x.project)}</span></span><span class="sub">${esc(safeWhy(x))}</span></div><span class="size tnum meta">${fmt(x.size)}</span></label>`).join('');
+  const stays=[...s.active.map(x=>`<div class="li"><span class="dot run"></span><span class="grow trunc">${esc(x.title)}</span><span class="sub">${x.status}</span></div>`),
+               ...s.kept.map(x=>`<div class="li"><span class="dot warn"></span><span class="grow trunc">${esc(x.title)}</span><span class="why trunc" style="max-width:60%">${esc(keptWhy(x))}</span></div>`)].join('');
+  return `<div class="scrim" data-a="close"><div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="mt" data-stop>
+    <div class="modal-h"><h2 id="mt">Remove ${plural(goes.length,'worktree','worktrees')}, free ${fmt(mb)}?</h2><p class="muted" style="margin:4px 0 0">Exactly these go. Nothing else is touched.</p></div>
+    <div class="modal-b">
+      <div class="eyebrow" style="margin-top:6px">Goes</div><div class="list">${goList}</div>
+      ${stays?`<div class="eyebrow">Stays</div><div class="list">${stays}</div>`:''}
+      <div class="mnote">Branches are kept. Undo, or Continue on the task, recreates the folder from its branch; dependencies are cloned again from the cache.</div>
+    </div>
+    <div class="modal-f"><button class="btn ghost" data-a="close">Cancel</button><button class="btn primary" data-a="doCleanup" ${goes.length?'':'disabled'}>${goes.length?'Remove '+plural(goes.length,'worktree','worktrees'):'Nothing selected'}</button></div>
+  </div></div>`;
+}
+function renderToast(){
+  const t=ui.toast;
+  document.getElementById('toastHost').innerHTML = t ? `<div class="toast" role="status"><span style="color:var(--success)">${I.check}</span><div class="col grow"><span>${esc(t.msg)}</span>${t.sub?`<span class="sub">${esc(t.sub)}</span>`:''}</div>${t.undo?`<button class="btn" data-a="undo">${I.undo}Undo</button>`:''}<button class="btn" data-a="dismiss" aria-label="Dismiss">${I.x}</button></div>` : '';
+}
+function toast(msg,sub,undo){
+  ui.toast={msg,sub,undo}; clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>{ui.toast=null;renderToast();}, undo?10000:4000);
+}
+function flash(k){ ui.saved=k; clearTimeout(savedTimer); savedTimer=setTimeout(()=>{ui.saved=null;render();},1600); }
+function recreate(x){ x.removed=false; x.restored=true; x.ageH=0; }
+
+/* ------------------------------------------------------------------ actions */
+function act(a, el){
+  const id=el.dataset.id, k=el.dataset.k;
+  switch(a){
+    case 'reset': try{localStorage.removeItem(KEY);}catch(e){} S=fresh(); ui={modal:null,toast:null,saved:null,showAll:{}}; toast('Demo reset'); break;
+    case 'theme': S.theme=el.dataset.v; break;
+    case 'noop': break;
+    case 'more': ui.showAll[k]=true; break;
+    case 'inc': C()[k]=Math.min(+el.dataset.max, C()[k]+(k==='graceHours'&&C()[k]>=24?12:1)); flash(k); break;
+    case 'dec': C()[k]=Math.max(+el.dataset.min, C()[k]-(k==='graceHours'&&C()[k]>24?12:1)); flash(k); break;
+    case 'never': C().neverReclaim=!C().neverReclaim; flash('neverReclaim'); break;
+    case 'cleanup': { const sel={}; summary().removable.forEach(x=>sel[x.id]=true); ui.modal={sel}; break; }
+    case 'sel': ui.modal.sel[id]=el.checked; break;
+    case 'close': ui.modal=null; break;
+    case 'doCleanup': {
+      const goes=summary().removable.filter(x=>ui.modal.sel[x.id]);
+      goes.forEach(x=>{x.removed=true;x.restored=false;});
+      S.last=goes.map(x=>x.id); ui.modal=null;
+      toast('Removed '+plural(goes.length,'worktree','worktrees')+' · freed '+fmt(goes.reduce((a,x)=>a+x.size,0)),'Branches kept. Undo recreates the folders from them.',true);
+      break;
+    }
+    case 'undo': { const ids=S.last||[]; D().worktrees.forEach(x=>{ if(ids.includes(x.id)) recreate(x); }); S.last=null;
+      toast('Recreated '+plural(ids.length,'worktree','worktrees')+' from their branches','Dependencies cloned from the cache.'); break; }
+    case 'restore': { const x=D().worktrees.find(t=>t.id===id); recreate(x); toast('Recreated “'+x.title+'” from '+x.branch); break; }
+    case 'dismiss': ui.toast=null; break;
+  }
+  save(); render();
+}
+document.addEventListener('click', e=>{
+  const el=e.target.closest('[data-a]'); if(!el) return;
+  // A click inside the dialog must not reach the scrim's close handler.
+  if (el.classList.contains('scrim') && e.target.closest('[data-stop]')) return;
+  act(el.dataset.a, el);
+});
+document.getElementById('scenarioSel').addEventListener('change', e=>{
+  S.scenario=e.target.value; S.data=seed(S.scenario); S.last=null; ui.modal=null; ui.showAll={}; save(); render();
+});
+document.addEventListener('keydown', e=>{ if(e.key==='Escape'&&ui.modal){ ui.modal=null; render(); } });
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', ()=>{ if(S.theme==='system') render(); });
+render();
+</script>
+</body>
+</html>

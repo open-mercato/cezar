@@ -8,7 +8,7 @@ import type {
   ManagerSnapshotTask,
   ManagerTaskReportState,
 } from '@open-mercato/cezar-contract';
-import { taskAskRecordSchema } from '@open-mercato/cezar-contract';
+import { questionSummary, taskAskRecordSchema } from '@open-mercato/cezar-contract';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -74,10 +74,12 @@ function taskRow(run: RunRecord, childCount: number): ManagerSnapshotTask {
     ...(run.startedByManager ? { startedByManager: run.startedByManager.name } : {}),
     ...(run.runner ? { runner: run.runner } : {}),
     ...(run.modelIdentity ?? run.model ? { model: run.modelIdentity ?? run.model } : {}),
+    ...(run.actualModel ? { actualModel: run.actualModel } : {}),
     ...(run.reasoningEffort ? { effort: run.reasoningEffort } : {}),
     ...pullRequestOf(run),
     ...(run.cancelReason ? { cancelReason: run.cancelReason } : {}),
     ...(run.cancelledBy ? { cancelledBy: run.cancelledBy } : {}),
+    ...(run.agentSwitch ? { agentSwitch: run.agentSwitch.summary } : {}),
   };
 }
 
@@ -120,6 +122,19 @@ export function snapshotTasks(runs: RunRecord[]): ManagerSnapshotTask[] {
   return open.slice(0, TASK_LIMIT).map((run) => taskRow(run, counts.get(run.id) ?? 0));
 }
 
+/** Finished tasks a compact listing still shows per project, newest first. */
+const RECENT_FINISHED = 20;
+const FINISHED = new Set(['done', 'cancelled']);
+
+/** Every unfinished task, plus the newest finished ones (spec 2026-11-21 § 2.4). */
+export function recentTasks<T extends { status: string; lastActivityAt?: string }>(tasks: T[]): { shown: T[]; hidden: number } {
+  const finished = tasks.filter((task) => FINISHED.has(task.status))
+    .sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? ''));
+  const kept = new Set(finished.slice(0, RECENT_FINISHED));
+  const shown = tasks.filter((task) => !FINISHED.has(task.status) || kept.has(task));
+  return { shown, hidden: tasks.length - shown.length };
+}
+
 /** A run by its id, or by a prefix of at least eight characters that names only it (the branch's `cez/<id8>`). */
 export function findRun(runs: RunRecord[], runId: string): RunRecord | undefined {
   const exact = runs.find((candidate) => candidate.id === runId);
@@ -140,8 +155,10 @@ export function taskDetailRows(runs: RunRecord[], runId: string): { task: Manage
 
 const WORKTREE_RECOVERY = 'Worktree scripts need attention: use Retry, Start task anyway or Cancel in the Worktrees settings';
 
-const waitDetail = (run: RunRecord): string | undefined =>
-  run.attentionRequest?.questions[0]?.question ?? (run.dispatch?.overBudget ? 'Budget reached' : undefined);
+const waitDetail = (run: RunRecord): string | undefined => {
+  const question = run.attentionRequest?.questions[0]?.question;
+  return question !== undefined ? questionSummary(question) : run.dispatch?.overBudget ? 'Budget reached' : undefined;
+};
 
 /** An idle close is housekeeping, not news: a legacy or dispatched-child record that settled `failed`
  *  on it is never reported (spec 2026-11-04-idle-closed-attention-state § Revision). */
