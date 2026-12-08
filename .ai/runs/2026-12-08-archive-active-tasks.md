@@ -50,8 +50,8 @@ A user gives an agent a final fire-and-forget instruction (for example, "post a 
 
 ### Phase 1: Backend safety for archiving active tasks
 
-- [ ] 1.1 Guard `releaseCheckState` and `stopTaskProcesses` when archiving an active run
-- [ ] 1.2 Add backend unit tests for archiving an active run
+- [x] 1.1 Guard `releaseCheckState` and `stopTaskProcesses` when archiving an active run — 6ea76db4b
+- [x] 1.2 Add backend unit tests for archiving an active run — 6ea76db4b
 
 ### Phase 2: Unlock UI archiving for active tasks with live status labels
 
