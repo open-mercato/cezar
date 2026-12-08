@@ -10472,8 +10472,8 @@ export function createAppParts(deps: ServerDeps) {
     .route('/', dashboardRoutes(dashboard, () => ({ tokens: capabilities().tokenUsageMetrics, cost: capabilities().costMetrics }), () => capabilities().automations))
     .route('/', planUsageRoutes())
     .route('/', workspaceEventsRoutes)
-    .route('/', telemetryRoutes)
-    .route('/', globalExtensionRoutes(bootContext, extensionsUnavailable, () => capabilities().localHandoff));
+    .route('/', telemetryRoutes);
+  const globalV1 = globalExtensionRoutes(bootContext, extensionsUnavailable, () => capabilities().localHandoff);
 
   // ---- mount ---------------------------------------------------------------
   // Scoped first, then the unscoped alias bound to the boot project. The paths are disjoint (no
@@ -10489,6 +10489,7 @@ export function createAppParts(deps: ServerDeps) {
     app,
     v1,
     workspaceV1,
+    globalV1,
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
       // ---- SPA catch-all -------------------------------------------------------
       // Last, so every route above still wins. Any other GET gets the cockpit shell:
@@ -10510,9 +10511,15 @@ export function createAppParts(deps: ServerDeps) {
 
 type SchemaOf<T> = T extends HonoBase<any, infer S, any> ? S : never;
 type PrefixSchema<S, P extends string> = S extends Schema ? MergeSchemaPath<S, P> : never;
+type MergeSchemas<A extends Schema, B extends Schema> = {
+  [K in keyof A | keyof B]: K extends keyof A
+    ? K extends keyof B ? A[K] & B[K] : A[K]
+    : K extends keyof B ? B[K] : never;
+};
 type AppParts = ReturnType<typeof createAppParts>;
 type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
+type GlobalV1Schema = SchemaOf<AppParts['globalV1']>;
 
 /**
  * The mounted HTTP app type: `v1` under both `/api/v1/p/:projectId` and `/api/v1`, plus
@@ -10521,17 +10528,22 @@ type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
  */
 export type ServerApp = Hono<
   BlankEnv,
-  | PrefixSchema<ProjectV1Schema, typeof V1_SCOPED_PREFIX>
-  | PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
-  | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>,
+  MergeSchemas<
+    MergeSchemas<
+      PrefixSchema<ProjectV1Schema, typeof V1_SCOPED_PREFIX>,
+      PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
+    >,
+    MergeSchemas<PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>, PrefixSchema<GlobalV1Schema, typeof V1_PREFIX>>
+  >,
   '/'
 >;
 
 export function createApp(deps: ServerDeps): ServerApp {
-  const { app, v1, workspaceV1, finish } = createAppParts(deps);
+  const { app, v1, workspaceV1, globalV1, finish } = createAppParts(deps);
   const routed = app
     .route(V1_SCOPED_PREFIX, v1)
     .route(V1_PREFIX, v1)
+    .route(V1_PREFIX, globalV1)
     .route(V1_PREFIX, workspaceV1);
   finish(routed);
   return routed as unknown as ServerApp;

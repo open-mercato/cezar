@@ -6,6 +6,9 @@ import { cez, unwrap } from './client'
 import { queryKeys } from './queries'
 
 const extensions = cez.api.v1.p[':projectId'].extensions
+// The project-scoped and workspace-global extension families share the `/extensions` path
+// prefix; Hono's client cannot represent both colliding schemas in one inferred property.
+const globalExtensions = cez.api.v1.extensions as any
 /** How long a stream of run patches is left to settle before extension panels refetch. */
 export const EXTENSION_PANEL_REFETCH_DEBOUNCE_MS = 1000
 export const extensionKeys = {
@@ -28,16 +31,16 @@ export async function listExtensionInventory(projectId: string, signal?: AbortSi
   return unwrap(await extensions.inventory.$get({ param: { projectId } }, { init: { signal } }), '/extensions/inventory')
 }
 export async function loadUninstallImpact(extensionId: string, signal?: AbortSignal) {
-  return unwrap(await cez.api.v1.extensions[':extensionId']['uninstall-impact'].$get({ param: { extensionId } }, { init: { signal } }), '/extensions/uninstall-impact')
+  return unwrap(await globalExtensions[':extensionId']['uninstall-impact'].$get({ param: { extensionId } }, { init: { signal } }), '/extensions/uninstall-impact') as any
 }
 export async function listExtensionPlacements(projectId: string, location: ExtensionPlacementLocation) {
   return unwrap(await extensions.placements.$get({ param: { projectId }, query: { location } }), '/extensions/placements')
 }
 export async function prepareExtension(source: string) {
-  return unwrap(await cez.api.v1.extensions['prepare-install'].$post({ json: { source } }), '/extensions/prepare-install')
+  return unwrap(await globalExtensions['prepare-install'].$post({ json: { source } }), '/extensions/prepare-install') as any
 }
 export async function commitExtension(preparedId: string) {
-  return unwrap(await cez.api.v1.extensions['commit-install'].$post({ json: { preparedId } }), '/extensions/commit-install')
+  return unwrap(await globalExtensions['commit-install'].$post({ json: { preparedId } }), '/extensions/commit-install') as any
 }
 export async function enableExtension(projectId: string, extensionId: string, enabled: boolean, integrity?: string) {
   const route = extensions[':extensionId']
@@ -46,7 +49,7 @@ export async function enableExtension(projectId: string, extensionId: string, en
     : unwrap(await route.disable.$post({ param: { projectId, extensionId } }), '/extensions/disable')
 }
 export async function uninstallExtension(projectId: string, extensionId: string, impactRevision: string, removeData = false) {
-  return unwrap(await cez.api.v1.extensions[':extensionId'].$delete({ param: { extensionId }, query: { impactRevision, removeData: removeData ? 'true' : 'false' } }), '/extensions')
+  return unwrap(await globalExtensions[':extensionId'].$delete({ param: { extensionId }, query: { impactRevision, removeData: removeData ? 'true' : 'false' } }), '/extensions') as any
 }
 export async function loadExtensionPanel(projectId: string, extensionId: string, panelId: string, runId?: string) {
   // `query` is required by the typed client (runId); an empty one only appends a bare `?`.
@@ -62,7 +65,7 @@ export async function loadExtensionForms(projectId: string, extensionId: string)
   return unwrap(await extensions[':extensionId'].forms.$get({ param: { projectId, extensionId } }), '/extensions/forms')
 }
 
-export async function prepareExtensionUpdate(extensionId: string) { return unwrap(await cez.api.v1.extensions[':extensionId']['prepare-update'].$post({ param: { extensionId } }), '/extensions/prepare-update') }
+export async function prepareExtensionUpdate(extensionId: string) { return unwrap(await globalExtensions[':extensionId']['prepare-update'].$post({ param: { extensionId } }), '/extensions/prepare-update') as any }
 
 /** Settings → Extensions is a GLOBAL section (`routes/settings/registry.tsx`). */
 const EXTENSIONS_SETTINGS_PATH = '/settings/global/extensions'

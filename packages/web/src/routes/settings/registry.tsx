@@ -270,6 +270,10 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description: 'Rename, recolor, describe or delete the tags you put on tasks.',
     icon: TagIcon,
     component: TaskTagsSection,
+    scope: 'global',
+    group: 'workspace',
+  },
+  {
     id: 'extensions',
     title: 'Extensions',
     description: 'Install trusted extensions globally and approve their project access.',
