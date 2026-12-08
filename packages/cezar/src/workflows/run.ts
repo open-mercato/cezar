@@ -305,6 +305,7 @@ const NODE_SUMMARY_CAP = 4_000;
 import { freshContinuationContext } from './continuation-context.ts';
 import { DEFAULT_CHECK_TIMEOUT_MS, checkExitHint, formatCheckFailure, formatDuration, runCheckCommand } from './check-step.ts';
 import { buildCheckEnv } from '../core/agent-env.ts';
+import { agentOtelContextEnv, type AgentTaskContext } from '../core/agent-otel-context.ts';
 import { laterInstructions, resumeWithContext } from './resume-prompt.ts';
 import {
   isStalled,
@@ -2292,6 +2293,32 @@ export class RunManager {
   }
 
   /**
+   * What `agentOtelContextEnv` labels an agent's own telemetry with (opt-in,
+   * `CEZ_AGENT_OTEL_CONTEXT=1`): identifiers the run record already holds, read once per launch.
+   * The repository comes from a GitHub URL the run carries (automation item or PR), never from git.
+   */
+  private agentTaskContext(runId: string, stepId?: string): AgentTaskContext {
+    const run = this.store.getRun(runId);
+    // An automation fired by an issue or a PR names its item; the run's own fields win.
+    const item = run?.automation ? parseGithubItemUrl(run.automation.githubUrl) : undefined;
+    const itemIsPr = Boolean(item && /\/pull\/\d/.test(run!.automation!.githubUrl));
+    const pullRequest = run?.pullRequestUrl ? parseGithubItemUrl(run.pullRequestUrl) : undefined;
+    const repo = (item ?? pullRequest)?.repo;
+    const issue = run?.issueNumber ?? (item && !itemIsPr ? item.number : undefined);
+    const pr = run?.prNumber ?? pullRequest?.number ?? (item && itemIsPr ? item.number : undefined);
+    return {
+      taskId: runId,
+      ...(this.projectId ? { projectId: this.projectId } : {}),
+      ...(repo ? { repo } : {}),
+      ...(issue !== undefined ? { issue } : {}),
+      ...(pr !== undefined ? { pr } : {}),
+      ...(run?.workflow ? { workflow: run.workflow } : {}),
+      ...(stepId ? { step: stepId } : {}),
+      ...(run?.branch ? { branch: run.branch } : {}),
+    };
+  }
+
+  /**
    * The project's private MCP servers for one agent session (spec
    * 2026-10-07-private-project-mcp), with a note naming what was attached — or why not. Read
    * fresh per launch, like `agentEnvForStep`, so an edit applies to the very next session.
@@ -2334,7 +2361,7 @@ export class RunManager {
   private async agentEnvForStep(
     runId: string,
     backend: RunnerId,
-    options: { generateFollowups?: boolean; recordedProfileId?: string; namingOnly?: boolean; workflowAgent?: WorkflowStepAccount } = {},
+    options: { generateFollowups?: boolean; recordedProfileId?: string; namingOnly?: boolean; workflowAgent?: WorkflowStepAccount; stepId?: string } = {},
   ): Promise<{ env: Record<string, string>; trackerContext?: string; profileId: string; apiKeyAccount?: true; publication?: AgentRunSpec['publication']; onUsageWindows?: (observation: UsageWindowsObservation) => void; planUsageAccount?: PlanUsageAccountRef }> {
     const run = this.store.getRun(runId);
     const owner = this.active.get(runId);
@@ -2485,6 +2512,7 @@ export class RunManager {
       env: {
         ...this.agentEnv(runId, options.generateFollowups), ...resolved.env, ...trackerEnv,
         ...(publication?.hasManagedCredentials ? { CEZ_HANDOFF_SOCKET: handoffWriter?.address ?? 'unavailable' } : {}),
+        ...agentOtelContextEnv(this.agentTaskContext(runId, options.stepId)),
       },
       ...(trackerContext ? { trackerContext } : {}),
       profileId: resolved.profile.id,
@@ -7933,6 +7961,7 @@ export class RunManager {
       continueProfile = await this.agentEnvForStep(runId, continueBackend, {
         generateFollowups,
         recordedProfileId: resumedProfileId,
+        stepId,
       });
     } catch (err) {
       if (!(err instanceof AgentTempDirError || err instanceof TrackerAgentBindingError || err instanceof AgentAccountUnavailableError)) throw err;
@@ -10642,6 +10671,7 @@ export class RunManager {
       stepProfile = await this.agentEnvForStep(runId, stepBackend, {
         generateFollowups: followupsEnabled() && input.generateFollowups !== false,
         workflowAgent: graphHooks?.workflowAgent,
+        stepId: step.id,
         ...(resumeStep ? { recordedProfileId: resumeStep.profileId ?? DEFAULT_AGENT_ACCOUNT_ID } : {}),
       });
     } catch (err) {
