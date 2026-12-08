@@ -27,6 +27,8 @@ Ensure archiving a parent task via `POST /runs/:id/archive` or `POST /runs/bulk-
 
 ## Progress
 
+PR: #2729
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Cascade archive to dispatched descendants
