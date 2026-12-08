@@ -87,4 +87,17 @@ describe('denied autonomous intermediate turn (#2102)', () => {
     expect(nudges(record.id)).toHaveLength(0);
     expect((store.getRun(record.id) as RunRecord).steps.find((s) => s.id === 'fix')?.status).toBe('done');
   });
+
+  it('nudges a denied autonomous CONTINUATION turn instead of settling it done (runContinuation twin)', async () => {
+    const ONE_STEP: WorkflowDef = { name: 'fix', source: 'built-in', steps: [{ id: 'fix', name: 'Fix', prompt: '{{task}}' }] };
+    const record = manager.startRun(ONE_STEP, { task: TASK, worktree: false, autonomous: true, runner: 'opencode' });
+    currentId = record.id;
+    await waitFor(() => store.getRun(record.id)?.status === 'waiting', 30_000);
+    manager.cancel(record.id);
+    await waitFor(() => store.getRun(record.id)?.status === 'cancelled');
+    const before = nudges(record.id).length;
+    expect(manager.continueRun(record.id, { text: TASK })).toEqual({ ok: true });
+    await waitFor(() => nudges(record.id).slice(before).some((e) => String((e as { stepId?: string }).stepId).startsWith('continue-')), 30_000);
+    expect(store.getRun(record.id)?.status).not.toBe('done');
+  });
 });
