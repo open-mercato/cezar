@@ -41,6 +41,9 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .row .t{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row .s{display:block;font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chev{color:var(--soft);flex:none}
+.av{width:32px;height:32px;border-radius:9px;flex:none;display:grid;place-items:center;color:#0b0d1a;font-weight:700;font-size:14px}
+.row .k{display:block;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row.ask{align-items:flex-start;padding:10px 0}.row.ask .chev{align-self:center}
 .box{width:20px;height:20px;border-radius:6px;border:1.5px solid #4a4a52;flex:none;display:grid;place-items:center}
 .box.done{background:#2b3a31;border-color:#3f6b52;color:var(--ok)}
 .box.work{border-color:var(--primary)}
@@ -121,7 +124,7 @@ textarea{width:100%;min-height:96px;background:var(--bg);color:var(--fg);border:
 'use strict'
 // ---------- icons ----------
 const I = {
-  todos:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>',
+  needs:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>',
   tasks:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg>',
   list:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 6h10M10 12h10M10 18h10"/><path d="m3.5 6 1.2 1.2L7 5M3.5 12l1.2 1.2L7 11M3.5 18h3"/></svg>',
   ws:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>',
@@ -148,7 +151,7 @@ const SEED = {
       ], chat:[
         ['ag','Fixed the paging bug on iOS; the task is still running its checks.'],
         ['me','Good. Keep More as a tab for now?'],
-        ['ag','I need your call on that one: it is in the to-do list as a question.'],
+        ['ag','I need your call on that one: it is in Needs you as a question.'],
       ]},
       { id:'rel', title:'Release 0.14', items:[
         { id:'r1', t:'Backport #2670 to release/v0.13.x', tasks:['t3'] },
@@ -163,10 +166,10 @@ const SEED = {
     { id:'mercato', name:'Open Mercato', goals:[
       { id:'chk', title:'Checkout redesign', items:[
         { id:'c1', t:'Review the cart summary PR', needs:true, tasks:['t4'] },
-        { id:'c2', t:'Mobile layout for payment step' },
+        { id:'c2', t:'Pick the payment step layout', needs:true, note:'Two layouts are in the goal chat; the manager waits for your pick.' },
         { id:'c3', t:'Split address form', done:'yesterday' },
       ], chat:[['ag','The review found two issues; their comments are drafted for you.']]},
-      { id:'docs', title:'Docs cleanup', items:[], chat:[['ag','No to-dos yet. Tell me what to clean up first.']]},
+      { id:'docs', title:'Docs cleanup', items:[], chat:[['ag','No checklist items yet. Tell me what to clean up first.']]},
     ]},
     { id:'notes', name:'Notes', goals:[
       { id:'wk', title:'Weekly review', items:[
@@ -184,21 +187,30 @@ const SEED = {
     { id:'t7', title:'Changelog 0.14', ws:'cezar', goal:'rel', state:'queued', note:'Waits for a free slot' },
     { id:'t6', title:'Goal checklist on phone', ws:'cezar', goal:'nv', state:'done', note:'Merged', pr:'#2640' },
     { id:'t8', title:'WebKit detached-node error', ws:'cezar', goal:'tel', state:'done', note:'Merged', pr:'#2655' },
+    { id:'t9', title:'Backport #2671', ws:'cezar', goal:'rel', state:'failed', note:'Failed · cherry-pick conflict in server/pr.ts' },
+  ],
+  // What waits on the user, oldest first (newest last, as the Now list). item = the checklist item a card covers.
+  asks: [
+    { id:'q1', kind:'question', ws:'cezar', goal:'nv', item:'nv3', at:'08:52', title:'Keep More as a tab, or move it into ⋯?', options:['Keep the tab','Move into ⋯'] },
+    { id:'a1', kind:'approval', ws:'cezar', goal:'nv', item:'nv1', task:'t1', at:'09:05', title:'Merge #2616 into cez/new-view?', options:['Merge','Not yet'] },
+    { id:'w1', kind:'question', ws:'notes', goal:null, at:'09:20', title:'Save weekly reviews under notes/ or docs/weekly/?', options:['notes/','docs/weekly/'] },
+    { id:'a2', kind:'approval', ws:'mercato', goal:'chk', item:'c1', task:'t4', at:'09:31', title:'Publish the review of #311 (2 comments)?', options:['Publish','Don’t post'] },
+    { id:'f1', kind:'failed', ws:'cezar', goal:'rel', task:'t9', at:'09:40', title:'Backport #2671 to release/v0.13.x' },
   ],
 }
-const EMPTY = { workspaces:[{ id:'cezar', name:'cezar', goals:[{ id:'nv', title:'New view on phones', items:[], chat:[['ag','All set. Nothing open in this goal.']] }] }], tasks:[] }
+const EMPTY = { workspaces:[{ id:'cezar', name:'cezar', goals:[{ id:'nv', title:'New view on phones', items:[], chat:[['ag','All set. Nothing open in this goal.']] }] }], tasks:[], asks:[] }
 
 // ---------- state ----------
-const KEY = 'cez-phone-nav-proto-v1'
+const KEY = 'cez-phone-nav-proto-v2'
 let mem = null
 const store = {
   get(){ try { return JSON.parse(localStorage.getItem(KEY)) } catch { return mem } },
   set(v){ mem = v; try { localStorage.setItem(KEY, JSON.stringify(v)) } catch {} },
 }
 function fresh(variant){
-  return { variant: variant || 'B', dataset:'full', tab:'todos',
-    stacks:{ todos:[{s:'todos'}], tasks:[{s:'tasks'}], gtodo:[], ws:[{s:'wslist'}], more:[{s:'more'}] },
-    seg:'running', todoView:'open', toggled:{}, sent:{}, sheet:null, menu:false, taskTab:'activity', foldDone:{} }
+  return { variant: variant || 'B', dataset:'full', tab:'needs',
+    stacks:{ needs:[{s:'needs'}], tasks:[{s:'tasks'}], gcheck:[], ws:[{s:'wslist'}], more:[{s:'more'}] },
+    seg:'running', toggled:{}, answered:{}, sent:{}, sheet:null, menu:false, taskTab:'activity', foldDone:{} }
 }
 let S = Object.assign(fresh(), store.get() || {})
 let toastMsg = null, morphed = null
@@ -209,6 +221,15 @@ const goalBy = (ws, g) => wsById(ws)?.goals.find(x => x.id === g)
 const taskById = id => data().tasks.find(t => t.id === id)
 function isDone(it){ const k = it.id; return k in S.toggled ? S.toggled[k] : Boolean(it.done) }
 function chatOf(ws, g){ return [...(goalBy(ws,g)?.chat || []), ...((S.sent[ws+'/'+g]) || []).map(t => ['me', t])] }
+// Needs you: open cards (questions, approvals, failures), then waiting checklist items no card covers. Newest last.
+function needsRows(){
+  const d = data(), cards = (d.asks || []).filter(a => !S.answered[a.id])
+  const covered = new Set((d.asks || []).map(a => a.item).filter(Boolean))
+  const rows = cards.map(a => ({ ...a }))
+  for (const w of d.workspaces) for (const g of w.goals) for (const it of g.items)
+    if (it.needs && !isDone(it) && !covered.has(it.id)) rows.push({ id:'i-'+it.id, kind:'item', ws:w.id, goal:g.id, item:it.id, at:'09:44', title:it.t })
+  return rows.sort((a, b) => a.at.localeCompare(b.at))
+}
 function esc(s){ return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])) }
 
 // The goal context: the goal the Workspaces stack is inside, if any.
@@ -218,18 +239,19 @@ function ctx(){
   const w = [...st].reverse().find(r => r.ws)
   return { goal: g ? { ws:g.ws, goal:g.goal } : null, ws: w ? w.ws : null }
 }
-function stackKey(tab){ return tab === 'tasks' && ctx().goal ? 'gtodo' : tab }
+function stackKey(tab){ return tab === 'tasks' && ctx().goal ? 'gcheck' : tab }
 function topRoute(){ const st = S.stacks[stackKey(S.tab)]; return st[st.length - 1] }
-function syncGoalTodo(){
+function syncGoalChecklist(){
   const c = ctx().goal
-  const st = S.stacks.gtodo
-  if (!c) { S.stacks.gtodo = []; return }
-  if (!st.length || st[0].ws !== c.ws || st[0].goal !== c.goal) S.stacks.gtodo = [{ s:'gtodo', ws:c.ws, goal:c.goal }]
+  const st = S.stacks.gcheck
+  if (!c) { S.stacks.gcheck = []; return }
+  if (!st.length || st[0].ws !== c.ws || st[0].goal !== c.goal) S.stacks.gcheck = [{ s:'gcheck', ws:c.ws, goal:c.goal }]
 }
 function labels(){
   const c = ctx()
   const g = c.goal && goalBy(c.goal.ws, c.goal.goal)
-  return { tasks: g ? 'To-do' : 'Tasks', ws: g ? g.title : (c.ws ? wsById(c.ws)?.name : 'Workspaces') }
+  // The third tab names where a tap goes, one level up (item-4beeca): in a goal, its workspace.
+  return { tasks: g ? 'Checklist' : 'Tasks', ws: g ? wsById(c.goal.ws).name : 'Workspaces' }
 }
 
 // ---------- navigation ----------
@@ -260,7 +282,7 @@ function openGoal(ws, goal){
   after(before)
 }
 function after(before){
-  syncGoalTodo()
+  syncGoalChecklist()
   const now = labels()
   morphed = before ? { tasks: before.tasks !== now.tasks, ws: before.ws !== now.ws } : morphed
   if (before === undefined) morphed = null
@@ -278,13 +300,14 @@ function header(title, opts = {}){
   return `<div class="top">${backHtml}<h2>${esc(title)}</h2>${right}</div>`
 }
 function backLabelFor(r){
-  if (r.s === 'todos') return 'To-dos'
+  if (r.s === 'needs') return 'Needs you'
   if (r.s === 'tasks') return 'Tasks'
-  if (r.s === 'gtodo') return 'To-do'
+  if (r.s === 'gcheck') return 'Checklist'
   if (r.s === 'wslist') return 'Workspaces'
   if (r.s === 'ws') return wsById(r.ws)?.name || 'Workspace'
   if (r.s === 'goal') return goalBy(r.ws, r.goal)?.title || 'Goal'
-  if (r.s === 'item') return 'To-do'
+  if (r.s === 'item') return 'Checklist item'
+  if (r.s === 'ask') return 'Needs you'
   return 'Back'
 }
 const moreBtn = () => S.variant === 'B' ? `<button class="icon-btn" data-act="menu" aria-label="More">${I.more}</button>` : ''
@@ -299,32 +322,35 @@ function itemRow(ws, g, it, from){
     ${box}<span class="main"><span class="t ${done ? 'done-t' : it.needs ? 'strong' : ''}">${esc(it.t)}</span><span class="s">${sub}</span></span>${I.chev}</button>`
 }
 
-function scrTodos(){
-  const view = S.todoView
-  let html = header('To-dos', { right: moreBtn() })
-  html += `<div class="body"><div class="toggle2" role="group" aria-label="Show">
-    <button aria-pressed="${view==='open'}" data-act="todoview" data-v="open">Open</button>
-    <button aria-pressed="${view==='done'}" data-act="todoview" data-v="done">Done</button></div>`
-  let any = false
-  for (const w of data().workspaces) {
-    const goals = w.goals.map(g => ({ g, items: g.items.filter(it => view === 'open' ? !isDone(it) : isDone(it)), open: g.items.filter(it => !isDone(it)).length, done: g.items.filter(isDone).length })).filter(x => x.items.length)
-    const open = w.goals.reduce((n, g) => n + g.items.filter(it => !isDone(it)).length, 0)
-    const done = w.goals.reduce((n, g) => n + g.items.filter(isDone).length, 0)
-    if (!goals.length) {
-      if (view === 'open' && done) html += `<div class="ws-h"><b>${esc(w.name)}</b><span class="sub">all done · ${done} done</span></div>`
-      continue
-    }
-    any = true
-    html += `<div class="ws-h"><b>${esc(w.name)}</b><span class="sub">${open} open · ${done} done</span></div>`
-    for (const x of goals) {
-      html += `<div class="goal-h"><button data-act="goal" data-ws="${w.id}" data-goal="${x.g.id}">${esc(x.g.title)} ${I.chev}</button><span class="soft">${view==='open' ? `${x.done} done` : `${x.open} open`}</span></div>`
-      html += x.items.map(it => itemRow(w.id, x.g.id, it)).join('')
-    }
-  }
-  if (!any) html += view === 'open'
-    ? `<div class="empty" data-testid="empty-todos"><b>Nothing open</b>Every to-do is done. New ones show up here when a goal asks for something.<br><button class="btn" data-act="todoview" data-v="done">See what got done</button></div>`
-    : `<div class="empty"><b>Nothing done yet</b>Finished to-dos are listed here per workspace.</div>`
+const AV = { cezar:'#7c93ff', mercato:'#5fbf8a', notes:'#e0b25c' }
+function avatar(ws){ const w = wsById(ws); return `<span class="av" style="background:${AV[ws] || '#555'}">${esc(w.name[0].toUpperCase())}</span>` }
+function kicker(r){
+  const w = wsById(r.ws).name, g = r.goal ? goalBy(r.ws, r.goal).title : null
+  if (r.kind === 'failed') return `${g} failed · ${w}`
+  return g ? `${g} asks · ${w}` : `Workspace chat asks · ${w}`
+}
+const WHY = { question:'Needs your answer', approval:'Needs your approval', failed:'A task failed', item:'Waiting on you' }
+function scrNeeds(){
+  const rows = needsRows()
+  let html = header('Needs you', { right: moreBtn() })
+  html += '<div class="body">'
+  if (!rows.length) html += `<div class="empty" data-testid="empty-needs"><b>Nothing needs you</b>Questions, approvals and failures that wait on you show up here.</div>`
+  else html += rows.map(r => `<button class="row ask" data-act="need" data-id="${r.id}" data-testid="need-${r.id}">${avatar(r.ws)}
+    <span class="main"><span class="k">${esc(kicker(r))}</span><span class="t strong">${esc(r.title)}</span><span class="s">${WHY[r.kind]} · ${r.at}</span></span>${I.chev}</button>`).join('')
   return html + '</div>'
+}
+function scrAsk(r){
+  const a = (data().asks || []).find(x => x.id === r.id)
+  const g = a.goal && goalBy(a.ws, a.goal)
+  let html = header(a.kind === 'approval' ? 'Approval' : 'Question')
+  html += `<div class="body" data-testid="ask-page"><div class="sub">${esc(kicker(a))}</div>
+    <h3 style="font-size:19px;margin:6px 0 8px" class="strong">${esc(a.title)}</h3>
+    <div class="pill">${WHY[a.kind]}</div>
+    ${a.task ? `<div class="sect">Task</div>${taskRow(taskById(a.task))}` : ''}
+    <div style="display:flex;gap:8px;margin-top:20px;flex-wrap:wrap">${a.options.map((o, i) => `<button class="btn ${i ? '' : 'primary'}" data-act="answer" data-id="${a.id}" data-testid="answer-${a.id}-${i}">${esc(o)}</button>`).join('')}</div>
+    ${g ? `<div class="sub" style="margin-top:16px"><button class="link" data-act="goal" data-ws="${a.ws}" data-goal="${a.goal}">Open ${esc(g.title)} ›</button></div>` : ''}
+  </div>`
+  return html
 }
 
 function taskRow(t){
@@ -343,20 +369,20 @@ function scrTasks(){
     <button aria-pressed="${S.seg==='queued'}" data-act="seg" data-v="queued" data-testid="seg-queued">Queued ${q.length}</button></div>`
   if (list.length) html += list.map(taskRow).join('')
   else html += S.seg === 'running'
-    ? `<div class="empty" data-testid="empty-running"><b>Nothing running</b>${q.length ? `${q.length} queued task${q.length>1?'s':''} will start when a slot frees.<br><button class="btn" data-act="seg" data-v="queued">Show queued</button>` : 'Tasks start from a goal’s chat or to-do.'}</div>`
+    ? `<div class="empty" data-testid="empty-running"><b>Nothing running</b>${q.length ? `${q.length} queued task${q.length>1?'s':''} will start when a slot frees.<br><button class="btn" data-act="seg" data-v="queued">Show queued</button>` : 'Tasks start from a goal’s chat or checklist.'}</div>`
     : `<div class="empty" data-testid="empty-queued"><b>Nothing queued</b>Every task has a slot.</div>`
   html += `<div class="sub" style="margin-top:18px"><button class="link" data-act="toast" data-m="All tasks: the full history, by day (unchanged)">All tasks, finished included ›</button></div>`
   return html + '</div>'
 }
 
-function scrGoalTodo(r){
+function scrGoalChecklist(r){
   const g = goalBy(r.ws, r.goal)
   const open = g.items.filter(it => !isDone(it)), done = g.items.filter(isDone)
   const gTasks = data().tasks.filter(t => t.ws === r.ws && t.goal === r.goal)
   const run = gTasks.filter(t => t.state==='running').length, q = gTasks.filter(t => t.state==='queued').length
-  let html = header('To-do', { right: moreBtn() })
-  html += `<div class="body" data-testid="goal-todo"><div class="sub">${esc(g.title)}</div>`
-  if (!g.items.length) html += `<div class="empty" data-testid="empty-goal-todo"><b>No to-dos in this goal</b>Ask for something with Say something; the manager adds the steps here.</div>`
+  let html = header('Checklist', { right: moreBtn() })
+  html += `<div class="body" data-testid="goal-checklist"><div class="sub">${esc(g.title)}</div>`
+  if (!g.items.length) html += `<div class="empty" data-testid="empty-goal-checklist"><b>No checklist items in this goal</b>Ask for something with Say something; the manager adds the steps here.</div>`
   else {
     html += `<div class="sect"><span>Open ${open.length}</span></div>` + (open.length ? open.map(it => itemRow(r.ws, r.goal, it)).join('') : '<div class="sub">All done. Mark the goal done from its ⋯ menu.</div>')
     if (done.length) {
@@ -373,8 +399,8 @@ function scrGoalTodo(r){
 function scrItem(r){
   const g = goalBy(r.ws, r.goal), it = g.items.find(x => x.id === r.item), done = isDone(it)
   const tasks = (it.tasks || []).map(taskById).filter(Boolean)
-  const inGoal = ctx().goal && ctx().goal.goal === r.goal && stackKey(S.tab) !== 'todos'
-  let html = header('To-do')
+  const inGoal = ctx().goal && ctx().goal.goal === r.goal && stackKey(S.tab) !== 'needs'
+  let html = header('Checklist item')
   html += `<div class="body" data-testid="item-page">
     <div class="sub">${esc(wsById(r.ws).name)} · ${esc(g.title)}</div>
     <h3 style="font-size:19px;margin:6px 0 8px" class="${it.needs && !done ? 'strong' : ''}">${esc(it.t)}</h3>
@@ -394,7 +420,7 @@ function scrTask(r){
   let html = header(t.title)
   const tabs = ['activity','changes']
   html += `<div class="body" data-testid="task-page"><div class="sub">${esc(wsById(t.ws).name)} · ${esc(g.title)}</div>
-    <div style="margin:8px 0;display:flex;gap:8px;align-items:center">${t.state==='running' ? '<span class="pill"><span class="spin"></span>Running</span>' : `<span class="pill">${t.state==='queued' ? 'Queued' : 'Finished'}</span>`}${t.pr ? `<span class="chip">${t.pr}</span>` : ''}</div>
+    <div style="margin:8px 0;display:flex;gap:8px;align-items:center">${t.state==='running' ? '<span class="pill"><span class="spin"></span>Running</span>' : `<span class="pill">${t.state==='queued' ? 'Queued' : t.state==='failed' ? 'Failed' : 'Finished'}</span>`}${t.pr ? `<span class="chip">${t.pr}</span>` : ''}</div>
     <div class="sub">${esc(t.note)}</div>
     <div class="task-tabs">${tabs.map(x => `<button aria-pressed="${S.taskTab===x}" data-act="tasktab" data-v="${x}">${x[0].toUpperCase()+x.slice(1)}</button>`).join('')}</div>
     ${S.taskTab === 'activity' ? `<div class="log">▸ Read goal/question-nav.tsx<br>▸ Edit goal/question-nav.tsx (+14 −6)<br>▸ npm test -- question-nav.test.tsx<br>&nbsp;&nbsp;✓ 9 passed<br>${t.state==='running' ? '<span class="spin"></span>working…' : '✓ settled'}</div>`
@@ -411,7 +437,7 @@ function scrWsList(){
     const needs = w.goals.some(g => g.items.some(it => it.needs && !isDone(it)))
     const run = data().tasks.filter(t => t.ws === w.id && t.state === 'running').length
     html += `<button class="row" data-act="ws" data-ws="${w.id}" data-testid="ws-${w.id}"><span class="main"><span class="t ${needs ? 'strong' : ''}">${esc(w.name)}</span>
-      <span class="s">${w.goals.length} goals · ${open} open to-dos${run ? ` · ${run} running` : ''}</span></span>${I.chev}</button>`
+      <span class="s">${w.goals.length} goals · ${open} open items${run ? ` · ${run} running` : ''}</span></span>${I.chev}</button>`
   }
   html += `<button class="row" data-act="toast" data-m="New workspace (unchanged flow)"><span class="main"><span class="t sub">+ New workspace</span></span></button>`
   return html + '</div>'
@@ -428,7 +454,7 @@ function scrWs(r){
     const working = data().tasks.some(t => t.goal === g.id && t.state === 'running')
     const needs = g.items.some(it => it.needs && !isDone(it))
     html += `<button class="row" data-act="goal" data-ws="${w.id}" data-goal="${g.id}" data-testid="goal-${g.id}"><span style="color:var(--muted)">${I.goal.replace('<svg','<svg width="18" height="18"')}</span><span class="main"><span class="t ${needs ? 'strong':''}">${esc(g.title)}</span>
-      <span class="s">${open ? `${open} to-do${open>1?'s':''} open` : g.items.length ? 'All to-dos done' : 'No to-dos yet'}${working ? ' · work in progress' : ''}</span></span>${I.chev}</button>`
+      <span class="s">${open ? `${open} open item${open>1?'s':''}` : g.items.length ? 'Checklist done' : 'No checklist yet'}${working ? ' · work in progress' : ''}</span></span>${I.chev}</button>`
   }
   html += `<div class="sub" style="margin-top:16px"><button class="link" data-act="toast" data-m="Workspace chat (unchanged)">Workspace chat ›</button> &nbsp; <button class="link" data-act="toast" data-m="Done goals (unchanged)">Done goals ›</button></div>`
   return html + '</div>'
@@ -437,7 +463,7 @@ function scrGoal(r){
   const g = goalBy(r.ws, r.goal)
   const open = g.items.filter(it => !isDone(it)).length
   let html = header(g.title, { right: `<button class="icon-btn" data-act="toast" data-m="Goal ⋯: pause, rename, mark done, settings" aria-label="Goal menu">${I.more}</button>` })
-  html += `<div class="body" data-testid="goal-page"><div class="sub" style="text-align:center;margin-bottom:8px">${open} to-do${open===1?'':'s'} open · in ${esc(wsById(r.ws).name)}</div>`
+  html += `<div class="body" data-testid="goal-page"><div class="sub" style="text-align:center;margin-bottom:8px">${open} open item${open===1?'':'s'} · in ${esc(wsById(r.ws).name)}</div>`
   html += chatOf(r.ws, r.goal).map(([who, t]) => `<div class="msg ${who}"><div class="who">${who==='me' ? 'You' : 'Manager'}</div>${esc(t)}</div>`).join('')
   return html + '</div>'
 }
@@ -450,20 +476,19 @@ function scrMore(){
 // ---------- bottom area ----------
 function bar(){
   const L = labels(), c = ctx()
-  const openCount = data().workspaces.reduce((n, w) => n + w.goals.reduce((m, g) => m + g.items.filter(it => !isDone(it)).length, 0), 0)
-  const needsAny = data().workspaces.some(w => w.goals.some(g => g.items.some(it => it.needs && !isDone(it))))
+  const needsCount = needsRows().length
   const g = c.goal && goalBy(c.goal.ws, c.goal.goal)
   const goalOpen = g ? g.items.filter(it => !isDone(it)).length : 0
   const running = data().tasks.filter(t => t.state==='running').length
   const t = (id, label, icon, n, extra = '') => `<button class="tab ${extra} ${morphed && morphed[id] ? 'morph' : ''}" data-act="tab" data-tab="${id}" data-testid="tab-${id}" aria-current="${S.tab===id ? 'page' : 'false'}">${icon}<span class="lab">${esc(label)}${n ? `<span class="n">${n}</span>` : ''}</span></button>`
-  const todos = t('todos', 'To-dos', I.todos, openCount, needsAny ? 'needs' : '')
+  const needs = t('needs', 'Needs you', I.needs, needsCount, needsCount ? 'needs' : '')
   const tasks = t('tasks', L.tasks, g ? I.list : I.tasks, g ? goalOpen : running, g ? 'ctx' : '')
-  const ws = t('ws', L.ws, g ? I.goal : I.ws, 0, g ? 'ctx wide' : '')
+  const ws = t('ws', L.ws, I.ws, 0, g ? 'ctx' : '')
   if (S.variant === 'A') {
-    return `<nav class="bar" aria-label="App">${todos}${tasks}${ws}${t('more', 'More', I.more, 0)}</nav>
+    return `<nav class="bar" aria-label="App">${needs}${tasks}${ws}${t('more', 'More', I.more, 0)}</nav>
       <button class="say-pill" data-act="say" data-testid="say">${I.pen}Say something</button>`
   }
-  return `<nav class="bar" aria-label="App">${todos}${tasks}${ws}<div class="compose-c"><button data-act="say" aria-label="Say something" data-testid="say">${I.plus}</button></div></nav>`
+  return `<nav class="bar" aria-label="App">${needs}${tasks}${ws}<div class="compose-c"><button data-act="say" aria-label="Say something" data-testid="say">${I.plus}</button></div></nav>`
 }
 function sheet(){
   if (!S.sheet) return ''
@@ -483,7 +508,7 @@ function menu(){
 // ---------- render ----------
 function render(){
   const r = topRoute()
-  const fn = { todos:scrTodos, tasks:scrTasks, gtodo:scrGoalTodo, item:scrItem, task:scrTask, wslist:scrWsList, ws:scrWs, goal:scrGoal, more:scrMore }[r.s]
+  const fn = { needs:scrNeeds, ask:scrAsk, tasks:scrTasks, gcheck:scrGoalChecklist, item:scrItem, task:scrTask, wslist:scrWsList, ws:scrWs, goal:scrGoal, more:scrMore }[r.s]
   const phone = document.getElementById('phone')
   phone.dataset.screen = r.s
   phone.innerHTML = `<div class="status"><span>9:41</span><span>●●● ▮</span></div>${fn(r)}${bar()}${sheet()}${menu()}${toastMsg ? `<div class="toast">${esc(toastMsg)}</div>` : ''}`
@@ -492,17 +517,17 @@ function render(){
 function controls(){
   document.getElementById('c-variant').innerHTML = ['A','B'].map(v => `<button aria-pressed="${S.variant===v}" data-c="variant" data-v="${v}">${v === 'A' ? 'A · Four tabs' : 'B · Three + compose'}</button>`).join('')
   document.getElementById('c-variant-note').textContent = S.variant === 'A'
-    ? 'To-dos · Tasks · Workspaces · More, with a floating Say something pill.'
-    : 'To-dos · Tasks · Workspaces, with Say something as a fixed button at the end of the bar. More moves to the ⋯ in each tab’s header. Recommended.'
+    ? 'Needs you · Tasks · Workspaces · More, with a floating Say something pill.'
+    : 'Needs you · Tasks · Workspaces, with Say something as a fixed button at the end of the bar. More moves to the ⋯ in each tab’s header. Recommended.'
   document.getElementById('c-data').innerHTML = [['full','Sample data'],['empty','Empty']].map(([v,l]) => `<button aria-pressed="${S.dataset===v}" data-c="data" data-v="${v}">${l}</button>`).join('')
   document.getElementById('c-jumps').innerHTML = JUMPS.map((j, i) => `<button class="jump" data-c="jump" data-v="${i}">${j[0]}</button>`).join('')
 }
 const JUMPS = [
-  ['1. To-dos by workspace', () => { S.tab='todos'; S.stacks.todos=[{s:'todos'}]; S.todoView='open' }],
+  ['1. Needs you', () => { S.tab='needs'; S.stacks.needs=[{s:'needs'}] }],
   ['2. Running tasks → queued', () => { S.stacks.ws=[{s:'wslist'}]; S.tab='tasks'; S.stacks.tasks=[{s:'tasks'}]; S.seg='queued' }],
-  ['3. Open a goal: Tasks → To-do', () => { S.stacks.ws=[{s:'wslist'},{s:'ws',ws:'cezar'},{s:'goal',ws:'cezar',goal:'nv'}]; S.tab='ws' }],
-  ['4. Goal to-do list', () => { S.stacks.ws=[{s:'wslist'},{s:'ws',ws:'cezar'},{s:'goal',ws:'cezar',goal:'nv'}]; syncGoalTodo(); S.tab='tasks' }],
-  ['5. To-do → its task', () => { S.tab='todos'; S.stacks.todos=[{s:'todos'},{s:'item',ws:'cezar',goal:'nv',item:'nv2'},{s:'task',id:'t2'}] }],
+  ['3. Open a goal: Tasks → Checklist', () => { S.stacks.ws=[{s:'wslist'},{s:'ws',ws:'cezar'},{s:'goal',ws:'cezar',goal:'nv'}]; S.tab='ws' }],
+  ['4. Goal checklist', () => { S.stacks.ws=[{s:'wslist'},{s:'ws',ws:'cezar'},{s:'goal',ws:'cezar',goal:'nv'}]; syncGoalChecklist(); S.tab='tasks' }],
+  ['5. Checklist item → its task', () => { S.stacks.ws=[{s:'wslist'},{s:'ws',ws:'cezar'},{s:'goal',ws:'cezar',goal:'nv'}]; syncGoalChecklist(); S.tab='tasks'; S.stacks.gcheck=[{s:'gcheck',ws:'cezar',goal:'nv'},{s:'item',ws:'cezar',goal:'nv',item:'nv2'},{s:'task',id:'t2'}] }],
   ['6. Say something sheet', () => { S.sheet = true }],
   ['7. Empty states', () => { S.dataset='empty'; S.stacks=fresh().stacks; S.tab='tasks'; S.seg='running' }],
 ]
@@ -511,9 +536,9 @@ document.addEventListener('click', e => {
   if (c) {
     const v = c.dataset.v
     if (c.dataset.c === 'variant') S.variant = v
-    if (c.dataset.c === 'data') { S.dataset = v; S.stacks = fresh().stacks; S.tab = 'todos' }
+    if (c.dataset.c === 'data') { S.dataset = v; S.stacks = fresh().stacks; S.tab = 'needs' }
     if (c.dataset.c === 'jump') { S.dataset = 'full'; S.sheet = null; S.menu = false; JUMPS[+v][1]() }
-    morphed = null; syncGoalTodo(); save(); render(); return
+    morphed = null; syncGoalChecklist(); save(); render(); return
   }
   if (e.target.closest('[data-stop]') && !e.target.closest('[data-act]')) return
   const a = e.target.closest('[data-act]'); if (!a) return
@@ -530,7 +555,13 @@ document.addEventListener('click', e => {
     }
     case 'alltasks': return go({ s:'tasks' })
     case 'seg': return setTop({ seg:d.v })
-    case 'todoview': return setTop({ todoView:d.v })
+    case 'need': {
+      const r = needsRows().find(x => x.id === d.id)
+      if (r.kind === 'failed') { S.taskTab = 'activity'; return go({ s:'task', id:r.task }) }
+      if (r.kind === 'item') return go({ s:'item', ws:r.ws, goal:r.goal, item:r.item })
+      return go({ s:'ask', id:r.id })
+    }
+    case 'answer': S.answered[d.id] = true; back(); return toast('Answered · it left Needs you')
     case 'tasktab': return setTop({ taskTab:d.v })
     case 'fold': S.foldDone[d.goal] = S.foldDone[d.goal] === false; return setTop({})
     case 'toggle': { const it = data().workspaces.flatMap(w => w.goals.flatMap(g => g.items)).find(x => x.id === d.id); S.toggled[d.id] = !isDone(it); save(); return toast(S.toggled[d.id] ? 'Marked done' : 'Reopened') }
@@ -554,7 +585,7 @@ if (qp.get('variant')) S.variant = qp.get('variant')
 if (qp.get('fresh')) S = fresh(S.variant)
 if (qp.get('jump')) { S.dataset = 'full'; JUMPS[+qp.get('jump')][1]() }
 if (location.search) history.replaceState(null, '', location.pathname)
-syncGoalTodo(); save(); render()
+syncGoalChecklist(); save(); render()
 </script>
 </body>
 </html>
