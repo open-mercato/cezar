@@ -173,6 +173,8 @@ export const healthResponseSchema = z.object({
   instanceId: z.string().optional(),
   /** Absent where `statfs` is unavailable or fails. */
   disk: diskInfoSchema.optional(),
+  /** Sent only as `true`: the boot project's task history cannot be written, so events stay live-only (#1579). */
+  historyUnsaved: z.literal(true).optional(),
   /**
    * What waits on the user, counts only — sent to an authenticated reader alone (a phone through
    * the relay, or a hosted cockpit) and absent in local mode, where health is CORS-open. Absent

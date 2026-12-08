@@ -2203,6 +2203,7 @@ export function createAppParts(deps: ServerDeps) {
       bootProject: workspace.bootProject,
       ...(process.env.CEZ_INSTANCE_ID ? { instanceId: process.env.CEZ_INSTANCE_ID } : {}),
       ...diskHealth(bootRoot, undefined, undefined, diskGuard.status()),
+      ...(bootContext.store.historyUnsaved() ? { historyUnsaved: true as const } : {}),
     };
   };
   // The scope-dependent fields, added per send: the cache below is process-wide, so a phone must

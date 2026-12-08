@@ -82,12 +82,22 @@ export function diskNote(health: HealthResponse): string | null {
   return `Only ${formatFree(disk.freeBytes)} free on the disk holding task worktrees.${used}${effect} Reclaim finished tasks' worktrees (branches are kept) or delete old tasks.`
 }
 
+/**
+ * Task history cannot be written for the boot project (#1579) — on macOS, usually revoked
+ * Files and Folders access. Null while saving works. Exported for the tests.
+ */
+export function historyNote(health: HealthResponse): string | null {
+  if (!health.historyUnsaved) return null
+  return "Task history isn't being saved for this project: cezar can't write to its folder. Messages and events still work live but are lost on restart. On macOS, grant access in System Settings → Privacy & Security → Files and Folders."
+}
+
 /** The trigger's hover tooltip: the cezar version, then the blocker if there is one — else
  *  the optional tools still worth knowing about. Exported for the tests. */
 export function toolsTooltip(health: HealthResponse): string {
   const base = `cezar v${health.version}`
   const blocker = toolsBlocker(health)
   if (blocker) return `${base} · ${blocker}`
+  if (health.historyUnsaved) return `${base} · task history is not being saved`
   const low = health.disk?.guardWarning
     ? ` · ${health.disk.guardWarning}`
     : health.disk?.level === 'low' ? ` · low disk space (${formatFree(health.disk.freeBytes)} free)` : ''
@@ -116,7 +126,7 @@ export function forgeNote(forge: ForgeInfo | null | undefined): string | null {
 /** The aggregate: green when cez can actually work (an agent CLI is present and the default
  *  runner is among them), amber otherwise — per-row dots are where red lives. */
 export function toolsTone(health: HealthResponse): 'success' | 'pending' {
-  return toolsBlocker(health) || diskNote(health) ? 'pending' : 'success'
+  return toolsBlocker(health) || diskNote(health) || historyNote(health) ? 'pending' : 'success'
 }
 
 export function ToolsMenu({ health, forge }: { health: HealthResponse | undefined; forge: ForgeInfo | null | undefined }) {
@@ -153,6 +163,7 @@ export function ToolsMenu({ health, forge }: { health: HealthResponse | undefine
 export function ToolsMenuItems({ health, forge }: { health: HealthResponse; forge: ForgeInfo | null | undefined }) {
   const note = forgeNote(forge)
   const disk = diskNote(health)
+  const history = historyNote(health)
   return (
     <>
         <DropdownMenuLabel className="eyebrow text-soft-foreground">
@@ -166,6 +177,14 @@ export function ToolsMenuItems({ health, forge }: { health: HealthResponse; forg
             <DropdownMenuSeparator />
             <p data-slot="forge-note" className="px-2 py-1.5 text-meta leading-snug text-muted-foreground">
               {note}
+            </p>
+          </>
+        ) : null}
+        {history ? (
+          <>
+            <DropdownMenuSeparator />
+            <p data-slot="history-note" className="px-2 py-1.5 text-meta leading-snug text-muted-foreground">
+              {history}
             </p>
           </>
         ) : null}
