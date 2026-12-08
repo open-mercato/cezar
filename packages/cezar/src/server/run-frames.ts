@@ -1,7 +1,5 @@
 import { WORKSPACE_RUN_EVENT_OMITTED_KEYS, type WorkspaceRunEvent } from '@open-mercato/cezar-contract';
 import { publicRunRecord, type RunRecord, type RunStore } from '../runs/store.ts';
-import type { RunRecord, RunStore } from '../runs/store.ts';
-import { publicRun } from '../runs/public-run.ts';
 
 /**
  * The SSE `data:` strings for one `run` emit, each built at most once however many streams
@@ -18,7 +16,6 @@ export type RunFrameListener = (run: RunRecord, frames: RunFrames) => void;
 
 export function toWorkspaceRunEvent(run: RunRecord, project: string): WorkspaceRunEvent {
   const frame: Record<string, unknown> = { ...publicRunRecord(run), project };
-  const frame: Record<string, unknown> = { ...publicRun(run), project };
   for (const key of WORKSPACE_RUN_EVENT_OMITTED_KEYS) delete frame[key];
   return frame as WorkspaceRunEvent;
 }
@@ -43,13 +40,11 @@ export function onRunFrames(store: RunStore, listener: RunFrameListener): () => 
       const workspace = new Map<string, string>();
       const frames: RunFrames = {
         record: () => (record ??= JSON.stringify(publicRunRecord(run))),
-        record: () => (record ??= JSON.stringify(publicRun(run))),
         workspace: (project, slim = true) => {
           const key = `${slim ? 's' : 'f'}:${project}`;
           let text = workspace.get(key);
           if (text === undefined) {
             text = JSON.stringify(slim ? toWorkspaceRunEvent(run, project) : { ...publicRunRecord(run), project });
-            text = JSON.stringify(slim ? toWorkspaceRunEvent(run, project) : { ...publicRun(run), project });
             workspace.set(key, text);
           }
           return text;

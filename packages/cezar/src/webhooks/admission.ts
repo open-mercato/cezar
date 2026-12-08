@@ -9,7 +9,6 @@ import { selected } from './lifecycle.ts';
 import { renderPayload } from './payload.ts';
 import { maskDestination } from './destination.ts';
 import { assertNoSymlink, atomicWrite, prepareWrite, readState, statePath, StateIntegrityError, syncDirectory } from './storage.ts';
-import { assertNoSymlink, atomicWrite, readState, statePath, StateIntegrityError, syncDirectory } from './storage.ts';
 import { renameWithRetry } from '../fs-rename.ts';
 
 const time = z.iso.datetime();

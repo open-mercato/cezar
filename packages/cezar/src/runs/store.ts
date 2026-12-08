@@ -47,9 +47,7 @@ import { workflowDefSchema } from '../workflows/types.ts';
 // `dispatch` object and its wire half are literally the same schema, so they cannot drift.
 import type { DispatchReport, RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
 import { RUN_TAGS_MAX, runTagSchema } from '@open-mercato/cezar-contract';
-import { dispatchSchema, runParkedSchema, runSubjectSchema, trackerAssociationSchema, trackerAutomationEventSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
-import type { RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
-import { dispatchSchema, runSubjectSchema, chatSourceRecordSchema, trackerAssociationSchema, trackerAutomationEventSchema, runAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
+import { dispatchSchema, runParkedSchema, runSubjectSchema, chatSourceRecordSchema, trackerAssociationSchema, trackerAutomationEventSchema, runAttentionRequestSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
 
 import { foldReportedModel, foldRunModels } from './reported-model.ts';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
