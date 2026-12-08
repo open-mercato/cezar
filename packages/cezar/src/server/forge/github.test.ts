@@ -2674,6 +2674,18 @@ describe('fetchRefStatuses', () => {
     expect(sent).toContain('checkSuites');
   });
 
+  it('falls back to the rollup-only query when the chips query with suites fails (#2036, #969)', async () => {
+    const queries: string[] = [];
+    const runGraphql = vi.fn(async (query: string) => {
+      queries.push(query);
+      if (query.includes('checkSuites')) throw new Error('Resource not accessible by personal access token');
+      return reply({ r0: prNode({ commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] } }) });
+    });
+    expect((await fetchRefStatuses(runGraphql, 'o', 'n', [7])).resolved[7]?.status).toBe('ready');
+    expect(queries).toHaveLength(2);
+    expect(queries[1]).not.toContain('checkSuites');
+  });
+
   it('reads a PR with no CI configured as a PR with nothing failing', async () => {
     const runGraphql = vi.fn(async () => reply({ r0: prNode({ commits: { nodes: [{ commit: { statusCheckRollup: null } }] } }) }));
     expect((await fetchRefStatuses(runGraphql, 'o', 'n', [7])).resolved[7]?.status).toBe('ready');
