@@ -29,5 +29,5 @@ Reverses part of #2272, which let Manager own mobile task creation. The button m
 
 ### Phase 1: Restore the button
 
-- [ ] 1.1 Render the button and update the regression test
-- [ ] 1.2 Update the docs page and the spec
+- [x] 1.1 Render the button and update the regression test — 0b3707257
+- [x] 1.2 Update the docs page and the spec — 0b3707257
