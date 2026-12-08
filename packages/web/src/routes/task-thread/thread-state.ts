@@ -302,6 +302,16 @@ const isCloseReason = (value: string | undefined): value is QuestionClosed['reas
 const isAskQuestion = (value: unknown): value is UiAskQuestion =>
   isRecord(value) && typeof value.header === 'string' && Array.isArray(value.options)
 
+/** `CEZ:ASK-CLOSE` lines (#2310): the server strips them from the v1 twin, so the v2 copy must
+ *  lose them too or the dedup misses and the reply renders twice. Mirrors `stripAskCloseMarkers`. */
+function withoutAskCloseLines(text: string): string {
+  if (!text.includes('CEZ:ASK-CLOSE')) return text
+  return text
+    .replace(/^[ \t]*CEZ:ASK-CLOSE[ \t]+\S{1,64}(?:[ \t]+[^\n]*?)?[ \t]*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trimEnd()
+}
+
 /** The engine's turn-end markers (`CEZ:DONE`, `CEZ:MONITORING` from #490) plus the in-band
  *  task-reference marker lines (`CEZ:PR=` / `CEZ:ISSUE=` / `CEZ:TITLE=`, spec
  *  2026-07-18-task-ref-markers). v1 `text` lines arrive pre-stripped by the server; v2 message
@@ -315,7 +325,7 @@ const isAskQuestion = (value: unknown): value is UiAskQuestion =>
  *  user can still read the question and answer via the composer. Hiding it would delete the
  *  question from the thread entirely. */
 function stripDoneMarker(text: string, stripAsk: boolean): string {
-  let trailing = text
+  let trailing = withoutAskCloseLines(text)
     .replace(/\s*CEZ:DONE\s*$/, '')
     .replace(/\s*CEZ:MONITORING\s*$/, '')
   if (stripAsk) trailing = trailing.replace(/\s*CEZ:ASK[ \t]+\{[\s\S]*\}\s*$/, '')

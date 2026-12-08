@@ -51,4 +51,23 @@ describe('SessionCard', () => {
     expect(loading.lastElementChild!.className).toContain('min-h-4')
     expect(document.body.textContent).not.toMatch(/task de81d115/)
   })
+
+  it('keeps the loading chip valid inside a paragraph (no block placeholder)', () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter>
+          <p data-testid="sentence">
+            See <TaskChipLabel projectId="p1" runId="de81d115abcdef" />
+          </p>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const sentence = screen.getByTestId('sentence')
+    expect(sentence.querySelector('[data-slot="skeleton"]')?.tagName).toBe('SPAN')
+    expect(sentence.querySelector('div, p, ul, ol, section, table')).toBeNull()
+    expect(consoleError.mock.calls.flat().join(' ')).not.toMatch(/cannot be a descendant|cannot contain a nested/)
+    consoleError.mockRestore()
+  })
 })

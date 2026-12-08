@@ -42,9 +42,9 @@ function pickerCore(config: PickerConfig): string {
   return PICKER_SOURCE.replace('__CEZAR_DESIGN_CONFIG__', () => json);
 }
 
-export function pickerScript(config: { parentOrigin: string; upstreamOrigin: string }): string {
+export function pickerScript(config: { parentOrigins: string[]; upstreamOrigin: string }): string {
   // The page's address rides along, so the Preview's bar follows in-page moves through the mirror.
-  return pickerCore(config) + locationReporterScript(config.parentOrigin);
+  return pickerCore(config) + locationReporterScript(config.parentOrigins);
 }
 
 /**

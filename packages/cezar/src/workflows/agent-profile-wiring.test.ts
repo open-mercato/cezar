@@ -1,7 +1,7 @@
 import { buildChildEnv } from '../core/agent-env.ts';
 import * as trackerAccess from '../server/tracker/task-access.ts';
 import { TrackerAgentBindingError } from '../server/tracker/agent-credentials.ts';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -90,18 +90,39 @@ describe('RunManager agent-profile resolution', () => {
       steps: [{ id: 'work', name: 'work', kind: 'agent' }],
     });
 
-  it('delivers fresh context and a scoped capability, never vendor credentials, on steps and continuations', async () => {
+  it('keeps the automation CLI reachable when Dispatch is disabled globally and for the run (#2382)', async () => {
+    vi.stubEnv('CEZ_DISPATCH', '0');
+    vi.stubEnv('CEZ_AUTOMATIONS', '1');
+    vi.stubEnv('CEZ_API_URL', 'http://127.0.0.1:3456');
+    const run = newRun();
+    store.updateRun(run.id, { dispatchAuthorized: false });
+
+    const { env } = await seam().agentEnvForStep(run.id, 'claude');
+
+    expect(env.CEZ_API_URL).toBe('http://127.0.0.1:3456');
+  });
+
+  it('creates the dispatch tree dir before an env names it (#1485)', async () => {
+    const run = newRun();
+    store.updateRun(run.id, { dispatch: { rootRunId: run.id } });
+    const { env } = await seam().agentEnvForStep(run.id, 'claude');
+    expect(env.CEZ_TREE_DIR).toBe(join(repoRoot, '.ai/cezar/dispatch', run.id));
+    expect(existsSync(env.CEZ_TREE_DIR!)).toBe(true);
+  });
+
+  it('keeps tracker context and scoped access on steps and continuations when Dispatch is denied (#2382)', async () => {
     vi.stubEnv('CEZ_API_URL', 'http://127.0.0.1:3456');
     vi.stubEnv('CEZ_BIN', '/synthetic/cezar.js');
     const read = vi.spyOn(trackerAccess, 'trackerTaskContext').mockResolvedValue({ issueId: '100', statusId: 'todo', fetchedAt: new Date().toISOString(), comments: [], transitions: [], limitations: [], item: { kind: 'issue', id: 'SAM-1', title: 'Example', body: 'Current requirements', bodyTruncated: false, unsupportedContent: false, url: 'https://example.com', labels: [], author: '', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', status: 'To Do' } });
     const run = newRun();
-    store.updateRun(run.id, { status: 'running', automationTracker: { automationId: 'a', automationRevision: 1, receiptId: 'r', provider: 'jira', key: 'SAM-1', issueId: '100', association: trackerAssociation, access: { version: 1, writes: [] }, url: 'https://example.com' } });
+    store.updateRun(run.id, { status: 'running', dispatchAuthorized: false, automationTracker: { automationId: 'a', automationRevision: 1, receiptId: 'r', provider: 'jira', key: 'SAM-1', issueId: '100', association: trackerAssociation, access: { version: 1, writes: [] }, url: 'https://example.com' } });
     const first = await seam().agentEnvForStep(run.id, 'claude');
     // The context rides in a file the note points at, never inline in the prompt or argv.
     const contextFile = join(repoRoot, '.ai/cezar/runs', `${run.id}.tracker-context.json`);
     expect(first.trackerContext).toContain(contextFile);
     expect(first.trackerContext).not.toContain('Current requirements');
     expect(JSON.parse(readFileSync(contextFile, 'utf8')).item.body).toBe('Current requirements');
+    expect(first.env.CEZ_API_URL).toBe('http://127.0.0.1:3456');
     expect(first.env.JIRA_API_TOKEN).toBeUndefined();
     expect(first.env.LINEAR_API_KEY).toBeUndefined();
     expect(manager.trackerTaskForCapability(first.env.CEZ_TRACKER_CAPABILITY)?.id).toBe(run.id);
@@ -246,14 +267,21 @@ describe('RunManager agent-profile resolution', () => {
     const { env, profileId } = await seam().agentEnvForStep(run.id, 'claude');
     expect(profileId).toBe('default');
     // The base run env only: the handoff contract (spec 007) plus the task-scoped
-    // temp directory (#785), artifacts directory, related-tests record and cezar's own binary. No ACCOUNT variable, which is this test's subject.
+    // temp directory (#785), artifacts directory, related-tests record and cezar's own binary, plus
+    // the heavy-run shims' PATH and Claude env file. No ACCOUNT variable, which is this test's subject.
     expect(Object.keys(env).sort()).toEqual([
+      'CEZAR_TASK_TAG',
       'CEZ_ARTIFACTS_DIR',
       'CEZ_BIN',
       'CEZ_HANDOFF_FILE',
+      'CEZ_HOME_ID',
+      'CEZ_INSTANCE_PID',
+      'CEZ_INSTANCE_START',
       'CEZ_TASK_ID',
       'CEZ_TEST_COMMAND_FILE',
       'CEZ_TODOS_FILE',
+      'CLAUDE_ENV_FILE',
+      'PATH',
       'TEMP',
       'TMP',
       'TMPDIR',
@@ -278,6 +306,9 @@ describe('RunManager agent-profile resolution', () => {
     expect(env.CLAUDE_CONFIG_DIR).toBe(join(home, 'claude-klaudiusz'));
     // The handoff plumbing still rides along — the account is additive, not a replacement.
     expect(env.CEZ_TASK_ID).toBe(run.id);
+    if (process.platform === 'linux' || process.platform === 'darwin') {
+      expect(env.CEZ_INSTANCE_START).toMatch(/^\d+$/);
+    }
   });
 
   it('resolves each step of a MIXED-backend workflow against its own provider', async () => {

@@ -16,7 +16,7 @@
  * `versions.backup-*` siblings are listed, and removed only on an explicit `--backups`.
  */
 
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';

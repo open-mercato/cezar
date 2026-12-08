@@ -14,7 +14,7 @@
  * or resumes their runs on the next start. The dialog warns before that happens.
  */
 
-import { spawn } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
 
 import { currentEntry } from './layout.ts';
 
