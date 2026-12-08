@@ -1,5 +1,4 @@
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -76,6 +75,8 @@ describe('GET /runs omits workflowDef', () => {
     const body = buildPrBody(store.readPublishedHandoff(id), 'Work');
     expect(body).toContain('Checked [REDACTED]');
     expect(body).not.toContain(key);
+  });
+
   it('redacts Telegram delivery identifiers from list and detail responses', async () => {
     const source = { provider: 'telegram' as const,
       id: randomUUID(), botId: 'bot-123', epoch: randomUUID(), projectId: 'project', receiverId: 'receiver',
