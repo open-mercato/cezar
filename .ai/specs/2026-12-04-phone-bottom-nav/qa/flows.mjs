@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const page_ = 'file://' + join(here, '..', 'prototype.html')
-const shots = join(here, '..', 'shots')
+const shots = process.env.SHOTS || join(here, '..', 'shots')
 const cache = join(homedir(), 'Library/Caches/ms-playwright')
 const shell = readdirSync(cache).filter((d) => d.startsWith('chromium_headless_shell-')).sort().pop()
 const exe = [join(cache, shell, 'chrome-headless-shell-mac-arm64/chrome-headless-shell'), join(cache, shell, 'chrome-mac/headless_shell')].find(existsSync)
@@ -20,16 +20,18 @@ let failed = 0
 const ok = (cond, msg) => { if (!cond) { failed++; console.log('FAIL', msg) } else console.log('ok  ', msg) }
 const phone = page.locator('#phone')
 const shot = async (name) => { await page.waitForTimeout(450); return phone.screenshot({ path: join(shots, `${name}.png`) }) }
-const tabLabel = (id) => page.locator(`[data-testid=tab-${id}] .lab`).innerText()
+const tabLabel = async (id) => (await page.locator(`[data-testid=tab-${id}] .lab`).innerText()).replace(/\s*\d+$/, '').trim()
 const screen = () => phone.getAttribute('data-screen')
 
 for (const v of ['B', 'A']) {
   await page.goto(`${page_}?variant=${v}&fresh=1`)
   await page.evaluate(() => localStorage.clear())
   await page.goto(`${page_}?variant=${v}&fresh=1`)
-  ok(await screen() === 'todos', `${v}: opens on To-dos`)
+  ok(await screen() === 'needs', `${v}: opens on Needs you`)
+  ok((await tabLabel('needs')).startsWith('Needs you'), `${v}: first tab says Needs you`)
+  ok(!/to-?do/i.test(await phone.innerText()), `${v}: no to-do wording`)
   ok((await tabLabel('ws')).startsWith('Workspaces'), `${v}: third tab says Workspaces`)
-  await shot(`${v}-01-todos`)
+  await shot(`${v}-01-needs-you`)
   // running -> queued
   await page.click('[data-testid=tab-tasks]')
   await shot(`${v}-02-tasks-running`)
@@ -39,30 +41,31 @@ for (const v of ['B', 'A']) {
   // Workspaces -> workspace -> goal: tabs morph
   await page.click('[data-testid=tab-ws]')
   await page.click('[data-testid=ws-cezar]')
-  ok((await tabLabel('ws')) === 'cezar', `${v}: inside a workspace the tab names it`)
+  ok((await tabLabel('ws')) === 'Workspaces', `${v}: inside a workspace the tab still says Workspaces`)
   await shot(`${v}-04-workspace`)
   await page.click('[data-testid=goal-nv]')
   ok(await screen() === 'goal', `${v}: goal page`)
-  ok((await tabLabel('ws')) === 'New view on phones', `${v}: tab becomes the goal name`)
-  ok((await tabLabel('tasks')).startsWith('To-do'), `${v}: Tasks becomes To-do`)
+  ok((await tabLabel('ws')) === 'cezar', `${v}: inside a goal the tab names its workspace`)
+  ok((await tabLabel('tasks')).startsWith('Checklist'), `${v}: Tasks becomes Checklist`)
+  ok((await tabLabel('needs')).startsWith('Needs you'), `${v}: first tab stays Needs you inside a goal`)
   await shot(`${v}-05-goal`)
   await page.click('[data-testid=tab-tasks]')
-  ok(await screen() === 'gtodo', `${v}: To-do tab shows the goal checklist`)
-  await shot(`${v}-06-goal-todo`)
+  ok(await screen() === 'gcheck', `${v}: Checklist tab shows the goal checklist`)
+  await shot(`${v}-06-goal-checklist`)
   await page.click('[data-testid=item-nv2]')
-  ok(await screen() === 'item', `${v}: to-do opens`)
-  await shot(`${v}-07-todo`)
+  ok(await screen() === 'item', `${v}: checklist item opens`)
+  await shot(`${v}-07-item`)
   await page.click('[data-testid=task-t2]')
   ok(await screen() === 'task', `${v}: its task opens`)
   await shot(`${v}-08-task`)
-  // re-tap To-do goes back to the list root
+  // re-tap Checklist goes back to the list root
   await page.click('[data-testid=tab-tasks]')
-  ok(await screen() === 'gtodo', `${v}: re-tap To-do returns to the checklist`)
+  ok(await screen() === 'gcheck', `${v}: re-tap Checklist returns to the checklist`)
   await page.click('[data-testid=goal-all-tasks]')
   ok(await screen() === 'tasks', `${v}: running and queued reachable inside a goal`)
-  // Global To-dos keeps the goal context
-  await page.click('[data-testid=tab-todos]')
-  ok((await tabLabel('ws')) === 'New view on phones', `${v}: context kept on the To-dos tab`)
+  // Needs you keeps the goal context
+  await page.click('[data-testid=tab-needs]')
+  ok((await tabLabel('tasks')).startsWith('Checklist'), `${v}: context kept on the Needs you tab`)
   // re-tap goal tab: goal -> workspace -> list
   await page.click('[data-testid=tab-ws]')
   ok(await screen() === 'goal', `${v}: goal tab returns to the goal`)
@@ -70,11 +73,12 @@ for (const v of ['B', 'A']) {
   ok(await screen() === 'ws' && (await tabLabel('tasks')).startsWith('Tasks'), `${v}: re-tap goes up to the workspace, Tasks is back`)
   await page.click('[data-testid=tab-ws]')
   ok(await screen() === 'wslist', `${v}: re-tap again reaches Workspaces`)
-  // To-dos -> item -> Open goal enters context
-  await page.click('[data-testid=tab-todos]')
-  await page.click('[data-testid=item-c1]')
+  // Needs you -> waiting item -> Open goal enters context
+  await page.click('[data-testid=tab-needs]')
+  ok(await page.locator('[data-testid^=need-]').count() === Number(await page.locator('[data-testid=tab-needs] .n').first().innerText().catch(() => 'NaN')), `${v}: the badge equals the rows`)
+  await page.click('[data-testid^=need-i-]')
   await page.click('[data-testid=open-goal]')
-  ok(await screen() === 'goal' && (await tabLabel('ws')) === 'Checkout redesign', `${v}: Open goal from a to-do switches context`)
+  ok(await screen() === 'goal' && (await tabLabel('tasks')).startsWith('Checklist') && (await phone.innerText()).includes('Checkout redesign'), `${v}: Open goal from a waiting item switches context`)
   // composer from a goal
   await page.click('[data-testid=say]')
   await shot(`${v}-09-say`)
@@ -90,9 +94,9 @@ for (const v of ['B', 'A']) {
   await page.click('[data-testid=seg-running]')
   ok(await page.locator('[data-testid=empty-running]').count() === 1, `${v}: empty running`)
   await shot(`${v}-10-empty-tasks`)
-  await page.click('[data-testid=tab-todos]')
-  ok(await page.locator('[data-testid=empty-todos]').count() === 1, `${v}: empty to-dos`)
-  await shot(`${v}-11-empty-todos`)
+  await page.click('[data-testid=tab-needs]')
+  ok(await page.locator('[data-testid=empty-needs]').count() === 1, `${v}: Nothing needs you`)
+  await shot(`${v}-11-empty-needs-you`)
   await page.click('[data-c=data][data-v=full]')
 }
 ok(errors.length === 0, `no page errors ${errors.join(' | ')}`)
