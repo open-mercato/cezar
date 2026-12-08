@@ -10602,6 +10602,12 @@ export function createAppParts(deps: ServerDeps) {
   // mounts its `use('*')` scope resolver over the whole prefix, and Hono runs matched middleware
   // in registration order. `/health` in particular answers for the workspace, has no project to
   // resolve, and is the CORS-open discovery route — it must not sit behind the resolver.
+  app
+    .route(V1_PREFIX, telegramBindingRoutes)
+    .route(V1_PREFIX, slackBindingRoutes)
+    .route(V1_PREFIX, discordBindingRoutes)
+    .route(V1_PREFIX, extensionBindings)
+    .route(V1_PREFIX, globalExtensionRoutes(bootContext, extensionsUnavailable, () => capabilities().localHandoff));
   return {
     app,
     v1,
@@ -10647,12 +10653,6 @@ export type ServerApp = Hono<
 export function createApp(deps: ServerDeps): ServerApp {
   const { app, v1, workspaceV1, finish } = createAppParts(deps);
   const routed = app
-  const routed = app
-    .route(V1_PREFIX, telegramBindingRoutes)
-    .route(V1_PREFIX, slackBindingRoutes)
-    .route(V1_PREFIX, discordBindingRoutes)
-    .route(V1_PREFIX, extensionBindings)
-    .route(V1_PREFIX, globalExtensionRoutes(bootContext, extensionsUnavailable, () => capabilities().localHandoff))
     .route(V1_SCOPED_PREFIX, v1)
     .route(V1_PREFIX, v1)
     .route(V1_PREFIX, workspaceV1);
