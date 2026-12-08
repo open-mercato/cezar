@@ -235,8 +235,8 @@ export function AssetsView({ runId, routed, run }: { runId: string; routed: bool
             <>
               {isTextAsset ? (
                 <CopyAssetButton
-                  text={artifactText.data}
-                  resetKey={`${current.name}@${current.updatedAt}`}
+                  text={artifactText.isError ? undefined : artifactText.data}
+                  resetKey={`${runId}:${current.name}@${current.updatedAt}#${reloads}`}
                 />
               ) : null}
               <Button asChild variant="ghost" size="sm" className="text-muted-foreground max-sm:size-[30px] max-sm:px-0">
