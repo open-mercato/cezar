@@ -12,7 +12,7 @@ test('the checklist grip shows live work and reorders with pointer and keyboard'
   await app.open('/ws/fixture/goals/checkout?reorder')
   const phone = await browser.evaluate(() => innerWidth < 768)
   if (phone) {
-    await screen.getByRole('button', 'Checklist').tap()
+    await screen.getByRole('navigation', 'App').getByRole('link', /^Checklist/).tap()
     await browser.evaluate(async () => {
       const sheet = document.querySelector('[data-slot="sheet-content"]')
       await Promise.all(sheet?.getAnimations().map((animation) => animation.finished.catch(() => {})) ?? [])
@@ -115,7 +115,8 @@ test('the checklist grip shows live work and reorders with pointer and keyboard'
   await browser.keyboard.press('Enter')
   await expect(title).toHaveAttribute('aria-expanded', 'true')
   const preview = browser.locator('[data-slot="whats-left-item-open"] [data-slot="checklist-item-detail"]')
-  await expect(preview.getByRole('link', 'Check the rollout · Done')).toBeVisible()
+  // The item's next step (item-57061c): its task finished, the PR is the one place to act.
+  await expect(preview.getByRole('link', 'Open PR')).toBeVisible()
   expect(await browser.evaluate(() => {
     const title = document.querySelector('[data-slot="whats-left-item-open"] [data-slot="checklist-item-expand"]')!
     const detail = document.querySelector('[data-slot="whats-left-item-open"] [data-slot="checklist-item-detail"]')!
@@ -133,7 +134,7 @@ test('the checklist grip shows live work and reorders with pointer and keyboard'
 test('a sole working item has a pulsing grip and no reorder control', async ({ app, screen, browser }) => {
   await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
   await app.open('/ws/fixture/goals/checkout?reorder&single')
-  if (await browser.evaluate(() => innerWidth < 768)) await screen.getByRole('button', 'Checklist').tap()
+  if (await browser.evaluate(() => innerWidth < 768)) await screen.getByRole('navigation', 'App').getByRole('link', /^Checklist/).tap()
   const checklist = screen.getByRole('region', /^Checklist/)
   const status = browser.locator(workingSelector)
   const title = checklist.getByRole('button', second)
@@ -155,7 +156,7 @@ test('narrow desktop can toggle reorder from the checklist with mouse and keyboa
   await browser.setViewport({ width: 390, height: 844 })
   await app.open('/ws/fixture/goals/checkout?reorder')
   expect(await browser.evaluate(() => matchMedia('(pointer: fine)').matches)).toBe(true)
-  await screen.getByRole('button', 'Checklist').tap()
+  await screen.getByRole('navigation', 'App').getByRole('link', /^Checklist/).tap()
   const checklist = screen.getByRole('region', /^Checklist/)
   const toggle = checklist.getByRole('button', 'Reorder checklist')
   const title = checklist.getByRole('button', first)

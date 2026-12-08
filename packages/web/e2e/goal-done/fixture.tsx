@@ -10,6 +10,9 @@ import { managerFixture, userMessage } from '@/routes/manager/manager-fixtures'
 import type { GoalSummary, GoalTask } from '@/routes/new-view/goal/goal-data'
 import { GoalPage } from '@/routes/new-view/goal/goal-page'
 import { NewViewPhoneProvider } from '@/routes/new-view/new-view-shell'
+import { PhoneHistory } from '@/routes/new-view/phone-back'
+import { NewViewTabBar } from '@/routes/new-view/phone-workspace-chrome'
+import type { WorkspaceIndex } from '@/routes/new-view/workspace-index'
 import '@/styles/index.css'
 
 const today = new Date()
@@ -136,18 +139,26 @@ window.fetch = async (input, init) => {
   return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
 }
 
+// The phone's bottom bar, as the shell renders it: its Checklist tab opens the goal's checklist sheet (item-0f5839).
+const phone = matchMedia('(max-width: 767px)').matches
+const index: WorkspaceIndex = { workspaces: [manager], goals: new Map([[manager.id, [goal]]]), routines: new Map(), checklistTasks: new Map(), loading: false, confirmedEmpty: false }
 const page = <GoalPage manager={manager} goalId={goal.id} back={{ to: '/ws/fixture', label: 'Back' }} />
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={client}>
     <BrowserRouter>
-      <NewViewPhoneProvider value={matchMedia('(max-width: 767px)').matches}>
-        <div className="h-dvh">
-          <Routes>
-            <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
-            <Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} />
-          </Routes>
-        </div>
-      </NewViewPhoneProvider>
+      <PhoneHistory>
+        <NewViewPhoneProvider value={phone}>
+          <div className="grid h-dvh grid-rows-[minmax(0,1fr)_auto]">
+            <div className="min-h-0">
+              <Routes>
+                <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
+                <Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} />
+              </Routes>
+            </div>
+            {phone ? <NewViewTabBar index={index} onSay={() => {}} /> : null}
+          </div>
+        </NewViewPhoneProvider>
+      </PhoneHistory>
     </BrowserRouter>
   </QueryClientProvider>,
 )
