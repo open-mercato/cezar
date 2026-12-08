@@ -217,8 +217,8 @@ describe('GoalChecklistSection', () => {
       goal: baseGoal({ checklist: { mine: [mine('a', 'Phone rows too small', true), mine('b', 'Drafts card blocks the view', false), mine('c', 'Badge overlaps', false)] } }),
       onShowDone,
     })
-    const section = screen.getByRole('region', { name: 'TODO Checklist 2 left' })
-    expect(screen.getByRole('heading', { name: 'TODO Checklist 2 left' })).toBeTruthy()
+    const section = screen.getByRole('region', { name: 'Checklist 2 left' })
+    expect(screen.getByRole('heading', { name: 'Checklist 2 left' })).toBeTruthy()
     expect(section.querySelector('[data-slot="goal-checklist-count"]')!.textContent).toBe('2 left')
     const open = section.querySelector('[data-slot="whats-left-open"]')!
     expect([...open.querySelectorAll('[data-slot="checklist-item-expand"]')].map((el) => el.textContent)).toEqual(['Drafts card blocks the view', 'Badge overlaps'])
@@ -236,7 +236,7 @@ describe('GoalChecklistSection', () => {
 
   it('shows the empty checklist without add-item controls', () => {
     renderSection({ goal: baseGoal(), onShowDone: vi.fn() })
-    const section = screen.getByRole('region', { name: 'TODO Checklist' })
+    const section = screen.getByRole('region', { name: 'Checklist' })
     expect(within(section).getByText('Nothing on the checklist yet.')).toBeTruthy()
     expect(within(section).queryByRole('textbox')).toBeNull()
     expect(within(section).queryByRole('button', { name: 'Add' })).toBeNull()

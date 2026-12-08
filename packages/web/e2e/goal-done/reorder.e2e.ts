@@ -19,7 +19,7 @@ test('the checklist grip shows live work and reorders with pointer and keyboard'
       return true
     })
   }
-  const checklist = screen.getByRole('region', /TODO Checklist/)
+  const checklist = screen.getByRole('region', /^Checklist/)
   const handle = checklist.getByRole('button', `Reorder ${first}`)
   const title = checklist.getByRole('button', first)
   const actions = checklist.getByRole('button', `Actions for ${first}`)
@@ -134,7 +134,7 @@ test('a sole working item has a pulsing grip and no reorder control', async ({ a
   await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
   await app.open('/ws/fixture/goals/checkout?reorder&single')
   if (await browser.evaluate(() => innerWidth < 768)) await screen.getByRole('button', 'Checklist').tap()
-  const checklist = screen.getByRole('region', /TODO Checklist/)
+  const checklist = screen.getByRole('region', /^Checklist/)
   const status = browser.locator(workingSelector)
   const title = checklist.getByRole('button', second)
   await expect(status).toBeVisible()
@@ -156,7 +156,7 @@ test('narrow desktop can toggle reorder from the checklist with mouse and keyboa
   await app.open('/ws/fixture/goals/checkout?reorder')
   expect(await browser.evaluate(() => matchMedia('(pointer: fine)').matches)).toBe(true)
   await screen.getByRole('button', 'Checklist').tap()
-  const checklist = screen.getByRole('region', /TODO Checklist/)
+  const checklist = screen.getByRole('region', /^Checklist/)
   const toggle = checklist.getByRole('button', 'Reorder checklist')
   const title = checklist.getByRole('button', first)
   const handles = browser.locator(handleSelector)

@@ -439,7 +439,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
           tabIndex={-1}
           className="flex scroll-mt-3 items-center gap-1.5 rounded px-2 pt-1 pb-0.5 text-meta font-semibold text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
-          TODO Checklist{' '}
+          Checklist{' '}
           <span data-slot="goal-checklist-count" className={cn('font-normal tabular-nums', openItems.length === 0 && doneItems.length > 0 && 'text-success-strong')}>
             {openItems.length === 0 ? (doneItems.length ? 'Nothing left' : '') : `${openItems.length} left`}
           </span>

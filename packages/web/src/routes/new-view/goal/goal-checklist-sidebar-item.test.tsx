@@ -376,7 +376,7 @@ function checklistTitleFixtureHtml(): string {
   return `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"/>
-<title>TODO Checklist</title>
+<title>Checklist</title>
 <style>
   :root { color-scheme: dark; }
   body { margin: 0; background: #141414; color: #f4f4f5; font: 14px/1.4 ui-sans-serif, system-ui, sans-serif; }
@@ -400,7 +400,7 @@ function checklistTitleFixtureHtml(): string {
 </head>
 <body>
   <div class="list">
-    <h3>TODO Checklist <span>8 left</span></h3>
+    <h3>Checklist <span>8 left</span></h3>
     ${rowHtml}
   </div>
   <script>

@@ -2,13 +2,13 @@ import { test } from '@e2e-dev/web'
 import { expect } from 'e2e'
 
 for (const state of ['populated', 'empty']) {
-  test(`the ${state} TODO checklist has no add-item controls`, async ({ app, screen, browser }) => {
+  test(`the ${state} checklist has no add-item controls`, async ({ app, screen, browser }) => {
     await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
     await app.open(`/ws/fixture/goals/checkout?checklist=${state}`)
     const { width, height } = await browser.evaluate(() => ({ width: innerWidth, height: innerHeight }))
     if (width < 768) await screen.getByRole('button', 'Checklist').tap()
 
-    const checklist = screen.getByRole('region', /TODO Checklist/)
+    const checklist = screen.getByRole('region', /^Checklist/)
     if (state === 'empty') {
       await expect(checklist.getByText('Nothing on the checklist yet.')).toBeVisible()
     } else {

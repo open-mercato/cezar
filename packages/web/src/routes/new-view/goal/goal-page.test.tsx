@@ -338,7 +338,7 @@ describe('GoalPage on a phone', () => {
     // phone: the sheet is already open from the Checklist tab's route state (item-0f5839).
     if (!phone) expect(screen.getByText('The task view')).toBeTruthy()
     expect(document.querySelector('[data-slot="goal-panel"]')).toBeTruthy()
-    expect(screen.getAllByRole('region', { name: /TODO Checklist/ })).toHaveLength(1)
+    expect(screen.getAllByRole('region', { name: /^Checklist/ })).toHaveLength(1)
     expect(screen.queryByRole('region', { name: 'Done checklist items' })).toBeNull()
     const done = screen.getByRole('button', { name: 'Done (1)' })
     expect(done.hasAttribute('aria-expanded')).toBe(false)
@@ -346,7 +346,7 @@ describe('GoalPage on a phone', () => {
 
     expect(screen.getByRole('heading', { name: 'Done checklist items' })).toBeTruthy()
     expect(screen.getAllByRole('region', { name: 'Done checklist items' })).toHaveLength(1)
-    expect(screen.queryAllByRole('region', { name: /TODO Checklist/ })).toHaveLength(phone ? 0 : 1)
+    expect(screen.queryAllByRole('region', { name: /^Checklist/ })).toHaveLength(phone ? 0 : 1)
     const doneRow = document.querySelector<HTMLElement>('[data-slot="whats-left-item-todo-1"]')!
     expect(within(doneRow).getByRole('img', { name: 'Done' })).toBeTruthy()
     expect(within(doneRow).queryByRole('checkbox')).toBeNull()
