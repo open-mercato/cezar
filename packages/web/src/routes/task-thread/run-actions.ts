@@ -151,7 +151,7 @@ export function runActionFlags(run: RunRecord): RunActionFlags {
     continueRun: !gated && !active && hasSession,
     terminal: !gated && !active && hasSession && !session.sessionIdProjected,
     notes: true,
-    archive: !active,
+    archive: true,
     pin: !run.archived,
     markUnread: canBeUnread(run) && !isUnread(run),
     markRead: canBeUnread(run) && isUnread(run),

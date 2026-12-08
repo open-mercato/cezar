@@ -33,7 +33,7 @@ import { GIT_ACTION_ICONS, GIT_ACTION_PENDING_LABELS } from '@/routes/task-git/g
 import { FIXED_VIEW_ORDER, VIEW_PATHS, viewAliases, viewLabel, type ViewId } from '@/routes/task-workspace/layout-state'
 import { stripEntries, stripTabs, type StripEntry } from '@/routes/task-workspace/strip'
 import { VIEW_ICONS } from '@/routes/task-workspace/view-picker'
-import { archiveDetail } from '@/lib/archive-copy'
+import { activeArchiveStatus, archiveActionLabel, archiveDetail } from '@/lib/archive-copy'
 
 /**
  * Everything ⌘P can do to one task (spec 2026-10-17-task-palette), as a pure function of the run
@@ -215,11 +215,10 @@ function actionCommands({ run, workspace, archivedDeleteDays }: TaskCommandInput
     {
       id: 'archive',
       group: 'actions',
-      label: run.archived ? 'Unarchive' : 'Archive',
+      label: archiveActionLabel(run),
       icon: icon(ArchiveIcon),
       pressed: Boolean(run.archived),
-      ...(run.archived ? {} : { detail: { text: archiveDetail(archivedDeleteDays) } }),
-      ...(live ? { unavailable: live } : {}),
+      ...(run.archived ? {} : { detail: { text: archiveDetail(archivedDeleteDays, Boolean(activeArchiveStatus(run))) } }),
       perform: on.archive,
     },
     {
