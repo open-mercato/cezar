@@ -5820,7 +5820,7 @@ export function createAppParts(deps: ServerDeps) {
     const retiresQuestion = store.getRun(id)?.awaitingAnswerSince !== undefined;
     const run = store.setArchived(id, true);
     if (!run) return undefined;
-    stopTaskProcesses(id);
+    if (!manager.isActive(id)) stopTaskProcesses(id);
     manager.reclaimWorktreesOf([id]);
     if (retiresQuestion) manager.notifyQuestionRetired?.(id);
     return run;

@@ -2073,7 +2073,7 @@ export class RunManager {
     this.offUsage = onUsage((snapshot) => void this.enforceMemoryLimit(snapshot));
     const lastStatus = new Map(this.store.listRuns().map((run) => [run.id, run.status]));
     const onRun = (run: RunRecord): void => {
-      if (run.archived) this.releaseCheckState(run.id);
+      if (run.archived && !this.isActive(run.id)) this.releaseCheckState(run.id);
       const before = lastStatus.get(run.id);
       lastStatus.set(run.id, run.status);
       // #2003: a run that finishes outside `dropActive` (Finish on a settled review, an opened PR,
