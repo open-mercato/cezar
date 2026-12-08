@@ -6284,11 +6284,6 @@ export function createAppParts(deps: ServerDeps) {
       const run = manager.startRun(workflow, input);
       if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
       return c.json(publicRunRecord(store.getRun(run.id) ?? run), 201);
-        return c.json({ runs: runs.map(publicRun) }, 201);
-      }
-      const run = manager.startRun(workflow, input);
-      if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
-      return c.json(publicRun(store.getRun(run.id) ?? run), 201);
     })
 
     .get('/runs/:id', (c) => {
@@ -10621,6 +10616,8 @@ export function createAppParts(deps: ServerDeps) {
       );
     },
   };
+}
+
 }
 
 type SchemaOf<T> = T extends HonoBase<any, infer S, any> ? S : never;
