@@ -10,7 +10,7 @@ test('Done shares task rows and restores chat through both kinds of Back, its to
   await app.open(goal)
   const phone = await browser.evaluate(() => innerWidth < 768)
   const transcript = screen.getByRole('region', 'Conversation about Ship checkout')
-  const checklist = screen.getByRole('button', 'Checklist')
+  const checklist = screen.getByRole('navigation', 'App').getByRole('link', /^Checklist/)
   const toggle = screen.getByRole('button', 'Done (3)')
   const heading = screen.getByRole('heading', 'Done checklist items')
   const openDone = async () => {
@@ -47,8 +47,6 @@ test('Done shares task rows and restores chat through both kinds of Back, its to
   const pr = screen.getByRole('link', /Open the pull request for Verify rollback/)
   await expect(pr).toHaveAttribute('href', 'https://github.com/example/sample/pull/42')
   await expect(pr).toHaveAttribute('data-status', 'merged')
-  await screen.getByRole('button', '2 tasks').tap()
-  await expect(screen.getByRole('link', 'Check the rollout')).toBeVisible()
   await app.screenshot('done-checklist')
   await outcome.tap()
   await expect(browser).toHaveURL(`${goal}/tasks/sample/fix/changes`)

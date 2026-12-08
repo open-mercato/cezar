@@ -5,7 +5,7 @@ test('checklist status stays passive and only row-menu confirmation asks the man
   await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
   await app.open('/ws/fixture/goals/checkout?removal')
   const phone = await browser.evaluate(() => innerWidth < 768)
-  if (phone) await screen.getByRole('button', 'Checklist').tap()
+  if (phone) await screen.getByRole('navigation', 'App').getByRole('link', /^Checklist/).tap()
 
   const row = (id: string) => browser.locator(`[data-slot="whats-left-item-${id}"]`)
   const actions = (id: string, title: string) => row(id).getByRole('button', `Actions for ${title}`)
@@ -70,10 +70,11 @@ test('checklist status stays passive and only row-menu confirmation asks the man
   await expect(row('open').getByRole('button', openTitle)).toHaveAttribute('aria-expanded', 'false')
   expect(await writes()).toBe('0')
 
-  for (const [id, title, taskStatus] of [
-    ['failed', 'Validate the export', 'Failed'],
+  // An opened item shows its next step (item-57061c), not the old task link.
+  for (const [id, title, nextStep] of [
+    ['failed', 'Validate the export', 'Failed · open the task to retry or drop it'],
     ['cancelled', 'Review the billing copy', 'Cancelled'],
-    ['idle', 'Review the receipt history', 'Closed after 7 days'],
+    ['idle', 'Review the receipt history', 'Closed after inactivity · write to reopen it'],
   ] as const) {
     const status = row(id).getByRole('image', 'Open')
     await expect(status).toHaveAttribute('data-task-state', 'queued')
@@ -81,7 +82,8 @@ test('checklist status stays passive and only row-menu confirmation asks the man
     const titleButton = row(id).getByRole('button', title)
     await expect(titleButton).toHaveAttribute('aria-expanded', 'false')
     await titleButton.tap()
-    await expect(row(id).getByRole('link', new RegExp(` · ${taskStatus}`))).toBeVisible()
+    const detail = browser.locator(`[data-slot="whats-left-item-${id}"] [data-slot="checklist-item-detail"]`)
+    await expect(detail).toContainText(nextStep)
     await titleButton.tap()
   }
   const closed = row('cancelled').getByRole('link', /Open the pull request.*Closed/)
