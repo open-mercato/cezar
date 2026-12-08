@@ -31,5 +31,5 @@ Ensure archiving a parent task via `POST /runs/:id/archive` or `POST /runs/bulk-
 
 ### Phase 1: Cascade archive to dispatched descendants
 
-- [ ] 1.1 Update `archiveRun` to cascade to unarchived dispatched descendants
-- [ ] 1.2 Add regression tests for cascading archive
+- [x] 1.1 Update `archiveRun` to cascade to unarchived dispatched descendants — 14422e83d
+- [x] 1.2 Add regression tests for cascading archive — 14422e83d
