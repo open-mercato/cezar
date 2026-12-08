@@ -25,6 +25,8 @@ Reverses part of #2272, which let Manager own mobile task creation. The button m
 
 ## Progress
 
+PR: #2731
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Restore the button
