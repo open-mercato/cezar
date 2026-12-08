@@ -177,7 +177,7 @@ import {
   updateProjectInputSchema,
 } from '@open-mercato/cezar-contract';
 import { dispatchInputSchema, dispatchReportSchema } from '@open-mercato/cezar-contract';
-import { dispatchCredentialRefusal } from '../dispatch/engine.ts';
+import { childrenOf, dispatchCredentialRefusal } from '../dispatch/engine.ts';
 import { phoneDeviceParamSchema, phonePairingParamSchema, renamePhoneInputSchema, setComputerNameInputSchema, setPhonePushGrantInputSchema, setRelayAccountInputSchema, setRelayAddressInputSchema, setRelayKeepAwakeInputSchema, testRelayAddressInputSchema, type PhonePairingEvent, type PhonePushState, type PhoneSignalEvent, type RelayAccountError } from '@open-mercato/cezar-contract';
 import { detectEnvironment } from '../core/backend-detect.ts';
 import { LatestVersions } from '../core/agent-cli-versions.ts';
@@ -5813,17 +5813,53 @@ export function createAppParts(deps: ServerDeps) {
     return c.body(body, 200, artifactHeaders(artifact, artifactsCdnEnabled(), artifactsBaseUrl(c.req.url)));
   };
 
-  /** Archive one run (the single route's `archived: true` path, and bulk archive's). */
+  /** Archive one run and any unarchived dispatched descendants (the single route's `archived: true` path, and bulk archive's). */
   const archiveRun = (project: ProjectContext, id: string): RunRecord | undefined => {
     const { store, manager } = project;
-    // Archiving also retires any pending usage-limit resume, but that rule belongs to `setArchived`.
-    const retiresQuestion = store.getRun(id)?.awaitingAnswerSince !== undefined;
-    const run = store.setArchived(id, true);
-    if (!run) return undefined;
-    stopTaskProcesses(id);
-    manager.reclaimWorktreesOf([id]);
-    if (retiresQuestion) manager.notifyQuestionRetired?.(id);
-    return run;
+    if (!store.getRun(id)) return undefined;
+
+    // Collect unarchived descendants deepest-first with a cycle guard before mutating,
+    // so archiving a parent never leaves orphaned subtasks to pop up as top-level rows.
+    const runs = store.listRuns();
+    const descendantIds: string[] = [];
+    const seen = new Set<string>([id]);
+    const collectDescendants = (parentId: string) => {
+      for (const child of childrenOf(runs, parentId)) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        collectDescendants(child.id);
+        if (!child.archived) descendantIds.push(child.id);
+      }
+    };
+    collectDescendants(id);
+
+    const archiveOne = (targetId: string): { run: RunRecord; retiredQuestion: boolean } | undefined => {
+      // Archiving also retires any pending usage-limit resume, but that rule belongs to `setArchived`.
+      const retiredQuestion = store.getRun(targetId)?.awaitingAnswerSince !== undefined;
+      const run = store.setArchived(targetId, true);
+      if (!run) return undefined;
+      stopTaskProcesses(targetId);
+      return { run, retiredQuestion };
+    };
+
+    const reclaimedIds: string[] = [];
+    const retiredQuestionIds: string[] = [];
+    for (const childId of descendantIds) {
+      if (manager.isActive?.(childId)) manager.cancel?.(childId);
+      const outcome = archiveOne(childId);
+      if (!outcome) continue;
+      reclaimedIds.push(childId);
+      if (outcome.retiredQuestion) retiredQuestionIds.push(childId);
+    }
+
+    const rootOutcome = archiveOne(id);
+    if (!rootOutcome) return undefined;
+    reclaimedIds.unshift(id);
+    if (rootOutcome.retiredQuestion) retiredQuestionIds.unshift(id);
+
+    manager.reclaimWorktreesOf(reclaimedIds);
+    for (const qId of retiredQuestionIds) manager.notifyQuestionRetired?.(qId);
+    return rootOutcome.run;
   };
 
   /** `DELETE /runs/:id` without the HTTP: refuses an active or unknown run; throws a lifecycle error. */
