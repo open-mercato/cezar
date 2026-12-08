@@ -30,7 +30,7 @@ export function PhoneWorkspaces() {
           const group = groups.find((entry) => entry.workspace.id === workspace.id)
           const needsYou = group?.goals.some((entry) => entry.rows.some((row) => row.needsYou)) ?? false
           const running = goals.reduce((sum, goal) => sum + goal.activeTaskCount, 0)
-          const line = [plural(goals.length, 'goal'), `${group?.open ?? 0} open to-do${group?.open === 1 ? '' : 's'}`, ...(running ? [`${running} running`] : [])].join(' · ')
+          const line = [plural(goals.length, 'goal'), plural(group?.open ?? 0, 'open item'), ...(running ? [`${running} running`] : [])].join(' · ')
           return (
             <li key={workspace.id}>
               <Link to={workspacePath(workspace.id)} className={ROW} data-slot="phone-workspace-row">

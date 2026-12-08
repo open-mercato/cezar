@@ -290,7 +290,8 @@ function PhoneRow({ slot, to, label, workspace, kicker, title, status, trailing,
 
 export function PhoneAttentionRow({ entry }: { entry: NowEntry }) {
   const { item, place } = entry
-  const who = item.managerId ? 'Workspace chat' : place.goal?.title ?? 'A task'
+  // A goal's card names its goal (Needs you, item-3f6bbf); the workspace's own chat otherwise.
+  const who = place.goal?.title ?? (item.managerId ? 'Workspace chat' : 'A task')
   const workspaceName = place.workspace?.name ?? item.managerName
   return (
     <PhoneRow

@@ -41,6 +41,7 @@ vi.mock('@/lib/task-state', () => ({ taskState: (run: { state: string }) => run.
 vi.mock('@/api/host-usage', () => ({ useHostTransport: () => 'remote' }))
 vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }))
 vi.mock('@/api/phones', () => ({ usePhones: () => ({ data: undefined }) }))
+vi.mock('./needs-you', () => ({ useNeedsYou: () => ({ rows: Array.from({ length: 8 }, (_, key) => ({ kind: 'item', key: String(key) })), loading: false, error: null }) }))
 vi.mock('./view-preference', () => ({ useSwitchView: () => mocks.switchView }))
 vi.mock('./phone-say', () => ({
   PhoneSay: ({ open }: { open?: boolean }) => (open ? createElement('div', { 'data-slot': 'phone-say-sheet' }) : null),
@@ -111,16 +112,16 @@ const at = () => screen.getByTestId('at').textContent
 const tap = (element: Element) => act(() => { fireEvent.click(element) })
 
 describe('NewViewTabBar', () => {
-  it('reads To-dos · Tasks · Workspaces · + with the open and running counts', () => {
+  it('reads Needs you · Tasks · Workspaces · + with the open and running counts', () => {
     renderShell('/w/todos')
     const nav = bar()!
-    expect([...nav.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['To-dos8', 'Tasks3', 'Workspaces'])
+    expect([...nav.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['Needs you8', 'Tasks3', 'Workspaces'])
     expect(within(nav).getByRole('button', { name: 'Say something' })).not.toBeNull()
     expect(tab('todos').getAttribute('href')).toBe('/w/todos')
     expect(tab('tasks').getAttribute('href')).toBe('/w/running')
     expect(tab('workspaces').getAttribute('href')).toBe('/w/workspaces')
     expect(tab('todos').getAttribute('aria-current')).toBe('page')
-    expect(tab('todos').getAttribute('aria-label')).toBe('To-dos, 8 open')
+    expect(tab('todos').getAttribute('aria-label')).toBe('Needs you, 8 waiting')
   })
 
   it('paints the current tab’s pill prototype B’s neutral grey, never the primary tint', () => {
@@ -171,7 +172,7 @@ describe('NewViewTabBar', () => {
   it('in a goal the Checklist tab opens its checklist sheet; no two tabs share a name (item-0f5839)', () => {
     renderShell('/ws/m1/goals/g1')
     const names = ['todos', 'tasks', 'workspaces'].map((id) => tab(id).querySelector('.truncate')!.textContent)
-    expect(names).toEqual(['To-dos', 'Checklist', 'cezar'])
+    expect(names).toEqual(['Needs you', 'Checklist', 'cezar'])
     expect(new Set(names).size).toBe(3)
     tap(tab('tasks'))
     expect(at()).toBe('/ws/m1/goals/g1')
@@ -209,7 +210,7 @@ describe('NewViewTabBar', () => {
     expect(tab('workspaces').textContent).toBe('Workspaces')
   })
 
-  it('keeps each tab’s own stack, and the goal in the bar while visiting To-dos', () => {
+  it('keeps each tab’s own stack, and the goal in the bar while visiting Needs you', () => {
     renderShell('/w/tasks')
     tap(document.getElementById('to-task')!)
     expect(at()).toBe('/w/tasks/p1/r1')
@@ -251,7 +252,7 @@ describe('NewViewTabBar', () => {
   })
 
   it.each([
-    ['To-dos', '/w/todos', false],
+    ['Needs you', '/w/todos', false],
     ['Tasks', '/w/running', false],
     ['a goal', '/ws/m1/goals/g1', true],
     ['a task', '/w/tasks/p1/r1', false],

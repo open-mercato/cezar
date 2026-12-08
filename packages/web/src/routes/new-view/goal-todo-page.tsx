@@ -17,7 +17,7 @@ import { checklistTasksOf } from './todos-model'
 import { useWorkspaceIndex } from './workspace-index'
 
 /**
- * A goal's To-do (spec 2026-12-04-phone-bottom-nav, prototype B `scrGoalTodo`): the bar's middle
+ * A goal's Checklist (spec 2026-12-04-phone-bottom-nav, prototype B `scrGoalTodo`): the bar's middle
  * tab while a goal is its context. Open items in the goal's order, done folded, and the goal's
  * task counts with the way to everything running and queued. A tab root: no back of its own.
  */
@@ -30,20 +30,20 @@ export function GoalTodoPage({ workspace, goalId }: { workspace: ManagerSummary;
   const rows = React.useMemo(() => (goal ? goalTodoRows(workspace, goal, tasks) : { open: [], done: [] }), [workspace, goal, tasks])
   const counts = React.useMemo(() => goalTaskCounts(runs ?? [], index, workspace.id, goalId), [runs, index, workspace.id, goalId])
 
-  if (index.loading) return <ScreenLoading label="Loading to-dos…" />
+  if (index.loading) return <ScreenLoading label="Loading the checklist…" />
   if (!goal) {
     return (
-      <NewViewPage title="To-do" back={{ to: workspacePath(workspace.id), label: workspace.name }} slot="new-view-goal-todo">
+      <NewViewPage title="Checklist" back={{ to: workspacePath(workspace.id), label: workspace.name }} slot="new-view-goal-todo">
         <Empty title="This goal is gone" text="It was deleted, or the link is from another computer." slot="goal-todo-missing" />
       </NewViewPage>
     )
   }
   const empty = rows.open.length === 0 && rows.done.length === 0
   return (
-    <NewViewPage title="To-do" slot="new-view-goal-todo">
+    <NewViewPage title="Checklist" slot="new-view-goal-todo">
       <p className="mb-1 truncate text-ui text-muted-foreground">{inlineReferenceText(goal.title)}</p>
       {empty ? (
-        <Empty title="No to-dos in this goal" text="Ask for something with Say something; the manager adds the steps here." slot="goal-todo-empty" />
+        <Empty title="Nothing in this checklist yet" text="Ask for something with Say something; the manager adds the steps here." slot="goal-todo-empty" />
       ) : (
         <>
           <section aria-label={`Open ${rows.open.length}`} data-slot="goal-todo-open">

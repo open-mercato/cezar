@@ -13,7 +13,7 @@ export type PhoneTabId = 'todos' | 'tasks' | 'workspaces'
 export { NEW_VIEW_PHONE_TASKS }
 /** The Workspaces tab's root: every workspace, one row each (prototype B `scrWsList`). */
 export const NEW_VIEW_WORKSPACES = '/w/workspaces'
-/** Inside a goal the Tasks tab becomes that goal's "To-do N" list (item-4d525d builds the page). */
+/** Inside a goal the Tasks tab becomes that goal's "Checklist N" list (item-4d525d builds the page). */
 export const phoneGoalTodoPath = goalTodoPath
 
 const GOAL_TODO = /^\/ws\/[^/]+\/goals\/[^/]+\/todo(?:\/|$)/
@@ -88,7 +88,7 @@ export function workspacesUp(pathname: string): string {
 function stackOf(key: PhoneStackKey, state: PhoneTabState): string[] {
   const root = rootOf(key, state)
   const stack = state.stacks[key]
-  // A goal's To-do stack belongs to that goal: opening another goal starts it afresh.
+  // A goal's Checklist stack belongs to that goal: opening another goal starts it afresh.
   return stack.length && pathOf(stack[0]!) === pathOf(root) ? stack : [root]
 }
 
@@ -115,7 +115,7 @@ export function visitPhoneTab(state: PhoneTabState, url: string, how: PhoneVisit
   else if (how === 'pop') stack = fresh.filter((entry, index) => index === fresh.length - 1 || pathOf(entry) !== path)
   else stack = [...own, url]
   const next: PhoneTabState = { tab, stacks: { ...state.stacks, [key]: stack } }
-  // A different goal in the Workspaces stack means a different To-do list behind the Tasks tab.
+  // A different goal in the Workspaces stack means a different Checklist behind the Tasks tab.
   if (key === 'workspaces' && !sameGoal(phoneGoalContext(state), phoneGoalContext(next))) next.stacks.goalTodo = []
   return next
 }
@@ -180,8 +180,8 @@ export function phoneStackBack(state: PhoneTabState): string | null {
 /** A stack page's short name for the header's Back (prototype `backLabelFor`). */
 export function phoneStackLabel(url: string, names: { workspace: (id: string) => string | undefined; goal: (workspaceId: string, goalId: string) => string | undefined }): string {
   const path = pathOf(url)
-  if (path === NEW_VIEW_TODOS || path === NEW_VIEW_NOW) return 'To-dos'
-  if (GOAL_TODO.test(path)) return 'To-do'
+  if (path === NEW_VIEW_TODOS || path === NEW_VIEW_NOW) return 'Needs you'
+  if (GOAL_TODO.test(path)) return 'Checklist'
   if (path === NEW_VIEW_PHONE_TASKS || path === NEW_VIEW_TASKS) return 'Tasks'
   if (path === NEW_VIEW_WORKSPACES) return 'Workspaces'
   const workspaceId = workspaceIdOf(path)
@@ -223,7 +223,7 @@ export function isNewViewPhoneViewport(): boolean {
 }
 
 /**
- * Where `/w` lands once there is a workspace: To-dos on a phone (spec 2026-12-04-phone-bottom-nav,
+ * Where `/w` lands once there is a workspace: Needs you on a phone (spec 2026-12-04-phone-bottom-nav,
  * the bar's first tab), the remembered workspace on desktop.
  */
 export function newViewHomeTarget(phone: boolean, workspaces: readonly ManagerSummary[], remembered = rememberedWorkspace()): string {

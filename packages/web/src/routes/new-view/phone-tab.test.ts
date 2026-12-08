@@ -23,7 +23,7 @@ const walk = (steps: [string, PhoneVisit?][], from: PhoneTabState = emptyPhoneTa
 describe('newViewHomeTarget', () => {
   const workspaces = [{ id: 'm1' }, { id: 'm2' }] as unknown as Parameters<typeof newViewHomeTarget>[1]
 
-  it('opens To-dos on a phone, the remembered workspace on desktop', () => {
+  it('opens Needs you on a phone, the remembered workspace on desktop', () => {
     expect(newViewHomeTarget(true, workspaces, 'm2')).toBe('/w/todos')
     expect(newViewHomeTarget(false, workspaces, 'm2')).toBe('/ws/m2')
     expect(newViewHomeTarget(false, workspaces, 'gone')).toBe('/ws/m1')
@@ -31,7 +31,7 @@ describe('newViewHomeTarget', () => {
 })
 
 describe('the /w redirect', () => {
-  it('leaves no trace in a stack, so Workspaces never bounces back to To-dos', () => {
+  it('leaves no trace in a stack, so Workspaces never bounces back to Needs you', () => {
     const state = walk([['/w'], ['/w/todos', 'replace']])
     expect(phoneTabHref('workspaces', state, '/w/todos')).toBe(NEW_VIEW_WORKSPACES)
   })
@@ -68,7 +68,7 @@ describe('currentTab', () => {
 })
 
 describe('per-tab back stacks', () => {
-  it('opens a goal from To-dos as list › workspace › goal in the Workspaces stack (prototype openGoal)', () => {
+  it('opens a goal from Needs you as list › workspace › goal in the Workspaces stack (prototype openGoal)', () => {
     const state = walk([['/w/todos'], ['/ws/m1/goals/g1?item=i1']])
     expect(state.tab).toBe('workspaces')
     expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1', '/ws/m1/goals/g1?item=i1'])
@@ -85,7 +85,7 @@ describe('per-tab back stacks', () => {
     expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1', '/ws/m1/goals/g1'])
   })
 
-  it('keeps the goal in the bar while visiting To-dos', () => {
+  it('keeps the goal in the bar while visiting Needs you', () => {
     const state = walk([['/ws/m1/goals/g1'], ['/w/todos', 'tab']])
     expect(state.tab).toBe('todos')
     expect(phoneGoalContext(state)).toEqual({ workspaceId: 'm1', goalId: 'g1' })
@@ -97,7 +97,7 @@ describe('per-tab back stacks', () => {
     expect(phoneStackBack(state)).toBe(NEW_VIEW_WORKSPACES)
   })
 
-  it('gives the Tasks tab the goal’s To-do stack inside a goal, and a fresh one for another goal', () => {
+  it('gives the Tasks tab the goal’s Checklist stack inside a goal, and a fresh one for another goal', () => {
     let state = walk([['/ws/m1/goals/g1'], [phoneGoalTodoPath('m1', 'g1'), 'tab'], ['/w/tasks']])
     expect(state.stacks.goalTodo).toEqual(['/ws/m1/goals/g1/todo', '/w/tasks'])
     expect(state.stacks.tasks).toEqual([])
@@ -132,9 +132,9 @@ describe('tapping the current tab again', () => {
 describe('phoneStackLabel', () => {
   const names = { workspace: (id: string) => (id === 'm1' ? 'cezar' : undefined), goal: () => 'New view on phones' }
   it.each([
-    ['/w/todos', 'To-dos'],
+    ['/w/todos', 'Needs you'],
     ['/w/tasks', 'Tasks'],
-    ['/ws/m1/goals/g1/todo', 'To-do'],
+    ['/ws/m1/goals/g1/todo', 'Checklist'],
     [NEW_VIEW_WORKSPACES, 'Workspaces'],
     ['/ws/m1', 'cezar'],
     ['/ws/m1/goals/g1?item=x', 'New view on phones'],

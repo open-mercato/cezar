@@ -1,6 +1,6 @@
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
-import { ChevronLeftIcon, ChevronRightIcon, ClockIcon, EllipsisIcon, LayoutGridIcon, ListChecksIcon, PlusIcon, SquareCheckIcon } from 'lucide-react'
-import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
+import { BellIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, EllipsisIcon, LayoutGridIcon, ListChecksIcon, PlusIcon } from 'lucide-react'
+import { createContext, useContext, useEffect, useRef } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
 import { useRunsIndex } from '@/api/queries'
@@ -16,7 +16,8 @@ import { usePhoneTabs, type PhoneTabTapState } from './phone-back'
 import { emptyPhoneTabs, phoneGoalContext, type PhoneMoreState, phonePlaceTab, phoneTabHref, phoneWorkspaceContext, type PhoneTabId } from './phone-navigation'
 import { usePhoneQuestions, type PhoneQuestion } from './phone-questions'
 import { SAY_SOMETHING_LABEL } from './say-something'
-import { checklistTasksOf, goalTodoItems, openTodoCount, openTodoGroups } from './todos-model'
+import { useNeedsYou } from './needs-you'
+import { checklistTasksOf, goalTodoItems } from './todos-model'
 import { placeTasks, type WorkspaceIndex } from './workspace-index'
 
 export const PhoneWorkspacesContext = createContext<{
@@ -100,8 +101,8 @@ const TAB =
   'relative flex h-[58px] min-w-0 flex-[1_1_0] flex-col items-center justify-center gap-0.5 rounded-xl text-micro font-medium text-muted-foreground outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
 /**
- * The phone bottom bar (spec 2026-12-04-phone-bottom-nav, Variant B): To-dos · Tasks · Workspaces,
- * then Say something as a fixed + at the end. Inside a goal, Tasks becomes that goal's "To-do N"
+ * The phone bottom bar (spec 2026-12-04-phone-bottom-nav, Variant B): Needs you · Tasks · Workspaces,
+ * then Say something as a fixed + at the end. Inside a goal, Tasks becomes that goal's "Checklist N"
  * and Workspaces carries the goal's name; each tab keeps its own back stack.
  */
 export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: () => void }) {
@@ -109,15 +110,15 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
   const tabs = usePhoneTabs() ?? emptyPhoneTabs()
   const keyboardOpen = useKeyboardOpen()
   const runs = useRunsIndex().data?.runs
-  const groups = useMemo(() => openTodoGroups(index), [index])
+  const needsYouList = useNeedsYou(index).rows
   if (keyboardOpen) return null
   const url = `${location.pathname}${location.search}${location.hash}`
   const goalAt = phoneGoalContext(tabs)
   const workspaceId = goalAt?.workspaceId ?? phoneWorkspaceContext(tabs)
   const workspace = workspaceId ? index.workspaces.find((candidate) => candidate.id === workspaceId) : undefined
   const goal = goalAt ? index.goals.get(goalAt.workspaceId)?.find((candidate) => candidate.id === goalAt.goalId) : undefined
-  const todos = openTodoCount(groups)
-  const needsYou = groups.some((group) => group.goals.some((entry) => entry.rows.some((row) => row.needsYou)))
+  // The badge is the Needs you page's own rows (item-3f6bbf).
+  const needsYou = needsYouList.length
   const goalOpen = goal && workspace ? goalTodoItems(workspace, goal, checklistTasksOf(index, workspace.id, goal.id)).filter((item) => !item.done && !item.closedPrHistory).length : 0
   const running = runs?.filter((run) => taskState(run) === 'in_progress').length ?? 0
   const place = phonePlaceTab(tabs, url, {
@@ -153,7 +154,7 @@ export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: 
   }
   return (
     <nav aria-label="App" data-slot="new-view-tab-bar" className="relative z-50 flex border-t border-border bg-background/95 px-1 backdrop-blur select-none [-webkit-touch-callout:none]">
-      {item('todos', 'To-dos', SquareCheckIcon, todos, { strong: needsYou, unit: 'open' })}
+      {item('todos', 'Needs you', BellIcon, needsYou, { strong: needsYou > 0, unit: 'waiting' })}
       {goalAt
         // In a goal the Tasks slot is that goal's Checklist (it replaced the header's Checklist button, item-0f5839).
         // It opens the goal's checklist sheet (with its ⋯ menu and See all tasks), as the header button did.

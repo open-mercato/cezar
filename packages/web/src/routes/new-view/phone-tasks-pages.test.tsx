@@ -95,7 +95,7 @@ describe('GoalTodoPage', () => {
     }
     mocks.runs = [run('r1', 'running'), run('q1', 'queued')]
     todo()
-    expect(screen.getByRole('heading', { name: 'To-do' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Checklist' })).toBeTruthy()
     const open = screen.getByRole('region', { name: 'Open 2' })
     expect(within(open).getByText('Approve merge')).toBeTruthy()
     expect(within(open).getByText('Fix paging')).toBeTruthy()
@@ -128,11 +128,11 @@ describe('GoalTodoPage', () => {
     mocks.index = { ...mocks.index, checklistTasks: undefined }
   })
 
-  it('says when a goal has no to-dos yet', () => {
+  it('says when a goal has an empty checklist', () => {
     mocks.index = { ...mocks.index, workspaces: [ws('cezar')], goals: new Map([['cezar', [goal('Phones', [])]]]) }
     mocks.runs = []
     todo()
-    expect(screen.getByText('No to-dos in this goal')).toBeTruthy()
+    expect(screen.getByText('Nothing in this checklist yet')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /^Done/ })).toBeNull()
   })
 })

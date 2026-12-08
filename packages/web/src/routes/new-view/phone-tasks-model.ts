@@ -1,6 +1,6 @@
 /**
  * The phone bar's middle tab (spec 2026-12-04-phone-bottom-nav, Variant B): Tasks, a Running /
- * Queued switch across workspaces, or inside a goal "To-do N", that goal's checklist.
+ * Queued switch across workspaces, or inside a goal "Checklist N", that goal's checklist.
  */
 import { sortGoalChecklistItems, type GoalSummary, type GoalTaskEntry, type ManagerSummary, type RunIndexEntry, type RunsIndexResponse } from '@open-mercato/cezar-api-client'
 
@@ -17,7 +17,7 @@ export const NEW_VIEW_PHONE_TASKS = '/w/running'
 export const PHONE_TASKS_SHOW_PARAM = 'show'
 export type PhoneTasksShow = 'running' | 'queued'
 
-/** A goal's To-do page, the middle tab while that goal is the bar's context. */
+/** A goal's Checklist page, the middle tab while that goal is the bar's context. */
 export const goalTodoPath = (workspaceId: string, goalId: string) => `${goalPath(workspaceId, goalId)}/todo`
 export const phoneTasksPath = (show: PhoneTasksShow = 'running') =>
   show === 'queued' ? `${NEW_VIEW_PHONE_TASKS}?${PHONE_TASKS_SHOW_PARAM}=queued` : NEW_VIEW_PHONE_TASKS
@@ -79,7 +79,7 @@ export function goalTaskCounts(runs: readonly RunIndexEntry[], index: Index, wor
   return counts
 }
 
-/** A goal's checklist for its To-do page: open in the goal's own order, done newest first. */
+/** A goal's checklist for its Checklist page: open in the goal's own order, done newest first. */
 export function goalTodoRows(workspace: ManagerSummary, goal: GoalSummary, tasks: readonly GoalTaskEntry[] = []): { open: TodoRow[]; done: TodoRow[] } {
   const rows = goalTodoItems(workspace, goal, tasks).filter((item) => !item.closedPrHistory).map((item): TodoRow => ({
     key: `${workspace.id}/${goal.id}/${item.id}`,
@@ -95,13 +95,13 @@ export function goalTodoRows(workspace: ManagerSummary, goal: GoalSummary, tasks
   return { open, done }
 }
 
-/** The "N" in "To-do N": the goal's open items, the same rows its To-do page lists. */
+/** The "N" in "Checklist N": the goal's open items, the same rows its Checklist page lists. */
 export function goalOpenCount(workspace: ManagerSummary, goal: GoalSummary, tasks: readonly GoalTaskEntry[] = []): number {
   return goalTodoRows(workspace, goal, tasks).open.length
 }
 
 export interface PhoneTasksTab {
-  label: 'Tasks' | 'To-do'
+  label: 'Tasks' | 'Checklist'
   /** Running tasks, or the goal's open items; the bar hides a 0. */
   count: number
   to: string
@@ -118,6 +118,6 @@ export function phoneTasksTab(
 ): PhoneTasksTab {
   const workspace = goal ? index.workspaces.find((candidate) => candidate.id === goal.workspaceId) : undefined
   const summary = workspace && goal ? index.goals.get(workspace.id)?.find((candidate) => candidate.id === goal.goalId) : undefined
-  if (workspace && summary) return { label: 'To-do', count: goalOpenCount(workspace, summary, checklistTasksOf(index, workspace.id, summary.id)), to: goalTodoPath(workspace.id, summary.id) }
+  if (workspace && summary) return { label: 'Checklist', count: goalOpenCount(workspace, summary, checklistTasksOf(index, workspace.id, summary.id)), to: goalTodoPath(workspace.id, summary.id) }
   return { label: 'Tasks', count: liveTasks(runs, index).running.length, to: NEW_VIEW_PHONE_TASKS }
 }

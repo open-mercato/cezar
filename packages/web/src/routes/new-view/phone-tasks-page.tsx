@@ -90,7 +90,7 @@ export function PhoneTasksPage() {
                   <p>{queued.length} queued task{queued.length > 1 ? 's' : ''} will start when a slot frees.</p>
                   <Button type="button" variant="outline" className="mt-3.5 min-h-11 rounded-xl px-4" onClick={() => setShow('queued')}>Show queued</Button>
                 </>
-              ) : <p>Tasks start from a goal’s chat or to-do.</p>}
+              ) : <p>Tasks start from a goal’s chat or checklist.</p>}
             </Empty>
           ) : (
             <Empty title="Nothing queued" slot="phone-tasks-empty-queued"><p>Every task has a slot.</p></Empty>

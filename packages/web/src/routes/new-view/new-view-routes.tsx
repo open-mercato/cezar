@@ -31,7 +31,7 @@ const NowPage = nowRoute.Route
 const NewViewTaskRoute = lazyRoute('new-view/new-view-task-page', () => import('./new-view-task-page').then((module) => ({ default: module.NewViewTaskRoute })))
 const PhoneTasksPage = lazyRoute('new-view/phone-tasks-page', () => import('./phone-tasks-page').then((module) => ({ default: module.PhoneTasksPage })))
 const GoalTodoPage = lazyRoute('new-view/goal-todo-page', () => import('./goal-todo-page').then((module) => ({ default: module.GoalTodoPage })))
-const TodosPage = lazyRoute('new-view/todos-page', () => import('./todos-page').then((module) => ({ default: module.TodosPage })))
+const NeedsYouPage = lazyRoute('new-view/needs-you-page', () => import('./needs-you-page').then((module) => ({ default: module.NeedsYouPage })))
 const NewViewTasksTab = lazyRoute('new-view/new-view-tasks-tab', () => import('./new-view-tasks-tab').then((module) => ({ default: module.NewViewTasksTab })))
 const RoutinesPage = lazyRoute('new-view/routines-page', () => import('./routines-page').then((module) => ({ default: module.RoutinesPage })))
 const WorkflowDetailPage = lazyRoute('new-view/workflow-page', () => import('./workflow-page').then((module) => ({ default: module.WorkflowDetailPage })))
@@ -45,7 +45,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
     <Routes>
       <Route index element={<NewViewHome />} />
       <Route path="now" element={<NowEntry />} />
-      <Route path="todos" element={<TodosPage />} />
+      <Route path="todos" element={<NeedsYouPage />} />
       <Route path="running" element={<PhoneTasksPage />} />
       <Route path="workspaces" element={<WorkspacesTab />} />
       <Route path="chat" element={<ActiveWorkspaceChat />} />
@@ -124,7 +124,7 @@ function ActiveWorkspaceChat() {
   return <Navigate to={workspace ? workspaceChatPath(workspace.id) : NEW_VIEW_HOME} replace />
 }
 
-/** `/w` opens To-dos on a phone and the remembered workspace on desktop. */
+/** `/w` opens Needs you on a phone and the remembered workspace on desktop. */
 function NewViewHome() {
   const phone = useNewViewPhone()
   const { workspaces, loading } = useWorkspaces()

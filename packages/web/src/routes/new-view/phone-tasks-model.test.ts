@@ -54,7 +54,7 @@ describe('liveTaskNote', () => {
   })
 })
 
-describe('goal To-do', () => {
+describe('goal Checklist', () => {
   const cezar = ws('cezar')
   const phones = goal('phones', [
     mine('a'),
@@ -76,11 +76,11 @@ describe('goal To-do', () => {
     expect(goalTaskCounts(runs, index, 'cezar', 'phones')).toEqual({ running: 1, queued: 1, finished: 1 })
   })
 
-  it('makes the bar tab "To-do N" inside a goal and "Tasks" with the running count outside', () => {
+  it('makes the bar tab "Checklist N" inside a goal and "Tasks" with the running count outside', () => {
     const runs = [run('r1', 'running'), run('r2', 'running'), run('q1', 'queued')]
-    expect(phoneTasksTab(index, runs, { workspaceId: 'cezar', goalId: 'phones' })).toEqual({ label: 'To-do', count: 2, to: goalTodoPath('cezar', 'phones') })
+    expect(phoneTasksTab(index, runs, { workspaceId: 'cezar', goalId: 'phones' })).toEqual({ label: 'Checklist', count: 2, to: goalTodoPath('cezar', 'phones') })
     expect(phoneTasksTab(index, runs)).toEqual({ label: 'Tasks', count: 2, to: NEW_VIEW_PHONE_TASKS })
-    // A goal that is gone falls back to Tasks rather than a dead To-do.
+    // A goal that is gone falls back to Tasks rather than a dead Checklist.
     expect(phoneTasksTab(index, runs, { workspaceId: 'cezar', goalId: 'nope' }).label).toBe('Tasks')
     expect(goalTodoPath('cezar', 'phones')).toBe('/ws/cezar/goals/phones/todo')
   })
