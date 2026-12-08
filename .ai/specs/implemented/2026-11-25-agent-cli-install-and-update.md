@@ -1,6 +1,6 @@
 # Agent CLI install and update from the cockpit
 
-Date: 2026-11-25 · Task eb5c2575 · Builds on `2026-10-26-first-run-onboarding` ("Set up an agent here") and
+Status: **implemented** in #2474 · Date: 2026-11-25 · Task eb5c2575 · Builds on `2026-10-26-first-run-onboarding` ("Set up an agent here") and
 `2026-11-18-inline-account-reconnect`.
 
 ## Problem

@@ -2,6 +2,11 @@
 
 Brief: `.ai/specs/briefs/2026-11-28-hosted-design-mode.md`. Builds on `.ai/specs/2026-10-09-design-mode.md`.
 
+**Status:** implemented in full (phases 1 and 2) in #2555, 2026-12-02. The Problem Statement
+describes the code before that PR: `designModeEnabled` is now derived from `designPicker()`
+(`server/capabilities.ts`). The "host contract fixture" test planned under Testing was not written
+in that form; the picker is tested directly (`packages/web/src/routes/task-preview/design-picker.test.ts`).
+
 ## 📝 TLDR
 
 People who run cezar **hosted** (`CEZ_REMOTE=1`) behind an ingress that already authenticates and

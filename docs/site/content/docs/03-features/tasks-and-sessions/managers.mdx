@@ -20,7 +20,7 @@ sources:
     line: 12
     commit: d7bdf3ac510844e5e38873e8ad1fcdd64524fd6a
   - label: "Specification"
-    path: .ai/specs/2026-10-31-managers.md
+    path: .ai/specs/implemented/2026-10-31-managers.md
     commit: 0efe2ba515c68a6df4279f6984073c594155b3cd
   - label: "Manager system prompt"
     path: packages/cezar/src/managers/prompts.ts
@@ -103,7 +103,7 @@ The manager handles one turn at a time. Messages you send during a turn run next
 
 If a turn fails, the chat says what happened and what to do, for example *Sign in to Claude Code again* or *Usage limit reached until 14:00*, with **Try again** to send your message again. A passing failure, such as a dropped connection or busy servers, is retried once after a short pause before you see anything, and a conversation the agent can no longer resume restarts fresh with a recap. A turn that already ran a command is never retried, so nothing runs twice.
 
-If a turn hits a provider usage limit and the provider gives a reset time, the chat shows when the manager resumes instead of an error. Until then, the manager runs no watch checks or jobs. When the limit resets, it sends your message again, and any job the limit stopped runs again. A message you send before then runs right away, together with the waiting one. **Don't resume**, or `/stop`, cancels the replay. Turning off **Auto-resume after a usage limit** in Settings → Resources makes a usage limit show as a normal error again.
+If a turn hits a provider usage limit and the provider gives a reset time, the chat shows when the manager resumes instead of an error. Until then, the manager runs no watch checks or jobs. When the limit resets, it sends your message again, and any job the limit stopped runs again. A message you send before then runs right away, together with the waiting one. **Don't resume**, or `/stop`, cancels the replay. Turning off **Auto-resume after a usage limit** in Settings → Behaviour → Resources makes a usage limit show as a normal error again.
 
 On a desktop, Enter sends and Shift+Enter starts a new line.
 

@@ -1,6 +1,6 @@
 # Manager plan-limit popover and current-session usage
 
-Status: **design, awaiting the owner's pick** (2026-11-20). Follows the plan-limit usage feature (#2337).
+Status: **implemented** as in § Decisions (2026-11-20; footnote restored in #2406). Follows the plan-limit usage feature (#2337).
 Mock: the task's Assets page `manager-plan-usage-design.html`.
 
 ## What exists today

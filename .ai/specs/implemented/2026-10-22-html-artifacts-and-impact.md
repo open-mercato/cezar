@@ -25,7 +25,7 @@ This spec adds two layers.
    so there is no Python dependency. The run records **what** it assessed (its *subject*). That
    lets the PR detail, the spec file and the task itself offer **Open impact**.
 
-The implementation follows separately; this document is the design.
+Implemented; this document is the design it followed.
 
 ## Owner decisions (2026-10-22)
 

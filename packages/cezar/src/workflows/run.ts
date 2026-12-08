@@ -13,7 +13,6 @@ import { probeCodexIdentity, probeCodexUsageWindows } from '../core/codex-usage-
 import { TrackerAgentBindingError } from '../server/tracker/agent-credentials.ts';
 import { trackerBindingComplete, trackerContextPath, trackerPrompt, trackerTaskContext } from '../server/tracker/task-access.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { signalCheck, spawnCheck } from './check-process.ts';
 import { existsSync, renameSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, realpath, access, writeFile } from 'node:fs/promises';
 import { assertCezarHomeWriteIsSandboxed, cezarHomeDir, cezBinPath } from '../paths.ts';
@@ -27,6 +26,7 @@ import {
   stripAskMarker,
   type AskMarkerParseResult,
   type AskRequest,
+  ASK_OPTION_LABEL_MAX,
 } from '../core/ask.ts';
 import { askSkippedMessage, asksNamedBy, QUESTION_ALREADY_CLOSED, hasCommitsSince, openAsksBlock, openTaskAsks } from '../runs/task-asks.ts';
 import { AUTO_END_DELAY_MS, type AgentSession } from '../core/claude-cli-runner.ts';
@@ -303,6 +303,8 @@ const IDLE_CLOSED_LIFECYCLE = 'run closed after inactivity — nobody replied; C
 /** Tail of an agent node's last turn kept as `{{nodes.<id>.summary}}`. */
 const NODE_SUMMARY_CAP = 4_000;
 import { freshContinuationContext } from './continuation-context.ts';
+import { DEFAULT_CHECK_TIMEOUT_MS, checkExitHint, formatCheckFailure, formatDuration, runCheckCommand } from './check-step.ts';
+import { buildCheckEnv } from '../core/agent-env.ts';
 import { laterInstructions, resumeWithContext } from './resume-prompt.ts';
 import {
   isStalled,
@@ -314,8 +316,6 @@ import {
   type AgentOutputTracker,
 } from './stall-watchdog.ts';
 import { heavySlotWaiterTaskIds } from '../workspace/heavy-slots.ts';
-
-const CHECK_OUTPUT_CAP = 20_000;
 
 async function configuredModelProvider(
   backend: RunnerId,
@@ -1347,6 +1347,11 @@ export interface StartRunInput {
    * forces a worktree — testing a PR in the user's own checkout would test the wrong tree.
    */
   forkRef?: { sha: string; label: string; pr: RunRecord['prHead'] & object; prUrl: string; untrusted: boolean };
+  /**
+   * Internal (#2660): the ref `POST /runs` resolved from the caller's `baseBranch`. Recorded as
+   * the run's `baseBranch` before queueing, so a queued or revived run never re-reads the config.
+   */
+  forkBase?: string;
   /** What an impact run assesses, pinned by `POST /impact` (spec 2026-10-22-html-artifacts-and-
    *  impact Q10). Internal like `forkRef`: `POST /runs` has no such field. */
   subject?: RunSubject;
@@ -2606,6 +2611,8 @@ export class RunManager {
         ...(input.forkRef.untrusted ? { untrustedHead: true } : {}),
       });
       this.store.recordPrRef(run.id, { number: input.forkRef.pr.number, url: input.forkRef.prUrl, origin: 'marker' });
+    } else if (input.forkBase && run.worktree !== false) {
+      this.store.updateRun(run.id, { baseBranch: input.forkBase });
     }
     // The run's place in a dispatch tree (spec 2026-09-10-dispatch), written the way
     // automation provenance is (`automations/task-template.ts`): an update straight after create,
@@ -4201,7 +4208,7 @@ export class RunManager {
       requestId, askedAt: new Date().toISOString(),
       questions: input.slice(0, 20).map(q => ({
         question: q.question.slice(0, 2000),
-        ...(q.options ? { options: q.options.slice(0, 10).map(o => ({ label: o.label.slice(0, 120), ...(o.description ? { description: o.description.slice(0, 500) } : {}) })) } : {}),
+        ...(q.options ? { options: q.options.slice(0, 10).map(o => ({ label: o.label.slice(0, ASK_OPTION_LABEL_MAX), ...(o.description ? { description: o.description.slice(0, 500) } : {}) })) } : {}),
       })),
     };
     return attention;
@@ -9107,7 +9114,7 @@ export class RunManager {
         state.autosaveCheckpointBlocked = !checkpointSafe;
         if (checkpointSafe) this.autosaveCheckpointBlockedRuns.delete(runId);
         else this.autosaveCheckpointBlockedRuns.add(runId);
-        let checkResult: { ok: boolean; output: string; exitCode: number; recordedTests: string };
+        let checkResult: Awaited<ReturnType<RunManager['runCheckStep']>>;
         state.checkInProgress = true;
         try {
           checkResult = await this.runCheckStep(runId, state, rendered, emit);
@@ -9119,7 +9126,7 @@ export class RunManager {
           // captureCheckArtifacts yields while reading git status.
           state.checkInProgress = false;
         }
-        const { ok, output, exitCode, recordedTests } = checkResult;
+        const { ok, output, failure, exitCode, timedOut, recordedTests } = checkResult;
         if (state.cancelled) return null;
         outputs.set(node.id, { exitCode, output, recordedTests });
         if (ok) {
@@ -9129,20 +9136,21 @@ export class RunManager {
           // The output goes into the next agent prompt — to the agent's model provider — so it is
           // scrubbed like an event is: host secrets, this run's registered secrets (project
           // secrets included) and token patterns. Strictly narrowing, for every workflow.
-          checkFailure = this.store.redactRunText(runId, output);
+          checkFailure = this.store.redactRunText(runId, failure);
           this.recordFailedPlanAttempt(runId);
+          const timeoutReason = `\`${rendered.command}\` timed out after ${formatDuration(rendered.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS)} and was killed`;
           if (node.retryOn?.length && !node.retryOn.includes(exitCode)) {
             const codes = node.retryOn.join(', ');
-            const error = `check "${node.id}" exited ${exitCode}, which onFail.retryOn (${codes}) does not retry`;
+            const verdict = timedOut ? 'timed out' : `exited ${exitCode}`;
             emit({
               type: 'note',
               stepId: node.id,
-              message: `check exited ${exitCode} — not retried (onFail.retryOn: ${codes})`,
+              message: `check ${verdict} — not retried (onFail.retryOn: ${codes})`,
             });
-            this.finishStep(runId, node.id, 'failed', `\`${rendered.command}\` exited ${exitCode}`, emit);
-            return error;
+            this.finishStep(runId, node.id, 'failed', timedOut ? timeoutReason : `\`${rendered.command}\` exited ${exitCode}`, emit);
+            return `check "${node.id}" ${verdict}, which onFail.retryOn (${codes}) does not retry`;
           }
-          this.finishStep(runId, node.id, 'failed', `\`${rendered.command}\` exited non-zero`, emit);
+          this.finishStep(runId, node.id, 'failed', timedOut ? timeoutReason : `\`${rendered.command}\` exited non-zero`, emit);
           port = 'fail';
         }
       }
@@ -10291,7 +10299,7 @@ export class RunManager {
     const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote].filter((block): block is string => Boolean(block));
     if (treeBlocks.length) userPrompt = `${treeBlocks.join('\n\n')}\n\n---\n\n${userPrompt}`;
     if (checkFailure) {
-      userPrompt += `\n\nA verification command failed after the previous attempt. Fix the cause. Failing output:\n\n${checkFailure}`;
+      userPrompt += `\n\nA verification command failed after the previous attempt. Fix the cause.\n\n${checkFailure}`;
     }
     if (images?.length) {
       emit({
@@ -12503,7 +12511,7 @@ export class RunManager {
   }
 
   /**
-   * The environment a check step runs with: the server's own, plus the secrets the step may
+   * The environment a check step runs with: the server's own minus its credentials, plus the secrets the step may
    * read (spec 2026-10-10-project-secrets-vault-options) — the project's and the workspace's
    * with the `checks` audience, or exactly the step's `secrets:` bindings. Read fresh for every
    * check execution, so an edit applies to the next check, never one mid-command. The values
@@ -12538,14 +12546,15 @@ export class RunManager {
     // The run context wins last (Phase 2). Its names are first removed from what the server
     // inherited — a cezar started inside another cezar task carries that task's `CEZ_*` — so a
     // variable this run does not set is absent, never a stale value from somewhere else. The
-    // trusted check's login shell can source the user's profile after this, so the guarantee is
-    // about the server's environment. Untrusted checks instead get essential variables only and
-    // skip startup profiles (GHSA-rwmp-5wfq-rhxw).
-    const base: NodeJS.ProcessEnv = untrusted ? untrustedCheckEnv(process.env) : { ...process.env };
+    // trusted check's login shell can source the user's profile after this, so the guarantee — and
+    // the credential scrub (#1182) — is about the server's environment. Untrusted checks instead get
+    // essential variables only and skip startup profiles (GHSA-rwmp-5wfq-rhxw).
+    const base: NodeJS.ProcessEnv = untrusted ? untrustedCheckEnv(process.env) : buildCheckEnv(process.env);
     delete base.CEZ_HANDOFF_SOCKET;
     // Parent task authority and managed account credentials never belong to a check.
     // Match case-insensitively as agent env filtering does (and Windows requires).
-    const accountOnly = inheritedEndpointEnvFilter(base);
+    // The managed-key marker is credential-shaped, so the scrub already dropped it from `base`; read it from the source.
+    const accountOnly = inheritedEndpointEnvFilter(process.env, base);
     for (const name of Object.keys(base)) {
       const upper = name.toUpperCase();
       // An inherited task id would make the reaper attribute this check to the parent task (#2467).
@@ -12620,7 +12629,8 @@ export class RunManager {
     state: ActiveRun,
     step: WorkflowStepDef,
     emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
-  ): Promise<{ ok: boolean; output: string; exitCode: number; recordedTests: string }> {
+  ): Promise<{ ok: boolean; output: string; failure: string; exitCode: number; timedOut: boolean; recordedTests: string }> {
+    const timeoutMs = step.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
     const env = await this.checkStepEnv(runId, state, step, emit);
     // Global instructions reach a shell check through `resolveCheckCommand` (no-op without any).
     const resolved = await this.instructedCheckCommand(runId, state, step.command as string);
@@ -12634,48 +12644,48 @@ export class RunManager {
     if (preface) emit({ type: 'note', stepId: step.id, message: preface.trim() });
     emit({ type: 'note', stepId: step.id, message: `$ ${command}` });
     // A cancel that landed during the read had no child to interrupt; do not spawn one now.
-    if (state.cancelled) return { ok: false, output: 'cancelled', exitCode: -1, recordedTests };
+    if (state.cancelled) return { ok: false, output: 'cancelled', failure: 'cancelled', exitCode: -1, timedOut: false, recordedTests };
     const slot = await this.takeHeavySlot(runId, state, step.id, emit);
     if (slot.outcome === 'aborted' || state.cancelled) {
       slot.release();
-      return { ok: false, output: 'cancelled', exitCode: -1, recordedTests };
+      return { ok: false, output: 'cancelled', failure: 'cancelled', exitCode: -1, timedOut: false, recordedTests };
     }
     try {
-      return await new Promise<{ ok: boolean; output: string; exitCode: number; recordedTests: string }>((resolve) => {
-        // Check steps run in the same cwd as the agent steps — the worktree.
-        // The step already holds (or gave up on) a slot: its own npm/vitest must not wait again.
-        const untrusted = this.store.getRun(runId)?.untrustedHead === true;
-        const child = spawnCheck(command, state.cwd, { ...env, CEZ_HEAVY_HELD: '1', CEZAR_HEAVY_HELD: '1' }, !untrusted);
+      // Check steps run in the same cwd as the agent steps — the worktree.
+      // The step already holds (or gave up on) a slot: its own npm/vitest must not wait again.
+      const untrusted = this.store.getRun(runId)?.untrustedHead === true;
+      const check = runCheckCommand({
+        command,
+        cwd: state.cwd,
+        env: { ...env, CEZ_HEAVY_HELD: '1', CEZAR_HEAVY_HELD: '1' },
+        timeoutMs,
+        loginShell: !untrusted,
         // Also for a script that clears its env: only this child's subtree shares the slot, never an agent.
-        if (child.pid) void slot.markInheritable(child.pid);
-        state.interrupt = () => signalCheck(child, 'SIGTERM');
-
-        let output = '';
-        const collect = (chunk: Buffer) => {
-          if (output.length < CHECK_OUTPUT_CAP) {
-            output += chunk.toString('utf8');
-            if (output.length >= CHECK_OUTPUT_CAP) output += '\n… (output truncated)';
-          }
-        };
-        child.stdout.on('data', collect);
-        child.stderr.on('data', collect);
-        child.on('error', (err) => {
-          state.interrupt = () => undefined;
-          const message = `failed to spawn: ${err.message}`;
-          emit({ type: 'check-output', stepId: step.id, command, text: message, exitCode: -1 });
-          resolve({ ok: false, output: message, exitCode: -1, recordedTests });
-        });
-        child.on('close', (code) => {
-          state.interrupt = () => undefined;
-          const trimmed = preface + (output.trim() || '(no output)');
-          // `code` is null when a signal killed the child; -1 then, the same value an
-          // unspawnable command reports, and one no `retryOn` list can name — neither
-          // is a verdict on the diff, so neither buys the agent another attempt.
-          const exitCode = code ?? -1;
-          emit({ type: 'check-output', stepId: step.id, command, text: trimmed, exitCode });
-          resolve({ ok: code === 0, output: trimmed, exitCode, recordedTests });
-        });
+        onSpawn: (pid) => void slot.markInheritable(pid),
       });
+      state.interrupt = check.kill;
+      const result = await check.result;
+      state.interrupt = () => undefined;
+      const hint = checkExitHint(result, untrusted);
+      const shown = preface + result.output;
+      const text = result.timedOut
+        ? `${shown}\n(timed out after ${formatDuration(timeoutMs)} and was killed)`
+        : hint
+          ? `${shown}\n(${hint})`
+          : shown;
+      // A timeout is cezar's kill, not a verdict on the diff: report -1, the code no `retryOn`
+      // list can name, whatever status the killed shell managed to exit with. A signal-killed
+      // or unspawnable check reports -1 too.
+      const exitCode = result.timedOut ? -1 : result.exitCode;
+      emit({ type: 'check-output', stepId: step.id, command, text, exitCode });
+      return {
+        ok: result.ok,
+        output: shown,
+        failure: preface + formatCheckFailure(command, result, timeoutMs, untrusted),
+        exitCode,
+        timedOut: result.timedOut,
+        recordedTests,
+      };
     } finally {
       slot.release();
     }
