@@ -244,9 +244,8 @@ jobs:
   # script degrades to a loud dry run, so this job stays green on unconfigured forks.
   publish-snapshot:
     name: Publish npm snapshot
-    needs: [scope, verify, vitest, webhooks-cross-platform]
     # A preview must not ship an adapter its own tests or pack check rejected.
-    needs: [verify, vitest, webhooks-cross-platform, chat-plugins]
+    needs: [scope, verify, vitest, webhooks-cross-platform, chat-plugins]
     if: >-
       needs.scope.outputs.code == 'true' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/develop') ||
