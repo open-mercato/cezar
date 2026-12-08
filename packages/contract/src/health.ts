@@ -45,10 +45,23 @@ export const capabilitiesSchema = z.object({
    * `true` means the task's Preview tab may offer Design Mode (spec
    * `.ai/specs/2026-10-09-design-mode.md`): click an element of the task's app and send a note
    * about it to the agent. It needs a second loopback listener that re-serves the app with a picker
-   * injected, so it exists only on a LOCAL cockpit, and `CEZ_DESIGN_MODE=0` turns it off there too.
+   * injected, so it exists on a LOCAL cockpit (or a hosted one that opted in with `CEZ_DESIGN_MODE=hosted`),
+   * and `CEZ_DESIGN_MODE=0` turns it off.
    */
   designMode: z.boolean(),
+  /**
+   * How Design Mode's picker reaches the app (spec `.ai/specs/2026-11-28-hosted-design-mode.md`):
+   * `mirror` is the local loopback re-serve; `host` means the hosting ingress injects it. Absent
+   * when `designMode` is false, and optional so an older server still parses.
+   */
+  designPicker: z.enum(['mirror', 'host']).optional(),
   followups: z.boolean(),
+  /**
+   * `true` means this cockpit has the project workspace (#1608): `/p/:id/workspace?preview=<url>`
+   * opens an app in the Preview beside a project-checkout terminal with no task. Lets a launcher
+   * (cezar-run's `--preview-url`, an integration) detect support without a launch attempt.
+   */
+  projectWorkspace: z.boolean().optional(),
   /**
    * `true` means Settings offers Connect a phone: `CEZ_RELAY=0` is not set. The relay address is a
    * setting, reported by `GET /workspace/phones` (spec `.ai/specs/2026-11-01-relay-qr-pairing.md`).
@@ -110,8 +123,30 @@ export const diskInfoSchema = z.object({
   totalBytes: z.number(),
   level: z.enum(['ok', 'low', 'critical']),
   worktreesBytes: z.number().optional(),
+  /**
+   * The disk guard's warning (spec 2026-11-19-worktree-disk-usage, decision 3): set while a guard
+   * threshold is still crossed after it reclaimed every idle tree it could, e.g. "Disk almost
+   * full — 17.0 GB in task worktrees". Independent of `level`.
+   */
+  guardWarning: z.string().optional(),
 });
 export type DiskInfo = z.infer<typeof diskInfoSchema>;
+
+/** `GET /api/v1/workspace/disk-guard` — the guard's thresholds and its last pass. Every field but
+ *  `thresholds` is absent until the first pass has answered (or where `statfs` cannot). */
+export const diskGuardStatusSchema = z.object({
+  thresholds: z.object({ minFreePercent: z.number(), minFreeGb: z.number(), maxWorktreesGb: z.number() }),
+  checkedAt: z.string().optional(),
+  /** Free and total bytes of the tightest volume holding task worktrees. */
+  freeBytes: z.number().optional(),
+  totalBytes: z.number().optional(),
+  /** Every project's task worktrees, from cached `du` sizes. */
+  worktreesBytes: z.number().optional(),
+  /** The last pass that reclaimed anything. */
+  lastAction: z.object({ at: z.string(), reclaimed: z.number().int().nonnegative(), freedBytes: z.number().optional() }).optional(),
+  warning: z.string().optional(),
+});
+export type DiskGuardStatusResponse = z.infer<typeof diskGuardStatusSchema>;
 
 /**
  * `GET /api/v1/health` — the CORS-open discovery endpoint (BACKWARD_COMPATIBILITY.md §2).
