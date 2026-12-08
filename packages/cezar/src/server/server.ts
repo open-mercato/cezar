@@ -1843,7 +1843,6 @@ export function createAppParts(deps: ServerDeps) {
   deps.onDiskGuard?.(diskGuard);
   // singleProject shows only the boot project; every lazy lookup below reads through this.
   const visibleProjects = async () => listProjects(capabilities().singleProject ? { projectId: await resolveBootProject() } : undefined);
-  const contexts = deps.contexts ?? new ProjectContexts({ listProjects: visibleProjects, semaphore: deps.semaphore, hosted: () => !capabilities().localHandoff });
   const webhooks = deps.webhooks ?? (webhooksEnabled() ? new WebhookCoordinator({
     mode: () => capabilities().localHandoff ? 'local' : 'hosted',
     ports: () => [deps.webhookPort ?? 4321, ...listServerInstances().map(instance => instance.state.primaryPort)],
@@ -10485,6 +10484,7 @@ export function createAppParts(deps: ServerDeps) {
   // mounts its `use('*')` scope resolver over the whole prefix, and Hono runs matched middleware
   // in registration order. `/health` in particular answers for the workspace, has no project to
   // resolve, and is the CORS-open discovery route — it must not sit behind the resolver.
+  app.route(V1_PREFIX, globalExtensionRoutes(bootContext, extensionsUnavailable, () => capabilities().localHandoff));
   return {
     app,
     v1,
@@ -10530,8 +10530,6 @@ export type ServerApp = Hono<
 export function createApp(deps: ServerDeps): ServerApp {
   const { app, v1, workspaceV1, finish } = createAppParts(deps);
   const routed = app
-  const routed = app
-    .route(V1_PREFIX, globalExtensionRoutes(bootContext, extensionsUnavailable, () => capabilities().localHandoff))
     .route(V1_SCOPED_PREFIX, v1)
     .route(V1_PREFIX, v1)
     .route(V1_PREFIX, workspaceV1);
