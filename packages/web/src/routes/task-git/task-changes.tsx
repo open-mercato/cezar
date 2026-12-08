@@ -22,6 +22,7 @@ import { isRunActive } from '../task-thread/run-actions'
 import { cn } from '@/lib/utils'
 import { useRememberedState } from '@/lib/view-memory'
 import { RunHeader } from '../task-thread/run-header'
+import { RunUsage } from '../task-thread/run-usage'
 import { ChangesTree } from './changes-tree'
 import { TreePaneResizeHandle, treePaneWidthProps, useTreePaneWidth } from './tree-pane-resize'
 import { buildFileTree } from './file-tree'
@@ -162,6 +163,8 @@ export function ChangesView({
   const effectiveMode: DiffMode = desktop ? mode : 'unified'
   const effectiveWrap = desktop ? wrap : true
 
+  // The renderer's own ready signal (#1286): it lands after a lazy chunk, or never (fallback).
+  const [diffReady, setDiffReady] = useState(false)
   // Through the facade's handle, not the DOM: past `diff-scroll.ts`'s threshold the diff is
   // virtualized and the picked file may not be mounted to scroll to. A file alone scrolls to its
   // top (and leaves a held-back large file closed); a comment or line reveals that exact spot.
@@ -176,22 +179,17 @@ export function ChangesView({
   const [pendingJump, setPendingJump] = useState<Jump | null>(null)
   const jumpOrWait = useCallback(
     (target: Jump) => {
-      if (diffRef.current && !diffRendering) jump(target)
+      if (diffReady && !diffRendering) jump(target)
       else setPendingJump(target)
     },
-    [diffRendering, jump],
+    [diffReady, diffRendering, jump],
   )
   useEffect(() => {
     if (pendingJump === null || diffRendering) return
-    let tries = 0
-    const timer = setInterval(() => {
-      if (!diffRef.current && ++tries < 40) return
-      clearInterval(timer)
-      jump(pendingJump)
-      setPendingJump(null)
-    }, 75)
-    return () => clearInterval(timer)
-  }, [diffRendering, jump, pendingJump])
+    if (!diffReady) return
+    jump(pendingJump)
+    setPendingJump(null)
+  }, [diffReady, diffRendering, jump, pendingJump])
   const selectFile = (path: string) => {
     setSelected(path)
     jumpOrWait({ path })
@@ -207,7 +205,7 @@ export function ChangesView({
 
   // Arrived from a link to a comment or a line (a chip on the Session tab, a review in the
   // transcript): reveal it once the diff has rendered. The renderer is a lazy chunk, so its handle
-  // may appear a moment after the files do — keep checking briefly. Once per target.
+  // may appear a moment after the files do — wait for its ready signal. Once per target.
   const [searchParams] = useSearchParams()
   const searchTarget = useMemo(() => revealFromSearch(searchParams), [searchParams])
   const revealed = useRef<string | null>(null)
@@ -215,15 +213,10 @@ export function ChangesView({
     if (!searchTarget || !diffShown || diffRendering) return
     const key = searchParams.toString()
     if (revealed.current === key) return
-    let tries = 0
-    const timer = setInterval(() => {
-      if (!diffRef.current && ++tries < 40) return
-      clearInterval(timer)
-      revealed.current = key
-      revealOrScroll(searchTarget)
-    }, 75)
-    return () => clearInterval(timer)
-  }, [diffRendering, diffShown, revealOrScroll, searchParams, searchTarget])
+    if (!diffReady) return
+    revealed.current = key
+    revealOrScroll(searchTarget)
+  }, [diffReady, diffRendering, diffShown, revealOrScroll, searchParams, searchTarget])
 
   return (
     // Embedded, the tree follows the COLUMN's width (container query), not the window's: a third
@@ -243,14 +236,14 @@ export function ChangesView({
       />
 
       {changes.data?.repointedHead ? (
-        <p data-slot="repointed-head-note" className="border-b px-4 py-2 text-xs text-soft-foreground md:px-6">
+        <p data-slot="repointed-head-note" className="border-b px-4 py-2 text-label text-muted-foreground md:px-6">
           HEAD is on <code>{changes.data.repointedHead.headBranch}</code>, not this task&apos;s branch{' '}
           <code>{changes.data.repointedHead.taskBranch}</code> — showing only what this task changed there.
         </p>
       ) : null}
 
       {changes.isPending ? (
-        <p data-slot="changes-loading" className="px-4 py-6 text-center text-xs text-soft-foreground md:px-6">
+        <p data-slot="changes-loading" className="px-4 py-6 text-center text-label text-soft-foreground md:px-6">
           Loading changes…
         </p>
       ) : changes.isError ? (
@@ -308,7 +301,7 @@ export function ChangesView({
             className="min-w-0 flex-1 md:overflow-y-auto md:overscroll-contain"
           >
             {diffFiles.length === 0 ? (
-              <p data-slot="diff-rendering" className="px-1 pt-4 text-xs text-soft-foreground">
+              <p data-slot="diff-rendering" className="px-1 pt-4 text-label text-soft-foreground">
                 Rendering {files.length.toLocaleString()} {files.length === 1 ? 'file' : 'files'}…
               </p>
             ) : (
@@ -320,6 +313,7 @@ export function ChangesView({
                 key={run.id}
                 files={diffFiles}
                 viewRef={diffRef}
+                onReady={setDiffReady}
                 mode={effectiveMode}
                 wrap={effectiveWrap}
                 preview={desktop && hasMarkdown && preview}
@@ -381,7 +375,19 @@ export function ChangesView({
 function DockedComposer(props: Omit<ComponentProps<typeof TaskComposer>, 'continueAction'>) {
   const continueAction = useContinueAction(props.run)
   useKeyboardInsetVar()
-  return <TaskComposer {...props} continueAction={continueAction} />
+  const { run } = props
+  // The Session tab's rule (task-thread.tsx): the engine picker only for a closed, reopenable run.
+  const continuable =
+    !isRunActive(run.status) && run.status !== 'queued' && continueAction.available && continueAction.canContinue
+  return (
+    <>
+      <TaskComposer {...props} continueAction={continueAction} />
+      {/* Spend and engine under this composer too: a Changes-only layout has no Session one. */}
+      <div data-slot="changes-usage" className="flex justify-end px-1">
+        <RunUsage run={run} continuationEngine={continuable ? continueAction.pills : undefined} />
+      </div>
+    </>
+  )
 }
 
 /** One stable empty list: `useDeferredValue` re-renders on every new identity it is handed. */

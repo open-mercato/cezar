@@ -7,6 +7,7 @@ import type { RunnerId } from '../core/agent-runner.ts';
 import { RunStore } from '../runs/store.ts';
 import { defaultWorkspaceConfig, type WorkspaceConfig } from '../workspace/config.ts';
 import { mergeWriteAgentAccounts } from '../workspace/agent-accounts.ts';
+import { saveApiKeyAccount } from '../workspace/agent-api-keys.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { openInTerminal } from './open-in-terminal.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
@@ -144,6 +145,34 @@ describe('POST /api/v1/runs/:id/open-in — agent CLI resume vs fresh launch', (
 
   const openInCli = (runId: string, options: { disabled?: ProviderId[]; disconnected?: ProviderId[] } = {}) =>
     apiRequest(app(options), `/api/v1/runs/${runId}/open-in-cli`, { method: 'POST' });
+
+  it.each(['claude', 'codex'] as const)('uses the cockpit for both fresh and resumed %s API-key sessions', async (provider) => {
+    const id = 'endpoint';
+    const path = join(home, id);
+    const endpoint = 'https://gateway.example.test';
+    const key = 'synthetic-handoff-credential';
+    mkdirSync(path);
+    await saveApiKeyAccount({ provider, id, path }, { endpoint, key }, {
+      endpoint, auth: 'bearer', state: 'connected', models: [],
+    });
+    await mergeWriteAgentAccounts((accounts) => {
+      accounts.accounts.push({ provider, id, configDir: path, label: 'Endpoint', addedAt: new Date().toISOString(), apiKeyAccount: true });
+      accounts.defaults[provider] = id;
+    });
+
+    const fresh = makeRun(provider);
+    const session = makeRun(provider, 'sess-1');
+    store.updateStep(session.id, 'work', { profileId: id });
+    for (const response of [
+      await openIn(fresh.id, `cli:${provider}`),
+      await openIn(session.id, `cli:${provider}`),
+      await openInCli(session.id),
+    ]) {
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: 'API-key accounts run in the cockpit. Continue the task here.' });
+    }
+    expect(mockOpenInTerminal).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['claude', 'cli:claude', 'claude --resume sess-1'],

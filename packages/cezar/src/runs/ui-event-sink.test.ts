@@ -508,4 +508,16 @@ describe('streaming credentials across real store flush boundaries', () => {
     sink.handle(delta('b', 'z'.repeat(64_000)));
     expect(chunks(wire, 'b')).toHaveLength(64_000);
   }));
+
+  it('keeps managed keys protected when ordinary redaction is off', () => withStore((sink, wire, store, id) => {
+    const managedKey = 'fixture-managed-key';
+    store.managedPublicationForRun(id).register([managedKey]);
+    vi.stubEnv('CEZ_REDACT_SECRETS', '0');
+    sink.handle(delta('a', `${secret} ${managedKey.slice(0, 8)}`));
+    vi.advanceTimersByTime(DELTA_FLUSH_MS);
+    expect(chunks(wire)).toBe(`${secret} `);
+    sink.handle(delta('a', managedKey.slice(8)));
+    vi.advanceTimersByTime(DELTA_FLUSH_MS);
+    expect(chunks(wire)).toBe(`${secret} [REDACTED]`);
+  }));
 });

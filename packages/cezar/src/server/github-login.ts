@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from '../core/process-launch.ts';
+import type { ChildProcess } from 'node:child_process';
 import type { GithubLoginState } from '@open-mercato/cezar-contract';
 import { ghEnv } from '../core/gh-env.ts';
 

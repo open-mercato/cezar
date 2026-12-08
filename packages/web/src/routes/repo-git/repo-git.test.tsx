@@ -20,6 +20,9 @@ import { Toaster, onDangerToast, resetToasts } from '@/components/ui/toaster'
 
 import { RepoGitRoute } from './repo-git'
 
+// Radix Select scrolls its list into view on open; jsdom has no layout to scroll.
+Element.prototype.scrollIntoView = () => {}
+
 afterEach(() => {
   act(() => resetToasts())
   cleanup()
@@ -50,7 +53,7 @@ const HEALTH: HealthResponse = {
   checks: [],
   defaultRunner: 'claude',
   forge: { kind: 'github', available: true },
-  capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: false, singleProject: false, automations: false, webhooks: false, dispatch: false },
+  capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: false, phonePairing: false, singleProject: false, automations: false, webhooks: false, dispatch: false },
 }
 
 const CHANGES: ChangesPayload = {
@@ -393,6 +396,12 @@ describe('the repo view Branches segment', () => {
   })
 
   it('offers no Switch for a branch another worktree holds (telemetry da5ca728)', async () => {
+    // Radix's tooltip arrow measures itself with a ResizeObserver; jsdom has none.
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
     stubFetch({
       'GET /api/v1/repo': () => jsonResponse({ ...REPO, checkedOutElsewhere: { feature: '/elsewhere' } }),
     })
@@ -400,7 +409,12 @@ describe('the repo view Branches segment', () => {
     await waitFor(() => expect(document.querySelector('[data-slot="branch-elsewhere"]')).not.toBeNull())
     const row = document.querySelector('[data-slot="branch-row"][data-branch="feature"]')
     expect(row?.querySelector('[data-action="switch-branch"]')).toBeNull()
-    expect(row?.querySelector('[data-slot="branch-elsewhere"]')?.getAttribute('title')).toContain('/elsewhere')
+    const elsewhere = row!.querySelector<HTMLElement>('[data-slot="branch-elsewhere"]')!
+    expect(elsewhere.getAttribute('data-held-at')).toBe('/elsewhere')
+    // A one-line tooltip, not a native title (redesign 2026-11): reachable from the keyboard.
+    expect(elsewhere.getAttribute('title')).toBeNull()
+    fireEvent.focus(elsewhere)
+    expect((await screen.findByRole('tooltip')).textContent).toContain('Checked out in /elsewhere')
   })
 
   it('Switch POSTs /api/v1/repo/branch and toasts the outcome', async () => {
@@ -424,17 +438,73 @@ describe('the repo view Branches segment', () => {
     stubFetch()
     renderAt('/git/branches')
     const filter = await screen.findByLabelText('Filter branches')
-    const picker = (await screen.findByLabelText('Agents’ base branch')) as HTMLSelectElement
+    const picker = await screen.findByRole('combobox', { name: 'Agents’ base branch' })
 
     fireEvent.change(filter, { target: { value: 'FEAT' } })
     expect(document.querySelector('[data-slot="branch-row"][data-branch="feature"]')).not.toBeNull()
     expect(document.querySelector('[data-slot="branch-row"][data-branch="main"]')).toBeNull()
-    expect([...picker.options].map((option) => option.value)).toEqual(['', 'feature', 'main'])
+    fireEvent.click(picker)
+    const options = await screen.findAllByRole('option')
+    expect(options.map((option) => option.textContent)).toEqual(['follow checked-out branch (default)', 'feature', 'main'])
 
     fireEvent.change(filter, { target: { value: 'missing' } })
     expect(document.querySelector('[data-slot="branch-empty"]')?.textContent).toContain(
       'No branches match “missing”.',
     )
+  })
+
+  it('combines controls, resets them, and switches the filtered branch without narrowing the base picker', async () => {
+    const sent = stubFetch({
+      'GET /api/v1/repo': () => jsonResponse({ ...REPO, branchDetails: {
+        main: { local: true, remote: true, updatedAt: 10 },
+        feature: { local: true, remote: false, updatedAt: 20 },
+      } }),
+      'POST /api/v1/repo/branch': () => jsonResponse({ branch: 'feature', created: false }),
+    })
+    renderAt('/git/branches')
+    const search = await screen.findByLabelText('Filter branches')
+    const choose = async (label: string, option: string) => {
+      fireEvent.click(screen.getByRole('combobox', { name: label }))
+      fireEvent.click(await screen.findByRole('option', { name: option }))
+    }
+    const rows = () => [...document.querySelectorAll('[data-slot="branch-row"]')].map((row) => row.getAttribute('data-branch'))
+    await choose('Sort branches', 'Recently updated')
+    expect(rows()).toEqual(['feature', 'main'])
+    await choose('Sort branches', 'Least recently updated')
+    expect(rows()).toEqual(['main', 'feature'])
+    await choose('Sort branches', 'Branch name Z–A')
+    expect(rows()).toEqual(['main', 'feature'])
+    await choose('Sort branches', 'Branch name A–Z')
+    expect(rows()).toEqual(['feature', 'main'])
+    fireEvent.change(search, { target: { value: ' FEAT ' } })
+    await choose('Branch location', 'Local')
+    await choose('Tracking status', 'Local only')
+    expect(rows()).toEqual(['feature'])
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agents’ base branch' }))
+    expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toContain('main')
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
+    await waitFor(() => expect(sent.find((request) => request.method === 'POST')?.body).toEqual({ name: 'feature' }))
+    await waitFor(() => expect(document.querySelector('[data-branch="feature"] [data-slot="branch-current"]')).not.toBeNull())
+    expect(document.querySelector('[data-branch="feature"] [data-action="switch-branch"]')).toBeNull()
+    await choose('Branch location', 'Remote')
+    expect(rows()).toEqual([])
+    fireEvent.change(search, { target: { value: '' } })
+    expect(screen.getByText('No branches match the selected filters.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }))
+    expect(rows()).toEqual(['feature', 'main'])
+    expect(screen.getByRole('combobox', { name: 'Sort branches' }).textContent).toContain('Branch name A–Z')
+    expect(screen.getByRole('combobox', { name: 'Branch location' }).textContent).toBe('All')
+    expect(screen.getByRole('combobox', { name: 'Tracking status' }).textContent).toBe('All statuses')
+  })
+
+  it.each([{ branches: ['feature', 'main'] }, { branches: [] }])('handles detached HEAD with branches $branches', async ({ branches }) => {
+    stubFetch({ 'GET /api/v1/repo': () => jsonResponse({ ...REPO, info: { ...REPO.info, branch: 'HEAD' }, branches }) })
+    renderAt('/git/branches')
+    await screen.findByLabelText('Filter branches')
+    expect(document.querySelectorAll('[data-slot="branch-row"]')).toHaveLength(branches.length)
+    if (branches.length === 0) expect(screen.getByText('No branches available.')).toBeTruthy()
+    expect(document.querySelector('[data-slot="branch-current"]')).toBeNull()
   })
 
   it('a switch 409 surfaces git’s own reason as a danger toast', async () => {
@@ -476,10 +546,15 @@ describe('the repo view Branches segment', () => {
       'PUT /api/v1/config': () => jsonResponse({ baseBranch: 'feature', defaultRunner: 'claude' }),
     })
     renderAt('/git/branches')
-    const picker = (await screen.findByLabelText('Agents’ base branch')) as HTMLSelectElement
-    expect(picker.value).toBe('') // baseBranch: null = follow checked-out branch
+    const picker = await screen.findByRole('combobox', { name: 'Agents’ base branch' })
+    // baseBranch: null = follow checked-out branch
+    expect(picker.textContent).toContain('follow checked-out branch (default)')
+    // The design system's Select, never a native one (redesign 2026-11).
+    expect(document.querySelector('select')).toBeNull()
+    expect(picker.getAttribute('data-slot')).toBe('base-branch-picker')
 
-    fireEvent.change(picker, { target: { value: 'feature' } })
+    fireEvent.click(picker)
+    fireEvent.click(await screen.findByRole('option', { name: 'feature' }))
     await waitFor(() => {
       const put = sent.find((r) => r.method === 'PUT' && r.path === '/api/v1/config')
       expect(put?.body).toEqual({ baseBranch: 'feature' })
@@ -719,6 +794,9 @@ describe('the repo Files filter', () => {
     // collapsed ancestor — and no folder rows at all.
     expect(rowPaths()).toEqual(['packages/web/src/lib/x.ts'])
     expect(document.querySelector('[data-slot="repo-files-file"]')?.textContent).toBe('packages/web/src/lib/x.ts')
+    // A long full path truncates in the narrow tree; the native title reveals it.
+    expect(document.querySelector('[data-slot="repo-files-file"] [title]')?.getAttribute('title')).toBe('packages/web/src/lib/x.ts')
+
 
     fireEvent.keyDown(filterInput(), { key: 'Escape' })
     await waitFor(() => expect(document.querySelector('[data-slot="repo-files-dir"]')).not.toBeNull())
