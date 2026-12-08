@@ -218,7 +218,7 @@ describe('GoalPage on a phone', () => {
       </QueryClientProvider>,
     )
     // The bar's Checklist tab opens the sheet through route state (item-0f5839).
-    expect(screen.getByRole('dialog', { name: 'TODO checklist' })).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: 'Checklist' })).toBeTruthy()
     // The header names the goal's workspace by its manager's avatar, and so does the task's (item-61b560).
     expect(document.querySelector('[data-slot="page-leading"] [data-slot="manager-avatar"]')?.getAttribute('data-avatar')).toBe(String(manager.avatar))
     // The sheet lists no tasks of its own (item-70e2dc): its pinned See all tasks opens the full list.
@@ -227,7 +227,7 @@ describe('GoalPage on a phone', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Fix the thing' }))
     expect(screen.getByText('The task view')).toBeTruthy()
     expect(screen.getByText('The task view').parentElement?.getAttribute('data-workspace-avatar')).toBe(String(manager.avatar))
-    expect(screen.queryByRole('dialog', { name: 'TODO checklist' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: 'Checklist' })).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Ship it' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Move to Checkout polish' }))
     expect(mocks.moveTask).toHaveBeenCalledWith({ targetGoalId: 'g2', projectId: 'alpha', runId: 'r1' }, expect.anything())

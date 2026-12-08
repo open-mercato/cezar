@@ -37,7 +37,7 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
     await app.open(checkout)
     await expect(screen.getByRole('heading', 'Simplify checkout')).toBeVisible()
     await expect(screen.getByRole('button', /^Tasks/)).toBeVisible()
-    await expect(screen.getByRole('dialog', 'TODO checklist')).toHaveCount(0)
+    await expect(screen.getByRole('dialog', 'Checklist')).toHaveCount(0)
     return
   }
 
@@ -45,25 +45,26 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   expect(await browser.evaluate(() => innerHeight)).toBe(844)
   const bar = screen.getByRole('navigation', 'App')
   const tab = (name: RegExp) => bar.getByRole('link', name)
-  // The home's Questions card counts live cards; a To-dos row that needs you opens the same pager.
+  // The home's Questions card counts live cards; a Needs you row opens the same pager.
   const homeQuestions = (n: number) => screen.getByRole('link', new RegExp(`^Questions\\s+${n}$`))
   const pager = screen.getByRole('navigation', 'Question stack')
   const enterStack = async (remaining: number) => {
-    await tab(/^To-dos/).tap()
+    await tab(/^Needs you/).tap()
     // The tab reopens the last page of its stack first; a second tap goes to its root list.
-    if (await browser.evaluate(() => location.pathname) !== '/w/todos') await tab(/^To-dos/).tap()
+    if (await browser.evaluate(() => location.pathname) !== '/w/todos') await tab(/^Needs you/).tap()
     await expect(browser).toHaveURL('/w/todos')
     await screen.getByRole('link', /^Decide the delivery form review/).tap()
     await expect(pager).toContainText(`${remaining} remaining`)
     await pager.getByRole('button', 'Next question').tap()
   }
 
-  // `/w` opens To-dos (spec 2026-12-04-phone-bottom-nav, Variant B), with the goal page's PR row.
+  // `/w` opens Needs you (spec 2026-12-04-phone-bottom-nav, item-3f6bbf): only what waits on the user.
   await expect(browser).toHaveURL('/w/todos')
-  await expect(screen.getByRole('heading', 'To-dos')).toBeVisible()
-  await expect(screen.getByText('Check the first proof')).toBeVisible()
-  await expect(screen.getByRole('link', /Checks running/)).toBeVisible()
-  await evidence(app, browser, 'phone-todos-390x844')
+  await expect(screen.getByRole('heading', 'Needs you')).toBeVisible()
+  await expect(screen.getByRole('link', /^Decide the delivery form review/)).toBeVisible()
+  await expect(screen.getByText('Check the first proof')).toHaveCount(0)
+  await expect(screen.getByRole('link', /Checks running/)).toHaveCount(0)
+  await evidence(app, browser, 'phone-needs-you-390x844')
 
   // Tasks: the running step, then the queue with the busy slots.
   await tab(/^Tasks/).tap()
@@ -74,7 +75,7 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await expect(screen.getByText('Waits for a free slot (4 of 4 busy)')).toBeVisible()
   await evidence(app, browser, 'phone-tasks-queued-390x844')
 
-  // Workspaces → Paper Studio, then a goal: Tasks becomes that goal's "To-do N".
+  // Workspaces → Paper Studio, then a goal: Tasks becomes that goal's "Checklist N".
   await tab(/^Workspaces/).tap()
   await expect(browser).toHaveURL('/w/workspaces')
   await screen.getByRole('link', /^Paper Studio\s+\d+ goals/).tap()
@@ -85,10 +86,10 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await expect(screen.getByRole('heading', 'Simplify checkout')).toBeVisible()
   // The goal's checklist is the bar's Checklist slot, opened as a sheet (item-0f5839).
   await tab(/^Checklist,/).tap()
-  const goalChecklist = screen.getByRole('dialog', 'TODO checklist')
+  const goalChecklist = screen.getByRole('dialog', 'Checklist')
   await expect(goalChecklist.getByRole('button', 'Phone tab bar merge prep')).toBeVisible()
   await expect(goalChecklist.getByText('#42')).toBeVisible()
-  await evidence(app, browser, 'phone-goal-todo-390x844')
+  await evidence(app, browser, 'phone-goal-checklist-390x844')
   await app.back()
   await expect(goalChecklist).toHaveCount(0)
   await expect(browser).toHaveURL(checkout)
@@ -121,10 +122,12 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await back()
   await expect(browser).toHaveURL('/w/todos')
 
-  await screen.getByRole('link', /^Prepare paper samples/).tap()
+  // A row that waits on nobody is in its goal's Checklist only, never in Needs you.
+  await expect(screen.getByRole('link', /^Prepare paper samples/)).toHaveCount(0)
+  await app.open(paper)
   await expect(browser).toHaveURL(paper)
   await tab(/^Checklist,/).tap()
-  const checklist = screen.getByRole('dialog', 'TODO checklist')
+  const checklist = screen.getByRole('dialog', 'Checklist')
   await expect(checklist.getByText('Check the first proof')).toBeVisible()
   await evidence(app, browser, 'phone-checklist-390x844')
   await app.back()

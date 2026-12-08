@@ -1056,7 +1056,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 checklistButton.current.focus({ preventScroll: true })
               }}>
               <SheetHeader>
-                <SheetTitle>TODO checklist</SheetTitle>
+                <SheetTitle>Checklist</SheetTitle>
                 <div className="flex flex-wrap items-center gap-1">
                   {goalActions}
                   <Button type="button" size="icon-sm" variant="ghost" aria-label="Goal settings" onClick={() => openGoalSettings()}>

@@ -36,7 +36,7 @@ const task = {
   projectId: 'sample', runId: 'review-task', status: 'done', taskState: 'done', workflow: 'quick-task',
   title: 'Check the delivery form', linkedAt: at, lastActivityAt: at, createdAt: at,
 }
-/** A running task with its pull request, linked to Simplify checkout: a PR row in To-dos and a check step in Tasks. */
+/** A running task with its pull request, linked to Simplify checkout: a PR row in the checklist and a check step in Tasks. */
 const prTask = {
   projectId: 'sample', runId: 'tab-bar', status: 'running', taskState: 'in_progress', workflow: 'build',
   title: 'Phone tab bar merge prep', linkedAt: at, lastActivityAt: later, createdAt: at, prNumber: 42, prStatus: 'checks-pending',
