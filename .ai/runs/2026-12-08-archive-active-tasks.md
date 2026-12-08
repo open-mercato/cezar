@@ -55,6 +55,6 @@ A user gives an agent a final fire-and-forget instruction (for example, "post a 
 
 ### Phase 2: Unlock UI archiving for active tasks with live status labels
 
-- [ ] 2.1 Add active-archive copy helpers and unlock task header menu and palette
-- [ ] 2.2 Unlock row-level Archive in sidebar, tasks overview, and global tasks
-- [ ] 2.3 Update and add frontend unit tests for active-task archiving
+- [x] 2.1 Add active-archive copy helpers and unlock task header menu and palette — 07288b982
+- [x] 2.2 Unlock row-level Archive in sidebar, tasks overview, and global tasks — 07288b982
+- [x] 2.3 Update and add frontend unit tests for active-task archiving — 07288b982
