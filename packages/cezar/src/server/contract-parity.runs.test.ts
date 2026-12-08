@@ -1,10 +1,11 @@
-import type { InferResponseType } from 'hono/client';
+import type { InferRequestType, InferResponseType } from 'hono/client';
 import { hc } from 'hono/client';
 import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import type {
   apiRunSchema,
   archiveFinishedResponseSchema,
+  bulkRunsResponseSchema,
   cancelResponseSchema,
   continueResponseSchema,
   createPrResponseSchema,
@@ -28,6 +29,8 @@ import type {
   artifactsBySubjectResponseSchema,
   projectAssetsResponseSchema,
   startNowResponseSchema,
+  switchRunAgentInputSchema,
+  switchRunAgentResponseSchema,
 } from '@open-mercato/cezar-contract';
 import type { AppType } from './app-type.ts';
 
@@ -66,6 +69,9 @@ describe('src/contract/runs.ts matches the runs routes exactly', () => {
   type RunUnread200 = InferResponseType<Run['unread']['$post'], 200>;
   type RunPatch200 = InferResponseType<Run['$patch'], 200>;
   type ArchiveFinished200 = InferResponseType<Runs['archive-finished']['$post'], 200>;
+  type BulkCancel200 = InferResponseType<Runs['bulk-cancel']['$post'], 200>;
+  type BulkArchive200 = InferResponseType<Runs['bulk-archive']['$post'], 200>;
+  type BulkDelete200 = InferResponseType<Runs['bulk-delete']['$post'], 200>;
   type Cancel200 = InferResponseType<Run['cancel']['$post'], 200>;
   type Message200 = InferResponseType<Run['messages']['$post'], 200>;
   type QueuedPatch200 = InferResponseType<Run['queued-messages'][':msgId']['$patch'], 200>;
@@ -113,11 +119,16 @@ describe('src/contract/runs.ts matches the runs routes exactly', () => {
     >,
     // lifecycle
     Assert<Exact<z.infer<typeof archiveFinishedResponseSchema>, ArchiveFinished200>>,
+    Assert<Exact<z.infer<typeof bulkRunsResponseSchema>, BulkCancel200>>,
+    Assert<Exact<z.infer<typeof bulkRunsResponseSchema>, BulkArchive200>>,
+    Assert<Exact<z.infer<typeof bulkRunsResponseSchema>, BulkDelete200>>,
     Assert<Exact<z.infer<typeof cancelResponseSchema>, Cancel200>>,
     Assert<Exact<z.infer<typeof finishResponseSchema>, Finish200>>,
     Assert<Exact<z.infer<typeof startNowResponseSchema>, StartNow200>>,
     Assert<Exact<z.infer<typeof landResponseSchema>, Land200>>,
     Assert<Exact<z.infer<typeof continueResponseSchema>, Continue200>>,
+    Assert<Exact<z.input<typeof switchRunAgentInputSchema>, InferRequestType<Run['switch-agent']['$post']>['json']>>,
+    Assert<Exact<z.infer<typeof switchRunAgentResponseSchema>, InferResponseType<Run['switch-agent']['$post'], 200>>>,
     Assert<Exact<z.infer<typeof deleteRunResponseSchema>, DeleteRun200>>,
     Assert<Exact<z.infer<typeof createPrResponseSchema>, CreatePr201>>,
     Assert<Exact<z.infer<typeof adoptPrResponseSchema>, AdoptPr200>>,

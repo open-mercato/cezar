@@ -44,11 +44,14 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
     resources: {
       maxParallel: 2,
       maxMonitoringSessions: 2,
+      maxActiveWorktrees: 6,
+      maxHeavyRuns: 2,
       idleTimeoutMinutes: 15,
+      stallTimeoutMinutes: 10,
       monitoringWakeIntervalMinutes: null,
       autoResumeOnUsageLimit: true,
       memoryLimitMb: null,
-      worktreeRetentionDefault: 10,
+      worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, worktreeRemoveGraceHours: 24, runsKept: 300, automationRunsKept: 300, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       ...resources,
     },
   }
@@ -63,7 +66,9 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
       requests.push({ method, url, body })
       if (url === '/api/v1/workspace/config' && method === 'GET') return json(state)
       if (url === '/api/v1/workspace/config' && method === 'PUT') {
-        Object.assign(state.resources, (body?.resources ?? {}) as object)
+        const { diskGuard, ...rest } = (body?.resources ?? {}) as Partial<WorkspaceConfigResponse['resources']>
+        Object.assign(state.resources, rest)
+        if (diskGuard) state.resources.diskGuard = { ...state.resources.diskGuard, ...diskGuard }
         return json(state)
       }
       return new Promise<never>(() => {})
@@ -104,6 +109,7 @@ const memoryInput = () =>
 const puts = () => requests.filter((r) => r.method === 'PUT' && r.url === '/api/v1/workspace/config')
 const monitoringSelect = () => document.querySelector<HTMLInputElement>('[data-slot="resources-max-monitoring"]')
 const idleTimeout = () => document.querySelector<HTMLInputElement>('[data-slot="resources-idle-timeout"]')
+const stallTimeout = () => document.querySelector<HTMLInputElement>('[data-slot="resources-stall-timeout"]')
 const wakeMode = () => document.querySelector<HTMLButtonElement>('[data-slot="resources-monitoring-wake-mode"]')
 const wakeInterval = () => document.querySelector<HTMLInputElement>('[data-slot="resources-monitoring-wake-interval"]')
 
@@ -169,6 +175,29 @@ describe('Settings → Behaviour (the old Resources page)', () => {
     expect(puts()[0]?.body).toEqual({ resources: { maxMonitoringSessions: 3 } })
   })
 
+  it('renders and saves the machine-wide worktree and heavy-run caps (spec 2026-12-04-machine-resource-caps)', async () => {
+    serve({ maxActiveWorktrees: 6, maxHeavyRuns: 2 })
+    renderResources()
+    const worktrees = () => document.querySelector<HTMLInputElement>('[data-slot="resources-max-active-worktrees"]')
+    const heavy = () => document.querySelector<HTMLInputElement>('[data-slot="resources-max-heavy-runs"]')
+    await waitFor(() => expect(worktrees()).not.toBeNull())
+    expect(worktrees()!.value).toBe('6')
+    expect(heavy()!.value).toBe('2')
+    fireEvent.change(worktrees()!, { target: { value: '4' } })
+    fireEvent.blur(worktrees()!)
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { maxActiveWorktrees: 4 } })
+    fireEvent.change(heavy()!, { target: { value: '1' } })
+    fireEvent.blur(heavy()!)
+    await waitFor(() => expect(puts()).toHaveLength(2))
+    expect(puts()[1]?.body).toEqual({ resources: { maxHeavyRuns: 1 } })
+    // Past the server bound: refused inline, nothing PUT.
+    fireEvent.change(heavy()!, { target: { value: '17' } })
+    fireEvent.blur(heavy()!)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(puts()).toHaveLength(2)
+  })
+
   it('saves the waiting-session idle timeout and allows disabling it', async () => {
     serve({ idleTimeoutMinutes: 15 })
     renderResources()
@@ -178,6 +207,17 @@ describe('Settings → Behaviour (the old Resources page)', () => {
     fireEvent.blur(idleTimeout()!)
     await waitFor(() => expect(puts()).toHaveLength(1))
     expect(puts()[0]?.body).toEqual({ resources: { idleTimeoutMinutes: 0 } })
+  })
+
+  it('saves the stalled-task timeout and allows turning the watchdog off', async () => {
+    serve({ stallTimeoutMinutes: 10 })
+    renderResources()
+    await waitFor(() => expect(stallTimeout()).not.toBeNull())
+    expect(stallTimeout()!.value).toBe('10')
+    fireEvent.change(stallTimeout()!, { target: { value: '0' } })
+    fireEvent.blur(stallTimeout()!)
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { stallTimeoutMinutes: 0 } })
   })
 
   it('is a typed integer field with arrows, not a dropdown — stepping saves once', async () => {
@@ -343,5 +383,115 @@ describe('Settings → Behaviour (the old Resources page)', () => {
     await waitFor(() => expect(puts().at(-1)?.body).toEqual({
       composerDefaults: { worktree: true },
     }))
+  })
+})
+
+describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-usage)', () => {
+  const field = (slot: string) => document.querySelector<HTMLInputElement>(`[data-slot="${slot}"]`)
+  const commit = (input: HTMLInputElement, value: string) => {
+    fireEvent.change(input, { target: { value } })
+    fireEvent.blur(input)
+  }
+
+  it('renders the age default and the disk guard thresholds from the workspace config', async () => {
+    serve({ worktreeIdleDaysDefault: 14, diskGuard: { minFreePercent: 15, minFreeGb: 8, maxWorktreesGb: 40 } })
+    renderResources()
+    await waitFor(() => expect(field('resources-worktree-idle-days')).not.toBeNull())
+    expect(field('resources-worktree-idle-days')!.value).toBe('14')
+    expect(field('resources-disk-guard-min-free-percent')!.value).toBe('15')
+    expect(field('resources-disk-guard-min-free-gb')!.value).toBe('8')
+    expect(field('resources-disk-guard-max-worktrees-gb')!.value).toBe('40')
+    expect(screen.getByText(/Currently 14 days/)).not.toBeNull()
+  })
+
+  it('saves the age default, 0 included (off), to the workspace config', async () => {
+    serve()
+    renderResources()
+    await waitFor(() => expect(field('resources-worktree-idle-days')).not.toBeNull())
+    commit(field('resources-worktree-idle-days')!, '0')
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { worktreeIdleDaysDefault: 0 } })
+    await waitFor(() => expect(screen.getByText(/0 = off\. Off\./)).not.toBeNull())
+  })
+
+  it('renders and saves the archived-task lifetime default, 0 included (never)', async () => {
+    serve({ archivedTaskDeleteDaysDefault: 30 })
+    renderResources()
+    await waitFor(() => expect(field('resources-archived-delete-days')).not.toBeNull())
+    expect(field('resources-archived-delete-days')!.value).toBe('30')
+    expect(screen.getByText(/Currently 30 days/)).not.toBeNull()
+    commit(field('resources-archived-delete-days')!, '0')
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { archivedTaskDeleteDaysDefault: 0 } })
+    await waitFor(() => expect(screen.getByText(/0 = never\. Never\./)).not.toBeNull())
+  })
+
+  it('renders and saves the two task history pools separately', async () => {
+    serve({ runsKept: 800, automationRunsKept: 120 })
+    renderResources()
+    await waitFor(() => expect(field('resources-runs-kept')).not.toBeNull())
+    expect(field('resources-runs-kept')!.value).toBe('800')
+    expect(field('resources-automation-runs-kept')!.value).toBe('120')
+    commit(field('resources-automation-runs-kept')!, '50')
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { automationRunsKept: 50 } })
+    commit(field('resources-runs-kept')!, '2000')
+    await waitFor(() => expect(puts()).toHaveLength(2))
+    expect(puts()[1]?.body).toEqual({ resources: { runsKept: 2000 } })
+  })
+
+  it('refuses an empty task history pool', async () => {
+    serve()
+    renderResources()
+    await waitFor(() => expect(field('resources-runs-kept')).not.toBeNull())
+    commit(field('resources-runs-kept')!, '0')
+    expect(document.querySelector('[data-slot="stepper-invalid"]')).not.toBeNull()
+    expect(puts()).toHaveLength(0)
+  })
+
+  it('renders and saves the worktree removal grace, 0 included (immediate)', async () => {
+    serve({ worktreeRemoveGraceHours: 48 })
+    renderResources()
+    await waitFor(() => expect(field('resources-worktree-remove-grace-hours')).not.toBeNull())
+    expect(field('resources-worktree-remove-grace-hours')!.value).toBe('48')
+    expect(screen.getByText(/Currently 48 hours/)).not.toBeNull()
+    commit(field('resources-worktree-remove-grace-hours')!, '0')
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { worktreeRemoveGraceHours: 0 } })
+    await waitFor(() => expect(screen.getByText(/Immediate\./)).not.toBeNull())
+  })
+
+  it('refuses an archived-task lifetime past the server bound (3650)', async () => {
+    serve()
+    renderResources()
+    await waitFor(() => expect(field('resources-archived-delete-days')).not.toBeNull())
+    commit(field('resources-archived-delete-days')!, '3651')
+    expect(document.querySelector('[data-slot="stepper-invalid"]')).not.toBeNull()
+    expect(puts()).toHaveLength(0)
+  })
+
+  it('saves each guard threshold alone, so the others keep their value', async () => {
+    serve()
+    renderResources()
+    await waitFor(() => expect(field('resources-disk-guard-min-free-gb')).not.toBeNull())
+    commit(field('resources-disk-guard-min-free-gb')!, '0')
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { diskGuard: { minFreeGb: 0 } } })
+    commit(field('resources-disk-guard-max-worktrees-gb')!, '50')
+    await waitFor(() => expect(puts()).toHaveLength(2))
+    expect(puts()[1]?.body).toEqual({ resources: { diskGuard: { maxWorktreesGb: 50 } } })
+    expect(field('resources-disk-guard-min-free-percent')!.value).toBe('10')
+    await waitFor(() =>
+      expect(field('resources-disk-guard-max-worktrees-gb')!.closest('[data-slot="form-row"]')!.getAttribute('data-saved')).toBe(''),
+    )
+  })
+
+  it('refuses a free-space percentage past the server bound (50)', async () => {
+    serve()
+    renderResources()
+    await waitFor(() => expect(field('resources-disk-guard-min-free-percent')).not.toBeNull())
+    commit(field('resources-disk-guard-min-free-percent')!, '51')
+    expect(document.querySelector('[data-slot="stepper-invalid"]')).not.toBeNull()
+    expect(puts()).toHaveLength(0)
   })
 })

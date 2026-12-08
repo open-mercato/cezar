@@ -57,12 +57,30 @@ export const workspaceConfigResponseSchema = z.object({
   resources: z.object({
     maxParallel: z.number(),
     maxMonitoringSessions: z.number(),
+    /** Task worktrees with a live session, machine-wide; a fresh start beyond it queues. */
+    maxActiveWorktrees: z.number(),
+    /** Check steps running at once on this machine. */
+    maxHeavyRuns: z.number(),
     idleTimeoutMinutes: z.number().nullable(),
+    /** Stall watchdog window (minutes of agent silence); 0 or null = off. */
+    stallTimeoutMinutes: z.number().nullable(),
     monitoringWakeIntervalMinutes: z.number().nullable(),
     /** Resume a run a provider usage limit stopped, once the limit resets. Default `true`. */
     autoResumeOnUsageLimit: z.boolean(),
     memoryLimitMb: z.number().nullable(),
     worktreeRetentionDefault: z.number(),
+    /** Age retention seed (days); 0 = off. */
+    worktreeIdleDaysDefault: z.number(),
+    /** Archived tasks are deleted after this many days; 0 = never. */
+    archivedTaskDeleteDaysDefault: z.number(),
+    /** Effective settled-task history kept per project for hand-started tasks. */
+    runsKept: z.number(),
+    /** Effective settled-task history kept per project for automation-launched tasks. */
+    automationRunsKept: z.number(),
+    /** Hours after a task ends before its worktree may be removed automatically; 0 = immediate. */
+    worktreeRemoveGraceHours: z.number(),
+    /** Disk guard thresholds; each 0 = that trigger off. */
+    diskGuard: z.object({ minFreePercent: z.number(), minFreeGb: z.number(), maxWorktreesGb: z.number() }),
   }),
   /**
    * What a repo that has set none of its own runs (spec 2026-07-29-agent-profiles).
@@ -120,11 +138,26 @@ export const setWorkspaceConfigInputSchema = z.object({
     .object({
       maxParallel: z.number().int().min(1).max(16).optional(),
       maxMonitoringSessions: z.number().int().min(0).max(16).optional(),
+      maxActiveWorktrees: z.number().int().min(1).max(64).optional(),
+      maxHeavyRuns: z.number().int().min(1).max(16).optional(),
       idleTimeoutMinutes: z.number().int().min(0).max(1440).nullable().optional(),
+      stallTimeoutMinutes: z.number().int().min(0).max(1440).nullable().optional(),
       monitoringWakeIntervalMinutes: z.number().int().min(1).max(60).nullable().optional(),
       autoResumeOnUsageLimit: z.boolean().optional(),
       memoryLimitMb: z.number().int().min(0).max(1_048_576).nullable().optional(),
       worktreeRetentionDefault: z.number().int().min(0).max(1000).optional(),
+      worktreeIdleDaysDefault: z.number().int().min(0).max(365).optional(),
+      archivedTaskDeleteDaysDefault: z.number().int().min(0).max(3650).optional(),
+      runsKept: z.number().int().min(1).max(100_000).optional(),
+      automationRunsKept: z.number().int().min(1).max(100_000).optional(),
+      worktreeRemoveGraceHours: z.number().int().min(0).max(720).optional(),
+      diskGuard: z
+        .object({
+          minFreePercent: z.number().min(0).max(50).optional(),
+          minFreeGb: z.number().min(0).max(10_000).optional(),
+          maxWorktreesGb: z.number().min(0).max(100_000).optional(),
+        })
+        .optional(),
     })
     .optional(),
 });
@@ -317,6 +350,8 @@ export const workspaceUiStateSchema = z.looseObject({
   /** Layouts the user saved by name in a task's Layout menu — offered in every task of every
    *  project. One bad entry drops the list rather than the whole file. */
   savedLayouts: z.array(savedWorkspaceLayoutSchema).catch([]).optional(),
+  /** Questions inbox: days before an open question moves to Older (absent = 7, 0 = off). */
+  questions: z.looseObject({ olderAfterDays: z.number().int().min(0).max(365).optional() }).optional(),
   /** Which approval types ask for confirmation; one value per server (mobile spec, Q13). */
   managerConfirm: managerConfirmSchema.optional(),
   /** First-run onboarding (spec 2026-10-26-first-run-onboarding). Workspace-wide — the same
@@ -441,6 +476,16 @@ export const configResponseSchema = z.object({
   /** Keep the last N finished worktrees on disk (#483); 0 = unlimited. Older ones are reclaimed
    *  (directory only — branch kept, so work is recoverable). */
   worktreeRetention: z.number(),
+  /** Reclaim a non-active task's worktree after N days without activity; 0 = off. The effective
+   *  value: the repo's own, else the workspace default. */
+  worktreeIdleDays: z.number(),
+  /** True when the repo sets its own `worktreeIdleDays` (false = inherits the workspace default). */
+  worktreeIdleDaysOwn: z.boolean(),
+  /** Delete archived tasks after N days; 0 = never. Effective value: the repo's own, else the
+   *  workspace default. */
+  archivedTaskDeleteDays: z.number(),
+  /** True when the repo sets its own `archivedTaskDeleteDays`. */
+  archivedTaskDeleteDaysOwn: z.boolean(),
   /** Live title updates: null = no config key, the `CEZ_TITLE_UPDATES` env default (ON) decides. */
   liveTitleUpdates: z.boolean().nullable(),
   /** Optional review gate (#489): null = no config key, the `CEZ_REVIEW_GATE` env default (OFF)
@@ -504,6 +549,10 @@ export const setConfigInputSchema = z.object({
   memoryLimitMb: z.number().int().min(0).max(1_048_576).nullable().optional(),
   /** Keep last N finished worktrees (#483); 0 = unlimited, null clears back to the default (10). */
   worktreeRetention: z.number().int().min(0).max(1000).nullable().optional(),
+  /** Age retention in days (0 = off); null clears back to the workspace default. */
+  worktreeIdleDays: z.number().int().min(0).max(365).nullable().optional(),
+  /** Archived-task lifetime in days (0 = never); null clears back to the workspace default. */
+  archivedTaskDeleteDays: z.number().int().min(0).max(3650).nullable().optional(),
   /** null clears the key back to the env-default behavior. */
   liveTitleUpdates: z.boolean().nullable().optional(),
   /** null clears the key back to the env-default behavior (OFF). */

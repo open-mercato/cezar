@@ -7,7 +7,7 @@ import { CommentCount } from '@/components/comment-count'
 import { DiffStatLabel } from '@/components/diff-stat'
 import { toast } from '@/components/ui/toaster'
 import { writeClipboard } from '@/lib/clipboard'
-import { ensureLang, highlightSync, langForPath, type SynToken } from '@/lib/highlighter'
+import { ensureLang, langForPath, lineHighlighter, type SynToken } from '@/lib/highlighter'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { cn } from '@/lib/utils'
 
@@ -20,10 +20,18 @@ import {
   isLargeDiff,
   widestLineChars,
 } from './diff-scroll'
-import { cachedDiffTokens, diffTokensKey, scheduleTokenize, storeDiffTokens, tokenizeDiffLines } from './diff-tokens'
+import {
+  cachedDiffTokens,
+  diffTokenizeJob,
+  diffTokensKey,
+  runDiffTokenize,
+  scheduleTokenize,
+  storeDiffTokens,
+} from './diff-tokens'
 import { ImagePreview, shouldPreviewImage } from './image-preview'
 import { canPreviewMarkdown } from './markdown'
 import { MarkdownPreview } from './markdown-preview'
+import { useDiffReady } from './use-diff-ready'
 import {
   AddCommentButton,
   anchorForLine,
@@ -78,6 +86,10 @@ import { overlaySegments } from './word-diff'
 
 /** Past this many patch lines a file skips syntax highlighting — plaintext beats jank. */
 const HIGHLIGHT_MAX_LINES = 1500
+/** Past this many lines or characters a changed, already-highlighted file re-highlights through
+ *  the queue rather than in render, where it cannot yield. */
+const SYNC_HIGHLIGHT_MAX_LINES = 200
+const SYNC_HIGHLIGHT_MAX_CHARS = 20_000
 
 /** Stable empty map, so a file with no expanded gaps keeps prop identity across renders. */
 const NO_GAPS: ExpandedGaps = new Map()
@@ -131,6 +143,7 @@ export function DiffView({
   onOpenInApp,
   oldImageSrc,
   viewRef,
+  onReady,
   comments,
   onAddComment,
   onEditComment,
@@ -357,6 +370,7 @@ export function DiffView({
   const scrollElRef = useRef<HTMLElement | null>(null)
   const virtualizerRef = useRef<VirtualizerHandle | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
+  useDiffReady(onReady)
   const endRoom = useEndRoom(viewRef !== undefined, rootRef, scrollElRef, scrollerEpoch)
 
   useImperativeHandle(
@@ -948,11 +962,13 @@ function useFileTokens(path: string, lineList: HunkLine[]): SynToken[][] | null 
     let cancelJob: (() => void) | undefined
     void ensureLang(lang).then(() => {
       if (cancelled) return
-      cancelJob = scheduleTokenize(() => {
-        const tokens = tokenizeDiffLines(lines, (text) => highlightSync(text, lang))
-        if (!tokens) return
-        storeDiffTokens(key, tokens)
-        setOwn({ key, tokens })
+      const job = diffTokenizeJob(lines, () => lineHighlighter(lang))
+      if (!job) return
+      cancelJob = scheduleTokenize((deadline) => {
+        if (!job.step(deadline)) return false
+        if (!job.cut) storeDiffTokens(key, job.tokens)
+        setOwn({ key, tokens: job.tokens })
+        return true
       })
     })
     return () => {
@@ -962,20 +978,33 @@ function useFileTokens(path: string, lineList: HunkLine[]): SynToken[][] | null 
   }, [key, lines, lang])
   // Whether this mounted file has shown tokens before — from the queue or straight from the cache.
   const highlighted = useRef(false)
+  const inRender = useRef<{ key: string; tokens: SynToken[][] } | null>(null)
   let tokens: SynToken[][] | null = null
   if (key !== null && lines !== null && lang !== null) {
     tokens = cachedDiffTokens(key) ?? (own?.key === key ? own.tokens : null)
-    if (tokens === null && highlighted.current) {
-      // Already highlighted, now changed (expanded context, a polled patch): one file, so highlight
-      // it here rather than flash it plain until the queue runs. Null while the grammar is not loaded.
-      tokens = tokenizeDiffLines(lines, (text) => highlightSync(text, lang))
-      if (tokens) storeDiffTokens(key, tokens)
+    if (tokens === null && highlighted.current && smallEnoughToHighlightInRender(lines)) {
+      // Already highlighted, now changed (expanded context, a polled patch): one SMALL file, so
+      // highlight it here rather than flash it plain until the queue runs; a bigger one queues.
+      // Kept by key: a cut result is not cached, and must not be re-highlighted on every render.
+      if (inRender.current?.key !== key) {
+        const job = runDiffTokenize(lines, () => lineHighlighter(lang))
+        if (job && !job.cut) storeDiffTokens(key, job.tokens)
+        inRender.current = job ? { key, tokens: job.tokens } : null
+      }
+      tokens = inRender.current?.tokens ?? null
     }
   }
   useEffect(() => {
     if (tokens !== null) highlighted.current = true
   })
   return tokens
+}
+
+function smallEnoughToHighlightInRender(lines: readonly HunkLine[]): boolean {
+  if (lines.length > SYNC_HIGHLIGHT_MAX_LINES) return false
+  let chars = 0
+  for (const line of lines) chars += line.text.length
+  return chars <= SYNC_HIGHLIGHT_MAX_CHARS
 }
 
 /** Rows per `content-visibility` block. */
