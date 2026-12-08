@@ -46,6 +46,8 @@ A user gives an agent a final fire-and-forget instruction (for example, "post a 
 
 ## Progress
 
+PR: #2730
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Backend safety for archiving active tasks
