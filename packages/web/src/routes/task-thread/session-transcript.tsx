@@ -1,19 +1,21 @@
 import { memo, useMemo, type ReactNode } from 'react'
 
-import type { ApiRun, UiMessageItem, UiReasoningItem, UiToolItem } from '@open-mercato/cezar-api-client'
+import type { ApiRun, RunArtifact, UiMessageItem, UiReasoningItem, UiToolItem } from '@open-mercato/cezar-api-client'
 import { sameData } from '@/lib/same-data'
 
+import { byNewest } from '../task-assets/assets-model'
+import { cardableArtifacts, ThreadArtifactCards } from '../task-assets/thread-artifact-cards'
 import { groupThreadItems, type ThreadBlock } from './thread-groups'
 import {
+  ActivityGroup,
   AssistantMessage,
-  ContextGroup,
   ImageItem,
+  NoteGroup,
   NoteLine,
   AgentUpdateRequiredCard,
   ProviderAuthRequiredCard,
   ReasoningItem,
   ToolCard,
-  ToolStreak,
   UserBubble,
 } from './thread-items'
 import { ThreadCardCache } from './thread-open-cards'
@@ -79,6 +81,7 @@ export interface TranscriptRowModel {
     | { kind: 'block'; block: ThreadBlock }
     | { kind: 'day-separator'; ts: string }
     | { kind: 'turn-time'; completedAt: string; startedAt?: string }
+    | { kind: 'artifacts'; artifacts: readonly RunArtifact[] }
 }
 
 export interface SessionTranscriptProps {
@@ -227,6 +230,46 @@ export function buildTranscriptRows(
   return rows
 }
 
+/**
+ * Splices artifact cards into the rows at the turn that produced them (#2037). A file belongs to
+ * the last in-sequence turn that had started by its `updatedAt`, so cards sit under that turn's
+ * reply and scroll away with it. mtime moves when an agent rewrites a file: a rewritten asset
+ * re-homes to the turn that last wrote it. With no turn stamps at all (old recordings) the cards
+ * trail the transcript.
+ */
+export function placeArtifactRows(
+  rows: readonly TranscriptRowModel[],
+  sections: readonly TranscriptSection[],
+  artifacts: readonly RunArtifact[],
+): TranscriptRowModel[] {
+  const cards = cardableArtifacts(artifacts)
+  if (cards.length === 0) return [...rows]
+  const starts = sections.flatMap((section) => {
+    const start = section.inDaySequence === false ? undefined : section.userMessage?.ts ?? section.startedAt
+    return start === undefined ? [] : [{ id: section.id, start }]
+  })
+  const byTurn = new Map<string | undefined, RunArtifact[]>()
+  for (const artifact of byNewest(cards).reverse()) {
+    const turn = [...starts].reverse().find(({ start }) => start <= artifact.updatedAt)?.id ?? starts[0]?.id
+    byTurn.set(turn, [...(byTurn.get(turn) ?? []), artifact])
+  }
+  const out: TranscriptRowModel[] = []
+  const lastRow = new Map<string, number>()
+  rows.forEach((row, index) => lastRow.set(row.scope, index))
+  const trailing = byTurn.get(undefined)
+  rows.forEach((row, index) => {
+    out.push(row)
+    const group = lastRow.get(row.scope) === index ? byTurn.get(row.scope) : undefined
+    if (group) out.push({ key: `${row.scope}:artifacts`, scope: row.scope, content: { kind: 'artifacts', artifacts: group } })
+  })
+  // A placement turn with no rows (cannot happen for stamped turns, but never drop a card).
+  const placed = new Set(lastRow.keys())
+  const orphaned = [...byTurn].filter(([id]) => id !== undefined && !placed.has(id)).flatMap(([, group]) => group)
+  const rest = [...(trailing ?? []), ...orphaned]
+  if (rest.length > 0) out.push({ key: 'artifacts:trailing', scope: 'artifacts', content: { kind: 'artifacts', artifacts: rest } })
+  return out
+}
+
 export function SessionTranscript({
   runId,
   viewId,
@@ -336,6 +379,8 @@ function renderRowContent(
           {...(row.content.startedAt !== undefined ? { startedAt: row.content.startedAt } : {})}
         />
       )
+    case 'artifacts':
+      return <ThreadArtifactCards runId={runId} artifacts={row.content.artifacts} />
     case 'block':
       return <ThreadBlockRenderer block={row.content.block} scope={row.scope} renderAsk={renderAsk} />
     default:
@@ -391,16 +436,16 @@ const ThreadBlockRenderer = memo(function ThreadBlockRenderer({
           )}
         />
       )
-    case 'context-group':
-      return <ContextGroup group={block} scope={scope} />
-    case 'streak':
+    case 'activity':
       return (
-        <ToolStreak count={block.count}>
+        <ActivityGroup group={block} cacheKey={`${scope}:${block.id}`}>
           {block.blocks.map((inner) => (
             <ThreadBlockRenderer key={inner.id} block={inner} scope={scope} renderAsk={renderAsk} />
           ))}
-        </ToolStreak>
+        </ActivityGroup>
       )
+    case 'note-group':
+      return <NoteGroup group={block} cacheKey={`${scope}:${block.id}`} />
     default:
       return assertNever(block)
   }
@@ -479,7 +524,7 @@ function sameThreadBlockProps(
 function containsAsk(block: ThreadBlock): boolean {
   if (block.kind === 'entry') return block.entry.kind === 'ask'
   if (block.kind === 'tool-card') return block.children.some((entry) => entry.kind === 'ask')
-  if (block.kind === 'context-group') return false
+  if (block.kind === 'note-group') return false
   return block.blocks.some(containsAsk)
 }
 
@@ -494,22 +539,15 @@ function sameThreadBlock(previous: ThreadBlock, next: ThreadBlock): boolean {
         sameToolItem(previous.item, next.item) &&
         sameThreadEntries(previous.children, next.children)
       )
-    case 'context-group':
+    case 'activity':
+      // Members decide: the summary, current call and failure count are derived from them.
       return (
-        previous.kind === 'context-group' &&
-        previous.files === next.files &&
-        previous.searches === next.searches &&
-        previous.label === next.label &&
-        previous.tools.length === next.tools.length &&
-        previous.tools.every((item, index) => sameToolItem(item, next.tools[index]!))
-      )
-    case 'streak':
-      return (
-        previous.kind === 'streak' &&
-        previous.count === next.count &&
+        previous.kind === 'activity' &&
         previous.blocks.length === next.blocks.length &&
         previous.blocks.every((block, index) => sameThreadBlock(block, next.blocks[index]!))
       )
+    case 'note-group':
+      return previous.kind === 'note-group' && sameThreadEntries(previous.notes, next.notes)
     default:
       return false
   }
@@ -529,11 +567,13 @@ function sameThreadEntry(previous: ThreadEntry | undefined, next: ThreadEntry): 
     case 'tool':
       return previous.kind === 'tool' && sameToolItem(previous, next)
     case 'note':
-      return previous.kind === 'note' && sameFields(previous, next, NOTE_COMPARE_FIELDS)
+      return previous.kind === 'note' && sameFields<Omit<ThreadNote, 'skillNames'>>(previous, next, NOTE_COMPARE_FIELDS) &&
+        sameData(previous.skillNames, next.skillNames)
     case 'image':
       return previous.kind === 'image' && sameFields(previous, next, IMAGE_COMPARE_FIELDS)
     case 'ask':
-      return previous.kind === 'ask' && sameFields(previous, next, ASK_COMPARE_FIELDS)
+      return previous.kind === 'ask' && sameFields<Omit<ThreadAsk, 'closed'>>(previous, next, ASK_COMPARE_FIELDS) &&
+        (previous.closed === next.closed || (previous.closed !== undefined && next.closed !== undefined && sameFields(previous.closed, next.closed, ASK_CLOSED_COMPARE_FIELDS)))
     case 'provider-auth-required':
       return previous.kind === 'provider-auth-required' &&
         sameFields(previous, next, PROVIDER_AUTH_COMPARE_FIELDS)
@@ -566,7 +606,8 @@ const NOTE_COMPARE_FIELDS = {
   id: true,
   text: true,
   tone: true,
-} satisfies Record<keyof ThreadNote, true>
+  action: true,
+} satisfies Record<keyof Omit<ThreadNote, 'skillNames'>, true>
 
 const IMAGE_COMPARE_FIELDS = {
   kind: true,
@@ -582,7 +623,18 @@ const ASK_COMPARE_FIELDS = {
   resolved: true,
   answer: true,
   fromWorkflow: true,
-} satisfies Record<keyof ThreadAsk, true>
+} satisfies Record<Exclude<keyof ThreadAsk, 'closed'>, true>
+
+// `closed` is a fresh object per reduce, so it is compared by its fields.
+
+const ASK_CLOSED_COMPARE_FIELDS = {
+  reason: true,
+  detail: true,
+  replacedBy: true,
+  answer: true,
+  answeredIn: true,
+  at: true,
+} satisfies Record<keyof NonNullable<ThreadAsk['closed']>, true>
 
 const PROVIDER_AUTH_COMPARE_FIELDS = {
   kind: true,
@@ -590,6 +642,8 @@ const PROVIDER_AUTH_COMPARE_FIELDS = {
   provider: true,
   authFailureId: true,
   profileId: true,
+  state: true,
+  reconnectedAt: true,
 } satisfies Record<keyof ThreadProviderAuthRequired, true>
 
 const AGENT_UPDATE_COMPARE_FIELDS = {

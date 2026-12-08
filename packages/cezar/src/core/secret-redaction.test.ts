@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { collectSecretValues, redactDeep, redactSecrets, REDACTED } from './secret-redaction.ts';
+import { CredentialPublication, collectSecretValues, redactDeep, redactSecrets, REDACTED } from './secret-redaction.ts';
 
 /**
  * #427: credentials must never be persisted to a run's NDJSON transcript.
@@ -135,6 +135,26 @@ describe('redactDeep', () => {
     expect(out.seq).toBe(3); // non-strings preserved
     expect((out.item as { nested: Array<{ text: string }> }).nested[0]?.text).toBe('safe');
   });
+
+  it('lets unchanged property names win collisions without invoking prototype setters', () => {
+    const key = 'synthetic-property-credential';
+    const input = {
+      [key]: 'would overwrite the literal marker',
+      [REDACTED]: 'literal marker',
+      [`field-${key}`]: 'first redacted property',
+      [`field-sk-${'z'.repeat(24)}`]: 'second redacted property',
+      ['__proto__']: { value: key },
+    };
+
+    const safe = redactDeep(input, [key]);
+    expect(safe).toEqual({
+      [REDACTED]: 'literal marker',
+      [`field-${REDACTED}`]: 'first redacted property',
+      ['__proto__']: { value: REDACTED },
+    });
+    expect(Object.getPrototypeOf(safe)).toBe(Object.prototype);
+    expect(Object.hasOwn(safe, '__proto__')).toBe(true);
+  });
 });
 
 it('redacts raw tracker key values from persisted task text', () => {
@@ -224,5 +244,48 @@ describe('original-text coverage', () => {
       }
       expect(redactSecrets(text, values)).toBe(expected);
     }
+  });
+});
+
+it('redacts inherited tracker capability values', () => {
+  const capability = '11111111-1111-4111-8111-11111111111122222222-2222-4222-8222-222222222222';
+  expect(redactSecrets('grant=' + capability, collectSecretValues({ CEZ_TRACKER_CAPABILITY: capability }))).toBe('grant=' + REDACTED);
+});
+
+
+describe('credential-aware publication', () => {
+  it('keeps opaque JSON valid with a punctuation key and equivalent string escapes', () => {
+    const publication = new CredentialPublication();
+    publication.register(['"']);
+    const nested = String.raw`{ "plain": "\u0022", "nested": "\"\\u0022\"" }`;
+    const redacted = publication.redactText(nested);
+    expect(JSON.parse(redacted)).toEqual({ plain: REDACTED, nested: JSON.stringify(REDACTED) });
+    expect(publication.redactText(redacted)).toBe(redacted);
+  });
+
+  it('leaves protocol literals and projected references stable on a second publication', () => {
+    const publication = new CredentialPublication();
+    publication.register(['r', 'A']);
+    const item = { type: 'item.completed', item: {
+      id: 'ref', parentItemId: 'parent', kind: 'tool', status: 'running', toolKind: 'read',
+      title: 'read', input: { header: 'A' },
+    } };
+    const safe = publication.redactEvent(item);
+    expect(safe.item.status).toBe('running');
+    expect(safe.item.toolKind).toBe('read');
+    expect(safe.item.id).not.toContain('r');
+    expect(safe.item.id).not.toBe(safe.item.parentItemId);
+    expect(publication.redactEvent(safe)).toEqual(safe);
+    expect(publication.redactEvent({ type: 'item.delta', field: 'reasoning', itemId: 'ref', delta: 'A' }))
+      .toEqual({ type: 'item.delta', field: 'reasoning', itemId: safe.item.id, delta: REDACTED });
+  });
+
+  it('only registers managed values in the owning context', () => {
+    const publication = new CredentialPublication();
+    const peer = new CredentialPublication();
+    publication.register(['synthetic_fixture_value']);
+    expect(publication.redactText('synthetic_fixture_value')).toBe(REDACTED);
+    expect(peer.redactText('synthetic_fixture_value')).toBe('synthetic_fixture_value');
+    expect(JSON.stringify(publication)).toBe('{}');
   });
 });

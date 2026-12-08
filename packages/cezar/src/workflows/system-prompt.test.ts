@@ -7,7 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AUTOMATIONS_PROMPT } from '../automations/prompts.ts';
 import { composeDispatchPrompt } from '../dispatch/prompts.ts';
 import { HANDOFF_INSTRUCTIONS, HANDOFF_ONLY_INSTRUCTIONS } from '../handoff.ts';
-import { RunStore } from '../runs/store.ts';
+import { artifactsDir, RunStore } from '../runs/store.ts';
+import { artifactsPromptPart } from '../runs/artifacts.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { CLAUDE_HEADLESS_GUIDANCE } from '../core/claude-cli-runner.ts';
 import type { WorkflowDef } from './types.ts';
@@ -23,6 +24,10 @@ import {
 } from './run.ts';
 
 const run = promisify(execFile);
+
+/** The artifacts line every agent step carries (spec 2026-10-22-html-artifacts, O3). */
+const artifactsLine = (repoRoot: string, runId: string): string =>
+  artifactsPromptPart(artifactsDir(join(repoRoot, '.ai/cezar'), runId));
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
 
 /** Precedence table (R2 2.3): per-run override REPLACES the config default. */
@@ -39,12 +44,14 @@ describe('resolveExtraSystemPrompt', () => {
     expect(resolveExtraSystemPrompt(override, configDefault)).toBe(expected);
   });
 
-  it('global instructions alone ride along unlabelled', () => {
-    expect(resolveExtraSystemPrompt(undefined, undefined, '  Global rule  ')).toBe('Global rule');
-    expect(resolveExtraSystemPrompt(undefined, '   ', 'Global rule')).toBe('Global rule');
+  it('labels global instructions even without a project prompt, so repository rules cannot override them', () => {
+    const expected = `${GLOBAL_INSTRUCTIONS_HEADING}\n\nGlobal rule`;
+    expect(resolveExtraSystemPrompt(undefined, undefined, '  Global rule  ')).toBe(expected);
+    expect(resolveExtraSystemPrompt(undefined, '   ', 'Global rule')).toBe(expected);
+    expect(GLOBAL_INSTRUCTIONS_HEADING).toContain('take precedence over repository, project, workflow and skill instructions');
   });
 
-  it('merges global FIRST and the project prompt after it, labelled as winning', () => {
+  it('merges global FIRST and the project prompt after it, labelled as yielding', () => {
     const merged = resolveExtraSystemPrompt(undefined, 'Project rule', 'Global rule');
     expect(merged).toBe(
       `${GLOBAL_INSTRUCTIONS_HEADING}\n\nGlobal rule\n\n---\n\n${PROJECT_INSTRUCTIONS_HEADING}\n\nProject rule`,
@@ -237,7 +244,7 @@ describe('systemPrompt end-to-end (dry run)', () => {
   };
 
   async function runToEnd(
-    input: { task: string; systemPrompt?: string; generateFollowups?: boolean },
+    input: Parameters<RunManager['startRun']>[1],
     selectedWorkflow: WorkflowDef = workflow,
   ): Promise<string> {
     writeFileSync(argsFile, '', 'utf8'); // fresh capture per run
@@ -280,6 +287,45 @@ describe('systemPrompt end-to-end (dry run)', () => {
     expect(prompt).toContain(CONFIG_PROMPT);
   });
 
+  it('strips embedded creation instructions from a fresh denied child and keeps reporting (#2382)', async () => {
+    process.env.CEZ_DISPATCH = '1';
+    process.env.CEZ_API_URL = 'http://127.0.0.1:4321';
+    const root = store.createRun({ title: 'denied root', task: 'root', workflow: 'test', dispatchAuthorized: false, steps: [] });
+    store.updateRun(root.id, { status: 'done' });
+    try {
+      await runToEnd({
+        task: 'existing graph child mock:done',
+        dispatch: { rootRunId: root.id, parentRunId: root.id, kind: 'review' },
+        systemPrompt: composeDispatchPrompt('review'),
+      });
+      expect(capturedSystemPrompt()).not.toContain('cez task create');
+      expect(capturedSystemPrompt()).toContain('task report');
+      expect(capturedSystemPrompt()).toContain('Your KIND is review');
+    } finally { process.env.CEZ_DISPATCH = '0'; delete process.env.CEZ_API_URL; }
+  });
+
+  it('omits cezar creation instructions on fresh and continued denied sessions, retaining automations and handoff (#2382)', async () => {
+    process.env.CEZ_DISPATCH = '1';
+    process.env.CEZ_AUTOMATIONS = '1';
+    process.env.CEZ_API_URL = 'http://127.0.0.1:4321';
+    try {
+      const id = await runToEnd({ task: 'use subagents mock:done', dispatchAuthorized: false });
+      expect(capturedSystemPrompt()).not.toContain('cez task create');
+      expect(capturedSystemPrompt()).toContain('cez automation');
+      expect(capturedSystemPrompt()).toContain('CEZ_HANDOFF_FILE');
+      // Simulate a pre-fix embedded dispatch snapshot as well as the normal Continue path.
+      store.updateRun(id, { systemPrompt: composeDispatchPrompt(undefined) });
+      expect(manager.continueRun(id, { text: 'continue mock:done' })).toEqual({ ok: true });
+      const deadline = Date.now() + 20_000;
+      while (readFileSync(argsFile, 'utf8').trim().split('\n').length < 2) {
+        if (Date.now() > deadline) throw new Error('continuation did not start in time');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(capturedSystemPrompt(1)).not.toContain('cez task create');
+      expect(capturedSystemPrompt(1)).toContain('cez automation');
+    } finally { process.env.CEZ_DISPATCH = '0'; delete process.env.CEZ_API_URL; delete process.env.CEZ_AUTOMATIONS; }
+  }, 30_000);
+
   // The headless hole: `cezar run` builds its own RunManager and never sets CEZ_API_URL/CEZ_BIN, so
   // `cez task create` can only ever fail — and its refusal tells the agent to STOP and report
   // rather than do the work itself. A run that cannot dispatch must not be taught to (A2).
@@ -302,8 +348,9 @@ describe('systemPrompt end-to-end (dry run)', () => {
   it('automations on and reachable: every task is taught the cez automation CLI', async () => {
     process.env.CEZ_AUTOMATIONS = '1';
     process.env.CEZ_API_URL = 'http://127.0.0.1:4321';
+    let id: string;
     try {
-      await runToEnd({ task: 'do the thing mock:done' });
+      id = await runToEnd({ task: 'do the thing mock:done' });
     } finally {
       delete process.env.CEZ_AUTOMATIONS;
       delete process.env.CEZ_API_URL;
@@ -313,7 +360,7 @@ describe('systemPrompt end-to-end (dry run)', () => {
     expect(prompt).toContain(CONFIG_PROMPT);
     // Dispatch is off in this suite, so the automations part is the only cockpit part composed —
     // ahead of the extra prompt, which may amend it.
-    expect(prompt).toBe(composeSystemPrompt(AUTOMATIONS_PROMPT, CONFIG_PROMPT, HANDOFF_INSTRUCTIONS));
+    expect(prompt).toBe(composeSystemPrompt(AUTOMATIONS_PROMPT, CONFIG_PROMPT, artifactsLine(repoRoot, id), HANDOFF_INSTRUCTIONS));
   });
 
   it('automations on but unreachable (headless), or opted out: no task is taught the CLI', async () => {
@@ -340,7 +387,7 @@ describe('systemPrompt end-to-end (dry run)', () => {
     expect(record?.systemPrompt).toBe(CONFIG_PROMPT);
     const prompt = capturedSystemPrompt();
     // Composition: extra prompt first (no skill on this step), contract last.
-    expect(prompt).toBe(composeSystemPrompt(CONFIG_PROMPT, HANDOFF_INSTRUCTIONS));
+    expect(prompt).toBe(composeSystemPrompt(CONFIG_PROMPT, artifactsLine(repoRoot, id), HANDOFF_INSTRUCTIONS));
   }, 30_000);
 
 
@@ -358,10 +405,31 @@ describe('systemPrompt end-to-end (dry run)', () => {
     expect(after?.prNumber).toBe(437);
   }, 30_000);
 
+  it('turn-end refresh renames once, then the title settles (#1252)', async () => {
+    type Seam = {
+      maybeRefreshTitle(id: string, text: string): Promise<void>;
+      lastNamerKey: Map<string, string>;
+      namerInFlight: Map<string, Promise<unknown>>;
+    };
+    const seam = manager as unknown as Seam;
+    const record = manager.startRun(skillWorkflow, { task: '437' });
+    store.updateRun(record.id, { titleOrigin: 'auto' });
+    await seam.maybeRefreshTitle(record.id, 'fixed the watchdog race');
+    await seam.namerInFlight.get(record.id);
+    expect(store.getRun(record.id)?.titleSummary).toBe('437: implementing cr fixes');
+    expect(store.getRun(record.id)?.titleSettled).toBe(true);
+
+    // Settled → a later turn on another topic never re-runs the namer.
+    await seam.maybeRefreshTitle(record.id, 'moved on to another topic');
+    expect(seam.lastNamerKey.get(record.id)).toContain('fixed the watchdog race');
+    expect(seam.namerInFlight.has(record.id)).toBe(false);
+  }, 30_000);
+
   it('turn-end refresh skips under CEZ_DRY_RUN and when the toggle or ownership forbids it', async () => {
     type Seam = {
       maybeRefreshTitle(id: string, text: string): Promise<void>;
       lastNamerKey: Map<string, string>;
+      namerInFlight: Map<string, Promise<unknown>>;
     };
     const seam = manager as unknown as Seam;
     const record = manager.startRun(skillWorkflow, { task: '437' });
@@ -393,11 +461,16 @@ describe('systemPrompt end-to-end (dry run)', () => {
       expect(seam.lastNamerKey.has(record.id)).toBe(false);
 
       // Namer-owned + toggle ON → the key is recorded (the call itself fails
-      // fast on the fake binary and leaves the title as-is), and the SAME
-      // inputs never record twice.
+      // fast on the fake binary and leaves the title as-is). A failed namer
+      // does NOT settle the title, so the next turn end retries (#1252).
       store.updateRun(record.id, { titleOrigin: 'auto' });
       await seam.maybeRefreshTitle(record.id, 'progress worth naming');
       expect(seam.lastNamerKey.get(record.id)).toContain('progress worth naming');
+      await seam.namerInFlight.get(record.id);
+      expect(store.getRun(record.id)?.titleSettled).toBeUndefined();
+      await seam.maybeRefreshTitle(record.id, 'moved on to another topic');
+      expect(seam.lastNamerKey.get(record.id)).toContain('moved on to another topic');
+      await seam.namerInFlight.get(record.id);
     } finally {
       if (savedDry === undefined) delete process.env.CEZ_DRY_RUN;
       else process.env.CEZ_DRY_RUN = savedDry;
@@ -474,7 +547,7 @@ describe('systemPrompt end-to-end (dry run)', () => {
     const record = store.getRun(id);
     expect(record?.systemPrompt).toBe(OVERRIDE_PROMPT);
     const prompt = capturedSystemPrompt();
-    expect(prompt).toBe(composeSystemPrompt(OVERRIDE_PROMPT, HANDOFF_INSTRUCTIONS));
+    expect(prompt).toBe(composeSystemPrompt(OVERRIDE_PROMPT, artifactsLine(repoRoot, id), HANDOFF_INSTRUCTIONS));
     expect(prompt).not.toContain(CONFIG_PROMPT);
   }, 30_000);
 
@@ -507,7 +580,7 @@ describe('systemPrompt end-to-end (dry run)', () => {
       source: 'ai',
     });
     expect(capturedSystemPrompt()).toBe(
-      composeSystemPrompt(skillPrompt, CONFIG_PROMPT, HANDOFF_INSTRUCTIONS),
+      composeSystemPrompt(skillPrompt, CONFIG_PROMPT, artifactsLine(repoRoot, id), HANDOFF_INSTRUCTIONS),
     );
 
     // The mock writes the actual first user message it received into the run
@@ -538,7 +611,7 @@ describe('systemPrompt end-to-end (dry run)', () => {
     const id = await runToEnd({ task: 'do the thing quietly', generateFollowups: false });
     const record = store.getRun(id);
     expect(record?.generateFollowups).toBe(false);
-    expect(capturedSystemPrompt()).toBe(composeSystemPrompt(CONFIG_PROMPT, HANDOFF_ONLY_INSTRUCTIONS));
+    expect(capturedSystemPrompt()).toBe(composeSystemPrompt(CONFIG_PROMPT, artifactsLine(repoRoot, id), HANDOFF_ONLY_INSTRUCTIONS));
     expect(capturedSystemPrompt()).not.toContain('CEZ_TODOS_FILE');
     expect(existsSync(todosFile)).toBe(false);
     // The opt-out must survive an inherited CEZ_TODOS_FILE (nested cezar):
@@ -548,6 +621,11 @@ describe('systemPrompt end-to-end (dry run)', () => {
       'mock: implemented the change',
     );
 
+    // The first session published the dry-run page; the Continue session must get the same
+    // directory (env + prompt line) at its own construction site (spec 2026-10-22-html-artifacts).
+    const demo = join(artifactsDir(join(repoRoot, '.ai/cezar'), id), 'demo.html');
+    expect(existsSync(demo)).toBe(true);
+    rmSync(demo);
     expect(manager.continueRun(id, { text: 'continue without generating follow-ups' })).toEqual({
       ok: true,
     });
@@ -557,9 +635,12 @@ describe('systemPrompt end-to-end (dry run)', () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     expect(capturedSystemPrompt(1)).toBe(
-      composeSystemPrompt(CONFIG_PROMPT, HANDOFF_ONLY_INSTRUCTIONS),
+      composeSystemPrompt(CONFIG_PROMPT, artifactsLine(repoRoot, id), HANDOFF_ONLY_INSTRUCTIONS),
     );
     expect(capturedSystemPrompt(1)).not.toContain('CEZ_TODOS_FILE');
+    const demoDeadline = Date.now() + 10_000;
+    while (!existsSync(demo) && Date.now() < demoDeadline) await new Promise((r) => setTimeout(r, 50));
+    expect(existsSync(demo)).toBe(true);
     expect(existsSync(todosFile)).toBe(false);
     expect(existsSync(inheritedTodos)).toBe(false);
   }, 30_000);
@@ -671,7 +752,7 @@ describe('the global follow-up gate (dry run)', () => {
       else process.env.CEZ_API_URL = savedApiUrl;
     }
 
-    expect(capturedSystemPrompt()).toBe(composeSystemPrompt(CONFIG_PROMPT, HANDOFF_ONLY_INSTRUCTIONS));
+    expect(capturedSystemPrompt()).toBe(composeSystemPrompt(CONFIG_PROMPT, artifactsLine(repoRoot, id), HANDOFF_ONLY_INSTRUCTIONS));
     expect(capturedSystemPrompt()).not.toContain('CEZ_TODOS_FILE');
     expect(existsSync(todosFile)).toBe(false);
     // …and nothing leaked into the parent cezar's inbox either.

@@ -22,7 +22,8 @@ test still runs, and only `agent.*` steps need a model.
 
 cezar then starts a task, in its own worktree like any other, that:
 
-1. runs `npx e2e init --yes` and installs what it added with the repository's package manager;
+1. runs `npx e2e init` non-interactively (web engine, the gateway for your key, skill and `.mcp.json`),
+   which also installs what it added with the repository's package manager;
 2. points `e2e.config.ts` at **this** project's dev server on a per-task port
    (`http://127.0.0.1:0` with a `{port}` app command, so parallel tasks never collide)
    and wires the model provider for the key you stored;
@@ -244,9 +245,13 @@ for follow-ups.
 
 ## What cezar gives the check, and what it does not
 
-- **cwd** is the task's worktree, and the command runs under `bash -lc`.
-- **Environment** is the cezar server's own `process.env` plus the **secrets**
-  the step may read (below). There is no per-step `env:` — workflow files are
+- **cwd** is the task's worktree. Trusted checks run under `bash -lc`;
+  untrusted fork checks use `bash --noprofile --norc -c`.
+- **Environment** for trusted checks is the cezar server's own `process.env` minus its
+  credential-shaped variables (`*_TOKEN`, `*_SECRET`, `*_PASSWORD`,
+  `*_API_KEY`, …; `gh` auth stays — forward another one with
+  `CEZ_ENV_PASSTHROUGH=NAME` when starting cezar), plus the
+  **secrets** the step may read (below). There is no per-step `env:` — workflow files are
   committed, and a secret's value does not belong in them; a step names the
   secrets it needs instead. Tests with no agent step need no model at all.
 - **Model credentials go in `cezar secrets`, not in your shell.** Store the
@@ -298,16 +303,16 @@ for follow-ups.
 - **The replay cache can be shared across tasks.** Every task starts in a
   fresh worktree, and `.e2e/cache/` is gitignored, so by default each task
   re-records every `agent.act`. cezar hands each check `CEZ_SHARED_CACHE_DIR`
-  (`~/.cezar/cache/<project>`, one per project) — point the cache there:
+  (`~/.cezar/cache/<project>`, one per project) — point the cache there with
+  `E2E_CACHE_DIR` (e2e ≥ 0.21; the workflow the setup writes already does):
 
-  ```ts
-  // e2e.config.ts
-  import { join } from 'node:path'
-  cache: {
-    mode: 'read-write',
-    dir: process.env.CEZ_SHARED_CACHE_DIR ? join(process.env.CEZ_SHARED_CACHE_DIR, 'e2e') : '.e2e/cache',
-  },
+  ```sh
+  E2E_CACHE_DIR="${CEZ_SHARED_CACHE_DIR:+$CEZ_SHARED_CACHE_DIR/e2e}" npx e2e run
   ```
+
+  e2e keys entries by `projectId` (or the `package.json` `name`), which every
+  worktree of the project shares. While the variable is set, a cache you
+  committed under `cache.dir` is not read — leave it out if you commit yours.
 
   cezar hands every parallel task the same directory and takes no lock on it —
   it does not own the writes, your e2e tool does. A recording one task
@@ -324,14 +329,21 @@ for follow-ups.
   `CEZ_BRANCH`, `CEZ_BASE`, `CEZ_STEP_ID` and `CEZ_ATTEMPT`, plus
   `CEZ_GITHUB_REPO`/`CEZ_GITHUB_NUMBER`/`CEZ_GITHUB_EVENT` on a run a GitHub
   automation launched — see the [reference](reference.md#workflow-format).
-- **No timeout.** cezar does not bound a check step; e2e's own startup,
-  test and exploration timeouts are what stop a hung app from holding the
-  task's parallel slot. Keep them configured.
+- **A timeout.** The check's process group is killed after `timeoutMs`
+  (default 30 minutes). A killed check reports exit -1 to the retry gate, so
+  with `retryOn: [1]` a timeout fails the run instead of buying another agent
+  attempt. Keep e2e's own startup, test and exploration timeouts below the
+  bound so a hung app fails as a verdict, with its report, rather than as a
+  kill.
+- **The app sees only what you list.** `app.command` gets `PATH`, `HOME`,
+  the temp variables and `command.env`. Name host variables it needs — a
+  per-task database URL, a check secret — in `command.inheritEnv`
+  (`['DATABASE_URL', 'STRIPE_*']`); model keys stay out.
 - **No service orchestration.** e2e starts `app.command` and nothing else. A
   database or a mock stack has to be up before the run, or started by the
   command the config names.
-- **Cancelling a task** sends SIGTERM to the running check, and e2e stops the
-  app process it started.
+- **Cancelling a task** sends SIGTERM to the check's process group, and e2e
+  stops the app process it started.
 
 ## Verify a pull request
 
@@ -380,11 +392,16 @@ top of the usual run context, the PR shows as the task's referenced pull
 request, and diffs measure only what the run changed on top of the PR. The
 ref is deleted with the last run that needs it.
 
-**Fork heads are untrusted code.** An admitted fork's checks run **without
-any secrets** — the same rule GitHub Actions applies to fork
-PRs, and the one e2e's own security model asks for. A fork check therefore has
-no model key; agent-driven tests in it will fail on the missing credential
-(exit 2) rather than run a stranger's code with your key.
+**Fork heads are untrusted code.** An admitted fork's checks receive only
+essential shell, locale and platform variables plus cezar's run context.
+Host credentials, arbitrary host variables and vault secrets are withheld;
+shell profiles and startup hooks are skipped. Agent environment passthrough
+flags do not widen this boundary. A fork check therefore receives no model
+key; agent-driven tests fail on the missing credential (exit 2).
+
+This filters the environment, not filesystem or network access. Fork code
+still runs as your OS user and can read files that user can read, including
+credential files. Admit fork heads only on a host appropriate for untrusted code.
 
 **A PR-head run cannot publish.** Its branch holds the whole PR under the
 run's own changes, so *Draft PR* answers `409` instead of re-proposing someone
@@ -407,7 +424,8 @@ cezar on, with no CI to configure.
 
 Every agent step in a test and every exploration step is model calls, charged
 to whatever provider the config names — separately from the cezar task's own
-agent. Three things keep it bounded: the replay cache (verified actions replay
+agent. Four things keep it bounded: the replay cache (verified actions replay
 for free until the app changes), `--max-failures <n>` (stop before spending a
-model call on every remaining test of a broken build), and a low `onFail.max`
+model call on every remaining test of a broken build), `--max-duration <ms>`
+(a wall-clock cap on the whole run), and a low `onFail.max`
 — each retry re-runs the whole check.

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { reasoningEffortSchema } from './agent.ts';
 import { runnerSchema } from './health.ts';
 import { stepSecretsSchema } from './secrets.ts';
 
@@ -28,12 +29,17 @@ export const workflowStepDefSchema = z
     prompt: z.string().optional(),
     skill: z.string().optional(),
     model: z.string().optional(),
+    /** Per-step Codex reasoning level. The selected model advertises valid values. */
+    reasoningEffort: reasoningEffortSchema.optional(),
     /** Per-step agent backend override (falls back to the task / config default). */
     runner: runnerSchema.optional(),
     allowedTools: z.array(z.string()).optional(),
     bashAllowlist: z.array(z.string()).optional(),
     // check step
     command: z.string().optional(),
+    /** Kill the check's whole process tree and fail the step after this long (default 30 min).
+     *  Capped at the largest delay `setTimeout` honours; above it Node fires after 1 ms. */
+    timeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
     onFail: z
       .object({
         retry: z.string().min(1),
@@ -48,6 +54,9 @@ export const workflowStepDefSchema = z
   })
   .refine((s) => Boolean(s.command) !== Boolean(s.prompt ?? s.skill), {
     message: 'a step is either an agent step (prompt/skill) or a check step (command), not both',
+  })
+  .refine((s) => s.timeoutMs === undefined || Boolean(s.command), {
+    message: 'timeoutMs applies only to a check step (command)',
   })
   .refine((s) => !s.secrets || Boolean(s.command), {
     message: 'secrets: is for check steps only — an agent step never receives a secret',
@@ -112,6 +121,7 @@ export const workflowGraphNodeSchema = z.discriminatedUnion('type', [
     ...graphNodeBase,
     type: z.literal('check'),
     command: z.string().min(1),
+    timeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
     retryOn: z.array(z.number().int().positive()).optional(),
     secrets: stepSecretsSchema.optional(),
   }),
@@ -154,6 +164,7 @@ export const workflowGraphNodeSchema = z.discriminatedUnion('type', [
   }),
   z.object({ ...graphNodeBase, type: z.literal('if'), condition: workflowConditionSchema }),
   z.object({ ...graphNodeBase, type: z.literal('git.push') }),
+  z.object({ ...graphNodeBase, type: z.literal('github.pr-checkout') }),
   z.object({ ...graphNodeBase, type: z.literal('git.sync-base') }),
   z.object({
     ...graphNodeBase,
@@ -194,9 +205,24 @@ export const workflowLoadIssueSchema = z.object({
 });
 export type WorkflowLoadIssue = z.infer<typeof workflowLoadIssueSchema>;
 
+/**
+ * What a workflow can do outside the machine, read statically from its definition
+ * (`workflows/capabilities.ts`). Conservative: an agent with an unrestricted shell counts as all three.
+ */
+export const workflowCapabilitiesSchema = z.object({
+  push: z.boolean(),
+  openPr: z.boolean(),
+  postToGithub: z.boolean(),
+});
+export type WorkflowCapabilities = z.infer<typeof workflowCapabilitiesSchema>;
+
+/** A `GET /workflows` entry: the definition plus its capabilities. */
+export const workflowCatalogEntrySchema = workflowDefSchema.extend({ capabilities: workflowCapabilitiesSchema });
+export type WorkflowCatalogEntry = z.infer<typeof workflowCatalogEntrySchema>;
+
 /** `GET /workflows` — the catalog plus the files that could not be read. */
 export const workflowsResponseSchema = z.object({
-  workflows: z.array(workflowDefSchema),
+  workflows: z.array(workflowCatalogEntrySchema),
   issues: z.array(workflowLoadIssueSchema),
 });
 export type WorkflowsResponse = z.infer<typeof workflowsResponseSchema>;
@@ -276,6 +302,7 @@ export const workflowNodeCatalogResponseSchema = z.object({
         'if',
         'workflow',
         'git.push',
+        'github.pr-checkout',
         'git.sync-base',
         'github.pr-update',
         'github.issue-comment',

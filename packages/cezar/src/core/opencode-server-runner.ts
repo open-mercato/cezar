@@ -1,7 +1,10 @@
-import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn as nodeSpawn } from './process-launch.ts';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { installHintCommand } from './agent-install.ts';
 import { realpathSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import type {
   AgentEvent,
   AgentRunResult,
@@ -11,12 +14,23 @@ import type {
   ContentBlock,
 } from './agent-runner.ts';
 import type { AgentSession, SessionOptions } from './agent-runner.ts';
-import { prependSystemPrompt, trackChildExit } from './agent-runner.ts';
+import {
+  assertReasoningEffortSupported,
+  prependSystemPrompt,
+  trackChildExit,
+} from './agent-runner.ts';
 import { buildChildEnv } from './agent-env.ts';
+import { resolveOpencodeExecutable } from './opencode-model-catalog.ts';
+import { isAgentTmpDirOf } from '../runs/agent-tmpdir.ts';
+import { provisionedLinkTargets } from '../skills-provision.ts';
 import { disclaimedCommand } from './disclaim-spawn.ts';
+import { signalServer, trackServer } from './opencode-server-registry.ts';
 import { AUTO_END_DELAY_MS, DEFAULT_RUN_TIMEOUT_MS } from './claude-cli-runner.ts';
 import { parseModelIdentity } from './model-identity.ts';
+import { parseAskRequest, type AskQuestion } from './ask.ts';
+import { userInputAnswers } from './codex-app-server-runner.ts';
 import { V1TextCoalescer } from './v1-text-coalescer.ts';
+import { OpencodeV2Events } from './opencode-v2-events.ts';
 import {
   OpencodeTransportError,
   openOpencodeEventStream,
@@ -25,12 +39,13 @@ import {
 import {
   createOpencodeUiState,
   mapOpencodeEvent,
+  opencodeImageAttachments,
   opencodeSessionStarted,
   opencodeTurnStarted,
   type OpencodeUiMapperState,
   type OpencodeUiMapping,
 } from './opencode-ui-mapper.ts';
-import { opencodeConfigContent } from './private-mcp.ts';
+import { opencodeConfigContent, opencodeReadOnlyConfig } from './private-mcp.ts';
 import { armInactivityDeadline, inactivityTimeoutMessage, type InactivityDeadline } from './inactivity-deadline.ts';
 
 export interface OpencodeRunnerOptions {
@@ -52,6 +67,10 @@ export const SERVER_PORT_ATTEMPTS = 3;
 
 /** Grace between the teardown SIGTERM and the SIGKILL that follows it. */
 export const KILL_GRACE_MS = 4_000;
+/** Bounds for aborting a task's session tree on teardown (#2468). */
+const TREE_ABORT_MS = 3_000;
+const TREE_MAX_DEPTH = 4;
+const TREE_MAX_SESSIONS = 50;
 
 /**
  * How long a turn waits for a `session.idle` that never comes, once the prompt
@@ -83,14 +102,14 @@ const QUOTA_REASON_RE = /limit|quota/i;
  * the opencode TUI talks to) with an SSE event stream. One server per session,
  * bound to the run's `cwd` (worktree), gives OpenCode the same multi-turn shape
  * as the Claude runner: each `sendMessage` posts another prompt to the same
- * session (history is kept server-side) and `session/abort` cancels. "Continue"
- * starts a fresh server and a fresh session — `bootstrap()` always `POST
- * /session` and does not read `spec.sessionId`; resuming a server-side session
- * id is not implemented.
+ * session (history is kept server-side) and `session/abort` cancels. A resume
+ * (Continue, graph `session.continue`) starts a fresh server and reopens
+ * `spec.sessionId` there (`reopenSession`).
  *
- * Auth = the host's opencode config/logins. The agent runs autonomously:
- * nothing can answer a permission prompt, so the runner answers each one
- * itself (`opencodePermissionReply`). OpenCode has no per-tool allowlist, so
+ * Auth = the host's opencode config/logins. A permission prompt for this run's
+ * own state is granted by the runner (`opencodePermissionReply`); any other one
+ * becomes an ask card when a human can answer it (`canAskPermission`, #2042)
+ * and is refused otherwise — autonomous, headless and one-shot runs. OpenCode has no per-tool allowlist, so
  * `spec.allowedTools` is ignored. `spec.model` is `provider/model`.
  */
 export class OpencodeServerRunner implements AgentRunner {
@@ -98,10 +117,10 @@ export class OpencodeServerRunner implements AgentRunner {
 
   private readonly bin: string;
   private readonly timeoutMs: number;
-  private lastSession: OpencodeSession | null = null;
+  private readonly sessions = new Set<OpencodeSession>();
 
   constructor(opts: OpencodeRunnerOptions = {}) {
-    this.bin = opts.bin ?? process.env.CEZ_OPENCODE_BIN ?? 'opencode';
+    this.bin = resolveOpencodeExecutable(opts.bin);
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
   }
 
@@ -110,7 +129,7 @@ export class OpencodeServerRunner implements AgentRunner {
   }
 
   async interrupt(): Promise<void> {
-    this.lastSession?.interrupt();
+    for (const session of [...this.sessions]) session.interrupt();
   }
 
   startSession(
@@ -118,8 +137,13 @@ export class OpencodeServerRunner implements AgentRunner {
     onEvent?: (event: AgentEvent) => void,
     opts: SessionOptions = {},
   ): AgentSession {
+    assertReasoningEffortSupported('opencode', spec.reasoningEffort);
     const session = new OpencodeSession(this.bin, this.timeoutMs, spec, onEvent, opts);
-    this.lastSession = session;
+    this.sessions.add(session);
+    void session.result.then(
+      () => this.sessions.delete(session),
+      () => this.sessions.delete(session),
+    );
     return session;
   }
 }
@@ -132,12 +156,19 @@ class OpencodeStatusError extends Error {
   }
 }
 
-/** The installed `opencode serve` has no 1.x session route — in practice OpenCode 2.x. */
+/** No session id in the text: the store's secret redaction would print it as `[REDACTED]`. */
+const OPENCODE_MISSING_SESSION = 'opencode no longer has the session this task resumes';
+
+/** True only for the runner's own "reopen answered 404" error — never a URL that merely names a session. */
+export function isOpencodeMissingSessionError(message: string): boolean {
+  return message.includes(OPENCODE_MISSING_SESSION);
+}
+
+/** The server answered neither the 2.x `/api/info` probe nor the 1.x session route (#1513). */
 export function unsupportedServerMessage(status: number): string {
   return (
-    `this OpenCode server has no POST /session route (HTTP ${status}). ` +
-    'OpenCode 2.x replaced the server API cezar drives and is not supported yet — ' +
-    'install OpenCode 1.x (npm install -g opencode-ai@1) to run OpenCode tasks.'
+    `this OpenCode server has no POST /session route (HTTP ${status}) and did not identify itself ` +
+    'as OpenCode 2.x on GET /api/info — update OpenCode to a 1.x or 2.x release cezar can drive.'
   );
 }
 
@@ -153,8 +184,14 @@ class OpencodeSession implements AgentSession {
   private closed!: Promise<void>;
   private stderrChunks: string[] = [];
   private serverOpen = true;
+  private stopped = false;
   private baseUrl: string | undefined;
   private sessionId: string | undefined;
+  private apiVersion: 1 | 2 = 1;
+  private v2Events: OpencodeV2Events | undefined;
+  private readonly headers: Record<string, string>;
+  private readonly password: string;
+  private turnGeneration = 0;
   private ready!: Promise<void>;
   private exited!: Promise<void>;
   private readonly sse = new AbortController();
@@ -171,7 +208,14 @@ class OpencodeSession implements AgentSession {
     this.emit({ type: 'text', text });
   });
   private readonly toolsSeen = new Set<string>();
+  private readonly imagesEmitted = new Set<string>();
   private readonly permissionsAnswered = new Set<string>();
+  /** Permission prompts waiting on the user, oldest first; the head is the one on the card (#2042). */
+  private readonly pendingPermissions: Array<{ id: string; props: Record<string, unknown> }> = [];
+  /** The native `question` tool call the session is blocked on; the next user message answers it (#1652). */
+  private pendingQuestion: { id: string; questions: AskQuestion[] } | undefined;
+  private readonly v1UsageByMessage = new Map<string, { tokens: number; cost: number }>();
+  private readonly v2UsageByMessage = new Map<string, { tokens: number; cost: number }>();
   /** messageID → role. Parts carry no role; only assistant parts are surfaced
    *  (the user's own message also streams as parts over the same SSE feed). */
   private readonly msgRole = new Map<string, string>();
@@ -193,6 +237,8 @@ class OpencodeSession implements AgentSession {
    *  they answer "does the event bus still show a live session?" — the
    *  question that decides whether a dropped prompt POST means anything. */
   private sseConnected = false;
+  /** In-flight teardown of this task's session tree; `terminate()` waits for it (#2468). */
+  private drain: Promise<void> | undefined;
   private sseClosed = false;
   /** Protocol v2 emission — additive alongside v1 (`onEvent` keeps flowing
    *  byte-identical); the channel is `opts.onUiEvent` (RunManager wiring
@@ -215,6 +261,10 @@ class OpencodeSession implements AgentSession {
     private readonly onEvent: ((event: AgentEvent) => void) | undefined,
     private readonly opts: SessionOptions,
   ) {
+    // Both APIs support Basic auth. Own credentials for this private child,
+    // never the shared service's registration or a user-authored config file.
+    this.password = randomBytes(32).toString('hex');
+    this.headers = { authorization: `Basic ${Buffer.from(`opencode:${this.password}`).toString('base64')}` };
     this.spawnServer(randomServerPort());
     const urlReady = this.listen();
 
@@ -226,6 +276,7 @@ class OpencodeSession implements AgentSession {
 
     this.ready = (async () => {
       this.baseUrl = await urlReady;
+      await this.detectApiVersion();
       await this.bootstrap();
     })();
 
@@ -235,7 +286,8 @@ class OpencodeSession implements AgentSession {
         // Live for the whole session; the SSE loop runs until end()/interrupt.
         await this.exited;
       } catch (err) {
-        if (!this.timedOut && !this.retryGaveUp) {
+        // `stopped`, not `serverOpen`: a child that exits on its own also closes the server (#1396).
+        if (!this.timedOut && !this.retryGaveUp && !this.stopped) {
           const message = err instanceof Error ? err.message : String(err);
           this.emit({ type: 'error', message: `opencode: ${message}` });
         }
@@ -285,9 +337,23 @@ class OpencodeSession implements AgentSession {
     }
     const text = textOf(content);
     if (!text) return true;
+    const permission = this.pendingPermissions.shift();
+    if (permission) {
+      // The next card waits for the reply: raised inside this send(), its park would be
+      // overwritten by the caller's own "resumed" write that follows the send.
+      void this.replyPermission(permission.id, permission.props, permissionAnswer(text)).then(() => this.askNextPermission());
+      return true;
+    }
+    if (this.pendingQuestion) {
+      const pending = this.pendingQuestion;
+      this.pendingQuestion = undefined;
+      void this.replyQuestion(pending, text);
+      return true;
+    }
     void this.ready
       .then(() => this.prompt(text))
       .catch((err: unknown) => {
+        if (!this.serverOpen) return;
         const message = err instanceof Error ? err.message : String(err);
         this.emit({ type: 'note', message: `opencode: prompt failed: ${message}` });
       });
@@ -295,19 +361,20 @@ class OpencodeSession implements AgentSession {
   }
 
   end(): void {
+    this.stopped = true;
     if (!this.serverOpen) return;
     this.serverOpen = false;
     this.finishTurn();
+    this.drainSessionTree();
     this.sse.abort();
     this.terminate();
   }
 
   interrupt(): void {
+    this.stopped = true;
     this.serverOpen = false;
-    if (this.baseUrl && this.sessionId) {
-      void this.http('POST', `/session/${this.sessionId}/abort`, undefined).catch(() => undefined);
-    }
     this.finishTurn();
+    this.drainSessionTree();
     this.sse.abort();
     this.terminate();
   }
@@ -337,12 +404,116 @@ class OpencodeSession implements AgentSession {
    */
   private terminate(): void {
     if (this.signalled || this.hasExited()) return;
+    // Abort requests need the server alive: killing it first leaves the execution claims unreleased,
+    // which the next server start resumes (#2468).
+    if (this.drain) {
+      const drain = this.drain;
+      this.drain = undefined;
+      void drain.then(() => this.terminate());
+      return;
+    }
     this.signalled = true;
-    this.child.kill('SIGTERM');
+    signalServer(this.child, 'SIGTERM');
     setTimeout(() => {
       if (this.hasExited()) return;
-      this.child.kill('SIGKILL');
+      signalServer(this.child, 'SIGKILL');
     }, KILL_GRACE_MS).unref?.();
+  }
+
+
+  // ---- session tree (#2468) -------------------------------------------------
+
+  /**
+   * Abort the root session and every descendant before the server dies. OpenCode 2.x resumes any
+   * session whose execution claim was never released when a server starts, so a subagent left running
+   * here comes back on the next spawn. Own signal, not `sse`: that one is aborted right after.
+   * Best effort — a server without the endpoints, or one that is slow, is simply killed as before.
+   */
+  private drainSessionTree(): void {
+    if (this.drain || !this.baseUrl || !this.sessionId || this.hasExited()) return;
+    const root = this.sessionId;
+    const signal = AbortSignal.timeout(TREE_ABORT_MS);
+    this.drain = (async () => {
+      const ids = await this.listDescendants(root, signal);
+      // Children first: aborting a parent can make it spawn or notify its children again.
+      await Promise.all([...ids.reverse(), root].map((id) => this.abortSession(id, signal)));
+    })().catch(() => undefined);
+  }
+
+  private async abortSession(id: string, signal: AbortSignal): Promise<void> {
+    const path = this.apiVersion === 2 ? `/api/session/${encodeURIComponent(id)}/interrupt` : `/session/${encodeURIComponent(id)}/abort`;
+    await this.http('POST', path, undefined, signal).catch(() => undefined);
+  }
+
+  /** Children of `root`, breadth first, depth and count bounded; a failing listing yields what was found. */
+  private async listDescendants(root: string, signal: AbortSignal): Promise<string[]> {
+    const found: string[] = [];
+    const seen = new Set([root]);
+    let level = [root];
+    for (let depth = 0; depth < TREE_MAX_DEPTH && level.length > 0 && found.length < TREE_MAX_SESSIONS; depth += 1) {
+      const next: string[] = [];
+      for (const parent of level) {
+        for (const child of await this.listChildren(parent, signal)) {
+          if (seen.has(child) || found.length >= TREE_MAX_SESSIONS) continue;
+          seen.add(child);
+          found.push(child);
+          next.push(child);
+        }
+      }
+      level = next;
+    }
+    return found;
+  }
+
+  private async listChildren(parent: string, signal: AbortSignal): Promise<string[]> {
+    try {
+      const path = this.apiVersion === 2
+        ? `/api/session?parentID=${encodeURIComponent(parent)}&limit=100`
+        : `/session/${encodeURIComponent(parent)}/children`;
+      const res = await this.httpRaw(path, signal);
+      const list = Array.isArray(res) ? res : isRecord(res) && Array.isArray(res.data) ? res.data : [];
+      return list.flatMap((item) => (isRecord(item) && stringField(item, 'id') ? [stringField(item, 'id') as string] : []));
+    } catch {
+      return [];
+    }
+  }
+
+  /** GET that tolerates a bare-array body (v1) as well as the `{ data }` envelope (v2). */
+  private async httpRaw(path: string, signal: AbortSignal): Promise<unknown> {
+    if (!this.baseUrl) return undefined;
+    const res = await opencodeRequest(`${this.baseUrl}${path}`, { method: 'GET', headers: this.headers, signal });
+    if (res.status < 200 || res.status >= 300) return undefined;
+    return JSON.parse(res.body) as unknown;
+  }
+
+  /**
+   * A 2.x server resumes sessions with an unreleased claim at start (#2468) — including this task's
+   * own earlier cezar sessions, left by a server that died. Before opening ours, interrupt the root
+   * sessions titled `cezar task` that live in THIS task's directory: provably this task's, since a
+   * worktree belongs to one task. Anything else in the shared store is left alone.
+   */
+  private async settlePriorSessions(): Promise<void> {
+    if (this.apiVersion !== 2) return;
+    const signal = AbortSignal.timeout(TREE_ABORT_MS);
+    try {
+      const cwd = this.spec.cwd;
+      if (!cwd) return;
+      const own = canonicalPath(cwd);
+      const res = await this.httpRaw(`/api/session?parentID=null&directory=${encodeURIComponent(own)}&limit=100`, signal);
+      const list = isRecord(res) && Array.isArray(res.data) ? res.data : [];
+      for (const item of list) {
+        if (!isRecord(item)) continue;
+        const id = stringField(item, 'id');
+        const location = isRecord(item.location) ? item.location : {};
+        const dir = stringField(location, 'directory') ?? stringField(item, 'directory');
+        // The server may ignore a filter it does not know: re-check each field ourselves.
+        if (!id || item.parentID || stringField(item, 'title') !== 'cezar task' || !dir || canonicalPath(dir) !== own) continue;
+        const kids = await this.listDescendants(id, signal);
+        await Promise.all([...kids.reverse(), id].map((sid) => this.abortSession(sid, signal)));
+      }
+    } catch {
+      // Best effort: a server that cannot list sessions behaves as before.
+    }
   }
 
   // ---- server lifecycle ---------------------------------------------------
@@ -353,19 +524,27 @@ class OpencodeSession implements AgentSession {
     let child: ChildProcessWithoutNullStreams;
     try {
       const env = buildChildEnv({ backend: 'opencode', extraEnv: this.spec.env });
+      env.OPENCODE_SERVER_PASSWORD = this.password;
+      // V2 prefers this alias over SERVER_PASSWORD; neither may inherit a shared service's credential.
+      env.OPENCODE_PASSWORD = this.password;
       // Private MCP servers (spec 2026-10-07-private-project-mcp): OpenCode loads
       // OPENCODE_CONFIG_CONTENT after the project config, so these are added and win on a clash.
       if (this.spec.mcpServers?.length) {
         env.OPENCODE_CONFIG_CONTENT = opencodeConfigContent(this.spec.mcpServers, env.OPENCODE_CONFIG_CONTENT);
       }
+      if (this.spec.enforceReadOnly) env.OPENCODE_CONFIG_CONTENT = opencodeReadOnlyConfig(env.OPENCODE_CONFIG_CONTENT);
       const [file, argv] = disclaimedCommand(this.bin, ['serve', '--hostname', '127.0.0.1', '--port', String(port)], env);
-      child = nodeSpawn(file, argv, { cwd: this.spec.cwd, env });
+      child = nodeSpawn(file, argv, { cwd: this.spec.cwd, env, detached: process.platform !== 'win32' });
     } catch (err) {
       throw wrapSpawnError(err, this.bin);
     }
     this.child = child;
     this.serverPort = port;
+    trackServer(child, port);
     this.hasExited = trackChildExit(child);
+    child.once('exit', () => {
+      this.serverOpen = false;
+    });
 
     child.on('error', (err: NodeJS.ErrnoException) => {
       this.spawnFailed = wrapSpawnError(err, this.bin);
@@ -402,13 +581,14 @@ class OpencodeSession implements AgentSession {
         return await this.waitForServerUrl(this.serverPort);
       } catch (err) {
         const retry = attempt < SERVER_PORT_ATTEMPTS && this.hasExited() && (await this.lostPort());
-        if (!retry || !this.serverOpen) {
+        if (!retry || this.stopped) {
           // Local transcript only: the stderr tail can name paths, so it stays
           // out of the error message that telemetry groups on.
           const tail = this.stderrChunks.join('').trim().slice(-800);
           if (tail) this.emit({ type: 'note', message: `opencode serve stderr: ${tail}` });
           throw err;
         }
+        this.serverOpen = true;
         this.spawnServer(randomServerPort());
       }
     }
@@ -503,20 +683,78 @@ class OpencodeSession implements AgentSession {
     });
   }
 
+  private async detectApiVersion(): Promise<void> {
+    const res = await opencodeRequest(`${this.baseUrl}/api/info`, {
+      method: 'GET', headers: this.headers,
+      signal: AbortSignal.any([this.sse.signal, AbortSignal.timeout(10_000)]),
+    });
+    // Legacy servers answer their web shell (or 404) here. Never downgrade a
+    // real auth/server error, and never repeat a state-changing request.
+    if (res.status === 404) return;
+    if (res.status < 200 || res.status >= 300) throw new Error(`GET /api/info → ${res.status}`);
+    let info: unknown;
+    try { info = JSON.parse(res.body); } catch { return; }
+    if (!info || typeof info !== 'object' || !('version' in info) || typeof info.version !== 'string') return;
+    if (/^2\./.test(info.version)) this.apiVersion = 2;
+    else if (!/^1\./.test(info.version)) throw new Error('Unsupported OpenCode server API version');
+  }
+
+  /**
+   * Reopens the session a resume names (#1193, #2543). A 404, another id, or a 2.x session bound to
+   * another directory all mean "it is gone": a 2.x session runs its tools in `location.directory`.
+   */
+  private async reopenSession(sessionId: string): Promise<Record<string, unknown>> {
+    const id = encodeURIComponent(sessionId);
+    let reopened: Record<string, unknown>;
+    try {
+      reopened = await this.http('GET', this.apiVersion === 2 ? `/api/session/${id}` : `/session/${id}`, undefined);
+    } catch (err) {
+      if (err instanceof OpencodeStatusError && err.status === 404) throw new Error(OPENCODE_MISSING_SESSION);
+      throw err;
+    }
+    if (stringField(reopened, 'id') !== sessionId) throw new Error(OPENCODE_MISSING_SESSION);
+    if (this.apiVersion === 2) {
+      const dir = isRecord(reopened.location) ? stringField(reopened.location, 'directory') : undefined;
+      if (!dir || canonicalPath(dir) !== canonicalPath(this.spec.cwd ?? process.cwd())) throw new Error(OPENCODE_MISSING_SESSION);
+    }
+    return reopened;
+  }
+
   private async bootstrap(): Promise<void> {
+    const resumeId = this.spec.resume ? this.spec.sessionId : undefined;
+    // A 2.x server may restart a claimed session on its own (#2468), the reopened one included.
+    await this.settlePriorSessions();
+    await this.openSession(resumeId ? await this.reopenSession(resumeId) : await this.createSession());
+    // A reopened session re-hears the current guidance too, as Codex does (#2257): global
+    // instructions edited in Settings must reach a Continue.
+    await this.prompt(prependSystemPrompt(this.spec.systemPrompt, this.spec.userPrompt));
+  }
+
+  private async createSession(): Promise<Record<string, unknown>> {
+    const id = parseModelIdentity(this.spec.model);
+    const model = id ? v2Model(id.provider, id.model) : undefined;
+    const body = this.apiVersion === 2 ? {
+      title: 'cezar task', location: { directory: this.spec.cwd },
+      permissions: [{ action: '*', resource: '*', effect: 'allow' }],
+      ...(model ? { model } : {}),
+    } : { title: 'cezar task' };
     let created: Record<string, unknown>;
     try {
-      created = await this.http('POST', '/session', { title: 'cezar task' });
+      created = await this.http('POST', this.apiVersion === 2 ? '/api/session' : '/session', body);
     } catch (err) {
-      // OpenCode 2.x moved its whole server API under `/api` with new payloads
-      // and events, so its server refuses the 1.x route (telemetry dc1a91a6).
-      if (err instanceof OpencodeStatusError && (err.status === 404 || err.status === 405)) {
+      // Probing said 1.x yet the session route is refused: not a server we can drive.
+      if (this.apiVersion === 1 && err instanceof OpencodeStatusError && (err.status === 404 || err.status === 405)) {
         throw new Error(unsupportedServerMessage(err.status));
       }
       throw err;
     }
-    this.sessionId = stringField(created, 'id');
+    return created;
+  }
+
+  private async openSession(opened: Record<string, unknown>): Promise<void> {
+    this.sessionId = stringField(opened, 'id');
     if (!this.sessionId) throw new Error('opencode did not return a session id');
+    if (this.apiVersion === 2) this.v2Events = new OpencodeV2Events(this.sessionId);
     this.emit({ type: 'session', sessionId: this.sessionId });
     const sessionId = this.sessionId;
     this.emitUi((state) => opencodeSessionStarted(sessionId, state));
@@ -525,9 +763,7 @@ class OpencodeSession implements AgentSession {
     // events the server emits while the POST is in flight would otherwise be
     // lost (a race this await closes; the bundled mock made it visible).
     await this.consumeEvents();
-
-    const first = prependSystemPrompt(this.spec.systemPrompt, this.spec.userPrompt);
-    await this.prompt(first);
+    if (this.apiVersion === 2 && !this.sseConnected) throw new Error('OpenCode V2 event stream could not be established');
   }
 
   /**
@@ -544,12 +780,16 @@ class OpencodeSession implements AgentSession {
    * signal is coming.
    */
   private async prompt(text: string): Promise<void> {
-    if (!this.sessionId) return;
+    if (!this.sessionId || !this.serverOpen) return;
     // A prompt posted while a turn is still in flight supersedes it — the
     // cockpit lets a user type into a running task (#986), so this is reachable.
-    // Close the old turn here or its `await turnEnded` never resolves, and with
-    // it the `sendMessage`/`bootstrap` call that is waiting on it.
-    this.finishTurn();
+    // Settle the old waiter here or its `await turnEnded` never resolves, and
+    // with it the `sendMessage`/`bootstrap` call that is waiting on it. The
+    // agent is still working, so this is NOT a turn end: emitting one made the
+    // workflow auto-nudge, which superseded again, until the budget was gone (#2097).
+    const superseding = this.turnInFlight;
+    if (superseding) this.supersedeTurn();
+    const generation = ++this.turnGeneration;
     if (this.autoEndTimer) {
       clearTimeout(this.autoEndTimer);
       this.autoEndTimer = undefined;
@@ -560,8 +800,8 @@ class OpencodeSession implements AgentSession {
     const turnEnded = new Promise<void>((resolve) => {
       this.endTurn = resolve;
     });
-    // v2 turn boundary — the prompt POST is the turn start (§7.1).
-    this.emitUi(opencodeTurnStarted);
+    // v2 turn boundary — the prompt POST is the turn start (§7.1); a superseding prompt joins the open turn.
+    if (!superseding) this.emitUi(opencodeTurnStarted);
     const body: Record<string, unknown> = { parts: [{ type: 'text', text }] };
     // `spec.model` arrives already normalised to canonical `provider/model`
     // (the run wiring's fail-loud gate). Split it with the shared parser — the
@@ -570,8 +810,15 @@ class OpencodeSession implements AgentSession {
     if (id) body.model = { providerID: id.provider, modelID: id.model };
     let failure: unknown;
     try {
-      const res = await this.http('POST', `/session/${this.sessionId}/message`, body);
-      this.absorbUsage(res);
+      if (this.apiVersion === 2) {
+        await this.http('POST', `/api/session/${this.sessionId}/prompt`, { text });
+        // V2 admits input immediately. Only the agent loop's wait/idle, NOT
+        // the prompt acknowledgement or a quiet five seconds, ends the turn.
+        await this.http('POST', `/api/experimental/session/${this.sessionId}/wait`, undefined);
+      } else {
+        const res = await this.http('POST', `/session/${this.sessionId}/message`, body);
+        this.absorbUsage(res);
+      }
     } catch (err) {
       // A transport drop on a session the event bus still shows alive is no
       // evidence about the agent — swallow it and keep listening. Anything
@@ -583,6 +830,14 @@ class OpencodeSession implements AgentSession {
         failure = err;
       }
     }
+    if (generation !== this.turnGeneration || !this.serverOpen) return;
+    if (this.apiVersion === 2 && this.turnDropped !== undefined && failure === undefined) {
+      // A dropped wait is not a successful wait. Keep listening for native
+      // idle; stream loss, server exit and the session deadline still bound
+      // this path. Never start the completion grace on a transport failure.
+      await turnEnded;
+      return;
+    }
     this.turnPostSettled = true;
     if (failure !== undefined) {
       this.finishTurn();
@@ -590,6 +845,17 @@ class OpencodeSession implements AgentSession {
     }
     this.armTurnGrace();
     await turnEnded;
+  }
+
+  /** Release the in-flight turn's waiter without ending the turn (#2097). */
+  private supersedeTurn(): void {
+    if (this.turnGraceTimer) {
+      clearTimeout(this.turnGraceTimer);
+      this.turnGraceTimer = undefined;
+    }
+    const resolve = this.endTurn;
+    this.endTurn = undefined;
+    resolve?.();
   }
 
   /**
@@ -605,6 +871,11 @@ class OpencodeSession implements AgentSession {
    */
   private finishTurn(fromIdle = false): void {
     if (!this.turnInFlight) return;
+    if (this.apiVersion === 2 && !fromIdle) {
+      // The wait fallback, disconnect and teardown must close BOTH protocol
+      // streams, not leave the cockpit with a permanently running turn.
+      this.emitUi((state) => mapOpencodeEvent({ type: 'session.idle', properties: { sessionID: this.sessionId } }, state));
+    }
     this.turnInFlight = false;
     if (this.turnGraceTimer) {
       clearTimeout(this.turnGraceTimer);
@@ -663,13 +934,19 @@ class OpencodeSession implements AgentSession {
    *  event emitted after this resolves can be missed. */
   private async consumeEvents(): Promise<void> {
     if (!this.baseUrl) return;
-    this.sseConnected = await openOpencodeEventStream(`${this.baseUrl}/event`, {
+    this.sseConnected = await openOpencodeEventStream(`${this.baseUrl}${this.apiVersion === 2 ? '/api/event' : '/event'}`, {
+      headers: this.headers,
       signal: this.sse.signal,
       onFrame: (frame) => this.handleFrame(frame),
       // The bus is the turn's evidence of life; once it is gone a turn waiting
       // on `session.idle` would wait forever.
       onClose: () => {
         this.sseClosed = true;
+        if (this.apiVersion === 2 && this.serverOpen && !this.sse.signal.aborted) {
+          this.emit({ type: 'error', message: 'opencode: V2 event stream disconnected' });
+          this.end();
+          return;
+        }
         this.armTurnGrace();
       },
     });
@@ -681,16 +958,20 @@ class OpencodeSession implements AgentSession {
       .filter((l) => l.startsWith('data:'))
       .map((l) => l.slice(5).trim());
     if (dataLines.length === 0) return;
-    let evt: OpencodeEvent;
+    let evt: unknown;
     try {
-      evt = JSON.parse(dataLines.join('\n')) as OpencodeEvent;
+      evt = JSON.parse(dataLines.join('\n'));
     } catch {
       return;
     }
     // The bus's own keep-alives prove the server is up, not that the agent is working.
-    if (evt.type !== 'server.heartbeat' && evt.type !== 'server.connected') this.deadline.touch();
-    this.emitUi((state) => mapOpencodeEvent(evt, state));
-    this.handleEvent(evt);
+    const kind = (evt as { type?: unknown } | null)?.type;
+    if (kind !== 'server.heartbeat' && kind !== 'server.connected') this.deadline.touch();
+    const events = this.v2Events ? this.v2Events.normalize(evt) : [evt as OpencodeEvent];
+    for (const event of events) {
+      this.emitUi((state) => mapOpencodeEvent(event, state));
+      this.handleEvent(event);
+    }
   }
 
   private handleEvent(evt: OpencodeEvent): void {
@@ -708,11 +989,16 @@ class OpencodeSession implements AgentSession {
       this.armTurnGrace();
     } else if (type === 'permission.asked' || type === 'permission.updated') {
       void this.answerPermission(props);
+    } else if (type === 'question.asked') {
+      this.handleQuestion(props);
     } else if (type === 'session.idle') {
       // The turn boundary (#897). A subtask session going idle closes only its
       // own scope, exactly as the v2 mapper reads it.
       const sid = stringField(props, 'sessionID');
       if (sid === undefined || sid === this.sessionId) this.finishTurn(true);
+    } else if (type === 'session.error' && this.apiVersion === 2) {
+      const error = props.error as Record<string, unknown> | undefined;
+      this.emit({ type: 'error', message: `opencode: ${error && stringField(error, 'message') || 'session error'}` });
     } else if (type === 'session.status') {
       const sid = stringField(props, 'sessionID');
       if (sid === undefined || sid === this.sessionId) this.giveUpOnLongRetry(props.status);
@@ -737,19 +1023,49 @@ class OpencodeSession implements AgentSession {
   }
 
   /** An unanswered prompt parks `opencode serve` forever — c3d30076 sat 21 h on
-   *  `external_directory` for its own handoff file. Every prompt gets a reply. */
+   *  `external_directory` for its own handoff file. Every prompt gets a reply:
+   *  the runner's, or the user's on the card (#2042). */
   private async answerPermission(props: Record<string, unknown>): Promise<void> {
     const id = stringField(props, 'id');
     if (!id || this.permissionsAnswered.has(id)) return;
     this.permissionsAnswered.add(id);
-    const reply = opencodePermissionReply(props, this.spec.env);
-    if (reply === 'reject') {
-      const what = stringField(props, 'permission') ?? stringField(props, 'type') ?? 'unknown';
-      const path = isRecord(props.metadata) ? stringField(props.metadata, 'filepath') : undefined;
-      this.emit({ type: 'note', message: `opencode: refused ${what} permission${path ? ` for ${path}` : ''}` });
+    const reply = opencodePermissionReply(props, this.spec.env, this.spec.cwd);
+    // Ask the user rather than refuse behind their back (#2042) — but only when one can answer:
+    // an autonomous or headless run keeps the refusal, never a park only a human could end.
+    if (reply === 'reject' && this.opts.onUiEvent && this.opts.canAskPermission?.() === true) {
+      this.pendingPermissions.push({ id, props });
+      if (this.pendingPermissions.length === 1) this.askNextPermission();
+      return;
     }
+    if (reply === 'reject') {
+      this.emit({ type: 'note', message: `opencode: refused ${permissionSubject(props)}` });
+    }
+    await this.replyPermission(id, props, { reply });
+  }
+
+  private askNextPermission(): void {
+    const head = this.pendingPermissions[0];
+    if (!head || !this.serverOpen) return;
+    this.opts.onUiEvent?.({
+      type: 'ask.requested',
+      requestId: `opencode-permission-${head.id}`,
+      questions: [{
+        header: 'Permission',
+        question: `OpenCode asks for ${permissionSubject(head.props)}. Allow it?`,
+        options: PERMISSION_OPTIONS.map(({ label, description }) => ({ label, description })),
+        multiSelect: false,
+      }],
+    });
+  }
+
+  private async replyPermission(
+    id: string,
+    props: Record<string, unknown>,
+    answer: { reply: OpencodePermissionReply; message?: string },
+  ): Promise<void> {
+    const { reply } = answer;
     try {
-      await this.http('POST', `/permission/${encodeURIComponent(id)}/reply`, { reply });
+      await this.http('POST', `/permission/${encodeURIComponent(id)}/reply`, answer);
     } catch {
       // Servers before the permission rework only know the session-scoped route.
       const sid = stringField(props, 'sessionID') ?? this.sessionId;
@@ -757,6 +1073,51 @@ class OpencodeSession implements AgentSession {
       await this.http('POST', `/session/${encodeURIComponent(sid)}/permissions/${encodeURIComponent(id)}`, {
         response: reply,
       }).catch(() => undefined);
+    }
+  }
+
+  /** OpenCode's native `question` tool blocks the session until it is answered; show it as an
+   *  ask card and hold the next message back as the answer (#1652). */
+  private handleQuestion(props: Record<string, unknown>): void {
+    const id = stringField(props, 'id');
+    if (!id) return;
+    const sid = stringField(props, 'sessionID');
+    if (sid !== undefined && sid !== this.sessionId) return;
+    const raw = Array.isArray(props.questions) ? props.questions : [];
+    const questions = parseAskRequest({
+      questions: raw.map((q, i) => {
+        const r = isRecord(q) ? q : {};
+        const text = stringField(r, 'question') ?? '';
+        return {
+          id: String(i),
+          header: (stringField(r, 'header') ?? text).slice(0, 12),
+          question: text,
+          options: (Array.isArray(r.options) ? r.options : []).filter(isRecord).map((o) => ({
+            label: stringField(o, 'label') ?? '',
+            ...(stringField(o, 'description') ? { description: stringField(o, 'description') } : {}),
+          })),
+          multiSelect: r.multiple === true,
+        };
+      }),
+    })?.questions;
+    if (!questions) {
+      // A card needs 2+ options; refuse rather than leave the session blocked.
+      this.emit({ type: 'note', message: 'opencode: declined a question the cockpit cannot render' });
+      void this.http('POST', `/question/${encodeURIComponent(id)}/reject`, undefined).catch(() => undefined);
+      return;
+    }
+    this.pendingQuestion = { id, questions };
+    this.opts.onUiEvent?.({ type: 'ask.requested', requestId: `opencode-${id}`, questions });
+  }
+
+  private async replyQuestion(pending: { id: string; questions: AskQuestion[] }, text: string): Promise<void> {
+    const byId = userInputAnswers(pending.questions, text);
+    const answers = pending.questions.map((q, i) => byId[q.id ?? String(i)]?.answers ?? []);
+    try {
+      await this.http('POST', `/question/${encodeURIComponent(pending.id)}/reply`, { answers });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.emit({ type: 'note', message: `opencode: question reply failed: ${message}` });
     }
   }
 
@@ -784,6 +1145,9 @@ class OpencodeSession implements AgentSession {
     } else if (kind === 'tool') {
       const state = (part.state as Record<string, unknown> | undefined) ?? {};
       const status = stringField(state, 'status');
+      // V2's input-start contains no arguments yet; keep the UI's pending
+      // item, but only record a v1 tool-call once parsed input is available.
+      if (this.apiVersion === 2 && status === 'pending') return;
       const name = stringField(part, 'tool') ?? stringField(part, 'name') ?? 'tool';
       const callId = id || `${name}-${this.toolsSeen.size}`;
       if (!this.toolsSeen.has(callId)) {
@@ -799,27 +1163,68 @@ class OpencodeSession implements AgentSession {
           isError: status === 'error',
         });
       }
+      // The chat shows images from the v1 event; completed snapshots repeat, the image must not (#1896).
+      if (status === 'completed' && !this.imagesEmitted.has(callId)) {
+        const images = opencodeImageAttachments(state);
+        if (images.length > 0) this.imagesEmitted.add(callId);
+        for (const img of images) this.emit({ type: 'image', ...img });
+      }
     }
   }
 
   /** Pull cumulative tokens/cost out of an assistant message info object. */
   private absorbUsage(info: Record<string, unknown> | undefined): void {
     if (!info) return;
-    const tokens = info.tokens as Record<string, unknown> | undefined;
-    if (tokens) {
-      const input = numField(tokens, 'input');
-      const output = numField(tokens, 'output');
-      const reasoning = numField(tokens, 'reasoning');
-      const total = input + output + reasoning;
+    if (this.apiVersion === 2) {
+      const id = stringField(info, 'id');
+      const tokens = info.tokens as Record<string, unknown> | undefined;
+      if (!id || (!tokens && typeof info.cost !== 'number')) return;
+      const cache = tokens?.cache as Record<string, unknown> | undefined;
+      const count = tokens ? numField(tokens, 'input') + numField(tokens, 'output') + numField(tokens, 'reasoning')
+        + (cache ? numField(cache, 'read') + numField(cache, 'write') : 0) : 0;
+      const previous = this.v2UsageByMessage.get(id);
+      const cost = typeof info.cost === 'number' && Number.isFinite(info.cost) ? info.cost : 0;
+      this.v2UsageByMessage.set(id, { tokens: Math.max(previous?.tokens ?? 0, count), cost: Math.max(previous?.cost ?? 0, cost) });
+      let total = 0;
+      let usd = 0;
+      for (const usage of this.v2UsageByMessage.values()) { total += usage.tokens; usd += usage.cost; }
       if (total > this.tokensUsed) {
         this.tokensUsed = total;
-        this.emit({ type: 'token-usage', tokensUsed: this.tokensUsed });
+        this.emit({ type: 'token-usage', tokensUsed: total });
       }
+      if (usd > (this.lastCost ?? 0)) {
+        this.emit({ type: 'cost', usd: usd - (this.lastCost ?? 0) });
+        this.lastCost = usd;
+      }
+      return;
     }
+    // Cumulative per message: sum distinct messages, never take a session maximum (#2101).
+    const id = stringField(info, 'id') ?? '';
+    const tokens = info.tokens as Record<string, unknown> | undefined;
+    const count = tokens ? numField(tokens, 'input') + numField(tokens, 'output') + numField(tokens, 'reasoning') : 0;
     const cost = info.cost;
-    if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 && (this.lastCost === undefined || cost > this.lastCost)) {
-      this.emit({ type: 'cost', usd: cost - (this.lastCost ?? 0) });
-      this.lastCost = cost;
+    // A turn the provider turned away for a usage limit spent nothing, whatever list-price estimate
+    // OpenCode stamped on it (#1756); costs of earlier messages and of other failures stay (#1346).
+    const usd = typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 && !isUsageLimitRejection(info.error) ? cost : 0;
+    const reported = typeof cost === 'number' && Number.isFinite(cost) && cost >= 0;
+    const previous = this.v1UsageByMessage.get(id);
+    this.v1UsageByMessage.set(id, { tokens: Math.max(previous?.tokens ?? 0, count), cost: Math.max(previous?.cost ?? 0, usd) });
+    let totalTokens = 0;
+    let totalCost = 0;
+    // An id-less snapshot (the POST body) only stands in while no identified message exists.
+    const anonymous = this.v1UsageByMessage.size > 1 ? '' : undefined;
+    for (const [key, usage] of this.v1UsageByMessage) {
+      if (key === anonymous) continue;
+      totalTokens += usage.tokens;
+      totalCost += usage.cost;
+    }
+    if (totalTokens > this.tokensUsed) {
+      this.tokensUsed = totalTokens;
+      this.emit({ type: 'token-usage', tokensUsed: totalTokens });
+    }
+    if ((reported && this.lastCost === undefined) || totalCost > (this.lastCost ?? 0)) {
+      this.emit({ type: 'cost', usd: totalCost - (this.lastCost ?? 0) });
+      this.lastCost = totalCost;
     }
   }
 
@@ -838,9 +1243,10 @@ class OpencodeSession implements AgentSession {
     method: string,
     path: string,
     body: unknown,
+    signal: AbortSignal = this.sse.signal,
   ): Promise<Record<string, unknown>> {
     if (!this.baseUrl) throw new Error('opencode server not ready');
-    const res = await opencodeRequest(`${this.baseUrl}${path}`, { method, body });
+    const res = await opencodeRequest(`${this.baseUrl}${path}`, { method, body, headers: this.headers, signal });
     if (res.status < 200 || res.status >= 300) {
       const envelope = parseRecord(res.body);
       const data = isRecord(envelope.data) ? envelope.data : {};
@@ -851,8 +1257,11 @@ class OpencodeSession implements AgentSession {
     }
     if (!res.body) return {};
     try {
-      return JSON.parse(res.body) as Record<string, unknown>;
+      const parsed = JSON.parse(res.body) as Record<string, unknown>;
+      return this.apiVersion === 2 && parsed.data && typeof parsed.data === 'object'
+        ? parsed.data as Record<string, unknown> : parsed;
     } catch {
+      if (this.apiVersion === 2) throw new Error(`OpenCode V2 returned invalid JSON for ${method} ${path}`);
       return {};
     }
   }
@@ -883,6 +1292,12 @@ interface OpencodeEvent {
   properties?: Record<string, unknown>;
 }
 
+/** V2 separates a variant from the provider-native model id. */
+function v2Model(providerID: string, model: string): Record<string, string> {
+  const [id, variant] = model.split('#', 2);
+  return { providerID, id: id!, ...(variant ? { variant } : {}) };
+}
+
 function textOf(content: ContentBlock[]): string {
   return content
     .filter((b): b is Extract<ContentBlock, { type: 'text' }> => b.type === 'text')
@@ -895,7 +1310,11 @@ function textOf(content: ContentBlock[]): string {
  * The reply to one OpenCode permission prompt. Only this run's own state
  * outside the worktree is granted: its handoff file (`CEZ_HANDOFF_FILE`), the
  * files in its pasted-attachments folder (`runs/<CEZ_TASK_ID>-images/`), and
- * its scratch directory when cezar set `TMPDIR` to it (#785). A config rule
+ * its scratch directory when cezar set `TMPDIR` to it (#785), the directories
+ * cezar names in its env for the agent — the dispatch tree (`CEZ_TREE_DIR`) and
+ * `CEZ_ARTIFACTS_DIR`, the ones `agentDirectories` hands claude (#2115) — and
+ * the targets of the skill links cezar itself provisioned into `cwd` (#2103) —
+ * never a committed or agent-made link, which could point anywhere. A config rule
  * cannot do this — OpenCode matches rules against the whole parent directory
  * (`runs/*`), which would expose every other task's transcript. Paths are
  * compared after following symlinks. Everything else is refused, `once` so no
@@ -904,6 +1323,7 @@ function textOf(content: ContentBlock[]): string {
 export function opencodePermissionReply(
   props: Record<string, unknown>,
   env: Record<string, string> | undefined,
+  cwd?: string,
 ): 'once' | 'reject' {
   const permission = stringField(props, 'permission') ?? stringField(props, 'type');
   const filepath = isRecord(props.metadata) ? stringField(props.metadata, 'filepath') : undefined;
@@ -911,19 +1331,62 @@ export function opencodePermissionReply(
   const taskId = env?.CEZ_TASK_ID;
   if (permission !== 'external_directory' || !filepath || !handoffFile || !taskId) return 'reject';
   const target = canonicalPath(filepath);
+  for (const dir of [env.CEZ_TREE_DIR, env.CEZ_ARTIFACTS_DIR]) {
+    if (!dir) continue;
+    const root = canonicalPath(dir);
+    if (target === root || target.startsWith(root + sep)) return 'once';
+  }
+  if (cwd && provisionedLinkTargets(cwd).some((root) => target === root || target.startsWith(root + sep))) return 'once';
   const handoff = canonicalPath(handoffFile);
   if (target === handoff) return 'once';
   const runsDir = dirname(handoff);
   if (dirname(target) === join(runsDir, `${taskId}-images`)) return 'once';
-  const tmp = join(dirname(runsDir), 'tmp', taskId);
-  if (env.TMPDIR && canonicalPath(env.TMPDIR) === tmp && (target === tmp || target.startsWith(tmp + sep))) {
-    return 'once';
+  // Any root `agentTmpEnv` may have placed it under (#999, #1936), not just the preferred one.
+  if (env.TMPDIR) {
+    const tmp = canonicalPath(env.TMPDIR);
+    const placed = [env.TMPDIR, tmp].some((p) => isAgentTmpDirOf(dirname(runsDir), taskId, p));
+    if (placed && (target === tmp || target.startsWith(tmp + sep))) return 'once';
   }
   return 'reject';
 }
 
+type OpencodePermissionReply = 'once' | 'always' | 'reject';
+
+const PERMISSION_OPTIONS: Array<{ label: string; description: string; reply: OpencodePermissionReply }> = [
+  { label: 'Allow once', description: 'Grant this one request.', reply: 'once' },
+  { label: 'Always allow', description: 'Grant it, and matching requests, for the rest of this session.', reply: 'always' },
+  { label: 'Reject', description: 'Refuse it; the agent is told it was denied.', reply: 'reject' },
+];
+
+/** What a permission prompt asks for, in one line: `external_directory permission for /x`. */
+function permissionSubject(props: Record<string, unknown>): string {
+  const what = stringField(props, 'permission') ?? stringField(props, 'type') ?? 'unknown';
+  const metadata = isRecord(props.metadata) ? props.metadata : {};
+  const patterns = Array.isArray(props.patterns) ? props.patterns.filter((p): p is string => typeof p === 'string') : [];
+  const target = stringField(metadata, 'filepath') ?? stringField(metadata, 'command') ?? stringField(props, 'pattern') ?? patterns[0];
+  return `${what} permission${target ? ` for ${target}` : ''}`;
+}
+
+/** The user's answer to a permission card. Anything but an Allow option is a refusal, and free
+ *  text rides along as the refusal's message so the agent hears what the user said instead. */
+export function permissionAnswer(text: string): { reply: OpencodePermissionReply; message?: string } {
+  const raw = text.trim().replace(/^Permission:\s*/, '');
+  const option = PERMISSION_OPTIONS.find((o) => o.label.toLowerCase() === raw.toLowerCase());
+  if (option) return { reply: option.reply };
+  return { reply: 'reject', message: raw };
+}
+
 /** Random high port, clear of opencode's own 4096 (#1179); the bound URL is read back from
  *  the server's output or a `/path` probe. */
+/** An assistant message's `error` that says the quota, not the model, ended the turn. */
+export function isUsageLimitRejection(error: unknown): boolean {
+  if (!isRecord(error)) return false;
+  const data = isRecord(error.data) ? error.data : {};
+  const status = typeof data.statusCode === 'number' ? data.statusCode : undefined;
+  if (status === 429 || status === 402) return true;
+  return QUOTA_REASON_RE.test(`${stringField(error, 'name') ?? ''} ${stringField(data, 'message') ?? ''}`);
+}
+
 function randomServerPort(): number {
   return 40000 + Math.floor(Math.random() * 20000);
 }
@@ -994,7 +1457,7 @@ function wrapSpawnError(err: unknown, bin: string): Error {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ENOENT') {
     return new Error(
-      `\`${bin}\` not found on PATH — install OpenCode (https://opencode.ai) and run \`opencode\` once to configure a provider`,
+      `\`${bin}\` not found on PATH — install OpenCode (${installHintCommand('opencode')}) and run \`opencode\` once to configure a provider`,
     );
   }
   return err instanceof Error ? err : new Error(String(err));

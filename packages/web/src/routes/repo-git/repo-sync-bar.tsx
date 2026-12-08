@@ -3,10 +3,12 @@ import { ArrowDownIcon, ArrowUpIcon, CloudUploadIcon, RefreshCwIcon } from 'luci
 
 import { ApiError, type RepoSyncAction } from '@/api/client'
 import { useRepoSync, useRepoSyncAction } from '@/api/queries'
-import type { BranchTracking, RepoSync } from '@open-mercato/cezar-api-client'
+import type { BranchTracking } from '@open-mercato/cezar-api-client'
 import { Button } from '@/components/ui/button'
+import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
+import type { BranchStatus } from './branch-filters'
 
 /**
  * The repo header's Source-Control strip (spec 2026-10-19-repo-git-sync): which upstream the
@@ -30,11 +32,13 @@ export function RepoSyncBar() {
   const pending = action.variables
 
   return (
-    <div data-slot="repo-sync" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+    <div data-slot="repo-sync" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-meta">
       {s.upstream ? (
-        <span data-slot="repo-upstream" className="truncate font-mono text-soft-foreground" title="Upstream">
-          → {s.upstream}
-        </span>
+        <IconTooltip label="Upstream">
+          <span data-slot="repo-upstream" className="truncate font-mono text-soft-foreground">
+            → {s.upstream}
+          </span>
+        </IconTooltip>
       ) : s.branch ? (
         <span data-slot="repo-upstream" className="text-soft-foreground">not published</span>
       ) : (
@@ -129,33 +133,30 @@ export function SyncCounts({ ahead, behind }: { ahead: number | null; behind: nu
   return (
     <span data-slot="sync-counts" className="flex items-center gap-1 font-mono">
       {ahead ? (
-        <span data-sync="ahead" title={`${ahead} to push`} className="text-primary">
-          ↑{ahead}
-        </span>
+        <IconTooltip label={`${ahead} to push`}>
+          <span data-sync="ahead" className="text-violet">
+            ↑{ahead}
+          </span>
+        </IconTooltip>
       ) : null}
       {behind ? (
-        <span data-sync="behind" title={`${behind} to pull`} className="text-warning">
-          ↓{behind}
-        </span>
+        <IconTooltip label={`${behind} to pull`}>
+          <span data-sync="behind" className="text-pending-strong">
+            ↓{behind}
+          </span>
+        </IconTooltip>
       ) : null}
     </span>
   )
 }
 
 /** A branch row's tracking state: counts, `upstream gone`, `local only`, or `remote only`. */
-export function BranchTrackingBadge({ name, sync }: { name: string; sync: RepoSync | undefined }) {
-  if (!sync) return null
-  const local: BranchTracking | undefined = sync.branches.find((b) => b.name === name)
-  const label = !local
-    ? 'remote only'
-    : local.gone
-      ? 'upstream gone'
-      : !local.upstream
-        ? 'local only'
-        : null
+export function BranchTrackingBadge({ local, status }: { local: BranchTracking | undefined; status: BranchStatus | undefined }) {
+  if (!status) return null
+  const label = status === 'remote' ? 'remote only' : status === 'gone' ? 'upstream gone' : status === 'local' ? 'local only' : null
   return (
-    <span data-slot="branch-tracking" className="flex shrink-0 items-center gap-1 text-[11px]">
-      {label ? <span className="text-soft-foreground">{label}</span> : <SyncCounts ahead={local!.ahead} behind={local!.behind} />}
+    <span data-slot="branch-tracking" className="flex shrink-0 items-center gap-1 text-meta">
+      {label ? <span className="text-soft-foreground">{label}</span> : local ? <SyncCounts ahead={local.ahead} behind={local.behind} /> : null}
     </span>
   )
 }

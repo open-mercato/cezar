@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,8 +7,11 @@ import { promisify } from 'node:util';
 import type { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createWorktree } from '../git-worktree.ts';
+import { resetWorktreeHoldersMemo } from '../worktree-in-use.ts';
 import { RunStore } from '../runs/store.ts';
+import { rematerializeReclaimedWorktree } from '../runs/retention.ts';
 import type { RunManager } from '../workflows/run.ts';
+import type { TerminalSessions } from './terminal/sessions.ts';
 import { createApp } from './server.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 
@@ -39,7 +43,7 @@ describe('the worktrees API', () => {
     await run('git', [...GIT_ID, 'commit', '-q', '-m', 'base'], { cwd: repoRoot });
     mkdirSync(join(repoRoot, '.ai/cezar'), { recursive: true });
     store = RunStore.open(join(repoRoot, '.ai/cezar'));
-    app = createApp({ repoRoot, store, manager: {} as RunManager, version: '0.0.0-test' });
+    app = createApp({ repoRoot, store, manager: { isActive: () => false } as unknown as RunManager, version: '0.0.0-test' });
   });
 
   afterEach(() => {
@@ -90,7 +94,7 @@ describe('the worktrees API', () => {
     const byRun = Object.fromEntries(body.worktrees.map((w) => [w.runId, w]));
     // reclaimable flag matches the selector's rule: finished + has dir + not stamped.
     expect(byRun[doneId]!.reclaimable).toBe(true);
-    expect(byRun[reviewId]!.reclaimable).toBe(false); // review is spared
+    expect(byRun[reviewId]!.reclaimable).toBe(true); // review is restorable from its branch
     expect(byRun[runningId]!.reclaimable).toBe(false); // live work
 
     // Shape + real du sizes on this (POSIX) host.
@@ -135,6 +139,143 @@ describe('the worktrees API', () => {
     expect(body.worktrees.map((w) => w.runId)).not.toContain(oldId);
   });
 
+  it('the Reclaim now dry run lists exactly what the real pass removes, fresh and archived trees included', async () => {
+    writeFileSync(join(repoRoot, '.ai/cezar/config.json'), JSON.stringify({ worktreeRetention: 1 }), 'utf8');
+    // Finished minutes ago: inside the default 24 h grace, which Reclaim now skips.
+    const recent = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const oldId = await seed('66666666-6666-4666-8666-666666666666', 'done', recent(30));
+    await seed('77777777-7777-4777-8777-777777777777', 'done', recent(10));
+    const archivedId = await seed('88888888-8888-4888-8888-888888888888', 'review', recent(20));
+    store.updateRun(archivedId, { archived: true, archivedAt: recent(5) });
+    const post = async (body: object) => (await (await apiRequest(app, '/api/v1/worktrees/reclaim', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })).json()) as { reclaimed: string[] };
+
+    const preview = await post({ dryRun: true });
+    const real = await post({});
+    expect(real.reclaimed.sort()).toEqual([oldId, archivedId].sort());
+    expect(preview.reclaimed.sort()).toEqual(real.reclaimed.sort());
+  });
+
+  describe('the Reclaim now dry run against the real pass (#2666 review)', () => {
+    const recent = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const git = async (cwd: string, ...args: string[]) => (await run('git', [...GIT_ID, ...args], { cwd })).stdout.trim();
+    const wtOf = (id: string) => store.getRun(id)!.worktreePath!;
+    const commitIn = async (cwd: string, name: string) => {
+      writeFileSync(join(cwd, name), `${name}\n`);
+      await git(cwd, 'add', '-A');
+      await git(cwd, 'commit', '-q', '-m', name);
+      return git(cwd, 'rev-parse', 'HEAD');
+    };
+    const seedRun = (status: 'done' | 'review', min: number) => seed(randomUUID(), status, recent(min));
+    const reclaimOn = async (target: Hono, body: object) => ((await (await apiRequest(target, '/api/v1/worktrees/reclaim', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })).json()) as { reclaimed: string[] }).reclaimed;
+    /** Preview first, then the real pass; both answers, sorted. */
+    const both = async (target: Hono = app) => {
+      const preview = (await reclaimOn(target, { dryRun: true })).sort();
+      return { preview, real: (await reclaimOn(target, {})).sort() };
+    };
+    const keep = (n: number) => writeFileSync(join(repoRoot, '.ai/cezar/config.json'), JSON.stringify({ worktreeRetention: n }), 'utf8');
+
+    it('a landed tree is listed and stops counting toward keep', async () => {
+      keep(1);
+      const older = await seedRun('done', 30);
+      await seedRun('done', 20);
+      // Newest, and its work is already in its base branch: the landed pass takes it first.
+      const landed = await seedRun('done', 5);
+      store.updateRun(landed, { baseBranch: 'main' });
+      const { preview, real } = await both();
+      expect(real).toEqual([landed, older].sort());
+      expect(preview).toEqual(real);
+    });
+
+    it('the landed pass counts a push only for an ended task (remotes: ended)', async () => {
+      keep(10);
+      const ended = await seedRun('done', 30);
+      const reviewed = await seedRun('review', 30);
+      store.updateRun(reviewed, { baseBranch: 'main' });
+      for (const [id, name] of [[ended, 'd'], [reviewed, 'r']] as const) {
+        const sha = await commitIn(wtOf(id), `${name}.txt`);
+        await git(repoRoot, 'update-ref', `refs/remotes/origin/${name}`, sha);
+      }
+      const { preview, real } = await both();
+      expect(real).toEqual([ended]);
+      expect(preview).toEqual(real);
+    });
+
+    it('a commit only on a remote-tracking ref is preserved; an unpushed one keeps the tree', async () => {
+      keep(10);
+      const pushed = await seedRun('review', 30);
+      const unpushed = await seedRun('review', 30);
+      for (const [id, name] of [[pushed, 'p'], [unpushed, 'u']] as const) {
+        await git(wtOf(id), 'checkout', '-q', '--detach');
+        const sha = await commitIn(wtOf(id), `${name}.txt`);
+        if (id === pushed) await git(repoRoot, 'update-ref', 'refs/remotes/origin/p', sha);
+        store.updateRun(id, { archived: true, archivedAt: recent(5) });
+      }
+      const { preview, real } = await both();
+      expect(real).toEqual([pushed]);
+      expect(preview).toEqual(real);
+    });
+
+    it('a count candidate with an untracked file or an unpushed commit is left out of both', async () => {
+      keep(1);
+      const untracked = await seedRun('done', 40);
+      writeFileSync(join(wtOf(untracked), 'notes.txt'), 'mine\n');
+      const unpushed = await seedRun('done', 30);
+      await git(wtOf(unpushed), 'checkout', '-q', '--detach');
+      await commitIn(wtOf(unpushed), 'u.txt');
+      await seedRun('done', 5);
+      const { preview, real } = await both();
+      expect(real).toEqual([]);
+      expect(preview).toEqual([]);
+      expect(existsSync(wtOf(untracked)) && existsSync(wtOf(unpushed))).toBe(true);
+    });
+
+    it('a removal a lifecycle hook gates is left out of the preview, as the real pass leaves it out', async () => {
+      keep(1);
+      const older = await seedRun('done', 30);
+      await seedRun('done', 5);
+      const handed: string[] = [];
+      const lifecycle = { requiresGate: async () => true, reclaim: async (id: string) => { handed.push(id); return true; } };
+      const gated = createApp({ repoRoot, store, manager: { isActive: () => false, lifecycle } as unknown as RunManager, version: '0.0.0-test' });
+      const { preview, real } = await both(gated);
+      expect(real).toEqual([]);
+      expect(handed).toEqual([older]);
+      expect(preview).toEqual([]);
+    });
+
+    it('a hook-gated landed tree still counts toward keep, in the preview as in the real pass', async () => {
+      keep(1);
+      const older = await seedRun('done', 30);
+      const newer = await seedRun('done', 20);
+      const landed = await seedRun('done', 5);
+      store.updateRun(landed, { baseBranch: 'main' });
+      // The coordinator only queues a gated removal: the run is not stamped reclaimed when it returns.
+      const handed: string[] = [];
+      const lifecycle = { requiresGate: async (id: string) => id === landed, reclaim: async (id: string) => { handed.push(id); return false; } };
+      const gated = createApp({ repoRoot, store, manager: { isActive: () => false, lifecycle } as unknown as RunManager, version: '0.0.0-test' });
+      const { preview, real } = await both(gated);
+      expect(handed).toContain(landed);
+      expect(real).toEqual([older, newer].sort());
+      expect(preview).toEqual(real);
+    });
+
+    it('a tree a resume has claimed is left out of the preview, as the real pass skips it', async () => {
+      keep(1);
+      const older = await seedRun('done', 30);
+      await seedRun('done', 5);
+      // The claim Continue takes first. It lives in module state for 10 minutes and cannot be released
+      // from outside; harmless, because every run here has a fresh random id no other test reuses.
+      await rematerializeReclaimedWorktree(repoRoot, store, older);
+      const { preview, real } = await both();
+      expect(real).toEqual([]);
+      expect(preview).toEqual([]);
+      expect(existsSync(wtOf(older))).toBe(true);
+    });
+  });
+
   it('POST /reclaim is a 200 no-op on empty state', async () => {
     const res = await apiRequest(app, '/api/v1/worktrees/reclaim', { method: 'POST' });
     expect(res.status).toBe(200);
@@ -153,5 +294,55 @@ describe('the worktrees API', () => {
     rmSync(wtPath, { recursive: true, force: true });
     expect(existsSync(wtPath)).toBe(false);
     expect((await getWorktrees()).worktrees.map((w) => w.runId)).not.toContain(id);
+  });
+
+  it('a worktree this cezar runs from is shown as protected and an explicit remove or delete is refused', async () => {
+    const id = await seed('77777777-7777-4777-8777-777777777777', 'done', '2026-07-01T00:00:00Z');
+    const wtPath = store.getRun(id)?.worktreePath as string;
+    const cwd = process.cwd();
+    resetWorktreeHoldersMemo();
+    process.chdir(wtPath);
+    try {
+      const row = (await getWorktrees()).worktrees.find((w) => w.runId === id) as { reclaimable: boolean; inUse?: string };
+      expect(row.inUse).toBe('this cezar runs from it (working directory)');
+      expect(row.reclaimable).toBe(false);
+
+      const guarded = createApp({ repoRoot, store, manager: { isActive: () => false } as unknown as RunManager, version: '0.0.0-test' });
+      for (const [method, path] of [['POST', `/api/v1/runs/${id}/remove-worktree`], ['DELETE', `/api/v1/runs/${id}`]] as const) {
+        const res = await apiRequest(guarded, path, { method });
+        expect(res.status).toBe(409);
+        expect(((await res.json()) as { error: string }).error).toMatch(/^worktree is in use — this cezar runs from it/);
+      }
+      expect(existsSync(wtPath)).toBe(true);
+      expect(store.getRun(id)?.worktreePath).toBe(wtPath);
+    } finally {
+      process.chdir(cwd);
+      resetWorktreeHoldersMemo();
+    }
+    // Eligible again once nothing runs from it.
+    expect((await getWorktrees()).worktrees.find((w) => w.runId === id)).toMatchObject({ reclaimable: true });
+  });
+  it.skipIf(process.platform === 'win32')("a dev server the task's own terminal started does not block that task's delete", async () => {
+    const id = await seed('88888888-8888-4888-8888-888888888888', 'done', '2026-07-01T00:00:00Z');
+    const wtPath = store.getRun(id)?.worktreePath as string;
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: wtPath, stdio: 'ignore' });
+    await new Promise((done) => child.once('spawn', done));
+    let open = true;
+    const terminalSessions = {
+      listFor: (runId: string) => (open && runId === id ? [{ id: 'shell-1' }] : []),
+      kill: () => { open = false; child.kill('SIGTERM'); return true; },
+      closeAll: () => undefined,
+    } as unknown as TerminalSessions;
+    resetWorktreeHoldersMemo();
+    try {
+      const withShell = createApp({ repoRoot, store, manager: { isActive: () => false } as unknown as RunManager, version: '0.0.0-test', terminalSessions });
+      const res = await apiRequest(withShell, `/api/v1/runs/${id}`, { method: 'DELETE' });
+      expect(res.status).toBe(200);
+      expect(open).toBe(false);
+      expect(existsSync(wtPath)).toBe(false);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      resetWorktreeHoldersMemo();
+    }
   });
 });

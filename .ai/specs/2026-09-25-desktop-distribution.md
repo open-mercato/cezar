@@ -1,6 +1,6 @@
 # Desktop distribution — where cezar desktop is published and how it updates
 
-**Status:** design + workflow in place, no release cut yet. 2026-09-25. Companion to
+**Status:** partially implemented — releases are cut (`desktop-v0.1.17` is the newest tag); winget, Flathub and the universal macOS binary are not done yet. 2026-09-25. Companion to
 `2026-09-25-self-update-and-desktop.md` (the shell itself and the managed install).
 
 ## TLDR
@@ -56,28 +56,51 @@ nothing), and:
    change when a version ships. `desktop-latest` is a ROLLING release the publish job refreshes;
    GitHub's own `releases/latest/download/…` cannot be used, because the repo's "latest" release
    is cezar's `v*` release, which carries no installers.
-3. **publish** — renames tauri-action's `latest.json` to **`desktop-latest.json`** (the name
-   the shells poll; namespaced so a future cezar manifest on the same page cannot collide),
+3. **publish** — writes **`desktop-latest.json`** (the name the shells poll; namespaced so a
+   future cezar manifest on the same page cannot collide) from the release's `.sig` assets
+   (`scripts/build-updater-manifest.mjs`). The build legs upload no `latest.json`: tauri-action
+   read-merge-replaces it from every leg in parallel, and desktop-v0.1.12 lost that race),
    flips the draft to published with `--latest=false` (cezar's `v*` releases stay the repo's
    "latest"), copies the stable-named installers and `desktop-latest.json` onto the rolling
    `desktop-latest` release (its assets and title change; its tag stays where the first
-   release put it, because the workflow's token may not move a tag), and writes a summary with the stable links and loud warnings for anything unsigned.
+   release put it, because the workflow's token may not move a tag), and writes a summary with the signing state of every installer, the stable links and loud warnings for anything unsigned.
 
 `createUpdaterArtifacts` is passed **only in CI** (`--config`), never in the checked-in
 config, so a local `tauri build` does not demand the signing key.
 
 ## Signing — the real gate on "easy install"
 
-Secret-gated, all-or-nothing per platform, and the workflow degrades to unsigned builds with a
-warning rather than failing — unsigned builds are fine for a maintainer to test and NOT fit for
-a Download button (Gatekeeper reports them "damaged"; SmartScreen blocks them).
+Secret-gated, all-or-nothing per platform. The build legs degrade to unsigned (Windows) or
+ad-hoc signed (macOS) builds with a warning, but **publishing fails closed**: each leg reports
+how it was signed (`build` outputs `windows`, `macos_aarch64`, `macos_x86_64`), and `publish`
+refuses, leaving the draft a draft, unless Windows is `trusted` (Authenticode status `Valid`,
+whatever the policy slug) and both macOS legs are `developer-id` (a `Developer ID Application`
+authority and Gatekeeper's `Notarized Developer ID`). The decisions are in
+`packages/desktop/scripts/desktop-release-gates.mjs`, which the tests run. The manual `allow_untrusted` input publishes such a build as a **prerelease
+only**: no `desktop-latest`, no `desktop-latest.json`, no cask. Only the exact,
+case-sensitive `SIGNPATH_SIGNING_POLICY_SLUG` `test-signing` lets a failed SignPath request fall back to the
+unsigned installer; any other slug fails the leg. Untrusted builds are fine for a maintainer to
+test and NOT fit for a Download button (Gatekeeper asks the user to allow them; SmartScreen warns).
+
+Three more guards (post-merge audit of #2350, #2352 and #2355):
+- A manual run starts only from `main` or a `desktop-v*` tag.
+- `prepare` refuses a version whose release is already published, before anything is uploaded:
+  re-releasing in place would overwrite signed installers, `.sig` files and the DMGs the cask pins.
+- The rolling `desktop-latest` refresh never moves back to an older version (the cask's guard in
+  `bump-homebrew-cask.mjs`).
+
+The jobs that read signing or release-app secrets (`build`, `publish`, `homebrew-tap`) name
+the `desktop-release` GitHub environment. That is not a protection yet: the environment, its
+reviewers and ref rules, and the move of the secrets into it are maintainer setup still to do
+(the checklist in `docs/code-signing-policy.md`). Until then GitHub creates the environment on
+first use without rules, and the release still runs.
 
 | Secret | Used for |
 | --- | --- |
 | `TAURI_SIGNING_PRIVATE_KEY` (+ `_PASSWORD`) | updater artifacts + `desktop-latest.json`. Public key is in `tauri.conf.json` `plugins.updater.pubkey`. Generated with `npx tauri signer generate`; the private half lives in the maintainer's `~/.tauri/cezar-desktop.key` and in this secret — lose it and installed shells can never adopt another update. |
 | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` | Developer ID Application certificate (base64 .p12) for code signing |
 | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | notarization (app-specific password) |
-| Windows code signing | not wired yet — Azure Trusted Signing via `bundle.windows.signCommand` is the intended route; until then Windows builds are unsigned |
+| `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID` (secrets); `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG`, `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` (variables, defaults `cezar` / `release-signing` / SignPath's default) | Windows code signing through SignPath Foundation (free for open source). The installer is signed AFTER the build, as a run artifact; the updater signature is made again over the signed file and the publish job writes it into `desktop-latest.json`. Until the secrets exist the installer is unsigned and the summary says so. `docs/code-signing-policy.md` is the page the programme requires |
 
 Apple Developer Program membership (99 USD/year) is the one purchase required before publishing
 to anyone but maintainers.
@@ -124,7 +147,7 @@ old app. `~/.cezar` (versions, settings, window geometry) is untouched by that.
 | Add `TAURI_SIGNING_PRIVATE_KEY` (the file's contents) as a repository secret | GitHub → Settings → Secrets | without it the workflow builds installers but no `desktop-latest.json`, so shells never see a new version |
 | Join the Apple Developer Program (99 USD/year), create a Developer ID Application certificate, export as base64 `.p12` | developer.apple.com | without it the build is signed AD-HOC (`signingIdentity: "-"`), which seals the bundle: a downloaded copy gets "could not verify" and Open Anyway in System Settings. A bundle that is not sealed at all is what macOS calls "damaged" — the first 0.1.1 build shipped that way. Notarization (no prompt at all) still needs the certificate |
 | Add `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific), `APPLE_TEAM_ID` | GitHub secrets | tauri-action signs and notarizes with these; all-or-nothing |
-| Windows: Azure Trusted Signing (or an EV cert), wired through `bundle.windows.signCommand` | later | SmartScreen otherwise warns on every install |
+| Windows: apply to SignPath Foundation (signpath.org), then set `SIGNPATH_API_TOKEN` and `SIGNPATH_ORGANIZATION_ID` and install the SignPath GitHub App on the repository | after approval | SmartScreen otherwise warns on every install |
 | Cut `desktop-v0.1.0` and check the workflow summary shows no "UNSIGNED" warning | GitHub Actions | the first real run will surface platform-specific matrix issues |
 | Landing page + Homebrew tap pointing at the stable asset URLs | after the first green release | see "Downstream pointers" |
 
@@ -173,11 +196,43 @@ The mark lives in three places, on two cadences:
 | Where | Ships with | Command |
 | --- | --- | --- |
 | Cockpit brand tile + favicon (`packages/web/public/icon.svg`) | cezar (npm) — every channel update | replace the SVG |
-| App icon set (`packages/desktop/src-tauri/icons/*`: `.icns`, `.ico`, PNGs) and the splash logo (`packages/desktop/ui/icon.svg`) | the shell — one shell release | `cd packages/desktop && npm run icon [-- path/to/new.svg]` |
+| App icon set (`packages/desktop/src-tauri/icons/*`: `.ico`, PNGs, `icon.icns` with its `macos-legacy.svg` source, the `cezar.icon` document and its compiled `Assets.car` + `Assets.car.json`) and the splash logo (`packages/desktop/ui/icon.svg`) | the shell — one shell release | `cd packages/desktop && npm run icon [-- path/to/new.svg]` |
 
-`npm run icon` wraps the SVG full-bleed (macOS masks its own squircle; a transparent corner or
-margin gets a white plate in the Dock) — filled with `--bg` when given, the mark's gradient when
-it has one, else the brand tile's black — renders it and runs `tauri icon`. It bumps nothing: bump
+`npm run icon` writes three outputs from the one SVG, because the platforms draw an app icon
+differently (shell 0.1.15; before it, one full-bleed set showed a hard-edged black square in the
+Dock on macOS 15 and older):
+
+- **Windows `.ico` and Linux PNGs**: the mark full-bleed on the 1024px canvas, filled with `--bg`
+  when given, the mark's gradient when it has one, else the brand tile's black, via `tauri icon`.
+- **`cezar.icon` + `Assets.car`** (`CFBundleIconName`): an Icon Composer document (the tile
+  colour as the fill, the glyph as one glass layer). macOS 26 masks, lights and recolours it itself
+  for the default, dark, tinted and clear appearances. It is compiled with
+  `--minimum-deployment-target 12.0`, the shell's floor, so actool also flattens it into
+  renditions that macOS 12–15 draw: every supported macOS prefers the catalog to the `.icns`.
+  `Assets.car` is committed precompiled, listed only in `tauri.macos.conf.json`: tauri can compile
+  the `.icon` at bundle time, but that needs Xcode 26's `actool` on every build machine and has
+  crashed there (tauri-apps/tauri#15315, #16538). `scripts/icon-car.mjs` holds the actool
+  arguments `npm run icon` and CI share. It records in `Assets.car.json` the sha256 of the `.icon`
+  it compiled (`icon.json` and its layer images, LF line endings; `.gitattributes` keeps them
+  `-text`) and of `Assets.car` itself, so the unit suite fails on a stale catalog and on a stamp
+  committed without its catalog.
+  Without Xcode 26, `npm run icon` writes the `.icon` and says `Assets.car` is stale.
+- **`icon.icns`** (`CFBundleIconFile`): the fallback wherever the catalog is not read (`tauri dev`,
+  tools that read only `CFBundleIconFile`; macOS 26 also draws it on its own squircle without a
+  catalog). macOS before 26 draws an `.icns` as-is and masks nothing, so the rounded tile is baked
+  in, inside Apple's icon grid: an 824px tile with the 185.4px corner centred on the 1024px canvas,
+  a transparent margin and a soft shadow (`icons/macos-legacy.svg`).
+
+The **Desktop icon** workflow compiles the `.icon` with Xcode 26 (artifact `assets-car`: commit
+it when you have no Xcode 26), fails when the committed `Assets.car` is stale (source hash, then
+its renditions against the fresh compile; the flattened bitmaps' pixel digests are left out,
+as actool re-renders them differently on every compile), and has macOS 26, 15 and 15 Intel runners draw the pair
+through NSWorkspace (`scripts/render-app-icon.swift`). The release checks the icon inputs before
+tauri-action builds and uploads, checks the bundle carries both icons after, and takes a macOS leg's assets
+back off the release when the leg failed after tauri-action ran and the release is still a draft
+(a manual run can reuse a published release; that one is never touched).
+
+Rendering needs `rsvg-convert` (`brew install librsvg`): the tile needs real alpha. It bumps nothing: bump
 the shell version, tag `desktop-v…`, and every installed app shows the new icon after its next
 launch (the shell auto-update). Nobody is stuck on an old icon: it is a bundle resource, not
 something installed once.
@@ -240,7 +295,10 @@ admits the splash and the cockpit **on the port this shell spawned** and nothing
 1. **Landing page "Download"** — a static page (Cloudflare/GitHub Pages) with OS detection and
    the stable asset links; optionally reads the release JSON for the version. No backend.
 2. **Homebrew cask** in an `open-mercato/homebrew-tap`: `brew install --cask open-mercato/tap/cezar`,
-   `url` = the stable dmg link, `sha256` from the `.sha256` asset, `livecheck` on GitHub Releases.
+   `url` = the VERSIONED `desktop-v#{version}` dmg (never the rolling `desktop-latest`, whose bytes
+   change under a fixed `sha256`), `sha256` from the `.sha256` asset, `livecheck` on `desktop-v*`
+   releases. The cask lives in `packages/desktop/homebrew/`; the `homebrew-tap` job of
+   desktop-release.yml bumps it in the tap on every real release.
 3. **winget** manifest (community repo), automatable from the publish job.
 4. **Flathub** later; the AppImage covers Linux until then.
 
@@ -277,6 +335,19 @@ of them is the one case where the shell must ship BEFORE the cezar version that 
   pops the Versions list up as a native menu at the pointer. A registry cockpit without the
   update dialog therefore still has a visible, in-window way to any installed version,
   local builds included.
+- **New task from anywhere**: a system-wide **Cmd+Alt+N** on macOS and **Super+Shift+N** elsewhere —
+  never Ctrl+Alt off macOS, where it is AltGr and would steal typed characters (#2409, #2416) — (`tauri-plugin-global-shortcut`,
+  registered at launch) brings the main window forward, un-minimized and un-hidden, and moves
+  the cockpit client-side to the active project's `/new` (`history.pushState` + `popstate`, so
+  the page keeps its state and the composer focuses itself). Before the cockpit is up it only
+  shows the window. A combination another app already owns is logged and skipped; the shell
+  starts without it. A separate always-on-top quick-entry window was tried first and dropped
+  for this: it showed a second, partial cockpit and stayed over the main one.
+- **Global task switch** (`tauri-plugin-global-shortcut`): ⌃⌥↑ / ⌃⌥↓ from any application raise
+  the window and send the cockpit `cezar:switch-task` (`previous` / `next`), which steps to the
+  previous / next task that needs you (spec 2026-10-17-task-palette § Switching by arrow). The
+  stepping is the cockpit's; the shell only owns the OS-level chord. A chord another app holds
+  is logged and skipped at startup, never fatal.
 - **Port**: 4321 first (so `http://localhost:4321` works in a browser beside the app), the
   next few when busy, then any free port; the actual URL is on the app menu's
   "Open … in browser" item.
@@ -295,7 +366,9 @@ of them is the one case where the shell must ship BEFORE the cezar version that 
   health, npm installs into a prefix with a space in it. What NO automated run covers is the
   window itself — nobody has clicked through the installed app on Windows. Do that once,
   from the first release's installer, before the download link goes public.
-- Windows signing, Flathub, universal macOS binary (two dmgs today).
+- Flathub, universal macOS binary (two dmgs today). Windows signing is no longer open in code: since #2547
+  `publish` refuses an unsigned Windows build (Signing above); the SignPath secrets and the
+  `desktop-release` environment remain maintainer setup.
 - A `cezar desktop` version chip somewhere in the cockpit (the sidecar knows `CEZ_DESKTOP`,
   the shell version could ride along in an env var) so a bug report names both versions.
 - Windows/Linux title bar: native today; the macOS overlay treatment needs a custom bar there.

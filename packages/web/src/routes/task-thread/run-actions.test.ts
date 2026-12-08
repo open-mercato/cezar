@@ -5,6 +5,7 @@ import type { RunRecord, RunStatus, StepState } from '@open-mercato/cezar-api-cl
 import { isUnread } from '@/lib/read-state'
 
 import {
+  canRemoveTaskWorktree,
   cliTargetResumes,
   finishTitle,
   isRunActive,
@@ -14,6 +15,7 @@ import {
   resumeCommand,
   resumeHint,
   runActionFlags,
+  landBranchPrompt,
 } from './run-actions'
 
 const step = (extra: Partial<StepState> = {}): StepState => ({
@@ -39,7 +41,31 @@ const run = (status: RunStatus, extra: Partial<RunRecord> = {}): RunRecord => ({
   ...extra,
 })
 
+describe('completed task worktree removal (#1600)', () => {
+  it.each(['done', 'failed', 'cancelled', 'review'] as const)('offers reclaim for %s legacy and managed worktrees', status => {
+    expect(canRemoveTaskWorktree(run(status, { worktreePath: '/wt/r1' }))).toBe(true)
+    expect(canRemoveTaskWorktree(run(status, { worktreePath: '/wt/r1', worktreeLifecycle: { worktreeId: 'w1', generation: 1, needsAttention: false } }))).toBe(true)
+  })
+  it.each(['queued', 'running', 'waiting'] as const)('refuses an active %s task', status => {
+    expect(canRemoveTaskWorktree(run(status, { worktreePath: '/wt/r1' }))).toBe(false)
+  })
+  it.each([
+    {},
+    { worktreePath: '/project', worktree: false as const },
+    { worktreePath: '/wt/r1', worktreeReclaimedAt: '2026-10-30T12:00:00Z' },
+    { worktreePath: '/wt/r1', worktreeLifecycle: { worktreeId: 'w1', generation: 1, activeOperationId: 'op1', needsAttention: true } },
+  ])('refuses absent, in-place, reclaimed or lifecycle-owned checkout %j', extra => {
+    expect(canRemoveTaskWorktree(run('done', extra))).toBe(false)
+  })
+})
+
 describe('runActionFlags — the visibility matrix, all 7 statuses × archived', () => {
+  it('can Continue a projected session without offering its alias as a CLI resume handle', () => {
+    const record = run('done', { runner: 'codex', steps: [step({ sessionId: 'ref_fixture', sessionIdProjected: true })] })
+    expect(runActionFlags(record)).toMatchObject({ continueRun: true, terminal: false })
+    expect(resumeHint(record)).toBeUndefined()
+    expect(cliTargetResumes(record, 'cli:codex')).toBe(false)
+  })
   // The legacy header's rules verbatim (web/app.js `updateDetail`):
   //   active(running|queued|waiting) → cancel, no delete/archive/continue/terminal;
   //   finish only at the waiting/review gates; continue+terminal need a closed run WITH a
@@ -47,25 +73,27 @@ describe('runActionFlags — the visibility matrix, all 7 statuses × archived',
   // `pin` (#935) is the one flag `archived` does turn off, since archiving retires the pin: the
   // archived rows below assert exactly that, and every live row offers it whatever the status,
   // because a pin is about what YOU are working on rather than what the engine is doing.
+  // `promote` ("Run First") is offered only to a live queued run: it is a place in the queue, and an
+  // archived run is not in the queue.
   // `markUnread` (#775) and its twin `markRead` are false in every cell of this matrix because the fixture carries no
   // `finishedAt` — a record with no finish instant can never wear the unread marker, whatever
   // its status says. The flag's real matrix is the FINISHED one in its own describe below.
   const matrix: Array<{ status: RunStatus; expected: Omit<ReturnType<typeof runActionFlags>, 'notes'> }> = [
-    { status: 'queued', expected: { finish: false, continueRun: false, terminal: false, archive: false, markUnread: false, markRead: false, pin: true, cancel: true, deleteRun: false } },
-    { status: 'running', expected: { finish: false, continueRun: false, terminal: false, archive: false, markUnread: false, markRead: false, pin: true, cancel: true, deleteRun: false } },
-    { status: 'waiting', expected: { finish: true, continueRun: false, terminal: false, archive: false, markUnread: false, markRead: false, pin: true, cancel: true, deleteRun: false } },
-    { status: 'review', expected: { finish: true, continueRun: true, terminal: true, archive: true, markUnread: false, markRead: false, pin: true, cancel: false, deleteRun: true } },
-    { status: 'done', expected: { finish: false, continueRun: true, terminal: true, archive: true, markUnread: false, markRead: false, pin: true, cancel: false, deleteRun: true } },
-    { status: 'failed', expected: { finish: false, continueRun: true, terminal: true, archive: true, markUnread: false, markRead: false, pin: true, cancel: false, deleteRun: true } },
-    { status: 'cancelled', expected: { finish: false, continueRun: true, terminal: true, archive: true, markUnread: false, markRead: false, pin: true, cancel: false, deleteRun: true } },
+    { status: 'queued', expected: { finish: false, continueRun: false, terminal: false, archive: false, markUnread: false, markRead: false, pin: true, promote: true, cancel: true, deleteRun: false } },
+    { status: 'running', expected: { finish: false, continueRun: false, terminal: false, archive: false, markUnread: false, markRead: false, pin: true, promote: false, cancel: true, deleteRun: false } },
+    { status: 'waiting', expected: { finish: true, continueRun: false, terminal: false, archive: false, markUnread: false, markRead: false, pin: true, promote: false, cancel: true, deleteRun: false } },
+    { status: 'review', expected: { finish: true, continueRun: true, terminal: true, archive: true, markUnread: false, markRead: false, pin: true, promote: false, cancel: false, deleteRun: true } },
+    { status: 'done', expected: { finish: false, continueRun: true, terminal: true, archive: true, markUnread: false, markRead: false, pin: true, promote: false, cancel: false, deleteRun: true } },
+    { status: 'failed', expected: { finish: false, continueRun: true, terminal: true, archive: true, markUnread: false, markRead: false, pin: true, promote: false, cancel: false, deleteRun: true } },
+    { status: 'cancelled', expected: { finish: false, continueRun: true, terminal: true, archive: true, markUnread: false, markRead: false, pin: true, promote: false, cancel: false, deleteRun: true } },
   ]
 
   it.each(matrix)('$status (live)', ({ status, expected }) => {
     expect(runActionFlags(run(status))).toEqual({ ...expected, notes: true })
   })
 
-  it.each(matrix)('$status (archived — same flags but the pin, and the Archive label flips)', ({ status, expected }) => {
-    expect(runActionFlags(run(status, { archived: true }))).toEqual({ ...expected, notes: true, pin: false })
+  it.each(matrix)('$status (archived — same flags but the pin and Run First, and the Archive label flips)', ({ status, expected }) => {
+    expect(runActionFlags(run(status, { archived: true }))).toEqual({ ...expected, notes: true, pin: false, promote: false })
   })
 
   it('cancel and delete are mutually exclusive in every cell', () => {
@@ -170,6 +198,9 @@ describe('resumeCommand — per backend, mirroring the server', () => {
     ['opencode', 'opencode --session s1'],
     ['junie', 'junie --resume --session-id=s1'],
     ['cursor', 'agent --resume s1'],
+    // Each backend resumes with its OWN CLI — the old `default` branch handed these `claude`.
+    ['pi', 'pi --session s1'],
+    ['gemini', 'gemini --resume s1'],
   ] as Array<[RunRecord['runner'], string]>)('%s → %s', (runner, expected) => {
     expect(resumeCommand(runner, 's1')).toBe(expected)
   })
@@ -320,5 +351,20 @@ describe('lifecycle action exclusion', () => {
     expect(runActionFlags(record)).toMatchObject({finish:false,continueRun:false,terminal:false,cancel:false,deleteRun:false})
     expect(resumeHint(record)).toBeUndefined()
     expect(cliTargetResumes(record, 'claude')).toBe(false)
+  })
+})
+
+describe('landBranchPrompt', () => {
+  it('rebases onto and pushes to the remote git status measured against, never a literal origin', () => {
+    const prompt = landBranchPrompt('main', 'upstream', ['npm test', 'npm run lint'])
+    expect(prompt).toContain('fetch upstream and rebase this branch onto upstream/main')
+    expect(prompt).toContain('`git push upstream HEAD:main`')
+    expect(prompt).toContain('run the required checks (`npm test`, `npm run lint`) and stop without pushing if any fails')
+    expect(prompt).not.toMatch(/\borigin\b/)
+  })
+
+  it('still asks for the project checks when none are configured', () => {
+    expect(landBranchPrompt('trunk', 'origin')).toContain("run the project's checks and stop without pushing if any fails")
+    expect(landBranchPrompt('trunk', 'origin')).toContain('`git push origin HEAD:trunk`')
   })
 })

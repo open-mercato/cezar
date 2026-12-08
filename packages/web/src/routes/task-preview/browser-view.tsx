@@ -14,9 +14,12 @@ import { openDesignProxy } from '@/api/client'
 import { useHealth } from '@/api/queries'
 import { CenteredState } from '@/components/centered-state'
 import { Button } from '@/components/ui/button'
+import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toaster'
+import { LoadingState } from '@/components/loading-state'
+import { Spinner } from '@/components/ui/spinner'
 import { formatChord } from '@/lib/keybindings'
 import { trackDesignModeEnabled } from '@/lib/telemetry'
 import { cn } from '@/lib/utils'
@@ -29,6 +32,7 @@ import {
   type BrowserState,
 } from '../task-workspace/layout-state'
 import { parseDesignPick, type NewDesignPick } from './design-picks'
+import { usePreviewHeartbeat } from './use-preview-heartbeat'
 
 /**
  * The task's Preview tab (spec `.ai/specs/2026-10-09-design-mode.md`): its own tabs,
@@ -39,7 +43,8 @@ import { parseDesignPick, type NewDesignPick } from './design-picks'
  *
  *  - A cross-origin page's TITLE is unreadable, so a tab's label is derived from its address.
  *  - A page that refuses to be framed (`X-Frame-Options`, `frame-ancestors`) fires `load` for the
- *    refusal too. The timeout below is the only signal available, and its message says so.
+ *    refusal too. The timeout below is the only signal available, and its message says so. The
+ *    Design Mode mirror lets the cockpit frame such a page (`allowFramingBy`).
  *  - On a HOSTED cockpit a loopback address means the VIEWER's machine, not the host the task
  *    runs on, so it is not framed until the user forwards the port with SSH — the refusal shows
  *    the exact `ssh -L` command and frames the address once they say the tunnel is open.
@@ -66,6 +71,7 @@ export function BrowserView({
   onDesignEscape,
   designTray,
   renderEmpty,
+  runId,
 }: {
   state: BrowserState
   /** Called only for changes worth keeping — a successful load, a tab opened or closed — never
@@ -98,6 +104,8 @@ export function BrowserView({
   /** What an empty tab shows instead of the bare hint — the task's "Run the app". Handed the
    *  same `open` the address bar uses. Only on a cockpit that can frame a local address. */
   renderEmpty?: (open: (url: string) => void) => React.ReactNode
+  /** The task this Preview belongs to; its heartbeat spares only that task's dev server. */
+  runId?: string
 }) {
   const tabs = state.tabs.length > 0 ? state.tabs : ['']
   const active = Math.min(state.active, tabs.length - 1)
@@ -182,6 +190,8 @@ export function BrowserView({
    *  task's host. Session-only: a tunnel does not outlive the shell that opened it. */
   const [tunneled, setTunneled] = useState<ReadonlySet<string>>(() => new Set())
   const refused = target !== '' && !canPreview && isLoopback(target) && !tunneled.has(originOf(target) ?? '')
+  // Plain Preview frames the dev server directly; this keeps the idle process stop off it.
+  usePreviewHeartbeat(canPreview && target !== '' && isLoopback(target) ? target : null, runId)
 
   /**
    * Design Mode.
@@ -211,7 +221,11 @@ export function BrowserView({
       ? "Design Mode needs a local cockpit — a hosted one cannot reach the task's local dev server"
       : 'Design Mode is turned off on this cockpit (CEZ_DESIGN_MODE=0)'
     : null
-  const targetOrigin = designOrigin(target)
+  // A hosted cockpit that opted in (spec 2026-11-28-hosted-design-mode): the host's ingress injects
+  // the picker into the app's public page, so nothing is mirrored, reloaded or swapped — the page
+  // is framed as typed and the switch is only a `postMessage`.
+  const hostPicker = designAllowed && health.data?.capabilities?.designPicker === 'host'
+  const targetOrigin = designOrigin(target, hostPicker)
   const designActive = designAllowed && design && targetOrigin !== null
   // ⌥D / Alt+D switches it — from any field too, so it works wherever the focus is in the cockpit.
   // Inside the page only the mirror's picker can hear it (and forwards it): a directly framed
@@ -235,7 +249,11 @@ export function BrowserView({
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [designOffered])
-  const mirror = proxy !== null && proxy.upstream === targetOrigin ? proxy.origin : null
+  const mirror = hostPicker
+    ? targetOrigin
+    : proxy !== null && proxy.upstream === targetOrigin
+      ? proxy.origin
+      : null
   // Asked for but not answered yet: nothing is framed, so the page is not loaded directly only to
   // be loaded again a moment later through the mirror.
   const awaitingProxy = designActive && mirror === null
@@ -258,7 +276,7 @@ export function BrowserView({
   // Asked again before every load while the switch is on. The route is idempotent, and a mirror
   // the server closed for being idle comes back on a new port this way instead of as a dead frame.
   useEffect(() => {
-    if (!designActive || targetOrigin === null) return
+    if (!designActive || targetOrigin === null || hostPicker) return
     let cancelled = false
     openDesignProxy({ target: targetOrigin, parentOrigin: window.location.origin })
       .then((opened) => {
@@ -272,10 +290,21 @@ export function BrowserView({
     return () => {
       cancelled = true
     }
-  }, [designActive, reloadToken, targetOrigin])
+  }, [designActive, hostPicker, reloadToken, targetOrigin])
 
   // A new document means a new picker, which announces itself when it is listening.
   useEffect(() => setPickerReady(false), [frameKey])
+
+  // A host that does not inject (older, setting off, a non-HTML page) leaves a toggle that does
+  // nothing; the page's picker announces itself at load, so a switch with no `ready` is told.
+  useEffect(() => {
+    if (!hostPicker || !designActive || pickerReady) return
+    const timer = setTimeout(() => {
+      setDesign(false)
+      toast('Design Mode is not available on this page', { tone: 'danger' })
+    }, PICKER_READY_TIMEOUT_MS)
+    return () => clearTimeout(timer)
+  }, [designActive, frameKey, hostPicker, pickerReady])
 
   useEffect(() => {
     if (!pickerReady || mirror === null) return
@@ -375,6 +404,9 @@ export function BrowserView({
         rects?: unknown
       } | null
       if (data === null || typeof data !== 'object' || data.source !== 'cezar-design') return
+      // The page is the app's own public one and may be any site: while the switch is off it may
+      // announce itself, nothing more, so browsing cannot inject notes.
+      if (hostPicker && !designActive && data.type !== 'ready') return
       if (data.type === 'ready') setPickerReady(true)
       // Only ever OFF from the page: its own script could post this too, and switching Design
       // Mode on takes the user's own action (spec §7a).
@@ -414,7 +446,7 @@ export function BrowserView({
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [hasNote, mirror, onDesignEscape, onPickElement, sendMarks])
+  }, [designActive, hasNote, hostPicker, mirror, onDesignEscape, onPickElement, sendMarks])
 
   /** With the switch off, a navigation is where the mirror is let go. */
   const releaseMirror = useCallback(() => {
@@ -608,7 +640,7 @@ export function BrowserView({
               onClick={() => {
                 if (index !== active) onChange({ ...state, active: index })
               }}
-              title={tab || 'New tab'}
+              aria-label={tab || 'New tab'}
               className="inline-block h-auto max-w-32 flex-none truncate rounded-none border-0 p-0 text-xs font-medium text-inherit hover:text-inherit focus-visible:underline focus-visible:ring-0 focus-visible:outline-0 data-[state=active]:bg-transparent data-[state=active]:font-medium data-[state=active]:text-inherit group-data-[variant=default]/tabs-list:data-[state=active]:shadow-none"
             >
               {tabLabel(tab)}
@@ -629,17 +661,18 @@ export function BrowserView({
           </div>
         ))}
         {tabs.length < MAX_BROWSER_TABS ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="New tab"
-            title="New tab"
-            onClick={addTab}
-            className="size-6 rounded"
-          >
-            <PlusIcon aria-hidden="true" className="size-3.5" />
-          </Button>
+          <IconTooltip label="New tab">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="New tab"
+              onClick={addTab}
+              className="size-6 rounded"
+            >
+              <PlusIcon aria-hidden="true" className="size-3.5" />
+            </Button>
+          </IconTooltip>
         ) : null}
       </TabsList>
       </Tabs>
@@ -687,40 +720,53 @@ export function BrowserView({
             placeholder="Enter an address, e.g. http://localhost:3000"
             aria-label="Address"
             spellCheck={false}
-            className="h-8 text-[13px] focus-visible:ring-ring/30 md:text-[13px]"
+            className="h-8 text-ui focus-visible:ring-ring/30 md:text-ui"
           />
         </form>
         {designOffered ? (
           // The one control in this toolbar that is not navigation, and the only one a user has
           // to be told exists — so it carries its name, and wears the accent while it is on.
-          <Button
-            type="button"
-            data-slot="browser-design-toggle"
-            variant={designActive ? 'primary' : 'outline'}
-            size="sm"
-            aria-pressed={designActive}
-            disabled={designUnavailable !== null || targetOrigin === null}
-            title={
-              designUnavailable ?? (targetOrigin === null ? 'Design Mode works on local http:// addresses'
-              : designActive ? `Stop selecting elements (${formatChord(DESIGN_CHORD)} or Esc)`
-              : `Click an element of the page to send it to the agent (${formatChord(DESIGN_CHORD)})`)
+          <IconTooltip
+            label={
+              designActive
+                ? `Stop selecting elements (${formatChord(DESIGN_CHORD)} or Esc)`
+                : `Click an element of the page to send it to the agent (${formatChord(DESIGN_CHORD)})`
             }
-            onClick={() => {
-              if (!design) trackDesignModeEnabled('button')
-              setDesign((on) => !on)
-            }}
-            className="ml-1 disabled:opacity-40"
           >
-            <MousePointerClickIcon aria-hidden="true" className="size-3.5" />
-            Design Mode
-            <kbd
-              data-slot="browser-design-key"
-              aria-hidden="true"
-              className="ml-0.5 rounded border border-current/25 px-1 font-sans text-[10px] leading-4 opacity-70"
+            <Button
+              type="button"
+              data-slot="browser-design-toggle"
+              variant={designActive ? 'primary' : 'outline'}
+              size="sm"
+              aria-pressed={designActive}
+              disabled={designUnavailable !== null || targetOrigin === null}
+              // A disabled control cannot open a tooltip, so its reason stays a native title; the
+              // live control's hint is the one-line tooltip wrapped around it below.
+              title={
+                designUnavailable ??
+                (targetOrigin === null
+                  ? hostPicker
+                    ? "Design Mode needs the app's public address on this cockpit"
+                    : 'Design Mode works on local http:// addresses'
+                  : undefined)
+              }
+              onClick={() => {
+                if (!design) trackDesignModeEnabled('button')
+                setDesign((on) => !on)
+              }}
+              className="ml-1 disabled:opacity-40"
             >
-              {formatChord(DESIGN_CHORD)}
-            </kbd>
-          </Button>
+              <MousePointerClickIcon aria-hidden="true" className="size-3.5" />
+              Design Mode
+              <kbd
+                data-slot="browser-design-key"
+                aria-hidden="true"
+                className="ml-0.5 rounded border border-current/25 px-1 font-sans text-micro leading-4 opacity-70"
+              >
+                {formatChord(DESIGN_CHORD)}
+              </kbd>
+            </Button>
+          </IconTooltip>
         ) : null}
       </div>
 
@@ -760,7 +806,7 @@ export function BrowserView({
             {status === 'failed' ? (
               <div
                 data-slot="browser-failed"
-                className="absolute inset-x-0 top-0 z-10 border-b border-border bg-background px-3 py-2 text-xs text-soft-foreground"
+                className="absolute inset-x-0 top-0 z-10 border-b border-border bg-background px-3 py-2 text-label text-muted-foreground"
               >
                 <span className="font-medium text-foreground">Could not open</span> — the page did not
                 respond or does not allow embedding. The address is still in the bar; you can fix it.
@@ -769,20 +815,20 @@ export function BrowserView({
             {adrift.length > 0 ? (
               <div data-slot="browser-design-adrift" className="absolute bottom-3 left-3 z-10 flex max-w-[60%] flex-wrap gap-1.5">
                 {adrift.map((mark) => (
-                  <Button
-                    key={mark.key}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    title="A note in progress — its element could not be found on this page"
-                    onClick={() => {
-                      setAnchor(mark.key)
-                      setNoteOpen(true)
-                    }}
-                    className="max-w-48"
-                  >
-                    <span className="truncate">Draft · {mark.label}</span>
-                  </Button>
+                  <IconTooltip key={mark.key} label="A note in progress — its element could not be found on this page">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setAnchor(mark.key)
+                        setNoteOpen(true)
+                      }}
+                      className="max-w-48"
+                    >
+                      <span className="truncate">Draft · {mark.label}</span>
+                    </Button>
+                  </IconTooltip>
                 ))}
               </div>
             ) : null}
@@ -792,7 +838,7 @@ export function BrowserView({
             {designActive && status === 'idle' && !noteVisible && adrift.length === 0 && !designTray ? (
               <p
                 data-slot="browser-design-hint"
-                className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-background/95 px-3 py-1 text-xs whitespace-nowrap text-soft-foreground shadow-sm"
+                className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-background/95 px-3 py-1 text-label whitespace-nowrap text-muted-foreground shadow-sm"
               >
                 {hasNote ? 'Click an element to write a note about it · Esc to stop' : 'Click an element to pick it · Esc to stop'}
               </p>
@@ -822,9 +868,9 @@ export function BrowserView({
             />
             )}
             {status === 'loading' ? (
-              <p className="absolute inset-0 grid place-items-center text-xs text-soft-foreground">
-                Loading…
-              </p>
+              <LoadingState label="Loading page…" className="absolute inset-0 grid place-items-center">
+                <Spinner className="size-5" />
+              </LoadingState>
             ) : null}
           </>
         )}
@@ -867,18 +913,19 @@ function ToolbarButton({
   disabled?: boolean
 }) {
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-sm"
-      aria-label={label}
-      title={label}
-      onClick={onClick}
-      disabled={disabled}
-      className="disabled:opacity-40"
-    >
-      {icon}
-    </Button>
+    <IconTooltip label={label}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={label}
+        onClick={onClick}
+        disabled={disabled}
+        className="disabled:opacity-40"
+      >
+        {icon}
+      </Button>
+    </IconTooltip>
   )
 }
 
@@ -895,7 +942,7 @@ export interface DesignMark {
 const NO_MARKS: readonly DesignMark[] = []
 
 /** Where a marked element is, in the framed document's viewport. */
-interface MarkRect {
+export interface MarkRect {
   x: number
   y: number
   width: number
@@ -904,7 +951,7 @@ interface MarkRect {
 
 /** The page's report of its marks. From a page cezar does not control: anything malformed is
  *  dropped, and what is kept is numbers only. */
-function parseMarkRects(raw: unknown): Record<string, MarkRect> {
+export function parseMarkRects(raw: unknown): Record<string, MarkRect> {
   const out: Record<string, MarkRect> = {}
   if (!Array.isArray(raw)) return out
   for (const item of raw.slice(0, 50) as unknown[]) {
@@ -1003,20 +1050,26 @@ export function normalizeAddress(raw: string): string | null {
 }
 
 /**
+ * With `hostPicker`, any non-loopback http(s) origin instead (the host injects the picker).
  * The origin Design Mode can mirror for this address, or null when it cannot: only a loopback
  * `http://` dev server. The server refuses everything else too (`parseDesignTarget`); this is the
  * same rule asked early, so the toggle is disabled with a reason instead of failing on click.
  */
-export function designOrigin(url: string): string | null {
+export function designOrigin(url: string, hostPicker = false): string | null {
   if (url === '') return null
   try {
     const parsed = new URL(url)
-    if (parsed.protocol !== 'http:' || !DESIGN_HOSTS.test(parsed.hostname)) return null
+    const local = DESIGN_HOSTS.test(parsed.hostname)
+    // Host-delivered picker: the app's public http(s) address. A local one is the tunnel's business.
+    if (hostPicker ? (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || local : parsed.protocol !== 'http:' || !local) return null
     return parsed.origin
   } catch {
     return null
   }
 }
+
+/** How long a switched-on host-picker page has to announce itself. */
+const PICKER_READY_TIMEOUT_MS = 5000
 
 const DESIGN_HOSTS = /^(localhost|127\.0\.0\.1|\[::1\])$/i
 

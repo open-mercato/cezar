@@ -13,11 +13,11 @@
  * Zero-config: the safe env is the default and needs no configuration. Two
  * opt-in escape hatches (both read from the host env, both off by default):
  *   - `CEZ_ENV_PASSTHROUGH=A,B,C` forwards those extra named vars;
- *   - `CEZ_AGENT_ENV_FULL=1` restores the legacy full-`process.env` behavior.
+ *   - `CEZ_AGENT_ENV_FULL=1` restores full host inheritance except inherited tracker task capabilities.
  */
 
 import type { AgentBackend } from './agent-runner.ts';
-import { SECRET_NAME_RE } from './secret-redaction.ts';
+import { SECRET_NAME_RE, isCredentialName } from './secret-redaction.ts';
 
 /**
  * Env var names are matched case-INSENSITIVELY (#427 review). Windows spells
@@ -241,6 +241,39 @@ export const BACKEND_ALLOW_PREFIXES: Record<AgentBackend, readonly string[]> = {
   // it authenticates with (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_HOST`) are already forwarded to every
   // backend below, and `COPILOT_GITHUB_TOKEN` is covered by this prefix — so nothing else widens.
   copilot: ['COPILOT_'],
+  // omp (pi's successor, same stdio RPC family): reads `PI_*` for back-compat and its own
+  // `OMP_*` (auth broker, profile), and — like pi — selects models as `provider/model`, so it
+  // needs every provider a configured model id can name. Same deliberate exclusions as pi: no
+  // `CLAUDE_` (not Claude Code), so Bedrock/Vertex cloud credential families stay dropped.
+  omp: ['PI_', 'OMP_', ...MULTI_PROVIDER_PREFIXES],
+  // Antigravity signs in through its own browser OAuth flow. It stores the token in the OS keyring
+  // (Secret Service over D-Bus on Linux) and, per its own changelog, BYPASSES the keyring when no
+  // `DBUS_SESSION_BUS_ADDRESS` is present — so without that one name a signed-in user looks signed
+  // out inside a run. The address is a socket path, not a secret. `XDG_RUNTIME_DIR` is already in
+  // the base list. No credential env var is documented, so `GEMINI_`/`GOOGLE_` keys stay out.
+  antigravity: ['ANTIGRAVITY_', 'DBUS_SESSION_BUS_ADDRESS'],
+  // Gemini CLI (#581): its own `GEMINI_*` family (API key, model, home, trust). The Google names it
+  // also reads are exact names below — a `GOOGLE_` prefix would hand it every Google credential on
+  // the host.
+  gemini: ['GEMINI_'],
+  kimi: ['KIMI_'],
+};
+
+/**
+ * Per-backend auth/config the runner needs by EXACT name — where a prefix would over-grant
+ * (spec 2026-09-19-runner-seam-native-backends § Phase 1 "Credentials by name").
+ */
+const BACKEND_ALLOW_NAMES: Partial<Record<AgentBackend, ReadonlySet<string>>> = {
+  gemini: upperSet([
+    'GOOGLE_API_KEY',
+    'GOOGLE_CLOUD_PROJECT',
+    'GOOGLE_CLOUD_LOCATION',
+    // Gemini's own auth selectors (`getAuthTypeFromEnv` in the 0.60 bundle): Vertex AI, Google
+    // login for Workspace/Code Assist licenses, and a custom API gateway.
+    'GOOGLE_GENAI_USE_VERTEXAI',
+    'GOOGLE_GENAI_USE_GCA',
+    'GOOGLE_GEMINI_BASE_URL',
+  ]),
 };
 
 /** `gh` handoff (draft PRs) works in every backend — the one credential the
@@ -250,6 +283,15 @@ const GH_ALLOW_NAMES: ReadonlySet<string> = upperSet([
   'GITHUB_TOKEN',
   'GH_TOKEN',
   'GH_HOST',
+  'GH_ENTERPRISE_TOKEN',
+  'GH_CONFIG_DIR',
+]);
+
+/** The `GH_ALLOW_NAMES` that authenticate: the tokens, and the config dir whose `hosts.yml` holds one.
+ *  `GH_HOST` only names a host and is not one of them. */
+const GH_CREDENTIAL_NAMES: ReadonlySet<string> = upperSet([
+  'GITHUB_TOKEN',
+  'GH_TOKEN',
   'GH_ENTERPRISE_TOKEN',
   'GH_CONFIG_DIR',
 ]);
@@ -276,6 +318,14 @@ const VERTEX_ALLOW_NAMES: ReadonlySet<string> = upperSet([
   // ANTHROPIC_VERTEX_PROJECT_ID already rides in on the `ANTHROPIC_` prefix.
 ]);
 const VERTEX_ALLOW_PREFIXES: readonly string[] = ['GOOGLE_CLOUD_'];
+/**
+ * Gemini CLI's own Vertex selector: `GOOGLE_GENAI_USE_VERTEXAI=true` switches it to Vertex AI, which
+ * authenticates through Application Default Credentials. Same toggle shape as Claude's above, keyed
+ * on the backend's OWN variable (the #850 direction): the service-account file is forwarded to
+ * Gemini only while Gemini is told to use Vertex.
+ */
+const GEMINI_VERTEX_TOGGLE = 'GOOGLE_GENAI_USE_VERTEXAI';
+const GEMINI_VERTEX_ALLOW_NAMES: ReadonlySet<string> = upperSet(['GOOGLE_APPLICATION_CREDENTIALS']);
 
 export function looksSecret(name: string): boolean {
   return SECRET_NAME_RE.test(name);
@@ -309,21 +359,58 @@ export function isClaudeBackend(backend: AgentBackend): boolean {
   return backend === 'claude' || backend === 'claude-cli';
 }
 
+export const MANAGED_ANTHROPIC_MARKER = 'CEZAR_MANAGED_ANTHROPIC_KEY';
+const ANTHROPIC_ENDPOINT_NAMES = upperSet(['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL']);
+
+function hasManagedClaudeEnv(source: NodeJS.ProcessEnv): boolean {
+  if (Object.entries(source).some(([name, value]) => name.toUpperCase() === MANAGED_ANTHROPIC_MARKER && value === '1')) return true;
+  // The selected account's launch spec carries metadata before spawning adds the marker.
+  const endpoint = readVar(source, 'CEZAR_ENDPOINT_URL');
+  return Boolean(endpoint && readVar(source, 'CEZAR_ENDPOINT_ACCOUNT') && endpoint === readVar(source, 'ANTHROPIC_BASE_URL'));
+}
+
+/** A nested cockpit must strip its parent account's credentials from unrelated launches. */
+export function inheritedEndpointEnvFilter(...sources: Array<NodeJS.ProcessEnv | undefined>): (name: string) => boolean {
+  const managedClaudeKey = sources.some((source) => source && hasManagedClaudeEnv(source));
+  return (name) => {
+    const key = name.toUpperCase();
+    return key.startsWith('CEZAR_ENDPOINT_')
+      || key === MANAGED_ANTHROPIC_MARKER
+      || (managedClaudeKey && ANTHROPIC_ENDPOINT_NAMES.has(key));
+  };
+}
+
+/** An explicit environment can replace inheritance, but cannot undo the inherited marker. */
+export function stripInheritedEndpointEnv(
+  source: NodeJS.ProcessEnv = process.env,
+  overrides?: NodeJS.ProcessEnv,
+  inherited?: NodeJS.ProcessEnv,
+): Record<string, string> {
+  const merged = overrides ? { ...source, ...overrides } : source;
+  const accountOnly = inheritedEndpointEnvFilter(source, overrides, overrides && merged, inherited);
+  return Object.fromEntries(
+    Object.entries(merged)
+      .filter((entry): entry is [string, string] => entry[1] !== undefined && !accountOnly(entry[0])),
+  );
+}
+
 export interface BuildChildEnvOptions {
   backend: AgentBackend;
-  /** Per-run env (CEZ_HANDOFF_FILE etc.) — always applied, wins over host. */
+  /** Per-run env (CEZ_HANDOFF_FILE etc.) overrides the host after credential filtering. */
   extraEnv?: Record<string, string>;
   /** Source env; defaults to `process.env`. */
   source?: NodeJS.ProcessEnv;
 }
 
 /**
- * Build the curated child environment for a spawned backend. `extraEnv`
- * (the runner's `spec.env`) is applied last so per-run vars always win.
+ * Build the curated child environment for a spawned backend. The provider
+ * launcher authorizes any selected account credential separately.
  */
 export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
   const source = opts.source ?? process.env;
-  const extra = opts.extraEnv ?? {};
+  const extraEnv = opts.extraEnv;
+  const accountOnly = inheritedEndpointEnvFilter(source, extraEnv, extraEnv && { ...source, ...extraEnv });
+  const extra = Object.fromEntries(Object.entries(opts.extraEnv ?? {}).filter(([name]) => !accountOnly(name)));
 
   // Names `extra` is about to define, normalized. The host copy of a var the
   // per-run env overrides must be DROPPED, not merely shadowed: env names are
@@ -341,18 +428,15 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
   if (isTruthy(readVar(source, 'CEZ_AGENT_ENV_FULL'))) {
     const full: NodeJS.ProcessEnv = {};
     for (const [name, value] of Object.entries(source)) {
+      // Task authority is per-launch even when full host inheritance is requested.
+      if (name.toUpperCase() === 'CEZ_TRACKER_CAPABILITY' || accountOnly(name)) continue;
       if (!overridden.has(name.toUpperCase())) full[name] = value;
     }
     return { ...full, ...extra };
   }
 
-  const backendPrefixes = BACKEND_ALLOW_PREFIXES[opts.backend] ?? BACKEND_ALLOW_PREFIXES.claude;
-  const passthrough = upperSet(
-    (readVar(source, 'CEZ_ENV_PASSTHROUGH') ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
-  );
+  const backendPrefixes = BACKEND_ALLOW_PREFIXES[opts.backend] ?? BACKEND_ALLOW_PREFIXES.claude ?? [];
+  const passthrough = readPassthrough(source);
 
   // Cloud auth is unlocked only for Claude Code backends. Keep this gate tied
   // to backend identity, not to whether an allowlist happens to contain the
@@ -368,10 +452,15 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
     cloudPrefixes.push(...VERTEX_ALLOW_PREFIXES);
     for (const n of VERTEX_ALLOW_NAMES) cloudNames.add(n);
   }
+  // Exactly `'true'`, as Gemini CLI itself (and `gemini-credentials.ts`) reads the selector.
+  if (opts.backend === 'gemini' && readVar(source, GEMINI_VERTEX_TOGGLE) === 'true') {
+    for (const n of GEMINI_VERTEX_ALLOW_NAMES) cloudNames.add(n);
+  }
+  const backendNames = BACKEND_ALLOW_NAMES[opts.backend] ?? new Set<string>();
 
   const out: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(source)) {
-    if (value === undefined) continue;
+    if (value === undefined || accountOnly(name)) continue;
     if (overridden.has(name.toUpperCase())) continue; // the per-run value replaces it, whatever the spelling
     if (allow(name)) out[name] = value;
   }
@@ -382,6 +471,9 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
   /** `name` is matched normalized; the caller keeps the original spelling. */
   function allow(name: string): boolean {
     const key = name.toUpperCase();
+    // A nested cockpit must not pass its parent's task authority into unrelated
+    // agents. Only an explicit per-launch extraEnv grant may cross this boundary.
+    if (key === 'CEZ_TRACKER_CAPABILITY') return false;
     // cezar's own namespace (CEZ_DRY_RUN plumbing, mock hooks, run wiring).
     if (key.startsWith('CEZ_')) return true;
     // Backend auth + gh handoff + the cloud creds an active Bedrock/Vertex
@@ -390,6 +482,7 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
     // reaches the on-disk NDJSON (see secret-redaction.ts).
     if (GH_ALLOW_NAMES.has(key)) return true;
     if (matchesPrefix(key, backendPrefixes)) return true;
+    if (backendNames.has(key)) return true;
     if (cloudNames.has(key) || matchesPrefix(key, cloudPrefixes)) return true;
     // Explicit opt-in passthrough.
     if (passthrough.has(key)) return true;
@@ -400,4 +493,46 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
     if (matchesPrefix(key, BASE_ALLOW_PREFIXES) && !looksSecret(key)) return true;
     return false;
   }
+}
+
+function readPassthrough(source: NodeJS.ProcessEnv): ReadonlySet<string> {
+  return upperSet(
+    (readVar(source, 'CEZ_ENV_PASSTHROUGH') ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+}
+
+/**
+ * The environment a workflow check command runs in: the host environment with its credentials
+ * removed. A check is the project's own verification command (`npm test`, `make lint`), so the
+ * host's PATH, toolchain and connection settings (`DATABASE_URL`, `REDIS_URL`, `AWS_PROFILE`)
+ * stay; what goes is every credential-shaped name — the one classification `secret-redaction.ts`
+ * also redacts by — except cezar's own `CEZ_*`, the shell/toolchain base the agent env forwards
+ * (`SSH_AUTH_SOCK`), and `gh` auth.
+ *
+ * `CEZ_ENV_PASSTHROUGH` names credentials to keep anyway; `CEZ_AGENT_ENV_FULL=1` keeps them all.
+ * `untrusted` (a fork PR's head) removes the `gh` credentials from whatever the rest of this
+ * function would have produced, the escape hatches included.
+ */
+export function buildCheckEnv(
+  source: NodeJS.ProcessEnv = process.env,
+  options: { untrusted?: boolean } = {},
+): NodeJS.ProcessEnv {
+  const full = isTruthy(readVar(source, 'CEZ_AGENT_ENV_FULL'));
+  const passthrough = readPassthrough(source);
+  const out: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    const key = name.toUpperCase();
+    if (options.untrusted && GH_CREDENTIAL_NAMES.has(key)) continue;
+    if (full || passthrough.has(key) || !isCheckCredential(key)) out[name] = value;
+  }
+  return out;
+}
+
+function isCheckCredential(key: string): boolean {
+  if (key.startsWith('CEZ_') || GH_ALLOW_NAMES.has(key) || BASE_ALLOW_NAMES.has(key)) return false;
+  return isCredentialName(key);
 }

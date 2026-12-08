@@ -1,0 +1,222 @@
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
+import { RunStore } from '../runs/store.ts';
+import { heavySlotsDir } from '../workspace/heavy-slots.ts';
+import { RunManager } from './run.ts';
+
+const run = promisify(execFile);
+const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
+
+// Sessions that stay busy until the test ends them — a silent agent, as on live run 78b662fd.
+const agent = vi.hoisted(() => ({
+  specs: [] as AgentRunSpec[],
+  ends: [] as Array<() => void>,
+  oneShot: false,
+}));
+
+vi.mock('../git-worktree.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../git-worktree.ts')>()),
+  autosaveCommit: vi.fn(async () => 'nothing-to-do'),
+  worktreeDiff: vi.fn(async () => ''),
+}));
+
+vi.mock('../core/runner-factory.ts', () => ({
+  createRunner: () => ({
+    backend: 'claude' as const,
+    run: async () => ({ text: '', toolCalls: [], tokensUsed: 0 }),
+    startSession: (spec: AgentRunSpec) => {
+      agent.specs.push(spec);
+      let open = true;
+      let finish!: (result: AgentRunResult) => void;
+      const result = new Promise<AgentRunResult>((resolve) => { finish = resolve; });
+      const end = () => {
+        if (!open) return;
+        open = false;
+        finish({ text: 'ok', toolCalls: [], tokensUsed: 0 });
+      };
+      agent.ends.push(end);
+      return {
+        result,
+        ...(agent.oneShot ? { acceptsMessages: false } : {}),
+        sendMessage: () => open && !agent.oneShot,
+        end,
+        interrupt: end,
+        get open() { return open; },
+      };
+    },
+    interrupt: async () => {},
+  }),
+}));
+
+describe('a running task that goes silent (live run 78b662fd)', () => {
+  let repoRoot: string;
+  let store: RunStore;
+  let manager: RunManager | undefined;
+
+  beforeEach(async () => {
+    agent.specs.length = 0;
+    agent.ends.length = 0;
+    agent.oneShot = false;
+    repoRoot = realpathSync(mkdtempSync(join(tmpdir(), 'cez-stalled-run-')));
+    await run('git', ['init', '-q', '-b', 'main'], { cwd: repoRoot });
+    writeFileSync(join(repoRoot, 'a.txt'), 'one\n');
+    await run('git', ['add', '-A'], { cwd: repoRoot });
+    await run('git', [...GIT_ID, 'commit', '-q', '-m', 'base'], { cwd: repoRoot });
+    store = RunStore.open(join(repoRoot, '.ai/cezar'));
+    manager = new RunManager(store, repoRoot);
+  });
+
+  afterEach(() => {
+    for (const end of agent.ends) end();
+    manager?.dispose();
+    manager = undefined;
+    store.flush();
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  async function doneRun(name = 'wt'): Promise<string> {
+    const worktreePath = join(repoRoot, `.ai/cezar/worktrees/${name}`);
+    await run('git', ['worktree', 'add', '-q', '-b', `cez/${name}`, worktreePath], { cwd: repoRoot });
+    const record = store.createRun({
+      title: 't',
+      workflow: 'legacy',
+      task: 'do it',
+      runner: 'claude',
+      steps: [{ id: 'work', name: 'work', kind: 'agent' as const }],
+    });
+    store.updateRun(record.id, { status: 'done', finishedAt: new Date().toISOString(), worktreePath, branch: `cez/${name}` });
+    store.updateStep(record.id, 'work', { status: 'done', sessionId: `sess-${name}`, backend: 'claude' });
+    return record.id;
+  }
+
+  async function busyRun(name = 'wt', setup?: (runId: string) => void): Promise<string> {
+    const id = await doneRun(name);
+    setup?.(id);
+    const before = agent.specs.length;
+    expect(manager!.continueRun(id, { text: 'first' })).toEqual({ ok: true });
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(before + 1);
+    await expect.poll(() => store.getRun(id)?.status, { timeout: 15_000 }).toBe('running');
+    return id;
+  }
+
+  /** A dispatched child record under `parentId`, in `status`, with no session of its own. */
+  function childOf(parentId: string, status: 'running' | 'waiting'): string {
+    const child = store.createRun({ title: 'c', workflow: 'legacy', task: 'sub', runner: 'claude', steps: [{ id: 'work', name: 'work', kind: 'agent' as const }] });
+    store.updateRun(child.id, { status, dispatch: { rootRunId: parentId, parentRunId: parentId } });
+    return child.id;
+  }
+
+  const text = (t: string) => [{ type: 'text' as const, text: t }];
+  const userMessages = (runId: string) => store.readEvents(runId).filter((e) => e.type === 'user-message').map((e) => e.text);
+  const lifecycle = (runId: string) => store.readEvents(runId).filter((e) => e.type === 'lifecycle').map((e) => String(e.message));
+  const MIN = 60_000;
+
+  it('holds a message for a busy one-shot turn and delivers it when the turn ends', async () => {
+    agent.oneShot = true;
+    const runId = await busyRun();
+    // The route's ladder: the live session refuses, nothing is queued, the hold takes it.
+    expect(manager!.sendMessage(runId, text('the brief'))).toBe(false);
+    expect(manager!.enqueueMessage(runId, text('the brief'))).toBeNull();
+    expect(manager!.deferMessage(runId, text('the brief'))).toBe(true);
+    // No bubble for a message the agent has not received.
+    expect(userMessages(runId)).not.toContain('the brief');
+
+    agent.ends[0]!();
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+    expect(agent.specs[1]?.userPrompt).toContain('the brief');
+  });
+
+  it('restarts a silent running turn once, on the same agent', async () => {
+    const runId = await busyRun();
+    const t0 = Date.now();
+    manager!.checkStalls(t0);
+    expect(agent.specs).toHaveLength(1);
+    manager!.checkStalls(t0 + 11 * MIN);
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+    expect(agent.specs[1]?.userPrompt).toContain('stopped producing output');
+    expect(store.getRun(runId)?.stalledAt).toBeDefined();
+    expect(lifecycle(runId).some((m) => m.startsWith('stalled: no agent output for 10m'))).toBe(true);
+    expect(store.getRun(runId)?.status).not.toBe('failed');
+  });
+
+  it('parks a run that stalls again after its restart as needs-you, never failed', async () => {
+    const runId = await busyRun();
+    store.updateRun(runId, { stalledAt: new Date().toISOString() });
+    const t0 = Date.now();
+    manager!.checkStalls(t0);
+    manager!.checkStalls(t0 + 11 * MIN);
+    await expect.poll(() => store.getRun(runId)?.idleClosedAt, { timeout: 15_000 }).toBeDefined();
+    expect(store.getRun(runId)?.status).toBe('waiting');
+    expect(agent.specs).toHaveLength(1);
+    expect(lifecycle(runId).some((m) => m.startsWith('needs you: stalled'))).toBe(true);
+  });
+
+  it('leaves a turn alone while it produces output, and a run parked on the user', async () => {
+    const runId = await busyRun();
+    const t0 = Date.now();
+    manager!.checkStalls(t0);
+    manager!.checkStalls(t0 + 5 * MIN);
+    expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+    (manager as unknown as { waiting: Set<string> }).waiting.add(runId);
+    manager!.checkStalls(t0 + 60 * MIN);
+    expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+    expect(agent.specs).toHaveLength(1);
+  });
+
+  it('checks a parent whose only children wait on a human, but not one with a progressing child', async () => {
+    const parentId = await busyRun('wt', (id) => store.updateRun(id, { dispatch: { rootRunId: id } }));
+    const working = childOf(parentId, 'running');
+    const t0 = Date.now();
+    manager!.checkStalls(t0);
+    manager!.checkStalls(t0 + 11 * MIN);
+    expect(store.getRun(parentId)?.stalledAt).toBeUndefined();
+
+    // A child parked on its user (a stall park included) is not progress the parent waits on.
+    store.updateRun(working, { status: 'waiting' });
+    childOf(parentId, 'waiting');
+    manager!.checkStalls(t0 + 12 * MIN);
+    manager!.checkStalls(t0 + 23 * MIN);
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+    expect(store.getRun(parentId)?.stalledAt).toBeDefined();
+  });
+
+  it('reopens an idle-parked parent with the notice that its child stalled', async () => {
+    const parentId = await doneRun('parent');
+    store.updateRun(parentId, { status: 'waiting', dispatch: { rootRunId: parentId } });
+    store.updateRun(parentId, { idleClosedAt: new Date().toISOString() });
+    const childId = await busyRun('child', (id) => store.updateRun(id, { title: 'the child', dispatch: { rootRunId: parentId, parentRunId: parentId } }));
+    store.updateRun(childId, { stalledAt: new Date().toISOString() });
+    const t0 = Date.now();
+    manager!.checkStalls(t0);
+    manager!.checkStalls(t0 + 11 * MIN);
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+    expect(agent.specs[1]?.userPrompt).toContain(`Child task "the child" (${childId}) needs you: stalled`);
+    expect(store.getRun(childId)?.status).toBe('waiting');
+  });
+
+  it('does not count time a task spends waiting for a heavy-run slot', async () => {
+    const runId = await busyRun();
+    const dir = heavySlotsDir();
+    mkdirSync(dir, { recursive: true });
+    const marker = join(dir, `wait-${process.pid}-test.json`);
+    writeFileSync(marker, JSON.stringify({ pid: process.pid, taskId: runId }));
+    const t0 = Date.now();
+    try {
+      manager!.checkStalls(t0);
+      manager!.checkStalls(t0 + 25 * MIN);
+      expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+    } finally {
+      unlinkSync(marker);
+    }
+    // The window restarts when the wait ends: silence is judged from there, not from the launch.
+    manager!.checkStalls(t0 + 30 * MIN);
+    expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+    manager!.checkStalls(t0 + 36 * MIN);
+    await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+  });
+});

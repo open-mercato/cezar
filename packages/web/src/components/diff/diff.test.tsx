@@ -38,7 +38,8 @@ const ADDED: DiffFileChange = {
 /** The engine chunk loads lazily — settle on a rendered file header before asserting. */
 async function renderDiff(ui: React.ReactElement, settleText = 'src/a.ts') {
   const view = render(ui)
-  await screen.findByText(settleText)
+  // The engine chunk's first import in a busy worker can exceed findBy's 1s default.
+  await screen.findByText(settleText, {}, { timeout: 5000 })
   return view
 }
 
@@ -68,6 +69,26 @@ describe('Diff facade', () => {
     expect(screen.getByText('added')).not.toBeNull()
     const files = document.querySelectorAll('[data-slot="diff-file"]')
     expect(files).toHaveLength(2)
+  })
+
+  it('copies a file path from its header without toggling the file', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    try {
+      render(<Diff files={[{ ...MODIFIED, path: 'src/b.ts', oldPath: 'src/a.ts', status: 'renamed' }]} />)
+      const copy = await screen.findByRole('button', { name: 'Copy file path' })
+      const toggle = document.querySelector('[data-slot="diff-file-header"]') as HTMLElement
+      const expanded = toggle.getAttribute('aria-expanded')
+
+      fireEvent.click(copy)
+
+      expect(writeText).toHaveBeenCalledWith('src/b.ts')
+      await screen.findByRole('button', { name: 'Copied' })
+      expect(toggle.getAttribute('aria-expanded')).toBe(expanded)
+      expect(toggle.querySelector('button')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('shows the aggregate ± stat across files', async () => {
@@ -143,6 +164,38 @@ describe('Diff facade', () => {
     view.rerender(<Diff files={[{ ...MODIFIED, patch: MODIFIED.patch.replace('const two = 3', 'const two = 7') }]} />)
     expect(document.querySelector('[data-slot="diff-file-body"]')?.textContent).toContain('const two = 7')
     expect(colored()).toBe(true)
+  })
+
+  // Past SYNC_HIGHLIGHT_MAX_LINES / _CHARS render cannot yield, so a changed big file goes plain for
+  // a moment and the tokenize queue colours it again.
+  it.each([
+    ['over 200 lines', 250, 'v'],
+    ['over 20,000 characters', 50, 'x'.repeat(450)],
+  ])('re-highlights a changed file %s through the queue, not in render', async (_, count, filler) => {
+    const fileWith = (last: string): DiffFileChange => ({
+      path: 'src/many.ts',
+      status: 'added',
+      adds: count,
+      dels: 0,
+      patch: [
+        'diff --git a/src/many.ts b/src/many.ts',
+        `@@ -0,0 +1,${count} @@`,
+        ...Array.from({ length: count - 1 }, (_, i) => `+const ${filler}${i} = ${i}`),
+        `+const ${last} = 0`,
+        '',
+      ].join('\n'),
+    })
+    const colored = () =>
+      [...document.querySelectorAll('[data-slot="diff-file-body"] span[style]')].some((el) =>
+        (el.getAttribute('style') ?? '').includes('var(--syn'),
+      )
+    const view = render(<Diff files={[fileWith('first')]} />)
+    await waitFor(() => expect(colored()).toBe(true), { timeout: 5000 })
+
+    view.rerender(<Diff files={[fileWith('second')]} />)
+    expect(document.querySelector('[data-slot="diff-file-body"]')?.textContent).toContain('const second = 0')
+    expect(colored()).toBe(false)
+    await waitFor(() => expect(colored()).toBe(true), { timeout: 5000 })
   })
 
   describe('a large file', () => {
@@ -474,5 +527,23 @@ describe('Diff facade — an SVG is text, not a picture (#365 regression)', () =
       expect(document.querySelector('[data-slot="diff-markdown-preview"]')).toBeNull()
       expect(document.querySelector('[data-slot="diff-file-body"]')).not.toBeNull()
     })
+  })
+})
+
+describe('Diff onReady (#1286)', () => {
+  it('reports ready once the engine mounts and not-ready on unmount', async () => {
+    const onReady = vi.fn()
+    const { unmount } = await renderDiff(<Diff files={[MODIFIED]} viewRef={{ current: null }} onReady={onReady} />)
+    expect(onReady.mock.calls).toEqual([[true]])
+    unmount()
+    expect(onReady.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('the fallback publishes the same signal', () => {
+    const onReady = vi.fn()
+    const { unmount } = render(<DiffFallback files={[MODIFIED]} viewRef={{ current: null }} onReady={onReady} />)
+    expect(onReady.mock.calls).toEqual([[true]])
+    unmount()
+    expect(onReady).toHaveBeenLastCalledWith(false)
   })
 })

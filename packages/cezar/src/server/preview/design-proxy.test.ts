@@ -3,7 +3,7 @@ import { connect, type AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { DesignProxies, injectPicker, parseDesignTarget } from './design-proxy.ts';
+import { allowFramingBy, DesignProxies, injectPicker, mirroredPorts, parseDesignTarget } from './design-proxy.ts';
 import { PICKER_PATH, pickerScript } from './picker-script.ts';
 
 /**
@@ -66,6 +66,16 @@ describe('the Design Mode proxy', () => {
         res.writeHead(200, { 'content-type': 'application/javascript' }).end('console.log("<head>")');
         return;
       }
+      if (req.url === '/no-frame') {
+        res
+          .writeHead(200, {
+            'content-type': 'text/html',
+            'x-frame-options': 'SAMEORIGIN',
+            'content-security-policy': "default-src 'self'; frame-ancestors 'self'; script-src 'self'",
+          })
+          .end('<html><head></head></html>');
+        return;
+      }
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><html><head><title>t</title></head><body><button id="go">Go</button></body></html>');
     });
     upstream.on('upgrade', (req, socket) => {
@@ -117,7 +127,7 @@ describe('the Design Mode proxy', () => {
     const picker = await get(`${origin}${PICKER_PATH}`);
     expect(picker.status).toBe(200);
     expect(picker.headers['content-type']).toContain('javascript');
-    expect(picker.body).toContain(`"parentOrigin":"${COCKPIT}"`);
+    expect(picker.body).toContain(`"parentOrigins":["${COCKPIT}"]`);
     expect(picker.body).toContain(`"upstreamOrigin":"${upstreamOrigin}"`);
     // Never forwarded: the app has no such file, and must not be asked for it.
     expect(seen.some((entry) => entry.url === PICKER_PATH)).toBe(false);
@@ -139,6 +149,15 @@ describe('the Design Mode proxy', () => {
     // A foreign origin reaches the app exactly as sent, so the app's CORS/CSRF rules still judge it.
     await get(`${origin}/api`, { origin: 'https://evil.example' });
     expect(seen.at(-1)!.headers.origin).toBe('https://evil.example');
+  });
+
+  it('lets the cockpit frame an app that forbids embedding, and loosens nothing else', async () => {
+    const origin = await open();
+    const page = await get(`${origin}/no-frame`);
+    expect(page.headers['x-frame-options']).toBeUndefined();
+    expect(page.headers['content-security-policy']).toBe(
+      `default-src 'self'; frame-ancestors 'self' ${COCKPIT}; script-src 'self'`,
+    );
   });
 
   it('keeps a redirect to the app inside the proxy and lets any other leave', async () => {
@@ -187,6 +206,17 @@ describe('the Design Mode proxy', () => {
     proxies.closeAll();
     expect(proxies.size).toBe(0);
     await expect(get(`${first}/`)).rejects.toThrow();
+  });
+
+  // The idle process stop asks this so it never stops a server Design Mode is showing (PR #2657).
+  it('reports the mirrored port while it was used recently, and forgets it once closed', async () => {
+    const port = (upstream.address() as AddressInfo).port;
+    expect(mirroredPorts().has(port)).toBe(false);
+    await get(`${await open()}/`);
+    expect(mirroredPorts().has(port)).toBe(true);
+    expect(mirroredPorts(60_000, Date.now() + 120_000).has(port)).toBe(false);
+    proxies.closeAll();
+    expect(mirroredPorts().has(port)).toBe(false);
   });
 
   it('evicts the least recently used listener at the cap', async () => {
@@ -249,6 +279,32 @@ describe('parseDesignTarget', () => {
   });
 });
 
+describe('allowFramingBy', () => {
+  it("replaces 'none', keeps a policy without frame-ancestors, and rewrites every header", () => {
+    const headers: Record<string, string | string[]> = {
+      'content-security-policy': ["frame-ancestors 'none'", "default-src 'self'"],
+    };
+    allowFramingBy(headers, COCKPIT);
+    expect(headers['content-security-policy']).toEqual([`frame-ancestors ${COCKPIT}`, "default-src 'self'"]);
+  });
+
+  it('replaces an X-Frame-Options-only policy with one that still refuses every other parent', () => {
+    const sameOrigin: Record<string, string | string[]> = { 'x-frame-options': 'SAMEORIGIN' };
+    allowFramingBy(sameOrigin, COCKPIT);
+    expect(sameOrigin).toEqual({ 'content-security-policy': [`frame-ancestors 'self' ${COCKPIT}`] });
+
+    const deny: Record<string, string | string[]> = { 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'self'" };
+    allowFramingBy(deny, COCKPIT);
+    expect(deny).toEqual({ 'content-security-policy': ["default-src 'self'", `frame-ancestors ${COCKPIT}`] });
+  });
+
+  it('leaves an app that sends no framing policy as it was', () => {
+    const headers: Record<string, string | string[]> = { 'content-security-policy': "default-src 'self'" };
+    allowFramingBy(headers, COCKPIT);
+    expect(headers).toEqual({ 'content-security-policy': "default-src 'self'" });
+  });
+});
+
 describe('injectPicker', () => {
   const tag = `<script src="${PICKER_PATH}" data-cezar-design></script>`;
   it.each([
@@ -263,13 +319,13 @@ describe('injectPicker', () => {
 
 describe('pickerScript', () => {
   it('is syntactically valid JavaScript with the config inlined', () => {
-    const source = pickerScript({ parentOrigin: COCKPIT, upstreamOrigin: 'http://localhost:5173' });
+    const source = pickerScript({ parentOrigins: [COCKPIT], upstreamOrigin: 'http://localhost:5173' });
     expect(source).not.toContain('__CEZAR_DESIGN_CONFIG__');
     expect(() => new Function(source)).not.toThrow();
   });
 
   it('keeps a hostile origin string inert', () => {
-    const source = pickerScript({ parentOrigin: '</script><script>alert(1)', upstreamOrigin: '$&$1' });
+    const source = pickerScript({ parentOrigins: ['</script><script>alert(1)'], upstreamOrigin: '$&$1' });
     expect(source).not.toContain('</script>');
     expect(source).toContain('"upstreamOrigin":"$&$1"');
     expect(() => new Function(source)).not.toThrow();

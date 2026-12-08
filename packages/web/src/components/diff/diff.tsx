@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import { ImagePreview, shouldPreviewImage } from './image-preview'
 import { diffScroller, scrollWithin } from './scroll-within'
 import type { DiffFileChange, DiffProps } from './types'
+import { useDiffReady } from './use-diff-ready'
 
 /**
  * `<Diff>` — the ONE diff surface of the cockpit (spec §"Session git view" #390; R5 1.4).
@@ -60,7 +61,7 @@ export function Diff(props: DiffProps) {
   // The empty state needs no engine — render it synchronously, chunk or no chunk.
   if (props.files.length === 0) {
     return (
-      <p data-slot="diff-empty" className={cn('px-1 text-xs text-soft-foreground', props.className)}>
+      <p data-slot="diff-empty" className={cn('px-1 text-label text-muted-foreground', props.className)}>
         No changes.
       </p>
     )
@@ -68,7 +69,7 @@ export function Diff(props: DiffProps) {
   if (engine === 'failed') return <DiffFallback {...props} />
   if (engine === null) {
     return (
-      <p data-slot="diff-loading" className={cn('px-1 text-xs text-soft-foreground', props.className)}>
+      <p data-slot="diff-loading" className={cn('px-1 text-label text-soft-foreground', props.className)}>
         Loading diff…
       </p>
     )
@@ -82,7 +83,7 @@ export function Diff(props: DiffProps) {
  * the engine chunk can. Split mode degrades to unified and Markdown `preview` to the plain
  * patch; that is documented degradation, not a bug.
  */
-export function DiffFallback({ files, wrap = false, imageSrc, oldImageSrc, onOpenInApp, viewRef, className }: DiffProps) {
+export function DiffFallback({ files, wrap = false, imageSrc, oldImageSrc, onOpenInApp, viewRef, onReady, className }: DiffProps) {
   const stat: DiffStat = {
     adds: files.reduce((sum, file) => sum + file.adds, 0),
     dels: files.reduce((sum, file) => sum + file.dels, 0),
@@ -95,6 +96,7 @@ export function DiffFallback({ files, wrap = false, imageSrc, oldImageSrc, onOpe
   // (this stays inline rather than importing that helper: it lives in the lazy engine chunk,
   // and the fallback exists precisely for when that chunk is unreachable).
   const root = useRef<HTMLDivElement | null>(null)
+  useDiffReady(onReady)
   useImperativeHandle(viewRef, () => ({
     scrollToPath: (path: string) => {
       for (const element of root.current?.querySelectorAll<HTMLElement>('[data-slot="diff-file"]') ?? []) {
@@ -152,15 +154,15 @@ function FallbackFile({
           {file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
         </span>
         <span className="ml-auto shrink-0">
-          <DiffStatLabel stat={{ adds: file.adds, dels: file.dels, files: 1 }} className="text-[11px]" />
+          <DiffStatLabel stat={{ adds: file.adds, dels: file.dels, files: 1 }} className="text-meta" />
         </span>
       </header>
       {shouldPreviewImage(file) ? (
         <ImagePreview file={file} imageSrc={imageSrc} oldImageSrc={oldImageSrc} onOpenInApp={onOpenInApp} />
       ) : file.binary ? (
-        <p className="px-4 py-2.5 text-xs text-soft-foreground">Binary file — no text diff.</p>
+        <p className="px-4 py-2.5 text-label text-muted-foreground">Binary file — no text diff.</p>
       ) : file.patch === '' ? (
-        <p className="px-4 py-2.5 text-xs text-soft-foreground">No content changes (metadata only).</p>
+        <p className="px-4 py-2.5 text-label text-muted-foreground">No content changes (metadata only).</p>
       ) : (
         <pre
           className={cn(

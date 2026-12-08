@@ -1,7 +1,8 @@
-import { deferredBindingSchema, queueWaitReasonSchema } from '@open-mercato/cezar-contract';
+import { RUN_PR_REF_RANK, stepToolPolicySchema, deferredBindingSchema, modelUsageSchema, queueWaitReasonSchema, runAgentSwitchSchema, taskAskRecordSchema, trackerAccessSchema, type QuestionClosed, type QuestionStale, type TaskAskRecord } from '@open-mercato/cezar-contract';
 import { EventEmitter } from 'node:events';
 import { runLifecycleSnapshot, type RunLifecycleObserver, type RunLifecycleSnapshot } from './lifecycle.ts';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { cezarHomeDir } from '../paths.ts';
 import { threadId } from 'node:worker_threads';
 import { hostname, uptime } from 'node:os';
 import {
@@ -17,27 +18,38 @@ import {
   readlinkSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { StreamRedaction } from './stream-redaction.ts';
+import { readHandoff } from '../handoff.ts';
 import { renameSyncWithRetry } from '../fs-rename.ts';
-import { collectSecretValues, redactDeep, redactSecrets } from '../core/secret-redaction.ts';
+import { collectSecretValues, CredentialPublication } from '../core/secret-redaction.ts';
+import type { AgentUsageStatus } from '../core/agent-runner.ts';
 // Sibling module, files only — a draft belongs to a run and is deleted with it (#939).
+import { sweepOrphanTaskFiles } from './task-files.ts';
 import { deleteRunDrafts } from './drafts.ts';
 import { deleteRunLayouts, pruneOrphanLayouts } from './layouts.ts';
+import { runRetentionLimits } from './history-pools.ts';
 import { failureKind, taskFailedLabel } from './failure-kind.ts';
 import { track } from '../telemetry.ts';
 import { reportAgentError } from './agent-error-telemetry.ts';
 // Pure, dependency-free reference helpers — the same sanity bound the marker parser applies.
 import { MAX_REF } from './task-refs.ts';
+import { ASK_ENDING_STATUSES, asksReplacedBy, asksPartlyReasked, capTaskAsks, isOpenAsk } from './task-asks.ts';
+import { askClosedEvent } from '../core/ui-events.ts';
 // Type-only module (zod + nothing else), so this cannot cycle back into the store.
 import { workflowDefSchema } from '../workflows/types.ts';
 // A contract VALUE, like `workspaceUiStateSchema` in `workspace/migrations.ts`: the persisted
 // `dispatch` object and its wire half are literally the same schema, so they cannot drift.
-import { dispatchSchema, trackerAssociationSchema, trackerAutomationEventSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
+import type { DispatchReport, RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
+import { RUN_TAGS_MAX, runTagSchema } from '@open-mercato/cezar-contract';
+import { dispatchSchema, runParkedSchema, runSubjectSchema, trackerAssociationSchema, trackerAutomationEventSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
 
+import { foldReportedModel, foldRunModels } from './reported-model.ts';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
 
 import type { RunnerId } from '../core/agent-runner.ts';
@@ -62,6 +74,8 @@ export type StepStatus =
   | 'skipped';
 
 const usageCounterSchema = z.number().finite().nonnegative();
+/** Pending dismiss notes kept for the next Continue (Questions inbox spec § Telling the agent). */
+export const TASK_ASK_NOTES_MAX = 5;
 
 /**
  * A runner id as it may appear in a PERSISTED record, normalized to the
@@ -87,6 +101,9 @@ const storedRunnerSchema = z
   .enum([...RUNNER_IDS, 'claude-cli'])
   .transform((id) => (id === 'claude-cli' ? ('claude' as const) : id));
 
+/** The longest `freshPrompt` a step keeps: the Continue route's own bound on its text. */
+export const FRESH_PROMPT_MAX = 100_000;
+
 const stepStateSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -108,18 +125,39 @@ const stepStateSchema = z.object({
   error: z.string().optional(),
   /** Latest backend-owned session id, used for same-backend Continue. */
   sessionId: z.string().optional(),
+  /** Safe alias persisted so the wire stays safe after the publication context is released. */
+  publicSessionId: z.string().optional(),
   /** Backend that owns `sessionId`. Optional so pre-affinity runs.json files still parse;
    *  `storedRunnerSchema` so a legacy `claude-cli` folds to `claude` instead of failing (#547). */
   backend: storedRunnerSchema.optional(),
+  /** Reasoning level selected when this agent step began; absent retains the native default. */
+  reasoningEffort: z.string().trim().min(1).max(64).optional(),
   /** Agent profile (account) this step actually spawned under — `default`, or a stored profile
    *  id (spec 2026-07-29-agent-profiles). Recorded rather than re-derived because a session id
    *  only means something inside the config dir that created it: `sessionId` and `profileId` are
    *  a PAIR. Without it, changing the project's account would silently make Continue resume
    *  against the wrong account's session store. Absent = the discovered default. */
   profileId: z.string().optional(),
+  /** A queued Continue that dropped the old session when the selected account was replaced. */
+  startNewSession: z.literal(true).optional().catch(undefined),
+  /** A Continue opened with `freshContext` (#2513): a restart while it is queued must not resume. */
+  freshContext: z.literal(true).optional().catch(undefined),
+  /** A queued fresh Continue's instruction, so a restart opens it with that text; cleared on open
+   *  and on cancel. Redacted on write like `error` (`redactStepPatch`), so no secret reaches
+   *  `runs.json` or the SSE stream: a fresh Continue revived after a restart sees [REDACTED] where
+   *  the instruction held a secret. A longer one is never written (`FRESH_PROMPT_MAX`). */
+  freshPrompt: z.string().max(FRESH_PROMPT_MAX).optional().catch(undefined),
+  toolPolicy: stepToolPolicySchema.optional(),
   /** Canonical provider/model identity resolved for this step. Optional so older runs.json files
    *  remain readable and auto-model steps can retain an absent identity. */
   modelIdentity: z.string().optional(),
+  /** Raw model this turn was spawned with ('' = deliberately auto), so a continued turn keeps
+   *  the model of the step that owns its session (#1488). Absent on older records. */
+  model: z.string().optional(),
+  /** The model the agent reported actually running (latest main one) and every model the
+   *  step's turns used — see `recordReportedModel`. Unreadable values drop, never the record. */
+  actualModel: z.string().optional().catch(undefined),
+  modelsUsed: z.array(modelUsageSchema).optional().catch(undefined),
   /** Dollar cost reported by the claude CLI for this step's turns. */
   costUsd: z.number().optional(),
 });
@@ -138,6 +176,14 @@ const queuedMessageSchema = z.object({
 
 /** One authoritative PR association for a task. Older records project their scalar fields
  * into this list on first append, so no migration is needed. */
+/** Per-entry salvage for `RunRecord.asks`: one unreadable ask costs only itself, never the list. */
+function salvageTaskAsks(list: unknown[]): TaskAskRecord[] {
+  return list.flatMap((entry) => {
+    const parsed = taskAskRecordSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
 const prRefSchema = z.object({
   number: z.number().int().positive().max(MAX_REF),
   url: z.string().url().optional(),
@@ -182,6 +228,8 @@ export const runRecordSchema = z.object({
    *  (#image-display) — persisted like agent screenshots, served from `/images/`. */
   taskImages: z.array(z.string()).optional(),
   model: z.string().optional(),
+  /** Per-run Codex reasoning level. Optional so runs written before the feature still parse. */
+  reasoningEffort: z.string().trim().min(1).max(64).optional(),
   /** Canonical provider/model identity (#405) — the normalised `provider/model`
    *  (e.g. `anthropic/claude-opus-4-8`) the run actually used, resolved from the
    *  free-text `model` against the chosen runner. Additive and optional: pre-#405
@@ -192,6 +240,10 @@ export const runRecordSchema = z.object({
    *  whenever it says something `model` does not — so this is no longer a
    *  write-only field whose next reader has to guess whether it is load-bearing. */
   modelIdentity: z.string().optional(),
+  /** Run-level summary of the steps' `actualModel`/`modelsUsed`: the latest main model reported,
+   *  and every model seen, first-seen order. Absent until an agent reports one. */
+  actualModel: z.string().optional().catch(undefined),
+  modelsUsed: z.array(z.string()).optional().catch(undefined),
   /** Agent backend this run used — drives "open in CLI" resume command. `storedRunnerSchema`
    *  so a legacy `claude-cli` record folds to `claude` instead of failing the whole index (#547). */
   runner: storedRunnerSchema.optional(),
@@ -200,6 +252,24 @@ export const runRecordSchema = z.object({
    *  own selection — an override for Claude says nothing about which Codex account a mixed
    *  workflow's codex step should use. Absent = follow the project. */
   agentProfile: z.string().optional(),
+  /** Creation timestamp of the explicitly selected or admitted registry account. */
+  agentProfileAddedAt: z.string().optional(),
+  agentProfileIncarnation: z.uuid().optional(),
+  /** Older startup fallback records only bound the account ID. */
+  requireAgentProfile: z.literal(true).optional().catch(undefined),
+  /** Task tags, id plus a display snapshot (spec 2026-11-23-task-tags). `.catch` so a hand-edited
+   *  value drops only the tags, never the run. Omitted, never `[]`, when the run has none. */
+  tags: z.array(runTagSchema).max(RUN_TAGS_MAX).optional().catch(undefined),
+  fallbackPolicy: z.object({
+    enabled: z.boolean(),
+    candidates: z.array(z.object({ provider: z.string(), profileId: z.string(), model: z.string().optional() })).max(10),
+    revision: z.number().int().nonnegative(), incarnation: z.string().nullable(), revocation: z.string().nullable(),
+    source: z.literal('manager').optional().catch(undefined),
+    managerId: z.string().optional().catch(undefined),
+    /** Placed by the manager's roles, not an explicit account (spec 2026-11-25-manager-task-routing). */
+    routed: z.boolean().optional().catch(undefined),
+    modelExplicit: z.boolean().optional().catch(undefined),
+  }).optional().catch(undefined),
   /** Echo of the extra system prompt this run actually used (R2): the
    *  `POST /api/runs` override, or the `config.json` default it fell back to.
    *  Deliberately NOT the full composed prompt — skill bodies and the handoff
@@ -255,6 +325,8 @@ export const runRecordSchema = z.object({
       event: trackerAutomationEventSchema.optional(),
       timestamp: z.string().optional(),
       change: z.object({ fromId: z.string().optional(), toId: z.string().optional(), labelId: z.string().optional(), labelName: z.string().optional() }).optional(),
+      issueId: z.string().optional(),
+      access: trackerAccessSchema.optional(),
       key: z.string(),
       url: z.string().url(),
     })
@@ -273,9 +345,18 @@ export const runRecordSchema = z.object({
    *  a `dispatch` that no longer fits must drop the FIELD, never the whole index. The run then reads
    *  as an ordinary flat task — degraded, but running. */
   dispatch: dispatchSchema.optional().catch(undefined),
+  /** Optional launch-time grant; malformed authorization fails closed without dropping the run. */
+  dispatchAuthorized: z.boolean().optional().catch(false),
+  /** What this run assessed (spec 2026-10-22-html-artifacts-and-impact, Q10); a bad one drops the field. */
+  subject: runSubjectSchema.optional().catch(undefined),
   status: z.enum(['queued', 'running', 'waiting', 'review', 'done', 'failed', 'cancelled']),
   attentionRequest: webhookAttentionRequestSchema.optional().catch(undefined),
   completionReason: webhookCompletionReasonSchema.optional().catch(undefined),
+  /** The run's `CEZ:ASK` questions (Questions inbox spec). An older cezar's `z.object` strips the
+   *  unknown key rather than rejecting the run, so this lives on the record, not in a sidecar. */
+  asks: z.array(z.unknown()).transform(salvageTaskAsks).optional().catch(undefined),
+  /** Dismiss notes waiting for the next Continue (the session was closed when the user skipped). */
+  askNotes: z.array(z.string().max(1000)).max(TASK_ASK_NOTES_MAX).optional().catch(undefined),
   /** Sub-state of `running` (spec 2026-07-18-subagent-monitoring-status, #490):
    *  `monitoring` while the agent is still working on its own downstream work.
    *  Optional/absent on old runs; cleared when the run resumes or ends. */
@@ -305,6 +386,32 @@ export const runRecordSchema = z.object({
    * so a Continue, a Finish or a cancel clears it without the caller's help.
    */
   awaitingAnswerSince: z.string().datetime().optional().catch(undefined),
+  /**
+   * When the inactivity timer closed the session of a run parked on the user. Housekeeping, not a
+   * state change (spec 2026-11-04-idle-closed-attention-state § Revision): the run stays `waiting`
+   * with no process, and the next message reopens it. Older records and dispatched children carry
+   * it on a `failed` run. Only a `waiting` or `failed` run carries it.
+   */
+  idleClosedAt: z.string().datetime().optional().catch(undefined),
+  /** The last turn the agent finished inside a session. Steps stamp only their start, so a long
+   *  Continue step otherwise reads idle since it opened (`lastActivityAt`, live run 78b662fd). */
+  lastTurnAt: z.string().datetime().optional().catch(undefined),
+  /** When the stall watchdog restarted this run on its own; a completed turn clears it, and a
+   *  second stall while it is set parks the run for the user instead (`RunManager.checkStalls`). */
+  stalledAt: z.string().datetime().optional().catch(undefined),
+  /** The manager whose `task create` started this run (spec 2026-10-31-managers). */
+  startedByManager: z.object({ id: z.string(), name: z.string() }).optional().catch(undefined),
+  /** Why a `cancelled` run was stopped and who stopped it, when the canceller said (`POST /runs/:id/cancel`). */
+  cancelReason: z.string().optional(),
+  cancelledBy: z.string().optional(),
+  agentSwitch: runAgentSwitchSchema.optional(),
+  /**
+   * When the current wait on the user began: stamped by `updateRun` on entering `waiting` or on a
+   * new question while there, so a wait has an identity even without a question. It outlives the
+   * session on an unanswered question (`awaitingAnswerSince`), which is still the same wait, so a
+   * manager reports it once. Additive and optional (BACKWARD_COMPATIBILITY §3).
+   */
+  waitingSince: z.string().datetime().optional().catch(undefined),
   /**
    * A run a `checkout: 'pr-head'` automation launched on a pull request's head (spec
    * 2026-10-06-agentic-e2e-checks Phase 3). `headSha` is what was fetched and tested — also the
@@ -337,9 +444,27 @@ export const runRecordSchema = z.object({
   /** Consecutive automatic resumes since the last human turn — the safety cap's counter.
    *  Persisted so a restart cannot reset a loop back to zero. */
   autoResumeAttempts: z.number().int().min(0).optional().catch(undefined),
+  /** Accounts this run exhausted before a fallback moved it on (spec 2026-10-20-agent-usage-limit-fallback):
+   *  known reset times also persist in the workspace hold store, independently of this run. */
+  usageLimitHolds: z.array(z.object({ account: z.string().min(1), until: z.string().datetime() })).max(20).optional().catch(undefined),
+  /** The current unattended fallback episode: every provider:account already tried (the starting one
+   *  included) and the continuation step reserved for the successor. Reset by a human Continue. */
+  fallbackEpisode: z.object({
+    /** Selecting a successor, before a continuation is reserved. Run status is queued. */
+    pending: z.boolean().optional(),
+    attempted: z.array(z.string()).max(20),
+    current: z.object({ key: z.string(), stepId: z.string() }).optional(),
+    /** Selection ended without a successor, or was cancelled; automatic recovery must not reopen it. */
+    done: z.boolean().optional(),
+  }).optional().catch(undefined),
   /** Which automatic resume `autoResumeAt`/`autoResumeAttempts` belong to: a usage limit's reset
    *  window, or a retry after a transient provider failure — which holds no account. Absent = limit. */
   autoResumeReason: z.enum(['usage_limit', 'transient']).optional().catch(undefined),
+  /** The resumed session observed the usage window open; its account hold is released (#2525). */
+  autoResumeWindowOpen: z.boolean().optional().catch(undefined),
+  /** Why a `waiting` run with no process waits: an agent login was rejected and a reconnect resumes
+   *  it (spec 2026-11-18-inline-account-reconnect). Only a `waiting` run carries it. */
+  parked: runParkedSchema.optional().catch(undefined),
   createdAt: z.string(),
   startedAt: z.string().optional(),
   finishedAt: z.string().optional(),
@@ -347,6 +472,18 @@ export const runRecordSchema = z.object({
   inputTokens: usageCounterSchema.optional(),
   outputTokens: usageCounterSchema.optional(),
   costUsd: z.number().optional(),
+  /** Latest context fill and plan usage windows the agent reported (the header's live gauges). */
+  liveUsage: z
+    .object({
+      contextTokens: usageCounterSchema.optional(),
+      contextWindow: usageCounterSchema.optional(),
+      limits: z
+        .array(z.object({ window: z.string(), utilization: z.number(), resetsAt: z.string() }))
+        .optional(),
+      at: z.string(),
+    })
+    .optional()
+    .catch(undefined),
   /** First GitHub PR URL spotted in the transcript (the janitor trick). */
   pullRequestUrl: z.string().optional(),
   /** The PR this task is ABOUT (#407, spec 2026-07-16-pr-autodiscovery):
@@ -371,6 +508,9 @@ export const runRecordSchema = z.object({
    *  namer result may replace it). Missing on old runs = legacy behavior (auto
    *  fills only an unset titleSummary). Precedence: user > marker > auto. */
   titleOrigin: z.enum(['user', 'auto', 'marker']).optional(),
+  /** Set once the live refresh has fired: a task's title is refreshed from turn
+   *  context at most once, then stays put so the user can find it again. */
+  titleSettled: z.boolean().optional(),
   /** References the agent itself declared via `CEZ:PR=` / `CEZ:ISSUE=` markers
    *  (spec 2026-07-18-task-ref-markers). Presence of a kind makes it
    *  authoritative: the namer may no longer write that kind, and a declared PR
@@ -398,6 +538,8 @@ export const runRecordSchema = z.object({
   /** In-place but a read-only Ask task (spec 2026-10-20-trunk-based-projects): no lease, no
    *  writes, no landing. */
   readOnly: z.literal(true).optional(),
+  /** With `readOnly`: a manager's task, which the backend enforces too (spec 2026-10-31-managers). */
+  enforceReadOnly: z.literal(true).optional(),
   /** The last auto-land of an in-place run (spec 2026-10-20-trunk-based-projects). */
   landing: z
     .object({
@@ -421,6 +563,15 @@ export const runRecordSchema = z.object({
    *  dir gone, recoverable via `git worktree add`"; it excludes the run from the
    *  retention budget until the dir is re-materialized (resume clears it). */
   worktreeReclaimedAt: z.string().optional(),
+  /** Why an ended task's tree was KEPT by the landed reclaim (uncommitted or unpushed work);
+   *  cleared once it is reclaimed or the run is active again. */
+  worktreeKeptReason: z.enum(['uncommitted', 'unpushed']).optional().catch(undefined),
+  /** Leftover processes cezar stopped while the task had no turn running (dev servers, watchers,
+   *  browsers); the next turn is told so it restarts only what it needs, then this is cleared. */
+  stoppedProcesses: z.object({
+    at: z.string(),
+    processes: z.array(z.object({ command: z.string(), cwd: z.string().optional() })),
+  }).optional().catch(undefined),
   /** Parallel variants (spec 010): tasks sharing a groupId are one group. */
   groupId: z.string().optional(),
   /** Variant letter within the group — 'A' | 'B' | 'C' (kept as a string). */
@@ -443,6 +594,10 @@ export const runRecordSchema = z.object({
    *  the key rather than persist a `false` older cezars never wrote. */
   pinned: z.boolean().optional(),
   pinnedAt: z.string().optional(),
+  /** "Run First" (brief 2026-09-23-queued-task-run-next): the ISO time a queued run was
+   *  promoted to the front of its queue. Present only while the run is still `queued` —
+   *  `updateRun` retires it on any other status — so it survives a restart and nothing else. */
+  promotedAt: z.string().optional(),
   /** Read receipt (#unread-done-items): the ISO time the cockpit last opened this
    *  run's thread. A finished run reads as "unread" until it has been seen since it
    *  finished — see `isUnread()` in the cockpit's `lib/read-state.ts`. Absent on old
@@ -497,6 +652,19 @@ export type StepState = z.infer<typeof stepStateSchema>;
 export type QueuedMessage = z.infer<typeof queuedMessageSchema>;
 export type RunRecord = z.infer<typeof runRecordSchema>;
 
+type PublicStepState = Omit<RunRecord['steps'][number], 'publicSessionId'> & { sessionIdProjected?: true };
+
+/** Raw provider handles are for Continue and disk recovery; views only get their public projection. */
+export function publicRunRecord(run: RunRecord): Omit<RunRecord, 'steps'> & { steps: PublicStepState[] } {
+  if (!run.steps?.some((step) => step.publicSessionId !== undefined)) return run;
+  return {
+    ...run,
+    steps: run.steps.map(({ publicSessionId, ...step }) => publicSessionId === undefined
+      ? step
+      : { ...step, sessionId: publicSessionId, sessionIdProjected: true }),
+  };
+}
+
 /** One persisted event line; `type` mirrors AgentEvent plus engine lifecycle. */
 export interface RunEvent {
   seq: number;
@@ -508,17 +676,32 @@ export interface RunEvent {
 
 /** A layout file this young may belong to a run another process has not saved to the index yet. */
 const ORPHAN_LAYOUT_GRACE_MS = 10 * 60_000;
-const DEFAULT_RUNS_KEPT = 300;
-const DEFAULT_ARCHIVED_KEPT = 500;
-/** `CEZ_RUNS_KEEP` / `CEZ_ARCHIVED_RUNS_KEEP`: how many settled runs the index keeps (at least 1; live runs and active dispatch trees are never pruned). */
-function keepLimit(name: string, fallback: number): number {
-  const n = Number.parseInt(process.env[name] ?? '', 10);
-  return Number.isFinite(n) && n >= 1 ? n : fallback;
-}
 /** Every save rewrites the whole index, and a live run touches its record at event rate. */
 const SAVE_DEBOUNCE_MS = 1_000;
 /** Statuses the run manager still acts on — a record in one of them must outlive pruning. */
 const LIVE_STATUSES: ReadonlySet<string> = new Set<RunStatus>(['queued', 'running', 'waiting']);
+
+/**
+ * A record this version cannot read, kept verbatim (spec 2026-09-19-runner-seam-native-backends,
+ * Phase 0 — `runs.json` downgrade safety). A newer cezar may have written a runner id, a status or
+ * a field this one does not know; parsing the index as one array used to fail on that element,
+ * start empty, and the next save then overwrote every run. Salvaged records are invisible to the
+ * read API — nothing that consumes a `RunRecord` can be handed a shape it does not know — but not
+ * to lifecycle: `deleteRun` and `pruneOldRuns` address them through this header, and `saveNow`
+ * writes `raw` back unchanged, so an upgrade reads the record again exactly as it was.
+ */
+interface SalvagedRecord {
+  id: string;
+  createdAt: string;
+  archived: boolean;
+  raw: unknown;
+}
+/** The minimal header a record needs to be addressed and ordered; anything less is dropped as today. */
+const salvageHeaderSchema = z.object({
+  id: z.string().min(1),
+  createdAt: z.string().min(1),
+  archived: z.boolean().catch(false),
+});
 
 // Any host: GitHub Enterprise lives on arbitrary domains (`isGithubHost` can't be asked from a regex).
 const PR_URL_RE = /https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+/;
@@ -538,6 +721,26 @@ const MAX_TOOL_INPUT_HAYSTACK_CHARS = 8_192;
 /** The repository a project IS, as `resolveRepoHandle` reports it. `null`/absent means "unknown",
  *  which is a real and common state (no `gh`, no remote, a non-git root) — never an error. */
 export type RepoHandle = { owner: string; name: string };
+
+/** What a run's agent publishes for the user (spec 2026-10-22-html-artifacts-and-impact) — outside
+ *  the worktree, so it never reaches autosave, Changes or a PR, and survives Discard. */
+export function artifactsDir(dataDir: string, runId: string): string {
+  return join(dataDir, 'artifacts', runId);
+}
+
+/** Where an agent records the command that runs the tests related to its change, for the built-in
+ *  `Run tests` check (`workflows/templates.ts`). A dotfile, so the Assets listing never shows it, in
+ *  a directory every backend's sandbox already grants. */
+export function testCommandFile(dataDir: string, runId: string): string {
+  return join(artifactsDir(dataDir, runId), '.test-command');
+}
+
+/** A `github.pr-checkout` node's PR head, diff and metadata (`workflows/pr-checkout.ts`). Under
+ *  `~/.cezar`, outside every working directory — an in-place run's included — so Claude never
+ *  picks up the PR's nested CLAUDE.md or skills; read-only to the run's agents. */
+export function prCheckoutDir(dataDir: string, runId: string): string {
+  return join(cezarHomeDir(), 'pr-checkouts', createHash('sha256').update(resolve(dataDir)).digest('hex').slice(0, 16), runId);
+}
 
 /** `https://github.com/open-mercato/cezar/pull/402` → `open-mercato/cezar`, lowercased.
  *  Undefined for anything that is not a `<host>/<owner>/<repo>/<kind>/<n>` forge URL. */
@@ -599,6 +802,7 @@ function clearPendingAutoResume(run: RunRecord): void {
   run.autoResumeAt = undefined;
   run.autoResumeAttempts = undefined;
   run.autoResumeReason = undefined;
+  run.autoResumeWindowOpen = undefined;
 }
 
 /** The OS refused the write (EPERM/EACCES/EROFS) — the file is there, cezar may not touch it. */
@@ -620,6 +824,7 @@ function isArchivableOutcome(run: RunRecord): boolean {
  */
 function clearAwaitingAnswer(run: RunRecord): void {
   run.awaitingAnswerSince = undefined;
+  run.waitingSince = undefined;
 }
 
 /**
@@ -777,12 +982,8 @@ function refUrlNumber(url: string | undefined): number | undefined {
 }
 
 const PR_REF_CAP = 8;
-const PR_REF_RANK: Record<RunPrRef['origin'], number> = {
-  created: 0,
-  marker: 1,
-  legacy: 2,
-  derived: 3,
-};
+/** Which association speaks for the task; shared with the attention list (`currentTaskPr`). */
+const PR_REF_RANK = RUN_PR_REF_RANK;
 
 function legacyPrRefs(run: RunRecord): RunPrRef[] {
   const at = run.createdAt;
@@ -831,6 +1032,12 @@ function appendPrRefToRun(run: RunRecord, ref: Omit<RunPrRef, 'at'> & { at?: str
     }
     if (!existing.url && ref.url) {
       existing.url = ref.url;
+      changed = true;
+    }
+    // Declared again (`CEZ:PR`): it is the task's current PR from now on (spec 2026-11-23-needs-you-triage).
+    // Only a declaration: a patch re-sending `pullRequestUrl` is not news.
+    if (ref.origin === 'marker' && Date.parse(at) > Date.parse(existing.at)) {
+      existing.at = at;
       changed = true;
     }
   } else {
@@ -894,6 +1101,21 @@ function createdPrUrl(haystack: string): string | undefined {
 }
 
 /**
+ * A `waiting` run whose session the inactivity timer closed: no process and no slot, but the same
+ * state to the user, and a message reopens it (spec 2026-11-04-idle-closed-attention-state). An
+ * auth park (`parked`, spec 2026-11-18-inline-account-reconnect) is this rest state too.
+ */
+export function isIdleParked(run: Pick<RunRecord, 'status' | 'idleClosedAt'>): boolean {
+  return run.status === 'waiting' && run.idleClosedAt !== undefined;
+}
+
+export function authParkForAccount(run: Pick<RunRecord, 'status' | 'archived' | 'parked'>, provider: string, profileId: string) {
+  const { parked } = run;
+  return run.status === 'waiting' && !run.archived && parked?.kind === 'auth'
+    && parked.provider === provider && parked.profileId === profileId ? parked : undefined;
+}
+
+/**
  * Reconcile one record just read off disk with the fact that whichever process wrote it is gone.
  *
  * Mutates and returns `run`. Extracted from `RunStore.open` so the read-only index reader
@@ -914,14 +1136,20 @@ export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }
   // all still work.
   if (
     !opts?.keepLive &&
-    (run.status === 'running' || run.status === 'queued' || run.status === 'waiting')
+    (run.status === 'running' || run.status === 'queued' || run.status === 'waiting') &&
+    // An idle-parked run has no process to lose: it is a rest state, not a ghost.
+    !isIdleParked(run)
   ) {
     // A run parked on an unanswered `CEZ:ASK` still owes the user that question — the same
     // answer `RunManager.recover()` gives, so this reader and the manager agree on "needs you".
-    const askParked = run.status === 'waiting' && run.askParked === true;
+    const askParked = run.status === 'waiting' && (run.askParked === true || run.attentionRequest !== undefined);
+    // A wait has no `finishedAt`, and a cold read persists nothing: `now` would move on every read.
+    // A record from before `waitingSince` falls back to its last step, not its start.
+    const lastStepAt = run.steps.flatMap((step) => step.finishedAt ?? step.startedAt ?? []).sort().at(-1);
+    const stoppedAt = run.status === 'waiting' ? run.waitingSince ?? lastStepAt ?? run.startedAt ?? run.createdAt : new Date().toISOString();
     run.status = 'failed';
     run.error = 'interrupted — cezar process exited during the run';
-    run.finishedAt = run.finishedAt ?? new Date().toISOString();
+    run.finishedAt = run.finishedAt ?? stoppedAt;
     // Stamped from `finishedAt`, so every cold read of the same record agrees on the instant.
     if (askParked) run.awaitingAnswerSince = run.finishedAt;
     for (const step of run.steps) {
@@ -938,12 +1166,19 @@ export function reconcileLoadedRun(run: RunRecord, opts?: { keepLive?: boolean }
   if (run.status !== 'failed') run.autoResumeAt = undefined;
   // Likewise an unanswered question only means anything on the `failed` run it stopped.
   if (run.status !== 'failed') run.awaitingAnswerSince = undefined;
+  if (run.status !== 'failed' && run.status !== 'waiting') run.idleClosedAt = undefined;
+  if (run.status !== 'waiting') run.parked = undefined;
+  if (run.status !== 'waiting' && run.awaitingAnswerSince === undefined) run.waitingSince = undefined;
   // The wake counter is intentionally process-local, so a restarted process
   // starts a fresh epoch instead of displaying a stale cap.
   run.monitoringWakeCapReached = undefined;
   // A mid-workflow ask park (#917) means nothing off a `waiting` run — including
   // the `failed` written just above for readers that do not recover.
   if (run.status !== 'waiting') run.askParked = undefined;
+  // A "Run First" place is a place in the QUEUE — the `failed` written above for readers that do
+  // not recover gives it up, exactly as `updateRun` retires it on any other status. Left behind,
+  // a later Continue would re-queue the run carrying a mark the user never renewed.
+  if (run.status !== 'queued') run.promotedAt = undefined;
   if (run.status !== 'waiting') run.attentionRequest = undefined;
   if (run.status !== 'done') run.completionReason = undefined;
   // Heal a record written before `referencedPrDeclaration` existed: a task that re-declared
@@ -1162,7 +1397,8 @@ function lockRunIndex(dataDir: string): () => void {
  * File-backed run store: `runs.json` index (atomic tmp+rename writes, the
  * pattern from @cezar/core's IssueStore) plus one append-only NDJSON event
  * file per run. Also the in-process event bus the SSE endpoints subscribe to:
- * emits `('run', RunRecord)` and `('event', { runId, event: RunEvent })`.
+ * emits `('run', RunRecord)`, `('event', { runId, event: RunEvent })` and
+ * `('artifacts', { runId, artifacts, truncated })`.
  */
 export class RunStore extends EventEmitter {
   private runs = new Map<string, RunRecord>();
@@ -1191,6 +1427,8 @@ export class RunStore extends EventEmitter {
   private sessionBackends = new Map<string, string>();
   /** Local snapshot at open/last successful save, for merging only our subsequent changes. */
   private persisted = new Map<string, string>();
+  /** Records preserved unread — see `SalvagedRecord`. Keyed like `runs`; an id is in one or the other. */
+  private readonly salvaged = new Map<string, SalvagedRecord>();
   /** Ids this process removed on purpose — see `forget`, which is the only thing that writes it. */
   private forgotten = new Set<string>();
   private saveTimer: NodeJS.Timeout | null = null;
@@ -1213,6 +1451,11 @@ export class RunStore extends EventEmitter {
     this.setMaxListeners(100);
   }
 
+  /** Stable identity for observers that outlive a store instance. */
+  getDataDir(): string {
+    return this.dataDir;
+  }
+
   /** See `reconcileLoadedRun` for what `keepLive` (#367) decides about live-looking rows. */
   static open(dataDir: string, opts?: { keepLive?: boolean }): RunStore {
     const store = new RunStore(dataDir);
@@ -1229,16 +1472,37 @@ export class RunStore extends EventEmitter {
     if (existsSync(indexPath)) {
       try {
         const raw = JSON.parse(readFileSync(indexPath, 'utf8'));
-        const parsed = z.array(runRecordSchema).safeParse(raw);
-        if (parsed.success) {
-          for (const run of parsed.data) {
-            store.persisted.set(run.id, JSON.stringify(run));
-            store.runs.set(run.id, reconcileLoadedRun(run, opts));
+        if (Array.isArray(raw)) {
+          // Per-record salvage: one element this version cannot read costs only itself. It is kept
+          // verbatim under its header (see `SalvagedRecord`) so the next save carries it over and a
+          // later version reads it again; an element without a usable header cannot be addressed
+          // or ordered and is dropped, as the whole-array parse used to drop everything.
+          let dropped = 0;
+          for (const entry of raw) {
+            const parsed = runRecordSchema.safeParse(entry);
+            if (parsed.success) {
+              // A readable copy wins over an unreadable one of the same id, whichever came first.
+              store.salvaged.delete(parsed.data.id);
+              store.persisted.set(parsed.data.id, JSON.stringify(parsed.data));
+              store.runs.set(parsed.data.id, reconcileLoadedRun(parsed.data, opts));
+              continue;
+            }
+            const header = salvageHeaderSchema.safeParse(entry);
+            if (header.success && !store.runs.has(header.data.id)) store.salvaged.set(header.data.id, { ...header.data, raw: entry });
+            else dropped++;
+          }
+          if (store.salvaged.size > 0 || dropped > 0) {
+            const preserved = store.salvaged.size;
+            console.warn(
+              `[cez] runs.json: ${preserved} task record${preserved === 1 ? '' : 's'} this version cannot read ${preserved === 1 ? 'was' : 'were'} preserved unread` +
+                (dropped > 0 ? `; ${dropped} without a usable id/createdAt header ${dropped === 1 ? 'was' : 'were'} dropped` : ''),
+            );
+            store.indexReadHealth = { state: 'complete', omittedRuns: preserved + dropped, reason: 'Some task records could not be read by this server' };
           }
           // Only behind an index that actually loaded — an unreadable one would orphan every layout.
-          pruneOrphanLayouts(dataDir, new Set(store.runs.keys()), ORPHAN_LAYOUT_GRACE_MS);
+          pruneOrphanLayouts(dataDir, new Set([...store.runs.keys(), ...store.salvaged.keys()]), ORPHAN_LAYOUT_GRACE_MS);
         } else {
-          store.indexReadHealth = { state: 'unavailable', omittedRuns: Array.isArray(raw) ? raw.length : 0, reason: 'Task index could not be loaded by this server' };
+          store.indexReadHealth = { state: 'unavailable', omittedRuns: 0, reason: 'Task index could not be loaded by this server' };
         }
       } catch {
         store.indexReadHealth = { state: 'unavailable', omittedRuns: 0, reason: 'Task index could not be loaded by this server' };
@@ -1331,11 +1595,18 @@ export class RunStore extends EventEmitter {
     workflow: string;
     task: string;
     model?: string;
+    reasoningEffort?: string;
     runner?: RunnerId;
     /** Composer's per-task agent account (spec 2026-07-29-agent-profiles). */
     agentProfile?: string;
+    agentProfileAddedAt?: string;
+    agentProfileIncarnation?: string;
+    /** Resolved task tags (spec 2026-11-23-task-tags); empty or absent stores nothing. */
+    tags?: RunRecord['tags'];
+    fallbackPolicy?: RunRecord['fallbackPolicy'];
     generateFollowups?: boolean;
     autonomous?: boolean;
+    dispatchAuthorized?: boolean;
     worktree?: false;
     groupId?: string;
     variant?: string;
@@ -1353,10 +1624,16 @@ export class RunStore extends EventEmitter {
       workflow: input.workflow,
       task: input.task,
       model: input.model,
+      reasoningEffort: input.reasoningEffort,
       runner: input.runner,
       agentProfile: input.agentProfile,
+      ...(input.agentProfileAddedAt !== undefined ? { agentProfileAddedAt: input.agentProfileAddedAt } : {}),
+      ...(input.agentProfileIncarnation !== undefined ? { agentProfileIncarnation: input.agentProfileIncarnation } : {}),
+      ...(input.tags && input.tags.length > 0 ? { tags: input.tags.map((tag) => ({ ...tag })) } : {}),
+      fallbackPolicy: input.fallbackPolicy,
       generateFollowups: input.generateFollowups,
       autonomous: input.autonomous,
+      ...(input.dispatchAuthorized !== undefined ? { dispatchAuthorized: input.dispatchAuthorized } : {}),
       worktree: input.worktree,
       groupId: input.groupId,
       variant: input.variant,
@@ -1385,6 +1662,7 @@ export class RunStore extends EventEmitter {
   updateRun(id: string, patch: Partial<Omit<RunRecord, 'id' | 'steps'>>): RunRecord | undefined {
     const run = this.runs.get(id);
     if (!run) return undefined;
+    const wasLive = LIVE_STATUSES.has(run.status);
     if (Object.prototype.hasOwnProperty.call(patch, 'issueNumber')) {
       delete run.referencedIssueNumberSeeded;
     }
@@ -1410,17 +1688,47 @@ export class RunStore extends EventEmitter {
     if (normalized.status && normalized.status !== 'waiting') {
       normalized.askParked = undefined;
     }
+    // "Run First" (brief 2026-09-23-queued-task-run-next) is a place in the QUEUE, so any run
+    // leaving it — starting, cancelled, failed — gives the place up. A run that later comes back
+    // (a Continue deferred for capacity, a usage-limit send-back) re-enters at the tail like
+    // everyone else instead of silently jumping the line on a stale mark.
+    if (normalized.status && normalized.status !== 'queued') {
+      normalized.promotedAt = undefined;
+    }
     // An unanswered question belongs to the `failed` run its closed session left behind: the
     // Continue that answers it (`running`/`queued`), and every settlement, retire it.
     if (normalized.status && normalized.status !== 'failed') {
       normalized.awaitingAnswerSince = undefined;
+      // An idle park keeps its marker through its own `waiting` writes; a reopen retires it. An auth
+      // park closes its session as it parks, so it stamps the marker in its own transition.
+      if ((normalized.status !== 'waiting' || run.status !== 'waiting') && !(normalized.status === 'waiting' && normalized.parked)) {
+        normalized.idleClosedAt = undefined;
+      }
+    }
+    // An auth park (spec 2026-11-18-inline-account-reconnect) lasts exactly as long as its wait:
+    // a Continue, a cancel or a resume retires it without the caller's help.
+    if (normalized.status && normalized.status !== 'waiting') normalized.parked = undefined;
+    // Stamped here so no park site can forget it; every wait reaches the record through this line.
+    if (resultingStatus === 'waiting') {
+      const requestId = 'attentionRequest' in normalized ? normalized.attentionRequest?.requestId : run.attentionRequest?.requestId;
+      if (run.status !== 'waiting' || run.waitingSince === undefined || requestId !== run.attentionRequest?.requestId) {
+        normalized.waitingSince = new Date().toISOString();
+      }
+    } else if (('awaitingAnswerSince' in normalized ? normalized.awaitingAnswerSince : run.awaitingAnswerSince) === undefined) {
+      normalized.waitingSince = undefined;
     }
     // Seed the list from the old values BEFORE applying a patch. Callers that update a scalar
     // projection often provide the replacement URL/number in the same patch; seeding afterward
     // would make the historical association unrecoverable.
     if (!run.prRefs && !normalized.prRefs) run.prRefs = legacyPrRefs(run);
     // Counted on the transition only (#1438); an auto-resumed attempt failing again repeats a failure already counted.
-    if (normalized.status === 'failed' && run.status !== 'failed' && run.autoResumeAttempts === undefined) {
+    // An idle close is not a failure (spec 2026-11-04-idle-closed-attention-state).
+    if (
+      normalized.status === 'failed' &&
+      run.status !== 'failed' &&
+      run.autoResumeAttempts === undefined &&
+      normalized.idleClosedAt === undefined
+    ) {
       const kind = failureKind(normalized.error ?? run.error);
       if (kind) track('task_failed', { label: taskFailedLabel(run.runner, kind) });
     }
@@ -1436,6 +1744,9 @@ export class RunStore extends EventEmitter {
       appendPrRefToRun(run, { number: normalized.prNumber, origin: 'derived' });
     }
     this.touch(run);
+    // A run joins its retention pool when it settles (provenance is written by then).
+    // Spared this pass: the settle path still writes to it.
+    if (wasLive && !LIVE_STATUSES.has(run.status)) this.pruneOldRuns(id);
     return run;
   }
 
@@ -1444,44 +1755,83 @@ export class RunStore extends EventEmitter {
    * events left a hole: `titleSummary` is derived from the RAW first agent turn
    * and `error` from raw process output, so a token the agent echoed was
    * `[REDACTED]` in the NDJSON yet verbatim in `runs.json` — the file the "no
-   * secrets in state files" rule names explicitly. These three are the only
-   * patch fields carrying agent/process text; the rest are ids, enums, counters
-   * and URLs, and running the scrubber over them would only risk mangling them.
+   * secrets in state files" rule names explicitly. Protect the text fields
+   * without changing the IDs and protocol values needed to continue the run.
    *
    * `StepState.error` is the step-level counterpart and is scrubbed the same
    * way in `updateStep` — `run.ts` feeds the SAME `err.message` string to both
    * calls, so redacting only the run-level copy left the token verbatim one
-   * field away (#456 review).
+   * field away (#456 review). An agent switch's saved `continuationInput.prompt`
+   * is scrubbed too, like a step's `freshPrompt` (#2526).
    */
   private redactPatch(
     patch: Partial<Omit<RunRecord, 'id' | 'steps'>>,
     runId: string,
   ): Partial<Omit<RunRecord, 'id' | 'steps'>> {
-    if (process.env.CEZ_REDACT_SECRETS === '0') return patch;
+    if (!this.publicationForRun(runId)) return patch;
     const out = { ...patch };
     for (const field of ['title', 'titleSummary', 'error'] as const) {
       const value = out[field];
       if (typeof value === 'string') out[field] = this.redactText(value, runId);
     }
+    // Read back only to revive a switch after a restart; the live switch keeps its own copy.
+    const input = out.agentSwitch?.continuationInput;
+    if (input) out.agentSwitch = { ...out.agentSwitch!, continuationInput: { ...input, prompt: this.redactText(input.prompt, runId) } };
     if (out.attentionRequest) out.attentionRequest = { ...out.attentionRequest, questions: out.attentionRequest.questions.map(q => ({ ...q, question: this.redactText(q.question, runId), ...(q.options ? { options: q.options.map(o => ({ ...o, label: this.redactText(o.label, runId), ...(o.description ? { description: this.redactText(o.description, runId) } : {}) })) } : {}) })) };
+    if (out.dispatch) {
+      const { report, pendingReports, pendingAsk } = out.dispatch;
+      out.dispatch = {
+        ...out.dispatch,
+        ...(report ? { report: this.redactDispatchReport(runId, report) } : {}),
+        ...(pendingReports ? {
+          pendingReports: pendingReports.map((entry) => ({
+            ...entry, title: this.redactText(entry.title, runId),
+            report: this.redactDispatchReport(runId, entry.report),
+          })),
+        } : {}),
+        ...(pendingAsk ? {
+          pendingAsk: { ...pendingAsk, questions: pendingAsk.questions.map((text) => this.redactText(text, runId).slice(0, 400)) },
+        } : {}),
+      };
+    }
     return out;
   }
 
+  /** Keep structured report fields valid after replacing text with a redaction marker. */
+  redactDispatchReport(runId: string, report: DispatchReport): DispatchReport {
+    const text = (value: string, limit: number) => this.redactText(value, runId).slice(0, limit);
+    const list = (values: string[]) => values.map((value) => text(value, 400));
+    return {
+      ...report,
+      result: text(report.result, 4000),
+      evidence: list(report.evidence),
+      errors: list(report.errors),
+      side_effects: list(report.side_effects),
+      suggestions: list(report.suggestions),
+      ...(report.recommended_next_action !== undefined
+        ? { recommended_next_action: text(report.recommended_next_action, 1000) }
+        : {}),
+    };
+  }
+
   /**
-   * Step-level counterpart of `redactPatch` (#456 review). `error` is the only
-   * free-text `StepState` field — it is set from raw `err.message` /process
+   * Step-level counterpart of `redactPatch` (#456 review). `error` and `freshPrompt` are the
+   * free-text `StepState` fields — `error` is set from raw `err.message` /process
    * output (`run.ts` `finishStep`), and `touch()` fans the whole record out
    * over SSE, so an unscrubbed copy leaked to `runs.json` AND to the browser.
    * The remaining fields are ids, enums, counters and timestamps.
    */
   private redactStepPatch(patch: Partial<Omit<StepState, 'id'>>, runId: string): Partial<Omit<StepState, 'id'>> {
-    if (process.env.CEZ_REDACT_SECRETS === '0') return patch;
-    if (typeof patch.error !== 'string') return patch;
-    return { ...patch, error: this.redactText(patch.error, runId) };
+    if (!this.publicationForRun(runId)) return patch;
+    return {
+      ...patch,
+      ...(typeof patch.error === 'string' ? { error: this.redactText(patch.error, runId) } : {}),
+      ...(typeof patch.freshPrompt === 'string' ? { freshPrompt: this.redactText(patch.freshPrompt, runId) } : {}),
+    };
   }
 
   /** Append a step to an existing run (used by "Continue" — spec 003). */
-  addStep(runId: string, step: Pick<StepState, 'id' | 'name' | 'kind'>): void {
+  addStep(runId: string, step: Pick<StepState, 'id' | 'name' | 'kind'> & Partial<Pick<StepState, 'model' | 'startNewSession' | 'freshContext'>>): void {
     const run = this.runs.get(runId);
     if (!run || run.steps.some((s) => s.id === step.id)) return;
     run.steps.push({ ...step, status: 'pending', iterations: 0, tokensUsed: 0 });
@@ -1506,6 +1856,13 @@ export class RunStore extends EventEmitter {
     const run = this.runs.get(runId);
     const step = run?.steps.find((s) => s.id === stepId);
     if (!run || !step) return;
+    if ('sessionId' in patch && step.sessionId !== patch.sessionId) {
+      const { sessionId } = patch;
+      const alias = sessionId === undefined ? undefined :
+        run.steps.find((candidate) => candidate.sessionId === sessionId)?.publicSessionId
+          ?? this.publicationForRun(runId)?.publicReference(sessionId);
+      step.publicSessionId = alias === sessionId ? undefined : alias;
+    }
     Object.assign(step, this.redactStepPatch(patch, runId));
     run.tokensUsed = run.steps.reduce((sum, s) => sum + s.tokensUsed, 0);
     const startedAgentSteps = run.steps.filter((candidate) => candidate.kind === 'agent' && candidate.iterations > 0);
@@ -1533,6 +1890,35 @@ export class RunStore extends EventEmitter {
     const cost = run.steps.reduce((sum, s) => sum + (s.costUsd ?? 0), 0);
     // A reported zero is still a measurement; an unreported run is not free.
     run.costUsd = run.steps.some((s) => s.costUsd !== undefined) ? cost : undefined;
+    this.touch(run);
+  }
+
+  /** The model the agent reports running, onto its step and the run summary (`reported-model.ts`). */
+  private recordReportedModel(run: RunRecord, event: RunEvent): void {
+    const step = typeof event.stepId === 'string' ? run.steps.find((s) => s.id === event.stepId) : undefined;
+    if (!step) return;
+    const next = foldReportedModel(step, event);
+    if (!next) return;
+    Object.assign(step, next);
+    Object.assign(run, foldRunModels(run, step));
+    this.touch(run);
+  }
+
+  /** Merge a live gauge reading (`usage-status`) onto the record; each field is the latest. */
+  setLiveUsage(runId: string, status: AgentUsageStatus): void {
+    const run = this.runs.get(runId);
+    if (!run) return;
+    // Per-request and per-turn token splits feed manager turn stats, not a task's header gauges.
+    const { cacheWriteTokens: _write, turnTokens: _turn, ...gauges } = status;
+    if (Object.keys(gauges).length === 0) return;
+    run.liveUsage = { ...run.liveUsage, ...gauges, at: new Date().toISOString() };
+    this.touch(run);
+  }
+
+  clearLiveUsage(runId: string): void {
+    const run = this.runs.get(runId);
+    if (!run || run.liveUsage === undefined) return;
+    delete run.liveUsage;
     this.touch(run);
   }
 
@@ -1739,6 +2125,116 @@ export class RunStore extends EventEmitter {
     }
   }
 
+  /**
+   * Record a task's `CEZ:ASK` (Questions inbox spec), closing the open asks it replaces: the same
+   * card id, or every header covered. Returns the asks it closed.
+   */
+  recordTaskAsk(runId: string, ask: TaskAskRecord): TaskAskRecord[] {
+    const run = this.runs.get(runId);
+    if (!run) return [];
+    const redacted: TaskAskRecord = {
+      ...ask,
+      questions: ask.questions.map((question) => ({
+        ...question,
+        question: this.redactText(question.question, runId),
+        options: question.options.map((option) => ({
+          ...option,
+          label: this.redactText(option.label, runId),
+          ...(option.description ? { description: this.redactText(option.description, runId) } : {}),
+        })),
+      })),
+    };
+    const replaced = new Set(asksReplacedBy(run.asks, redacted).map((old) => old.requestId));
+    const at = new Date().toISOString();
+    const closed: TaskAskRecord[] = [];
+    const asks = (run.asks ?? []).map((old) => {
+      if (!replaced.has(old.requestId)) return old;
+      const next = { ...old, closed: { reason: 'replaced' as const, at, replacedBy: ask.cardId ?? ask.requestId } };
+      closed.push(next);
+      return next;
+    });
+    const partly = asksPartlyReasked(run.asks, redacted);
+    const capped = capTaskAsks([...asks, redacted], { reason: 'expired', at, detail: 'Too many newer questions in this task' });
+    run.asks = capped.kept;
+    closed.push(...capped.evicted);
+    for (const old of closed) this.appendEvent(runId, { ...askClosedEvent(old.requestId, old.closed!) });
+    // Partly re-asked: its other questions still need an answer, so it stays open, flagged.
+    for (const { ask: old, headers } of partly) {
+      this.flagTaskAsks(runId, (open) => open.requestId === old.requestId, {
+        why: 'partly-reasked', detail: `a newer question asked ${headers.map((header) => `«${header}»`).join(', ')} again`, since: at,
+      });
+    }
+    this.touch(run);
+    this.emit('asks', { runId, closed });
+    return closed;
+  }
+
+  /** Close the run's open asks that `select` picks, with an `ask.closed` event each. */
+  closeTaskAsks(runId: string, select: (ask: TaskAskRecord) => boolean, closed: QuestionClosed): TaskAskRecord[] {
+    const run = this.runs.get(runId);
+    if (!run?.asks?.some((ask) => isOpenAsk(ask) && select(ask))) return [];
+    const bounded: QuestionClosed = {
+      ...closed,
+      ...(closed.detail ? { detail: this.redactText(closed.detail, runId).slice(0, 300) } : {}),
+      ...(closed.answer ? { answer: this.redactText(closed.answer, runId).slice(0, 4000) } : {}),
+    };
+    const done: TaskAskRecord[] = [];
+    run.asks = run.asks.map((ask) => {
+      if (!isOpenAsk(ask) || !select(ask)) return ask;
+      const next = { ...ask, closed: bounded, stale: undefined };
+      done.push(next);
+      return next;
+    });
+    for (const ask of done) this.appendEvent(runId, { ...askClosedEvent(ask.requestId, bounded) });
+    this.touch(run);
+    this.emit('asks', { runId, closed: done });
+    return done;
+  }
+
+  /** Flag open asks "may be out of date" (still open, still counted). A flagged ask keeps its first reason. */
+  flagTaskAsks(runId: string, select: (ask: TaskAskRecord) => boolean, stale: QuestionStale): TaskAskRecord[] {
+    const run = this.runs.get(runId);
+    // The first flag stays, except that a partial re-ask names what changed more precisely than any other.
+    const flaggable = (ask: TaskAskRecord) => isOpenAsk(ask) && (!ask.stale || stale.why === 'partly-reasked') && select(ask);
+    if (!run?.asks?.some(flaggable)) return [];
+    const flagged: TaskAskRecord[] = [];
+    run.asks = run.asks.map((ask) => {
+      if (!flaggable(ask)) return ask;
+      const next = { ...ask, stale: { ...stale, detail: stale.detail.slice(0, 300) } };
+      flagged.push(next);
+      return next;
+    });
+    this.touch(run);
+    this.emit('asks', { runId, closed: [] });
+    return flagged;
+  }
+
+  /** Queue a note for the next Continue, or take (and clear) every queued one. */
+  pushAskNote(runId: string, note: string): void {
+    const run = this.runs.get(runId);
+    if (!run) return;
+    run.askNotes = [...(run.askNotes ?? []), note.slice(0, 1000)].slice(-TASK_ASK_NOTES_MAX);
+    this.touch(run);
+  }
+
+  takeAskNotes(runId: string): string[] {
+    const run = this.runs.get(runId);
+    const notes = run?.askNotes ?? [];
+    if (!run || notes.length === 0) return [];
+    run.askNotes = undefined;
+    this.touch(run);
+    return notes;
+  }
+
+  /** A run that reached done, review or cancelled, or was archived, ends its open asks. `failed`
+   *  does not: idle-closed and awaiting-answer runs can still be answered (#2286). */
+  private endTaskAsks(run: RunRecord): void {
+    if (!run.asks?.some(isOpenAsk)) return;
+    const how = run.archived ? 'archived' : ASK_ENDING_STATUSES.has(run.status) ? run.status : undefined;
+    if (!how) return;
+    this.closeTaskAsks(run.id, () => true, { reason: 'ended', at: new Date().toISOString(), detail: `Task ${how === 'review' ? 'ready for review' : how}` });
+  }
+
   appendEvent(runId: string, event: { type: string; stepId?: string; [key: string]: unknown }): RunEvent {
     const run = this.runs.get(runId);
     if (!run) throw new Error(`unknown run: ${runId}`);
@@ -1753,6 +2249,7 @@ export class RunStore extends EventEmitter {
     this.persistEvent(runId, full);
     this.emit('event', { runId, event: full });
     if (full.type === 'session.started' && typeof full.backend === 'string') this.sessionBackends.set(runId, full.backend);
+    if (full.type === 'session.started' || full.type === 'turn.completed') this.recordReportedModel(run, full);
     // A new step or Continue may run another backend: the last session's no longer names it.
     if (full.type === 'step-start') this.sessionBackends.delete(runId);
     if ((full.type === 'error' || full.type === 'session.error') && typeof full.message === 'string') {
@@ -1825,7 +2322,8 @@ export class RunStore extends EventEmitter {
    */
   private janitorSettled(run: RunRecord): boolean {
     return (
-      run.pullRequestUrl !== undefined &&
+      (run.pullRequestUrl !== undefined ||
+        (run.referencedPrCandidates?.length ?? 0) >= MAX_PR_CANDIDATES) &&
       (run.referencedIssueCandidates?.length ?? 0) >= MAX_PR_CANDIDATES &&
       !(run.markerRefs?.issue === undefined && run.referencedIssueUrl && run.issueNumber === undefined)
     );
@@ -1975,59 +2473,84 @@ export class RunStore extends EventEmitter {
   private readonly streamRedaction = new StreamRedaction();
 
   private drainStreamRedaction(runId: string, event: { type: string; stepId?: string; [key: string]: unknown }): void {
+    const publication = this.publicationForRun(runId);
+    if (!publication) return;
     for (const tail of this.streamRedaction.drain(runId, event)) {
       // Bypass transform: a terminal proper prefix must be released, not held again.
-      const safe = process.env.CEZ_REDACT_SECRETS === '0' ? tail : redactDeep(tail, this.secretsForRun(runId));
+      const safe = publication.redactEvent(tail);
       const full = { ...safe, seq: this.nextSeq(runId), ts: new Date().toISOString() };
       this.emit('event', { runId, event: full });
     }
   }
 
-  /** Lazily-collected concrete secret values from the host env (#427). */
-  private secretValues: readonly string[] | null = null;
+  private hostPublication: CredentialPublication | undefined;
 
   /**
    * Scrub known credential values / token shapes from an event before it is
    * persisted or fanned out. On by default; `CEZ_REDACT_SECRETS=0` opts out.
    */
   private redact(event: RunEvent, runId: string): RunEvent {
-    if (process.env.CEZ_REDACT_SECRETS === '0') return event;
-    const secrets = this.secretsForRun(runId);
-    return redactDeep(this.streamRedaction.transform(runId, event, secrets), secrets) as RunEvent;
+    const publication = this.publicationForRun(runId);
+    return publication ? publication.redactEvent(this.streamRedaction.transform(runId, event, publication)) : event;
   }
 
   /** Best-effort scrub of one free-text string bound for `runs.json`. Honors
    *  the `CEZ_REDACT_SECRETS=0` opt-out itself so every caller inherits it. */
   private redactText(text: string, runId?: string): string {
-    if (process.env.CEZ_REDACT_SECRETS === '0') return text;
-    return redactSecrets(text, this.secretsForRun(runId));
+    return this.publicationForRun(runId)?.redactText(text) ?? text;
   }
 
   /** Capture safe text before asynchronous derived work can outlive this run's registry. */
   redactRunText(runId: string, text: string): string { return this.redactText(text, runId); }
 
-  private readonly runSecrets = new Map<string, readonly string[]>();
+  readPublishedHandoff(runId: string): string {
+    const publication = this.publicationForRun(runId);
+    return readHandoff(this.dataDir, runId, publication && ((text) => publication.redactText(text)));
+  }
+
+  private readonly runPublications = new Map<string, CredentialPublication>();
 
   /** Memory only: register before spawn; retain through the final event drain. */
   registerRunSecrets(runId: string, values: readonly string[]): void {
-    if (values.length === 0) return;
-    this.runSecrets.set(runId, [...new Set([...(this.runSecrets.get(runId) ?? []), ...values.filter(Boolean)])]
-      .sort((a, b) => b.length - a.length));
+    if (values.length > 0) this.managedPublicationForRun(runId).registerAmbient(values);
+  }
+
+  registerManagedRunSecret(runId: string, key: string): void {
+    const publication = this.managedPublicationForRun(runId);
+    publication.register([key]);
+    const run = this.runs.get(runId);
+    if (!run) return;
+    let updated = false;
+    for (const step of run.steps) {
+      if (!step.sessionId || step.publicSessionId) continue;
+      const alias = publication.publicReference(step.sessionId);
+      if (alias !== step.sessionId) {
+        step.publicSessionId = alias;
+        updated = true;
+      }
+    }
+    if (updated) this.touch(run);
+  }
+
+  /** Shared with the runner. Managed credentials stay protected when ambient scrubbing is off. */
+  managedPublicationForRun(runId: string): CredentialPublication {
+    let publication = this.runPublications.get(runId);
+    if (!publication) {
+      publication = new CredentialPublication(collectSecretValues(), () => process.env.CEZ_REDACT_SECRETS !== '0');
+      this.runPublications.set(runId, publication);
+    }
+    return publication;
   }
 
   clearRunSecrets(runId: string): void {
-    this.runSecrets.delete(runId);
+    this.runPublications.delete(runId);
     this.streamRedaction.clear(runId);
   }
 
-  private secretsForRun(runId?: string): readonly string[] {
-    return [...this.hostSecrets(), ...(runId ? this.runSecrets.get(runId) ?? [] : [])]
-      .sort((a, b) => b.length - a.length);
-  }
-
-  private hostSecrets(): readonly string[] {
-    if (this.secretValues === null) this.secretValues = collectSecretValues();
-    return this.secretValues;
+  publicationForRun(runId?: string): CredentialPublication | undefined {
+    const run = runId === undefined ? undefined : this.runPublications.get(runId);
+    if (process.env.CEZ_REDACT_SECRETS === '0') return run?.hasManagedCredentials ? run : undefined;
+    return run ?? (this.hostPublication ??= new CredentialPublication(collectSecretValues()));
   }
 
   readEvents(runId: string): RunEvent[] {
@@ -2050,21 +2573,13 @@ export class RunStore extends EventEmitter {
   }
 
   deleteRun(id: string): boolean {
-    const existed = this.forget(id);
+    // A record this version cannot read is still the user's to delete, prompt text included.
+    const root = this.runs.get(id)?.dispatch?.rootRunId;
+    const existed = this.forget(id) || this.salvaged.delete(id);
     if (existed) {
-      try {
-        rmSync(this.eventsPath(id), { force: true });
-        rmSync(this.handoffPath(id), { force: true }); // spec 007: the journal goes with the task
-        rmSync(this.imagesDir(id), { recursive: true, force: true }); // agent screenshots
-        // Unsent drafts go with the task (#939): a draft for a run that no longer exists is
-        // unreachable by definition, and it may be holding megabytes of pasted screenshots.
-        deleteRunDrafts(this.dataDir, id);
-      } catch {
-        // best effort — the index is authoritative
-      }
+      this.deleteRunFiles(id, root);
       this.seqs.delete(id);
       this.scheduleSave();
-      this.emit('deleted', id);
     }
     return existed;
   }
@@ -2162,6 +2677,26 @@ export class RunStore extends EventEmitter {
     }
   }
 
+  /** Where a run's PR review export lives (`prCheckoutDir`). */
+  prCheckoutDir(runId: string): string {
+    return prCheckoutDir(this.dataDir, runId);
+  }
+
+  /** A run's artifacts directory (`artifactsDir`). */
+  artifactsDir(runId: string): string {
+    return artifactsDir(this.dataDir, runId);
+  }
+
+  /** The event log's mtime in ms, or undefined when it has none — age retention's activity clock. */
+  eventsMtimeMs(runId: string): number | undefined {
+    try { return statSync(this.eventsPath(runId)).mtimeMs; } catch { return undefined; }
+  }
+
+  /** Restore the event log's mtime after a note that is not task activity (retention's kept note). */
+  setEventsMtimeMs(runId: string, ms: number): void {
+    try { const at = new Date(ms); utimesSync(this.eventsPath(runId), at, at); } catch { /* best-effort */ }
+  }
+
   private eventsPath(runId: string): string {
     return join(this.dataDir, 'runs', `${runId}.ndjson`);
   }
@@ -2177,13 +2712,23 @@ export class RunStore extends EventEmitter {
     return join(this.dataDir, 'runs', `${runId}-images`);
   }
 
+  /** Fan a changed artifact listing out to the SSE streams (spec 2026-10-22-html-artifacts). */
+  publishArtifacts(runId: string, listing: { artifacts: RunArtifact[]; truncated: boolean; versions?: RunArtifactVersion[] }): void {
+    if (!this.runs.has(runId)) return;
+    this.emit('artifacts', { runId, ...listing });
+  }
+
   private touch(run: RunRecord): void {
+    // Every status and archive write passes here, so no settle path can forget to end a question.
+    this.endTaskAsks(run);
     this.observeLifecycle(run.id, run);
     this.scheduleSave();
     this.emit('run', run);
   }
 
-  /** Forget a run, and remember that we did. Dropping it from the map is no longer enough on its
+  /** Forget a run, and remember that we did. Every removal path funnels through this boundary,
+   * including retention pruning, so lifecycle subscribers cannot miss cleanup. Dropping it from
+   * the map is no longer enough on its
    *  own: `saveNow` unions the on-disk index back in, and the copy it re-reads is one THIS process
    *  wrote moments ago — so a plain `delete` would come straight back as a record whose event file
    *  `deleteRun` has already removed. A set of uuid strings that lives as long as the process,
@@ -2193,36 +2738,103 @@ export class RunStore extends EventEmitter {
     if (this.runs.has(id)) this.observeLifecycle(id, undefined);
     this.sessionBackends.delete(id);
     this.persisted.delete(id);
-    return this.runs.delete(id);
+    const existed = this.runs.delete(id);
+    if (existed) this.emit('deleted', id);
+    return existed;
+  }
+
+  /** A run's screenshot or artifact directory can hold hundreds of files, and a recursive `rmSync`
+   *  deletes them one by one on the main thread — on a slow volume that stalls every request. The
+   *  run is already forgotten, so nothing re-creates the directory behind a background delete. */
+  private removeTreeInBackground(dir: string): void {
+    void rm(dir, { recursive: true, force: true }).catch(() => {
+      // best effort — orphan files are inert
+    });
   }
 
   /** A live run, and the dispatch parent/root of one, is never pruned: the run manager still
    *  writes to it, and evicting a long-lived parent while it dispatched threw `unknown run`
-   *  (telemetry 73c6e796). The cap is a soft bound — live runs count toward it but never leave. */
-  private pruneOldRuns(): void {
-    const all = this.listRuns();
-    const pinned = new Set<string>();
-    for (const run of all) {
+   *  (telemetry 73c6e796). Pools count settled runs only; pinned ones count but never leave. */
+  private pruneOldRuns(spare?: string): void {
+    // Retention covers salvaged headers too, so records this version cannot read are bounded by
+    // the same caps and cannot pile up across downgrade/upgrade cycles.
+    const runs = this.listRuns();
+    const all: Array<{ id: string; createdAt: string; archived: boolean }> = [...runs, ...this.salvaged.values()]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+    const pinned = new Set<string>(spare ? [spare] : []);
+    for (const run of runs) {
+      // Pruning the record would also orphan a pinned task's worktree for the next sweep.
+      if (run.pinned) pinned.add(run.id);
       if (!LIVE_STATUSES.has(run.status)) continue;
       pinned.add(run.id);
       if (run.dispatch?.parentRunId) pinned.add(run.dispatch.parentRunId);
       if (run.dispatch?.rootRunId) pinned.add(run.dispatch.rootRunId);
     }
+    // Automation tasks have their own pool so a busy automation never evicts hand-started ones.
+    const limits = runRetentionLimits();
+    // Pools hold SETTLED runs: a live one is never pruned, and its provenance may not be written yet.
+    const live = new Set(runs.filter((r) => LIVE_STATUSES.has(r.status)).map((r) => r.id));
+    const active = all.filter((r) => !r.archived && !live.has(r.id));
+    const fromAutomation = (r: { id: string }) => this.isAutomationRun(r.id);
     const stalePool = [
-      ...all.filter((r) => !r.archived).slice(keepLimit('CEZ_RUNS_KEEP', DEFAULT_RUNS_KEPT)),
-      ...all.filter((r) => r.archived).slice(keepLimit('CEZ_ARCHIVED_RUNS_KEEP', DEFAULT_ARCHIVED_KEPT)),
+      ...active.filter((r) => !fromAutomation(r)).slice(limits.regular),
+      ...active.filter(fromAutomation).slice(limits.automation),
+      ...all.filter((r) => r.archived).slice(limits.archived),
     ].filter((r) => !pinned.has(r.id));
     for (const stale of stalePool) {
+      const root = this.runs.get(stale.id)?.dispatch?.rootRunId;
       this.forget(stale.id);
-      try {
-        rmSync(this.eventsPath(stale.id), { force: true });
-        rmSync(this.handoffPath(stale.id), { force: true });
-        rmSync(this.imagesDir(stale.id), { recursive: true, force: true });
-        deleteRunDrafts(this.dataDir, stale.id);
-        deleteRunLayouts(this.dataDir, stale.id); // spec 2026-10-07-task-workspace §5.3
-      } catch {
-        // best effort
+      this.salvaged.delete(stale.id);
+      this.deleteRunFiles(stale.id, root);
+    }
+  }
+
+  /** Launched by an automation, itself or through its dispatch root — the cockpit's
+   *  Regular/Automations split (`web/src/lib/task-origin.ts`). Salvaged records count as regular. */
+  private isAutomationRun(id: string): boolean {
+    const own = (run: RunRecord | undefined) =>
+      !!run && !run.deferredBinding && !!(run.automation ?? run.automationTrigger ?? run.automationTracker);
+    const run = this.runs.get(id);
+    if (own(run)) return true;
+    const root = run?.dispatch?.rootRunId;
+    return root !== undefined && root !== id && own(this.runs.get(root));
+  }
+
+  /** Startup sweep: artifacts and dispatch trees whose task is gone (spec
+   *  2026-11-19-worktree-disk-usage). Never throws. */
+  sweepOrphanTaskFiles(): ReturnType<typeof sweepOrphanTaskFiles> {
+    // Behind an index that did not load in full (or is empty), every task looks gone: sweep nothing,
+    // the same guard as the layout prune.
+    const health = this.getIndexReadHealth();
+    if (health.state !== 'complete' || health.omittedRuns > 0 || this.runs.size === 0) return { artifacts: [], dispatch: [] };
+    const known = new Set([...this.runs.keys(), ...this.salvaged.keys()]);
+    const roots = new Set<string>();
+    for (const run of this.runs.values()) if (run.dispatch?.rootRunId) roots.add(run.dispatch.rootRunId);
+    return sweepOrphanTaskFiles(this.dataDir, known, roots);
+  }
+
+  /** Per-run files die on EVERY path a task leaves the store by: deletion and retention. */
+  private deleteRunFiles(id: string, root?: string): void {
+    try {
+      // A dispatch tree outlives its root while a member remains (they share CEZ_TREE_DIR).
+      const tree = root ?? id;
+      if (![...this.runs.values()].some((run) => run.id === tree || run.dispatch?.rootRunId === tree)) {
+        rmSync(join(this.dataDir, 'dispatch', tree), { recursive: true, force: true });
       }
+      rmSync(this.eventsPath(id), { force: true });
+      rmSync(this.handoffPath(id), { force: true }); // spec 007: the journal goes with the task
+      this.removeTreeInBackground(this.imagesDir(id)); // agent screenshots
+      this.removeTreeInBackground(artifactsDir(this.dataDir, id));
+      rmSync(prCheckoutDir(this.dataDir, id), { recursive: true, force: true });
+      // Unsent drafts go with the task (#939): a draft for a run that no longer exists is
+      // unreachable by definition, and it may be holding megabytes of pasted screenshots.
+      deleteRunDrafts(this.dataDir, id);
+      deleteRunLayouts(this.dataDir, id); // spec 2026-10-07-task-workspace §5.3
+      // Mediated tracker state (server/tracker/task-access.ts paths): issue text and comment bodies.
+      rmSync(join(this.dataDir, 'runs', `${id}.tracker-context.json`), { force: true });
+      rmSync(join(this.dataDir, 'runs', `${id}.tracker-operations`), { recursive: true, force: true });
+    } catch {
+      // best effort — the index is authoritative
     }
   }
 
@@ -2273,18 +2885,31 @@ export class RunStore extends EventEmitter {
    * separate durable tombstone protocol; it is not provided here. An unreadable index retains
    * the historical best-effort behavior of preserving our local records.
    */
-  private mergeWithIndexOnDisk(indexPath: string): RunRecord[] {
+  private mergeWithIndexOnDisk(indexPath: string): unknown[] {
     let raw: unknown;
-    try { raw = JSON.parse(readFileSync(indexPath, 'utf8')); } catch { return this.listRuns(); }
-    if (!Array.isArray(raw)) return this.listRuns();
+    try { raw = JSON.parse(readFileSync(indexPath, 'utf8')); } catch { raw = undefined; }
     const merged = new Map<string, RunRecord>();
-    for (const entry of raw) {
-      const id: unknown = (entry as { id?: unknown } | null)?.id;
-      if (typeof id !== 'string' || this.forgotten.has(id)) continue;
-      const parsed = runRecordSchema.safeParse(entry);
-      if (parsed.success) merged.set(id, parsed.data);
+    // Rows this version cannot read (salvaged at open, or written since by a newer cezar) go back
+    // verbatim instead of being dropped (spec 2026-09-19-runner-seam-native-backends, Phase 0).
+    const verbatim = new Map<string, { createdAt: string; value: unknown }>();
+    for (const record of this.salvaged.values()) verbatim.set(record.id, { createdAt: record.createdAt, value: record.raw });
+    if (Array.isArray(raw)) {
+      for (const entry of raw) {
+        const id: unknown = (entry as { id?: unknown } | null)?.id;
+        if (typeof id !== 'string' || this.forgotten.has(id)) continue;
+        const parsed = runRecordSchema.safeParse(entry);
+        if (parsed.success) {
+          merged.set(id, parsed.data);
+          verbatim.delete(id);
+          continue;
+        }
+        if (this.runs.has(id)) continue;
+        const header = salvageHeaderSchema.safeParse(entry);
+        if (header.success) verbatim.set(id, { createdAt: header.data.createdAt, value: entry });
+      }
     }
     for (const mine of this.runs.values()) {
+      verbatim.delete(mine.id);
       const before = this.persisted.get(mine.id);
       const disk = merged.get(mine.id);
       if (!before || !disk || disk.createdAt !== mine.createdAt) {
@@ -2301,6 +2926,12 @@ export class RunStore extends EventEmitter {
       }
       merged.set(mine.id, combined as RunRecord);
     }
-    return [...merged.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const entries: Array<{ id: string; createdAt: string; value: unknown }> = [
+      ...[...merged.values()].map((run) => ({ id: run.id, createdAt: run.createdAt, value: run as unknown })),
+      ...[...verbatim].map(([id, row]) => ({ id, createdAt: row.createdAt, value: row.value })),
+    ];
+    return entries
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
+      .map((entry) => entry.value);
   }
 }

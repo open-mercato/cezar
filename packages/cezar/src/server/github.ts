@@ -6,11 +6,13 @@
  */
 export {
   fetchGithub,
+  forgetGithubListCache,
   fetchGithubChecks,
   fetchGithubComments,
   fetchGithubPrDiff,
   fetchGithubRefStatus,
   forgetRefStatus,
+  readCachedPrEnds,
   readCachedRefStatuses,
   refNumberFromUrl,
   GithubPrNotFoundError,

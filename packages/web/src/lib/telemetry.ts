@@ -14,6 +14,7 @@ import {
   type SkillsUpdateDropOutcome,
   type StartOption,
   type TelemetryErrorInput,
+  type TelemetryEventInput,
 } from '@open-mercato/cezar-api-client'
 
 import { useHealth, useProjects } from '@/api/queries'
@@ -49,6 +50,11 @@ function send(path: string, body: unknown): void {
   } catch {
     // telemetry must never break the app
   }
+}
+
+/** Any relayed event; the server enforces each event's closed label set. */
+export function sendTelemetryEvent(body: TelemetryEventInput): void {
+  send('/api/v1/telemetry/event', body)
 }
 
 /** A message the user sent to an agent, labelled with where they sent it from. Call it after
@@ -328,13 +334,83 @@ export function isForeignError(
 ): boolean {
   const message = event.message ?? ''
   if (message === 'Script error.' && !event.filename && !event.error) return true
+  if (isExtensionError(event.error) || isInlineScriptError(event.error)) return true
   // The thrown error's own words where there is one; the event's message adds an engine prefix.
   const text = event.error instanceof Error ? `${event.error.name}: ${event.error.message}` : message
   if (/\bwindow\.ethereum\b/.test(text)) return true
   return (
     /\btranslated-(ltr|rtl)\b/.test(root.className) &&
     /NotFoundError: (Failed to execute '(removeChild|insertBefore)' on 'Node'|Node\.(removeChild|insertBefore):)/.test(text)
+  ) || isWebKitDetachedNode(event.error, text)
+}
+
+/** WebKit's wording of React losing a DOM node (iOS Safari translation, reader or extensions
+ *  rewrite the tree): the message names no method, so the native top frame is the signature
+ *  (598e7390, 44b19e24). */
+function isWebKitDetachedNode(error: unknown, text: string): boolean {
+  if (!/^NotFoundError: The object can not be found here\.?$/.test(text)) return false
+  const stack = error instanceof Error ? error.stack : undefined
+  return /^(insertBefore|removeChild)@\[native code\]/.test((stack ?? '').trimStart())
+}
+
+/** An error whose every stack frame sits in the HTML document itself — an inline script. cezar's
+ *  bundle only ever runs from a script file, so these frames belong to something injected into
+ *  the page, e.g. an iOS Safari extension (604fe9c6, c5d4be31). */
+export function isInlineScriptError(error: unknown): boolean {
+  const stack = error instanceof Error ? error.stack : undefined
+  if (!stack) return false
+  const frames = stack.split('\n').filter((line) => STACK_FRAME.test(line))
+  return (
+    frames.length > 0 &&
+    frames.every((frame) => {
+      const url = frame.replace(/^\s+at\s+(?:.*\()?/, '').replace(/^[^\s@]*@/, '').replace(/\)?\s*$/, '')
+      return !/\[native code\]/.test(url) && !/\.(?:m?js|tsx?)(?::\d+){0,2}$/.test(url) && /:\d+:\d+$/.test(url)
+    })
   )
+}
+
+const EXTENSION_URL = /\b(?:chrome|moz|safari-web)-extension:\/\//
+// A V8 frame (`    at fn (url:1:2)`) or a SpiderMonkey/JavaScriptCore one (`fn@url:1:2`).
+const STACK_FRAME = /^\s+at\s|^[^\s@]*@\S+:\d+:\d+$/
+
+/** An error every stack frame of which is a browser extension's own script (e2eba2e1) — one
+ *  cezar frame anywhere keeps it, since cezar may have called into the extension. */
+export function isExtensionError(error: unknown): boolean {
+  const stack = error instanceof Error ? error.stack : undefined
+  if (!stack) return false
+  const frames = stack.split('\n').filter((line) => STACK_FRAME.test(line))
+  return frames.length > 0 && frames.every((frame) => EXTENSION_URL.test(frame))
+}
+
+/** Whether something other than the browser replaced `window.fetch` — extensions inject such
+ *  wrappers into the page; cezar never does. */
+function isFetchWrapped(): boolean {
+  try {
+    return typeof window.fetch !== 'function' || !/\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(window.fetch))
+  } catch {
+    return true
+  }
+}
+
+/**
+ * An unhandled rejection cezar's code did not leave: an `AbortError` while a foreign wrapper owns
+ * `window.fetch` (45c6cc99, a4d1471e). Every cezar caller handles its aborted fetch, but a wrapper
+ * that forks the promise (`p.then(…)`) or listens on the signal rejects its own copy unhandled,
+ * carrying the stack of whoever called `abort()`. With the native `fetch` it is still reported.
+ */
+export function isForeignRejection(reason: unknown, fetchWrapped: () => boolean = isFetchWrapped): boolean {
+  if (isExtensionError(reason)) return true
+  const name = typeof reason === 'object' && reason !== null ? (reason as { name?: unknown }).name : undefined
+  if (name !== 'AbortError') return false
+  return fetchWrapped() || isSupersededQueryAbort(reason)
+}
+
+/** An `AbortError` TanStack Query raised itself: a refetch superseded an in-flight one
+ *  (`invalidateQueries` → `refetchQueries` → `cancel` → `onCancel` → `abort()`), so it is a
+ *  deliberate abort, never a crash (telemetry d91a3fdb). */
+export function isSupersededQueryAbort(reason: unknown): boolean {
+  const stack = typeof reason === 'object' && reason !== null ? (reason as { stack?: unknown }).stack : undefined
+  return typeof stack === 'string' && /\bonCancel\b/.test(stack) && /\b(?:refetchQueries|cancelQueries|invalidateQueries|resetQueries)\b/.test(stack)
 }
 
 /** An asset URL as the bundle file alone (`index-<hash>.js`) — never the origin or a query. */
@@ -486,9 +562,17 @@ export function scrubToastMessage(message: string, projects: readonly string[] =
   return out.replace(/:\s+\S.*$/s, ': <detail>')
 }
 
+/** The toast `fetchOrThrow` raises when the server never answered. */
+export function isUnreachableToast(message: string): boolean {
+  return message.startsWith('cannot reach the cezar server')
+}
+
 /** Every red toast the user saw — "session closed", "cannot reach the cezar server" — is a
  *  failure they hit, so it is reported like an uncaught one, with the call that caused it. */
 function reportErrorToast(message: string): void {
+  // The server was unreachable (restart, sleeping laptop, dropped link): the toast tells the user,
+  // but it is not a cockpit bug (telemetry 6aa63f26, c8bdcdac).
+  if (isUnreachableToast(message)) return
   const { type, context } = errorToastReport(recentFailedRequest())
   reportClientError(scrubToastMessage(message), 'toast', { type, context })
 }
@@ -576,9 +660,10 @@ export function Telemetry() {
         },
       })
     })
-    window.addEventListener('unhandledrejection', (e) =>
-      reportClientError(e.reason, 'unhandledrejection'),
-    )
+    window.addEventListener('unhandledrejection', (e) => {
+      if (isForeignRejection(e.reason)) return
+      reportClientError(e.reason, 'unhandledrejection')
+    })
     // Vite's own signal that a preloaded dependency of a dynamic import failed to load.
     window.addEventListener('vite:preloadError', (e) => {
       // A reload is the recovery. No preventDefault: that makes Vite resolve the import with

@@ -1,11 +1,14 @@
-import { ChevronRightIcon } from 'lucide-react'
+import { CheckIcon, ChevronRightIcon, CopyIcon } from 'lucide-react'
 import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Virtualizer, type VirtualizerHandle } from 'virtua'
 
 import type { DiffStat } from '@open-mercato/cezar-api-client'
 import { CommentCount } from '@/components/comment-count'
 import { DiffStatLabel } from '@/components/diff-stat'
-import { ensureLang, highlightSync, langForPath, type SynToken } from '@/lib/highlighter'
+import { toast } from '@/components/ui/toaster'
+import { writeClipboard } from '@/lib/clipboard'
+import { ensureLang, langForPath, lineHighlighter, type SynToken } from '@/lib/highlighter'
+import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { cn } from '@/lib/utils'
 
 import {
@@ -17,10 +20,18 @@ import {
   isLargeDiff,
   widestLineChars,
 } from './diff-scroll'
-import { cachedDiffTokens, diffTokensKey, scheduleTokenize, storeDiffTokens, tokenizeDiffLines } from './diff-tokens'
+import {
+  cachedDiffTokens,
+  diffTokenizeJob,
+  diffTokensKey,
+  runDiffTokenize,
+  scheduleTokenize,
+  storeDiffTokens,
+} from './diff-tokens'
 import { ImagePreview, shouldPreviewImage } from './image-preview'
 import { canPreviewMarkdown } from './markdown'
 import { MarkdownPreview } from './markdown-preview'
+import { useDiffReady } from './use-diff-ready'
 import {
   AddCommentButton,
   anchorForLine,
@@ -75,6 +86,10 @@ import { overlaySegments } from './word-diff'
 
 /** Past this many patch lines a file skips syntax highlighting — plaintext beats jank. */
 const HIGHLIGHT_MAX_LINES = 1500
+/** Past this many lines or characters a changed, already-highlighted file re-highlights through
+ *  the queue rather than in render, where it cannot yield. */
+const SYNC_HIGHLIGHT_MAX_LINES = 200
+const SYNC_HIGHLIGHT_MAX_CHARS = 20_000
 
 /** Stable empty map, so a file with no expanded gaps keeps prop identity across renders. */
 const NO_GAPS: ExpandedGaps = new Map()
@@ -128,6 +143,7 @@ export function DiffView({
   onOpenInApp,
   oldImageSrc,
   viewRef,
+  onReady,
   comments,
   onAddComment,
   onEditComment,
@@ -354,6 +370,7 @@ export function DiffView({
   const scrollElRef = useRef<HTMLElement | null>(null)
   const virtualizerRef = useRef<VirtualizerHandle | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
+  useDiffReady(onReady)
   const endRoom = useEndRoom(viewRef !== undefined, rootRef, scrollElRef, scrollerEpoch)
 
   useImperativeHandle(
@@ -670,13 +687,13 @@ function DiffFileCard({
           the stuck header to different device pixels, and one row of scrolling text showed above
           the header. Flush, the shadow lies outside the scroller and is clipped away; at the card's
           top, the card's `overflow-clip` hides it. */}
-      <header className="sticky top-[var(--diff-sticky-top,0px)] z-10 border-b border-[color-mix(in_oklab,var(--border)_50%,var(--card))] bg-card shadow-[0_-1px_0_var(--card)]">
+      <header className="sticky top-[var(--diff-sticky-top,0px)] z-10 flex items-center border-b border-[color-mix(in_oklab,var(--border)_50%,var(--card))] bg-card shadow-[0_-1px_0_var(--card)]">
         <button
           type="button"
           data-slot="diff-file-header"
           aria-expanded={open}
           onClick={onToggle}
-          className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/50"
+          className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left hover:bg-muted/50"
         >
           <ChevronRightIcon
             className={cn('size-3.5 shrink-0 text-soft-foreground transition-transform', open && 'rotate-90')}
@@ -693,29 +710,30 @@ function DiffFileCard({
             )}
           </span>
           {badge ? (
-            <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground">
+            <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-micro font-medium text-muted-foreground">
               {badge}
             </span>
           ) : null}
           {file.image ? (
-            <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground">
+            <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-micro font-medium text-muted-foreground">
               image
             </span>
           ) : file.binary ? (
-            <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground">
+            <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-micro font-medium text-muted-foreground">
               binary
             </span>
           ) : null}
           {preview ? (
-            <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground">
+            <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-micro font-medium text-muted-foreground">
               preview
             </span>
           ) : null}
           <span className="ml-auto flex shrink-0 items-center gap-2">
             <CommentCount count={commentCount} />
-            <DiffStatLabel stat={{ adds: file.adds, dels: file.dels, files: 1 }} className="text-[11px]" />
+            <DiffStatLabel stat={{ adds: file.adds, dels: file.dels, files: 1 }} className="text-meta" />
           </span>
         </button>
+        <CopyPathButton path={file.path} />
       </header>
       {open && preview ? (
         <MarkdownPreview file={file} loadFileText={loadFileText} imageSrc={imageSrc} />
@@ -732,7 +750,7 @@ function DiffFileCard({
           oldImageSrc={oldImageSrc}
         />
       ) : held ? (
-        <div data-slot="diff-file-held" className="flex items-center gap-3 px-4 py-2.5 text-xs text-soft-foreground">
+        <div data-slot="diff-file-held" className="flex items-center gap-3 px-4 py-2.5 text-label text-muted-foreground">
           <span>
             Large diff — {(file.adds + file.dels).toLocaleString()} changed lines not rendered.
           </span>
@@ -747,6 +765,31 @@ function DiffFileCard({
         </div>
       ) : null}
     </section>
+  )
+}
+
+/** Copies the file's (new) path — a sibling of the header toggle, since a button cannot nest one. */
+function CopyPathButton({ path }: { path: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <IconTooltip label={copied ? 'Copied' : 'Copy file path'}>
+      <button
+        type="button"
+        data-action="copy-path"
+        aria-label={copied ? 'Copied' : 'Copy file path'}
+        onClick={() => {
+          void writeClipboard(path)
+            .then(() => {
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1500)
+            })
+            .catch(() => toast(`Copy failed — the path is ${path}`, { tone: 'danger' }))
+        }}
+        className="mr-2 shrink-0 rounded p-1 text-soft-foreground hover:bg-muted hover:text-foreground"
+      >
+        {copied ? <CheckIcon aria-hidden className="size-3.5" /> : <CopyIcon aria-hidden className="size-3.5" />}
+      </button>
+    </IconTooltip>
   )
 }
 
@@ -919,11 +962,13 @@ function useFileTokens(path: string, lineList: HunkLine[]): SynToken[][] | null 
     let cancelJob: (() => void) | undefined
     void ensureLang(lang).then(() => {
       if (cancelled) return
-      cancelJob = scheduleTokenize(() => {
-        const tokens = tokenizeDiffLines(lines, (text) => highlightSync(text, lang))
-        if (!tokens) return
-        storeDiffTokens(key, tokens)
-        setOwn({ key, tokens })
+      const job = diffTokenizeJob(lines, () => lineHighlighter(lang))
+      if (!job) return
+      cancelJob = scheduleTokenize((deadline) => {
+        if (!job.step(deadline)) return false
+        if (!job.cut) storeDiffTokens(key, job.tokens)
+        setOwn({ key, tokens: job.tokens })
+        return true
       })
     })
     return () => {
@@ -933,20 +978,33 @@ function useFileTokens(path: string, lineList: HunkLine[]): SynToken[][] | null 
   }, [key, lines, lang])
   // Whether this mounted file has shown tokens before — from the queue or straight from the cache.
   const highlighted = useRef(false)
+  const inRender = useRef<{ key: string; tokens: SynToken[][] } | null>(null)
   let tokens: SynToken[][] | null = null
   if (key !== null && lines !== null && lang !== null) {
     tokens = cachedDiffTokens(key) ?? (own?.key === key ? own.tokens : null)
-    if (tokens === null && highlighted.current) {
-      // Already highlighted, now changed (expanded context, a polled patch): one file, so highlight
-      // it here rather than flash it plain until the queue runs. Null while the grammar is not loaded.
-      tokens = tokenizeDiffLines(lines, (text) => highlightSync(text, lang))
-      if (tokens) storeDiffTokens(key, tokens)
+    if (tokens === null && highlighted.current && smallEnoughToHighlightInRender(lines)) {
+      // Already highlighted, now changed (expanded context, a polled patch): one SMALL file, so
+      // highlight it here rather than flash it plain until the queue runs; a bigger one queues.
+      // Kept by key: a cut result is not cached, and must not be re-highlighted on every render.
+      if (inRender.current?.key !== key) {
+        const job = runDiffTokenize(lines, () => lineHighlighter(lang))
+        if (job && !job.cut) storeDiffTokens(key, job.tokens)
+        inRender.current = job ? { key, tokens: job.tokens } : null
+      }
+      tokens = inRender.current?.tokens ?? null
     }
   }
   useEffect(() => {
     if (tokens !== null) highlighted.current = true
   })
   return tokens
+}
+
+function smallEnoughToHighlightInRender(lines: readonly HunkLine[]): boolean {
+  if (lines.length > SYNC_HIGHLIGHT_MAX_LINES) return false
+  let chars = 0
+  for (const line of lines) chars += line.text.length
+  return chars <= SYNC_HIGHLIGHT_MAX_CHARS
 }
 
 /** Rows per `content-visibility` block. */
@@ -971,7 +1029,7 @@ function RowChunk({ count, children }: { count: number; children: React.ReactNod
 }
 
 function Note({ children }: { children: React.ReactNode }) {
-  return <p className="px-4 py-2.5 text-xs text-soft-foreground">{children}</p>
+  return <p className="px-4 py-2.5 text-label text-muted-foreground">{children}</p>
 }
 
 // ---- rows ---------------------------------------------------------------------------------
@@ -998,7 +1056,7 @@ function GapRow({ gap, onExpand }: { gap: ContextGap; onExpand?: (gap: ContextGa
   const label = gap.count === undefined ? '⋯ unchanged lines to end of file' : `⋯ ${gap.count} unchanged ${gap.count === 1 ? 'line' : 'lines'}`
   if (!onExpand) {
     return (
-      <div data-slot="diff-gap" className="border-y border-border/40 bg-muted/20 px-4 py-0.5 text-[11px] text-soft-foreground">
+      <div data-slot="diff-gap" className="border-y border-border/40 bg-muted/20 px-4 py-0.5 text-meta text-soft-foreground">
         {label}
       </div>
     )
@@ -1008,7 +1066,7 @@ function GapRow({ gap, onExpand }: { gap: ContextGap; onExpand?: (gap: ContextGa
       type="button"
       data-slot="diff-gap"
       onClick={() => onExpand(gap)}
-      className="block w-full border-y border-border/40 bg-muted/20 px-4 py-0.5 text-left text-[11px] text-soft-foreground hover:bg-muted/50 hover:text-foreground"
+      className="block w-full border-y border-border/40 bg-muted/20 px-4 py-0.5 text-left text-meta text-soft-foreground hover:bg-muted/50 hover:text-foreground"
     >
       {label} — expand
     </button>
