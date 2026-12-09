@@ -91,13 +91,29 @@ async function lastFetchedAt(root: string): Promise<string | null> {
   }
 }
 
+export async function listRemoteBranches(root: string): Promise<RepoSync['remoteBranches']> {
+  const [remotes, remoteRefs] = await Promise.all([
+    resolveTaskRemotes((args) => git(root, args)),
+    git(root, ['for-each-ref', '--format=%(refname)%00%(symref)%00%(committerdate:unix)', 'refs/remotes']),
+  ]);
+  // Prefer the longest match for remote names that contain slashes.
+  const remoteNames = [...remotes.names].sort((a, b) => b.length - a.length);
+  return remoteRefs.ok ? remoteRefs.stdout.trimEnd().split('\n').flatMap((row) => {
+    const [ref = '', symbolic, timestamp] = row.split('\0');
+    if (symbolic) return [];
+    const remote = remoteNames.find((name) => ref.startsWith(`refs/remotes/${name}/`));
+    return remote ? [{ ref, remote, name: ref.slice(`refs/remotes/${remote}/`.length), updatedAt: Number(timestamp) || null }] : [];
+  }) : [];
+}
+
 export async function repoSyncStatus(root: string, hide: ReadonlySet<string> = new Set()): Promise<RepoSync> {
-  const [head, up, remotes, fetchedAt, branches] = await Promise.all([
+  const [head, up, remotes, fetchedAt, branches, remoteBranches] = await Promise.all([
     git(root, ['symbolic-ref', '--short', '-q', 'HEAD']),
     git(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']),
     resolveTaskRemotes((args) => git(root, args)),
     lastFetchedAt(root),
     branchTracking(root, hide),
+    listRemoteBranches(root),
   ]);
   const branch = head.ok ? head.stdout.trim() || null : null;
   const upstream = branch && up.ok ? up.stdout.trim() || null : null;
@@ -108,6 +124,7 @@ export async function repoSyncStatus(root: string, hide: ReadonlySet<string> = n
     lastFetchedAt: fetchedAt,
     // A task branch hidden from the list is still the one the user stands on.
     branches,
+    remoteBranches,
   };
   if (!upstream) {
     // Never published: everything no remote has is outgoing (VS Code's "Publish Branch").

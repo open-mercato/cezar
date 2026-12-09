@@ -67,6 +67,14 @@ export const repoResponseSchema = z.union([
 ]);
 export type RepoResponse = z.infer<typeof repoResponseSchema>;
 
+export const repoBranchRequestSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  from: z.string().trim().min(1).max(200).optional(),
+  track: z.string().trim().min(1).startsWith('refs/remotes/').optional(),
+  create: z.literal(true).optional(),
+}).refine(({ from, track, create }) => !(track && (from || create)), { message: 'Tracking a remote branch is a separate action' });
+export type RepoBranchRequest = z.infer<typeof repoBranchRequestSchema>;
+
 /** `POST /api/v1/repo/branch` — switch to an existing branch, or create one and switch. Every
  *  predictable git failure (invalid name, unknown `from`, dirty-tree conflict) is a 409. */
 export const repoBranchResponseSchema = z.object({
@@ -106,6 +114,12 @@ export const repoSyncSchema = z.object({
   /** ISO time of the last fetch (`FETCH_HEAD`), `null` when this clone never fetched. */
   lastFetchedAt: z.string().nullable(),
   branches: z.array(branchTrackingSchema),
+  remoteBranches: z.array(z.object({
+    ref: z.string(),
+    remote: z.string(),
+    name: z.string(),
+    updatedAt: z.number().nullable(),
+  })),
 });
 export type RepoSync = z.infer<typeof repoSyncSchema>;
 

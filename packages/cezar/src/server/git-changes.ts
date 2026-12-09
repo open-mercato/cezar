@@ -811,6 +811,7 @@ export async function createOrSwitchBranch(
   dir: string,
   name: string,
   from?: string,
+  createOnly = false,
 ): Promise<BranchResult> {
   // Dash-guard (#431): `name` reaches `git checkout <name>` / `git checkout -b <name>` as a
   // positional operand, so it gets the same explicit guard as `from` below — check-ref-format
@@ -820,7 +821,7 @@ export async function createOrSwitchBranch(
   if (!check.ok) return { ok: false, error: `invalid branch name: ${name}` };
 
   const exists = await git(dir, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]);
-  if (exists.ok) {
+  if (exists.ok && !createOnly) {
     // git refuses a branch another worktree holds; say where it is instead of a bare `fatal:`.
     const holder = (await branchesCheckedOutElsewhere(dir)).get(name);
     if (holder) {
@@ -845,6 +846,28 @@ export async function createOrSwitchBranch(
   }
   const create = await git(dir, from ? ['checkout', '-b', name, from] : ['checkout', '-b', name]);
   if (!create.ok) return { ok: false, error: gitReason(create, `git checkout -b ${name} failed`) };
+  return { ok: true, branch: name, created: true };
+}
+
+/** Create a local branch that tracks a fetched remote branch. Git refuses an existing local name. */
+export async function checkoutTrackingBranch(dir: string, name: string, ref: string): Promise<BranchResult> {
+  if (!isSafeGitRef(name)) return { ok: false, error: `invalid branch name: ${name}` };
+  const branch = await git(dir, ['check-ref-format', '--branch', name]);
+  if (!branch.ok || branch.stdout.trim() !== name) return { ok: false, error: `invalid branch name: ${name}` };
+
+  if (!ref.startsWith('refs/remotes/') || !isSafeGitRef(ref)) {
+    return { ok: false, error: `invalid remote branch: ${ref}` };
+  }
+  const format = await git(dir, ['check-ref-format', ref]);
+  if (!format.ok) return { ok: false, error: `invalid remote branch: ${ref}` };
+  const [target, symbolic] = await Promise.all([
+    git(dir, ['show-ref', '--verify', '--quiet', ref]),
+    git(dir, ['symbolic-ref', '--quiet', ref]),
+  ]);
+  if (!target.ok || symbolic.ok) return { ok: false, error: `unknown remote branch: ${ref}` };
+
+  const result = await git(dir, ['checkout', '--track=direct', '-b', name, ref]);
+  if (!result.ok) return { ok: false, error: gitReason(result, `could not check out ${ref}`) };
   return { ok: true, branch: name, created: true };
 }
 

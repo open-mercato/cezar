@@ -145,6 +145,7 @@ import type {
   UpdateProjectInput,
   UpdateProjectResponse,
   RemoveTodoResponse,
+  RepoBranchRequest,
   RepoBranchResponse,
   RepoSync,
   RepoSyncActionResponse,
@@ -2438,7 +2439,7 @@ export async function deleteRunDraftImage(
 /** Repo-view branch action (R5): switch to an existing branch, or create one (from `from` or
  *  HEAD) and switch. Invalid names, unknown start points and dirty-tree checkout conflicts
  *  all come back as 409 whose ApiError carries git's own reason. */
-export async function createRepoBranch(input: { name: string; from?: string }): Promise<RepoBranchResponse> {
+export async function createRepoBranch(input: RepoBranchRequest): Promise<RepoBranchResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].repo.branch.$post({
       param: { projectId: queryScope() },
