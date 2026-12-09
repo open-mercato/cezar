@@ -10512,6 +10512,8 @@ export function createAppParts(deps: ServerDeps) {
     workspaceV1,
     globalV1,
     telegramBindingRoutes,
+    slackBindingRoutes,
+    discordBindingRoutes,
     extensionBindings,
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
       // ---- SPA catch-all -------------------------------------------------------
@@ -10539,6 +10541,8 @@ type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
 type GlobalV1Schema = SchemaOf<AppParts['globalV1']>;
 type TelegramBindingSchema = SchemaOf<AppParts['telegramBindingRoutes']>;
+type SlackBindingSchema = SchemaOf<AppParts['slackBindingRoutes']>;
+type DiscordBindingSchema = SchemaOf<AppParts['discordBindingRoutes']>;
 type ExtensionBindingSchema = SchemaOf<AppParts['extensionBindings']>;
 
 /**
@@ -10553,12 +10557,14 @@ export type ServerApp = Hono<
   | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>
   | PrefixSchema<GlobalV1Schema, typeof V1_PREFIX>
   | PrefixSchema<TelegramBindingSchema, typeof V1_PREFIX>
+  | PrefixSchema<SlackBindingSchema, typeof V1_PREFIX>
+  | PrefixSchema<DiscordBindingSchema, typeof V1_PREFIX>
   | PrefixSchema<ExtensionBindingSchema, typeof V1_PREFIX>,
   '/'
 >;
 
 export function createApp(deps: ServerDeps): ServerApp {
-  const { app, v1, workspaceV1, globalV1, telegramBindingRoutes, extensionBindings, finish } = createAppParts(deps);
+  const { app, v1, workspaceV1, globalV1, telegramBindingRoutes, slackBindingRoutes, discordBindingRoutes, extensionBindings, finish } = createAppParts(deps);
   const routed = app
     .route(V1_PREFIX, telegramBindingRoutes)
     .route(V1_PREFIX, slackBindingRoutes)
