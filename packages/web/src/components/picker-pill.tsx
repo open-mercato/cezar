@@ -21,6 +21,8 @@ import { RUNNERS } from '@/routes/new-task-form'
 /** The mockup's `.chip` — defined once in `components/chip.tsx` (spec 2026-09-14-automations-redesign
  *  § Primitives) and re-exported here for the composer's existing importers. */
 import { chipChevron as chevron, chipClass } from '@/components/chip'
+import { useAddAccount } from '@/components/add-account/add-account-host'
+import { cn } from '@/lib/utils'
 
 export { chevron, chipClass }
 
@@ -45,6 +47,8 @@ export function PickerPill({
   disabledHint,
   status,
   searchPlaceholder,
+  className,
+  action,
 }: {
   slot: string
   ariaLabel: string
@@ -62,6 +66,10 @@ export function PickerPill({
   status?: string
   /** Add a name filter above the options. Lists past `PICKER_SEARCH_THRESHOLD` get one anyway. */
   searchPlaceholder?: string
+  /** Extra trigger classes — the composer joins two pills into one `agent · model` chip. */
+  className?: string
+  /** One command below the options (the runner pill's "Add account…", model pill's "Refresh models…"). */
+  action?: { label: string; slot: string; disabled?: boolean; onSelect: () => void } | undefined
 }) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -84,15 +92,19 @@ export function PickerPill({
     return () => window.clearTimeout(timeout)
   }, [open, searchLabel])
 
+  // The label truncates instead of wrapping (a model id can run to sixty characters): the pill
+  // shrinks to its container, the chevron never does, and `hint` carries what the ellipsis hides.
+  const title = readOnly ? disabledHint ?? hint : disabled ? disabledHint : hint
+  const labelNode = <span className="min-w-0 truncate">{label}</span>
   if (readOnly) {
     return (
       <span
         data-slot={slot}
         aria-label={ariaLabel}
-        title={disabledHint ?? hint}
-        className={`${chipClass} cursor-default hover:bg-card hover:text-muted-foreground`}
+        title={title}
+        className={cn(chipClass, 'min-w-0 max-w-full cursor-default hover:bg-card hover:text-muted-foreground', className)}
       >
-        {label}
+        {labelNode}
       </span>
     )
   }
@@ -114,10 +126,10 @@ export function PickerPill({
       data-slot={slot}
       aria-label={ariaLabel}
       disabled={disabled}
-      title={disabled ? disabledHint : hint}
-      className={chipClass}
+      title={title}
+      className={cn(chipClass, 'min-w-0 max-w-full', className)}
     >
-      {label}
+      {labelNode}
       {chevron}
     </button>
   )
@@ -126,7 +138,7 @@ export function PickerPill({
   // that still receives hover.
   if (disabled) {
     return (
-      <span title={disabledHint} className="inline-flex">
+      <span title={disabledHint} className="inline-flex min-w-0 max-w-full">
         {trigger}
       </span>
     )
@@ -175,7 +187,8 @@ export function PickerPill({
                   event.stopPropagation()
                 }
               }}
-              className="h-full min-w-48 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+              // 16px on touch widths — iOS zooms any focused input below it.
+              className="h-full min-w-48 bg-transparent text-base outline-none placeholder:text-muted-foreground md:text-sm"
             />
           </div>
         ) : null}
@@ -205,6 +218,16 @@ export function PickerPill({
         {status ? (
           <DropdownMenuItem disabled className="border-t border-border text-meta text-muted-foreground">
             {status}
+          </DropdownMenuItem>
+        ) : null}
+        {action ? (
+          <DropdownMenuItem
+            data-action={action.slot}
+            disabled={action.disabled}
+            className="border-t border-border text-label"
+            onSelect={action.onSelect}
+          >
+            {action.label}
           </DropdownMenuItem>
         ) : null}
       </DropdownMenuContent>
@@ -261,6 +284,7 @@ export function RunnerPill({
   accounts = [],
   account = null,
   repoAccount,
+  className,
 }: {
   runners: readonly Runner[]
   value: Runner
@@ -273,8 +297,11 @@ export function RunnerPill({
   account?: string | null
   /** What the repo's setting resolves to per runner — the row that is selected until overridden. */
   repoAccount?: Partial<Record<Runner, string>>
+  className?: string
 }) {
   const available = RUNNERS.filter((r) => runners.includes(r.id))
+  const addAccount = useAddAccount()
+  const addFor = addAccount?.capable.includes(value) ? value : available.find((runner) => addAccount?.capable.includes(runner.id))?.id
   const options = available.flatMap((runner) => {
     const logins = accounts.filter((entry) => entry.provider === runner.id)
     // One login is not a choice, so it does not become a row of its own — the agent is the row.
@@ -303,11 +330,27 @@ export function RunnerPill({
       label={options.find((option) => option.value === value_)?.label ?? value}
       value={value_}
       disabled={disabled}
+      className={className}
       onPick={(next) => {
         const [runner, picked] = next.split(':')
         onPick(runner as Runner, picked ?? null)
       }}
       options={options}
+      // A new login is selected here once it signs in (spec 2026-11-24-add-account-in-cockpit).
+      action={addAccount && addFor ? {
+        label: 'Add account…',
+        slot: 'runner-pill-add-account',
+        onSelect: () => addAccount.open({ provider: addFor, onAdded: (profile) => onPick(profile.provider as Runner, profile.id) }),
+      } : undefined}
     />
   )
 }
+
+/** The two halves of one `agent · model` chip (design Proposal 5): the runner pill's right edge
+ *  and the model pill's left edge meet in the middle, so the pair reads as a single value. */
+export const engineLeftClass = 'shrink-0 rounded-r-none border-r-0 pr-1.5'
+/** The model half is the one that truncates (#composer-row-wrap): capped so a long id — an
+ *  `open-mercato-gateway/qwen/…` route — never pushes the row onto a second line. */
+export const engineRightClass = 'max-w-[18rem] rounded-l-none pl-1.5'
+/** A model pill standing alone (single-backend host): the same cap, with its own corners. */
+export const modelPillClass = 'max-w-[18rem]'

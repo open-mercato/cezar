@@ -8,10 +8,12 @@
  *   - the desktop shell's selection: `~/.cezar/versions/current` when it is a `link` install;
  *   - other cezar servers on this machine: `~/.cezar/instances/<pid>.json`, written by `serve`;
  *   - any other node process (an older cezar that never registers, `node …/dist/index.js serve`
- *     started from inside a worktree): its cwd and script path, from `/proc` or `ps` + `lsof`.
+ *     started from inside a worktree): its cwd and script path, from `/proc` or `ps` + `lsof`;
+ *   - any process of this user whose working directory is inside it — a terminal tab `cd`'d there,
+ *     an editor, a dev server (safety audit 676767d5).
  * Nothing is stored about the worktree itself, so it is eligible again once nothing runs from it.
  */
-import { execFile } from 'node:child_process';
+import { execFile } from './core/process-launch.ts';
 import { mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -151,7 +153,11 @@ interface NodeProcess { pid: number; cwd?: string; args: string[] }
 
 function run(command: string, args: string[]): Promise<string> {
   return new Promise((done) => {
-    execFile(command, args, { timeout: PROBE_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (_error, stdout) => done(stdout ?? ''));
+    try {
+      execFile(command, args, { timeout: PROBE_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (_error, stdout) => done(stdout ?? ''));
+    } catch {
+      done(''); // a synchronous spawn throw degrades like a failed probe (#2312)
+    }
   });
 }
 
@@ -213,6 +219,39 @@ async function processHolders(): Promise<WorktreeHolder[]> {
   return out;
 }
 
+// ---- any process's working directory: an open terminal, an editor, a dev server ----
+
+/** Every process of this user and its cwd (`lsof` on macOS, `/proc` on Linux). */
+async function cwdHolders(): Promise<WorktreeHolder[]> {
+  const out: WorktreeHolder[] = [];
+  const add = (pid: number, command: string, cwd: string | undefined) => {
+    if (!cwd || pid === process.pid || !pid) return;
+    const path = real(cwd);
+    if (path) out.push({ path, reason: `${command || 'a process'} (pid ${pid}) has it open as its working directory` });
+  };
+  if (process.platform === 'linux') {
+    let entries: string[];
+    try { entries = readdirSync('/proc').filter((name) => /^\d+$/.test(name)); } catch { return out; }
+    for (const name of entries) {
+      try {
+        const command = readFileSync(`/proc/${name}/comm`, 'utf8').trim();
+        add(Number(name), command, readlinkSync(`/proc/${name}/cwd`));
+      } catch { /* gone, or another user's process */ }
+    }
+  } else if (process.platform === 'darwin') {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+    if (uid === undefined) return out;
+    let pid = 0;
+    let command = '';
+    for (const line of (await run('lsof', ['-a', '-d', 'cwd', '-u', String(uid), '-Fpcn'])).split('\n')) {
+      if (line.startsWith('p')) { pid = Number(line.slice(1)); command = ''; }
+      else if (line.startsWith('c')) command = line.slice(1);
+      else if (line.startsWith('n')) add(pid, command, line.slice(1));
+    }
+  }
+  return out;
+}
+
 // ---- the probe ----
 
 let memo: { at: number; holders: Promise<WorktreeHolder[]> } | undefined;
@@ -226,6 +265,7 @@ export function worktreeHolders(env: NodeJS.ProcessEnv = process.env): Promise<W
     ...desktopHolders(env),
     ...await instanceHolders(env).catch(() => []),
     ...await processHolders().catch(() => []),
+    ...await cwdHolders().catch(() => []),
   ])();
   memo = { at: now, holders };
   return holders;

@@ -90,13 +90,13 @@ Manager mode, never a manager's name, instructions, messages or projects: `manag
 `notification`, `task_card`, `other`), `manager_created` (whether it was your first, `all` or
 `some` projects, watching `on`/`off`, and the agent — e.g. `yes:all:on:claude`),
 `manager_deleted` (its age in days: `0`, `1-6`, `7-29`, `30+`), `manager_settings_changed`
-(`watch`, `runner`, `model`, `notify`, `projects`, `jobs`, `persona`), `manager_chat_opened`
+(`watch`, `runner`, `model`, `notify`, `projects`, `jobs`, `persona`, `connectors`, `confirm`), `manager_chat_opened`
 (`list`, `sidebar`, `notification`, `task_card`, `auto`, `other`), `manager_message_sent` (typed,
 a question card's answer or a command chip; with attachments or not; phone or desktop — e.g.
 `composer:no:desktop`), `manager_turn_completed` (`user`, `watch` or `job`, and `ok`, `error` or
 `stopped`), `manager_task_started` (`builtin` or `custom` workflow, never its name),
-`manager_action_proposed` (`merge`, `automation`, `job`), `manager_action_decided` (that, plus
-`approve` or `reject`), `manager_question_answered` (`card`, `typed`) and
+`manager_action_proposed` (`merge`, `automation`, `job`, `connector` — never which connector or tool), `manager_action_decided` (that, plus
+`approve`, `reject` or `dismiss`), `manager_question_answered` (`card`, `typed`) and
 `manager_notification_clicked` (`approval`, `question`, `important`).
 
 Timings, sent in a batch at most every 15 seconds with no index key: `manager_turn` (how long a
@@ -108,13 +108,18 @@ directory, temp directory and registered project roots replaced by `~`, `<repo>`
 plus technical context: build, uptime, memory, route shape, browser engine, enabled feature flags.
 Every red error toast the cockpit shows is reported the same way — except an expected outcome the
 toast already tells you how to resolve (a file over the attachment limit, git refusing a pull or
-push, an agent CLI that is not installed), which is shown and not reported — with the method, status and
+push, an agent CLI that is not installed, the cockpit losing its connection to the cezar server), which is shown and not reported — with the method, status and
 route shape of the API call that failed just before it (e.g. `POST
 /api/v1/p/:param/runs/:param/messages`, 409). The toast's text is masked first: quoted values,
 emails, URLs, slash-bearing names (paths, branches, `owner/repo`), your project names and
 anything after a `: ` become placeholders. For a provider or agent-account call the report also
 names the agent (`claude`, `codex`, …). When the call got no answer at all, the report names the
 browser's own transport error (e.g. `TypeError: Load failed`), masked the same way.
+
+Some uncaught browser errors are not cezar's and are not reported: errors from browser extensions
+and from inline scripts, a request the cockpit itself cancelled because a newer one replaced it
+(`AbortError`), and the DOM errors a page translator or WebKit's reader causes (`NotFoundError`
+from a node React lost).
 
 Every error an agent shows in a task's thread is reported the same way, as an `AgentError` named
 by the agent (`opencode: OpenCode 1.18.0 or newer is required to use the free tier`), with whether
@@ -132,6 +137,24 @@ error code, output sizes, whether it was JSON, how the binary was found (an over
 location or `PATH`, and its extension) and the CLI's `--version`. Never its output.
 
 `cezar telemetry inspect` prints the envelope an event would carry, without sending it.
+
+### Unclean shutdowns
+
+A process killed outright (SIGKILL, an out-of-memory kill) runs no handler and cannot report
+itself. So a running cockpit keeps a small marker, `~/.cezar/telemetry/live/<pid>-<host>.json` (the
+host part is a hash of a local machine id, never sent in telemetry, so containers or hosts sharing
+a home stay apart), with its
+version, start time, memory and number of running tasks. The marker is refreshed every minute and
+deleted on every exit Node sees, a closed terminal included. When the next cockpit starts and
+finds a marker whose process is gone, it reports an `UncleanShutdown` (code `unclean_shutdown`)
+under the dead build's own version, carrying those numbers. When the desktop app's
+`~/.cezar/logs/cockpit.log` exists, the report also carries the time of that process's last output
+line and the app's own start/stop lines, rewritten without paths. It never sends what the cockpit
+printed. Nothing is sent when the machine restarted since the marker's last update, or when the
+desktop app stopped the process itself (a quit, a restart) or already saw it end and reported it.
+Under the desktop app, a cockpit whose shell disappeared without stopping it first reports
+`SupervisorGone` (code `supervisor_gone`) before shutting down. Without a yes, the marker is still
+kept and cleaned up, and nothing is sent.
 
 ### The desktop shell
 

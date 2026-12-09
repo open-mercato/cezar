@@ -18,10 +18,11 @@ import { parseAskMarker } from '../core/ask.ts';
 import type { UiEvent } from '../core/ui-events.ts';
 import { ClaudeCliRunner } from '../core/claude-cli-runner.ts';
 import { createWorktree, removeWorktree } from '../git-worktree.ts';
-import { agentTmpDir } from '../runs/agent-tmpdir.ts';
+import { agentTmpRoots } from '../runs/agent-tmpdir.ts';
 import { RunStore, type RunRecord, type StepState } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { parseTaskMarkers } from '../runs/task-markers.ts';
+import { bareDirFor } from '../skills-remote.ts';
 import {
   appendTurnText,
   endsWithDoneMarker,
@@ -132,7 +133,7 @@ describe('RunManager directional usage accounting', () => {
   afterEach(() => {
     manager.dispose(); // see DISPOSE at the top of this file
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   function fixture() {
@@ -287,7 +288,7 @@ it('parallel variants ignore a worktree opt-out and retain isolated mode', () =>
     expect(records.map((record) => record.worktree)).toEqual([undefined, undefined]);
   } finally {
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -317,7 +318,7 @@ describe('RunManager.recordTurnEnd', () => {
   afterAll(() => {
     manager.dispose(); // see DISPOSE at the top of this file
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   /** A run with a real worktree forked off main, holding an edit + a new file. */
@@ -439,6 +440,24 @@ describe('RunManager.recordTurnEnd', () => {
     expect(after?.prNumber).toBe(500);
   });
 
+  it('the first marker title sticks — a later CEZ:TITLE does not rename the task', async () => {
+    const record = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    await manager.recordTurnEnd(record.id, 'CEZ:TITLE=adding comment threads');
+    await manager.recordTurnEnd(record.id, 'CEZ:TITLE=fixing the sse watchdog');
+    const after = store.getRun(record.id);
+    expect(after?.titleSummary).toBe('adding comment threads');
+    expect(after?.titleOrigin).toBe('marker');
+  });
+
+  it('a CEZ:TITLE after the namer settled the title does not rename the task (#1252)', async () => {
+    const record = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    store.updateRun(record.id, { titleSummary: 'fixing the sse watchdog', titleOrigin: 'auto', titleSettled: true });
+    await manager.recordTurnEnd(record.id, 'CEZ:TITLE=carrying forward a pr');
+    const after = store.getRun(record.id);
+    expect(after?.titleSummary).toBe('fixing the sse watchdog');
+    expect(after?.titleOrigin).toBe('auto');
+  });
+
   it('a junk CEZ:TITLE never blanks the title', async () => {
     const record = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
     await manager.recordTurnEnd(record.id, 'CEZ:PR=500\nCEZ:TITLE=...');
@@ -482,7 +501,7 @@ describe('RunManager.continueRun override', () => {
   afterEach(() => {
     manager.dispose(); // see DISPOSE at the top of this file
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   /** A finished run with a resumable session on the `claude`/`sonnet` backend. */
@@ -854,6 +873,12 @@ describe('reasoning effort resolution', () => {
     ).toBeUndefined();
   });
 
+  it('lets an antigravity step carry an effort, applied as a model variant and never passed to the runner', () => {
+    const step = { id: 'agy', prompt: '{{task}}', runner: 'antigravity' as const, reasoningEffort: 'high' };
+    expect(reasoningEffortIssue({ steps: [step] }, 'claude', undefined)).toBeUndefined();
+    expect(resolveStepReasoningEffort(step, 'claude', undefined)).toBeUndefined();
+  });
+
   it('rejects only the values no step could ever apply — an effortless task runner, or step', () => {
     expect(reasoningEffortIssue(workflow, 'opencode', 'high')).toBe(
       'reasoning effort is only supported by the Codex and Claude runners',
@@ -925,7 +950,7 @@ describe('RunManager.settleSuccess — optional review gate', () => {
 
   afterAll(() => {
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     if (savedGate === undefined) delete process.env.CEZ_REVIEW_GATE;
     else process.env.CEZ_REVIEW_GATE = savedGate;
   });
@@ -1034,7 +1059,7 @@ describe('a chain of 2 selected skills runs BOTH steps, in order (#410)', () => 
       else process.env[key] = value;
     }
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('runs both skill steps to completion, and the second step\'s prompt carries the chain guard', async () => {
@@ -1124,7 +1149,7 @@ describe('a single agent step plus a check step gets NO chain note (#410)', () =
       else process.env[key] = value;
     }
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it("leaves the lone agent step's prompt untouched", async () => {
@@ -1263,7 +1288,7 @@ describe('check-step mutations stay out of autosave commits (#1079)', () => {
     if (savedDryRun === undefined) delete process.env.CEZ_DRY_RUN;
     else process.env.CEZ_DRY_RUN = savedDryRun;
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('keeps the tracked check artifact out of the autosave commit', async () => {
@@ -1347,7 +1372,7 @@ describe('CEZ:MONITORING parks as running/monitoring, not waiting (#490)', () =>
       else process.env[key] = value;
     }
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const waitFor = async (id: string, pred: (r: RunRecord | undefined) => boolean, ms = 15_000) => {
@@ -1609,7 +1634,7 @@ describe('a turn that parks on its sub-agents while declaring its PR is not "nee
       else process.env[key] = value;
     }
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const waitFor = async (id: string, pred: (r: RunRecord | undefined) => boolean, ms = 15_000) => {
@@ -1733,7 +1758,7 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
       else process.env[key] = value;
     }
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const waitFor = async (id: string, pred: (r: RunRecord | undefined) => boolean, ms = 15_000) => {
@@ -1792,7 +1817,8 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     vi.advanceTimersByTime(60_000);
     expect(ended).toHaveBeenCalledOnce();
     expect((state as { idleClosed?: boolean }).idleClosed).toBe(true);
-    expect(readEvents(record.id).some((event) => event.message === 'session closed after 15m of inactivity')).toBe(true);
+    // An idle close is housekeeping: the thread keeps ending on its last real message.
+    expect(store.readEvents(record.id).some((event) => String((event as { message?: unknown }).message).includes('inactivity'))).toBe(false);
     vi.useRealTimers();
   });
 
@@ -1818,7 +1844,7 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     expect(ended).not.toHaveBeenCalled();
     vi.advanceTimersByTime(15 * 60_000);
     expect(ended).toHaveBeenCalledOnce();
-    expect(readEvents(record.id).some((event) => event.message === 'session closed after 30m of inactivity')).toBe(true);
+    expect(ended).toHaveBeenCalledOnce();
     vi.useRealTimers();
   });
 
@@ -1895,6 +1921,19 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
       } finally {
         activeMap().delete(record.id);
       }
+    });
+
+    it('a run that is already done answers Finish as a no-op success (stale button)', () => {
+      const record = createWaiting('already done');
+      store.updateRun(record.id, { status: 'done' });
+      expect(manager.finish(record.id)).toBe(true);
+      expect(store.getRun(record.id)?.status).toBe('done');
+    });
+
+    it('a failed run still refuses Finish', () => {
+      const record = createWaiting('failed');
+      store.updateRun(record.id, { status: 'failed' });
+      expect(manager.finish(record.id)).toBe(false);
     });
 
     it('also covers the gap after teardown cleared the session object', () => {
@@ -2115,33 +2154,61 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     expect(store.getRun(record.id)?.error).toContain('before the question was answered');
   }, 30_000);
 
-  it('settles an ordinary final wait as failed when inactivity closes the session', async () => {
+  /** Idle park (spec 2026-11-04-idle-closed-attention-state § Revision): an idle close frees the
+   *  process and the slot, and nothing else — the record keeps the state the user last saw. */
+  const idleClose = async (id: string): Promise<void> => {
+    const live = (manager as unknown as {
+      active: Map<string, { idleClosed?: boolean; session?: { end(): void } }>;
+    }).active.get(id)!;
+    live.idleClosed = true;
+    live.session!.end();
+    await vi.waitFor(() => expect(manager.isActive(id)).toBe(false), { timeout: 15_000 });
+  };
+
+  it('keeps an ordinary final wait waiting when inactivity closes the session, and a message reopens it', async () => {
     const record = manager.startRun(SINGLE_STEP, { task: 'just do the thing', worktree: false });
     currentId = record.id;
     await waitFor(record.id, (r) => r?.status === 'waiting');
+    const before = store.getRun(record.id)!;
 
-    const active = (manager as unknown as {
-      active: Map<string, { idleClosed?: boolean; session?: { end(): void } }>;
-    }).active.get(record.id);
-    active!.idleClosed = true;
-    active!.session!.end();
+    await idleClose(record.id);
+    const parked = store.getRun(record.id)!;
+    // What a client reads is the pre-close state: no failure, no error, the same wait.
+    expect(parked).toMatchObject({ status: 'waiting', waitingSince: before.waitingSince });
+    expect(parked.error).toBeUndefined();
+    expect(parked.finishedAt).toBeUndefined();
+    expect(parked.idleClosedAt).toBeDefined();
+    expect(parked.steps[0]?.status).toBe('waiting');
+    expect(readEvents(record.id).some((e) => e.type === 'lifecycle' && /fail|inactivity/.test(String(e.message)))).toBe(false);
 
-    await waitFor(record.id, (r) => r?.status === 'failed');
-    expect(store.getRun(record.id)?.error).toContain('after inactivity');
-    // Stamped from the timer's flag, so the cockpit says "closed · idle", not "failed".
-    expect(store.getRun(record.id)?.idleClosedAt).toBeDefined();
-    expect(store.getRun(record.id)?.idleClosedAt).toEqual(store.getRun(record.id)?.finishedAt);
-    // The rail must agree with the run: a failed run never shows its final step `done`.
-    expect(store.getRun(record.id)?.steps[0]?.status).toBe('failed');
-    expect(readEvents(record.id).some((e) => e.type === 'step-end' && e.status === 'done')).toBe(false);
-    // The transcript marks it as an idle close, never "run failed" / a red step failure.
-    expect(readEvents(record.id).some((e) => e.type === 'step-end' && e.status === 'failed' && e.idleClosed === true)).toBe(true);
-    expect(readEvents(record.id).some((e) => e.type === 'lifecycle' && String(e.message).startsWith('run failed'))).toBe(false);
-    expect(readEvents(record.id).some((e) => e.type === 'lifecycle' && String(e.message).startsWith('run closed after inactivity'))).toBe(true);
-    expect(manager.isActive(record.id)).toBe(false);
-  }, 30_000);
+    // The composer's ordinary message (`POST /messages` → `sendMessage`) reopens it like Continue.
+    expect(manager.sendMessage(record.id, [{ type: 'text', text: 'mock:done carry on' }])).toBe(true);
+    await waitFor(record.id, (r) => r?.status === 'done' || r?.status === 'review');
+    const resumed = store.getRun(record.id)!;
+    expect(resumed.idleClosedAt).toBeUndefined();
+    expect(resumed.steps.map((step) => step.status)).toEqual(['done', 'done']);
+    expect(resumed.steps[1]?.sessionId).toBe(parked.steps[0]?.sessionId);
+  }, 40_000);
 
-  it('keeps the review gate for an idle-closed final wait whose worktree holds changes', async () => {
+  it('Cancel and Finish settle an idle park without a live session', async () => {
+    const cancelled = manager.startRun(SINGLE_STEP, { task: 'just do the thing', worktree: false });
+    currentId = cancelled.id;
+    await waitFor(cancelled.id, (r) => r?.status === 'waiting');
+    await idleClose(cancelled.id);
+    expect(manager.cancel(cancelled.id)).toBe(true);
+    expect(store.getRun(cancelled.id)).toMatchObject({ status: 'cancelled' });
+    expect(store.getRun(cancelled.id)?.idleClosedAt).toBeUndefined();
+
+    const finished = manager.startRun(SINGLE_STEP, { task: 'just do the thing', worktree: false });
+    currentId = finished.id;
+    await waitFor(finished.id, (r) => r?.status === 'waiting');
+    await idleClose(finished.id);
+    expect(manager.finish(finished.id)).toBe(true);
+    await waitFor(finished.id, (r) => r?.status === 'done');
+    expect(store.getRun(finished.id)?.steps[0]?.status).toBe('done');
+  }, 40_000);
+
+  it('an idle close never moves a final wait with changes to review', async () => {
     process.env.CEZ_REVIEW_GATE = '1';
     try {
       const record = manager.startRun(SINGLE_STEP, { task: 'just do the thing' });
@@ -2151,51 +2218,29 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
       expect(worktreePath).toBeTruthy();
       writeFileSync(join(worktreePath!, 'a.txt'), 'one\nchanged\n');
 
-      const active = (manager as unknown as {
-        active: Map<string, { idleClosed?: boolean; session?: { end(): void } }>;
-      }).active.get(record.id);
-      active!.idleClosed = true;
-      active!.session!.end();
-
-      // `review` is the needs-you exit for real work (#489), never a success badge —
-      // inactivity must not take the diff and the draft-PR action away from the user.
-      await waitFor(record.id, (r) => r?.status === 'review');
-      expect(store.getRun(record.id)?.steps[0]?.status).toBe('done');
-      expect(manager.isActive(record.id)).toBe(false);
+      await idleClose(record.id);
+      expect(store.getRun(record.id)?.status).toBe('waiting');
+      expect(store.getRun(record.id)?.idleClosedAt).toBeDefined();
     } finally {
       delete process.env.CEZ_REVIEW_GATE;
     }
   }, 30_000);
 
-  /**
-   * The user did not answer, so the task still needs them. Closing the idle session frees the
-   * process and the slot, and the record is `failed` because nothing is running — but it carries
-   * `awaitingAnswerSince`, which is what keeps it under "needs you" in the cockpit instead of
-   * filing it as an outcome. Answering through Continue retires it.
-   */
-  it('keeps an unanswered final ask awaiting the user after the idle close, until Continue answers it', async () => {
+  it('keeps an unanswered final ask waiting on the user after the idle close, until the answer reopens it', async () => {
     const record = manager.startRun(SINGLE_STEP, { task: 'mock:ask which library?', worktree: false });
     currentId = record.id;
     await waitFor(record.id, (r) => r?.status === 'waiting');
-    expect(store.getRun(record.id)?.awaitingAnswerSince).toBeUndefined(); // live: plain `waiting`
+    const question = store.getRun(record.id)!.attentionRequest;
 
-    const live = (manager as unknown as {
-      active: Map<string, { idleClosed?: boolean; session?: { end(): void } }>;
-    }).active.get(record.id)!;
-    live.idleClosed = true;
-    live.session!.end();
+    await idleClose(record.id);
+    const parked = store.getRun(record.id)!;
+    expect(parked).toMatchObject({ status: 'waiting', askParked: true, attentionRequest: question });
+    expect(parked.awaitingAnswerSince).toBeUndefined();
+    expect(parked.error).toBeUndefined();
 
-    await waitFor(record.id, (r) => r?.status === 'failed');
-    const settled = store.getRun(record.id)!;
-    expect(settled.awaitingAnswerSince).toBeDefined();
-    expect(settled.awaitingAnswerSince).toEqual(settled.finishedAt);
-    expect(settled.error).toContain('before the question was answered');
-    expect(settled.idleClosedAt).toBeUndefined(); // still yellow "needs you", never "closed · idle"
-    await vi.waitFor(() => expect(manager.isActive(record.id)).toBe(false), { timeout: 15_000 });
-
-    expect(manager.continueRun(record.id, { text: 'mock:done use zod' })).toEqual({ ok: true });
+    expect(manager.sendMessage(record.id, [{ type: 'text', text: 'mock:done use zod' }])).toBe(true);
     await waitFor(record.id, (r) => r?.status === 'done' || r?.status === 'review');
-    expect(store.getRun(record.id)?.awaitingAnswerSince).toBeUndefined();
+    expect(store.getRun(record.id)?.askParked).toBeUndefined();
   }, 40_000);
 
   it('keeps an unanswered ask awaiting the user when the parked session fails instead of idling out', async () => {
@@ -2213,7 +2258,7 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     expect(store.getRun(record.id)?.idleClosedAt).toBeUndefined();
   }, 40_000);
 
-  it('keeps an ask raised on a continuation awaiting the user after its idle close', async () => {
+  it('keeps an ask raised on a continuation waiting on the user after its idle close', async () => {
     const record = manager.startRun(SINGLE_STEP, { task: 'do the first thing', worktree: false });
     currentId = record.id;
     await waitFor(record.id, (r) => r?.status === 'waiting');
@@ -2223,16 +2268,10 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     expect(manager.continueRun(record.id, { text: 'mock:ask which library?' })).toEqual({ ok: true });
     await waitFor(record.id, (r) => r?.status === 'waiting');
 
-    const live = (manager as unknown as {
-      active: Map<string, { idleClosed?: boolean; session?: { end(): void } }>;
-    }).active.get(record.id)!;
-    live.idleClosed = true;
-    live.session!.end();
-
-    await waitFor(record.id, (r) => r?.status === 'failed');
-    expect(store.getRun(record.id)?.awaitingAnswerSince).toBeDefined();
-    expect(store.getRun(record.id)?.idleClosedAt).toBeUndefined();
-    expect(store.getRun(record.id)?.askParked).toBeUndefined();
+    await idleClose(record.id);
+    expect(store.getRun(record.id)).toMatchObject({ status: 'waiting', askParked: true });
+    expect(store.getRun(record.id)?.awaitingAnswerSince).toBeUndefined();
+    expect(store.getRun(record.id)?.idleClosedAt).toBeDefined();
   }, 40_000);
 
   /**
@@ -2267,14 +2306,13 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     expect(live.askPark).toBeUndefined();
     expect(readEvents(record.id).filter((e) => e.type === 'ask.requested')).toHaveLength(asksBefore);
 
-    live.idleClosed = true;
-    live.session!.end();
-    await waitFor(record.id, (r) => r?.status === 'failed');
-    expect(store.getRun(record.id)?.error).toContain('after inactivity');
-    expect(store.getRun(record.id)?.awaitingAnswerSince).toBeUndefined();
-    // The continuation's idle settle stamps it too.
-    expect(store.getRun(record.id)?.idleClosedAt).toEqual(store.getRun(record.id)?.finishedAt);
-    // …and Continue retires it with the `failed` status.
+    await idleClose(record.id);
+    // The continuation's idle close parks it too, with no question left to answer.
+    expect(store.getRun(record.id)).toMatchObject({ status: 'waiting' });
+    expect(store.getRun(record.id)?.error).toBeUndefined();
+    expect(store.getRun(record.id)?.askParked).toBeUndefined();
+    expect(store.getRun(record.id)?.idleClosedAt).toBeDefined();
+    // …and Continue reopens it, retiring the marker.
     expect(manager.continueRun(record.id, { text: 'mock:done finish it' })).toEqual({ ok: true });
     await waitFor(record.id, (r) => r?.status === 'done' || r?.status === 'review');
     expect(store.getRun(record.id)?.idleClosedAt).toBeUndefined();
@@ -2298,7 +2336,8 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
   }, 30_000);
 
   it('a real runner error is a failure, not an idle close', async () => {
-    const record = manager.startRun(SINGLE_STEP, { task: 'mock:auth-error', worktree: false });
+    // Not an auth rejection: that parks the run instead (spec 2026-11-18-inline-account-reconnect).
+    const record = manager.startRun(SINGLE_STEP, { task: 'mock:credit', worktree: false });
     currentId = record.id;
     await waitFor(record.id, (r) => r?.status === 'failed');
     expect(store.getRun(record.id)?.idleClosedAt).toBeUndefined();
@@ -2373,6 +2412,154 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
 
     expect(internals.active.get(record.id)).toBe(newState);
     expect(store.getRun(record.id)?.status).toBe('cancelled');
+  });
+
+  describe('a cancelled session whose result never settles (#1929)', () => {
+    const cancelledRun = () => {
+      const record = store.createRun({
+        title: 'capacity error',
+        workflow: 'quick-task',
+        task: 'capacity error',
+        runner: 'codex',
+        steps: [{ id: 'task', name: 'Task', kind: 'agent' }],
+      });
+      store.updateRun(record.id, { status: 'running', currentStepId: 'task' });
+      store.updateStep(record.id, 'task', { status: 'running', sessionId: 'thread-1', startedAt: new Date().toISOString() });
+      return record.id;
+    };
+    const hangingSession = (opts: { exitsOnHardStop: boolean }) => {
+      let markExited: () => void = () => undefined;
+      let settle: () => void = () => undefined;
+      const session = {
+        open: false,
+        result: new Promise<void>((resolve) => { settle = resolve; }),
+        processExited: new Promise<void>((resolve) => { markExited = resolve; }),
+        hardStops: 0,
+        interrupt: () => undefined,
+        hardStop: () => {
+          session.hardStops += 1;
+          if (opts.exitsOnHardStop) markExited();
+        },
+      };
+      return { session, settle: () => settle() };
+    };
+    const register = (id: string, session: object, ownerToken = Symbol('owner')) => {
+      const state = { ownerToken, cancelled: false, interrupt: () => undefined, cwd: repoRoot, sessionEverOpened: true, session };
+      (manager as unknown as { active: Map<string, unknown> }).active.set(id, state);
+      return state;
+    };
+
+    it('frees the run once the backend process has exited, so Continue is not refused', async () => {
+      vi.useFakeTimers();
+      try {
+        const id = cancelledRun();
+        const { session } = hangingSession({ exitsOnHardStop: true });
+        register(id, session);
+
+        expect(manager.cancel(id)).toBe(true);
+        expect(manager.isActive(id)).toBe(true); // the grace window still holds the slot
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        expect(session.hardStops).toBe(1);
+        expect(store.getRun(id)?.status).toBe('cancelled');
+        expect(manager.isActive(id)).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('starts a Continue posted after the cancel once the exited process releases the run', async () => {
+      vi.useFakeTimers();
+      try {
+        const id = cancelledRun();
+        const { session } = hangingSession({ exitsOnHardStop: true });
+        const state = register(id, session);
+        manager.cancel(id);
+        expect(manager.continueRun(id, { text: 'go on' })).toEqual({ ok: true }); // queued behind the drop
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        expect((manager as unknown as { active: Map<string, unknown> }).active.get(id)).not.toBe(state);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the slot while the backend process is still alive', async () => {
+      vi.useFakeTimers();
+      try {
+        const id = cancelledRun();
+        const { session } = hangingSession({ exitsOnHardStop: false });
+        register(id, session);
+
+        manager.cancel(id);
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(session.hardStops).toBe(1);
+        expect(manager.isActive(id)).toBe(true);
+        // Continue is accepted but queued behind the drop, which never comes while the provider lives.
+        expect(manager.continueRun(id, { text: 'go on' })).toEqual({ ok: true });
+        expect(manager.isActive(id)).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // #2524: removing a project cancels its stranded runs and disposes the manager in one tick.
+    it('still hard-stops a cancelled agent when the manager is disposed inside the grace window', async () => {
+      vi.useFakeTimers();
+      try {
+        const id = cancelledRun();
+        const { session } = hangingSession({ exitsOnHardStop: false });
+        register(id, session);
+
+        manager.cancel(id);
+        manager.dispose();
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        expect(session.hardStops).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not hard-stop a cancelled agent that exited on its own before the grace ran out', async () => {
+      vi.useFakeTimers();
+      try {
+        const id = cancelledRun();
+        const { session, settle } = hangingSession({ exitsOnHardStop: false });
+        register(id, session);
+
+        manager.cancel(id);
+        manager.dispose();
+        settle();
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        expect(session.hardStops).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('lets a late result from the released session leave a replacement owner alone', async () => {
+      vi.useFakeTimers();
+      try {
+        const id = cancelledRun();
+        const { session, settle } = hangingSession({ exitsOnHardStop: true });
+        register(id, session);
+        manager.cancel(id);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(manager.isActive(id)).toBe(false);
+
+        const replacement = register(id, { open: true, result: new Promise<never>(() => {}), interrupt: () => undefined });
+        settle();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect((manager as unknown as { active: Map<string, unknown> }).active.get(id)).toBe(replacement);
+        expect(store.getRun(id)?.status).toBe('cancelled');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('keeps a live hanging session counted until interrupt teardown, then reaps it', async () => {
@@ -2626,10 +2813,9 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
 
   // Regression (blank-question bug): valid JSON that fails the ask schema used
   // to be STRIPPED from the v1 text while emitting no ask.requested — the
-  // question vanished from the transcript entirely, leaving the user nothing
-  // to answer. An invalid marker must survive as raw text (degraded but
-  // answerable) and still park the run `waiting`.
-  it('a schema-invalid CEZ:ASK stays visible in v1 text — no card will ever render it', async () => {
+  // question vanished from the transcript entirely. It must leave readable text
+  // behind (never the raw `CEZ:ASK` JSON) and still park the run `waiting`.
+  it('a schema-invalid CEZ:ASK leaves readable text, not its JSON — no card will ever render it', async () => {
     const record = manager.startRun(SINGLE_STEP, { task: 'mock:ask-invalid choose', worktree: false });
     currentId = record.id;
     await waitFor(record.id, (r) => r?.status === 'waiting');
@@ -2638,8 +2824,19 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     const rejections = events.filter((e) => e.type === 'note' && String(e.message).includes('failed validation'));
     expect(rejections).toHaveLength(1);
     expect(rejections[0]!.tone).toBe('danger'); // see the malformed case above
-    const assistantText = events.filter((e) => e.type === 'text');
-    expect(assistantText.some((e) => String(e.text).includes('CEZ:ASK {"questions":[]}'))).toBe(true);
+    const assistantText = events.filter((e) => e.type === 'text').map((e) => String(e.text));
+    expect(assistantText.some((text) => text.includes('CEZ:ASK'))).toBe(false);
+    expect(assistantText.some((text) => text.includes('The question card could not be shown.'))).toBe(true);
+  }, 30_000);
+
+  it('a CEZ:ASK mentioned mid-sentence adds no warning and keeps its text (#2586)', async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: 'mock:ask-prose choose', worktree: false });
+    currentId = record.id;
+    await waitFor(record.id, (r) => r?.status === 'waiting');
+    const events = readEvents(record.id);
+    expect(events.some((e) => e.type === 'note' && String(e.message).includes('structured question'))).toBe(false);
+    const assistantText = events.filter((e) => e.type === 'text').map((e) => String(e.text));
+    expect(assistantText.some((text) => text.includes('I wrote CEZ:ASK {"questions":[]} by mistake'))).toBe(true);
   }, 30_000);
 
   // #936 — a payload one closing brace short used to die at `JSON.parse` and
@@ -2723,7 +2920,7 @@ describe('recover() over a mid-workflow ask park (#917)', () => {
 
   afterEach(() => {
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   /** A two-step run persisted exactly as a park leaves it on disk. */
@@ -2845,7 +3042,7 @@ describe('RunManager.persistAttachment without a session (#472)', () => {
 
   afterEach(() => {
     manager.dispose(); // see DISPOSE at the top of this file
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('persists two attachments with no ActiveRun and gives them distinct names', () => {
@@ -2931,7 +3128,7 @@ describe('RunManager queued-stack mutators (#472)', () => {
 
   afterEach(() => {
     manager.dispose(); // see DISPOSE at the top of this file
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('appends messages in order while queued', () => {
@@ -2957,6 +3154,31 @@ describe('RunManager queued-stack mutators (#472)', () => {
     const r = store.createRun({ title: 'effort', workflow: 'quick-task', task: 'goal', steps: [], runner: 'codex', reasoningEffort: 'high' });
     const internals = manager as unknown as { workflowInput(run: typeof r): { reasoningEffort?: string } };
     expect(internals.workflowInput(r).reasoningEffort).toBe('high');
+  });
+
+  it('a restart continuation puts the latest instructions ahead of the original objective', async () => {
+    const r = store.createRun({ title: 'changed course', workflow: 'quick-task', task: 'Research only. Do not change product code, push, or open a PR.', steps: [] });
+    store.updateRun(r.id, { status: 'queued' });
+    // What the session saw: the user's later messages, and an earlier restart's own opening.
+    store.appendEvent(r.id, { type: 'user-message', text: 'Good findings. Now implement the fix.' });
+    store.appendEvent(r.id, { type: 'user-message', text: 'The cezar process restarted while you were working on this task. Read the handoff file (CEZ_HANDOFF_FILE) to recover context, then continue the task from where you left off.\n\nThe task:\n\nResearch only.' });
+    store.appendEvent(r.id, { type: 'user-message', text: 'Then open a ready-for-review PR.' });
+    const internals = manager as unknown as {
+      hydrateQueuedContinuation(runId: string, continuation: { stepId: string; sessionId: string | undefined; backend: 'claude'; prompt: string; images: ContentBlock[] }): { prompt: string };
+    };
+    const { prompt } = internals.hydrateQueuedContinuation(r.id, { stepId: 'continue-1', sessionId: 's', backend: 'claude', prompt: 'restart recovery', images: [] });
+
+    expect(prompt).not.toContain('Current task');
+    const original = prompt.indexOf('Research only.');
+    const implement = prompt.indexOf('Good findings. Now implement the fix.');
+    const pr = prompt.indexOf('Then open a ready-for-review PR.');
+    expect(original).toBeGreaterThan(-1);
+    expect(implement).toBeGreaterThan(original);
+    expect(pr).toBeGreaterThan(implement);
+    expect(prompt).toContain('the later instructions below replace it wherever they differ');
+    expect(prompt).toContain('the last one is the latest you were following');
+    // cezar's own restart opening is not an instruction.
+    expect(prompt.match(/cezar process restarted/g)).toBeNull();
   });
 
   it('hydrates edits and stacked messages into a queued restart continuation', async () => {
@@ -3027,8 +3249,9 @@ describe('RunManager queued-stack mutators (#472)', () => {
     await internals.pump();
 
     expect(delivered?.prompt).toBe(
-      'restart recovery\n\nCurrent task and queued updates:\n\n' +
-        'amended recovery goal\n\nalso verify the queue',
+      'restart recovery\n\n' +
+        'The task as first given — the later instructions below replace it wherever they differ:\n\namended recovery goal\n\n' +
+        'Sent while the task was stopped, oldest first — these are the newest instructions and win over everything above:\n\nalso verify the queue',
     );
     expect(delivered?.images).toEqual([]);
     expect(delivered?.persistedImages).toEqual([image()]);
@@ -3251,7 +3474,7 @@ describe('RunManager.hydrateQueuedInput (#472)', () => {
 
   afterEach(() => {
     manager.dispose(); // see DISPOSE at the top of this file
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('folds the task and every stacked message, in order, blank-line joined', () => {
@@ -3412,7 +3635,8 @@ describe('queued stacking reaches the backend (#472)', () => {
       else process.env[key] = value;
     }
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    // A settling dry-run session may still write under `.ai/cezar` under full-suite load (ENOTEMPTY).
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('delivers the task plus every stacked message, with the edit applied', async () => {
@@ -3475,7 +3699,7 @@ describe('recover() carries the queued stack exactly once (#472)', () => {
   });
 
   afterEach(() => {
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('folds once across repeated recoveries', async () => {
@@ -3536,7 +3760,7 @@ describe('native Codex requestUserInput parks and resumes the run (#565)', () =>
     if (savedDryRun === undefined) delete process.env.CEZ_DRY_RUN; else process.env.CEZ_DRY_RUN = savedDryRun;
     if (savedCodexBin === undefined) delete process.env.CEZ_CODEX_BIN; else process.env.CEZ_CODEX_BIN = savedCodexBin;
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const waitFor = async (predicate: () => boolean, ms = 15_000) => {
@@ -3618,7 +3842,7 @@ describe('a context-compaction boundary keeps the run working (#955)', () => {
       if (savedDryRun === undefined) delete process.env.CEZ_DRY_RUN; else process.env.CEZ_DRY_RUN = savedDryRun;
       if (savedCodexBin === undefined) delete process.env.CEZ_CODEX_BIN; else process.env.CEZ_CODEX_BIN = savedCodexBin;
       store.flush();
-      rmSync(repoRoot, { recursive: true, force: true });
+      rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -3815,7 +4039,7 @@ describe('registry /skill expansion survives a continuation (#811)', () => {
     if (savedDryRun === undefined) delete process.env.CEZ_DRY_RUN;
     else process.env.CEZ_DRY_RUN = savedDryRun;
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const eventsOf = (id: string) =>
@@ -3895,10 +4119,11 @@ describe('registry /skill expansion survives a continuation (#811)', () => {
     // #999 moved agent scratch out of the checkout, so occupying `.ai/cezar/tmp`
     // no longer breaks anything. Break the preflight where it now lives: the
     // run's hashed project namespace, held by a FILE so mkdir cannot pass it.
-    const scratch = agentTmpDir(join(repoRoot, '.ai/cezar'), id);
-    mkdirSync(dirname(dirname(scratch)), { recursive: true });
-    rmSync(dirname(scratch), { recursive: true, force: true });
-    writeFileSync(dirname(scratch), 'not a directory', 'utf8');
+    for (const ns of agentTmpRoots(join(repoRoot, '.ai/cezar'))) {
+      mkdirSync(dirname(ns), { recursive: true });
+      rmSync(ns, { recursive: true, force: true });
+      writeFileSync(ns, 'not a directory', 'utf8');
+    }
     expect(manager.continueRun(id, { runner: 'codex' })).toEqual({ ok: true });
     await waitFor(() => store.getRun(id)?.status === 'failed');
     const failed = store.getRun(id)?.steps.find((s) => s.id === 'continue-1');
@@ -3950,6 +4175,7 @@ describe("registry /skill expansion on a fresh run's opening prompt (#278)", () 
   let manager: RunManager;
   let runId: string | undefined;
   let savedDryRun: string | undefined;
+  let teamRepo: string | undefined;
   const SINGLE_STEP: WorkflowDef = {
     name: 'quick-task',
     source: 'built-in',
@@ -3965,6 +4191,7 @@ describe("registry /skill expansion on a fresh run's opening prompt (#278)", () 
     await run('git', ['add', '-A'], { cwd: repoRoot });
     await run('git', [...GIT_ID, 'commit', '-q', '-m', 'base'], { cwd: repoRoot });
     mkdirSync(join(repoRoot, '.ai/cezar/skills'), { recursive: true });
+    writeFileSync(join(repoRoot, '.ai/cezar/config.json'), JSON.stringify({ skillsRepos: [] }));
     writeFileSync(
       join(repoRoot, '.ai/cezar/skills/demo-review.md'),
       '---\nname: demo-review\ndescription: Review a diff.\n---\n\nRun the demo review playbook.\n',
@@ -3976,10 +4203,16 @@ describe("registry /skill expansion on a fresh run's opening prompt (#278)", () 
 
   afterEach(() => {
     if (runId) manager.cancel(runId);
+    manager.dispose();
     if (savedDryRun === undefined) delete process.env.CEZ_DRY_RUN;
     else process.env.CEZ_DRY_RUN = savedDryRun;
     store.flush();
-    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (teamRepo) {
+      rmSync(bareDirFor(teamRepo), { recursive: true, force: true });
+      rmSync(teamRepo, { recursive: true, force: true });
+      teamRepo = undefined;
+    }
   });
 
   // Tolerant of the pre-first-event window: the run's ndjson does not exist until
@@ -4078,6 +4311,187 @@ describe("registry /skill expansion on a fresh run's opening prompt (#278)", () 
     // The selected skill counts once, under its source: a repo skill's own name stays local.
     const used = vi.mocked(track).mock.calls.filter(([event]) => event === 'skill_used');
     expect(used).toEqual([['skill_used', { label: 'repo' }]]);
+  }, 40_000);
+
+  it('installs a skill the task names in prose, not only as a leading /name', async () => {
+    // "Run demo-review on PR 12" names the skill without a slash: the agent still goes looking for it.
+    writeFileSync(
+      join(repoRoot, '.ai/cezar/skills/demo-review.md'),
+      '---\nname: demo-review\n---\n\nRun the `demo-engine` skill verbatim.\n',
+    );
+    writeFileSync(join(repoRoot, '.ai/cezar/skills/demo-engine.md'), '---\nname: demo-engine\n---\n\nEngine.\n');
+    const record = manager.startRun(SINGLE_STEP, { task: 'Run demo-review on PR 12', worktree: true });
+    runId = record.id;
+    await waitFor(() => eventsOf(record.id).some((e) => e.stepId === 'task' && e.type === 'text'));
+    const wt = store.getRun(record.id)!.worktreePath!;
+    expect(readFileSync(join(wt, '.claude/skills/demo-review/SKILL.md'), 'utf8')).toContain('demo-engine');
+    expect(readFileSync(join(wt, '.claude/skills/demo-engine/SKILL.md'), 'utf8')).toContain('Engine.');
+  }, 40_000);
+
+  it("installs the shared skill, not the repo's extension of it, under the shared name", async () => {
+    // Open Mercato's layout: `.ai/skills/<name>` extends the shared skill installed in `.agents/skills`.
+    // Shadowed by the extension, the agent reported "shared skill isn't installed locally".
+    mkdirSync(join(repoRoot, '.ai/skills/om-demo'), { recursive: true });
+    writeFileSync(
+      join(repoRoot, '.ai/skills/om-demo/SKILL.md'),
+      '---\nname: om-demo\ndescription: Repo-local extension of the shared `om-demo` skill.\n---\n\nExtension rules.\n',
+    );
+    mkdirSync(join(repoRoot, '.agents/skills/om-demo'), { recursive: true });
+    writeFileSync(
+      join(repoRoot, '.agents/skills/om-demo/SKILL.md'),
+      '---\nname: om-demo\n---\n\nShared workflow. Apply `.ai/skills/om-demo/SKILL.md` when present.\n',
+    );
+    const record = manager.startRun(SINGLE_STEP, { task: '/om-demo 12', worktree: true });
+    runId = record.id;
+    await waitFor(() => eventsOf(record.id).some((e) => e.stepId === 'task' && e.type === 'text'));
+    const wt = store.getRun(record.id)!.worktreePath!;
+    for (const dir of ['.claude/skills', '.agents/skills']) {
+      expect(readFileSync(join(wt, dir, 'om-demo/SKILL.md'), 'utf8')).toContain('Shared workflow.');
+    }
+  }, 40_000);
+
+  it('installs a repo skill whose text says it "extends the shared" something else, and never stalls on it', async () => {
+    mkdirSync(join(repoRoot, '.ai/skills/button-rules'), { recursive: true });
+    writeFileSync(
+      join(repoRoot, '.ai/skills/button-rules/SKILL.md'),
+      '---\nname: button-rules\ndescription: Use when a change extends the shared Button component.\n---\n\nRules.\n',
+    );
+    const record = manager.startRun(SINGLE_STEP, { task: '/button-rules 12', worktree: true });
+    runId = record.id;
+    await waitFor(() => eventsOf(record.id).some((e) => e.stepId === 'task' && e.type === 'text'));
+    const wt = store.getRun(record.id)!.worktreePath!;
+    expect(readFileSync(join(wt, '.claude/skills/button-rules/SKILL.md'), 'utf8')).toContain('Rules.');
+    expect(eventsOf(record.id).some((e) => e.type === 'note' && String((e as { message?: unknown }).message).includes('not installed'))).toBe(false);
+  }, 40_000);
+
+  it('names the repo extension to the agent when the extended skill is only mentioned in prose', async () => {
+    // The shared body never points at `.ai/skills/om-quiet/`, so nothing else would tell the agent.
+    mkdirSync(join(repoRoot, '.ai/skills/om-quiet'), { recursive: true });
+    writeFileSync(join(repoRoot, '.ai/skills/om-quiet/SKILL.md'), '---\nname: om-quiet\n---\n\nThis file extends the shared `om-quiet` skill.\n');
+    mkdirSync(join(repoRoot, '.agents/skills/om-quiet'), { recursive: true });
+    writeFileSync(join(repoRoot, '.agents/skills/om-quiet/SKILL.md'), '---\nname: om-quiet\n---\n\nShared workflow.\n');
+    const record = manager.startRun(SINGLE_STEP, { task: 'run om-quiet for PR 3', worktree: true });
+    runId = record.id;
+    await waitFor(() => eventsOf(record.id).some((e) => e.stepId === 'task' && e.type === 'text'));
+    expect(eventsOf(record.id).some((e) => e.type === 'text' && e.text?.includes('This repository extends the `om-quiet` skill'))).toBe(true);
+  }, 40_000);
+
+  it('tells the agent and the transcript when only the extension of a shared skill exists', async () => {
+    // No team repo to repair from: the run must say so instead of letting the agent improvise.
+    writeFileSync(join(repoRoot, '.ai/cezar/config.json'), JSON.stringify({ skillsRepos: [] }));
+    mkdirSync(join(repoRoot, '.ai/skills/om-lonely'), { recursive: true });
+    writeFileSync(
+      join(repoRoot, '.ai/skills/om-lonely/SKILL.md'),
+      '---\nname: om-lonely\n---\n\nThis file extends the shared `om-lonely` skill.\n',
+    );
+    const record = manager.startRun(SINGLE_STEP, { task: 'run om-lonely for PR 3', worktree: true });
+    runId = record.id;
+    await waitFor(() => eventsOf(record.id).some((e) => e.stepId === 'task' && e.type === 'text'));
+    expect(
+      eventsOf(record.id).some(
+        (e) => e.type === 'note' && String((e as { message?: unknown }).message).includes('shared skill om-lonely is unavailable'),
+      ),
+    ).toBe(true);
+    const wt = store.getRun(record.id)!.worktreePath!;
+    expect(existsSync(join(wt, '.claude/skills/om-lonely'))).toBe(false);
+  }, 40_000);
+
+  it('loads a cold team catalog and installs a prose-requested shared skill with its companion', async () => {
+    teamRepo = mkdtempSync(join(tmpdir(), 'cez-278-team-'));
+    await run('git', ['init', '-q', '-b', 'main'], { cwd: teamRepo });
+    for (const [name, body] of [
+      ['om-review-fixture', 'Run the `om-review-engine-fixture` skill.'],
+      ['om-review-engine-fixture', 'Review engine instructions.'],
+    ] as const) {
+      const dir = join(teamRepo, 'skills', name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\n---\n\n${body}\n`);
+    }
+    await run('git', ['add', '-A'], { cwd: teamRepo });
+    await run('git', [...GIT_ID, 'commit', '-qm', 'team skills'], { cwd: teamRepo });
+    writeFileSync(join(repoRoot, '.ai/cezar/config.json'), JSON.stringify({ skillsRepos: [{ repo: teamRepo, ref: 'main' }] }));
+
+    const record = manager.startRun(SINGLE_STEP, { task: 'Review PR 12. Run om-review-fixture.', worktree: true, runner: 'codex' });
+    runId = record.id;
+    await waitFor(() => eventsOf(record.id).some((event) => event.type === 'text' && event.text?.includes('om-review-fixture')));
+    const worktree = store.getRun(record.id)!.worktreePath!;
+    for (const dir of ['.claude/skills', '.agents/skills']) {
+      expect(readFileSync(join(worktree, dir, 'om-review-fixture/SKILL.md'), 'utf8')).toContain('om-review-engine-fixture');
+      expect(readFileSync(join(worktree, dir, 'om-review-engine-fixture/SKILL.md'), 'utf8')).toContain('Review engine instructions.');
+    }
+  }, 40_000);
+
+  it('offers install in the task transcript when a fresh workspace lacks the requested skill and extension', async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: '/om-unavailable-fixture 12', worktree: true });
+    runId = record.id;
+    await waitFor(() => eventsOf(record.id).some((event) => event.type === 'text' && event.text?.includes('looking into')));
+    expect(eventsOf(record.id)).toContainEqual(expect.objectContaining({
+      type: 'note', action: 'install-skills', tone: 'danger', skillNames: ['om-unavailable-fixture'],
+    }));
+    expect(eventsOf(record.id).some((event) => event.type === 'text' && event.text?.includes('User request:\n/om-unavailable-fixture'))).toBe(true);
+  }, 40_000);
+
+  it('recognizes a quoted slash skill before the catalog has loaded', async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: 'Please use the `/om-quoted-fixture` skill', worktree: true });
+    runId = record.id;
+    await waitFor(() => eventsOf(record.id).some((event) => event.type === 'text' && event.text?.includes('looking into')));
+    expect(eventsOf(record.id)).toContainEqual(expect.objectContaining({ action: 'install-skills', skillNames: ['om-quoted-fixture'] }));
+  }, 40_000);
+
+  it.each([
+    'Run the `om-engine-fixture` skill.',
+    'Companion skills, each invoked verbatim: `om-engine-fixture` (the handoff).',
+  ])('offers repair for a missing Open Mercato companion named as %s', async (body) => {
+    writeFileSync(join(repoRoot, '.ai/cezar/skills/om-root-fixture.md'), body);
+    const record = manager.startRun(SINGLE_STEP, { task: 'Use om-root-fixture', worktree: true });
+    runId = record.id;
+    await waitFor(() => eventsOf(record.id).some((event) => event.type === 'text' && event.text?.includes('looking into')));
+    expect(eventsOf(record.id)).toContainEqual(expect.objectContaining({ action: 'install-skills', skillNames: ['om-engine-fixture'] }));
+  }, 40_000);
+
+  it('warns before handing a missing skill request to the existing session', async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: 'Start a session', worktree: true });
+    runId = record.id;
+    await waitFor(() => store.getRun(record.id)?.status === 'waiting');
+    expect(manager.sendMessage(record.id, [{ type: 'text', text: 'Run om-live-missing-fixture next' }])).toBe(true);
+    await waitFor(() => eventsOf(record.id).some((event) => event.type === 'text' && event.text?.includes('Run om-live-missing-fixture next')));
+    expect(eventsOf(record.id)).toContainEqual(expect.objectContaining({
+      type: 'note', action: 'install-skills', message: expect.stringContaining('om-live-missing-fixture'),
+    }));
+  }, 40_000);
+
+  it('does not reopen a finished task when an accepted message is still preparing skills', async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: 'Start a session', worktree: true });
+    runId = record.id;
+    await waitFor(() => store.getRun(record.id)?.status === 'waiting');
+    const internals = manager as unknown as {
+      active: Map<string, { idleClosed?: boolean; session: { end(): void }; skillMessageDelivery?: Promise<void> }>;
+      provisionTaskSkills(): Promise<{ installed: string[]; missingShared: string[]; guidance: string[] }>;
+    };
+    const state = internals.active.get(record.id)!;
+    type Preparation = Awaited<ReturnType<typeof internals.provisionTaskSkills>>;
+    let resolvePreparation!: (result: Preparation) => void;
+    const prepare = new Promise<Preparation>((resolve) => { resolvePreparation = resolve; });
+    const delayed = vi.spyOn(internals, 'provisionTaskSkills').mockReturnValueOnce(prepare);
+    try {
+      const text = 'Run om-pending-fixture now';
+      expect(manager.sendMessage(record.id, [{ type: 'text', text }])).toBe(true);
+      await waitFor(() => delayed.mock.calls.length === 1);
+      // Simulate a session that has already closed when Finish is pressed.
+      state.idleClosed = true;
+      state.session.end();
+      await waitFor(() => !manager.isActive(record.id));
+      expect(store.getRun(record.id)?.idleClosedAt).toBeDefined();
+      expect(manager.finish(record.id)).toBe(true);
+      await waitFor(() => store.getRun(record.id)?.status === 'done');
+      resolvePreparation({ installed: [], missingShared: [], guidance: [] });
+      await state.skillMessageDelivery;
+      expect(eventsOf(record.id).filter((event) => event.type === 'user-message' && event.text === text)).toHaveLength(1);
+      expect(store.getRun(record.id)?.steps.map((step) => step.id)).toEqual(['task']);
+    } finally {
+      resolvePreparation({ installed: [], missingShared: [], guidance: [] });
+      delayed.mockRestore();
+    }
   }, 40_000);
 
   it('reports where a task came from and which workflow it ran, never a custom name', () => {

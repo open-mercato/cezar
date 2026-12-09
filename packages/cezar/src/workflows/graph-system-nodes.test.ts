@@ -124,12 +124,47 @@ describe('graph system nodes', () => {
     expect(readFileSync(join(repoRoot, 'gate.txt'), 'utf8')).toBe('approved: Approve\n');
   }, 30_000);
 
-  it('any other answer rejects, and the reply becomes the comment', async () => {
+  it.each(['Reject — tests are flaky', 'Request changes', "Don't open a PR"])('%s takes the reject path and supplies the comment', async (reply) => {
     const id = manager.startRun(def(GATE), { task: 'x', worktree: false }).id;
     await until(id, parkedAt('gate'));
-    manager.sendMessage(id, [{ type: 'text', text: 'Reject — tests are flaky' }]);
+    manager.sendMessage(id, [{ type: 'text', text: `Approval: ${reply}` }]);
     await until(id, terminal);
-    expect(readFileSync(join(repoRoot, 'gate.txt'), 'utf8')).toBe('rejected: Reject — tests are flaky\n');
+    expect(readFileSync(join(repoRoot, 'gate.txt'), 'utf8')).toBe(`rejected: ${reply}\n`);
+  }, 30_000);
+
+  it('takes the reject path when the apply turn declines the reply', async () => {
+    const id = manager.startRun(def(GATE), { task: 'x', worktree: true }).id;
+    await until(id, parkedAt('gate'));
+    const reply = 'Leave it for tomorrow. mock:verdict=declined';
+    expect(manager.sendMessage(id, [{ type: 'text', text: reply }])).toBe(true);
+    const final = await until(id, terminal);
+    expect(final.steps.find((s) => s.id === 'yes')?.status).toBe('pending');
+    expect(final.steps.find((s) => s.id === 'no')?.status).toBe('done');
+  }, 30_000);
+
+  it('applies a typed reply with no worker session on Codex instead of refusing its tool grant (#2330)', async () => {
+    const id = manager.startRun(def(GATE), { task: 'x', worktree: true, runner: 'codex' }).id;
+    await until(id, parkedAt('gate'));
+    expect(manager.sendMessage(id, [{ type: 'text', text: 'Leave it for tomorrow. mock:verdict=declined' }])).toBe(true);
+    const final = await until(id, terminal);
+    expect(final.steps.find((s) => s.id === 'gate')?.error ?? '').not.toMatch(/tool|restrict/i);
+    expect(final.steps.find((s) => s.id === 'no')?.status).toBe('done');
+  }, 30_000);
+
+  it('asks again when instructions cannot be applied, then resumes the same gate on approval', async () => {
+    const id = manager.startRun(def(GATE), { task: 'x', worktree: true }).id;
+    const original = (await until(id, parkedAt('gate'))).attentionRequest?.requestId;
+    expect(manager.sendMessage(id, [{ type: 'text', text: 'Rebase first. mock:verdict=blocked' }])).toBe(true);
+    const parked = await until(id, (r) => terminal(r) || (parkedAt('gate')(r) && r.attentionRequest?.requestId !== original));
+    expect(parked.status).toBe('waiting');
+    expect(parked.error).toBeUndefined();
+    expect(parked.attentionRequest?.questions[0]?.question).toContain('the agent reported a blocker');
+    expect(parked.steps.find((s) => s.id === 'yes')?.status).toBe('pending');
+
+    expect(manager.sendMessage(id, [{ type: 'text', text: 'Approval: Approve' }])).toBe(true);
+    const final = await until(id, terminal);
+    expect(final.status).toMatch(/^(done|review)$/);
+    expect(final.steps.find((s) => s.id === 'yes')?.status).toBe('done');
   }, 30_000);
 
   it('dispatched gate Finish reports success with webhooks unset', async () => {
@@ -402,7 +437,7 @@ describe('graph system nodes', () => {
     expect(final.graphState?.outputs?.sub?.runId).toBe(latest?.id);
   }, 70_000);
 
-  it('dispatch waits for its child and takes done when the child settles', async () => {
+  it.each([undefined, false])('graph dispatch waits for its child even with agent dispatchAuthorized=%s (#2382)', async (dispatchAuthorized) => {
     const graph: WorkflowGraph = {
       nodes: [
         { id: 'start', type: 'start' },
@@ -414,13 +449,14 @@ describe('graph system nodes', () => {
         { from: 'sub.done', to: 'after' },
       ],
     };
-    const id = manager.startRun(def(graph), { task: 'x', worktree: false }).id;
+    const id = manager.startRun(def(graph), { task: 'x', worktree: false, dispatchAuthorized }).id;
     const final = await until(id, terminal, 40_000);
     expect(final.status).not.toBe('failed');
     const status = readFileSync(join(repoRoot, 'child.txt'), 'utf8').trim();
     expect(['done', 'review']).toContain(status);
     const children = store.listRuns().filter((r) => r.dispatch?.parentRunId === id);
     expect(children).toHaveLength(1);
+    if (dispatchAuthorized === false) expect(children[0]?.dispatchAuthorized).toBe(false);
   }, 50_000);
 
   const FORK: WorkflowGraph = {
@@ -461,6 +497,30 @@ describe('graph system nodes', () => {
     expect(final.steps.find((s) => s.id === 'correctness')?.status).toBe('done');
     expect(final.graphState?.taken).toEqual(expect.arrayContaining(['council.1->correctness', 'correctness.done->meet', 'meet.done->after']));
     expect(final.graphState?.outputs?.correctness?.runId).toBe(children.find((c) => c.title === 'Correctness')?.id);
+  }, 70_000);
+
+  it('a verdict agent after a fork routes its verdict instead of parking as a monitor (#2289)', async () => {
+    const graph: WorkflowGraph = {
+      nodes: [
+        { id: 'start', type: 'start' },
+        { id: 'council', type: 'fork', branches: 1 },
+        { id: 'review', type: 'agent', prompt: 'review mock:done', review: true },
+        { id: 'meet', type: 'join', wait: 'all' },
+        { id: 'judge', type: 'agent', prompt: 'judge mock:verdict=ship', verdicts: ['ship', 'fix'] },
+        { id: 'mark', type: 'check', command: 'echo "{{nodes.judge.verdict}}" > verdict.txt' },
+      ],
+      edges: [
+        { from: 'start', to: 'council' },
+        { from: 'council.1', to: 'review' },
+        { from: 'review.done', to: 'meet' },
+        { from: 'meet.done', to: 'judge' },
+        { from: 'judge.ship', to: 'mark' },
+      ],
+    };
+    const id = manager.startRun(def(graph), { task: 'x', worktree: false }).id;
+    const final = await until(id, terminal, 60_000);
+    expect(final.monitoringWakeAt).toBeUndefined();
+    expect(readFileSync(join(repoRoot, 'verdict.txt'), 'utf8').trim()).toBe('ship');
   }, 70_000);
 
   it("fork commits the task's work first, so the branches fork from it", async () => {
@@ -635,6 +695,8 @@ describe('graph system nodes', () => {
     const graph: WorkflowGraph = {
       nodes: [
         { id: 'start', type: 'start' },
+        // Something to propose: a branch with nothing on it opens no PR.
+        { id: 'work', type: 'check', command: 'echo two > b.txt' },
         { id: 'push', type: 'git.push' },
         { id: 'pr', type: 'github.draft-pr' },
         { id: 'update', type: 'github.pr-update', ready: true, addLabels: ['cezar'], reviewers: ['octocat'] },
@@ -642,7 +704,8 @@ describe('graph system nodes', () => {
         { id: 'ok', type: 'end', status: 'success' },
       ],
       edges: [
-        { from: 'start', to: 'push' },
+        { from: 'start', to: 'work' },
+        { from: 'work', to: 'push' },
         { from: 'push', to: 'pr' },
         { from: 'pr.created', to: 'update' },
         { from: 'update', to: 'issue' },
@@ -651,12 +714,41 @@ describe('graph system nodes', () => {
     };
     const final = await until(manager.startRun(def(graph), { task: 'x', worktree: true }).id, terminal, 30_000);
     expect(final.steps.map((st) => [st.id, st.status])).toEqual([
+      ['work', 'done'],
       ['push', 'done'],
       ['pr', 'done'],
       ['update', 'done'],
       ['issue', 'done'],
     ]);
     expect(final.graphState?.outputs?.issue).toEqual({ issue: 7 });
+  }, 40_000);
+
+  it('draft-pr with no commits ahead of the base opens nothing and leaves by "nothing"', async () => {
+    const graph: WorkflowGraph = {
+      nodes: [
+        { id: 'start', type: 'start' },
+        { id: 'look', type: 'check', command: 'true' },
+        { id: 'pr', type: 'github.draft-pr' },
+        { id: 'opened', type: 'check', command: 'echo opened > opened.txt' },
+        { id: 'quiet', type: 'end', name: 'Nothing', status: 'success' },
+      ],
+      edges: [
+        { from: 'start', to: 'look' },
+        { from: 'look', to: 'pr' },
+        { from: 'pr.created', to: 'opened' },
+        { from: 'pr.nothing', to: 'quiet' },
+      ],
+    };
+    const final = await until(manager.startRun(def(graph), { task: 'review only', worktree: true }).id, terminal, 30_000);
+    expect(final.status).not.toBe('failed');
+    expect(final.pullRequestUrl).toBeUndefined();
+    expect(final.prRefs ?? []).toEqual([]);
+    expect(final.steps.map((st) => [st.id, st.status])).toEqual([
+      ['look', 'done'],
+      ['pr', 'done'],
+      ['opened', 'pending'],
+    ]);
+    expect(readFileSync(join(repoRoot, '.ai/cezar/runs', `${final.id}.ndjson`), 'utf8')).toContain('no commits ahead of the base branch');
   }, 40_000);
 
   it('notify.webhook refuses without CEZ_WORKFLOW_WEBHOOKS=1, and runs (dry) with it', async () => {

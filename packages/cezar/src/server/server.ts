@@ -6,10 +6,20 @@ import { listServerInstances } from '../server-install/state.ts';
 import { resolveDeferredReset, deferredHoldUntil } from '../automations/deferred-reset.ts';
 import { deferredStartOptions, previewDeferredStart, digest, validateDeferredBinding } from '../automations/deferred-start.ts';
 import { deferredOptionsInputSchema, deferredPreviewInputSchema, deferredCreateInputSchema, deferredMutationQuerySchema } from '@open-mercato/cezar-contract';
+import { answerQuestionInputSchema, messageInputSchema, questionKeyParamSchema } from '@open-mercato/cezar-contract';
+import { DEFAULT_PHONE_PUSH_PREFS, attentionOverrideClearInputSchema, attentionOverrideInputSchema, phonePushPrefsSchema, phonePushSettingsSchema, type AttentionResponse, type GitStatusResponse } from '@open-mercato/cezar-contract';
+import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount } from '../attention/list.ts';
+import { createAttentionOverrideStore, nextOverrideWake, type AttentionOverrideStore } from '../attention/overrides.ts';
+import { createPrEndMemory, prEndLookup, type PrEndMemory } from '../attention/pr-ends.ts';
+import { createAttentionAnnouncer, createAttentionService } from '../attention/service.ts';
+import { bulkRunsInputSchema, deleteExpiredArchivedInputSchema, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
+import { bulkArchive, bulkCancel, bulkDelete, waitUntilIdle, type BulkRunDeps } from './bulk-runs.ts';
+import { deleteExpiredArchivedTasks } from '../runs/archived-cleanup.ts';
+import { effectiveHistoryPools } from '../runs/history-pools.ts';
 import {
   trackerWatchInputSchema, trackerWatchParamsSchema, trackerWatchQuerySchema,
   trackerCandidatesQuerySchema, trackerListQuerySchema, trackerSearchQuerySchema, trackerItemQuerySchema, trackerReadScope,
-  trackerCredentialsSchema, trackerItemParamsSchema, trackerAssociationInputSchema, type TrackerChangedEvent,
+  trackerConnectionInputSchema, trackerSharedConnectionLinkSchema, trackerItemParamsSchema, trackerAssociationInputSchema, type TrackerChangedEvent,
   trackerContextSchema, trackerOperationInputSchema, trackerOperationResultSchema,
   secretParamsSchema, secretValueInputSchema, type SecretsList, type SecretValueInput,
   e2eSetupInputSchema, type E2eStatus, taskActionSurfaceSchema,
@@ -24,7 +34,7 @@ import { TrackerWatches } from './tracker/watch.ts';
 import { readTrackerAssociation, writeTrackerAssociation, clearTrackerAssociation } from '../tracker-association.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import {
-  detectedUrlsSchema, discoveredCommandsSchema,
+  detectedUrlsSchema, discoveredCommandsSchema, projectTerminalSessionParamsSchema,
   startAppSetSchema, startAppStateSchema, terminalCreateSchema, terminalInputSchema, terminalOutputQuerySchema, terminalOutputSchema,
   terminalResizeSchema, terminalSessionParamsSchema, terminalSessionSchema, terminalStateSchema,
 } from '@open-mercato/cezar-contract';
@@ -34,23 +44,37 @@ import {
   managerActionParamSchema,
   managerCreateTaskInputSchema,
   managerIdParamSchema,
+  managerMemoryParamSchema,
+  putManagerMemoryInputSchema,
   managerJobParamSchema,
   managerMessagesQuerySchema,
   managerProposeActionInputSchema,
   managerTaskDetailQuerySchema,
   managerTaskMessageInputSchema,
+  managerFollowTaskInputSchema,
+  managerCancelTaskInputSchema,
+  managerRetryTaskInputSchema,
+  managerSwitchTaskInputSchema,
   runsListQuerySchema,
   managerAttachmentParamSchema,
   sendManagerMessageInputSchema,
   updateManagerInputSchema,
+  managerActivityInputSchema,
   workspaceEventsQuerySchema,
   workspaceLayoutsResponseSchema,
   workspaceLayoutsSchema,
 } from '@open-mercato/cezar-contract';
-import { ManagerEngine, type ManagerEngineDeps } from '../managers/engine.ts';
+import { describeAction, ManagerEngine, MANAGER_INACTIVE, type ManagerEngineDeps } from '../managers/engine.ts';
 import { readColdRuns, type ManagerProjectSource } from '../managers/snapshot.ts';
 import { ManagerStore } from '../managers/store.ts';
 import { watchAutomationReports } from '../managers/automation-reports.ts';
+import { watchTaskReports } from '../managers/task-reports.ts';
+import { createManagerQuestionProvider, openAsk } from '../managers/questions.ts';
+import { createTaskQuestionProvider } from '../runs/questions.ts';
+import { askAlreadyClosed, QUESTION_ALREADY_CLOSED } from '../runs/task-asks.ts';
+import { createQuestionInbox } from '../questions/inbox.ts';
+import { questionsTopic } from '../questions/topic.ts';
+import type { QuestionProvider } from '../questions/types.ts';
 import type { GithubLoginState, InitProjectGitResponse, PublishProjectGithubResponse, RepoSuggestionsResponse } from '@open-mercato/cezar-contract';
 import { publishProjectGithubInputSchema } from '@open-mercato/cezar-contract';
 import { automationReportSchema, setAutomationReportInputSchema, automationsExportQuerySchema, automationImportPreviewInputSchema, automationImportInputSchema, configBundleExportQuerySchema, configBundlePreviewInputSchema, configBundleImportInputSchema, type SecretEntry } from '@open-mercato/cezar-contract';
@@ -61,7 +85,7 @@ import { DetectedUrls } from './terminal/detected-urls.ts';
 import { processSnapshot } from './terminal/foreground.ts';
 import { loadPty } from './terminal/pty-module.ts';
 import { discoverShells } from './terminal/shells.ts';
-import { TerminalSessions, type TerminalSessionInfo } from './terminal/sessions.ts';
+import { TerminalSessions, projectTerminalOwner, type TerminalSessionInfo } from './terminal/sessions.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { AutomationStore } from '../automations/store.ts';
 import { AutomationCoordinator } from '../automations/coordinator.ts';
@@ -92,13 +116,16 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Hono, type Context } from 'hono';
-import type { Next } from 'hono';
+import type { HonoBase } from 'hono/hono-base';
+import type { BlankEnv, MergeSchemaPath, Next, Schema } from 'hono/types';
 import { serve, type ServerType } from '@hono/node-server';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { streamSSE } from 'hono/streaming';
 import { jsonZodValidator, multipartZodValidator, paramZodValidator, queryZodValidator } from './validators.ts';
 import { getAgentFallbackPolicyQuerySchema, putAgentFallbackPolicySchema } from '@open-mercato/cezar-contract';
+import { providerConnectSchema, loginSessionStartSchema, loginSessionInputSchema, type LoginSession } from '@open-mercato/cezar-contract';
+import { LoginSessionManager, phoneSafeSession, type LoginSessionResult } from '../core/login-session.ts';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import {
@@ -110,9 +137,12 @@ import {
   type GroupVariant,
   type PickVariantResponse,
   type RunIndexEntry,
+  type RunTag,
   type RunsIndexResponse,
   type StarCountPayload,
   designProxyRequestSchema,
+  pickerScriptQuerySchema,
+  previewHeartbeatRequestSchema,
   type WorkspaceConfigResponse,
   workspaceBrandingLogoResponseSchema,
   githubAssetInputSchema,
@@ -128,6 +158,8 @@ import {
   type AttachmentEntry,
   type AttachmentInput,
   continueInputSchema,
+  switchRunAgentInputSchema,
+  cancelRunInputSchema,
   createRunInputSchema,
   type ContinueResponse,
   deleteUploadResponseSchema,
@@ -145,13 +177,17 @@ import {
   updateProjectInputSchema,
 } from '@open-mercato/cezar-contract';
 import { dispatchInputSchema, dispatchReportSchema } from '@open-mercato/cezar-contract';
+import { dispatchCredentialRefusal } from '../dispatch/engine.ts';
+import { phoneDeviceParamSchema, phonePairingParamSchema, renamePhoneInputSchema, setComputerNameInputSchema, setPhonePushGrantInputSchema, setRelayAccountInputSchema, setRelayAddressInputSchema, setRelayKeepAwakeInputSchema, testRelayAddressInputSchema, type PhonePairingEvent, type PhonePushState, type PhoneSignalEvent, type RelayAccountError } from '@open-mercato/cezar-contract';
 import { detectEnvironment } from '../core/backend-detect.ts';
+import { LatestVersions } from '../core/agent-cli-versions.ts';
 import { resolveCursorAgentBin } from '../core/cursor-bin.ts';
 import { resolveAntigravityBin } from '../core/antigravity-runner.ts';
 import { hostUsageSampler, type HostSampler } from '../core/host-usage.ts';
 import { RUNNER_IDS, type RunnerId } from '../core/agent-runner.ts';
 import type { ContentBlock } from '../core/agent-runner.ts';
 import { AGENT_MODELS_LOCKED_ERROR, agentModelsLocked } from '../core/agent-model-policy.ts';
+import { canEnforceReadOnly } from '../core/runner-factory.ts';
 import { discoverClaudeModels } from '../core/claude-model-catalog.ts';
 import { discoverCodexModels } from '../core/codex-model-catalog.ts';
 import { discoverCursorModels } from '../core/cursor-model-catalog.ts';
@@ -177,16 +213,39 @@ import {
 } from './provider-telemetry.ts';
 import { RunnerModelCatalog } from '../core/runner-model-catalog.ts';
 import { setNamerModelCatalog } from '../runs/namer-model.ts';
+import { setAntigravityEffortCatalog } from '../core/antigravity-effort.ts';
 import { currentUsage, currentTimedUsage, onUsage } from '../core/process-usage.ts';
 import { DashboardReader } from '../workspace/dashboard.ts';
 import { dashboardRoutes } from './dashboard.ts';
+import { planUsageRoutes } from './plan-usage.ts';
+import { apiKeyConnectionInputSchema, apiKeyProviderSchema, apiKeyRecheckInputSchema, createApiKeyAccountSchema } from '@open-mercato/cezar-contract';
+import { checkApiKeyEndpoint } from '../core/api-key-endpoint.ts';
+import { apiKeyAccountInfo, apiKeyAccountState, apiKeyProviderStatus, recheckApiKeyAccount, removeApiKeyAccount, replaceApiKeyAccount, saveApiKeyAccount, signOutApiKeyAccount } from '../workspace/agent-api-keys.ts';
+import { managerAccountLimit } from '../managers/account-limit.ts';
+
+/** Authenticates the manager engine's in-process calls that assign or switch a task's agent. */
+const MANAGER_AGENT_HEADER = 'x-cezar-manager-agent';
+const MANAGER_AGENT_TOKEN = randomUUID();
+// Byte lengths, not string lengths: a non-ASCII header must be a 403, never a timingSafeEqual throw.
+const managerAgentTokenMatches = (value: string | undefined): boolean => matchesPrivateToken(value, MANAGER_AGENT_TOKEN);
+import {
+  createManagedAccountDir,
+  isManagedAccountDir,
+  logoutManagedAccount,
+  markAccountSignedIn,
+  removeManagedAccountDir,
+  sweepPendingAccounts,
+} from '../workspace/managed-accounts.ts';
 import { WORKFLOWS_DIR, loadWorkflows } from '../workflows/load.ts';
+import { readOnlyWorkflowRefusal, workflowCapabilities } from '../workflows/capabilities.ts';
 import {
   NODE_CATALOG,
   graphIssues,
   graphToSteps,
   workflowGraphFileSchema,
   workflowGraphSchema,
+  type WorkflowGraph,
+  type WorkflowGraphBody,
 } from '../workflows/graph.ts';
 import {
   QUICK_TASK_WORKFLOW,
@@ -201,17 +260,29 @@ import {
 import { planChain, slugify } from '../planner.ts';
 import { discoverSkills } from '../skills.ts';
 import { SkillsUpdateConflictError, SkillsUpdateCoordinator, SkillsUpdateService, type SkillsUpdateState } from '../skills-update.ts';
-import { selfUpdateApplyRequestSchema, selfUpdateChannelRequestSchema, selfUpdateDevelopmentQuerySchema } from '@open-mercato/cezar-contract';
+import { selfUpdateApplyRequestSchema, selfUpdateChannelRequestSchema, selfUpdateDevelopmentQuerySchema, selfUpdateRestartRequestSchema } from '@open-mercato/cezar-contract';
 import { SelfUpdateBusyError, SelfUpdateService } from '../self-update/service.ts';
+import { BUILD_HEADER, readWebBuildId } from './build-identity.ts';
 import { StarCountReader } from './star-count.ts';
 import { DesignProxies } from './preview/design-proxy.ts';
+import { heartbeatPort, recordPreviewHeartbeat } from './preview/heartbeat.ts';
 import { getTeamSkillsCached, isSafeRef, refreshTeamSkills, safeRemoteFor, waitForTeamSkills } from '../skills-remote.ts';
-import { appendHandoffHeartbeat, handoffProgressExcerpt, readHandoff } from '../handoff.ts';
+import { appendHandoffHeartbeat, handoffProgressExcerpt } from '../handoff.ts';
 import { markStarted, onTodosChanged, readTodos, removeTodo, todoTaskText, type TodoItem } from '../todos.ts';
-import type { RunEvent, RunRecord, RunStatus, RunStore } from '../runs/store.ts';
-import { artifactsDir } from '../runs/store.ts';
+import { publicRunRecord, type RunEvent, type RunRecord, type RunStatus, type RunStore } from '../runs/store.ts';
+import { runAccountBinding } from '../runs/agent-selection.ts';
+import { artifactsDir, authParkForAccount, isIdleParked } from '../runs/store.ts';
 import { artifactsCdnEnabled, existingVersionDir, findArtifact, scanArtifacts } from '../runs/artifacts.ts';
-import { artifactHeaders, artifactsBaseUrl, artifactsFrame, openArtifact, type ArtifactsBusPayload } from './artifacts.ts';
+import {
+  appendToStream,
+  artifactHeaders,
+  artifactPickerOrigins,
+  artifactPickerTag,
+  artifactsBaseUrl,
+  artifactsFrame,
+  openArtifact,
+  type ArtifactsBusPayload,
+} from './artifacts.ts';
 import { newestSubjectRun, parseSubjectQuery, resolveImpactSubject, subjectStale } from '../impact/launch.ts';
 import { listProjectAssets } from '../runs/project-assets.ts';
 import type { RunArtifact } from '@open-mercato/cezar-contract';
@@ -225,7 +296,8 @@ import {
   readEventsTail,
   validateLiveCursor,
 } from '../runs/event-history.ts';
-import { byLastActivityDesc, compareIsoDesc, lastActivityAt, readRunIndexFromDisk } from '../runs/run-index.ts';
+import { readRunUserMessages } from '../runs/user-messages.ts';
+import { byLastActivityDesc, compareIsoDesc, lastActivityAt, readRunIndexDiagnostic, readRunIndexFromDisk } from '../runs/run-index.ts';
 import { isV2WireEventType } from '../runs/ui-event-sink.ts';
 import { onRunDeleted, onRunEvent } from './sse-subscriptions.ts';
 import {
@@ -268,10 +340,14 @@ import {
 import { checkoutGitStatus } from '../workflows/landing.ts';
 import { deleteUpload, readUpload, writeUpload } from '../uploads.ts';
 import { diskHealth } from './disk-health.ts';
-import { branchesCheckedOutElsewhere, removeWorktree, worktreeDiff, worktreeDiffStat, worktreeSizeBytes } from '../git-worktree.ts';
-import { isReclaimable, reclaimWorktrees, worktreesInUse } from '../runs/retention.ts';
+import { DiskGuard, type DiskGuardStatus } from '../runs/disk-guard.ts';
+import { workspaceDiskGuardDeps } from '../runs/disk-guard-workspace.ts';
+import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, pruneOrphans, removeWorktree, resolveBaseRef, worktreeDiff, worktreeDiffStat, worktreeSizeBytes } from '../git-worktree.ts';
+import { enforceWorktreeRetention, isIdleReclaimable, previewConfiguredReclaim, previewReclaim, reclaimSelectedWorktrees, selectManualReclaim, storeActivity, worktreesInUse } from '../runs/retention.ts';
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
+import { runTagsRoutes, taskTagError, taskTagsWorkspaceRoutes } from './task-tags.ts';
+import { resolveTagRefs, TaskTagError } from '../workspace/task-tags.ts';
 import { readLifecycleConfigOrDefault, readLifecycleConfigRaw, lifecycleConfigFromRaw, withLifecycleConfigLock, applyLifecycleConfigUpdate, isLifecycleConfigTracked, LifecycleConfigError, TRACKED_CONFIG_ERROR } from '../worktree-lifecycle/config.ts';
 import { atomicLifecycleWrite, LifecycleStoreError } from '../worktree-lifecycle/store.ts';
 import { validateLifecycleCommand } from '../worktree-lifecycle/templates.ts';
@@ -290,10 +366,12 @@ import {
   readImageAtRev,
   pushCurrentBranch,
   worktreeGitStatus,
+  type GitStatusResult,
   readWorktreePath,
   repoIndexContains,
 } from './git-changes.ts';
-import { gatedSkillsRepos, loadConfig, resolveWorktreeRetention, type CezConfig } from '../config.ts';
+import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
+import { BYPASS_PERMISSIONS_HOSTED, bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { findConfigFile } from '../agent-config/catalog.ts';
 import { readConfigFile, statConfigPath, writeConfigFile } from '../agent-config/files.ts';
 import { type AgentModelDefaults, readAgentModelDefaults } from '../agent-config/models.ts';
@@ -327,6 +405,7 @@ import {
   resolveProfileEnvForRoot,
   resolveStoredProfile,
   sameProfileDir,
+  selectProfile,
   type ResolvedAgentProfile,
 } from '../workspace/agent-profiles.ts';
 import { PROFILE_CAPABLE_PROVIDERS, profileEnv, supportsProfiles } from '../core/agent-profiles.ts';
@@ -345,10 +424,16 @@ import {
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import {
   candidateKey,
+  eligibleFallbackCandidates,
   FallbackPolicyBusyError,
   FallbackPolicyInputError,
+  fallbackConsentCurrent,
   getAgentFallbackPolicy,
+  getAgentFallbackPolicySync,
+  loadFallbackAccounts,
   putAgentFallbackPolicy,
+  setManagerTaskAccountsLookup,
+  type AgentFallbackCandidate,
 } from '../workspace/agent-fallback.ts';
 import { mergeWriteWorkspaceUiState, readWorkspaceUiState } from '../workspace/ui-state.ts';
 import { checkoutRepo, type CloneRunner } from './checkout.ts';
@@ -365,18 +450,23 @@ import { assessedWithoutChanges, reviewGateEnabled } from '../runs/review-gate.t
 import { readUiState, uiStatePath } from '../ui-state.ts';
 import { agentHomePaths, cezarHomeDir, expandTilde, isAbsolutePath } from '../paths.ts';
 import { renameWithRetry } from '../fs-rename.ts';
-import { agentAccountsEnabled, isLoopbackHostHeader, normalizeHostname, resolveCapabilities } from './capabilities.ts';
+import { narrowForRelay, inRelayScope, outsideRelayScope, relayDeviceId } from '../relay/scope.ts';
+import { PairingStartError, RelayAccountActionError, RelayAddressError, RelayService, pushBlocked } from '../relay/service.ts';
+import { agentAccountsEnabled, isLocalOrigin, isLoopbackHostHeader, normalizeHostname, resolveCapabilities } from './capabilities.ts';
+import { pickerScript } from './preview/picker-script.ts';
 import { createSocketHub, type SocketHub, type WsUpgradeVerdict } from './ws.ts';
 import { applyKeepAlive } from './keep-alive.ts';
 import { browseDirectory, isInsideBrowseRoot, isLexicallyInsideBrowseRoot, resolveBrowseRoot } from './fs-browse.ts';
 import { parseRemote, resolveForge, type ForgeAvailability } from './forge/index.ts';
 import { isGithubHost } from '../github-hosts.ts';
 import { createGithubDriver } from './forge/github.ts';
-import { fetchGithub, fetchGithubChecks, fetchGithubComments, fetchGithubPrDiff, fetchGithubRefStatus, forgetRefStatus, readCachedRefStatuses, refNumberFromUrl, searchGithubItems, GithubPrNotFoundError, GH_CHECKS_MAX, GH_SEARCH_MAX, GH_REF_STATUS_MAX, forgetGithubListCache } from './github.ts';
+import { onPrClosed, reportPrClosed } from './forge/pr-closed.ts';
+import { fetchGithub, fetchGithubChecks, fetchGithubComments, fetchGithubPrDiff, fetchGithubRefStatus, forgetRefStatus, readCachedPrEnds, readCachedRefStatuses, refNumberFromUrl, searchGithubItems, GithubPrNotFoundError, GH_CHECKS_MAX, GH_SEARCH_MAX, GH_REF_STATUS_MAX, forgetGithubListCache } from './github.ts';
 import { ensureLaunchKey } from './launch-key.ts';
 import { openInTerminal } from './open-in-terminal.ts';
-import { agentSetupRoutes } from './agent-setup-routes.ts';
-import type { InstallEnv } from './agent-setup.ts';
+import { AGENT_SETUP_OWNER, agentSetupRoutes, withoutHostPaths } from './agent-setup-routes.ts';
+import { countActiveRuns } from './agent-active-runs.ts';
+import { probeInstallEnv, type InstallEnv } from './agent-setup.ts';
 import {
   agentCliRunner,
   detectOpenTargets,
@@ -406,6 +496,7 @@ import {
   type TelemetryConsentPayload,
 } from '@open-mercato/cezar-contract';
 import { ProviderRuntimeAuthObserver } from './provider-auth-runtime.ts';
+import { registerAuthResume } from './auth-resume.ts';
 import { MessageReceipts } from './message-receipts.ts';
 import type { MessageResponse } from '@open-mercato/cezar-contract';
 import {
@@ -478,8 +569,19 @@ export interface ServerDeps {
   workspaceEvents?: WorkspaceEventBus;
   /** Hands `startServer` the engine `createApp` built, which arms its timer and drains it. */
   onManagerEngine?: (engine: ManagerEngine) => void;
+  /** Hands `startServer` the disk guard `createApp` built (spec 2026-11-19-worktree-disk-usage),
+   *  which arms its timer; a bare app only reads it. */
+  onDiskGuard?: (guard: DiskGuard) => void;
+  /** The phone relay client. `startServer` starts it; a bare app only answers the routes. */
+  relay?: RelayService;
   /** Test seam: the agent backend a manager turn talks to (spec 2026-10-31-managers). */
   managerRunnerFor?: ManagerEngineDeps['runnerFor'];
+  /** Test seam: the Questions inbox's providers (spec 2026-11-17-questions-inbox); default the real ones. */
+  questionProviders?: { task?: QuestionProvider; manager?: QuestionProvider };
+  /** Tests inject one off disk; the default lives in `~/.cezar/attention-overrides.json`. */
+  attentionOverrides?: AttentionOverrideStore;
+  /** Tests inject one off disk; the default lives in `~/.cezar/attention-pr-ends.json`. */
+  prEnds?: PrEndMemory;
   /** How `POST /api/projects/checkout` (step 4.3) actually clones. Defaults to
    *  `gh repo clone` (or the `CEZ_DRY_RUN=1` fake) — injected by tests so the
    *  route's guards, cleanup and error surfacing are exercised for real
@@ -529,6 +631,9 @@ export interface ServerDeps {
    *  the CLI, which knows the entry file, the port and how to restart; absent in tests and for
    *  bare `createApp` callers, where the family answers a read-only "not available" status. */
   selfUpdate?: SelfUpdateService;
+  /** The cockpit build id sent as `x-cezar-build`; defaults to the one stamped in `web/dist`
+   *  at boot. Tests pin it (null = no header). */
+  webBuildId?: string | null;
   /** cezar's own GitHub star count behind `GET /api/v1/star-count` (the cockpit's ⭐ ask).
    *  Defaults to a reader that asks github.com at most once per ten seconds, paced to GitHub's rate limit, and caches the answer
    *  under `~/.cache/cez/`; tests inject their own so no suite ever reaches the network. */
@@ -543,8 +648,12 @@ export interface ServerDeps {
   socketHub?: SocketHub;
   /** The task terminal's session registry. Injectable so route tests drive a fake PTY. */
   terminalSessions?: TerminalSessions;
+  /** Inline account reconnect's login sessions; tests inject a fake. */
+  loginSessions?: LoginSessionManager;
   /** What the first-run page's install commands are chosen from. Injectable so a route test probes nothing. */
   agentSetupProbeEnv?: () => Promise<InstallEnv>;
+  /** The npm lookup behind the setup sheet's "update available"; tests inject one that fetches nothing. */
+  latestAgentVersions?: LatestVersions;
   /** The host-telemetry sampler behind the `host` topic and the `/workspace/host-usage` route.
    *  Defaults to the process-wide singleton; injectable so tests can drive a frame shape (a
    *  container object, for instance) that CI machines do not have. */
@@ -579,6 +688,12 @@ async function legacyWorktreeMutation<T>(project: ProjectContext, runId: string,
   return withWorktreeMutation(project, runId, mutate);
 }
 
+async function removeTaskWorktree(repoRoot: string, { worktreePath, branch }: Pick<RunRecord, 'worktreePath' | 'branch'>): Promise<void> {
+  if (!worktreePath) return;
+  await removeWorktree(repoRoot, worktreePath, branch);
+  if (existsSync(worktreePath)) throw new Error('Worktree removal did not complete');
+}
+
 // ---- project-scoped routing (multi-project spec, step 2.2) -----------------
 
 /** Hono env for the mirrored project-route table: the scope resolver puts the
@@ -591,22 +706,19 @@ type ProjectApiEnv = { Variables: { project: ProjectContext } };
  *  contract explicit.) */
 const projectIdSchema = z.union([z.literal('default'), z.string().regex(PROJECT_ID_RE)]);
 
-const providerConnectSchema = z.object({
-  provider: z.enum(PROVIDER_IDS),
-  /** Which agent account to sign in (spec 2026-07-29-agent-profiles). Absent = the discovered
-   *  default, which is what every pre-profiles client sends. Without this, "Connect" on a second
-   *  Claude account would open a login for the FIRST one and report success. */
-  profileId: z.string().max(64).optional(),
-}).strict();
-
 /** Agent-account bodies (spec 2026-07-29-agent-profiles). Bounds mirror `agentProfileSchema` in
  *  src/workspace/config.ts exactly, so a value these accept can never be degraded away by the
  *  next load's `.catch`. The id is allocated server-side and is never a request field. */
 const createAgentProfileSchema = z.object({
   provider: z.enum(PROVIDER_IDS),
   label: z.string().trim().max(200).optional(),
-  configDir: z.string().trim().min(1).max(4096),
-}).strict();
+  configDir: z.string().trim().min(1).max(4096).optional(),
+  /** cezar makes the folder itself (spec 2026-11-24-add-account-in-cockpit); no `configDir`. */
+  managed: z.literal(true).optional(),
+}).strict().refine(
+  (value) => (value.configDir === undefined) === (value.managed === true),
+  'send configDir, or managed: true',
+);
 
 /** `POST …/agent-profiles/:id/open` — a catalog id (or `folder`) plus an optional open target. */
 const openAgentAccountFileSchema = z.object({
@@ -678,6 +790,13 @@ const automationLogQuerySchema = z.object({
   // never needed.
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
+
+/** A failed run the cockpit still flags: Now's "Needs you" `failed` row (web `now-model.ts`
+ *  `needsYouReason`) — not archived, not scheduled to resume, not an idle close or open question. */
+function flaggedFailed(run: RunRecord): boolean {
+  return run.status === 'failed' && !run.archived && !run.autoResumeAt && run.awaitingAnswerSince === undefined
+    && run.idleClosedAt === undefined && !run.worktreeLifecycle?.needsAttention;
+}
 
 /** A by-hand schedule launch that started no run, in words that say why (telemetry 411fac74:
  *  "see the execution log" alone sent the user elsewhere for the one line that mattered). */
@@ -800,6 +919,12 @@ export interface UpdateProjectResponse {
   project: ProjectListEntry;
 }
 
+/** One reply shape for the login-session routes: the session, or `{ error, command? }`. */
+function loginSessionReply(c: Context, result: LoginSessionResult, phone: boolean) {
+  if (result.ok) return c.json(phone ? phoneSafeSession(result.session) : result.session, 200);
+  return c.json({ error: result.error, ...(result.command ? { command: result.command } : {}) }, result.status);
+}
+
 // ---- workspace SSE (multi-project spec, step 2.8) --------------------------
 
 /** Workspace-level event names carried ONLY on `GET /api/workspace/events`
@@ -810,12 +935,17 @@ export type WorkspaceEventName =
   | 'project-removed'
   | 'checkout-progress'
   | 'provider-status'
+  | 'agent-login'
+  | 'account-reconnected'
   | 'automation-change'
   | 'tracker-changed'
   | 'worktree-lifecycle'
   | 'manager-change'
   | 'manager-message'
-  | 'manager-delta';
+  | 'manager-delta'
+  | 'phone-pairing'
+  /** The attention list may have changed (spec 2026-11-23-needs-you-triage): payload `{}`, re-read it. */
+  | 'attention-change';
 
 /**
  * The in-process bus for workspace-level SSE events. The registry-mutating
@@ -880,11 +1010,18 @@ const saveWorkflowSchema = z
     message: 'provide either "steps" or "skills", not both',
   });
 
-const validateGraphSchema = z.object({ graph: workflowGraphSchema });
+// A NAMED body type: the inlined graph union tips `AppType` past TS7056's serialization limit.
+// Validation is unchanged — this is the same schema object.
+const graphBodySchema = workflowGraphSchema as unknown as z.ZodType<WorkflowGraph, WorkflowGraphBody>;
+// The cast is sound only while the named type and the schema's input agree, both ways.
+type GraphBodyMatches = [WorkflowGraphBody, z.input<typeof workflowGraphSchema>] extends [z.input<typeof workflowGraphSchema>, WorkflowGraphBody] ? true : false;
+const graphBodyMatches: GraphBodyMatches = true;
+void graphBodyMatches;
+const validateGraphSchema = z.object({ graph: graphBodySchema });
 const saveGraphSchema = z.object({
   name: z.string().trim().min(1).max(80),
   description: z.string().max(2_000, 'must be at most 2000 characters').optional(),
-  graph: workflowGraphSchema,
+  graph: graphBodySchema,
   overwrite: z.boolean().optional(),
 });
 
@@ -1044,19 +1181,13 @@ const openInSchema = z.object({
 // Attachment-carrying bodies validate with the CONTRACT's `attachmentListSchema` (#950) —
 // images plus the short PDF/TXT/MD allowlist, ~5 MB each once base64-decoded. Imported rather
 // than mirrored here, so the wire cannot drift from what the cockpit compiles against.
-const messageSchema = z
-  .object({
-    text: z.string().max(100_000).default(''),
-    images: attachmentListSchema.default([]),
-    idempotencyKey: z.string().uuid().optional(),
-  })
-  .refine((m) => m.text.trim().length > 0 || m.images.length > 0, {
-    message: 'message needs text or at least one attachment',
-  });
+// The contract's own schema: a hand-kept copy here missed `askRequestId` (Questions inbox spec).
+const messageSchema = messageInputSchema;
 
 // Run ids are unique across projects, so one workspace-wide receipt book serves every mount.
 const messageReceipts = new MessageReceipts<MessageResponse>();
 const continueReceipts = new MessageReceipts<ContinueResponse>();
+const managerSendReceipts = new MessageReceipts<{ ok: true; attachments: number }>();
 
 // PATCH semantics are load-bearing here: an omitted field keeps its current value.
 // In particular, the cockpit edits text without re-uploading existing attachments.
@@ -1324,6 +1455,7 @@ const uiStateBody = uiStateSchema.superRefine(capUiStateKeys);
 const queryValue = z.union([z.string(), z.array(z.string()).transform((v) => v[0] as string)]).optional();
 
 const refreshQuery = z.object({ refresh: queryValue });
+const modelsRefreshQuery = queryValue.refine((v) => v === undefined || v === '1' || v === 'true');
 const waitQuery = z.object({ wait: queryValue });
 
 /**
@@ -1423,11 +1555,9 @@ async function probeWritableDir(dir: string, create: boolean): Promise<string | 
   }
 }
 
-// The return type is INFERRED on purpose: it is the chained app type built at the bottom of
-// this function, and `AppType` (src/server/app-type.ts) is `ReturnType<typeof createApp>`.
-// Annotating it `Hono` here would erase every route from the type and leave the typed client
-// with nothing to offer. See the `routed` assembly at the end of the function.
-export function createApp(deps: ServerDeps) {
+// Built separately from `createApp` so TypeScript serializes `v1` once instead of twice
+// (scoped + unscoped) when emitting declarations (`TS7056`), while `AppType` stays exact.
+export function createAppParts(deps: ServerDeps) {
   const { version, update, bindHost, bootProjectId } = deps;
   const runtimeId = deps.runtimeId ?? randomUUID();
   // Boot singletons keep DELIBERATELY distinct names (`boot*`): every
@@ -1450,6 +1580,7 @@ export function createApp(deps: ServerDeps) {
   });
   // Bookkeeping calls pick their cheap model from the same discovery (#2012).
   setNamerModelCatalog(modelCatalog);
+  setAntigravityEffortCatalog(modelCatalog);
   const providerAuth = deps.providerAuth
     ?? new ProviderAuthService({ cwd: bootRoot, onInconclusive: (probe) => void reportInconclusiveProbe(probe) });
   const workspaceConfig = deps.workspaceConfig ?? {
@@ -1611,12 +1742,27 @@ export function createApp(deps: ServerDeps) {
   // CEZ_REMOTE flips take effect live (and tests can toggle it).
   const trackers = createTrackerService();
   const trackerWatches = new TrackerWatches(trackers, deps.socketHub);
-  const capabilities = () => resolveCapabilities(process.env, bindHost);
+  // The one place a relay request narrows (spec 2026-11-01-relay-qr-pairing § One new principal).
+  const capabilities = () => narrowForRelay(resolveCapabilities(process.env, bindHost));
+  // Account management needs the machine; a phone gets only the managed subset below.
+  // One read of the boundary for both closures below (relay/authorization.test.ts counts them).
+  const accountsAllowed = () => agentAccountsEnabled(process.env, bindHost);
+  const accountsEnabled = () => !inRelayScope() && accountsAllowed();
+  /** A paired phone may list (without host paths), add and remove accounts cezar manages
+   *  (spec 2026-11-24-add-account-in-cockpit); folder paths never cross the relay. */
+  const phoneAccounts = () => inRelayScope() && accountsAllowed();
+  const accountsVisible = () => accountsEnabled() || phoneAccounts();
   // The task terminal's registry (spec `2026-10-07-task-workspace` §6): one per server, because a
   // shell outlives the request that opened it and belongs to the host, not to a project context.
   const detectedUrls = new DetectedUrls();
   const terminalSessions = deps.terminalSessions ?? new TerminalSessions(undefined, detectedUrls);
   deps.onDispose?.(() => terminalSessions.closeAll());
+  // An agent install or sign-in still running is work a restart would cut off.
+  const offSetupGate = deps.semaphore?.restartGate.addSource(() => [{
+    kind: 'setup',
+    names: terminalSessions.listFor(AGENT_SETUP_OWNER).filter((session) => session.exitCode === null).map((session) => session.label),
+  }]);
+  if (offSetupGate) deps.onDispose?.(offSetupGate);
   /** Stop a task's shells, their process trees and the addresses they printed (archive + delete). */
   const stopTaskProcesses = (runId: string) => {
     for (const session of terminalSessions.listFor(runId)) terminalSessions.kill(session.id);
@@ -1665,15 +1811,35 @@ export function createApp(deps: ServerDeps) {
   // count against the same workspace semaphore as the boot manager (step 2.5).
   // Workspace-level, shared by the managers family and the automation report link.
   const managerStore = new ManagerStore();
-  const contexts = deps.contexts ?? new ProjectContexts({
-    listProjects: async () => {
-      const selector = capabilities().singleProject
-        ? { projectId: await resolveBootProject() }
-        : undefined;
-      return listProjects(selector);
-    },
-    semaphore: deps.semaphore,
+  // A manager task's fallback follows the manager's list as it is now (deleted or Automatic = withdrawn).
+  setManagerTaskAccountsLookup((managerId) => {
+    const manager = managerStore.get(managerId);
+    if (!manager?.taskAgents) return null;
+    return {
+      agents: manager.taskAgents,
+      ...(manager.taskLimitSwitch ? { limitSwitch: manager.taskLimitSwitch } : {}),
+      ...(manager.taskBusyAt !== undefined ? { maxRunning: manager.taskBusyAt } : {}),
+    };
   });
+  const contextProjects = async () => {
+    const selector = capabilities().singleProject
+      ? { projectId: await resolveBootProject() }
+      : undefined;
+    return listProjects(selector);
+  };
+  const contexts = deps.contexts ?? new ProjectContexts({
+    listProjects: contextProjects,
+    semaphore: deps.semaphore,
+    hosted: () => !capabilities().localHandoff,
+  });
+  // The disk guard (spec 2026-11-19-worktree-disk-usage, decision 3): health and its status route
+  // read it here; `startServer` arms its timer. Every registered project, since the disk is shared.
+  const diskGuard = new DiskGuard(
+    workspaceDiskGuardDeps({ boot: bootContext, contexts, listProjects: contextProjects, loadConfig: workspaceConfig.load }),
+    undefined,
+    (message) => console.log(`  ${message}`),
+  );
+  deps.onDiskGuard?.(diskGuard);
   const webhooks = deps.webhooks ?? (webhooksEnabled() ? new WebhookCoordinator({
     mode: () => capabilities().localHandoff ? 'local' : 'hosted',
     ports: () => [deps.webhookPort ?? 4321, ...listServerInstances().map(instance => instance.state.primaryPort)],
@@ -1686,12 +1852,13 @@ export function createApp(deps: ServerDeps) {
   });
   const offWebhookReady = contexts.onContextBuilt(context => webhooks?.ready(context.root, context));
   deps.onDispose?.(() => { offWebhookPrepare(); offWebhookReady(); void webhooks?.dispose(); });
-  const webhookRoutes = createWebhookRoutes(async context => {
+  // A receiver's delivery timers outlive the request that first opened its service.
+  const webhookRoutes = createWebhookRoutes(context => outsideRelayScope(async () => {
     if (!webhooks) throw new Error('Webhook service is unavailable');
     const id = context === bootContext ? await resolveBootProject() : context.id;
     await webhooks.attach(context, id, true, context === bootContext);
     return webhooks.get(id, context.root, context === bootContext);
-  });
+  }));
   // Production injects the observer before boot recovery; embedded callers attach before serving.
   if (webhooks) void resolveBootProject().then(id => webhooks.attach(bootContext, id, true, true)).then(() => { if (deps.webhookPort !== undefined) webhooks.start(); });
   // Workspace-level SSE bus (step 2.8) — the registry mutators and the
@@ -1708,7 +1875,7 @@ export function createApp(deps: ServerDeps) {
     revision,
     ...(deleted ? { deleted: true } : {}),
   });
-  const automationsChanged = () => deps.automationsChanged?.();
+  const automationsChanged = () => outsideRelayScope(() => deps.automationsChanged?.());
 
   const providerRuntimeAuth = deps.providerRuntimeAuth
     ?? new ProviderRuntimeAuthObserver(providerAuth, (status) => {
@@ -1775,7 +1942,7 @@ export function createApp(deps: ServerDeps) {
   // handler mutates state. Rebinding, which WOULD make those reads legible, is
   // what check 1 stops.
   const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-  const isHostedMode = () => !resolveCapabilities(process.env, bindHost).localHandoff;
+  const isHostedMode = () => !capabilities().localHandoff;
   app.use('/api/*', async (c, next) => {
     const hostName = hostnameOfHost(c.req.header('host'));
     // Strict twin of `isLoopbackHost`: a *missing* Host is untrusted here (an
@@ -1879,9 +2046,10 @@ export function createApp(deps: ServerDeps) {
       c.set('project', await contexts.context(raw));
     } catch (err) {
       if (err instanceof ProjectContextError) {
-        return err.reason === 'missing-root'
-          ? c.json({ error: `project folder not found: ${err.projectId}` }, 409)
-          : c.json({ error: err.message }, 404);
+        if (err.reason === 'missing-root') return c.json({ error: `project folder not found: ${err.projectId}` }, 409);
+        // Another live server owns this project's tasks (PR #2430).
+        if (err.reason === 'in-use') return c.json({ error: err.message }, 409);
+        return c.json({ error: err.message }, 404);
       }
       throw err;
     }
@@ -1892,6 +2060,19 @@ export function createApp(deps: ServerDeps) {
   const webDir = resolveWebDir();
   const distDir = join(webDir, 'dist');
   const HTML_TYPE = 'text/html; charset=utf-8';
+  // The build these routes shipped with, read ONCE: the shell below is re-read per request, so
+  // after an in-place update this differs from what the cockpit loaded and it can say so.
+  const bootBuild = deps.webBuildId !== undefined ? deps.webBuildId : readWebBuildId(distDir);
+  if (bootBuild) {
+    app.use('/api/*', async (c, next) => {
+      await next();
+      try {
+        c.res.headers.set(BUILD_HEADER, bootBuild);
+      } catch {
+        // Immutable headers (a proxied Response) — the next response carries it.
+      }
+    });
+  }
   const staticFile = (name: string, type: string, headers?: Record<string, string>) => (c: Context): Response => {
     // Read per request — the files are tiny and this keeps dev iteration live.
     //
@@ -1997,7 +2178,6 @@ export function createApp(deps: ServerDeps) {
     // Additive fields only below — the pre-forge shape is the most
     // externally-depended-on JSON in the app (BACKWARD_COMPATIBILITY.md §2).
     const forge = resolveForge(repo);
-    const caps = capabilities();
     return {
       version,
       runtimeId,
@@ -2006,22 +2186,12 @@ export function createApp(deps: ServerDeps) {
       // the key as always-present, which is a shape no client ever receives. The contract schema
       // says `.optional()`, and contract-parity.test.ts holds the two together.
       ...(update?.latest !== undefined ? { latestVersion: update.latest } : {}),
-      // Health is CORS-open and, in hosted mode, reachable off the loopback —
-      // so any site/host that reads it would learn the developer's absolute
-      // checkout path and username (#431). Local mode keeps the full path (the
-      // protected bookmarklet shape); hosted/remote mode trims it to a basename.
-      // NB this narrows the VALUE of a field named in BACKWARD_COMPATIBILITY.md
-      // §2: the field is always present and a string, but under CEZ_REMOTE it is
-      // no longer an absolute path. Deliberate — a hosted cockpit's paths are on
-      // a machine the reader does not have anyway. See §2's `repoRoot` note.
-      repoRoot: caps.localHandoff ? bootRoot : basename(bootRoot),
       repo,
       checks,
       defaultRunner: config.defaultRunner,
       // Non-blocking: cached availability or null-until-warm — health must never pay a `gh`
       // shell-out (the bookmarklet aborts its port probe at 800 ms). See detectGithubCached.
       forge: forge ? { kind: forge.kind, ...(forge.detectCached() ?? {}) } : null,
-      capabilities: caps,
       // Workspace enumeration (multi-project spec) — additive, id+name ONLY.
       // NEVER `projects[].root` here: health is the one CORS-open route, and
       // the repoRoot trim above exists precisely to keep absolute paths and
@@ -2032,8 +2202,41 @@ export function createApp(deps: ServerDeps) {
       projects: workspace.projects,
       bootProject: workspace.bootProject,
       ...(process.env.CEZ_INSTANCE_ID ? { instanceId: process.env.CEZ_INSTANCE_ID } : {}),
-      ...diskHealth(bootRoot),
+      ...diskHealth(bootRoot, undefined, undefined, diskGuard.status()),
     };
+  };
+  // The scope-dependent fields, added per send: the cache below is process-wide, so a phone must
+  // not read the desktop's view from it, nor its refresh change what a desktop reads.
+  const healthForReader = (snapshot: Awaited<ReturnType<typeof healthSnapshot>>) => {
+    const caps = capabilities();
+    return {
+      // Health is CORS-open and, in hosted mode, reachable off the loopback —
+      // so any site/host that reads it would learn the developer's absolute
+      // checkout path and username (#431). Local mode keeps the full path (the
+      // protected bookmarklet shape); hosted/remote mode trims it to a basename.
+      // NB this narrows the VALUE of a field named in BACKWARD_COMPATIBILITY.md
+      // §2: the field is always present and a string, but under CEZ_REMOTE it is
+      // no longer an absolute path. Deliberate — a hosted cockpit's paths are on
+      // a machine the reader does not have anyway. See §2's `repoRoot` note.
+      repoRoot: caps.localHandoff ? bootRoot : basename(bootRoot),
+      capabilities: caps,
+      ...snapshot,
+    };
+  };
+  // Health's `attention` counts (switcher spec § Counts field): only for an authenticated reader —
+  // a phone in the relay scope or a hosted cockpit — and added per response, never to the cache or
+  // the CORS-open `health` topic. `waiting` is set once the manager engine exists, below.
+  let waitingOnUser: () => Promise<number> = async () => 0;
+  // The Older setting lives in workspace ui-state; its PUT re-counts the `questions` topic. Set below.
+  let refreshQuestions: () => void = () => {};
+  const attentionForReader = async (caps: ReturnType<typeof capabilities>): Promise<{ attention?: { waiting: number; failed: number } }> => {
+    if (!inRelayScope() && caps.localHandoff) return {};
+    const waiting = Math.max(0, Math.floor(await waitingOnUser().catch(() => 0)));
+    // Built contexts only: counting must never build one, and health is polled.
+    const stores = new Set([bootContext.store, ...contexts.ids().flatMap((id) => contexts.peek(id)?.store ?? [])]);
+    let failed = 0;
+    for (const store of stores) for (const run of store.listRuns()) if (flaggedFailed(run)) failed += 1;
+    return { attention: { waiting, failed } };
   };
   // ---- server-side health cache (stale-while-revalidate) -------------------
   // The snapshot is expensive: ~0.8 s of agent-CLI `--version` probes plus
@@ -2065,24 +2268,26 @@ export function createApp(deps: ServerDeps) {
   // here (a noop when nobody is listening).
   let publishHealth: (data: unknown) => void = () => {};
 
-  const refreshHealth = (): Promise<HealthPayload> => {
+  // Outside any relay scope, so what it publishes is always the desktop's view.
+  const refreshHealth = (): Promise<HealthPayload> => outsideRelayScope(() => {
     // Dedupe: a GET's background revalidation and the topic's interval tick
     // share ONE compute (and one set of CLI spawns) rather than racing two.
     if (healthInFlight) return healthInFlight;
     healthInFlight = (async () => {
       try {
         const payload = await healthSnapshot();
-        const body = JSON.stringify(payload);
+        const stamped = healthForReader(payload);
+        const body = JSON.stringify(stamped);
         const changed = body !== healthCache?.body;
         healthCache = { at: Date.now(), payload, body };
-        if (changed) publishHealth(payload); // only a real change reaches the wire
+        if (changed) publishHealth(stamped); // only a real change reaches the wire
         return payload;
       } finally {
         healthInFlight = undefined;
       }
     })();
     return healthInFlight;
-  };
+  });
 
   // The read the GET and the topic snapshot share. On the live server (a hub is
   // injected) it answers from cache instantly and revalidates behind the
@@ -2103,7 +2308,10 @@ export function createApp(deps: ServerDeps) {
   // statement's return value is discarded, so `typeof app` would record nothing
   // and `hc<AppType>` would have no endpoint to offer. `createApp` mounts this
   // under both `/api` (the frozen legacy spelling) and `/api/v1`.
-  const healthRoutes = new Hono().get('/health', async (c) => c.json(await readHealth()));
+  const healthRoutes = new Hono().get('/health', async (c) => {
+    const body = healthForReader(await readHealth());
+    return c.json({ ...body, ...(await attentionForReader(body.capabilities)) });
+  });
 
   // The push twin of the poll it replaced (#369): while at least one cockpit
   // holds the `health` topic the server re-reads the snapshot on the old 5 s
@@ -2116,7 +2324,7 @@ export function createApp(deps: ServerDeps) {
   deps.socketHub?.registerTopic(
     'health',
     {
-      snapshot: readHealth,
+      snapshot: async () => healthForReader(await readHealth()),
       start: (publish) => {
         publishHealth = publish;
         const timer = setInterval(() => void refreshHealth(), HEALTH_TTL_MS);
@@ -2167,10 +2375,10 @@ export function createApp(deps: ServerDeps) {
    */
   const warmAgentKnowledge = async (): Promise<void> => {
     await providerAuth.status().catch(() => {});
-    if (!agentAccountsEnabled(process.env, bindHost)) return;
+    if (!accountsEnabled()) return;
     const store = await loadAgentAccounts().catch(() => defaultAgentAccountStore());
     for (const account of listAgentProfiles(store, PROVIDER_IDS)) {
-      if (account.isDefault) continue; // covered by `status()` above
+      if (account.isDefault || account.apiKeyAccount) continue; // defaults are covered by status(); API keys need no CLI probe
       await providerAuth
         .profileStatus(account.provider, { id: account.id, configDir: account.path })
         .catch(() => {});
@@ -2186,10 +2394,25 @@ export function createApp(deps: ServerDeps) {
     // `modelDiscoveryRunnerSchema` is the contract's own list of the runners with an
     // authoritative host-local catalog (#794, #784), so the client compiles against exactly what
     // this validates. A runner absent from it has no discovery path and this 400s.
-    .get('/models', queryZodValidator(z.object({ runner: z.union([z.string(), z.array(z.string()).transform((v) => v[0] as string)]).pipe(modelDiscoveryRunnerSchema) }), { message: 'runner must be claude, codex, opencode, cursor, junie, antigravity, or kimi' }), async (c) => {
-      const query = { data: c.req.valid('query') };
-      return c.json(await modelCatalog.get(query.data.runner));
-    });
+    .get(
+      '/models',
+      // Two validators so each keeps its own message; the second one's output is what `valid` reads.
+      queryZodValidator(z.object({ refresh: modelsRefreshQuery }), { message: 'refresh must be 1 or true' }),
+      queryZodValidator(
+        z.object({
+          runner: z.union([z.string(), z.array(z.string()).transform((v) => v[0] as string)]).pipe(modelDiscoveryRunnerSchema),
+          refresh: modelsRefreshQuery,
+        }),
+        { message: 'runner must be claude, codex, opencode, cursor, junie, antigravity, or kimi' },
+      ),
+      async (c) => {
+        const query = { data: c.req.valid('query') };
+        if (query.data.refresh === '1' || query.data.refresh === 'true') {
+          return c.json(await modelCatalog.reprobe(query.data.runner));
+        }
+        return c.json(await modelCatalog.get(query.data.runner));
+      },
+    );
 
   /**
    * Resolve `profileId` (absent = the discovered default) into a concrete account for `provider`.
@@ -2218,6 +2441,12 @@ export function createApp(deps: ServerDeps) {
     return { profile: resolveStoredProfile(stored) };
   };
 
+  const taskAdmissionProfile = async (repoRoot: string, provider: ProviderId, profileId?: string) => {
+    if (profileId !== undefined) return resolveWorkspaceProfile(provider, profileId);
+    const accounts = await loadFallbackAccounts();
+    return { profile: accounts ? selectProfile(accounts, { provider, repoRoot }) : defaultAgentProfile(provider) };
+  };
+
   /**
    * The environment a terminal handoff must carry so the CLI lands on the right account.
    *
@@ -2229,12 +2458,20 @@ export function createApp(deps: ServerDeps) {
   const handoffEnv = async (
     provider: ProviderId,
     profileId: string | undefined,
+    /** A fresh CLI follows the current project selection. A resume uses the recorded id. */
+    repoRoot?: string,
   ): Promise<{ env: Record<string, string> } | { error: string }> => {
-    const resolved = await resolveWorkspaceProfile(provider, profileId);
+    const accounts = repoRoot === undefined ? undefined : await loadAgentAccounts().catch(() => undefined);
+    const resolved = accounts
+      ? { profile: selectProfile(accounts, { provider, repoRoot }) }
+      : await resolveWorkspaceProfile(provider, profileId);
     if ('error' in resolved) {
       return { error: `this session belongs to an account that no longer exists (${profileId})` };
     }
     const { profile } = resolved;
+    // Terminal handoff serializes env values into shell source. A config directory alone
+    // could also let a resume pick up ambient credentials for the managed endpoint.
+    if (profile.apiKeyAccount) return { error: 'API-key accounts run in the cockpit. Continue the task here.' };
     return { env: profile.isDefault ? {} : profileEnv(provider, profile.path) };
   };
 
@@ -2260,6 +2497,20 @@ export function createApp(deps: ServerDeps) {
     }
   };
 
+  /** Every project the task-tag wire can name: the registry plus the unregistered boot project. */
+  const taskTagProjectRoots = async (): Promise<Array<{ id: string; root: string }>> => {
+    const projects = (await loadWorkspaceConfig()).projects;
+    const registry = projects.map((p) => ({ id: p.id, root: p.root }));
+    const bootId = await resolveBootProject(projects).catch(() => undefined);
+    if (bootId !== undefined && !registry.some((p) => p.id === bootId)) {
+      registry.push({ id: bootId, root: await realpath(bootRoot).catch(() => bootRoot) });
+    }
+    // `default` is the reserved boot alias every scoped route accepts; never a display id.
+    const bootRootReal = bootId === undefined ? undefined : registry.find((p) => p.id === bootId)?.root;
+    registry.push({ id: 'default', root: bootRootReal ?? (await realpath(bootRoot).catch(() => bootRoot)) });
+    return registry;
+  };
+
   // ---- chained family: agent providers (workspace-level) ----
   // One watch per account: a second Connect restarts its schedule instead of doubling it.
   const loginWatches = new Map<string, () => void>();
@@ -2279,10 +2530,63 @@ export function createApp(deps: ServerDeps) {
     const cancel = watchLogin(check, () => {
       loginWatches.delete(key);
       track('provider_connected', { label: provider }, { sid });
+      // A terminal sign-in resumes what was blocked too (spec 2026-11-18-inline-account-reconnect).
+      void loginSessions.accountConnected(provider, profile.id);
     }, deps.loginWatchOffsetsMs ?? LOGIN_WATCH_OFFSETS_MS);
     loginWatches.set(key, cancel);
   };
 
+  // Inline account reconnect (spec 2026-11-18-inline-account-reconnect).
+  const loginSessions = deps.loginSessions ?? new LoginSessionManager({
+    resolveProfile: async (provider, id) => {
+      const resolved = await resolveWorkspaceProfile(provider, id);
+      return 'profile' in resolved && resolved.profile.apiKeyAccount
+        ? { error: 'Manage the API key in Settings → Agents → Accounts.' }
+        : resolved;
+    },
+    loginCommand: (provider, configDir) => providerAuth.loginCommand(provider, configDir),
+    // The user's completed login is the evidence the provider-auth spec asks for, so the incident
+    // is lifted before the fresh probe that must answer connected.
+    confirmConnected: async (provider, profile) => {
+      if (profile.isDefault) {
+        const latched = providerAuth.peekStatus()?.providers.find((row) => row.provider === provider)?.authFailureId;
+        if (latched) providerAuth.clearRuntimeAuthFailure(provider, latched);
+        const row = (await providerStatus({ refresh: true })).providers.find((candidate) => candidate.provider === provider);
+        if (row) workspaceEvents.emit('provider-status', row);
+        return row?.status === 'connected';
+      }
+      // No `provider-status` here: that event carries default-login rows only.
+      providerAuth.recheckProfileAuthFailure(provider, profile.id);
+      providerAuth.forgetProfileStatus(provider, profile.id);
+      return (await providerAuth.profileStatus(provider, { id: profile.id, configDir: profile.path })).status === 'connected';
+    },
+    // Consulted only off a phone, where it is exactly the Connect gate.
+    remoteAccountsEnabled: accountsEnabled,
+    emit: (event, payload) => workspaceEvents.emit(event, payload),
+    openTerminal: (command) => openTerminal(bootRoot, command),
+    watchTerminal: (provider, profile) => watchOpenedLogin(provider, { id: profile.id, isDefault: profile.isDefault, path: profile.isDefault ? null : profile.path }),
+    readIdentity: (provider, configDir) => readAccountIdentity(provider, configDir),
+    // The cockpit refetches accounts on the session's `connected` event.
+    markSignedIn: async (provider, profileId) => { await markAccountSignedIn(provider, profileId); },
+    dryRun: () => process.env.CEZ_DRY_RUN === '1',
+  });
+
+  deps.onDispose?.(() => loginSessions.dispose());
+  // Accounts added from the cockpit whose sign-in never finished (spec 2026-11-24-add-account-in-cockpit).
+  void sweepPendingAccounts({ isLive: (provider, id) => loginSessions.isLive?.(provider, id) ?? false }).catch(() => []);
+  const blockedOnAccount = async (provider: ProviderId, profileId: string): Promise<boolean> =>
+    (capabilities().managers !== false && managerEngine.hasAuthFailed(provider, profileId))
+    || (await workspaceProjectSources({ salvageColdRuns: true })).some((project) => project.available
+      && project.runs().some((run) => authParkForAccount(run, provider, profileId)));
+
+  // `npm prefix -g` and the PATH probes cost a process each: one answer serves for 30 s (#2474 review).
+  let updateEnvCache: { at: number; env: Promise<InstallEnv> } | null = null;
+  const updateInstallEnv = (): Promise<InstallEnv> => {
+    if (!updateEnvCache || Date.now() - updateEnvCache.at > 30_000) {
+      updateEnvCache = { at: Date.now(), env: (deps.agentSetupProbeEnv ?? probeInstallEnv)() };
+    }
+    return updateEnvCache.env;
+  };
   const providersRoutes = new Hono<ProjectApiEnv>()
     .get(
       '/providers/status',
@@ -2334,6 +2638,8 @@ export function createApp(deps: ServerDeps) {
         const result = await providerStatus({ refresh: true });
         const row = result.providers.find(({ provider: id }) => id === provider.data);
         if (row) workspaceEvents.emit('provider-status', row);
+        // The incident this retry cleared is over: resume what was parked on it.
+        if (row?.status === 'connected') void loginSessions.accountConnected(provider.data, DEFAULT_AGENT_ACCOUNT_ID);
         return c.json(result);
       },
     )
@@ -2353,7 +2659,7 @@ export function createApp(deps: ServerDeps) {
       // Providers card has always worked.
       if (body.data.profileId !== undefined
         && body.data.profileId !== DEFAULT_AGENT_ACCOUNT_ID
-        && !agentAccountsEnabled(process.env, bindHost)) {
+        && !accountsEnabled()) {
         return c.json(hostedProfileRefusal, 409);
       }
       // Resolve the account BEFORE anything else: both the command and the status probe below
@@ -2362,6 +2668,7 @@ export function createApp(deps: ServerDeps) {
       const resolved = await resolveWorkspaceProfile(provider, body.data.profileId);
       if ('error' in resolved) return c.json({ error: resolved.error }, 400);
       const { profile } = resolved;
+      if (profile.apiKeyAccount) return c.json({ error: 'Manage the API key in Settings → Agents → Accounts.' }, 409);
       const command = providerAuth.loginCommand(provider, profile.isDefault ? null : profile.path);
       // Fail closed: a config dir that cannot be embedded safely in this platform's shell has no
       // safe degradation. Running the bare command would sign the user into a DIFFERENT account
@@ -2396,7 +2703,7 @@ export function createApp(deps: ServerDeps) {
         return c.json({ error: 'Authentication could not be verified. Try again.' }, 500);
       }
 
-      if (row.status === 'connected') {
+      if (row.status === 'connected' && !body.data.reconnect) {
         trackLoginNotOpened(provider, 'already_connected', sid);
         return c.json({ opened: false, connected: true, command });
       }
@@ -2429,6 +2736,24 @@ export function createApp(deps: ServerDeps) {
       return c.json({ opened: true, command });
     })
 
+    // Inline account reconnect (spec 2026-11-18-inline-account-reconnect): the vendor's own sign-in,
+    // relayed to the card instead of a terminal. Tokens and pasted keys never reach a response.
+    .post('/providers/login', jsonZodValidator(loginSessionStartSchema, { message: `provider must be one of ${RUNNER_IDS.join(', ')}` }), async (c) => {
+      const result = await loginSessions.start(c.req.valid('json'), { local: capabilities().localHandoff, phone: inRelayScope() });
+      return loginSessionReply(c, result, inRelayScope());
+    })
+    .post(
+      '/providers/login/:sessionId/input',
+      paramZodValidator(z.object({ sessionId: z.string().min(1).max(64) }), { message: 'unknown login session' }),
+      jsonZodValidator(loginSessionInputSchema, { message: 'code or apiKey is required' }),
+      async (c) => loginSessionReply(c, await loginSessions.input(c.req.valid('param').sessionId, c.req.valid('json')), inRelayScope()),
+    )
+    .delete(
+      '/providers/login/:sessionId',
+      paramZodValidator(z.object({ sessionId: z.string().min(1).max(64) }), { message: 'unknown login session' }),
+      async (c) => loginSessionReply(c, await loginSessions.cancel(c.req.valid('param').sessionId), inRelayScope()),
+    )
+
     // Offered next to an "X or newer is required" agent error: hands the CLI's own self-update to
     // a terminal, like Connect hands it the login.
     .post(
@@ -2437,18 +2762,25 @@ export function createApp(deps: ServerDeps) {
       async (c) => {
         const provider = c.req.valid('param').provider as ProviderId;
         const sid = deviceSid(c.req.header('x-cezar-sid'));
-        const command = providerAuth.updateCommand(provider);
+        const plan = providerAuth.updatePlan(provider, await updateInstallEnv());
+        const command = plan?.command ?? null;
         if (command === null) {
           trackUpdateOpened(provider, 'unsupported', sid);
           return c.json({ error: 'This agent has no update command of its own. Update it the way you installed it.' }, 409);
         }
-        if (!capabilities().localHandoff) {
-          trackUpdateOpened(provider, 'hosted', sid);
-          return c.json({ error: 'Run this command on the machine hosting cezar.', command }, 409);
+        // A command cezar does not vouch for is shown, never run (`core/agent-install.ts`). One refusal
+        // with the hosted one: a separate `c.json` tipped AppType over TS7056 on Windows (#2474).
+        const runnable = plan?.runnable === true;
+        if (!runnable || !capabilities().localHandoff) {
+          trackUpdateOpened(provider, runnable ? 'hosted' : 'unsupported', sid);
+          const error = runnable ? 'Run this command on the machine hosting cezar.' : 'cezar does not run this update itself. Run it in a terminal.';
+          const shown = !capabilities().localHandoff ? withoutHostPaths(command) : command;
+          return c.json({ error, command: shown }, 409);
         }
         let opened = false;
         try {
-          opened = await openTerminal(bootRoot, command);
+          // Home, not the repo: a project's `.npmrc` must not redirect a global (or sudo) npm install.
+          opened = await openTerminal(homedir(), command);
         } catch {
           // Best-effort, as for Connect: the command is the fallback.
         }
@@ -2503,34 +2835,42 @@ export function createApp(deps: ServerDeps) {
   };
 
   /** Build the wire row for one resolved profile: its dir state plus whatever auth is cached. */
-  const agentProfileBody = async (profile: ResolvedAgentProfile) => ({
-    id: profile.id,
-    provider: profile.provider,
-    label: profile.label,
-    configDir: profile.configDir,
-    path: profile.path,
-    ...(await profileDirState(profile.provider, profile.path)),
-    isDefault: profile.isDefault,
-    // CACHED auth only — this listing must never pay a CLI spawn.
-    //
-    // Probing here cost a shell-out per provider PLUS one per extra account: ~0.7s with no extra
-    // accounts and over 2s with a few, on every cold load, for a route whose real job (what
-    // accounts exist) is a JSON read and a handful of stats. `GET /api/v1/health` already
-    // established the rule — it serves whatever the cache holds and never pays a `gh` shell-out.
-    // An absent `status` means "not determined yet", which the cockpit renders as Checking… and
-    // then fills in from the per-account status route below.
-    //
-    // SPREAD, not `status: maybeUndefined`: hono would type the key as always-present while
-    // `JSON.stringify` drops it, which is exactly the drift `contract-parity` catches (AGENTS.md
-    // names this as one of the two recurring mismatches).
-    ...(() => {
-      const cached = profile.isDefault
-        ? providerAuth.peekStatus()?.providers.find((row) => row.provider === profile.provider)
-        : providerAuth.peekProfileStatus(profile.provider, profile.id);
-      return cached ? { status: cached } : {};
-    })(),
-    files: await accountFiles(profile),
-  });
+  const agentProfileBody = async (profile: ResolvedAgentProfile, options: { hostPaths?: boolean } = {}) => {
+    const apiKey = profile.apiKeyAccount ? await apiKeyAccountInfo(profile) : undefined;
+    return {
+      id: profile.id,
+      provider: profile.provider,
+      label: profile.label,
+      // A phone never receives a host path (spec 2026-11-24-add-account-in-cockpit).
+      configDir: options.hostPaths === false ? '' : profile.configDir,
+      path: options.hostPaths === false ? '' : profile.path,
+      ...(profile.managed ? { managed: true as const } : {}),
+      ...(profile.pending ? { pending: true as const } : {}),
+      ...(await profileDirState(profile.provider, profile.path)),
+      isDefault: profile.isDefault,
+      // CACHED auth only — this listing must never pay a CLI spawn.
+      //
+      // Probing here cost a shell-out per provider PLUS one per extra account: ~0.7s with no extra
+      // accounts and over 2s with a few, on every cold load, for a route whose real job (what
+      // accounts exist) is a JSON read and a handful of stats. `GET /api/v1/health` already
+      // established the rule — it serves whatever the cache holds and never pays a `gh` shell-out.
+      // An absent `status` means "not determined yet", which the cockpit renders as Checking… and
+      // then fills in from the per-account status route below.
+      //
+      // SPREAD, not `status: maybeUndefined`: hono would type the key as always-present while
+      // `JSON.stringify` drops it, which is exactly the drift `contract-parity` catches (AGENTS.md
+      // names this as one of the two recurring mismatches).
+      ...(apiKey ? {
+        apiKey, endpointModels: apiKey.models, status: await apiKeyProviderStatus(profile, apiKey.state),
+      } : (() => {
+        const cached = profile.isDefault
+          ? providerAuth.peekStatus()?.providers.find((row) => row.provider === profile.provider)
+          : providerAuth.peekProfileStatus(profile.provider, profile.id);
+        return cached ? { status: cached } : {};
+      })()),
+      files: options.hostPaths === false ? [] : await accountFiles(profile),
+    };
+  };
 
   /**
    * Resolve `:id` to an account for the per-account reads below. Unlike `resolveWorkspaceProfile`
@@ -2618,7 +2958,7 @@ export function createApp(deps: ServerDeps) {
 
   const agentProfilesRoutes = new Hono<ProjectApiEnv>()
     .get('/workspace/agent-profiles/fallback-policy', queryZodValidator(getAgentFallbackPolicyQuerySchema), async (c) => {
-      if (!capabilities().localHandoff) return c.json({ error: 'agent fallback is local-only' }, 409);
+      if (!accountsEnabled()) return c.json({ error: 'agent fallback is local-only' }, 409);
       const { projectId } = c.req.valid('query');
       const root = await projectRootFor(projectId);
       if (root === null) return c.json({ error: `unknown project: ${projectId}` }, 404);
@@ -2628,7 +2968,7 @@ export function createApp(deps: ServerDeps) {
       return c.json(await getAgentFallbackPolicy(root));
     })
     .put('/workspace/agent-profiles/fallback-policy', jsonZodValidator(putAgentFallbackPolicySchema), async (c) => {
-      if (!capabilities().localHandoff) return c.json({ error: 'agent fallback is local-only' }, 409);
+      if (!accountsEnabled()) return c.json({ error: 'agent fallback is local-only' }, 409);
       const body = c.req.valid('json');
       const root = await projectRootFor(body.projectId);
       if (root === null) return c.json({ error: `unknown project: ${body.projectId}` }, 404);
@@ -2657,7 +2997,8 @@ export function createApp(deps: ServerDeps) {
       return c.json(result);
     })
     .get('/workspace/agent-profiles', async (c) => {
-      const editable = agentAccountsEnabled(process.env, bindHost);
+      const hostPaths = !inRelayScope();
+      const editable = accountsVisible();
       // Hosted mode without the explicit permission withholds the listing entirely rather than
       // serving it read-only: the paths are the host disclosure, so an empty list is the only
       // honest answer.
@@ -2675,24 +3016,163 @@ export function createApp(deps: ServerDeps) {
         }
       }
       const profiles = editable
-        ? await Promise.all(listAgentProfiles(store, PROVIDER_IDS).map(agentProfileBody))
+        ? await Promise.all(listAgentProfiles(store, PROVIDER_IDS).map((profile) => agentProfileBody(profile, { hostPaths })))
         : [];
       return c.json({
         editable,
+        ...(hostPaths ? {} : { hostPaths: false as const }),
         profiles,
         profileCapableProviders: [...PROFILE_CAPABLE_PROVIDERS],
         // Which account each project uses, keyed by repo root. Served here rather than on the
         // project registry because it lives in the same file as the accounts it names.
-        selections: editable ? store.selections : {},
+        // Keyed by repo root, so a phone gets none.
+        selections: editable && hostPaths ? store.selections : {},
         /** The machine-wide fallback, for repos that have chosen nothing. Withheld in hosted mode
          *  on the same terms as the rest of this family. */
         defaults: editable ? store.defaults : {},
       });
     })
 
+    .post('/workspace/agent-profiles/api-key', jsonZodValidator(createApiKeyAccountSchema, { message: 'Enter an endpoint URL and API key.' }), async (c) => {
+      if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
+      const input = c.req.valid('json');
+      const checked = await checkApiKeyEndpoint(input.provider, input);
+      if ('problem' in checked) return c.json(checked, 422);
+      let dir: string | undefined;
+      let account: AgentAccount;
+      try {
+        const taken = (await loadAgentAccounts()).accounts.map((account) => account.id);
+        let id = allocateAgentProfileId(input.label || input.provider, taken);
+        for (let attempt = 0; dir === undefined; attempt++) {
+          try {
+            dir = await createManagedAccountDir(input.provider, id);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 20) throw error;
+            taken.push(id);
+            id = allocateAgentProfileId(input.label || input.provider, taken);
+          }
+        }
+        const apiKeyIncarnation = randomUUID();
+        account = {
+          id, provider: input.provider, configDir: dir, label: input.label || id,
+          addedAt: new Date().toISOString(), managed: true, apiKeyAccount: true, apiKeyIncarnation,
+        };
+        await saveApiKeyAccount({ provider: input.provider, id, path: dir, addedAt: account.addedAt, apiKeyIncarnation }, input, checked, async () => {
+          await mergeWriteAgentAccounts((store) => {
+            if (store.accounts.some((entry) => entry.id === id)) throw new Error('Account ID already exists.');
+            store.accounts.push(account);
+          });
+        });
+      } catch {
+        if (dir) await removeManagedAccountDir(dir).catch(() => false);
+        return c.json({ error: 'Could not save the API-key account.' }, 500);
+      }
+      const profile = await agentProfileBody(resolveStoredProfile(account), { hostPaths: !inRelayScope() });
+      return c.json({ profile }, 201);
+    })
+    .put('/workspace/agent-profiles/:id/api-key', paramZodValidator(z.object({ id: z.string() })),
+      jsonZodValidator(apiKeyConnectionInputSchema, { message: 'Enter an endpoint URL and API key.' }), async (c) => {
+        if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
+        const account = await accountById(c.req.valid('param').id);
+        const provider = apiKeyProviderSchema.safeParse(account?.provider);
+        if (!account?.apiKeyAccount || !provider.success) return c.json({ error: 'API-key account not found.' }, 404);
+        if (!await isManagedAccountDir(account)) return c.json({ error: 'The account folder is unavailable.' }, 409);
+        try {
+          const problem = await replaceApiKeyAccount({ ...account, provider: provider.data }, c.req.valid('json'));
+          if (problem) return c.json({ problem } as const, 422);
+        } catch {
+          return c.json({ error: 'Could not save the API key.' }, 500);
+        }
+        providerAuth.forgetProfile(account.provider, account.id);
+        void deps.semaphore?.release();
+        void loginSessions.accountConnected(account.provider, account.id);
+        return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }) }, 200);
+      })
+    .post('/workspace/agent-profiles/:id/api-key/recheck', paramZodValidator(z.object({ id: z.string() })),
+      jsonZodValidator(apiKeyRecheckInputSchema, { message: 'Confirm the inference check.' }), async (c) => {
+        if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
+        const account = await accountById(c.req.valid('param').id);
+        const provider = apiKeyProviderSchema.safeParse(account?.provider);
+        if (!account?.apiKeyAccount || !provider.success) return c.json({ error: 'API-key account not found.' }, 404);
+        if (!await isManagedAccountDir(account)) return c.json({ error: 'The account folder is unavailable.' }, 409);
+        try {
+          const problem = await recheckApiKeyAccount({ ...account, provider: provider.data }, c.req.valid('json'));
+          if (problem) return c.json({ problem } as const, 422);
+        } catch {
+          return c.json({ error: 'Could not verify the API key with the endpoint.' }, 500);
+        }
+        providerAuth.forgetProfile(account.provider, account.id);
+        const profile = await agentProfileBody(account, { hostPaths: !inRelayScope() });
+        if ('apiKey' in profile && profile.apiKey?.state === 'connected') {
+          void deps.semaphore?.release();
+          if (await blockedOnAccount(account.provider, account.id)) void loginSessions.accountConnected(account.provider, account.id);
+        }
+        return c.json({ profile }, 200);
+      })
+    .delete('/workspace/agent-profiles/:id/api-key', paramZodValidator(z.object({ id: z.string() })), async (c) => {
+      if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
+      const account = await accountById(c.req.valid('param').id);
+      if (!account?.apiKeyAccount) return c.json({ error: 'API-key account not found.' }, 404);
+      try {
+        const result = await signOutApiKeyAccount(account, {
+          cleanupConfig: await isManagedAccountDir(account).catch(() => false),
+        });
+        providerAuth.forgetProfile(account.provider, account.id);
+        void deps.semaphore?.release();
+        return c.json({ profile: await agentProfileBody(account, { hostPaths: !inRelayScope() }), ...result }, 200);
+      } catch {
+        return c.json({ error: 'Could not sign out of the API-key account.' }, 500);
+      }
+    })
+
     .post('/workspace/agent-profiles', jsonZodValidator(() => createAgentProfileSchema), async (c) => {
-      if (!agentAccountsEnabled(process.env, bindHost)) return c.json(hostedProfileRefusal, 409);
-      const { provider, configDir, label } = c.req.valid('json');
+      const body = c.req.valid('json');
+      if (body.managed) {
+        // cezar picks the folder, so no client path is ever involved: a paired phone may do this.
+        if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
+        if (!supportsProfiles(body.provider)) {
+          return c.json({ error: `${body.provider} cannot carry more than one account` }, 400);
+        }
+        let made: AgentAccount | undefined;
+        try {
+          const taken = (await loadAgentAccounts()).accounts.map((a) => a.id);
+          let id = allocateAgentProfileId(body.label || body.provider, taken);
+          let dir: string | undefined;
+          // A folder left behind under this id is never adopted: take the next id instead.
+          for (let attempt = 0; dir === undefined; attempt++) {
+            try {
+              dir = await createManagedAccountDir(body.provider, id);
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 20) throw err;
+              taken.push(id);
+              id = allocateAgentProfileId(body.label || body.provider, taken);
+            }
+          }
+          await mergeWriteAgentAccounts((store) => {
+            // Lost a race for this id: the folder stays empty and the boot sweep never sees it.
+            if (store.accounts.some((a) => a.id === id)) return;
+            made = {
+              id,
+              provider: body.provider,
+              configDir: dir,
+              label: body.label?.trim() || id,
+              addedAt: new Date().toISOString(),
+              managed: true,
+              pending: true,
+            };
+            store.accounts.push(made);
+          });
+        } catch (err) {
+          return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+        }
+        if (!made) return c.json({ error: 'account could not be saved; try again' }, 409);
+        const fresh = await agentProfileBody(resolveStoredProfile(made), { hostPaths: !inRelayScope() });
+        return c.json({ profile: fresh }, 201);
+      }
+      if (!accountsEnabled()) return c.json(hostedProfileRefusal, 409);
+      const { provider, label } = body;
+      const configDir = body.configDir;
+      if (configDir === undefined) return c.json({ error: 'send configDir, or managed: true' }, 400);
       if (!supportsProfiles(provider)) {
         return c.json({ error: `${provider} cannot carry more than one account` }, 400);
       }
@@ -2747,7 +3227,7 @@ export function createApp(deps: ServerDeps) {
       paramZodValidator(z.object({ id: z.string() })),
       jsonZodValidator(() => updateAgentProfileSchema),
       async (c) => {
-        if (!agentAccountsEnabled(process.env, bindHost)) return c.json(hostedProfileRefusal, 409);
+        if (!accountsEnabled()) return c.json(hostedProfileRefusal, 409);
         const id = c.req.param('id');
         const { label, configDir } = c.req.valid('json');
         if (configDir !== undefined) {
@@ -2765,22 +3245,30 @@ export function createApp(deps: ServerDeps) {
         }
         const current = existing.find((a) => a.id === id);
         if (!current) return c.json({ error: `unknown account: ${id}` }, 404);
+        if (current.apiKeyAccount && configDir !== undefined) return c.json({ error: 'API-key accounts use a managed folder.' }, 409);
         if (configDir !== undefined) {
           const conflict = await conflictingProfile(existing, current.provider, expandTilde(configDir), id);
           if (conflict !== null) return c.json({ error: conflict }, 409);
         }
 
+        const accountChanged = new Error('The account changed. Try again.');
         let updated: AgentAccount | undefined;
         try {
           await mergeWriteAgentAccounts((store) => {
             const entry = store.accounts.find((a) => a.id === id);
             if (!entry) return; // lost a race with a concurrent delete — answered below
+            if ((entry.apiKeyAccount && configDir !== undefined) || entry.provider !== current.provider
+              || entry.addedAt !== current.addedAt || entry.configDir !== current.configDir
+              || entry.apiKeyAccount !== current.apiKeyAccount || entry.apiKeyIncarnation !== current.apiKeyIncarnation) {
+              throw accountChanged;
+            }
             // Mutated in place so `.passthrough()` keys on the row survive.
             if (label !== undefined) entry.label = label.trim() || entry.id;
             if (configDir !== undefined) entry.configDir = configDir;
             updated = entry;
           });
         } catch (err) {
+          if (err === accountChanged) return c.json({ error: accountChanged.message }, 409);
           return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
         }
         if (!updated) return c.json({ error: `unknown account: ${id}` }, 404);
@@ -2816,7 +3304,7 @@ export function createApp(deps: ServerDeps) {
         recheck: queryValue.refine((v) => v === undefined || v === '1'),
       }), { message: 'refresh and recheck must be 1 when provided' }),
       async (c) => {
-        if (!agentAccountsEnabled(process.env, bindHost)) return c.json(hostedProfileRefusal, 409);
+        if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
         const account = await accountById(c.req.param('id'));
         if (!account) return c.json({ error: `unknown account: ${c.req.param('id')}` }, 404);
         const query = c.req.valid('query');
@@ -2827,19 +3315,45 @@ export function createApp(deps: ServerDeps) {
         if (account.isDefault) {
           const all = await providerStatus(refresh ? { refresh: true } : undefined);
           const row = all.providers.find((candidate) => candidate.provider === account.provider);
+          if (recheck && account.provider === 'cursor') await modelCatalog.refresh('cursor');
+          if (recheck && row?.status === 'connected' && await blockedOnAccount(account.provider, DEFAULT_AGENT_ACCOUNT_ID)) {
+            void loginSessions.accountConnected(account.provider, DEFAULT_AGENT_ACCOUNT_ID);
+          }
           return c.json({ status: row ?? { provider: account.provider, status: 'unknown' as const } });
+        }
+        if (account.apiKeyAccount) {
+          const provider = apiKeyProviderSchema.parse(account.provider);
+          const accountStatus = () => apiKeyProviderStatus(account);
+          if (recheck) {
+            const problem = await recheckApiKeyAccount({ ...account, provider }).catch(() => 'check-failed' as const);
+            if (problem === 'no-models') {
+              return c.json({ status: await accountStatus(), inferenceRequired: true as const }, 200);
+            }
+            if (problem === 'no-credit' || problem === 'invalid-key') {
+              return c.json({ status: await accountStatus(), modelRefreshProblem: problem }, 200);
+            }
+            if (problem) {
+              return c.json({ error: 'Could not refresh the endpoint’s model list.' }, 409);
+            }
+          }
+          return c.json({ status: await accountStatus() });
         }
         // "Check again" re-probes THIS account only — the other accounts' warm answers are not
         // invalidated by asking about this one. Only `recheck` (the pane's button) may lift a dead
         // login; New task's verify-before-refuse re-probes with `refresh` alone (telemetry 9e4a95db).
         if (refresh) providerAuth.forgetProfileStatus(account.provider, account.id);
+        const hadIncident = recheck && providerAuth.peekProfileStatus(account.provider, account.id)?.authFailureId !== undefined;
         if (recheck) providerAuth.recheckProfileAuthFailure(account.provider, account.id);
-        return c.json({
-          status: await providerAuth.profileStatus(account.provider, {
-            id: account.id,
-            configDir: account.path,
-          }),
+        const status = await providerAuth.profileStatus(account.provider, {
+          id: account.id,
+          configDir: account.path,
         });
+        // Check again lifted this account's incident, or something parked on it survived a restart
+        // that forgot the incident: resume it. A healthy account's Check again announces nothing.
+        if (recheck && status.status === 'connected' && (hadIncident || await blockedOnAccount(account.provider, account.id))) {
+          void loginSessions.accountConnected(account.provider, account.id);
+        }
+        return c.json({ status });
       },
     )
 
@@ -2856,9 +3370,20 @@ export function createApp(deps: ServerDeps) {
       '/workspace/agent-profiles/:id/details',
       paramZodValidator(z.object({ id: z.string() })),
       async (c) => {
-        if (!agentAccountsEnabled(process.env, bindHost)) return c.json(hostedProfileRefusal, 409);
+        if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
         const account = await accountById(c.req.param('id'));
         if (!account) return c.json({ error: `unknown account: ${c.req.param('id')}` }, 404);
+        if (account.apiKeyAccount) {
+          const info = await apiKeyAccountInfo(account);
+          return c.json({
+            available: true,
+            fields: [
+              { label: 'Billing', value: 'Pay per token' },
+              ...(info.endpoint ? [{ label: 'Endpoint', value: new URL(info.endpoint).host }] : []),
+              ...(info.lastFour ? [{ label: 'API key', value: `••••${info.lastFour}` }] : []),
+            ],
+          });
+        }
         return c.json(await readAccountIdentity(account.provider, account.path));
       },
     )
@@ -2927,7 +3452,7 @@ export function createApp(deps: ServerDeps) {
       '/workspace/agent-profiles/selection',
       jsonZodValidator(() => selectAgentProfileSchema),
       async (c) => {
-        if (!agentAccountsEnabled(process.env, bindHost)) return c.json(hostedProfileRefusal, 409);
+        if (!accountsEnabled()) return c.json(hostedProfileRefusal, 409);
         const { projectId, provider, profileId } = c.req.valid('json');
         // `null` writes the MACHINE-WIDE default instead of one repo's selection: the account any
         // repo that has chosen nothing uses, so a second login is set up once rather than per
@@ -2979,19 +3504,36 @@ export function createApp(deps: ServerDeps) {
       '/workspace/agent-profiles/:id',
       paramZodValidator(z.object({ id: z.string() })),
       async (c) => {
-        if (!agentAccountsEnabled(process.env, bindHost)) return c.json(hostedProfileRefusal, 409);
+        if (!accountsVisible()) return c.json(hostedProfileRefusal, 409);
         const id = c.req.param('id');
+        let target: AgentAccount | undefined;
+        try {
+          target = (await loadAgentAccounts()).accounts.find((a) => a.id === id);
+        } catch {
+          // unreadable store: the merge-write below answers
+        }
+        // The flag alone is hand-editable: a managed row must also live under agent-homes/.
+        const managed = target?.managed === true && await isManagedAccountDir(target);
+        // A phone can revoke an app-managed key even when its folder cannot be verified.
+        // Folder cleanup still needs the same proof of ownership as a native account.
+        const managedKey = target?.managed === true && target.apiKeyAccount;
+        if (!accountsEnabled() && !managed && !managedKey) return c.json(hostedProfileRefusal, 409);
+        if (target && (managed || target.apiKeyAccount)) loginSessions.cancelAccount?.(target.provider, target.id);
+        if (target && managed && !target.apiKeyAccount && process.env.CEZ_DRY_RUN !== '1') await logoutManagedAccount(target);
         let removed = false;
         // Captured inside the mutator, because after the write there is nothing left to ask which
         // provider this account belonged to — and the eviction below is keyed by it.
         let removedProvider: ProviderId | undefined;
-        try {
+        const removeProfile = async () => {
           await mergeWriteAgentAccounts((store) => {
-            const before = store.accounts.length;
-            removedProvider = store.accounts.find((a) => a.id === id)?.provider;
+            const current = store.accounts.find((entry) => entry.id === id);
+            if (!current || !target || current.apiKeyAccount !== target.apiKeyAccount) return;
+            if (current.apiKeyAccount && (current.provider !== target.provider || current.addedAt !== target.addedAt
+              || current.apiKeyIncarnation !== target.apiKeyIncarnation || current.configDir !== target.configDir)) return;
+            removedProvider = current.provider;
             store.accounts = store.accounts.filter((a) => a.id !== id);
-            removed = store.accounts.length < before;
-            if (!removed) return;
+            removed = true;
+            if (store.defaults[current.provider] === id) delete store.defaults[current.provider];
             // Scrub every reference IN THE SAME MUTATOR — the reason selections share this file.
             // A two-call delete-then-scrub can be observed mid-way by another cezar process on
             // this machine, which would then resolve a dangling id; harmless today (it degrades
@@ -3003,14 +3545,28 @@ export function createApp(deps: ServerDeps) {
               if (Object.keys(selection).length === 0) delete store.selections[root];
             }
           });
+        };
+        try {
+          // Keep the registry removal inside vault revocation so a concurrent reconnect
+          // cannot install a key between the two. A verified folder is only needed for native logout.
+          if (target?.apiKeyAccount) {
+            const profile = target;
+            await removeApiKeyAccount(resolveStoredProfile(profile), async () => {
+              if (managed && await isManagedAccountDir(profile).catch(() => false)) {
+                await removeManagedAccountDir(profile.configDir).catch(() => false);
+              }
+              await removeProfile();
+            });
+          } else await removeProfile();
         } catch (err) {
-          return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+          return c.json({ error: target?.apiKeyAccount ? 'Could not remove the API-key account.' : err instanceof Error ? err.message : String(err) }, 500);
         }
         if (!removed) return c.json({ error: `unknown account: ${id}` }, 404);
         // Only this account's answer: it is about to stop existing, and holding it would let a
         // re-added account with the same id read the deleted one's state — its incident included.
         if (removedProvider) providerAuth.forgetProfile(removedProvider, id);
         else providerAuth.forgetProfileStatus(removedProvider, id);
+        if (target && managed && !target.apiKeyAccount) await removeManagedAccountDir(target.configDir).catch(() => false);
         return c.json({ removed: true as const, id });
       },
     );
@@ -3202,7 +3758,8 @@ export function createApp(deps: ServerDeps) {
         );
       }
 
-      const active = activeRunCount(id);
+      const { live, stranded } = activeRuns(id, entry.root);
+      const active = live.length;
       if (active > 0) {
         return c.json(
           {
@@ -3231,6 +3788,16 @@ export function createApp(deps: ServerDeps) {
       trackerWatches.invalidateProject(entry.root);
       // Its terminals live in the app-level registry, which no project route reaches once it is gone.
       for (const run of contexts.peek(id)?.store.listRuns() ?? []) stopTaskProcesses(run.id);
+      // dispose() leaves providers alive on purpose; a stranded run's agent must not outlive its folder.
+      for (const run of stranded) {
+        try {
+          if (!contexts.peek(id)?.manager.cancel(run.id)) console.error(`[cez] could not cancel stranded run ${run.id.slice(0, 8)} while removing project ${id}`);
+        } catch (err) {
+          // Best effort: the registry row is already gone.
+          console.error(`[cez] could not cancel stranded run ${run.id.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      stopTaskProcesses(projectTerminalOwner(entry.root));
       contexts.dispose(id);
       workspaceEvents.emit('project-removed', { id });
       const body: RemoveProjectResponse = { removed: true, id, ...(webhookWarning ? { warning: webhookWarning } : {}) };
@@ -3569,10 +4136,23 @@ export function createApp(deps: ServerDeps) {
    * directories, and a stale `running` row left by a crashed process would
    * become a 409 the user could never clear.
    */
-  const activeRunCount = (projectId: string): number => {
+  const activeRuns = (projectId: string, root: string): { live: RunRecord[]; stranded: RunRecord[] } => {
     const ctx = contexts.peek(projectId);
-    if (!ctx) return 0;
-    return ctx.store.listRuns().filter((run) => ACTIVE_RUN_STATUSES.has(run.status)).length;
+    const live: RunRecord[] = [];
+    const stranded: RunRecord[] = [];
+    if (!ctx) return { live, stranded };
+    const rootGone = !existsSync(root);
+    for (const run of ctx.store.listRuns()) {
+      // An idle park has no agent process to strand.
+      if (!ACTIVE_RUN_STATUSES.has(run.status) || isIdleParked(run)) continue;
+      // Deleted from disk under a live run: nothing is left to protect, and it can never finish.
+      // A queued run's missing worktree is restored at dequeue (reclaim, retention.ts), so it is not stranded.
+      const worktreeGone = run.status !== 'queued' && !run.worktreeReclaimedAt
+        && run.worktreePath !== undefined && !existsSync(run.worktreePath);
+      if (rootGone || worktreeGone) stranded.push(run);
+      else live.push(run);
+    }
+    return { live, stranded };
   };
 
   // Workspace-level by design: update state spans project and global installs,
@@ -3651,14 +4231,45 @@ export function createApp(deps: ServerDeps) {
   const designProxies = deps.designProxies ?? new DesignProxies();
   deps.onDispose?.(() => designProxies.closeAll());
   const previewRoutes = new Hono().post('/preview/design-proxy', jsonZodValidator(designProxyRequestSchema), async (c) => {
-    if (!capabilities().designMode) {
+    if (capabilities().designPicker !== 'mirror') {
       return c.json({ error: 'Design Mode is not available on this cockpit' }, 409);
     }
     const host = c.req.header('host');
     const opened = await designProxies.open({ ...c.req.valid('json'), forbidden: host ? [`http://${host}`] : [] });
     if (!opened.ok) return c.json({ error: opened.reason }, 400);
     return c.json({ origin: opened.origin });
-  });
+  })
+    // Hosted cockpit (spec 2026-11-28-hosted-design-mode): nothing is proxied here. The host's
+    // ingress fetches this script and serves it on the app's own origin; it only prints text.
+    // Plain Preview's "still on screen" signal for the idle process stop (PR #2657 review, finding 2).
+    // A hosted or phone cockpit's loopback is the viewer's machine, so it is acknowledged, not recorded.
+    .post('/preview/heartbeat', jsonZodValidator(previewHeartbeatRequestSchema), (c) => {
+      const { url, runId } = c.req.valid('json');
+      if (heartbeatPort(url) === null) return c.json({ error: 'expected a local http:// address' }, 400);
+      if (capabilities().localHandoff) recordPreviewHeartbeat(url, Date.now(), runId);
+      return c.json({ ok: true as const });
+    })
+    .get('/preview/picker.js', queryZodValidator(pickerScriptQuerySchema), (c) => {
+      if (capabilities().designPicker !== 'host') {
+        return c.json({ error: 'Design Mode is not hosted on this cockpit' }, 409);
+      }
+      const { upstream, parent } = c.req.valid('query');
+      // The portable contract checks the shape. Match the browser's canonical origins here.
+      if (![upstream, ...parent].every((origin) => URL.canParse(origin) && new URL(origin).origin === origin)) {
+        return c.json({ error: 'expected canonical http(s) origins' }, 400);
+      }
+      const host = c.req.header('host');
+      const requestOrigins = host ? [`http://${host}`, `https://${host}`] : [];
+      if (parent.includes(upstream) || requestOrigins.some((origin) => URL.canParse(origin) && new URL(origin).origin === upstream)) {
+        return c.json({ error: 'upstream is this cockpit' }, 400);
+      }
+      if (isLocalOrigin(new URL(upstream))) return c.json({ error: 'upstream must be a public address' }, 400);
+      return c.body(pickerScript({ parentOrigins: parent, upstreamOrigin: upstream }), 200, {
+        'content-type': 'application/javascript; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+    });
 
   const selfUpdateRoutes = new Hono()
     .get('/workspace/self-update', async (c) => c.json(await selfUpdate.status()))
@@ -3702,6 +4313,18 @@ export function createApp(deps: ServerDeps) {
       return c.json(await selfUpdate.status());
     })
 
+    // Plain restart of the already-active managed install: no version input, so no downgrade
+    // path — safe for paired phones over the relay and managed hosted cockpits alike.
+    .post('/workspace/self-update/restart', jsonZodValidator(selfUpdateRestartRequestSchema, { message: 'body must be { whenIdle? }' }), async (c) => {
+      try {
+        selfUpdate.restartActive({ whenIdle: c.req.valid('json').whenIdle });
+      } catch (error) {
+        if (error instanceof SelfUpdateBusyError) return c.json({ error: error.message }, 409);
+        return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
+      }
+      return c.json(await selfUpdate.status());
+    })
+
     // Cancels a pending "update when idle"; a no-op when nothing is scheduled.
     .delete('/workspace/self-update/scheduled', async (c) => {
       selfUpdate.cancelScheduled();
@@ -3736,6 +4359,7 @@ export function createApp(deps: ServerDeps) {
       name: config.branding.name ?? 'cezar',
       logoUrl: logoAssetUrl(),
     },
+    computerName: phonePairing.computerName(),
     browseRoot: config.browseRoot,
     projectsDir: config.projectsDir,
     skillsAutoUpdate: config.skillsAutoUpdate ?? null,
@@ -3760,11 +4384,23 @@ export function createApp(deps: ServerDeps) {
     resources: {
       maxParallel: config.resources.maxParallel,
       maxMonitoringSessions: config.resources.maxMonitoringSessions,
+      maxActiveWorktrees: config.resources.maxActiveWorktrees,
+      maxHeavyRuns: config.resources.maxHeavyRuns,
       idleTimeoutMinutes: config.resources.idleTimeoutMinutes,
+      stallTimeoutMinutes: config.resources.stallTimeoutMinutes,
       monitoringWakeIntervalMinutes: config.resources.monitoringWakeIntervalMinutes,
       autoResumeOnUsageLimit: config.resources.autoResumeOnUsageLimit,
       memoryLimitMb: config.resources.memoryLimitMb,
       worktreeRetentionDefault: config.resources.worktreeRetentionDefault,
+      worktreeIdleDaysDefault: config.resources.worktreeIdleDaysDefault,
+      archivedTaskDeleteDaysDefault: config.resources.archivedTaskDeleteDaysDefault,
+      ...effectiveHistoryPools(config.resources),
+      worktreeRemoveGraceHours: config.resources.worktreeRemoveGraceHours,
+      diskGuard: {
+        minFreePercent: config.resources.diskGuard.minFreePercent,
+        minFreeGb: config.resources.diskGuard.minFreeGb,
+        maxWorktreesGb: config.resources.diskGuard.maxWorktreesGb,
+      },
     },
     // SPREAD, never `runner: maybeUndefined`: hono would type the key as always-present while
     // `JSON.stringify` drops it, which is the exact drift `contract-parity` catches. And absent has
@@ -3793,10 +4429,21 @@ export function createApp(deps: ServerDeps) {
       hostSampler.keepWarm();
       return c.json(usage);
     })
+    // The disk guard's thresholds and last pass, for Settings → Worktrees. A read of what the
+    // guard already holds: never a `statfs` or `du` of its own.
+    .get('/workspace/disk-guard', async (c) => {
+      const config = await workspaceConfig.load();
+      const { minFreePercent, minFreeGb, maxWorktreesGb } = config.resources.diskGuard;
+      return c.json(diskGuardStatusBody(diskGuard.status(), { minFreePercent, minFreeGb, maxWorktreesGb }));
+    })
 
     .put('/workspace/config', jsonZodValidator(() => setWorkspaceConfigInputSchema), async (c) => {
       const parsed = { data: c.req.valid('json') };
       const { browseRoot, projectsDir, skillsAutoUpdate, orgSkillsRepos, systemPrompt, composerDefaults, resources, agentDefaults, branding } = parsed.data;
+      // The browse containment reads `browseRoot`, so a phone could otherwise move its own boundary.
+      if (inRelayScope() && (browseRoot !== undefined || projectsDir !== undefined)) {
+        return c.json({ error: 'browseRoot and projectsDir are set from the computer' }, 403);
+      }
       for (const src of orgSkillsRepos ?? []) {
         if (safeRemoteFor(src.repo) === null || !isSafeRef(src.ref)) {
           return c.json({ error: `unsafe skills repo: ${src.repo}@${src.ref}` }, 400);
@@ -3862,8 +4509,13 @@ export function createApp(deps: ServerDeps) {
           if (resources?.maxMonitoringSessions !== undefined) {
             config.resources.maxMonitoringSessions = resources.maxMonitoringSessions;
           }
+          if (resources?.maxActiveWorktrees !== undefined) config.resources.maxActiveWorktrees = resources.maxActiveWorktrees;
+          if (resources?.maxHeavyRuns !== undefined) config.resources.maxHeavyRuns = resources.maxHeavyRuns;
           if (resources?.idleTimeoutMinutes !== undefined) {
             config.resources.idleTimeoutMinutes = resources.idleTimeoutMinutes;
+          }
+          if (resources?.stallTimeoutMinutes !== undefined) {
+            config.resources.stallTimeoutMinutes = resources.stallTimeoutMinutes;
           }
           if (resources?.monitoringWakeIntervalMinutes !== undefined) {
             config.resources.monitoringWakeIntervalMinutes = resources.monitoringWakeIntervalMinutes;
@@ -3874,6 +4526,25 @@ export function createApp(deps: ServerDeps) {
           if (resources?.memoryLimitMb !== undefined) config.resources.memoryLimitMb = resources.memoryLimitMb;
           if (resources?.worktreeRetentionDefault !== undefined) {
             config.resources.worktreeRetentionDefault = resources.worktreeRetentionDefault;
+          }
+          if (resources?.worktreeIdleDaysDefault !== undefined) {
+            config.resources.worktreeIdleDaysDefault = resources.worktreeIdleDaysDefault;
+          }
+          if (resources?.archivedTaskDeleteDaysDefault !== undefined) {
+            config.resources.archivedTaskDeleteDaysDefault = resources.archivedTaskDeleteDaysDefault;
+          }
+          if (resources?.runsKept !== undefined) config.resources.runsKept = resources.runsKept;
+          if (resources?.automationRunsKept !== undefined) {
+            config.resources.automationRunsKept = resources.automationRunsKept;
+          }
+          if (resources?.worktreeRemoveGraceHours !== undefined) {
+            config.resources.worktreeRemoveGraceHours = resources.worktreeRemoveGraceHours;
+          }
+          if (resources?.diskGuard) {
+            for (const key of ['minFreePercent', 'minFreeGb', 'maxWorktreesGb'] as const) {
+              const value = resources.diskGuard[key];
+              if (value !== undefined) config.resources.diskGuard[key] = value;
+            }
           }
           // `null` CLEARS back to "no opinion" — a partial patch cannot say that by omission,
           // and leaving a stale runner behind would keep overriding repos that never chose.
@@ -3971,7 +4642,7 @@ export function createApp(deps: ServerDeps) {
           await mergeWriteWorkspaceUiState((state) => ({
             ...state,
             ...parsed.data,
-          })),
+          })).finally(() => refreshQuestions()),
         );
       } catch (err) {
         // A read-only home degrades to an unsaved pref, never a crash.
@@ -4136,7 +4807,10 @@ export function createApp(deps: ServerDeps) {
   // table and the versioned `v1` one — see `healthRoutes` for why the chain
   // shape (not the statement shape) is what carries the types.
   const workflowsRoutes = new Hono<ProjectApiEnv>()
-    .get('/workflows', async (c) => c.json(await loadWorkflows(c.get('project').root)))
+    .get('/workflows', async (c) => {
+      const { workflows, issues } = await loadWorkflows(c.get('project').root);
+      return c.json({ workflows: workflows.map((w) => ({ ...w, capabilities: workflowCapabilities(w, workflows) })), issues });
+    })
 
     // Save an approved plan as a reusable chain (spec 008): YAML in
     // `.ai/cezar/workflows/<slug>.yaml` — from then on it's in the dropdown
@@ -4473,7 +5147,9 @@ export function createApp(deps: ServerDeps) {
         if (!resolved.preview.available) return c.json({ error: resolved.preview.message }, 400);
         if (resolved.preview.previewRevision !== input.previewRevision || !lease.isValid()) return c.json({ error: 'Settings or reset time changed. Check the preview again.' }, 409);
         if ((input.task.variants ?? 1) > 1 && !await getRepoInfo(project.root)) return c.json({ error: 'Parallel variants need a git repository.' }, 400);
-        const { task, images: _images, todoId: _todoId, variants, ...fields } = input.task;
+        // Task tags stay off automation definitions (spec 2026-11-23-task-tags § 5), so a scheduled
+        // start does not carry them; tag the task once it runs.
+        const { task, images: _images, todoId: _todoId, variants, tags: _tags, ...fields } = input.task;
         const automation = store.create({
           name: task.trim().replace(/\s+/g, ' ').slice(0, 100), kind: 'schedule', enabled: true,
           schedule: resolved.schedule!,
@@ -4876,7 +5552,7 @@ export function createApp(deps: ServerDeps) {
             projectId: project.id,
             timeZone: localTimeZone(),
             store,
-            github: { owner: remote.owner, repo: remote.repo, poller: new GithubPoller({ host: remote.host }) },
+            github: { owner: remote.owner, repo: remote.repo, poller: new GithubPoller({ host: remote.host }), onPullRequestClosed: (number, state) => reportPrClosed(project.root, number, state, { verify: true }) },
             launch: parsed.data.mode === 'execute'
               ? (definition, candidate, receiptId) => launchAutomationRun({ root: project.root, manager: project.manager, store: project.store, definition, candidate, receiptId, dispatchEnabled: capabilities().dispatch })
               : undefined,
@@ -5045,17 +5721,38 @@ export function createApp(deps: ServerDeps) {
      *  reason — the same text the parent's transcript notes. */
     .post('/runs/:id/dispatch', jsonZodValidator(dispatchInputSchema), async (c) => {
       const { manager, store, automationStore } = c.get('project');
+      const parentId = c.req.param('id');
       const input = c.req.valid('json');
+      const publication = store.publicationForRun(parentId);
+      const publish = (value: string) => publication?.redactText(value) ?? value;
+      const credentialRefusal = dispatchCredentialRefusal(input, publication);
+      if (credentialRefusal) return c.json({ error: credentialRefusal }, 409);
+
       // An explicit account is checked like POST /runs checks one (#1497): unknown = refusal.
       if (input.account !== undefined) {
-        const parent = store.getRun(c.req.param('id'));
+        const parent = store.getRun(parentId);
         const root = parent && store.getRun(parent.dispatch?.rootRunId ?? parent.id);
         const runner = input.runner ?? root?.dispatch?.intent?.runner ?? parent?.runner ?? 'claude';
         const account = await resolveWorkspaceProfile(runner, input.account);
         if ('error' in account) return c.json({ error: `dispatch refused — ${account.error}` }, 409);
       }
-      const outcome = manager.dispatch(c.req.param('id'), input, {
+      let tags: RunTag[] = [];
+      if (input.tags && input.tags.length > 0) {
+        if (!store.getRun(parentId)) return c.json({ error: `no such run: ${parentId}` }, 409);
+        const refused = manager.dispatchAuthorizationRefusal(parentId);
+        if (refused) return c.json({ error: refused }, 409);
+        try {
+          tags = (await resolveTagRefs(input.tags, c.get('project').root, undefined, (resolved) => {
+            const refusal = dispatchCredentialRefusal({ tags: resolved }, publication);
+            if (refusal) throw new TaskTagError(409, refusal);
+          })).tags;
+        } catch (error) {
+          return taskTagError(c, error, publish);
+        }
+      }
+      const outcome = manager.dispatch(parentId, input, {
         automationPaused: (id) => pauseHoldsDispatch(automationStore.get(id)),
+        ...(tags.length > 0 ? { tags } : {}),
       });
       if ('refused' in outcome) return c.json({ error: outcome.refused }, 409);
       return c.json(outcome, 201);
@@ -5065,7 +5762,7 @@ export function createApp(deps: ServerDeps) {
     .post('/runs/:id/report', jsonZodValidator(dispatchReportSchema), (c) => {
       const { manager } = c.get('project');
       const recorded = manager.recordReport(c.req.param('id'), c.req.valid('json'));
-      if (!recorded) return c.json({ error: 'run is not part of a dispatch tree' }, 404);
+      if (!recorded) return c.json({ error: 'run is not accepting a dispatch report' }, 404);
       return c.json({ ok: true as const });
     });
 
@@ -5074,9 +5771,10 @@ export function createApp(deps: ServerDeps) {
   // Additive `usage` field (#348): the latest CPU/RSS/proc-count sample of the
   // run's live process tree — absent for finished runs and when `ps` yields
   // nothing. The stored record itself is never touched.
-  const withUsage = (run: RunRecord): RunRecord & { usage?: ReturnType<typeof currentUsage> } => {
+  const withUsage = (run: RunRecord): ReturnType<typeof publicRunRecord> & { usage?: ReturnType<typeof currentUsage> } => {
     const usage = currentUsage(run.id);
-    return usage ? { ...run, usage } : run;
+    const record = publicRunRecord(run);
+    return usage ? { ...record, usage } : record;
   };
 
   // The inbox half of a composer launch (#374). Since the cockpit's "▶ Run"
@@ -5100,7 +5798,7 @@ export function createApp(deps: ServerDeps) {
   };
 
   /** Both artifact-file routes: `name` is a listed name, flat or `<folder>/<file>`. */
-  const serveArtifact = async (c: Context<ProjectApiEnv>, id: string, name: string, v: string | undefined) => {
+  const serveArtifact = async (c: Context<ProjectApiEnv>, id: string, name: string, v: string | undefined, picker?: '1') => {
     const { dataDir, store } = c.get('project');
     if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
     const runDir = artifactsDir(dataDir, id);
@@ -5109,8 +5807,59 @@ export function createApp(deps: ServerDeps) {
     const artifact = await findArtifact(dir, name);
     const stream = artifact ? await openArtifact(dir, name) : null;
     if (!artifact || !stream) return c.json({ error: 'artifact not found' }, 404);
-    return c.body(stream, 200, artifactHeaders(artifact, artifactsCdnEnabled(), artifactsBaseUrl(c.req.url)));
+    // `?picker=1`: the Assets view's element picker, appended to HTML only; headers unchanged.
+    const origins = picker === '1' && artifact.kind === 'html' ? artifactPickerOrigins(c.req.url) : undefined;
+    const body = origins ? appendToStream(stream, artifactPickerTag(origins)) : stream;
+    return c.body(body, 200, artifactHeaders(artifact, artifactsCdnEnabled(), artifactsBaseUrl(c.req.url)));
   };
+
+  /** Archive one run (the single route's `archived: true` path, and bulk archive's). */
+  const archiveRun = (project: ProjectContext, id: string): RunRecord | undefined => {
+    const { store, manager } = project;
+    // Archiving also retires any pending usage-limit resume, but that rule belongs to `setArchived`.
+    const retiresQuestion = store.getRun(id)?.awaitingAnswerSince !== undefined;
+    const run = store.setArchived(id, true);
+    if (!run) return undefined;
+    stopTaskProcesses(id);
+    manager.reclaimWorktreesOf([id]);
+    if (retiresQuestion) manager.notifyQuestionRetired?.(id);
+    return run;
+  };
+
+  /** `DELETE /runs/:id` without the HTTP: refuses an active or unknown run; throws a lifecycle error. */
+  const deleteRunRecord = async (
+    project: ProjectContext, id: string,
+  ): Promise<{ code: 200; status: RunRecord['status'] } | { code: 404 | 409; error: string }> => {
+    const { root: repoRoot, store, manager, dataDir } = project;
+    if (manager.isActive(id)) return { code: 409, error: 'run is active — cancel it first' };
+    const run = store.getRun(id);
+    if (!run) return { code: 404, error: 'not found' };
+    const inUse = await worktreeRemovalBlocker(id, run.worktreePath);
+    if (inUse) return { code: 409, error: inUseRefusal(inUse) };
+    // Delete cleans up after itself: worktree + branch go with the run (spec 006), and so do its terminals.
+    return legacyWorktreeMutation(project, id, async () => {
+      stopTaskProcesses(id);
+      await removeTaskWorktree(repoRoot, run);
+      // Layouts go with the task, and only with it — archiving keeps them (spec §5.3).
+      deleteRunLayouts(dataDir, id);
+      const deleted = store.deleteRun(id);
+      // The run's `refs/cezar/pr/<n>` goes with the last run that needed it (Phase 3).
+      if (deleted && run.prHead) await manager.sweepPrHeadRefs();
+      return deleted ? { code: 200 as const, status: run.status } : { code: 404 as const, error: 'not found' };
+    });
+  };
+
+  const bulkRunDeps = (project: ProjectContext): BulkRunDeps => ({
+    exists: (id) => project.store.getRun(id) !== undefined,
+    isActive: (id) => project.manager.isActive(id),
+    cancel: (id) => project.manager.cancel(id),
+    archive: (id) => { archiveRun(project, id); },
+    remove: async (id) => {
+      const result = await deleteRunRecord(project, id);
+      return result.code === 200 ? { ok: true } : { error: result.error };
+    },
+    waitIdle: (id) => waitUntilIdle(() => project.manager.isActive(id)),
+  });
 
   // ---- chained family: runs lifecycle + artifacts (project-scoped) ----
   const runsRoutes = new Hono<ProjectApiEnv>()
@@ -5127,12 +5876,33 @@ export function createApp(deps: ServerDeps) {
 
     // Registered before the `/:id/...` routes so "archive-finished" and "read-all"
     // never match as a run id.
+    // Archived tasks past their lifetime (spec 2026-11-19-worktree-disk-usage); `cez worktrees
+    // prune --archived-older-than` calls it. Before the `/:id/...` routes, like the sweeps below.
+    .post('/runs/archived/delete-expired', jsonZodValidator(deleteExpiredArchivedInputSchema, { absent: ({}) }), async (c) => {
+      const { root: repoRoot, store, manager } = c.get('project');
+      const body = c.req.valid('json');
+      const days = body.olderThanDays ?? await resolveArchivedTaskDeleteDays(repoRoot);
+      const result = await deleteExpiredArchivedTasks(repoRoot, store, days, {
+        isLive: (id) => manager.isActive(id), dryRun: body.dryRun === true, lifecycle: manager.lifecycle,
+        activity: storeActivity(store),
+        // The rest of what `DELETE /runs/:id` does: terminals stop, a PR head's ref goes with it.
+        onDeleted: (run) => stopTaskProcesses(run.id),
+      });
+      if (body.dryRun !== true && result.deleted.length > 0) await manager.sweepPrHeadRefs();
+      return c.json({ ...result, days, dryRun: body.dryRun === true });
+    })
+
     .post('/runs/archive-finished', (c) => {
-      const { store } = c.get('project');
+      const { store, manager } = c.get('project');
       const open = store.listRuns().filter((run) => !run.archived).map((run) => run.id);
       const archived = store.archiveFinished();
-      // The sweep is an archive like any other: each task it took loses its terminals (spec §6).
-      if (archived > 0) for (const id of open) if (store.getRun(id)?.archived) stopTaskProcesses(id);
+      // The sweep is an archive like any other: each task it took loses its terminals (spec §6)
+      // and its worktree (branch kept, Continue restores it).
+      if (archived > 0) {
+        const taken = open.filter((id) => store.getRun(id)?.archived);
+        for (const id of taken) stopTaskProcesses(id);
+        manager.reclaimWorktreesOf(taken);
+      }
       // One event for the sweep, `value` = how many it archived (summed on the dashboard).
       if (archived > 0) track('task_archived', { label: 'bulk', value: archived }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
       return c.json({ archived });
@@ -5142,8 +5912,37 @@ export function createApp(deps: ServerDeps) {
     // sweep above, and under the same registration-order guard.
     .post('/runs/read-all', (c) => c.json({ read: c.get('project').store.markAllRead() }))
 
+    // The Tasks list's bulk actions: one result per id, unknown ids skipped (bulk-runs.ts).
+    // Same registration-order guard as the sweeps above.
+    .post('/runs/bulk-cancel', jsonZodValidator(bulkRunsInputSchema), (c) => {
+      const project = c.get('project');
+      const results = bulkCancel(c.req.valid('json').ids, bulkRunDeps(project));
+      return c.json({ results });
+    })
+    .post('/runs/bulk-archive', jsonZodValidator(bulkRunsInputSchema), (c) => {
+      const project = c.get('project');
+      const results = bulkArchive(c.req.valid('json').ids, bulkRunDeps(project));
+      // The archive sweep's event and label: `value` = how many it archived.
+      const archived = results.filter((r) => r.status === 'ok').length;
+      if (archived > 0) track('task_archived', { label: 'bulk', value: archived }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
+      return c.json({ results });
+    })
+    .post('/runs/bulk-delete', jsonZodValidator(bulkRunsInputSchema), async (c) => {
+      const project = c.get('project');
+      const { ids } = c.req.valid('json');
+      // Labelled with the status the task had when asked, as `DELETE /runs/:id` labels its event.
+      const statuses = new Map(ids.map((id) => [id, project.store.getRun(id)?.status]));
+      const results = await bulkDelete(ids, bulkRunDeps(project));
+      const sid = deviceSid(c.req.header('x-cezar-sid'));
+      for (const r of results) {
+        const status = statuses.get(r.id);
+        if (r.status === 'ok' && status) track('task_deleted', { label: status }, { sid });
+      }
+      return c.json({ results });
+    })
+
     .post('/runs/:id/archive', jsonZodValidator(archiveSchema, { absent: ({}) }), async (c) => {
-      const { store, manager } = c.get('project');
+      const { store } = c.get('project');
       const id = c.req.param('id');
       // An empty/absent body archives (the common case); a malformed body degrades
       // to `{}` just as before, but a wrong-typed `archived` is now a 400 (#429).
@@ -5151,13 +5950,10 @@ export function createApp(deps: ServerDeps) {
       // `setArchived` itself — the bulk sweep must obey it too (spec
       // 2026-08-03-auto-resume-after-usage-limit).
       const parsed = { data: c.req.valid('json') };
-      const retiresQuestion = parsed.data.archived !== false && store.getRun(id)?.awaitingAnswerSince !== undefined;
-      const run = store.setArchived(id, parsed.data.archived !== false);
-      if (run && parsed.data.archived !== false) stopTaskProcesses(id);
-      if (run && retiresQuestion) manager.notifyQuestionRetired?.(id);
+      const run = parsed.data.archived !== false ? archiveRun(c.get('project'), id) : store.setArchived(id, false);
       // Labelled with the button that did it.
       if (run) track(parsed.data.archived !== false ? 'task_archived' : 'task_unarchived', { label: parsed.data.surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // Pin one task to the top of this project's list, or unpin it (#935). The archive route's
@@ -5170,7 +5966,7 @@ export function createApp(deps: ServerDeps) {
       const pinned = pin !== false;
       const run = store.setPinned(c.req.param('id'), pinned);
       if (run) track(pinned ? 'task_pinned' : 'task_unpinned', { label: surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // The per-task off switch for that resume (the workspace setting is Settings → Resources).
@@ -5188,7 +5984,7 @@ export function createApp(deps: ServerDeps) {
       // No body: opening a thread marks it read, full stop. Stamps `seenAt = now` and
       // returns the updated record (which also rides the `run` SSE via `touch`).
       const run = c.get('project').store.setRead(c.req.param('id'));
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     .post('/runs/:id/unread', (c) => {
@@ -5196,16 +5992,22 @@ export function createApp(deps: ServerDeps) {
       // receipt is the whole action, so there is nothing to say about it. Sits under
       // `/runs/:id/`, so the `read-all` registration-order caveat above does not apply.
       const run = c.get('project').store.setUnread(c.req.param('id'));
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     .post('/runs', jsonZodValidator(createRunInputSchema), async (c) => {
-      const { root: repoRoot, dataDir, manager } = c.get('project');
+      const { root: repoRoot, dataDir, manager, store } = c.get('project');
       const parsed = { data: c.req.valid('json') };
+      // A manager fallback policy bypasses the project's Automatic fallback setting: only the
+      // manager engine's in-process request, which carries this process's token, may set one.
+      if (parsed.data.managerAgent && !managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER))) {
+        return c.json({ error: 'managerAgent is set only by a cezar manager' }, 403);
+      }
       if (agentModelsLocked(repoRoot) && (parsed.data.model?.trim() || parsed.data.reasoningEffort?.trim())) {
         return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
       }
       let workflow: WorkflowDef | undefined;
+      let workflowCatalog: WorkflowDef[] = [];
       if (parsed.data.steps) {
         // Inline chain (spec 008): an approved plan runs as an ad-hoc workflow.
         const issue = stepsIssue(parsed.data.steps);
@@ -5217,23 +6019,70 @@ export function createApp(deps: ServerDeps) {
         };
       } else {
         const { workflows } = await loadWorkflows(repoRoot);
+        workflowCatalog = workflows;
         workflow = workflows.find((w) => w.name === parsed.data.workflow);
         if (!workflow) return c.json({ error: `unknown workflow: ${parsed.data.workflow}` }, 404);
       }
       const fallback = parsed.data.runner ?? (await loadConfig(repoRoot)).defaultRunner;
-      const blocked = await providerActionError(providersRequiredByWorkflow(workflow, fallback), {
-        repoRoot,
-        profileFor: (provider) => (provider === fallback ? parsed.data.agentProfile : undefined),
-      });
-      if (blocked) return c.json({ error: blocked }, 409);
-      // A composer override names an account the user just picked, so a stale id (deleted since
-      // the page loaded) is answered honestly instead of quietly running on the default — the
-      // opposite of how RESOLUTION treats a dangling reference, and deliberately so: a run
-      // replaying a stored id has no better answer than the default, a user does.
-      if (parsed.data.agentProfile !== undefined) {
-        const account = await resolveWorkspaceProfile(fallback, parsed.data.agentProfile);
-        if ('error' in account) return c.json({ error: account.error }, 400);
+      const requiredProviders = providersRequiredByWorkflow(workflow, fallback);
+      if (!parsed.data.enforceReadOnly) {
+        const checked = workflow.graph?.nodes.some((n) => n.type === 'workflow')
+          ? [...new Set([...requiredProviders, fallback])]
+          : requiredProviders;
+        for (const provider of checked) {
+          const refusal = readOnlyWorkflowRefusal(workflow, provider, workflowCatalog);
+          if (refusal) return c.json({ error: refusal }, 400);
+        }
       }
+      const admitted = await taskAdmissionProfile(repoRoot, fallback, parsed.data.agentProfile);
+      const initialProfile = 'profile' in admitted ? admitted.profile : undefined;
+      let selectedProfile = parsed.data.agentProfile !== undefined || (initialProfile?.apiKeyAccount && requiredProviders.includes(fallback))
+        ? initialProfile : undefined;
+      const blocked = await providerActionError(requiredProviders, {
+        repoRoot,
+        profileFor: (provider) => (provider === fallback ? selectedProfile?.id ?? parsed.data.agentProfile : undefined),
+      });
+      let replacement: AgentFallbackCandidate | undefined;
+      let replacementPolicy: Awaited<ReturnType<typeof getAgentFallbackPolicy>> | undefined;
+      let startupFallback: { from: string; to: string } | undefined;
+      if (blocked && parsed.data.agentProfile === undefined && !parsed.data.startedByManager && requiredProviders.includes(fallback)) {
+        const policy = await getAgentFallbackPolicy(repoRoot);
+        const accounts = policy.enabled ? await loadFallbackAccounts() : null;
+        const primary = initialProfile;
+        const state = primary?.apiKeyAccount ? await apiKeyAccountState(primary) : undefined;
+        if (accounts && primary && (state === 'no-credit' || state === 'key-rejected')) {
+          const attempted = new Set([candidateKey({ provider: fallback, profileId: primary.id })]);
+          const { eligible } = eligibleFallbackCandidates(policy, attempted, manager.accountHolds().deadline, accounts, repoRoot, fallback);
+          for (const candidate of eligible) {
+            const selected = await resolveWorkspaceProfile(candidate.provider, candidate.profileId);
+            if ('error' in selected) continue;
+            if (parsed.data.enforceReadOnly && !canEnforceReadOnly(candidate.provider)) continue;
+            const providers = providersRequiredByWorkflow(workflow, candidate.provider);
+            if (!providers.includes(candidate.provider)) continue;
+            const checked = workflow.graph?.nodes.some((node) => node.type === 'workflow')
+              ? [...new Set([...providers, candidate.provider])]
+              : providers;
+            if (!parsed.data.enforceReadOnly && checked.some((provider) => readOnlyWorkflowRefusal(workflow, provider, workflowCatalog))) continue;
+            const refusal = await providerActionError(providers, {
+              repoRoot,
+              profileFor: (provider) => provider === candidate.provider ? candidate.profileId : undefined,
+            });
+            if (!fallbackConsentCurrent(policy, getAgentFallbackPolicySync(repoRoot))) break;
+            if (!refusal) {
+              replacement = candidate;
+              replacementPolicy = policy;
+              selectedProfile = selected.profile;
+              startupFallback = {
+                from: `${fallback} · ${primary.label}`,
+                to: `${candidate.provider} · ${selected.profile.label}`,
+              };
+              break;
+            }
+          }
+        }
+      }
+      if (blocked && !replacement) return c.json({ error: blocked }, 409);
+      if ('error' in admitted) return c.json({ error: admitted.error }, 400);
       const variants = parsed.data.variants ?? 1;
       if (variants > 1) {
         // Variants require git worktrees to isolate their changes.
@@ -5250,14 +6099,40 @@ export function createApp(deps: ServerDeps) {
       }
       const images = resolveAttachments(parsed.data.images);
       if (typeof images === 'string') return c.json({ error: images }, 400);
+      // Resolved (fetched) before the run exists, so an unknown branch creates nothing (#2660).
+      let forkBase: string | undefined;
+      if (parsed.data.baseBranch) {
+        if (parsed.data.worktree === false || parsed.data.readOnly) {
+          return c.json({ error: 'baseBranch needs an isolated worktree — drop worktree:false / readOnly' }, 400);
+        }
+        forkBase = (await resolveBaseRef(repoRoot, parsed.data.baseBranch)) ?? undefined;
+        if (!forkBase) {
+          return c.json({ error: `baseBranch "${parsed.data.baseBranch}" not found (locally or on the base remote)` }, 400);
+        }
+      }
+      // Resolved before the run exists, so a bad ref creates nothing (spec 2026-11-23-task-tags § 5).
+      let tags: RunTag[] = [];
+      if (parsed.data.tags && parsed.data.tags.length > 0) {
+        try {
+          tags = (await resolveTagRefs(parsed.data.tags, repoRoot)).tags;
+        } catch (error) {
+          return taskTagError(c, error);
+        }
+      }
       const input = {
+        ...(tags.length > 0 ? { tags } : {}),
+        ...(forkBase ? { forkBase } : {}),
         task: parsed.data.task,
-        model: parsed.data.model,
-        reasoningEffort: parsed.data.reasoningEffort,
-        runner: parsed.data.runner,
-        agentProfile: parsed.data.agentProfile,
+        model: replacement ? replacement.model : parsed.data.model,
+        reasoningEffort: replacement ? undefined : parsed.data.reasoningEffort,
+        runner: replacement?.provider ?? (selectedProfile ? fallback : parsed.data.runner),
+        agentProfile: selectedProfile?.id,
+        ...runAccountBinding(selectedProfile),
+        ...(startupFallback ? { startupFallback } : {}),
         images,
         systemPrompt: parsed.data.systemPrompt,
+        ...(parsed.data.startedByManager ? { startedByManager: parsed.data.startedByManager } : {}),
+        ...(parsed.data.startedByManager && parsed.data.managerAgent ? { managerAgent: parsed.data.managerAgent } : {}),
         worktree: parsed.data.worktree,
         newBranch: parsed.data.newBranch,
         branch: parsed.data.branch,
@@ -5273,16 +6148,22 @@ export function createApp(deps: ServerDeps) {
         ...(parsed.data.dispatch && capabilities().dispatch ? { dispatchIntent: parsed.data.dispatch } : {}),
         deviceSid: deviceSid(c.req.header('x-cezar-sid')),
       };
+      if (blocked && replacementPolicy) {
+        const currentPolicy = getAgentFallbackPolicySync(repoRoot);
+        if (currentPolicy.revision !== replacementPolicy.revision || !fallbackConsentCurrent(replacementPolicy, currentPolicy)) {
+          return c.json({ error: blocked }, 409);
+        }
+      }
       if (variants > 1) {
         const runs = manager.startVariants(workflow, input, variants);
         // The entry points at the first variant — the thread the composer navigates to.
         const first = runs[0];
         if (parsed.data.todoId && first) await noteTodoStarted(dataDir, parsed.data.todoId, first.id);
-        return c.json({ runs }, 201);
+        return c.json({ runs: runs.map(publicRunRecord) }, 201);
       }
       const run = manager.startRun(workflow, input);
       if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
-      return c.json(run, 201);
+      return c.json(publicRunRecord(store.getRun(run.id) ?? run), 201);
     })
 
     .get('/runs/:id', (c) => {
@@ -5307,6 +6188,26 @@ export function createApp(deps: ServerDeps) {
           if (error instanceof HistoryCursorError) return c.json({ error: error.message }, error.status);
           throw error;
         }
+      },
+    )
+
+    // Spec 2026-11-17-my-message-navigation: the opening task plus every persisted user message.
+    .get(
+      '/runs/:id/user-messages',
+      paramZodValidator(runIdParamSchema),
+      async (c) => {
+        const { store, dataDir } = c.get('project');
+        const { id } = c.req.valid('param');
+        const run = store.getRun(id);
+        if (!run) return c.json({ error: 'not found' }, 404);
+        const ts = run.createdAt ?? run.startedAt;
+        return c.json({
+          messages: await readRunUserMessages(join(dataDir, 'runs', `${id}.ndjson`), {
+            task: run.task,
+            ...(ts ? { ts } : {}),
+            ...(run.taskImages ? { images: run.taskImages } : {}),
+          }),
+        });
       },
     )
 
@@ -5358,14 +6259,20 @@ export function createApp(deps: ServerDeps) {
           titleOrigin: 'user',
         });
       }
-      return c.json(store.getRun(id));
+      const updated = store.getRun(id);
+      return c.json(updated && publicRunRecord(updated));
     })
 
-    .post('/runs/:id/cancel', (c) => {
+    .post('/runs/:id/cancel', jsonZodValidator(cancelRunInputSchema, { absent: ({}) }), (c) => {
       const { store, manager } = c.get('project');
       const id = c.req.param('id');
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
+      const { reason, cancelledBy } = c.req.valid('json');
       const cancelled = manager.cancel(id);
+      // Kept only on a stop that happened: a settled run's outcome is not rewritten.
+      if (cancelled && (reason || cancelledBy)) {
+        store.updateRun(id, { ...(reason ? { cancelReason: reason } : {}), ...(cancelledBy ? { cancelledBy } : {}) });
+      }
       return c.json({ cancelled });
     })
 
@@ -5378,7 +6285,7 @@ export function createApp(deps: ServerDeps) {
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       if (!manager.promote(id)) return c.json({ error: 'run is not queued' }, 409);
       const run = store.getRun(id);
-      return run ? c.json(run) : c.json({ error: 'not found' }, 404);
+      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
     })
 
     // "Start now": jump a queued run past the `maxParallel` cap.
@@ -5388,7 +6295,7 @@ export function createApp(deps: ServerDeps) {
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       const outcome = await manager.startNow(id);
       if (outcome === 'not-queued') return c.json({ error: 'run is not queued' }, 409);
-      if (outcome === 'held') return c.json({ error: 'the agent account is held by a usage limit' }, 409);
+      if (outcome === 'held') return c.json({ error: 'the agent account is on hold' }, 409);
       return c.json({ started: true as const });
     })
 
@@ -5405,6 +6312,8 @@ export function createApp(deps: ServerDeps) {
       if (receipt && 'prior' in receipt) return c.json(receipt.prior);
       let answered: MessageResponse | undefined;
       try {
+        // A card answered from a stale tab (Questions inbox spec); inside the try so the receipt settles.
+        if (askAlreadyClosed(run, parsed.data.askRequestId)) return c.json({ error: QUESTION_ALREADY_CLOSED }, 409);
         // Stacking onto a queued prompt mutates an existing task and invokes no provider.
         // Provider availability still gates live delivery after the record leaves `queued`, but
         // must not strand prompt authoring just because an unrelated fallback provider is
@@ -5428,7 +6337,9 @@ export function createApp(deps: ServerDeps) {
         // (the record is written a tick later), the engine can.
         //   live session → delivered · still queued → folded into the prompt
         //   starting up or between sessions → buffered (1408d7cb) · anything else → 409
-        if (manager.sendMessage(id, content)) return c.json((answered = { delivered: true as const }));
+        // Sent from an ask card it answers that card; typed, it flags open cards (Questions inbox spec).
+        const reply = parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {};
+        if (manager.sendMessage(id, content, reply)) return c.json((answered = { delivered: true as const }));
 
         const currentRun = store.getRun(id);
         // Bounds apply only to a message that is actually about to be stacked. Without this
@@ -5443,7 +6354,7 @@ export function createApp(deps: ServerDeps) {
 
         const queued = manager.enqueueMessage(id, content);
         if (queued) return c.json((answered = { queued: true as const, message: queued }));
-        if (manager.deferMessage(id, content)) return c.json((answered = { deferred: true as const }));
+        if (manager.deferMessage(id, content, { ...reply, userReply: true })) return c.json((answered = { deferred: true as const }));
         return c.json({ error: 'session closed' }, 409);
       } finally {
         if (receipt && 'settle' in receipt) receipt.settle(answered);
@@ -5526,6 +6437,28 @@ export function createApp(deps: ServerDeps) {
       return c.json({ finished: true });
     })
 
+    .post('/runs/:id/switch-agent', paramZodValidator(runIdParamSchema), jsonZodValidator(switchRunAgentInputSchema), async (c) => {
+      if (!managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER))) {
+        return c.json({ error: 'switch-agent is available only to a cezar manager' }, 403);
+      }
+      const { root: repoRoot, store, manager } = c.get('project');
+      const { id } = c.req.valid('param');
+      const run = store.getRun(id);
+      if (!run) return c.json({ error: 'not found' }, 404);
+      const input = c.req.valid('json');
+      const account = await taskAdmissionProfile(repoRoot, input.runner, input.agentProfile);
+      if ('error' in account) return c.json({ error: account.error }, 400);
+      const blocked = await providerActionError([input.runner], { repoRoot, profileFor: () => account.profile.id });
+      if (blocked) return c.json({ error: blocked }, 409);
+      const defaultRunner = run.runner ?? (await loadConfig(repoRoot)).defaultRunner;
+      const switched = manager.switchAgent(id, {
+        ...input,
+        agentProfile: account.profile.id,
+        ...runAccountBinding(account.profile),
+      }, defaultRunner);
+      return 'error' in switched ? c.json({ error: switched.error }, 409) : c.json(switched);
+    })
+
     // An in-place task's Commit to the base branch (spec 2026-10-20-trunk-based-projects).
     .post('/runs/:id/land', async (c) => {
       const { store, manager } = c.get('project');
@@ -5556,25 +6489,25 @@ export function createApp(deps: ServerDeps) {
       if (receipt && 'prior' in receipt) return c.json(receipt.prior);
       let answered: ContinueResponse | undefined;
       try {
+        if (askAlreadyClosed(run, parsed.data.askRequestId)) return c.json({ error: QUESTION_ALREADY_CLOSED }, 409);
         if (agentModelsLocked(repoRoot) && (parsed.data.model?.trim() || parsed.data.reasoningEffort?.trim())) {
           return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
         }
-        const blocked = await providerActionError([providerForExistingRun(run, parsed.data.runner)], {
+        const provider = providerForExistingRun(run, parsed.data.runner);
+        const sameRunner = provider === (run.runner ?? 'claude');
+        const inheritedProfile = sameRunner ? run.agentProfile : undefined;
+        const followsSession = sameRunner && !parsed.data.freshContext && parsed.data.agentProfile === undefined;
+        const recordedProfile = followsSession ? recordedProfileFor(run, provider) : undefined;
+        const admitted = parsed.data.agentProfile !== undefined || (inheritedProfile === undefined && recordedProfile === undefined)
+          ? await taskAdmissionProfile(repoRoot, provider, parsed.data.agentProfile) : undefined;
+        const profile = admitted && 'profile' in admitted ? admitted.profile : undefined;
+        const selectedProfile = parsed.data.agentProfile !== undefined || profile?.apiKeyAccount ? profile : undefined;
+        const blocked = await providerActionError([provider], {
           repoRoot,
-          // A runner switch drops the run's account (`continueRun`), so only the same runner inherits it.
-          profileFor: (provider) => parsed.data.agentProfile
-            ?? (provider === (run.runner ?? 'claude') ? recordedProfileFor(run, provider) : undefined),
+          profileFor: () => selectedProfile?.id ?? parsed.data.agentProfile ?? recordedProfile ?? inheritedProfile,
         });
         if (blocked) return c.json({ error: blocked }, 409);
-        // The follow-up pill names an account the user just picked, so an id that has been deleted
-        // since the thread loaded is answered honestly — the same asymmetry `POST /runs` keeps: a
-        // USER can act on "unknown account", and reopening the session on another login silently
-        // would cross the very billing boundary accounts exist to draw.
-        if (parsed.data.agentProfile !== undefined) {
-          const provider = providerForExistingRun(run, parsed.data.runner);
-          const account = await resolveWorkspaceProfile(provider, parsed.data.agentProfile);
-          if ('error' in account) return c.json({ error: account.error }, 400);
-        }
+        if (admitted && 'error' in admitted) return c.json({ error: admitted.error }, 400);
         const images = resolveAttachments(parsed.data.images);
         if (typeof images === 'string') return c.json({ error: images }, 400);
         const result = manager.continueRun(id, {
@@ -5583,7 +6516,11 @@ export function createApp(deps: ServerDeps) {
           runner: parsed.data.runner,
           model: parsed.data.model,
           reasoningEffort: parsed.data.reasoningEffort,
-          agentProfile: parsed.data.agentProfile,
+          agentProfile: selectedProfile?.id,
+          ...runAccountBinding(selectedProfile),
+          ...(parsed.data.freshContext ? { freshContext: true } : {}),
+          // The user's own Continue: answers its card, or flags open cards as replied in chat.
+          reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
         });
         if (!result.ok) return c.json({ error: result.error }, 409);
         return c.json((answered = { continued: true as const }));
@@ -5614,6 +6551,7 @@ export function createApp(deps: ServerDeps) {
       const sessionStep = [...run.steps].reverse().find((s) => s.sessionId);
       const sessionId = sessionStep?.sessionId;
       if (!sessionId) return c.json({ error: 'no agent session to resume' }, 409);
+      if (sessionStep?.publicSessionId) return c.json({ error: 'Use Continue to open this session in cezar.' }, 409);
       // Gate the account `handoffEnv` launches on below: the session's own, default when it recorded none.
       const blocked = await providerActionError([providerForExistingRun(run)], {
         repoRoot,
@@ -5726,12 +6664,12 @@ export function createApp(deps: ServerDeps) {
       // and what the client's cliTargetResumes now labels. Resume-after-finish is untouched.
       const cliRunner = agentCliRunner(target);
       if (cliRunner) {
-        const engineOwnsSession = run.status === 'running' || run.status === 'queued' || run.status === 'waiting';
+        const engineOwnsSession = (run.status === 'running' || run.status === 'queued' || run.status === 'waiting') && !isIdleParked(run);
         const sessionStep = engineOwnsSession ? undefined : [...run.steps].reverse().find((s) => s.sessionId);
         const sessionId = sessionStep?.sessionId;
         // An id resumeCommand refuses (#431) degrades to a fresh CLI in the worktree,
         // exactly like a run that never recorded a session.
-        const resume = sessionId && cliRunner === (run.runner ?? 'claude') ? resumeCommand(cliRunner, sessionId) : null;
+        const resume = sessionId && !sessionStep?.publicSessionId && cliRunner === (run.runner ?? 'claude') ? resumeCommand(cliRunner, sessionId) : null;
         // Gate the account the terminal opens on below: the session's for a resume, the project's otherwise.
         const blocked = await providerActionError([cliRunner], {
           repoRoot,
@@ -5748,7 +6686,7 @@ export function createApp(deps: ServerDeps) {
         // hands the user a different subscription than every task in the same project uses.
         const account = resume
           ? await handoffEnv(cliRunner, sessionStep?.profileId)
-          : { env: (await resolveProfileEnvForRoot(repoRoot, cliRunner)).env };
+          : await handoffEnv(cliRunner, undefined, repoRoot);
         if ('error' in account) return c.json({ error: account.error }, 409);
         const fallback = handoffFallbackCommand(dir, command, account.env);
         if (fallback === null) {
@@ -5771,10 +6709,10 @@ export function createApp(deps: ServerDeps) {
     // Handoff journal (spec 007): the per-task handoff.md as markdown. 404 only
     // when the task is unknown; a task without a (yet) seeded file returns ''.
     .get('/runs/:id/handoff', (c) => {
-      const { dataDir, store } = c.get('project');
+      const { store } = c.get('project');
       const run = store.getRun(c.req.param('id'));
       if (!run) return c.json({ error: 'not found' }, 404);
-      return c.text(readHandoff(dataDir, run.id), 200, {
+      return c.text(store.readPublishedHandoff(run.id), 200, {
         'content-type': 'text/markdown; charset=utf-8',
       });
     })
@@ -5786,16 +6724,22 @@ export function createApp(deps: ServerDeps) {
       const file = basename(c.req.param('file'));
       const path = join(dataDir, 'runs', `${run.id}-images`, file);
       if (!existsSync(path)) return c.json({ error: 'not found' }, 404);
-      return attachmentFileResponse(path, file);
+      try {
+        return attachmentFileResponse(path, file);
+      } catch {
+        return c.json({ error: 'attachment is not readable' }, 404); // EPERM/EACCES: degrade, don't 500
+      }
     })
 
     // Task diff (spec 006): what this run changed — its worktree vs its base.
     .get('/runs/:id/diff', async (c) => {
-      const { store } = c.get('project');
+      const { root: repoRoot, store } = c.get('project');
       const run = store.getRun(c.req.param('id'));
       if (!run) return c.json({ error: 'not found' }, 404);
+      const kept = await reclaimedBranchOf(run, repoRoot);
+      if (kept) return c.text(await branchDiff(repoRoot, run.baseBranch ?? 'HEAD', kept));
       if (!run.worktreePath || !existsSync(run.worktreePath)) {
-        return c.text('(no worktree — this task ran directly in the repo working tree)');
+        return c.text(run.worktreeReclaimedAt ? `(${RECLAIMED_WORKTREE})` : '(no worktree — this task ran directly in the repo working tree)');
       }
       return c.text(await worktreeDiff(run.worktreePath, run.baseBranch ?? 'HEAD'));
     })
@@ -5805,7 +6749,7 @@ export function createApp(deps: ServerDeps) {
       const run = store.getRun(c.req.param('id'));
       if (!run) return c.json({ error: 'not found' }, 404);
       const workingDirectory = workingDirectoryOf(run, repoRoot);
-      if (!workingDirectory) return c.json({ error: NO_WORKTREE }, 409);
+      if (!workingDirectory) return c.json({ error: run.worktreeReclaimedAt ? RECLAIMED_WORKTREE : NO_WORKTREE }, 409);
       const result = await collectChanges(workingDirectory, run.baseBranch ?? 'HEAD', {
         taskBranch: run.branch,
         // Anchors a repointed worktree at the branch as this run found it (#751).
@@ -5823,8 +6767,14 @@ export function createApp(deps: ServerDeps) {
       const { root: repoRoot, store } = c.get('project');
       const run = store.getRun(c.req.param('id'));
       if (!run) return c.json({ error: 'not found' }, 404);
+      const kept = await reclaimedBranchOf(run, repoRoot);
+      if (kept) {
+        const fromBranch = await collectRunCommits(repoRoot, run.baseBranch ?? 'HEAD', kept);
+        if (!fromBranch.ok) return c.json({ error: fromBranch.error }, 409);
+        return c.json({ commits: fromBranch.commits });
+      }
       const workingDirectory = workingDirectoryOf(run, repoRoot);
-      if (!workingDirectory) return c.json({ error: NO_WORKTREE }, 409);
+      if (!workingDirectory) return c.json({ error: run.worktreeReclaimedAt ? RECLAIMED_WORKTREE : NO_WORKTREE }, 409);
       const result = await collectRunCommits(workingDirectory, run.baseBranch ?? 'HEAD');
       if (!result.ok) return c.json({ error: result.error }, 409);
       return c.json({ commits: result.commits });
@@ -5835,8 +6785,9 @@ export function createApp(deps: ServerDeps) {
       const { root: repoRoot, store } = c.get('project');
       const run = store.getRun(c.req.param('id'));
       if (!run) return c.json({ error: 'not found' }, 404);
-      const workingDirectory = workingDirectoryOf(run, repoRoot);
-      if (!workingDirectory) return c.json({ error: NO_WORKTREE }, 409);
+      // A reclaimed task's commits live on in the shared object store: read them from the repo.
+      const workingDirectory = (await reclaimedBranchOf(run, repoRoot)) ? repoRoot : workingDirectoryOf(run, repoRoot);
+      if (!workingDirectory) return c.json({ error: run.worktreeReclaimedAt ? RECLAIMED_WORKTREE : NO_WORKTREE }, 409);
       const result = await collectCommitChanges(workingDirectory, c.req.param('sha'));
       if (!result.ok) return c.json({ error: result.error }, 409);
       return c.json(result.commit);
@@ -5869,13 +6820,15 @@ export function createApp(deps: ServerDeps) {
     // `?v=<n>` serves kept revision n (spec R4) from `.versions/<n>/`, same guard, same headers.
     .get('/runs/:id/artifacts/:name', paramZodValidator(artifactNameParamSchema), queryZodValidator(artifactFileQuerySchema), async (c) => {
       const { id, name } = c.req.valid('param');
-      return serveArtifact(c, id, name, c.req.valid('query').v);
+      const { v, picker } = c.req.valid('query');
+      return serveArtifact(c, id, name, v, picker);
     })
 
     // A file one folder down, at the URL a page's relative `<img src="shots/a.png">` resolves to.
     .get('/runs/:id/artifacts/:dir/:name', paramZodValidator(artifactNestedParamSchema), queryZodValidator(artifactFileQuerySchema), async (c) => {
       const { id, dir, name } = c.req.valid('param');
-      return serveArtifact(c, id, `${dir}/${name}`, c.req.valid('query').v);
+      const { v, picker } = c.req.valid('query');
+      return serveArtifact(c, id, `${dir}/${name}`, v, picker);
     })
 
     // Assess Impact (spec 2026-10-22-html-artifacts-and-impact § Serving): the server resolves and
@@ -5886,23 +6839,24 @@ export function createApp(deps: ServerDeps) {
       if (agentModelsLocked(repoRoot) && body.model?.trim()) return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
       const workflow = (await loadWorkflows(repoRoot)).workflows.find((w) => w.name === ASSESS_IMPACT_WORKFLOW.name) ?? ASSESS_IMPACT_WORKFLOW;
       const fallback = body.runner ?? (await loadConfig(repoRoot)).defaultRunner;
+      const admitted = await taskAdmissionProfile(repoRoot, fallback, body.agentProfile);
+      const profile = 'profile' in admitted ? admitted.profile : undefined;
+      const selectedProfile = body.agentProfile !== undefined || profile?.apiKeyAccount ? profile : undefined;
       const blocked = await providerActionError(providersRequiredByWorkflow(workflow, fallback), {
         repoRoot,
-        profileFor: (provider) => (provider === fallback ? body.agentProfile : undefined),
+        profileFor: (provider) => (provider === fallback ? selectedProfile?.id ?? body.agentProfile : undefined),
       });
       if (blocked) return c.json({ error: blocked }, 409);
-      if (body.agentProfile !== undefined) {
-        const account = await resolveWorkspaceProfile(fallback, body.agentProfile);
-        if ('error' in account) return c.json({ error: account.error }, 400);
-      }
+      if ('error' in admitted) return c.json({ error: admitted.error }, 400);
       const resolved = await resolveImpactSubject(repoRoot, body.subject);
       if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status);
       const { launch } = resolved;
       const run = manager.startRun(workflow, {
         task: launch.task,
         model: body.model,
-        runner: body.runner,
-        agentProfile: body.agentProfile,
+        runner: selectedProfile ? fallback : body.runner,
+        agentProfile: selectedProfile?.id,
+        ...runAccountBinding(selectedProfile),
         subject: launch.subject,
         ...(launch.forkRef ? { forkRef: launch.forkRef } : {}),
         deviceSid: deviceSid(c.req.header('x-cezar-sid')),
@@ -6101,11 +7055,19 @@ export function createApp(deps: ServerDeps) {
       // 2026-10-20-trunk-based-projects) — its git step is Commit to the base branch.
       const inPlace = !worktree && run.worktree === false && !run.readOnly;
       if (!worktree && !inPlace) return c.json({ error: NO_WORKTREE }, 409);
-      const result = worktree
+      const result: GitStatusResult = worktree
         ? await worktreeGitStatus(worktree, run.baseBranch)
         : await checkoutGitStatus(c.get('project').root);
       if (!result.ok) return c.json({ error: result.error }, 409);
-      return c.json({ uncommitted: result.uncommitted, unpushed: result.unpushed, behind: result.behind, ahead: result.ahead });
+      const { baseRemote, baseTracked } = result;
+      const body: GitStatusResponse = {
+        uncommitted: result.uncommitted,
+        unpushed: result.unpushed,
+        behind: result.behind,
+        ahead: result.ahead,
+        ...(baseRemote ? { baseRemote, baseTracked: baseTracked === true } : {}),
+      };
+      return c.json(body);
     })
 
     // Draft PR from the review gate (spec 009): final autosave → push →
@@ -6116,9 +7078,9 @@ export function createApp(deps: ServerDeps) {
       const { root: repoRoot, dataDir, store, manager } = c.get('project');
       const draft = c.req.valid('json').draft ?? true;
       const id = c.req.param('id');
-      const run = store.getRun(id);
-      if (!run) return c.json({ error: 'not found' }, 404);
+      if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
       if (manager.isActive(id)) return c.json({ error: 'run is still active — wait for the review gate' }, 409);
+      const run = (await withRestoredWorktree(c.get('project'), store.getRun(id)))!;
       // A pull-request head run's branch holds the whole foreign PR under this run's changes: a
       // draft PR from it into the default base would re-propose that PR (spec
       // 2026-10-06-agentic-e2e-checks Phase 3). Refused until publishing back is designed.
@@ -6131,7 +7093,7 @@ export function createApp(deps: ServerDeps) {
       if (!run.worktreePath || !existsSync(run.worktreePath) || !run.branch) {
         return c.json(
           {
-            error: 'no worktree/branch to publish — this task ran in the repo working tree',
+            error: run.worktreeReclaimedAt ? RECLAIMED_WORKTREE : 'no worktree/branch to publish — this task ran in the repo working tree',
           },
           400,
         );
@@ -6149,7 +7111,7 @@ export function createApp(deps: ServerDeps) {
         const branch = run.branch;
         publish = (async () => {
           const outcome = await withWorktreeMutation(c.get('project'), id, () =>
-            createDraftPr({ repoRoot, run, handoffText: readHandoff(dataDir, id), draft }),
+            createDraftPr({ repoRoot, run: { ...run, task: store.redactRunText(id, run.task) }, handoffText: store.readPublishedHandoff(id), draft }),
           );
           if (!outcome.ok) return outcome;
           // A number the cockpit asked about BEFORE the pull request existed is cached as "this
@@ -6193,8 +7155,9 @@ export function createApp(deps: ServerDeps) {
       const run = store.getRun(id);
       if (!run) return c.json({ error: 'not found' }, 404);
       if (run.pullRequestUrl) return c.json({ found: true as const, url: run.pullRequestUrl });
-      const worktree = worktreeOf(run);
-      const target = worktree ? await resolvePrTarget(run) : null;
+      // A reclaimed task's branch is still in the repo: its remotes and `gh` answer from the root.
+      const worktree = worktreeOf(run) ?? (await reclaimedBranchOf(run, repoRoot) ? repoRoot : null);
+      const target = worktree ? await resolvePrTarget({ ...run, worktreePath: worktree }) : null;
       const pr = worktree && target ? await findBranchPr(worktree, target) : null;
       if (!pr) return c.json({ found: false as const });
       forgetRefStatus(repoRoot, pr.number);
@@ -6219,7 +7182,7 @@ export function createApp(deps: ServerDeps) {
         return await legacyWorktreeMutation(c.get('project'), id, async () => {
           // A shell must not outlive the directory it is standing in (spec §6).
           stopTaskProcesses(id);
-          if (run.worktreePath) await removeWorktree(repoRoot, run.worktreePath, run.branch);
+          await removeTaskWorktree(repoRoot, run);
           store.updateRun(id, { worktreePath: undefined, branch: undefined });
           if (run.prHead) await manager.sweepPrHeadRefs();
           return c.json({ removed: true });
@@ -6228,27 +7191,12 @@ export function createApp(deps: ServerDeps) {
     })
 
     .delete('/runs/:id', async (c) => {
-      const { root: repoRoot, store, manager, dataDir } = c.get('project');
       const id = c.req.param('id');
-      if (manager.isActive(id)) return c.json({ error: 'run is active — cancel it first' }, 409);
-      const run = store.getRun(id);
-      if (!run) return c.json({ error: 'not found' }, 404);
-      const inUse = await worktreeRemovalBlocker(id, run.worktreePath);
-      if (inUse) return c.json({ error: inUseRefusal(inUse) }, 409);
-      // Delete cleans up after itself: worktree + branch go with the run (spec 006), and so do its terminals.
       try {
-        return await legacyWorktreeMutation(c.get('project'), id, async () => {
-          stopTaskProcesses(id);
-          // Layouts go with the task, and only with it — archiving keeps them (spec §5.3).
-          deleteRunLayouts(dataDir, id);
-          if (run.worktreePath) await removeWorktree(repoRoot, run.worktreePath, run.branch);
-          const deleted = store.deleteRun(id);
-          // The run's `refs/cezar/pr/<n>` goes with the last run that needed it (Phase 3).
-          if (deleted && run.prHead) await manager.sweepPrHeadRefs();
-          if (!deleted) return c.json({ error: 'not found' }, 404);
-          track('task_deleted', { label: run.status }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-          return c.json({ deleted: true });
-        });
+        const result = await deleteRunRecord(c.get('project'), id);
+        if ('error' in result) return result.code === 404 ? c.json({ error: result.error }, 404) : c.json({ error: result.error }, 409);
+        track('task_deleted', { label: result.status }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
+        return c.json({ deleted: true });
       } catch (error) { return lifecycleError(c, error); }
     });
 
@@ -6412,7 +7360,7 @@ export function createApp(deps: ServerDeps) {
   // ---- chained family: variant groups (project-scoped) ----
   const groupsRoutes = new Hono<ProjectApiEnv>()
     .get('/groups/:groupId', async (c) => {
-      const { dataDir, store } = c.get('project');
+      const { store } = c.get('project');
       const runs = groupRuns(store, c.req.param('groupId'));
       if (runs.length === 0) return c.json({ error: 'not found' }, 404);
       const detailed = await Promise.all(
@@ -6430,7 +7378,7 @@ export function createApp(deps: ServerDeps) {
             r.worktreePath && existsSync(r.worktreePath)
               ? await worktreeDiffStat(r.worktreePath, r.baseBranch ?? 'HEAD')
               : '',
-          handoffExcerpt: handoffProgressExcerpt(readHandoff(dataDir, r.id)),
+          handoffExcerpt: handoffProgressExcerpt(store.readPublishedHandoff(r.id)),
         })),
       );
       return c.json({
@@ -6559,6 +7507,18 @@ export function createApp(deps: ServerDeps) {
       ? repoRoot
       : worktreeOf(run);
   const NO_WORKTREE = 'no worktree — this task ran directly in the repo working tree';
+  const RECLAIMED_WORKTREE = 'this task\'s worktree was reclaimed to free disk — its branch is kept, and Continue restores it';
+  /** A reclaimed task's kept branch, when its tree is gone and the branch still exists: the read
+   *  routes answer from it without a checkout (spec 2026-11-19-worktree-disk-usage). */
+  const reclaimedBranchOf = async (run: RunRecord, repoRoot: string): Promise<string | null> =>
+    run.worktreeReclaimedAt && run.branch && !(run.worktreePath && existsSync(run.worktreePath))
+      && await localBranchExists(repoRoot, run.branch) ? run.branch : null;
+  /** Only the PR path restores a reclaimed tree: publishing needs a checkout (autosave, push). */
+  const withRestoredWorktree = async (project: { store: RunStore; manager: RunManager }, run: RunRecord | undefined): Promise<RunRecord | undefined> => {
+    if (!run?.worktreeReclaimedAt || !run.worktreePath || existsSync(run.worktreePath) || project.manager.isActive(run.id)) return run;
+    await project.manager.restoreReclaimedWorktree?.(run.id);
+    return project.store.getRun(run.id) ?? run;
+  };
 
   /** Every pull request number this run points at — the one it created and the one it is about
    *  (#901), from whichever field carries it. Used to invalidate what the forge told us about
@@ -6581,6 +7541,9 @@ export function createApp(deps: ServerDeps) {
       // The keep-limit the panel reports is the one the enforcer will actually
       // apply — inherited from the workspace default when this repo sets none.
       const keep = await resolveWorktreeRetention(repoRoot);
+      const idleDays = await resolveWorktreeIdleDays(repoRoot);
+      const { manager } = c.get('project');
+      const activity = storeActivity(store);
       const runs = store.listRuns().filter((r) => r.worktreePath && existsSync(r.worktreePath));
       const inUse = await worktreesInUse(runs);
       const worktrees = await Promise.all(
@@ -6592,7 +7555,8 @@ export function createApp(deps: ServerDeps) {
           // POSIX `du` — degrades to null (Windows / du missing / error); never blocks.
           sizeBytes: await worktreeSizeBytes(r.worktreePath as string),
           finishedAt: r.finishedAt ?? null,
-          reclaimable: isReclaimable(r) && !inUse.has(r.id),
+          lastActivityAt: activity(r),
+          reclaimable: isIdleReclaimable(r) && !manager.isActive(r.id) && !inUse.has(r.id),
           // Spread, not `key: undefined` — the contract types it as optional on the wire.
           ...(inUse.has(r.id) ? { inUse: inUse.get(r.id)! } : {}),
         })),
@@ -6601,18 +7565,38 @@ export function createApp(deps: ServerDeps) {
       const totalBytes = worktrees.some((w) => w.sizeBytes === null)
         ? null
         : worktrees.reduce((sum, w) => sum + (w.sizeBytes ?? 0), 0);
-      return c.json({ worktrees, totalBytes, keep });
+      return c.json({ worktrees, totalBytes, keep, idleDays });
     })
 
-    .post('/worktrees/reclaim', jsonZodValidator(() => reclaimBodySchema, { absent: ({}), message: 'invalid body' }), async (c) => {
-      const { root: repoRoot, store } = c.get('project');
-      // The body is validated (an empty or `{}` one is accepted) but carries nothing this
-      // handler reads; retention is best-effort, so 200 always.
-      const reclaimed = await reclaimWorktrees(repoRoot, store, await resolveWorktreeRetention(repoRoot), { lifecycle: c.get('project').manager.lifecycle });
+    .post('/worktrees/reclaim', jsonZodValidator(reclaimWorktreesInputSchema, { absent: ({}), message: 'invalid body' }), async (c) => {
+      const { root: repoRoot, store, manager } = c.get('project');
+      const body = c.req.valid('json');
+      const isLive = (id: string) => manager.isActive(id);
+      const opts = { lifecycle: manager.lifecycle, isLive };
+      // An empty body is "Reclaim now": the configured retention, count then age. Best-effort, 200 always.
+      const targets = selectManualReclaim(store.listRuns(), body, isLive, storeActivity(store));
+      if (body.dryRun) {
+        // The ids the real pass below would return: same passes, verdict, zero grace and hook gates.
+        const reclaimed = targets === null
+          ? await previewConfiguredReclaim(repoRoot, store, isLive, { lifecycle: manager.lifecycle })
+          : await previewReclaim(repoRoot, store, targets, { explicit: true, lifecycle: manager.lifecycle });
+        return c.json({ reclaimed, dryRun: true });
+      }
+      // "Reclaim now" is the user's own ask: no grace period; never-reclaim and content checks hold.
+      const reclaimed = targets === null
+        ? await enforceWorktreeRetention(repoRoot, store, { ...opts, graceMs: 0 })
+        : await reclaimSelectedWorktrees(repoRoot, store, targets, { ...opts, explicit: true });
       return c.json({ reclaimed });
-    });
+    })
 
-  const reclaimBodySchema = z.object({}).passthrough();
+    // `cez worktrees prune`: the boot-time orphan sweep on demand. Never throws; a tree in use stays.
+    .post('/worktrees/prune', async (c) => {
+      const { root: repoRoot, store, manager } = c.get('project');
+      const ids = new Set(store.listRuns().map((r) => r.id));
+      // Explicit: no grace period; content checks and never-reclaim still apply.
+      const removed = await pruneOrphans(repoRoot, ids, (id) => manager.lifecycle.allowOrphanPrune(id), { graceMs: 0 }).catch(() => [] as string[]);
+      return c.json({ removed });
+    });
 
   /**
    * "The inbox is on and this entry exists" — the 409/404 half of `POST /todos/:id/start`, lifted
@@ -6714,7 +7698,7 @@ export function createApp(deps: ServerDeps) {
           deviceSid: deviceSid(c.req.header('x-cezar-sid')),
         });
         await markStarted(dataDir, id, run.id);
-        return c.json({ run }, 201);
+        return c.json({ run: publicRunRecord(run) }, 201);
       },
     );
 
@@ -6800,7 +7784,7 @@ export function createApp(deps: ServerDeps) {
           if (event.seq > maxSeq) await writeEvent(event);
         }
         const run = store.getRun(id);
-        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(run) });
+        if (run) await stream.writeSSE({ event: 'run', data: JSON.stringify(publicRunRecord(run)) });
 
         while (!stream.aborted) {
           await stream.writeSSE({ event: 'ping', data: '' });
@@ -6817,6 +7801,8 @@ export function createApp(deps: ServerDeps) {
     // the all-project stream arrives as `/api/workspace/events` in step 2.8).
     .get('/events', (c) => {
       const { dataDir, store } = c.get('project');
+      // Captured at open: a listener runs in its emitter's scope, not this stream's.
+      const caps = capabilities();
       return streamSSENoBuffer(c, async (stream) => {
         const onDeleted = (id: string) =>
           void stream.writeSSE({
@@ -6831,7 +7817,7 @@ export function createApp(deps: ServerDeps) {
         // watcher (step 2.3), so with the capability off we never subscribe —
         // no watcher, no fd. Scoped to this stream's dataDir: another
         // project's todos.json writes never reach this connection.
-        const offTodos = capabilities().followups ? onTodosChanged(dataDir, () => void sendTodos()) : () => undefined;
+        const offTodos = caps.followups ? onTodosChanged(dataDir, () => void sendTodos()) : () => undefined;
         // Live resource telemetry (#348): the sampler ticks ~every 2 s only
         // while some run has a registered process; each tick is relayed as one
         // `usage` message (runId → {cpuPct, rssBytes, procCount}). Never
@@ -6871,6 +7857,9 @@ export function createApp(deps: ServerDeps) {
       // Pre-0.17 bundles replace a cached row with the frame wholesale, so only a client that
       // asks for the slim frame gets it (#1848).
       const slim = c.req.valid('query').slim === '1';
+      // Captured at open: `attach` and the bus listener run in whoever emitted's scope.
+      const caps = capabilities();
+      const relayReader = inRelayScope();
       return streamSSENoBuffer(c, async (stream) => {
         // One detach bundle per attached project — the id guard makes a double
         // attach (connect-time snapshot vs. the built hook) impossible.
@@ -6892,7 +7881,7 @@ export function createApp(deps: ServerDeps) {
           };
           // Same opt-in gate as the per-project stream (#471): no capability, no
           // watcher — and each subscription is scoped to its own dataDir (2.3).
-          const offTodos = capabilities().followups ? onTodosChanged(dataDir, () => void sendTodos()) : () => undefined;
+          const offTodos = caps.followups ? onTodosChanged(dataDir, () => void sendTodos()) : () => undefined;
           const offRun = onRunFrames(store, (_run, frames) =>
             void stream.writeSSE({ event: 'run', data: frames.workspace(project, slim) }),
           );
@@ -6965,6 +7954,11 @@ export function createApp(deps: ServerDeps) {
         // same slug would rebuild a fresh context whose events never reach this
         // already-open stream.
         const offWorkspace = workspaceEvents.on((event, data) => {
+          if (relayReader && event === 'phone-pairing') return;
+          if (relayReader && event === 'agent-login') {
+            void stream.writeSSE({ event, data: JSON.stringify(phoneSafeSession(data as LoginSession)) });
+            return;
+          }
           if (event === 'project-removed') {
             const removed = (data as { id?: string }).id;
             if (removed !== undefined && attached.has(removed)) {
@@ -7271,7 +8265,7 @@ export function createApp(deps: ServerDeps) {
       return c.json(result, 200);
     })
     .get('/tracker/connection', async c => c.json(await trackers.connection(c.get('project').root)))
-    .put('/tracker/connection', jsonZodValidator(trackerCredentialsSchema, { message: 'Invalid tracker credentials. Check the required fields.' }), async c => {
+    .put('/tracker/connection', jsonZodValidator(trackerConnectionInputSchema, { message: 'Invalid tracker credentials. Check the required fields.' }), async c => {
       const project = c.get('project');
       return mutateTracker(project.dataDir, async () => {
         const result = await trackers.saveConnection(project.root, c.req.valid('json'));
@@ -7286,6 +8280,27 @@ export function createApp(deps: ServerDeps) {
         if (!await trackers.removeConnection(project.root)) return c.json({ error: 'Could not remove project credentials.' }, 409);
         await trackerChanged(project);
         return c.json({ cleared: true as const }, 200);
+      });
+    })
+    // Spec 2026-11-18-shared-tracker-connections. Two segments, so never shadowed by `/tracker/:id`.
+    .get('/tracker/connection/shared', async c => c.json(await trackers.sharedConnections(c.get('project').root), 200))
+    .put('/tracker/connection/shared', jsonZodValidator(trackerSharedConnectionLinkSchema), async c => {
+      const project = c.get('project');
+      return mutateTracker(project.dataDir, async () => {
+        const result = await trackers.linkSharedConnection(project.root, c.req.valid('json').id);
+        if ('missing' in result) return c.json({ error: 'This shared connection no longer exists. Refresh and pick another one.' }, 404);
+        if ('saveFailure' in result) return c.json({ error: result.saveFailure ?? 'Could not use the shared connection. Check local storage permissions. Demo mode cannot save credentials.' }, 409);
+        await trackerChanged(project);
+        return c.json(result, 200);
+      });
+    })
+    .post('/tracker/connection/promote', async c => {
+      const project = c.get('project');
+      return mutateTracker(project.dataDir, async () => {
+        const result = await trackers.promoteConnection(project.root);
+        if ('saveFailure' in result) return c.json({ error: result.saveFailure ?? 'Could not share these credentials. Check local storage permissions. Demo mode cannot save credentials.' }, 409);
+        await trackerChanged(project);
+        return c.json(result, 200);
       });
     })
     .get('/tracker/candidates', queryZodValidator(trackerCandidatesQuerySchema), async c => {
@@ -7542,13 +8557,13 @@ export function createApp(deps: ServerDeps) {
     project: ProjectContext,
     action: (root: string) => Promise<SyncActionResult>,
   ): Promise<{ error: string } | { message: string; sync: RepoSync }> => {
-    const info = await getRepoInfo(project.root);
+    const info = await repoInfo(project.root);
     if (!info) return { error: 'not a git repository' };
     // A pull moves HEAD and the working files: never under an in-place run's agent.
     if (action === pullRepo || action === syncRepo) {
       const live = project.store
         .listRuns()
-        .some((r) => r.worktree === false && (r.status === 'running' || r.status === 'waiting'));
+        .some((r) => r.worktree === false && (r.status === 'running' || r.status === 'waiting') && !isIdleParked(r));
       if (live) return { error: 'an in-place task is running in this checkout — wait for it to finish' };
     }
     const result = await action(info.root);
@@ -7557,10 +8572,15 @@ export function createApp(deps: ServerDeps) {
   };
 
   // ---- chained family: repo / git (project-scoped) ----
+  // The Git page's own answer: a repository before its first commit (unborn HEAD) IS this
+  // project's repository — it reports its branch and empty history instead of "not a git
+  // repository". The DEFAULT getRepoInfo stays commit-requiring on purpose: RunManager reads
+  // that null to pick serial in-place execution (pinned in git.test.ts).
+  const repoInfo = (root: string) => getRepoInfo(root, { allowUnborn: true });
   const repoRoutes = new Hono<ProjectApiEnv>()
     .get('/repo', async (c) => {
       const { root: repoRoot, store } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info)
         return c.json({
           info: null,
@@ -7571,7 +8591,7 @@ export function createApp(deps: ServerDeps) {
           baseBranch: null,
         });
       const taskBranches = taskOwnedBranches(store);
-      const [status, log, branches, held, config] = await Promise.all([
+      const [status, log, listing, held, config] = await Promise.all([
         getStatus(info.root),
         getLog(info.root),
         getBranches(info.root, taskBranches),
@@ -7582,15 +8602,15 @@ export function createApp(deps: ServerDeps) {
         info,
         status,
         log,
-        branches,
-        checkedOutElsewhere: Object.fromEntries(branches.flatMap((b) => (held.has(b) ? [[b, held.get(b)!]] : []))),
+        ...listing,
+        checkedOutElsewhere: Object.fromEntries(listing.branches.flatMap((b) => (held.has(b) ? [[b, held.get(b)!]] : []))),
         baseBranch: config.baseBranch ?? null,
       });
     })
 
     .get('/repo/diff', async (c) => {
       const { root: repoRoot } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.text('not a git repository');
       return c.text(await getDiff(info.root));
     })
@@ -7612,7 +8632,7 @@ export function createApp(deps: ServerDeps) {
         structured !== undefined
           ? structured === '1'
           : negotiate(c.req.header('accept'), COMMIT_FORMATS) === 'application/json';
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (wantsJson) {
         if (!info) return c.json({ error: 'not a git repository' }, 409);
         const result = await collectCommitChanges(info.root, c.req.param('sha'));
@@ -7633,7 +8653,7 @@ export function createApp(deps: ServerDeps) {
     // HEAD (redesign R5 Step 1.3 — §"Git/session API additions").
     .get('/repo/changes', async (c) => {
       const { root: repoRoot } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
       // The user's REAL working tree — never stage into their index (a GET must not write).
       const result = await collectChanges(info.root, 'HEAD', {
@@ -7650,7 +8670,7 @@ export function createApp(deps: ServerDeps) {
     // and the set it returns is the membership guard the content route below enforces.
     .get('/repo/tree', async (c) => {
       const { root: repoRoot } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       // Same status AND the same words as /repo/changes: the Files tab reads this 409 as "the
       // whole Git view has nothing to show", exactly as the Changes tab does.
       if (!info) return c.json({ error: 'not a git repository' }, 409);
@@ -7681,7 +8701,7 @@ export function createApp(deps: ServerDeps) {
         query.raw !== undefined
           ? query.raw === '1'
           : negotiate(c.req.header('accept'), FILE_FORMATS) === 'image/*';
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
       const index = await repoIndexContains(info.root, query.path);
       if (!index.ok) return c.json({ error: index.error }, 409);
@@ -7736,7 +8756,7 @@ export function createApp(deps: ServerDeps) {
 
     .post('/repo/branch', jsonZodValidator(() => repoBranchSchema), async (c) => {
       const { root: repoRoot } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
       const parsed = { data: c.req.valid('json') };
       const result = await createOrSwitchBranch(info.root, parsed.data.name, parsed.data.from);
@@ -7747,7 +8767,7 @@ export function createApp(deps: ServerDeps) {
     // Source-Control sync (spec 2026-10-19-repo-git-sync): offline status, explicit network.
     .get('/repo/sync', async (c) => {
       const { root: repoRoot, store } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
       return c.json(await repoSyncStatus(info.root, taskOwnedBranches(store)));
     })
@@ -7812,6 +8832,10 @@ export function createApp(deps: ServerDeps) {
       // Count-based worktree retention (#483): keep the last N finished worktrees
       // on disk. 0 = unlimited. Always materialized (schema default 10).
       worktreeRetention: config.worktreeRetention,
+      worktreeIdleDays: await resolveWorktreeIdleDays(repoRoot),
+      worktreeIdleDaysOwn: config.worktreeIdleDays !== undefined,
+      archivedTaskDeleteDays: await resolveArchivedTaskDeleteDays(repoRoot),
+      archivedTaskDeleteDaysOwn: config.archivedTaskDeleteDays !== undefined,
       ...(lifecycle.configured ? { worktreeLifecycle: lifecycle.config, worktreeLifecycleRevision: lifecycle.revision! } : {}),
       // Live title updates (task auto-naming spec): tri-state — null means "no
       // config key, the CEZ_TITLE_UPDATES env default (ON) decides".
@@ -7830,6 +8854,8 @@ export function createApp(deps: ServerDeps) {
       defaultSkill: config.defaultSkill ?? null,
       askSkill: config.askSkill ?? null,
       teamSkills: config.skillsRepos.length > 0,
+      bypassPermissions: config.bypassPermissions === true,
+      bypassPermissionsBlocked: await bypassPermissionsBlocked(repoRoot, config, { hosted: !capabilities().localHandoff }),
     };
   };
   // ---- chained family: per-repo config (project-scoped) ----
@@ -7850,6 +8876,10 @@ export function createApp(deps: ServerDeps) {
         (parsed.data.defaultModels !== undefined || parsed.data.defaultModelsAuto !== undefined)
       ) {
         return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
+      }
+      // Turning approvals off widens what an agent may do on the host; turning them back on is always allowed.
+      if (parsed.data.bypassPermissions === true && !capabilities().localHandoff) {
+        return c.json({ error: BYPASS_PERMISSIONS_HOSTED }, 409);
       }
       try {
         const configPath = join(dataDir, 'config.json');
@@ -7905,6 +8935,14 @@ export function createApp(deps: ServerDeps) {
             if (parsed.data.worktreeRetention === null) delete raw.worktreeRetention;
             else raw.worktreeRetention = parsed.data.worktreeRetention;
           }
+          if (parsed.data.worktreeIdleDays !== undefined) {
+            if (parsed.data.worktreeIdleDays === null) delete raw.worktreeIdleDays;
+            else raw.worktreeIdleDays = parsed.data.worktreeIdleDays;
+          }
+          if (parsed.data.archivedTaskDeleteDays !== undefined) {
+            if (parsed.data.archivedTaskDeleteDays === null) delete raw.archivedTaskDeleteDays;
+            else raw.archivedTaskDeleteDays = parsed.data.archivedTaskDeleteDays;
+          }
           if (parsed.data.liveTitleUpdates !== undefined) {
             if (parsed.data.liveTitleUpdates === null) delete raw.liveTitleUpdates;
             else raw.liveTitleUpdates = parsed.data.liveTitleUpdates;
@@ -7923,6 +8961,11 @@ export function createApp(deps: ServerDeps) {
           if (parsed.data.requiredChecks !== undefined) {
             if (!parsed.data.requiredChecks?.length) delete raw.requiredChecks;
             else raw.requiredChecks = parsed.data.requiredChecks;
+          }
+          // Only a real opinion is stored: off deletes the key.
+          if (parsed.data.bypassPermissions !== undefined) {
+            if (parsed.data.bypassPermissions === true) raw.bypassPermissions = true;
+            else delete raw.bypassPermissions;
           }
           if (parsed.data.teamSkills === false) raw.skillsRepos = [];
           else if (parsed.data.teamSkills === true && Array.isArray(raw.skillsRepos) && raw.skillsRepos.length === 0) {
@@ -7980,7 +9023,7 @@ export function createApp(deps: ServerDeps) {
           await save(false);
         }
         // A new keep-limit applies now, not at the next finished task (#2003).
-        if (parsed.data.worktreeRetention !== undefined) c.get('project').manager.scheduleRetention();
+        if (parsed.data.worktreeRetention !== undefined || parsed.data.worktreeIdleDays !== undefined || parsed.data.archivedTaskDeleteDays !== undefined) c.get('project').manager.scheduleRetention();
         return c.json(await configAnswer(repoRoot, await loadConfig(repoRoot)));
       } catch (error) { return lifecycleError(c, error); }
     });
@@ -8100,10 +9143,33 @@ export function createApp(deps: ServerDeps) {
     });
   };
 
-  /** The session named by this URL, but only if it really belongs to the run named by this URL. */
-  const terminalFor = ({ id, sessionId }: { id: string; sessionId: string }): TerminalSessionInfo | null => {
+  /** The session named by this URL, but only if it belongs to a run of THIS project: an owner key
+   *  passed as `:id` (a project's `project:<root>`, another project's run) never matches. */
+  const terminalFor = (store: RunStore, { id, sessionId }: { id: string; sessionId: string }): TerminalSessionInfo | null => {
     const session = terminalSessions.get(sessionId);
-    return session && session.runId === id ? session : null;
+    return session && session.runId === id && store.getRun(id) ? session : null;
+  };
+  /** The same ownership check for a project's own terminals: a task's session id never answers here. */
+  const projectTerminalFor = (root: string, sessionId: string): TerminalSessionInfo | null => {
+    const session = terminalSessions.get(sessionId);
+    return session && session.runId === projectTerminalOwner(root) ? session : null;
+  };
+  /** A terminal state answer for `owner` — shared by the task and project terminals. */
+  const terminalStateFor = async (owner: string) => {
+    const refusal = terminalPolicyRefusal(capabilities());
+    if (refusal) return terminalStateSchema.parse({ available: false, reason: refusal, sessions: [] });
+    const binding = await loadPty();
+    // One `ps` reading names every tab and answers "is anything running" for all of them.
+    terminalSessions.observe(await processSnapshot());
+    return terminalStateSchema.parse({
+      available: binding.available,
+      ...(binding.available ? {} : { reason: binding.reason }),
+      sessions: terminalSessions.listFor(owner).map(withTopic),
+      // What a new tab may be opened with (spec §6, "shell selection"). Sent only when the PTY
+      // is actually available, because a cockpit that cannot open a terminal has no use for a
+      // list of shells it cannot spawn.
+      ...(binding.available ? { shells: discoverShells() } : {}),
+    });
   };
 
   /**
@@ -8124,20 +9190,7 @@ export function createApp(deps: ServerDeps) {
       const { store } = c.get('project');
       const run = store.getRun(c.req.param('id'));
       if (!run) return c.json({ error: 'not found' }, 404);
-      const refusal = terminalPolicyRefusal(capabilities());
-      if (refusal) return c.json(terminalStateSchema.parse({ available: false, reason: refusal, sessions: [] }));
-      const binding = await loadPty();
-      // One `ps` reading names every tab and answers "is anything running" for all of them.
-      terminalSessions.observe(await processSnapshot());
-      return c.json(terminalStateSchema.parse({
-        available: binding.available,
-        ...(binding.available ? {} : { reason: binding.reason }),
-        sessions: terminalSessions.listFor(run.id).map(withTopic),
-        // What a new tab may be opened with (spec §6, "shell selection"). Sent only when the PTY
-        // is actually available, because a cockpit that cannot open a terminal has no use for a
-        // list of shells it cannot spawn.
-        ...(binding.available ? { shells: discoverShells() } : {}),
-      }));
+      return c.json(await terminalStateFor(run.id));
     })
     .post('/runs/:id/terminal', jsonZodValidator(terminalCreateSchema), async (c) => {
       const { root: repoRoot, store } = c.get('project');
@@ -8167,7 +9220,7 @@ export function createApp(deps: ServerDeps) {
       paramZodValidator(terminalSessionParamsSchema),
       queryZodValidator(terminalOutputQuerySchema),
       async (c) => {
-        const session = terminalFor(c.req.valid('param'));
+        const session = terminalFor(c.get('project').store, c.req.valid('param'));
         if (!session) return c.json({ error: 'terminal session not found' }, 404);
         // Policy is re-checked on the READ too, not only on create and write: `CEZ_TERMINAL` is
         // read live, so turning it off must stop a session's output being served from under a
@@ -8186,7 +9239,7 @@ export function createApp(deps: ServerDeps) {
       paramZodValidator(terminalSessionParamsSchema),
       jsonZodValidator(terminalInputSchema),
       async (c) => {
-        const session = terminalFor(c.req.valid('param'));
+        const session = terminalFor(c.get('project').store, c.req.valid('param'));
         if (!session) return c.json({ error: 'terminal session not found' }, 404);
         const refusal = terminalPolicyRefusal(capabilities());
         if (refusal) return c.json({ error: refusal }, 409);
@@ -8200,7 +9253,7 @@ export function createApp(deps: ServerDeps) {
       paramZodValidator(terminalSessionParamsSchema),
       jsonZodValidator(terminalResizeSchema),
       async (c) => {
-        const session = terminalFor(c.req.valid('param'));
+        const session = terminalFor(c.get('project').store, c.req.valid('param'));
         if (!session) return c.json({ error: 'terminal session not found' }, 404);
         const resizeRefusal = terminalPolicyRefusal(capabilities());
         if (resizeRefusal) return c.json({ error: resizeRefusal }, 409);
@@ -8259,7 +9312,75 @@ export function createApp(deps: ServerDeps) {
     // exposure, and refusing it with the flag off would strand a running process tree with no
     // way to reach it.
     .delete('/runs/:id/terminal/:sessionId', paramZodValidator(terminalSessionParamsSchema), async (c) => {
-      const session = terminalFor(c.req.valid('param'));
+      const session = terminalFor(c.get('project').store, c.req.valid('param'));
+      if (!session) return c.json({ error: 'terminal session not found' }, 404);
+      terminalSessions.kill(session.id);
+      return c.json({ stopped: true });
+    })
+    // The project terminal (#1526): the same shells, owned by the project and opened in its root
+    // rather than in a task's worktree. Same policy gate, same cursor transport, same registry.
+    .get('/terminal', async (c) => c.json(await terminalStateFor(projectTerminalOwner(c.get('project').root))))
+    .post('/terminal', jsonZodValidator(terminalCreateSchema), async (c) => {
+      const { root } = c.get('project');
+      const refusal = terminalPolicyRefusal(capabilities());
+      if (refusal) return c.json({ error: refusal }, 409);
+      const created = await terminalSessions.create({ runId: projectTerminalOwner(root), cwd: root, ...c.req.valid('json') });
+      if (!created.ok) return c.json({ error: created.reason }, 409);
+      registerTerminalTopic(created.session.id);
+      return c.json(terminalSessionSchema.parse(withTopic(created.session)), 201);
+    })
+    .get('/terminal/commands', async (c) => {
+      const { root, dataDir } = c.get('project');
+      const setupScripts = (await readLifecycleConfigOrDefault(root)).config.afterCreate.length;
+      const [commands, install] = await Promise.all([discoverCommands(root), setupScripts > 0 ? null : installCommand(root)]);
+      const recipe = effectiveStartApp(await readStartApp(dataDir, root));
+      return c.json(
+        discoveredCommandsSchema.parse({ commands, ...(install ? { install } : {}), ...(recipe ? { recipe } : {}) }),
+      );
+    })
+    .get(
+      '/terminal/:sessionId/output',
+      paramZodValidator(projectTerminalSessionParamsSchema),
+      queryZodValidator(terminalOutputQuerySchema),
+      async (c) => {
+        const session = projectTerminalFor(c.get('project').root, c.req.valid('param').sessionId);
+        if (!session) return c.json({ error: 'terminal session not found' }, 404);
+        const refusal = terminalPolicyRefusal(capabilities());
+        if (refusal) return c.json({ error: refusal }, 409);
+        const read = terminalSessions.read(session.id, c.req.valid('query').cursor ?? 0);
+        if (!read) return c.json({ error: 'terminal session not found' }, 404);
+        c.header('Cache-Control', 'no-store');
+        return c.json(terminalOutputSchema.parse(read));
+      },
+    )
+    .post(
+      '/terminal/:sessionId/input',
+      paramZodValidator(projectTerminalSessionParamsSchema),
+      jsonZodValidator(terminalInputSchema),
+      async (c) => {
+        const session = projectTerminalFor(c.get('project').root, c.req.valid('param').sessionId);
+        if (!session) return c.json({ error: 'terminal session not found' }, 404);
+        const refusal = terminalPolicyRefusal(capabilities());
+        if (refusal) return c.json({ error: refusal }, 409);
+        return c.json({ delivered: terminalSessions.write(session.id, c.req.valid('json').data) });
+      },
+    )
+    .post(
+      '/terminal/:sessionId/resize',
+      paramZodValidator(projectTerminalSessionParamsSchema),
+      jsonZodValidator(terminalResizeSchema),
+      async (c) => {
+        const session = projectTerminalFor(c.get('project').root, c.req.valid('param').sessionId);
+        if (!session) return c.json({ error: 'terminal session not found' }, 404);
+        const refusal = terminalPolicyRefusal(capabilities());
+        if (refusal) return c.json({ error: refusal }, 409);
+        const { cols, rows } = c.req.valid('json');
+        return c.json({ resized: terminalSessions.resize(session.id, cols, rows) });
+      },
+    )
+    // Not policy-gated, like the task terminal's DELETE: stopping a shell only reduces exposure.
+    .delete('/terminal/:sessionId', paramZodValidator(projectTerminalSessionParamsSchema), async (c) => {
+      const session = projectTerminalFor(c.get('project').root, c.req.valid('param').sessionId);
       if (!session) return c.json({ error: 'terminal session not found' }, 404);
       terminalSessions.kill(session.id);
       return c.json({ stopped: true });
@@ -8267,16 +9388,43 @@ export function createApp(deps: ServerDeps) {
 
   // Installing an agent changes the host and signing in changes its credentials, so setup follows
   // the provider login and the GitHub sign-in: never hosted, never in a single-project workspace.
+  const latestAgentVersions = deps.latestAgentVersions ?? new LatestVersions();
+  // The setup listing is polled every second while a session runs: read each project's default
+  // runner at most every 15 s, not once per provider per poll.
+  const defaultRunnerCache = new Map<string, { at: number; runner: Promise<RunnerId> }>();
+  const setupDefaultRunner = (root: string): Promise<RunnerId> => {
+    const cached = defaultRunnerCache.get(root);
+    if (cached && Date.now() - cached.at < 15_000) return cached.runner;
+    const runner = loadConfig(root).then((config) => config.defaultRunner);
+    defaultRunnerCache.set(root, { at: Date.now(), runner });
+    return runner;
+  };
   const agentSetupFamily = agentSetupRoutes({
     sessions: terminalSessions,
     loadPty,
     refusal: () => {
-      const caps = capabilities();
+      // A paired phone reads the HOST's capabilities: it may start a fixed, password-free install or
+      // update there (spec 2026-11-25-agent-cli-install-and-update), and the routes keep it read-only.
+      const caps = inRelayScope() ? outsideRelayScope(() => capabilities()) : capabilities();
       if (caps.singleProject) return 'This workspace runs one fixed project, so agents are set up on the host.';
       if (!caps.localHandoff) return 'Set up agents on the machine hosting cezar.';
       return terminalPolicyRefusal(caps);
     },
+    phone: () => inRelayScope(),
     status: () => providerAuth.status({ refresh: true }),
+    currentStatus: () => providerAuth.status(),
+    executable: (provider) => providerAuth.executable(provider),
+    // Built contexts only: counting must never build one.
+    activeRuns: (provider) => {
+      const built = [bootContext, ...contexts.ids().flatMap((id) => contexts.peek(id) ?? [])];
+      const unique = [...new Map(built.map((context) => [context.store, context])).values()];
+      return countActiveRuns(
+        unique.map((context) => ({ root: context.root, listRuns: () => context.store.listRuns() })),
+        provider,
+        setupDefaultRunner,
+      );
+    },
+    latest: latestAgentVersions,
     loginCommand: (provider) => providerAuth.loginCommand(provider),
     installHint: (provider) => providerAuth.installHint(provider),
     registerTopic: registerTerminalTopic,
@@ -8300,6 +9448,7 @@ export function createApp(deps: ServerDeps) {
     .route('/', webhookRoutes)
     .route('/', dispatchRoutes)
     .route('/', runsRoutes)
+    .route('/', runTagsRoutes())
     .route('/', draftRoutes)
     .route('/', layoutRoutes)
     .route('/', groupsRoutes)
@@ -8371,7 +9520,9 @@ export function createApp(deps: ServerDeps) {
     ...(run.autoResumeAt !== undefined ? { autoResumeAt: run.autoResumeAt } : {}),
     ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
     ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
+    ...(run.parked !== undefined ? { parked: run.parked } : {}),
     workflow: run.workflow,
+    ...(run.tags !== undefined && run.tags.length > 0 ? { tags: run.tags } : {}),
     ...(run.branch !== undefined ? { branch: run.branch } : {}),
     ...(run.diffStat !== undefined ? { diffStat: run.diffStat } : {}),
     ...(run.dispatch !== undefined
@@ -8408,6 +9559,8 @@ export function createApp(deps: ServerDeps) {
       : {}),
     ...(run.markerRefs !== undefined ? { markerRefs: run.markerRefs } : {}),
     ...(run.costUsd !== undefined ? { costUsd: run.costUsd } : {}),
+    ...(run.model !== undefined ? { model: run.model } : {}),
+    ...(run.actualModel !== undefined ? { actualModel: run.actualModel } : {}),
     ...(run.peakRssBytes !== undefined ? { peakRssBytes: run.peakRssBytes } : {}),
     ...(run.peakProcCount !== undefined ? { peakProcCount: run.peakProcCount } : {}),
     // The live sample, on the same terms as `GET /runs`: process-wide sampler, so a
@@ -8608,7 +9761,7 @@ export function createApp(deps: ServerDeps) {
   // Spec 2026-10-31-managers. Single-mount: a manager spans projects, so a scoped spelling would
   // be a contradiction. Explicit paths for the gate, for the reason `requireAutomations` spells out.
   const managerLoopback: { request?: (path: string, init?: RequestInit) => Response | Promise<Response> } = {};
-  const managerProjectSources = async (): Promise<ManagerProjectSource[]> => {
+  const workspaceProjectSources = async ({ salvageColdRuns = false } = {}): Promise<ManagerProjectSource[]> => {
     const registry = await loadWorkspaceConfig().then((config) => config.projects).catch(() => []);
     const bootId = await resolveBootProject(registry);
     const visible = capabilities().singleProject ? registry.filter((project) => project.id === bootId) : registry;
@@ -8622,7 +9775,11 @@ export function createApp(deps: ServerDeps) {
         name: project.name || basename(project.root),
         root: project.root,
         available: existsSync(project.root),
-        runs: () => owned ? owned.store.listRuns() : readColdRuns(join(project.root, '.ai/cezar')),
+        runs: () => {
+          if (owned) return owned.store.listRuns();
+          const dataDir = join(project.root, '.ai/cezar');
+          return salvageColdRuns ? readRunIndexDiagnostic(dataDir, project.root).runs : readColdRuns(dataDir);
+        },
         automationFailures: () => {
           if (!owned) return [];
           return owned.automationStore.list().flatMap((automation) => {
@@ -8635,10 +9792,12 @@ export function createApp(deps: ServerDeps) {
       };
     });
   };
+  const phonePairing = deps.relay ?? new RelayService();
+  deps.onDispose?.(() => phonePairing.dispose());
   const managerEngine = new ManagerEngine({
     store: managerStore,
     emit: (event, data) => workspaceEvents.emit(event, data),
-    projects: managerProjectSources,
+    projects: workspaceProjectSources,
     github: {
       list: (root) => fetchGithub(root, false, 30),
       refStatus: (root, prs) => fetchGithubRefStatus(root, { prs: prs.slice(0, GH_REF_STATUS_MAX), issues: [] }),
@@ -8648,9 +9807,14 @@ export function createApp(deps: ServerDeps) {
       const account = await resolveWorkspaceProfile(runner, agentProfile);
       return 'error' in account ? account.error : null;
     },
+    // The same holds the queue enforces (spec 2026-08-03-auto-resume-after-usage-limit).
+    accountLimit: (runner, agentProfile, repoRoot) => managerAccountLimit(() => deps.semaphore?.accountHolds(), runner, agentProfile, repoRoot),
+    accountLoad: () => deps.semaphore?.accountLoad() ?? new Map(),
     request: (path, init) => {
       if (!managerLoopback.request) throw new Error('the cockpit is not ready');
-      return managerLoopback.request(path, init);
+      const headers = new Headers(init?.headers);
+      headers.set(MANAGER_AGENT_HEADER, MANAGER_AGENT_TOKEN);
+      return managerLoopback.request(path, { ...init, headers });
     },
     costVisible: () => capabilities().costMetrics,
     autoResume: () => deps.semaphore?.autoResumeOnUsageLimit() ?? true,
@@ -8661,10 +9825,208 @@ export function createApp(deps: ServerDeps) {
       track: (event, label, opts) => track(event, { label }, opts),
       timing: recordTiming,
     },
+    pushSignal: (managerId, kind) => phonePairing.signalPush(managerId, kind),
+    // An open card older than this stops counting (spec 2026-11-17-questions-inbox, Older).
+    olderAfterDays: async () => (await readWorkspaceUiState()).questions?.olderAfterDays,
+    // An inactive manager's cards leave the Questions count (spec 2026-11-19-manager-deactivate).
+    onActivityChange: () => refreshQuestions(),
     ...(deps.managerRunnerFor ? { runnerFor: deps.managerRunnerFor } : {}),
+    ...(deps.semaphore ? { restartGate: deps.semaphore.restartGate } : {}),
+    onAccountHoldsChanged: () => {
+      deps.semaphore?.notifyAccountHoldsChanged();
+      void deps.semaphore?.release();
+    },
   });
   deps.onManagerEngine?.(managerEngine);
+  // A manager's agent chain shares the usage limits it hits with the task queues (spec 2026-11-25-manager-agent-chain).
+  const unregisterManagerHolds = deps.semaphore?.register({
+    busySlots: () => 0,
+    pump: () => undefined,
+    oldestQueuedAt: () => null,
+    accountHolds: () => managerEngine.accountHolds(),
+  });
+  if (unregisterManagerHolds) deps.onDispose?.(unregisterManagerHolds);
+  // A signed-in-again account resumes what was blocked on it (spec 2026-11-18-inline-account-reconnect).
+  deps.onDispose?.(registerAuthResume({
+    contexts,
+    boot: { context: bootContext, projectId: () => resolveBootProject() },
+    managers: { resumeAuthFailed: (provider, profileId) => (capabilities().managers !== false ? managerEngine.resumeAuthFailed(provider, profileId) : []) },
+  }));
+  // The Questions inbox (spec 2026-11-17-questions-inbox): every open manager and task question. With
+  // managers off the manager provider is gated out and the inbox serves task questions only.
+  const taskQuestions = createTaskQuestionProvider({
+    contexts,
+    // Same mapping as `resolveProjectScope`: the boot project is never built a second time (and the
+    // lazy map refuses it, since this process holds its data-dir lock, PR #2430). Under its registry id.
+    context: async (projectId) => {
+      if (projectId === 'default') return bootContext;
+      const bootId = await resolveBootProject();
+      if (projectId !== bootId) return contexts.context(projectId);
+      return bootId === bootContext.id ? bootContext : { ...bootContext, id: bootId };
+    },
+    // The gate the messages and Continue routes meet before an answer reaches the agent.
+    providerBlocked: (ctx, run) => {
+      const live = ['running', 'waiting'].includes(run.status) && run.idleClosedAt === undefined && run.awaitingAnswerSince === undefined;
+      return providerActionError([live ? providerForActiveRun(run) : providerForExistingRun(run)], {
+        repoRoot: ctx.root,
+        profileFor: (provider) => recordedProfileFor(run, provider),
+      });
+    },
+  });
+  deps.onDispose?.(() => taskQuestions.dispose());
+  const questionInbox = createQuestionInbox({
+    task: deps.questionProviders?.task ?? taskQuestions,
+    manager: deps.questionProviders?.manager ?? createManagerQuestionProvider(managerEngine),
+    managersEnabled: () => capabilities().managers !== false,
+    managerInactive: (managerId) => managerStore.get(managerId)?.inactive !== undefined,
+    olderAfterDays: async () => (await readWorkspaceUiState()).questions?.olderAfterDays,
+  });
+  refreshQuestions = () => questionInbox.refresh();
+  deps.onDispose?.(() => questionInbox.dispose());
+  // Trusted-only like `host`: attention counts are never readable by a foreign local page (BACKWARD_COMPATIBILITY.md).
+  deps.socketHub?.registerTopic('questions', questionsTopic(questionInbox));
+  // The attention list (spec 2026-11-20-phone-notifications-inbox, variant D): Now's Needs you, the Now
+  // badge and every phone's icon are filters of it.
+  const readAttention = async (): Promise<AttentionResponse> => {
+    const managersOn = capabilities().managers !== false;
+    const managers = managersOn ? await managerEngine.list() : [];
+    const approvals = managers.flatMap((manager) => manager.pendingActions > 0
+      ? managerEngine.messages(manager.id, { pending: '1' }).messages.flatMap((message) =>
+        message.kind === 'action' ? [{ managerId: manager.id, message, title: describeAction(message.action) }] : [])
+      : []);
+    const inbox = await questionInbox.list().catch(() => undefined);
+    const sources = await workspaceProjectSources();
+    const available = sources.filter((source) => source.available);
+    const projects = available.map((source) => ({ id: source.id, runs: source.runs() }));
+    const roots = new Map(available.map((source) => [source.id, source.root]));
+    const overrides = await attentionOverrides.list().catch(() => []);
+    armSnoozeWake(overrides);
+    // Fresh forge answers first; what the cache has forgotten, from what cezar saw end (review 2, finding 1).
+    const ends = prEndLookup(await prEnds.load().catch(() => new Map()), {
+      end: (root, number) => readCachedPrEnds(root, [number])[number],
+      isOpen: (root, number) => {
+        const status = readCachedRefStatuses(root, [number]).prs[number];
+        return status !== undefined && status !== 'merged' && status !== 'closed';
+      },
+    });
+    const list = buildAttentionList({
+      questions: inbox?.open ?? [],
+      managers,
+      approvals,
+      projects,
+      now: Date.now(),
+      olderAfterDays: inbox?.olderAfterDays ?? 0,
+      overrides,
+      prState: (projectId, number) => {
+        const root = roots.get(projectId);
+        return root ? ends.lookup(root, number) : undefined;
+      },
+      // The task's CURRENT PR, as cezar already knows it: never a `gh` call. A superseded, closed PR
+      // says nothing about the one the task opened after it.
+      prEnded: (projectId, run) => {
+        const root = roots.get(projectId);
+        const number = root ? currentTaskPr(run) : undefined;
+        const ended = root && number !== undefined ? ends.lookup(root, number) : undefined;
+        return ended && number !== undefined ? { number, ...ended } : undefined;
+      },
+    });
+    await prEnds.note(ends.seen, ends.dropped).catch(() => {});
+    return list;
+  };
+  // The list may have changed where no run, manager or question frame says so (a snooze ending, a
+  // dismissal from a phone, a PR closing): the cockpit re-reads on this, phones on the recount.
+  const announcer = createAttentionAnnouncer({
+    poke: () => attention.poke(),
+    announce: () => workspaceEvents.emit('attention-change', {}),
+  });
+  const attentionChanged = () => announcer.changed();
+  // A snooze end or a dismissal's TTL has no event of its own: one timer for the soonest, so the
+  // badge and a phone hear it.
+  let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
+  const armSnoozeWake = (overrides: Parameters<typeof nextOverrideWake>[0]) => {
+    const soonest = nextOverrideWake(overrides);
+    if (snoozeTimer) clearTimeout(snoozeTimer);
+    snoozeTimer = undefined;
+    if (soonest === undefined) return;
+    // setTimeout overflows past ~24.8 days; a later wake just re-arms on the next read.
+    snoozeTimer = setTimeout(() => { snoozeTimer = undefined; attentionChanged(); }, Math.min(Math.max(0, soonest - Date.now()) + 1_000, 2 ** 31 - 1));
+    snoozeTimer.unref?.();
+  };
+  deps.onDispose?.(() => { if (snoozeTimer) clearTimeout(snoozeTimer); });
+  const attentionOverrides = deps.attentionOverrides ?? createAttentionOverrideStore();
+  const prEnds = deps.prEnds ?? createPrEndMemory();
+  // Recounts only while a phone could hear a count push; health and GET read lazily through the cache.
+  const attention = createAttentionService({ read: readAttention, wanted: () => phonePairing.wantsCounts() });
+  deps.onDispose?.(() => attention.dispose());
+  // The recount is the phone's: a cockpit heard the change itself (`announcer`), or a run/manager frame.
+  attention.onChange(() => phonePairing.noteAttentionChange());
+  questionInbox.onChange(() => attention.poke());
+  const offAttentionEvents = workspaceEvents.on((event) => {
+    if (event === 'manager-change' || event === 'manager-message') attention.poke();
+  });
+  deps.onDispose?.(offAttentionEvents);
+  const watchedStores = new Set<RunStore>();
+  const watchRuns = (store: RunStore) => {
+    if (watchedStores.has(store)) return;
+    watchedStores.add(store);
+    const poke = () => attention.poke();
+    store.on('run', poke);
+    store.on('deleted', poke);
+    deps.onDispose?.(() => { store.off('run', poke); store.off('deleted', poke); });
+  };
+  watchRuns(bootContext.store);
+  for (const id of contexts.ids()) {
+    const built = contexts.peek(id);
+    if (built) watchRuns(built.store);
+  }
+  deps.onDispose?.(contexts.onContextBuilt((ctx) => { watchRuns(ctx.store); attention.poke(); }));
+  // Health's `waiting` for the phone asking: the kinds it counts, as its pushes do.
+  waitingOnUser = async () => {
+    const { items } = await attention.list();
+    const deviceId = relayDeviceId();
+    const prefs = (deviceId ? phonePairing.phonePrefs(deviceId) : null) ?? DEFAULT_PHONE_PUSH_PREFS;
+    return phoneBadgeCount(items, prefs.icon);
+  };
+  phonePairing.attachPush(async (kinds) => phoneBadgeCount((await attention.list()).items, kinds));
+
+  // ---- chained family: attention (workspace-level, single-mount) ----
+  const attentionRoutes = new Hono()
+    .get('/workspace/attention', async (c) => c.json(await attention.list()))
+    // Spec 2026-11-23-needs-you-triage: dismiss, snooze, "Still needs me", and their undo.
+    .post('/workspace/attention/overrides', jsonZodValidator(attentionOverrideInputSchema), async (c) => {
+      const overrides = await attentionOverrides.set(c.req.valid('json'));
+      armSnoozeWake(overrides);
+      attentionChanged();
+      return c.json({ overrides });
+    })
+    .post('/workspace/attention/overrides/clear', jsonZodValidator(attentionOverrideClearInputSchema), async (c) => {
+      const overrides = await attentionOverrides.clear(c.req.valid('json').key);
+      armSnoozeWake(overrides);
+      attentionChanged();
+      return c.json({ overrides });
+    });
+
+  // ---- chained family: Questions inbox (workspace-level, single-mount) ----
+  // Spec 2026-11-17-questions-inbox. A manager copy folded into its task's item answers the task.
+  const questionsRoutes = new Hono()
+    .get('/workspace/questions', async (c) => c.json(await questionInbox.list()))
+    .post('/workspace/questions/:key/answer', paramZodValidator(questionKeyParamSchema), jsonZodValidator(answerQuestionInputSchema), async (c) => {
+      const { text, reactivate } = c.req.valid('json');
+      const result = await questionInbox.answer(c.req.valid('param').key, text, { reactivate: reactivate === true });
+      return result.ok ? c.json({ ok: true as const, item: result.item }) : c.json({ error: result.error }, result.status);
+    })
+    .post('/workspace/questions/:key/dismiss', paramZodValidator(questionKeyParamSchema), async (c) => {
+      const result = await questionInbox.dismiss(c.req.valid('param').key);
+      return result.ok ? c.json({ ok: true as const, item: result.item }) : c.json({ error: result.error }, result.status);
+    });
   deps.onDispose?.(() => managerEngine.dispose());
+  // A GitHub read that sees a PR merged or closed closes its waiting merge cards (#2241 follow-up).
+  const stopPrClosed = onPrClosed((root, number, state, verify) => {
+    void managerEngine.pullRequestClosed(root, number, state, verify).catch(() => {});
+    // A paused task or a card on that PR moves to Probably done.
+    attentionChanged();
+  });
+  deps.onDispose?.(stopPrClosed);
 
   // A linked automation's finished run goes straight to its manager's chat (spec § Automation reports).
   const watchReports = (project: ProjectContext) => watchAutomationReports({
@@ -8684,12 +10046,21 @@ export function createApp(deps: ServerDeps) {
     enabled: () => capabilities().managers !== false,
     timeZone: localTimeZone(),
   });
-  const offReports = [watchReports(bootContext)];
+  // A task a manager started or follows reports to it the moment it settles (spec § Followed tasks).
+  const watchTasks = (project: ProjectContext) => watchTaskReports({
+    projectId: () => (project === bootContext ? resolveBootProject() : project.id),
+    dataDir: project.dataDir,
+    store: project.store,
+    engine: managerEngine,
+    enabled: () => capabilities().managers !== false,
+  });
+  const watchProject = (project: ProjectContext) => [watchReports(project), watchTasks(project)];
+  const offReports = watchProject(bootContext);
   for (const id of contexts.ids()) {
     const ctx = contexts.peek(id);
-    if (ctx && ctx !== bootContext) offReports.push(watchReports(ctx));
+    if (ctx && ctx !== bootContext) offReports.push(...watchProject(ctx));
   }
-  offReports.push(contexts.onContextBuilt((ctx) => offReports.push(watchReports(ctx))));
+  offReports.push(contexts.onContextBuilt((ctx) => offReports.push(...watchProject(ctx))));
   deps.onDispose?.(() => { for (const off of offReports) off(); });
 
   const requireManagers = async (c: Context, next: Next) => {
@@ -8701,7 +10072,16 @@ export function createApp(deps: ServerDeps) {
   const managersRoutes = new Hono()
     .use('/workspace/managers', requireManagers)
     .use('/workspace/managers/*', requireManagers)
-    .get('/workspace/managers', async (c) => c.json({ managers: await managerEngine.list() }))
+    // `needsYou`: what Now still lists per manager (not dismissed, snoozed or probably done; a muted
+    // manager's included), so the notch and the heads show what Now shows.
+    .get('/workspace/managers', async (c) => {
+      const [managers, list] = await Promise.all([managerEngine.list(), attention.list().catch(() => undefined)]);
+      const items: typeof managers = list ? managers.map((manager) => ({ ...manager, needsYou: managerNeedsYou(list.items, manager.id) })) : managers;
+      return c.json({ managers: items });
+    })
+    // Deactivate or reactivate every manager (spec 2026-11-19-manager-deactivate). Cockpit-only: `cez manager` never calls it.
+    .post('/workspace/managers/activity', jsonZodValidator(managerActivityInputSchema), async (c) =>
+      c.json({ ok: true as const, changed: await managerEngine.setActivity(c.req.valid('json').active) }))
     .post('/workspace/managers', jsonZodValidator(createManagerInputSchema), async (c) => {
       const created = await managerEngine.create(c.req.valid('json'), { sid: deviceSid(c.req.header('x-cezar-sid')) });
       return 'error' in created ? c.json({ error: created.error }, created.status) : c.json(created, 201);
@@ -8720,13 +10100,29 @@ export function createApp(deps: ServerDeps) {
       const { id } = c.req.valid('param');
       return managerStore.get(id) ? c.json(managerEngine.messages(id, c.req.valid('query'))) : c.json(MANAGER_NOT_FOUND, 404);
     })
-    .post('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), jsonZodValidator(sendManagerMessageInputSchema), (c) => {
-      const { text, images } = c.req.valid('json');
-      const attachments = readAttachments(images ?? []);
-      if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
-      return managerEngine.send(c.req.valid('param').id, text, attachments)
-        ? c.json({ ok: true as const, attachments: attachments.length })
-        : c.json(MANAGER_NOT_FOUND, 404);
+    .post('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), jsonZodValidator(sendManagerMessageInputSchema), async (c) => {
+      const { text, images, askId, idempotencyKey, reactivate } = c.req.valid('json');
+      const { id } = c.req.valid('param');
+      // A message is a model turn: an inactive manager takes one only once the user confirmed reactivating it.
+      if (managerStore.get(id)?.inactive && reactivate !== true) return c.json({ error: MANAGER_INACTIVE }, 409);
+      // Claimed before the uploads are read: a landed send consumed them, so its resend would 400.
+      const receipt = idempotencyKey ? await managerSendReceipts.claim(`${id}:${idempotencyKey}`) : undefined;
+      if (receipt && 'prior' in receipt) return c.json(receipt.prior);
+      let answered: { ok: true; attachments: number } | undefined;
+      try {
+        const attachments = readAttachments(images ?? []);
+        if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
+        // A card answered, dismissed or closed elsewhere (another tab, the Questions page) takes no second answer.
+        if (askId !== undefined && managerStore.get(id)) {
+          const card = managerStore.message(id, askId);
+          if (card && !openAsk(card)) return c.json({ error: 'question already closed' }, 409);
+        }
+        if (reactivate === true && managerStore.get(id)?.inactive) await managerEngine.update(id, { active: true });
+        if (!managerEngine.send(id, text, attachments, askId)) return c.json(MANAGER_NOT_FOUND, 404);
+        return c.json((answered = { ok: true as const, attachments: attachments.length }));
+      } finally {
+        if (receipt) receipt.settle(answered);
+      }
     })
     .get('/workspace/managers/:id/attachments/:file', paramZodValidator(managerAttachmentParamSchema), (c) => {
       const { id, file } = c.req.valid('param');
@@ -8735,14 +10131,48 @@ export function createApp(deps: ServerDeps) {
     })
     .post('/workspace/managers/:id/stop', paramZodValidator(managerIdParamSchema), (c) =>
       managerEngine.stop(c.req.valid('param').id) ? c.json({ ok: true as const }) : c.json(MANAGER_NOT_FOUND, 404))
-    .post('/workspace/managers/:id/check', paramZodValidator(managerIdParamSchema), (c) =>
-      managerEngine.check(c.req.valid('param').id) ? c.json({ ok: true as const }) : c.json(MANAGER_NOT_FOUND, 404))
-    .post('/workspace/managers/:id/read', paramZodValidator(managerIdParamSchema), (c) =>
-      managerEngine.read(c.req.valid('param').id) ? c.json({ ok: true as const }) : c.json(MANAGER_NOT_FOUND, 404))
+    .post('/workspace/managers/:id/check', paramZodValidator(managerIdParamSchema), (c) => {
+      const checked = managerEngine.check(c.req.valid('param').id);
+      return 'error' in checked ? c.json({ error: checked.error }, checked.status) : c.json({ ok: true as const });
+    })
+    .post('/workspace/managers/:id/read', paramZodValidator(managerIdParamSchema), (c) => {
+      if (!managerEngine.read(c.req.valid('param').id)) return c.json(MANAGER_NOT_FOUND, 404);
+      // Its manager-change lands after the summary; the caller re-reads Now right away.
+      attention.poke();
+      return c.json({ ok: true as const });
+    })
+    // Connectors (spec 2026-11-12-manager-connectors): the last observed servers, judged by the grants.
+    .get('/workspace/managers/:id/connectors', paramZodValidator(managerIdParamSchema), async (c) => {
+      const connectors = await managerEngine.connectors(c.req.valid('param').id);
+      return connectors ? c.json(connectors) : c.json(MANAGER_NOT_FOUND, 404);
+    })
+    .post('/workspace/managers/:id/connectors/refresh', paramZodValidator(managerIdParamSchema), async (c) => {
+      const connectors = await managerEngine.refreshConnectors(c.req.valid('param').id);
+      if (connectors && 'error' in connectors) return c.json({ error: connectors.error }, connectors.status);
+      return connectors ? c.json(connectors) : c.json(MANAGER_NOT_FOUND, 404);
+    })
+    // Memory (spec 2026-11-21-manager-short-sessions-and-memory § 2.1): what every new session starts from.
+    .get('/workspace/managers/:id/memory', paramZodValidator(managerIdParamSchema), async (c) => {
+      const memory = await managerEngine.memory(c.req.valid('param').id);
+      return memory ? c.json(memory) : c.json(MANAGER_NOT_FOUND, 404);
+    })
+    .put('/workspace/managers/:id/memory/:key', paramZodValidator(managerMemoryParamSchema), jsonZodValidator(putManagerMemoryInputSchema), async (c) => {
+      const { id, key } = c.req.valid('param');
+      const memory = await managerEngine.setMemory(id, key, c.req.valid('json'));
+      if (!memory) return c.json(MANAGER_NOT_FOUND, 404);
+      return 'error' in memory ? c.json({ error: memory.error }, memory.status) : c.json(memory);
+    })
+    .delete('/workspace/managers/:id/memory/:key', paramZodValidator(managerMemoryParamSchema), async (c) => {
+      const { id, key } = c.req.valid('param');
+      const memory = await managerEngine.removeMemory(id, key);
+      if (!memory) return c.json(MANAGER_NOT_FOUND, 404);
+      return 'error' in memory ? c.json({ error: memory.error }, memory.status) : c.json(memory);
+    })
     // The one route that performs a proposal. The agent's tools below can only create them.
     .post('/workspace/managers/:id/actions/:actionId/decision', paramZodValidator(managerActionParamSchema), jsonZodValidator(managerActionDecisionInputSchema), async (c) => {
       const { id, actionId } = c.req.valid('param');
-      const outcome = await managerEngine.decide(id, actionId, c.req.valid('json').decision, { sid: deviceSid(c.req.header('x-cezar-sid')) });
+      const { decision, onlyIfStale } = c.req.valid('json');
+      const outcome = await managerEngine.decide(id, actionId, decision, { sid: deviceSid(c.req.header('x-cezar-sid')) }, onlyIfStale === true);
       return 'error' in outcome ? c.json({ error: outcome.error }, outcome.status) : c.json(outcome);
     })
     // The agent's tools (`cez manager`): scope and the watch refusal live in the engine.
@@ -8763,6 +10193,22 @@ export function createApp(deps: ServerDeps) {
       const sent = await managerEngine.taskMessage(c.req.valid('param').id, c.req.valid('json'));
       return 'error' in sent ? c.json({ error: sent.error }, sent.status) : c.json(sent);
     })
+    .post('/workspace/managers/:id/follows', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerFollowTaskInputSchema), async (c) => {
+      const followed = await managerEngine.followTask(c.req.valid('param').id, c.req.valid('json'));
+      return 'error' in followed ? c.json({ error: followed.error }, followed.status) : c.json(followed);
+    })
+    .post('/workspace/managers/:id/task-cancel', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerCancelTaskInputSchema), async (c) => {
+      const cancelled = await managerEngine.cancelTask(c.req.valid('param').id, c.req.valid('json'));
+      return 'error' in cancelled ? c.json({ error: cancelled.error }, cancelled.status) : c.json(cancelled);
+    })
+    .post('/workspace/managers/:id/task-switch', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerSwitchTaskInputSchema), async (c) => {
+      const switched = await managerEngine.switchTask(c.req.valid('param').id, c.req.valid('json'));
+      return 'error' in switched ? c.json({ error: switched.error }, switched.status) : c.json(switched);
+    })
+    .post('/workspace/managers/:id/task-retry', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerRetryTaskInputSchema), async (c) => {
+      const created = await managerEngine.retryTask(c.req.valid('param').id, c.req.valid('json'));
+      return 'error' in created ? c.json({ error: created.error }, created.status) : c.json(created, 201);
+    })
     .post('/workspace/managers/:id/actions', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerProposeActionInputSchema), async (c) => {
       const proposed = await managerEngine.propose(c.req.valid('param').id, c.req.valid('json'));
       return 'error' in proposed ? c.json({ error: proposed.error }, proposed.status) : c.json(proposed, 201);
@@ -8771,6 +10217,199 @@ export function createApp(deps: ServerDeps) {
       const { id, jobId } = c.req.valid('param');
       const removed = await managerEngine.removeJob(id, jobId);
       return 'error' in removed ? c.json({ error: removed.error }, removed.status) : c.json(removed);
+    });
+
+  // ---- chained family: phones (workspace-level, spec 2026-11-01-relay-qr-pairing) ----
+  // A phone never reaches this family, so it cannot pair another phone, remove one or move the
+  // relay. The 403 comes first: `phonePairing` is false in a relay scope, which would read as "the
+  // feature is off". A hosted request is let through, as for `PUT /workspace/config`.
+  const requirePhones = async (c: Context, next: Next) => {
+    if (inRelayScope()) return c.json({ error: 'phones are managed from the computer' }, 403);
+    if (!capabilities().phonePairing) return c.json({ error: 'phone pairing is off: CEZ_RELAY=0 blocks it' }, 409);
+    await phonePairing.refreshAddress();
+    await next();
+  };
+  const PHONE_NOT_FOUND = { error: 'phone not found' } as const;
+  const PAIRING_NOT_FOUND = { error: 'that pairing is over' } as const;
+  const accountRefusal = (c: Context, error: unknown) => {
+    if (!(error instanceof RelayAccountActionError)) throw error;
+    if (error.retryAfter !== undefined) c.header('Retry-After', String(error.retryAfter));
+    const body: RelayAccountError = {
+      error: error.message,
+      ...(error.code ? { code: error.code } : {}),
+      ...(error.retryAfter !== undefined ? { retryAfter: error.retryAfter } : {}),
+    };
+    return c.json(body, error.status);
+  };
+  const phonesRoutes = new Hono()
+    .use('/workspace/phones', requirePhones)
+    .use('/workspace/phones/*', requirePhones)
+    .get('/workspace/phones', (c) => c.json(phonePairing.list()))
+    .put('/workspace/phones/relay', jsonZodValidator(setRelayAddressInputSchema), async (c) => {
+      const { address, dropPhones } = c.req.valid('json');
+      try {
+        await phonePairing.setAddress(address, dropPhones === true);
+        return c.json(phonePairing.list());
+      } catch (error) {
+        if (!(error instanceof RelayAddressError)) throw error;
+        return c.json({ error: error.message }, error.status);
+      }
+    })
+    .post('/workspace/phones/relay/test', jsonZodValidator(testRelayAddressInputSchema), async (c) =>
+      c.json(await phonePairing.testAddress(c.req.valid('json').address)))
+    .post('/workspace/phones/pairing', async (c) => {
+      c.header('Cache-Control', 'no-store');
+      try {
+        return c.json(await phonePairing.startPairing());
+      } catch (error) {
+        if (!(error instanceof PairingStartError)) throw error;
+        if (error.retryAfter !== undefined) c.header('Retry-After', String(error.retryAfter));
+        return c.json({ error: error.message }, 409);
+      }
+    })
+    .post('/workspace/phones/pairing/:id/code', paramZodValidator(phonePairingParamSchema), async (c) => {
+      c.header('Cache-Control', 'no-store');
+      try {
+        const code = await phonePairing.pairingCode(c.req.valid('param').id);
+        return code ? c.json(code) : c.json(PAIRING_NOT_FOUND, 409);
+      } catch (error) {
+        if (!(error instanceof PairingStartError)) throw error;
+        if (error.retryAfter !== undefined) c.header('Retry-After', String(error.retryAfter));
+        return c.json({ error: error.message }, 409);
+      }
+    })
+    .post('/workspace/phones/pairing/:id/approve', paramZodValidator(phonePairingParamSchema), (c) =>
+      phonePairing.approvePairing(c.req.valid('param').id) ? c.json({ ok: true as const }) : c.json(PAIRING_NOT_FOUND, 409))
+    .post('/workspace/phones/pairing/:id/deny', paramZodValidator(phonePairingParamSchema), (c) =>
+      phonePairing.denyPairing(c.req.valid('param').id) ? c.json({ ok: true as const }) : c.json(PAIRING_NOT_FOUND, 409))
+    .patch('/workspace/phones/:deviceId', paramZodValidator(phoneDeviceParamSchema), jsonZodValidator(renamePhoneInputSchema), (c) =>
+      phonePairing.rename(c.req.valid('param').deviceId, c.req.valid('json').label) ? c.json({ ok: true as const }) : c.json(PHONE_NOT_FOUND, 404))
+    .put('/workspace/phones/:deviceId/prefs', paramZodValidator(phoneDeviceParamSchema), jsonZodValidator(phonePushSettingsSchema), (c) => {
+      const prefs = phonePairing.setPhoneSettings(c.req.valid('param').deviceId, c.req.valid('json'));
+      return prefs ? c.json(prefs) : c.json(PHONE_NOT_FOUND, 404);
+    })
+    .delete('/workspace/phones/:deviceId', paramZodValidator(phoneDeviceParamSchema), (c) =>
+      phonePairing.remove(c.req.valid('param').deviceId) ? c.json({ ok: true as const }) : c.json(PHONE_NOT_FOUND, 404))
+    // The relay account (RELAY_PROTOCOL.md § 18). Each one asks the relay, so only Settings calls them.
+    // Confirming is the emailed link's button at the relay, never a code typed here.
+    .get('/workspace/phones/account', async (c) => c.json(await phonePairing.accountStatus()))
+    .post('/workspace/phones/account', jsonZodValidator(setRelayAccountInputSchema), async (c) => {
+      const { email, termsVersion } = c.req.valid('json');
+      try {
+        return c.json(await phonePairing.setAccount(email, termsVersion));
+      } catch (error) {
+        return accountRefusal(c, error);
+      }
+    })
+    .post('/workspace/phones/account/check', async (c) => c.json(await phonePairing.accountStatus(true)))
+    .post('/workspace/phones/account/resend', async (c) => {
+      try {
+        return c.json(await phonePairing.resendAccountLink());
+      } catch (error) {
+        return accountRefusal(c, error);
+      }
+    })
+    .post('/workspace/phones/account/delete', async (c) => {
+      try {
+        await phonePairing.deleteAccount();
+        return c.json({ ok: true as const });
+      } catch (error) {
+        return accountRefusal(c, error);
+      }
+    })
+    .post('/workspace/phones/account/dismiss', (c) => {
+      phonePairing.dismissAccountPrompt();
+      return c.json({ ok: true as const });
+    })
+    .put('/workspace/phones/computer-name', jsonZodValidator(setComputerNameInputSchema), async (c) => {
+      try {
+        return c.json(await phonePairing.setComputerName(c.req.valid('json').name));
+      } catch (error) {
+        return accountRefusal(c, error);
+      }
+    })
+    .post('/workspace/phones/reconnect', (c) => c.json(phonePairing.reconnect()))
+    // Keep this computer awake for your phone: the user's toggle, saved in cezar's relay state.
+    .put('/workspace/phones/keep-awake', jsonZodValidator(setRelayKeepAwakeInputSchema), (c) => {
+      try {
+        return c.json(phonePairing.setKeepAwake(c.req.valid('json').enabled));
+      } catch (error) {
+        return accountRefusal(c, error);
+      }
+    });
+
+  // The calling phone's own push grant (spec R5): the mirror of `requirePhones`, reachable only from
+  // inside a relay session and only for the device that session proved.
+  const PHONE_PUSH_REFUSED = { error: 'only a paired phone can reach its push grant' } as const;
+  const PHONE_SIGNAL_PING_MS = 30_000;
+  const PUSH_OFF = { error: 'push is off on this computer: CEZ_PUSH=0 blocks it' } as const;
+  const withLiveManager = (state: PhonePushState): PhonePushState => {
+    if (!state.managerId || managerStore.get(state.managerId)) return state;
+    const { managerId: _gone, ...rest } = state;
+    return rest;
+  };
+  const phonePushRoutes = new Hono()
+    // The calling phone's own settings (spec 2026-11-20-phone-notifications-inbox). Never a 404 for a paired
+    // phone: the defaults until it first saves, so a 404 can only mean an older cezar.
+    .get('/workspace/phone/push/prefs', (c) => {
+      const deviceId = relayDeviceId();
+      if (!deviceId) return c.json(PHONE_PUSH_REFUSED, 403);
+      const prefs = phonePairing.phonePrefs(deviceId);
+      return prefs ? c.json(prefs) : c.json(PHONE_NOT_FOUND, 404);
+    })
+    .put('/workspace/phone/push/prefs', jsonZodValidator(phonePushPrefsSchema), (c) => {
+      const deviceId = relayDeviceId();
+      if (!deviceId) return c.json(PHONE_PUSH_REFUSED, 403);
+      const prefs = phonePairing.setPhonePrefs(deviceId, c.req.valid('json'));
+      return prefs ? c.json(prefs) : c.json(PHONE_NOT_FOUND, 404);
+    })
+    .get('/workspace/phone/push', async (c) => {
+      const deviceId = relayDeviceId();
+      if (!deviceId) return c.json(PHONE_PUSH_REFUSED, 403);
+      const state = await phonePairing.phonePush(deviceId);
+      return state ? c.json(withLiveManager(state)) : c.json(PHONE_NOT_FOUND, 404);
+    })
+    .put('/workspace/phone/push', jsonZodValidator(setPhonePushGrantInputSchema), async (c) => {
+      const deviceId = relayDeviceId();
+      if (!deviceId) return c.json(PHONE_PUSH_REFUSED, 403);
+      const state = await phonePairing.setPhonePush(deviceId, c.req.valid('json'));
+      if (state === 'off') return c.json(PUSH_OFF, 409);
+      if (state === 'full') return c.json({ error: 'this phone has handed over too many grants: remove and pair it again' }, 409);
+      return state ? c.json(withLiveManager(state)) : c.json(PHONE_NOT_FOUND, 404);
+    })
+    // Stage 1: while this is open the phone gets its signals here, never also through the relay.
+    .get('/workspace/phone/signals', (c) => {
+      const deviceId = relayDeviceId();
+      if (!deviceId) return c.json(PHONE_PUSH_REFUSED, 403);
+      if (pushBlocked()) return c.json(PUSH_OFF, 409);
+      const queued: Array<string | undefined> = [];
+      let wake: (() => void) | undefined;
+      const unsubscribe = phonePairing.openSignalStream(deviceId, (managerId) => {
+        queued.push(managerId);
+        wake?.();
+      });
+      if (!unsubscribe) return c.json(PHONE_NOT_FOUND, 404);
+      return streamSSENoBuffer(c, async (stream) => {
+        stream.onAbort(() => { unsubscribe(); wake?.(); });
+        await stream.writeSSE({ event: 'ready', data: '{}' });
+        while (!stream.aborted) {
+          for (const managerId of queued.splice(0)) {
+            const event: PhoneSignalEvent = managerId ? { managerId } : {};
+            await stream.writeSSE({ event: 'signal', data: JSON.stringify(event) });
+          }
+          await Promise.race([
+            new Promise<void>((resolve) => { wake = resolve; }),
+            stream.sleep(PHONE_SIGNAL_PING_MS).then(async () => { if (!stream.aborted) await stream.writeSSE({ event: 'ping', data: '' }); }),
+          ]);
+          wake = undefined;
+        }
+        unsubscribe();
+      });
+    })
+    .delete('/workspace/phone/push', (c) => {
+      const deviceId = relayDeviceId();
+      if (!deviceId) return c.json(PHONE_PUSH_REFUSED, 403);
+      return phonePairing.clearPhonePush(deviceId) ? c.json({ ok: true as const }) : c.json(PHONE_NOT_FOUND, 404);
     });
 
   // Workspace-level families answer for the whole workspace, so they are single-mount: never a
@@ -8782,6 +10421,7 @@ export function createApp(deps: ServerDeps) {
     .route('/', agentSetupFamily)
     .route('/', projectsRoutes)
     .route('/', agentProfilesRoutes)
+    .route('/', taskTagsWorkspaceRoutes({ projectRoots: taskTagProjectRoots }))
     .route('/', skillsUpdateRoutes)
     .route('/', selfUpdateRoutes)
     .route('/', starCountRoutes)
@@ -8794,7 +10434,12 @@ export function createApp(deps: ServerDeps) {
     .route('/', automationChecksRoutes)
     .route('/', runsIndexRoutes)
     .route('/', managersRoutes)
+    .route('/', questionsRoutes)
+    .route('/', attentionRoutes)
+    .route('/', phonesRoutes)
+    .route('/', phonePushRoutes)
     .route('/', dashboardRoutes(dashboard, () => ({ tokens: capabilities().tokenUsageMetrics, cost: capabilities().costMetrics }), () => capabilities().automations))
+    .route('/', planUsageRoutes())
     .route('/', workspaceEventsRoutes)
     .route('/', telemetryRoutes);
 
@@ -8808,24 +10453,69 @@ export function createApp(deps: ServerDeps) {
   // mounts its `use('*')` scope resolver over the whole prefix, and Hono runs matched middleware
   // in registration order. `/health` in particular answers for the workspace, has no project to
   // resolve, and is the CORS-open discovery route — it must not sit behind the resolver.
-  const routed = app
+  return {
+    app,
+    v1,
+    workspaceV1,
+    finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
+      // ---- SPA catch-all -------------------------------------------------------
+      // Last, so every route above still wins. Any other GET gets the cockpit shell:
+      // react-router owns the route map, including the 404, so `/tasks/:id/changes`
+      // cold-loads and survives a refresh instead of 404ing. `/api/*` and the static
+      // files above resolve to `passthrough` and fall through to Hono's own 404 —
+      // an unknown API path must never answer with HTML.
+      // Without a web/dist build this serves the built-in build-hint page (dev-only
+      // state — the published tarball ships web/dist), never a 404.
+      routed.get('*', (c) => serveShell(c) ?? c.notFound());
+      managerLoopback.request = (path, init) => routed.request(path, init);
+      phonePairing.attach(
+        (request) => Promise.resolve(routed.fetch(request)),
+        () => workspaceEvents.emit('phone-pairing', { pairing: phonePairing.list().pairing } satisfies PhonePairingEvent),
+      );
+    },
+  };
+}
 
+type SchemaOf<T> = T extends HonoBase<any, infer S, any> ? S : never;
+type PrefixSchema<S, P extends string> = S extends Schema ? MergeSchemaPath<S, P> : never;
+type AppParts = ReturnType<typeof createAppParts>;
+type ProjectV1Schema = SchemaOf<AppParts['v1']>;
+type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
+
+/**
+ * The mounted HTTP app type: `v1` under both `/api/v1/p/:projectId` and `/api/v1`, plus
+ * single-mount `workspaceV1` under `/api/v1`. Named explicitly so `createApp`'s declaration
+ * references `ProjectV1Schema` once instead of serializing it twice.
+ */
+export type ServerApp = Hono<
+  BlankEnv,
+  | PrefixSchema<ProjectV1Schema, typeof V1_SCOPED_PREFIX>
+  | PrefixSchema<ProjectV1Schema, typeof V1_PREFIX>
+  | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>,
+  '/'
+>;
+
+export function createApp(deps: ServerDeps): ServerApp {
+  const { app, v1, workspaceV1, finish } = createAppParts(deps);
+  const routed = app
     .route(V1_SCOPED_PREFIX, v1)
     .route(V1_PREFIX, v1)
     .route(V1_PREFIX, workspaceV1);
+  finish(routed);
+  return routed as unknown as ServerApp;
+}
 
-  // ---- SPA catch-all -------------------------------------------------------
-  // Last, so every route above still wins. Any other GET gets the cockpit shell:
-  // react-router owns the route map, including the 404, so `/tasks/:id/changes`
-  // cold-loads and survives a refresh instead of 404ing. `/api/*` and the static
-  // files above resolve to `passthrough` and fall through to Hono's own 404 —
-  // an unknown API path must never answer with HTML.
-  // Without a web/dist build this serves the built-in build-hint page (dev-only
-  // state — the published tarball ships web/dist), never a 404.
-  routed.get('*', (c) => serveShell(c) ?? c.notFound());
-  managerLoopback.request = (path, init) => routed.request(path, init);
-
-  return routed;
+/** The status route's body: the configured thresholds (the guard's own copy is from its last pass). */
+function diskGuardStatusBody(status: DiskGuardStatus, thresholds: { minFreePercent: number; minFreeGb: number; maxWorktreesGb: number }) {
+  return {
+    thresholds,
+    ...(status.checkedAt !== undefined ? { checkedAt: status.checkedAt } : {}),
+    ...(status.freeBytes !== undefined ? { freeBytes: status.freeBytes } : {}),
+    ...(status.totalBytes !== undefined ? { totalBytes: status.totalBytes } : {}),
+    ...(status.worktreesBytes !== undefined ? { worktreesBytes: status.worktreesBytes } : {}),
+    ...(status.lastAction !== undefined ? { lastAction: status.lastAction } : {}),
+    ...(status.warning !== undefined ? { warning: status.warning } : {}),
+  };
 }
 
 export function startServer(deps: ServerDeps, port: number): ServerType & { shutdownLifecycle(): Promise<void> } {
@@ -8849,6 +10539,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   const sharedContexts = deps.contexts ?? new ProjectContexts({
     listProjects,
     semaphore: deps.semaphore,
+    hosted: () => !resolveCapabilities(process.env, deps.bindHost).localHandoff,
     automationStore: (projectId, root) => {
       const store = automationCoordinator.store(projectId, root)!;
       // A project registered out of process with automations already enabled has no other
@@ -8865,9 +10556,13 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   let rescheduleAutomations = () => {};
   const appCleanups: Array<() => void> = [];
   let managerEngine: ManagerEngine | undefined;
+  let diskGuard: DiskGuard | undefined;
+  const relay = deps.relay ?? new RelayService();
   const app = createApp({
     ...deps,
+    relay,
     onManagerEngine: (engine) => { managerEngine = engine; deps.onManagerEngine?.(engine); },
+    onDiskGuard: (guard) => { diskGuard = guard; deps.onDiskGuard?.(guard); },
     onDispose: (cleanup) => { appCleanups.push(cleanup); deps.onDispose?.(cleanup); },
     contexts: sharedContexts,
     webhookPort: port,
@@ -8924,7 +10619,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         projectId,
         store,
         timeZone: localTimeZone(),
-        ...(project.github ? { github: { ...project.github, poller: new GithubPoller({ host: project.github.host }) } } : {}),
+        ...(project.github ? { github: { ...project.github, poller: new GithubPoller({ host: project.github.host }), onPullRequestClosed: (number, state) => reportPrClosed(project.root, number, state, { verify: true }) } } : {}),
         // Present unconditionally (unlike `github`, precomputed above from a sync remote parse):
         // whether the project actually has a tracker connection is resolved lazily, at poll time,
         // by `getDriver()` — a project with none simply fails that call and the scheduler backs off.
@@ -8977,6 +10672,9 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
     }
   });
   server.once('listening', () => {
+    void relay.start();
+    // Boot already ran the retention sweep (src/index.ts), so the guard's first pass follows it.
+    diskGuard?.start();
     void listProjects().then((projects) => {
       if (shutdownPromise) return;
       // Spec 2026-10-31-managers: arms for a manager that exists, and only behind the flag.
@@ -8999,7 +10697,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       })).then(() => { if (!shutdownPromise) automationScheduler.start(); }).catch(() => undefined);
     }).catch(() => undefined);
   });
-  server.once('close', () => { for (const cleanup of appCleanups) cleanup(); unsubscribe(); coordinator.stop(); automationScheduler.stop(); });
+  server.once('close', () => { for (const cleanup of appCleanups) cleanup(); unsubscribe(); coordinator.stop(); automationScheduler.stop(); diskGuard?.stop(); });
   socketHub.attach(server, (req) => verifyWsUpgrade(req, deps.bindHost));
   return Object.assign(server, {
     shutdownLifecycle(): Promise<void> {
@@ -9008,6 +10706,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       server.close();
       coordinator.stop();
       automationScheduler.stop();
+      diskGuard?.stop();
       shutdownPromise = (async () => {
         const results = await Promise.allSettled([managerEngine?.shutdown(), deps.manager.lifecycle.shutdown(), sharedContexts.shutdownAll()]);
         deps.manager.dispose();

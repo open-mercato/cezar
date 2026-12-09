@@ -49,7 +49,7 @@ const SKILLS: Skill[] = [
 /** The composer fetches `/api/v1/skills` (only once `/` has been typed) and `/api/v1/ui-state`
  *  (#519: the autocomplete's usage order + bump). `uiState: null` answers the GET with a 404
  *  (the "ui-state unavailable" case); PUT bodies are recorded in `uiStatePuts`. */
-function stubSkillsFetch(uiState: Record<string, unknown> | null = {}) {
+function stubSkillsFetch(uiState: Record<string, unknown> | null = {}, skills = SKILLS) {
   const uiStatePuts: unknown[] = []
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -61,7 +61,7 @@ function stubSkillsFetch(uiState: Record<string, unknown> | null = {}) {
         new Response(body, { status, headers: { 'content-type': 'application/json' } }),
       )
     }
-    const body = url.includes('/api/v1/skills') ? JSON.stringify(SKILLS) : '[]'
+    const body = url.includes('/api/v1/skills') ? JSON.stringify(skills) : '[]'
     return Promise.resolve(
       new Response(body, { status: 200, headers: { 'content-type': 'application/json' } }),
     )
@@ -73,8 +73,9 @@ function stubSkillsFetch(uiState: Record<string, unknown> | null = {}) {
 function renderComposer(
   props: Partial<ComposerProps> = {},
   uiState: Record<string, unknown> | null = {},
+  skills = SKILLS,
 ) {
-  const { fetchMock, uiStatePuts } = stubSkillsFetch(uiState)
+  const { fetchMock, uiStatePuts } = stubSkillsFetch(uiState, skills)
   const onSubmit = vi.fn(() => Promise.resolve({}))
   render(
     <QueryClientProvider client={createQueryClient()}>
@@ -701,13 +702,25 @@ describe('/ skills autocomplete (#380)', () => {
     expect(rendered[2]!.textContent).toContain('global-deploy')
   })
 
+  it('labels missing shared skills and still lets users complete the skill name in their draft', async () => {
+    const missing: Skill = { name: 'om-auto-review-pr', body: '', path: '/p/om-auto-review-pr.md', source: 'ai', missingShared: true }
+    const { onSubmit, textarea } = renderComposer({}, {}, [...SKILLS, missing])
+    type(textarea, '/om-auto')
+
+    await screen.findByRole('option', { name: /om-auto-review-pr\s*Shared skill missing/ })
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+
+    expect(textarea.value).toBe('/om-auto-review-pr ')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('the menu is clamped to the popper available height (mobile keyboard, #mobile-kb)', async () => {
     const { textarea } = renderComposer()
     type(textarea, '/')
     await screen.findByText('om-fix')
     const menu = document.querySelector('[data-slot="composer-menu"]')!
-    // The clamp keeps the list inside the visual viewport once PopoverContent's
-    // keyboard-aware collisionPadding has shrunk the popper's available space.
+    // The clamp keeps the list inside the room Radix measures within the visual viewport,
+    // which the open keyboard shrinks.
     expect(menu.className).toContain('--radix-popover-content-available-height')
   })
 
@@ -981,6 +994,19 @@ describe('disabled state', () => {
     renderComposer()
     expect(screen.queryByText('Dictation')).toBeNull()
   })
+
+  it.each([false, true])('a host can omit dictation and its language option (compact: %s)', (compact) => {
+    const recognition = vi.fn()
+    vi.stubGlobal('SpeechRecognition', recognition)
+    renderComposer({ compact, dictation: false, options: { rows: [{ id: 'host', label: 'Host option', control: <button>Choose</button> }] } })
+    expect(screen.queryByRole('button', { name: 'Start dictation' })).toBeNull()
+    if (!compact) {
+      fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+      expect(screen.getByText('Host option')).toBeTruthy()
+      expect(screen.queryByRole('combobox', { name: 'Dictation language' })).toBeNull()
+    }
+    expect(recognition).not.toHaveBeenCalled()
+  })
 })
 
 describe('host seams (R4: the /new hero)', () => {
@@ -1054,13 +1080,48 @@ describe('host seams (R4: the /new hero)', () => {
     expect(screen.queryByLabelText('Send')).toBeNull()
   })
 
+  it('keeps Options and Send in ONE control row, and drops the panel below the trigger', async () => {
+    renderComposer({
+      footerStart: <button type="button">a pill</button>,
+      options: { eyebrow: 'Options · remembered for repo', rows: [{ id: 'mode', label: 'Mode', control: <button type="button">supervised</button> }] },
+      sendAriaLabel: 'Start task',
+    })
+    // The row is the one flex container the pills, the trigger and Send all belong to: the pills
+    // are its items one by one (no block wrapper to wrap as a unit), the trailing group holds
+    // Options with Send pinned to its right (#composer-row-wrap).
+    const row = document.querySelector('[data-slot="composer-controls"]') as HTMLElement
+    const trigger = screen.getByRole('button', { name: 'Options' })
+    const send = screen.getByLabelText('Start task')
+    expect(row.contains(trigger)).toBe(true)
+    expect(row.contains(send)).toBe(true)
+    expect(document.querySelector('[data-slot="composer-footer-start"]')?.className).toBe('contents')
+    const end = document.querySelector('[data-slot="composer-controls-end"]') as HTMLElement
+    expect(end.contains(trigger)).toBe(true)
+    expect(end.contains(send)).toBe(true)
+    expect(trigger.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText('a pill').compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(trigger)
+    const panel = await screen.findByRole('dialog', { name: 'Options' })
+    await waitFor(() => expect(panel.getAttribute('data-side')).toBe('bottom'))
+    expect(panel.getAttribute('data-align')).toBe('start')
+    expect(panel.querySelector('[data-slot="composer-options-eyebrow"]')?.textContent).toBe('Options · remembered for repo')
+    // A labelled row: the label column first, the control beside it.
+    const option = panel.querySelector('[data-option="mode"]') as HTMLElement
+    expect(option.children[0]?.textContent).toBe('Mode')
+    expect(option.children[1]?.textContent).toBe('supervised')
+  })
+
   it('names the submit chord in the send button tooltip, not on the button', async () => {
     const { textarea } = renderComposer({ sendShortcut: '↵' })
     fireEvent.change(textarea, { target: { value: 'hi' } })
     const send = screen.getByLabelText('Send')
     expect(send.textContent).toBe('')
     fireEvent.focus(send)
-    expect((await screen.findAllByText('↵'))[0]!.closest('[data-slot="composer-send-shortcut"]')?.textContent).toBe('Send↵')
+    // The hint beside the button is decoration (`aria-hidden`); the tooltip carries the name.
+    expect(document.querySelector('[data-slot="composer-send-hint"]')?.textContent).toBe('↵')
+    const tooltip = (await screen.findAllByText('↵')).map((el) => el.closest('[data-slot="composer-send-shortcut"]')).find(Boolean)
+    expect(tooltip?.textContent).toBe('Send↵')
   })
 
   it('autoFocus puts the caret in the textarea on mount (⌘N lands ready to type)', () => {

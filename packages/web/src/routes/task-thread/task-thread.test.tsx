@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectScopeProvider } from '@/api/project-scope-context'
 import { lifecycleQueryKeys } from '@/api/worktree-lifecycle'
 import { queryKeys } from '@/api/queries'
+import type { RunHistoryState } from '@/api/run-history'
 import { Toaster, resetToasts } from '@/components/ui/toaster'
 import { createQueryClient } from '@/api/query-client'
 import type {
@@ -21,6 +22,7 @@ import { TaskThreadRoute, ThreadView, liveTurnStart } from './task-thread'
 import { buildTranscriptRows, mainTranscriptSections } from './session-transcript'
 import { reduceThread, type ThreadTurn } from './thread-state'
 import quotaFailure from './__fixtures__/codex-usage-limit.json'
+import { clearThreadScrollCaches, saveThreadScroll } from './thread-scroll'
 
 afterEach(() => {
   act(() => resetToasts())
@@ -112,6 +114,23 @@ const transcriptRows = (fixture: ApiRun, thread = reduceThread(EVENTS)) =>
   buildTranscriptRows(mainTranscriptSections(fixture, thread), fixture.id)
 
 describe('ThreadView', () => {
+  it.each([
+    [{}, 'showing the complete session'],
+    [{ isFetchingOlder: true }, 'loading earlier items'],
+    [{ isFetchingOlder: true, olderError: 'Could not load earlier items' }, 'earlier items could not be loaded'],
+  ])('claims a complete fallback session only once nothing is left to refill (#882): %j', (state, copy) => {
+    const history = {
+      fallback: true,
+      hasOlder: false,
+      isFetchingOlder: false,
+      retainedPages: 0,
+      ...state,
+    } as unknown as RunHistoryState
+    renderView(<ThreadView run={run('done')} thread={reduceThread([])} history={history} />)
+
+    expect(document.querySelector('[data-slot="history-fallback"]')?.textContent).toContain(copy)
+  })
+
   it('keeps provider authorization recovery visible after the run reaches done', () => {
     const authRequired = [
       line(1, 'provider-auth-required', { provider: 'codex', authFailureId: 'incident-1' }),
@@ -119,10 +138,28 @@ describe('ThreadView', () => {
     ]
     renderView(<ThreadView run={run('done')} thread={reduceThread(authRequired)} />)
 
-    expect(screen.getByRole('alert').textContent).toContain('This run needed Codex authorization')
-    expect(screen.getByRole('link', { name: 'Open provider settings' }).getAttribute('href')).toBe(
-      '/settings/agents#providers',
-    )
+    // The inline reconnect card (spec 2026-11-18-inline-account-reconnect) outlives the run.
+    const card = screen.getByRole('group', { name: /Codex · .* is signed out/ })
+    expect(card.closest('[data-slot="provider-auth-required"]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: /^Reconnect/ })).toBeTruthy()
+    // Not parked, so a reconnect resumes nothing by itself: the card says to Continue.
+    expect(card.textContent).toContain('Reconnect, then Continue the task.')
+    expect(card.textContent).not.toContain('continues from the same session')
+  })
+
+  it('a run parked on an expired login carries the reconnect card in its dock when the transcript has none', () => {
+    const parked = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'default', at: '2026-11-18T10:00:00Z' }
+    renderView(<ThreadView run={run('waiting', { parked })} thread={reduceThread([line(1, 'done')])} />)
+    expect(screen.getByRole('group', { name: /Claude Code · .* is signed out/ })).toBeTruthy()
+    expect(document.querySelector('[data-slot="sign-in-hint"]')).toBeNull()
+  })
+
+  it('a parked run whose transcript already shows the card gets only the dock hint', () => {
+    const parked = { kind: 'auth' as const, provider: 'claude' as const, profileId: 'default', at: '2026-11-18T10:00:00Z' }
+    const events = [line(1, 'provider-auth-required', { provider: 'claude', authFailureId: 'incident-1' })]
+    renderView(<ThreadView run={run('waiting', { parked })} thread={reduceThread(events)} />)
+    expect(screen.getAllByRole('group', { name: /Claude Code · .* is signed out/ })).toHaveLength(1)
+    expect(document.querySelector('[data-slot="sign-in-hint"]')).not.toBeNull()
   })
 
   it('a running run clocks its open turn and last activity on the Working… line; a closed run shows none', () => {
@@ -141,7 +178,7 @@ describe('ThreadView', () => {
       ]
       renderView(<ThreadView run={run('running')} thread={reduceThread(events, { activeTurn: true })} />)
       expect(document.querySelector('[data-slot="working-elapsed"]')?.textContent).toBe('1m 00s')
-      expect(document.querySelector('[data-slot="working-last-activity"]')?.textContent).toContain('(20s ago)')
+      expect(document.querySelector('[data-slot="working-last-activity"]')?.textContent).toContain('last activity 20s ago')
 
       cleanup()
       renderView(<ThreadView run={run('done')} thread={reduceThread(events)} />)
@@ -233,8 +270,11 @@ describe('ThreadView', () => {
     expect(bubble?.textContent).not.toContain('**')
   })
 
-  it('dims lifecycle lines and shows the tool card + folded reasoning', () => {
+  it('folds lifecycle lines into one setup row and shows the tool card + folded reasoning', () => {
     renderView(<ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />)
+    expect(document.querySelector('[data-slot="note-group-summary"]')?.textContent)
+      .toBe('Set up: worktree cez/r1 from main · runner Claude')
+    fireEvent.click(screen.getByRole('button', { name: /^Set up: / }))
     const notes = [...document.querySelectorAll('[data-slot="note-line"]')]
     expect(notes.map((n) => n.getAttribute('data-tone'))).toEqual(['dim', 'dim'])
     expect(notes[1]!.textContent).toContain('worktree ready')
@@ -250,7 +290,7 @@ describe('ThreadView', () => {
   it('shows the header title (auto-summary, never the raw title) and the status pill', () => {
     renderView(<ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />)
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Do the thing')
-    expect(document.querySelector('[data-slot="pill"]')?.textContent).toContain('needs you')
+    expect(document.querySelector('[data-slot="pill"]')?.textContent).toContain('Asked')
   })
 
   it('waiting → the paused hint (pulsing dot) in the dock, right above an ENABLED composer', () => {
@@ -258,6 +298,11 @@ describe('ThreadView', () => {
     const hint = document.querySelector('[data-slot="thread-dock"] [data-slot="paused-hint"]')
     expect(hint?.textContent).toContain('The agent is paused, waiting for your reply')
     expect(hint?.querySelector('[data-slot="status-dot"]')).not.toBeNull()
+    // A phone wraps the hint text in its own column; End session stays one line and finger-sized.
+    const end = hint?.querySelector('[data-slot="end-session"]')
+    expect(end?.className).toContain('whitespace-nowrap')
+    expect(end?.className).toContain('pointer-coarse:max-md:min-h-11')
+    expect(hint?.querySelector('[aria-hidden="true"].max-sm\\:hidden')?.textContent).toBe('·')
     // No body footer for waiting — the dock owns that state now.
     expect(document.querySelector('[data-slot="thread-footer"]')).toBeNull()
     const textarea = screen.getByLabelText('Reply to the agent') as HTMLTextAreaElement
@@ -279,7 +324,7 @@ describe('ThreadView', () => {
       'Budget reached — spent $20.83 of $10.00; send a message to continue.',
     )
     expect(document.querySelector('[data-slot="paused-hint"]')).toBeNull()
-    expect(document.querySelector('[data-slot="pill"]')?.textContent).toContain('budget reached')
+    expect(document.querySelector('[data-slot="pill"]')?.textContent).toContain('Budget reached')
   })
 
   it('failed by a transient provider error → the dock says it retries, not that a limit was hit', () => {
@@ -317,8 +362,9 @@ describe('ThreadView', () => {
     // 2026-08-03-auto-resume-after-usage-limit).
     expect(hint?.querySelector('time')?.getAttribute('datetime')).toBe('2026-08-03T17:00:30.000Z')
     // The other half of an automation nobody opted into: one click to switch it off.
+    // Straight to the auto-resume row (Settings → Behaviour), not the resources page.
     expect(screen.getByRole('link', { name: 'Auto-resume settings' }).getAttribute('href')).toBe(
-      '/settings/global/resources',
+      '/settings/global/behaviour#auto-resume',
     )
   })
 
@@ -437,8 +483,7 @@ describe('ThreadView', () => {
 
   it('running → ■ Stop confirms before it cancels', async () => {
     renderView(<ThreadView run={run('running')} thread={reduceThread(EVENTS)} />)
-    // The header no longer carries Stop on this tab — the composer is where it lives.
-    expect(document.querySelector('[data-slot="run-actions"]')?.textContent).not.toContain('Stop')
+    // The composer's ■ is the one exercised here; the header's companion button is the same confirm.
     fireEvent.click(screen.getByRole('button', { name: 'Stop the run' }))
     const cancelled = () =>
       vi.mocked(fetch).mock.calls.some(
@@ -507,7 +552,7 @@ describe('ThreadView', () => {
     renderView(<ThreadView run={run('running', { activity: 'monitoring' })} thread={reduceThread(EVENTS)} />)
     // Still working on downstream work, not on you: never the "paused, waiting for your reply" banner.
     expect(document.querySelector('[data-slot="paused-hint"]')).toBeNull()
-    expect(document.querySelector('[data-slot="pill"]')?.textContent).toContain('monitoring')
+    expect(document.querySelector('[data-slot="pill"]')?.textContent).toContain('Monitoring')
     const textarea = screen.getByLabelText('Reply to the agent') as HTMLTextAreaElement
     expect(textarea.disabled).toBe(false)
     expect(textarea.placeholder).toBe('Message the agent — / for skills, @ for files…')
@@ -702,7 +747,7 @@ describe('ThreadView', () => {
     expect(document.querySelector('[data-slot="footer-continue"]')).toBeNull()
   })
 
-  it('an idle-closed run says so without a failure, and its Continue is still the action', async () => {
+  it('a legacy idle-closed run reads as a quiet closed session, not a failure', () => {
     renderView(
       <ThreadView
         run={run('failed', {
@@ -716,9 +761,10 @@ describe('ThreadView', () => {
       />,
     )
     const footer = document.querySelector('[data-slot="thread-footer"]') as HTMLElement
-    expect(footer.textContent).toContain('Closed after inactivity — Continue to pick it up')
+    expect(footer.textContent).toContain('Session closed')
     expect(footer.textContent).not.toContain('Session failed')
-    await waitFor(() => expect(document.querySelector('[data-slot="footer-continue"]')).not.toBeNull())
+    expect(footer.textContent).not.toContain('inactivity')
+    expect(document.querySelector('[data-slot="outcome-card"]')?.getAttribute('data-kind')).toBe('idle')
   })
 
   it('the same advice stays plain text when there is no session to continue', () => {
@@ -733,6 +779,8 @@ describe('ThreadView', () => {
   })
 
   it('closed but resumable → the composer stays enabled, and sending is Continue', async () => {
+    // Closing the usage popover hands focus back to its chip, whose tooltip arrow measures itself.
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     renderView(
       <ThreadView
         run={run('done', {
@@ -754,9 +802,9 @@ describe('ThreadView', () => {
     // The header badge is now a second, discoverable entrance to that SAME picker. Exercise the
     // real nested controls: a decorative test node would miss the Radix-menu interaction that
     // matters here (opening the model catalog without dismissing the agent badge first).
-    // Two renderings of the badge (tabs line on desktop, details row on phones) — CSS shows one.
-    fireEvent.pointerDown(screen.getAllByRole('button', { name: /^Agent:/ })[0]!)
-    const badgeMenu = await screen.findByRole('menu')
+    // The usage chip's popover carries the picker under the run's own runner/model facts.
+    fireEvent.click(screen.getByRole('button', { name: /^Agent:/ }))
+    const badgeMenu = await screen.findByRole('dialog')
     const headerModel = badgeMenu.querySelector(
       '[data-slot="agent-badge-engine-picker"] [data-slot="follow-up-model-pill"]',
     ) as HTMLElement
@@ -768,9 +816,57 @@ describe('ThreadView', () => {
       expect(opus).toBeDefined()
     })
     fireEvent.click(opus as HTMLElement)
-    // Both entrances are renderings of one hook state. Once the menus close, the dock's model
+    // Both entrances are renderings of one hook state. Once the popover closes, the dock's model
     // pill reflects the header pick, which is therefore what its eventual /continue POST sends.
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() => expect(screen.getByRole('button', { name: 'Model' }).textContent).toContain('opus'))
+  })
+
+  it('the usage chip sits in the dock, right-aligned under the composer, carrying the continuation picker', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    renderView(
+      <ThreadView
+        run={run('done', {
+          runner: 'codex',
+          model: 'gpt-5.2-codex',
+          inputTokens: 24_600,
+          outputTokens: 2_400,
+          costUsd: 0.83,
+          steps: [
+            { id: 'task', name: 'Do the task', kind: 'agent', status: 'done', iterations: 1, tokensUsed: 0, sessionId: 's-1' },
+          ],
+        })}
+        thread={reduceThread(EVENTS)}
+      />,
+    )
+    const dock = document.querySelector('[data-slot="thread-dock"]') as HTMLElement
+    const badge = dock.querySelector('[data-slot="session-usage"] [data-slot="agent-badge"]') as HTMLElement
+    expect(badge).not.toBeNull()
+    expect(badge.querySelector('[data-slot="usage-summary"]')?.textContent).toBe('24.6k in · 2.4k out · $0.83')
+    // Under the composer, not above it — and nowhere in the header.
+    const composer = dock.querySelector('[data-slot="composer"]') as HTMLElement
+    expect(composer.compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(document.querySelector('[data-slot="run-header"] [data-slot="agent-badge"]')).toBeNull()
+    // The picker rides inside the chip's popover once the run is continuable.
+    const textarea = screen.getByLabelText('Reply to the agent') as HTMLTextAreaElement
+    await waitFor(() => expect(textarea.disabled).toBe(false))
+    fireEvent.click(badge)
+    const details = await screen.findByRole('dialog')
+    expect(details.querySelector('[data-slot="agent-badge-engine-picker"] [data-slot="follow-up-model-pill"]')).not.toBeNull()
+  })
+
+  it('shows a legacy run’s reported model from the current context without its start on the visible page', () => {
+    const session = line(1, 'session.started', { sessionId: 's1', backend: 'claude', model: 'claude-opus-5' })
+    renderView(
+      <ThreadView
+        run={run('done', { runner: 'claude' })}
+        thread={reduceThread(EVENTS.slice(2))}
+        currentThread={reduceThread([session])}
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: 'Agent: claude, model auto → claude-opus-5' })).toBeTruthy()
   })
 
   /** #472 — stacked messages render as their own bubbles, after the task. */
@@ -919,6 +1015,21 @@ describe('ThreadView', () => {
 
       const composer = (await screen.findByLabelText('Reply to the agent')) as HTMLTextAreaElement
       await waitFor(() => expect(composer.value).toBe('the correction I was half-way through'))
+    })
+
+    it('keeps the draft under the one-row composer: text, then attach · engine chip · send', async () => {
+      withDrafts({ composer: { text: 'still here after the redesign' } })
+
+      const composer = (await screen.findByLabelText('Reply to the agent')) as HTMLTextAreaElement
+      await waitFor(() => expect(composer.value).toBe('still here after the redesign'))
+      // The engine chip is ONE value on the control row (design Proposal 5), after the paperclip.
+      const row = document.querySelector('[data-slot="composer-footer-start"]') as HTMLElement
+      expect(row.querySelector('[data-slot="run-engine"]')?.textContent).toBe('claude·auto')
+      expect(row.querySelector('[data-slot="run-engine"] button')).toBeNull()
+      expect(screen.getByLabelText('Attach files').compareDocumentPosition(row.querySelector('[data-slot="run-engine"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // The send chord is a kbd hint beside Send; a live session has no Options to offer.
+      expect(document.querySelector('[data-slot="composer-send-hint"]')?.textContent).toBe('↵')
+      expect(screen.queryByRole('button', { name: 'Options' })).toBeNull()
     })
 
     /**
@@ -1111,6 +1222,42 @@ describe('ThreadView', () => {
       expect(await screen.findByText(/Diff comments kept — \/compact is a command/)).not.toBeNull()
       expect(screen.getByText('page.tsx +11')).not.toBeNull()
       expect(commentWrites()).toEqual([])
+    })
+
+    it('adds a passage of the reply as ONE quote chip, however often Add to chat is pressed', async () => {
+      const { commentWrites, posted, composer, sendButton } = withDiffCommentDraft(ok)
+      await screen.findByText('page.tsx +11')
+      const box = Range.prototype.getBoundingClientRect
+      Range.prototype.getBoundingClientRect = () =>
+        ({ top: 300, bottom: 320, left: 100, width: 200, height: 20, right: 300, x: 100, y: 300, toJSON: () => ({}) }) as DOMRect
+      try {
+        const paragraph = screen.getByText('cockpit').closest('p')!
+        const addTwice = async () => {
+          for (let i = 0; i < 2; i++) {
+            const range = document.createRange()
+            range.selectNodeContents(paragraph)
+            window.getSelection()!.removeAllRanges()
+            window.getSelection()!.addRange(range)
+            await act(async () => {
+              fireEvent.pointerUp(paragraph)
+              await new Promise((resolve) => setTimeout(resolve, 0))
+            })
+            fireEvent.click(await screen.findByRole('button', { name: /Add to chat/ }))
+          }
+        }
+        await addTwice()
+        await waitFor(() => expect(document.querySelectorAll('[data-slot="diff-comment-chip"][data-kind="quote"]')).toHaveLength(1))
+        await waitFor(() => expect(commentWrites().at(-1)).toContain('"kind":"quote"'))
+        expect(JSON.parse(commentWrites().at(-1)!).filter((c: { kind?: string }) => c.kind === 'quote')).toHaveLength(1)
+
+        // Held back from a backend command with the line comments — and named for what they are.
+        fireEvent.change(composer(), { target: { value: '/compact' } })
+        fireEvent.click(sendButton())
+        await waitFor(() => expect(posted()).toMatchObject({ text: '/compact' }))
+        expect(await screen.findByText(/^Comments kept — \/compact is a command/)).not.toBeNull()
+      } finally {
+        Range.prototype.getBoundingClientRect = box
+      }
     })
 
     it('lets the diff comments ride a registry skill, which the server expands', async () => {
@@ -1568,6 +1715,14 @@ describe('ThreadView', () => {
     expect(document.querySelector('[data-slot="thread-empty"]')).toBeNull()
   })
 
+  it('a queued run waiting for a worktree slot says so and keeps Start now (spec 2026-12-04-machine-resource-caps)', () => {
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'worktree-slot', limit: 6 } })} thread={reduceThread([])} />)
+    const placeholder = document.querySelector('[data-slot="queued-state"]')
+    expect(placeholder?.textContent).toContain('Waiting for a worktree slot: 6 active on this computer')
+    expect(placeholder?.textContent).toContain('starts automatically when a task session ends or idles out')
+    expect(document.querySelector('[data-slot="start-now"]')).not.toBeNull()
+  })
+
   it('the queued placeholder\'s Start now posts start-now; a usage-limit hold hides it', async () => {
     const urlOf = (input: RequestInfo | URL) => (input instanceof Request ? input.url : String(input))
     const fetchMock = vi.fn((input: RequestInfo | URL) =>
@@ -1793,7 +1948,8 @@ describe('TaskThreadRoute', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Task not found')
     })
-    expect(screen.getByRole('link', { name: 'Back to tasks' }).getAttribute('href')).toBe('/')
+    // `/` is the Now page; the task list is `/tasks`.
+    expect(screen.getByRole('link', { name: 'Back to tasks' }).getAttribute('href')).toBe('/tasks')
     expect(document.querySelector('[data-slot="centered-state"]')?.getAttribute('data-tone')).toBe('neutral')
   })
 })
@@ -1964,10 +2120,10 @@ describe('TaskThreadRoute — read receipts', () => {
     visit('r1')
     await clickMarkUnread()
     await waitFor(() => expect(currentRecord().seenAt).toBeUndefined())
-    // The icon flips rather than disappearing — the way back is right where the click was.
-    fireEvent.click(await screen.findByRole('button', { name: 'Mark read' }))
+    // The row flips rather than disappearing — the way back is right where the click was.
+    fireEvent.click(await headerMenuItem('Mark read'))
     await waitFor(() => expect(posted(sent, '/api/v1/runs/r1/read')).toBe(1))
-    expect(await screen.findByRole('button', { name: 'Mark unread' })).not.toBeNull()
+    expect(await headerMenuItem('Mark unread')).not.toBeNull()
   })
 
   it('the control appears as soon as opening the task has marked it read', async () => {
@@ -1978,13 +2134,20 @@ describe('TaskThreadRoute — read receipts', () => {
     const { sent } = stubReceiptServer(run('done', { finishedAt: FINISHED_AT }))
     visit('r1')
     await waitFor(() => expect(posted(sent, '/api/v1/runs/r1/read')).toBe(1))
-    expect(await screen.findByRole('button', { name: 'Mark unread' })).not.toBeNull()
+    expect(await headerMenuItem('Mark unread')).not.toBeNull()
   })
 })
 
-/** Mark unread is an icon of its own among the task actions. */
+/** A row of the header's ⋯ menu (the palette's actions), the menu opened on the way. */
+async function headerMenuItem(name: string): Promise<HTMLElement> {
+  fireEvent.pointerDown(await screen.findByRole('button', { name: 'More actions' }))
+  const menu = await screen.findByRole('menu')
+  return waitFor(() => within(menu).getByRole('menuitem', { name }))
+}
+
+/** Mark unread is a row of the header's ⋯ menu. */
 async function clickMarkUnread(): Promise<void> {
-  fireEvent.click(await screen.findByRole('button', { name: 'Mark unread' }))
+  fireEvent.click(await headerMenuItem('Mark unread'))
 }
 
 describe('liveTurnStart — where the Working… counter starts', () => {
@@ -2019,9 +2182,60 @@ it('shows lifecycle recovery before agent activity and prevents misleading reply
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('[]', {status:200,headers:{'content-type':'application/json'}}))))
   const fixture = run('waiting', {worktreeLifecycle:{worktreeId:operationId,generation:1,activeOperationId:operationId,phase:'setup',state:'needs_attention',needsAttention:true}})
   render(<QueryClientProvider client={queryClient}><MemoryRouter><ThreadView run={fixture} thread={reduceThread([])} /></MemoryRouter></QueryClientProvider>)
-  expect(await screen.findByText('Setup needs attention')).toBeTruthy()
+  // Once beside the title, once on the phone's chip line — CSS shows one.
+  expect((await screen.findAllByText('Setup needs attention')).length).toBeGreaterThan(0)
   expect(document.querySelector('[data-slot="paused-hint"]')).toBeNull()
   expect(document.querySelector('[data-slot="working-indicator"]')).toBeNull()
   expect(screen.getByText('Resolve the worktree operation above before continuing this task.')).toBeTruthy()
   expect(screen.queryByRole('textbox')).toBeNull()
+  // No composer, no usage line under it either.
+  expect(document.querySelector('[data-slot="session-usage"]')).toBeNull()
+})
+
+describe('Manager source task arrivals', () => {
+  const questions = [{ header: 'Publish', question: 'Publish this report?', options: [{ label: 'Publish report' }, { label: 'Hold report' }] }]
+
+  function renderSourceTask(events: RunEvent[]) {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(2000)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(500)
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+    saveThreadScroll('r1:main', { top: 640, atBottom: false })
+    return render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={['/p/alpha/tasks/r1/chat#ask']}>
+          <main data-slot="main"><ThreadView run={run('waiting')} thread={reduceThread(events)} /></main>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  afterEach(() => {
+    cleanup()
+    clearThreadScrollCaches()
+    vi.restoreAllMocks()
+  })
+
+  it.each([false, true])('opens a plain-text waiting request at latest (historical answered card: %s)', (answeredCard) => {
+    const earlier = answeredCard ? [
+      line(8, 'ask.requested', { requestId: 'old-ask', questions }),
+      line(9, 'user-message', { text: 'Publish: Hold report' }),
+      line(9.5, 'ask.closed', { requestId: 'old-ask', reason: 'answered', answer: 'Publish: Hold report' }),
+    ] : []
+    renderSourceTask([...EVENTS, ...earlier, line(10, 'text', { text: 'Please review the updated report before I publish it.' })])
+    expect(screen.queryByRole('button', { name: 'Publish report' })).toBeNull()
+    expect((document.querySelector('[data-slot="main"]') as HTMLElement).scrollTop).toBe(1500)
+  })
+
+  it('still reveals and focuses an unanswered structured question', () => {
+    const reveal = vi.fn()
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: reveal })
+    try {
+      renderSourceTask([...EVENTS, line(8, 'ask.requested', { requestId: 'open-ask', questions })])
+      const choice = screen.getByRole('button', { name: 'Publish report' })
+      expect(document.activeElement).toBe(choice)
+      expect(reveal).toHaveBeenCalledWith({ block: 'center' })
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+    }
+  })
 })
