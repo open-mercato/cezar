@@ -79,7 +79,7 @@ it.each([true, false])('roundtrip with structured question=%s: delivery, native 
     // Two-way is active for this receiver, so the notification invites a Reply.
     expect(question.text.includes('Reply to this message to answer the task')).toBe(true);
     push(2, 'A', question.id);
-    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith(run.id, [{ type: 'text', text: '[via Telegram] A' }]));
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith(run.id, [{ type: 'text', text: '[via Telegram] A' }], {}));
     expect(gate).toHaveBeenCalledTimes(1);
     expect(acknowledgments.some(text => text.startsWith('Delivered to task'))).toBe(false);
     now += 3000; // Pairing confirmations, the question and the acknowledgment share the chat budget.
@@ -103,6 +103,6 @@ it.each([true, false])('roundtrip with structured question=%s: delivery, native 
     const newest = sent.at(-1)!; expect(newest.id).not.toBe(question.id);
     push(4, 'B', newest.id);
     await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
-    expect(sendMessage).toHaveBeenLastCalledWith(run.id, [{ type: 'text', text: '[via Telegram] B' }]);
+    expect(sendMessage).toHaveBeenLastCalledWith(run.id, [{ type: 'text', text: '[via Telegram] B' }], {});
   } finally { await service?.dispose(); store?.flush(); await rm(root, { recursive: true, force: true }); vi.unstubAllEnvs(); }
 }, 15000);
