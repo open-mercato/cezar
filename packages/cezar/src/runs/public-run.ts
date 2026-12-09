@@ -1,14 +1,8 @@
-import type { ChatSourceProvenance } from '@open-mercato/cezar-contract';
 import type { RunRecord } from './store.ts';
 
-/** No chat, user, bot or message identifier. */
-export type PublicChatSource = ChatSourceProvenance;
-export type PublicRun = Omit<RunRecord, 'chatSource'> & { chatSource?: PublicChatSource };
+export type PublicRun = RunRecord;
 
-/** Every run that leaves the process (routes, SSE frames) goes through here. */
+/** The chat-aware projection is introduced by the next stacked PR. */
 export function publicRun(run: RunRecord): PublicRun {
-  const { chatSource, ...rest } = run;
-  if (!chatSource) return rest;
-  const { provider, id, projectId, receiverId, requestId, runId, createdAt } = chatSource;
-  return { ...rest, chatSource: { provider, id, projectId, receiverId, requestId, ...(runId ? { runId } : {}), createdAt } };
+  return run;
 }
