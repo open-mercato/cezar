@@ -1,5 +1,5 @@
 import { extensionChatRouteParamsSchema, chatSchemas, chatOpaqueIdSchema } from '@open-mercato/cezar-contract';
-import { telegramSchemas } from '@open-mercato/cezar-contract';
+import { telegramSchemas, slackSchemas, discordSchemas } from '@open-mercato/cezar-contract';
 import { prepareChatControl } from '../chat/controls.ts';
 import { createChatBindingRoutes, createChatRoutes } from './chat-routes.ts';
 import { ChatBindings } from '../chat/bindings.ts';
@@ -1894,6 +1894,8 @@ export function createAppParts(deps: ServerDeps) {
     },
   };
   const telegramBindingRoutes = createChatBindingRoutes('telegram', new ChatBindings(bindingDependencies), telegramSchemas);
+  const slackBindingRoutes = createChatBindingRoutes('slack', new ChatBindings({ ...bindingDependencies, provider: 'slack' }), slackSchemas);
+  const discordBindingRoutes = createChatBindingRoutes('discord', new ChatBindings({ ...bindingDependencies, provider: 'discord' }), discordSchemas);
   const chatFor = <T,>(select: (service: Awaited<ReturnType<WebhookCoordinator['get']>>, params?: Record<string, string>) => T) =>
     async (raw: string | undefined, params?: Record<string, string>): Promise<T | undefined> => {
       const { id, root, boot } = await resolveVisibleProject(raw);
@@ -1904,6 +1906,8 @@ export function createAppParts(deps: ServerDeps) {
   const chatUnavailable = () => chatUnavailableReason(capabilities().localHandoff ? 'local' : 'hosted');
   const validateChatProject = async (raw: string | undefined) => { await resolveVisibleProject(raw); };
   const telegramRoutes = createChatRoutes('telegram', chatFor(service => service.telegram), chatUnavailable, telegramSchemas, validateChatProject);
+  const slackRoutes = createChatRoutes('slack', chatFor(service => service.slack), chatUnavailable, slackSchemas, validateChatProject);
+  const discordRoutes = createChatRoutes('discord', chatFor(service => service.discord), chatUnavailable, discordSchemas, validateChatProject);
   const extensionBindings = createChatBindingRoutes('extension-chat/:extensionId/:providerId',
     params => new ChatBindings({ ...bindingDependencies, provider: `${params.extensionId}/${params.providerId}` }),
     chatSchemas(chatOpaqueIdSchema, chatOpaqueIdSchema, chatOpaqueIdSchema, z.string().min(1)), extensionChatRouteParamsSchema);
@@ -1912,7 +1916,7 @@ export function createAppParts(deps: ServerDeps) {
     chatSchemas(chatOpaqueIdSchema, chatOpaqueIdSchema, chatOpaqueIdSchema, z.string().min(1).max(32768)), validateChatProject);
   // Setup progress needs live updates whenever notifications work, task control or not.
   const chatTopicEnabled = !!webhooks && !chatNotificationsUnavailableReason(capabilities().localHandoff ? 'local' : 'hosted');
-  const offChatTopics = (['telegram', 'extensions'] as const).map(provider => chatTopicEnabled ? deps.socketHub?.registerTopic(`${provider}-inbound`, {
+  const offChatTopics = (['telegram', 'slack', 'discord', 'extensions'] as const).map(provider => chatTopicEnabled ? deps.socketHub?.registerTopic(`${provider}-inbound`, {
     snapshot: async () => ({ changed: true as const }),
     start: publish => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -9481,6 +9485,8 @@ export function createAppParts(deps: ServerDeps) {
 
   const v1 = new Hono<ProjectApiEnv>()
     .route('/', telegramRoutes)
+    .route('/', slackRoutes)
+    .route('/', discordRoutes)
     .route('/', extensionChatRoutes)
     .use('*', resolveProjectScope)
     .route('/', launchKeyRoutes)
@@ -10506,6 +10512,8 @@ export function createAppParts(deps: ServerDeps) {
     workspaceV1,
     globalV1,
     telegramBindingRoutes,
+    slackBindingRoutes,
+    discordBindingRoutes,
     extensionBindings,
     finish(routed: { get: (path: string, handler: (c: Context) => Response | Promise<Response>) => unknown; request: (path: string, init?: RequestInit) => Response | Promise<Response>; fetch: (request: Request) => Response | Promise<Response> }) {
       // ---- SPA catch-all -------------------------------------------------------
@@ -10533,6 +10541,8 @@ type ProjectV1Schema = SchemaOf<AppParts['v1']>;
 type WorkspaceV1Schema = SchemaOf<AppParts['workspaceV1']>;
 type GlobalV1Schema = SchemaOf<AppParts['globalV1']>;
 type TelegramBindingSchema = SchemaOf<AppParts['telegramBindingRoutes']>;
+type SlackBindingSchema = SchemaOf<AppParts['slackBindingRoutes']>;
+type DiscordBindingSchema = SchemaOf<AppParts['discordBindingRoutes']>;
 type ExtensionBindingSchema = SchemaOf<AppParts['extensionBindings']>;
 
 /**
@@ -10547,14 +10557,18 @@ export type ServerApp = Hono<
   | PrefixSchema<WorkspaceV1Schema, typeof V1_PREFIX>
   | PrefixSchema<GlobalV1Schema, typeof V1_PREFIX>
   | PrefixSchema<TelegramBindingSchema, typeof V1_PREFIX>
+  | PrefixSchema<SlackBindingSchema, typeof V1_PREFIX>
+  | PrefixSchema<DiscordBindingSchema, typeof V1_PREFIX>
   | PrefixSchema<ExtensionBindingSchema, typeof V1_PREFIX>,
   '/'
 >;
 
 export function createApp(deps: ServerDeps): ServerApp {
-  const { app, v1, workspaceV1, globalV1, telegramBindingRoutes, extensionBindings, finish } = createAppParts(deps);
+  const { app, v1, workspaceV1, globalV1, telegramBindingRoutes, slackBindingRoutes, discordBindingRoutes, extensionBindings, finish } = createAppParts(deps);
   const routed = app
     .route(V1_PREFIX, telegramBindingRoutes)
+    .route(V1_PREFIX, slackBindingRoutes)
+    .route(V1_PREFIX, discordBindingRoutes)
     .route(V1_PREFIX, extensionBindings)
     .route(V1_PREFIX, globalV1)
     .route(V1_SCOPED_PREFIX, v1)
