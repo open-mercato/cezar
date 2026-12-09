@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { extensionChatProviderSchema } from './chat.js'
-export * from './chat.js'
+import { extensionChatProviderSchema } from './chat.ts'
+export * from './chat.ts'
 
 /** Extension API versions this SDK (and a host built with it) accepts in `apiVersion`.
  *  Compatibility policy: docs/authoring-extensions.md § Versioning. */

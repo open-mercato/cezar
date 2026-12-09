@@ -1,11 +1,11 @@
 /** The extension author surface: manifest schemas, the context API and lifecycle helpers.
  *  Host HTTP and IPC shapes are deliberately not exported. */
-export * from './schemas.js'
+export * from './schemas.ts'
 import type { z } from 'zod'
 import type {
   extensionFormSchema, extensionPanelSchema, ExtensionJsonValue, ExtensionPermission, ExtensionTaskContext,
   ExtensionTaskSummary, ExtensionTaskProposal, ExtensionProposalReceipt, ExtensionTaskNotification,
-} from './schemas.js'
+} from './schemas.ts'
 
 export type MaybePromise<T> = T | Promise<T>
 export type Disposable = { dispose(): MaybePromise<unknown> }

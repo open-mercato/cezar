@@ -1,7 +1,8 @@
 // One supervisor for every extension worker process cezar spawns, shipped chat adapters included.
 // It owns only the process plumbing — env policy, line framing, stderr drain, hung
 // detection, bounded stop and restart budgets. Each host keeps its own frame protocol (protocol.ts).
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn } from '../core/process-launch.ts'
 import { encodeFrame, MAX_FRAME_BYTES } from './rpc.ts'
 
 // Network-relevant variables only: never PATH, HOME, credentials or NODE_OPTIONS.
