@@ -28,5 +28,7 @@ PR: #2734
 
 ### Phase 2: Validation and review
 
-- [ ] 2.1 Run ordered validation and independent review
-- [ ] 2.2 Publish verified outcome and release ownership
+- [x] 2.1 Run ordered validation and independent review — 022e3e750b7725bd176ea7f26a79961f53373109
+- [x] 2.2 Publish verified outcome and release ownership
+
+Final evidence: `.ai/runs/2026-12-09-mobile-cross-spawn-verification.md`. All five configured gates pass; 20,363 unit/component tests (16 existing skips), 58 core tests, build/check:pack and 37 package tests. Independent final [APPROVE](https://github.com/open-mercato/cezar/pull/2734#pullrequestreview-6256602528) on 022e3e750 clears B1; GitHub rejected author self-approval, so this is a COMMENTED independent verdict, not native approval. Final bookkeeping changes only these Markdown records; product/source/config hashes remain identical to the validated head. Ready promotion and exact-owner claim release are the final publication transaction; no merge or automerge. Eligible GitHub approval and current-head checks still gate merge.
