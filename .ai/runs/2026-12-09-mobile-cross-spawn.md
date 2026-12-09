@@ -17,12 +17,14 @@ Risks: the vulnerability affects Windows build tooling. Linux installed-path/smo
 
 ## Progress
 
+PR: #2734
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Ownership and remediation
 
-- [ ] 1.1 Publish plan and claim the dedicated draft PR
-- [ ] 1.2 Patch and verify the mobile dependency resolution
+- [x] 1.1 Publish plan and claim the dedicated draft PR — eb6ca5c82164eb9f5c00962963de78bf40182788
+- [x] 1.2 Patch and verify the mobile dependency resolution — 6b08a0e7acc1840dc4ebd8ed17096a82035f64a4
 
 ### Phase 2: Validation and review
 
