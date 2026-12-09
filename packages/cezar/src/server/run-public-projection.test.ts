@@ -40,7 +40,7 @@ describe('run responses never expose Telegram delivery identifiers', () => {
   });
 
   const send = async (method: string, path: string, body?: unknown) => {
-    const app = createApp({ repoRoot, store, manager: { isActive: () => false } as unknown as RunManager, version: '0.0.0-test' });
+    const app = createApp({ repoRoot, store, manager: { isActive: () => false, reclaimWorktreesOf: () => undefined } as unknown as RunManager, version: '0.0.0-test' });
     const res = await apiRequest(app, path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) });
     expect(res.status).toBe(200);
     return res.json();

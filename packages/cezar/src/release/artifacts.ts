@@ -1,7 +1,7 @@
 /** Disk-side release invariants shared by stable, preview and release-line stamping. */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../core/process-launch.ts';
 import { ADAPTER_KEYS, type ReleaseManifests } from './manifests.ts';
 
 export function adapterManifestWrites(
@@ -32,9 +32,9 @@ export function rebuildReleaseArtifacts(root: string): void {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts?: Record<string, string> };
   if (!pkg.scripts?.build) return;
   const npm = process.env.npm_execpath;
-  execFileSync(npm ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm',
-    npm ? [npm, 'run', 'build'] : ['run', 'build'], {
-      cwd: root, stdio: 'inherit', timeout: 600_000,
-      shell: !npm && process.platform === 'win32',
-    });
+  const options = { cwd: root, stdio: 'inherit' as const, timeout: 600_000 };
+  // Under npm, re-enter its own CLI; otherwise npm.cmd needs cmd.exe on Windows (fixed argv, no shell option).
+  if (npm) execFileSync(process.execPath, [npm, 'run', 'build'], options);
+  else if (process.platform === 'win32') execFileSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', 'npm run build'], options);
+  else execFileSync('npm', ['run', 'build'], options);
 }

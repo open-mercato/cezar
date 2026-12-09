@@ -18,8 +18,8 @@ function sources(dir: string, out: string[] = []): string[] {
   return out
 }
 
-// A bare specifier ('tsx'), or an expression that is visibly a URL.
-const urlLike = (expr: string) => /^['"][^'"/\\:]+['"]$/.test(expr) || /pathToFileURL\(|\.href\b|(Url|URL)$/.test(expr)
+// A bare specifier ('tsx'), a data: URL, or an expression that is visibly a URL.
+const urlLike = (expr: string) => /^['"][^'"/\\:]+['"]$/.test(expr) || /^[`'"]data:/.test(expr) || /pathToFileURL\(|\.href\b|(Url|URL)$/.test(expr)
 
 export function pathImports(text: string): string[] {
   const found: string[] = []
@@ -37,6 +37,7 @@ describe('ESM import specifiers are file:// URLs, never filesystem paths', () =>
     expect(pathImports(`workerExecArgv:['--import',preload]`)).toEqual(['--import preload'])
     expect(pathImports('`import {X} from ${JSON.stringify(fileURLToPath(u))}`')).toHaveLength(1)
     expect(pathImports(`['--import', 'tsx', '--import', pathToFileURL(p).href, '--import', loaderUrl]`)).toEqual([])
+    expect(pathImports("['--import', `data:text/javascript,${code}`]")).toEqual([])
   })
 
   it('no test, fixture or script hands the ESM loader an absolute path', () => {
