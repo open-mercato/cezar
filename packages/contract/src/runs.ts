@@ -1392,6 +1392,19 @@ export type ImageInput = AttachmentInput;
  * refuses `.omit()` on a schema that carries refinements. Validate with `createRunInputSchema`
  * below — this half accepts a body naming both `workflow` and `steps`, which the server does not.
  */
+/** What `git check-ref-format --branch` refuses, minus the rules that need a repo: option-like,
+ *  `..`, `@{`, control/space/`~^:?*[\\`, `//`, a `.`/`.lock` component suffix, a trailing `/` or `.`. */
+export function isValidGitRefName(name: string): boolean {
+  if (name === '' || name === '@' || name.startsWith('-') || name.startsWith('/') || name.endsWith('/') || name.endsWith('.')) return false;
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x20\x7f~^:?*[\\]|\.\.|@\{|\/\//.test(name)) return false;
+  return name.split('/').every((part) => !part.startsWith('.') && !part.endsWith('.lock'));
+}
+const gitRefNameSchema = z
+  .string()
+  .max(200, 'must be at most 200 characters')
+  .refine(isValidGitRefName, 'must be a valid git branch name');
+
 export const createRunInputBaseSchema = z
   .object({
     workflow: z.string().min(1).optional(),
@@ -1438,6 +1451,11 @@ export const createRunInputBaseSchema = z
       .max(20_000, 'must be at most 20000 characters')
       .optional()
       .transform((s) => (s ? s : undefined)),
+    /** Fork this one task from this branch instead of the project's configured `baseBranch`
+     *  (#2660). A local or base-remote branch name (`cez/<id8>` of another task included); the
+     *  server resolves it, fetching first, and an unresolvable name is a 400 — never a silent
+     *  fallback. Needs a worktree (not with `worktree: false` or `readOnly`). */
+    baseBranch: gitRefNameSchema.optional(),
     /** Attachments pasted into the new-task form — screenshots, and since #950 PDF/TXT/MD files
      *  too; delivered with the first agent step. The key keeps its name: the wire contract widened
      *  in place rather than growing a second list. */

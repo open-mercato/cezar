@@ -76,9 +76,16 @@ function clipVisible(text: string, max: number): string {
   return text.slice(0, at + Math.max(0, max - visible));
 }
 
+/**
+ * Longest option label, in visible characters. Equals the 120 the persisted `attentionRequest` and
+ * the outbound webhook contract already carry, so no label is clipped there (#2658). Labels are the
+ * answer values sent back to the agent, so they are refused above this, never clipped.
+ */
+export const ASK_OPTION_LABEL_MAX = 120;
+
 export const askOptionSchema = z
   .object({
-    label: cardText(1, 60),
+    label: cardText(1, ASK_OPTION_LABEL_MAX),
     description: cardText(0, 280).optional(),
   })
   .strict();

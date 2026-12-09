@@ -1,5 +1,7 @@
 # Needs you triage: dismiss, snooze and "probably done" (2026-11-23)
 
+Status: **implemented** in #2440, #2443 and #2444.
+
 Design page (approved, variant A): the task's `needs-you-design.html` artifact. Builds on
 `2026-11-20-phone-notifications-inbox.md` (the attention list) and `2026-11-17-questions-inbox.md`.
 

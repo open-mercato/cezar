@@ -1,5 +1,8 @@
 # Terminal descendant proc reads (#2349)
 
+**Status:** design merged ahead of its code (#2370). Not implemented on `main`: `server/terminal/foreground.ts` and
+`process-tree.ts` still run `ps`. The implementation is in PR #2371 (open as of 2026-12-06).
+
 ## TLDR
 Linux terminal polls and shutdown currently run all-user `ps`. Replace those reads with a traversal rooted at cezar so unrelated users' proc files are not read: the only file opened outside cezar's tree is the `stat` of a stale, PID-reused children entry, which the PPID check then rejects before anything else of it is read. Preserve setuid descendants and existing terminal lifecycle behavior.
 
