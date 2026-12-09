@@ -40,12 +40,14 @@ The first read-only dependency child failed before model startup because Codex r
 
 ## Progress
 
+PR: #2737
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Minimal compatible remediation
 
-- [ ] 1.1 Update mobile toolchain and prove target removal
-- [ ] 1.2 Verify mobile resolution and integration
+- [x] 1.1 Update mobile toolchain and prove target removal — 3270ff48b
+- [x] 1.2 Verify mobile resolution and integration — 3270ff48b
 
 ### Phase 2: Validation and review
 
