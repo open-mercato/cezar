@@ -178,9 +178,11 @@ that cadence and on window focus; there is no refresh button.
   task's displayed hunks is listed in a "not on this diff" group with its original line and a GitHub
   link — never dropped.
 - Read-only: never editable or deletable, and never part of the user's self-review draft on their
-  own. A thread's **Add to chat** button copies it in, once, as a new line comment of the user's (the
-  thread quoted with its authors and link, the code from its hunk), which they can edit or remove
-  before it goes with the next message. A file-level thread has no line and offers no button.
+  own. A thread's **Add to chat** button adds it, once, as a chip in the message box like any other
+  comment: a line comment marked `github: {author, url}` (the thread quoted with its authors and link,
+  the code from its hunk) that goes with the next message. The diff draws no card for it, since the
+  GitHub thread is already on that line, and the tree's own-comment count leaves it out. The chip's ✕
+  removes it. A file-level thread has no line and offers no button.
 - **Reply** posts to the thread on GitHub with the user's own `gh` login:
   `POST /api/v1/github/prs/:number/review-comments/:commentId/replies` (additive) calls
   `pulls/{n}/comments/{root}/replies` with a raw `-f body=` field, forgets the cached list, and the

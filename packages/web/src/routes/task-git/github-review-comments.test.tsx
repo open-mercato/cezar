@@ -123,6 +123,7 @@ describe('reviewThreadComment (Add to chat)', () => {
       side: 'new',
       line: 2,
       excerpt: 'two',
+      github: { author: 'ada', url: 'https://github.com/acme/demo/pull/9#discussion_r1' },
     })
   })
 
@@ -257,7 +258,7 @@ describe('GitHub review comments on the Changes tab', () => {
     expect(paths.some((p) => p.includes('/github/prs/9/review-comments'))).toBe(true)
   })
 
-  it('adds a thread to the chat as the user\'s own line comment, once', async () => {
+  it('adds a thread to the chat as a chip, once, without a card in the diff', async () => {
     stubFetch(RUN)
     renderRoute()
     const button = () =>
@@ -266,10 +267,20 @@ describe('GitHub review comments on the Changes tab', () => {
     fireEvent.click(button()!)
     await waitFor(() => expect(savedComments.length).toBe(1))
     expect(savedComments[0]).toEqual([
-      expect.objectContaining({ path: 'notes.md', side: 'new', line: 2, body: expect.stringContaining('> Use **bold** here') }),
+      expect.objectContaining({
+        path: 'notes.md',
+        side: 'new',
+        line: 2,
+        body: expect.stringContaining('> Use **bold** here'),
+        github: { author: 'ada', url: 'https://github.com/acme/demo/pull/9#discussion_r1' },
+      }),
     ])
-    // Now it is the user's comment on that line, and a second press keeps just the one.
-    await waitFor(() => expect(document.querySelector('[data-slot="diff-line-comment"]')).not.toBeNull())
+    // It joins the message box as a GitHub chip, and the diff draws no extra card for it.
+    await waitFor(() => expect(document.querySelector('[data-slot="diff-comment-chip"]')).not.toBeNull())
+    expect(document.querySelector('[data-slot="diff-comment-chip"]')?.textContent).toContain('notes.md +2')
+    expect(document.querySelector('[data-slot="diff-line-comment"]')).toBeNull()
+    expect(document.querySelector('[data-slot="tree-file"][data-path="notes.md"] [data-slot="comment-count"]')).toBeNull()
+    // A second press keeps just the one.
     fireEvent.click(button()!)
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(savedComments).toHaveLength(1)

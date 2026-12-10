@@ -6,7 +6,6 @@ import {
   createAnchorResolver,
   type DiffExternalThread,
   type DiffLineAnchor,
-  type DiffNewLineComment,
 } from '@/components/diff'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -15,13 +14,14 @@ import { shortAge } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { GithubAvatar } from '../github/github-avatar'
+import type { NewDiffComment } from '../task-thread/diff-comments'
 import { GithubMarkdown } from '../github/github-markdown'
 
 /**
  * GitHub inline review comments on the task Changes tab (spec 2026-07-18-github-comment-threads,
  * follow-up). Read-only: they are drawn here and never enter the self-review store
- * (`useDiffComments`) on their own. Only an explicit "Add to chat" copies a thread in, as a new
- * comment of the user's that they can edit or drop before sending (`reviewThreadComment`).
+ * (`useDiffComments`) on their own. Only an explicit "Add to chat" copies a thread in, as a chip
+ * in the message box that goes with the next message (`reviewThreadComment`).
  * "Reply" posts to the GitHub thread itself, with the user's own `gh` login.
  */
 
@@ -114,10 +114,10 @@ export function reviewThreadNote(thread: ReviewThread): string {
 }
 
 /**
- * The thread as a new line comment of the user's ("Add to chat"): on the row the diff placed it
- * at, else on the line it was left on. `undefined` for a whole-file comment, which has no line.
+ * The thread as a comment for the chat ("Add to chat"): anchored on the row the diff placed it
+ * at, else on the line it was left on, and marked `github` so the diff does not draw it twice. `undefined` for a whole-file comment, which has no line.
  */
-export function reviewThreadComment(thread: ReviewThread, anchor?: DiffExternalThread): DiffNewLineComment | undefined {
+export function reviewThreadComment(thread: ReviewThread, anchor?: DiffExternalThread): NewDiffComment | undefined {
   const { root } = thread
   const line = anchor?.line ?? root.line ?? root.originalLine
   if (root.subjectType === 'file' || line === undefined) return undefined
@@ -132,6 +132,7 @@ export function reviewThreadComment(thread: ReviewThread, anchor?: DiffExternalT
     ...(startLine !== undefined && startSide !== undefined && startLine !== line ? { start: { side: startSide, line: startLine } } : {}),
     excerpt: hunkTail(root.diffHunk, span),
     body: reviewThreadNote(thread),
+    github: { author: root.author, url: root.url },
   }
 }
 

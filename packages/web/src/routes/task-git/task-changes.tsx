@@ -12,7 +12,7 @@ import { toast } from '@/components/ui/toaster'
 import { gitActionPolicy, type GitActionId } from '@/lib/git-actions'
 import { useIsDesktop } from '@/lib/use-desktop'
 
-import { useDiffComments } from '../task-thread/diff-comments'
+import { isOwnLineComment, useDiffComments } from '../task-thread/diff-comments'
 import { useContinueAction } from '../task-thread/follow-up-engine'
 import { revealFromSearch } from '../task-thread/review-comments-block'
 import { TaskComposer, TaskDock } from '../task-thread/task-composer'
@@ -138,11 +138,14 @@ export function ChangesView({
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
+  // The user's own line comments: what the diff draws and the tree counts. GitHub threads added to
+  // the chat ride the review (and keep the dock up) but are drawn as the GitHub thread itself.
+  const ownLineComments = useMemo(() => diffComments.comments.filter(isOwnLineComment), [diffComments.comments])
   const commentCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const comment of diffComments.comments) counts.set(comment.path, (counts.get(comment.path) ?? 0) + 1)
+    for (const comment of ownLineComments) counts.set(comment.path, (counts.get(comment.path) ?? 0) + 1)
     return counts
-  }, [diffComments.comments])
+  }, [ownLineComments])
 
   const queryClient = useQueryClient()
   const invalidateRuns = () => queryClient.invalidateQueries({ queryKey: queryKeys.runs.all })
@@ -182,19 +185,17 @@ export function ChangesView({
     for (const comment of reviewComments.data?.comments ?? []) counts.set(comment.path, (counts.get(comment.path) ?? 0) + 1)
     return counts
   }, [reviewComments.data])
-  // "Add to chat": the thread becomes the user's OWN line comment (editable, removable), so it
-  // rides the next message like any other. Pressed twice, it is kept once.
+  // "Add to chat": the thread joins the review as a chip in the message box, like any other comment,
+  // and goes with the next message. The diff draws no extra card for it. Pressed twice, kept once.
   const { comments: ownComments, ready: commentsReady } = diffComments
   const addThreadToChat = useCallback(
     (thread: ReviewThread, anchor?: DiffExternalThread) => {
       const comment = reviewThreadComment(thread, anchor)
       if (!comment || !commentsReady) return undefined
       return () => {
-        const held = ownComments.some(
-          (c) => c.path === comment.path && c.side === comment.side && c.line === comment.line && c.body === comment.body,
-        )
-        if (held) return toast('Already in your review — it goes with your next message.')
-        if (addDiffComment(comment)) toast('Added to your review — it goes with your next message.')
+        const held = ownComments.some((c) => c.github?.url === comment.github?.url)
+        if (held) return toast('Already in the chat — it goes with your next message.')
+        if (addDiffComment(comment)) toast('Added to the chat — it goes with your next message.')
         else toast('Could not add it — your review is full.', { tone: 'danger' })
       }
     },
@@ -422,7 +423,7 @@ export function ChangesView({
                 onOpenInApp={
                   health.data?.capabilities.localHandoff ? (path) => openImage.mutate(path) : undefined
                 }
-                comments={diffComments.comments}
+                comments={ownLineComments}
                 // Not until the stored comments have loaded — see `DiffComments.ready`.
                 onAddComment={diffComments.ready ? addComment : undefined}
                 onEditComment={diffComments.update}
