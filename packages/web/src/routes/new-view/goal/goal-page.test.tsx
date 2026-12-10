@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   detailError: null as ApiError | null,
   refetch: vi.fn(),
   skipped: [] as unknown[],
+  messagesPending: false,
+  refetchMessages: vi.fn(async () => ({})),
 }))
 
 const goal = { id: 'g1', title: 'Ship it', status: 'active', kind: 'one-off', routineRefs: [], effectiveMergeProposals: 'card' } as unknown as GoalSummary
@@ -53,7 +55,11 @@ vi.mock('./goal-data', async (importOriginal) => ({
       tasks,
     },
   }),
-  useGoalMessages: () => ({ data: mocks.messages }),
+  useGoalMessages: () => ({
+    data: mocks.messagesPending ? undefined : mocks.messages,
+    isPending: mocks.messagesPending, isFetching: mocks.messagesPending, isFetchedAfterMount: !mocks.messagesPending,
+    refetch: mocks.refetchMessages,
+  }),
   useSendGoalMessage: () => ({ mutateAsync: mocks.send }),
   useGoalDecide: () => vi.fn(),
   useMarkGoalDone: () => ({ mutate: vi.fn(), isPending: false }),
@@ -124,6 +130,8 @@ afterEach(() => {
   mocks.messages = []
   mocks.detailError = null
   mocks.skipped = []
+  mocks.messagesPending = false
+  mocks.refetchMessages.mockClear()
   mocks.refetch.mockReset()
   forgetWorkspaceDrafts('ws')
   localStorage.clear()
@@ -592,6 +600,67 @@ describe('the question in the reply box', () => {
     expect(screen.queryByRole('button', { name: 'Previous question' })).toBeNull()
     expect(screen.getByRole('button', { name: /Skipped \(1\)/ })).toBeTruthy()
     expect(mocks.send).toHaveBeenCalledTimes(sends)
+  })
+})
+
+describe('opening a question while the chat still loads (item-845533)', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+  const question = { id: 'q1', seq: 1, at: '2026-12-03T08:00:00.000Z', kind: 'assistant', turn: 'chat', streaming: false, commands: [],
+    text: 'Words of q1.', ask: { questions: [{ header: 'Pick', question: 'Post the review?', options: [{ label: 'Yes' }, { label: 'No' }] }] } }
+  const page = (entry: string) => {
+    // jsdom has no CSS.escape; the chat's anchor lookup needs one.
+    if (!globalThis.CSS?.escape) vi.stubGlobal('CSS', { escape: (value: string) => value })
+    const manager = managerFixture({ id: 'ws' })
+    return render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={[entry]}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('shows a skeleton, never the empty "Ask how it is going" state, until the history arrives', () => {
+    mocks.phone = false
+    mocks.messagesPending = true
+    const view = page('/ws/ws/goals/g1')
+    expect(document.querySelector('[data-slot="goal-chat-loading"]')).toBeTruthy()
+    expect(screen.queryByText('Ask how it is going, or say what to do next.')).toBeNull()
+    view.unmount()
+    mocks.messagesPending = false
+    page('/ws/ws/goals/g1')
+    expect(document.querySelector('[data-slot="goal-chat-loading"]')).toBeNull()
+    expect(screen.getByText('Ask how it is going, or say what to do next.')).toBeTruthy()
+  })
+
+  it('holds the linked card’s place with a skeleton at once, then "Still loading… Retry" after 8s', () => {
+    vi.useFakeTimers()
+    try {
+      mocks.phone = false
+      mocks.messagesPending = true
+      page('/ws/ws/goals/g1#decision-q1')
+      expect(document.querySelector('[data-slot="question-opening"]')).toBeTruthy()
+      expect(document.querySelector('[data-slot="goal-reply-box"]')).toBeNull()
+      act(() => { vi.advanceTimersByTime(8_000) })
+      expect(document.querySelector('[data-slot="question-opening"]')).toBeNull()
+      expect(screen.getByText('Still loading…')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(mocks.refetchMessages).toHaveBeenCalled()
+      // Retry starts the wait over: the skeleton is back.
+      expect(document.querySelector('[data-slot="question-opening"]')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('opens the card in the reply line once it is read', () => {
+    mocks.phone = false
+    mocks.decisions = [question]
+    page('/ws/ws/goals/g1#decision-q1')
+    expect(document.querySelector('[data-slot="question-opening"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe('q1')
   })
 })
 

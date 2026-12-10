@@ -2,6 +2,7 @@ import { ArrowUpRightIcon, ChevronDownIcon } from 'lucide-react'
 import { Link } from 'react-router'
 
 import { useGoals } from '@/api/goals'
+import { OpeningButton } from '@/components/open-feedback'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { inlineReferenceText } from '@/lib/managers'
@@ -25,7 +26,12 @@ function actionLink(action: GoalAction, concise: boolean) {
 }
 
 /** A short route to each action. The existing goal reply and task pages handle the action itself. */
-export function GoalAttentionBar({ workspaceId, goalId }: { workspaceId: string; goalId: string }) {
+export function GoalAttentionBar({ workspaceId, goalId, openingId }: {
+  workspaceId: string
+  goalId: string
+  /** The card a click asked for and the page is still reading: its button goes busy (item-845533). */
+  openingId?: string | undefined
+}) {
   const goals = useGoals(workspaceId).data?.goals
   const [first, ...more] = useWorkspaceGoalActions(workspaceId, goals).get(goalId) ?? []
   if (!first) return null
@@ -33,7 +39,9 @@ export function GoalAttentionBar({ workspaceId, goalId }: { workspaceId: string;
     <section aria-label="Goal attention" data-slot="goal-attention" className="shrink-0 border-b border-border bg-muted/40">
       <div className="mx-auto flex min-h-11 w-full max-w-[860px] items-center gap-2 px-3 text-ui md:px-6">
         <p data-slot="goal-attention-title" className="min-w-0 flex-1 truncate font-medium"><ManagerReferenceText text={first.title} /></p>
-        <Button asChild size="sm" variant="outline" className="shrink-0 pointer-coarse:min-h-11">{actionLink(first, true)}</Button>
+        {openingId !== undefined && first.decisionId === openingId
+          ? <OpeningButton className="pointer-coarse:min-h-11" />
+          : <Button asChild size="sm" variant="outline" className="shrink-0 pointer-coarse:min-h-11">{actionLink(first, true)}</Button>}
         {more.length > 0 ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

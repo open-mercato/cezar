@@ -42,7 +42,7 @@ import { TryNewViewMenuItem } from '@/routes/new-view/new-view-pill'
 import { PrepBanner, PrepNewViewDialog } from '@/routes/new-view/prep-new-view'
 import { isNewViewPathname, lastNewViewPage, noteShownView, shouldUseNewViewShell } from '@/routes/new-view/paths'
 import { deepLinkNeedsAttention, resolveNewViewDeepLink } from '@/routes/new-view/deep-link'
-import { ScreenLoading } from '@/components/loading-state'
+import { OpeningScreen } from '@/components/open-feedback'
 import { useViewPreferenceSync } from '@/routes/new-view/view-preference'
 import { isSettingsPathname } from '@/lib/settings-path'
 
@@ -140,7 +140,7 @@ function NewViewManagerEntry({ children, bootProject }: { children: ReactNode; b
   const waits = !isNewViewPathname(pathname) && deepLinkNeedsAttention(pathname)
   const attention = useAttention(waits)
   // The question's goal comes from the attention list; never show the Classic page meanwhile.
-  if (waits && attention.isPending) return <ScreenLoading label="Opening…" />
+  if (waits && attention.isPending) return <OpeningScreen label="Opening…" onRetry={attention.refetch} />
   const target = resolveNewViewDeepLink({ pathname, search, hash }, { phone, bootProjectId: bootProject, attention: attention.data?.items })
   return target ? <Navigate to={target} replace state={{ from: lastNewViewPage() ?? undefined }} /> : children
 }
