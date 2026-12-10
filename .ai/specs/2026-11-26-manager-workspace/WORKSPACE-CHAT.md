@@ -53,6 +53,10 @@ another workspace's goal tracks (journey 8). The router (`POST /workspace/say/ro
 choices show inside the modal; nothing is sent until the pick, which goes with the send as `decide.choice`. Close,
 done and move still confirm.
 
+The phone's Do something sheet and the workspace home's text box use the same router: the choices show in the sheet
+or under the box, and only the pick sends. The home box no longer creates a goal or a quick task by its own rules;
+questions still go to the manager as conversation, and a routine still waits for its own approval.
+
 A PR review (“review #484”, “review <PR url>”) is filed by its own rule: the goal whose tasks or checklist reference
 that PR, else the workspace's review goal, else Quick tasks. Its task runs in the project whose git remote owns the
 PR's repository (for a bare number: the project of the goal that owns it, else the only GitHub project), with the

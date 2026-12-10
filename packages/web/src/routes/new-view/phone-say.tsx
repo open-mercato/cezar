@@ -1,5 +1,5 @@
 import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AttachmentEntry, ManagerSummary, SayTarget } from '@open-mercato/cezar-api-client'
+import type { AttachmentEntry, ManagerGoalProposalChoice, ManagerSummary, SayRouteResponse, SayTarget } from '@open-mercato/cezar-api-client'
 import { CheckIcon, ChevronDownIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
@@ -18,7 +18,7 @@ import { cn } from '@/lib/utils'
 import { AddRepoMenu, wantsAddRepo } from './add-repo'
 import { workspacePath } from './paths'
 import { SayOptionsRow, sayOptionsSummary } from './say-options'
-import { SayAnswerCard, SayHeading, SaySuggestions } from './say-answer'
+import { SayAnswerCard, SayAskChoices, SayHeading, SaySuggestions } from './say-answer'
 import { deliverSay, NO_SAY_OPTIONS, routedSayReceipt, SayPausedError, sayTaskDefaults, type SayOptions, type SayReceipt } from './say-send'
 import { SAY_SOMETHING_LABEL, SAY_SOMETHING_UNDO_MS } from './say-something'
 import { sameSayTarget, sayAtQuery, sayDestination, sayPickerGroups, sayTargetLabel, stripSayAt, type SayDestination } from './say-target'
@@ -32,6 +32,14 @@ const FIRST_WORKSPACE = { name: 'All projects', instructions: '', projects: 'all
 
 type Receipt = SayReceipt & { paused?: SayTarget }
 type Phase = 'queued' | 'sending' | null
+type Ask = NonNullable<SayRouteResponse['ask']>
+
+/** The router came back unsure after the send was queued: the sheet asks before anything is sent. */
+class SayAskNeeded extends Error {
+  constructor(readonly ask: Ask) {
+    super(ask.question)
+  }
+}
 
 /**
  * The phone's global composer (item-7d3375): what you write goes to any workspace, as on desktop.
@@ -91,6 +99,8 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
   const [blocked, setBlocked] = useState<SayTarget | null>(null)
   // The last request sent from here: a predicted row never echoes it.
   const [lastSent, setLastSent] = useState<string>()
+  // Truly unclear where it goes (item-7fb3fc): the choices show in the sheet and the pick sends.
+  const [asking, setAsking] = useState<Ask | null>(null)
 
   useEffect(() => () => undo.current?.(), [])
 
@@ -99,11 +109,13 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
     setImages(next)
   }
 
-  const deliver = async (body: string, wire: AttachmentEntry[], line: SayDestination | null, options: SayOptions): Promise<Receipt> => {
+  const deliver = async (body: string, wire: AttachmentEntry[], line: SayDestination | null, options: SayOptions, choice: ManagerGoalProposalChoice | undefined): Promise<Receipt> => {
     let target = line ? line.target : undefined
     if (target === undefined) {
       // Sent before the line came back: ask now, else the workspace on screen.
-      target = await routeSay(body, workspace?.id).then((route) => route.target, () => null)
+      const route = await routeSay(body, workspace?.id).catch(() => null)
+      if (route?.ask && !choice && wire.length === 0) throw new SayAskNeeded(route.ask)
+      target = route?.target ?? null
       if (!target && workspace) target = { workspaceId: workspace.id, workspaceName: workspace.name, paused: Boolean(workspace.inactive) }
     }
     if (!target) {
@@ -116,7 +128,7 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
     }
     let receipt: SayReceipt
     try {
-      receipt = await deliverSay(target, body, wire, options)
+      receipt = await deliverSay(target, body, wire, options, target.goalId ? undefined : choice)
     } catch (failure) {
       if (failure instanceof SayPausedError) {
         setBlocked(target)
@@ -130,11 +142,25 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
     return { ...receipt, ...(target.goalId ? { text: `Sent to ${name} › ${rest}` } : {}), ...(target.paused ? { paused: target } : {}) }
   }
 
-  const submit = async (body: string, wire: AttachmentEntry[], line: SayDestination | null, options: SayOptions) => {
+  // The composer cleared the box: an unclear request puts it back while the choices show.
+  // `cleared`: right after the submit, before the render that empties the box, so refs still hold the old draft.
+  const holdForChoice = (ask: Ask, draft: { text: string; images: PendingAttachment[] }, body: string, cleared = false) => {
+    if (cleared || !textRef.current.trim()) setText(draft.text || body)
+    if (cleared || imagesRef.current.length === 0) setImages(draft.images)
+    setAsking(ask)
+  }
+
+  const submit = async (body: string, wire: AttachmentEntry[], line: SayDestination | null, options: SayOptions, ask: Ask | null, choice?: ManagerGoalProposalChoice) => {
     const draft = submitted.current
     submitted.current = { text: '', images: [] }
     setBlocked(null)
     setReceipt(null)
+    // The router could not tell where it goes: the sheet asks, and the pick sends (item-7fb3fc).
+    if (ask && !choice && wire.length === 0 && !line?.pinned) {
+      holdForChoice(ask, draft, body, true)
+      return
+    }
+    setAsking(null)
     setPhase('queued')
     const undone = await new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => resolve(false), SAY_SOMETHING_UNDO_MS)
@@ -152,8 +178,11 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
     }
     setPhase('sending')
     try {
-      setReceipt(await deliver(body, wire, line, options))
+      setReceipt(await deliver(body, wire, line, options, choice))
       setLastSent(body.trim())
+    } catch (failure) {
+      if (!(failure instanceof SayAskNeeded)) throw failure
+      holdForChoice(failure.ask, draft, body)
     } finally {
       setPhase(null)
     }
@@ -182,6 +211,7 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
               text={text}
               onText={(next) => {
                 setText(next)
+                setAsking(null)
                 if (next.trim()) setReceipt(null)
               }}
               images={images}
@@ -190,6 +220,13 @@ function PhoneSayComposer({ workspace, open: controlledOpen, onOpenChange }: { w
               status={status}
               blocked={blocked}
               onSubmit={submit}
+              asking={asking}
+              onPick={(choice, line, options) => {
+                const body = textRef.current.trim()
+                if (!body) return
+                setText('')
+                void submit(body, [], line, options, null, choice)
+              }}
               receipt={receipt}
               onReceipt={setReceipt}
               lastSent={lastSent}
@@ -213,7 +250,7 @@ function PhaseLine({ phase, onUndo }: { phase: Phase; onUndo: () => void }) {
   return phase === 'sending' ? <p className={LINE} role="status">Sending…</p> : null
 }
 
-function SayBody({ current, text, onText, images, onImagesChange, busy, status, blocked, onSubmit, receipt, onReceipt, lastSent }: {
+function SayBody({ current, text, onText, images, onImagesChange, busy, status, blocked, onSubmit, asking, onPick, receipt, onReceipt, lastSent }: {
   current: ManagerSummary | undefined
   text: string
   onText: (text: string) => void
@@ -222,7 +259,9 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
   busy: boolean
   status: ReactNode
   blocked: SayTarget | null
-  onSubmit: (body: string, wire: AttachmentEntry[], line: SayDestination | null, options: SayOptions) => Promise<void>
+  onSubmit: (body: string, wire: AttachmentEntry[], line: SayDestination | null, options: SayOptions, ask: Ask | null) => Promise<void>
+  asking: Ask | null
+  onPick: (choice: ManagerGoalProposalChoice, line: SayDestination | null, options: SayOptions) => void
   receipt: Receipt | null
   onReceipt: (receipt: Receipt | null) => void
   lastSent: string | undefined
@@ -254,6 +293,10 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
   const custom = sayOptionsSummary(options)
   const lineRef = useRef(line)
   lineRef.current = line
+  // Only the answer for this very text may ask (a kept previous answer belongs to other words).
+  const ask = !override && text.trim() && !route.isPlaceholderData ? route.data?.ask ?? null : null
+  const askRef = useRef(ask)
+  askRef.current = ask
 
   const changeText = (next: string) => {
     onText(next)
@@ -293,7 +336,7 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
         images={images}
         onImagesChange={onImagesChange}
         submitDisabled={busy}
-        onSubmit={(body, wire) => onSubmit(body, wire, lineRef.current, optionsRef.current)}
+        onSubmit={(body, wire) => onSubmit(body, wire, lineRef.current, optionsRef.current, askRef.current)}
         placeholder="What do you want done?"
         ariaLabel="What do you want done?"
         sendShortcut="↵"
@@ -320,6 +363,7 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
         </p>
       ) : null}
       {status}
+      {asking && !busy ? <SayAskChoices ask={asking} className="px-1" onPick={(choice) => onPick(choice, lineRef.current, optionsRef.current)} /> : null}
       {blocked ? <PausedLine target={blocked} /> : null}
       <p className={LINE}>
         <button type="button" aria-expanded={optionsOpen} onClick={() => setOptionsOpen((value) => !value)} className={LINK}>

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -19,7 +19,10 @@ const api = vi.hoisted(() => ({
   updateManager: vi.fn(),
   sendManagerMessage: vi.fn(),
   reviewReceipt: vi.fn(),
+  routeSay: vi.fn(),
 }))
+
+vi.mock('@/api/say-route', () => ({ routeSay: api.routeSay }))
 
 vi.mock('@/api/attention', () => ({ useAttention: () => ({ data: { items: api.attention } }) }))
 vi.mock('@/api/new-view-runs', () => ({
@@ -85,7 +88,7 @@ async function send(text: string) {
   await act(() => vi.advanceTimersByTimeAsync(4_000))
 }
 
-const receipt = () => document.querySelector('[data-slot="ws-say-done"]')?.textContent
+const receipt = () => document.querySelector('[data-slot="ws-say-done"], [data-slot="say-answer"]')?.textContent
 const open = () => screen.getByRole('link', { name: /^Open$/ }).getAttribute('href')
 
 beforeEach(() => {
@@ -93,6 +96,7 @@ beforeEach(() => {
   api.goals = []
   api.attention = []
   api.sendManagerMessage.mockResolvedValue({ ok: true, routing: null })
+  api.routeSay.mockResolvedValue({ target: { workspaceId: workspace.id, workspaceName: workspace.name, paused: false }, sure: true, alternative: null, reason: '' })
 })
 afterEach(() => {
   cleanup()
@@ -100,6 +104,8 @@ afterEach(() => {
   vi.useRealTimers()
   vi.resetAllMocks()
 })
+
+const decided = { propose: true, decide: { always: true } }
 
 describe('workspace delegation', () => {
   it('keeps the composer available and hides the questions link when there is no exact open card', () => {
@@ -163,7 +169,7 @@ describe('workspace delegation', () => {
       kind: 'assistant', text: 'Passed to “Paper samples”.', routedGoal: { workspaceId: workspace.id, goalId: 'paper' },
     } })
     await send('For Paper samples, check the guides')
-    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith(workspace.id, 'For Paper samples, check the guides', undefined, undefined, { routeOnly: true })
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith(workspace.id, 'For Paper samples, check the guides', undefined, undefined, decided)
     expect(receipt()).toContain('Added to Paper samples')
     expect(open()).toBe('/ws/sample-workspace/goals/paper')
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
@@ -188,7 +194,7 @@ describe('workspace delegation', () => {
     renderBrief()
     await send('Fix conflict in 12')
     expect(open()).toBe('/ws/other-workspace/goals/paper/tasks/sample/run-12')
-    expect(receipt()).toContain('Sent to Repair the rollers in Paper samples')
+    expect(receipt()).toContain('Started task: Fix conflict in 12')
     expect(api.createWorkspaceTask).not.toHaveBeenCalled()
   })
 
@@ -246,85 +252,55 @@ describe('workspace delegation', () => {
   it('sends changes to running work through the existing proposal flow', async () => {
     renderBrief()
     await send('Close the paper samples goal')
-    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith(workspace.id, 'Close the paper samples goal', undefined, undefined, { propose: true, decide: { always: true } })
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith(workspace.id, 'Close the paper samples goal', undefined, undefined, decided)
     expect(api.createGoal).not.toHaveBeenCalled()
     expect(open()).toBe('/ws/sample-workspace/chat')
   })
 
-  it('automatically creates a new goal and retries its exact first message on the same goal', async () => {
-    const draft = '  Make the trays easier to reload\nPreserve the guide marks  '
-    api.createGoal.mockResolvedValue({ goal: { id: 'trays', title: 'Easier tray loading' } })
-    api.sendGoalMessage.mockRejectedValueOnce(new Error('503')).mockResolvedValueOnce({})
+  it('sends new work through the shared router and starts it at once, never filing it by local rules (item-7fb3fc)', async () => {
+    api.goals = [goal('quick', 'Quick tasks')]
+    api.sendManagerMessage.mockResolvedValue({ messageId: 'm1', routing: {
+      kind: 'assistant', text: 'Started as a quick task.',
+      sourceTasks: [{ projectId: 'sample', runId: 'run-7' }], routedGoal: { workspaceId: workspace.id, goalId: 'quick' },
+    } })
     renderBrief()
-    await send(draft)
-    expect(screen.getByRole('alert').textContent).toContain('couldn’t confirm delivery')
-    expect(receipt()).toBeUndefined()
-    await act(() => fireEvent.click(button('Retry')))
-    expect(receipt()).toContain('New goal: Easier tray loading')
-    expect(open()).toBe('/ws/sample-workspace/goals/trays')
-    expect(api.createGoal).toHaveBeenCalledOnce()
-    expect(api.sendGoalMessage).toHaveBeenCalledTimes(2)
-    expect(api.sendGoalMessage.mock.calls[0]).toEqual([workspace.id, 'trays', { text: draft, idempotencyKey: expect.any(String) }])
-    expect(api.sendGoalMessage.mock.calls[1]).toEqual(api.sendGoalMessage.mock.calls[0])
+    await send('Make the trays easier to reload')
+    expect(api.routeSay).toHaveBeenCalledExactlyOnceWith('Make the trays easier to reload', workspace.id)
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith(workspace.id, 'Make the trays easier to reload', undefined, undefined, decided)
+    expect(api.createGoal).not.toHaveBeenCalled()
+    expect(api.createWorkspaceTask).not.toHaveBeenCalled()
+    expect(api.sendGoalMessage).not.toHaveBeenCalled()
+    expect(receipt()).toContain('Started task: Make the trays easier to reload')
+    expect(open()).toBe('/ws/sample-workspace/goals/quick/tasks/sample/run-7')
+    expect(screen.getByRole('button', { name: 'Move this task to another goal' })).toBeTruthy()
     expect(input().value).toBe('')
   })
 
-  it('files the automatic quick task under its existing goal and blocks overlapping sends', async () => {
-    let finish!: (value: { runId: string }) => void
-    api.createWorkspaceTask.mockReturnValue(new Promise((resolve) => { finish = resolve }))
-    api.goals = [goal('quick', 'Quick tasks')]
-    api.linkTaskToGoal.mockResolvedValue({})
+  it('asks inline when the router cannot tell where it goes, and sends only after a pick (item-7fb3fc)', async () => {
+    api.routeSay.mockResolvedValue({ target: null, sure: false, alternative: null, reason: '', ask: { question: 'Where should “Bump the fixture lockfile” go?', choices: [
+      { label: 'Add it to “Paper samples”', choice: 'add-to-goal' },
+      { label: 'Make it a quick task', choice: 'quick-task' },
+    ] } })
     renderBrief()
     await send('Bump the fixture lockfile')
-    expect(button('Send').disabled).toBe(true)
-    fireEvent.keyDown(input(), { key: 'Enter' })
-    await act(() => finish({ runId: 'fixture-task' }))
-    expect(api.createWorkspaceTask).toHaveBeenCalledExactlyOnceWith(workspace.id, { projectId: 'sample', workflow: 'quick-task', task: 'Bump the fixture lockfile' })
-    expect(api.createGoal).not.toHaveBeenCalled()
-    expect(api.linkTaskToGoal).toHaveBeenCalledExactlyOnceWith(workspace.id, 'quick', { projectId: 'sample', runId: 'fixture-task' })
-    expect(open()).toBe('/ws/sample-workspace/goals/quick/tasks/sample/fixture-task')
+    expect(api.sendManagerMessage).not.toHaveBeenCalled()
+    expect(api.createWorkspaceTask).not.toHaveBeenCalled()
+    expect(input().value).toBe('Bump the fixture lockfile')
+    const ask = screen.getByRole('group', { name: 'Where should “Bump the fixture lockfile” go?' })
+    await act(() => fireEvent.click(within(ask).getByRole('button', { name: 'Make it a quick task' })))
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith(workspace.id, 'Bump the fixture lockfile', undefined, undefined, { propose: true, decide: { always: true, choice: 'quick-task' } })
+    expect(api.routeSay).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('group', { name: /Where should/ })).toBeNull()
   })
 
-  it('uses the queue status in the task receipt', async () => {
-    api.goals = [goal('quick', 'Quick tasks')]
-    api.linkTaskToGoal.mockResolvedValue({})
-    api.createWorkspaceTask.mockResolvedValue({ runId: 'fixture-task', agent: { queuedUntil: '2026-01-03T00:00:00.000Z' } })
-    renderBrief()
-    await send('Bump the fixture lockfile')
-    expect(receipt()).toContain('Queued task: Bump the fixture lockfile')
-    expect(open()).toBe('/ws/sample-workspace/goals/quick/tasks/sample/fixture-task')
-  })
-
-  it('links an actual task even when filing it fails', async () => {
-    api.createWorkspaceTask.mockResolvedValue({ runId: 'fixture-task' })
-    api.createGoal.mockRejectedValue(new Error('Could not create goal'))
-    renderBrief()
-    await send('Bump the fixture lockfile')
-    expect(receipt()).toContain('Could not file it under Quick tasks.')
-    expect(open()).toBe('/w/tasks/sample/fixture-task')
-    expect(api.createWorkspaceTask).toHaveBeenCalledOnce()
-  })
-
-  it('keeps the original draft and permits a retry after an explicit rejection', async () => {
-    api.createWorkspaceTask.mockRejectedValue(new ApiError(409, 'No slot available'))
+  it('keeps the original draft and permits a retry after a rejected send', async () => {
+    api.sendManagerMessage.mockRejectedValue(new ApiError(409, 'No slot available'))
     renderBrief()
     await send('  Bump the fixture lockfile  ')
     expect(screen.getByRole('alert').textContent).toContain('No slot available')
     expect(input().value).toBe('  Bump the fixture lockfile  ')
     expect(button('Send').disabled).toBe(false)
     expect(receipt()).toBeUndefined()
-  })
-
-  it('does not retry the same draft when the task start is unconfirmed', async () => {
-    api.createWorkspaceTask.mockRejectedValue(new ApiError(0, 'Connection dropped'))
-    renderBrief()
-    await send('Bump the fixture lockfile')
-    expect(screen.getByRole('alert').textContent).toContain('Could not confirm whether work started')
-    expect(input().value).toBe('Bump the fixture lockfile')
-    expect(button('Send').disabled).toBe(true)
-    fireEvent.keyDown(input(), { key: 'Enter' })
-    await act(() => vi.advanceTimersByTimeAsync(4_000))
-    expect(api.createWorkspaceTask).toHaveBeenCalledOnce()
   })
 
   it('waits for explicit routine approval and preserves current jobs and the fitting goal', async () => {
