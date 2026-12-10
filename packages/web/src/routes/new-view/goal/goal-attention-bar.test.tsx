@@ -23,10 +23,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function mount() {
+function mount(openingId?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   client.setQueryData(workspaceQueryKeys.projects, { projects: [{ id: 'alpha', name: 'Alpha', repoUrl: 'https://github.com/o/alpha' }], bootProject: null, projectsDir: '' })
-  return render(<QueryClientProvider client={client}><MemoryRouter><GoalAttentionBar workspaceId="ws" goalId="g1" /></MemoryRouter></QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><MemoryRouter><GoalAttentionBar workspaceId="ws" goalId="g1" openingId={openingId} /></MemoryRouter></QueryClientProvider>)
 }
 
 describe('GoalAttentionBar', () => {
@@ -54,5 +54,20 @@ describe('GoalAttentionBar', () => {
     fold.rerender()
     expect(fold.result.current[0]).toBe(false)
     expect(localStorage.getItem('cez-goal-question-folded:q1')).toBeNull()
+  })
+
+  it('turns Open question into a disabled "Opening…" while its card loads (item-845533)', () => {
+    actions.push({ kind: 'question', title: 'Post the review?', href: '/q/1', decisionId: 'q1' })
+    mount('q1')
+    const busy = screen.getByRole('button', { name: /Opening…/ })
+    expect(busy.hasAttribute('disabled')).toBe(true)
+    expect(busy.getAttribute('aria-busy')).toBe('true')
+    expect(screen.queryByRole('link', { name: /Open question/ })).toBeNull()
+  })
+
+  it('keeps the link for another card', () => {
+    actions.push({ kind: 'question', title: 'Post the review?', href: '/q/1', decisionId: 'q1' })
+    mount('q2')
+    expect(screen.getByRole('link', { name: 'Open question Post the review?' })).toBeTruthy()
   })
 })

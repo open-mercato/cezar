@@ -146,7 +146,8 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
     expect((await get(runPath, runRecordSchema)).asks?.[0]).toMatchObject({ closed, preview });
     expect((await get(workspace, managerMessagesResponseSchema)).messages[0]).toMatchObject({ askClosed: closed, ask: { preview } });
-    expect((await get(goalPath, managerMessagesResponseSchema)).messages[0]).toMatchObject({ askClosed: closed, ask: { preview } });
+    // The goal read never waits on GitHub (item-845533): the close lands a moment later.
+    await vi.waitFor(async () => expect((await get(goalPath, managerMessagesResponseSchema)).messages[0]).toMatchObject({ askClosed: closed, ask: { preview } }));
     const again = (await get(runPath, runRecordSchema)).asks?.[0]?.closed;
     expect(again).toEqual(store.getRun(id)?.asks?.[0]?.closed);
     store.flush();
@@ -268,8 +269,14 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     goalsStore.persistMessage('manager', goal.id, card);
     managerStore.persistMessage('manager', card);
     answer('MERGED', null);
-    const goalRow = (await get(`/workspace/managers/manager/goals/${goal.id}/messages`, managerMessagesResponseSchema)).messages[0];
-    expect(goalRow).toMatchObject({ ask: { prEnded: { state: 'merged' } } });
+    const goalRead = async () => (await get(`/workspace/managers/manager/goals/${goal.id}/messages`, managerMessagesResponseSchema)).messages[0];
+    // The first goal read answers at once and starts the sweep; a later read carries its `prEnded`.
+    expect(await goalRead()).not.toHaveProperty('ask.prEnded');
+    const goalRow = await vi.waitFor(async () => {
+      const row = await goalRead();
+      expect(row).toMatchObject({ ask: { prEnded: { state: 'merged' } } });
+      return row;
+    });
     expect(goalRow).not.toHaveProperty('askClosed');
     const chatRow = (await get('/workspace/managers/manager/messages', managerMessagesResponseSchema)).messages[0];
     expect(chatRow).toMatchObject({ ask: { prEnded: { state: 'merged' } } });

@@ -108,7 +108,10 @@ export function decisionSuccessor(goalMessages: readonly ManagerMessage[], works
   return older ? decisions.find((decision) => reasksWithDrafts(decision, older))?.id : undefined
 }
 
-export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string): { decisions: Decision[]; merges: MergeAction[]; withdrawn: ReadonlySet<string>; successor: (id: string) => string | undefined } {
+/** How far the workspace chat read has come. */
+export type WorkspaceChatRead = { isPending: boolean; isFetching: boolean; isFetchedAfterMount: boolean; refetch: () => Promise<unknown> }
+
+export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string): { decisions: Decision[]; merges: MergeAction[]; withdrawn: ReadonlySet<string>; successor: (id: string) => string | undefined; workspaceChat?: WorkspaceChatRead } {
   const chat = useManagerChat(manager.id)
   const pending = useQuery({
     queryKey: managerKeys.approvals(manager.id),
@@ -128,7 +131,7 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
   }, [openQuestions])
   // Cards this page saw posting: their result stays in the reply line until Next.
   const settling = useRef(new Set<string>())
-  return useMemo(() => {
+  const selected = useMemo(() => {
     // The chat first: the approvals list is the fresher read of a pending card.
     const workspace = [...chat.messages, ...(manager.pendingActions > 0 ? pending.data ?? [] : [])]
     for (const message of [...goalMessages, ...workspace]) {
@@ -140,6 +143,10 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
     const successor = (id: string) => decisionSuccessor(goalMessages, workspace, decisions, id)
     return { decisions, merges: selectGoalMerges(tasks, workspace), withdrawn, successor }
   }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, draftsAsked, rereviewTick])
+  const { isPending, isFetching, isFetchedAfterMount, refetch } = chat
+  // The workspace chat may hold a goal's card: a page opening one waits for this read too (item-845533).
+  const workspaceChat = useMemo(() => ({ isPending, isFetching, isFetchedAfterMount, refetch }), [isPending, isFetching, isFetchedAfterMount, refetch])
+  return useMemo(() => ({ ...selected, workspaceChat }), [selected, workspaceChat])
 }
 
 /** What the reply box's free text says, per kind of decision (prototype `PH`). */

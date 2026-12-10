@@ -16,7 +16,8 @@ import { insertMarkdownQuote } from '@/components/composer/composer-text'
 import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
-import { ScreenLoading } from '@/components/loading-state'
+import { LinesSkeleton, LoadingState, ScreenLoading } from '@/components/loading-state'
+import { OpeningQuestion } from '@/components/open-feedback'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -131,11 +132,13 @@ export const decisionHref = (workspaceId: string, goalId: string, decisionId: st
  * (prototype `responseArea`, F1 #2600); where it was asked the stream keeps a quiet "Asked you"
  * marker. A settled merge, or one with proposals off, is one quiet line.
  */
-function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED }: {
+function GoalChat({ box, manager, goal, messages, loading = false, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED }: {
   box: RefObject<HTMLElement | null>
   manager: ManagerSummary
   goal: GoalSummary
   messages: readonly ManagerMessage[]
+  /** The history is still on its way: a skeleton, never the empty state (item-845533). */
+  loading?: boolean
   decisions: readonly Decision[]
   /** Every merge card about the goal's pull requests, open or settled. */
   merges: readonly MergeCard[]
@@ -217,7 +220,12 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
       <div className="mx-auto flex w-full min-w-0 max-w-[860px] flex-col gap-5 px-4 py-6 md:px-6">
         <HandedFromLine goal={goal} />
         {goal.purpose ? <p className="rounded-xl bg-muted/50 px-4 py-3 text-ui text-muted-foreground">{goal.purpose}</p> : null}
-        {stream.length === 0 && messages.length === 0 ? <p className="py-8 text-center text-ui text-muted-foreground">Ask how it is going, or say what to do next.</p> : null}
+        {loading && stream.length === 0 ? (
+          <LoadingState label="Loading the conversation…" delayMs={0} data-slot="goal-chat-loading" className="flex flex-col gap-5">
+            <LinesSkeleton lines={3} /><LinesSkeleton lines={2} className="ml-auto w-2/3" /><LinesSkeleton lines={4} />
+          </LoadingState>
+        ) : null}
+        {!loading && stream.length === 0 && messages.length === 0 ? <p className="py-8 text-center text-ui text-muted-foreground">Ask how it is going, or say what to do next.</p> : null}
         {rows.map((message) => {
           if ('reports' in message) {
             return <TaskUpdateChips key={message.id} chips={taskUpdateChips(message.reports, { workspaceId: manager.id, goalId: goal.id, tasks, checklist: goal.checklist })} />
@@ -344,7 +352,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // One source for the rail, the full list and the header's "N left" (`useGoalTasks`).
   const taskView = useGoalTasks(rawTasks)
   const tasks = taskView.tasks
-  const messages = useGoalMessages(manager.id, goalId, Boolean(goal))
+  // Read beside the goal, not after it: the chat and its open card need no goal detail (item-845533).
+  const messages = useGoalMessages(manager.id, goalId, true)
   const goalMessages = useMemo(() => messages.data ?? [], [messages.data])
   const send = useSendGoalMessage(manager.id, goalId)
   const activity = useManagerActivityActions()
@@ -380,7 +389,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const taskListLinkState = phoneList ? { fromGoalList: { goal: goalHref, list: phoneList } } : undefined
   const doneTaskLinkState = useMemo(() => ({ fromGoalList: { goal: goalHref, list: DONE_LIST } }), [goalHref])
   const scope = useMemo(() => ({ workspaceId: manager.id, goalId }), [manager.id, goalId])
-  const { decisions, merges, withdrawn, successor = NO_SUCCESSOR } = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card', goalId)
+  const { decisions, merges, withdrawn, successor = NO_SUCCESSOR, workspaceChat } = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card', goalId)
   const prTitles = usePrTitles([...goalMessages, ...merges])
   const todoBacklinks = useMemo(() => (goal ? todoBacklinkIndex(manager.id, [goal]) : null), [goal, manager.id])
   const answered = useAnswered(decisions, goalId, withdrawn, successor)
@@ -563,6 +572,16 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       .catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
   }
   const replying = inQuestionStack ? exact : cursor.current
+  // A linked card not read yet: the reply line holds its skeleton until it arrives (item-845533).
+  // A cached history may predate the card: wait for the read this page started, not for later polls.
+  const reading = (query: { isPending: boolean; isFetching: boolean; isFetchedAfterMount: boolean } | undefined) =>
+    Boolean(query && (query.isPending || (query.isFetching && !query.isFetchedAfterMount)))
+  const historyLoading = reading(messages) || reading(workspaceChat)
+  const openingId = decisionId !== undefined && historyLoading
+    && !shown.some((decision) => decision.id === decisionId || decision.id === successor(decisionId)) ? decisionId : undefined
+  const { refetch: refetchMessages } = messages
+  const refetchWorkspaceChat = workspaceChat?.refetch
+  const retryOpening = useCallback(() => Promise.allSettled([refetchMessages(), refetchWorkspaceChat?.()]), [refetchMessages, refetchWorkspaceChat])
   const { hold } = chat
   const held = hold.held && !exact
   useLayoutEffect(() => {
@@ -1003,8 +1022,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             {/* The chat keeps a readable strip under any card: a sliver would show half a line of the card above. */}
             <div hidden={!chatVisible} data-slot="goal-chat-column" className="flex min-h-28 min-w-0 flex-1 flex-col">
               {chatVisible && !done ? <ReplySelection key={chat.key} scope={{ within: transcript }} {...replyQuotes} /> : null}
-              {chatVisible && !done && !inQuestionStack ? <GoalAttentionBar workspaceId={manager.id} goalId={goalId} /> : null}
-              <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} />
+              {chatVisible && !done && !inQuestionStack ? <GoalAttentionBar workspaceId={manager.id} goalId={goalId} openingId={openingId} /> : null}
+              <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} manager={manager} goal={goal} messages={goalMessages} loading={messages.isPending} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} />
             </div>
             {openMerge && compact ? (
               <div className="mx-auto w-full min-w-0 max-w-[860px] px-3 pt-2 md:px-6">
@@ -1015,7 +1034,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             <div data-slot="goal-composer" className={cn('mx-auto flex min-h-0 min-w-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6', openTask && 'hidden')}>
               <GoalHandoffs goal={goal} />
               {!done && !held ? <SkippedCardsLink rows={skippedRows(manager.id, skipView.skipped)} onReopen={reopenSkipped} className="mb-1 self-start" /> : null}
-              {!done && replying && !held ? (
+              {!done && openingId !== undefined ? (
+                <OpeningQuestion key={openingId} onRetry={retryOpening} className="mb-1" />
+              ) : !done && replying && !held ? (
                 <GoalReplyLine
                   // One mount across a card's revisions: the same review, at the same scroll (item-cefad9).
                   key={inQuestionStack ? replying.id : cursor.key ?? replying.id}
