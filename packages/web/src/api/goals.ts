@@ -48,7 +48,6 @@ import {
 import { desktopReviewReceiptOptions } from './review-receipts'
 import { isOpenReviewProposal, REVIEW_PROPOSAL_REFRESH_MS } from './review-proposal-refresh'
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
-import type { ClientResponse } from 'hono/client'
 
 import { forgetGoalDrafts } from '@/lib/chat-drafts'
 
@@ -295,11 +294,6 @@ export async function updateGoalChecklistItem(
   )
 }
 
-/** The route's typed client half, until the server route reaches `AppType` (item-a18b49). */
-type TryVerdictRoute = {
-  $post: (args: { param: ReturnType<typeof goalParam> & { itemId: string }; json: GoalTryVerdictInput }) => Promise<ClientResponse<GoalChecklistItemResponse, 200, 'json'>>
-}
-
 /** For you › Try it: Looks good / Not yet. Records the verdict; never ticks the item. */
 export async function sendGoalTryVerdict(
   managerId: string,
@@ -307,9 +301,8 @@ export async function sendGoalTryVerdict(
   itemId: string,
   input: GoalTryVerdictInput,
 ): Promise<GoalChecklistItemResponse> {
-  const item = managers()[':id'].goals[':goalId'].items[':itemId'] as unknown as { 'try-verdict': TryVerdictRoute }
   return unwrap(
-    await item['try-verdict'].$post({ param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) }, json: input }),
+    await managers()[':id'].goals[':goalId'].items[':itemId']['try-verdict'].$post({ param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) }, json: input }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}/try-verdict`),
   )
 }

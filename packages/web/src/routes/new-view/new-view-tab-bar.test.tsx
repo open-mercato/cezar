@@ -42,6 +42,7 @@ vi.mock('@/api/host-usage', () => ({ useHostTransport: () => 'remote' }))
 vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }))
 vi.mock('@/api/phones', () => ({ usePhones: () => ({ data: undefined }) }))
 vi.mock('./for-you', () => ({ useForYou: () => ({ decide: [], tryIt: [], count: 8, loading: false, error: null }) }))
+vi.mock('./add-repo', () => ({ AddRepoMenu: ({ trigger }: { trigger: ReactNode }) => trigger }))
 vi.mock('./view-preference', () => ({ useSwitchView: () => mocks.switchView }))
 vi.mock('./phone-say', () => ({
   PhoneSay: ({ open }: { open?: boolean }) => (open ? createElement('div', { 'data-slot': 'phone-say-sheet' }) : null),
@@ -266,7 +267,7 @@ describe('NewViewTabBar', () => {
     // The ⋯ does not link More to itself.
     expect(within(document.querySelector('[data-slot="new-view-header"]')!).queryByRole('link', { name: 'More' })).toBeNull()
     const rows = [...document.querySelectorAll('[data-slot="new-view-body"] a, [data-slot="new-view-body"] button')].map((row) => row.textContent)
-    const full = ['Switch to Classic viewYou can come back any time', 'All tasks', 'Agents and accounts', 'Search everything', 'Settings for cezar', 'Global settings', 'New workspace']
+    const full = ['Switch to Classic viewYou can come back any time', 'All tasks', 'Agents and accounts', 'Search everything', 'Settings for cezar', 'Add a repo to cezar', 'Global settings', 'New workspace']
     expect(rows).toEqual(inWorkspace ? ['Workspace chat', 'Done goals', 'Routines', ...full] : full)
     expect(document.querySelector('[data-slot="more-screen-actions"]')?.textContent?.startsWith('This workspace · cezar') ?? false).toBe(inWorkspace)
     tap(document.querySelector('[data-slot="new-view-back"]')!)
