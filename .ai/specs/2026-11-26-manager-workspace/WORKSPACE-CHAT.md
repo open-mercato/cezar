@@ -30,14 +30,22 @@ Ship the checkout redesign*, *New goal “…”, tracking it*, *Closed Design o
 Several requests in one message get one line each. That line is the page's whole record: no side panel, no list of
 goals (the sidebar has them), no cards under the reply box.
 
+When the message started a task in this workspace, the line ends with a quiet **Move** (item-a7bf0f): another open goal
+of the workspace, Quick tasks, or New goal (named after the request). The task is re-filed through the goal link route,
+and the line follows it: *Moved to “Search speed”*. Do something's answer card has the same Move; Classic's manager chat
+shows the line, read-only.
+
 ## How it decides (cheap first, no extra model call)
 
 1. Split the message into requests (sentences joined by “and”, lines, semicolons); “give it to …” stays with its request.
 2. For each: find, status and other questions are answered; a pasted log is matched by test names and known failures;
    “drop / no longer / postponed” with a goal match proposes closing; “shipped / done with / finished” proposes done;
-   “for X, …” / “also / try” with a goal match is a follow-up; a goal match by topic words or two title words is “add”;
-   otherwise task-sized work is a quick task and anything bigger a new goal, with the closest goal as the alternative.
-   Other workspaces' goals are checked too (journey 8).
+   “for X, …” with a goal match, or “also / try” with a clear one, is a follow-up; a **clear** match is “add”: the
+   message says the goal's whole title, or is it near word for word (every topic word of the title, at most one more).
+   A topic word or two in common is not a match (item-a7bf0f): task-sized work is a quick task and anything bigger a
+   new goal, with the closest goal as the alternative. Another workspace's goal is offered only when the message says
+   its whole title (journey 8), and its card asks first; shared words never reach across workspaces. Do something's
+   router (`say-route.ts`) follows the same rule: it picks a goal only in the workspace it sends to, on a clear match.
 3. In cezar this guess comes from the same digests as `AI-SORTING.md`; the workspace manager's turn only writes the
    wording. A proposal is a manager action answered through the decision route; applying it is the normal API call.
 

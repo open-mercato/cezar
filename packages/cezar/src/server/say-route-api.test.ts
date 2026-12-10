@@ -70,17 +70,19 @@ describe('POST /api/v1/workspace/say/route', () => {
     expect(await route({ text: 'Set up the release notes' })).toEqual({ target: null, sure: true, alternative: null, reason: 'a new workspace for the repository cezar runs in' });
   });
 
-  it('is sure of the workspace and goal whose title the text names', async () => {
+  it('is sure of a goal of the workspace in view that the text clearly means, never one of another workspace', async () => {
     const shop = await workspace('Storefront');
     const notes = await workspace('Notes');
     const checkout = await goal(shop, 'Ship checkout redesign');
-    const answer = await route({ text: 'The checkout redesign needs a coupon field', currentWorkspaceId: notes });
-    expect(answer).toEqual({
+    expect(await route({ text: 'Ship the checkout redesign', currentWorkspaceId: shop })).toEqual({
       target: { workspaceId: shop, workspaceName: 'Storefront', goalId: checkout, goalTitle: 'Ship checkout redesign', paused: false },
       sure: true,
       alternative: null,
-      reason: 'as a message · matches “checkout redesign”',
+      reason: 'as a message · matches “Ship checkout redesign”',
     });
+    // Shared title words, typed in Notes (item-a7bf0f): the Notes chat decides.
+    const answer = await route({ text: 'The checkout redesign needs a coupon field', currentWorkspaceId: notes });
+    expect(answer.target).toEqual({ workspaceId: notes, workspaceName: 'Notes', paused: false });
   });
 
   it('guesses the workspace in view, offers one alternative, and breaks a tie with it', async () => {
@@ -93,8 +95,10 @@ describe('POST /api/v1/workspace/say/route', () => {
 
     const a = await goal(shop, 'Faster search results');
     const b = await goal(notes, 'Faster search results');
+    // The same goal name in two workspaces: the one in view keeps it, and the other is never offered.
     const tie = await route({ text: 'faster search results please', currentWorkspaceId: notes });
-    expect(tie).toMatchObject({ target: { workspaceId: notes, goalId: b }, sure: false, alternative: { workspaceId: shop, goalId: a } });
+    expect(tie).toMatchObject({ target: { workspaceId: notes, goalId: b }, sure: true, alternative: null });
+    expect((await route({ text: 'faster search results please', currentWorkspaceId: shop })).target).toMatchObject({ workspaceId: shop, goalId: a });
   });
 
   it('flags a paused workspace instead of resuming it', async () => {

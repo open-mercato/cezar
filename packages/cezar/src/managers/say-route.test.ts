@@ -30,9 +30,37 @@ describe('routeSay', () => {
     expect(routeSay({ text: 'hello' }, [closed])).toEqual({ target: null, sure: true, alternative: null, reason: 'a new workspace for the repository cezar runs in' });
   });
 
-  it('is sure of a goal whose title words the text uses', () => {
+  it('is sure of a goal of the workspace in view that the text clearly means', () => {
+    expect(routeSay({ text: 'Ship the checkout redesign', currentWorkspaceId: 'shop' }, [shop, notes]))
+      .toEqual({ target: ref(shop, 'checkout', 'Ship checkout redesign'), sure: true, alternative: null, reason: 'as a message · matches “Ship checkout redesign”' });
+  });
+
+  it('never files into another workspace’s goal by shared words (item-a7bf0f)', () => {
+    // Two title words of the Storefront goal, typed in Notes: the Notes chat decides, nothing lands in Storefront.
     expect(routeSay({ text: 'The checkout redesign needs a coupon field', currentWorkspaceId: 'notes' }, [shop, notes]))
-      .toEqual({ target: ref(shop, 'checkout', 'Ship checkout redesign'), sure: true, alternative: null, reason: 'as a message · matches “checkout redesign”' });
+      .toEqual({ target: ref(notes), sure: false, alternative: ref(shop), reason: 'the workspace decides · best guess: the workspace you are in' });
+    // Near-identical goal names in two workspaces: the one in view keeps it, even when the other's is closer.
+    const docs = ws(manager('docs', 'Docs'), [goal('docs', 'search', 'Make search faster')], '2026-12-04T00:00:00.000Z');
+    const site = ws(manager('site', 'Site'), [goal('site', 'search2', 'Make site search faster')]);
+    expect(routeSay({ text: 'Make search faster', currentWorkspaceId: 'site' }, [docs, site]).target).toEqual(ref(site));
+    expect(routeSay({ text: 'Make site search faster', currentWorkspaceId: 'site' }, [docs, site]).target).toEqual(ref(site, 'search2', 'Make site search faster'));
+  });
+
+  it('leaves a weak match in the workspace in view to its chat, which starts a new goal', () => {
+    expect(routeSay({ text: 'Redesign the checkout emails for the holidays', currentWorkspaceId: 'shop' }, [shop, notes]))
+      .toMatchObject({ target: ref(shop), sure: false, reason: 'the workspace decides · best guess: the workspace you are in' });
+  });
+
+  it('sends a goal named in another workspace through the chat in view, which asks first', () => {
+    expect(routeSay({ text: 'For Friendlier empty states, add an illustration', currentWorkspaceId: 'shop' }, [shop, notes]))
+      .toEqual({ target: ref(shop), sure: true, alternative: null, reason: 'the workspace decides · you named “Friendlier empty states” in Notes app: it asks first' });
+  });
+
+  it('with no workspace in view, lets a goal named by its whole title pick its workspace', () => {
+    expect(routeSay({ text: 'Friendlier empty states for the trash view' }, [shop, notes]))
+      .toEqual({ target: ref(notes, 'empty', 'Friendlier empty states'), sure: true, alternative: null, reason: 'as a message · names “Friendlier empty states”' });
+    // Shared words alone pick nothing: the last workspace used, as a guess.
+    expect(routeSay({ text: 'Friendlier errors in the trash view' }, [shop, notes]).target).toEqual(ref(shop));
   });
 
   it('is sure of a goal named by the existing follow-up rule, across workspaces', () => {
@@ -59,12 +87,10 @@ describe('routeSay', () => {
       .toEqual({ target: ref(shop), sure: false, alternative: ref(notes), reason: 'the workspace decides · best guess: the last workspace you used' });
   });
 
-  it('breaks a tie with the workspace in view and offers the other match', () => {
-    const blog = ws(manager('blog', 'Blog'), [goal('blog', 'redesign', 'Checkout redesign copy')], '2026-11-01T00:00:00.000Z');
-    const text = 'the checkout redesign is slow';
-    expect(routeSay({ text, currentWorkspaceId: 'blog' }, [shop, blog]))
-      .toEqual({ target: ref(blog, 'redesign', 'Checkout redesign copy'), sure: false, alternative: ref(shop, 'checkout', 'Ship checkout redesign'), reason: 'as a message · best guess: matches “checkout redesign”' });
-    expect(routeSay({ text }, [blog, shop]).target).toEqual(ref(shop, 'checkout', 'Ship checkout redesign'));
+  it('breaks a tie between named goals with the workspace used last, as a guess', () => {
+    const blog = ws(manager('blog', 'Blog'), [goal('blog', 'redesign', 'Ship checkout redesign')], '2026-11-01T00:00:00.000Z');
+    expect(routeSay({ text: 'Ship checkout redesign' }, [blog, shop]))
+      .toEqual({ target: ref(shop, 'checkout', 'Ship checkout redesign'), sure: false, alternative: ref(blog, 'redesign', 'Ship checkout redesign'), reason: 'as a message · best guess: names “Ship checkout redesign”' });
   });
 
   it('flags a paused target and leaves paused workspaces out of guesses', () => {

@@ -5,6 +5,7 @@ import { withStackedAsksAll } from '../managers/stacked-asks.ts';
 import { overlayPrEnded } from './review-question-lifecycle.ts';
 import {
   isAutomaticDoneBy,
+  QUICK_TASKS_GOAL,
   type AttachmentEntry,
   type AttachmentInput,
   addGoalChecklistItemInputSchema,
@@ -754,6 +755,8 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const { id, goalId } = c.req.valid('param');
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        // Quick tasks is made on first use (item-3ce5f2): a Move there must not 404 before it exists.
+        if (goalId === QUICK_TASKS_GOAL.id) deps.goalsStore.ensureQuickTasks(id, iso());
         const updated = deps.goalsStore.linkTask(id, goalId, c.req.valid('json'), iso());
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         if ('error' in updated) return c.json({ error: updated.error }, updated.status);

@@ -1,5 +1,6 @@
 import { QUICK_TASKS_GOAL, type Goal } from '@open-mercato/cezar-contract';
 
+import { clearGoal, namesGoal } from './goal-match.ts';
 import { topicWords } from './split-check.ts';
 
 /**
@@ -228,16 +229,16 @@ export function moveQuestion(count: number, goalTitle: string): string {
   return `Move ${numberWord(count)} ${count === 1 ? 'task' : 'tasks'} to “${goalTitle}”?`;
 }
 
-/** The other workspace's goal that clearly tracks it: three points or more, the best one (prototype `wcOtherGoal`). */
+/**
+ * Another workspace's goal the text names by its whole title (prototype `wcOtherGoal`, narrowed by
+ * item-a7bf0f): shared words never reach across workspaces, and the card still asks first.
+ */
 function otherGoal(others: readonly WorkspaceChatOther[], text: string): { other: WorkspaceChatOther; goal: GoalLike } | undefined {
-  let best: { other: WorkspaceChatOther; goal: GoalLike; score: number } | undefined;
   for (const other of others) {
-    for (const goal of candidates(other.goals)) {
-      const score = goalScore(goal, text);
-      if (score >= 3 && (!best || score > best.score)) best = { other, goal, score };
-    }
+    const goal = [...candidates(other.goals)].sort((a, b) => b.title.length - a.title.length).find((entry) => namesGoal(text, entry.title));
+    if (goal) return { other, goal };
   }
-  return best;
+  return undefined;
 }
 
 export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: string, others: readonly WorkspaceChatOther[] = []): WorkspaceChatPlan {
@@ -290,7 +291,7 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
     };
   }
 
-  // A topic word of its title (activity words like "faster" or "keep" never count).
+  // A topic word of its title (activity words like "faster" or "keep" never count): enough to close or finish it, on the card.
   const hit = ranked.find((entry) => entry.score >= 2)?.goal;
   const title = proposalTitle(text);
   if (hit && CLOSE.test(text)) {
@@ -300,11 +301,15 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
   if (hit && DONE.test(text)) {
     return { kind: 'propose', proposalKind: 'complete-goal', goalId: hit.id, goalTitle: hit.title, title: hit.title, reason: 'You said it’s finished.' };
   }
-  if (hit && FOLLOW.test(text)) {
-    return { kind: 'propose', proposalKind: 'pass-to-goal', goalId: hit.id, goalTitle: hit.title, title, reason: 'It’s a note for work that goal is already doing; its manager picks it up in its chat.' };
+  // Filing into a goal takes a clear match (goal-match.ts); a few shared words make the goal the
+  // card's alternative, never its answer. "For search, …" addresses the goal it names.
+  const clear = clearGoal(text, candidates(goals));
+  const followed = /^(?:for|on|about)\s/i.test(text) ? hit : clear;
+  if (followed && FOLLOW.test(text)) {
+    return { kind: 'propose', proposalKind: 'pass-to-goal', goalId: followed.id, goalTitle: followed.title, title, reason: 'It’s a note for work that goal is already doing; its manager picks it up in its chat.' };
   }
-  if (hit) {
-    return { kind: 'propose', proposalKind: 'add-to-goal', goalId: hit.id, goalTitle: hit.title, title, reason: `It’s about what “${hit.title}” works on. A task starts there and you follow it in that goal.` };
+  if (clear) {
+    return { kind: 'propose', proposalKind: 'add-to-goal', goalId: clear.id, goalTitle: clear.title, title, reason: `It’s what “${clear.title}” works on. A task starts there and you follow it in that goal.` };
   }
   // Work another workspace already tracks: pass it there (prototype `wcPlanOne` `other`).
   const elsewhere = otherGoal(others, text);

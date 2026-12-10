@@ -16,7 +16,7 @@ const api = vi.hoisted(() => ({
   sendManagerMessage: vi.fn(),
   createManager: vi.fn(),
   setActive: vi.fn(),
-  moveTask: vi.fn(),
+  linkTask: vi.fn(),
   predictions: { predictions: [] as unknown[], loading: false },
   predictedFor: [] as unknown[],
   connected: [{ id: 'sample' }] as unknown[],
@@ -26,6 +26,13 @@ const api = vi.hoisted(() => ({
 
 // Options are the repo's Radix Select (design guardian: no native <select>); jsdom has no scrollIntoView.
 Element.prototype.scrollIntoView = () => {}
+/** The answer card's quiet Move (move-landed.tsx), a Radix menu: it opens on pointer down. */
+async function pickMove(option: RegExp) {
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'Move this task to another goal' }), { button: 0, ctrlKey: false })
+  fireEvent.click(screen.getByRole('menuitem', { name: option }))
+  await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+}
+
 function pickOption(name: string, option: RegExp) {
   fireEvent.click(screen.getByRole('combobox', { name }))
   fireEvent.click(screen.getByRole('option', { name: option }))
@@ -42,6 +49,7 @@ vi.mock('@/api/goals', async (original) => {
     useGoals: (id: string | undefined) => useQuery({ queryKey: ['test-goals', id], queryFn: () => api.getGoals(id), enabled: Boolean(id) }),
     sendGoalMessage: api.sendGoalMessage,
     createGoal: api.createGoal,
+    linkTaskToGoal: api.linkTask,
   }
 })
 vi.mock('@/api/managers', async (original) => ({
@@ -60,7 +68,6 @@ vi.mock('./workspace-predictions', () => ({
   MAX_PREDICTIONS: 3,
   useWorkspacePredictions: (workspace: unknown, options: unknown) => { api.predictedFor.push([workspace, options]); return api.predictions },
 }))
-vi.mock('./goal/goal-data', () => ({ useMoveGoalTask: () => ({ mutate: api.moveTask, isPending: false }) }))
 vi.mock('./use-workspace-workflows', () => ({ resolveWorkspaceProjects: () => api.connected, useWorkspaceWorkflows: () => ({ allItems: [{ workflow: { name: 'bugfix' } }] }) }))
 
 import { SaySomethingModal } from './say-something-modal'
@@ -118,7 +125,7 @@ beforeEach(() => {
   api.createManager.mockReset()
   api.createGoal.mockReset()
   api.setActive.mockReset()
-  api.moveTask.mockReset()
+  api.linkTask.mockReset()
   api.predictions = { predictions: [], loading: false }
   api.predictedFor = []
   api.connected = [{ id: 'sample' }]
@@ -382,15 +389,38 @@ describe('SaySomethingModal', () => {
     expect(suggestions()).toBeNull()
     await act(async () => { await vi.advanceTimersByTimeAsync(10) })
     expect(card.querySelector('.bg-goal-teal')).toBeTruthy()
-    pickOption('Move to another goal', /Search speed/)
-    expect(api.moveTask).toHaveBeenCalledWith({ targetGoalId: 'search', projectId: 'sample', runId: 'r1' }, expect.anything())
-    const [, handlers] = api.moveTask.mock.calls[0] as [unknown, { onSuccess: () => void }]
-    act(() => handlers.onSuccess())
+    api.linkTask.mockResolvedValue({ goal: { id: 'search', title: 'Search speed' } })
+    // The menu: the workspace's other open goals, then Quick tasks and a new goal (item-a7bf0f).
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Move this task to another goal' }), { button: 0, ctrlKey: false })
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Search speed', 'Quick tasks', 'New goal'])
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await pickMove(/Search speed/)
+    expect(api.linkTask).toHaveBeenCalledWith('alpha', 'search', { projectId: 'sample', runId: 'r1' })
     expect(screen.getByRole('status').textContent).toBe('Moved to Search speed')
     expect(screen.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/alpha/goals/search/tasks/sample/r1')
     fireEvent.click(screen.getByRole('link', { name: 'Open' }))
     expect(screen.getByTestId('location').textContent).toBe('/ws/alpha/goals/search/tasks/sample/r1')
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('Move files the started task in Quick tasks or a new goal named after the request (item-a7bf0f)', async () => {
+    api.sendGoalMessage.mockResolvedValue({ routing: { kind: 'assistant', text: 'Started.', sourceTasks: [{ projectId: 'sample', runId: 'r1' }] } })
+    api.getGoals.mockImplementation(async () => ({ goals: [{ id: 'login', title: 'Login flow', status: 'active', taskRefs: [] }] }))
+    api.linkTask.mockImplementation(async (_ws: string, goalId: string) => ({ goal: { id: goalId, title: goalId } }))
+    renderModal()
+    await open()
+    await type('Fix the login redirect')
+    await sendAndWait()
+    await pickMove(/Quick tasks/)
+    expect(api.linkTask).toHaveBeenLastCalledWith('alpha', 'quick-tasks', { projectId: 'sample', runId: 'r1' })
+    expect(screen.getByRole('status').textContent).toBe('Moved to Quick tasks')
+
+    api.createGoal.mockResolvedValue({ goal: { id: 'g-new', title: 'Fix the login redirect' } })
+    await pickMove(/New goal/)
+    expect(api.createGoal).toHaveBeenCalledWith('alpha', { title: 'Fix the login redirect', kind: 'once' })
+    expect(api.linkTask).toHaveBeenLastCalledWith('alpha', 'g-new', { projectId: 'sample', runId: 'r1' })
+    expect(screen.getByRole('status').textContent).toBe('Moved to Fix the login redirect')
+    expect(screen.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/alpha/goals/g-new/tasks/sample/r1')
   })
 
   it('follows a workspace-chat send until it lands, then says where with an Open link (item-a7bf0f)', async () => {
@@ -417,7 +447,7 @@ describe('SaySomethingModal', () => {
     await open()
     await type('Fix the login redirect')
     await sendAndWait()
-    expect(screen.queryByRole('combobox', { name: 'Move to another goal' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Move this task to another goal' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Back to suggestions' }))
     expect(document.querySelector('[data-slot="say-answer"]')).toBeNull()
     expect(document.activeElement).toBe(input())

@@ -414,6 +414,10 @@ describe('goalsRoutinesRoutes HTTP API', () => {
     expect(
       (await jsonReq(`/workspace/managers/m1/goals/${goal.id}/tasks`, { method: 'POST', body: { projectId: 'p1', runId: 'r1' } })).status,
     ).toBe(200);
+    // A Move to Quick tasks before it exists makes it and moves the task there (item-a7bf0f).
+    const quick = await jsonReq(`/workspace/managers/m1/goals/quick-tasks/tasks`, { method: 'POST', body: { projectId: 'p1', runId: 'moved' } });
+    expect(quick.status).toBe(200);
+    expect(quick.body.goal).toMatchObject({ id: 'quick-tasks', title: 'Quick tasks', taskRefs: [{ projectId: 'p1', runId: 'moved' }] });
     expect(
       (await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, { method: 'POST', body: { kind: 'manager-job', jobId: 'j1' } })).status,
     ).toBe(200);
