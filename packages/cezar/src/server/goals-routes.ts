@@ -246,6 +246,20 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       .filter((goal) => goal.routineRefs.length > 0)
       .flatMap((goal) => deps.goalsStore.allMessages(id, goal.id).filter((message) => message.kind === 'assistant' && message.turn === 'job')),
   ];
+  // The review sweep asks GitHub whether each card's PR ended: it never holds the read (item-845533).
+  // A close it writes reaches the page live; an unopened project's `prEnded` overlays the next read.
+  const reviewSweeps = new Map<string, Promise<void>>();
+  const reviewSwept = new Map<string, Map<string, ManagerMessage>>();
+  const sweepReviews = (id: string, goalId: string) => {
+    const key = JSON.stringify([id, goalId]);
+    if (deps.reconcileReviewAsks && !reviewSweeps.has(key)) {
+      const sweep = deps.reconcileReviewAsks(id, goalId, deps.goalsStore.allMessages(id, goalId))
+        .then((found) => { reviewSwept.set(key, found); }, () => undefined)
+        .finally(() => reviewSweeps.delete(key));
+      reviewSweeps.set(key, sweep);
+    }
+    return reviewSwept.get(key);
+  };
   const skippedIn = (managerId: string) => skippedCard(managerId, deps.attentionSkips?.snapshot() ?? []);
   const workspaceDecisions = (managerId: string) => openGoalDecisions(deps.managerStore.messages(managerId), 'card', skippedIn(managerId));
   const summarize = (manager: Manager, goal: Goal, sources: readonly ProjectRoutineSource[], runs = runsMapOf(sources)) =>
@@ -1049,7 +1063,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (!deps.managerStore.get(id)) return c.json(MANAGER_NOT_FOUND, 404);
         if (!deps.goalsStore.get(id, goalId)) return c.json(GOAL_NOT_FOUND, 404);
         const query = c.req.valid('query');
-        const reviewed = await deps.reconcileReviewAsks?.(id, goalId, deps.goalsStore.allMessages(id, goalId));
+        const reviewed = sweepReviews(id, goalId);
         const page = deps.goalsStore.messages(id, goalId, query);
         const read = new Map(overlayPrEnded(withStackedAsksAll(deps.goalsStore.allMessages(id, goalId)), reviewed)
           .map((message) => [message.id, message]));
