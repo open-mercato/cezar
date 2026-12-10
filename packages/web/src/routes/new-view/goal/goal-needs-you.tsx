@@ -15,6 +15,7 @@ export interface NeedsYouEntry {
 }
 
 const VERBS: ReadonlyArray<[RegExp, string]> = [
+  [/^posting\b.*\bfailed\b/i, 'check the failed post on'],
   [/^post\b/i, 'post'],
   [/^approve\b/i, 'approve'],
   [/^reply\b/i, 'reply on'],

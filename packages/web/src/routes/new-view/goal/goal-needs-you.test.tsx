@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { GoalRoutineItem, GoalSummary } from '@open-mercato/cezar-api-client'
 
 import { todoNeedsYou } from '../todos-model'
-import { GoalNeedsYouLine, needsYouEntries, needsYouLabel, needsYouSentence } from './goal-needs-you'
+import { caughtUpLine, GoalNeedsYouLine, needsYouEntries, needsYouLabel, needsYouSentence } from './goal-needs-you'
 import { deriveWhatsLeftItems } from './goal-whats-left'
 
 const prUrl = (number: number) => `https://github.com/acme/shop/pull/${number}`
@@ -59,5 +59,24 @@ describe('what needs you on a routine goal', () => {
     expect(needsYouLabel({ id: 'a', title: 'Reply to the task on PR 23331', done: false, routine: row('a', 'x', 'awaiting-you', { subject: { kind: 'pr', number: 23331 } }) })).toBe('reply on #23331')
     expect(needsYouLabel({ id: 'b', title: 'Which reviews should start?', done: false })).toBe('which reviews should start?')
     expect(needsYouLabel({ id: 'c', title: 'Reply to the task on PR 105', done: false })).toBe('reply on #105')
+  })
+
+  it('counts a failed review post as a step the user checks (item-e188be)', () => {
+    const failed = row('failed-post', 'Posting your review of PR 17000 failed: check it on GitHub, then retry or dismiss', 'failed', {
+      task: { projectId: 'p', runId: 'e' }, subject: { kind: 'pr', number: 17000, url: prUrl(17000) }, needsYou: true,
+    })
+    const withFailed = { ...goal, routineItems: [failed] } as GoalSummary
+    const items = deriveWhatsLeftItems(withFailed, [], undefined, scope).filter((item) => !item.done)
+    expect(needsYouEntries(items, withFailed).map((entry) => entry.label)).toEqual(['check the failed post on #17000'])
+  })
+
+  it('says “All caught up · next run …” in plain words when nothing is left (item-e188be)', () => {
+    const now = new Date(2026, 11, 10, 15, 0)
+    expect(caughtUpLine(undefined, now)).toBe('All caught up')
+    const time = (at: Date) => at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    const tonight = new Date(2026, 11, 10, 18, 30)
+    expect(caughtUpLine(tonight.toISOString(), now)).toBe(`All caught up · next run at ${time(tonight)}`)
+    const tomorrow = new Date(2026, 11, 11, 9, 0)
+    expect(caughtUpLine(tomorrow.toISOString(), now)).toBe(`All caught up · next run tomorrow at ${time(tomorrow)}`)
   })
 })
