@@ -68,6 +68,22 @@ describe('automatic worktree removal keeps the user\'s work', () => {
     expect(notes(run.id).some((m) => m.includes('.env'))).toBe(true);
   });
 
+  it('discards local changes of finished tasks only, and only on a local opt-in', async () => {
+    const done = await seed('done');
+    const review = await seed('review');
+    for (const run of [done, review]) writeFileSync(join(run.worktreePath!, 'draft.txt'), 'mine\n');
+    const config = join(repo, '.ai/cezar/config.json');
+    writeFileSync(config, JSON.stringify({ worktreeDiscardLocalChanges: true }));
+    // Committed with the repo: a clone must not arrive with deletion already switched on.
+    await exec('git', ['add', '-f', '.ai/cezar/config.json'], { cwd: repo });
+    expect(await reclaimIdleWorktrees(repo, store, 7, idle)).toEqual([]);
+
+    await exec('git', ['rm', '-q', '--cached', '.ai/cezar/config.json'], { cwd: repo });
+    expect(await reclaimIdleWorktrees(repo, store, 7, idle)).toEqual([done.id]);
+    expect(existsSync(review.worktreePath!)).toBe(true);
+    expect(notes(done.id).some((m) => m.includes('were discarded'))).toBe(true);
+  });
+
   it('removes a tree whose unpushed commits are on its kept branch (PR #2657 finding 1)', async () => {
     const run = await seed('failed');
     await commit(run.worktreePath!, 'feature.txt');

@@ -2,10 +2,12 @@
 // goal, safety audit 676767d5): retention, the backlog sweep, orphan pruning, archive deletion.
 // Removal is allowed only when nothing in the tree is the user's work; when in doubt it stays and
 // only regenerable output is slimmed (`runs/worktree-slim.ts`, same allowlist). Never throws.
+import { createHash } from 'node:crypto';
 import { execFile } from './core/process-launch.ts';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isSafeGitRef } from './git-refs.ts';
+import { PROVISION_SKILL_DIRS, SKILL_COPY_MANIFEST, TASK_SKILL_IGNORE_MARK } from './skill-dirs.ts';
 import { holderOf, worktreeHolders, type WorktreeHolder } from './worktree-in-use.ts';
 
 /** Regenerable output directories — builds, caches, test reports, browser caches. Slimming a kept
@@ -30,12 +32,15 @@ const REGENERABLE_FILES: readonly RegExp[] = [
 /** A team skill cezar copied into the tree (`skills-remote.ts` `materializeSkillDir`). */
 const MATERIALIZED_SKILL_MARK = '.cezar-skill';
 
+/** `yarn install` state: matched by path, the file name alone says nothing. */
+const YARN_INSTALL_STATE = /(^|\/)\.yarn\/install-state\.gz$/;
+
 /** Is this repo-relative path (POSIX) regenerable by name alone? */
 export function isRegenerablePath(rel: string): boolean {
   const parts = rel.replace(/\/+$/, '').split('/').filter(Boolean);
   if (parts.some((part) => REGENERABLE_OUTPUT_DIRS.has(part) || DEPENDENCY_DIRS.has(part))) return true;
   const name = parts[parts.length - 1] ?? '';
-  return REGENERABLE_FILES.some((pattern) => pattern.test(name));
+  return YARN_INSTALL_STATE.test(rel) || REGENERABLE_FILES.some((pattern) => pattern.test(name));
 }
 
 /** Why a tree stays. Content reasons are the user's work; the others are timing. */
@@ -81,6 +86,9 @@ export interface WorktreeRemovalOptions {
    *  branch counts as preserved. A detached HEAD off it is still unpushed. Paths that delete the
    *  branch must leave this unset (PR #2657 review, finding 1). */
   branchKept?: boolean;
+  /** The project's opt-in `worktreeDiscardLocalChanges`: changes, untracked and ignored files and
+   *  the stash check no longer keep the tree. Commits, grace and in-use still do. */
+  discardLocalChanges?: boolean;
 }
 
 interface GitResult { ok: boolean; stdout: string }
@@ -126,6 +134,38 @@ function identicalInRepoRoot(repoRoot: string, worktreePath: string, rel: string
   }
 }
 
+/** The skills dir `.gitignore` exactly as cezar writes it; any other line in it is the user's. */
+function isCezarSkillIgnore(worktreePath: string, rel: string): boolean {
+  if (!PROVISION_SKILL_DIRS.some((dir) => rel === `${dir}/.gitignore`)) return false;
+  try {
+    const [first, ...rest] = readFileSync(join(worktreePath, rel), 'utf8').split('\n');
+    return first === TASK_SKILL_IGNORE_MARK && rest.every((line) => line === '' || /^\/[A-Za-z0-9._-]+$/.test(line));
+  } catch {
+    return false;
+  }
+}
+
+/** The files of a copied skill still exactly as cezar wrote them (repo-relative), manifest included. */
+function untouchedSkillCopies(worktreePath: string, dir: string): Set<string> {
+  const out = new Set<string>();
+  const parent = dir.slice(0, dir.lastIndexOf('/'));
+  if (!(PROVISION_SKILL_DIRS as readonly string[]).includes(parent)) return out;
+  let manifest: string;
+  try { manifest = readFileSync(join(worktreePath, dir, SKILL_COPY_MANIFEST), 'utf8'); } catch { return out; }
+  out.add(`${dir}/${SKILL_COPY_MANIFEST}`);
+  for (const line of manifest.split('\n')) {
+    const [, hash, path] = /^([0-9a-f]{64}) {2}(.+)$/.exec(line) ?? [];
+    if (!hash || !path || path.split('/').includes('..')) continue;
+    try {
+      const abs = join(worktreePath, dir, path);
+      if (lstatSync(abs).isFile() && createHash('sha256').update(readFileSync(abs)).digest('hex') === hash) out.add(`${dir}/${path}`);
+    } catch {
+      // gone: nothing to keep
+    }
+  }
+  return out;
+}
+
 /**
  * The ignored paths (repo-relative) that are NOT regenerable — the user's files. Bounded: a walk
  * past `WALK_LIMIT` entries reports the directory itself (kept, never guessed).
@@ -135,15 +175,17 @@ export async function ignoredUserFiles(worktreePath: string, repoRoot: string): 
   if (!listed.ok) return null;
   const out: string[] = [];
   let budget = WALK_LIMIT;
+  const ours = new Set<string>();
   const visit = (rel: string): void => {
     if (out.length >= 20) return;
-    if (isRegenerablePath(rel)) return;
+    if (isRegenerablePath(rel) || ours.has(rel)) return;
     const abs = join(worktreePath, rel);
     let st;
     try { st = lstatSync(abs); } catch { return; } // gone meanwhile
     if (st.isSymbolicLink()) return; // a link: its target is not in the tree
     if (st.isDirectory()) {
       if (existsSync(join(abs, MATERIALIZED_SKILL_MARK))) return;
+      for (const path of untouchedSkillCopies(worktreePath, rel)) ours.add(path);
       let names: string[];
       try { names = readdirSync(abs); } catch { out.push(`${rel}/`); return; }
       for (const name of names) {
@@ -152,7 +194,7 @@ export async function ignoredUserFiles(worktreePath: string, repoRoot: string): 
       }
       return;
     }
-    if (identicalInRepoRoot(repoRoot, worktreePath, rel)) return;
+    if (isCezarSkillIgnore(worktreePath, rel) || identicalInRepoRoot(repoRoot, worktreePath, rel)) return;
     out.push(rel);
   };
   for (const raw of listed.stdout.split('\0')) {
@@ -216,16 +258,18 @@ export async function worktreeRemovalVerdict(path: string, opts: WorktreeRemoval
       if (leftovers === null || leftovers.length > 0) keep('unreadable', `not a git checkout and holds ${leftovers?.slice(0, 3).join(', ') ?? 'unreadable files'}`);
       return { remove: reasons.length === 0, reasons, details };
     }
-    const status = await git(path, ['status', '--porcelain', '--untracked-files=all']);
-    if (!status.ok) { keep('unreadable', 'git status failed'); return { remove: false, reasons, details }; }
-    const lines = status.stdout.split('\n').filter((l) => l.trim());
-    const tracked = lines.filter((l) => !l.startsWith('??'));
-    const untracked = lines.filter((l) => l.startsWith('??'));
-    if (tracked.length) keep('uncommitted', `${tracked.length} changed file(s): ${tracked.slice(0, 3).map((l) => l.slice(3)).join(', ')}`);
-    if (untracked.length) keep('untracked', `${untracked.length} untracked file(s): ${untracked.slice(0, 3).map((l) => l.slice(3)).join(', ')}`);
-    const ignored = await ignoredUserFiles(path, opts.repoRoot);
-    if (ignored === null) keep('unreadable', 'could not list ignored files');
-    else if (ignored.length) keep('ignored-user-files', `ignored files that are not build output: ${ignored.slice(0, 3).join(', ')}`);
+    if (!opts.discardLocalChanges) {
+      const status = await git(path, ['status', '--porcelain', '--untracked-files=all']);
+      if (!status.ok) { keep('unreadable', 'git status failed'); return { remove: false, reasons, details }; }
+      const lines = status.stdout.split('\n').filter((l) => l.trim());
+      const tracked = lines.filter((l) => !l.startsWith('??'));
+      const untracked = lines.filter((l) => l.startsWith('??'));
+      if (tracked.length) keep('uncommitted', `${tracked.length} changed file(s): ${tracked.slice(0, 3).map((l) => l.slice(3)).join(', ')}`);
+      if (untracked.length) keep('untracked', `${untracked.length} untracked file(s): ${untracked.slice(0, 3).map((l) => l.slice(3)).join(', ')}`);
+      const ignored = await ignoredUserFiles(path, opts.repoRoot);
+      if (ignored === null) keep('unreadable', 'could not list ignored files');
+      else if (ignored.length) keep('ignored-user-files', `ignored files that are not build output: ${ignored.slice(0, 3).join(', ')}`);
+    }
 
     const tips = new Set<string>();
     const head = await sha(path, 'HEAD');
@@ -250,7 +294,8 @@ export async function worktreeRemovalVerdict(path: string, opts: WorktreeRemoval
       }
       return false;
     };
-    const stashes = await stashesOf(opts.repoRoot, opts.branch, [...tips], preservedIn);
+    // A stash lives in the repository, not in this directory: removal never loses it.
+    const stashes = opts.discardLocalChanges ? [] : await stashesOf(opts.repoRoot, opts.branch, [...tips], preservedIn);
     if (stashes === null) keep('unreadable', 'could not read the stash list');
     else if (stashes.length) keep('stash', `${stashes.length} stash(es) on its branch: ${stashes.slice(0, 2).join('; ')}`);
     if (!opts.skipUnpushed) {
