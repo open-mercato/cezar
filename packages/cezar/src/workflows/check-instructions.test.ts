@@ -9,6 +9,7 @@ const resolveNamerModel = vi.fn();
 vi.mock('../runs/namer-model.ts', () => ({ resolveNamerModel }));
 vi.mock('../workspace/agent-profiles.ts', () => ({ resolveProfileEnvForRoot: async () => ({ env: {}, profile: undefined }) }));
 
+const { RESPONSE_STYLE_HEADING, WORK_STYLE_HEADING, instructSpec } = await import('../core/global-instructions.ts');
 const { acceptRewrite, buildCheckInstructionsPrompt, checkInstructionsActive, directTestRunner, instructionsConcernChecks, parseCheckCommandAnswer, resolveCheckCommand, rewritableCheck, worktreeRewriteContext } = await import('./check-instructions.ts');
 
 /** `npm test` resolves through this repo's own package.json script (`vitest run`), a direct runner. */
@@ -46,6 +47,11 @@ describe('check commands follow the global instructions', () => {
     expect(result).toEqual({ command: 'npm test -- src/a.test.ts', changed: true, reason: 'only related tests' });
     const spec = run.mock.calls[0]![0];
     expect(spec.systemPrompt).toContain(RULE);
+    // The JSON answer is parsed: no Lean or Short block may reach it (`instructSpec` in `createRunner`).
+    expect(spec.globalInstructions).toBe('format-bound');
+    const instructed = instructSpec(spec, () => RULE, () => 'short', () => 'lean').systemPrompt!;
+    expect(instructed).not.toContain(WORK_STYLE_HEADING);
+    expect(instructed).not.toContain(RESPONSE_STYLE_HEADING);
     expect(spec.allowedTools).toEqual([]);
     expect(spec.enforceReadOnly).toBe(true);
     expect(spec.userPrompt).toBe(buildCheckInstructionsPrompt('npm test', ['src/a.ts', 'src/a.test.ts']));

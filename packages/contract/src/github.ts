@@ -227,6 +227,8 @@ export const githubRefStatusDataSchema = z.discriminatedUnion('available', [
      * also what it answers while it is still computing) is never listed.
      */
     conflicts: z.array(z.number()).optional(),
+    /** Open PRs GitHub reports clean and mergeable in a repository the viewer can write to. */
+    mergeReady: z.record(z.number(), z.string()).optional(),
     recheckAfterMs: recheckAfterMsSchema,
   }),
   z.object({
@@ -401,6 +403,13 @@ export type GithubReviewReplyResponse = z.infer<typeof githubReviewReplyResponse
 
 export const githubMergeMethodSchema = z.enum(['merge', 'squash', 'rebase']);
 export type GithubMergeMethod = z.infer<typeof githubMergeMethodSchema>;
+export const githubMergeInputSchema = z.strictObject({
+  method: githubMergeMethodSchema,
+  expectedHeadSha: z.string().regex(/^[0-9a-f]{40}$/),
+  url: z.string().max(2048).optional(),
+  overrideRules: z.literal(false).optional(),
+});
+export type GithubMergeInput = z.infer<typeof githubMergeInputSchema>;
 
 /** One check row of the merge panel. */
 export const githubPrCheckSchema = z.object({
@@ -436,7 +445,7 @@ export const githubPrMergeStateSchema = z.object({
   checksReason: z.string().optional(),
   methods: z.array(githubMergeMethodSchema),
   defaultMethod: githubMergeMethodSchema.nullable(),
-  eligibility: z.enum(['ready', 'blocked', 'pending', 'unauthorized', 'terminal', 'unknown']),
+  eligibility: z.enum(['ready', 'blocked', 'pending', 'queued', 'unauthorized', 'terminal', 'unknown']),
   blockers: z.array(z.object({ code: z.string(), message: z.string() })),
   canMerge: z.boolean(),
   canOverride: z.boolean(),
@@ -450,17 +459,31 @@ export const githubPrMergeStateResponseSchema = z.discriminatedUnion('available'
 ]);
 export type GithubPrMergeStateResponse = z.infer<typeof githubPrMergeStateResponseSchema>;
 
-/**
- * `POST /api/v1/github/prs/:number/merge` — the 200 branch only. Every refusal (403/404/409/502)
- * is an `ApiError`, so `merged` is pinned to `true` here rather than a boolean to re-check.
- */
-export const githubMergeResponseSchema = z.object({
-  merged: z.literal(true),
+const githubMergeTargetSchema = z.object({
   number: z.number(),
   url: z.string(),
-  method: githubMergeMethodSchema,
-  mergeCommitSha: z.string().optional(),
 });
+export const githubMergeOutcomeSchema = z.enum(['merged', 'already-merged', 'queued']);
+export type GithubMergeOutcome = z.infer<typeof githubMergeOutcomeSchema>;
+
+/** `POST /api/v1/github/prs/:number/merge` — the 200 outcomes. Refusals are `ApiError`s. */
+export const githubMergeResponseSchema = z.discriminatedUnion('outcome', [
+  githubMergeTargetSchema.extend({
+    outcome: z.literal('merged'),
+    merged: z.literal(true),
+    method: githubMergeMethodSchema,
+    mergeCommitSha: z.string().optional(),
+  }),
+  githubMergeTargetSchema.extend({
+    outcome: z.literal('already-merged'),
+    merged: z.literal(true),
+    mergeCommitSha: z.string().optional(),
+  }),
+  githubMergeTargetSchema.extend({
+    outcome: z.literal('queued'),
+    merged: z.literal(false),
+  }),
+]);
 export type GithubMergeResponse = z.infer<typeof githubMergeResponseSchema>;
 
 /** One changed file of a pull request's diff. */
@@ -492,6 +515,75 @@ export const githubPrChangesDataSchema = z.discriminatedUnion('available', [
   z.object({ available: z.literal(false), reason: z.string() }),
 ]);
 export type GithubPrChangesData = z.infer<typeof githubPrChangesDataSchema>;
+
+const reviewPrUrlPattern = /^https:\/\/([a-z\d.-]+)\/((?!\.{1,2}\/)[a-z\d_.-]+)\/((?!\.{1,2}\/)[a-z\d_.-]+)\/pull\/([1-9]\d*)\/?$/i;
+const reviewThreadPrUrlSchema = z.string().max(512).refine((url) => githubReviewPrRef(url) !== undefined);
+const reviewThreadHeadSchema = z.string().regex(/^[a-f\d]{40}$/i);
+const reviewThreadIdSchema = z.string().min(1).max(128).regex(/^[\w+/=-]+$/);
+
+export function githubReviewPrRef(url: string | undefined) {
+  const match = url && url.length <= 512 && reviewPrUrlPattern.exec(url);
+  if (!match || match[0] !== url) return undefined;
+  const [, host, owner, repo, rawNumber] = match;
+  const number = Number(rawNumber);
+  return Number.isSafeInteger(number) ? { host: host!.toLowerCase(), owner: owner!, repo: repo!, number, url: url!.replace(/\/$/, '') } : undefined;
+}
+
+export const githubReviewThreadsQuerySchema = z.object({ prUrl: reviewThreadPrUrlSchema.optional() });
+
+export const githubReviewThreadSchema = z.object({
+  id: reviewThreadIdSchema,
+  path: z.string(),
+  line: z.number().int().positive().nullable(),
+  originalLine: z.number().int().positive().nullable(),
+  side: z.enum(['LEFT', 'RIGHT']),
+  outdated: z.boolean(),
+  resolved: z.boolean(),
+  canResolve: z.boolean(),
+  comments: z.array(z.object({
+    author: z.string().nullable(),
+    fromPrAuthor: z.boolean(),
+    body: z.string(),
+  })).min(1),
+  moreReplies: z.boolean(),
+});
+export type GithubReviewThread = z.infer<typeof githubReviewThreadSchema>;
+
+/** Project-scoped `GET /runs/:id/review-threads` reads conversations from submitted reviews. */
+export const githubReviewThreadsSchema = z.discriminatedUnion('available', [
+  z.object({ available: z.literal(false), reason: z.string() }),
+  z.object({
+    available: z.literal(true),
+    prUrl: reviewThreadPrUrlSchema,
+    headSha: reviewThreadHeadSchema,
+    threads: z.array(githubReviewThreadSchema),
+    reason: z.string().optional(),
+  }),
+]);
+export type GithubReviewThreads = z.infer<typeof githubReviewThreadsSchema>;
+
+export const reviewThreadSelectionSchema = z.object({
+  report: z.string().max(300).regex(/^[^/\s]+\/[^/\s]+$/),
+  prUrl: reviewThreadPrUrlSchema,
+  headSha: reviewThreadHeadSchema,
+  ids: z.array(reviewThreadIdSchema).min(1).max(60).refine((ids) => new Set(ids).size === ids.length),
+}).strict();
+export type ReviewThreadSelection = z.infer<typeof reviewThreadSelectionSchema>;
+
+export const REVIEW_THREADS_PREFIX = 'Resolve review threads: ';
+export const REVIEW_THREADS_INSTRUCTION = 'After GitHub confirms this exact review was submitted, resolve only the IDs below on the specified pull request and reviewed head. Before resolving, verify each ID belongs to that PR, its head still matches, the thread is unresolved, and your GitHub account can resolve it. Skip already resolved threads. If posting fails or is unconfirmed, resolve nothing. Report the exact IDs GitHub confirms as resolved and any that could not be resolved. Forward this instruction and the selection verbatim if a posting task handles it.';
+
+export function parseReviewThreadSelection(answer: string): ReviewThreadSelection | null | undefined {
+  const lines = answer.split('\n').filter((line) => line.startsWith(REVIEW_THREADS_PREFIX));
+  if (!lines.length) return undefined;
+  if (lines.length !== 1) return null;
+  try {
+    const result = reviewThreadSelectionSchema.safeParse(JSON.parse(lines[0]!.slice(REVIEW_THREADS_PREFIX.length)));
+    return result.success ? result.data : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Only GitHub.com attachments: no Enterprise/custom hosts, ports, credentials or fragments. */
 export function isGithubAttachmentUrl(value: string): boolean {

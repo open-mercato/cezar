@@ -1,12 +1,14 @@
 import { apiKeyProblemResponseSchema, type ApiKeyConnectionInput, type ApiKeyRecheckInput, type CreateApiKeyAccountInput, type SignOutApiKeyAccountResponse } from '@open-mercato/cezar-api-client'
-import type { GithubAssetResponse } from '@open-mercato/cezar-api-client'
+import type { GithubAssetResponse, GithubMergeInput } from '@open-mercato/cezar-api-client'
+import { desktopForgeOptions, desktopReviewReceiptOptions } from './review-receipts'
+import type { GoalReviewReceiptInput, TaskReviewReceiptResponse } from '@open-mercato/cezar-api-client'
 import type { z } from 'zod'
 import type {
   lifecycleListResponseSchema, lifecycleDetailResponseSchema, lifecycleOperationResponseSchema,
   lifecyclePreviewInputSchema, lifecycleListQuerySchema, LifecycleOutputResponse,
   LifecyclePreviewResponse, LifecycleActionInput, StartLifecycleRemovalInput,
 } from '@open-mercato/cezar-api-client'
-import { AGENT_SETUP_FORCE_HEADER, AGENT_SETUP_JOINED_HEADER, AGENT_SETUP_LATEST_HEADER, deferredAlreadyStartedSchema, trackerReadScope, resolveApiUrl, workspaceBrandingLogoResponseSchema } from '@open-mercato/cezar-api-client'
+import { AGENT_SETUP_FORCE_HEADER, AGENT_SETUP_JOINED_HEADER, AGENT_SETUP_LATEST_HEADER, cancelResponseSchema, deferredAlreadyStartedSchema, trackerReadScope, resolveApiUrl, workspaceBrandingLogoResponseSchema } from '@open-mercato/cezar-api-client'
 import type {
   DetectedUrlsResponse,
   DiscoveredCommandsResponse,
@@ -110,10 +112,10 @@ import type {
   GithubReviewCommentsData,
   GithubReviewReplyResponse,
   GithubData,
-  GithubMergeMethod,
   GithubMergeResponse,
   GithubPrMergeStateResponse,
   GithubPrChangesData,
+  GithubReviewThreads,
   GroupResponse,
   HealthResponse,
   HostUsage,
@@ -204,6 +206,7 @@ import type {
   TrackerKind, TrackerConnectionInput, TrackerConnectionResponse, TrackerSharedConnectionsResponse,
   SecretsList, SecretValueInput,
   E2eStatus, E2eSetupInput, E2eSetupResponse,
+  ManagerJobRunResponse,
 } from '@open-mercato/cezar-api-client'
 import { parseProviderStatusResponse } from '@/lib/provider-status'
 import {
@@ -214,10 +217,12 @@ import {
   getApiScope,
   queryScope,
   runHistoryContextSchema,
+  managerJobRunResponseSchema,
   runHistoryPageSchema,
   runUserMessagesSchema,
   artifactsBySubjectResponseSchema,
   githubOwnersResponseSchema,
+  githubReviewThreadsSchema,
   projectAssetsResponseSchema,
 } from '@open-mercato/cezar-api-client'
 import type { Ok, OkJson, RunUserMessages } from '@open-mercato/cezar-api-client'
@@ -227,7 +232,7 @@ import type { AppType } from '@open-mercato/cezar/app-type'
 import type { CreateTaskTagInput, PatchTaskTagInput, RunTagsDeltaInput, RunTagsResponse, TaskTag, TaskTagsList } from '@open-mercato/cezar-api-client'
 import { SID_HEADER, sid, uuidv7 } from '@/lib/sid'
 import { noteFailedRequest } from '@/lib/failed-request'
-import { BUILD_HEADER, noteServerBuild } from '@/lib/build-identity'
+import { BUILD_HEADER, diskBuildFromHeaders, noteServerBuild } from '@/lib/build-identity'
 import { answeredByCezar, connectionStatus, nativeConnectionStatus } from './connection-status'
 
 /**
@@ -497,7 +502,7 @@ async function fetchOrThrow(url: string, init?: RequestInit): Promise<Response> 
     const headers = new Headers(init?.headers)
     headers.set(SID_HEADER, sid())
     const res = await fetch(url, { ...init, headers, credentials: 'include' })
-    noteServerBuild(res.headers?.get(BUILD_HEADER) ?? null)
+    noteServerBuild(res.headers?.get(BUILD_HEADER) ?? null, diskBuildFromHeaders(res.headers))
     nativeConnectionStatus.fromResponse(res)
     connectionStatus.requestSettled(answeredByCezar(res.status))
     if (!res.ok) noteFailedRequest(url, init?.method, res.status, init?.body)
@@ -782,6 +787,17 @@ export async function getProjectRun(projectId: string, id: string, opts?: ReadOp
   )
 }
 
+export async function getReviewThreads(projectId: string, runId: string, prUrl?: string, opts?: ReadOptions): Promise<GithubReviewThreads> {
+  return unwrapValidated(
+    await cez.api.v1.p[':projectId'].runs[':id']['review-threads'].$get({
+      param: { projectId, id: encodeURIComponent(runId) },
+      query: { prUrl },
+    }, init(opts)),
+    '/runs/:id/review-threads',
+    githubReviewThreadsSchema,
+  )
+}
+
 /** One reverse-paged history page. Validated (not merely cast) because `useRunHistory` iterates
  *  `events`: see `unwrapValidated`. */
 export async function getRunHistory(
@@ -837,9 +853,13 @@ export async function getUiState(opts?: ReadOptions): Promise<UiState> {
 }
 
 export async function getWorkflows(opts?: ReadOptions): Promise<WorkflowsResponse> {
+  return getWorkflowsForProject(queryScope(), opts)
+}
+
+export async function getWorkflowsForProject(projectId: string, opts?: ReadOptions): Promise<WorkflowsResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].workflows.$get(
-      { param: { projectId: queryScope() } },
+      { param: { projectId } },
       init(opts),
     ),
     '/workflows',
@@ -847,11 +867,15 @@ export async function getWorkflows(opts?: ReadOptions): Promise<WorkflowsRespons
 }
 
 export async function getSkills(opts?: ReadOptions): Promise<Skill[]> {
+  return getSkillsForProject(queryScope(), opts)
+}
+
+export async function getSkillsForProject(projectId: string, opts?: ReadOptions): Promise<Skill[]> {
   return unwrap(
     await cez.api.v1.p[':projectId'].skills.$get(
       // `query` is required once the route declares one, even when every key in it is optional
       // — `hc` drops the empty search string, so the URL is the one this call always sent.
-      { param: { projectId: queryScope() }, query: {} },
+      { param: { projectId }, query: {} },
       init(opts),
     ),
     '/skills',
@@ -1394,13 +1418,13 @@ export async function getGithubPrMergeState(
 
 export async function mergeGithubPr(
   number: number,
-  input: { method: GithubMergeMethod; expectedHeadSha: string; overrideRules?: boolean },
+  input: GithubMergeInput,
 ): Promise<GithubMergeResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].github.prs[':number'].merge.$post({
       param: { projectId: queryScope(), number: String(number) },
       json: input,
-    }),
+    }, desktopForgeOptions()),
     '/github/prs/:number/merge',
   )
 }
@@ -1422,13 +1446,13 @@ export async function replyToGithubReviewComment(
 
 export async function getGithubPrChanges(
   number: number,
-  params: { refresh?: boolean } = {},
+  params: { refresh?: boolean; projectId?: string } = {},
   opts?: ReadOptions,
 ): Promise<GithubPrChangesData> {
   return unwrap(
     await cez.api.v1.p[':projectId'].github.prs[':number'].changes.$get(
       {
-        param: { projectId: queryScope(), number: String(number) },
+        param: { projectId: params.projectId ?? queryScope(), number: String(number) },
         query: { refresh: params.refresh ? '1' : undefined },
       },
       init(opts),
@@ -1758,13 +1782,13 @@ export async function createRun(input: CreateRunInput): Promise<CreateRunRespons
 }
 
 export async function cancelRun(id: string): Promise<CancelResponse> {
-  return unwrap(
+  return cancelResponseSchema.parse(await unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].cancel.$post({
       param: { projectId: queryScope(), id: encodeURIComponent(id) },
       json: {},
     }),
     runPath(id, '/cancel'),
-  )
+  ))
 }
 
 /**
@@ -1904,9 +1928,9 @@ export async function archiveFinished(projectId: string = queryScope()): Promise
 export type BulkRunAction = 'cancel' | 'archive' | 'delete'
 
 /** The Tasks list's bulk Stop / Archive / Delete: one result per id (`ok`/`skipped`/`error`). */
-export async function bulkRunAction(action: BulkRunAction, ids: string[]): Promise<BulkRunsResponse> {
+export async function bulkRunAction(action: BulkRunAction, ids: string[], projectId: string = queryScope()): Promise<BulkRunsResponse> {
   const runs = cez.api.v1.p[':projectId'].runs
-  const args = { param: { projectId: queryScope() }, json: { ids } }
+  const args = { param: { projectId }, json: { ids } }
   const res = action === 'cancel' ? await runs['bulk-cancel'].$post(args)
     : action === 'archive' ? await runs['bulk-archive'].$post(args)
     : await runs['bulk-delete'].$post(args)
@@ -2732,9 +2756,13 @@ export async function getAutomationTemplates(exclude: string | null, opts?: Read
 /** Save an approved plan as a reusable chain. A 409 carries `exists: true` on the ApiError —
  *  ask the user, then retry with `overwrite: true`. */
 export async function createWorkflow(input: SaveWorkflowInput): Promise<SaveWorkflowResponse> {
+  return createWorkflowForProject(queryScope(), input)
+}
+
+export async function createWorkflowForProject(projectId: string, input: SaveWorkflowInput): Promise<SaveWorkflowResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].workflows.$post({
-      param: { projectId: queryScope() },
+      param: { projectId },
       json: input,
     }),
     '/workflows',
@@ -2786,9 +2814,13 @@ export async function parseWorkflow(yaml: string): Promise<ParsedWorkflow> {
 /** Delete a saved workflow file (spec 012 follow-up). Built-ins answer 400 — they have no
  *  file and always come back. */
 export async function deleteWorkflow(name: string): Promise<DeleteWorkflowResponse> {
+  return deleteWorkflowForProject(queryScope(), name)
+}
+
+export async function deleteWorkflowForProject(projectId: string, name: string): Promise<DeleteWorkflowResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].workflows[':name'].$delete({
-      param: { projectId: queryScope(), name: encodeURIComponent(name) },
+      param: { projectId, name: encodeURIComponent(name) },
     }),
     `/workflows/${encodeURIComponent(name)}`,
   )
@@ -2878,6 +2910,22 @@ export async function uploadWorkspaceBrandingLogo(file: File): Promise<string | 
   const result = workspaceBrandingLogoResponseSchema.safeParse(parsed)
   if (!result.success) throw new ApiError(response.status, 'the cezar server answered /workspace/branding-logo with an unexpected body')
   return result.data.logoUrl ? resolveApiUrl(result.data.logoUrl) : null
+}
+
+/**
+ * Run a manager job now, as its scheduler would (`POST /workspace/managers/:id/jobs/:jobId/run`).
+ * 404 is an unknown job; 409 carries the server's reason (already running, manager inactive).
+ * `queued`: it waits behind another turn.
+ */
+export async function runManagerJobNow(managerId: string, jobId: string): Promise<ManagerJobRunResponse> {
+  return unwrapValidated(
+    await cez.api.v1.workspace.managers[':id'].jobs[':jobId'].run.$post(
+      { param: { id: encodeURIComponent(managerId), jobId: encodeURIComponent(jobId) } },
+      init(),
+    ),
+    '/workspace/managers/:id/jobs/:jobId/run',
+    managerJobRunResponseSchema,
+  )
 }
 
 /** Remove the workspace logo through the shared API boundary. */
@@ -3491,6 +3539,14 @@ export async function getGithubAsset(url: string, opts?: ReadOptions, projectSco
   return unwrap(await cez.api.v1.p[':projectId'].github.asset.$post({
     param: { projectId: projectScope }, json: { url },
   }, init(opts)), '/github/asset')
+}
+
+export async function updateTaskReviewReceipt(
+  id: string, requestId: string, input: GoalReviewReceiptInput, projectId = queryScope(),
+): Promise<TaskReviewReceiptResponse> {
+  return unwrap(await cez.api.v1.p[':projectId'].runs[':id']['review-receipts'][':requestId'].$post({
+    param: { projectId, id, requestId }, json: input,
+  }, desktopReviewReceiptOptions(input)), `/runs/${id}/review-receipts/${requestId}`)
 }
 
 // ---- task tags (spec 2026-11-23-task-tags) ------------------------------------------------

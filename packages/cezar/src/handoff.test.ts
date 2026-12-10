@@ -229,3 +229,48 @@ describe('HANDOFF_INSTRUCTIONS — the ask card answers an agent must handle', (
     expect(paragraph).toContain('ask it again with CEZ:ASK');
   });
 });
+
+// A question that publishes something carries what it would publish (the card's preview).
+describe('HANDOFF_INSTRUCTIONS — a publishing question shows its content', () => {
+  const paragraph = HANDOFF_INSTRUCTIONS.slice(HANDOFF_INSTRUCTIONS.indexOf('Structured question marker:'));
+
+  it('asks for the drafts as the card\'s preview, not prose, and names its keys', () => {
+    expect(paragraph).toContain('"id", "about" and "preview" below');
+    expect(paragraph).toContain('attach it as the card\'s "preview", never only as prose');
+    for (const key of ['"summary"', '"recommendation"', '"items"', '"file"', '"line"', '"side"', '"why"', '"hunk"', '"severity"', '"prUrl"']) expect(paragraph).toContain(key);
+  });
+
+  it('publishes only the kept subset', () => {
+    expect(paragraph).toContain('"Post items: 1, 3 · skip: 2"');
+    expect(paragraph).toContain('you publish ONLY the kept items');
+    expect(paragraph).toContain('The field "· state: approve" (or comment, request-changes) is the review state the user picked');
+    expect(paragraph).toContain('"· body: keep" publishes that exact draft verbatim');
+    expect(paragraph).toContain('"· body: skip" omits the body entirely');
+    expect(paragraph).toContain('match every edited ID to the original draft and only then use its exact decoded body at the original location');
+  });
+
+  it('answers a revise request with a new preview on the same card id', () => {
+    expect(paragraph).toContain('When the user asks you to revise the drafts instead');
+    expect(paragraph).toContain('change only what was asked');
+    expect(paragraph).toContain('ask again with CEZ:ASK on the SAME card id with the new "preview"');
+    expect(paragraph).toContain('re-review this PR at the current head');
+    expect(paragraph).toContain('"Review body (preview.body)" note');
+  });
+
+  it('documents the two GitHub requests for bodyless comments and change requests', () => {
+    expect(paragraph).toContain('direct POST /repos/{owner}/{repo}/pulls/{number}/reviews requires a body for COMMENT and REQUEST_CHANGES');
+    expect(paragraph).toContain('pending review at that endpoint with only the selected inline comments and the reviewed commit_id. Omit both body and event');
+    expect(paragraph).toContain('POST /repos/{owner}/{repo}/pulls/{number}/reviews/{review_id}/events with only the chosen event');
+    expect(paragraph).toContain('report its exact error and any pending review id');
+    expect(paragraph).toContain('Do not retry with added text, publish individual comments as a fallback, or change the selected review state.');
+  });
+
+  it('keeps discard, an empty APPROVE, and an invalid empty COMMENT or REQUEST_CHANGES distinct', () => {
+    expect(paragraph).toContain('"Discard review (post nothing)" button answers "Don’t post. Publish nothing; keep the drafts local."');
+    expect(paragraph).toContain('End without posting or creating a pending review.');
+    expect(paragraph).toContain('Honor the original option\'s meaning on older cards.');
+    expect(paragraph).toContain('"Post items: none · state: approve · body: skip" authorizes an APPROVE without a body or inline comments.');
+    expect(paragraph).toContain('send that exact body and only the selected inline comments to the direct endpoint with the chosen event');
+    expect(paragraph).toContain('If COMMENT or REQUEST_CHANGES has neither a nonempty selected body nor selected inline comments, ask for a new selection without making a GitHub write.');
+  });
+});

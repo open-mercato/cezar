@@ -26,6 +26,9 @@
       // Source, not `dist` — see the matching alias in vite.config.ts. Typechecking the web
       // app must not depend on the api-client having been built.
       "@open-mercato/cezar-api-client": ["../api-client/src/index.ts"]
+      // AppType still comes from `@open-mercato/cezar/app-type` → packages/cezar/dist.
+      // Root `typecheck:web` runs `build:server` first so a clean checkout (and a stale dist)
+      // see the current route table.
     }
   },
   // `e2e/**` is Node code, not bundled DOM code, but it lives under this tsconfig so it is

@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { ManagerReferenceText } from '@/routes/manager/manager-reference'
 
 import { KIND_LABEL, READABLE, itemHref, optionAnswer } from './now-attention-model'
+import { OptionChips } from './option-chips'
 import { DismissButton, SettledReason, SwipeRow, TriageMenu, useRowMenu, type TriageActions } from './now-triage'
 import { itemTarget } from './now-triage-model'
 
@@ -31,7 +32,7 @@ const TONE: Record<AttentionKind, StatusDotTone> = {
 }
 
 const ROW_CLASS =
-  'group/row relative grid grid-cols-[10px_minmax(0,1fr)] items-start gap-x-3 gap-y-2 rounded-[10px] border bg-card px-3.5 py-3 md:grid-cols-[16px_minmax(0,1fr)_auto] md:items-center md:gap-x-3.5'
+  'group/row relative grid grid-cols-[10px_minmax(0,1fr)] items-start gap-x-3 gap-y-2 rounded-[10px] border bg-card px-3.5 py-3 md:grid-cols-[16px_minmax(12rem,1fr)_auto] md:items-center md:gap-x-3.5'
 
 /** One item of the attention list: who it is from, why it is here, and what resolves it. */
 export function AttentionRow({
@@ -41,6 +42,7 @@ export function AttentionRow({
   triage,
   run: task,
   hint = false,
+  href: hrefOverride,
 }: {
   item: AttentionItem
   actions: AttentionActions
@@ -51,6 +53,8 @@ export function AttentionRow({
   run?: RunRecord | undefined
   /** The phone's one-time swipe peek. */
   hint?: boolean
+  /** Where the row opens, when the page knows better than `itemHref` (the new view's Now). */
+  href?: string | undefined
 }) {
   const menu = useRowMenu()
   const [busy, setBusy] = React.useState(false)
@@ -61,7 +65,7 @@ export function AttentionRow({
       toast(`${failed}: ${error instanceof Error ? error.message : String(error)}`, { tone: 'danger' })
     }).finally(() => setBusy(false))
   }
-  const href = itemHref(item)
+  const href = hrefOverride ?? itemHref(item)
   const why = [KIND_LABEL[item.kind], source ?? item.managerName].filter(Boolean).join(' · ')
   const target = itemTarget(item)
   const settled = item.settled
@@ -82,9 +86,10 @@ export function AttentionRow({
       {/* The whole row opens the item; the title's chips and the buttons sit above this link. */}
       <Link to={href} data-slot="now-row-link" aria-label={inlineReferenceText(item.title)} className="absolute inset-0 rounded-[10px] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" />
       <StatusDot tone={settled ? 'neutral' : TONE[item.kind]} className="pointer-events-none mt-1.5 md:mt-0" aria-label={KIND_LABEL[item.kind]} />
-      <div className="pointer-events-none min-w-0">
+      {/* The title keeps a readable width; chips and buttons never squeeze it (item-3b15c6). */}
+      <div data-slot="now-title-block" className="pointer-events-none min-w-0 md:min-w-48">
         <p data-slot="now-title" className={cn('line-clamp-2 text-ui font-medium wrap-anywhere [&_a]:pointer-events-auto', settled ? 'text-muted-foreground' : 'text-foreground')}>
-          {item.managerId ? <ManagerReferenceText text={item.title} origin={{ id: item.managerId, name: item.managerName ?? '' }} /> : inlineReferenceText(item.title)}
+          <ManagerReferenceText text={item.title} origin={item.managerId ? { id: item.managerId, name: item.managerName ?? '' } : undefined} />
         </p>
         <div data-slot="now-why" className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-muted-foreground">
           {settled ? <SettledReason settled={settled} /> : null}
@@ -95,21 +100,16 @@ export function AttentionRow({
           {!item.counted && !settled && item.kind !== 'failed' ? <span>not counted</span> : null}
         </div>
       </div>
-      <div data-slot="now-attention-actions" className="relative col-start-2 flex flex-wrap items-center gap-1.5 md:col-start-auto md:justify-end">
+      {item.kind === 'question' && item.options?.length && !settled ? (
+        <OptionChips options={item.options} href={href} busy={busy} slot="now-answer-option"
+          className="col-start-2 md:col-end-4 md:row-start-2"
+          onPick={(label) => run(() => actions.answer(item, optionAnswer(item, label)), 'Could not send the answer')} />
+      ) : null}
+      <div data-slot="now-attention-actions" className="relative col-start-2 flex flex-wrap items-center gap-1.5 md:col-start-3 md:row-start-1 md:justify-end">
         {settled && triage ? (
           <Button size="sm" variant="ghost" data-slot="now-keep" onClick={() => triage.keep(target)}>
             Still needs me
           </Button>
-        ) : null}
-        {item.kind === 'question' && item.options?.length && !settled ? (
-          item.options.slice(0, 4).map((label) => (
-            <Button key={label} size="sm" variant="outline" disabled={busy} data-slot="now-answer-option"
-              className="h-auto min-h-[30px] max-w-full py-1 text-left whitespace-normal wrap-anywhere"
-              onClick={() => run(() => actions.answer(item, optionAnswer(item, label)), 'Could not send the answer')}>
-              {/* The label reads as words (`#12`), never a raw `[[pr:…]]` marker; the answer sends it as written. */}
-              {inlineReferenceText(label)}
-            </Button>
-          ))
         ) : null}
         {item.kind === 'approval' ? (
           <>

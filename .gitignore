@@ -1,4 +1,6 @@
 node_modules/
+# A symlinked node_modules (worktree dependency cache) is a file to git, not a directory.
+node_modules
 dist/
 *.tsbuildinfo
 .idea

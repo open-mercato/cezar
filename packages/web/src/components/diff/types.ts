@@ -171,6 +171,8 @@ export interface DiffProps {
    * comments (and `onEditComment` absent ⇒ no Edit). The fallback renderer shows neither — it has no line model to anchor to.
    */
   comments?: readonly DiffLineComment[]
+  /** Override the saved comment card, keeping its position in the diff. */
+  renderComment?: ((comment: DiffLineComment) => ReactNode) | undefined
   /** Return `false` to refuse (the host could not keep it) — the editor then stays open with
    *  the text, instead of closing on a comment that was never stored. */
   onAddComment?: (comment: DiffNewLineComment) => boolean | void

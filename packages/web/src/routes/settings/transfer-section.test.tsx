@@ -283,6 +283,34 @@ describe('import preview', () => {
     )
   })
 
+  it('lists the response style beside the global instructions, and takes it on request', async () => {
+    previewAnswer = (_body, n) => json(plan({
+      planDigest: `digest-${n}`,
+      sections: [{
+        ...plan().sections[0]!,
+        changes: [
+          ...plan().sections[0]!.changes,
+          { key: 'responseStyle', from: 'short', to: 'native', action: 'keep', conflict: true },
+        ],
+      }, ...plan().sections.slice(1)],
+    }))
+    renderSection()
+    await pickBundle()
+    const rows = await waitFor(() => {
+      const found = [...card('workspace').querySelectorAll('[data-slot="transfer-change"]')].map((li) => li.getAttribute('data-key'))
+      if (found.length < 2) throw new Error('no response style row yet')
+      return found
+    })
+    expect(rows).toEqual(['systemPrompt', 'responseStyle'])
+    const row = card('workspace').querySelector('[data-key="responseStyle"]')!
+    expect(row.querySelector('[data-slot="transfer-change-from"]')!.textContent).toBe('"short"')
+    expect(row.querySelector('[data-slot="transfer-change-to"]')!.textContent).toBe('"native"')
+    await choose(screen.getByLabelText('responseStyle: keep or take'), 'Take imported')
+    await waitFor(() =>
+      expect(lastPreview().resolutions).toEqual({ workspace: { keys: { responseStyle: 'take' } } }),
+    )
+  })
+
   it('maps an unmatched project, or skips it, through the request', async () => {
     renderSection()
     await pickBundle()
