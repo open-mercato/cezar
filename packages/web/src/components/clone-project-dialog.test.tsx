@@ -299,7 +299,7 @@ describe('CloneProjectDialog with onAdded (the first run)', () => {
     await waitFor(() => expect(slot('clone-target')).toBeTruthy())
     fireEvent.change(urlInput(), { target: { value: 'https://github.com/open-mercato/cezar.git' } })
     fireEvent.click(cloneButton())
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith('cezar-2'))
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith('cezar-2', 'cezar'))
     expect(document.querySelector('[data-testid="location"]')?.textContent).toBe('/p/cezar/')
   })
 })

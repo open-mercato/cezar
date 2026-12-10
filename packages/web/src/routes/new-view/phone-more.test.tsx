@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const state = vi.hoisted(() => ({ phonePairing: true as boolean | undefined, managers: true, paired: true, shell: false, opened: [] as string[] }))
+const state = vi.hoisted(() => ({ phonePairing: true as boolean | undefined, managers: true, paired: true, shell: false, opened: [] as string[], workspaces: [] as Array<{ id: string; name: string }> }))
 
 vi.mock('@/lib/phone-app', () => ({
   isCezarShell: () => state.shell,
@@ -24,7 +24,8 @@ vi.mock('@/components/host-usage-widget', () => ({ PhoneHostUsageWidget: () => n
 vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }))
 vi.mock('@/components/command-palette', () => ({ openCommandPalette: () => {} }))
 vi.mock('./new-view-shell', () => ({ NewViewPage: ({ children }: { children: ReactNode }) => <div>{children}</div> }))
-vi.mock('./new-view-sidebar', () => ({ useWorkspaces: () => ({ workspaces: [] }) }))
+vi.mock('./new-view-sidebar', () => ({ useWorkspaces: () => ({ workspaces: state.workspaces }) }))
+vi.mock('./add-repo', () => ({ AddRepoMenu: ({ workspace, trigger }: { workspace: { name: string }; trigger: ReactNode }) => <div data-add-repo-for={workspace.name}>{trigger}</div> }))
 vi.mock('./view-preference', () => ({ useSwitchView: () => () => {} }))
 
 import { PhoneMore } from './phone-more'
@@ -40,6 +41,7 @@ afterEach(() => {
   state.paired = true
   state.shell = false
   state.opened = []
+  state.workspaces = []
 })
 
 describe('PhoneMore', () => {
@@ -111,5 +113,16 @@ describe('PhoneMore', () => {
   it('shows no Servers row outside the CezarBot shell, where there is one server', () => {
     render(<PhoneMore />, { wrapper: MemoryRouter })
     expect(document.querySelector('[data-slot="more-servers"]')).toBeNull()
+  })
+
+  it('offers Add a repo for the active workspace, and none without one (item-5b4756)', () => {
+    render(<PhoneMore />, { wrapper: MemoryRouter })
+    expect(document.querySelector('[data-slot="more-add-repo"]')).toBeNull()
+    cleanup()
+    state.workspaces = [{ id: 'ws1', name: 'Delivery' }]
+    render(<PhoneMore />, { wrapper: MemoryRouter })
+    const row = document.querySelector('[data-slot="more-add-repo"]')
+    expect(row?.textContent).toBe('Add a repo to Delivery')
+    expect(row?.closest('[data-add-repo-for]')?.getAttribute('data-add-repo-for')).toBe('Delivery')
   })
 })

@@ -313,7 +313,7 @@ describe('CreateProjectDialog with onAdded (the first run)', () => {
     await waitFor(() => expect(slot('create-owner')).toBeTruthy())
     fireEvent.change(nameInput(), { target: { value: 'fresh' } })
     fireEvent.click(createButton())
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith('fresh'))
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith('fresh', 'fresh'))
     expect(document.querySelector('[data-testid="location"]')?.textContent).toBe('/p/cezar/')
   })
 })

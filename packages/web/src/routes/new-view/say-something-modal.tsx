@@ -17,6 +17,7 @@ import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
+import { AddRepoMenu, wantsAddRepo } from './add-repo'
 import { useWorkspaces } from './new-view-sidebar'
 import { workspaceIdOf } from './paths'
 import { SayAnswerCard, SayHeading, SaySuggestions } from './say-answer'
@@ -26,6 +27,7 @@ import { SAY_SOMETHING_LABEL, SAY_SOMETHING_UNDO_MS } from './say-something'
 import { clearSayDraft, closeSaySomething, flashSayTarget, getSayDraft, setSayDraft, useSayDraft, useSaySomethingOpen } from './say-something-store'
 import { flatSayPicker, sayAtQuery, sayDestination, sayPickerGroups, sayTargetLabel, stripSayAt, type SayPickerEntry } from './say-target'
 import { sayPickerKey, SayTargetPicker } from './say-target-picker'
+import { resolveWorkspaceProjects } from './use-workspace-workflows'
 
 const LINK = 'text-muted-foreground underline decoration-foreground/30 underline-offset-2 hover:text-foreground'
 const ROUTE_DEBOUNCE_MS = 250
@@ -284,6 +286,9 @@ function SayModalBody() {
     ? byId.get(destination.target.workspaceId)
     : currentWorkspaceId ? byId.get(currentWorkspaceId) : undefined
 
+  // item-5b4756: a one-tap Add a repo when the workspace has none or the draft asks for one.
+  const connectedRepos = targetWorkspace && projects ? resolveWorkspaceProjects(targetWorkspace, projects.projects).length : undefined
+  const showAddRepo = !firstRun && !busy && targetWorkspace !== undefined && wantsAddRepo(draft.text, connectedRepos)
   const label = destination ? sayTargetLabel(destination.target) : null
   const alternative = destination?.alternative
 
@@ -396,6 +401,19 @@ function SayModalBody() {
             {phase === 'sending' ? <p role="status" className="m-0 px-4 pb-2.5 text-label text-muted-foreground">Sending…</p> : null}
             {refused ? <p role="alert" className="m-0 px-4 pb-2.5 text-label">{pausedLine(refused, false)}</p> : null}
             {error ? <p role="alert" className="m-0 px-4 pb-2.5 text-label text-danger">{error}</p> : null}
+            {showAddRepo && targetWorkspace ? (
+              <p data-slot="say-add-repo" className="m-0 flex flex-wrap items-center gap-x-2 px-4 pb-2.5 text-label text-muted-foreground">
+                <span>{connectedRepos === 0 ? `${targetWorkspace.name} has no repos yet.` : 'Adding a repo?'}</span>
+                <AddRepoMenu
+                  workspace={targetWorkspace}
+                  trigger={(
+                    <button type="button" className={cn(LINK, 'inline-flex items-center gap-1')} data-slot="say-add-repo-open">
+                      <PlusIcon className="size-3" aria-hidden="true" />Add a repo
+                    </button>
+                  )}
+                />
+              </p>
+            ) : null}
             {optionsOpen ? (
               <SayOptionsRow
                 options={options}

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -57,4 +57,25 @@ describe('WorkspaceSettingsPage (no Checks row guard)', () => {
       expect(document.getElementById('checks')).toBeNull()
     })
   }
+})
+
+describe('WorkspaceSettingsPage Add repo (item-5b4756)', () => {
+  it('offers Add repo under Projects, opening the folder, clone and new-project choices', async () => {
+    const workspace = managerFixture({ id: 'ws1', name: 'Delivery' })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/ws/ws1/settings']}>
+          <WorkspaceSettingsPage workspace={workspace} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const button = document.querySelector<HTMLButtonElement>('#projects [data-slot="nv-settings-add-repo"]')
+    expect(button?.textContent).toBe('Add repo')
+    fireEvent.pointerDown(button!, { button: 0, ctrlKey: false })
+    expect(await screen.findByText('Add a repo to Delivery')).toBeTruthy()
+    for (const slot of ['add-project-local', 'add-project-clone', 'add-project-create']) {
+      expect(document.querySelector(`[data-slot="${slot}"]`)).not.toBeNull()
+    }
+  })
 })

@@ -44,6 +44,7 @@ import {
   type WorkspaceNotifyMode,
 } from '@open-mercato/cezar-api-client'
 
+import { AddRepoMenu } from './add-repo'
 import { anchorTarget, useAnchorSeek } from './anchor-seek'
 import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
 import { NEW_VIEW_HOME, newWorkflowPath, workflowPath, workspaceMemoryPath, workspacePath, workspaceSettingsPath } from './paths'
@@ -394,6 +395,18 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
                 </SelectContent>
               </Select>
             ) : null}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <AddRepoMenu
+                workspace={workspace}
+                trigger={(
+                  <Button type="button" variant="outline" size="sm" data-slot="nv-settings-add-repo">
+                    <PlusIcon className="size-3.5" aria-hidden="true" />
+                    Add repo
+                  </Button>
+                )}
+              />
+              <span className="text-meta text-muted-foreground">A folder, a GitHub clone or a new repo; it joins this workspace.</span>
+            </div>
           </div>
         </SettingsBlock>
 
