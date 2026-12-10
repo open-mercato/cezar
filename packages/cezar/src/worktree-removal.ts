@@ -134,15 +134,24 @@ function identicalInRepoRoot(repoRoot: string, worktreePath: string, rel: string
   }
 }
 
+/** A regular file's bytes through one descriptor, no link followed and no FIFO waited on; null otherwise. */
+function readRegularFile(path: string): Buffer | null {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+    return fstatSync(fd).isFile() ? readFileSync(fd) : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /** The skills dir `.gitignore` exactly as cezar writes it; any other line in it is the user's. */
 function isCezarSkillIgnore(worktreePath: string, rel: string): boolean {
   if (!PROVISION_SKILL_DIRS.some((dir) => rel === `${dir}/.gitignore`)) return false;
-  try {
-    const [first, ...rest] = readFileSync(join(worktreePath, rel), 'utf8').split('\n');
-    return first === TASK_SKILL_IGNORE_MARK && rest.every((line) => line === '' || /^\/[A-Za-z0-9._-]+$/.test(line));
-  } catch {
-    return false;
-  }
+  const [first, ...rest] = readRegularFile(join(worktreePath, rel))?.toString('utf8').split('\n') ?? [];
+  return first === TASK_SKILL_IGNORE_MARK && rest.every((line) => line === '' || /^\/[A-Za-z0-9._-]+$/.test(line));
 }
 
 /** The files of a copied skill still exactly as cezar wrote them (repo-relative), manifest included. */
@@ -150,18 +159,14 @@ function untouchedSkillCopies(worktreePath: string, dir: string): Set<string> {
   const out = new Set<string>();
   const parent = dir.slice(0, dir.lastIndexOf('/'));
   if (!(PROVISION_SKILL_DIRS as readonly string[]).includes(parent)) return out;
-  let manifest: string;
-  try { manifest = readFileSync(join(worktreePath, dir, SKILL_COPY_MANIFEST), 'utf8'); } catch { return out; }
+  const manifest = readRegularFile(join(worktreePath, dir, SKILL_COPY_MANIFEST))?.toString('utf8');
+  if (manifest === undefined) return out;
   out.add(`${dir}/${SKILL_COPY_MANIFEST}`);
   for (const line of manifest.split('\n')) {
     const [, hash, path] = /^([0-9a-f]{64}) {2}(.+)$/.exec(line) ?? [];
     if (!hash || !path || path.split('/').includes('..')) continue;
-    try {
-      const abs = join(worktreePath, dir, path);
-      if (lstatSync(abs).isFile() && createHash('sha256').update(readFileSync(abs)).digest('hex') === hash) out.add(`${dir}/${path}`);
-    } catch {
-      // gone: nothing to keep
-    }
+    const bytes = readRegularFile(join(worktreePath, dir, path));
+    if (bytes && createHash('sha256').update(bytes).digest('hex') === hash) out.add(`${dir}/${path}`);
   }
   return out;
 }
