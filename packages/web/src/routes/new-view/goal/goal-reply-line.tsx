@@ -18,6 +18,7 @@ import { actionTitle, handoffQuestion, inlineReferenceText } from '@/lib/manager
 import { DismissWhenPrCloses, mergeChoice, MergeMethodSelect, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAskText, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { AskForm, otherAnswerText } from '@/routes/task-thread/ask-card'
+import { AskStatusSlotContext } from '@/routes/task-thread/ask-revision'
 import { forgetAskPicks } from '@/routes/task-thread/ask-selections'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
 import { newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewPublishChoice, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
@@ -546,7 +547,7 @@ function FoldedBar({ decision, label, onUnfold }: { decision: Decision; label: s
       <span aria-hidden="true" className="mx-auto h-1 w-9 shrink-0 rounded-full bg-[color-mix(in_srgb,var(--foreground)_28%,transparent)]" />
       <span className="truncate text-label text-soft-foreground">{label}</span>
       <span className="flex min-h-7 min-w-0 items-center gap-2">
-        {chip ? <span data-slot="goal-reply-folded-chip" className="shrink-0 eyebrow rounded-full bg-violet px-2 py-0.5 text-violet-foreground">{chip}</span> : null}
+        {chip ? <span data-slot="goal-reply-folded-chip" className="max-w-[40%] shrink-0 truncate rounded-full bg-muted px-2 py-0.5 text-micro font-medium text-muted-foreground">{chip}</span> : null}
         <span data-slot="goal-reply-folded-question" className="min-w-0 flex-1 truncate text-ui font-semibold">{text}</span>
         {questions.length > 1 ? <span data-slot="goal-reply-folded-count" className="shrink-0 text-label text-muted-foreground">{questions.length} questions</span> : null}
       </span>
@@ -597,6 +598,8 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   const foldSwipe = useFoldSwipe(phone, folded, setFolded, () => content.current)
   const draft = useChatDraft(draftKey)
   const blindSend = useRef<(text: string) => Promise<unknown>>(undefined)
+  // The card's revision status lands in the sticky head, in sight however far the drafts scroll (item-69c7b5).
+  const [statusSlot, setStatusSlot] = useState<HTMLElement | null>(null)
   const touch = {
     onTouchStart: (event: TouchEvent) => { swipe.onTouchStart?.(event); foldSwipe.onTouchStart?.(event) },
     onTouchEnd: (event: TouchEvent) => { swipe.onTouchEnd?.(event); foldSwipe.onTouchEnd?.(event) },
@@ -701,7 +704,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
       ) : null}
       {/* Hidden, not unmounted, while folded: picks and a half-typed answer survive the fold. */}
       {/* The pager stays put above the one scroller; a soft divider keeps scrolled drafts from bleeding under it. */}
-      <div hidden={folded} data-slot="goal-reply-head" className={cn('flex shrink-0 items-center justify-between gap-2.5 border-b border-border/60 px-4 pb-2.5', phone ? 'pt-1' : 'pt-3')}>
+      <div hidden={folded} data-slot="goal-reply-head" className={cn('flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1 border-b border-border/60 px-4 pb-2.5', phone ? 'pt-1' : 'pt-3')}>
         <div className="flex min-w-0 items-center gap-1">
           <p data-slot="goal-reply-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
           {canMove ? <QuestionNav onPrev={prev} onNext={next} /> : null}
@@ -713,6 +716,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
             <span>Stop proposing<span className="max-md:hidden"> merges…</span></span>
           </Link>
         ) : null}
+        <div ref={setStatusSlot} data-slot="goal-reply-status" className="w-full min-w-0 basis-full empty:hidden" />
       </div>
       {/* The card's one scroll owner; the publish footer scrolls with the drafts so it cannot cover a focused control. */}
       <section
@@ -728,12 +732,14 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         {question ? <p data-slot="goal-reply-question" className="mb-[3px] min-w-0 max-w-full wrap-anywhere text-base font-[650] tracking-[-0.01em] max-md:text-lead">{typeof question === 'string' ? <ManagerReferenceText text={question} /> : question}</p> : null}
         {decision.kind === 'action' && decision.reason ? <div className="mb-[7px] text-ui leading-normal text-muted-foreground"><ChatMessageBody text={decision.reason} taskCards={false} /></div> : null}
         {evidence ? <div className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 text-ui">{evidence}</div> : null}
-        {input === null ? buttons : (
-          <>
-            <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
-            {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} />}
-          </>
-        )}
+        <AskStatusSlotContext.Provider value={statusSlot}>
+          {input === null ? buttons : (
+            <>
+              <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
+              {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} />}
+            </>
+          )}
+        </AskStatusSlotContext.Provider>
       </section>
     </div>
   )

@@ -623,6 +623,46 @@ describe('revising the drafts', () => {
   })
 })
 
+describe('revision status in sight (item-69c7b5)', () => {
+  it('marks the noted draft while revising, then says Revised · N drafts updated with a per-draft v1 · v2', async () => {
+    const revise = vi.fn(async () => undefined)
+    const view = mount(PREVIEW, { askId: 'review-466', send: revise })
+    fireEvent.click(screen.getByRole('button', { name: 'Revise item 1' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 1' }), { target: { value: 'Name the line.' } })
+    fireEvent.click(screen.getByRole('button', { name: /Ask for a revision/ }))
+    const status = () => document.querySelector('[data-slot="ask-revision-status"]')
+    await waitFor(() => expect(status()?.getAttribute('data-state')).toBe('revising'))
+    expect(status()?.textContent).toContain('1 draft')
+    const items = () => [...section().querySelectorAll('[data-slot="ask-preview-item"]')]
+    expect(items().map((item) => item.getAttribute('data-revision'))).toEqual(['revising', null, null])
+    const v2: QuestionPreview = { ...PREVIEW, items: [{ ...PREVIEW.items![0]!, body: 'Off by one on line 42.' }, ...PREVIEW.items!.slice(1)] }
+    view.rerender(form(v2, { askId: 'review-466', send: revise }))
+    expect(status()?.getAttribute('data-state')).toBe('revised')
+    expect(status()?.textContent).toBe('Revised · 1 draft updated')
+    expect(items().map((item) => item.getAttribute('data-revision'))).toEqual(['revised', null, null])
+    const first = items()[0] as HTMLElement
+    expect(within(first).getByText('Revised')).toBeTruthy()
+    expect(first.querySelector('[data-slot="ask-preview-text"]')?.textContent).toBe('Off by one on line 42.')
+    fireEvent.click(within(first).getByRole('button', { name: 'Show the earlier version' }))
+    expect(first.querySelector('[data-slot="ask-preview-earlier"]')?.textContent).toBe(PREVIEW.items![0]!.body)
+    fireEvent.click(within(first).getByRole('button', { name: 'Show the revised version' }))
+    expect(first.querySelector('[data-slot="ask-preview-text"]')?.textContent).toBe('Off by one on line 42.')
+  })
+
+  it('a body revision counts the summary as the updated draft', async () => {
+    const revise = vi.fn(async () => undefined)
+    const preview: QuestionPreview = { kind: 'review', body: 'Ready to merge.' }
+    const view = mount(preview, { askId: 'review-466', send: revise })
+    fireEvent.click(screen.getByRole('button', { name: 'Revise review body' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in the review body' }), { target: { value: 'Say what passed.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
+    expect(await screen.findByText('Revising…')).toBeTruthy()
+    view.rerender(form({ kind: 'review', body: 'Ready to merge: the tests pass.' }, { askId: 'review-466', send: revise }))
+    expect(document.querySelector('[data-slot="ask-revision-status"]')?.textContent).toBe('Revised · 1 draft updated')
+    expect(section().querySelector('[data-slot="ask-preview-review-body"]')?.getAttribute('data-revision')).toBe('revised')
+  })
+})
+
 describe('review fixes: a revision, a failed send and the kinds of card', () => {
   const revised: QuestionPreview = { ...PREVIEW, items: [{ ...PREVIEW.items![0]!, body: 'Off by one on line 42.' }, ...PREVIEW.items!.slice(1)] }
 

@@ -13,6 +13,7 @@ import { goalIdOf, goalTaskPath, isNewViewPathname, newViewTaskPath, workspaceId
 
 import { reviewDraftVersion } from './draft-selection'
 import { REVISE_ALL, REVIEW_BODY_DRAFT, hasReviseNotes } from './publish-revise'
+import { DraftRevisionMark, type DraftRevisions } from './ask-revision'
 import { ReviewDraftLocation, ReviewDraftText } from './review-draft-presentation'
 
 /** Notes asking the drafting task to change single drafts (or all of them) before anything posts. */
@@ -53,7 +54,7 @@ export interface PreviewFold {
  * `fold` (a publishing card): the whole drafts section folds to one line with the severity counts;
  * the ticks live with the caller so folding never resets them.
  */
-export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKept = true, disabled, fold, revise, header, earlierThreads }: {
+export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKept = true, disabled, fold, revise, header, earlierThreads, revisions }: {
   preview: QuestionPreview
   kept: ReadonlySet<string>
   onToggle: (id: string) => void
@@ -67,6 +68,8 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
   /** Sits under the title: the "v1 · v2" switch, the Revising… line. */
   header?: ReactNode
   earlierThreads?: ReactNode
+  /** Drafts being revised, and what the last revision changed (item-69c7b5). */
+  revisions?: DraftRevisions | undefined
 }) {
   const ids = previewItemIds(preview)
   const items = preview.items ?? []
@@ -111,19 +114,19 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
   const drafts = (
     <>
       {reviewBody ? (
-        <ReviewBodyDraft body={preview.body} kept={bodyKept} disabled={disabled} onToggle={() => onToggle(REVIEW_BODY_DRAFT)} revise={revise} />
+        <ReviewBodyDraft body={preview.body} kept={bodyKept} disabled={disabled} onToggle={() => onToggle(REVIEW_BODY_DRAFT)} revise={revise} revisions={revisions} />
       ) : preview.kind !== 'review' && preview.body ? <PreviewBodyText body={preview.body} /> : null}
       {items.length > 0 ? (
-        <ol data-slot="ask-preview-items" className="flex min-w-0 flex-col gap-3">
+        <ol data-slot="ask-preview-items" className="flex min-w-0 flex-col">
           {items.map((item, index) => (
-            <PreviewItem key={ids[index]} id={ids[index]!} item={item} editedBody={edits?.get(ids[index]!)} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} revise={revise} review={onSelectAll !== undefined} />
+            <PreviewItem key={ids[index]} id={ids[index]!} item={item} editedBody={edits?.get(ids[index]!)} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} revise={revise} review={onSelectAll !== undefined} revisions={revisions} />
           ))}
         </ol>
       ) : null}
     </>
   )
   return (
-    <section data-slot="ask-preview" data-collapsed={fold ? 'false' : undefined} aria-label="What would be posted" className={cn('flex min-w-0 flex-col gap-4 text-label', !fold && 'mb-3 rounded-lg border border-border/70 bg-card p-3 sm:p-4')}>
+    <section data-slot="ask-preview" data-collapsed={fold ? 'false' : undefined} aria-label="What would be posted" className={cn('flex min-w-0 flex-col gap-3 text-label', !fold && 'mb-3 rounded-lg border border-border/70 bg-card p-3 sm:p-4')}>
       <header className="flex min-w-0 flex-col gap-2">
         {fold ? (
           <button
@@ -174,12 +177,13 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
         </p>
       ) : null}
       {onSelectAll ? (
-        <div role="group" aria-labelledby={includeId} className="flex min-w-0 flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <h3 id={includeId} className="eyebrow text-muted-foreground">What to include</h3>
-            <div className="flex shrink-0 flex-wrap gap-1">
-              <Button type="button" size="sm" variant="ghost" disabled={disabled} className="pointer-coarse:min-h-11" onClick={() => onSelectAll(true)}>Select all</Button>
-              <Button type="button" size="sm" variant="ghost" disabled={disabled} className="pointer-coarse:min-h-11" onClick={() => onSelectAll(false)}>Select none</Button>
+        <div role="group" aria-labelledby={includeId} className="flex min-w-0 flex-col gap-1">
+          {/* Sentence case and quiet text actions: a label, not a banner (item-86672d). */}
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <h3 id={includeId} className="text-label font-medium text-foreground">What to include</h3>
+            <div data-slot="ask-preview-select" className="flex shrink-0 items-center gap-4">
+              <button type="button" disabled={disabled} className={TEXT_ACTION} onClick={() => onSelectAll(true)}>Select all</button>
+              <button type="button" disabled={disabled} className={TEXT_ACTION} onClick={() => onSelectAll(false)}>Select none</button>
             </div>
           </div>
           {drafts}
@@ -191,9 +195,13 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
   )
 }
 
-// One soft surface per draft, no inner divider; a skipped draft dims (never strikes through) and stays readable.
-const DRAFT_CARD = 'flex min-w-0 flex-col gap-2.5 rounded-lg border border-border/60 bg-muted/25 px-3 py-2.5 transition-colors motion-reduce:transition-none sm:px-4 sm:py-3'
-const DRAFT_SKIPPED = 'border-dashed bg-transparent'
+// One surface: drafts sit on the card, parted by soft dividers, no box in a box (item-86672d). A skipped
+// draft dims (never strikes through) and stays readable; one being revised wears a soft tint.
+const DRAFT_CARD = 'flex min-w-0 flex-col gap-2 border-t border-border/50 py-3 transition-colors motion-reduce:transition-none'
+const DRAFT_SKIPPED = 'text-muted-foreground'
+const DRAFT_REVISING = '-mx-2 rounded-md border-transparent bg-info/5 px-2'
+const TEXT_ACTION = 'rounded text-label text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11'
+const REVISE_BUTTON = 'ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-micro font-medium whitespace-nowrap text-muted-foreground outline-none hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 pointer-coarse:min-h-11'
 
 const STATE_LABEL = { comment: 'Comment', approve: 'Approve', 'request-changes': 'Request changes' } as const
 
@@ -201,28 +209,31 @@ function PreviewBodyText({ body }: { body: string }) {
   return <div data-slot="ask-preview-body" className="max-h-64 overflow-auto rounded bg-muted px-2 py-1.5 whitespace-pre-wrap break-words text-foreground">{body}</div>
 }
 
-function ReviewBodyDraft({ body, kept, disabled, onToggle, revise }: {
+function ReviewBodyDraft({ body, kept, disabled, onToggle, revise, revisions }: {
   body: string
   kept: boolean
   disabled: boolean
   onToggle: () => void
   revise: PreviewRevise | undefined
+  revisions?: DraftRevisions | undefined
 }) {
   const [revising, setRevising] = useState(() => (revise?.notes[REVIEW_BODY_DRAFT] ?? '') !== '')
+  const mark = useDraftMark(REVIEW_BODY_DRAFT, revisions)
   return (
-    <div data-slot="ask-preview-review-body" data-kept={kept} className={cn(DRAFT_CARD, !kept && DRAFT_SKIPPED)}>
+    <div data-slot="ask-preview-review-body" data-kept={kept} data-revision={mark.state} className={cn(DRAFT_CARD, !kept && DRAFT_SKIPPED, mark.state === 'revising' && DRAFT_REVISING)}>
       <header className="flex min-w-0 flex-nowrap items-center gap-2">
         <label className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground pointer-coarse:min-h-11">
           <input type="checkbox" aria-label="Post review summary" checked={kept} disabled={disabled} onChange={onToggle} className="size-4 accent-primary" />
           Review summary
         </label>
+        {mark.node}
         {revise ? (
-          <Button type="button" size="sm" variant="ghost" className="ml-auto shrink-0 whitespace-nowrap text-muted-foreground pointer-coarse:min-h-11" aria-label="Revise review body" aria-expanded={revising} disabled={disabled || revise.sending} onClick={() => setRevising((value) => !value)}>
-            <PencilIcon aria-hidden="true" />Revise
-          </Button>
+          <button type="button" data-slot="ask-preview-revise-body" className={REVISE_BUTTON} aria-label="Revise review body" aria-expanded={revising} disabled={disabled || revise.sending} onClick={() => setRevising((value) => !value)}>
+            <PencilIcon aria-hidden="true" className="size-3" />Revise
+          </button>
         ) : null}
       </header>
-      <ReviewDraftText text={body} slot="ask-preview-body" className={cn(!kept && 'text-muted-foreground')} />
+      {mark.earlier !== undefined ? <EarlierText text={mark.earlier} /> : <ReviewDraftText text={body} slot="ask-preview-body" className={cn(!kept && 'text-muted-foreground')} />}
       {revise && revising ? <ReviseNote id={REVIEW_BODY_DRAFT} revise={revise} slot="ask-preview-revise-body-note" label="What should change in the review body" placeholder="What should change in the review body?" /> : null}
     </div>
   )
@@ -254,7 +265,7 @@ function RevisionActions({ revise, inline }: { revise: PreviewRevise; inline: bo
       {open ? <ReviseNote id={REVISE_ALL} revise={revise} slot="ask-preview-revise-all-note" label="A revision note for all drafts" placeholder="What should change across all drafts? The task redoes them." /> : null}
       <div className="flex flex-wrap items-center gap-2">
         {open || !inline ? null : (
-          <Button type="button" size="sm" variant="outline" data-slot="ask-preview-revise-all" onClick={() => setOpen(true)}>
+          <Button type="button" size="sm" variant="ghost" data-slot="ask-preview-revise-all" className="text-muted-foreground" onClick={() => setOpen(true)}>
             <RotateCcwIcon aria-hidden="true" />Redo drafts
           </Button>
         )}
@@ -268,7 +279,7 @@ function RevisionActions({ revise, inline }: { revise: PreviewRevise; inline: bo
   )
 }
 
-function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, review }: {
+function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, review, revisions }: {
   id: string
   item: NonNullable<QuestionPreview['items']>[number]
   editedBody?: string | undefined
@@ -277,13 +288,15 @@ function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, r
   onToggle: (id: string) => void
   revise?: PreviewRevise | undefined
   review: boolean
+  revisions?: DraftRevisions | undefined
 }) {
   const [revising, setRevising] = useState(() => (revise?.notes[id] ?? '') !== '')
+  const mark = useDraftMark(id, revisions)
   const label = useId()
   const phone = useMediaQuery(PHONE_QUERY)
   const where = item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : undefined
   return (
-    <li data-slot="ask-preview-item" data-item={id} data-kept={kept} className={cn(DRAFT_CARD, !kept && DRAFT_SKIPPED)}>
+    <li data-slot="ask-preview-item" data-item={id} data-kept={kept} data-revision={mark.state} className={cn(DRAFT_CARD, !kept && DRAFT_SKIPPED, mark.state === 'revising' && DRAFT_REVISING)}>
       <header data-slot="ask-preview-item-header" className="flex min-w-0 flex-nowrap items-center gap-2">
         <label className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground pointer-coarse:min-h-11">
           <input
@@ -300,7 +313,8 @@ function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, r
         {where ? (
           <ReviewDraftLocation id={label} where={where} />
         ) : <span id={label} className="sr-only">Item {id}</span>}
-        {item.severity ? <span data-slot="ask-preview-severity" className="shrink-0 rounded-full bg-muted px-2 py-px text-micro font-semibold text-foreground">{item.severity}</span> : null}
+        {item.severity ? <span data-slot="ask-preview-severity" className="shrink-0 rounded-full bg-muted px-1.5 py-px text-micro font-medium text-muted-foreground">{item.severity}</span> : null}
+        {mark.node}
         {revise && phone ? (
           // A 28px icon with a 44px hit area (the ::before), so one header row still fits a phone.
           <button
@@ -321,14 +335,14 @@ function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, r
             aria-expanded={revising}
             aria-label={`Revise item ${id}`}
             onClick={() => setRevising((value) => !value)}
-            className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-micro font-medium whitespace-nowrap text-muted-foreground outline-none hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+            className={REVISE_BUTTON}
           >
             <PencilIcon aria-hidden="true" className="size-3" />Revise
           </button>
         ) : null}
       </header>
       {editedBody !== undefined ? <p className="text-meta text-muted-foreground">Edited</p> : null}
-      <ReviewDraftText text={editedBody ?? item.body} slot="ask-preview-text" className={cn(!kept && 'text-muted-foreground')} />
+      {mark.earlier !== undefined ? <EarlierText text={mark.earlier} /> : <ReviewDraftText text={editedBody ?? item.body} slot="ask-preview-text" className={cn(!kept && 'text-muted-foreground')} />}
       {item.hunk ? (
         <details data-slot="ask-preview-hunk">
           <summary className="cursor-pointer text-muted-foreground">Diff hunk</summary>
@@ -338,6 +352,24 @@ function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, r
       {revise && revising ? <ReviseNote id={id} revise={revise} slot="ask-preview-revise-note" label={`What should change in item ${id}`} placeholder="What should change in this comment?" /> : null}
     </li>
   )
+}
+
+/** One draft's revision mark and its own v1 · v2: the earlier text replaces the shown one while v1 is pressed. */
+function useDraftMark(id: string, revisions: DraftRevisions | undefined) {
+  const [showEarlier, setShowEarlier] = useState(false)
+  const revisingNow = revisions?.revising?.has(id) ?? false
+  const previous = revisions?.previous?.get(id)
+  const revised = !revisingNow && previous !== undefined
+  const earlier = revised && showEarlier && previous !== null ? previous : undefined
+  return {
+    state: revisingNow ? 'revising' as const : revised ? 'revised' as const : undefined,
+    earlier,
+    node: <DraftRevisionMark revising={revisingNow} revised={revised} showingEarlier={previous === null || previous === undefined ? null : showEarlier} onShowEarlier={setShowEarlier} />,
+  }
+}
+
+function EarlierText({ text }: { text: string }) {
+  return <ReviewDraftText text={text} slot="ask-preview-earlier" className="text-muted-foreground" />
 }
 
 /**

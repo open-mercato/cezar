@@ -52,7 +52,7 @@ export function previewFingerprint(preview: QuestionPreview): string {
 }
 
 /** When a revision was asked for, and of which version. */
-export interface ReviseMark { at: string; from: string; askId?: string; previousKey?: string }
+export interface ReviseMark { at: string; from: string; askId?: string; previousKey?: string; /** The drafts the notes named. */ ids?: string[] }
 
 export function readReviseMark(key: string): ReviseMark | undefined {
   const mark = read<ReviseMark>(`${REVISE_PREFIX}${key}`)
