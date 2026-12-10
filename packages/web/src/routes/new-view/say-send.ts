@@ -33,6 +33,8 @@ export interface SayReceipt {
   goalId?: string | undefined
   /** A task the send started: Move can file it under another goal of the workspace. */
   task?: { projectId: string; runId: string } | undefined
+  /** A send to the workspace chat: the card follows that message until it says where it landed (item-a7bf0f). */
+  follow?: { workspaceId: string; messageId: string } | undefined
 }
 
 /** A routed send that started a task or landed in another goal (the V1 brief's `showRouted`). */
@@ -104,6 +106,7 @@ export async function deliverSay(target: SayTarget, text: string, images: Attach
       request, headline: `Sent to ${target.workspaceName}`,
       text: 'It went to the workspace chat; new work comes back there as a goal to approve.',
       to: workspaceChatPath(target.workspaceId), workspaceId: target.workspaceId,
+      ...(result?.messageId ? { follow: { workspaceId: target.workspaceId, messageId: result.messageId } } : {}),
     }, result?.routing)
   } catch (failure) {
     if (pausedRefusal(failure)) throw new SayPausedError(target.workspaceName)

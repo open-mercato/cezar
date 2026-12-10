@@ -836,6 +836,11 @@ describe('ManagerMessageRow', () => {
     renderMessage({ id: 'n', seq: 1, at: '', kind: 'notice', text: 'Merged #12' })
     expect(document.querySelector('[data-slot="manager-notice"]')?.textContent).toBe('Merged #12')
   })
+
+  it('links a notice that names a goal, as a split into its own goal does (item-a7bf0f)', () => {
+    renderMessage({ id: 'n', seq: 1, at: '', kind: 'notice', text: 'Made it its own goal: “Dark mode”.', goalLink: { workspaceId: 'alpha', goalId: 'dark-mode' } })
+    expect(screen.getByRole('link', { name: 'Made it its own goal: “Dark mode”.' }).getAttribute('href')).toBe('/ws/alpha/goals/dark-mode')
+  })
 })
 
 describe('CommandsRow', () => {

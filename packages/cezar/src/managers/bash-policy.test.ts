@@ -393,3 +393,10 @@ describe('managerShellPlan (the Codex manager fence)', () => {
     expect(managerShellPlan('gh label list', ['gh label list'])).toMatchObject({ ok: true, pipeline: [['gh', 'label', 'list']] });
   });
 });
+
+describe('goal create (item-a7bf0f)', () => {
+  it('is a cez-manager command the hook lets through', () => {
+    expect(managerBashHookDecision('cez-manager goal create --title "Make search faster" --from-message last')?.decision).toBe('allow');
+    expect(managerBashHookDecision('cez-manager goal create "Make search faster"')?.decision).toBe('allow');
+  });
+});

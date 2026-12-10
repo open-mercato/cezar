@@ -69,6 +69,8 @@ import {
   MERGE_PROPOSALS_OFF_RESULT,
   supersedingPrEnd,
   controlFreePreview,
+  isQuickTasksGoal,
+  type ManagerMessageLanding,
 } from '@open-mercato/cezar-contract';
 import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalChecklistPriorityItem, GoalMessageResponse, GoalTaskRef, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice } from '@open-mercato/cezar-contract';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
@@ -1486,7 +1488,7 @@ export class ManagerEngine {
   /** HTTP user intake. Internal goal forwards and agent tools do not enter the instruction router. */
   async sendUserMessage(
     id: string, text: string, attachments: AttachmentInput[] = [], askId?: string,
-    opts: { propose?: boolean; routeOnly?: boolean; fromAgent?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults } = {},
+    opts: { propose?: boolean; routeOnly?: boolean; fromAgent?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults; onSent?: (messageId: string) => void } = {},
   ): Promise<AssistantMessage | null | undefined | ManagerRefusal> {
     if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
     const card = opts.fromAgent && askId ? this.deps.store.message(id, askId) : undefined;
@@ -1500,7 +1502,7 @@ export class ManagerEngine {
     if (opts.routeOnly) return null;
     const goals = opts.propose ? await this.workspaceChatGoals(id) : undefined;
     const taskDefaults = opts.fromAgent ? undefined : cleanTaskDefaults(opts.taskDefaults);
-    return this.send(id, text.trim(), attachments, askId, { propose: opts.propose === true, ...(goals ? { goals } : {}), ...(opts.hold ? { hold: true } : {}), ...(taskDefaults ? { taskDefaults } : {}) })
+    return this.send(id, text.trim(), attachments, askId, { propose: opts.propose === true, ...(goals ? { goals } : {}), ...(opts.hold ? { hold: true } : {}), ...(taskDefaults ? { taskDefaults } : {}), ...(opts.onSent ? { onSent: opts.onSent } : {}) })
       ? undefined
       : { error: 'manager not found', status: 404 };
   }
@@ -1531,7 +1533,7 @@ export class ManagerEngine {
    * `propose`: the new view's workspace chat. `goals` are the workspace's goals with their tasks
    * resolved (`workspaceChatGoals`); absent, the goals alone.
    */
-  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: { propose?: boolean; goals?: readonly WorkspaceChatGoal[]; reviewResultInstruction?: string; hold?: boolean; taskDefaults?: SayTaskDefaults } = {}): boolean {
+  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: { propose?: boolean; goals?: readonly WorkspaceChatGoal[]; reviewResultInstruction?: string; hold?: boolean; taskDefaults?: SayTaskDefaults; onSent?: (messageId: string) => void } = {}): boolean {
     if (!this.deps.store.get(id)) return false;
     const messages = this.deps.store.messages(id);
     // The new view's workspace chat (WORKSPACE-CHAT.md): work-like words get a proposal, not a model turn.
@@ -1580,6 +1582,7 @@ export class ManagerEngine {
       ...(aboutGoalId ? { aboutGoalId } : {}),
       ...(opts.taskDefaults ? { taskDefaults: opts.taskDefaults } : {}),
     }, true);
+    opts.onSent?.(messageId);
     for (const find of finds) this.replyFound(id, find);
     for (const proposal of proposals) this.proposeGoalMove(id, messageId, proposal.text, proposal.plan);
     const handled = proposals.length + finds.length;
@@ -2877,7 +2880,11 @@ export class ManagerEngine {
   private taskGoal(id: string, input: { goalId?: string; noGoal?: boolean; approved?: string } = {}): Goal | undefined | ManagerRefusal {
     const kept = this.keepsUserWorkInGoal(id, input);
     if (kept) return kept;
-    return this.goalFor(id, input);
+    const goal = this.goalFor(id, input);
+    if (goal || input.noGoal || input.goalId !== undefined) return goal;
+    // The user's work from the workspace chat always lands somewhere: unfiled, it is a quick task (item-a7bf0f).
+    const active = this.runtimes.get(id)?.active;
+    return active?.kind === 'chat' && !active.goalId && active.messageIds?.length ? this.deps.goalsStore?.ensureQuickTasks(id, this.iso()) : undefined;
   }
 
   /** `taskGoal` without the guard. An unknown goal is a 404, as on `goal link` (#2616). */
@@ -2962,7 +2969,7 @@ export class ManagerEngine {
    * `cez-manager goal link|unlink`. The cockpit's own goal routes stay unguarded; this one keeps a task
    * of the user's goal chat in that goal, as `task create` does, unless `approved` names the card.
    */
-  async goalTask(id: string, input: ManagerGoalTaskInput): Promise<ManagerGoalTaskResponse | ManagerRefusal> {
+  async goalTask(id: string, input: ManagerGoalTaskInput, token?: string): Promise<ManagerGoalTaskResponse | ManagerRefusal> {
     const scope = await this.toolScope(id, input.projectId, true);
     if ('error' in scope) return scope;
     const goals = this.deps.goalsStore;
@@ -2985,7 +2992,49 @@ export class ManagerEngine {
     const linked = goals.linkTask(id, goal.id, { projectId: input.projectId, runId: input.runId }, at);
     if (!linked) return { error: `no goal ${input.goalId} in this workspace`, status: 404 };
     if ('error' in linked) return { error: linked.error, status: linked.status };
+    this.landTurnWork(id, token, goal, { task: { projectId: input.projectId, runId: input.runId } });
     return { goal: { id: goal.id, title: goal.title }, linked: true };
+  }
+
+  /**
+   * `cez-manager goal create` from a turn (item-a7bf0f): the new goal says where it came from, and the
+   * user's message in this chat links to it. Only the running chat or job turn's own token counts.
+   */
+  goalCreatedByTurn(id: string, goal: Goal, token: string, fromMessage?: string): void {
+    const goals = this.deps.goalsStore;
+    const active = this.runtimes.get(id)?.active;
+    if (!goals || !active || active.token !== token) return;
+    const from = active.goalId ? goals.get(id, active.goalId) : undefined;
+    const origin = from ? `“${from.title}”` : active.kind === 'job' ? 'a saved job' : 'the workspace chat';
+    this.publishGoal(id, goal.id, { id: randomUUID(), seq: goals.nextSeq(id, goal.id), at: this.iso(), kind: 'notice', text: `Started from ${origin}.`.slice(0, 2_000) }, true);
+    // A goal chat shows where its work went in the chat itself, linked.
+    if (from) this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at: this.iso(), kind: 'notice', text: `New goal “${goal.title}”.`, goalLink: { workspaceId: id, goalId: goal.id } }, true);
+    this.landTurnWork(id, token, goal, { created: true, ...(fromMessage ? { fromMessage } : {}) });
+  }
+
+  /**
+   * Where a user's chat turn filed its work (item-a7bf0f), stamped on their message so its outcome line
+   * and Do something's answer link there. Work that stays in the goal chat it was said in is no news.
+   */
+  private landTurnWork(
+    id: string,
+    token: string | undefined,
+    goal: { id: string; title: string },
+    how: { created?: boolean; fromMessage?: string; task?: { projectId: string; runId: string } } = {},
+  ): void {
+    const active = this.runtimes.get(id)?.active;
+    if (!token || !active || active.token !== token || active.kind !== 'chat' || !active.messageIds?.length) return;
+    const here = active.goalId;
+    if (here === goal.id) return;
+    const wanted = how.fromMessage && how.fromMessage !== 'last' ? how.fromMessage : active.messageIds.at(-1)!;
+    const message = here ? this.deps.goalsStore?.message(id, here, wanted) : this.deps.store.message(id, wanted);
+    if (message?.kind !== 'user') return;
+    const prior = message.landed?.goalId === goal.id ? message.landed : undefined;
+    const kind = how.created || prior?.kind === 'new-goal' ? 'new-goal' : isQuickTasksGoal(goal) ? 'quick-task' : 'goal';
+    const task = how.task ?? prior?.task;
+    const landed: ManagerMessageLanding = { kind, goalId: goal.id, goalTitle: goal.title.slice(0, 160), ...(task ? { task } : {}) };
+    if (here) this.publishGoal(id, here, { ...message, landed }, true);
+    else this.publish(id, { ...message, landed }, true);
   }
 
   /** `cez-manager task follow|unfollow`; `task create` follows on its own. */
@@ -4515,13 +4564,20 @@ export class ManagerEngine {
     const manager = this.deps.store.get(id);
     const chosen = defaults ?? (retry ? undefined : this.turnTaskDefaults(id, turnToken));
     const { input: filled, applied } = manager ? applyTaskDefaults(input, chosen, manager, managerAccessOf(manager, input.projectId) === 'read') : { input, applied: [] };
-    if (!applied.length) return this.createTaskOnce(id, input, retry, fileInGoal, user, turnToken);
+    const landed = (created: ManagerCreateTaskResponse): ManagerCreateTaskResponse => {
+      if (created.goal) this.landTurnWork(id, turnToken, created.goal, { task: { projectId: created.projectId, runId: created.runId } });
+      return created;
+    };
+    if (!applied.length) {
+      const once = await this.createTaskOnce(id, input, retry, fileInGoal, user, turnToken);
+      return 'error' in once ? once : landed(once);
+    }
     const first = await this.createTaskOnce(id, filled, retry, fileInGoal, user, turnToken);
-    if (!('error' in first)) return first;
+    if (!('error' in first)) return landed(first);
     const plain = await this.createTaskOnce(id, input, retry, fileInGoal, user, turnToken);
     if ('error' in plain) return plain;
     const left = `started without the user's Options (${applied.join(', ')}): ${first.error}`.slice(0, 500);
-    return { ...plain, notice: [plain.notice, left].filter(Boolean).join('; ') };
+    return landed({ ...plain, notice: [plain.notice, left].filter(Boolean).join('; ') });
   }
 
   /** The Options on the user messages the running chat turn answers, when `token` is that turn's. */
@@ -5249,7 +5305,7 @@ export class ManagerEngine {
       if (!('kind' in sent)) return { ok: false, result: sent.error };
     }
     const done = how === 'own-goal' ? `Made it its own goal: “${to.title}”.` : `Moved it to “${to.title}”.`;
-    this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at, kind: 'notice', text: done }, true);
+    this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at, kind: 'notice', text: done, goalLink: { workspaceId: id, goalId: to.id } }, true);
     return { ok: true, result: done };
   }
 

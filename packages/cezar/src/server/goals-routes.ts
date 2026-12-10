@@ -111,6 +111,8 @@ export interface GoalsRoutesDeps {
   /** Pause or enable a linked project automation; returns true if its state actually changed. */
   setAutomationEnabled: (projectId: string, automationId: string, enabled: boolean) => Promise<boolean>;
   goalWriteRefusal: ManagerEngine['goalWriteRefusal'];
+  /** A manager turn created a goal (`cez-manager goal create`): the engine files the user's message under it. */
+  goalCreatedByTurn?: ManagerEngine['goalCreatedByTurn'];
   requestItemRemoval?: ManagerEngine['requestGoalItemRemoval'];
   completeItemRemoval?: ManagerEngine['completeGoalItemRemoval'];
   memoryInstructions?: ManagerEngine['memoryInstructions'];
@@ -462,7 +464,13 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       async (c) => {
         const manager = deps.managerStore.get(c.req.valid('param').id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
-        const created = deps.goalsStore.create(manager.id, c.req.valid('json'), iso());
+        // A manager's `goal create` (item-a7bf0f): chat and job turns only, as every goal write.
+        const token = c.req.header(MANAGER_TURN_TOKEN_HEADER);
+        const refused = token === undefined ? undefined : refuseGoalWrite(c, manager.id);
+        if (refused) return refused;
+        const { fromMessage, ...input } = c.req.valid('json');
+        const created = deps.goalsStore.create(manager.id, input, iso());
+        if (token !== undefined) deps.goalCreatedByTurn?.(manager.id, created, token, fromMessage);
         const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
           goal: summarize(manager, created, sources),

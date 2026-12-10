@@ -89,6 +89,9 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  in a goal chat: offers a fix in a project this workspace
                                                  cannot write to, to a workspace that can; nothing starts
                                                  there until the user approves the card
+  cez manager goal create --title "…" [--purpose "…"] [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]
+                                                 start a new goal for the user's work and print its id;
+                                                 then file the work there: task create --goal <id>
   cez manager goal list | goal link|unlink --goal <id> [--project <id>] [--approved <card>] <run>
                                                  the workspace's goals; file an existing task under a
                                                  goal (moving it from another) or take it out of one;
@@ -292,7 +295,7 @@ in the goal chat). A repeat for the same goal and workspace updates the waiting 
   --task <run>       the task that found it, shown as "See what I found" (--task-project when it is
                      not in --project)
   --reason "…"       why, in one line: shown on the card`,
-  goal: `cez manager goal list | link | unlink | item | color | propose-completion   (each takes --help)
+  goal: `cez manager goal create | list | link | unlink | item | color | propose-completion   (each takes --help)
 
 The workspace's goals, the tasks filed under them, and each goal's checklist.`,
   'goal item': `cez manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>|last] ${CHECKLIST_ADD_PLACEMENT} "<short title>"
@@ -324,6 +327,16 @@ lands (the task finishes, and its own pull request, if it opened one, merges).
 Tints the goal's icon in the cockpit, so the user tells goals apart at a glance. One of
 ${GOAL_COLORS.join(', ')}; default takes the tint off. The goal defaults to this goal chat's.`,
   'goal list': 'cez manager goal list [--json]\n\nEvery goal of this workspace: id, status, title and how many tasks it has.',
+  'goal create': `cez manager goal create --title "…" [--purpose "…"] [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]
+
+Starts a new goal in this workspace and prints its id: new multi-part work the user asked for gets
+its own goal, chat and tasks. Then file the work under it (task create --goal <id>, or goal link).
+The user's message shows a link to the new goal.
+  --title "…"           the goal's short title, in the user's words (up to 160 characters)
+  --purpose "…"         what done looks like, in a sentence or two
+  --kind once|ongoing   once (default) ends when it is done; ongoing keeps going (a standing duty)
+  --projects a,b        the projects it works in (default: all this workspace's projects)
+  --from-message <id>   the user's message it comes from (default: the newest one this turn answers)`,
   'goal propose-completion': `cez manager goal propose-completion (--evidence "…" | --file <path>)
 
 From this goal's chat, show how its completion criteria were met (up to 2000 characters).
@@ -915,6 +928,36 @@ export async function runManagerCommand(
           return 0;
         }
         const goals = async () => (await call<GoalListResponse>('/goals')).goals;
+        if (sub === 'create') {
+          const { values, positionals } = parse('goal create', goalArgs, {
+            title: { type: 'string' }, purpose: { type: 'string' }, kind: { type: 'string' }, projects: { type: 'string' }, 'from-message': { type: 'string' },
+          }, true);
+          // A bare title works too: `goal create "Make search faster"`.
+          const title = (values.title ?? positionals.join(' ')).trim();
+          if (!title || (values.title !== undefined && positionals.length > 0)) fail('usage: cez manager goal create --title "…" [--purpose "…"] [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]');
+          if (title.length > 160) fail('--title is up to 160 characters: keep it short, put the rest in --purpose');
+          if (values.kind !== undefined && values.kind !== 'once' && values.kind !== 'ongoing') fail('--kind is once or ongoing');
+          if (env.CEZ_MANAGER_TURN === 'watch') fail('a watch check is read-only: ask the user instead');
+          const projects = values.projects?.split(',').map((project) => project.trim()).filter(Boolean);
+          if (projects?.length) {
+            const connected = (await snapshot()).projects.map((project) => project.projectId);
+            const unknown = projects.filter((project) => !connected.includes(project));
+            if (unknown.length) fail(`this manager is not connected to ${unknown.join(', ')}. Connected: ${connected.join(', ') || 'none'}`);
+          }
+          const { goal } = await call<GoalResponse>('/goals', {
+            method: 'POST',
+            body: {
+              title,
+              ...(values.purpose?.trim() ? { purpose: values.purpose.trim() } : {}),
+              ...(values.kind ? { kind: values.kind } : {}),
+              ...(projects?.length ? { projects } : {}),
+              ...(values['from-message'] ? { fromMessage: values['from-message'] } : {}),
+            },
+          });
+          io.log(goal.id);
+          io.log(`created goal “${goal.title}” (${goal.id}). File the work under it now: cez manager task create --goal ${goal.id} …, or goal link --goal ${goal.id} <run>`);
+          return 0;
+        }
         if (sub === 'list') {
           const { values } = parse('goal list', goalArgs, { json: { type: 'boolean' } });
           const list = await goals();

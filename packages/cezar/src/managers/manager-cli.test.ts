@@ -199,6 +199,37 @@ describe('cez manager', () => {
     expect(watch.errors.at(-1)).toContain('read-only');
   });
 
+  it('goal create starts a goal through the goals route and prints its id first (item-a7bf0f)', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url: String(url), method: init?.method ?? 'GET', ...(body !== undefined ? { body } : {}) });
+      if (String(url).endsWith('/snapshot')) return Response.json(snapshot);
+      return Response.json({ goal: { id: 'make-search-faster', title: body?.title } }, { status: 201 });
+    }) as typeof fetch;
+    const { run, logs, errors } = harness({}, {}, [], { fetch: fetcher });
+    expect(await run('goal', 'create', '--title', 'Make search faster', '--purpose', 'Results in 100 ms', '--kind', 'ongoing', '--projects', 'alpha', '--from-message', 'last')).toBe(0);
+    expect(calls.at(-1)).toEqual({
+      url: 'http://x/api/v1/workspace/managers/m1/goals',
+      method: 'POST',
+      body: { title: 'Make search faster', purpose: 'Results in 100 ms', kind: 'ongoing', projects: ['alpha'], fromMessage: 'last' },
+    });
+    expect(logs.at(-2)).toBe('make-search-faster');
+    expect(logs.at(-1)).toContain('cez manager task create --goal make-search-faster');
+    // A bare title works too.
+    expect(await run('goal', 'create', 'Fix the footer')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ title: 'Fix the footer' });
+    expect(await run('goal', 'create')).toBe(1);
+    expect(errors.at(-1)).toContain('usage: cez manager goal create');
+    expect(await run('goal', 'create', '--title', 'X', '--kind', 'weekly')).toBe(1);
+    expect(errors.at(-1)).toContain('--kind is once or ongoing');
+    expect(await run('goal', 'create', '--title', 'X', '--projects', 'beta')).toBe(1);
+    expect(errors.at(-1)).toContain('not connected to beta');
+    const watch = harness({ CEZ_MANAGER_TURN: 'watch' }, {}, [], { fetch: fetcher });
+    expect(await watch.run('goal', 'create', '--title', 'X')).toBe(1);
+    expect(watch.errors.at(-1)).toContain('read-only');
+  });
+
   it('in a goal chat turn on the user\'s message, goal link|unlink keep that goal\'s task there without --approved', async () => {
     const runId = 'ab12cd34-0000-4000-8000-000000000001';
     const tasks = [{ runId, title: 'Shell', status: 'running', workflow: 'w', childCount: 0 }, { runId: 'ee000000-0000-4000-8000-000000000002', title: 'Other', status: 'running', workflow: 'w', childCount: 0 }];

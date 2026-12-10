@@ -186,3 +186,23 @@ describe('Quick tasks guidance (item-3ce5f2)', () => {
     expect(goalChatPrompt({ ...base, id: 'ship', title: 'Ship' }, 'Fix the typo')).toContain('goal propose-completion');
   });
 });
+
+describe('managers create goals (item-a7bf0f)', () => {
+  const goal: Goal = {
+    id: 'g1', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+
+  it('teaches goal create and filing every request, never sending the user to the cockpit', () => {
+    const system = managerSystemPrompt(manager(''), []);
+    expect(system).toContain('cez-manager goal create --title "…"');
+    expect(system).toContain('You can create goals');
+    expect(system).toContain('When you ask where something goes and the user picks a new goal, create it right then.');
+    const chat = goalChatPrompt(goal, 'Make the dashboard faster', ['msg-1']);
+    expect(chat).toContain('create it with cez-manager goal create, then file the work with --goal <its id> --approved <that card\'s id>');
+    for (const prompt of [system, chat]) {
+      expect(prompt).not.toMatch(/(?:can['’]t|cannot|unable to) create (?:a |new )*goals?/i);
+      expect(prompt).not.toMatch(/create it in the cockpit/i);
+    }
+  });
+});

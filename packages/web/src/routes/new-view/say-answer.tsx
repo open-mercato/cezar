@@ -1,13 +1,15 @@
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 
 import { useGoals } from '@/api/goals'
+import { useManagerChat } from '@/api/managers'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 
 import { useMoveGoalTask } from './goal/goal-data'
-import { goalTaskPath } from './paths'
+import { outcomesOf } from './chat-outcome'
+import { goalPath, goalTaskPath } from './paths'
 import type { SayReceipt } from './say-send'
 import { AnswerPrimary, GoalSwatch, WorkspaceHomeAnswer } from './workspace-home-answer'
 import { WorkspaceHomeSuggestions } from './workspace-home-suggestions'
@@ -40,8 +42,36 @@ export function SaySuggestions({ workspace, exclude, onPrefill, onOpen, classNam
   return <WorkspaceHomeSuggestions predictions={predictions.slice(0, MAX_PREDICTIONS)} onPrefill={onPrefill} onOpen={onOpen} {...(className ? { className } : {})} />
 }
 
+/**
+ * A send to the workspace chat, followed live (item-a7bf0f): once a proposal is picked or the manager
+ * files the work, the card says where it landed and Open goes there.
+ */
+export function useLandedReceipt(receipt: SayReceipt): SayReceipt {
+  const follow = receipt.follow
+  const { messages } = useManagerChat(follow?.workspaceId ?? receipt.workspaceId, follow !== undefined)
+  return useMemo(() => {
+    const message = follow ? messages.find((candidate) => candidate.id === follow.messageId) : undefined
+    if (!follow || message?.kind !== 'user') return receipt
+    const outcome = outcomesOf(message, messages)[0]
+    if (outcome?.state === 'ask') return { ...receipt, text: 'It waits for your answer in the workspace chat: pick where it goes there.' }
+    if (outcome?.state !== 'done' || !outcome.goalId) return receipt
+    const workspaceId = outcome.workspaceId ?? follow.workspaceId
+    const task = message.landed?.goalId === outcome.goalId ? message.landed.task : undefined
+    return {
+      ...receipt,
+      headline: outcome.text,
+      goalTitle: undefined,
+      text: 'Filed from the workspace chat.',
+      to: task ? goalTaskPath(workspaceId, outcome.goalId, task.projectId, task.runId) : goalPath(workspaceId, outcome.goalId),
+      workspaceId,
+      goalId: outcome.goalId,
+      task,
+    }
+  }, [follow, messages, receipt])
+}
+
 /** The answer card after a send: request, headline, one line, Open, Move (a started task), Back to suggestions. */
-export function SayAnswerCard({ receipt, onOpen, onMoved, onBack, children }: {
+export function SayAnswerCard({ receipt: sent, onOpen, onMoved, onBack, children }: {
   receipt: SayReceipt
   onOpen?: (() => void) | undefined
   onMoved: (receipt: SayReceipt) => void
@@ -49,6 +79,7 @@ export function SayAnswerCard({ receipt, onOpen, onMoved, onBack, children }: {
   /** Extra lines under the explanation (the paused-workspace note). */
   children?: ReactNode
 }) {
+  const receipt = useLandedReceipt(sent)
   const goals = useGoals(receipt.workspaceId).data?.goals ?? []
   const moveTask = useMoveGoalTask(receipt.workspaceId)
   const goal = receipt.goalId ? goals.find((entry) => entry.id === receipt.goalId) : undefined
@@ -64,6 +95,7 @@ export function SayAnswerCard({ receipt, onOpen, onMoved, onBack, children }: {
     moveTask.mutate({ targetGoalId: target.id, projectId: task.projectId, runId: task.runId }, {
       onSuccess: () => onMoved({
         ...receipt,
+        follow: undefined,
         headline: `Moved to ${target.title}`,
         goalTitle: target.title,
         goalId: target.id,
