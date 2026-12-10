@@ -191,7 +191,7 @@ export function TasksOverview({
   planUsage?: PlanUsageConsumerWindow[]
   /** The project's default runner, for rows that did not pick one ("not reported" vs "not measured yet"). */
   defaultRunner?: string
-  /** Manager owns task creation on mobile/app navigation when available. */
+  /** The empty states offer a manager on mobile/app navigation when available. */
   managersAvailable?: boolean
   /** Undefined while `/api/runs` has not answered: the header renders, the body stays empty —
    *  an empty state before we know there are no runs would be a lie. */
@@ -625,14 +625,14 @@ export function TasksOverview({
         ))}
       </div>
 
-      {!managersAvailable ? <ManualTaskFab /> : null}
+      <NewTaskFab />
     </div>
     </LiveNowProvider>
   )
 }
 
-/** The capability fallback stays available when Manager cannot create tasks. */
-function ManualTaskFab() {
+/** The phone's New task button, Manager or not, as on Now (#2595). */
+function NewTaskFab() {
   return <Link to="/new" data-slot="new-task-fab" aria-label="New task"
     className="fixed right-4 bottom-[calc(16px+var(--phone-bar,0px)+env(safe-area-inset-bottom))] z-20 inline-flex size-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-modal md:hidden">
     <PlusIcon className="size-[22px]" aria-hidden="true" />
