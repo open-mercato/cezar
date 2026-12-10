@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { githubReviewPrRef, QUICK_TASKS_GOAL, type Goal } from '@open-mercato/cezar-contract';
 
 import { parseRemote, type ParsedRemote } from '../git-remotes.ts';
+import { remoteHoldsRepo } from '../workflows/pr-checkout.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { prTie, type ManagerProjectSource } from './snapshot.ts';
 
@@ -35,24 +36,70 @@ export function parsePrReview(text: string): PrReview | undefined {
   return Number.isSafeInteger(number) && number > 0 ? { number } : undefined;
 }
 
+/**
+ * A review given by URL, also as the bare URL a review-pr task carries: the PR whose repo picks the
+ * project the review runs in.
+ */
+export function prReviewOf(text: string, workflow?: string): PrReview | undefined {
+  const said = parsePrReview(text);
+  if (said || workflow !== REVIEW_WORKFLOW) return said;
+  const ref = githubReviewPrRef(URL.exec(text.trim().split(/\r?\n/, 1)[0] ?? '')?.[0]);
+  return ref ? { number: ref.number, url: ref.url, repo: { host: ref.host, owner: ref.owner, repo: ref.repo } } : undefined;
+}
+
+/** A forge remote; `url` is the remote as written, so an SSH host alias still matches. */
+export type ProjectRemote = ParsedRemote & { url?: string };
+
 const run = promisify(execFile);
-const remoteCache = new Map<string, { at: number; remotes: ParsedRemote[] }>();
+const remoteCache = new Map<string, { at: number; remotes: ProjectRemote[] }>();
 
 /** A project's forge remotes, read from git (no network), cached for a minute. */
-export async function projectRemotes(root: string): Promise<ParsedRemote[]> {
+export async function projectRemotes(root: string): Promise<ProjectRemote[]> {
   const hit = remoteCache.get(root);
   if (hit && Date.now() - hit.at < 60_000) return hit.remotes;
   const out = await run('git', ['-C', root, 'remote', '-v'], { timeout: 5_000 }).then((result) => result.stdout, () => '');
   const remotes = out.split('\n').flatMap((line) => {
-    const parsed = parseRemote(line.split(/\s+/)[1] ?? '');
-    return parsed ? [parsed] : [];
+    const url = line.split(/\s+/)[1] ?? '';
+    const parsed = parseRemote(url);
+    return parsed ? [{ ...parsed, url }] : [];
   });
   remoteCache.set(root, { at: Date.now(), remotes });
   return remotes;
 }
 
-const same = (a: { host: string; owner: string; repo: string }, b: { host: string; owner: string; repo: string }) =>
+type Repo = { host: string; owner: string; repo: string };
+const same = (a: Repo, b: Repo) =>
   a.host.toLowerCase() === b.host.toLowerCase() && a.owner.toLowerCase() === b.owner.toLowerCase() && a.repo.toLowerCase() === b.repo.toLowerCase();
+/** 2: a remote IS the repo on its own host; 1: through an SSH host alias; 0: none (a fork alone is not the repo). */
+const holds = (remotes: readonly ProjectRemote[], repo: Repo) => Math.max(0, ...remotes.map((remote) => {
+  const match = remote.url ? remoteHoldsRepo(remote.url, repo) : same(remote, repo) ? 'exact' : undefined;
+  return match === 'exact' ? 2 : match === 'alias' ? 1 : 0;
+}));
+
+/** The available project whose remote holds `repo`, an exact remote before an alias, else undefined. */
+export async function projectHoldingRepo<S extends ManagerProjectSource>(
+  repo: Repo, sources: readonly S[], remotesOf: (root: string) => Promise<ProjectRemote[]> = projectRemotes,
+): Promise<S | undefined> {
+  const ranked = await Promise.all(sources.filter((source) => source.available)
+    .map(async (source) => ({ source, rank: holds(await remotesOf(source.root), repo) })));
+  const best = Math.max(0, ...ranked.map(({ rank }) => rank));
+  return best ? ranked.find(({ rank }) => rank === best)?.source : undefined;
+}
+
+/**
+ * Where a task that reviews a PR by URL runs (item-2d27cf): the named project when its remote holds
+ * the PR's repo, else the project that does, else the named one. Any other task stays where it was named.
+ */
+export async function prReviewHome(
+  input: { projectId: string; task?: string; workflow?: string }, sources: readonly ManagerProjectSource[],
+  remotesOf: (root: string) => Promise<ProjectRemote[]> = projectRemotes,
+): Promise<string> {
+  const repo = prReviewOf(input.task ?? '', input.workflow)?.repo;
+  if (!repo) return input.projectId;
+  // Named first, so it wins a tie with another project holding the repo just as well.
+  const ordered = [...sources].sort((a, b) => Number(b.id === input.projectId) - Number(a.id === input.projectId));
+  return (await projectHoldingRepo(repo, ordered, remotesOf))?.id ?? input.projectId;
+}
 
 const tied = (run: RunRecord, number: number) => prTie(run, number) !== undefined || run.prNumber === number || run.prHead?.number === number;
 
@@ -63,14 +110,14 @@ const tied = (run: RunRecord, number: number) => prTie(run, number) !== undefine
 export async function prReviewProject(
   pr: PrReview,
   sources: readonly ManagerProjectSource[],
-  remotesOf: (root: string) => Promise<ParsedRemote[]> = projectRemotes,
+  remotesOf: (root: string) => Promise<ProjectRemote[]> = projectRemotes,
 ): Promise<{ projectId: string; url?: string } | undefined> {
+  if (pr.repo) {
+    const owner = await projectHoldingRepo(pr.repo, sources, remotesOf);
+    return owner ? { projectId: owner.id, ...(pr.url ? { url: pr.url } : {}) } : undefined;
+  }
   const usable = sources.filter((source) => source.available);
   const withRemotes = await Promise.all(usable.map(async (source) => ({ source, remotes: await remotesOf(source.root) })));
-  if (pr.repo) {
-    const owner = withRemotes.find(({ remotes }) => remotes.some((remote) => same(remote, pr.repo!)));
-    return owner ? { projectId: owner.source.id, ...(pr.url ? { url: pr.url } : {}) } : undefined;
-  }
   const github = withRemotes.filter(({ remotes }) => remotes.some((remote) => remote.host.includes('github')));
   const chosen = withRemotes.find(({ source }) => source.runs().some((candidate) => tied(candidate, pr.number)))
     ?? (github.length === 1 ? github[0] : undefined)

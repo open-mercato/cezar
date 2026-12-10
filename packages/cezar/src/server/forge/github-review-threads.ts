@@ -8,7 +8,6 @@ import { ghEnv } from '../../core/gh-env.ts';
 import { execFile } from '../../core/process-launch.ts';
 import { parseRemote } from '../../git-remotes.ts';
 import { isGithubHost } from '../../github-hosts.ts';
-import { prRemoteMatch } from '../../workflows/pr-checkout.ts';
 import { getRepoInfo } from '../git.ts';
 import { githubReadsMocked } from './github.ts';
 
@@ -75,8 +74,6 @@ export async function reviewThreadTarget(repoRoot: string, run: RunRecord, reque
       || (pin && 'repo' in pin && pin.repo && pin.repo.toLowerCase() !== `${target.owner}/${target.repo}`.toLowerCase())) {
     return unavailable('The review’s GitHub pull request could not be verified.');
   }
-  const match = await prRemoteMatch(repoRoot, target);
-  if (!match || match.viaAlias) return unavailable('The review’s GitHub repository does not match a remote in this project.');
   return { available: true as const, target, headSha: pin?.headSha };
 }
 

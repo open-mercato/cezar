@@ -329,6 +329,27 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     expect(cards.map((card) => card.kind === 'action' && card.result)).toEqual(['Added to “Ship the widget picker”, a task started', 'Added to “Ship the widget picker”, a task started']);
   }, 120_000);
 
+  it('starts an approved add-to-goal review in the project whose remote holds the PR repo, not the goal’s (item-2d27cf)', async () => {
+    // The PR's repo is this project's upstream; origin is the user's fork.
+    const widgetsRoot = gitRepo('repo', 'https://github.com/me/widgets.git');
+    execFileSync('git', ['remote', 'add', 'upstream', 'git@github.com:Acme/Widgets.git'], { cwd: widgetsRoot });
+    const shopRoot = gitRepo('shop', 'https://github.com/acme/shop.git');
+    const register = async (root: string) => (await (await fetch(`${process.env.CEZ_API_URL}/api/v1/projects`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ root }),
+    })).json()) as { project: ProjectListEntry };
+    const widgets = (await register(widgetsRoot)).project;
+    const shop = (await register(shopRoot)).project;
+    const id = await workspace();
+    const { body: { goal } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Ship the shop fixes', projects: [shop.id] });
+    // A card from before the routing fix: add-to-goal with no project, so the goal's project was used.
+    const text = 'review https://github.com/acme/widgets/pull/484';
+    const propose = (engine as unknown as { proposeGoalMove: (id: string, source: string, text: string, plan: object) => string }).proposeGoalMove;
+    const card = propose.call(engine, id, 'source-message', text, { kind: 'propose', proposalKind: 'add-to-goal', goalId: goal.id, goalTitle: goal.title, title: 'Review PR #484', reason: 'test' });
+    expect((await api(`/${id}/actions/${card}/decision`, { decision: 'approve', proposalChoice: 'add-to-goal' })).status).toBe(200);
+    expect(startRun.mock.calls.map(([, input]) => (input as { task: string }).task)).toEqual([text]);
+    expect((await goals(id)).find((entry) => entry.id === goal.id)!.taskRefs).toEqual([expect.objectContaining({ projectId: widgets.id, runId: 'run-1' })]);
+  }, 120_000);
+
   it('files a clear match for a goal of the workspace at once, with no card (item-7fb3fc)', async () => {
     const id = await workspace();
     const { body: { goal: cart } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Fix the cart badge' });

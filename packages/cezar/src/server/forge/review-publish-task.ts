@@ -331,10 +331,9 @@ export function matchingReviewers(runs: readonly RunRecord[], target: Target, he
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
 }
 
+/** Routing only: the project holds this PR's repo, an SSH host alias included. Publishing never asks (item-2d27cf). */
 export async function hasReviewPublishRemote(root: string, target: Target): Promise<boolean> {
-  if (!isGithubHost(target.host)) return false;
-  const remote = await prRemoteMatch(root, target);
-  return !!remote && !remote.viaAlias;
+  return isGithubHost(target.host) && !!await prRemoteMatch(root, target);
 }
 
 /** A numeric card identifies a repository only when all configured GitHub remotes agree. */
@@ -377,8 +376,8 @@ export async function resolveReviewPublishTarget(task: ReviewTask, number?: numb
   if (target.number !== (knownNumber ?? target.number) || target.number !== (number ?? target.number)) {
     return { error: 'The review card and task identify different pull requests.' };
   }
-  if (!pin) return await hasReviewPublishRemote(task.root, target)
-    ? { target } : { error: 'The review’s GitHub repository does not match a remote in this project.' };
+  // The PR's own owner/repo addresses every gh call; the task's project remote is not consulted (item-2d27cf).
+  if (!pin) return isGithubHost(target.host) ? { target } : { error: 'The review’s pull request is not on GitHub.' };
   const exact = await reviewThreadTarget(task.root, run, target.url);
   if (!exact.available) return { error: exact.reason };
   if (!sha.safeParse(pin.headSha).success || !matchesReviewPublishPin(run, exact.target, pin.headSha)) {
@@ -614,8 +613,8 @@ export function createReviewPublishTask(
         if (resolved.headSha && resolved.headSha.toLowerCase() !== headSha.toLowerCase()) {
           return fail('The reviewed commit changed.');
         }
-      } else if (!receipt.projectId || !await hasReviewPublishRemote(project.root, target)) {
-        return fail('This pull request does not match the project’s GitHub repository.');
+      } else if (!receipt.projectId || !isGithubHost(target.host)) {
+        return fail('The review’s GitHub pull request could not be verified.');
       }
       const endpoint = pullEndpoint(target);
       const selection = parseReviewThreadSelection(answer);

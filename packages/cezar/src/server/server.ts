@@ -10903,7 +10903,9 @@ export function createAppParts(deps: ServerDeps) {
       const headSha = hint.headSha;
       const reviewers = headSha ? matches.flatMap((project) => matchingReviewers(project.runs(), exactTarget, headSha)
         .slice(0, 1).map((run) => ({ project, run }))) : [];
-      const owner = matches.length === 1 ? matches[0] : reviewers.length === 1 ? reviewers[0]?.project : undefined;
+      // No project remote holds the repo: the one candidate still publishes through the PR's own repo (item-2d27cf).
+      const owner = matches.length === 1 ? matches[0] : reviewers.length === 1 ? reviewers[0]?.project
+        : !matches.length && candidates.length === 1 ? candidates[0] : undefined;
       if (!owner) {
         return { error: matches.length
           ? 'More than one project matches this pull request. Open a review card from its project.'
@@ -10939,7 +10941,6 @@ export function createAppParts(deps: ServerDeps) {
         const current = await reviewProject(scope, projectId);
         if (!current || current.root !== project.root || current.dataDir !== project.dataDir) return undefined;
         const projectStillMatches = forgeProjectApproval(projectId, current.root);
-        if (!await hasReviewPublishRemote(current.root, target)) return undefined;
         return () => exactApproval() && projectStillMatches()
           && reviewScopeAccess(scope, projectId);
       });

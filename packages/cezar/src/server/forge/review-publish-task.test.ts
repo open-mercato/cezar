@@ -458,6 +458,40 @@ describe('user-approved review posting action', () => {
     expect(posts()).toEqual([['github.com', 'POST', `${endpoint}/reviews`, { commit_id: head, event: 'APPROVE' }]]);
   });
 
+  it('publishes to the PR’s own repository whatever the project’s remotes say (item-2d27cf)', async () => {
+    const { task, authorized, request, posting, posts } = fixture();
+    const target = githubReviewPrRef(prUrl);
+    const unpinned = { ...task, run: { ...task.run, graphState: undefined, referencedPullRequestUrl: prUrl, prNumber: 42 } };
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, timeout: 5000 });
+    // Another repo (the task ran in the wrong project), an SSH host alias, a fork, and no remote at all.
+    for (const remote of ['https://github.com/fixture-owner/other-repo.git', 'git@github-work:fixture-owner/review-fixture.git',
+      'git@github.com:someone-else/review-fixture.git', undefined]) {
+      git('remote', 'remove', 'origin');
+      if (remote) git('remote', 'add', 'origin', remote);
+      await expect(resolveReviewPublishTarget(task, 42, prUrl), String(remote)).resolves.toEqual({ target, headSha: head });
+      await expect(resolveReviewPublishTarget(unpinned, 42, prUrl), String(remote)).resolves.toEqual({ target });
+      if (!remote) git('remote', 'add', 'origin', 'https://github.com/fixture-owner/other-repo.git');
+    }
+    request.mockImplementation(async (_host, method, path) => {
+      if (method === 'GET' && path === endpoint) return JSON.stringify({ html_url: prUrl, state: 'open', head: { sha: head } });
+      if (method === 'POST' && path === `${endpoint}/reviews`) return JSON.stringify({ id: 88 });
+      if (method === 'GET' && path === `${endpoint}/reviews/88`) return JSON.stringify({
+        id: 88, state: 'APPROVED', commit_id: head, body: null, submitted_at: startedAt, html_url: reviewUrl,
+      });
+      if (method === 'GET' && path === `${endpoint}/reviews/88/comments?per_page=100`) return '[]';
+      throw new Error(`Unexpected forge request ${method} ${path}`);
+    });
+    await expect(posting.bindTask(unpinned, { number: 42, url: prUrl })).resolves.toEqual({ prUrl, headSha: head, liveHead: true, projectId: undefined });
+    const approve = {
+      ...approval,
+      receipt: { ...approval.receipt, action: 'approve', commentCount: 0, report: undefined, liveHead: true as const },
+      answer: 'Publish: Post selected\nPost items: none · state: approve · body: skip',
+    } satisfies ApprovedReview;
+    await expect(posting.run(unpinned, approve, authorized)).resolves.toEqual({ reviewUrl, submittedAt: startedAt });
+    // The write goes to the PR's owner/repo on its host, never to a repo derived from the project.
+    expect(posts()).toEqual([['github.com', 'POST', 'repos/fixture-owner/review-fixture/pulls/42/reviews', { commit_id: head, event: 'APPROVE' }]]);
+  });
+
   it('refuses another repository, reviewed head or thread ID before any write', async () => {
     const { task, authorized, posting, posts } = fixture();
     await expect(resolveReviewPublishTarget(task, 42, prUrl.replace('review-fixture', 'different-fixture'))).resolves.toHaveProperty('error');
