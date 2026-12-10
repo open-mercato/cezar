@@ -3035,13 +3035,17 @@ export function useGithubComments(kind: 'issue' | 'pr', number: number, enabled 
 /** Before the first answer, the server's 60 s cache is the only cadence known. */
 const REVIEW_COMMENTS_FALLBACK_MS = 60_000
 
+/** When to ask again: the server's `recheckAfterMs` (`null` = never), the fallback before an answer. */
+export function reviewCommentsRefetchAfter(data: GithubReviewCommentsData | undefined): number | null {
+  return data ? data.recheckAfterMs : REVIEW_COMMENTS_FALLBACK_MS
+}
+
 /** A PR's inline review comments for the task Changes tab; idle without a PR. */
 export function useGithubReviewComments(number: number | undefined) {
-  const recheck = (data: GithubReviewCommentsData | undefined) =>
-    data ? data.recheckAfterMs : REVIEW_COMMENTS_FALLBACK_MS
+  const recheck = reviewCommentsRefetchAfter
   return useQuery({
     queryKey: queryKeys.githubReviewComments(number ?? 0),
-    queryFn: ({ signal }) => getGithubReviewComments(number as number, {}, { signal }),
+    queryFn: ({ signal }) => getGithubReviewComments(number as number, { signal }),
     enabled: number !== undefined,
     // GitHub pushes the cockpit nothing, so like `useReferenceStatuses` this polls — on the
     // server's `recheckAfterMs`, never a constant here; `null` (merged PR, no gh) stops it.

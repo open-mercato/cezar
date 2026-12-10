@@ -1334,17 +1334,16 @@ export async function getGithubRefStatus(
   )
 }
 
-/** A PR's inline review comments for the task Changes tab. `refresh` busts the 60 s server cache. */
+/** A PR's inline review comments for the task Changes tab; re-asked on the server's `recheckAfterMs`. */
 export async function getGithubReviewComments(
   number: number,
-  params: { refresh?: boolean } = {},
   opts?: ReadOptions,
 ): Promise<GithubReviewCommentsData> {
   return unwrap(
     await cez.api.v1.p[':projectId'].github.prs[':number']['review-comments'].$get(
       {
         param: { projectId: queryScope(), number: String(number) },
-        query: { refresh: params.refresh ? '1' : undefined },
+        query: {},
       },
       init(opts),
     ),

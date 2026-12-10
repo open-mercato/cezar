@@ -299,9 +299,6 @@ describe('GitHub review comments on the Changes tab', () => {
     review = { available: true, recheckAfterMs: null, comments: [comment({ id: 2, line: 2, body: 'second' })] }
     await waitFor(() => expect(rowThread('notes.md', 'data-new-line', 2)?.querySelector('[data-slot="gh-review-thread"]')).toBeTruthy())
     expect(rowThread('notes.md', 'data-new-line', 1)?.querySelector('[data-slot="gh-review-thread"]') ?? null).toBeNull()
-    // `null` stops it: no further request after the second answer.
-    const asked = paths.filter((p) => p.includes('/review-comments')).length
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    expect(paths.filter((p) => p.includes('/review-comments')).length).toBe(asked)
+    // That `null` then schedules nothing is pinned by `reviewCommentsRefetchAfter`'s own test.
   })
 })
