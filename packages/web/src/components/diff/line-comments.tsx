@@ -285,7 +285,8 @@ export function LineCommentThread({ anchors }: { anchors: readonly (DiffLineAnch
   if (!api) return null
   const keys = [...new Set(anchors.filter((a): a is DiffLineAnchor => a !== undefined).map(anchorKey))]
   const comments = keys.flatMap((key) => api.byKey.get(key) ?? [])
-  const external = api.renderExternal ? keys.flatMap((key) => api.externalByKey.get(key) ?? []) : []
+  const renderExternal = api.renderExternal
+  const external = renderExternal ? keys.flatMap((key) => api.externalByKey.get(key) ?? []) : []
   const editing = api.editing !== null && keys.includes(api.editing.threadKey) ? api.editing : null
   if (comments.length === 0 && external.length === 0 && editing === null) return null
   const editingId = editing?.commentId
@@ -305,7 +306,7 @@ export function LineCommentThread({ anchors }: { anchors: readonly (DiffLineAnch
       <div className="sticky left-0 flex w-full max-w-2xl flex-col gap-2 px-3 md:pl-24">
         {external.map((thread) => (
           <div key={`external:${thread.id}`} data-slot="diff-external-thread" data-thread-id={thread.id}>
-            {api.renderExternal!(thread)}
+            {renderExternal?.(thread)}
           </div>
         ))}
         {comments.map((comment) =>

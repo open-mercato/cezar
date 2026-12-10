@@ -15,6 +15,7 @@ import {
   mockGithubReviewComments,
   normalizeReviewComments,
   parseResolvedThreads,
+  REVIEW_COMMENT_MAX_PAGES,
   reviewThreadsQuery,
 } from './github-review-comments.ts';
 import type {
@@ -2852,6 +2853,7 @@ export async function fetchGithubReviewComments(
         ['api', '-H', 'Accept: application/vnd.github+json', `repos/{owner}/{repo}/pulls/${number}/comments?per_page=${TIMELINE_PER_PAGE}&page=${page}`],
         timeoutMs,
       ),
+      { maxPages: REVIEW_COMMENT_MAX_PAGES },
     );
     const { comments, truncated } = normalizeReviewComments(pages.rows);
     if (comments.some((c) => c.inReplyTo === undefined)) {

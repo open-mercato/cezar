@@ -246,6 +246,25 @@ describe('GitHub review comments on the Changes tab', () => {
     )
   })
 
+  it('says when GitHub returned only part of the comments, and links the PR', async () => {
+    stubFetch(RUN, { available: true, truncated: true, comments: [comment({ id: 1, line: 1 })] })
+    renderRoute()
+    const note = await waitFor(() => {
+      const el = document.querySelector('[data-slot="gh-review-truncated"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    expect(note.textContent).toContain('Showing the first 1 GitHub review comments')
+    expect(note.querySelector('a[href="https://github.com/acme/demo/pull/9"]')).not.toBeNull()
+  })
+
+  it('shows no truncation note for a complete list', async () => {
+    stubFetch(RUN)
+    renderRoute()
+    await waitFor(() => expect(document.querySelector('[data-slot="gh-review-thread"]')).not.toBeNull())
+    expect(document.querySelector('[data-slot="gh-review-truncated"]')).toBeNull()
+  })
+
   it('asks for nothing when the task has no PR', async () => {
     const paths = stubFetch({ ...RUN, pullRequestUrl: undefined })
     renderRoute()

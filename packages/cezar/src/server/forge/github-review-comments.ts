@@ -10,6 +10,8 @@ import type { GithubReviewComment, GithubReviewCommentsData } from '@open-mercat
 
 /** Entries kept, oldest first; past it the list is `truncated`. */
 export const REVIEW_COMMENT_CAP = 300;
+/** Pages of 100 that cover the cap: reading further only to drop the rows wastes the page budget. */
+export const REVIEW_COMMENT_MAX_PAGES = 3;
 /** Same body cap as thread comments. */
 const BODY_CAP = 8_000;
 /** The hunk excerpt is context for an outdated comment, not the file: its tail is what matters. */

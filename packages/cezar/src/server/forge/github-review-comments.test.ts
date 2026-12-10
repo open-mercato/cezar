@@ -18,6 +18,7 @@ import {
   normalizeReviewComments,
   parseResolvedThreads,
   REVIEW_COMMENT_CAP,
+  REVIEW_COMMENT_MAX_PAGES,
 } from './github-review-comments.ts';
 
 const row = (over: Record<string, unknown> = {}) => ({
@@ -200,7 +201,7 @@ describe('fetchGithubReviewComments', () => {
     const data = await fetchGithubReviewComments('/repo/rc-cap', 7);
     expect(data.available).toBe(true);
     expect(data.truncated).toBe(true);
-    expect(restCalls()).toHaveLength(10);
+    expect(restCalls()).toHaveLength(REVIEW_COMMENT_MAX_PAGES);
   });
 
   it('leaves resolved absent when GraphQL fails', async () => {

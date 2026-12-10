@@ -340,6 +340,20 @@ export function ChangesView({
                   GitHub review comments unavailable — {reviewComments.data.reason ?? 'GitHub did not answer'}
                 </p>
               ) : null}
+              {reviewComments.data?.available && reviewComments.data.truncated ? (
+                <p data-slot="gh-review-truncated" className="mb-3 px-1 text-label text-soft-foreground">
+                  Showing the first {reviewComments.data.comments.length.toLocaleString()} GitHub review comments
+                  {run.pullRequestUrl ? (
+                    <>
+                      {' — '}
+                      <a href={run.pullRequestUrl} target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">
+                        open the PR on GitHub
+                      </a>{' '}
+                      for the rest
+                    </>
+                  ) : null}
+                </p>
+              ) : null}
               <GithubCommentsOffDiff items={placed.offDiff} />
             </div>
             {diffFiles.length === 0 ? (
