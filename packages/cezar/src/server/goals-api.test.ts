@@ -1175,4 +1175,43 @@ describe('goalsRoutinesRoutes HTTP API', () => {
       engine.dispose();
     }
   });
+
+  it('refuses linking tasks or automation routines from projects outside manager scope', async () => {
+    const goal = goalsStore.create('m1', { title: 'Scoped goal' }, '2026-12-01T12:00:00.000Z');
+
+    const badTask = await jsonReq(`/workspace/managers/m1/goals/${goal.id}/tasks`, {
+      method: 'POST',
+      body: { projectId: 'p2', runId: 'r-outside' },
+    });
+    expect(badTask.status).toBe(403);
+    expect(badTask.body).toEqual({ error: 'this manager is not connected to project p2' });
+
+    const badAutomation = await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, {
+      method: 'POST',
+      body: { kind: 'automation', projectId: 'p2', automationId: 'a2' },
+    });
+    expect(badAutomation.status).toBe(403);
+    expect(badAutomation.body).toEqual({ error: 'this manager is not connected to project p2' });
+
+    // Manager jobs have no projectId and still link normally.
+    const okJob = await jsonReq(`/workspace/managers/m1/goals/${goal.id}/routines`, {
+      method: 'POST',
+      body: { kind: 'manager-job', jobId: 'j1' },
+    });
+    expect(okJob.status).toBe(200);
+
+    // Nothing from p2 was persisted on the goal.
+    const stored = goalsStore.get('m1', goal.id);
+    expect(stored?.taskRefs).toEqual([]);
+    expect(stored?.routineRefs).toEqual([expect.objectContaining({ kind: 'manager-job', jobId: 'j1' })]);
+
+    // Even when manager.projects === 'all', a project absent from projectSources is refused.
+    managerStore.update('m1', (current) => ({ ...current, projects: 'all' }));
+    const unknownProjectTask = await jsonReq(`/workspace/managers/m1/goals/${goal.id}/tasks`, {
+      method: 'POST',
+      body: { projectId: 'missing-project', runId: 'r-x' },
+    });
+    expect(unknownProjectTask.status).toBe(403);
+    expect(goalsStore.get('m1', goal.id)?.taskRefs).toEqual([]);
+  });
 });

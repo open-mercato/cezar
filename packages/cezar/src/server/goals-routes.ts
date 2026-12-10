@@ -175,6 +175,11 @@ function projectRootsOf(sources: readonly ProjectRoutineSource[]): ReadonlyMap<s
   return new Map(sources.map((source) => [source.projectId, join(source.dataDir, '..', '..')]));
 }
 
+function isProjectInScope(manager: Manager, projectId: string, sources: readonly ProjectRoutineSource[]): boolean {
+  return (manager.projects === 'all' || manager.projects.includes(projectId))
+    && sources.some((source) => source.projectId === projectId);
+}
+
 function loadChecklistPrContext(goal: Goal, match: GoalRoutineMatch | undefined, roots: ReturnType<typeof projectRootsOf>, runs: GoalRunsByProject) {
   const key = ({ projectId, runId }: { projectId: string; runId: string }) => `${projectId}/${runId}`;
   const routine = new Set(match?.matches.filter(hasExactRoutinePr).map(({ ref }) => key(ref)));
@@ -755,12 +760,16 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const { id, goalId } = c.req.valid('param');
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const input = c.req.valid('json');
+        const sources = await deps.projectSources(manager);
+        if (!isProjectInScope(manager, input.projectId, sources)) {
+          return c.json({ error: `this manager is not connected to project ${input.projectId}` }, 403);
+        }
         // Quick tasks is made on first use (item-3ce5f2): a Move there must not 404 before it exists.
         if (goalId === QUICK_TASKS_GOAL.id) deps.goalsStore.ensureQuickTasks(id, iso());
-        const updated = deps.goalsStore.linkTask(id, goalId, c.req.valid('json'), iso());
+        const updated = deps.goalsStore.linkTask(id, goalId, input, iso());
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         if ('error' in updated) return c.json({ error: updated.error }, updated.status);
-        const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
           goal: summarize(manager, updated, sources),
         };
@@ -993,10 +1002,14 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const { id, goalId } = c.req.valid('param');
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
-        const updated = deps.goalsStore.linkRoutine(id, goalId, c.req.valid('json'), iso());
+        const input = c.req.valid('json');
+        const sources = await deps.projectSources(manager);
+        if (input.kind === 'automation' && !isProjectInScope(manager, input.projectId, sources)) {
+          return c.json({ error: `this manager is not connected to project ${input.projectId}` }, 403);
+        }
+        const updated = deps.goalsStore.linkRoutine(id, goalId, input, iso());
         if (!updated) return c.json(GOAL_NOT_FOUND, 404);
         if ('error' in updated) return c.json({ error: updated.error }, updated.status);
-        const sources = await deps.projectSources(manager);
         const body: GoalResponse = {
           goal: summarize(manager, updated, sources),
         };

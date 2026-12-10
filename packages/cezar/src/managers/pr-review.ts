@@ -1,6 +1,7 @@
-import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { githubReviewPrRef, QUICK_TASKS_GOAL, type Goal } from '@open-mercato/cezar-contract';
+
+import { execFile } from '../core/process-launch.ts';
 
 import { parseRemote, type ParsedRemote } from '../git-remotes.ts';
 import { remoteHoldsRepo } from '../workflows/pr-checkout.ts';

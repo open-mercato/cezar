@@ -1,6 +1,6 @@
 import { execFile } from '../core/process-launch.ts';
 import { constants as fsConstants, copyFileSync, rmSync } from 'node:fs';
-import { lstat, open, readFile, readdir, realpath, stat, type FileHandle } from 'node:fs/promises';
+import { open, readFile, readdir, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
@@ -745,6 +745,30 @@ async function sniffBinary(handle: FileHandle, size: number): Promise<boolean> {
   return buf.includes(0);
 }
 
+async function listWorktreeDir(dirPath: string, display: string): Promise<FilesResult> {
+  let dirents;
+  try {
+    dirents = await readdir(dirPath, { withFileTypes: true });
+  } catch {
+    return { kind: 'missing', error: `no such file or directory in the worktree: ${display || '/'}` };
+  }
+  const entries = (await mapWithConcurrency(dirents, FILESYSTEM_LISTING_CONCURRENCY, async (d): Promise<DirEntry | null> => {
+    if (d.name === '.git') return null;
+    if (d.isDirectory()) {
+      return { name: d.name, type: 'dir' };
+    } else if (d.isFile()) {
+      const size = await stat(join(dirPath, d.name))
+        .then((s) => s.size)
+        .catch(() => undefined);
+      return { name: d.name, type: 'file', ...(size !== undefined ? { size } : {}) };
+    }
+    // Symlinks, sockets, … deliberately omitted from the listing.
+    return null;
+  })).filter((entry): entry is DirEntry => entry !== null);
+  entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
+  return { kind: 'dir', path: display, entries };
+}
+
 /**
  * Directory listing or file content from inside `root`, traversal-safe:
  * anything resolving outside the root (dot-segments, absolute paths, NUL) is
@@ -768,61 +792,50 @@ export async function readWorktreePath(
   }
   const display = target === rootAbs ? '' : target.slice(rootAbs.length + 1).split(sep).join('/');
 
-  let info;
-  try {
-    info = await lstat(target);
-  } catch {
-    return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
-  }
-  if (info.isSymbolicLink()) {
-    return { kind: 'invalid', error: `symlinks are not served: ${display}` };
-  }
-  // Intermediate symlinked DIRECTORIES: `resolve()` never follows links and the `lstat` above
-  // only guards the final component, so a path through a symlinked dir (e.g. `link/secret.txt`
-  // where `link -> /etc`) would otherwise be served. Resolve the whole chain and re-check
-  // containment against the real root (#blocker-symlink-traversal).
-  let realTarget: string;
-  let realRoot: string;
-  try {
-    realTarget = await realpath(target);
-    realRoot = await realpath(rootAbs);
-  } catch {
-    return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
-  }
-  if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
-    return { kind: 'invalid', error: `path escapes the worktree: ${relPath}` };
-  }
+  const checkContained = async (): Promise<{ ok: true; realTarget: string } | { ok: false; result: FilesResult }> => {
+    // Intermediate symlinked DIRECTORIES: `resolve()` never follows links and `O_NOFOLLOW`
+    // only guards the final component, so a path through a symlinked dir (e.g. `link/secret.txt`
+    // where `link -> /etc`) would otherwise be served. Resolve the whole chain and re-check
+    // containment against the real root (#blocker-symlink-traversal).
+    let realTarget: string;
+    let realRoot: string;
+    try {
+      realTarget = await realpath(target);
+      realRoot = await realpath(rootAbs);
+    } catch {
+      return { ok: false, result: { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` } };
+    }
+    if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
+      return { ok: false, result: { kind: 'invalid', error: `path escapes the worktree: ${relPath}` } };
+    }
+    return { ok: true, realTarget };
+  };
 
-  if (info.isDirectory()) {
-    const dirents = await readdir(target, { withFileTypes: true });
-    const entries = (await mapWithConcurrency(dirents, FILESYSTEM_LISTING_CONCURRENCY, async (d): Promise<DirEntry | null> => {
-      if (d.name === '.git') return null;
-      if (d.isDirectory()) {
-        return { name: d.name, type: 'dir' };
-      } else if (d.isFile()) {
-        const size = await stat(join(target, d.name))
-          .then((s) => s.size)
-          .catch(() => undefined);
-        return { name: d.name, type: 'file', ...(size !== undefined ? { size } : {}) };
-      }
-      // Symlinks, sockets, … deliberately omitted from the listing.
-      return null;
-    })).filter((entry): entry is DirEntry => entry !== null);
-    entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
-    return { kind: 'dir', path: display, entries };
-  }
-
-  if (!info.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
-
-  // Read through one no-follow handle so a swap after the checks above is never served.
+  // Open first with O_NOFOLLOW so there is no check-then-use race on `target`.
   let handle: FileHandle;
   try {
     handle = await open(target, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ELOOP') {
+      return { kind: 'invalid', error: `symlinks are not served: ${display}` };
+    }
+    if (code === 'EISDIR' || code === 'EPERM') {
+      // On Windows, opening a directory fails with EISDIR/EPERM instead of returning a handle.
+      const contained = await checkContained();
+      if (!contained.ok) return contained.result;
+      return listWorktreeDir(contained.realTarget, display);
+    }
     return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
   }
+
   try {
     const opened = await handle.stat();
+    const contained = await checkContained();
+    if (!contained.ok) return contained.result;
+    if (opened.isDirectory()) {
+      return listWorktreeDir(contained.realTarget, display);
+    }
     if (!opened.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
     const binary = await sniffBinary(handle, opened.size).catch(() => true);
     const tooLarge = opened.size > contentCap;

@@ -11,7 +11,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, chmodSync, closeSync, constants, cpSync, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -133,6 +133,27 @@ function formatBytes(bytes) {
   return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
 
+/** Atomically replace `file` via a sibling temp file, avoiding read-only chmod races on `file`. */
+function writeFileAtomic(file, content) {
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  writeFileSync(tmp, content, { mode: 0o600 });
+  try {
+    renameSync(tmp, file);
+  } catch (err) {
+    if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+      try {
+        rmSync(file, { force: true });
+        renameSync(tmp, file);
+        return;
+      } catch {
+        // Fall through to clean up the temp file and surface the original error.
+      }
+    }
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
 /** Every `*.json` under `dir` (no NDJSON logs), with each real path swapped for its copy. */
 function rewritePaths(dir, swaps, skipFiles = new Set()) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -140,21 +161,20 @@ function rewritePaths(dir, swaps, skipFiles = new Set()) {
     if (entry.isDirectory()) rewritePaths(file, swaps, skipFiles);
     else if (entry.isFile() && entry.name.endsWith('.json')) {
       if (skipFiles.has(file)) continue;
-      // One descriptor for the check, the read and the write, so they all see the same file.
+      // Read through one descriptor, close it, then atomically swap in a sibling temp file.
       const fd = openSync(file, 'r');
+      let next;
       try {
         const st = fstatSync(fd);
         if (st.size >= 64 * 1024 * 1024) continue;
         const text = readFileSync(fd, 'utf8');
-        let next = text;
+        next = text;
         for (const [from, to] of swaps) next = next.replace(from, to);
-        if (next !== text) {
-          if ((st.mode & 0o200) === 0) fchmodSync(fd, st.mode | 0o200);
-          writeFileSync(file, next);
-        }
+        if (next === text) continue;
       } finally {
         closeSync(fd);
       }
+      writeFileAtomic(file, next);
     }
   }
 }
@@ -210,17 +230,7 @@ const readJson = (file, fallback) => {
   }
 };
 const writeJson = (file, value) => {
-  // The copied home may carry read-only modes; widen through the open descriptor, not the path.
-  let fd;
-  try {
-    fd = openSync(file, 'r');
-    fchmodSync(fd, fstatSync(fd).mode | 0o200);
-  } catch {
-    // Missing or unreadable: writeFileSync below creates it or reports why it cannot.
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-  writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+  writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
 };
 
 function buildSnapshot() {
