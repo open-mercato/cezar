@@ -79,7 +79,7 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
     : undefined
   if (fold && !fold.open) {
     return (
-      <section data-slot="ask-preview" data-collapsed="true" aria-label="What would be posted" className="rounded-md border border-border bg-card text-label">
+      <section data-slot="ask-preview" data-collapsed="true" aria-label="What would be posted" className="rounded-lg border border-border/70 bg-card text-label">
         <button
           type="button"
           data-slot="ask-preview-fold"
@@ -114,7 +114,7 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
         <ReviewBodyDraft body={preview.body} kept={bodyKept} disabled={disabled} onToggle={() => onToggle(REVIEW_BODY_DRAFT)} revise={revise} />
       ) : preview.kind !== 'review' && preview.body ? <PreviewBodyText body={preview.body} /> : null}
       {items.length > 0 ? (
-        <ol data-slot="ask-preview-items" className="flex min-w-0 flex-col gap-3 sm:gap-4">
+        <ol data-slot="ask-preview-items" className="flex min-w-0 flex-col gap-3">
           {items.map((item, index) => (
             <PreviewItem key={ids[index]} id={ids[index]!} item={item} editedBody={edits?.get(ids[index]!)} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} revise={revise} review={onSelectAll !== undefined} />
           ))}
@@ -123,8 +123,8 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
     </>
   )
   return (
-    <section data-slot="ask-preview" data-collapsed={fold ? 'false' : undefined} aria-label="What would be posted" className={cn('flex min-w-0 flex-col gap-3 rounded-md border border-border bg-card p-3 text-label sm:gap-4 sm:p-4', !fold && 'mb-3')}>
-      <header className="flex min-w-0 flex-col gap-2 border-b border-border/70 pb-3">
+    <section data-slot="ask-preview" data-collapsed={fold ? 'false' : undefined} aria-label="What would be posted" className={cn('flex min-w-0 flex-col gap-4 text-label', !fold && 'mb-3 rounded-lg border border-border/70 bg-card p-3 sm:p-4')}>
+      <header className="flex min-w-0 flex-col gap-2">
         {fold ? (
           <button
             type="button"
@@ -174,10 +174,10 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
         </p>
       ) : null}
       {onSelectAll ? (
-        <div role="group" aria-labelledby={includeId} className="flex min-w-0 flex-col gap-3 sm:gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-x-3">
-            <h3 id={includeId} className="font-semibold text-foreground">What to include</h3>
-            <div className="flex flex-wrap gap-1">
+        <div role="group" aria-labelledby={includeId} className="flex min-w-0 flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <h3 id={includeId} className="eyebrow text-muted-foreground">What to include</h3>
+            <div className="flex shrink-0 flex-wrap gap-1">
               <Button type="button" size="sm" variant="ghost" disabled={disabled} className="pointer-coarse:min-h-11" onClick={() => onSelectAll(true)}>Select all</Button>
               <Button type="button" size="sm" variant="ghost" disabled={disabled} className="pointer-coarse:min-h-11" onClick={() => onSelectAll(false)}>Select none</Button>
             </div>
@@ -190,6 +190,10 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
     </section>
   )
 }
+
+// One soft surface per draft, no inner divider; a skipped draft dims (never strikes through) and stays readable.
+const DRAFT_CARD = 'flex min-w-0 flex-col gap-2.5 rounded-lg border border-border/60 bg-muted/25 px-3 py-2.5 transition-colors motion-reduce:transition-none sm:px-4 sm:py-3'
+const DRAFT_SKIPPED = 'border-dashed bg-transparent'
 
 const STATE_LABEL = { comment: 'Comment', approve: 'Approve', 'request-changes': 'Request changes' } as const
 
@@ -206,19 +210,19 @@ function ReviewBodyDraft({ body, kept, disabled, onToggle, revise }: {
 }) {
   const [revising, setRevising] = useState(() => (revise?.notes[REVIEW_BODY_DRAFT] ?? '') !== '')
   return (
-    <div data-slot="ask-preview-review-body" data-kept={kept} className={cn('flex min-w-0 flex-col gap-2.5 rounded-md border border-border p-2.5 sm:gap-3 sm:p-3', !kept && 'opacity-60')}>
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/70 pb-2 sm:pb-2.5">
+    <div data-slot="ask-preview-review-body" data-kept={kept} className={cn(DRAFT_CARD, !kept && DRAFT_SKIPPED)}>
+      <header className="flex min-w-0 flex-nowrap items-center gap-2">
         <label className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground pointer-coarse:min-h-11">
           <input type="checkbox" aria-label="Post review summary" checked={kept} disabled={disabled} onChange={onToggle} className="size-4 accent-primary" />
           Review summary
         </label>
         {revise ? (
-          <Button type="button" size="sm" variant="outline" className="ml-auto pointer-coarse:min-h-11" aria-label="Revise review body" aria-expanded={revising} disabled={disabled || revise.sending} onClick={() => setRevising((value) => !value)}>
+          <Button type="button" size="sm" variant="ghost" className="ml-auto shrink-0 whitespace-nowrap text-muted-foreground pointer-coarse:min-h-11" aria-label="Revise review body" aria-expanded={revising} disabled={disabled || revise.sending} onClick={() => setRevising((value) => !value)}>
             <PencilIcon aria-hidden="true" />Revise
           </Button>
         ) : null}
       </header>
-      <ReviewDraftText text={body} slot="ask-preview-body" />
+      <ReviewDraftText text={body} slot="ask-preview-body" className={cn(!kept && 'text-muted-foreground')} />
       {revise && revising ? <ReviseNote id={REVIEW_BODY_DRAFT} revise={revise} slot="ask-preview-revise-body-note" label="What should change in the review body" placeholder="What should change in the review body?" /> : null}
     </div>
   )
@@ -279,8 +283,8 @@ function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, r
   const phone = useMediaQuery(PHONE_QUERY)
   const where = item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : undefined
   return (
-    <li data-slot="ask-preview-item" data-item={id} data-kept={kept} className={cn('flex min-w-0 flex-col gap-2.5 rounded-md border border-border p-2.5 sm:gap-3 sm:p-3', !kept && 'opacity-60')}>
-      <header data-slot="ask-preview-item-header" className="flex min-w-0 flex-nowrap items-center gap-2 border-b border-border/70 pb-2 sm:pb-2.5">
+    <li data-slot="ask-preview-item" data-item={id} data-kept={kept} className={cn(DRAFT_CARD, !kept && DRAFT_SKIPPED)}>
+      <header data-slot="ask-preview-item-header" className="flex min-w-0 flex-nowrap items-center gap-2">
         <label className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground pointer-coarse:min-h-11">
           <input
             type="checkbox"
@@ -306,7 +310,7 @@ function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, r
             aria-label={`Revise item ${id}`}
             title="Revise"
             onClick={() => setRevising((value) => !value)}
-            className="relative ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded border border-border text-muted-foreground outline-none before:absolute before:top-1/2 before:left-1/2 before:size-11 before:-translate-x-1/2 before:-translate-y-1/2 before:content-[''] hover:text-foreground aria-expanded:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            className="relative ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none before:absolute before:top-1/2 before:left-1/2 before:size-11 before:-translate-x-1/2 before:-translate-y-1/2 before:content-[''] hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
           >
             <PencilIcon aria-hidden="true" className="size-3.5" />
           </button>
@@ -317,14 +321,14 @@ function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, r
             aria-expanded={revising}
             aria-label={`Revise item ${id}`}
             onClick={() => setRevising((value) => !value)}
-            className="ml-auto inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-micro font-medium text-muted-foreground outline-none hover:text-foreground aria-expanded:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+            className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-micro font-medium whitespace-nowrap text-muted-foreground outline-none hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
           >
             <PencilIcon aria-hidden="true" className="size-3" />Revise
           </button>
         ) : null}
       </header>
       {editedBody !== undefined ? <p className="text-meta text-muted-foreground">Edited</p> : null}
-      <ReviewDraftText text={editedBody ?? item.body} slot="ask-preview-text" className={cn(!kept && 'line-through')} />
+      <ReviewDraftText text={editedBody ?? item.body} slot="ask-preview-text" className={cn(!kept && 'text-muted-foreground')} />
       {item.hunk ? (
         <details data-slot="ask-preview-hunk">
           <summary className="cursor-pointer text-muted-foreground">Diff hunk</summary>

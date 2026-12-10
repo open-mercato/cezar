@@ -356,6 +356,7 @@ function SkipAsk({ decision, onSkip }: { decision: Assistant; onSkip: (question:
       size="sm"
       variant="ghost"
       disabled={busy}
+      className="shrink-0 whitespace-nowrap text-muted-foreground pointer-coarse:min-h-11"
       data-slot="goal-ask-skip"
       title="Next question"
       onClick={() => {
@@ -385,7 +386,7 @@ type ShownCard = {
  * (the manager when none is named); its re-asked card with the new drafts
  * takes this one's place: answered there, it posts, and the decision closes with that answer.
  */
-function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager }: {
+function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, reviseAskId, onAnswerAsk, onAskManager, extraActions }: {
   decision: Assistant
   ownerId: string
   /** What is shown until a revision lands: the decision's ask, a borrowed preview or the task's card. */
@@ -398,6 +399,8 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   reviseAskId?: string | undefined
   onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
   onAskManager: (text: string) => Promise<unknown>
+  /** The stack's Skip, in the card's own action bar. */
+  extraActions?: ReactNode
 }) {
   const queryClient = useQueryClient()
   const scope = useContext(GoalScopeContext)
@@ -504,6 +507,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
         inboxKeys={via?.key ? [via.key] : undefined}
         rereviewAskId={askId}
         newerCardHref={newerCardHref}
+        extraActions={extraActions}
       />
     </ManagerAskText>
   )
@@ -603,7 +607,6 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   let buttons: ReactNode = null
   let send: (text: string) => Promise<unknown> = onSend
   let input: ReactNode = undefined
-  let skip: ReactNode = null
   // What the folded bar's input sends: the card's free-text answer, as its "Other…" would.
   let freeSend: ((text: string) => Promise<unknown>) | undefined
   if (decision.kind === 'assistant' && decision.ask) {
@@ -629,8 +632,9 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         return answer ? spent(answer(text)) : Promise.reject(new Error('Open the question to answer it'))
       }
     } else {
-      buttons = <PublishAsk decision={decision} ownerId={ownerId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={onAnswerAsk} onAskManager={onSend} />
-      if (onSkipAsk) skip = <SkipAsk decision={decision} onSkip={onSkipAsk} />
+      // Skip joins the card's own action bar rather than floating on a line of its own.
+      buttons = <PublishAsk decision={decision} ownerId={ownerId} card={{ ...ask, id: decision.id }} task={draftingTask(ask)} onAnswerAsk={onAnswerAsk} onAskManager={onSend}
+        extraActions={onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : undefined} />
     }
   } else if (decision.kind === 'action') {
     const action = decision.action
@@ -696,7 +700,8 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         )
       ) : null}
       {/* Hidden, not unmounted, while folded: picks and a half-typed answer survive the fold. */}
-      <div hidden={folded} className={cn('flex shrink-0 items-center justify-between gap-2.5 px-3.5 pb-[3px]', phone ? 'pt-1' : 'pt-[13px]')}>
+      {/* The pager stays put above the one scroller; a soft divider keeps scrolled drafts from bleeding under it. */}
+      <div hidden={folded} data-slot="goal-reply-head" className={cn('flex shrink-0 items-center justify-between gap-2.5 border-b border-border/60 px-4 pb-2.5', phone ? 'pt-1' : 'pt-3')}>
         <div className="flex min-w-0 items-center gap-1">
           <p data-slot="goal-reply-label" aria-live="polite" className="min-w-0 truncate text-label text-soft-foreground">{label}</p>
           {canMove ? <QuestionNav onPrev={prev} onNext={next} /> : null}
@@ -716,8 +721,9 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         data-slot="goal-reply-content"
         aria-label="Decision details"
         tabIndex={0}
-        className="min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain wrap-anywhere px-3.5 pb-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&_[data-slot=ask-publish-footer]]:static [&_[data-slot=ask-preview-hunk]]:[overflow-wrap:normal] [&_[data-slot=ask-preview-hunk]]:overflow-x-auto"
+        className="min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain wrap-anywhere px-4 pb-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&_[data-slot=ask-publish-footer]]:static [&_[data-slot=ask-preview-hunk]]:[overflow-wrap:normal] [&_[data-slot=ask-preview-hunk]]:overflow-x-auto"
       >
+        <div aria-hidden="true" data-slot="goal-reply-fade" className="pointer-events-none sticky top-0 z-10 -mx-4 mb-0.5 h-2.5 bg-gradient-to-b from-card to-transparent" />
         {sub}
         {question ? <p data-slot="goal-reply-question" className="mb-[3px] min-w-0 max-w-full wrap-anywhere text-base font-[650] tracking-[-0.01em] max-md:text-lead">{typeof question === 'string' ? <ManagerReferenceText text={question} /> : question}</p> : null}
         {decision.kind === 'action' && decision.reason ? <div className="mb-[7px] text-ui leading-normal text-muted-foreground"><ChatMessageBody text={decision.reason} taskCards={false} /></div> : null}
@@ -725,7 +731,6 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         {input === null ? buttons : (
           <>
             <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
-            {skip ? <div className="mb-2.5 flex flex-wrap items-center gap-2">{skip}</div> : null}
             {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} />}
           </>
         )}

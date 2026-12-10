@@ -129,5 +129,26 @@ it('contains the publish card at phone width: wrap on the card, scroll only insi
   expect(ask.className).toContain('min-w-0')
   const actions = document.querySelector('[data-slot="ask-publish-actions"]') as HTMLElement
   expect(actions.className).toContain('min-w-0')
-  expect(actions.querySelector('[data-slot="ask-publish-buttons"]')?.className).toContain('max-md:flex-col')
+  // One wrapping action bar: the primary owns a phone row, the quiet actions share the next.
+  expect(actions.querySelector('[data-slot="ask-publish-buttons"]')?.className).toContain('flex-wrap')
+  expect(screen.getByRole('button', { name: /Request changes with/ }).className).toContain('max-md:w-full')
+  for (const name of ['Discard review (post nothing)', 'Re-review at the current PR head']) {
+    expect(screen.getByRole('button', { name }).className).toContain('whitespace-nowrap')
+    expect(screen.getByRole('button', { name }).className).toContain('shrink-0')
+  }
+})
+
+it('puts Skip in the publish action bar, never on a line of its own', () => {
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter>
+        <GoalReplyLine decision={review} position={1} total={2} tasks={[]} ownerId="layout-test" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSkipAsk={vi.fn()} onSend={vi.fn()} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  const secondary = document.querySelector('[data-slot="ask-publish-secondary"]') as HTMLElement
+  expect(within(secondary).getByRole('button', { name: 'Skip' })).toBeTruthy()
+  expect(within(secondary).getByRole('button', { name: 'Discard review (post nothing)' })).toBeTruthy()
+  expect(screen.getAllByRole('button', { name: 'Skip' })).toHaveLength(1)
+  expect(document.querySelector('[data-slot="goal-reply-head"]')?.className).toContain('border-b')
 })

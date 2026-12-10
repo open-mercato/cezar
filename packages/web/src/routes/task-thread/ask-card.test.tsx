@@ -1097,7 +1097,7 @@ describe('Post selected on an inline review card (#4009d7)', () => {
     expect(card.className).toContain('ask-preview-hunk')
     expect(document.querySelector('[data-slot="ask-publish-buttons"]')?.className).toContain('max-md:flex-col')
     expect(screen.getByRole('button', { name: 'Post selected' }).className).toContain('max-md:w-full')
-    expect(screen.getByRole('button', { name: 'Post selected' }).className).toContain('max-md:justify-start')
+    expect(screen.getByRole('button', { name: 'Post selected' }).className).toContain('shrink-0')
     expect(screen.getByRole('button', { name: 'Don’t post' }).className).toContain('max-md:w-full')
     expect(document.querySelector('[data-slot="ask-question"]')?.className).toContain('wrap-anywhere')
     expect(document.querySelector('[data-slot="ask-question"]')?.className).toContain('overflow-x-hidden')

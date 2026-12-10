@@ -495,9 +495,17 @@ button.chip-ref{cursor:pointer}
 .resp.compact .rrow{display:flex;align-items:baseline;gap:10px;margin:0 0 8px;min-width:0}
 .resp.compact .rk{margin:0;white-space:nowrap}
 .resp.compact .rq{margin:0;font-size:15px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.resp.compact .rrow2{display:flex;align-items:center;gap:10px}
-.resp.compact .acts{margin:0;flex:none;flex-wrap:nowrap}
-.resp.compact .compose.in{flex:1;min-width:0}
+.resp.compact .rrow2{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap}
+.resp.compact .acts{margin:0;flex:none;flex-wrap:wrap;gap:8px}
+.resp.compact .compose.in{flex:1 1 260px;min-width:0}
+/* review card polish (item-86672d): one calm action bar, a segmented state, nothing wraps inside a button */
+.rvsend .rv-state{background:var(--muted);border:0;border-radius:10px}
+.rvsend .rv-state button{flex:none;padding:5px 11px}
+.rvsend .rv-state button[aria-pressed="true"]{background:var(--card);color:var(--foreground);box-shadow:0 1px 2px color-mix(in srgb,var(--foreground) 14%,transparent)}
+.rv-sugdot{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--violet)}
+.rv-path{display:flex;min-width:0;max-width:100%;white-space:nowrap}
+.rv-path .rv-dir{min-width:2ch;flex-shrink:1000;overflow:hidden;text-overflow:ellipsis}
+.rv-path .rv-base{min-width:0;overflow:hidden;text-overflow:ellipsis;direction:rtl}
 /* review 3: the title carries the goal's controls; no type line, no step chips */
 .ghr{align-items:center}
 .ghr h2{margin:0;font-size:22px;display:flex;align-items:center;gap:10px;min-width:0}
@@ -617,7 +625,7 @@ div.mt,div.ritem{user-select:none}
 .lnum{border:0;background:transparent;font:inherit;color:var(--soft-foreground);display:grid;grid-template-columns:1fr 1fr;gap:6px;text-align:right;padding:0 8px 0 0;cursor:pointer;border-radius:0}
 .lnum:hover{color:var(--foreground);background:color-mix(in srgb,var(--violet) 22%,transparent)}
 .lnum.ro{cursor:default}
-.rvc{margin:6px 12px 10px 88px;border:1px solid var(--border);border-radius:10px;padding:9px 12px 8px;background:var(--card);font:14px/1.5 var(--sans);white-space:normal}
+.rvc{margin:6px 12px 10px 88px;border:1px solid color-mix(in srgb,var(--border) 70%,transparent);border-radius:12px;padding:11px 14px 10px;background:var(--card);font:14px/1.65 var(--sans);white-space:normal}
 .rvc.proposed{border-color:color-mix(in srgb,var(--foreground) 22%,var(--border))}
 .rvc.accepted{background:var(--card-2)}
 .rvc.accepted .rvc-t{color:var(--muted-foreground)}
@@ -625,10 +633,13 @@ div.mt,div.ritem{user-select:none}
 .rvc.dismissed .tbtn{font-size:12.5px;padding:2px 0}
 .rvc.flat{margin:0 0 8px}
 .rvc.thread{background:var(--card-2)}
-.rvc-h{display:flex;align-items:center;gap:8px;margin:0 0 4px;font-size:12.5px}
-.rvc-t{margin:0 0 6px}
-.rvc .acts{gap:12px}
-.rvc .acts .tbtn{font-size:13px;padding:2px 0}
+.rvc-h{display:flex;align-items:center;gap:8px;margin:0 0 6px;font-size:12.5px;min-width:0;flex-wrap:nowrap}
+.rvc-h>*{flex:none}.rvc-h>.soft{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rvc-t{margin:0 0 8px;max-width:75ch}
+.rvc .acts{gap:6px 12px;flex-wrap:wrap}
+.rvc .acts .tbtn,.rvc .acts .btn{font-size:13px;white-space:nowrap;flex:none}
+.rvc .acts .tbtn{padding:2px 0}
+.rvc.sent.flat .rv-path{margin:0 0 2px}
 .rvc textarea,.rvsend textarea{display:block;width:100%;border:1px solid var(--border);border-radius:8px;background:var(--background);padding:8px 10px;font-size:14px;line-height:1.5;resize:vertical;margin:2px 0 8px}
 .sev.sug{background:color-mix(in srgb,var(--violet) 16%,transparent);color:var(--violet)}
 .sev.q{background:color-mix(in srgb,var(--info) 16%,transparent);color:var(--info)}
@@ -717,6 +728,11 @@ div.mt,div.ritem{user-select:none}
 .pframe .resp.compact .rq{white-space:normal}
 .pframe .resp.compact .rrow2{flex-wrap:wrap}
 .pframe .resp.compact.rvsend .rw{margin:0}
+/* phone: the primary owns its row, the review state fills the next; nothing scrolls sideways */
+.pframe .rvsend .acts{width:100%;min-width:0}
+.pframe .rvsend .acts .btn-primary{flex:1 1 100%}
+.pframe .rvsend .rv-state{flex:1 1 100%;min-width:0}
+.pframe .rvsend .rv-state button{flex:1 1 auto;min-width:0;padding:5px 6px;justify-content:center}
 .pframe .ptasks{flex:1;padding:6px 0 20px}
 .pframe .ptasks .rail{padding:10px 16px;background:transparent;overflow:visible}
 .pframe .tv{padding:12px 14px 16px}
