@@ -47,6 +47,11 @@ const publishedReviewComment = z.object({
   pull_request_review_id: z.number(), path: z.string(), original_line: z.number(), side: z.enum(['LEFT', 'RIGHT']), body: z.string(),
 });
 const publishedComment = z.object({ id: z.number(), html_url: z.string(), body: z.string(), created_at: z.iso.datetime({ offset: true }) });
+const landedReviewSchema = z.object({
+  id: z.number().int().positive(), state: z.string(), commit_id: z.string().nullish(),
+  submitted_at: z.iso.datetime({ offset: true }).nullish(), user: z.object({ login: z.string() }).nullish(),
+});
+const LANDED_RECHECK_MS = 10 * 60_000;
 const threadReadbackQuery = `query($ids: [ID!]!) {
   nodes(ids: $ids) {
     ... on PullRequestReviewThread {
@@ -471,6 +476,49 @@ export function createReviewPublishTask(
     ));
   }
 
+  // A failed post GitHub may have accepted anyway: the user's own review at that head settles it.
+  // Logins and misses are cached so a chat read does not ask GitHub again (item-e188be).
+  const logins = new Map<string, Promise<string | undefined>>();
+  const landedChecks = new Map<string, { at: number; result: Promise<ReviewPostingOutcome | undefined> }>();
+  function viewer(host: string) {
+    let login = logins.get(host);
+    if (!login) {
+      login = retry(() => request(host, 'GET', 'user'), true)
+        .then((raw) => z.object({ login: z.string().min(1) }).parse(JSON.parse(raw)).login)
+        .catch(() => { logins.delete(host); return undefined; });
+      logins.set(host, login);
+    }
+    return login;
+  }
+  function landedReview(receipt: Receipt): Promise<ReviewPostingOutcome | undefined> {
+    const target = githubReviewPrRef(receipt.prUrl);
+    if (receipt.status !== 'failed' || receipt.retryable || receipt.publication || !receipt.headSha || !target
+      || (receipt.failure !== 'ambiguous' && receipt.forgeReviewId === undefined) || publishingDisabled()) {
+      return Promise.resolve(undefined);
+    }
+    const cached = landedChecks.get(receipt.attemptId);
+    if (cached && Date.now() - cached.at < LANDED_RECHECK_MS) return cached.result;
+    const head = receipt.headSha.toLowerCase();
+    const earliest = Math.floor(Date.parse(receipt.startedAt) / 1000) * 1000;
+    const result = (async () => {
+      const login = await viewer(target.host);
+      if (!login) return undefined;
+      const found: z.infer<typeof landedReviewSchema>[] = [];
+      for (let page = 1; page <= 3; page++) {
+        const entries = z.array(landedReviewSchema).parse(JSON.parse(await retry(() => request(target.host, 'GET',
+          `${pullEndpoint(target)}/reviews?per_page=100&page=${page}`), true)));
+        found.push(...entries.filter((review) => review.user?.login.toLowerCase() === login.toLowerCase()
+          && review.commit_id?.toLowerCase() === head && review.state !== 'PENDING' && review.submitted_at
+          && Date.parse(review.submitted_at) >= earliest));
+        if (entries.length < 100) break;
+      }
+      const review = found.find((entry) => entry.id === receipt.forgeReviewId) ?? found[0];
+      return review ? { reviewUrl: `${target.url}#pullrequestreview-${review.id}`, ...(review.submitted_at ? { submittedAt: review.submitted_at } : {}) } : undefined;
+    })().catch(() => undefined);
+    landedChecks.set(receipt.attemptId, { at: Date.now(), result });
+    return result;
+  }
+
   async function reconcile(project: ReviewPublishProject, receipt: Receipt): Promise<ReviewPostingOutcome | undefined> {
     const path = journalPath(project, receipt);
     let journal = path ? await readJournal(path) : undefined;
@@ -478,9 +526,9 @@ export function createReviewPublishTask(
       const legacy = join(reviewPublishDir(project.dataDir, project.run.id), journalFilename(receipt));
       if (legacy !== path) journal = await readJournal(legacy);
     }
-    if (journal?.attemptId !== receipt.attemptId) return undefined;
+    if (journal?.attemptId !== receipt.attemptId) return landedReview(receipt);
     const verified = await verify(receipt, journal).catch(() => undefined);
-    if (!verified) return undefined;
+    if (!verified) return landedReview(receipt);
     if (journal.threads?.unconfirmed.length && journal.kind !== 'comment') {
       const confirmed: string[] = await resolvedThreads(receipt, journal.threads.unconfirmed).catch((): string[] => []);
       journal.threads.resolved.push(...confirmed);

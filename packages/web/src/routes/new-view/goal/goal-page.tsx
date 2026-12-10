@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { BrainIcon, GitMergeIcon, ListIcon, MoreHorizontalIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { BrainIcon, CheckIcon, GitMergeIcon, ListIcon, MoreHorizontalIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
@@ -34,7 +34,7 @@ import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-cha
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import { messageSkipCard, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { isQuickTasksGoal, messageSkipCard, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -72,7 +72,7 @@ import { AskedLine, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
 import { useQuestionCursor } from './question-nav'
 import { GoalChecklistSection } from './goal-checklist-section'
 import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
-import { deriveWhatsLeftItems, GoalWhatsLeftControl } from './goal-whats-left'
+import { deriveWhatsLeftItems, GoalWhatsLeftControl, isRoutineGoal } from './goal-whats-left'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
 import { GoalMemoryDialog } from '@/routes/manager/manager-memory'
@@ -616,6 +616,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   }
 
   const done = goal.status === 'done'
+  // A recurring or routine goal keeps running: Mark done sits in its ⋯ menu, not the header (item-e188be).
+  const routineGoal = !done && isRoutineGoal(goal) && !isQuickTasksGoal(goal)
   // Reopen (and turning paused routines back on) lives in F5's goal settings, Status section.
   const startReopen = () => navigate(goalSettingsHref(manager.id, goalId, 'status'))
   const doMarkDone = (openChecklistItems?: readonly string[]) => markDone.mutate(openChecklistItems, {
@@ -804,6 +806,19 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             <BrainIcon aria-hidden="true" />
             Goal memory
           </DropdownMenuItem>
+          {routineGoal ? (
+            <DropdownMenuItem
+              data-slot="goal-menu-mark-done"
+              disabled={markDone.isPending}
+              onSelect={() => {
+                const open = deriveWhatsLeftItems(goal, tasks, mergeLinks, scope, taskView.prStatuses).filter((item) => !item.done)
+                doMarkDone(open.length ? open.map((item) => item.title) : undefined)
+              }}
+            >
+              <CheckIcon aria-hidden="true" />
+              Mark goal as done
+            </DropdownMenuItem>
+          ) : null}
           {!done && otherActiveGoals.length > 0 ? (
             <>
               <DropdownMenuSeparator />
@@ -940,7 +955,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           focusNonce={checklistFocus}
           {...(focusItem && !showingDone ? { focusItem } : {})}
           markingDone={markDone.isPending}
-          {...(phone && !done ? { onMarkDone: doMarkDone } : {})}
+          {...(phone && !done && !routineGoal ? { onMarkDone: doMarkDone } : {})}
         />
       }
       className={phone ? 'min-h-0 min-w-0 flex-1' : 'w-80 shrink-0 border-l border-border'}

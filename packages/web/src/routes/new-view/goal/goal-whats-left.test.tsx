@@ -225,10 +225,16 @@ describe('deriveWhatsLeftItems: item-linked children', () => {
 })
 
 describe('GoalWhatsLeftControl', () => {
-  it('shows the checklist on recurring goals', () => {
+  it('shows the checklist on recurring goals, with Mark done left to the ⋯ menu (item-e188be)', () => {
     renderControl({ goal: baseGoal({ kind: 'ongoing' }), tasks: [task({ taskState: 'in_progress' })] })
-    expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeNull()
     expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toContain('1 left')
+  })
+
+  it('says when a caught-up routine goal runs next instead of offering a primary Mark done (item-e188be)', () => {
+    renderControl({ goal: baseGoal({ kind: 'ongoing', routineCount: 1, nextRoutineRunAt: '2030-01-01T09:00:00.000Z' }), tasks: [task({ taskState: 'done' })] })
+    expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toMatch(/^All caught up · next run .*at /)
   })
 
   it('offers no Mark goal as done on Quick tasks, by pinned id or by title (item-3ce5f2)', () => {
