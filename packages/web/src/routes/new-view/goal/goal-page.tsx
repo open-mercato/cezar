@@ -88,22 +88,25 @@ export const goalSettingsHref = (workspaceId: string, goalId: string, section?: 
   `${goalPath(workspaceId, goalId)}/settings${section ? `#${section}` : ''}`
 
 const NONE_WITHDRAWN: ReadonlySet<string> = new Set()
+const NO_SUCCESSOR = (): string | undefined => undefined
 
 /**
  * How many decisions were settled while the page was open, so "2 of 2" survives the first answer.
  * One `withdrawn` (merge proposals switched off) was never answered: it leaves the count too.
  */
-export function useAnswered(decisions: readonly Decision[], goalId: string, withdrawn: ReadonlySet<string> = NONE_WITHDRAWN): number {
+export function useAnswered(decisions: readonly Decision[], goalId: string, withdrawn: ReadonlySet<string> = NONE_WITHDRAWN, successor?: (id: string) => string | undefined): number {
   const seen = useRef(new Set<string>())
   const [answered, setAnswered] = useState(0)
   useEffect(() => { seen.current = new Set(); setAnswered(0) }, [goalId])
   useEffect(() => {
     const open = new Set(decisions.map((decision) => decision.id))
     let gone = 0
-    for (const id of seen.current) if (!open.has(id) && !withdrawn.has(id)) gone++
+    // A revised card is the same question, not an answered one.
+    for (const id of seen.current) if (!open.has(id) && !withdrawn.has(id) && !open.has(successor?.(id) ?? '')) gone++
     seen.current = new Set([...[...seen.current].filter((id) => open.has(id)), ...open])
     if (decisions.length === 0) setAnswered(0)
     else if (gone) setAnswered((count) => count + gone)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `successor` is read with the decisions it came with.
   }, [decisions, withdrawn])
   return answered
 }
@@ -371,10 +374,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const taskListLinkState = phoneList ? { fromGoalList: { goal: goalHref, list: phoneList } } : undefined
   const doneTaskLinkState = useMemo(() => ({ fromGoalList: { goal: goalHref, list: DONE_LIST } }), [goalHref])
   const scope = useMemo(() => ({ workspaceId: manager.id, goalId }), [manager.id, goalId])
-  const { decisions, merges, withdrawn } = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card', goalId)
+  const { decisions, merges, withdrawn, successor = NO_SUCCESSOR } = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card', goalId)
   const prTitles = usePrTitles([...goalMessages, ...merges])
   const todoBacklinks = useMemo(() => (goal ? todoBacklinkIndex(manager.id, [goal]) : null), [goal, manager.id])
-  const answered = useAnswered(decisions, goalId, withdrawn)
+  const answered = useAnswered(decisions, goalId, withdrawn, successor)
   const answerSplit = useGoalSplitAnswer(manager.id, goalId)
   const decideGoalAction = useGoalDecide(manager.id, goalId)
   const decide = useCallback<DecideAction>(async (...args) => {
@@ -538,8 +541,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     },
   })
   // The question in the reply line: ‹ › move through the stack, an answer drops it (#2616).
-  const cursor = useQuestionCursor(shown, chat.key, decisionId === undefined ? undefined : { id: decisionId, key: location.key })
-  const exact = phone && decisionId !== undefined ? shown.find((decision) => decision.id === decisionId) : undefined
+  const cursor = useQuestionCursor(shown, chat.key, decisionId === undefined ? undefined : { id: decisionId, key: location.key }, successor)
+  const exactId = (id: string) => shown.find((decision) => decision.id === id)
+  const exact = phone && decisionId !== undefined ? exactId(decisionId) ?? exactId(successor(decisionId) ?? '') : undefined
   const replying = inQuestionStack ? exact : cursor.current
   const { hold } = chat
   const held = hold.held && !exact
@@ -994,8 +998,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
               <GoalHandoffs goal={goal} />
               {!done && replying && !held ? (
                 <GoalReplyLine
-                  key={replying.id}
-                  draftKey={chatDraftKey.goalQuestion(chat.key, replying.id)}
+                  // One mount across a card's revisions: the same review, at the same scroll (item-cefad9).
+                  key={inQuestionStack ? replying.id : cursor.key ?? replying.id}
+                  draftKey={chatDraftKey.goalQuestion(chat.key, inQuestionStack ? replying.id : cursor.key ?? replying.id)}
                   decision={replying}
                   position={inQuestionStack ? 1 : answered + cursor.index + 1}
                   total={inQuestionStack ? 1 : answered + shown.length}

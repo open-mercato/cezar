@@ -11,7 +11,7 @@ import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { DismissWhenPrCloses, type DecideAction } from '@/routes/manager/manager-approval'
-import { MERGE_PROPOSALS_OFF_RESULT, isReviewPreview, reviewCardMatchesGoal, supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { MERGE_PROPOSALS_OFF_RESULT, askReplaces, isReviewPreview, newerAskCardId, reviewCardMatchesGoal, supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 import { Link } from 'react-router'
 
 import { isRereviewingAskId, rereviewingQuestionKeys, syncRereviewAgainstOpen, useRereviewTick } from '@/routes/task-thread/publish-revise'
@@ -84,7 +84,12 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
   // The drafts a blind card's Show drafts asked for take its slot, not the end of the stack (#2616).
   const asked = [...goalMessages, ...all].filter((message): message is Assistant =>
     message.kind === 'assistant' && message.ask !== undefined && publishesBlind(message.ask) && readDraftsAsked(message.id) !== undefined)
-  const slot = (message: Decision) => asked.find((older) => reasksWithDrafts(message, older))?.at ?? message.at
+  // A revised card keeps the slot of the card it replaced, so "N of M" never moves under the user (item-cefad9).
+  const cards = [...goalMessages, ...all].filter((message): message is Assistant & { ask: NonNullable<Assistant['ask']> } =>
+    message.kind === 'assistant' && message.ask !== undefined && message.askAnswer === undefined)
+  const firstAsked = (message: Decision) => message.kind !== 'assistant' || !message.ask ? message.at
+    : cards.reduce((at, older) => (older.at < at && askReplaces(message.ask!, older.ask) ? older.at : at), message.at)
+  const slot = (message: Decision) => asked.find((older) => reasksWithDrafts(message, older))?.at ?? firstAsked(message)
   return open
     .filter((message) => !(isMerge(message) && mergeStyle === 'off'))
     // A blind card a later card re-asked with the drafts is superseded by it, never a second card (#2616).
@@ -92,7 +97,18 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
     .sort((a, b) => { const x = slot(a); const y = slot(b); return x < y ? -1 : x > y ? 1 : 0 })
 }
 
-export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string): { decisions: Decision[]; merges: MergeAction[]; withdrawn: ReadonlySet<string> } {
+/**
+ * The card that replaced a decision: its revised copy (the same ask, re-asked) or the drafts a blind
+ * card asked for. The pager stays on it rather than moving on (item-cefad9).
+ */
+export function decisionSuccessor(goalMessages: readonly ManagerMessage[], workspaceMessages: readonly ManagerMessage[], decisions: readonly Decision[], id: string): string | undefined {
+  const newer = newerAskCardId(goalMessages, id) ?? newerAskCardId(workspaceMessages, id)
+  if (newer) return newer
+  const older = [...goalMessages, ...workspaceMessages].find((message): message is Assistant => message.id === id && message.kind === 'assistant')
+  return older ? decisions.find((decision) => reasksWithDrafts(decision, older))?.id : undefined
+}
+
+export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTask[], goalMessages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, goalId?: string): { decisions: Decision[]; merges: MergeAction[]; withdrawn: ReadonlySet<string>; successor: (id: string) => string | undefined } {
   const chat = useManagerChat(manager.id)
   const pending = useQuery({
     queryKey: managerKeys.approvals(manager.id),
@@ -121,7 +137,8 @@ export function useGoalDecisions(manager: ManagerSummary, tasks: readonly GoalTa
     const withdrawn = new Set(workspace.flatMap((message) => (isMergeAction(message) && message.result === MERGE_PROPOSALS_OFF_RESULT ? [message.id] : [])))
     const decisions = selectGoalDecisions(tasks, goalMessages, workspace, mergeStyle, goalId, settling.current)
       .filter((decision) => decision.kind !== 'assistant' || !isRereviewingAskId(decision.ask?.id ?? decision.id, decision.ask?.preview))
-    return { decisions, merges: selectGoalMerges(tasks, workspace), withdrawn }
+    const successor = (id: string) => decisionSuccessor(goalMessages, workspace, decisions, id)
+    return { decisions, merges: selectGoalMerges(tasks, workspace), withdrawn, successor }
   }, [tasks, goalMessages, chat.messages, pending.data, manager.pendingActions, mergeStyle, goalId, draftsAsked, rereviewTick])
 }
 

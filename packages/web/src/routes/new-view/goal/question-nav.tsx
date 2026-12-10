@@ -7,34 +7,50 @@ type QuestionPosition = {
   index: number
   resetKey: string | undefined
   opened: QuestionLink | undefined
+  /** The first card of a revised chain: the reply line keeps one mount, and its scroll, across re-asks. */
+  anchor?: string | undefined
 }
 
 /**
  * Which question of the stack the reply line shows. Prev/next wrap at the ends; moving on keeps a
  * question in the stack, answering it removes it and the one after it slides into its place.
+ * Only the user moves it: a revised card (`follow` names its newer copy), a refetch or a new
+ * question arriving keeps the shown one (item-cefad9).
  */
-export function useQuestionCursor<T extends { id: string }>(items: readonly T[], resetKey?: string, link?: QuestionLink) {
+export function useQuestionCursor<T extends { id: string }>(items: readonly T[], resetKey?: string, link?: QuestionLink, follow?: (goneId: string) => string | undefined) {
   const first: QuestionPosition = { id: undefined, index: 0, resetKey, opened: undefined }
   const [at, setAt] = useState(first)
   let cursor = at.resetKey === resetKey ? at : first
   // Apply a link once its question arrives. The pager then owns the cursor until another navigation.
   if (cursor.opened?.id !== link?.id || cursor.opened?.key !== link?.key) {
     const linkedIndex = link ? items.findIndex((item) => item.id === link.id) : -1
-    if (link && linkedIndex >= 0) cursor = { ...cursor, id: link.id, index: linkedIndex, opened: link }
+    if (link && linkedIndex >= 0) cursor = { ...cursor, id: link.id, index: linkedIndex, opened: link, anchor: undefined }
     else if (cursor.opened) cursor = { ...cursor, opened: undefined }
   }
-  if (cursor !== at) setAt(cursor)
-
-  const found = cursor.id === undefined ? -1 : items.findIndex((item) => item.id === cursor.id)
+  let found = cursor.id === undefined ? -1 : items.findIndex((item) => item.id === cursor.id)
+  if (found < 0 && cursor.id !== undefined) {
+    // Replaced by its revised copy: stay on that copy, wherever the stack sorts it.
+    const newer = follow?.(cursor.id)
+    const at = newer === undefined ? -1 : items.findIndex((item) => item.id === newer)
+    if (at >= 0) {
+      cursor = { ...cursor, anchor: cursor.anchor ?? cursor.id, id: newer, index: at }
+      found = at
+    }
+  }
   // Gone (answered): the next one takes its place; past the end, back to the first.
   const index = items.length === 0 ? 0 : found >= 0 ? found : cursor.index < items.length ? cursor.index : 0
   const current = items[index]
+  // Pin what is shown, so a question sorted in ahead of it never takes its place. A shown card
+  // that left keeps its id: back after a refetch, it is shown again.
+  if (current && cursor.id === undefined) cursor = { ...cursor, id: current.id, index }
+  else if (found >= 0 && cursor.index !== found) cursor = { ...cursor, index: found }
+  if (cursor !== at) setAt(cursor)
   const go = (step: 1 | -1) => {
     if (items.length < 2) return
     const next = (index + step + items.length) % items.length
-    setAt({ ...cursor, id: items[next]?.id, index: next })
+    setAt({ ...cursor, id: items[next]?.id, index: next, anchor: undefined })
   }
-  return { current, index, prev: () => go(-1), next: () => go(1) }
+  return { current, index, key: current && current.id === cursor.id ? cursor.anchor ?? current.id : current?.id, prev: () => go(-1), next: () => go(1) }
 }
 
 const TEXT_INPUT = /^(?:text|search|email|url|tel|password|number|)$/

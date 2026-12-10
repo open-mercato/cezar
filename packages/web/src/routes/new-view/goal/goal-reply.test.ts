@@ -5,7 +5,7 @@ import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 import { actionMessage, assistantMessage } from '@/routes/manager/manager-fixtures'
 
 import type { GoalTask } from './goal-data'
-import { selectGoalDecisions } from './goal-reply'
+import { decisionSuccessor, selectGoalDecisions } from './goal-reply'
 
 const task = (overrides: Partial<GoalTask> = {}): GoalTask => ({
   projectId: 'alpha', runId: 'run1', linkedAt: 't', title: 'Fix it', status: 'running', taskState: 'in_progress', workflow: 'quick-task',
@@ -148,5 +148,31 @@ describe('selectGoalDecisions', () => {
   it('takes a pending handoff raised in this goal, and no other goal’s (#uc=handoff)', () => {
     const handoff = (seq: number, goalId: string) => actionMessage(seq, { at: `2026-11-30T10:0${seq}:00.000Z`, action: { type: 'handoff', goalId, projectId: 'storefront', workspaceId: 'delivery', workspaceName: 'Delivery', title: 'Retry 451s', text: 'A 451 drops the email.' } })
     expect(selectGoalDecisions(tasks, [], [handoff(1, 'login'), handoff(2, 'search')], 'card', 'login').map((m) => m.id)).toEqual(['a1'])
+  })
+})
+
+describe('a revised card keeps its place (item-cefad9)', () => {
+  const card = (seq: number, header: string, extra: Partial<Extract<ManagerMessage, { kind: 'assistant' }>> = {}) => assistantMessage(seq, {
+    at: `2026-11-30T10:0${seq}:00.000Z`,
+    ...extra,
+    ask: { id: `card-${header}`, about: [{ pr: 12 }], questions: [{ header, question: `${header}?`, options: [{ label: 'a' }, { label: 'b' }] }] },
+  })
+
+  it('the re-asked copy takes the slot of the card it replaced, and is that card\'s successor', () => {
+    const first = card(1, 'One')
+    const second = card(2, 'Two')
+    const revised = card(5, 'One')
+    const messages = [first, second, revised]
+    const decisions = selectGoalDecisions(tasks, [], messages, 'card')
+    expect(decisions.map((m) => m.id)).toEqual(['m5', 'm2'])
+    expect(decisionSuccessor([], messages, decisions, 'm1')).toBe('m5')
+    expect(decisionSuccessor([], messages, decisions, 'm2')).toBeUndefined()
+  })
+
+  it('an answered card is not a slot to keep: a later card with its id is a new question', () => {
+    const answered = card(1, 'One', { askAnswer: 'a' } as never)
+    const second = card(2, 'Two')
+    const again = card(5, 'One')
+    expect(selectGoalDecisions(tasks, [], [answered, second, again], 'card').map((m) => m.id)).toEqual(['m2', 'm5'])
   })
 })
