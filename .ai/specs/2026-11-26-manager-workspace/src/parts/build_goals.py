@@ -36,6 +36,8 @@ assert JS.count('/*@WSCHAT@*/') == 1
 JS = JS.replace('/*@WSCHAT@*/', (P / 'wschat.js').read_text())
 assert JS.count('/*@SORTING@*/') == 1
 JS = JS.replace('/*@SORTING@*/', (P / 'sorting.js').read_text())
+assert JS.count('/*@FORYOU@*/') == 1
+JS = JS.replace('/*@FORYOU@*/', (P / 'foryou.js').read_text())
 SCN = json.loads((P / 'scenarios.json').read_text())
 assert JS.count('/*@SCN@*/') == 1
 JS = JS.replace('/*@SCN@*/', 'const SCN = %s;' % json.dumps({'groups': SCN['groups'], 'chips': [{k: c[k] for k in ('id', 'grp', 'label', 'hint', 'of') if k in c} for c in SCN['chips']]}, ensure_ascii=False))

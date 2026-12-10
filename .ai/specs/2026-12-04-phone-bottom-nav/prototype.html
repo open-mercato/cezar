@@ -100,6 +100,23 @@ textarea{width:100%;min-height:96px;background:var(--bg);color:var(--fg);border:
 .task-tabs button{padding:10px 0;color:var(--muted);border-bottom:2px solid transparent}
 .task-tabs button[aria-pressed=true]{color:var(--fg);border-color:var(--fg);font-weight:600}
 .log{font:12.5px/1.6 ui-monospace,Menlo,monospace;color:var(--muted)}
+/* For you */
+.row.fy{cursor:default}
+.row .lnk{display:block;text-align:left;white-space:normal}
+.row .s.wrap{white-space:normal}
+.row .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.btn.sm{min-height:36px;padding:0 12px;border-radius:10px;font-size:13.5px}
+.btn.ghost{background:none;border-color:transparent;color:var(--muted)}
+.row .note{display:flex;gap:8px;margin-top:8px}
+.row .note input{flex:1;min-width:0;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:10px;padding:0 10px;font:inherit;font-size:14px}
+.sect .soft{font-weight:400}
+.drow{display:flex;align-items:center;gap:10px;padding:7px 0;font-size:14px}
+.drow .main{flex:1;min-width:0}.drow .t{display:block}.drow .s{font-size:12px;color:var(--soft)}
+.dk{width:22px;height:22px;border-radius:7px;display:grid;place-items:center;background:var(--raise);color:var(--muted);font-size:12px;flex:none}
+.dk.merged{color:var(--primary)}.dk.done{color:var(--ok)}
+.fold{font-size:13px;margin:4px 0 0}
+.handled{margin-top:22px}.handled .link{text-align:left;color:var(--soft)}
+.empty.calm{padding:40px 20px 24px}
 </style>
 </head>
 <body>
@@ -151,7 +168,7 @@ const SEED = {
       ], chat:[
         ['ag','Fixed the paging bug on iOS; the task is still running its checks.'],
         ['me','Good. Keep More as a tab for now?'],
-        ['ag','I need your call on that one: it is in Needs you as a question.'],
+        ['ag','I need your call on that one: it is in For you as a question.'],
       ]},
       { id:'rel', title:'Release 0.14', items:[
         { id:'r1', t:'Backport #2670 to release/v0.13.x', tasks:['t3'] },
@@ -188,6 +205,7 @@ const SEED = {
     { id:'t6', title:'Goal checklist on phone', ws:'cezar', goal:'nv', state:'done', note:'Merged', pr:'#2640' },
     { id:'t8', title:'WebKit detached-node error', ws:'cezar', goal:'tel', state:'done', note:'Merged', pr:'#2655' },
     { id:'t9', title:'Backport #2671', ws:'cezar', goal:'rel', state:'failed', note:'Failed · cherry-pick conflict in server/pr.ts' },
+    { id:'t10', title:'Telemetry smoke run', ws:'cezar', goal:'tel', state:'failed', note:'Timed out · the manager retries it (2 of 3)' },
   ],
   // What waits on the user, oldest first (newest last, as the Now list). item = the checklist item a card covers.
   asks: [
@@ -195,13 +213,32 @@ const SEED = {
     { id:'a1', kind:'approval', ws:'cezar', goal:'nv', item:'nv1', task:'t1', at:'09:05', title:'Merge #2616 into cez/new-view?', options:['Merge','Not yet'] },
     { id:'w1', kind:'question', ws:'notes', goal:null, at:'09:20', title:'Save weekly reviews under notes/ or docs/weekly/?', options:['notes/','docs/weekly/'] },
     { id:'a2', kind:'approval', ws:'mercato', goal:'chk', item:'c1', task:'t4', at:'09:31', title:'Publish the review of #311 (2 comments)?', options:['Publish','Don’t post'] },
-    { id:'f1', kind:'failed', ws:'cezar', goal:'rel', task:'t9', at:'09:40', title:'Backport #2671 to release/v0.13.x' },
+    { id:'f1', kind:'failed', ws:'cezar', goal:'rel', task:'t9', at:'09:40', title:'Backport #2671 hit a conflict the manager cannot resolve', escalated:true, options:['Take theirs'] },
+    { id:'f2', kind:'failed', ws:'cezar', goal:'tel', task:'t10', at:'09:48', title:'Telemetry smoke run timed out', escalated:false },
+    { id:'q2', kind:'question', ws:'mercato', goal:'chk', item:'c2', at:'09:52', title:'Payment step: one page, or two steps?', options:['One page','Two steps'] },
+    { id:'e1', kind:'enable', ws:'cezar', goal:'rel', at:'09:55', title:'Turn on the nightly backport check?', options:['Turn on','Not now'] },
+  ],
+  // Try it: work ready to check in the preview. dec = a Decide card that already covers it (never shown twice).
+  tries: [
+    { id:'y1', ws:'cezar', goal:'nv', at:'09:30', title:'Workspace home redesign', why:'Waiting on your confirmation. Check the home on your phone.', open:'Open the preview', url:'preview · /p/cezar' },
+    { id:'y2', ws:'mercato', goal:'chk', at:'09:58', title:'Split address form', why:'Check it on a small phone before it merges.', open:'Open the preview', url:'preview · /checkout/address' },
+    { id:'y3', ws:'cezar', goal:'nv', dec:'a1', at:'09:05', title:'Phone tab bar #2616', why:'Covered by the Merge card.', open:'Open the preview', url:'preview · /p/cezar' },
+  ],
+  // Since you looked: what finished or merged today, newest first.
+  digest: [
+    { at:'10:02', ws:'cezar', k:'merged', t:'Merged #2655 · WebKit detached-node error' },
+    { at:'09:51', ws:'notes', k:'done', t:'Weekly review written to notes/2026-w49.md' },
+    { at:'09:44', ws:'cezar', k:'merged', t:'Merged #2640 · Goal checklist on phone' },
+    { at:'09:20', ws:'mercato', k:'done', t:'Review of #311 finished · 2 findings' },
+    { at:'09:02', ws:'cezar', k:'done', t:'Release 0.14 cut' },
+    { at:'08:31', ws:'notes', k:'done', t:'Plan for next week written' },
+    { at:'07:50', ws:'cezar', k:'merged', t:'Merged #2630 · Win32 config EPERM' },
   ],
 }
-const EMPTY = { workspaces:[{ id:'cezar', name:'cezar', goals:[{ id:'nv', title:'New view on phones', items:[], chat:[['ag','All set. Nothing open in this goal.']] }] }], tasks:[], asks:[] }
+const EMPTY = { workspaces:[{ id:'cezar', name:'cezar', goals:[{ id:'nv', title:'New view on phones', items:[], chat:[['ag','All set. Nothing open in this goal.']] }] }], tasks:[], asks:[], tries:[], digest:[{ at:'10:02', ws:'cezar', k:'merged', t:'Merged #2655 · WebKit detached-node error' }, { at:'09:44', ws:'cezar', k:'done', t:'Goal checklist on phone finished' }] }
 
 // ---------- state ----------
-const KEY = 'cez-phone-nav-proto-v2'
+const KEY = 'cez-phone-nav-proto-v3'
 let mem = null
 const store = {
   get(){ try { return JSON.parse(localStorage.getItem(KEY)) } catch { return mem } },
@@ -210,26 +247,32 @@ const store = {
 function fresh(variant){
   return { variant: variant || 'B', dataset:'full', tab:'needs',
     stacks:{ needs:[{s:'needs'}], tasks:[{s:'tasks'}], gcheck:[], ws:[{s:'wslist'}], more:[{s:'more'}] },
-    seg:'running', toggled:{}, answered:{}, sent:{}, sheet:null, menu:false, taskTab:'activity', foldDone:{} }
+    seg:'running', toggled:{}, answered:{}, tried:{}, sent:{}, sheet:null, menu:false, taskTab:'activity', foldDone:{},
+    mark:'09:00', since:'09:00', inside:true, digestOpen:false, notYet:null }
 }
 let S = Object.assign(fresh(), store.get() || {})
 let toastMsg = null, morphed = null
 function save(){ store.set(S) }
-function data(){ return S.dataset === 'empty' ? EMPTY : SEED }
+function data(){ return S.dataset === 'empty' ? EMPTY : S.dataset === 'quiet' ? { ...EMPTY, digest:[] } : SEED }
 const wsById = id => data().workspaces.find(w => w.id === id)
 const goalBy = (ws, g) => wsById(ws)?.goals.find(x => x.id === g)
 const taskById = id => data().tasks.find(t => t.id === id)
 function isDone(it){ const k = it.id; return k in S.toggled ? S.toggled[k] : Boolean(it.done) }
 function chatOf(ws, g){ return [...(goalBy(ws,g)?.chat || []), ...((S.sent[ws+'/'+g]) || []).map(t => ['me', t])] }
-// Needs you: open cards (questions, approvals, failures), then waiting checklist items no card covers. Newest last.
-function needsRows(){
-  const d = data(), cards = (d.asks || []).filter(a => !S.answered[a.id])
-  const covered = new Set((d.asks || []).map(a => a.item).filter(Boolean))
-  const rows = cards.map(a => ({ ...a }))
-  for (const w of d.workspaces) for (const g of w.goals) for (const it of g.items)
-    if (it.needs && !isDone(it) && !covered.has(it.id)) rows.push({ id:'i-'+it.id, kind:'item', ws:w.id, goal:g.id, item:it.id, at:'09:44', title:it.t })
-  return rows.sort((a, b) => a.at.localeCompare(b.at))
+// For you (design 2026-12-10). Decide: only what just you can answer; a failure only when the manager escalates it.
+// Checklist rows (running or waiting) are never rows here: a card covers what needs you. Newest last.
+function decideRows(){
+  return (data().asks || []).filter(a => !S.answered[a.id] && (a.kind !== 'failed' || a.escalated)).sort((a, b) => a.at.localeCompare(b.at))
 }
+// Try it: work ready to check, minus anything a Decide card already covers.
+function tryRows(){
+  const open = new Set(decideRows().map(a => a.id))
+  return (data().tries || []).filter(t => !S.tried[t.id] && !(t.dec && open.has(t.dec)))
+}
+// Since you looked: what finished since you last LEFT For you (the mark moves when you leave, not when you arrive).
+function digestRows(){ return (data().digest || []).filter(x => x.at > S.since) }
+const needsRows = () => [...decideRows(), ...tryRows()]
+const nowHM = () => '10:05' // the sample morning's clock, as in the status bar
 function esc(s){ return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])) }
 
 // The goal context: the goal the Workspaces stack is inside, if any.
@@ -281,6 +324,12 @@ function openGoal(ws, goal){
   S.tab = 'ws'
   after(before)
 }
+function trackMark(){
+  // Leaving For you moves the mark; arriving shows everything after the previous one.
+  const on = S.tab === 'needs' && topRoute().s === 'needs'
+  if (on && !S.inside) { S.inside = true; S.since = S.mark; save() }
+  else if (!on && S.inside) { S.inside = false; S.mark = nowHM(); save() }
+}
 function after(before){
   syncGoalChecklist()
   const now = labels()
@@ -300,14 +349,14 @@ function header(title, opts = {}){
   return `<div class="top">${backHtml}<h2>${esc(title)}</h2>${right}</div>`
 }
 function backLabelFor(r){
-  if (r.s === 'needs') return 'Needs you'
+  if (r.s === 'needs') return 'For you'
   if (r.s === 'tasks') return 'Tasks'
   if (r.s === 'gcheck') return 'Checklist'
   if (r.s === 'wslist') return 'Workspaces'
   if (r.s === 'ws') return wsById(r.ws)?.name || 'Workspace'
   if (r.s === 'goal') return goalBy(r.ws, r.goal)?.title || 'Goal'
   if (r.s === 'item') return 'Checklist item'
-  if (r.s === 'ask') return 'Needs you'
+  if (r.s === 'ask') return 'For you'
   return 'Back'
 }
 const moreBtn = () => S.variant === 'B' ? `<button class="icon-btn" data-act="menu" aria-label="More">${I.more}</button>` : ''
@@ -329,14 +378,27 @@ function kicker(r){
   if (r.kind === 'failed') return `${g} failed · ${w}`
   return g ? `${g} asks · ${w}` : `Workspace chat asks · ${w}`
 }
-const WHY = { question:'Needs your answer', approval:'Needs your approval', failed:'A task failed', item:'Waiting on you' }
+const WHY = { question:'Needs your answer', approval:'Needs your approval', enable:'Turn on an automation', failed:'The manager needs you', item:'Waiting on you' }
+const DK = { merged:'Merged', done:'Finished' }
 function scrNeeds(){
-  const rows = needsRows()
-  let html = header('Needs you', { right: moreBtn() })
-  html += '<div class="body">'
-  if (!rows.length) html += `<div class="empty" data-testid="empty-needs"><b>Nothing needs you</b>Questions, approvals and failures that wait on you show up here.</div>`
-  else html += rows.map(r => `<button class="row ask" data-act="need" data-id="${r.id}" data-testid="need-${r.id}">${avatar(r.ws)}
-    <span class="main"><span class="k">${esc(kicker(r))}</span><span class="t strong">${esc(r.title)}</span><span class="s">${WHY[r.kind]} · ${r.at}</span></span>${I.chev}</button>`).join('')
+  const dec = decideRows(), tr = tryRows(), dig = digestRows()
+  let html = header('For you', { right: moreBtn() })
+  html += '<div class="body" data-testid="foryou">'
+  if (!dec.length && !tr.length) html += `<div class="empty calm" data-testid="empty-needs"><b>Nothing needs you</b>Your workspaces keep working. Questions and things to check show up here.</div>`
+  if (dec.length) html += `<div class="sect" data-testid="sec-decide"><span>Decide ${dec.length}</span><span class="soft">Only you can answer</span></div>` + dec.map(r => `<div class="row ask fy" data-testid="need-${r.id}">${avatar(r.ws)}
+    <span class="main"><span class="k">${esc(kicker(r))}</span><button class="t strong lnk" data-act="need" data-id="${r.id}">${esc(r.title)}</button><span class="s">${WHY[r.kind]} · ${r.at}</span>
+    ${r.options ? `<span class="acts">${r.options.map((o, i) => `<button class="btn sm ${i ? '' : 'primary'}" data-act="answer" data-id="${r.id}" data-testid="answer-${r.id}-${i}">${esc(o)}</button>`).join('')}</span>` : ''}</span></div>`).join('')
+  if (tr.length) html += `<div class="sect" data-testid="sec-try"><span>Try it ${tr.length}</span><span class="soft">Ready for you to check</span></div>` + tr.map(t => `<div class="row ask fy" data-testid="try-${t.id}">${avatar(t.ws)}
+    <span class="main"><span class="k">${esc(goalBy(t.ws, t.goal)?.title || '')} · ${esc(wsById(t.ws).name)}</span><span class="t strong">${esc(t.title)}</span><span class="s wrap">${esc(t.why)}</span>
+    <span class="acts"><button class="btn sm primary" data-act="toast" data-m="Opens ${esc(t.url)}" data-testid="open-${t.id}">${esc(t.open)}</button><button class="btn sm" data-act="good" data-id="${t.id}" data-testid="good-${t.id}">Looks good</button><button class="btn sm ghost" data-act="notyet" data-id="${t.id}" data-testid="notyet-${t.id}">Not yet</button></span>
+    ${S.notYet === t.id ? `<span class="note"><input id="ny-text" placeholder="What is not right yet? (optional)"><button class="btn sm" data-act="notyet-send" data-id="${t.id}" data-testid="notyet-send">Send back</button></span>` : ''}</span></div>`).join('')
+  if (dig.length) {
+    const shown = S.digestOpen ? dig : dig.slice(0, 4)
+    html += `<div class="sect" data-testid="sec-since"><span>Since you looked ${dig.length}</span><span class="soft">Since ${esc(S.since)}</span></div>` + shown.map(x => `<div class="drow" data-testid="dig-${x.at.replace(':','')}"><span class="dk ${x.k}">${x.k === 'merged' ? '⑂' : '✓'}</span><span class="main"><span class="t">${esc(x.t)}</span><span class="s">${DK[x.k]} · ${esc(wsById(x.ws)?.name || x.ws)}</span></span><span class="s">${x.at}</span></div>`).join('')
+      + (dig.length > 4 ? `<button class="link fold" data-act="digest" data-testid="digest-fold">${S.digestOpen ? 'Show less' : `Show ${dig.length - 4} more`}</button>` : '')
+  }
+  const hidden = (data().asks || []).filter(a => a.kind === 'failed' && !a.escalated).length, run = data().tasks.filter(t => t.state === 'running' || t.state === 'queued').length
+  if (hidden || run) html += `<div class="sub handled" data-testid="handled"><button class="link" data-act="tab" data-tab="tasks">Not here, handled without you: ${[hidden ? `${hidden} failure${hidden > 1 ? 's' : ''} the manager is retrying` : '', run ? `${run} running or queued` : ''].filter(Boolean).join(' · ')} ›</button></div>`
   return html + '</div>'
 }
 function scrAsk(r){
@@ -348,7 +410,7 @@ function scrAsk(r){
     <div class="pill">${WHY[a.kind]}</div>
     ${a.task ? `<div class="sect">Task</div>${taskRow(taskById(a.task))}` : ''}
     <div style="display:flex;gap:8px;margin-top:20px;flex-wrap:wrap">${a.options.map((o, i) => `<button class="btn ${i ? '' : 'primary'}" data-act="answer" data-id="${a.id}" data-testid="answer-${a.id}-${i}">${esc(o)}</button>`).join('')}</div>
-    ${g ? `<div class="sub" style="margin-top:16px"><button class="link" data-act="goal" data-ws="${a.ws}" data-goal="${a.goal}">Open ${esc(g.title)} ›</button></div>` : ''}
+    ${g ? `<div class="sub" style="margin-top:16px"><button class="link" data-act="goal" data-ws="${a.ws}" data-goal="${a.goal}" data-testid="open-goal">Open ${esc(g.title)} ›</button></div>` : ''}
   </div>`
   return html
 }
@@ -481,7 +543,7 @@ function bar(){
   const goalOpen = g ? g.items.filter(it => !isDone(it)).length : 0
   const running = data().tasks.filter(t => t.state==='running').length
   const t = (id, label, icon, n, extra = '') => `<button class="tab ${extra} ${morphed && morphed[id] ? 'morph' : ''}" data-act="tab" data-tab="${id}" data-testid="tab-${id}" aria-current="${S.tab===id ? 'page' : 'false'}">${icon}<span class="lab">${esc(label)}${n ? `<span class="n">${n}</span>` : ''}</span></button>`
-  const needs = t('needs', 'Needs you', I.needs, needsCount, needsCount ? 'needs' : '')
+  const needs = t('needs', 'For you', I.needs, needsCount, needsCount ? 'needs' : '')
   const tasks = t('tasks', L.tasks, g ? I.list : I.tasks, g ? goalOpen : running, g ? 'ctx' : '')
   const ws = t('ws', L.ws, I.ws, 0, g ? 'ctx' : '')
   if (S.variant === 'A') {
@@ -507,23 +569,24 @@ function menu(){
 
 // ---------- render ----------
 function render(){
+  trackMark()
   const r = topRoute()
   const fn = { needs:scrNeeds, ask:scrAsk, tasks:scrTasks, gcheck:scrGoalChecklist, item:scrItem, task:scrTask, wslist:scrWsList, ws:scrWs, goal:scrGoal, more:scrMore }[r.s]
   const phone = document.getElementById('phone')
   phone.dataset.screen = r.s
-  phone.innerHTML = `<div class="status"><span>9:41</span><span>●●● ▮</span></div>${fn(r)}${bar()}${sheet()}${menu()}${toastMsg ? `<div class="toast">${esc(toastMsg)}</div>` : ''}`
+  phone.innerHTML = `<div class="status"><span>10:05</span><span>●●● ▮</span></div>${fn(r)}${bar()}${sheet()}${menu()}${toastMsg ? `<div class="toast">${esc(toastMsg)}</div>` : ''}`
   controls()
 }
 function controls(){
   document.getElementById('c-variant').innerHTML = ['A','B'].map(v => `<button aria-pressed="${S.variant===v}" data-c="variant" data-v="${v}">${v === 'A' ? 'A · Four tabs' : 'B · Three + compose'}</button>`).join('')
   document.getElementById('c-variant-note').textContent = S.variant === 'A'
-    ? 'Needs you · Tasks · Workspaces · More, with a floating Say something pill.'
-    : 'Needs you · Tasks · Workspaces, with Say something as a fixed button at the end of the bar. More moves to the ⋯ in each tab’s header. Recommended.'
-  document.getElementById('c-data').innerHTML = [['full','Sample data'],['empty','Empty']].map(([v,l]) => `<button aria-pressed="${S.dataset===v}" data-c="data" data-v="${v}">${l}</button>`).join('')
+    ? 'For you · Tasks · Workspaces · More, with a floating Say something pill.'
+    : 'For you · Tasks · Workspaces, with Say something as a fixed button at the end of the bar. More moves to the ⋯ in each tab’s header. Recommended.'
+  document.getElementById('c-data').innerHTML = [['full','Sample data'],['empty','Empty'],['quiet','Nothing new']].map(([v,l]) => `<button aria-pressed="${S.dataset===v}" data-c="data" data-v="${v}">${l}</button>`).join('')
   document.getElementById('c-jumps').innerHTML = JUMPS.map((j, i) => `<button class="jump" data-c="jump" data-v="${i}">${j[0]}</button>`).join('')
 }
 const JUMPS = [
-  ['1. Needs you', () => { S.tab='needs'; S.stacks.needs=[{s:'needs'}] }],
+  ['1. For you', () => { S.tab='needs'; S.stacks.needs=[{s:'needs'}] }],
   ['2. Running tasks → queued', () => { S.stacks.ws=[{s:'wslist'}]; S.tab='tasks'; S.stacks.tasks=[{s:'tasks'}]; S.seg='queued' }],
   ['3. Open a goal: Tasks → Checklist', () => { S.stacks.ws=[{s:'wslist'},{s:'ws',ws:'cezar'},{s:'goal',ws:'cezar',goal:'nv'}]; S.tab='ws' }],
   ['4. Goal checklist', () => { S.stacks.ws=[{s:'wslist'},{s:'ws',ws:'cezar'},{s:'goal',ws:'cezar',goal:'nv'}]; syncGoalChecklist(); S.tab='tasks' }],
@@ -536,7 +599,7 @@ document.addEventListener('click', e => {
   if (c) {
     const v = c.dataset.v
     if (c.dataset.c === 'variant') S.variant = v
-    if (c.dataset.c === 'data') { S.dataset = v; S.stacks = fresh().stacks; S.tab = 'needs' }
+    if (c.dataset.c === 'data') { S.dataset = v; S.stacks = fresh().stacks; S.tab = 'needs'; S.mark = S.since = '09:00'; S.inside = true }
     if (c.dataset.c === 'jump') { S.dataset = 'full'; S.sheet = null; S.menu = false; JUMPS[+v][1]() }
     morphed = null; syncGoalChecklist(); save(); render(); return
   }
@@ -558,10 +621,13 @@ document.addEventListener('click', e => {
     case 'need': {
       const r = needsRows().find(x => x.id === d.id)
       if (r.kind === 'failed') { S.taskTab = 'activity'; return go({ s:'task', id:r.task }) }
-      if (r.kind === 'item') return go({ s:'item', ws:r.ws, goal:r.goal, item:r.item })
       return go({ s:'ask', id:r.id })
     }
-    case 'answer': S.answered[d.id] = true; back(); return toast('Answered · it left Needs you')
+    case 'answer': { S.answered[d.id] = true; const onList = topRoute().s === 'needs'; if (!onList) return back(), toast('Answered · it left For you'); save(); return toast('Answered · it left For you') }
+    case 'good': S.tried[d.id] = 'ok'; S.notYet = null; save(); return toast('Thanks · it left For you')
+    case 'notyet': return setTop({ notYet: S.notYet === d.id ? null : d.id })
+    case 'notyet-send': { const n = document.getElementById('ny-text')?.value.trim(); S.tried[d.id] = { notYet: n || true }; S.notYet = null; save(); return toast('Sent back · it returns when ready') }
+    case 'digest': return setTop({ digestOpen: !S.digestOpen })
     case 'tasktab': return setTop({ taskTab:d.v })
     case 'fold': S.foldDone[d.goal] = S.foldDone[d.goal] === false; return setTop({})
     case 'toggle': { const it = data().workspaces.flatMap(w => w.goals.flatMap(g => g.items)).find(x => x.id === d.id); S.toggled[d.id] = !isDone(it); save(); return toast(S.toggled[d.id] ? 'Marked done' : 'Reopened') }

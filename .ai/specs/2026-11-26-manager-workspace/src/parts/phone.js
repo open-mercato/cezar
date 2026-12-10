@@ -62,16 +62,11 @@ function phoneGoal(m) {
   const kind = I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14');
   return { html: `${ptop('Goals', g.title, `${kind} ${g.kind === 'ongoing' ? 'Recurring' : 'One-off'}`, right, others)}<div class="conv" data-keep="conv-${g.id}">${g.chat.map((c) => msgHTML(m, c)).join('')}</div>`, foot: responseArea(m, g.id, 'goal') };
 }
-/* The app's bottom bar (PhoneBottomBar): Now · Tasks · Manager · More, Manager the default here. */
+/* The app's bottom bar (PhoneBottomBar): For you · Tasks · Manager · More, Manager the default here. For you's badge counts Decide + Try it rows (10 Dec). */
 function phoneBar() {
-  const n = W.morder.reduce((a, id) => a + loudDecs(W.mgrs[id]).length, 0);
-  const tab = (k, label, icon, extra) => `<button class="pbar-i ${S.ptab === k ? 'on' : ''}" data-act="p-tab" data-v="${k}" data-uc="pbar-${k}"${holdAttr(`tab:${k}`)} ${S.ptab === k ? 'aria-current="page"' : ''}${extra || ''}>${I(icon, 's20')}<span>${label}</span>${k === 'now' && n ? `<b class="pbar-n" aria-hidden="true">${n > 99 ? '99+' : n}</b>` : ''}${k === 'manager' && n && S.ptab !== 'manager' ? '<i class="pbar-dot" aria-hidden="true"></i>' : ''}${k === 'more' && hasUpdate() ? '<i class="udot pbar-u" aria-hidden="true"></i>' : ''}</button>`;
-  return `<nav class="pbar" aria-label="App">${tab('now', 'Now', 'cdot', n ? ` aria-label="Now, ${n} ${n === 1 ? 'thing needs' : 'things need'} you"` : '')}${tab('tasks', 'Tasks', 'lchecks')}${tab('manager', 'Manager', 'bot')}${tab('more', 'More', 'more')}</nav>`;
-}
-function phoneNow() {
-  const rows = W.morder.filter((id) => !S.nowScope || id === S.nowScope).flatMap((id) => { const m = W.mgrs[id]; return loudDecs(m).map((d) => ({ m, d })); });
-  const row = ({ m, d }) => { const g = G(m, d.goal); return `<button class="pnow" data-act="p-open-dec" data-id="${m.id}:${d.id}" data-uc="now-${d.id}"${holdAttr(`now:${m.id}:${d.id}`)}>${avatar(28, m.color)}<span class="grow"><span class="pn-k"><b>${esc(g ? (g.id === '__ws' ? 'Workspace chat' : g.title) : '')}</b> asks · ${esc(m.name)}</span><span class="pn-q">${esc(d.kind === 'send' ? chatQ(m, d) : d.q)}</span><span class="pn-s">${esc(KLABEL[d.kind] || 'Needs you')} · ${esc(d.at)}</span></span>${I('chev', 's14 soft')}</button>`; };
-  return `${ptop('', 'Now', S.nowScope && W.mgrs[S.nowScope] ? `Only ${esc(W.mgrs[S.nowScope].name)} · <button class="linkbtn" data-act="h-scope" data-v="" data-uc="now-all">all</button>` : 'What needs you, across your workspaces', '')}<div class="scroll pbody" data-keep="p-now">${rows.length ? rows.map(row).join('') : '<p class="pempty"><b class="calm">Nothing needs you.</b><br>Your workspaces keep working; anything that needs you lands here.</p>'}</div>`;
+  const cl = VIEW === 'classic'; const n = cl ? W.morder.reduce((a, id) => a + loudDecs(W.mgrs[id]).length, 0) : fyCount();
+  const tab = (k, label, icon, extra) => `<button class="pbar-i ${S.ptab === k ? 'on' : ''}" data-act="p-tab" data-v="${k}" data-uc="pbar-${k === 'now' ? 'foryou' : k}"${holdAttr(`tab:${k}`)} ${S.ptab === k ? 'aria-current="page"' : ''}${extra || ''}>${I(icon, 's20')}<span>${label}</span>${k === 'now' && n ? `<b class="pbar-n" aria-hidden="true">${n > 99 ? '99+' : n}</b>` : ''}${k === 'manager' && n && S.ptab !== 'manager' ? '<i class="pbar-dot" aria-hidden="true"></i>' : ''}${k === 'more' && hasUpdate() ? '<i class="udot pbar-u" aria-hidden="true"></i>' : ''}</button>`;
+  return `<nav class="pbar" aria-label="App">${tab('now', cl ? 'Now' : 'For you', 'cdot', n ? ` aria-label="${cl ? 'Now' : 'For you'}, ${n} ${n === 1 ? 'thing needs' : 'things need'} you"` : '')}${tab('tasks', 'Tasks', 'lchecks')}${tab('manager', 'Manager', 'bot')}${tab('more', 'More', 'more')}</nav>`;
 }
 function phoneTasks() {
   const all = W.morder.flatMap((id) => Object.values(W.mgrs[id].tasks).map((t) => ({ m: W.mgrs[id], t })));
@@ -97,7 +92,7 @@ function phoneView() { return phoneView0() + holdSheet(); }
 function phoneView0() {
   const m = M(); let html, foot = '';
   const bar = S.view === 'settings' && S.ptab === 'manager' ? '' : holdHint() + phoneBar();
-  if (S.ptab === 'now') return `<div class="pscreen">${phoneNow()}</div>${bar}`;
+  if (S.ptab === 'now') return `<div class="pscreen">${phoneForYou()}</div>${bar}`;
   if (S.ptab === 'tasks') return `<div class="pscreen">${phoneTasks()}</div>${bar}`;
   if (S.ptab === 'more') return `<div class="pscreen">${phoneMore()}</div>${bar}`;
   if (S.view === 'gsettings') return `<div class="pscreen">${ptop('Back', 'Global settings', '', '')}<div class="scroll pbody">${gsettingsPage(true)}</div></div>`;
@@ -171,7 +166,7 @@ function holdItems(key) {
   const ws = M(); const all = W.morder.map((id) => W.mgrs[id]);
   if (k === 'tab' && a === 'now') {
     const first = all.flatMap((m) => loudDecs(m).map((d) => [m, d]))[0];
-    return { t: 'Now', b: `${first ? it('p-open-dec', 'cdot', 'Answer the next one', 'h-next', ` data-id="${first[0].id}:${first[1].id}"`) : ''}${all.filter((m) => loudDecs(m).length).map((m) => it('h-scope', 'home', `Only ${esc(m.name)} <span class="soft">${loudDecs(m).length}</span>`, `h-scope-${m.id}`, ` data-v="${m.id}"`)).join('')}${S.nowScope ? it('h-scope', 'list', 'Every workspace', 'h-scope-all', ' data-v=""') : ''}` };
+    return { t: 'For you', b: `${first ? it('p-open-dec', 'cdot', 'Answer the next one', 'h-next', ` data-id="${first[0].id}:${first[1].id}"`) : ''}${all.filter((m) => loudDecs(m).length).map((m) => it('h-scope', 'home', `Only ${esc(m.name)} <span class="soft">${loudDecs(m).length}</span>`, `h-scope-${m.id}`, ` data-v="${m.id}"`)).join('')}${S.nowScope ? it('h-scope', 'list', 'Every workspace', 'h-scope-all', ' data-v=""') : ''}` };
   }
   if (k === 'tab' && a === 'tasks') {
     const ts = all.flatMap((m) => Object.values(m.tasks));

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>For you · design · 10 Dec 2026</title>
+<style>
+:root{--bg:#0d0d10;--card:#16161a;--fg:#ececef;--muted:#9a9aa3;--soft:#6c6c74;--border:#2a2a30;--violet:#8b7cf6;--ok:#5fbf8a;--amber:#e0a33a}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif}
+main{max-width:1120px;margin:0 auto;padding:36px 28px 80px}
+h1{font-size:30px;margin:0 0 6px}h2{font-size:21px;margin:46px 0 10px;padding-top:12px;border-top:1px solid var(--border)}h3{font-size:16px;margin:26px 0 6px}
+p,li{color:#d3d3d8}.kick{color:var(--soft);font-size:13px;text-transform:uppercase;letter-spacing:.06em;margin:0 0 6px}.lede{font-size:17px;color:var(--fg);max-width:780px}
+a{color:#b4a9ff}code{font:13px ui-monospace,Menlo,monospace;background:var(--card);padding:1px 5px;border-radius:5px}
+.rec{border:1px solid color-mix(in srgb,var(--violet) 55%,var(--border));background:color-mix(in srgb,var(--violet) 10%,transparent);border-radius:12px;padding:12px 16px;margin:14px 0}
+.rec b{color:#fff}
+table{width:100%;border-collapse:collapse;margin:10px 0;font-size:14px}th,td{text-align:left;vertical-align:top;padding:9px 10px;border-bottom:1px solid var(--border)}th{color:var(--muted);font-weight:600;font-size:13px}
+td:first-child{white-space:nowrap;font-weight:600}
+.star{color:var(--amber);font-weight:600}
+.pair{display:grid;grid-template-columns:minmax(0,3.2fr) minmax(0,1fr);gap:16px;align-items:start;margin:12px 0 4px}
+figure{margin:0}figure img{display:block;width:100%;border:1px solid var(--border);border-radius:10px;background:#000}
+figcaption{font-size:12.5px;color:var(--muted);margin-top:5px}
+.links{font-size:13.5px;color:var(--muted)}.links a{margin-right:12px}
+ul.tight li{margin:3px 0}
+.no{color:var(--soft)}
+@media (max-width:760px){.pair{grid-template-columns:1fr}}
+</style>
+</head>
+<body><main>
+<p class="kick">Design · 10 Dec 2026 · design only, no product code</p>
+<h1>For you</h1>
+<p class="lede">One place that holds only what needs you, the work that is ready for you to check, and a short read-only note of what finished while you were away.</p>
+<p class="links">Prototype: <a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy">desktop</a> <a href="../2026-11-26-manager-workspace/manager-goals-phone.html#uc=fy">phone</a> · <a href="../2026-12-04-phone-bottom-nav/prototype.html">phone bottom bar</a> · all scenarios are in the For you group of the prototype's Scenarios menu.</p>
+
+<h2>The problem</h2>
+<p>The phone's Needs you tab lists things that do not need you: failed tasks the manager retries or recovers on its own, checklist rows that are running, and rows a question card already covers. Each one costs a look and teaches you to skim the list. Work that is waiting for you to <em>check</em> (a redesign in the preview, a beta build) has no place at all, so it sits in a goal chat until you ask about it.</p>
+
+<h2>Rules</h2>
+<table>
+<tr><th style="width:18%">Section</th><th>What it holds</th><th>Row</th></tr>
+<tr><td>Decide</td><td>Only what just you can answer: open questions and decisions; merge, review and publish approvals; turning an automation on; a sign-in. A failure only when the manager says you must act. One row per goal that asks (its first open question; “+N more here” when it has more).</td><td>Workspace avatar, goal · workspace, what kind it is, the question and one line of why. Answers in place: the choices, or the yes (merge and turn-on take a second press, as everywhere). Open goes to the exact card.</td></tr>
+<tr><td>Try it</td><td>Work ready for you to check in the preview, for example the workspace home redesign waiting on your confirmation.</td><td>ONE button that opens the exact place to check, plus <b>Looks good</b> and <b>Not yet</b> (with an optional note). Not yet sends it back to its goal; it returns when it is ready again.</td></tr>
+<tr><td>Since you looked</td><td>A read-only digest of what finished or merged since you last left For you.</td><td>Three to five lines (four shown), the rest folded behind “Show N more”. Nothing in it needs action.</td></tr>
+</table>
+<ul class="tight">
+<li><b>The badge counts Decide + Try it rows</b>, so the number always equals the rows you can act on. The digest never counts.</li>
+<li><b>A section is hidden when it is empty.</b> With nothing in Decide and Try it, a calm “Nothing needs you.” shows, with the digest under it if anything finished.</li>
+<li><b>The machinery is one step away:</b> one quiet line at the bottom, “Not here, handled without you: one failure the manager is retrying · ten tasks running or queued”, opens those rows; each opens its task.</li>
+<li>Answers, Looks good / Not yet, the digest's mark and its folding survive a reload.</li>
+</ul>
+<h3>Left out, and why</h3>
+<table>
+<tr><th style="width:30%">Never a row</th><th>Why</th></tr>
+<tr><td>Failures the manager can retry or recover itself</td><td>Nothing for you to do; the manager reports in the goal if its retries run out, and then it is an escalated failure in Decide.</td></tr>
+<tr><td>Running or in-progress checklist rows</td><td>Progress, not a request. It lives in the goal's Checklist and in Tasks.</td></tr>
+<tr><td>Anything a Decide card already covers</td><td>Never twice. The one-page checkout is ready to try, but its Merge card covers it; if you choose Don't merge, it appears under Try it (<a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-covered">scenario</a>).</td></tr>
+<tr><td>Finished and merged work</td><td>Only in the digest, read-only, and never counted.</td></tr>
+</table>
+
+<h2>Recommended design</h2>
+<p>Stacked sections, digest since last open. Desktop first; the phone is the same page in one column.</p>
+<div class="pair"><figure><img src="shots/rec-top-desktop.png" alt="For you on desktop, Decide at the top"><figcaption>Desktop 1440: For you sits under Search in the sidebar with its count; Decide first.</figcaption></figure><figure><img src="shots/rec-top-phone.png" alt="For you on the phone"><figcaption>Phone 390: the first tab of the bar.</figcaption></figure></div>
+<div class="pair"><figure><img src="shots/rec-digest-desktop.png" alt="Try it and Since you looked on desktop"><figcaption>Try it, then Since you looked (four lines, two folded), then the handled-without-you line.</figcaption></figure><figure><img src="shots/rec-digest-phone.png" alt="The digest on the phone"><figcaption>Phone: the same order.</figcaption></figure></div>
+<div class="pair"><figure><img src="shots/try-preview-desktop.png" alt="The preview opened from Try it"><figcaption>Try it's one button opens the exact place to check, with Looks good and Not yet kept below it.</figcaption></figure><figure><img src="shots/try-preview-phone.png" alt="The preview on the phone"><figcaption>Phone preview.</figcaption></figure></div>
+<div class="pair"><figure><img src="shots/handled-desktop.png" alt="What is handled without you"><figcaption>The quiet line opened: the build the manager is retrying and the work still running.</figcaption></figure><figure><img src="shots/handled-phone.png" alt="Handled without you on the phone"><figcaption>Phone.</figcaption></figure></div>
+<div class="pair"><figure><img src="shots/empty-desktop.png" alt="Nothing needs you, with the digest"><figcaption>Nothing needs you, and the digest under it.</figcaption></figure><figure><img src="shots/empty-phone.png" alt="Empty on the phone"><figcaption>Phone, no badge.</figcaption></figure></div>
+<div class="pair"><figure><img src="shots/empty-quiet-desktop.png" alt="Nothing at all"><figcaption>Nothing needs you and nothing finished: only the calm line.</figcaption></figure><figure><img src="shots/empty-quiet-phone.png" alt="Nothing at all on the phone"><figcaption>Phone.</figcaption></figure></div>
+
+<h2>Layout variants</h2>
+<table>
+<tr><th style="width:24%">Variant</th><th>For</th><th>Against</th></tr>
+<tr><td>Stacked sections <span class="star">★</span></td><td>One reading order everywhere, the same on desktop and phone. Hidden sections leave no gaps. What you must answer is always on top.</td><td>On a wide screen the column leaves room on the sides.</td></tr>
+<tr><td>One list, section chips</td><td>Lets you look at only Try it, or only the digest.</td><td>A filter hides work that needs you: picking a chip and forgetting it is how a question waits a day. Chips are machinery on the one page meant to be calm.</td></tr>
+<tr><td>Two columns + digest rail (desktop)</td><td>Everything above the fold at 1440.</td><td>Three places to look instead of one. When Try it is empty the middle column is a hole; the digest in a rail pulls the eye like a feed. The phone falls back to stacked anyway, so desktop and phone differ.</td></tr>
+</table>
+<div class="rec"><b>Recommendation: stacked sections.</b> The brief asks for one clear place to look. Stacked sections are the only layout where the order of attention (answer, then check, then read) is the order on screen, on both desktop and phone, and where an empty section simply disappears.</div>
+<div class="pair"><figure><img src="shots/layout-chips-desktop.png" alt="Section chips"><figcaption>One list, section chips (<a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-chips">scenario</a>).</figcaption></figure><figure><img src="shots/layout-chips-phone.png" alt="Section chips on the phone"><figcaption>Phone.</figcaption></figure></div>
+<div class="pair"><figure><img src="shots/layout-cols-desktop.png" alt="Two columns and a rail"><figcaption>Two columns + digest rail (<a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-cols">scenario</a>).</figcaption></figure><figure><img src="shots/layout-cols-phone.png" alt="Phone falls back to stacked"><figcaption>Phone: falls back to stacked.</figcaption></figure></div>
+
+<h2>How “Since you looked” behaves</h2>
+<table>
+<tr><th style="width:24%">Variant</th><th>What it shows</th><th>For / against</th></tr>
+<tr><td>Since last open <span class="star">★</span></td><td>Everything after the moment you last LEFT For you. The heading says “Since 10:30”.</td><td>No upkeep, and it matches the name. The mark moves when you leave, not when you arrive, so a reload or a glance mid-read never empties it.</td></tr>
+<tr><td>Since today</td><td>Everything finished today.</td><td>Predictable, but by the afternoon it is long and mostly things you already saw: a feed, not a note.</td></tr>
+<tr><td>Until marked seen</td><td>Everything since you last pressed Mark as seen.</td><td>You control it, but it is a chore on a read-only list, and forgetting it turns the digest into a backlog.</td></tr>
+<tr><td>One folded line</td><td>“Six things finished or merged since 10:30 · Show”, opened on demand.</td><td>The calmest, but the digest's value is a glance without a tap; one line also hides which workspaces moved.</td></tr>
+</table>
+<div class="rec"><b>Recommendation: since last open, four lines, the rest folded.</b> It needs nothing from you, never grows into a feed, and the “Since 10:30” label says exactly what it covers. The fold state and the mark are kept across reloads.</div>
+<div class="pair"><figure><img src="shots/since-today-desktop.png" alt="Since today"><figcaption>Since today: nine lines, folded after four.</figcaption></figure><figure><img src="shots/since-today-phone.png" alt="Since today on the phone"><figcaption>Phone.</figcaption></figure></div>
+<div class="pair"><figure><img src="shots/since-seen-desktop.png" alt="Until marked seen"><figcaption>Until marked seen, with Mark as seen (<a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-seen">scenario</a>).</figcaption></figure><figure><img src="shots/since-seen-phone.png" alt="Until marked seen on the phone"><figcaption>Phone.</figcaption></figure></div>
+<div class="pair"><figure><img src="shots/since-line-desktop.png" alt="One folded line"><figcaption>One folded line.</figcaption></figure><figure><img src="shots/since-line-phone.png" alt="One folded line on the phone"><figcaption>Phone.</figcaption></figure></div>
+
+<h2>Prototype scenarios</h2>
+<table>
+<tr><th style="width:28%">Scenario</th><th>Desktop / phone</th></tr>
+<tr><td>Decide, Try it, Since you looked</td><td><a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy">fy</a> · <a href="../2026-11-26-manager-workspace/manager-goals-phone.html#uc=fy">phone</a></td></tr>
+<tr><td>Approve a merge</td><td><a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-merge">fy-merge</a> · <a href="../2026-11-26-manager-workspace/manager-goals-phone.html#uc=fy-merge">phone</a></td></tr>
+<tr><td>Turn on an automation</td><td><a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-enable">fy-enable</a> · <a href="../2026-11-26-manager-workspace/manager-goals-phone.html#uc=fy-enable">phone</a></td></tr>
+<tr><td>Publish a review</td><td><a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-publish">fy-publish</a> · <a href="../2026-11-26-manager-workspace/manager-goals-phone.html#uc=fy-publish">phone</a></td></tr>
+<tr><td>A failure the manager escalates</td><td><a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-escalated">fy-escalated</a> · <a href="../2026-11-26-manager-workspace/manager-goals-phone.html#uc=fy-escalated">phone</a></td></tr>
+<tr><td>Left out, one step away (a retried failure, running work)</td><td><a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-excluded">fy-excluded</a> · <a href="../2026-11-26-manager-workspace/manager-goals-phone.html#uc=fy-excluded">phone</a></td></tr>
+<tr><td>Try it: Looks good, Not yet</td><td><a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-try">fy-try</a> · <a href="../2026-11-26-manager-workspace/manager-goals-phone.html#uc=fy-try">phone</a></td></tr>
+<tr><td>Never twice</td><td><a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-covered">fy-covered</a> · <a href="../2026-11-26-manager-workspace/manager-goals-phone.html#uc=fy-covered">phone</a></td></tr>
+<tr><td>Since you looked: fold and mark</td><td><a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-digest">fy-digest</a> · <a href="../2026-11-26-manager-workspace/manager-goals-phone.html#uc=fy-digest">phone</a></td></tr>
+<tr><td>Empty, with and without a digest</td><td><a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-empty">fy-empty</a> · <a href="../2026-11-26-manager-workspace/manager-goals-desktop.html#uc=fy-empty-quiet">fy-empty-quiet</a> · <a href="../2026-11-26-manager-workspace/manager-goals-phone.html#uc=fy-empty">phone</a></td></tr>
+</table>
+<p class="no">The variants bars under the page flip layout and digest behaviour in place on the same data; the choice is kept in this browser. The phone bottom bar prototype uses the same sections and badge rule on its own sample data.</p>
+
+<h2>Notes for the build</h2>
+<ul class="tight">
+<li>Decide reads the existing open questions (<code>loudDecs</code> per goal, first one per goal); a failure needs an explicit “the manager needs you” signal from the manager, not the task's failed state.</li>
+<li>Try it needs a new “ready to try” signal from the manager with the exact preview target; Looks good and Not yet post into the goal chat.</li>
+<li>The digest's mark is per user, stored with the view preference; it advances when the tab is left.</li>
+<li>The badge in the sidebar and the phone bar is the same number: Decide + Try it rows.</li>
+</ul>
+</main></body></html>
