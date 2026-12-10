@@ -627,7 +627,10 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     /** `pass-to-workspace` (#uc=route, handoff): the other workspace whose goal `goalId` tracks the work. */
     workspaceId: managerIdSchema.optional(),
     workspaceName: z.string().max(200).optional(),
-    /** Stamped on approval: the task it started and the goal it landed in. */
+    /** A pull request review (item-7fb3fc): the workflow and PR the task runs with, in `projectId`. */
+    workflow: boundedId.optional(),
+    prUrl: z.string().max(512).optional(),
+    /** The task's project (set ahead for a PR review), stamped with the task it started and the goal it landed in. */
     projectId: boundedId.optional(),
     runId: boundedId.optional(),
     resultGoalId: splitGoalId.optional(),
@@ -896,6 +899,21 @@ export const managerMessagesResponseSchema = z.object({
 });
 export type ManagerMessagesResponse = z.infer<typeof managerMessagesResponseSchema>;
 
+/** A goal proposal's pick: `reject` is its "Keep it" / "Not now". */
+export const managerGoalProposalChoiceSchema = z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pause-goal', 'pass-to-goal', 'move-tasks', 'pass-to-workspace']);
+export type ManagerGoalProposalChoice = z.infer<typeof managerGoalProposalChoiceSchema>;
+
+/**
+ * `decide` (item-7fb3fc): the workspace chat files work it is sure of at once instead of leaving a
+ * proposal card. `choice` is the user's pick for an unsure one; `always` takes the recommendation
+ * rather than leaving a card (Do something asked in its own modal already).
+ */
+export const sayDecideSchema = z.strictObject({
+  choice: managerGoalProposalChoiceSchema.optional(),
+  always: z.literal(true).optional(),
+});
+export type SayDecide = z.infer<typeof sayDecideSchema>;
+
 export const sendManagerMessageInputSchema = z
   .strictObject({
     text: z.string().max(100_000),
@@ -913,6 +931,7 @@ export const sendManagerMessageInputSchema = z
     // Sent to a paused workspace from the global composer: stored and held for Resume, never resuming it (item-7d3375).
     hold: z.literal(true).optional(),
     taskDefaults: sayTaskDefaultsSchema.optional(),
+    decide: sayDecideSchema.optional(),
   })
   .refine((input) => input.text.trim() !== '' || (input.images?.length ?? 0) > 0, {
     message: 'write a message or attach a file',
@@ -922,10 +941,6 @@ export type SendManagerMessageInput = z.input<typeof sendManagerMessageInputSche
 
 export const managerSplitChoiceSchema = z.enum(['own-goal', 'move']);
 export type ManagerSplitChoice = z.infer<typeof managerSplitChoiceSchema>;
-
-/** A goal proposal's pick: `reject` is its "Keep it" / "Not now". */
-export const managerGoalProposalChoiceSchema = z.enum(['add-to-goal', 'new-goal', 'quick-task', 'complete-goal', 'close-goal', 'pause-goal', 'pass-to-goal', 'move-tasks', 'pass-to-workspace']);
-export type ManagerGoalProposalChoice = z.infer<typeof managerGoalProposalChoiceSchema>;
 
 export const managerActionDecisionInputSchema = z.object({
   decision: z.enum(['approve', 'reject', 'dismiss']),
@@ -1426,5 +1441,10 @@ export const sayRouteResponseSchema = z.object({
   alternative: sayTargetSchema.nullable(),
   /** Why it goes there, one short line for the "Goes to" line: "as a message · matches “Checkout”". */
   reason: z.string().max(200),
+  /** Only when it is truly unclear where the work goes (item-7fb3fc): the modal asks, then sends the pick. */
+  ask: z.object({
+    question: z.string().max(300),
+    choices: z.array(z.object({ label: z.string().max(200), choice: managerGoalProposalChoiceSchema })).min(2).max(4),
+  }).optional(),
 });
 export type SayRouteResponse = z.infer<typeof sayRouteResponseSchema>;

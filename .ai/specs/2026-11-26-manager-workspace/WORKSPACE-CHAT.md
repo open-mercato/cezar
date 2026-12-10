@@ -35,6 +35,21 @@ of the workspace, Quick tasks, or New goal (named after the request). The task i
 and the line follows it: *Moved to “Search speed”*. Do something's answer card has the same Move; Classic's manager chat
 shows the line, read-only.
 
+## Do something decides (item-7fb3fc, 2026-12-10)
+
+Do something no longer leaves a proposal waiting in the workspace chat. The send carries `decide`, and every routing
+move the rules below are sure of runs at once: the task starts, and the answer card shows the outcome line
+(*Added to “…”, a task started*, *Started as a quick task*, *New goal “…”, tracking it*) with Move. Only a truly
+unclear one asks: a request bigger than one task that shares a title topic word with a goal (journey 2), or work
+another workspace's goal tracks (journey 8). The router (`POST /workspace/say/route`) returns that as `ask`, and the
+choices show inside the modal; nothing is sent until the pick, which goes with the send as `decide.choice`. Close,
+done and move still confirm.
+
+A PR review (“review #484”, “review <PR url>”) is filed by its own rule: the goal whose tasks or checklist reference
+that PR, else the workspace's review goal, else Quick tasks. Its task runs in the project whose git remote owns the
+PR's repository (for a bare number: the project of the goal that owns it, else the only GitHub project), with the
+`review-pr` workflow and the PR's URL as its objective (`managers/pr-review.ts`).
+
 ## How it decides (cheap first, no extra model call)
 
 1. Split the message into requests (sentences joined by “and”, lines, semicolons); “give it to …” stays with its request.

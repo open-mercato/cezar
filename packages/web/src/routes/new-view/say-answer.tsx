@@ -1,4 +1,4 @@
-import type { ManagerSummary } from '@open-mercato/cezar-api-client'
+import type { ManagerGoalProposalChoice, ManagerSummary, SayRouteResponse } from '@open-mercato/cezar-api-client'
 import { useMemo, type ReactNode } from 'react'
 
 import { useGoals } from '@/api/goals'
@@ -111,5 +111,38 @@ export function SayAnswerCard({ receipt: sent, onOpen, onMoved, onBack, children
         ) : null}
       </div>
     </WorkspaceHomeAnswer>
+  )
+}
+
+/**
+ * Where it goes was truly unclear (item-7fb3fc): the modal asks here, in place, and sends the pick.
+ * Never a card in a chat.
+ */
+export function SayAskChoices({ ask, disabled, onPick, className }: {
+  ask: NonNullable<SayRouteResponse['ask']>
+  disabled?: boolean
+  onPick: (choice: ManagerGoalProposalChoice) => void
+  className?: string
+}) {
+  return (
+    <div data-slot="say-ask" role="group" aria-label={ask.question} className={cn('flex flex-col gap-2', className)}>
+      <p className="m-0 text-ui font-medium text-foreground">{ask.question}</p>
+      <div className="flex flex-wrap gap-1.5">
+        {ask.choices.map((choice, index) => (
+          <button
+            key={choice.choice}
+            type="button"
+            disabled={disabled}
+            onClick={() => onPick(choice.choice)}
+            className={cn(
+              'inline-flex min-h-8 max-w-full items-center rounded-[8px] border px-2.5 text-label font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50',
+              index === 0 ? 'border-primary/55 bg-primary/10 text-foreground hover:bg-primary/15' : 'border-border bg-card-2 text-muted-foreground hover:border-primary/55 hover:text-foreground',
+            )}
+          >
+            <span className="truncate">{choice.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
   )
 }

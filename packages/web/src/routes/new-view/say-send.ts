@@ -1,4 +1,4 @@
-import type { AttachmentEntry, ManagerMessage, ProjectListEntry, ProviderId, SayTarget, SayTaskDefaults } from '@open-mercato/cezar-api-client'
+import type { AttachmentEntry, ManagerGoalProposalChoice, ManagerMessage, ProjectListEntry, ProviderId, SayTarget, SayTaskDefaults } from '@open-mercato/cezar-api-client'
 
 import { ApiError } from '@/api/client'
 import { createGoal, sendGoalMessage } from '@/api/goals'
@@ -83,8 +83,11 @@ function pausedRefusal(failure: unknown): boolean {
   return failure instanceof ApiError && failure.status === 409 && /inactive|paused/i.test(failure.message)
 }
 
-/** Sends to the chosen goal's chat or the workspace's chat, as their own pages do. */
-export async function deliverSay(target: SayTarget, text: string, images: AttachmentEntry[], options: SayOptions = NO_SAY_OPTIONS): Promise<SayReceipt> {
+/**
+ * Sends to the chosen goal's chat or the workspace's chat, as their own pages do. The workspace chat
+ * files the work at once (item-7fb3fc): `choice` is the user's pick when the modal had to ask.
+ */
+export async function deliverSay(target: SayTarget, text: string, images: AttachmentEntry[], options: SayOptions = NO_SAY_OPTIONS, choice?: ManagerGoalProposalChoice): Promise<SayReceipt> {
   try {
     // No `reactivate`: a paused workspace holds the message until Resume (user decision, item-7d3375).
     const hold = target.paused ? { hold: true as const } : {}
@@ -100,11 +103,11 @@ export async function deliverSay(target: SayTarget, text: string, images: Attach
         to: goalPath(target.workspaceId, target.goalId), workspaceId: target.workspaceId, goalId: target.goalId,
       }, result?.routing)
     }
-    // The workspace chat's own send: work-like words come back as a goal proposal there.
-    const result = await sendManagerMessage(target.workspaceId, text, images, undefined, { propose: true, ...extra })
+    // The workspace chat decides where the work goes and starts it; a paused one holds it for Resume.
+    const result = await sendManagerMessage(target.workspaceId, text, images, undefined, { propose: true, ...(target.paused ? {} : { decide: { always: true, ...(choice ? { choice } : {}) } }), ...extra })
     return routedSayReceipt({
       request, headline: `Sent to ${target.workspaceName}`,
-      text: 'It went to the workspace chat; new work comes back there as a goal to approve.',
+      text: 'It went to the workspace chat, which files it and starts the work.',
       to: workspaceChatPath(target.workspaceId), workspaceId: target.workspaceId,
       ...(result?.messageId ? { follow: { workspaceId: target.workspaceId, messageId: result.messageId } } : {}),
     }, result?.routing)

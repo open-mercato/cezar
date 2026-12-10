@@ -197,7 +197,10 @@ describe('managers create goals (item-a7bf0f)', () => {
     const system = managerSystemPrompt(manager(''), []);
     expect(system).toContain('cez-manager goal create --title "…"');
     expect(system).toContain('You can create goals');
-    expect(system).toContain('When you ask where something goes and the user picks a new goal, create it right then.');
+    expect(system).toContain('When you did ask and the user picks a new goal, create it right then.');
+    // item-7fb3fc: it decides where work goes itself, and a PR review runs in the PR's project.
+    expect(system).toContain('Decide where it goes yourself and start it; do not ask the user where work belongs');
+    expect(system).toContain('runs in the project whose GitHub remote owns the PR\'s repository, with the review-pr workflow');
     const chat = goalChatPrompt(goal, 'Make the dashboard faster', ['msg-1']);
     expect(chat).toContain('create it with cez-manager goal create, then file the work with --goal <its id> --approved <that card\'s id>');
     for (const prompt of [system, chat]) {

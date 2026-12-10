@@ -72,7 +72,7 @@ import {
   isQuickTasksGoal,
   type ManagerMessageLanding,
 } from '@open-mercato/cezar-contract';
-import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalChecklistPriorityItem, GoalMessageResponse, GoalTaskRef, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice } from '@open-mercato/cezar-contract';
+import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalChecklistPriorityItem, GoalMessageResponse, GoalTaskRef, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice, SayDecide } from '@open-mercato/cezar-contract';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
 import { taskAgentSelection } from '../runs/agent-selection.ts';
 import { loadConfig } from '../config.ts';
@@ -164,7 +164,8 @@ import { chatPrompt, followupPrompt, goalChatPrompt, goalFollowupText, goalItemR
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
-import { numberWord, planWorkspaceChat, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
+import { numberWord, planWorkspaceChat, proposalTitle, ROUTING_KINDS, routingChoices, sureRouting, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
+import { parsePrReview, prOwnerGoal, prReviewProject, REVIEW_WORKFLOW, reviewGoal } from './pr-review.ts';
 import { isReviewRun, type WorkPr } from './existing-work.ts';
 import { ExistingWorkChat } from './existing-work-chat.ts';
 import { forwardGoalItemCancellation, GoalItemRemovals } from './goal-item-removal.ts';
@@ -1488,23 +1489,72 @@ export class ManagerEngine {
   /** HTTP user intake. Internal goal forwards and agent tools do not enter the instruction router. */
   async sendUserMessage(
     id: string, text: string, attachments: AttachmentInput[] = [], askId?: string,
-    opts: { propose?: boolean; routeOnly?: boolean; fromAgent?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults; onSent?: (messageId: string) => void } = {},
+    opts: { propose?: boolean; routeOnly?: boolean; fromAgent?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults; decide?: SayDecide; onSent?: (messageId: string) => void } = {},
   ): Promise<AssistantMessage | null | undefined | ManagerRefusal> {
     if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
     const card = opts.fromAgent && askId ? this.deps.store.message(id, askId) : undefined;
     if (card?.kind === 'assistant' && card.workRouting) return { error: 'Only the user can choose where to send this work.', status: 403 };
-    const routed = opts.fromAgent ? undefined : await this.workChat.route({ workspaceId: id }, text, attachments, askId);
+    // A PR review is filed by its own rule before the existing-work router (item-7fb3fc).
+    const decide = opts.fromAgent || opts.hold || askId !== undefined || attachments.length > 0 || opts.routeOnly ? undefined : opts.decide;
+    const review = decide ? await this.prReviewPlan(id, text) : undefined;
+    const routed = opts.fromAgent || review ? undefined : await this.workChat.route({ workspaceId: id }, text, attachments, askId);
     if (routed) {
       if ('error' in routed) return routed;
       if (opts.propose && askId === undefined) this.dismissWorkspaceProposals(id, this.deps.store.messages(id));
       return routed.routing;
     }
     if (opts.routeOnly) return null;
-    const goals = opts.propose ? await this.workspaceChatGoals(id) : undefined;
+    const goals = opts.propose || review ? await this.workspaceChatGoals(id) : undefined;
     const taskDefaults = opts.fromAgent ? undefined : cleanTaskDefaults(opts.taskDefaults);
-    return this.send(id, text.trim(), attachments, askId, { propose: opts.propose === true, ...(goals ? { goals } : {}), ...(opts.hold ? { hold: true } : {}), ...(taskDefaults ? { taskDefaults } : {}), ...(opts.onSent ? { onSent: opts.onSent } : {}) })
-      ? undefined
-      : { error: 'manager not found', status: 404 };
+    const decided: Array<{ actionId: string; choice: ManagerGoalProposalChoice }> = [];
+    const sent = this.send(id, text.trim(), attachments, askId, {
+      propose: opts.propose === true || review !== undefined, ...(goals ? { goals } : {}), ...(opts.hold ? { hold: true } : {}), ...(taskDefaults ? { taskDefaults } : {}), ...(opts.onSent ? { onSent: opts.onSent } : {}),
+      ...(decide ? { decide, decided } : {}), ...(review ? { plans: [{ text: text.trim(), plan: review }] } : {}),
+    });
+    if (!sent) return { error: 'manager not found', status: 404 };
+    // Filed before the answer returns, so Do something's line already says where it went.
+    for (const { actionId, choice } of decided) await this.decide(id, actionId, 'approve', {}, false, undefined, choice);
+    return undefined;
+  }
+
+  /**
+   * "review #484" / "review <PR url>" (item-7fb3fc): the goal owning that PR, else a review goal,
+   * else Quick tasks, in the project whose remote owns the PR, with the review workflow.
+   */
+  private async prReviewPlan(id: string, text: string): Promise<Extract<WorkspaceChatPlan, { kind: 'propose' }> | undefined> {
+    const pr = parsePrReview(text);
+    const manager = this.deps.store.get(id);
+    const goals = this.deps.goalsStore;
+    if (!pr || !manager || !goals) return undefined;
+    const sources = (await this.sources(manager)).filter((source) => source.available && managerAccessOf(manager, source.id) === 'write');
+    const list = goals.list(id);
+    // A bare number: the project where a goal owns that PR, when only one does.
+    const owning = pr.repo ? [] : sources.filter((source) => prOwnerGoal(list, pr, source.id, source.runs()));
+    const where = await prReviewProject(pr, owning.length === 1 ? owning : sources);
+    if (!where) return undefined;
+    const runs = sources.find((source) => source.id === where.projectId)?.runs() ?? [];
+    const owner = prOwnerGoal(list, pr, where.projectId, runs);
+    const reviews = owner ? undefined : reviewGoal(list);
+    const goal = owner ?? reviews;
+    const run = { projectId: where.projectId, ...(where.url ? { workflow: REVIEW_WORKFLOW, prUrl: where.url } : {}) };
+    const title = proposalTitle(`Review PR #${pr.number}`);
+    return goal
+      ? { kind: 'propose', proposalKind: 'add-to-goal', goalId: goal.id, goalTitle: goal.title, title, ...run,
+        reason: owner ? `“${goal.title}” owns PR #${pr.number}.` : `“${goal.title}” is where reviews go.` }
+      : { kind: 'propose', proposalKind: 'quick-task', title, ...run, reason: `No goal here owns PR #${pr.number}: a quick task reviews it.` };
+  }
+
+  /**
+   * Do something asks in its modal only when it is truly unclear where the work goes (item-7fb3fc):
+   * one request whose proposal is not sure. Reads only.
+   */
+  async sayAsk(id: string, text: string): Promise<{ question: string; choices: Array<{ label: string; choice: ManagerGoalProposalChoice }> } | undefined> {
+    const manager = this.deps.store.get(id);
+    if (!manager || !this.deps.goalsStore || !text.trim() || parsePrReview(text)) return undefined;
+    const plans = planWorkspaceChat(await this.workspaceChatGoals(id), text, this.otherWorkspaces(id));
+    const [only] = plans;
+    if (plans.length !== 1 || only?.plan.kind !== 'propose' || sureRouting(only.plan) || only.plan.sure !== false) return undefined;
+    return { question: `Where should “${only.plan.title.slice(0, 120)}” go?`, choices: routingChoices(only.plan) };
   }
 
   async sendGoalUserMessage(
@@ -1533,14 +1583,19 @@ export class ManagerEngine {
    * `propose`: the new view's workspace chat. `goals` are the workspace's goals with their tasks
    * resolved (`workspaceChatGoals`); absent, the goals alone.
    */
-  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: { propose?: boolean; goals?: readonly WorkspaceChatGoal[]; reviewResultInstruction?: string; hold?: boolean; taskDefaults?: SayTaskDefaults; onSent?: (messageId: string) => void } = {}): boolean {
+  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: {
+    propose?: boolean; goals?: readonly WorkspaceChatGoal[]; reviewResultInstruction?: string; hold?: boolean; taskDefaults?: SayTaskDefaults; onSent?: (messageId: string) => void;
+    /** item-7fb3fc: sure routing proposals are approved at once; `decided` collects them for the caller to run. */
+    decide?: SayDecide; decided?: Array<{ actionId: string; choice: ManagerGoalProposalChoice }>;
+    plans?: Array<{ text: string; plan: WorkspaceChatPlan }>;
+  } = {}): boolean {
     if (!this.deps.store.get(id)) return false;
     const messages = this.deps.store.messages(id);
     // The new view's workspace chat (WORKSPACE-CHAT.md): work-like words get a proposal, not a model turn.
     // One plan per request: two requests in one message get a proposal each (#uc=wcj-multi).
-    const plans = opts.propose && askId === undefined && attachments.length === 0 && this.deps.goalsStore
+    const plans = opts.plans ?? (opts.propose && askId === undefined && attachments.length === 0 && this.deps.goalsStore
       ? planWorkspaceChat(opts.goals ?? this.deps.goalsStore.list(id), text, this.otherWorkspaces(id))
-      : [];
+      : []);
     const proposals = plans.flatMap((entry) => (entry.plan.kind === 'propose' ? [{ text: entry.text, plan: entry.plan }] : []));
     const asked = plans.flatMap((entry) => (entry.plan.kind === 'answer' ? [{ text: entry.text, plan: entry.plan }] : []));
     const finds = plans.flatMap((entry) => (entry.plan.kind === 'find' ? [entry.plan] : []));
@@ -1584,7 +1639,15 @@ export class ManagerEngine {
     }, true);
     opts.onSent?.(messageId);
     for (const find of finds) this.replyFound(id, find);
-    for (const proposal of proposals) this.proposeGoalMove(id, messageId, proposal.text, proposal.plan);
+    for (const proposal of proposals) {
+      const actionId = this.proposeGoalMove(id, messageId, proposal.text, proposal.plan);
+      const { decide } = opts;
+      if (!decide) continue;
+      // The user's pick from Do something's modal answers a one-request message; else sure moves go at once.
+      const picked = proposals.length === 1 ? decide.choice : undefined;
+      if (picked) opts.decided?.push({ actionId, choice: picked });
+      else if (sureRouting(proposal.plan) || (decide.always && ROUTING_KINDS.has(proposal.plan.proposalKind))) opts.decided?.push({ actionId, choice: proposal.plan.proposalKind });
+    }
     const handled = proposals.length + finds.length;
     if (handled > 0 && asked.length === 0) return true;
     // Beside proposals and finds, the manager answers only the requests that were questions.
@@ -2923,7 +2986,7 @@ export class ManagerEngine {
     }
     return {
       error: 'this work came from the user\'s message in this goal, so it stays here: drop --goal/--no-goal. '
-        + 'If it belongs elsewhere, ask first with `cez-manager propose-split` (or a question card); once the user approves, pass --approved <that card\'s id>.',
+        + 'Only when it truly belongs to another goal, ask with `cez-manager propose-split`; once the user approves, pass --approved <that card\'s id>.',
       status: 403,
     };
   }
@@ -5417,7 +5480,7 @@ export class ManagerEngine {
   }
 
   /** The reply line's question under a workspace chat message; nothing happens until the user picks. */
-  private proposeGoalMove(id: string, sourceMessageId: string, text: string, plan: Extract<WorkspaceChatPlan, { kind: 'propose' }>): void {
+  private proposeGoalMove(id: string, sourceMessageId: string, text: string, plan: Extract<WorkspaceChatPlan, { kind: 'propose' }>): string {
     const action: GoalProposalAction = {
       type: 'goal-proposal',
       proposalKind: plan.proposalKind,
@@ -5430,9 +5493,14 @@ export class ManagerEngine {
       ...(plan.segment !== undefined ? { segment: plan.segment } : {}),
       ...(plan.workspaceId ? { workspaceId: plan.workspaceId, ...(plan.workspaceName ? { workspaceName: plan.workspaceName.slice(0, 200) } : {}) } : {}),
       ...(plan.tasks ? { tasks: plan.tasks.map((task) => ({ ...task, title: task.title.slice(0, 200), fromGoalTitle: task.fromGoalTitle.slice(0, 160) })) } : {}),
+      ...(plan.projectId ? { projectId: plan.projectId } : {}),
+      ...(plan.workflow ? { workflow: plan.workflow } : {}),
+      ...(plan.prUrl ? { prUrl: plan.prUrl.slice(0, 512) } : {}),
     };
-    this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'action', action, reason: plan.reason, status: 'pending' }, true);
+    const actionId = randomUUID();
+    this.publish(id, { id: actionId, seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'action', action, reason: plan.reason, status: 'pending' }, true);
     this.emitChange(id);
+    return actionId;
   }
 
   /** Cancels a goal's queued, running and waiting tasks; answers how many stopped. */
@@ -5463,11 +5531,11 @@ export class ManagerEngine {
     const goal = action.goalId === undefined ? undefined : goals.get(id, action.goalId);
     const note = (goalId: string, text: string) => this.publishGoal(id, goalId, { id: randomUUID(), seq: goals.nextSeq(id, goalId), at, kind: 'notice', text }, true);
     const startIn = async (target: Goal, result: string): Promise<{ ok: boolean; result: string; action?: GoalProposalAction }> => {
-      const projectId = target.projects?.[0] ?? (await this.sources(manager))[0]?.id;
+      const projectId = action.projectId ?? target.projects?.[0] ?? (await this.sources(manager))[0]?.id;
       if (!projectId) return { ok: false, result: 'This workspace has no project to run a task in.' };
-      // A pasted failure is the task's evidence, not its instruction.
-      const task = action.failure ? `Investigate this failure and fix it:\n\n${said}` : said;
-      const created = await this.createTask(id, { projectId, task, title: action.title, goalId: target.id }, undefined, false, undefined, undefined, options);
+      // A pasted failure is the task's evidence, not its instruction; a PR review's workflow takes the PR's URL.
+      const task = action.failure ? `Investigate this failure and fix it:\n\n${said}` : action.workflow === REVIEW_WORKFLOW && action.prUrl ? action.prUrl : said;
+      const created = await this.createTask(id, { projectId, task, title: action.title, goalId: target.id, ...(action.workflow ? { workflow: action.workflow } : {}) }, undefined, false, undefined, undefined, options);
       if ('error' in created) return { ok: false, result: created.error };
       const started = { ...action, projectId, runId: created.runId };
       const linked = goals.linkTask(id, target.id, { projectId, runId: created.runId }, at);

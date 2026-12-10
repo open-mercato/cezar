@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { QUICK_TASKS_GOAL, type GoalDetailResponse, type GoalListResponse, type ManagerMessage, type ManagerSendResponse, type SayRouteResponse } from '@open-mercato/cezar-contract';
+import { QUICK_TASKS_GOAL, type GoalDetailResponse, type GoalListResponse, type ManagerGoalProposalChoice, type ManagerMessage, type ManagerSendResponse, type ProjectListEntry, type SayRouteResponse } from '@open-mercato/cezar-contract';
 import type { ManagerEngine } from '../managers/engine.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -30,6 +30,7 @@ describe('a manager routes the user’s work, end to end', () => {
   let engine: ManagerEngine;
   let server: ReturnType<typeof serve>;
   let runs = 0;
+  let startRun: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cez-manager-routing-'));
@@ -48,11 +49,12 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     process.env.CEZ_BIN = entry;
     store = RunStore.open(join(dir, 'repo', '.ai/cezar'));
     runs = 0;
+    startRun = vi.fn(() => ({ id: `run-${++runs}` }));
     const app = createApp({
       repoRoot: join(dir, 'repo'),
       version: 'test',
       store,
-      manager: { startRun: vi.fn(() => ({ id: `run-${++runs}` })), isActive: () => false } as unknown as RunManager,
+      manager: { startRun, isActive: () => false } as unknown as RunManager,
       workspaceEvents: new WorkspaceEventBus(),
       onManagerEngine: (built) => { engine = built; },
     });
@@ -98,16 +100,37 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
   const userMessage = async (id: string, text: string, goalId?: string) =>
     (await messages(id, goalId)).find((message): message is UserMessage => message.kind === 'user' && message.text === text)!;
 
-  /** Do something, as the cockpit sends it (say-send.ts `deliverSay`): the router picks, then a goal chat or the workspace chat takes it. */
-  const doSomething = async (text: string, currentWorkspaceId: string) => {
+  /**
+   * Do something, as the cockpit sends it (say-send.ts `deliverSay`): the router picks; an unclear
+   * one comes back as the modal's question (nothing sent) until `pick`; a goal chat or the workspace
+   * chat takes it, and the workspace chat decides at once (item-7fb3fc).
+   */
+  const doSomething = async (text: string, currentWorkspaceId: string, pick?: ManagerGoalProposalChoice) => {
     const routed = (await (await fetch(`${process.env.CEZ_API_URL}/api/v1/workspace/say/route`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, currentWorkspaceId }),
     })).json()) as SayRouteResponse;
+    if (routed.ask && !pick) return routed;
     const target = routed.target!;
     if (target.goalId) await api(`/${target.workspaceId}/goals/${target.goalId}/messages`, { text });
-    else await api(`/${target.workspaceId}/messages`, { text, propose: true });
+    else {
+      const sent = await api(`/${target.workspaceId}/messages`, { text, propose: true, decide: { always: true, ...(pick ? { choice: pick } : {}) } });
+      // As `sendManagerMessage`: a server that names an unknown key takes the send without it.
+      expect(sent.status === 400 ? (await api(`/${target.workspaceId}/messages`, { text, propose: true })).status : sent.status).toBe(200);
+    }
     return routed;
   };
+  /** Nothing waits for the user in the workspace chat: no open "Where this goes" card. */
+  const noCardWaits = async (id: string) => {
+    expect((await messages(id)).filter((message) => message.kind === 'action' && message.action.type === 'goal-proposal' && message.status !== 'done')).toEqual([]);
+  };
+  const gitRepo = (name: string, remote?: string) => {
+    const root = join(dir, name);
+    mkdirSync(root, { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+    if (remote) execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: root });
+    return root;
+  };
+
   /** The proposal Do something's message got in the workspace chat, picked with its recommended choice. */
   const approveProposal = async (id: string, text: string) => {
     const message = await userMessage(id, text);
@@ -214,7 +237,8 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     const routed = await doSomething(text, site);
     expect(routed.target).toMatchObject({ workspaceId: site });
     expect(routed.target?.goalId).toBeUndefined();
-    await approveProposal(site, text);
+    expect(routed.ask).toBeUndefined();
+    await noCardWaits(site);
 
     const made = (await goals(site)).find((goal) => goal.title === 'Make search faster for the storefront')!;
     expect(made).toBeDefined();
@@ -225,20 +249,72 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     expect((await messages(docs, theirs.id)).filter((message) => message.kind === 'user')).toEqual([]);
   }, 120_000);
 
-  it('starts a new goal for a weak match in the same workspace, leaving the older goal alone (item-a7bf0f)', async () => {
+  it('asks in the Do something modal only when it is unclear, and sends after the pick, with no chat card (item-7fb3fc)', async () => {
     const id = await workspace();
     const { body: { goal: older } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Improve the dashboard for the framework team' });
     const text = 'Improve the dashboard for the mobile team';
-    const routed = await doSomething(text, id);
-    expect(routed.target).toMatchObject({ workspaceId: id });
-    expect(routed.target?.goalId).toBeUndefined();
-    await approveProposal(id, text);
+    const asked = await doSomething(text, id);
+    expect(asked.target).toMatchObject({ workspaceId: id });
+    expect(asked.target?.goalId).toBeUndefined();
+    expect(asked.ask?.choices).toEqual([
+      { label: 'Start a new goal', choice: 'new-goal' },
+      { label: 'Add it to “Improve the dashboard for the framework team”', choice: 'add-to-goal' },
+      { label: 'Make it a quick task', choice: 'quick-task' },
+    ]);
+    // Asking sent nothing: no message and no card in the workspace chat.
+    expect(await messages(id)).toEqual([]);
 
+    await doSomething(text, id, 'new-goal');
+    await noCardWaits(id);
     const made = (await goals(id)).find((goal) => goal.title === 'Improve the dashboard for the mobile team')!;
     expect(made).toBeDefined();
     await reply(id, made.id);
     expect((await goals(id)).find((goal) => goal.id === made.id)!.taskRefs.map((ref) => ref.runId)).toEqual(['run-1']);
     expect((await goals(id)).find((goal) => goal.id === older.id)!.taskRefs).toEqual([]);
     expect((await messages(id, older.id)).filter((message) => message.kind === 'user')).toEqual([]);
+  }, 120_000);
+
+  it('files "review #n" and a PR URL in the goal that owns the PR, in the PR’s project, with no card (item-7fb3fc)', async () => {
+    gitRepo('repo', 'https://github.com/acme/widgets.git');
+    // Another GitHub project in the workspace: the review must not run there.
+    const shopRoot = gitRepo('shop', 'https://github.com/acme/shop.git');
+    const register = async (root: string) => (await (await fetch(`${process.env.CEZ_API_URL}/api/v1/projects`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ root }),
+    })).json()) as { project: ProjectListEntry };
+    const widgets = (await register(join(dir, 'repo'))).project;
+    expect((await register(shopRoot)).project.id).not.toBe(widgets.id);
+    const id = await workspace();
+    const { body: { goal: picker } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Ship the widget picker', projects: [widgets.id] });
+    expect((await api(`/${id}/goals/${picker.id}/items`, { title: 'Land the picker in #42' })).status).toBeLessThan(300);
+    // A review goal exists too: the owning goal wins over it.
+    const { body: { goal: reviews } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Keep pull requests reviewed' });
+
+    for (const text of ['review #42', 'review https://github.com/acme/widgets/pull/42']) {
+      const routed = await doSomething(text, id);
+      expect(routed.ask).toBeUndefined();
+      expect(routed.target?.goalId).toBeUndefined();
+      await noCardWaits(id);
+    }
+    // Started at once (no model turn), filed in the owning goal, in the PR's project, with the review workflow.
+    const owner = (await goals(id)).find((goal) => goal.id === picker.id)!;
+    expect(owner.taskRefs).toEqual([expect.objectContaining({ projectId: widgets.id, runId: 'run-1' }), expect.objectContaining({ projectId: widgets.id, runId: 'run-2' })]);
+    expect((await goals(id)).find((goal) => goal.id === reviews.id)!.taskRefs).toEqual([]);
+    expect(startRun.mock.calls.map(([workflow, input]) => [(workflow as { name: string }).name, (input as { task: string }).task]))
+      .toEqual([['review-pr', 'https://github.com/acme/widgets/pull/42'], ['review-pr', 'https://github.com/acme/widgets/pull/42']]);
+    const cards = (await messages(id)).filter((message) => message.kind === 'action' && message.action.type === 'goal-proposal');
+    expect(cards.map((card) => card.kind === 'action' && card.result)).toEqual(['Added to “Ship the widget picker”, a task started', 'Added to “Ship the widget picker”, a task started']);
+  }, 120_000);
+
+  it('files a clear match for a goal of the workspace at once, with no card (item-7fb3fc)', async () => {
+    const id = await workspace();
+    const { body: { goal: cart } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Fix the cart badge' });
+    const text = 'FAIL tests/cart.spec.ts › cart badge shows 0 after reload\n  Expected: 1\n  Received: 0';
+    const routed = await doSomething(text, id);
+    expect(routed.ask).toBeUndefined();
+    await noCardWaits(id);
+    expect((await goals(id)).find((goal) => goal.id === cart.id)!.taskRefs.map((ref) => ref.runId)).toEqual(['run-1']);
+    const sent = await userMessage(id, text);
+    const card = (await messages(id)).find((message) => message.kind === 'action' && message.action.type === 'goal-proposal' && message.action.sourceMessageId === sent.id);
+    expect(card).toMatchObject({ status: 'done', result: 'Added to “Fix the cart badge”, a task started', action: { resultGoalId: cart.id, runId: 'run-1' } });
   }, 120_000);
 });
