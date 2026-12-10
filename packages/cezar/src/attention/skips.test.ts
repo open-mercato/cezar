@@ -132,7 +132,7 @@ describe('a skipped card leaves the attention list and every count', () => {
     const taskItem: QuestionItem = {
       ...itemOf(relay),
       key: 'r:app:run1:req1',
-      source: { kind: 'task', projectId: 'app', runId: 'run1', title: 'Review #41' },
+      source: { kind: 'task', projectId: 'app', runId: 'run1', title: 'Review #41', status: 'waiting' },
       linked: { key: 'm:mgr:r1', source: { kind: 'manager', managerId: 'mgr', name: 'Shop manager' } },
     };
     delete (taskItem as { cardId?: string }).cardId;
