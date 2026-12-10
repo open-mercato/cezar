@@ -7,6 +7,8 @@ import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 export const NEW_VIEW_HOME = '/w'
 export const NEW_VIEW_NOW = '/w/now'
+/** For you (item-a18b49): the phone's first tab and the desktop sidebar's first row. `/w/todos` redirects here. */
+export const NEW_VIEW_FOR_YOU = '/w/for-you'
 export const NOW_SCOPE_PARAM = 'ws'
 export const NEW_VIEW_TASKS = '/w/tasks'
 export const NEW_VIEW_MORE = '/w/more'

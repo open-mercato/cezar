@@ -33,6 +33,8 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
     await expect(screen.getByRole('textbox', 'What do you want done?')).toBeVisible()
     await expect(screen.getByRole('link', 'Chat')).toBeVisible()
     await expect(screen.getByRole('button', 'Say something')).toHaveCount(0)
+    // For you is the sidebar's first row (item-a18b49), its count the Decide + Try it rows.
+    await expect(screen.getByRole('link', /^For you, \d+ things? needs? you$/)).toBeVisible()
     await evidence(app, browser, 'workspace-desktop-1440x900')
     await app.open(checkout)
     await expect(screen.getByRole('heading', 'Simplify checkout')).toBeVisible()
@@ -45,26 +47,27 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   expect(await browser.evaluate(() => innerHeight)).toBe(844)
   const bar = screen.getByRole('navigation', 'App')
   const tab = (name: RegExp) => bar.getByRole('link', name)
-  // The home's Questions card counts live cards; a Needs you row opens the same pager.
+  // The home's Questions card counts live cards; a For you Decide row opens the same pager.
   const homeQuestions = (n: number) => screen.getByRole('link', new RegExp(`^Questions\\s+${n}$`))
   const pager = screen.getByRole('navigation', 'Question stack')
   const enterStack = async (remaining: number) => {
-    await tab(/^Needs you/).tap()
+    await tab(/^For you/).tap()
     // The tab reopens the last page of its stack first; a second tap goes to its root list.
-    if (await browser.evaluate(() => location.pathname) !== '/w/todos') await tab(/^Needs you/).tap()
-    await expect(browser).toHaveURL('/w/todos')
+    if (await browser.evaluate(() => location.pathname) !== '/w/for-you') await tab(/^For you/).tap()
+    await expect(browser).toHaveURL('/w/for-you')
     await screen.getByRole('link', /^Decide the delivery form review/).tap()
     await expect(pager).toContainText(`${remaining} remaining`)
     await pager.getByRole('button', 'Next question').tap()
   }
 
-  // `/w` opens Needs you (spec 2026-12-04-phone-bottom-nav, item-3f6bbf): only what waits on the user.
-  await expect(browser).toHaveURL('/w/todos')
-  await expect(screen.getByRole('heading', 'Needs you')).toBeVisible()
+  // `/w` opens For you (spec 2026-12-10-for-you, item-a18b49): Decide holds only what waits on the user.
+  await expect(browser).toHaveURL('/w/for-you')
+  await expect(screen.getByRole('heading', 'For you')).toBeVisible()
+  await expect(screen.getByRole('region', /^Decide/)).toBeVisible()
   await expect(screen.getByRole('link', /^Decide the delivery form review/)).toBeVisible()
   await expect(screen.getByText('Check the first proof')).toHaveCount(0)
   await expect(screen.getByRole('link', /Checks running/)).toHaveCount(0)
-  await evidence(app, browser, 'phone-needs-you-390x844')
+  await evidence(app, browser, 'phone-for-you-390x844')
 
   // Tasks: the running step, then the queue with the busy slots.
   await tab(/^Tasks/).tap()
@@ -120,9 +123,9 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   expect(writes[0]?.path).toBe(apiPath + '/goals/paper/messages')
   expect(writes[0]?.body.askId).toBe('finish')
   await back()
-  await expect(browser).toHaveURL('/w/todos')
+  await expect(browser).toHaveURL('/w/for-you')
 
-  // A row that waits on nobody is in its goal's Checklist only, never in Needs you.
+  // A row that waits on nobody is in its goal's Checklist only, never in For you.
   await expect(screen.getByRole('link', /^Prepare paper samples/)).toHaveCount(0)
   await app.open(paper)
   await expect(browser).toHaveURL(paper)
@@ -134,7 +137,7 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await expect(checklist).toHaveCount(0)
   await expect(browser).toHaveURL(paper)
   await back()
-  await expect(browser).toHaveURL('/w/todos')
+  await expect(browser).toHaveURL('/w/for-you')
   await app.open(workspacePath)
   await expect(homeQuestions(2)).toBeVisible()
 

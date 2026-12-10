@@ -3,7 +3,7 @@ import { parseQuestionKey, type ManagerSummary } from '@open-mercato/cezar-api-c
 import { isCezarShell } from '@/lib/phone-app'
 import { DESKTOP_NAV_MIN_WIDTH } from '@/lib/use-compact-navigation'
 
-import { NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, goalDecisionPath, goalIdOf, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath, workspaceIdOf, workspacePath } from './paths'
+import { NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, goalDecisionPath, goalIdOf, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath, workspaceIdOf, workspacePath } from './paths'
 import { NEW_VIEW_PHONE_TASKS, goalTodoPath } from './phone-tasks-model'
 import { NEW_VIEW_TODOS } from './todos-model'
 
@@ -22,7 +22,7 @@ const pathOf = (url: string) => url.split(/[?#]/)[0] ?? url
 
 /** The bottom-bar tab a URL belongs to (spec 2026-12-04-phone-bottom-nav, Variant B); null for pages outside the tabs. */
 export function currentTab(pathname: string): PhoneTabId | null {
-  if (pathname === NEW_VIEW_TODOS || pathname === NEW_VIEW_NOW) return 'todos'
+  if (pathname === NEW_VIEW_FOR_YOU || pathname === NEW_VIEW_TODOS || pathname === NEW_VIEW_NOW) return 'todos'
   if (under(pathname, NEW_VIEW_PHONE_TASKS) || under(pathname, NEW_VIEW_TASKS) || GOAL_TODO.test(pathname)) return 'tasks'
   // `/w` and legacy URLs (`/manager/…`) only redirect; a stack holding one would bounce its tab there.
   if (pathname === NEW_VIEW_MORE || pathname === NEW_VIEW_HOME || !/^\/ws?\//.test(pathname)) return null
@@ -63,7 +63,7 @@ function stackKey(tab: PhoneTabId, state: PhoneTabState): PhoneStackKey {
 }
 
 function rootOf(key: PhoneStackKey, state: PhoneTabState): string {
-  if (key === 'todos') return NEW_VIEW_TODOS
+  if (key === 'todos') return NEW_VIEW_FOR_YOU
   if (key === 'tasks') return NEW_VIEW_PHONE_TASKS
   if (key === 'workspaces') return NEW_VIEW_WORKSPACES
   const goal = phoneGoalContext(state)
@@ -180,7 +180,7 @@ export function phoneStackBack(state: PhoneTabState): string | null {
 /** A stack page's short name for the header's Back (prototype `backLabelFor`). */
 export function phoneStackLabel(url: string, names: { workspace: (id: string) => string | undefined; goal: (workspaceId: string, goalId: string) => string | undefined }): string {
   const path = pathOf(url)
-  if (path === NEW_VIEW_TODOS || path === NEW_VIEW_NOW) return 'Needs you'
+  if (path === NEW_VIEW_FOR_YOU || path === NEW_VIEW_TODOS || path === NEW_VIEW_NOW) return 'For you'
   if (GOAL_TODO.test(path)) return 'Checklist'
   if (path === NEW_VIEW_PHONE_TASKS || path === NEW_VIEW_TASKS) return 'Tasks'
   if (path === NEW_VIEW_WORKSPACES) return 'Workspaces'
@@ -223,11 +223,11 @@ export function isNewViewPhoneViewport(): boolean {
 }
 
 /**
- * Where `/w` lands once there is a workspace: Needs you on a phone (spec 2026-12-04-phone-bottom-nav,
+ * Where `/w` lands once there is a workspace: For you on a phone (spec 2026-12-04-phone-bottom-nav,
  * the bar's first tab), the remembered workspace on desktop.
  */
 export function newViewHomeTarget(phone: boolean, workspaces: readonly ManagerSummary[], remembered = rememberedWorkspace()): string {
-  if (phone) return NEW_VIEW_TODOS
+  if (phone) return NEW_VIEW_FOR_YOU
   const target = workspaces.find((workspace) => workspace.id === remembered) ?? workspaces[0]
   return target ? workspacePath(target.id) : NEW_VIEW_HOME
 }

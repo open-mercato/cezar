@@ -41,7 +41,7 @@ vi.mock('@/lib/task-state', () => ({ taskState: (run: { state: string }) => run.
 vi.mock('@/api/host-usage', () => ({ useHostTransport: () => 'remote' }))
 vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }))
 vi.mock('@/api/phones', () => ({ usePhones: () => ({ data: undefined }) }))
-vi.mock('./needs-you', () => ({ useNeedsYou: () => ({ rows: Array.from({ length: 8 }, (_, key) => ({ kind: 'item', key: String(key) })), loading: false, error: null }) }))
+vi.mock('./for-you', () => ({ useForYou: () => ({ decide: [], tryIt: [], count: 8, loading: false, error: null }) }))
 vi.mock('./view-preference', () => ({ useSwitchView: () => mocks.switchView }))
 vi.mock('./phone-say', () => ({
   PhoneSay: ({ open }: { open?: boolean }) => (open ? createElement('div', { 'data-slot': 'phone-say-sheet' }) : null),
@@ -112,20 +112,20 @@ const at = () => screen.getByTestId('at').textContent
 const tap = (element: Element) => act(() => { fireEvent.click(element) })
 
 describe('NewViewTabBar', () => {
-  it('reads Needs you · Tasks · Workspaces · + with the open and running counts', () => {
-    renderShell('/w/todos')
+  it('reads For you · Tasks · Workspaces · + with the open and running counts', () => {
+    renderShell('/w/for-you')
     const nav = bar()!
-    expect([...nav.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['Needs you8', 'Tasks3', 'Workspaces'])
+    expect([...nav.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['For you8', 'Tasks3', 'Workspaces'])
     expect(within(nav).getByRole('button', { name: 'Say something' })).not.toBeNull()
-    expect(tab('todos').getAttribute('href')).toBe('/w/todos')
+    expect(tab('todos').getAttribute('href')).toBe('/w/for-you')
     expect(tab('tasks').getAttribute('href')).toBe('/w/running')
     expect(tab('workspaces').getAttribute('href')).toBe('/w/workspaces')
     expect(tab('todos').getAttribute('aria-current')).toBe('page')
-    expect(tab('todos').getAttribute('aria-label')).toBe('Needs you, 8 waiting')
+    expect(tab('todos').getAttribute('aria-label')).toBe('For you, 8 things need you')
   })
 
   it('paints the current tab’s pill prototype B’s neutral grey, never the primary tint', () => {
-    renderShell('/w/todos')
+    renderShell('/w/for-you')
     const pill = tab('todos').querySelector('svg')!.getAttribute('class')!
     // Prototype B's #2a2d3d / #c9d2ff live in the --tab-pill tokens (design guardian: no raw hex).
     expect(pill).toContain('bg-tab-pill')
@@ -135,7 +135,7 @@ describe('NewViewTabBar', () => {
   })
 
   it.each([
-    ['/w/todos', 'todos'],
+    ['/w/for-you', 'todos'],
     ['/w/now', 'todos'],
     ['/w/tasks', 'tasks'],
     ['/w/workspaces', 'workspaces'],
@@ -172,7 +172,7 @@ describe('NewViewTabBar', () => {
   it('in a goal the Checklist tab opens its checklist sheet; no two tabs share a name (item-0f5839)', () => {
     renderShell('/ws/m1/goals/g1')
     const names = ['todos', 'tasks', 'workspaces'].map((id) => tab(id).querySelector('.truncate')!.textContent)
-    expect(names).toEqual(['Needs you', 'Checklist', 'cezar'])
+    expect(names).toEqual(['For you', 'Checklist', 'cezar'])
     expect(new Set(names).size).toBe(3)
     tap(tab('tasks'))
     expect(at()).toBe('/ws/m1/goals/g1')
@@ -190,7 +190,7 @@ describe('NewViewTabBar', () => {
   })
 
   it('gives every tab the same fixed slot, whatever its label (item-0f5839)', () => {
-    for (const path of ['/w/todos', '/ws/m1', '/ws/m1/goals/g1']) {
+    for (const path of ['/w/for-you', '/ws/m1', '/ws/m1/goals/g1']) {
       renderShell(path)
       for (const id of ['todos', 'tasks', 'workspaces']) {
         expect(tab(id).className, `${path} ${id}`).toContain('flex-[1_1_0]')
@@ -210,16 +210,16 @@ describe('NewViewTabBar', () => {
     expect(tab('workspaces').textContent).toBe('Workspaces')
   })
 
-  it('keeps each tab’s own stack, and the goal in the bar while visiting Needs you', () => {
+  it('keeps each tab’s own stack, and the goal in the bar while visiting For you', () => {
     renderShell('/w/tasks')
     tap(document.getElementById('to-task')!)
     expect(at()).toBe('/w/tasks/p1/r1')
     tap(tab('todos'))
-    expect(at()).toBe('/w/todos')
+    expect(at()).toBe('/w/for-you')
     tap(document.getElementById('to-goal')!)
     expect(at()).toBe('/ws/m1/goals/g1?item=i1')
     tap(tab('todos'))
-    expect(at()).toBe('/w/todos')
+    expect(at()).toBe('/w/for-you')
     expect(tab('workspaces').textContent).toBe('New view on phones')
     tap(tab('workspaces'))
     expect(at()).toBe('/ws/m1/goals/g1?item=i1')
@@ -231,7 +231,7 @@ describe('NewViewTabBar', () => {
   })
 
   it('puts + on every phone screen and opens the global Say something sheet, first run included', () => {
-    for (const path of ['/w/todos', '/w/tasks', '/w/workspaces', '/ws/m1', '/ws/m1/goals/g1', '/w/welcome', '/w/more']) {
+    for (const path of ['/w/for-you', '/w/tasks', '/w/workspaces', '/ws/m1', '/ws/m1/goals/g1', '/w/welcome', '/w/more']) {
       renderShell(path)
       expect(document.querySelector('[data-slot="phone-say-sheet"]'), path).toBeNull()
       tap(within(bar()!).getByRole('button', { name: 'Say something' }))
@@ -241,7 +241,7 @@ describe('NewViewTabBar', () => {
   })
 
   it('keeps the phone header to the title and ⋯: no Back on a goal, a workspace, a task or a tab root (item-a85792)', () => {
-    for (const path of ['/ws/m1/goals/g1', '/ws/m1', '/w/tasks/p1/r1', '/w/todos']) {
+    for (const path of ['/ws/m1/goals/g1', '/ws/m1', '/w/tasks/p1/r1', '/w/for-you']) {
       renderShell(path, createElement(NewViewPage, { title: 'Page', back: { to: '/w/workspaces', label: 'Back to Workspaces' } }))
       const header = document.querySelector('[data-slot="new-view-header"]')!
       expect(header.querySelector('[data-slot="new-view-back"]'), path).toBeNull()
@@ -252,7 +252,7 @@ describe('NewViewTabBar', () => {
   })
 
   it.each([
-    ['Needs you', '/w/todos', false],
+    ['For you', '/w/for-you', false],
     ['Tasks', '/w/running', false],
     ['a goal', '/ws/m1/goals/g1', true],
     ['a task', '/w/tasks/p1/r1', false],
@@ -274,7 +274,7 @@ describe('NewViewTabBar', () => {
   })
 
   it('keeps Switch to Classic view first on the page ⋯ opens', () => {
-    renderShell('/w/todos', createElement(MoreOrPage))
+    renderShell('/w/for-you', createElement(MoreOrPage))
     tap(within(document.querySelector('[data-slot="new-view-header"]')!).getByRole('link', { name: 'More' }))
     tap(document.querySelector('[data-slot="more-switch-classic"]')!)
     expect(mocks.switchView).toHaveBeenCalledWith('classic')

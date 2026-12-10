@@ -19,7 +19,7 @@ import { PhoneWorkspaces } from './phone-workspaces'
 import { activePhoneWorkspace, newViewHomeTarget, phoneNowDestination } from './phone-navigation'
 import { PhoneHome } from './phone-home'
 import { SayFirstRun } from './say-first-run'
-import { NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
+import { NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 
 const DoneGoalsPage = lazyRoute('new-view/goal/done-goals', () => import('./goal/done-goals').then((module) => ({ default: module.DoneGoalsPage })))
@@ -31,7 +31,7 @@ const NowPage = nowRoute.Route
 const NewViewTaskRoute = lazyRoute('new-view/new-view-task-page', () => import('./new-view-task-page').then((module) => ({ default: module.NewViewTaskRoute })))
 const PhoneTasksPage = lazyRoute('new-view/phone-tasks-page', () => import('./phone-tasks-page').then((module) => ({ default: module.PhoneTasksPage })))
 const GoalTodoPage = lazyRoute('new-view/goal-todo-page', () => import('./goal-todo-page').then((module) => ({ default: module.GoalTodoPage })))
-const NeedsYouPage = lazyRoute('new-view/needs-you-page', () => import('./needs-you-page').then((module) => ({ default: module.NeedsYouPage })))
+const ForYouPage = lazyRoute('new-view/for-you-page', () => import('./for-you-page').then((module) => ({ default: module.ForYouPage })))
 const NewViewTasksTab = lazyRoute('new-view/new-view-tasks-tab', () => import('./new-view-tasks-tab').then((module) => ({ default: module.NewViewTasksTab })))
 const RoutinesPage = lazyRoute('new-view/routines-page', () => import('./routines-page').then((module) => ({ default: module.RoutinesPage })))
 const WorkflowDetailPage = lazyRoute('new-view/workflow-page', () => import('./workflow-page').then((module) => ({ default: module.WorkflowDetailPage })))
@@ -45,7 +45,8 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
     <Routes>
       <Route index element={<NewViewHome />} />
       <Route path="now" element={<NowEntry />} />
-      <Route path="todos" element={<NeedsYouPage />} />
+      <Route path="for-you" element={<ForYouPage />} />
+      <Route path="todos" element={<LegacyTodos />} />
       <Route path="running" element={<PhoneTasksPage />} />
       <Route path="workspaces" element={<WorkspacesTab />} />
       <Route path="chat" element={<ActiveWorkspaceChat />} />
@@ -124,7 +125,13 @@ function ActiveWorkspaceChat() {
   return <Navigate to={workspace ? workspaceChatPath(workspace.id) : NEW_VIEW_HOME} replace />
 }
 
-/** `/w` opens Needs you on a phone and the remembered workspace on desktop. */
+/** The old Needs you URL (item-3f6bbf) is For you now, search and hash kept. */
+function LegacyTodos() {
+  const { search, hash } = useLocation()
+  return <Navigate to={`${NEW_VIEW_FOR_YOU}${search}${hash}`} replace />
+}
+
+/** `/w` opens For you on a phone and the remembered workspace on desktop. */
 function NewViewHome() {
   const phone = useNewViewPhone()
   const { workspaces, loading } = useWorkspaces()

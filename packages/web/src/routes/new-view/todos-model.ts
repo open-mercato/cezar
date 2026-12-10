@@ -9,7 +9,7 @@ import { deriveWhatsLeftItems, type WhatsLeftItem } from './goal/goal-whats-left
 import { goalPath } from './paths'
 import type { WorkspaceIndex } from './workspace-index'
 
-/** The tab's URL; the bottom bar points its To-dos tab here. */
+/** The old Needs you URL; it redirects to For you (item-a18b49). */
 export const NEW_VIEW_TODOS = '/w/todos'
 /** `?show=done` keeps the Done switch across a reload and a back. */
 export const TODOS_SHOW_PARAM = 'show'
