@@ -379,6 +379,23 @@ export const githubReviewCommentsDataSchema = z.object({
 });
 export type GithubReviewCommentsData = z.infer<typeof githubReviewCommentsDataSchema>;
 
+/** GitHub's own cap on a comment body. */
+export const GITHUB_COMMENT_BODY_MAX = 65_536;
+
+/** `POST /api/v1/github/prs/:number/review-comments/:commentId/replies` — a reply in a review
+ *  thread, posted with the user's own `gh` login. `commentId` is any comment of the thread. */
+export const githubReviewReplyParamsSchema = z.object({
+  number: z.coerce.number().int().positive(),
+  commentId: z.coerce.number().int().positive(),
+});
+export const githubReviewReplyInputSchema = z
+  .object({ body: z.string().trim().min(1).max(GITHUB_COMMENT_BODY_MAX) })
+  .strict();
+export type GithubReviewReplyInput = z.infer<typeof githubReviewReplyInputSchema>;
+/** 200 with the posted reply; a refusal is `{ error }` with 409 (no `gh`) or 502 (GitHub said no). */
+export const githubReviewReplyResponseSchema = z.object({ comment: githubReviewCommentSchema });
+export type GithubReviewReplyResponse = z.infer<typeof githubReviewReplyResponseSchema>;
+
 export const githubMergeMethodSchema = z.enum(['merge', 'squash', 'rebase']);
 export type GithubMergeMethod = z.infer<typeof githubMergeMethodSchema>;
 

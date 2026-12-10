@@ -152,7 +152,7 @@ query ($owner: String!, $name: String!, $endCursor: String) {
 
 ## Out of scope
 
-- Posting, editing, or reacting to comments from Cezar (read-only view).
+- Editing, deleting, reacting to or resolving comments from Cezar. (Replying in an inline review thread was added by the follow-up below.)
 - ~~Inline diff-anchored PR review comments and review-thread resolution state~~ — shipped in the task Changes tab; see the follow-up note below. The flat GitHub-tab thread still shows review summaries only.
 - Background polling/webhooks for live comment updates — the 60 s TTL + manual refresh matches the tab's existing sync model.
 - A `gh`-authenticated server-side image proxy for private-repo attachments (named follow-up; revisit if private-repo usage shows up).
@@ -181,6 +181,12 @@ that cadence and on window focus; there is no refresh button.
   own. A thread's **Add to chat** button copies it in, once, as a new line comment of the user's (the
   thread quoted with its authors and link, the code from its hunk), which they can edit or remove
   before it goes with the next message. A file-level thread has no line and offers no button.
+- **Reply** posts to the thread on GitHub with the user's own `gh` login:
+  `POST /api/v1/github/prs/:number/review-comments/:commentId/replies` (additive) calls
+  `pulls/{n}/comments/{root}/replies` with a raw `-f body=` field, forgets the cached list, and the
+  cockpit appends the returned reply at once. GitHub threads replies under the root only. Offered
+  only while the list is `available`; a refusal keeps the text and says why (409 no `gh`, 502 GitHub).
+  Editing, deleting, reacting and resolving stay out of scope. Dry run keeps replies in memory.
 - The file tree and each diff file header badge the file's GitHub comment count (GitHub mark,
   neutral tone) beside the user's own count, replies and off-diff comments included.
 - Line numbers are the PR head's. When the worktree has unpushed edits, a comment can sit on a

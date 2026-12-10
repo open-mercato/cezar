@@ -259,5 +259,30 @@ export function mockGithubReviewComments(): GithubReviewCommentsData {
       body: 'A 5 s timeout here hides slow responses; can we keep it at 1 s?',
     },
   ];
-  return { available: true, comments, recheckAfterMs: null };
+  return { available: true, comments: [...comments, ...dryRunReplies], recheckAfterMs: null };
+}
+
+/** Replies posted under CEZ_DRY_RUN=1, kept for the process so the thread shows them. */
+const dryRunReplies: GithubReviewComment[] = [];
+
+/** CEZ_DRY_RUN=1 — a reply under the thread holding `commentId`, never sent anywhere. */
+export function mockReviewReply(commentId: number, body: string): GithubReviewComment | undefined {
+  const all = mockGithubReviewComments().comments;
+  const target = all.find((comment) => comment.id === commentId);
+  if (!target) return undefined;
+  const root = all.find((comment) => comment.id === (target.inReplyTo ?? target.id)) ?? target;
+  const id = 9_900 + dryRunReplies.length;
+  const { resolved: _resolved, diffHunk: _hunk, ...anchor } = root;
+  const reply: GithubReviewComment = {
+    ...anchor,
+    id,
+    author: 'you',
+    createdAt: new Date().toISOString(),
+    url: `https://github.com/mock/repo/pull/1#discussion_r${id}`,
+    body: body.slice(0, BODY_CAP),
+    inReplyTo: root.id,
+  };
+  delete reply.avatarUrl;
+  dryRunReplies.push(reply);
+  return reply;
 }

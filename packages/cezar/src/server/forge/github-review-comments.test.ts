@@ -11,6 +11,7 @@ import {
   __clearRepoHandleCacheForTests,
   __clearReviewCommentsCacheForTests,
   fetchGithubReviewComments,
+  replyToReviewComment,
 } from './github.ts';
 import {
   applyResolved,
@@ -316,6 +317,55 @@ describe('fetchGithubReviewComments', () => {
     const data = await fetchGithubReviewComments('/repo/rc-dry', 7);
     expect(data.comments.length).toBeGreaterThan(0);
     expect(data.recheckAfterMs).toBeNull();
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('replyToReviewComment', () => {
+  beforeEach(() => {
+    vi.stubEnv('CEZ_DRY_RUN', '');
+    execFileMock.mockReset();
+    __clearReviewCommentsCacheForTests();
+    __clearRepoHandleCacheForTests();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('posts to the thread replies endpoint with a raw body field and returns the reply', async () => {
+    answerGh(() => JSON.stringify(row({ id: 55, in_reply_to_id: 1, body: '@file is not a path' })));
+    const result = await replyToReviewComment('/repo/rp-ok', 7, 1, '@file is not a path');
+    expect(result).toEqual({ ok: true, comment: expect.objectContaining({ id: 55, inReplyTo: 1, body: '@file is not a path' }) });
+    const argv = execFileMock.mock.calls.map((call) => call[1] as string[]).find((a) => a.includes('POST'))!;
+    expect(argv).toEqual(expect.arrayContaining(['-X', 'POST', 'repos/{owner}/{repo}/pulls/7/comments/1/replies', '-f', 'body=@file is not a path']));
+    expect(argv).not.toContain('-F');
+  });
+
+  it('forgets the cached list, so the next read shows the reply', async () => {
+    answerGh((argv) => (argv.some((a) => a.includes('/comments?')) ? JSON.stringify([row()]) : JSON.stringify(row({ id: 56, in_reply_to_id: 1 }))));
+    await fetchGithubReviewComments('/repo/rp-cache', 7);
+    const before = restCalls().length;
+    await replyToReviewComment('/repo/rp-cache', 7, 1, 'thanks');
+    await fetchGithubReviewComments('/repo/rp-cache', 7);
+    expect(restCalls().length).toBe(before + 1);
+  });
+
+  it('answers 409 without gh and 502 with GitHub\'s own reason', async () => {
+    answerGh(() => Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }));
+    expect(await replyToReviewComment('/repo/rp-enoent', 7, 1, 'x')).toMatchObject({ ok: false, status: 409, error: expect.stringContaining('gh CLI not found') });
+    answerGh(() => Object.assign(new Error('Command failed: gh api …'), { stderr: 'gh: Resource not accessible by integration (HTTP 403)\n' }));
+    expect(await replyToReviewComment('/repo/rp-403', 7, 1, 'x')).toEqual({
+      ok: false,
+      status: 502,
+      error: 'gh: Resource not accessible by integration (HTTP 403)',
+    });
+  });
+
+  it('threads a dry-run reply under the root and lists it afterwards, without gh', async () => {
+    vi.stubEnv('CEZ_DRY_RUN', '1');
+    const result = await replyToReviewComment('/repo/rp-dry', 7, 9002, 'on it');
+    expect(result).toMatchObject({ ok: true, comment: { inReplyTo: 9001, path: 'notes.md', line: 1, body: 'on it' } });
+    const listed = await fetchGithubReviewComments('/repo/rp-dry', 7);
+    expect(listed.comments.at(-1)).toMatchObject({ inReplyTo: 9001, body: 'on it' });
+    expect(githubReviewCommentsDataSchema.safeParse(listed).success).toBe(true);
     expect(execFileMock).not.toHaveBeenCalled();
   });
 });

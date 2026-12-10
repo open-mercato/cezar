@@ -108,6 +108,7 @@ import type {
   GithubRefStatusData,
   GithubCommentsData,
   GithubReviewCommentsData,
+  GithubReviewReplyResponse,
   GithubData,
   GithubMergeMethod,
   GithubMergeResponse,
@@ -1401,6 +1402,21 @@ export async function mergeGithubPr(
       json: input,
     }),
     '/github/prs/:number/merge',
+  )
+}
+
+/** Reply in a PR review thread with the user's own `gh` login. `commentId` is the thread's root. */
+export async function replyToGithubReviewComment(
+  number: number,
+  commentId: number,
+  body: string,
+): Promise<GithubReviewReplyResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].github.prs[':number']['review-comments'][':commentId'].replies.$post({
+      param: { projectId: queryScope(), number: String(number), commentId: String(commentId) },
+      json: { body },
+    }),
+    '/github/prs/:number/review-comments/:commentId/replies',
   )
 }
 

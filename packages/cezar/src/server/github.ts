@@ -11,6 +11,7 @@ export {
   fetchGithubComments,
   fetchGithubPrDiff,
   fetchGithubReviewComments,
+  replyToReviewComment,
   fetchGithubRefStatus,
   forgetRefStatus,
   readCachedPrEnds,

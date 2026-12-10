@@ -4,7 +4,7 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, ty
 import { useParams, useSearchParams } from 'react-router'
 
 import { ApiError, getRunFile, openRunFileInApp, runFileRawUrl } from '@/api/client'
-import { queryKeys, useGithubReviewComments, useHealth, useRepo, useRun, useRunChanges } from '@/api/queries'
+import { queryKeys, useGithubReviewComments, useReplyToGithubReviewComment, useHealth, useRepo, useRun, useRunChanges } from '@/api/queries'
 import type { ApiRun, ChangedFile } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
 import { canPreviewMarkdown, Diff, type DiffHandle, type DiffMode, type DiffRevealTarget } from '@/components/diff'
@@ -200,12 +200,35 @@ export function ChangesView({
     },
     [addDiffComment, commentsReady, ownComments],
   )
+  // "Reply": posted to the GitHub thread with the user's own `gh` (always under the thread's root —
+  // GitHub threads no deeper). A refusal keeps the text in the box and says why.
+  const { mutateAsync: postReply } = useReplyToGithubReviewComment(reviewPr)
+  const replyToThread = useCallback(
+    (thread: ReviewThread) => async (body: string) => {
+      try {
+        await postReply({ commentId: thread.root.id, body })
+        toast('Reply posted on GitHub.')
+        return true
+      } catch (error) {
+        toast(error instanceof Error ? error.message : 'GitHub did not take the reply.', { tone: 'danger' })
+        return false
+      }
+    },
+    [postReply],
+  )
+  const canReply = reviewComments.data?.available === true
   const renderExternalThread = useCallback(
     (anchor: DiffExternalThread) => {
       const entry = placed.anchored.get(anchor.id)
-      return entry ? <GithubReviewThreadCard thread={entry.thread} onAddToChat={addThreadToChat(entry.thread, entry.anchor)} /> : null
+      return entry ? (
+        <GithubReviewThreadCard
+          thread={entry.thread}
+          onAddToChat={addThreadToChat(entry.thread, entry.anchor)}
+          onReply={canReply ? replyToThread(entry.thread) : undefined}
+        />
+      ) : null
     },
-    [placed, addThreadToChat],
+    [placed, addThreadToChat, canReply, replyToThread],
   )
   const hasMarkdown = useMemo(() => files.some(canPreviewMarkdown), [files])
 
@@ -370,7 +393,11 @@ export function ChangesView({
                   ) : null}
                 </p>
               ) : null}
-              <GithubCommentsOffDiff items={placed.offDiff} onAddToChat={addThreadToChat} />
+              <GithubCommentsOffDiff
+                items={placed.offDiff}
+                onAddToChat={addThreadToChat}
+                onReply={canReply ? replyToThread : undefined}
+              />
             </div>
             {diffFiles.length === 0 ? (
               <p data-slot="diff-rendering" className="px-1 pt-4 text-label text-soft-foreground">

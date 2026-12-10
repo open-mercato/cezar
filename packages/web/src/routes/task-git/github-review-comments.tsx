@@ -1,5 +1,6 @@
 import type { ChangedFile, GithubReviewComment } from '@open-mercato/cezar-api-client'
-import { ChevronRightIcon, ExternalLinkIcon, MessageSquarePlusIcon } from 'lucide-react'
+import { ChevronRightIcon, ExternalLinkIcon, MessageSquarePlusIcon, ReplyIcon } from 'lucide-react'
+import { useState } from 'react'
 
 import {
   createAnchorResolver,
@@ -8,6 +9,7 @@ import {
   type DiffNewLineComment,
 } from '@/components/diff'
 import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
 import { GithubIcon } from '@/components/icons'
 import { shortAge } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -20,6 +22,7 @@ import { GithubMarkdown } from '../github/github-markdown'
  * follow-up). Read-only: they are drawn here and never enter the self-review store
  * (`useDiffComments`) on their own. Only an explicit "Add to chat" copies a thread in, as a new
  * comment of the user's that they can edit or drop before sending (`reviewThreadComment`).
+ * "Reply" posts to the GitHub thread itself, with the user's own `gh` login.
  */
 
 /** A root comment and its replies, oldest first. */
@@ -137,14 +140,18 @@ export function GithubReviewThreadCard({
   thread,
   reason,
   onAddToChat,
+  onReply,
 }: {
   thread: ReviewThread
   /** Set for a thread listed apart from the diff — says why and shows the code it was left on. */
   reason?: OffDiffReason
   /** Copies the thread into the user's own comments for the agent; absent ⇒ no button. */
   onAddToChat?: () => void
+  /** Posts a reply to the thread on GitHub; resolves `false` when it did not land. Absent ⇒ no button. */
+  onReply?: (body: string) => Promise<boolean>
 }) {
   const { root, replies } = thread
+  const [replying, setReplying] = useState(() => pendingReplies.has(root.id))
   return (
     <details
       data-slot="gh-review-thread"
@@ -184,16 +191,100 @@ export function GithubReviewThreadCard({
             ))}
           </ol>
         ) : null}
-        {onAddToChat ? (
-          <div className="flex justify-end">
-            <Button type="button" variant="ghost" size="sm" data-slot="gh-review-add-to-chat" onClick={onAddToChat}>
-              <MessageSquarePlusIcon aria-hidden="true" />
-              Add to chat
-            </Button>
+        {replying && onReply ? (
+          <ReplyEditor rootId={root.id} author={root.author} onReply={onReply} onClose={() => setReplying(false)} />
+        ) : onAddToChat || onReply ? (
+          <div className="flex justify-end gap-1">
+            {onReply ? (
+              <Button type="button" variant="ghost" size="sm" data-slot="gh-review-reply" onClick={() => setReplying(true)}>
+                <ReplyIcon aria-hidden="true" />
+                Reply
+              </Button>
+            ) : null}
+            {onAddToChat ? (
+              <Button type="button" variant="ghost" size="sm" data-slot="gh-review-add-to-chat" onClick={onAddToChat}>
+                <MessageSquarePlusIcon aria-hidden="true" />
+                Add to chat
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </div>
     </details>
+  )
+}
+
+/** Unsent reply text per thread root, kept OUTSIDE React: the virtualized diff can unmount the
+ *  card mid-sentence (the same reason `LineCommentsApi.pendingText` lives outside). */
+const pendingReplies = new Map<number, string>()
+
+function ReplyEditor({
+  rootId,
+  author,
+  onReply,
+  onClose,
+}: {
+  rootId: number
+  author: string
+  onReply: (body: string) => Promise<boolean>
+  onClose: () => void
+}) {
+  const [text, setText] = useState(() => pendingReplies.get(rootId) ?? '')
+  const [sending, setSending] = useState(false)
+  const change = (value: string) => {
+    setText(value)
+    pendingReplies.set(rootId, value)
+  }
+  const close = () => {
+    pendingReplies.delete(rootId)
+    onClose()
+  }
+  const send = async () => {
+    if (text.trim() === '' || sending) return
+    setSending(true)
+    const posted = await onReply(text.trim())
+    setSending(false)
+    if (posted) close()
+  }
+  return (
+    <form
+      data-slot="gh-review-reply-editor"
+      className="flex flex-col gap-2"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void send()
+      }}
+    >
+      <Textarea
+        autoFocus
+        rows={3}
+        value={text}
+        disabled={sending}
+        aria-label={`Reply to ${author} on GitHub`}
+        placeholder="Reply on GitHub…"
+        onChange={(event) => change(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault()
+            void send()
+          } else if (event.key === 'Escape' && text.trim() === '') {
+            event.preventDefault()
+            close()
+          }
+        }}
+        className="min-h-16 text-sm"
+      />
+      <div className="flex items-center justify-end gap-1">
+        <span className="mr-auto text-meta text-soft-foreground">Posted on GitHub as you</span>
+        <Button type="button" variant="ghost" size="sm" onClick={close} disabled={sending}>
+          Cancel
+        </Button>
+        <Button type="submit" size="sm" disabled={sending || text.trim() === ''}>
+          <GithubIcon aria-hidden="true" />
+          {sending ? 'Replying…' : 'Reply'}
+        </Button>
+      </div>
+    </form>
   )
 }
 
@@ -249,10 +340,12 @@ function ReasonChip({ comment, reason }: { comment: GithubReviewComment; reason:
 export function GithubCommentsOffDiff({
   items,
   onAddToChat,
+  onReply,
 }: {
   items: PlacedThreads['offDiff']
   /** As on the card; the host decides which threads can be added. */
   onAddToChat?: (thread: ReviewThread) => (() => void) | undefined
+  onReply?: (thread: ReviewThread) => ((body: string) => Promise<boolean>) | undefined
 }) {
   if (items.length === 0) return null
   const byPath = new Map<string, PlacedThreads['offDiff']>()
@@ -269,7 +362,7 @@ export function GithubCommentsOffDiff({
           <section key={path} data-slot="gh-review-off-diff-file" data-path={path} className="flex flex-col gap-2">
             <h3 className="truncate font-mono text-label text-foreground">{path}</h3>
             {group.map(({ thread, reason }) => (
-              <GithubReviewThreadCard key={thread.root.id} thread={thread} reason={reason} onAddToChat={onAddToChat?.(thread)} />
+              <GithubReviewThreadCard key={thread.root.id} thread={thread} reason={reason} onAddToChat={onAddToChat?.(thread)} onReply={onReply?.(thread)} />
             ))}
           </section>
         ))}

@@ -146,6 +146,8 @@ import {
   type WorkspaceConfigResponse,
   workspaceBrandingLogoResponseSchema,
   githubAssetInputSchema,
+  githubReviewReplyInputSchema,
+  githubReviewReplyParamsSchema,
   githubListQuerySchema,
 } from '@open-mercato/cezar-contract';
 // A contract VALUE, like `workspaceUiStateSchema` in workspace/migrations.ts — the request
@@ -461,7 +463,7 @@ import { parseRemote, resolveForge, type ForgeAvailability } from './forge/index
 import { isGithubHost } from '../github-hosts.ts';
 import { createGithubDriver } from './forge/github.ts';
 import { onPrClosed, reportPrClosed } from './forge/pr-closed.ts';
-import { fetchGithub, fetchGithubChecks, fetchGithubComments, fetchGithubPrDiff, fetchGithubReviewComments, fetchGithubRefStatus, forgetRefStatus, readCachedPrEnds, readCachedRefStatuses, refNumberFromUrl, searchGithubItems, GithubPrNotFoundError, GH_CHECKS_MAX, GH_SEARCH_MAX, GH_REF_STATUS_MAX, forgetGithubListCache } from './github.ts';
+import { fetchGithub, fetchGithubChecks, fetchGithubComments, fetchGithubPrDiff, fetchGithubReviewComments, replyToReviewComment, fetchGithubRefStatus, forgetRefStatus, readCachedPrEnds, readCachedRefStatuses, refNumberFromUrl, searchGithubItems, GithubPrNotFoundError, GH_CHECKS_MAX, GH_SEARCH_MAX, GH_REF_STATUS_MAX, forgetGithubListCache } from './github.ts';
 import { ensureLaunchKey } from './launch-key.ts';
 import { openInTerminal } from './open-in-terminal.ts';
 import { AGENT_SETUP_OWNER, agentSetupRoutes, withoutHostPaths } from './agent-setup-routes.ts';
@@ -8547,6 +8549,19 @@ export function createAppParts(deps: ServerDeps) {
         return c.json(
           await fetchGithubReviewComments(repoRoot, c.req.valid('param').number, c.req.valid('query').refresh === '1'),
         );
+      },
+    )
+    // A reply in one of those threads, typed in the Changes tab and posted with the user's own `gh`.
+    // The CSRF guard covers it like every mutating route.
+    .post(
+      '/github/prs/:number/review-comments/:commentId/replies',
+      paramZodValidator(githubReviewReplyParamsSchema, { message: 'invalid pull request or comment number' }),
+      jsonZodValidator(githubReviewReplyInputSchema, { message: 'invalid reply' }),
+      async (c) => {
+        const { number, commentId } = c.req.valid('param');
+        const result = await replyToReviewComment(c.get('project').root, number, commentId, c.req.valid('json').body);
+        if (!result.ok) return c.json({ error: result.error }, result.status);
+        return c.json({ comment: result.comment }, 200);
       },
     );
 

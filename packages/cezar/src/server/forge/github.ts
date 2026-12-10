@@ -2,7 +2,7 @@ import { execFile } from '../../core/process-launch.ts';
 import { ghEnv } from '../../core/gh-env.ts';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { REFERENCE_STATUS_MAX, type GithubReviewCommentsData } from '@open-mercato/cezar-contract';
+import { REFERENCE_STATUS_MAX, type GithubReviewComment, type GithubReviewCommentsData } from '@open-mercato/cezar-contract';
 import { autosaveCommit, taskRemotes } from '../../git-worktree.ts';
 import { parseRemote, splitRemoteRef } from '../../git-remotes.ts';
 import { GITHUB_COM, isGithubHost } from '../../github-hosts.ts';
@@ -13,6 +13,7 @@ import { reportPrClosed } from './pr-closed.ts';
 import {
   applyResolved,
   mockGithubReviewComments,
+  mockReviewReply,
   normalizeReviewComments,
   parseReviewThreads,
   REVIEW_COMMENT_MAX_PAGES,
@@ -2900,6 +2901,40 @@ export async function fetchGithubReviewComments(
     // A missing `gh` or PR will not fix itself in minutes; a network blip may.
     const permanent = /ENOENT|404|not found/i.test(message);
     return { available: false, reason, comments: [], recheckAfterMs: permanent ? null : REVIEW_RECHECK_RETRY_MS };
+  }
+}
+
+/**
+ * Reply in a PR review thread with the user's own `gh` login. GitHub threads replies under the
+ * ROOT comment only, so `commentId` is resolved to its thread's root by the caller. Forgets the
+ * cached list, so the next read shows the reply. Never throws.
+ */
+export async function replyToReviewComment(
+  repoRoot: string,
+  number: number,
+  commentId: number,
+  body: string,
+): Promise<{ ok: true; comment: GithubReviewComment } | { ok: false; status: 409 | 502; error: string }> {
+  if (process.env.CEZ_DRY_RUN === '1') {
+    const comment = mockReviewReply(commentId, body);
+    return comment ? { ok: true, comment } : { ok: false, status: 502, error: 'review comment not found on GitHub' };
+  }
+  try {
+    // `-f` (raw field), never `-F`: a body starting with `@` must not be read as a file path.
+    const out = await gh(
+      repoRoot,
+      ['api', '-X', 'POST', '-H', 'Accept: application/vnd.github+json',
+        `repos/{owner}/{repo}/pulls/${number}/comments/${commentId}/replies`, '-f', `body=${body}`],
+      30_000,
+    );
+    reviewCommentsCache.delete(`${repoRoot}\0pr#${number}#review`);
+    const [comment] = normalizeReviewComments([JSON.parse(out) as unknown]).comments;
+    if (!comment) return { ok: false, status: 502, error: 'GitHub answered with an unreadable comment' };
+    return { ok: true, comment };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/ENOENT/.test(message)) return { ok: false, status: 409, error: 'gh CLI not found — install it and run `gh auth login`' };
+    return { ok: false, status: 502, error: whyLine(ghStderr(err) ?? message) };
   }
 }
 

@@ -187,15 +187,24 @@ const json = (body: unknown, status = 200) =>
 
 /** Each PUT of the run's diff comments, as the stored list. */
 let savedComments: unknown[][] = []
+/** Each reply POSTed to a GitHub thread. */
+let postedReplies: { path: string; body: string }[] = []
 
 function stubFetch(run: ApiRun, review: GithubReviewCommentsData = REVIEW): string[] {
   const paths: string[] = []
   savedComments = []
+  postedReplies = []
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input)
       paths.push(path)
+      if (path.endsWith('/replies') && init?.method === 'POST') {
+        const { body } = JSON.parse(String(init.body)) as { body: string }
+        postedReplies.push({ path, body })
+        if (body === 'refuse') return json({ error: 'gh: Resource not accessible by integration (HTTP 403)' }, 502)
+        return json({ comment: comment({ id: 77, author: 'me', line: 2, inReplyTo: 1, body }) })
+      }
       if (path.includes('/review-comments')) return json(review)
       if (path === '/api/v1/runs/r1/drafts') return json({ surfaces: {} })
       if (path === '/api/v1/runs/r1/drafts/diff-comments' && init?.method === 'PUT') {
@@ -239,8 +248,8 @@ describe('GitHub review comments on the Changes tab', () => {
     await waitFor(() => expect(thread.querySelector('[data-slot="gh-review-body"]')?.textContent).toContain('Use bold here'))
     expect(thread.querySelectorAll('[data-slot="gh-review-replies"] [data-slot="gh-review-comment"]')).toHaveLength(1)
     expect(thread.querySelector('a[href="https://github.com/acme/demo/pull/9#discussion_r1"]')).not.toBeNull()
-    // Read-only: no edit or remove — its one button copies it into the user's own review.
-    expect([...thread.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Add to chat'])
+    // No edit or remove: its buttons reply on GitHub or copy it into the user's own review.
+    expect([...thread.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Reply', 'Add to chat'])
     // Nothing on line 1, and the GitHub thread is not one of the user's own comments.
     expect(rowThread('notes.md', 'data-new-line', 1)?.querySelector('[data-slot="gh-review-thread"]') ?? null).toBeNull()
     expect(document.querySelector('[data-slot="diff-line-comment"]')).toBeNull()
@@ -264,6 +273,51 @@ describe('GitHub review comments on the Changes tab', () => {
     fireEvent.click(button()!)
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(savedComments).toHaveLength(1)
+  })
+
+  it('replies on GitHub under the thread root and shows the reply in the thread', async () => {
+    stubFetch(RUN)
+    renderRoute()
+    const thread = () => rowThread('notes.md', 'data-new-line', 2)?.querySelector('[data-slot="gh-review-thread"]') ?? null
+    await waitFor(() => expect(thread()?.querySelector('[data-slot="gh-review-reply"]')).toBeTruthy())
+    fireEvent.click(thread()!.querySelector('[data-slot="gh-review-reply"]')!)
+    const box = await waitFor(() => {
+      const found = thread()?.querySelector<HTMLTextAreaElement>('[data-slot="gh-review-reply-editor"] textarea')
+      expect(found).toBeTruthy()
+      return found!
+    })
+    fireEvent.change(box, { target: { value: '  Fixed in the next push  ' } })
+    fireEvent.keyDown(box, { key: 'Enter', metaKey: true })
+    await waitFor(() => expect(postedReplies).toEqual([{ path: '/api/v1/github/prs/9/review-comments/1/replies', body: 'Fixed in the next push' }]))
+    await waitFor(() => expect(thread()?.querySelector('[data-slot="gh-review-reply-editor"]') ?? null).toBeNull())
+    await waitFor(() => expect(thread()?.querySelectorAll('[data-slot="gh-review-replies"] [data-slot="gh-review-comment"]')).toHaveLength(2))
+    // Nothing was added to the user's own review.
+    expect(savedComments).toEqual([])
+  })
+
+  it('keeps the reply text when GitHub refuses it', async () => {
+    stubFetch(RUN)
+    renderRoute()
+    const thread = () => rowThread('notes.md', 'data-new-line', 2)?.querySelector('[data-slot="gh-review-thread"]') ?? null
+    await waitFor(() => expect(thread()?.querySelector('[data-slot="gh-review-reply"]')).toBeTruthy())
+    fireEvent.click(thread()!.querySelector('[data-slot="gh-review-reply"]')!)
+    const box = await waitFor(() => {
+      const found = thread()?.querySelector<HTMLTextAreaElement>('[data-slot="gh-review-reply-editor"] textarea')
+      expect(found).toBeTruthy()
+      return found!
+    })
+    fireEvent.change(box, { target: { value: 'refuse' } })
+    fireEvent.submit(box.closest('form')!)
+    await waitFor(() => expect(postedReplies).toHaveLength(1))
+    await waitFor(() => expect(box.disabled).toBe(false))
+    expect(thread()?.querySelector<HTMLTextAreaElement>('[data-slot="gh-review-reply-editor"] textarea')?.value).toBe('refuse')
+  })
+
+  it('offers no Reply when GitHub is unavailable', async () => {
+    stubFetch(RUN, { available: false, reason: 'gh missing', comments: REVIEW.comments, recheckAfterMs: null })
+    renderRoute()
+    await waitFor(() => expect(document.querySelector('[data-slot="diff-file"]')).not.toBeNull())
+    expect(document.querySelector('[data-slot="gh-review-reply"]')).toBeNull()
   })
 
   it('counts GitHub comments per file in the tree and on the file header', async () => {

@@ -38,6 +38,7 @@ import {
   getGithubSearch,
   getGithubComments,
   getGithubReviewComments,
+  replyToGithubReviewComment,
   getGithubPrChanges,
   getGithubRefStatus,
   getGroup,
@@ -3053,6 +3054,20 @@ export function useGithubReviewComments(number: number | undefined) {
     refetchInterval: (query) => recheck(query.state.data) ?? false,
     refetchOnWindowFocus: true,
     retry: false,
+  })
+}
+
+/** Reply in a review thread; the reply joins the cached list at once, ahead of the next recheck. */
+export function useReplyToGithubReviewComment(number: number | undefined) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ commentId, body }: { commentId: number; body: string }) =>
+      replyToGithubReviewComment(number as number, commentId, body),
+    onSuccess: ({ comment }) => {
+      queryClient.setQueryData<GithubReviewCommentsData>(queryKeys.githubReviewComments(number ?? 0), (data) =>
+        data && !data.comments.some((c) => c.id === comment.id) ? { ...data, comments: [...data.comments, comment] } : data,
+      )
+    },
   })
 }
 
