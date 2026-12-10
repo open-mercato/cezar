@@ -34,6 +34,6 @@ under the name the user attached it with (`brief.md`), not as `pasted-1.md`.
 
 ### Phase 1: Name stored attachments after the upload
 
-- [ ] 1.1 Contract helpers for stored attachment names
-- [ ] 1.2 Persist named uploads as `pasted-<n>-<name>` and read encoded URLs back
-- [ ] 1.3 Show and download attachments under their display name
+- [x] 1.1 Contract helpers for stored attachment names — 7b1f3ea14
+- [x] 1.2 Persist named uploads as `pasted-<n>-<name>` and read encoded URLs back — 7b1f3ea14
+- [x] 1.3 Show and download attachments under their display name — 7b1f3ea14
