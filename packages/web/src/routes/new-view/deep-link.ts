@@ -8,7 +8,7 @@ import { parseQuestionKey, type AttentionItem } from '@open-mercato/cezar-api-cl
 
 import { isNowManagerDecision, nowItemHref } from './now-decision-target'
 import {
-  NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_WELCOME,
+  DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_WELCOME,
   goalDecisionPath, goalPath, isNewViewPathname, newViewFromClassic, workspaceChatPath, workspacePath,
 } from './paths'
 import { phoneManagerDestination, phoneNowDestination } from './phone-navigation'
@@ -63,7 +63,7 @@ export function resolveNewViewDeepLink(link: DeepLink, ctx: DeepLinkContext): st
   if (target) return target
   if (!isClassicManagerPath(pathname)) return null
   // Classic manager pages without a direct twin; never render them in the new shell.
-  if (pathname.startsWith('/manager/questions')) return NEW_VIEW_FOR_YOU
+  if (pathname.startsWith('/manager/questions')) return ctx.phone || DESKTOP_FOR_YOU ? NEW_VIEW_FOR_YOU : NEW_VIEW_NOW
   if (pathname.startsWith('/manager/new')) return NEW_VIEW_WELCOME
   if (pathname.startsWith('/manager/now')) return ctx.phone ? NEW_VIEW_FOR_YOU : NEW_VIEW_NOW
   return NEW_VIEW_HOME

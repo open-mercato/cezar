@@ -59,7 +59,7 @@ import { GoalAttentionDot } from './goal-attention-dot'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { SaySomethingButton, useSayFlashClass } from './say-something-button'
-import { doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
+import { DESKTOP_FOR_YOU, doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, subRowSize } from './sidebar-density'
 import { useSwitchView } from './view-preference'
@@ -137,7 +137,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
           <Kbd>⌘K</Kbd>
         </button>
       </div>
-      <ForYouNavRow current={pathname === NEW_VIEW_FOR_YOU} onNavigate={onNavigate} />
+      {DESKTOP_FOR_YOU ? <ForYouNavRow current={pathname === NEW_VIEW_FOR_YOU} onNavigate={onNavigate} /> : null}
       <nav aria-label="Workspaces" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2.5">
         <div className="flex items-center pt-2.5 pr-0.5 pb-1.5 pl-2">
           <h2 className="flex-1 text-label font-normal text-soft-foreground">Workspaces</h2>

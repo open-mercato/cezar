@@ -84,6 +84,19 @@ describe('resolveNewViewDeepLink', () => {
   })
 })
 
+describe('desktop For you is hidden (item-fe5429)', () => {
+  it('sends Classic questions to Now on desktop and to For you on a phone', () => {
+    expect(resolveNewViewDeepLink({ pathname: '/manager/questions' }, desktop())).toBe('/w/now')
+    expect(resolveNewViewDeepLink({ pathname: '/manager/questions' }, phone())).toBe('/w/for-you')
+  })
+
+  it('never links a desktop deep link to For you', () => {
+    for (const pathname of ['/manager', '/manager/now', '/manager/questions', '/manager/approvals', '/manager/delivery']) {
+      expect(resolveNewViewDeepLink({ pathname }, desktop([goalQuestion, quickQuestion, finished, message]))).not.toMatch(/^\/w\/for-you/)
+    }
+  })
+})
+
 describe('guard: no Classic manager route while the new view is on', () => {
   const CLASSIC = [
     '/manager', '/manager/', '/manager/new', '/manager/now', '/manager/approvals', '/manager/questions',

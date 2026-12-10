@@ -9,6 +9,8 @@ export const NEW_VIEW_HOME = '/w'
 export const NEW_VIEW_NOW = '/w/now'
 /** For you (item-a18b49): the phone's first tab and the desktop sidebar's first row. `/w/todos` redirects here. */
 export const NEW_VIEW_FOR_YOU = '/w/for-you'
+/** Desktop For you is hidden for now (item-fe5429): no sidebar row, its URL opens Now. The phone tab keeps it. */
+export const DESKTOP_FOR_YOU = false
 export const NOW_SCOPE_PARAM = 'ws'
 export const NEW_VIEW_TASKS = '/w/tasks'
 export const NEW_VIEW_MORE = '/w/more'

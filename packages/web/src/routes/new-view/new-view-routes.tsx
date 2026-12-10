@@ -19,7 +19,7 @@ import { PhoneWorkspaces } from './phone-workspaces'
 import { activePhoneWorkspace, newViewHomeTarget, phoneNowDestination } from './phone-navigation'
 import { PhoneHome } from './phone-home'
 import { SayFirstRun } from './say-first-run'
-import { NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
+import { DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 
 const DoneGoalsPage = lazyRoute('new-view/goal/done-goals', () => import('./goal/done-goals').then((module) => ({ default: module.DoneGoalsPage })))
@@ -45,7 +45,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
     <Routes>
       <Route index element={<NewViewHome />} />
       <Route path="now" element={<NowEntry />} />
-      <Route path="for-you" element={<ForYouPage />} />
+      <Route path="for-you" element={<ForYouEntry />} />
       <Route path="todos" element={<LegacyTodos />} />
       <Route path="running" element={<PhoneTasksPage />} />
       <Route path="workspaces" element={<WorkspacesTab />} />
@@ -123,6 +123,14 @@ function ActiveWorkspaceChat() {
   if (loading) return <ScreenLoading label="Loading workspace…" />
   const workspace = activePhoneWorkspace(workspaces)
   return <Navigate to={workspace ? workspaceChatPath(workspace.id) : NEW_VIEW_HOME} replace />
+}
+
+/** Desktop has no For you for now (item-fe5429): its URL opens Now, search and hash kept. */
+function ForYouEntry() {
+  const phone = useNewViewPhone()
+  const { search, hash } = useLocation()
+  if (!phone && !DESKTOP_FOR_YOU) return <Navigate to={`${NEW_VIEW_NOW}${search}${hash}`} replace />
+  return <ForYouPage />
 }
 
 /** The old Needs you URL (item-3f6bbf) is For you now, search and hash kept. */
