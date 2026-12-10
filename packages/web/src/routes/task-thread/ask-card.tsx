@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon } from 'lucide-react'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 
-import { githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
+import { githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, REVIEW_DRAFTS_CHANGED, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
 import { updateTaskReviewReceipt } from '@/api/client'
 import { markAnswering, questionKeys, scheduleDismiss, undoDismiss, usePendingDismissals, useQuestions } from '@/api/questions'
 import { queryKeys, useGithubPrMergeState } from '@/api/queries'
@@ -326,7 +326,18 @@ export function AskForm(props: AskFormProps) {
   const owner = JSON.stringify([props.ownerId, props.versionKey ?? props.ask.id])
   const target = preview?.kind === 'review' ? reviewSelectionTarget(preview) : undefined
   const transition = useReviewDraftReset(target, owner)
-  return <AskFormBody key={JSON.stringify([owner, props.ask.id, target, previewKey])} {...props} transition={transition} />
+  const [staleRefresh, setStaleRefresh] = useState<{ chosenState: QuestionReviewState; fromPreviewKey: string }>()
+  const draftsUpdated = staleRefresh && staleRefresh.fromPreviewKey !== previewKey ? staleRefresh : undefined
+  return (
+    <AskFormBody
+      key={JSON.stringify([owner, props.ask.id, target, previewKey])}
+      {...props}
+      transition={transition}
+      draftsUpdatedState={draftsUpdated?.chosenState}
+      onDraftsChanged={(chosenState) => setStaleRefresh({ chosenState, fromPreviewKey: previewKey })}
+      onDraftsUpdatedAck={() => setStaleRefresh(undefined)}
+    />
+  )
 }
 
 function AskFormBody({
@@ -349,7 +360,15 @@ function AskFormBody({
   newerCardHref,
   extraActions,
   transition,
-}: AskFormProps & { transition: ReviewDraftReset | undefined }) {
+  draftsUpdatedState,
+  onDraftsChanged,
+  onDraftsUpdatedAck,
+}: AskFormProps & {
+  transition: ReviewDraftReset | undefined
+  draftsUpdatedState: QuestionReviewState | undefined
+  onDraftsChanged: (chosenState: QuestionReviewState) => void
+  onDraftsUpdatedAck: () => void
+}) {
   const queryClient = useQueryClient()
   const blocked = delivery.blockedBy !== undefined
   const questions = ask.questions
@@ -423,7 +442,7 @@ function AskFormBody({
   // drafts still get the existing fresh state.
   const stateFingerprint = reviewBody ? previewFingerprint({ ...ask.preview, body: undefined }) : fingerprint
   const [state, setStateRaw] = useState<QuestionReviewState>(
-    () => prior?.state ?? readAskState(ownerId, ask, stateFingerprint, preview, draftVersionKey, transition) ?? ask.preview?.recommendation?.state ?? 'comment',
+    () => draftsUpdatedState ?? prior?.state ?? readAskState(ownerId, ask, stateFingerprint, preview, draftVersionKey, transition) ?? ask.preview?.recommendation?.state ?? 'comment',
   )
   const setState = (next: QuestionReviewState) => {
     writeAskState(ownerId, ask, next, stateFingerprint, preview, draftVersionKey, transition)
@@ -606,13 +625,21 @@ function AskFormBody({
       return
     }
     setPublishError(undefined)
+    onDraftsUpdatedAck()
     const viaReceipt = Boolean(reviewSubmit && reviewPublishChoice(text))
     if (review || viaReceipt) {
       postingLock.current = true
       setPosting(true)
     }
     void answer(text)
-      .then((error) => { if (error) setPublishError(error) })
+      .then((error) => {
+        if (!error) return
+        if (error === REVIEW_DRAFTS_CHANGED) {
+          onDraftsChanged(state)
+          void queryClient.invalidateQueries()
+        }
+        setPublishError(error)
+      })
       .finally(() => {
         if (review || viaReceipt) {
           postingLock.current = false
@@ -813,6 +840,11 @@ function AskFormBody({
                 setFocusSelections(true)
               }}>Review selections</button>
             </div>
+          ) : null}
+          {draftsUpdatedState && !publishError ? (
+            <p role="status" data-slot="ask-drafts-updated" className="mb-1.5 text-label text-muted-foreground">
+              Drafts were updated, check and post
+            </p>
           ) : null}
           {reviewRefusal ? <p data-slot="review-chat-required" className="text-label text-muted-foreground">{reviewRefusal}</p> : fixed}
           {publishError ? <p role="alert" className="mt-2 text-label text-danger">{publishError}</p> : null}

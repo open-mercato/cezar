@@ -665,6 +665,108 @@ describe('publish card next steps (#2616 item-d38193)', () => {
     expect(await screen.findByRole('button', { name: 'Redo review' })).toBeTruthy()
     expect(screen.queryByText('The review draft is no longer available.')).toBeNull()
   })
+
+  it('shows the task’s latest v2 drafts in place when the task re-asks without a revise mark', () => {
+    const decision = {
+      id: 'm-relayed-v1',
+      seq: 12,
+      at: '2026-12-10T14:01:30.489Z',
+      kind: 'assistant',
+      turn: 'chat',
+      text: 'Review ready',
+      ask: {
+        id: 'pr-23900-review',
+        about: [{ task: 'shopware/run-23900', ask: 'pr23900-review' }],
+        questions: [{
+          header: '23900 review',
+          question: 'How should the review be published?',
+          options: [{ label: 'Approve', description: 'Post review' }],
+        }],
+        preview: {
+          kind: 'review',
+          summary: 'Old v1 summary',
+          recommendation: { state: 'approve', reason: 'Old v1 reason' },
+          body: 'Old v1 body',
+          items: [{ id: 'old-1', file: 'a.php', line: 10, body: 'Old v1 comment', hunk: '+a' }],
+          prUrl: 'https://github.com/shopware/shopware/pull/23900',
+          report: 'shopware/run-23900',
+        },
+      },
+      streaming: false,
+    }
+    api.open = [{
+      key: 'r:shopware:run-23900:req-v2',
+      source: { kind: 'task', projectId: 'shopware', projectName: 'shopware', runId: 'run-23900', runTitle: 'Review 23900', runStatus: 'waiting' },
+      askedAt: '2026-12-10T14:05:00.000Z',
+      cardId: 'pr23900-review',
+      questions: decision.ask.questions,
+      preview: {
+        kind: 'review',
+        summary: 'Fresh v2 summary',
+        recommendation: { state: 'approve', reason: 'Fresh v2 reason' },
+        body: 'Fresh v2 body',
+        items: [{ id: 'new-1', file: 'b.php', line: 20, body: 'Fresh v2 comment', hunk: '+b' }],
+        prUrl: 'https://github.com/shopware/shopware/pull/23900',
+        report: 'shopware/run-23900',
+      },
+      older: false,
+    }]
+    api.closed = [{
+      key: 'r:shopware:run-23900:req-v1',
+      source: { kind: 'task', projectId: 'shopware', projectName: 'shopware', runId: 'run-23900', runTitle: 'Review 23900', runStatus: 'waiting' },
+      askedAt: '2026-12-10T14:01:28.000Z',
+      cardId: 'pr23900-review',
+      questions: decision.ask.questions,
+      older: false,
+      closed: { reason: 'replaced', at: '2026-12-10T14:05:00.000Z', replacedByRequestId: 'req-v2' },
+    }]
+    api.goalMessages = [decision]
+    renderLine(decision as unknown as Decision)
+    expect(screen.getByText('Fresh v2 comment')).toBeTruthy()
+    expect(screen.queryByText('Old v1 comment')).toBeNull()
+  })
+
+  it('refreshes in place, keeps chosen Approve state, and shows "Drafts were updated, check and post" on REVIEW_DRAFTS_CHANGED', async () => {
+    const v1Card = {
+      ...card('m-stale', 48),
+      ask: {
+        ...card('m-stale', 48).ask,
+        preview: {
+          kind: 'review' as const,
+          summary: 'Old summary',
+          recommendation: { state: 'comment' as const, reason: 'Check nits' },
+          body: 'Old body',
+          items: [{ id: 'old-nit', file: 'a.ts', line: 10, body: 'Old nit text', hunk: '+a' }],
+          prUrl: 'https://github.com/acme/repo/pull/42',
+          report: 'p/r1',
+        },
+      },
+    }
+    const v2Card = {
+      ...v1Card,
+      ask: {
+        ...v1Card.ask,
+        preview: {
+          ...v1Card.ask.preview,
+          body: 'New v2 body',
+          items: [{ id: 'new-nit', file: 'b.ts', line: 20, body: 'New v2 nit text', hunk: '+b' }],
+        },
+      },
+    }
+    api.goalMessages = [v1Card]
+    api.goalReceipt.mockRejectedValueOnce(new ApiError(409, REVIEW_DRAFTS_CHANGED))
+    const { rerender } = renderLine(v1Card as unknown as Decision)
+    fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
+    fireEvent.click(screen.getByRole('button', { name: /Approve with/i }))
+    expect(await screen.findByText(REVIEW_DRAFTS_CHANGED)).toBeTruthy()
+
+    // Simulated query refetch brings in v2 drafts on the same card.
+    api.goalMessages = [v2Card]
+    rerender(v2Card as unknown as Decision)
+    expect(await screen.findByText('Drafts were updated, check and post')).toBeTruthy()
+    expect(screen.getByText('New v2 nit text')).toBeTruthy()
+    expect(screen.getByRole('radio', { name: 'Approve' }).getAttribute('aria-checked')).toBe('true')
+  })
 })
 
 describe('merge proposal card (#2616 item-168879)', () => {

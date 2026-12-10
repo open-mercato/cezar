@@ -352,7 +352,7 @@ export function createReviewPublishReceipts(deps: ReviewPublishDeps) {
         return { error: 'The task and card name different pull requests. Open the latest card.', status: 409 };
       }
       if (picked.from !== 'task' && (candidate.preview.body !== preview.body || JSON.stringify(candidate.preview.items) !== JSON.stringify(preview.items))) {
-        return { error: 'The task asked again with different drafts. Open the task’s card to post them.', status: 409 };
+        return { error: REVIEW_DRAFTS_CHANGED, status: 409 };
       }
     }
     if (choice.action !== 'discard') {

@@ -409,12 +409,35 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   const versionKey = `${ownerId}:${decision.ask?.id ?? decision.id}`
   const phone = useNewViewPhone()
   const mark = useReviseMark(versionKey)
-  const open = useQuestions(Boolean(task)).data?.open
+  const questionList = useQuestions(Boolean(task)).data
+  const open = questionList?.open
   const newer = mark && task
     ? arrivedCard(open?.filter((item) => item.key !== mark.previousKey), task, decision.at, mark.askId)
     : undefined
-  const via = newer ?? taskCard
-  const shown: ShownCard = newer ?? card
+  const liveTask = !newer && task && decision.ask && !decision.reviewPublishReceipt
+    ? knownDraftsCard(
+        decision.ask,
+        draftsCandidates([...(questionList?.closed ?? []), ...(open ?? [])], [], ownerId)
+          .filter((candidate) => candidate.source?.kind === 'task'),
+        decision.at,
+      )
+    : undefined
+  const liveTaskCard = liveTask?.source?.kind === 'task' ? liveTask.source.card : undefined
+  const via = newer ?? liveTaskCard ?? taskCard
+  const livePreview = liveTaskCard?.preview
+    ? {
+        ...liveTaskCard.preview,
+        ...(liveTaskCard.preview.reviewHeadSha ? {} : card.preview?.reviewHeadSha
+          && (Date.parse(liveTaskCard.askedAt) <= Date.parse(decision.at)
+            || (liveTaskCard.preview.body === card.preview.body
+              && JSON.stringify(liveTaskCard.preview.items) === JSON.stringify(card.preview.items)))
+          ? { reviewHeadSha: card.preview.reviewHeadSha } : {}),
+        ...(liveTaskCard.preview.prUrl ? {} : card.preview?.prUrl ? { prUrl: card.preview.prUrl } : {}),
+      }
+    : undefined
+  const shown: ShownCard = newer ?? (liveTaskCard && livePreview
+    ? { ...card, preview: livePreview, ...(liveTaskCard.prEnded ? { prEnded: liveTaskCard.prEnded } : {}) }
+    : card)
   const preview = shown.preview
   const prEnded = via?.prEnded ?? shown.prEnded ?? decision.ask?.prEnded
   const [pending, setPending] = useState(false)
