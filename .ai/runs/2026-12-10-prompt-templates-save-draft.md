@@ -34,6 +34,7 @@ Allow users in Settings → Prompt templates to save a newly typed template dire
 ## Progress
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+PR: #2742
 
 ### Phase 1: Update form dirty/validation/save logic and unit tests
 
@@ -42,4 +43,4 @@ Allow users in Settings → Prompt templates to save a newly typed template dire
 
 ### Phase 2: Validation & Review
 
-- [ ] 2.1 Run full validation gate
+- [x] 2.1 Run full validation gate — 023202a05
