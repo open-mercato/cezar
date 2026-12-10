@@ -271,6 +271,33 @@ export class GoalsStore {
     }
   }
 
+  /**
+   * Routine steps that wait on the user and were never announced (item-e188be): records them and
+   * returns the new ones. The first read only records, so an existing backlog never notifies.
+   */
+  claimRoutineSteps(managerId: string, goalId: string, ids: readonly string[]): string[] {
+    const dir = this.goalDir(managerId, goalId);
+    const path = join(dir, 'notified-steps.json');
+    let seen: string[] | undefined;
+    try {
+      const parsed = z.object({ seen: z.array(z.string()) }).safeParse(JSON.parse(readFileSync(path, 'utf8')));
+      if (parsed.success) seen = parsed.data.seen;
+    } catch {
+      // Missing or unreadable: the baseline below records what is open now.
+    }
+    const known = new Set(seen ?? []);
+    const fresh = ids.filter((id) => !known.has(id));
+    if (seen !== undefined && !fresh.length) return [];
+    try {
+      this.ensureDir(dir);
+      atomicWriteJsonSync(path, { seen: [...known, ...fresh].slice(-500) });
+    } catch {
+      this.warnOnce(`[cezar] Could not record announced routine steps in ${path}`);
+      return [];
+    }
+    return seen === undefined ? [] : fresh;
+  }
+
   routinePrEnds(managerId: string, goalId: string): ReturnType<typeof readRoutinePrEnds> {
     const path = join(this.goalDir(managerId, goalId), 'tick-history.json');
     try {

@@ -909,3 +909,10 @@ The V1 prototype shows Undo on the routed card, but there is no cancel-after-sta
 - options: Do something
 - from: you (10 Dec)
 - status: decided
+
+## nv-routine-next-steps · What tells you what a routine goal still needs, and when are you notified?
+- default: One rule (`routineItemNeedsYou`, in the contract) marks the rows that wait on you; the checklist line, For you, the sidebar's bold goal (`attention.routineSteps`) and the system notification all read it. A declared "decide on PR N" also ticks once PR N's review row is done (posted, skipped, approved or ended), a pin-less assess run's own posted review counts, a manager-added item ticks with the routine row its reply started, and a failed review post becomes "Posting your review of PR N failed: check it on GitHub, then retry or dismiss". For you drops a parked routine task's Reply card when the goal's rows speak for it. A new step raises one OS notification (goal title, step title), deduped per row id in `goals/<goalId>/notified-steps.json`; the first read records the existing backlog silently. Nothing left reads "All caught up · next run tomorrow at 09:00".
+- options: As described | Notify the existing backlog once too | No OS notification for routine steps
+- from: cez/new-view (task c5ad6692, item-e188be)
+- status: open
+A failed post marked "ambiguous" may have reached GitHub anyway (the real goal's did); the row says to check it rather than guessing.

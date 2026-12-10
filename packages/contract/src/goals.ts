@@ -285,8 +285,21 @@ export const goalRoutineItemSchema = z.object({
   due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   owner: z.string().optional(),
   source: z.string().optional(),
+  /** Waits on the user without a card, e.g. a review post that failed (item-e188be). */
+  needsYou: z.boolean().optional(),
 });
 export type GoalRoutineItem = z.infer<typeof goalRoutineItemSchema>;
+
+/**
+ * The one rule for "this routine row waits on the user" (item-e188be): the goal header, For you, the
+ * sidebar and the system notification all read it, so their counts agree.
+ */
+export function routineItemNeedsYou(item: Pick<GoalRoutineItem, 'state' | 'decision' | 'needsYou' | 'evidence' | 'task' | 'owner'>): boolean {
+  if (item.state === 'done') return false;
+  if (item.needsYou || item.state === 'awaiting-you' || item.decision) return true;
+  // A routine's declared action with no one else named is the user's to do (item-226b11).
+  return item.evidence !== undefined && item.state === 'open' && !item.task && !item.owner;
+}
 
 export type GoalChecklistDueState = 'overdue' | 'today' | 'upcoming';
 /** `today` is the viewer's local `YYYY-MM-DD`, so a row turns overdue at their midnight, not the run's. */
@@ -370,6 +383,8 @@ export const goalSummarySchema = goalSchema.omit({ routineChecklistHistory: true
   itemWork: z.record(z.string(), goalItemWorkSchema).optional(),
   /** One checklist row per identified routine subject, backed by durable launch and result evidence. */
   routineItems: z.array(goalRoutineItemSchema).optional(),
+  /** When the goal's next enabled routine run is due, for "All caught up · next run at …" (item-e188be). */
+  nextRoutineRunAt: z.string().optional(),
 });
 export type GoalSummary = z.infer<typeof goalSummarySchema>;
 

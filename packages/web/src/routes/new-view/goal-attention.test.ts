@@ -1,7 +1,7 @@
 import type { AttentionItem, GoalSummary } from '@open-mercato/cezar-api-client'
 import { describe, expect, it } from 'vitest'
 
-import { goalActions, goalAttentionReason } from './goal-attention'
+import { goalActions, goalAttentionReason, goalSidebarAttention } from './goal-attention'
 
 const pr = (number: number) => `https://github.com/fixture-workshop/paper-sample/pull/${number}`
 const goal: Pick<GoalSummary, 'id' | 'status' | 'attention'> = {
@@ -67,5 +67,15 @@ describe('goal actions', () => {
       '/ws/stamps/goals/print/tasks/paper/ink-check',
     ])
     expect(goalAttentionReason(actions)).toBe('PR #16 ready to merge · 2 questions · 1 approval · 1 failure')
+  })
+})
+
+describe('sidebar bold state (item-e188be)', () => {
+  const base = { unread: false, tasks: [], pullRequests: [], decisions: [], openCards: { questions: 0, approvals: 0 } }
+  it('bolds a goal whose routine rows wait on the user, even with no open card', () => {
+    expect(goalSidebarAttention({ ...base, routineSteps: [{ itemId: 'a', title: 'Post your review of PR 7' }] }, [])).toEqual({
+      hasOpenCard: true, attentionReason: '1 step needs you',
+    })
+    expect(goalSidebarAttention(base, [])).toEqual({ hasOpenCard: false, attentionReason: null })
   })
 })

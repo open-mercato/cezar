@@ -51,6 +51,22 @@ describe('Decide', () => {
     const rows = forYouRows(index([goal('search', [item])]), { items: [card('m:delivery:msg1:search', { managerId: 'delivery', goalId: 'search', questionKey: 'm:delivery:msg1:search' })] })
     expect(rows.decide.map((row) => row.kind)).toEqual(['card'])
   })
+
+  it('lets a routine goal’s rows speak for its parked review tasks (item-e188be)', () => {
+    const pr = (number: number) => ({ kind: 'pr' as const, number, url: `https://github.com/acme/shop/pull/${number}` })
+    const reviews = goal('reviews', [], { routineItems: [
+      { id: 'routine:pr:posted', title: 'Review PR 1', state: 'done', task: { projectId: 'shop', runId: 'posted' }, subject: pr(1) },
+      { id: 'routine:pr:failed', title: 'Posting your review of PR 2 failed: check it on GitHub, then retry or dismiss', state: 'failed', needsYou: true, task: { projectId: 'shop', runId: 'failed' }, subject: pr(2) },
+      { id: 'routine:pr:asking', title: 'Post your review of PR 3', state: 'awaiting-you', decision: { kind: 'task-question', requestId: 'q3' }, task: { projectId: 'shop', runId: 'asking' }, subject: pr(3) },
+    ] } as Partial<GoalSummary>)
+    const parked = (runId: string) => card(`task:${runId}`, { projectId: 'shop', runId, kind: 'task', since: at(2) })
+    const rows = forYouRows(index([reviews]), { items: [parked('posted'), parked('failed'), parked('asking')] })
+    // The posted review asks nothing; the failed post shows as its own step; the live question keeps its card.
+    expect(rows.decide.map((row) => row.kind === 'card' ? row.key : row.row.item.title)).toEqual([
+      'Posting your review of PR 2 failed: check it on GitHub, then retry or dismiss',
+      'task:asking',
+    ])
+  })
 })
 
 describe('Try it', () => {

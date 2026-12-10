@@ -11002,6 +11002,10 @@ export function createAppParts(deps: ServerDeps) {
     sources: goalProjectSources,
     emit: (managerId) => workspaceEvents.emit('goal-change', { managerId }),
     enabled: () => capabilities().managers === true,
+    notify: (title, body) => {
+      if (capabilities().managerSystemNotifications) sendSystemNotification(title, body);
+    },
+    skipped: (managerId) => skippedCard(managerId, attentionSkips.snapshot()),
   });
   // Once at boot: a review GitHub accepted while the cockpit lost the answer settles without a chat read (item-57061c).
   const reconcileReviewReceipts = async () => {

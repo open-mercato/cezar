@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { Goal, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
+import type { Goal, GoalRoutineItem, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
 import {
   fetchGithubRefStatus, forgetExactPrStatus, GH_REF_STATUS_MAX, githubReadsMocked, readExactPrStatus,
   resolveGithubProjectRepo, type GithubRepoRef,
@@ -9,7 +9,8 @@ import { cachedGoalPrContext, type GoalPrContext, type GoalRunsByProject } from 
 import { projectGoalRoutineWork, routinePrItemId, routinePrRef, type RoutinePrOptions, type RoutinePrRef } from './goal-routine-checklist.ts';
 import { goalRoutineReads, type GoalRoutineMatch } from './goal-routine-reads.ts';
 import type { GoalsStore } from './goals-store.ts';
-import type { ProjectRoutineSource } from './routines.ts';
+import { routineSteps, settleDeclaredOnDonePrs } from './goal-routine-settle.ts';
+import { mergeRoutineChecklistHistory, skippedRoutineItems, type ProjectRoutineSource } from './routines.ts';
 
 const OPEN_RECHECK_MS = 60_000;
 const CLOSED_RECHECK_MS = 10 * 60_000;
@@ -39,6 +40,10 @@ interface Deps {
   emit: (managerId: string) => void;
   enabled: () => boolean;
   forge?: typeof github;
+  /** The OS notification for a routine step newly waiting on the user (item-e188be). */
+  notify?: (title: string, body: string) => void;
+  /** A card the user skipped in For you: its row is settled. */
+  skipped?: (managerId: string) => ((message: ManagerMessage) => boolean) | undefined;
 }
 
 const targetKey = (root: string, pr?: RoutinePrRef) => `${root}\0${pr?.url.toLowerCase() ?? ''}`;
@@ -160,6 +165,19 @@ export function createGoalRoutineReconciler(deps: Deps) {
     arm();
   });
 
+  /** One notification per step that newly waits on the user, deduped by its row id across restarts. */
+  function announce(manager: Manager, goal: Goal, items: readonly GoalRoutineItem[]): void {
+    if (goal.status === 'done' || manager.inactive) return;
+    const skipped = deps.skipped?.(manager.id);
+    const rows = settleDeclaredOnDonePrs(skippedRoutineItems(mergeRoutineChecklistHistory(items, goal.routineChecklistHistory?.items),
+      skipped && deps.store.allMessages(manager.id, goal.id), skipped));
+    const steps = routineSteps(rows);
+    const fresh = new Set(deps.store.claimRoutineSteps(manager.id, goal.id, steps.map((step) => step.itemId)));
+    const news = steps.filter((step) => fresh.has(step.itemId));
+    if (!news.length || manager.notify === false || !deps.notify) return;
+    deps.notify(goal.title, news.length === 1 ? news[0]!.title : `${news[0]!.title} (+${news.length - 1} more need you)`);
+  }
+
   async function discover(managerId: string, managers: ReadonlyMap<string, Manager>): Promise<void> {
     const manager = managers.get(managerId);
     const goals = manager ? deps.store.list(managerId) : [];
@@ -186,6 +204,7 @@ export function createGoalRoutineReconciler(deps: Deps) {
           });
           if (reads.ready(goal.id, runs)) deps.store.migrateRoutineChecklist(goal, projection.legacy, new Date().toISOString());
           deps.store.observeRoutinePrs(managerId, goal.id, projection.checks, projection.aliases);
+          if (manager && reads.ready(goal.id, runs)) announce(manager, goal, projection.items);
         }
       }
     }

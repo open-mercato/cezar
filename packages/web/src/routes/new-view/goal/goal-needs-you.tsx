@@ -15,6 +15,7 @@ export interface NeedsYouEntry {
 }
 
 const VERBS: ReadonlyArray<[RegExp, string]> = [
+  [/^posting\b.*\bfailed\b/i, 'check the failed post on'],
   [/^post\b/i, 'post'],
   [/^approve\b/i, 'approve'],
   [/^reply\b/i, 'reply on'],
@@ -55,16 +56,27 @@ export function needsYouEntries(items: readonly WhatsLeftItem[], goal: Pick<Goal
   })
 }
 
+/** "All caught up · next run at 09:00" (item-e188be): plain words for a routine goal with nothing left for the user. */
+export function caughtUpLine(nextRunAt: string | undefined, now: Date = new Date()): string {
+  const at = nextRunAt ? new Date(nextRunAt) : undefined
+  if (!at || !Number.isFinite(at.getTime())) return 'All caught up'
+  const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const sameDay = at.toDateString() === now.toDateString()
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).toDateString() === at.toDateString()
+  const day = sameDay || at.getTime() < now.getTime() ? '' : tomorrow ? 'tomorrow ' : `${at.toLocaleDateString([], { weekday: 'short' })} `
+  return `All caught up · next run ${day}at ${time}`
+}
+
 export function needsYouSentence(entries: readonly NeedsYouEntry[]): string {
   if (!entries.length) return 'Nothing needs you'
   return `${entries.length} ${entries.length === 1 ? 'thing needs' : 'things need'} you: ${entries.map((entry) => entry.label).join(', ')}`
 }
 
 /** One short line on top of a routine goal's checklist: what is left for the user, or that nothing is. */
-export function GoalNeedsYouLine({ items, goal, scope }: { items: readonly WhatsLeftItem[]; goal: Pick<GoalSummary, 'attention'>; scope?: GoalScope | null }) {
+export function GoalNeedsYouLine({ items, goal, scope }: { items: readonly WhatsLeftItem[]; goal: Pick<GoalSummary, 'attention' | 'nextRoutineRunAt'>; scope?: GoalScope | null }) {
   const entries = needsYouEntries(items, goal, scope)
   if (!entries.length) {
-    return <p data-slot="goal-needs-you" className="px-2 pb-1 text-meta text-success-strong">Nothing needs you</p>
+    return <p data-slot="goal-needs-you" className="px-2 pb-1 text-meta text-success-strong">{caughtUpLine(goal.nextRoutineRunAt)}</p>
   }
   return (
     <p data-slot="goal-needs-you" aria-label={needsYouSentence(entries)} className="px-2 pb-1 text-meta text-foreground">

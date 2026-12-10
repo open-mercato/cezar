@@ -105,8 +105,32 @@ interface DecideAll {
   runs: Set<string>
 }
 
+const runKey = (projectId: string, runId: string) => `${projectId}/${runId}`
+
+/**
+ * Routine tasks the goal's own rows speak for (item-e188be): every row settled, or a row that waits on
+ * the user with no card of its own (a failed post). Their task-level card would repeat or contradict it.
+ */
+function routineSpokenRuns(index: Index): Set<string> {
+  const rows = new Map<string, NonNullable<GoalSummary['routineItems']>>()
+  for (const goals of index.goals.values()) {
+    for (const goal of goals) {
+      if (goal.status === 'done') continue
+      for (const item of goal.routineItems ?? []) {
+        if (!item.task) continue
+        const key = runKey(item.task.projectId, item.task.runId)
+        rows.set(key, [...rows.get(key) ?? [], item])
+      }
+    }
+  }
+  return new Set([...rows].flatMap(([key, items]) =>
+    items.every((item) => item.state === 'done') || items.some((item) => item.needsYou && item.state !== 'done') ? [key] : []))
+}
+
 function decideAll(index: Index, attention: Attention, pendingQuestions: ReadonlySet<string>): DecideAll {
+  const spoken = routineSpokenRuns(index)
   const items = visible(attention, pendingQuestions).filter(isDecideItem)
+    .filter((item) => item.managerId || !item.projectId || !item.runId || !spoken.has(runKey(item.projectId, item.runId)))
   const places = placeTasks(items.flatMap((item) => (item.projectId && item.runId ? [{ projectId: item.projectId, id: item.runId }] : [])), index)
   const byId = new Map(index.workspaces.map((workspace) => [workspace.id, workspace]))
   const cards = items.map((item): DecideCard => {

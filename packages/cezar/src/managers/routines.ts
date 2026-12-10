@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { routineSteps, settleDeclaredOnDonePrs, settleMineOnRoutineRows } from './goal-routine-settle.ts';
 import { join } from 'node:path';
 import {
   deriveTaskState,
@@ -887,7 +888,7 @@ export function mergeRoutineChecklistHistory(items: readonly GoalRoutineItem[] =
 }
 
 /** A row whose card the user skipped is settled, as an answered one is (item-226b11). */
-function skippedRoutineItems(
+export function skippedRoutineItems(
   items: GoalRoutineItem[],
   messages: readonly ManagerMessage[] | undefined,
   skipped: ((message: ManagerMessage) => boolean) | undefined,
@@ -937,18 +938,29 @@ export function summarizeGoal(
       ? { decisions: workspaceDecisions, mergeStyle, projects: manager.projects === 'all' ? [] : manager.projects }
       : undefined,
   );
-  const { routineChecklistHistory, ...landed } = withLandedChecklist(routine?.aliases?.size ? withRoutineChecklistIds(goal, routine.aliases) : goal, runsByProject, context);
-  const items = skippedRoutineItems(mergeRoutineChecklistHistory(routine?.items, routineChecklistHistory?.items),
-    skipped && goalsStore.allMessages(manager.id, goal.id), skipped);
+  const { routineChecklistHistory, ...withLanded } = withLandedChecklist(routine?.aliases?.size ? withRoutineChecklistIds(goal, routine.aliases) : goal, runsByProject, context);
+  const items = settleDeclaredOnDonePrs(skippedRoutineItems(mergeRoutineChecklistHistory(routine?.items, routineChecklistHistory?.items),
+    skipped && goalsStore.allMessages(manager.id, goal.id), skipped));
+  const mine = items.length && withLanded.checklist?.mine?.some((item) => !item.done && !item.task && item.fromMessageId)
+    ? settleMineOnRoutineRows(withLanded.checklist.mine, items, goalsStore.allMessages(manager.id, goal.id)) : undefined;
+  const landed = mine ? { ...withLanded, checklist: { ...withLanded.checklist, mine } } : withLanded;
   const itemWork = goalItemWork(landed, runsByProject, context);
+  const steps = attention ? routineSteps(items) : [];
+  const nextRoutineRunAt = goal.status === 'done' || manager.inactive ? undefined : goal.routineRefs.flatMap((ref) => {
+    const job = ref.kind === 'manager-job' ? manager.jobs.find((entry) => entry.id === ref.jobId) : undefined;
+    if (!job?.enabled) return [];
+    const last = job.lastRunAt ? Date.parse(job.lastRunAt) : NaN;
+    return Number.isFinite(last) ? [new Date(last + job.everyMinutes * 60_000).toISOString()] : [];
+  }).sort()[0];
   return {
     ...landed,
     ...(itemWork ? { itemWork } : {}),
     ...(items.length ? { routineItems: items } : {}),
+    ...(nextRoutineRunAt ? { nextRoutineRunAt } : {}),
     taskCount,
     activeTaskCount,
     waitingTaskCount,
-    ...(attention ? { attention } : {}),
+    ...(attention ? { attention: steps.length ? { ...attention, routineSteps: steps } : attention } : {}),
     routineCount: goal.routineRefs.length,
     memoryCount: goalsStore.memoryCount(manager.id, goal.id),
     effectiveMergeProposals: mergeStyle,
