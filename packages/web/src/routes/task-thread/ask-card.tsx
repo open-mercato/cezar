@@ -286,6 +286,8 @@ type AskFormProps = {
   rereviewAskId?: string | undefined
   /** A newer card replaced this one: where "Open newer card" goes. */
   newerCardHref?: string | undefined
+  /** Quiet actions beside the card's own (a stack's Skip): in the publish action bar, else their own row. */
+  extraActions?: ReactNode
 }
 
 /** The next step a publish refusal names (Redo review, Open newer card, Retry): never a bare dead end. */
@@ -340,6 +342,7 @@ function AskFormBody({
   taskStatus,
   rereviewAskId,
   newerCardHref,
+  extraActions,
   transition,
 }: AskFormProps & { transition: ReviewDraftReset | undefined }) {
   const queryClient = useQueryClient()
@@ -627,6 +630,7 @@ function AskFormBody({
       onRereview={review ? sendRereview : undefined}
       rereviewBusy={rereviewSending || rereviewMark?.state === 'inflight'}
       rereviewDisabled={rereviewSending || rereviewMark?.state === 'inflight' || Boolean(older)}
+      extra={extraActions}
     />
   ) : undefined
 
@@ -775,7 +779,7 @@ function AskFormBody({
             // Framed (task thread): stick so long drafts never hide Post selected. Inline
             // manager/workspace cards keep the footer in the card — sticky there floats it
             // onto the page chrome (#2616 walk).
-            'mt-3 min-w-0 max-w-full border-t border-border pt-2.5 pb-[18px]',
+            'mt-4 min-w-0 max-w-full border-t border-border/70 pt-3 pb-3',
             framed && 'sticky -bottom-2.5 z-20 bg-[color-mix(in_oklab,var(--info)_5%,var(--background))]',
             !framed && 'bg-card',
           )}
@@ -814,6 +818,7 @@ function AskFormBody({
           {rereviewFailed ? <p role="alert" data-slot="ask-rereview-error" className="mt-2 text-label text-danger">{rereviewFailed}</p> : null}
         </div>
       ) : null}
+      {extraActions && !fixed ? <div data-slot="ask-extra-actions" className="mt-3 flex flex-wrap items-center gap-2">{extraActions}</div> : null}
       {ask.preview && !publish && phone ? previewBlock : null}
       {ask.preview && !publish && phone ? reviseLine : null}
       {delivery.blockedBy === 'provider' ? (
@@ -991,7 +996,7 @@ const REVIEW_STATES: ReadonlyArray<{ value: QuestionReviewState; label: string }
   { value: 'request-changes', label: 'Request changes' },
 ]
 
-function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline, onRereview, rereviewBusy, rereviewDisabled }: {
+function PublishActions({ review, reviewState, state, onState, keptCount, body, total, threadCount, disabled, posting, onPost, onDecline, onRereview, rereviewBusy, rereviewDisabled, extra }: {
   review: boolean
   reviewState: boolean
   state: QuestionReviewState
@@ -1008,6 +1013,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
   onRereview?: (() => void) | undefined
   rereviewBusy?: boolean
   rereviewDisabled?: boolean
+  extra?: ReactNode
 }) {
   const group = useRef<HTMLDivElement>(null)
   const hintId = useId()
@@ -1030,8 +1036,9 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       aria-busy={posting || undefined}
       aria-describedby={review && !postable ? hintId : undefined}
       className={cn(
-        'pointer-coarse:min-h-11 min-w-0 max-w-full max-md:w-full max-md:justify-start max-md:whitespace-normal disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]',
-        review && 'h-auto min-h-[30px] whitespace-normal py-1.5 text-left',
+        // Never squeezed: its own full row on a phone, its natural width beside the quiet actions on desktop.
+        'pointer-coarse:min-h-11 min-w-0 max-w-full shrink-0 max-md:w-full max-md:justify-center disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]',
+        review && 'h-auto min-h-8 px-3.5 py-1.5 max-md:whitespace-normal max-md:text-center',
       )}
       onClick={onPost}
     >
@@ -1046,7 +1053,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       data-slot="ask-dont-post"
       disabled={disabled}
       aria-label={review ? 'Discard review (post nothing)' : undefined}
-      className="pointer-coarse:min-h-11 min-w-0 max-w-full max-md:w-full max-md:justify-start max-md:whitespace-normal"
+      className={cn('pointer-coarse:min-h-11 shrink-0 whitespace-nowrap', review ? 'text-muted-foreground' : 'max-md:w-full')}
       onClick={onDecline}
     >
       {review ? 'Discard' : 'Don’t post'}
@@ -1059,7 +1066,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       variant="ghost"
       data-slot="ask-rereview"
       aria-label="Re-review at the current PR head"
-      className="pointer-coarse:min-h-11 max-md:w-full"
+      className="pointer-coarse:min-h-11 shrink-0 whitespace-nowrap text-muted-foreground"
       disabled={rereviewDisabled}
       aria-busy={rereviewBusy || undefined}
       onClick={onRereview}
@@ -1068,16 +1075,16 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
     </Button>
   ) : null
   return (
-    <div data-slot="ask-publish-actions" className="flex min-w-0 max-w-full flex-col gap-2.5">
+    <div data-slot="ask-publish-actions" className="flex min-w-0 max-w-full flex-col gap-3">
       {reviewState ? (
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1">
-          {review ? <span aria-hidden="true" className="text-label font-semibold text-foreground">Review state</span> : null}
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 max-md:flex-col max-md:items-stretch">
+          {review ? <span aria-hidden="true" className="eyebrow text-muted-foreground">Review state</span> : null}
           <div
             ref={group}
             role="radiogroup"
             aria-label="Review state"
             data-slot="ask-review-state"
-            className="flex w-fit max-w-full flex-wrap rounded-md border border-border bg-card p-0.5"
+            className="flex w-fit max-w-full rounded-lg bg-muted p-0.5 max-md:w-full"
             onKeyDown={(event) => {
               if (event.key === 'ArrowRight' || event.key === 'ArrowDown') { event.preventDefault(); move(1) }
               if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') { event.preventDefault(); move(-1) }
@@ -1096,8 +1103,8 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
                   disabled={disabled}
                   onClick={() => onState(entry.value)}
                   className={cn(
-                    'rounded px-2.5 py-1 text-label font-medium whitespace-nowrap outline-none transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11',
-                    checked ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
+                    'shrink-0 rounded-md px-3 py-1 text-label font-medium whitespace-nowrap outline-none transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11 max-md:flex-1 max-md:px-2',
+                    checked ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
                   {entry.label}
@@ -1109,10 +1116,14 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
       ) : null}
       {review ? (
         <>
-          <div data-slot="ask-publish-buttons" className="flex flex-wrap items-center gap-x-2 gap-y-1 max-md:flex-col max-md:items-stretch">
+          {/* One action bar: the primary first, the quiet ones together after it (Skip never alone on a line). */}
+          <div data-slot="ask-publish-buttons" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
             {primary}
-            {decline}
-            {rereview}
+            <div data-slot="ask-publish-secondary" className="flex min-w-0 flex-wrap items-center gap-1 max-md:w-full max-md:justify-center">
+              {decline}
+              {rereview}
+              {extra}
+            </div>
           </div>
           {postable ? null : <p id={hintId} className="text-meta text-muted-foreground">Select the review summary or a comment to submit this review.</p>}
         </>
@@ -1120,6 +1131,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
         <div data-slot="ask-publish-buttons" className="flex flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch">
           {primary}
           {decline}
+          {extra}
           <span data-slot="ask-post-count" className="text-meta text-muted-foreground">
             {keptCount === 0
               ? body ? 'post the body without comments' : postable ? 'approve without comments' : 'tick a draft to post it'

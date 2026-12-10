@@ -125,6 +125,19 @@ describe('a publishing question shows what it would post', () => {
     expect(send).toHaveBeenCalledWith('466 POST: Post selected\nPost items: 1, 3 · skip: 2 · state: comment · body: skip')
   })
 
+  it('dims an unselected draft without striking it through, so it stays readable', () => {
+    mount(PREVIEW)
+    const boxes = [...section().querySelectorAll('[data-slot="ask-preview-keep"]')] as HTMLInputElement[]
+    fireEvent.click(boxes[1]!)
+    const items = [...section().querySelectorAll('[data-slot="ask-preview-item"]')] as HTMLElement[]
+    const skipped = items[1]!.querySelector('[data-slot="ask-preview-text"]') as HTMLElement
+    expect(items[1]!.dataset.kept).toBe('false')
+    expect(skipped.className).not.toContain('line-through')
+    expect(skipped.className).toContain('text-muted-foreground')
+    expect(items[1]!.className).not.toContain('opacity-')
+    expect(items[0]!.querySelector('[data-slot="ask-preview-text"]')?.className).not.toContain('text-muted-foreground')
+  })
+
   it('a skip survives the row unmounting (a virtualized thread, #1247)', () => {
     mount(PREVIEW)
     fireEvent.click(section().querySelectorAll('[data-slot="ask-preview-keep"]')[1]!)
@@ -358,10 +371,10 @@ describe('a draft header on a phone', () => {
     expect(where.dataset.truncate).toBe('middle')
     expect(where.title).toBe(`${LONG}:39`)
     expect(where.textContent).toBe(`${LONG}:39`)
-    // The first segment stays; the rest truncates from its start, so the file name's end and :line show.
-    expect(where.querySelector('[data-slot="ask-preview-where-head"]')?.textContent).toBe('src/')
+    // The directories truncate in the middle; the file name and :line stay in sight.
+    expect(where.querySelector('[data-slot="ask-preview-where-head"]')?.textContent).toBe('src/Fixes/SEC2024a1b2/')
     const tail = where.querySelector('[data-slot="ask-preview-where-tail"]') as HTMLElement
-    expect(tail.textContent).toBe('Fixes/SEC2024a1b2/AuthContextCompilerPass.php:39')
+    expect(tail.textContent).toBe('AuthContextCompilerPass.php:39')
     expect(tail.className).toContain('truncate')
     expect(tail.className).toContain('[direction:rtl]')
     const revise = within(header()).getByRole('button', { name: 'Revise item 1' })

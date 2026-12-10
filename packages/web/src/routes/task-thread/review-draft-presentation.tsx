@@ -19,8 +19,9 @@ export function ReviewDraftText({ text, slot, className }: { text: string; slot:
 }
 
 export function ReviewDraftLocation({ id, where }: { id: string; where: string }) {
-  const firstSlash = where.indexOf('/')
-  const head = firstSlash > 0 ? where.slice(0, firstSlash + 1) : ''
+  // Middle truncation: the directories give way first, the file name and :line stay whole.
+  const lastSlash = where.lastIndexOf('/')
+  const head = lastSlash > 0 ? where.slice(0, lastSlash + 1) : ''
 
   return (
     <Popover>
@@ -32,8 +33,8 @@ export function ReviewDraftLocation({ id, where }: { id: string; where: string }
         aria-label={where}
         className="flex min-w-0 cursor-pointer items-center rounded font-mono text-micro whitespace-nowrap text-muted-foreground underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11 sm:text-meta"
       >
-        {head ? <span data-slot="ask-preview-where-head" className="max-w-[35%] shrink-0 truncate">{head}</span> : null}
-        {/* Clip the leading directories first, keeping the basename and line at the visible end. */}
+        {head ? <span data-slot="ask-preview-where-head" className="min-w-[2ch] shrink-[1000] truncate">{head}</span> : null}
+        {/* A file name too long on its own clips from its start, so the :line stays in sight. */}
         <span data-slot="ask-preview-where-tail" className="min-w-0 truncate [direction:rtl]"><bdi dir="ltr">{where.slice(head.length)}</bdi></span>
       </PopoverTrigger>
       <PopoverContent align="start" collisionPadding={12} aria-label="Full file path" className="max-w-[calc(100vw-1.5rem)] p-3">

@@ -33,7 +33,7 @@ describe('ReviewDraftText', () => {
 describe('ReviewDraftLocation', () => {
   const where = 'src/features/checkout/fixtures/FixtureCheckout.ts:39'
 
-  it('clips the directories toward the middle and keeps the full checkbox description', () => {
+  it('clips the directories in the middle, keeps the file name whole and the full checkbox description', () => {
     render(
       <>
         <label><input type="checkbox" aria-describedby="draft-path" />Post</label>
@@ -45,9 +45,11 @@ describe('ReviewDraftLocation', () => {
     expect(path.title).toBe(where)
     expect(path.textContent).toBe(where)
     expect(path.dataset.truncate).toBe('middle')
-    expect(path.querySelector('[data-slot="ask-preview-where-head"]')?.textContent).toBe('src/')
+    const head = path.querySelector('[data-slot="ask-preview-where-head"]')!
+    expect(head.textContent).toBe('src/features/checkout/fixtures/')
+    expect(head.classList.contains('truncate')).toBe(true)
     const tail = path.querySelector('[data-slot="ask-preview-where-tail"]')!
-    expect(tail.textContent).toBe('features/checkout/fixtures/FixtureCheckout.ts:39')
+    expect(tail.textContent).toBe('FixtureCheckout.ts:39')
     expect(tail.classList.contains('truncate')).toBe(true)
     expect(tail.classList.contains('[direction:rtl]')).toBe(true)
     expect(tail.querySelector('bdi')?.dir).toBe('ltr')

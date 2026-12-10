@@ -190,7 +190,7 @@ function draftTab(m, t) {
   if (d.drafting) return `<div class="rvd"><div class="rv-verdict v-run">${I('refresh', 's14')}<span class="grow"><b>Drafting.</b><span class="soft"> Checked out ${esc(t.branch)}; the comments will appear under their lines.</span></span>${prChip(m.prs[t.pr])}</div><div class="log">${t.log.map(esc).join('\n')}</div></div>`;
   if (d.sent && !d.files.length) {
     const [tone, label] = SENT_PILL[d.sent.verdict];
-    return `<div class="rvd"><div class="rv-verdict v-${tone === 'nit' ? 'nit' : tone}">${I(tone === 'ok' ? 'check-c' : 'send', 's14')}<span class="grow"><b>You sent: ${esc(label.toLowerCase())}.</b><span class="soft"> · ${esc(d.sent.day || 'Today')} ${esc(d.sent.at)}</span></span>${prChip(m.prs[t.pr])}</div><p class="lead">${esc(d.summary)}</p>${d.sentList.length ? `<p class="kick">Comments you sent</p>${d.sentList.map(([f, l, x]) => `<div class="rvc sent flat"><span class="mono soft small">${esc(f)}:${l}</span><p>${esc(x)}</p></div>`).join('')}` : '<p class="rempty">No line comments: the summary said it all.</p>'}</div>`;
+    return `<div class="rvd"><div class="rv-verdict v-${tone === 'nit' ? 'nit' : tone}">${I(tone === 'ok' ? 'check-c' : 'send', 's14')}<span class="grow"><b>You sent: ${esc(label.toLowerCase())}.</b><span class="soft"> · ${esc(d.sent.day || 'Today')} ${esc(d.sent.at)}</span></span>${prChip(m.prs[t.pr])}</div><p class="lead">${esc(d.summary)}</p>${d.sentList.length ? `<p class="kick">Comments you sent</p>${d.sentList.map(([f, l, x]) => `<div class="rvc sent flat"><span class="rv-path mono soft small" title="${esc(f)}:${l}">${pathHtml(f, l)}</span><p>${esc(x)}</p></div>`).join('')}` : '<p class="rempty">No line comments: the summary said it all.</p>'}</div>`;
   }
   const dd = drafted(d); const acc = outgoing(d).filter((c) => !c.mine).length; const dis = dd.filter((c) => c.st === 'dismissed').length; const k = toDecide(d).length; const mine = live(d).filter((c) => c.mine).length;
   const sumBox = ro ? `<div class="rv-summary"><p class="kick">Summary · posted as the review’s body</p><p class="rv-sumtext">${esc(d.summary)}</p></div>`
@@ -250,6 +250,9 @@ function githubTab(m, t) {
 }
 const ghRow = (c) => `<div class="ghc"><span class="ghc-who">${esc(c.who)}</span><span class="soft"> · ${esc(c.at)}</span><p>${esc(c.text)}</p></div>`;
 
+/* file:line truncated in the middle: the directories give way, the file name and line stay (the cockpit's ReviewDraftLocation). */
+function pathHtml(f, l) { const i = f.lastIndexOf('/'); return `${i > 0 ? `<span class="rv-dir">${esc(f.slice(0, i + 1))}</span>` : ''}<span class="rv-base">${esc(f.slice(i + 1))}:${l}</span>`; }
+
 /* ---------- the reply box for a draft ---------- */
 function sendBox(m, dc, where, pos, total) {
   const t = m.tasks[dc.task]; const d = t.draft; const p = m.prs[dc.pr];
@@ -260,8 +263,9 @@ function sendBox(m, dc, where, pos, total) {
   if (where === 'tab') {
     const armed = S.armed === dc.id;
     const note = k ? `<span class="rw">${word(k)} undecided, not sent</span>` : '';
-    const sel = `<select class="sel" data-act-change="rv-verdict" data-id="${t.id}" aria-label="Verdict" data-uc="rv-verdict">${Object.keys(VERB).map((v) => `<option value="${v}" ${d.verdict === v ? 'selected' : ''}>${VERB[v]}${v === d.suggest ? ' (suggested)' : ''}</option>`).join('')}</select>`;
-    return `<div class="${cls} compact rvsend" data-dec="${dc.id}"><p class="rrow"><span class="rk">${label}</span><span class="rq" title="${esc(q)}">${esc(q)}</span>${note}</p><div class="rrow2"><div class="acts">${sel}<button class="btn btn-primary btn-sm ${armed ? 'armed' : ''}" data-act="rv-send" data-id="${dc.id}" data-uc="resp-yes">${armed ? 'Press again to post it under your name' : 'Send review'}</button></div>${input}</div></div>`;
+    // A segmented review state, never a native select (design rules); the primary comes first, nothing squeezes.
+    const seg = `<span class="seg rv-state" role="radiogroup" aria-label="Review state" data-uc="rv-verdict">${['comment', 'approve', 'changes'].map((v) => `<button role="radio" aria-checked="${d.verdict === v}" aria-pressed="${d.verdict === v}" data-act="rv-verdict-set" data-id="${t.id}" data-v="${v}" data-uc="rv-verdict-${v}" title="${v === d.suggest ? 'Suggested' : ''}">${VERB[v]}${v === d.suggest ? '<i class="rv-sugdot" aria-label="suggested"></i>' : ''}</button>`).join('')}</span>`;
+    return `<div class="${cls} compact rvsend" data-dec="${dc.id}"><p class="rrow"><span class="rk">${label}</span><span class="rq" title="${esc(q)}">${esc(q)}</span>${note}</p><div class="rrow2"><div class="acts"><button class="btn btn-primary btn-sm ${armed ? 'armed' : ''}" data-act="rv-send" data-id="${dc.id}" data-uc="resp-yes">${armed ? 'Press again to post it under your name' : 'Send review'}</button>${seg}</div>${input}</div></div>`;
   }
   const armed = S.armed === dc.id + ':all';
   const n = outgoing(d).length + k;
@@ -334,6 +338,7 @@ function askDraft(m, dc, text) {
 function rvAct(a, el, m) {
   const tid = el.dataset.id, v = el.dataset.v; const t = m.tasks[tid];
   switch (a) {
+    case 'rv-verdict-set': { if (t && VERB[v]) { t.draft.verdict = v; S.armed = null; } return true; }
     case 'rv-accept': { const c = findC(m, tid, v); if (c) c.st = 'accepted'; S.flags.rvDecided = true; return true; }
     case 'rv-dismiss': { const c = findC(m, tid, v); if (c) c.st = 'dismissed'; S.flags.rvDecided = true; return true; }
     case 'rv-undo': { const c = findC(m, tid, v); if (c) { c.st = 'proposed'; c.edited = false; } return true; }
