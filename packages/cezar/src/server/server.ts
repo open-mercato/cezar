@@ -7,9 +7,10 @@ import { resolveDeferredReset, deferredHoldUntil } from '../automations/deferred
 import { deferredStartOptions, previewDeferredStart, digest, validateDeferredBinding } from '../automations/deferred-start.ts';
 import { deferredOptionsInputSchema, deferredPreviewInputSchema, deferredCreateInputSchema, deferredMutationQuerySchema } from '@open-mercato/cezar-contract';
 import { answerQuestionInputSchema, messageInputSchema, parseQuestionKey, questionKeyParamSchema } from '@open-mercato/cezar-contract';
-import { DEFAULT_PHONE_PUSH_PREFS, attentionOverrideClearInputSchema, attentionOverrideInputSchema, phonePushPrefsSchema, phonePushSettingsSchema, type AttentionResponse, type GitStatusResponse } from '@open-mercato/cezar-contract';
+import { DEFAULT_PHONE_PUSH_PREFS, attentionOverrideClearInputSchema, attentionOverrideInputSchema, attentionSkipClearInputSchema, attentionSkipInputSchema, phonePushPrefsSchema, phonePushSettingsSchema, type AttentionResponse, type GitStatusResponse, type ManagerMessage } from '@open-mercato/cezar-contract';
 import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount } from '../attention/list.ts';
 import { createAttentionOverrideStore, nextOverrideWake, type AttentionOverrideStore } from '../attention/overrides.ts';
+import { createAttentionSkipStore, skippedCard, type AttentionSkipStore } from '../attention/skips.ts';
 import { createFailureCallStore, type FailureCallStore } from '../attention/failure-calls.ts';
 import { createPrEndMemory, prEndLookup, type PrEndMemory } from '../attention/pr-ends.ts';
 import { createAttentionAnnouncer, createAttentionService } from '../attention/service.ts';
@@ -645,6 +646,8 @@ export interface ServerDeps {
   reviewPublishTask?: ReturnType<typeof createReviewPublishTask>;
   /** Tests inject one off disk; the default lives in `~/.cezar/attention-overrides.json`. */
   attentionOverrides?: AttentionOverrideStore;
+  /** Tests inject one off disk; the default lives in `~/.cezar/attention-skips.json`. */
+  attentionSkips?: AttentionSkipStore;
   /** Tests inject one off disk; the default lives in `~/.cezar/attention-failure-calls.json`. */
   failureCalls?: FailureCallStore;
   /** Tests inject one off disk; the default lives in `~/.cezar/attention-pr-ends.json`. */
@@ -10203,6 +10206,7 @@ export function createAppParts(deps: ServerDeps) {
     const projects = available.map((source) => ({ id: source.id, runs: source.runs() }));
     const roots = new Map(available.map((source) => [source.id, source.root]));
     const overrides = await attentionOverrides.list().catch(() => []);
+    const skips = await attentionSkips.list().catch(() => []);
     const calls = await failureCalls.list().catch(() => []);
     armSnoozeWake(overrides);
     // Fresh forge answers first; what the cache has forgotten, from what cezar saw end (review 2, finding 1).
@@ -10223,6 +10227,15 @@ export function createAppParts(deps: ServerDeps) {
       now: Date.now(),
       olderAfterDays: inbox?.olderAfterDays ?? 0,
       overrides,
+      skips,
+      // Only a task's item folding a manager relay needs its card; read once, and only then.
+      cardOf: (() => {
+        let byId: Map<string, ManagerMessage> | undefined;
+        return (managerId: string, messageId: string) => {
+          byId ??= new Map(managersOn ? managerEngine.askCards(0).map((card) => [`${card.managerId}/${card.message.id}`, card.message as ManagerMessage]) : []);
+          return byId.get(`${managerId}/${messageId}`);
+        };
+      })(),
       failureCalls: calls,
       prState: (projectId, number) => {
         const root = roots.get(projectId);
@@ -10261,6 +10274,9 @@ export function createAppParts(deps: ServerDeps) {
   };
   deps.onDispose?.(() => { if (snoozeTimer) clearTimeout(snoozeTimer); });
   const attentionOverrides = deps.attentionOverrides ?? createAttentionOverrideStore();
+  const attentionSkips = deps.attentionSkips ?? createAttentionSkipStore();
+  // The goal summaries read skips synchronously: load them once at boot, every list refreshes them.
+  void attentionSkips.list().catch(() => {});
   const failureCalls = deps.failureCalls ?? createFailureCallStore();
   const prEnds = deps.prEnds ?? createPrEndMemory();
   // Recounts only while a phone could hear a count push; health and GET read lazily through the cache.
@@ -10312,6 +10328,23 @@ export function createAppParts(deps: ServerDeps) {
       armSnoozeWake(overrides);
       attentionChanged();
       return c.json({ overrides });
+    })
+    // Skip on a decision card (item-cfec0d): "not now", until reopened or its head moves.
+    .get('/workspace/attention/skips', async (c) => c.json({ skips: await attentionSkips.list() }))
+    .post('/workspace/attention/skips', jsonZodValidator(attentionSkipInputSchema), async (c) => {
+      const input = c.req.valid('json');
+      const skips = await attentionSkips.set(input);
+      attentionChanged();
+      workspaceEvents.emit('goal-change', input.managerId ? { managerId: input.managerId } : {});
+      return c.json({ skips });
+    })
+    .post('/workspace/attention/skips/clear', jsonZodValidator(attentionSkipClearInputSchema), async (c) => {
+      const { key } = c.req.valid('json');
+      const managerId = attentionSkips.snapshot().find((entry) => entry.key === key)?.managerId;
+      const skips = await attentionSkips.clear(key);
+      attentionChanged();
+      workspaceEvents.emit('goal-change', managerId ? { managerId } : {});
+      return c.json({ skips });
     });
 
   // ---- chained family: Questions inbox (workspace-level, single-mount) ----
@@ -10941,6 +10974,7 @@ export function createAppParts(deps: ServerDeps) {
     routineChecklist.schedule(data.managerId);
   }));
   const goalsRoutes = goalsRoutinesRoutes({
+    attentionSkips,
     withStoredDrafts: (managerId, messages) => managerEngine.withStoredDrafts(managerId, messages),
     reconcileReviewAsks: (managerId, goalId, messages) => reviewQuestions.messages({ managerId, goalId }, messages),
     requestItemRemoval: (id, goalId, itemId, retry) => managerEngine.requestGoalItemRemoval(id, goalId, itemId, retry),
@@ -10966,6 +11000,7 @@ export function createAppParts(deps: ServerDeps) {
   });
 
   const newViewRuns = newViewRunRoutes({
+    skipped: (managerId) => skippedCard(managerId, attentionSkips.snapshot()),
     requireManagers,
     projects: workspaceProjectSources,
     manager: (id) => managerStore.get(id),

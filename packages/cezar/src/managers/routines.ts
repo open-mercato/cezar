@@ -894,6 +894,7 @@ export function summarizeGoal(
   context?: GoalPrContext,
   routine?: GoalRoutineProjection,
   workspaceDecisions?: ReturnType<typeof openGoalDecisions>,
+  skipped?: Parameters<typeof openGoalDecisions>[2],
 ): GoalSummary {
   let activeTaskCount = 0;
   let waitingTaskCount = 0;
@@ -915,7 +916,7 @@ export function summarizeGoal(
   }
   const mergeStyle = effectiveMergeProposals(manager, goal);
   const attention = goal.status === 'done' ? undefined : projectGoalAttention(
-    goal, refs, runsByProject, context, manager.inactive ? [] : openGoalDecisions(goalsStore.allMessages(manager.id, goal.id), mergeStyle),
+    goal, refs, runsByProject, context, manager.inactive ? [] : openGoalDecisions(goalsStore.allMessages(manager.id, goal.id), mergeStyle, skipped),
     routine, workspaceDecisions && !manager.inactive
       ? { decisions: workspaceDecisions, mergeStyle, projects: manager.projects === 'all' ? [] : manager.projects }
       : undefined,
