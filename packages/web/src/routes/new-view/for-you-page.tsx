@@ -19,6 +19,7 @@ import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import { ManagerProjectsContext, ManagerReferenceText } from '@/routes/manager/manager-reference'
 import type { AttentionActions } from '@/routes/now/now-attention'
 import { optionAnswer } from '@/routes/now/now-attention-model'
+import { OptionChips } from '@/routes/now/option-chips'
 import { useNeedsYouActions } from '@/routes/now/use-needs-you-actions'
 
 import { usePendingQuestionKeys, useForYou } from './for-you'
@@ -156,7 +157,7 @@ function Row({ slot, to, state, label, workspace, kicker, title, why, children }
       <Avatar workspace={workspace} />
       <div className="pointer-events-none relative min-w-0 flex-1 [&_a]:pointer-events-auto [&_button]:pointer-events-auto [&_input]:pointer-events-auto">
         <p className="flex flex-wrap items-baseline gap-x-1 text-label text-muted-foreground [&_b]:font-semibold [&_b]:text-foreground">{kicker}</p>
-        <p className="mt-0.5 text-body leading-snug font-semibold wrap-anywhere text-foreground">{title}</p>
+        <p data-slot="for-you-title" className="mt-0.5 min-w-40 text-body leading-snug font-semibold wrap-anywhere text-foreground">{title}</p>
         {why ? <p className="mt-0.5 line-clamp-2 text-ui leading-normal text-muted-foreground">{why}</p> : null}
         {children ? <div data-slot="for-you-actions" className="mt-2 flex flex-wrap items-center gap-2">{children}</div> : null}
       </div>
@@ -212,13 +213,9 @@ function DecideCardRow({ row, actions }: { row: DecideCard; actions: AttentionAc
   if (item.kind === 'question' && item.options?.length) {
     buttons = (
       <>
-        {item.options.slice(0, 4).map((label, position) => (
-          <Button key={label} size="sm" variant={position === 0 ? 'primary' : 'outline'} disabled={busy} data-slot="for-you-answer"
-            className="h-auto min-h-[30px] max-w-full py-1 text-left whitespace-normal wrap-anywhere"
-            onClick={() => run(() => actions.answer(item, optionAnswer(item, label)), 'Could not send the answer')}>
-            {inlineReferenceText(label)}
-          </Button>
-        ))}
+        {/* The answers wrap on their own line, capped with "+N more" (item-3b15c6). */}
+        <OptionChips options={item.options} href={href} busy={busy} slot="for-you-answer" primaryFirst className="basis-full"
+          onPick={(label) => run(() => actions.answer(item, optionAnswer(item, label)), 'Could not send the answer')} />
         {open(false)}
       </>
     )

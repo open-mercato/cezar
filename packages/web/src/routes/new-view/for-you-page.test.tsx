@@ -117,6 +117,20 @@ describe('ForYouPage', () => {
     expect(screen.getByRole('button', { name: /^Not here, handled without you: one failure the manager is retrying · one task running or queued/ })).toBeTruthy()
   })
 
+  it('puts long answers on their own capped line under a readable title (item-3b15c6)', () => {
+    const options = ['Start in the mobile app goal with the phone relay', 'Start in the new workspace view goal', 'Start in the agent accounts goal', 'Start in the release goal with the cache fixes']
+    state.attention = [{ key: 'q-long', kind: 'question', title: 'Where should this start?', since: at(20), counted: true, managerId: 'delivery', goalId: 'home', options }]
+    state.goals = [goal('home')]
+    view()
+    const row = document.querySelector('[data-slot="for-you-decide-row"]')!
+    expect(row.querySelector('[data-slot="for-you-title"]')!.className).toMatch(/\bmin-w-40\b/)
+    const chips = row.querySelector('[data-slot="option-chips"]')!
+    expect(chips.className).toContain('basis-full')
+    expect(chips.querySelectorAll('[data-slot="for-you-answer"]')).toHaveLength(3)
+    expect(chips.querySelector('[data-slot="option-chips-more"]')!.textContent).toBe('+1 more')
+    expect(row.querySelector('[data-slot="for-you-open"]')).toBeTruthy()
+  })
+
   it('opens the Try it target in the app with its one button', () => {
     state.goals = [goal('home', [{ id: 'redesign', title: 'Redesign', done: false, tryIt: { target: '/ws/delivery', at: at(30) } }])]
     view()
