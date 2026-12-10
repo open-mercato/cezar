@@ -126,6 +126,26 @@ export function isAutomaticDoneBy(doneBy: GoalChecklistDoneBy | undefined): done
  * gave it, `doneBy: 'goal-pr'` the tick for work pushed into the goal's still-open PR, and
  * `reopened` keeps an automatically ticked item open once the user unticks it.
  */
+/** "Ready to try" (item-a18b49, spec 2026-12-10-for-you): a manager points the user at the exact place to check. */
+export const goalChecklistTryItSchema = z.object({
+  /** An in-app path (`/ws/…`, `/w/…`) or an http(s) URL: the one button opens it. */
+  target: z.string().trim().min(1).max(500),
+  /** The button's words, e.g. "Open the workspace home". */
+  label: z.string().trim().min(1).max(80).optional(),
+  /** One line on what to look at. */
+  note: z.string().trim().min(1).max(300).optional(),
+  at: z.string(),
+});
+export type GoalChecklistTryIt = z.infer<typeof goalChecklistTryItSchema>;
+
+/** The user's answer to a Try it row. Never ticks the item: the manager reads it and confirms with the user. */
+export const goalChecklistTryVerdictSchema = z.object({
+  verdict: z.enum(['good', 'not-yet']),
+  note: z.string().trim().min(1).max(1000).optional(),
+  at: z.string(),
+});
+export type GoalChecklistTryVerdict = z.infer<typeof goalChecklistTryVerdictSchema>;
+
 export const goalChecklistUserItemSchema = z.object({
   id: z.string().min(1).max(80),
   title: z.string().trim().min(1).max(200),
@@ -150,6 +170,10 @@ export const goalChecklistUserItemSchema = z.object({
     at: z.string(),
     goalPr: z.object({ projectId: boundedId, number: z.number().int().positive() }).optional(),
   }).optional(),
+  /** Set by the manager: ready for the user to check (For you › Try it). */
+  tryIt: goalChecklistTryItSchema.optional(),
+  /** The user's Looks good / Not yet on the current `tryIt`; a newer `tryIt` asks again. */
+  tryVerdict: goalChecklistTryVerdictSchema.optional(),
 });
 export type GoalChecklistUserItem = z.infer<typeof goalChecklistUserItemSchema>;
 
@@ -473,6 +497,13 @@ export const goalChecklistItemParamSchema = z.object({
   goalId: goalIdSchema,
   itemId: z.string().min(1).max(80),
 });
+
+/** `POST …/goals/:goalId/items/:itemId/try-verdict` (user only): answers `{ goal, item }` like the other item routes. */
+export const goalTryVerdictInputSchema = z.object({
+  verdict: z.enum(['good', 'not-yet']),
+  note: z.string().trim().min(1).max(1000).optional(),
+});
+export type GoalTryVerdictInput = z.infer<typeof goalTryVerdictInputSchema>;
 
 
 /** `POST …/goals/:goalId/items`: `fromMessageId` is a user message of this goal's chat, or `last`. */

@@ -20,6 +20,15 @@ export const attentionSettledSchema = z.object({
 });
 export type AttentionSettled = z.infer<typeof attentionSettledSchema>;
 
+/** A manager's call on a failed task (item-a18b49): only `needs-you` puts it in For you › Decide. */
+export const attentionFailureCallSchema = z.object({
+  call: z.enum(['needs-you', 'retrying']),
+  /** One line, shown as the row's why. */
+  why: z.string().trim().min(1).max(300).optional(),
+  at: z.string(),
+});
+export type AttentionFailureCall = z.infer<typeof attentionFailureCallSchema>;
+
 export const attentionItemSchema = z.object({
   /** Stable per item: a re-raised wait gets a new key. */
   key: z.string(),
@@ -45,6 +54,8 @@ export const attentionItemSchema = z.object({
   actionId: z.string().optional(),
   /** Probably no longer needs the user (spec 2026-11-23-needs-you-triage): listed apart, never counted. */
   settled: attentionSettledSchema.optional(),
+  /** `failed`: the manager's call, when one was made. Absent means the manager has not escalated it. */
+  failureCall: attentionFailureCallSchema.optional(),
 });
 export type AttentionItem = z.infer<typeof attentionItemSchema>;
 
