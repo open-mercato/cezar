@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -252,5 +252,31 @@ describe('GitHub review comments on the Changes tab', () => {
     await waitFor(() => expect(document.querySelectorAll('[data-slot="diff-file"]')).toHaveLength(2))
     expect(paths.some((p) => p.includes('review-comments'))).toBe(false)
     expect(document.querySelector('[data-slot="gh-review-thread"]')).toBeNull()
+    expect(document.querySelector('[data-slot="gh-review-refresh"]')).toBeNull()
+  })
+
+  it('refreshes past the server cache and draws what GitHub answers now', async () => {
+    let review: GithubReviewCommentsData = { available: true, comments: [comment({ id: 1, line: 1, body: 'first' })] }
+    const paths: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input)
+        paths.push(path)
+        if (path.includes('/review-comments')) return json(review)
+        if (path === '/api/v1/runs/r1') return json(RUN)
+        if (path === '/api/v1/runs/r1/changes') return json(CHANGES)
+        if (path === '/api/v1/health') return json(HEALTH)
+        if (path === '/api/v1/runs') return json([])
+        return json({})
+      }),
+    )
+    renderRoute()
+    await waitFor(() => expect(rowThread('notes.md', 'data-new-line', 1)?.querySelector('[data-slot="gh-review-thread"]')).toBeTruthy())
+    review = { available: true, comments: [comment({ id: 2, line: 2, body: 'second' })] }
+    fireEvent.click(document.querySelector('[data-slot="gh-review-refresh"]')!)
+    await waitFor(() => expect(rowThread('notes.md', 'data-new-line', 2)?.querySelector('[data-slot="gh-review-thread"]')).toBeTruthy())
+    expect(paths.some((p) => p.includes('/review-comments') && p.includes('refresh=1'))).toBe(true)
+    expect(rowThread('notes.md', 'data-new-line', 1)?.querySelector('[data-slot="gh-review-thread"]') ?? null).toBeNull()
   })
 })

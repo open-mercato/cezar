@@ -3043,6 +3043,19 @@ export function useGithubReviewComments(number: number | undefined) {
   })
 }
 
+/** Re-reads the PR's review comments past the 60 s server cache, for the Changes tab's refresh. */
+export function useRefreshGithubReviewComments() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (number: number) => {
+      // Captured before the await, so a project switch mid-flight cannot file it under another scope.
+      const key = queryKeys.githubReviewComments(number)
+      return { key, data: await getGithubReviewComments(number, { refresh: true }) }
+    },
+    onSuccess: ({ key, data }) => queryClient.setQueryData(key, data),
+  })
+}
+
 export function useGithubPrChanges(number: number | undefined) {
   return useQuery({
     queryKey: ['github', 'pr-changes', number ?? 0],

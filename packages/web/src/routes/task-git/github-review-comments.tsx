@@ -1,8 +1,10 @@
 import type { ChangedFile, GithubReviewComment } from '@open-mercato/cezar-api-client'
-import { ChevronRightIcon, ExternalLinkIcon } from 'lucide-react'
+import { ChevronRightIcon, ExternalLinkIcon, LoaderCircleIcon, RefreshCwIcon } from 'lucide-react'
 
 import { createAnchorResolver, type DiffExternalThread, type DiffLineAnchor } from '@/components/diff'
 import { GithubIcon } from '@/components/icons'
+import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { shortAge } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -210,5 +212,35 @@ export function GithubCommentsOffDiff({ items }: { items: PlacedThreads['offDiff
         ))}
       </div>
     </details>
+  )
+}
+
+/** The Changes toolbar's re-read of the PR's GitHub review comments, past the 60 s cache. */
+export function GithubReviewRefresh({ refreshing, onRefresh }: { refreshing: boolean; onRefresh: () => void }) {
+  return (
+    <TooltipProvider delayDuration={300}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            data-slot="gh-review-refresh"
+            aria-label="Refresh GitHub review comments"
+            aria-busy={refreshing || undefined}
+            disabled={refreshing}
+            onClick={onRefresh}
+          >
+            {refreshing ? (
+              <LoaderCircleIcon aria-hidden="true" className="motion-safe:animate-spin" />
+            ) : (
+              <RefreshCwIcon aria-hidden="true" />
+            )}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" sideOffset={6}>
+          Refresh GitHub review comments
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   )
 }
