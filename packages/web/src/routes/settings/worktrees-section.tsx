@@ -6,6 +6,17 @@ import { putConfig } from '@/api/client'
 import { queryKeys, useConfig } from '@/api/queries'
 import type { ConfigResponse, SetConfigInput } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { buttonVariants } from '@/components/ui/button'
 import { IntegerStepper } from '@/components/integer-stepper'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -60,6 +71,8 @@ function WorktreesForm({ config }: { config: ConfigResponse }) {
   const queryClient = useQueryClient()
   const [saved, flash] = useSavedFlash()
   const [savedKey, setSavedKey] = useState<keyof SetConfigInput | null>(null)
+  // Turning discard on deletes files for good on the next pass, so it asks first; off is one click.
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
 
   const save = useMutation({
     mutationFn: (patch: SetConfigInput) => putConfig(patch),
@@ -153,9 +166,32 @@ function WorktreesForm({ config }: { config: ConfigResponse }) {
             data-slot="worktrees-discard-local-changes"
             checked={config.worktreeDiscardLocalChanges ?? false}
             disabled={save.isPending}
-            onCheckedChange={(on) => save.mutate({ worktreeDiscardLocalChanges: on })}
+            onCheckedChange={(on) => (on ? setConfirmDiscard(true) : save.mutate({ worktreeDiscardLocalChanges: false }))}
           />
         </FormRow>
+
+        <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
+          <AlertDialogContent data-slot="worktrees-discard-confirm">
+            <AlertDialogHeader>
+              <AlertDialogTitle>Discard local changes in finished worktrees?</AlertDialogTitle>
+              <AlertDialogDescription>
+                From the next reclaim pass, done, failed and cancelled tasks lose their worktree together with
+                uncommitted, untracked and ignored files (.env, notes, local data). Those files cannot be
+                recovered. Commits stay on each task's branch.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                data-action="worktrees-discard-confirm"
+                className={buttonVariants({ variant: 'destructive' })}
+                onClick={() => save.mutate({ worktreeDiscardLocalChanges: true })}
+              >
+                Discard local changes
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         <FormRow
           saved={saved && savedKey === 'archivedTaskDeleteDays'}

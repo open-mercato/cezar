@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createWorktree, localBranchExists, pruneOrphans, WORKTREES_DIR } from '../git-worktree.ts';
 import { deleteExpiredArchivedTasks } from './archived-cleanup.ts';
-import { reclaimIdleWorktrees, reclaimRunWorktrees, reclaimSelectedWorktrees, rematerializeReclaimedWorktree, sweepWorktreeBacklog } from './retention.ts';
+import { enforceWorktreeRetention, previewConfiguredReclaim, reclaimIdleWorktrees, reclaimRunWorktrees, reclaimSelectedWorktrees, rematerializeReclaimedWorktree, sweepWorktreeBacklog } from './retention.ts';
 import { RunStore, type RunRecord } from './store.ts';
 
 // Safety audit 676767d5: every automatic removal path keeps the user's work. Each case removed the
@@ -82,6 +82,19 @@ describe('automatic worktree removal keeps the user\'s work', () => {
     expect(await reclaimIdleWorktrees(repo, store, 7, idle)).toEqual([done.id]);
     expect(existsSync(review.worktreePath!)).toBe(true);
     expect(notes(done.id).some((m) => m.includes('were discarded'))).toBe(true);
+  });
+
+  it('"Reclaim now" previews the landed pass with the discard opt-in as the real pass removes (PR #2743 review)', async () => {
+    // Landed (no commits past main), dirty, and too recent for the age pass: only the landed pass can take it.
+    const run = await seed('done', 60_000);
+    writeFileSync(join(run.worktreePath!, 'draft.txt'), 'mine\n');
+    const now = { ...idle, isLive: () => false };
+    expect(await previewConfiguredReclaim(repo, store, now.isLive)).toEqual([]);
+
+    writeFileSync(join(repo, '.ai/cezar/config.json'), JSON.stringify({ worktreeDiscardLocalChanges: true }));
+    expect(await previewConfiguredReclaim(repo, store, now.isLive)).toEqual([run.id]);
+    expect(await enforceWorktreeRetention(repo, store, now)).toEqual([run.id]);
+    expect(existsSync(run.worktreePath!)).toBe(false);
   });
 
   it('removes a tree whose unpushed commits are on its kept branch (PR #2657 finding 1)', async () => {

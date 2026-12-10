@@ -717,11 +717,17 @@ export async function previewConfiguredReclaim(
   // Landed: pushed or merged work (as `reclaimLandedWorktrees`, minus its kept flags).
   const landing = opts.landing ?? worktreeLanding;
   const landed: string[] = [];
+  const discards = await worktreeDiscardsLocalChanges(repoRoot);
   for (const run of runs.filter((r) => landedCandidate(r, isLive) && existsSync(r.worktreePath!))) {
     const parent = run.dispatch?.parentRunId ? byId.get(run.dispatch.parentRunId) : undefined;
     const ended = FINISHED.has(run.status);
     const into = ended ? [parent?.branch, run.baseBranch] : [parent?.branch ?? run.baseBranch];
-    if ((await landing(repoRoot, run, into, { remotes: ended }).catch(() => ({ safe: false }))).safe) landed.push(run.id);
+    // The same discard override as the real landed pass, or the dry run understates it.
+    const verdict = await landing(repoRoot, run, into, {
+      remotes: ended,
+      ...(discards && ended ? { hasUnpreservedWork: async () => false } : {}),
+    }).catch(() => ({ safe: false }));
+    if (verdict.safe) landed.push(run.id);
   }
   await take(landed);
   // Count: a tree the landed pass removed (not merely handed to a hook) no longer counts toward `keep`.

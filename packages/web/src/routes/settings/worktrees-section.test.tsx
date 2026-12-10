@@ -272,13 +272,27 @@ describe('Project settings → Worktrees: archived-task lifetime (spec 2026-11-1
 })
 
 describe('Project settings → Worktrees: discard local changes', () => {
-  it('is off by default and saves the opt-in', async () => {
+  it('is off by default and saves the opt-in only after the confirm', async () => {
     serve()
     renderAt('/settings/worktrees')
     const toggle = await screen.findByRole('switch', { name: /discard local changes/i })
     expect(toggle.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(toggle)
+    const confirm = await screen.findByRole('button', { name: 'Discard local changes' })
+    expect(requests.some((r) => r.method === 'PUT')).toBe(false)
+    fireEvent.click(confirm)
     await waitFor(() => expect(requests.find((r) => r.method === 'PUT')?.body).toEqual({ worktreeDiscardLocalChanges: true }))
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('cancelling the confirm saves nothing', async () => {
+    serve()
+    renderAt('/settings/worktrees')
+    const toggle = await screen.findByRole('switch', { name: /discard local changes/i })
+    fireEvent.click(toggle)
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Discard local changes' })).toBeNull())
+    expect(requests.some((r) => r.method === 'PUT')).toBe(false)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
   })
 })

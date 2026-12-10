@@ -483,7 +483,7 @@ export const configResponseSchema = z.object({
   worktreeIdleDaysOwn: z.boolean(),
   /** Opt-in: removing a finished task's worktree also discards its uncommitted and ignored files. */
   worktreeDiscardLocalChanges: z.boolean(),
-  /** Why `worktreeDiscardLocalChanges` is not honored here (a git-tracked config.json), or null. */
+  /** Why `worktreeDiscardLocalChanges` is not honored here (a git-tracked config.json, or git could not tell), or null. */
   worktreeDiscardLocalChangesBlocked: z.string().nullable(),
   /** Delete archived tasks after N days; 0 = never. Effective value: the repo's own, else the
    *  workspace default. */

@@ -7583,7 +7583,8 @@ export function createAppParts(deps: ServerDeps) {
           : await previewReclaim(repoRoot, store, targets, { explicit: true, lifecycle: manager.lifecycle });
         return c.json({ reclaimed, dryRun: true });
       }
-      // "Reclaim now" is the user's own ask: no grace period; never-reclaim and content checks hold.
+      // "Reclaim now" is the user's own ask: no grace period; never-reclaim holds, and content checks
+      // hold unless the project discards local changes (finished trees only).
       const reclaimed = targets === null
         ? await enforceWorktreeRetention(repoRoot, store, { ...opts, graceMs: 0 })
         : await reclaimSelectedWorktrees(repoRoot, store, targets, { ...opts, explicit: true });
