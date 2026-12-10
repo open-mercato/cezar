@@ -1463,7 +1463,7 @@ describe('/manager/:id', () => {
     seedChat({ pendingActions: 1, quickPrompts: [{ label: 'Standup', prompt: 'Write my standup.' }] })
     server.messages = [actionMessage(3)]
     renderAt('/manager/global')
-    await screen.findByRole('button', { name: 'Approve' })
+    await screen.findByRole('button', { name: 'Merge' })
     fireEvent.change(composer(), { target: { value: '' } })
     expect(chips()).toBeNull()
   })
@@ -1487,27 +1487,32 @@ describe('/manager/:id', () => {
   it('approves through the decision route, never as a chat message', async () => {
     server.messages = [actionMessage(3)]
     renderAt('/manager/global')
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
-    expect(posted('/global/actions/a3/decision')).toEqual([])
     fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
     await waitFor(() => {
-      expect(posted('/global/actions/a3/decision')[0]?.body).toEqual({ decision: 'approve' })
+      expect(posted('/global/actions/a3/decision')[0]?.body).toMatchObject({ decision: 'approve' })
     })
     expect(posted('/global/messages')).toEqual([])
+  })
+
+  it('settles the card after a decision without the live stream', async () => {
+    server.messages = [actionMessage(3)]
+    renderAt('/manager/global')
+    fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
+    server.messages = [actionMessage(3, { status: 'done', result: 'Merged #12.' })]
+    await waitFor(() => expect(document.querySelector('[data-action-id="a3"]')?.getAttribute('data-status')).toBe('done'))
   })
 
   it('sends the identical decision request with the step switched off', async () => {
     const seed = (managerConfirm?: object) => (client: QueryClient) => client.setQueryData(workspaceQueryKeys.uiState, { managerConfirm })
     server.messages = [actionMessage(3)]
     renderAt('/manager/global', seed())
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
     await waitFor(() => expect(posted('/global/actions/a3/decision')).toHaveLength(1))
     const confirmed = posted('/global/actions/a3/decision')[0]
     cleanup()
     calls.length = 0
     renderAt('/manager/global', seed({ 'merge-pr': false }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Merge' }))
     await waitFor(() => expect(posted('/global/actions/a3/decision')).toHaveLength(1))
     expect(posted('/global/actions/a3/decision')[0]).toEqual(confirmed)
   })
@@ -1516,7 +1521,7 @@ describe('/manager/:id', () => {
     server.messages = [actionMessage(3), actionMessage(4)]
     renderAt('/manager/global')
     vi.mocked(fetch).mockImplementationOnce(() => new Promise(() => {}))
-    const rejects = await screen.findAllByRole('button', { name: 'Reject' }) as HTMLButtonElement[]
+    const rejects = await screen.findAllByRole('button', { name: 'Don’t merge' }) as HTMLButtonElement[]
     fireEvent.click(rejects[0]!)
     expect(rejects[0]!.disabled).toBe(true)
     expect(rejects[1]!.disabled).toBe(false)
@@ -1554,7 +1559,7 @@ describe('/manager/:id', () => {
       server.managers = [managerFixture({ pendingActions: 2, pendingQuestions: 1 })]
       server.messages = [actionMessage(3)]
       renderAt('/manager/global')
-      await screen.findByRole('button', { name: 'Approve' })
+      await screen.findByRole('button', { name: 'Merge' })
       expect(strip()!.querySelector('[data-slot="manager-needs-you-count"]')?.textContent).toBe('2 approvals · 1 question')
       expect(strip()!.querySelector('[data-slot="status-dot"]')?.className).toContain('bg-info')
       expect(strip()!.className).toContain('border-b')
@@ -1674,7 +1679,8 @@ describe('/manager/:id', () => {
     await waitFor(() => expect(announcer()).toBe('Global Manager replied: Work is done'))
   })
 
-  it('keeps the floating jump button off the last lines by exactly its measured height', async () => {
+  /** Scroll the reader off the tail with the floating row laid out as `position` (md+ overlays it). */
+  async function leaveTailWithFloatingRow(position: 'absolute' | 'static') {
     const observed: Array<{ target: Element; options: ResizeObserverOptions | undefined; fire: () => void }> = []
     vi.stubGlobal('ResizeObserver', class {
       constructor(private callback: () => void) {}
@@ -1686,23 +1692,43 @@ describe('/manager/:id', () => {
       const height = this.dataset.slot === 'manager-floating' && this.childElementCount > 0 ? 52 : 0
       return { height, width: 0, top: 0, bottom: height, left: 0, right: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
     })
-    onTestFinished(() => rect.mockRestore())
+    const real = window.getComputedStyle.bind(window)
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const computed = real(element, pseudo)
+      return (element as HTMLElement).dataset?.slot === 'manager-floating'
+        ? new Proxy(computed, { get: (target, key) => (key === 'position' ? position : Reflect.get(target, key)) })
+        : computed
+    })
+    onTestFinished(() => {
+      rect.mockRestore()
+      style.mockRestore()
+    })
     seedChat()
     renderAt('/manager/global')
     await screen.findByText('jak progres prac')
     const body = document.querySelector<HTMLElement>('[data-slot="manager-transcript-body"]')!
     expect(body.style.paddingBottom).toBe('')
-    // The reader scrolls up: the jump button appears over the tail.
     const box = document.querySelector<HTMLElement>('[data-slot="manager-transcript"]')!
     Object.defineProperty(box, 'scrollHeight', { value: 900, configurable: true })
     Object.defineProperty(box, 'clientHeight', { value: 300, configurable: true })
-    // Once at the tail, then up: only a scroll that moved up counts as the reader leaving.
     box.scrollTop = 600
     fireEvent.scroll(box)
     box.scrollTop = 0
     fireEvent.scroll(box)
     await waitFor(() => expect(document.querySelector('[data-slot="manager-scroll-bottom"]')).not.toBeNull())
     act(() => observed.filter(({ target }) => target.getAttribute('data-slot') === 'manager-floating').forEach(({ fire }) => fire()))
+    return { body, observed, row: document.querySelector<HTMLElement>('[data-slot="manager-floating"]')! }
+  }
+
+  it('lays the jump button out in flow on a phone, so it never sits on a card button', async () => {
+    const { body, row } = await leaveTailWithFloatingRow('static')
+    // Below md the row is its own strip above the composer (item 7f84e6) and reserves nothing.
+    expect(row.className).toMatch(/(^|\s)max-md:static(\s|$)/)
+    expect(body.style.paddingBottom).toBe('')
+  })
+
+  it('keeps the floating jump button off the last lines by exactly its measured height', async () => {
+    const { body, observed } = await leaveTailWithFloatingRow('absolute')
     expect(body.style.paddingBottom).toMatch(/^calc\((1\.5rem \+ 52px|52px \+ 1\.5rem)\)$/)
     // The padding grows under a pinned reader: the box watches the border box so it re-pins.
     expect(observed.find(({ target }) => target === body)?.options).toEqual({ box: 'border-box' })

@@ -58,7 +58,7 @@ import { TaskReferenceChip } from '@/components/reference-conflict-action'
 import { RepoBaseContext } from '@/components/task-quick-list'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Segmented } from '@/components/segmented'
-import { StatusDescription, StatusMark } from '@/components/status-mark'
+import { TaskStateDescription, TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 import { SubtaskToggle } from '@/components/subtask-toggle'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
@@ -74,7 +74,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { toast } from '@/components/ui/toaster'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { UnreadMarker } from '@/components/unread-marker'
-import { deriveAttention, isIdleClosed, type Attention } from '@/lib/attention'
+import { isIdleClosed } from '@/lib/attention'
+import { taskState, taskStateMeta } from '@/lib/task-state'
 import { isReadDoneItem, isUnread, unreadDoneCount } from '@/lib/read-state'
 import {
   CONTROLS_COLUMN_WIDTH_PX,
@@ -349,7 +350,10 @@ export function TasksOverview({
         data-slot="tasks-header"
         className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-3 border-b border-border bg-background px-3 md:h-14 md:px-5"
       >
-        <h1 className="hidden text-base font-semibold md:block">Tasks</h1>
+        <div className="flex items-center gap-1">
+          <h1 className="hidden text-base font-semibold md:block">Tasks</h1>
+          <TaskStateLegendButton />
+        </div>
         {cacheStatus}
         <div className="inline-flex gap-0.5 rounded-md bg-muted p-[3px]">
           <OverviewTab view="active" current={view} onSelect={onViewChange} count={counts.active}>
@@ -1137,13 +1141,23 @@ function isQuietStatus(run: RunRecord): boolean {
   return run.archived || run.status === 'done' || run.status === 'cancelled' || isIdleClosed(run)
 }
 
-/** A shape per outcome, not a colour alone (WCAG 1.4.1); the Archived view, where outcomes mix,
- *  also prints the word. */
-function QuietStatus({ attention, archived, className }: { attention: Attention; archived: boolean; className?: string }) {
+/** A live run's state as a pill; the dot is decorative because the word beside it says the state. */
+function StatePill({ run, scheduled, className }: { run: RunRecord; scheduled: ReturnType<typeof scheduledResume>; className?: string }) {
+  const state = taskState(run)
+  return (
+    <Pill leading={<TaskStateDot state={state} decorative />} className={className} title={scheduled?.title}>
+      {taskStateMeta(state).label}
+      {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
+    </Pill>
+  )
+}
+
+/** One canonical dot rule across both views; the Archived view, where outcomes mix, also prints the word. */
+function QuietStatus({ run, archived, className }: { run: RunRecord; archived: boolean; className?: string }) {
   return (
     // `px-2.5` is the pill's own padding, so the mark sits on one vertical line down the column.
     <span data-slot="status-quiet" className={cn('inline-flex h-5 items-center px-2.5', className)}>
-      <StatusMark attention={attention} showLabel={archived} />
+      <TaskStateDot run={run} showLabel={archived} />
     </span>
   )
 }
@@ -1254,7 +1268,6 @@ const TableRow = React.memo(function TableRow({
   onAction: ReturnType<typeof useTasksOverviewSelection>['apply']
 }) {
   const navigate = useNavigate()
-  const attention = deriveAttention(run)
   const scheduled = scheduledResume(run)
   const to = `/tasks/${run.id}`
   const cost = formatCost(run.costUsd)
@@ -1347,7 +1360,6 @@ const TableRow = React.memo(function TableRow({
             childCount={childCount}
             subtasksExpanded={subtasksExpanded}
             onToggleSubtasks={onToggleSubtasks}
-            attention={attention}
             scheduled={scheduled}
             reference={reference}
             cost={cost}
@@ -1373,7 +1385,6 @@ function TaskTableCell({
   childCount,
   subtasksExpanded,
   onToggleSubtasks,
-  attention,
   scheduled,
   reference,
   cost,
@@ -1393,7 +1404,6 @@ function TaskTableCell({
   childCount: number
   subtasksExpanded: boolean
   onToggleSubtasks: (id: string) => void
-  attention: ReturnType<typeof deriveAttention>
   scheduled: ReturnType<typeof scheduledResume>
   reference: ReturnType<typeof taskReference>
   cost: string
@@ -1411,14 +1421,11 @@ function TaskTableCell({
       return (
         <td data-column-id={column.id} className={TD_BASE}>
           {isQuietStatus(run) ? (
-            <QuietStatus attention={attention} archived={Boolean(run.archived)} />
+            <QuietStatus run={run} archived={Boolean(run.archived)} />
           ) : (
             /* A scheduled run wears its appointment in the pill, the way a queued one wears its
                queue position — the row's whole answer to "what is this waiting for?". */
-            <Pill dot={attention.tone} pulse={attention.pulse} title={scheduled?.title}>
-              {attention.label}
-              {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
-            </Pill>
+            <StatePill run={run} scheduled={scheduled} />
           )}
         </td>
       )
@@ -1590,7 +1597,7 @@ function TitleCell({
       >
         {title}
         {/* The status cell may be folded, and a quiet one is a glyph: the title says it too. */}
-        {quiet ? <StatusDescription id={statusId} attention={deriveAttention(run)} /> : null}
+        {quiet ? <TaskStateDescription id={statusId} run={run} /> : null}
         {unread ? <UnreadMarker /> : null}
       </Link>
       {/* One chip plus `+N`: the title keeps the cell's width. */}
@@ -1735,7 +1742,6 @@ const TaskCard = React.memo(function TaskCard({
   onAction: ReturnType<typeof useTasksOverviewSelection>['apply']
 }) {
   const navigate = useNavigate()
-  const attention = deriveAttention(run)
   const scheduled = scheduledResume(run)
   const to = `/tasks/${run.id}`
   const repoBase = React.useContext(RepoBaseContext)
@@ -1763,7 +1769,7 @@ const TaskCard = React.memo(function TaskCard({
       )}
     >
       {runTitle(run)}
-      {quiet ? <StatusDescription id={statusId} attention={attention} /> : null}
+      {quiet ? <TaskStateDescription id={statusId} run={run} /> : null}
       {unread ? <UnreadMarker /> : null}
     </Link>
   )
@@ -1795,12 +1801,9 @@ const TaskCard = React.memo(function TaskCard({
         {selectable ? <TaskSelectionCheckbox label={`Select ${runTitle(run)}`} checked={selected}
           disabled={actionsBusy} onChange={() => onSelect(run.id)} /> : null}
         {quiet ? (
-          <QuietStatus attention={attention} archived={Boolean(run.archived)} className="mt-1.5 px-1" />
+          <QuietStatus run={run} archived={Boolean(run.archived)} className="mt-1.5 px-1" />
         ) : (
-          <Pill dot={attention.tone} pulse={attention.pulse} className="mt-px shrink-0" title={scheduled?.title}>
-            {attention.label}
-            {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
-          </Pill>
+          <StatePill run={run} scheduled={scheduled} className="mt-px shrink-0" />
         )}
         {quiet ? title : null}
         {/* Same kind chip as the table's Task cell — what this dispatched card is for. */}
