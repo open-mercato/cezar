@@ -554,6 +554,8 @@ export const createGoalInputSchema = z.object({
   kind: goalKindSchema.optional(),
   projects: z.array(boundedId).max(200).optional(),
   settings: goalSettingsSchema.optional(),
+  /** A manager turn's `cez-manager goal create --from-message`: the user's message the goal files (item-a7bf0f). */
+  fromMessage: z.string().trim().min(1).max(200).optional(),
 });
 export type CreateGoalInput = z.infer<typeof createGoalInputSchema>;
 

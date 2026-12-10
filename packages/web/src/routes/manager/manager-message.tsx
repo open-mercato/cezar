@@ -646,6 +646,13 @@ function MessageBody({
     case 'notice':
       if (message.activity) return <ActivityNotice at={message.at} activity={message.activity} />
       if (message.agentSwitch) return <AgentSwitchNotice message={message} managerId={origin.id} />
+      if (message.goalLink) {
+        return (
+          <p data-slot="manager-notice" className="text-center text-xs text-muted-foreground">
+            <Link to={goalPath(message.goalLink.workspaceId, message.goalLink.goalId)} data-slot="manager-notice-goal" className="underline decoration-foreground/30 underline-offset-2 hover:text-foreground">{message.text}</Link>
+          </p>
+        )
+      }
       return <p data-slot="manager-notice" className="text-center text-xs text-muted-foreground">{message.text}</p>
   }
 }

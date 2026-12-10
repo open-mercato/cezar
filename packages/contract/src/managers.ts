@@ -698,6 +698,18 @@ export const managerActivityNoticeSchema = z.object({
 });
 export type ManagerActivityNotice = z.infer<typeof managerActivityNoticeSchema>;
 
+/**
+ * Where a manager turn filed the work of the user's message (item-a7bf0f): a goal it created, an
+ * existing goal, or Quick tasks, and the task it started there. Stamped by the server, never the agent.
+ */
+export const managerMessageLandingSchema = z.object({
+  kind: z.enum(['new-goal', 'goal', 'quick-task']),
+  goalId: splitGoalId,
+  goalTitle: z.string().max(160),
+  task: z.object({ projectId: boundedId, runId: boundedId }).optional(),
+});
+export type ManagerMessageLanding = z.infer<typeof managerMessageLandingSchema>;
+
 /** Messages are replaced in place by `id`, newest write wins; `seq` orders the chat. */
 export const managerMessageSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -712,6 +724,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     checklistRemoval: goalItemRemovalMailboxSchema.optional(),
     /** Say something's Options: the runner, model and workflow for any task this message's turn starts. */
     taskDefaults: sayTaskDefaultsSchema.optional(),
+    /** Where the manager's turn filed this message's work (item-a7bf0f): its outcome line links there. */
+    landed: managerMessageLandingSchema.optional(),
   }),
   z.object({
     ...managerMessageBase,
@@ -819,6 +833,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     ...managerMessageBase,
     kind: z.literal('notice'),
     text: z.string(),
+    /** The goal the line names (a split made it its own goal): the line links there (item-a7bf0f). */
+    goalLink: z.object({ workspaceId: managerIdSchema, goalId: splitGoalId }).optional(),
     /** Set on the deactivate and reactivate lines (spec 2026-11-19-manager-deactivate); `text` says the same for older cockpits. */
     activity: managerActivityNoticeSchema.optional(),
     /** Set when the agent chain moved; `text` says the same for older cockpits. */
@@ -953,6 +969,8 @@ export const managerSendResponseSchema = z.object({
   ok: z.literal(true),
   attachments: z.number().int().min(0),
   routing: managerMessageSchema.nullable().optional(),
+  /** The user message this send wrote: Do something follows its outcome (item-a7bf0f). */
+  messageId: z.string().min(1).max(200).optional(),
 });
 export type ManagerSendResponse = z.infer<typeof managerSendResponseSchema>;
 

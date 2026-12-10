@@ -112,7 +112,7 @@ describe('the managers routes', () => {
     const { id } = await createManager({ instructions: '', projects: 'all', cronMinutes: 0 });
     const path = `${BASE}/${id}/messages`;
     const sent = await request(path, { method: 'POST', body: { text: 'look', images: [{ mediaType: 'image/png', data: 'aGk=', name: 'a.png' }] } });
-    expect(await sent.json()).toEqual({ ok: true, attachments: 1 });
+    expect(await sent.json()).toEqual({ ok: true, attachments: 1, messageId: expect.any(String) });
     expect((await request(path, { method: 'POST', body: { text: 'look', pictures: [] } })).status).toBe(400);
   });
 

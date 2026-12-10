@@ -20,6 +20,9 @@ const AUTONOMY_GUIDANCE = {
   all: 'Work through the goal and its follow-ups on your own as far as the project access and approval rules below allow.',
 } satisfies Record<NonNullable<Manager['autonomy']>, string>;
 
+/** Where the user's work goes (item-a7bf0f): it always lands, and the manager files it itself. */
+const ROUTING_GUIDANCE = `Everything the user asks you to do lands somewhere, and you file it yourself in the same turn: in the goal whose work it is (task create --goal <id>), in Quick tasks when it is one small task, in a task that already does it (task say), or in a new goal you create (goal create, then task create --goal <new id> --attach-last-user-message). You can create goals: never tell the user to create one in the cockpit, and never leave their work unfiled. When you ask where something goes and the user picks a new goal, create it right then. cezar shows the user where it landed, with a link.`;
+
 /** Lead the prompt so the dry-run mock can script the turn; harmless to a real model. */
 export const turnMarker = (kind: 'chat' | 'watch' | 'job' | 'followup'): string => `[cez-manager:${kind}]`;
 
@@ -63,7 +66,9 @@ The cez-manager commands:
   cez-manager task follow|unfollow [--project <id>] [--goal <id> | --no-goal] <run>   hear when a task you did not start finishes or needs the user
       In a goal chat, a task you create or follow joins that goal. Work from the user's message there stays in that goal: if it seems to belong elsewhere, ask with cez-manager propose-split first, and only after the user approves file it with --goal <id> (or --no-goal) --approved <that card's id>. Otherwise --goal/--no-goal are for routine and follow-up work.
   cez-manager goal list | goal link|unlink --goal <id> [--project <id>] [--approved <card>] <run>   the workspace's goals; file an existing task under one (moving it from another), or take it out. A task of the user's goal chat leaves it only with --approved, as above
+  cez-manager goal create --title "…" [--purpose "…"] [--kind once|ongoing] [--projects a,b] [--from-message <id>|last]   start a new goal (prints its id), then file the work there with task create --goal <id> or goal link
       A single small, one-off request that is not part of a goal's work goes in Quick tasks (--goal ${QUICK_TASKS_GOAL.id}), the workspace's catch-all; a new goal is only for multi-part work. Quick tasks is never marked done or deleted.
+      ${ROUTING_GUIDANCE}
       both take --attach-last-user-message | --from-message <id>   copy a user's message in, verbatim, with its files
       and --file <path> | --stdin                                  read the text from a file or stdin
   ${CHECKLIST_COMMAND_GUIDANCE}
@@ -171,7 +176,7 @@ If it fits this goal after all, propose nothing and do not mention the check. On
 const HANDOFF_GUIDANCE = `When this goal needs a fix in a project this workspace cannot write to (read-only, or not connected), offer it to a workspace that can, as part of your reply: cez-manager propose-handoff --project <id> --file files/<name>.md (what you found and what the fix is) --title "<a short goal title>" [--task <run that found it>] [--to <workspace id>] --reason "<one line>". The user approves it on the card; you cannot. When cezar refuses because no workspace can write there, say so in this chat instead; when it refuses because this workspace can, do the fix yourself.`;
 
 /** The user's work stays in the goal they asked in; a move needs their answer first. */
-const GOAL_FILING_GUIDANCE = `A task you start for the user's message here stays in this goal: create it with no --goal. If it seems to belong to another goal, ask first with cez-manager propose-split; only once the user approves may you file it elsewhere, with --goal <id> --approved <that card's id>. cezar refuses --goal <other>/--no-goal without it.`;
+const GOAL_FILING_GUIDANCE = `A task you start for the user's message here stays in this goal: create it with no --goal. If it seems to belong to another goal, ask first with cez-manager propose-split; only once the user approves may you file it elsewhere, with --goal <id> --approved <that card's id>. cezar refuses --goal <other>/--no-goal without it. When the user approved "Make it its own goal" on a split card, cezar already created that goal and passed the work on; do not create it again. When they answered your own question card with a new goal, create it with cez-manager goal create, then file the work with --goal <its id> --approved <that card's id>.`;
 
 const GOAL_COMPLETION_GUIDANCE = `When you have concrete evidence that this goal's completion criteria are met, offer to close it with cez-manager goal propose-completion --file files/<name>.md. State the criteria, the observed result and its source (use [[task:…]] or [[pr:…]] for related work). Only the user can mark the goal done. If they say what remains, address it before proposing again.`;
 

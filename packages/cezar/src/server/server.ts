@@ -10608,9 +10608,10 @@ export function createAppParts(deps: ServerDeps) {
         }
         if (reactivate === true && managerStore.get(id)?.inactive) await managerEngine.update(id, { active: true });
         const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER));
-        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent, ...(taskDefaults ? { taskDefaults } : {}) });
+        let messageId = undefined as string | undefined;
+        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent, ...(taskDefaults ? { taskDefaults } : {}), onSent: (sent) => { messageId = sent; } });
         if (routed && 'status' in routed) return c.json({ error: routed.error }, routed.status);
-        return c.json((answered = { ok: true as const, attachments: attachments.length, ...(routed !== undefined ? { routing: routed } : {}) }));
+        return c.json((answered = { ok: true as const, attachments: attachments.length, ...(routed !== undefined ? { routing: routed } : {}), ...(messageId !== undefined ? { messageId } : {}) }));
       } finally {
         if (receipt) receipt.settle(answered);
       }
@@ -10705,7 +10706,7 @@ export function createAppParts(deps: ServerDeps) {
       return 'error' in followed ? c.json({ error: followed.error }, followed.status) : c.json(followed);
     })
     .post('/workspace/managers/:id/goal-task', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerGoalTaskInputSchema), async (c) => {
-      const filed = await managerEngine.goalTask(c.req.valid('param').id, c.req.valid('json'));
+      const filed = await managerEngine.goalTask(c.req.valid('param').id, c.req.valid('json'), c.req.header(MANAGER_TURN_TOKEN_HEADER));
       return 'error' in filed ? c.json({ error: filed.error }, filed.status) : c.json(filed);
     })
     .post('/workspace/managers/:id/task-cancel', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerCancelTaskInputSchema), async (c) => {
@@ -11046,6 +11047,7 @@ export function createAppParts(deps: ServerDeps) {
     setAutomationEnabled: setGoalAutomationEnabled,
     onManagerJobsChanged: (managerId) => managerEngine.jobsChanged(managerId),
     goalWriteRefusal: (managerId, token) => managerEngine.goalWriteRefusal(managerId, token),
+    goalCreatedByTurn: (managerId, goal, token, fromMessage) => managerEngine.goalCreatedByTurn(managerId, goal, token, fromMessage),
     memoryInstructions: (manager, goal) => managerEngine.memoryInstructions(manager, goal),
     proposeGoalCompletion: (managerId, goalId, evidence, token) => managerEngine.proposeGoalCompletion(managerId, goalId, evidence, token),
     settleGoalCompletion: (managerId, goalId, message, status, result) => managerEngine.settleGoalCompletion(managerId, goalId, message, status, result),

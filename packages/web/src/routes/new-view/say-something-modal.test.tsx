@@ -20,6 +20,7 @@ const api = vi.hoisted(() => ({
   predictions: { predictions: [] as unknown[], loading: false },
   predictedFor: [] as unknown[],
   connected: [{ id: 'sample' }] as unknown[],
+  chat: [] as unknown[],
 }))
 
 
@@ -48,6 +49,7 @@ vi.mock('@/api/managers', async (original) => ({
   sendManagerMessage: api.sendManagerMessage,
   createManager: api.createManager,
   useSetManagerActive: () => ({ mutate: api.setActive, isPending: false }),
+  useManagerChat: (_id: string, enabled = true) => ({ messages: enabled ? api.chat : [] }),
 }))
 vi.mock('@/api/queries', async (original) => ({
   ...await original<typeof import('@/api/queries')>(),
@@ -120,6 +122,7 @@ beforeEach(() => {
   api.predictions = { predictions: [], loading: false }
   api.predictedFor = []
   api.connected = [{ id: 'sample' }]
+  api.chat = []
 })
 
 afterEach(() => {
@@ -388,6 +391,25 @@ describe('SaySomethingModal', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Open' }))
     expect(screen.getByTestId('location').textContent).toBe('/ws/alpha/goals/search/tasks/sample/r1')
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('follows a workspace-chat send until it lands, then says where with an Open link (item-a7bf0f)', async () => {
+    routeTo({ target: beta, sure: true, alternative: null })
+    api.sendManagerMessage.mockResolvedValue({ ok: true, attachments: 0, messageId: 'u1' })
+    const said = { id: 'u1', seq: 1, at: '2026-12-10T10:00:00.000Z', kind: 'user', text: 'Make search faster' }
+    api.chat = [said, { id: 'p2', seq: 2, at: said.at, kind: 'action', status: 'pending', reason: 'r', action: { type: 'goal-proposal', proposalKind: 'new-goal', sourceMessageId: 'u1', title: 'Make search faster' } }]
+    const view = renderModal()
+    await open()
+    await type('Make search faster')
+    await sendAndWait()
+    const card = () => document.querySelector<HTMLElement>('[data-slot="say-answer"]')!
+    expect(within(card()).getByRole('status').textContent).toBe('Sent to Beta')
+    expect(card().textContent).toContain('It waits for your answer in the workspace chat')
+    // The manager's turn files it under a goal it created: the card says so and Open goes there.
+    api.chat = [{ ...said, landed: { kind: 'new-goal', goalId: 'search', goalTitle: 'Make search faster', task: { projectId: 'sample', runId: 'r7' } } }]
+    view.rerender(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/ws/alpha']}><SaySomethingModal /></MemoryRouter></QueryClientProvider>)
+    expect(within(card()).getByRole('status').textContent).toBe('New goal “Make search faster”, tracking it')
+    expect(within(card()).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/beta/goals/search/tasks/sample/r7')
   })
 
   it('offers no Move when the send started no task', async () => {
