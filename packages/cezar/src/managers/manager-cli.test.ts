@@ -33,6 +33,7 @@ function harness(env: Record<string, string> = {}, manager: Record<string, unkno
         return Response.json({ projectId: 'alpha', runId: body.runId, notice: 'Switched from claude to codex by Release Manager' });
       }
       if (String(url).endsWith('/task-retry')) return Response.json({ projectId: 'alpha', runId: 'retried' }, { status: 201 });
+      if (String(url).endsWith('/failure-call')) return Response.json({ projectId: body.projectId, runId: body.runId, key: 'task-failed:alpha:r1:x', failureCall: body.call ? { call: body.call, at: 'now' } : null });
       if (String(url).endsWith('/workflows')) return Response.json(workflows);
       if (/\/automations\/[^/]+(\/report)?$/.test(String(url))) return Response.json({ automation: { id: 'a1', name: 'n', revision: 1, enabled: true } });
       return Response.json({ automations: [], ok: true });
@@ -84,6 +85,26 @@ describe('cez manager', () => {
       expect(other.errors.at(-1)).toContain('cannot run a job');
       expect(other.calls).toHaveLength(0);
     }
+  });
+
+  it('task needs-you, retrying and clear-call send the manager\'s call on a failed task, finding its project (item-a18b49)', async () => {
+    const { run, calls, logs, errors } = harness();
+    expect(await run('task', 'needs-you', '--why', 'Sign in to the registry', 'r1')).toBe(0);
+    expect(calls.at(-1)).toMatchObject({ url: 'http://x/api/v1/workspace/managers/m1/failure-call', method: 'POST', body: { projectId: 'alpha', runId: 'r1', call: 'needs-you', why: 'Sign in to the registry' } });
+    expect(await run('task', 'retrying', 'r1')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ projectId: 'alpha', runId: 'r1', call: 'retrying' });
+    expect(await run('task', 'clear-call', '--project', 'alpha', 'r1')).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ projectId: 'alpha', runId: 'r1', call: null });
+    expect(logs.join('\n')).toContain('cleared your call on r1');
+    const before = calls.length;
+    expect(await run('task', 'needs-you', 'r1')).not.toBe(0);
+    expect(await run('task', 'clear-call', '--why', 'x', 'r1')).not.toBe(0);
+    expect(errors.join('\n')).toContain('--why');
+    expect(calls.length).toBe(before);
+    const watch = harness({ CEZ_MANAGER_TURN: 'watch' });
+    expect(await watch.run('task', 'retrying', 'r1')).not.toBe(0);
+    expect(watch.calls.some((call) => call.url.endsWith('/failure-call'))).toBe(false);
+    expect((await harness().run('task', 'needs-you', '--help'))).toBe(0);
   });
 
   it('follows and unfollows a task, finding its project from the snapshot', async () => {
@@ -292,6 +313,36 @@ describe('cez manager', () => {
     mine = [item];
     expect(await chat.run('goal', 'item', 'link', '--task', 'alpha/ab12cd34', 'item-a1b2c3')).toBe(0);
     expect(calls.at(-1)).toEqual({ url: `${items}/item-a1b2c3`, method: 'PATCH', body: { task: { projectId: 'alpha', runId } } });
+  });
+
+  it('goal item try sets or clears ready to try, validating the target, and never from a watch check (item-a18b49)', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const item = { id: 'item-a1b2c3', title: 'Search loads fast', done: false };
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url: String(url), method: init?.method ?? 'GET', ...(body !== undefined ? { body } : {}) });
+      if (String(url).endsWith('/goals')) return Response.json({ goals: [{ id: 'g1', title: 'Search', status: 'active', kind: 'once', taskCount: 0, checklist: { mine: [item] } }] });
+      return Response.json({ goal: { id: 'g1' }, item: { ...item, ...(body?.tryIt ? { tryIt: { ...body.tryIt, at: 'now' } } : {}) } });
+    }) as typeof fetch;
+    const { run, logs, errors } = harness({ CEZ_GOAL_ID: 'g1' }, {}, [], { fetch: fetcher });
+    const url = 'http://x/api/v1/workspace/managers/m1/goals/g1/items/item-a1b2c3';
+    expect(await run('goal', 'item', 'try', 'item-a1b2c3', '--target', '/ws/search', '--label', 'Open search', '--note', 'Type a long query')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url, method: 'PATCH', body: { tryIt: { target: '/ws/search', label: 'Open search', note: 'Type a long query' } } });
+    expect(logs.at(-1)).toContain('does not tick the item');
+    expect(await run('goal', 'item', 'try', 'item-a1b2c3', '--target', 'https://preview.example.test/')).toBe(0);
+    expect(await run('goal', 'item', 'try', '--clear', 'item-a1b2c3')).toBe(0);
+    expect(calls.at(-1)).toEqual({ url, method: 'PATCH', body: { tryIt: null } });
+    const before = calls.length;
+    for (const target of ['javascript:alert(1)', '//evil.example', 'ws/search', 'file:///etc/passwd']) {
+      expect(await run('goal', 'item', 'try', 'item-a1b2c3', '--target', target)).toBe(1);
+      expect(errors.at(-1)).toContain('--target');
+    }
+    expect(await run('goal', 'item', 'try', 'item-a1b2c3')).toBe(1);
+    expect(await run('goal', 'item', 'try', '--clear', '--target', '/x', 'item-a1b2c3')).toBe(1);
+    expect(calls.length).toBe(before);
+    const watch = harness({ CEZ_GOAL_ID: 'g1', CEZ_MANAGER_TURN: 'watch' }, {}, [], { fetch: fetcher });
+    expect(await watch.run('goal', 'item', 'try', 'item-a1b2c3', '--target', '/ws/search')).toBe(1);
+    expect(watch.errors.at(-1)).toContain('read-only');
   });
 
   it('handles a removal only in the current goal turn and forwards its request id and token', async () => {
@@ -769,7 +820,7 @@ describe('cez manager', () => {
     it('an unknown subcommand fails instead of being read as a run id', async () => {
       const { run, calls, errors } = harness();
       expect(await run('task', 'foo')).toBe(1);
-      expect(errors.at(-1)).toContain("unknown subcommand 'foo' for 'task'. Valid: create, say, switch, cancel, retry, follow, unfollow, or a run id");
+      expect(errors.at(-1)).toContain("unknown subcommand 'foo' for 'task'. Valid: create, say, switch, cancel, retry, follow, unfollow, needs-you, retrying, clear-call, or a run id");
       expect(await run('job', 'frob')).toBe(1);
       expect(errors.at(-1)).toContain("unknown subcommand 'frob' for 'job'. Valid: add, list, run, remove");
       expect(calls).toEqual([]);

@@ -8,7 +8,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { cezarHomeDir } from '../paths.ts';
 import { parseArgs } from 'node:util';
 import type { GoalItemRemovalCompleteResponse, GoalChecklistItemResponse, GoalChecklistPriorityItem, GoalDetailResponse, GoalListResponse, GoalResponse, ManagerCancelTaskResponse, ManagerCreateTaskResponse, ManagerFollowTaskResponse, ManagerForwarded, ManagerGoalTaskResponse, ManagerMemoryCompaction, ManagerMemoryEntry, ManagerMemoryResponse, ManagerMessage, ManagerSnapshot, ManagerSnapshotProject, ManagerTaskMessageResponse } from '@open-mercato/cezar-contract';
-import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
+import { GOAL_CHECKLIST_ORDER_MAX, GOAL_COLORS, goalColorSchema, isGoalTryItTarget, type ManagerFailureCallResponse, managerAccessOf, MANAGER_TURN_TOKEN_HEADER, managerMemoryKeySchema, managerMemoryKindSchema, managerTaskEffortSchema, MANAGER_MEMORY_LIMITS, type Manager, type ProposeGoalCompletionResponse } from '@open-mercato/cezar-contract';
 import { runAutomationCommand } from '../automations/automation-cli.ts';
 import { missingCockpitMessage } from '../cockpit-address.ts';
 import { parseConnectorTool } from './connectors.ts';
@@ -59,6 +59,9 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  retry in place with agent flags, or start over without them
   cez manager task follow|unfollow [--project <id>] [--goal <id> | --no-goal] <run>
                                                  hear when a task you did not start settles or needs the user
+  cez manager task needs-you|retrying [--project <id>] [--why "…"] <run>   |   task clear-call <run>
+                                                 your call on a failed task: needs-you puts it in the user's
+                                                 For you, retrying keeps it out while you retry it
       content flags for create and say:
         --attach-last-user-message   copy the user's newest message into the task verbatim, attachments too
         --from-message <id>          the same for a given chat message
@@ -93,6 +96,9 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
   cez manager goal item add|move|link|done|remove|list|complete-removal [--goal <id>] …
                                                  the goal's checklist: one item per problem the user
                                                  raises, linked to its task; ticks when the work lands
+  cez manager goal item try [--goal <id>] <item id> --target <path-or-url> [--label "…"] [--note "…"] | try --clear <item id>
+                                                 ready to try: the user opens the target and answers
+                                                 Looks good or Not yet; it never ticks the item
   cez manager goal color [<goal id>] <color|default>
                                                  tint the goal's icon: ${GOAL_COLORS.join(', ')}
   cez manager goal propose-completion (--evidence "…" | --file <path>)
@@ -152,7 +158,7 @@ const HELP: Record<string, string> = {
   tasks: SNAPSHOT_HELP('tasks', "Every connected project's tasks, the user's own included, with their model, effort and PR."),
   prs: SNAPSHOT_HELP('prs', 'Open pull requests and their status.'),
   task: `cez manager task <run> [--project <id>]
-cez manager task create|say|switch|cancel|retry|follow|unfollow …   (each takes --help)
+cez manager task create|say|switch|cancel|retry|follow|unfollow|needs-you|retrying|clear-call …   (each takes --help)
 
 One task as JSON: status, startedBy, runner, model, actualModel (what the agent reported running), effort, prNumber/prUrl, its last message and its children.
   --project <id>   the task's project; found from the snapshot when omitted`,
@@ -205,6 +211,21 @@ Hear when a task you did not start finishes, fails or needs the user: cezar post
 A task already in a goal stays there unless --goal names another; moving one out of the goal chat you
 reply in needs --approved.
   --project <id>     the task's project; found from the snapshot when omitted${GOAL_HELP}`,
+  'task needs-you': `cez manager task needs-you [--project <id>] --why "…" <run>
+
+Your call on a failed task: the user must act on it (a login, a decision, something only they can fix).
+It shows in the user's For you › Decide with your one-line why. A newer failure of the task drops the call.
+  --project <id>     the task's project; found from the snapshot when omitted
+  --why "…"          one line, up to 300 characters: what the user must do`,
+  'task retrying': `cez manager task retrying [--project <id>] [--why "…"] <run>
+
+Your call on a failed task: you are retrying it yourself, so it stays out of the user's For you.
+  --project <id>     the task's project; found from the snapshot when omitted
+  --why "…"          one line, up to 300 characters`,
+  'task clear-call': `cez manager task clear-call [--project <id>] <run>
+
+Takes back your needs-you or retrying call on a task.
+  --project <id>     the task's project; found from the snapshot when omitted`,
   'task unfollow': `cez manager task unfollow [--project <id>] <run>
 
 Stops following a task.
@@ -280,6 +301,8 @@ cez manager goal item link [--goal <id>] --task <projectId>/<runId> <item id>
 cez manager goal item done|remove [--goal <id>] <item id>
 cez manager goal item list [--goal <id>] [--json]
 cez manager goal item complete-removal <request-id>
+cez manager goal item try [--goal <id>] <item id> --target <path-or-url> [--label "…"] [--note "…"]
+cez manager goal item try [--goal <id>] --clear <item id>
 
 A goal's checklist: what must be solved before the goal is complete, as the user sees it under
 "N left". Add an item for each problem the user raises; it ticks itself when its linked task's work
@@ -291,7 +314,11 @@ lands (the task finishes, and its own pull request, if it opened one, merges).
   placement             list shows open rows top to bottom, highest priority first, with final roles
                         use one flag at most for add, exactly one for move; positions start at 1
                         use a listed open item id for --before/--after; --bottom is move-only
-  done                  ticks it by hand; remove drops it`,
+  done                  ticks it by hand; remove drops it
+  try                   ready to try: For you shows the item with one button opening --target (an
+                        in-app path starting with /, or an http(s) URL), --label its words, --note one
+                        line on what to look at. The user answers Looks good or Not yet in this chat;
+                        neither ticks the item. A new try asks again; --clear takes it back`,
   'goal color': `cez manager goal color [<goal id>] <color|default>
 
 Tints the goal's icon in the cockpit, so the user tells goals apart at a glance. One of
@@ -828,6 +855,25 @@ export async function runManagerCommand(
           if (created.notice) io.log(created.notice);
           return 0;
         }
+        if (sub === 'needs-you' || sub === 'retrying' || sub === 'clear-call') {
+          const { values, positionals } = parse(`task ${sub}`, taskArgs, { project: { type: 'string' }, ...(sub === 'clear-call' ? {} : { why: { type: 'string' } }) }, true);
+          const [runId, ...extra] = positionals;
+          const why = (values as { why?: string }).why?.trim();
+          if (!runId || extra.length > 0) fail(`usage: cez manager task ${sub} [--project <id>]${sub === 'clear-call' ? '' : ' [--why "…"]'} <run>`);
+          if (sub === 'needs-you' && !why) fail('say what the user must do: cez manager task needs-you --why "…" <run>');
+          if (why && why.length > 300) fail('--why is one line, up to 300 characters');
+          if (env.CEZ_MANAGER_TURN === 'watch') fail('a watch check is read-only: ask the user instead');
+          const projectId = await projectForRun(values.project, runId);
+          const result = await call<ManagerFailureCallResponse>('/failure-call', {
+            method: 'POST', body: { projectId, runId, call: sub === 'clear-call' ? null : sub, ...(why ? { why } : {}) },
+          });
+          io.log(sub === 'clear-call'
+            ? `cleared your call on ${result.runId}`
+            : sub === 'needs-you'
+              ? `marked ${result.runId} needs you: it shows in the user's For you with your why`
+              : `marked ${result.runId} retrying: it stays out of the user's For you. Retry it now (cez manager task retry)`);
+          return 0;
+        }
         if (sub === 'follow' || sub === 'unfollow') {
           const { values, positionals } = parse(`task ${sub}`, taskArgs, { project: { type: 'string' }, ...(sub === 'follow' ? GOAL_OPTIONS : {}) }, true);
           const [runId, ...extra] = positionals;
@@ -934,7 +980,9 @@ export async function runManagerCommand(
             + (item.task ? `  [[task:${item.task.projectId}/${item.task.runId}]]` : '')
             + (item.fromMessageId ? `  raised in message ${item.fromMessageId}` : '')
             + (item.kind ? '  (derived)' : '')
-            + (item.finalRole ? `  (final: ${item.finalRole})` : '');
+            + (item.finalRole ? `  (final: ${item.finalRole})` : '')
+            + (item.tryIt ? `  ready to try: ${item.tryIt.target}` : '')
+            + (item.tryVerdict ? `  (user: ${item.tryVerdict.verdict === 'good' ? 'looks good' : `not yet${item.tryVerdict.note ? ` — ${item.tryVerdict.note}` : ''}`})` : '');
           if (action === 'complete-removal') {
             const { positionals: [requestId, ...extra] } = parse('goal item', itemArgs, {}, true);
             if (!requestId || extra.length) fail('usage: cez manager goal item complete-removal <request-id>');
@@ -955,7 +1003,29 @@ export async function runManagerCommand(
             else for (const item of items) io.log(describe(item));
             return 0;
           }
-          if (env.CEZ_MANAGER_TURN === 'watch' && action !== undefined && ['add', 'move', 'link', 'done', 'remove'].includes(action)) fail('a watch check is read-only: ask the user instead');
+          if (env.CEZ_MANAGER_TURN === 'watch' && action !== undefined && ['add', 'move', 'link', 'done', 'remove', 'try'].includes(action)) fail('a watch check is read-only: ask the user instead');
+          if (action === 'try') {
+            const { values, positionals } = parse('goal item', itemArgs, { goal: { type: 'string' }, target: { type: 'string' }, label: { type: 'string' }, note: { type: 'string' }, clear: { type: 'boolean' } }, true);
+            const [itemId, ...extra] = positionals;
+            const usage = 'usage: cez manager goal item try [--goal <id>] <item id> --target <path-or-url> [--label "…"] [--note "…"] (or: try --clear <item id>)';
+            if (!itemId || extra.length > 0) fail(usage);
+            if (values.clear && (values.target !== undefined || values.label !== undefined || values.note !== undefined)) fail(`--clear takes no --target, --label or --note. ${usage}`);
+            const target = values.target?.trim();
+            if (!values.clear && !target) fail(usage);
+            if (target && !isGoalTryItTarget(target)) fail(`--target must be an in-app path starting with / (e.g. /ws/…) or an http(s) URL, not '${target}'`);
+            const goal = await goalOf(values.goal);
+            if (!(goal.checklist?.mine ?? []).some((item) => item.id === itemId)) {
+              fail(`no checklist item ${itemId} in goal ${goal.id}. Its items: ${(goal.checklist?.mine ?? []).map((item) => `${item.id} (${item.title})`).join(', ') || 'none'}`);
+            }
+            const label = values.label?.trim();
+            const note = values.note?.trim();
+            const tryIt = values.clear ? null : { target: target!, ...(label ? { label } : {}), ...(note ? { note } : {}) };
+            const { item } = await call<GoalChecklistItemResponse>(itemPath(goal.id, itemId), { method: 'PATCH', body: { tryIt } });
+            io.log(tryIt
+              ? `${item.id} is ready to try: For you shows “${item.title}” with a button to ${tryIt.target}. The user's Looks good or Not yet lands in this chat; it does not tick the item`
+              : `${item.id} is no longer ready to try`);
+            return 0;
+          }
           if (action === 'add') {
             const { values, positionals } = parse('goal item', itemArgs, { goal: { type: 'string' }, task: { type: 'string' }, project: { type: 'string' }, 'from-message': { type: 'string' }, ...checklistPlacementOptions }, true);
             const title = positionals.join(' ').trim();
@@ -1014,7 +1084,7 @@ export async function runManagerCommand(
               : `linked ${item.id} to [[task:${item.task!.projectId}/${item.task!.runId}]]; it ticks itself when that task's work lands${item.done ? ' (it already has: ticked)' : ''}`);
             return 0;
           }
-          fail(`unknown subcommand '${action ?? ''}' for 'goal item'. Valid: add, move, link, done, remove, list, complete-removal. See: cez manager goal item --help`);
+          fail(`unknown subcommand '${action ?? ''}' for 'goal item'. Valid: add, move, link, done, remove, list, complete-removal, try. See: cez manager goal item --help`);
         }
         if (sub === 'color') {
           const { positionals } = parse('goal color', goalArgs, {}, true);

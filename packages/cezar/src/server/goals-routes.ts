@@ -20,6 +20,7 @@ import {
   goalItemRemovalParamSchema,
   goalItemRemovalRequestInputSchema,
   goalItemRemovalCompleteInputSchema,
+  goalTryVerdictInputSchema,
   type GoalItemRemovalRequestResponse,
   type GoalItemRemovalCompleteResponse,
   goalChecklistOutcome,
@@ -892,6 +893,36 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if ('error' in result) return c.json({ error: result.error }, result.status);
         const body: GoalItemRemovalRequestResponse = { request: result };
         return c.json(body, 200);
+      },
+    )
+    // The user's Looks good / Not yet on a Try it row (item-a18b49): recorded, never a tick, and said in the goal's chat.
+    .post(
+      '/workspace/managers/:id/goals/:goalId/items/:itemId/try-verdict',
+      paramZodValidator(goalChecklistItemParamSchema),
+      jsonZodValidator(goalTryVerdictInputSchema),
+      async (c) => {
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || deps.isManagerAgent?.(c)) {
+          return c.json({ error: 'Only the user can answer Try it.' }, 403);
+        }
+        const { id, goalId, itemId } = c.req.valid('param');
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const input = c.req.valid('json');
+        const note = input.verdict === 'not-yet' ? input.note : undefined;
+        const at = iso();
+        const updated = deps.goalsStore.setTryVerdict(id, goalId, itemId, { verdict: input.verdict, ...(note ? { note } : {}) }, at);
+        if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
+        if (updated === 'no-try') return c.json({ error: 'this checklist item is not ready to try' }, 409);
+        const text = input.verdict === 'good' ? `Looks good: ${updated.item.title}` : `Not yet: ${updated.item.title}${note ? ` — ${note}` : ''}`;
+        // Said as the user, so the manager reads it on its turn; a paused workspace holds it for Resume.
+        const sent = await deps.sendGoalMessage?.(id, goalId, text, undefined, [], false, manager.inactive !== undefined);
+        if (!sent || (!('kind' in sent) && 'error' in sent)) deps.goalsStore.appendUserMessage(id, goalId, text, at);
+        const sources = await deps.projectSources(manager);
+        const runs = runsMapOf(sources);
+        const goal = summarize(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, sources, runs);
+        const body: GoalChecklistItemResponse = { goal, item: goal.checklist?.mine?.find((item) => item.id === itemId) ?? updated.item };
+        return c.json(body);
       },
     )
     .post(

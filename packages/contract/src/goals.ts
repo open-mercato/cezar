@@ -138,6 +138,24 @@ export const goalChecklistTryItSchema = z.object({
 });
 export type GoalChecklistTryIt = z.infer<typeof goalChecklistTryItSchema>;
 
+/** A Try it target: an in-app path (`/…`, never protocol-relative `//host`) or an http(s) URL. */
+export function isGoalTryItTarget(target: string): boolean {
+  if (target.startsWith('/')) return !/^\/[/\\]/.test(target);
+  try {
+    const url = new URL(target);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/** What the manager sends; the server stamps `at`. */
+export const goalChecklistTryItInputSchema = goalChecklistTryItSchema.omit({ at: true }).refine(
+  (input) => isGoalTryItTarget(input.target),
+  { message: 'target must be an in-app path starting with / or an http(s) URL', path: ['target'] },
+);
+export type GoalChecklistTryItInput = z.infer<typeof goalChecklistTryItInputSchema>;
+
 /** The user's answer to a Try it row. Never ticks the item: the manager reads it and confirms with the user. */
 export const goalChecklistTryVerdictSchema = z.object({
   verdict: z.enum(['good', 'not-yet']),
@@ -522,6 +540,8 @@ export const updateGoalChecklistItemInputSchema = z.object({
   done: z.boolean().optional(),
   task: goalChecklistItemTaskSchema.nullable().optional(),
   by: goalChecklistItemSourceSchema.optional(),
+  /** `cez manager goal item try`: sets "ready to try" (and drops an old verdict); `null` clears both. */
+  tryIt: goalChecklistTryItInputSchema.nullable().optional(),
 });
 export type UpdateGoalChecklistItemInput = z.infer<typeof updateGoalChecklistItemInputSchema>;
 
