@@ -185,7 +185,9 @@ export function projectRoutineFollowUps(
     }
     const waiting = run.awaitingAnswerSince ?? (run.askParked ? run.waitingSince : undefined);
     // A card answered after the park began is the reply: a stale `askParked` waits on nobody (item-226b11).
-    const answered = waiting !== undefined && run.asks?.some((ask) => ask.closed && Date.parse(ask.closed.at) >= Date.parse(waiting));
+    // A restart re-stamps `awaitingAnswerSince`; `waitingSince` keeps when the park began.
+    const began = run.waitingSince && waiting && run.waitingSince < waiting ? run.waitingSince : waiting;
+    const answered = began !== undefined && run.asks?.some((ask) => ask.closed && Date.parse(ask.closed.at) >= Date.parse(began));
     if (waiting && !answered && state === 'waiting_on_you' && !run.archived && !prEnded && !run.asks?.some((ask) => !ask.closed)) {
       const id = itemId(routineId, 'task-reply', runKey);
       add(requestedAt, waiting, runKey, { ...origin, id, title: replyTitle(run, subject), state: 'awaiting-you', decision: { kind: 'task-reply' } });

@@ -52,6 +52,14 @@ describe('routine checklist: stale rows settle themselves (item-226b11)', () => 
     expect(open(project([run]).routine.items)).toEqual([]);
   });
 
+  it('keeps that row gone after a restart re-stamps the park as failed and awaiting an answer', () => {
+    const run = review('a3', 22945, {
+      status: 'failed', waitingSince: parked, awaitingAnswerSince: '2026-12-10T12:00:00.000Z',
+      asks: [taskAsk('q3', 'Post this review on PR 22945?', { reason: 'answered', at: answered })],
+    });
+    expect(open(project([run]).routine.items)).toEqual([]);
+  });
+
   it('names the PR on a reply row that truly waits, never "the routine task"', () => {
     const run = review('a2', 23331, { askParked: true, waitingSince: parked, asks: [] });
     const rows = open(project([run]).routine.items);
