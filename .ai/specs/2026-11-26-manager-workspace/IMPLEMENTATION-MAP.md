@@ -258,4 +258,4 @@ Data and AI calls: `AI-SORTING.md`. Questions: [sort-view], [sort-threshold], [h
 
 ## Add a repo (item-5b4756)
 
-Settings › Projects › Add repo, the Say something shortcut and phone More reuse `AddProjectMenu` and its dialogs; see `ADD-REPO.md`. Scenario: `add-repo`.
+Settings › Projects › Add repo, the Do something shortcut and phone More reuse `AddProjectMenu` and its dialogs; see `ADD-REPO.md`. Scenario: `add-repo`.

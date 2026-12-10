@@ -45,7 +45,7 @@ export function SaySomethingHost() {
   return loaded ? <Suspense fallback={null}><SaySomethingModal /></Suspense> : null
 }
 
-/** Prototype `.say-btn`: the solid button at the top of the sidebar, and on the first-run page. */
+/** Prototype `.say-btn`: the primary button (item-5c5f77) at the top of the sidebar, and on the first-run page. */
 export function SaySomethingButton({ className }: { className?: string | undefined }) {
   return (
     <button
@@ -55,14 +55,14 @@ export function SaySomethingButton({ className }: { className?: string | undefin
       title={SAY_SOMETHING_SHORTCUT_LABEL ? `${SAY_SOMETHING_LABEL} (${SAY_SOMETHING_SHORTCUT_LABEL})` : undefined}
       aria-keyshortcuts={SAY_SOMETHING_SHORTCUT_LABEL ?? undefined}
       className={cn(
-        'flex h-[34px] w-full items-center gap-2 rounded-[9px] bg-foreground px-2.5 text-ui font-semibold text-background outline-none transition-[filter] hover:brightness-[.92] focus-visible:ring-[3px] focus-visible:ring-ring/50',
+        'flex h-[34px] w-full items-center gap-2 rounded-[9px] bg-primary px-2.5 text-ui font-semibold text-primary-foreground outline-none transition-[filter] hover:brightness-[.92] focus-visible:ring-[3px] focus-visible:ring-ring/50',
         className,
       )}
     >
       <PlusIcon className="size-3.5" aria-hidden="true" />
       <span>{SAY_SOMETHING_LABEL}</span>
       {SAY_SOMETHING_SHORTCUT_LABEL ? (
-        <kbd data-slot="say-something-shortcut" className="ml-auto rounded-[5px] border border-background/25 px-1.5 font-sans text-meta font-medium leading-[18px] text-background/70">{SAY_SOMETHING_SHORTCUT_LABEL}</kbd>
+        <kbd data-slot="say-something-shortcut" className="ml-auto rounded-[5px] border border-primary-foreground/30 px-1.5 font-sans text-meta font-medium leading-[18px] text-primary-foreground/75">{SAY_SOMETHING_SHORTCUT_LABEL}</kbd>
       ) : null}
     </button>
   )

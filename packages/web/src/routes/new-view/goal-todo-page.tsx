@@ -43,7 +43,7 @@ export function GoalTodoPage({ workspace, goalId }: { workspace: ManagerSummary;
     <NewViewPage title="Checklist" slot="new-view-goal-todo">
       <p className="mb-1 truncate text-ui text-muted-foreground">{inlineReferenceText(goal.title)}</p>
       {empty ? (
-        <Empty title="Nothing in this checklist yet" text="Ask for something with Say something; the manager adds the steps here." slot="goal-todo-empty" />
+        <Empty title="Nothing in this checklist yet" text="Ask for something with Do something; the manager adds the steps here." slot="goal-todo-empty" />
       ) : (
         <>
           <section aria-label={`Open ${rows.open.length}`} data-slot="goal-todo-open">

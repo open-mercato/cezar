@@ -39,7 +39,7 @@ const PASTED = /^pasted\.(log|md)$/
 type Picker = { via: 'click' | 'at'; query: string; index: number } | null
 type Receipt = SayReceipt & { paused: SayTarget | null }
 
-/** The desktop Say something modal (item-7d3375, prototype Variant A). Mounted by the shell; opens from the sidebar. */
+/** The desktop Do something modal (item-7d3375, prototype Variant A). Mounted by the shell; opens from the sidebar. */
 export function SaySomethingModal() {
   const open = useSaySomethingOpen()
   return (

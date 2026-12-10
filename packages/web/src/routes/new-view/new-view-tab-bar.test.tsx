@@ -117,7 +117,7 @@ describe('NewViewTabBar', () => {
     renderShell('/w/for-you')
     const nav = bar()!
     expect([...nav.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['For you8', 'Tasks3', 'Workspaces'])
-    expect(within(nav).getByRole('button', { name: 'Say something' })).not.toBeNull()
+    expect(within(nav).getByRole('button', { name: 'Do something' })).not.toBeNull()
     expect(tab('todos').getAttribute('href')).toBe('/w/for-you')
     expect(tab('tasks').getAttribute('href')).toBe('/w/running')
     expect(tab('workspaces').getAttribute('href')).toBe('/w/workspaces')
@@ -231,11 +231,11 @@ describe('NewViewTabBar', () => {
     expect(at()).toBe('/w/tasks/p1/r1')
   })
 
-  it('puts + on every phone screen and opens the global Say something sheet, first run included', () => {
+  it('puts + on every phone screen and opens the global Do something sheet, first run included', () => {
     for (const path of ['/w/for-you', '/w/tasks', '/w/workspaces', '/ws/m1', '/ws/m1/goals/g1', '/w/welcome', '/w/more']) {
       renderShell(path)
       expect(document.querySelector('[data-slot="phone-say-sheet"]'), path).toBeNull()
-      tap(within(bar()!).getByRole('button', { name: 'Say something' }))
+      tap(within(bar()!).getByRole('button', { name: 'Do something' }))
       expect(document.querySelector('[data-slot="phone-say-sheet"]'), path).not.toBeNull()
       cleanup()
     }

@@ -5,11 +5,11 @@
 The user, from a phone screenshot: "Remove this from manager view. It meant to be additionally added to
 + sign. Also prefilled things are not useful, if you don't detect useful prefills don't show them at all."
 
-- **The V1 block lives in the ＋ (Say something) composer, not on the workspace page.** The workspace
+- **The V1 block lives in the ＋ (Do something) composer, not on the workspace page.** The workspace
   page goes back to what it was before V1 (its top calm and minimal, "Active and recent goals" and the
   rest below). The composer gains the V1 Stacked layout on phone and desktop: the input that never
   moves, the answer card under it (Open / Move / Back to suggestions) and the predicted shortcuts under
-  the input. Everything Say something already does stays: routing and its destination picker, the
+  the input. Everything Do something already does stays: routing and its destination picker, the
   runner/model/workflow options, attachments, the send window.
 - **A shortcut is shown only when it is a concrete, timely action backed by real state.** Allowed:
   failing CI on a PR of the workspace's work ("Fix failing CI on PR N"), requested changes on such a PR,

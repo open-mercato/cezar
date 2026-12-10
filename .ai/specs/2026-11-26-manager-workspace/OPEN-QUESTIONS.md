@@ -139,7 +139,7 @@ Decided here: the button next to Mark goal as done reads “N left” (or “Not
 Decided here: a goal moves with its tasks, pull requests, routines, open questions, checklist and chat; it lands at the top of the target's goals. Missing projects are added to the target (write access, or read if the target is read only) after one sentence that names them; no prompt when nothing is missing. A merge moves every goal (active and done), routines, the chat (under “From …”), rules, memory and projects; the target's agent, accounts, autonomy and notifications win; the source disappears. A closed workspace can be merged like any other. The workspace ⋯ is in its page header and on its sidebar row (on hover); on the phone, in the header and in the press-and-hold sheet.
 
 ## sidebar-rows · Workspace rows in the sidebar
-- decision: The workspace name, one line, with a small count when something waits on you; a second line only when you gave the workspace a description; roomy rows, compact past a count; no hover ⋯
+- decision: The workspace name, one line, bold when something waits on you and no count beside it (feedback 10 Dec: the number explained nothing; For you keeps its count); a second line only when you gave the workspace a description; roomy rows, compact past a count; no hover ⋯
 - default: Name only
 - options: Name only
 - scenario: ws-brief
@@ -894,3 +894,10 @@ The V1 prototype shows Undo on the routed card, but there is no cancel-after-sta
 - from: cez/new-view (task 36a78187)
 - status: open
 "Merge main into PR N" and "Review PR N" need PR mergeability and an open-PR list the cockpit does not cache today.
+
+## nv-do-something · The global composer's name and look
+- decision: "Do something" (was "Say something"): the sidebar button, the desktop modal title, the phone + and sheet. A primary-colour button (the main-action accent), with more room below it before Search everything; the C shortcut stays.
+- default: Do something
+- options: Do something
+- from: you (10 Dec)
+- status: decided

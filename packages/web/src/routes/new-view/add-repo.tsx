@@ -6,7 +6,7 @@ import { managerKeys, useUpdateManager } from '@/api/managers'
 import { AddProjectMenu } from '@/components/add-project-menu'
 import { toast } from '@/components/ui/toaster'
 
-/** The Say something shortcut shows for an empty workspace or a draft about adding a repo (ADD-REPO.md). */
+/** The Do something shortcut shows for an empty workspace or a draft about adding a repo (ADD-REPO.md). */
 const ADD_REPO_TEXT = /\b(add|connect|clone|open|new)\b[^.?!\n]*\b(repo|repos|repository|repositories|project|folder)\b/i
 
 export function wantsAddRepo(text: string, connectedProjects: number | undefined): boolean {

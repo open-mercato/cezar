@@ -1,4 +1,4 @@
-/* Say something (item-7d3375, prototype `.flash`): the row a message just landed in. */
+/* Do something (item-7d3375, prototype `.flash`): the row a message just landed in. */
 .say-flash { animation: say-flash 1.6s ease-out; }
 @keyframes say-flash {
   0% { background: color-mix(in srgb, var(--violet) 32%, transparent); }

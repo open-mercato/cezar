@@ -3,7 +3,7 @@ import type { SayRouteResponse, SayTarget } from '@open-mercato/cezar-api-client
 import { goalPath, workspaceChatPath } from './paths'
 
 /**
- * The Say something composer's "Goes to" line (item-7d3375, prototype Variant A), with no React and
+ * The Do something composer's "Goes to" line (item-7d3375, prototype Variant A), with no React and
  * no DOM: the desktop modal and the phone sheet share it. What cezar routed, what the user pinned,
  * and the picker.
  */

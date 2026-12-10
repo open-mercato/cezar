@@ -10,7 +10,7 @@ the server.
 - **Workspace settings › Projects › Add repo** (desktop and phone). Projects is where a workspace's repos are
   listed, added from the known ones and removed, so a brand-new repo belongs on the same block. It is a quiet
   outline button under the list, always there.
-- **Say something (desktop modal and phone sheet): "Add a repo" shortcut**, shown only when it helps: the
+- **Do something (desktop modal and phone sheet): "Add a repo" shortcut**, shown only when it helps: the
   target workspace has no repos yet, or the draft reads like adding one ("add the payments repo",
   "clone a repository"). Typing about it is how people ask, so the answer is one tap away there; otherwise
   the composer stays as it was.

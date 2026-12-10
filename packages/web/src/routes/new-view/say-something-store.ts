@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react'
 import type { PendingAttachment } from '@/components/composer/composer-attachments'
 
 /**
- * The desktop Say something modal's state that outlives the modal: whether it is open, the draft
+ * The desktop Do something modal's state that outlives the modal: whether it is open, the draft
  * (Esc closes and keeps it), and the sidebar row that flashes when a message lands (item-7d3375).
  */
 

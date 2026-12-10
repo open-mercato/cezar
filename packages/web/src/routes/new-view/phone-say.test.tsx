@@ -73,7 +73,7 @@ const heading = () => document.querySelector('[data-slot="say-heading"]')?.textC
 
 const box = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'What do you want done?' })
 const routeLine = () => document.querySelector('[data-slot="phone-say-route"]')?.textContent ?? ''
-const openSheet = () => fireEvent.click(screen.getByRole('button', { name: /Say something/ }))
+const openSheet = () => fireEvent.click(screen.getByRole('button', { name: /Do something/ }))
 async function type(text: string) {
   fireEvent.change(box(), { target: { value: text } })
   await act(() => vi.advanceTimersByTimeAsync(400))
