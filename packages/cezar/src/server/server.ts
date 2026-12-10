@@ -16,10 +16,11 @@ import { createAttentionAnnouncer, createAttentionService } from '../attention/s
 import { bulkRunsInputSchema, deleteExpiredArchivedInputSchema, deriveTaskState, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
 import { bulkArchive, bulkCancel, bulkDelete, waitUntilIdle, type BulkRunDeps } from './bulk-runs.ts';
 import { deleteExpiredArchivedTasks } from '../runs/archived-cleanup.ts';
+import { effectiveHistoryPools } from '../runs/history-pools.ts';
 import {
   trackerWatchInputSchema, trackerWatchParamsSchema, trackerWatchQuerySchema,
   trackerCandidatesQuerySchema, trackerListQuerySchema, trackerSearchQuerySchema, trackerItemQuerySchema, trackerReadScope,
-  trackerCredentialsSchema, trackerItemParamsSchema, trackerAssociationInputSchema, type TrackerChangedEvent,
+  trackerConnectionInputSchema, trackerSharedConnectionLinkSchema, trackerItemParamsSchema, trackerAssociationInputSchema, type TrackerChangedEvent,
   trackerContextSchema, trackerOperationInputSchema, trackerOperationResultSchema,
   secretParamsSchema, secretValueInputSchema, type SecretsList, type SecretValueInput,
   e2eSetupInputSchema, type E2eStatus, taskActionSurfaceSchema,
@@ -394,7 +395,7 @@ import { deleteUpload, readUpload, writeUpload } from '../uploads.ts';
 import { diskHealth } from './disk-health.ts';
 import { DiskGuard, type DiskGuardStatus } from '../runs/disk-guard.ts';
 import { workspaceDiskGuardDeps } from '../runs/disk-guard-workspace.ts';
-import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, pruneOrphans, removeWorktree, worktreeDiff, worktreeDiffStat, worktreeSizeBytes } from '../git-worktree.ts';
+import { branchDiff, branchesCheckedOutElsewhere, localBranchExists, pruneOrphans, removeWorktree, resolveBaseRef, worktreeDiff, worktreeDiffStat, worktreeSizeBytes } from '../git-worktree.ts';
 import { enforceWorktreeRetention, isIdleReclaimable, previewConfiguredReclaim, previewReclaim, reclaimSelectedWorktrees, selectManualReclaim, storeActivity, worktreesInUse } from '../runs/retention.ts';
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
@@ -2169,9 +2170,10 @@ export function createAppParts(deps: ServerDeps) {
       c.set('project', await contexts.context(raw));
     } catch (err) {
       if (err instanceof ProjectContextError) {
-        return err.reason === 'missing-root'
-          ? c.json({ error: `project folder not found: ${err.projectId}` }, 409)
-          : c.json({ error: err.message }, 404);
+        if (err.reason === 'missing-root') return c.json({ error: `project folder not found: ${err.projectId}` }, 409);
+        // Another live server owns this project's tasks (PR #2430).
+        if (err.reason === 'in-use') return c.json({ error: err.message }, 409);
+        return c.json({ error: err.message }, 404);
       }
       throw err;
     }
@@ -4547,6 +4549,7 @@ export function createAppParts(deps: ServerDeps) {
       worktreeRetentionDefault: config.resources.worktreeRetentionDefault,
       worktreeIdleDaysDefault: config.resources.worktreeIdleDaysDefault,
       archivedTaskDeleteDaysDefault: config.resources.archivedTaskDeleteDaysDefault,
+      ...effectiveHistoryPools(config.resources),
       worktreeRemoveGraceHours: config.resources.worktreeRemoveGraceHours,
       diskGuard: {
         minFreePercent: config.resources.diskGuard.minFreePercent,
@@ -4686,6 +4689,10 @@ export function createAppParts(deps: ServerDeps) {
           }
           if (resources?.archivedTaskDeleteDaysDefault !== undefined) {
             config.resources.archivedTaskDeleteDaysDefault = resources.archivedTaskDeleteDaysDefault;
+          }
+          if (resources?.runsKept !== undefined) config.resources.runsKept = resources.runsKept;
+          if (resources?.automationRunsKept !== undefined) {
+            config.resources.automationRunsKept = resources.automationRunsKept;
           }
           if (resources?.worktreeRemoveGraceHours !== undefined) {
             config.resources.worktreeRemoveGraceHours = resources.worktreeRemoveGraceHours;
@@ -5920,6 +5927,8 @@ export function createAppParts(deps: ServerDeps) {
       let tags: RunTag[] = [];
       if (input.tags && input.tags.length > 0) {
         if (!store.getRun(parentId)) return c.json({ error: `no such run: ${parentId}` }, 409);
+        const refused = manager.dispatchAuthorizationRefusal(parentId);
+        if (refused) return c.json({ error: refused }, 409);
         try {
           tags = (await resolveTagRefs(input.tags, c.get('project').root, undefined, (resolved) => {
             const refusal = dispatchCredentialRefusal({ tags: resolved }, publication);
@@ -6278,6 +6287,17 @@ export function createAppParts(deps: ServerDeps) {
       }
       const images = resolveAttachments(parsed.data.images);
       if (typeof images === 'string') return c.json({ error: images }, 400);
+      // Resolved (fetched) before the run exists, so an unknown branch creates nothing (#2660).
+      let forkBase: string | undefined;
+      if (parsed.data.baseBranch) {
+        if (parsed.data.worktree === false || parsed.data.readOnly) {
+          return c.json({ error: 'baseBranch needs an isolated worktree — drop worktree:false / readOnly' }, 400);
+        }
+        forkBase = (await resolveBaseRef(repoRoot, parsed.data.baseBranch)) ?? undefined;
+        if (!forkBase) {
+          return c.json({ error: `baseBranch "${parsed.data.baseBranch}" not found (locally or on the base remote)` }, 400);
+        }
+      }
       // Resolved before the run exists, so a bad ref creates nothing (spec 2026-11-23-task-tags § 5).
       let tags: RunTag[] = [];
       if (parsed.data.tags && parsed.data.tags.length > 0) {
@@ -6289,6 +6309,7 @@ export function createAppParts(deps: ServerDeps) {
       }
       const input = {
         ...(tags.length > 0 ? { tags } : {}),
+        ...(forkBase ? { forkBase } : {}),
         task: parsed.data.task,
         model: replacement ? replacement.model : parsed.data.model,
         reasoningEffort: replacement ? undefined : parsed.data.reasoningEffort,
@@ -8499,7 +8520,7 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(result, 200);
     })
     .get('/tracker/connection', async c => c.json(await trackers.connection(c.get('project').root)))
-    .put('/tracker/connection', jsonZodValidator(trackerCredentialsSchema, { message: 'Invalid tracker credentials. Check the required fields.' }), async c => {
+    .put('/tracker/connection', jsonZodValidator(trackerConnectionInputSchema, { message: 'Invalid tracker credentials. Check the required fields.' }), async c => {
       const project = c.get('project');
       return mutateTracker(project.dataDir, async () => {
         const result = await trackers.saveConnection(project.root, c.req.valid('json'));
@@ -8514,6 +8535,27 @@ export function createAppParts(deps: ServerDeps) {
         if (!await trackers.removeConnection(project.root)) return c.json({ error: 'Could not remove project credentials.' }, 409);
         await trackerChanged(project);
         return c.json({ cleared: true as const }, 200);
+      });
+    })
+    // Spec 2026-11-18-shared-tracker-connections. Two segments, so never shadowed by `/tracker/:id`.
+    .get('/tracker/connection/shared', async c => c.json(await trackers.sharedConnections(c.get('project').root), 200))
+    .put('/tracker/connection/shared', jsonZodValidator(trackerSharedConnectionLinkSchema), async c => {
+      const project = c.get('project');
+      return mutateTracker(project.dataDir, async () => {
+        const result = await trackers.linkSharedConnection(project.root, c.req.valid('json').id);
+        if ('missing' in result) return c.json({ error: 'This shared connection no longer exists. Refresh and pick another one.' }, 404);
+        if ('saveFailure' in result) return c.json({ error: result.saveFailure ?? 'Could not use the shared connection. Check local storage permissions. Demo mode cannot save credentials.' }, 409);
+        await trackerChanged(project);
+        return c.json(result, 200);
+      });
+    })
+    .post('/tracker/connection/promote', async c => {
+      const project = c.get('project');
+      return mutateTracker(project.dataDir, async () => {
+        const result = await trackers.promoteConnection(project.root);
+        if ('saveFailure' in result) return c.json({ error: result.saveFailure ?? 'Could not share these credentials. Check local storage permissions. Demo mode cannot save credentials.' }, 409);
+        await trackerChanged(project);
+        return c.json(result, 200);
       });
     })
     .get('/tracker/candidates', queryZodValidator(trackerCandidatesQuerySchema), async c => {
@@ -8771,7 +8813,7 @@ export function createAppParts(deps: ServerDeps) {
     project: ProjectContext,
     action: (root: string) => Promise<SyncActionResult>,
   ): Promise<{ error: string } | { message: string; sync: RepoSync }> => {
-    const info = await getRepoInfo(project.root);
+    const info = await repoInfo(project.root);
     if (!info) return { error: 'not a git repository' };
     // A pull moves HEAD and the working files: never under an in-place run's agent.
     if (action === pullRepo || action === syncRepo) {
@@ -8786,10 +8828,15 @@ export function createAppParts(deps: ServerDeps) {
   };
 
   // ---- chained family: repo / git (project-scoped) ----
+  // The Git page's own answer: a repository before its first commit (unborn HEAD) IS this
+  // project's repository — it reports its branch and empty history instead of "not a git
+  // repository". The DEFAULT getRepoInfo stays commit-requiring on purpose: RunManager reads
+  // that null to pick serial in-place execution (pinned in git.test.ts).
+  const repoInfo = (root: string) => getRepoInfo(root, { allowUnborn: true });
   const repoRoutes = new Hono<ProjectApiEnv>()
     .get('/repo', async (c) => {
       const { root: repoRoot, store } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info)
         return c.json({
           info: null,
@@ -8800,7 +8847,7 @@ export function createAppParts(deps: ServerDeps) {
           baseBranch: null,
         });
       const taskBranches = taskOwnedBranches(store);
-      const [status, log, branches, held, config] = await Promise.all([
+      const [status, log, listing, held, config] = await Promise.all([
         getStatus(info.root),
         getLog(info.root),
         getBranches(info.root, taskBranches),
@@ -8811,15 +8858,15 @@ export function createAppParts(deps: ServerDeps) {
         info,
         status,
         log,
-        branches,
-        checkedOutElsewhere: Object.fromEntries(branches.flatMap((b) => (held.has(b) ? [[b, held.get(b)!]] : []))),
+        ...listing,
+        checkedOutElsewhere: Object.fromEntries(listing.branches.flatMap((b) => (held.has(b) ? [[b, held.get(b)!]] : []))),
         baseBranch: config.baseBranch ?? null,
       });
     })
 
     .get('/repo/diff', async (c) => {
       const { root: repoRoot } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.text('not a git repository');
       return c.text(await getDiff(info.root));
     })
@@ -8841,7 +8888,7 @@ export function createAppParts(deps: ServerDeps) {
         structured !== undefined
           ? structured === '1'
           : negotiate(c.req.header('accept'), COMMIT_FORMATS) === 'application/json';
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (wantsJson) {
         if (!info) return c.json({ error: 'not a git repository' }, 409);
         const result = await collectCommitChanges(info.root, c.req.param('sha'));
@@ -8862,7 +8909,7 @@ export function createAppParts(deps: ServerDeps) {
     // HEAD (redesign R5 Step 1.3 — §"Git/session API additions").
     .get('/repo/changes', async (c) => {
       const { root: repoRoot } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
       // The user's REAL working tree — never stage into their index (a GET must not write).
       const result = await collectChanges(info.root, 'HEAD', {
@@ -8879,7 +8926,7 @@ export function createAppParts(deps: ServerDeps) {
     // and the set it returns is the membership guard the content route below enforces.
     .get('/repo/tree', async (c) => {
       const { root: repoRoot } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       // Same status AND the same words as /repo/changes: the Files tab reads this 409 as "the
       // whole Git view has nothing to show", exactly as the Changes tab does.
       if (!info) return c.json({ error: 'not a git repository' }, 409);
@@ -8910,7 +8957,7 @@ export function createAppParts(deps: ServerDeps) {
         query.raw !== undefined
           ? query.raw === '1'
           : negotiate(c.req.header('accept'), FILE_FORMATS) === 'image/*';
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
       const index = await repoIndexContains(info.root, query.path);
       if (!index.ok) return c.json({ error: index.error }, 409);
@@ -8965,7 +9012,7 @@ export function createAppParts(deps: ServerDeps) {
 
     .post('/repo/branch', jsonZodValidator(() => repoBranchSchema), async (c) => {
       const { root: repoRoot } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
       const parsed = { data: c.req.valid('json') };
       const result = await createOrSwitchBranch(info.root, parsed.data.name, parsed.data.from);
@@ -8976,7 +9023,7 @@ export function createAppParts(deps: ServerDeps) {
     // Source-Control sync (spec 2026-10-19-repo-git-sync): offline status, explicit network.
     .get('/repo/sync', async (c) => {
       const { root: repoRoot, store } = c.get('project');
-      const info = await getRepoInfo(repoRoot);
+      const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
       return c.json(await repoSyncStatus(info.root, taskOwnedBranches(store)));
     })
@@ -10160,9 +10207,14 @@ export function createAppParts(deps: ServerDeps) {
   const taskQuestions = createTaskQuestionProvider({
     contexts,
     bootContext: async () => ({ ...bootContext, id: await resolveBootProject() }),
-    // Same mapping as `resolveProjectScope`: the boot project is never built a second time.
-    context: async (projectId) =>
-      projectId === 'default' || projectId === (await resolveBootProject()) ? bootContext : contexts.context(projectId),
+    // Same mapping as `resolveProjectScope`: the boot project is never built a second time (and the
+    // lazy map refuses it, since this process holds its data-dir lock, PR #2430). Under its registry id.
+    context: async (projectId) => {
+      if (projectId === 'default') return bootContext;
+      const bootId = await resolveBootProject();
+      if (projectId !== bootId) return contexts.context(projectId);
+      return bootId === bootContext.id ? bootContext : { ...bootContext, id: bootId };
+    },
     projectScope: async () => capabilities().singleProject ? resolveBootProject() : undefined,
     reconcileReview: reviewQuestions.tasks,
     reconcileColdReview: reviewQuestions.coldTasks,

@@ -2,6 +2,9 @@
 
 Status: approved 2026-11-24, implemented · Date: 2026-11-24 · Design page: `2026-11-24-add-account-in-cockpit.html`
 Builds on: `2026-07-29-agent-profiles.md` (accounts), `2026-11-18-inline-account-reconnect.md` (login sessions)
+Since #2642 (2026-12-03), "Connect with API key" opens a separate endpoint form that stores an encrypted record in
+`~/.cezar/agent-credentials/` (design `../2026-12-03-api-key-sign-in.html`); the `codex login --with-api-key` row below
+still exists beside it.
 
 ## Problem
 

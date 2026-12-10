@@ -1,5 +1,6 @@
 import type { ApiKeyAccountState, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
 import { readOnlyEnv } from '../core/read-only-env.ts';
+import { untrustedCheckEnv } from './untrusted-check-env.ts';
 import { AgentUsageHolds } from '../workspace/agent-usage-holds.ts';
 import { completionReason } from './completion-reason.ts';
 import { WorktreeLifecycleCoordinator } from '../worktree-lifecycle/coordinator.ts';
@@ -12,7 +13,6 @@ import { probeCodexIdentity, probeCodexUsageWindows } from '../core/codex-usage-
 import { TrackerAgentBindingError } from '../server/tracker/agent-credentials.ts';
 import { trackerBindingComplete, trackerContextPath, trackerPrompt, trackerTaskContext } from '../server/tracker/task-access.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { signalCheck, spawnCheck } from './check-process.ts';
 import { existsSync, renameSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, realpath, access, writeFile } from 'node:fs/promises';
 import { assertCezarHomeWriteIsSandboxed, cezarHomeDir, cezBinPath } from '../paths.ts';
@@ -25,6 +25,7 @@ import {
   stripAskCloseMarkers,
   type AskMarkerParseResult,
   type AskRequest,
+  ASK_OPTION_LABEL_MAX,
 } from '../core/ask.ts';
 import { askSkippedMessage, asksNamedBy, QUESTION_ALREADY_CLOSED, hasCommitsSince, isRereviewContinue, openAsksBlock, openTaskAsks, rereviewCardIdFromText } from '../runs/task-asks.ts';
 import { AUTO_END_DELAY_MS, type AgentSession } from '../core/claude-cli-runner.ts';
@@ -131,7 +132,7 @@ import { baseDivergence, createOrSwitchBranch } from '../server/git-changes.ts';
 import { grantsFileWrites, isReadOnlyWorkflow, readOnlyWorkflowRefusal, workflowSupportsBackend } from './capabilities.ts';
 import { getHeadCommit, getRepoInfo } from '../server/git.ts';
 import { loadWorkflows, newerCatalogWorkflow } from './load.ts';
-import type { QueuedMessage, RunRecord, RunStore, StepState } from '../runs/store.ts';
+import type { QueuedMessage, RunRecord, RunStatus, RunStore, StepState } from '../runs/store.ts';
 import { matchesRunAccountBinding, runAccountBinding, selectedApiKeyBinding, switchedWorkflowAgent, taskAgentSelection, workflowAgentSwitch, type RunAccountBinding } from '../runs/agent-selection.ts';
 import { GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, readGlobalInstructions } from '../core/global-instructions.ts';
 import { instructionsConcernChecks, npmTestRunner, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
@@ -145,7 +146,7 @@ import { backstopRender } from '../impact/publish.ts';
 import type { DispatchInput, DispatchIntent, DispatchReport, RunDispatch } from '@open-mercato/cezar-contract';
 import { resolveCapabilities } from '../server/capabilities.ts';
 import { mirroredPorts } from '../server/preview/design-proxy.ts';
-import { composeDispatchPrompt } from '../dispatch/prompts.ts';
+import { composeDispatchPrompt, DISPATCH_PROMPT, REVIEW_PROMPT } from '../dispatch/prompts.ts';
 import {
   appendLedger,
   inboxDigest,
@@ -308,6 +309,8 @@ const IDLE_CLOSED_LIFECYCLE = 'run closed after inactivity — nobody replied; C
 /** Tail of an agent node's last turn kept as `{{nodes.<id>.summary}}`. */
 const NODE_SUMMARY_CAP = 4_000;
 import { freshContinuationContext } from './continuation-context.ts';
+import { DEFAULT_CHECK_TIMEOUT_MS, checkExitHint, formatCheckFailure, formatDuration, runCheckCommand } from './check-step.ts';
+import { buildCheckEnv } from '../core/agent-env.ts';
 import { laterInstructions, resumeWithContext } from './resume-prompt.ts';
 import {
   isStalled,
@@ -319,8 +322,6 @@ import {
   type AgentOutputTracker,
 } from './stall-watchdog.ts';
 import { heavySlotWaiterTaskIds } from '../workspace/heavy-slots.ts';
-
-const CHECK_OUTPUT_CAP = 20_000;
 
 async function configuredModelProvider(
   backend: RunnerId,
@@ -638,8 +639,6 @@ export function repositoryRootLockDisabled(env: NodeJS.ProcessEnv = process.env)
 const REPOSITORY_ROOT_LOCK_DISABLED_NOTE =
   'repository-root lock disabled by CEZ_DISABLE_REPO_LOCK=1 (shared checkout is unsafe)';
 
-const CONTINUABLE_STATUSES: readonly string[] = ['done', 'failed', 'cancelled', 'review'];
-
 interface SendMessageOptions {
   /** Sent from an ask card: answers that card (Questions inbox spec). */
   askRequestId?: string;
@@ -763,6 +762,9 @@ interface ActiveRun extends AgentOutputTracker {
    *  never opened look identical. This distinguishes "still starting up, buffer
    *  the message" from "genuinely closed, 409". */
   sessionEverOpened?: boolean;
+  /** `releaseStaleActive` displaced this registration (#798): the run belongs to its next owner,
+   *  and this session's settle paths say so on the transcript instead of writing the record. */
+  released?: boolean;
   /** Autonomous mode (#autonomous): never park at `waiting` — auto-nudge the agent to keep
    *  going until it signals done or the safety cap is hit. */
   autonomous?: boolean;
@@ -1100,6 +1102,19 @@ function waitingForManagerResume(wait: QueueAccountWait | undefined, holds: Acco
 }
 
 /**
+ * The statuses a run can be continued from — the record's own way of saying "this run has
+ * settled". `review` is in the list because "Send back" is a continuation (spec 009).
+ *
+ * Also one of the conditions `staleActive` reads (#798).
+ */
+const CONTINUABLE_STATUSES: readonly RunStatus[] = ['done', 'failed', 'cancelled', 'review'];
+
+/** Posted when a released session finally settles — see `releaseStaleActive` (#798). */
+const RELEASED_SESSION_SETTLED_NOTE =
+  'a previously stalled agent session finished after it had been released — the task record was'
+  + ' left to whichever session owns it now';
+
+/**
  * May this run start, given what its account is holding?
  *
  * The two kinds of hold bind different work, and getting that wrong has produced a bug in each
@@ -1333,6 +1348,8 @@ export interface StartRunInput {
    *  dispatch tree with the user's limits. Persisted as `dispatch.intent`; a worktree opt-out is
    *  overridden, because children fork the root's commits and an in-place run has no branch. */
   dispatchIntent?: DispatchIntent;
+  /** Launch-time child-creation authorization, independent of the optional fan-out intent. */
+  dispatchAuthorized?: boolean;
   /** Attachments from the queued prompt stack (#472), re-encoded from disk by
    *  `hydrateQueuedInput` at dequeue. Kept separate from `images` because those
    *  are persisted into `taskImages` by `startRun()` — folding
@@ -1348,6 +1365,11 @@ export interface StartRunInput {
    * forces a worktree — testing a PR in the user's own checkout would test the wrong tree.
    */
   forkRef?: { sha: string; label: string; pr: RunRecord['prHead'] & object; prUrl: string; untrusted: boolean };
+  /**
+   * Internal (#2660): the ref `POST /runs` resolved from the caller's `baseBranch`. Recorded as
+   * the run's `baseBranch` before queueing, so a queued or revived run never re-reads the config.
+   */
+  forkBase?: string;
   /** What an impact run assesses, pinned by `POST /impact` (spec 2026-10-22-html-artifacts-and-
    *  impact Q10). Internal like `forkRef`: `POST /runs` has no such field. */
   subject?: RunSubject;
@@ -2240,9 +2262,10 @@ export class RunManager {
    *  turning into empty command output inside a running agent. */
   private agentEnv(runId: string, generateFollowups = true): Record<string, string> {
     const dispatch = this.dispatchOf(runId);
-    // The same ONE gate the dispatch prompt uses, so an agent is never told about a CLI whose
-    // address it was not given (and never given an address it was not told about).
-    const apiUrl = this.dispatchReachable() ? process.env.CEZ_API_URL : undefined;
+    const authorized = this.dispatchAuthorized(runId);
+    // Shared transport still serves automations, tracker mediation (restored below), and reports.
+    const needsDispatchTransport = this.dispatchReachable() && (authorized || Boolean(dispatch?.parentRunId));
+    const apiUrl = needsDispatchTransport || automationsReachable() ? process.env.CEZ_API_URL : undefined;
     // The tree dir is otherwise made on the first child dispatch; `--add-dir` of a missing path
     // kills Claude/Antigravity at spawn (#1485). Best-effort, like the rest of this env.
     const tree = dispatch ? treeDir(this.dataDir, dispatch.rootRunId) : undefined;
@@ -2265,9 +2288,9 @@ export class RunManager {
       CEZ_TEST_COMMAND_FILE: testCommandFile(this.dataDir, runId),
       ...agentTmpEnv(this.dataDir, runId),
       // Task dispatch (spec 2026-09-10-dispatch): where the `cez task` CLI reaches this server and
-      // which project the run belongs to. Absent (not empty) while the feature is off, so the env
-      // is byte-for-byte as before.
-      ...(apiUrl ? { CEZ_API_URL: apiUrl } : {}),
+      // which project the run belongs to. A denied run shadows inherited transport when no
+      // shared capability needs it; the engine remains the authorization boundary.
+      ...(apiUrl ? { CEZ_API_URL: apiUrl } : !authorized ? { CEZ_API_URL: '' } : {}),
       ...(apiUrl && this.projectId ? { CEZ_PROJECT_ID: this.projectId } : {}),
       // The cockpit's OWN entrypoint, so an agent runs `node "$CEZ_BIN" task …` and never an older
       // `cez` that happens to be on its PATH without the command (observed on the first live run).
@@ -2559,6 +2582,7 @@ export class RunManager {
       // auto-nudge reads `input.autonomous` (`execute`), but the record is the
       // only source those after-the-fact consumers have.
       autonomous: input.autonomous === true,
+      dispatchAuthorized: input.dispatchAuthorized,
       // Persist the explicit opt-out so queued-run restart recovery and the
       // session Git routes can distinguish it from a removed isolated worktree.
       worktree: !group && !input.dispatchIntent && !input.forkRef && input.worktree === false ? false : undefined,
@@ -2606,6 +2630,8 @@ export class RunManager {
         ...(input.forkRef.untrusted ? { untrustedHead: true } : {}),
       });
       this.store.recordPrRef(run.id, { number: input.forkRef.pr.number, url: input.forkRef.prUrl, origin: 'marker' });
+    } else if (input.forkBase && run.worktree !== false) {
+      this.store.updateRun(run.id, { baseBranch: input.forkBase });
     }
     // The run's place in a dispatch tree (spec 2026-09-10-dispatch), written the way
     // automation provenance is (`automations/task-template.ts`): an update straight after create,
@@ -2642,9 +2668,6 @@ export class RunManager {
         ...(input.scheduledLaunch ? { automationTrigger: input.scheduledLaunch.provenance } : {}),
         deferredBinding: binding,
       });
-      // Children need the same durable guard before naming or queue admission, but retain
-      // their own fresh id and never masquerade as the scheduler's idempotent launch.
-      this.store.flushCreatedRun(run);
     }
     const job: { workflow: WorkflowDef; input: StartRunInput; admission?: Promise<void> } = { workflow, input: effectiveInput };
     if (admissionAccounts?.accounts.some((account) => account.apiKeyAccount) && input.runner === undefined) {
@@ -2660,6 +2683,8 @@ export class RunManager {
         }
       });
     }
+    // Commit both the launch binding and Dispatch decision before admitting the run to the queue.
+    if (binding || input.dispatchAuthorized !== undefined) this.store.flushCreatedRun(run);
     // Fire-and-forget LLM naming (task auto-naming spec): the heuristic title
     // above shows instantly; the namer's short title replaces it when (and if)
     // the model answers. Never awaited here, never fails the run. The same call
@@ -3198,7 +3223,7 @@ export class RunManager {
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     // A crash never reaches `dropActive`, so its temp directory (#785) outlived the run.
     // Startup is the one moment we know which runs are still live, so sweep every other
-    // per-run directory here — bounded to `<dataDir>/tmp`, never a sibling.
+    // per-run directory here — bounded to this project's scratch namespace, never a sibling.
     sweepAgentTmpDirs(this.dataDir, live.map((r) => r.id));
     // Same moment for processes (#1411): a run that settled while cezar was down, or whose
     // session crashed, never reached `dropActive`'s reap. A LIVE run's process is the previous
@@ -3435,7 +3460,15 @@ export class RunManager {
     // Cancellation can retire a state while its async startup/teardown is still unwinding. A
     // continuation (or another owner) may have claimed the same run id by the time that old
     // promise reaches finally; never let stale cleanup release the newer owner's slot.
-    if (expectedState !== undefined && state !== expectedState) return;
+    if (expectedState !== undefined && state !== expectedState) {
+      // Not ours any more: release what this state alone holds, and touch nothing shared —
+      // the slot, the tmp dir and the retention sweep all belong to the live registration now.
+      expectedState.releaseWorktree?.();
+      expectedState.releaseWorktree = undefined;
+      expectedState.releaseRepoRoot?.();
+      expectedState.releaseRepoRoot = undefined;
+      return;
+    }
     // A Continue queued before a cancel dies with it; one posted after the cancel is the next intent.
     const queuedContinue = state && (!state.cancelled || state.continueOnDrop?.afterCancel) ? state.continueOnDrop : undefined;
     // A Continue taken in the same teardown window sends the review back, so it supersedes an accept.
@@ -3450,6 +3483,7 @@ export class RunManager {
       this.store.appendEvent(runId, { type: 'lifecycle', message: 'review accepted — finished without a PR' });
     }
     state?.releaseWorktree?.();
+    if (state) state.releaseWorktree = undefined;
     state?.releaseRepoRoot?.();
     if (state) state.releaseRepoRoot = undefined;
     if (state?.cancellationTimer) clearTimeout(state.cancellationTimer);
@@ -3842,6 +3876,32 @@ export class RunManager {
     this.store.updateRun(runId, { dispatch: patch(dispatch) });
   }
 
+  /** #2382: saved launch decisions fence descendants too. Legacy automation roots with no intent
+   * fail closed: today's editable automation definition cannot prove yesterday's permission. */
+  private dispatchAuthorized(runId: string): boolean {
+    const run = this.store.getRun(runId);
+    if (!run) return false;
+    const root = run.dispatch?.rootRunId ? this.store.getRun(run.dispatch.rootRunId) : undefined;
+    // A retained legacy child cannot prove its grant after its root disappeared. Reports survive.
+    if (run.dispatch?.parentRunId && !root && run.dispatchAuthorized === undefined) return false;
+    return [run, ...(root && root.id !== run.id ? [root] : [])].every((record) =>
+      record.dispatchAuthorized ?? (!(record.automation || record.automationTrigger || record.automationTracker) || record.dispatch?.intent !== undefined));
+  }
+
+  /** The HTTP route also checks this before resolving tags, which can update the registry. */
+  dispatchAuthorizationRefusal(runId: string): string | undefined {
+    if (!this.dispatchAuthorized(runId)) {
+      return 'dispatch is disabled for this automation run — its launch did not authorize cezar child creation.';
+    }
+  }
+
+  private dispatchExtraPrompt<T extends { globalBlock: string | undefined; rest: string | undefined; combined: string | undefined }>(runId: string, parts: T): T {
+    // Old children stored the standard dispatch instructions inside their extra prompt.
+    if (this.dispatchAuthorized(runId)) return parts;
+    const strip = (value: string | undefined) => value?.replace(DISPATCH_PROMPT, '');
+    return { ...parts, globalBlock: strip(parts.globalBlock), rest: strip(parts.rest), combined: strip(parts.combined) };
+  }
+
   /**
    * Resolve what a session needs before it opens: the dispatch prompt (with the review addendum
    * for a review child). Called from BOTH `ActiveRun` construction sites.
@@ -3851,6 +3911,17 @@ export class RunManager {
    */
   private prepareDispatchSession(runId: string, state: ActiveRun): void {
     const dispatch = this.store.getRun(runId)?.dispatch;
+    if (!this.dispatchAuthorized(runId)) {
+      // An existing child still owes its report, even when child creation is denied.
+      if (dispatch?.parentRunId) {
+        state.dispatchPrompt = [
+          'Report your assignment before finishing with node "$CEZ_BIN" task report --status done|partial|failed|blocked --result "<result>" --evidence "<evidence>".',
+          'Read brief.md and your order in "$CEZ_TREE_DIR".',
+          ...(dispatch.kind === 'review' ? [REVIEW_PROMPT] : []),
+        ].join('\n\n');
+      }
+      return;
+    }
     // A child keeps its reporting instructions even if transport disappears before it starts.
     if (!dispatch?.parentRunId && !this.dispatchReachable()) return;
     // The intent block belongs to the ROOT the user started; a child reads its order instead.
@@ -4168,7 +4239,7 @@ export class RunManager {
       requestId, askedAt: new Date().toISOString(),
       questions: input.slice(0, 20).map(q => ({
         question: q.question.slice(0, 2000),
-        ...(q.options ? { options: q.options.slice(0, 10).map(o => ({ label: o.label.slice(0, 120), ...(o.description ? { description: o.description.slice(0, 500) } : {}) })) } : {}),
+        ...(q.options ? { options: q.options.slice(0, 10).map(o => ({ label: o.label.slice(0, ASK_OPTION_LABEL_MAX), ...(o.description ? { description: o.description.slice(0, 500) } : {}) })) } : {}),
       })),
     };
     return attention;
@@ -4224,6 +4295,10 @@ export class RunManager {
       /** Live read of the automation store (#1980): an agent's own dispatch under a tree its
        *  automation launched is refused while that automation is paused. Graph nodes are exempt. */
       automationPaused?: (automationId: string) => boolean;
+      /** A graph node's dispatch runs between agent turns, so it must not mark the next turn as
+       *  "dispatched" and park it as a monitor (#2289). Graph nodes are also exempt from the
+       *  Dispatch-off authorization guard (#2382), like workflow/fork nodes. */
+      fromNode?: boolean;
       /** The child's task tags, resolved by the route from `input.tags` (spec 2026-11-23-task-tags).
        *  Never the parent's: a child gets tags only through `--tag` (D13). */
       tags?: RunRecord['tags'];
@@ -4232,6 +4307,10 @@ export class RunManager {
     if (!this.dispatchEnabled()) return { refused: 'dispatch is disabled on this cockpit (CEZ_DISPATCH=0) — the operator turned it off. Do not substitute sub-agents or do the delegated work yourself: stop and report that dispatch is disabled.' };
     const parent = this.store.getRun(parentId);
     if (!parent) return { refused: `no such run: ${parentId}` };
+    if (!opts.workflow && !opts.fromNode) {
+      const refused = this.dispatchAuthorizationRefusal(parentId);
+      if (refused) return { refused };
+    }
     if (isTerminalStatus(parent.status)) return { refused: `run ${parentId} has already settled (${parent.status})` };
     const note = (message: string, tone?: 'danger') =>
       this.store.appendEvent(parentId, { type: 'note', stepId: this.active.get(parentId)?.currentStepId, message, ...(tone ? { tone } : {}) });
@@ -4339,6 +4418,7 @@ export class RunManager {
       ...(childAccount ? { agentProfile: childAccount } : {}),
       ...(opts.tags && opts.tags.length > 0 ? { tags: opts.tags } : {}),
       autonomous: true,
+      dispatchAuthorized: this.dispatchAuthorized(parentId),
       dispatch: {
         rootRunId,
         parentRunId: parentId,
@@ -4384,7 +4464,7 @@ export class RunManager {
     note(`dispatched "${title}" (${input.kind ?? 'implement'}, ${record.id})${budget.budgetUsd !== undefined ? ` with ${usd(budget.budgetUsd)}` : ''}`);
     // This turn parks as a monitor for the child when it ends (see `handleDispatchTurn`).
     const state = this.active.get(parentId);
-    if (state) state.dispatchedThisTurn = true;
+    if (state && !opts.fromNode) state.dispatchedThisTurn = true;
     return { id: child.id, ...(child.branch ? { branch: child.branch } : {}) };
   }
 
@@ -4558,6 +4638,92 @@ export class RunManager {
       this.cancelDescendants(child.id, seen);
       this.cancelOne(child.id);
     }
+  }
+
+  /**
+   * The registration Continue may release instead of refusing (#798), or `undefined`.
+   *
+   * Every terminal transition is supposed to funnel through `dropActive`, which is why
+   * `continueRun` could treat `active` as authoritative. But `dropActive` sits at the END of a
+   * session's teardown, behind `await session.result` — and a provider session that never settles
+   * once a usage window closes stalls there without bound. The record then says the run finished
+   * while the registry says it is live: the cockpit offers Continue off the record, and the engine
+   * refused it off memory, permanently.
+   *
+   * Only that shape is stale: a session that has opened, a record that has settled, and a step the
+   * record still shows `running`/`waiting` — the turn nobody closed. Anything else that holds a
+   * settled run in `active` is the engine working as designed and keeps its refusal: a
+   * continuation still in its run-up (the lease, skill discovery, the profile probe) is about to
+   * write `running` itself; a cancellation in its grace window holds the slot on purpose until
+   * the provider is reaped; and a session whose steps have all settled is inside its ordinary
+   * teardown (the closing autosave commit).
+   */
+  private staleActive(runId: string): ActiveRun | undefined {
+    const state = this.active.get(runId);
+    if (!state?.sessionEverOpened || state.cancelled || state.cancellationTimer) return undefined;
+    if (state.turnSettled || state.continueOnDrop) return undefined;
+    const run = this.store.getRun(runId);
+    if (!run || !CONTINUABLE_STATUSES.includes(run.status)) return undefined;
+    const ownSteps = state.currentStepId ? run.steps.filter((step) => step.id === state.currentStepId) : run.steps;
+    const turnLeftOpen = ownSteps.some((step) => step.status === 'running' || step.status === 'waiting');
+    return turnLeftOpen ? state : undefined;
+  }
+
+  /** Hand a `staleActive` registration's run to the next owner (#798). */
+  private releaseStaleActive(runId: string, state: ActiveRun, settledStatus: RunStatus): void {
+    console.warn(
+      `[cez] releasing a stale session registration for run ${runId} — the record settled to`
+      + ` ${settledStatus} while the engine still held it`,
+    );
+    // `cancelled` keeps the released session's handlers from writing, `released` tells its settle
+    // paths the record is no longer theirs. A stalled provider ignores `end()`, and the newcomer
+    // resumes the same session id in the same worktree, so it is hard-stopped outright rather than
+    // given the grace a cancellation gets.
+    state.released = true;
+    state.cancelled = true;
+    try {
+      state.interrupt();
+      state.session?.end();
+      state.session?.hardStop?.();
+    } catch {
+      // A wedged session may throw on teardown — releasing the run must not depend on it.
+    }
+    this.clearIdleTimer(state);
+    this.clearAutosaveTimer(state);
+    this.dropActive(runId, state);
+    this.store.appendEvent(runId, {
+      type: 'lifecycle',
+      message: `released a stale session registration (the task had already settled to ${settledStatus})`,
+    });
+  }
+
+  /**
+   * Write a session's terminal outcome onto the run record — but only while that session is still
+   * the registered one. A session that lost its registration (cancelled, or released by
+   * `releaseStaleActive`) leaves the record to whoever owns the run now; a released one says so
+   * on the transcript.
+   */
+  private settleOwnedOrRelease(runId: string, state: ActiveRun, write: () => void): void {
+    if (this.active.get(runId) === state) write();
+    else if (state.released) this.store.appendEvent(runId, { type: 'note', message: RELEASED_SESSION_SETTLED_NOTE });
+    this.dropActive(runId, state);
+  }
+
+  /**
+   * A continuation's run-up checkpoint: has this registration been displaced (a cancellation drops
+   * a session-less continuation from `active` at once) while it awaited? Then it stops its timers
+   * and lets go of what it alone holds, and the caller returns without touching the run record.
+   */
+  private bailIfDisplaced(runId: string, state: ActiveRun, stepId: string): boolean {
+    if (this.active.get(runId) === state) return false;
+    this.clearIdleTimer(state);
+    this.clearAutosaveTimer(state);
+    if (state.released) {
+      this.store.updateStep(runId, stepId, { status: 'cancelled', finishedAt: new Date().toISOString() });
+      this.store.appendEvent(runId, { type: 'note', message: RELEASED_SESSION_SETTLED_NOTE });
+    }
+    this.dropActive(runId, state);
+    return true;
   }
 
   // ---- usage-limit auto-resume (spec 2026-08-03-auto-resume-after-usage-limit) --------------
@@ -5142,6 +5308,7 @@ export class RunManager {
       // (#489, spec 2026-09-10-dispatch A11, #1597), as well as the task's account.
       autonomous: run.autonomous,
       dispatch: run.dispatch,
+      dispatchAuthorized: run.dispatchAuthorized,
       worktree: run.worktree,
       ...(run.readOnly ? { readOnly: true } : {}),
       ...(run.readOnly && run.enforceReadOnly ? { enforceReadOnly: true } : {}),
@@ -6952,6 +7119,9 @@ export class RunManager {
     if (agentModelsLocked(this.repoRoot) && (opts.model?.trim() || opts.reasoningEffort?.trim())) {
       return { ok: false, error: AGENT_MODELS_LOCKED_ERROR };
     }
+    // A registration that `staleActive` recognises as a stalled leftover is released below, once
+    // every other refusal has had its say; any other one keeps the run live (#798).
+    const stale = this.staleActive(runId);
     const run = this.store.getRun(runId);
     const agentSwitch = internal.agentSwitch;
     if (run && opts.agentProfileAddedAt === undefined && opts.agentProfileIncarnation === undefined) {
@@ -6962,7 +7132,7 @@ export class RunManager {
         if (binding) opts = { ...opts, ...binding };
       }
     }
-    if (!agentSwitch && (this.active.has(runId) || this.starting.has(runId))) {
+    if (!agentSwitch && ((this.active.has(runId) && !stale) || this.starting.has(runId))) {
       // The record already reads settled, but the turn-end autosave is still unwinding: take the
       // Continue now and start it from `dropActive`, the way Finish does (telemetry 77117b95).
       const unwinding = this.active.get(runId);
@@ -7037,6 +7207,14 @@ export class RunManager {
     // whole run's transcript (spec 2026-10-31-managers, `--fresh`), so earlier turns can come back.
     const freshRequested = agentSwitch ? agentSwitch.previousContinuation?.freshContext === true : opts.freshContext === true;
     const fresh = freshRequested ? { freshContext: true as const } : {};
+    // Guard the pairing before persisting anything: a model that is recognizably another runner's
+    // preset would corrupt the run; free-form/custom ids pass untouched. It runs before the stale
+    // release below so a refused Continue leaves the registration alone (#798).
+    if (opts.model && opts.agentProfileIncarnation === undefined
+      && !this.apiKeyRunAccount(targetRunner, targetAccount ?? (resume ? sessionAccount : undefined)) && modelConflictsWithRunner(opts.model, targetRunner)) {
+      return { ok: false, error: `model '${opts.model}' is not a ${targetRunner} model` };
+    }
+    if (stale) this.releaseStaleActive(runId, stale, run.status);
 
     // Follow-up runner/model/account override (#401, spec 2026-07-29-agent-profiles): the composer
     // lets the user pick which backend, model and login handle this continuation — the same flat
@@ -7048,14 +7226,6 @@ export class RunManager {
     const runnerChanged = opts.runner !== undefined && opts.runner !== (run.runner ?? 'claude');
     const engineChanged = runnerChanged || opts.model !== undefined;
     if (opts.runner !== undefined || opts.model !== undefined || opts.reasoningEffort !== undefined || opts.agentProfile !== undefined) {
-      // Guard the pairing before persisting anything: the model override applies to the runner
-      // this continuation will actually use (`opts.runner ?? record.runner ?? 'claude'` — the
-      // same resolution `runContinuation` reads off the record). A model that is recognizably
-      // another runner's preset would corrupt the run; free-form/custom ids pass untouched.
-      if (opts.model && opts.agentProfileIncarnation === undefined
-        && !this.apiKeyRunAccount(targetRunner, targetAccount ?? (resume ? sessionAccount : undefined)) && modelConflictsWithRunner(opts.model, targetRunner)) {
-        return { ok: false, error: `model '${opts.model}' is not a ${targetRunner} model` };
-      }
       // A runner switch that carries NO explicit model must not leave the previous backend's pin
       // on the record: the guard above only sees `opts.model`, so without this an inherited
       // `opus` would survive a switch to codex and `runContinuation` would hand it to the codex
@@ -7464,6 +7634,7 @@ export class RunManager {
         state.continuationWait = false;
         if (!acquired) {
           if (state.switchingAgent) { this.dropActive(runId, state); return; }
+          if (this.bailIfDisplaced(runId, state, stepId)) return;
           // Stopped while waiting: nothing ran, so the task goes back to what it was (#2396).
           if (waited && settledRun) {
             this.store.updateRun(runId, settledRun);
@@ -7490,6 +7661,9 @@ export class RunManager {
     // expanded against an empty registry and leaked `/om-...` verbatim to the backend, which
     // answered "Unknown skill" (#811). Best-effort — discovery must never break Continue.
     state.skills = await discoverSkills(this.repoRoot).catch(() => [] as Skill[]);
+    // A cancellation that landed during discovery dropped this registration; writing `running`
+    // now would revive a run the user stopped.
+    if (this.bailIfDisplaced(runId, state, stepId)) return;
     // The dispatch session snapshot — the SECOND of the two `ActiveRun` construction
     // sites (spec 2026-09-10-dispatch; AGENTS.md § "every construction site"). A Continue
     // that skipped this would resume a task with no dispatch prompt and no way to dispatch:
@@ -7834,6 +8008,10 @@ export class RunManager {
     }
     this.store.updateStep(runId, stepId, { profileId: continueProfile.profileId });
 
+    // A cancellation during the run-up above finds no session to signal, so it is only felt here:
+    // spawning now would leave an orphan turn writing into a task that has already moved on.
+    if (this.bailIfDisplaced(runId, state, stepId)) return;
+
     // Apply the SAME canonical-identity gate the first spawn applies (#405, review M1).
     // A follow-up may switch both runner and model (#401), so without this the record keeps
     // asserting the identity the run STARTED with while a different model serves the turn —
@@ -7927,7 +8105,7 @@ export class RunManager {
       ? `${context}\n\n---\n\n## New user instruction\n${openingPrompt}`
       : openingPrompt;
     state.grantedAttachmentLibrary = this.prepareAttachmentLibrary();
-    const recordedPrompt = await this.refreshedExtraPrompt(runId, record?.systemPrompt);
+    const recordedPrompt = this.dispatchExtraPrompt(runId, await this.refreshedExtraPrompt(runId, record?.systemPrompt));
     this.clearTestCommandRecord(runId);
     const planUsage = this.planUsageTracker(runId, continueProfile.planUsageAccount);
     const launch = (launchSessionId: string, resume: boolean, context: string | undefined): AgentSession => {
@@ -8032,6 +8210,11 @@ export class RunManager {
       // Before any branch below publishes a terminal status: the finally's autosave comes after it.
       state.turnSettled = true;
       sink.sessionEnded(state.cancelled ? 'cancelled' : 'end_turn');
+      if (state.released) {
+        this.store.updateStep(runId, stepId, { status: 'cancelled', finishedAt: finishedAt() });
+        this.store.appendEvent(runId, { type: 'note', message: RELEASED_SESSION_SETTLED_NOTE });
+        return;
+      }
       if (this.active.get(runId) !== state) return;
       if (state.switchingAgent) return;
       if (state.cancelled) {
@@ -8071,7 +8254,10 @@ export class RunManager {
       const message = err instanceof Error ? err.message : String(err);
       state.turnSettled = true;
       sink.sessionEnded('error', message);
-      if (!state.cancelled && this.active.get(runId) === state) {
+      if (state.released) {
+        this.store.updateStep(runId, stepId, { status: 'failed', error: message, finishedAt: finishedAt() });
+        this.store.appendEvent(runId, { type: 'note', message: RELEASED_SESSION_SETTLED_NOTE });
+      } else if (!state.cancelled && this.active.get(runId) === state) {
         this.store.updateStep(runId, stepId, { status: 'failed', error: message, finishedAt: finishedAt() });
         appendHandoffHeartbeat(this.dataDir, runId, `step "${stepId}" complete — status=failed`);
         const failedAt = finishedAt();
@@ -8340,14 +8526,15 @@ export class RunManager {
         const message = err instanceof Error ? err.message : String(err);
         const error = `worktree creation failed: ${message}`;
         emit({ type: 'note', message: `${error} — task stopped before workflow execution` });
-        this.publishRunFailure(runId, {
-          status: 'failed',
-          error,
-          finishedAt: new Date().toISOString(),
-          currentStepId: undefined,
+        this.settleOwnedOrRelease(runId, state, () => {
+          this.publishRunFailure(runId, {
+            status: 'failed',
+            error,
+            finishedAt: new Date().toISOString(),
+            currentStepId: undefined,
+          });
+          emit({ type: 'lifecycle', message: `run failed — ${error}` });
         });
-        emit({ type: 'lifecycle', message: `run failed — ${error}` });
-        this.dropActive(runId, state);
         return;
       }
     } else {
@@ -8509,8 +8696,16 @@ export class RunManager {
 
     // The cancellation grace timer may have retired this owner while the async
     // workflow was unwinding, and a same-id continuation may now own the record.
-    // No settlement branch below may touch that newer owner.
-    if (this.active.get(runId) !== state) return;
+    // No settlement branch below may touch that newer owner. A workflow that stalled long enough
+    // for `releaseStaleActive` to hand the run to a newer session (#798) closes out quietly: its
+    // steps are already settled above, and the run record belongs to whoever holds the
+    // registration now.
+    if (this.active.get(runId) !== state) {
+      this.clearIdleTimer(state);
+      if (state.released) emit({ type: 'note', message: RELEASED_SESSION_SETTLED_NOTE });
+      this.dropActive(runId, state);
+      return;
+    }
     if (state.switchingAgent) { this.dropActive(runId, state); return; }
 
     // Same window as `runContinuation`'s: whatever settles below is final once teardown lets go.
@@ -8986,7 +9181,7 @@ export class RunManager {
         state.autosaveCheckpointBlocked = !checkpointSafe;
         if (checkpointSafe) this.autosaveCheckpointBlockedRuns.delete(runId);
         else this.autosaveCheckpointBlockedRuns.add(runId);
-        let checkResult: { ok: boolean; output: string; exitCode: number; recordedTests: string };
+        let checkResult: Awaited<ReturnType<RunManager['runCheckStep']>>;
         state.checkInProgress = true;
         try {
           checkResult = await this.runCheckStep(runId, state, rendered, emit);
@@ -8998,7 +9193,7 @@ export class RunManager {
           // captureCheckArtifacts yields while reading git status.
           state.checkInProgress = false;
         }
-        const { ok, output, exitCode, recordedTests } = checkResult;
+        const { ok, output, failure, exitCode, timedOut, recordedTests } = checkResult;
         if (state.cancelled) return null;
         outputs.set(node.id, { exitCode, output, recordedTests });
         if (ok) {
@@ -9008,20 +9203,21 @@ export class RunManager {
           // The output goes into the next agent prompt — to the agent's model provider — so it is
           // scrubbed like an event is: host secrets, this run's registered secrets (project
           // secrets included) and token patterns. Strictly narrowing, for every workflow.
-          checkFailure = this.store.redactRunText(runId, output);
+          checkFailure = this.store.redactRunText(runId, failure);
           this.recordFailedPlanAttempt(runId);
+          const timeoutReason = `\`${rendered.command}\` timed out after ${formatDuration(rendered.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS)} and was killed`;
           if (node.retryOn?.length && !node.retryOn.includes(exitCode)) {
             const codes = node.retryOn.join(', ');
-            const error = `check "${node.id}" exited ${exitCode}, which onFail.retryOn (${codes}) does not retry`;
+            const verdict = timedOut ? 'timed out' : `exited ${exitCode}`;
             emit({
               type: 'note',
               stepId: node.id,
-              message: `check exited ${exitCode} — not retried (onFail.retryOn: ${codes})`,
+              message: `check ${verdict} — not retried (onFail.retryOn: ${codes})`,
             });
-            this.finishStep(runId, node.id, 'failed', `\`${rendered.command}\` exited ${exitCode}`, emit);
-            return error;
+            this.finishStep(runId, node.id, 'failed', timedOut ? timeoutReason : `\`${rendered.command}\` exited ${exitCode}`, emit);
+            return `check "${node.id}" ${verdict}, which onFail.retryOn (${codes}) does not retry`;
           }
-          this.finishStep(runId, node.id, 'failed', `\`${rendered.command}\` exited non-zero`, emit);
+          this.finishStep(runId, node.id, 'failed', timedOut ? timeoutReason : `\`${rendered.command}\` exited non-zero`, emit);
           port = 'fail';
         }
       }
@@ -9130,6 +9326,7 @@ export class RunManager {
             ...(a.review ? { kind: 'review' as const, review_of: [reviewOf] } : {}),
           },
           {
+            fromNode: true,
             // The branch's own skill and tool limits ride on the child's single step.
             workflow: {
               name: '(fork branch)',
@@ -9283,7 +9480,7 @@ export class RunManager {
           ...(node.runner ? { runner: node.runner } : {}),
           ...(node.model ? { model: node.model } : {}),
           ...(node.budgetUsd ? { max_cost: node.budgetUsd } : {}),
-        });
+        }, { fromNode: true });
         if ('refused' in spawned) {
           note(`dispatch refused — ${spawned.refused}`, 'danger');
           return 'failed';
@@ -9416,7 +9613,7 @@ export class RunManager {
               ...(node.runner ? { runner: node.runner } : {}),
               ...(node.budgetUsd ? { max_cost: node.budgetUsd } : {}),
             },
-            { workflow: def },
+            { workflow: def, fromNode: true },
           );
           if ('refused' in spawned) {
             note(`sub-workflow refused — ${spawned.refused}`, 'danger');
@@ -10169,7 +10366,7 @@ export class RunManager {
     const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote].filter((block): block is string => Boolean(block));
     if (treeBlocks.length) userPrompt = `${treeBlocks.join('\n\n')}\n\n---\n\n${userPrompt}`;
     if (checkFailure) {
-      userPrompt += `\n\nA verification command failed after the previous attempt. Fix the cause. Failing output:\n\n${checkFailure}`;
+      userPrompt += `\n\nA verification command failed after the previous attempt. Fix the cause.\n\n${checkFailure}`;
     }
     if (images?.length) {
       emit({
@@ -10575,7 +10772,7 @@ export class RunManager {
     const stepPrivateMcp = !stepDef || !isReadOnlyWorkflow(stepDef);
     const runner = createRunner(stepBackend);
     const stepMcp = stepPrivateMcp ? await this.privateMcpForLaunch(stepBackend, onEvent) : [];
-    const stepExtraPrompt = await this.refreshedExtraPrompt(runId, extraSystemPrompt);
+    const stepExtraPrompt = this.dispatchExtraPrompt(runId, await this.refreshedExtraPrompt(runId, extraSystemPrompt));
     this.clearTestCommandRecord(runId);
     let session: AgentSession;
     state.currentStepId = step.id;
@@ -12397,7 +12594,7 @@ export class RunManager {
   }
 
   /**
-   * The environment a check step runs with: the server's own, plus the secrets the step may
+   * The environment a check step runs with: the server's own minus its credentials, plus the secrets the step may
    * read (spec 2026-10-10-project-secrets-vault-options) — the project's and the workspace's
    * with the `checks` audience, or exactly the step's `secrets:` bindings. Read fresh for every
    * check execution, so an edit applies to the next check, never one mid-command. The values
@@ -12411,8 +12608,8 @@ export class RunManager {
     step: WorkflowStepDef,
     emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
   ): Promise<NodeJS.ProcessEnv> {
-    // A fork's head is untrusted code (Phase 3): like GitHub Actions withholding secrets from fork
-    // PRs, its checks get the server env only — the credentials are neither read nor handed over.
+    // A fork's head is untrusted code: withhold both vault values and inherited host
+    // credentials (GHSA-rwmp-5wfq-rhxw). Environment curation is not an OS sandbox.
     const untrusted = this.store.getRun(runId)?.untrustedHead === true;
     const resolved = untrusted
       ? { values: {} as Record<string, string>, notes: [] as string[] }
@@ -12432,13 +12629,15 @@ export class RunManager {
     // The run context wins last (Phase 2). Its names are first removed from what the server
     // inherited — a cezar started inside another cezar task carries that task's `CEZ_*` — so a
     // variable this run does not set is absent, never a stale value from somewhere else. The
-    // login shell `runCheckStep` spawns sources the user's profile after this, so the guarantee
-    // is about the server's environment, not about a profile that exports one of these names.
-    const base: NodeJS.ProcessEnv = { ...process.env };
+    // trusted check's login shell can source the user's profile after this, so the guarantee — and
+    // the credential scrub (#1182) — is about the server's environment. Untrusted checks instead get
+    // essential variables only and skip startup profiles (GHSA-rwmp-5wfq-rhxw).
+    const base: NodeJS.ProcessEnv = untrusted ? untrustedCheckEnv(process.env) : buildCheckEnv(process.env);
     delete base.CEZ_HANDOFF_SOCKET;
     // Parent task authority and managed account credentials never belong to a check.
     // Match case-insensitively as agent env filtering does (and Windows requires).
-    const accountOnly = inheritedEndpointEnvFilter(base);
+    // The managed-key marker is credential-shaped, so the scrub already dropped it from `base`; read it from the source.
+    const accountOnly = inheritedEndpointEnvFilter(process.env, base);
     for (const name of Object.keys(base)) {
       const upper = name.toUpperCase();
       // An inherited task id would make the reaper attribute this check to the parent task (#2467).
@@ -12525,7 +12724,8 @@ export class RunManager {
     state: ActiveRun,
     step: WorkflowStepDef,
     emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
-  ): Promise<{ ok: boolean; output: string; exitCode: number; recordedTests: string }> {
+  ): Promise<{ ok: boolean; output: string; failure: string; exitCode: number; timedOut: boolean; recordedTests: string }> {
+    const timeoutMs = step.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
     const env = await this.checkStepEnv(runId, state, step, emit);
     // Global instructions reach a shell check through `resolveCheckCommand` (no-op without any).
     const resolved = await this.instructedCheckCommand(runId, state, step.command as string);
@@ -12539,47 +12739,48 @@ export class RunManager {
     if (preface) emit({ type: 'note', stepId: step.id, message: preface.trim() });
     emit({ type: 'note', stepId: step.id, message: `$ ${command}` });
     // A cancel that landed during the read had no child to interrupt; do not spawn one now.
-    if (state.cancelled) return { ok: false, output: 'cancelled', exitCode: -1, recordedTests };
+    if (state.cancelled) return { ok: false, output: 'cancelled', failure: 'cancelled', exitCode: -1, timedOut: false, recordedTests };
     const slot = await this.takeHeavySlot(runId, state, step.id, emit);
     if (slot.outcome === 'aborted' || state.cancelled) {
       slot.release();
-      return { ok: false, output: 'cancelled', exitCode: -1, recordedTests };
+      return { ok: false, output: 'cancelled', failure: 'cancelled', exitCode: -1, timedOut: false, recordedTests };
     }
     try {
-      return await new Promise<{ ok: boolean; output: string; exitCode: number; recordedTests: string }>((resolve) => {
-        // Check steps run in the same cwd as the agent steps — the worktree.
-        // The step already holds (or gave up on) a slot: its own npm/vitest must not wait again.
-        const child = spawnCheck(command, state.cwd, { ...env, CEZ_HEAVY_HELD: '1', CEZAR_HEAVY_HELD: '1' });
+      // Check steps run in the same cwd as the agent steps — the worktree.
+      // The step already holds (or gave up on) a slot: its own npm/vitest must not wait again.
+      const untrusted = this.store.getRun(runId)?.untrustedHead === true;
+      const check = runCheckCommand({
+        command,
+        cwd: state.cwd,
+        env: { ...env, CEZ_HEAVY_HELD: '1', CEZAR_HEAVY_HELD: '1' },
+        timeoutMs,
+        loginShell: !untrusted,
         // Also for a script that clears its env: only this child's subtree shares the slot, never an agent.
-        if (child.pid) void slot.markInheritable(child.pid);
-        state.interrupt = () => signalCheck(child, 'SIGTERM');
-
-        let output = '';
-        const collect = (chunk: Buffer) => {
-          if (output.length < CHECK_OUTPUT_CAP) {
-            output += chunk.toString('utf8');
-            if (output.length >= CHECK_OUTPUT_CAP) output += '\n… (output truncated)';
-          }
-        };
-        child.stdout.on('data', collect);
-        child.stderr.on('data', collect);
-        child.on('error', (err) => {
-          state.interrupt = () => undefined;
-          const message = `failed to spawn: ${err.message}`;
-          emit({ type: 'check-output', stepId: step.id, command, text: message, exitCode: -1 });
-          resolve({ ok: false, output: message, exitCode: -1, recordedTests });
-        });
-        child.on('close', (code) => {
-          state.interrupt = () => undefined;
-          const trimmed = preface + (output.trim() || '(no output)');
-          // `code` is null when a signal killed the child; -1 then, the same value an
-          // unspawnable command reports, and one no `retryOn` list can name — neither
-          // is a verdict on the diff, so neither buys the agent another attempt.
-          const exitCode = code ?? -1;
-          emit({ type: 'check-output', stepId: step.id, command, text: trimmed, exitCode });
-          resolve({ ok: code === 0, output: trimmed, exitCode, recordedTests });
-        });
+        onSpawn: (pid) => void slot.markInheritable(pid),
       });
+      state.interrupt = check.kill;
+      const result = await check.result;
+      state.interrupt = () => undefined;
+      const hint = checkExitHint(result, untrusted);
+      const shown = preface + result.output;
+      const text = result.timedOut
+        ? `${shown}\n(timed out after ${formatDuration(timeoutMs)} and was killed)`
+        : hint
+          ? `${shown}\n(${hint})`
+          : shown;
+      // A timeout is cezar's kill, not a verdict on the diff: report -1, the code no `retryOn`
+      // list can name, whatever status the killed shell managed to exit with. A signal-killed
+      // or unspawnable check reports -1 too.
+      const exitCode = result.timedOut ? -1 : result.exitCode;
+      emit({ type: 'check-output', stepId: step.id, command, text, exitCode });
+      return {
+        ok: result.ok,
+        output: shown,
+        failure: preface + formatCheckFailure(command, result, timeoutMs, untrusted),
+        exitCode,
+        timedOut: result.timedOut,
+        recordedTests,
+      };
     } finally {
       slot.release();
     }

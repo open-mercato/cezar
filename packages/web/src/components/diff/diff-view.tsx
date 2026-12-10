@@ -31,6 +31,7 @@ import {
 import { ImagePreview, shouldPreviewImage } from './image-preview'
 import { canPreviewMarkdown } from './markdown'
 import { MarkdownPreview } from './markdown-preview'
+import { useDiffReady } from './use-diff-ready'
 import {
   AddCommentButton,
   anchorForLine,
@@ -142,6 +143,7 @@ export function DiffView({
   onOpenInApp,
   oldImageSrc,
   viewRef,
+  onReady,
   comments,
   renderComment,
   onAddComment,
@@ -370,6 +372,7 @@ export function DiffView({
   const scrollElRef = useRef<HTMLElement | null>(null)
   const virtualizerRef = useRef<VirtualizerHandle | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
+  useDiffReady(onReady)
   const endRoom = useEndRoom(viewRef !== undefined, rootRef, scrollElRef, scrollerEpoch)
 
   useImperativeHandle(

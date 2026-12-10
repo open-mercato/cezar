@@ -217,7 +217,7 @@ describe('AskCard', () => {
 
   it('wraps schema-valid unbroken question and option text inside the card', () => {
     const question = 'q'.repeat(400)
-    const label = 'l'.repeat(60)
+    const label = 'l'.repeat(120)
     const description = 'd'.repeat(280)
     renderAsk({
       ...singleAsk,

@@ -454,6 +454,31 @@ describe('reduceThread — mixed v1+v2 files (the dedup rule)', () => {
     expect(kinds(turns[0]!.items)).toEqual(['tool', 'message'])
     expect((turns[0]!.items[1] as UiMessageItem).text).toBe('All done.')
   })
+
+  // #2310 strips `CEZ:ASK-CLOSE` from the v1 twin only; the reply rendered twice (run 619ccfa2).
+  it('matches a v1 twin against a v2 message that still carries CEZ:ASK-CLOSE before CEZ:DONE', () => {
+    const { turns } = reduceThread([
+      line(1, 'turn.started', { turnId: 'turn_1' }),
+      line(2, 'item.completed', {
+        item: { kind: 'message', id: 'item_1', role: 'assistant', text: 'PR opened.\n\nCEZ:ASK-CLOSE agents-md-pr answered: PR opened\nCEZ:DONE' },
+      }),
+      line(3, 'text', { text: 'PR opened.' }),
+    ])
+    expect(kinds(turns[0]!.items)).toEqual(['message'])
+    expect((turns[0]!.items[0] as UiMessageItem).text).toBe('PR opened.')
+  })
+
+  it('matches a v1 twin when CEZ:ASK-CLOSE precedes a new CEZ:ASK card', () => {
+    const ask = '{"id":"next","questions":[{"header":"Next","question":"Which way?","multiSelect":false,"options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}]}'
+    const { turns } = reduceThread([
+      line(1, 'turn.started', { turnId: 'turn_1' }),
+      line(2, 'item.completed', {
+        item: { kind: 'message', id: 'item_1', role: 'assistant', text: `Analysis.\n\nCEZ:ASK-CLOSE old-card superseded\nCEZ:ASK ${ask}` },
+      }),
+      line(3, 'text', { text: 'Analysis.' }),
+    ])
+    expect(kinds(turns[0]!.items)).toEqual(['message'])
+  })
 })
 
 describe('reduceThread — legacy per-delta transcripts (codex/opencode runs recorded before v1 text coalescing)', () => {

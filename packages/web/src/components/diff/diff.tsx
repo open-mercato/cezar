@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import { ImagePreview, shouldPreviewImage } from './image-preview'
 import { diffScroller, scrollWithin } from './scroll-within'
 import type { DiffFileChange, DiffProps } from './types'
+import { useDiffReady } from './use-diff-ready'
 
 /**
  * `<Diff>` — the ONE diff surface of the cockpit (spec §"Session git view" #390; R5 1.4).
@@ -82,7 +83,7 @@ export function Diff(props: DiffProps) {
  * the engine chunk can. Split mode degrades to unified and Markdown `preview` to the plain
  * patch; that is documented degradation, not a bug.
  */
-export function DiffFallback({ files, wrap = false, imageSrc, oldImageSrc, onOpenInApp, viewRef, className, comments, renderComment }: DiffProps) {
+export function DiffFallback({ files, wrap = false, imageSrc, oldImageSrc, onOpenInApp, viewRef, onReady, className, comments, renderComment }: DiffProps) {
   const stat: DiffStat = {
     adds: files.reduce((sum, file) => sum + file.adds, 0),
     dels: files.reduce((sum, file) => sum + file.dels, 0),
@@ -95,6 +96,7 @@ export function DiffFallback({ files, wrap = false, imageSrc, oldImageSrc, onOpe
   // (this stays inline rather than importing that helper: it lives in the lazy engine chunk,
   // and the fallback exists precisely for when that chunk is unreachable).
   const root = useRef<HTMLDivElement | null>(null)
+  useDiffReady(onReady)
   useImperativeHandle(viewRef, () => ({
     scrollToPath: (path: string) => {
       for (const element of root.current?.querySelectorAll<HTMLElement>('[data-slot="diff-file"]') ?? []) {

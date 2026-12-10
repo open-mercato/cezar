@@ -308,6 +308,16 @@ const isCloseReason = (value: string | undefined): value is QuestionClosed['reas
 const isAskQuestion = (value: unknown): value is UiAskQuestion =>
   isRecord(value) && typeof value.header === 'string' && Array.isArray(value.options)
 
+/** `CEZ:ASK-CLOSE` lines (#2310): the server strips them from the v1 twin, so the v2 copy must
+ *  lose them too or the dedup misses and the reply renders twice. Mirrors `stripAskCloseMarkers`. */
+function withoutAskCloseLines(text: string): string {
+  if (!text.includes('CEZ:ASK-CLOSE')) return text
+  return text
+    .replace(/^[ \t]*CEZ:ASK-CLOSE[ \t]+\S{1,64}(?:[ \t]+[^\n]*?)?[ \t]*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trimEnd()
+}
+
 /** End index (exclusive) of the balanced `{…}` opening `text`, strings respected; else undefined. */
 function jsonObjectEnd(text: string): number | undefined {
   let depth = 0
@@ -356,7 +366,7 @@ function stripAskCardLines(text: string): string {
 
 /** Normalize for replay deduplication using the same marker stripping as historical v1 text. */
 function textForLegacyMatch(text: string): string {
-  const trailing = stripAskCardLines(text
+  const trailing = stripAskCardLines(withoutAskCloseLines(text)
     .replace(/\s*CEZ:DONE\s*$/, '')
     .replace(/\s*CEZ:MONITORING\s*$/, ''))
   if (!trailing.includes('CEZ:')) return trailing

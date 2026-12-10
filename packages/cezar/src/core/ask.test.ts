@@ -5,6 +5,7 @@ import {
   parseAskCloseMarkers,
   stripAskCloseMarkers,
   ASK_MAX_QUESTIONS,
+  ASK_OPTION_LABEL_MAX,
   ASK_QUESTION_MAX,
   askMarkerAttempted,
   ASK_MAX_CARDS,
@@ -592,9 +593,9 @@ describe('reference markers in card text', () => {
   });
 
   it('measures the limits on the visible text, not the raw markers', () => {
-    // 4 visible-char marker (#123) + 56 = 60: the raw label is far over 60 but reads as 60.
-    const label = `${pr(123)}${'x'.repeat(56)}`;
-    expect(label.length).toBeGreaterThan(60);
+    // 4 visible-char marker (#123) + the rest = the cap: the raw label is far over it but reads as the cap.
+    const label = `${pr(123)}${'x'.repeat(ASK_OPTION_LABEL_MAX - 4)}`;
+    expect(label.length).toBeGreaterThan(ASK_OPTION_LABEL_MAX);
     expect(parseAskRequest(ask('Which?', label))).not.toBeNull();
     expect(parseAskRequest(ask('Which?', `${label}y`))).toBeNull();
     const question = `${'q'.repeat(ASK_QUESTION_MAX - 5)}${pr(1234)}`;
@@ -602,8 +603,17 @@ describe('reference markers in card text', () => {
     expect(parseAskRequest(ask(`${question}?`, 'Go'))).toBeNull();
   });
 
+  it('accepts an option label up to ASK_OPTION_LABEL_MAX and keeps it exact (#2658)', () => {
+    expect(ASK_OPTION_LABEL_MAX).toBeGreaterThan(60);
+    const label = `${'a'.repeat(ASK_OPTION_LABEL_MAX - 14)} (recommended)`;
+    expect(label).toHaveLength(ASK_OPTION_LABEL_MAX);
+    const parsed = parseAskRequest(ask('Which?', label));
+    expect(parsed?.questions[0]?.options?.[0]?.label).toBe(label);
+    expect(parseAskRequest(ask('Which?', `${label}!`))).toBeNull();
+  });
+
   it('still bounds the raw payload', () => {
-    expect(parseAskRequest(ask('Which?', `[[pr:${'p'.repeat(300)}/1]]`))).toBeNull();
+    expect(parseAskRequest(ask('Which?', `[[pr:${'p'.repeat(ASK_OPTION_LABEL_MAX * 4)}/1]]`))).toBeNull();
   });
 
   it('clips an over-long description without cutting a marker in half', () => {
