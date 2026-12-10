@@ -874,6 +874,14 @@ A goal shipped as one PR ticks linked items "done, in goal PR" once their work i
 - status: decided
 Settled means a discarded receipt, on the goal chat card or the task's own card, or an older card's "Post items: none" with no state and no body. An unposted review whose PR has since ended leaves the list as before.
 
+## nv-routine-stale-rows · When does a routine goal's checklist row stop waiting on you, and what does it say?
+- decision: A row ticks itself once its review is posted, its PR is approved, merged or closed, or its card is answered, skipped or replaced. A routine's declared action also ticks when its PR ends, when a chat reply resolves its key (`CEZ:ROUTINE-FOLLOW-UP` resolved, read from goal-chat turns too) or when its own card is answered "Leave it" / "None for now" on the question that names its PR. A parked task whose card was answered after the park began no longer shows a reply row.
+- default: as decided
+- options: Tick on every settled signal | Tick only on a posted review | Leave stale rows for the user to tick
+- from: cez/new-view (task 70170be4, item-226b11)
+- status: decided
+A waiting row names the ask ("Post your review of PR 22945", "Reply to the task on PR 23331", or the card's own question) and opens that card; a row with no open card never reads "Awaiting you". Rows are derived on every read, so an existing goal's stale rows clear on the next load with no migration. A routine goal's checklist starts with one line: "2 things need you: post #22426, post #23713" or "Nothing needs you", counting the rows the To-dos bold rule marks, so the line, the bold rows and the "N left" header agree (a routine's declared action with no other owner counts as yours).
+
 ## nv-chat-new-message · How does a chat show a message that arrived while you were scrolled up?
 - default: The chat stays put. The navigator's Latest reads "New message" or "N new messages" in violet; on the phone it shows ↓ with the count.
 - options: Latest becomes "New message" | A separate "New messages" pill | Only a dot on ↓

@@ -26,6 +26,7 @@ import { GoalChecklistRemovalControl, useRequestChecklistRemoval } from './goal-
 import { ChecklistSidebarItem, routineChecklistStatusText } from './goal-checklist-sidebar-item'
 import { itemNextStep } from './goal-item-next-step'
 import { ItemRaisedInChat, itemTasks } from './goal-item-tasks'
+import { GoalNeedsYouLine } from './goal-needs-you'
 import { goalPath } from '../paths'
 import { GoalDatedList, GoalListView, GoalScopeContext, GoalTaskListOriginContext, type GoalDatedListRow, type GoalScope } from './goal-panel'
 import { goalPrKey, type GoalTasksView } from './goal-tasks'
@@ -457,6 +458,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
           </Button>
         ) : null}
       </div>
+      {/* A routine goal says what is left for the user, from the same rows (item-226b11). */}
+      {goal.routineCount > 0 || goal.routineItems?.length ? <GoalNeedsYouLine items={openItems} goal={goal} scope={scope} /> : null}
       {openItems.length === 0 && doneItems.length === 0 ? (
         <p className="px-2 py-1 text-meta text-muted-foreground">Nothing on the checklist yet.</p>
       ) : null}

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { deriveTaskState, type GoalRoutineItem, type ManagerMessage, type RoutineFollowUp } from '@open-mercato/cezar-contract';
+import { answeredPark } from '../runs/task-asks.ts';
 import type { MatchedRoutineRun } from './goal-routine-checklist.ts';
 
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>;
@@ -14,7 +15,50 @@ export type FollowUpQuestionState = {
   held?: ReadonlySet<string>;
   /** The run's PR has merged or closed. */
   prEnded?: (match: Match) => boolean;
+  /** A declared action's url names a PR that has merged or closed. */
+  urlEnded?: (url: string) => boolean;
+  /** Follow-up keys a goal-chat turn marked resolved, with when (item-226b11). */
+  resolvedKeys?: ReadonlyMap<string, string>;
 };
+type Dismissal = { prs: ReadonlySet<number>; at: number };
+
+/** PR numbers a card's question names: `[[pr:owner/N]]`, a pull URL or `#N`. */
+function namedPrs(text: string): Set<number> {
+  return new Set([...text.matchAll(/\[\[pr:[^\]/]+\/(\d+)\]\]|\/pull\/(\d+)|#(\d+)\b/g)]
+    .map((match) => Number(match[1] ?? match[2] ?? match[3])));
+}
+
+const DISMISSIVE = /^(?:leave(?: it)?|none(?: for now)?|nothing|skip(?: it)?|no|not now|don['’]t|do not|ignore(?: it)?|drop(?: it)?)\b/i;
+
+/** The PRs a card's "Leave it" / "None for now" answer settles: each dismissed question's named PRs. */
+export function dismissedPrs(questions: readonly { header?: string; question: string }[], answer: string | undefined): Set<number> {
+  const out = new Set<number>();
+  if (!answer) return out;
+  for (const line of answer.split('\n')) {
+    const split = line.indexOf(': ');
+    if (split < 0) continue;
+    const header = line.slice(0, split).trim();
+    const label = line.slice(split + 2).trim();
+    const question = questions.find((entry) => entry.header?.trim() === header) ?? (questions.length === 1 ? questions[0] : undefined);
+    if (question && DISMISSIVE.test(label)) for (const number of namedPrs(question.question)) out.add(number);
+  }
+  return out;
+}
+
+function prNumberOf(url: string | undefined): number | undefined {
+  const match = url ? /\/pull\/(\d+)/.exec(url) : null;
+  return match ? Number(match[1]) : undefined;
+}
+
+/** A parked run's reply row names what it waits on, never just "the routine task" (item-226b11). */
+function replyTitle(run: Match['run'], subject: Match['subject']): string {
+  const asked = run.attentionRequest?.questions[0]?.question.trim();
+  if (asked && !run.asks?.some((ask) => ask.requestId === run.attentionRequest!.requestId && ask.closed)) return asked.slice(0, 200);
+  const number = subject?.kind === 'pr' ? subject.number : run.prNumber ?? prNumberOf(run.referencedPullRequestUrl);
+  if (number !== undefined) return `Reply to the task on PR ${number}`;
+  if (subject?.kind === 'issue') return `Reply to the task on ${subject.label}`;
+  return `Reply to the task “${(run.title ?? run.task ?? 'routine task').trim().slice(0, 120)}”`;
+}
 
 function itemId(routineId: string | undefined, ...parts: string[]) {
   return `routine:follow-up:${createHash('sha256').update(JSON.stringify([routineId, ...parts])).digest('hex')}`;
@@ -70,6 +114,7 @@ export function projectRoutineFollowUps(
       const id = itemId(origin.routineId, 'declared', entry.key);
       const detail = { ...origin, id, evidence: entry.evidence, ...(entry.url ? { resultUrl: entry.url } : {}) };
       if (entry.state === 'action') {
+        declaredAt.set(id, { key: entry.key, ...(entry.url ? { url: entry.url } : {}), at: Date.parse(at) });
         add(launch, at, source, {
           ...detail, title: entry.title, state: 'open',
           ...(entry.due ? { due: entry.due } : {}),
@@ -83,6 +128,8 @@ export function projectRoutineFollowUps(
       } else add(launch, at, source, { ...detail, title: '', state: 'done', doneAt: at }, true);
     }
   };
+  const declaredAt = new Map<string, { key: string; url?: string; at: number }>();
+  const dismissals: Dismissal[] = [];
   const droppedFromSnapshot = (item: GoalRoutineItem) => {
     const seen = listed.get(item.id);
     return item.state !== 'done' && seen !== undefined && seen.launch < (snapshots.get(seen.routine) ?? -Infinity);
@@ -93,6 +140,8 @@ export function projectRoutineFollowUps(
     const origin = { routineId, messageId: message.id };
     const ask = message.ask;
     if (ask) chatQuestion(message.at, message, origin, itemId(routineId, 'job-question', questionIdentity(ask.id, ask.questions)));
+    const dismissed = ask ? dismissedPrs(ask.questions, message.askAnswer) : undefined;
+    if (dismissed?.size) dismissals.push({ prs: dismissed, at: Date.parse(message.askClosed?.at ?? message.at) });
     const id = itemId(routineId, 'job-failure');
     const title = `Resolve the failure in ${name}`.slice(0, 200);
     if (message.resumeAt || message.stopped) continue;
@@ -136,9 +185,9 @@ export function projectRoutineFollowUps(
       });
     }
     const waiting = run.awaitingAnswerSince ?? (run.askParked ? run.waitingSince : undefined);
-    if (waiting && state === 'waiting_on_you' && !run.archived && !prEnded && !run.asks?.some((ask) => !ask.closed)) {
+    if (waiting && !answeredPark(run) && state === 'waiting_on_you' && !run.archived && !prEnded && !run.asks?.some((ask) => !ask.closed)) {
       const id = itemId(routineId, 'task-reply', runKey);
-      add(requestedAt, waiting, runKey, { ...origin, id, title: 'Reply to the routine task', state: 'awaiting-you', decision: { kind: 'task-reply' } });
+      add(requestedAt, waiting, runKey, { ...origin, id, title: replyTitle(run, subject), state: 'awaiting-you', decision: { kind: 'task-reply' } });
     }
     for (const message of chatAsks) {
       const ask = message.ask;
@@ -157,6 +206,18 @@ export function projectRoutineFollowUps(
       const { due, owner, source } = previous;
       items.set(item.id, { ...item, title: previous.title, ...(due ? { due } : {}), ...(owner ? { owner } : {}), ...(source ? { source } : {}) });
     }
+  }
+  // A declared action settles once its PR ends, a chat turn resolves its key, or its card is dismissed (item-226b11).
+  for (const [id, item] of items) {
+    const declared = declaredAt.get(id);
+    if (!declared || item.state === 'done') continue;
+    const number = prNumberOf(declared.url);
+    const resolved = questions.resolvedKeys?.get(declared.key);
+    const settledAt = declared.url && questions.urlEnded?.(declared.url) ? item.doneAt ?? new Date(declared.at).toISOString()
+      : resolved && Date.parse(resolved) >= declared.at ? resolved
+        : number !== undefined ? dismissals.filter((entry) => entry.at >= declared.at && entry.prs.has(number))
+          .map((entry) => new Date(entry.at).toISOString()).at(0) : undefined;
+    if (settledAt) items.set(id, { ...item, state: 'done', doneAt: settledAt });
   }
   const newest = [...items.values()].reverse();
   const claimed = new Set([...questions.held ?? [], ...newest.flatMap((item) =>

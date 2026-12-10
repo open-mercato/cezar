@@ -1646,6 +1646,8 @@ body.has-devbar .qpanel{top:38px}
 .rmore{margin:2px 0 4px}
 
 .leftgrp{display:inline-flex;gap:0}
+.needsyou{font-size:12.5px;color:var(--foreground);margin-right:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:42ch}
+.needsyou.ok{color:var(--success-strong)}
 .leftgrp>.btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0}
 .leftbtn{border-top-left-radius:0;border-bottom-left-radius:0;border-left:1px solid var(--border);gap:4px;color:var(--muted-foreground)}
 .leftpop{right:0;top:calc(100% + 6px);width:380px;max-width:calc(100vw - 24px);padding:12px}
@@ -1790,7 +1792,7 @@ body.has-devbar .qpanel{top:38px}
 </head>
 <body>
 <header class="doc-top"><a class="brand" href="index.html">Workspaces and goals</a><nav aria-label="Pages"><a href="index.html">Overview</a><a href="variants.html" aria-current="page">Variants</a><a href="manager-goals-desktop.html">Desktop prototype</a><a href="manager-goals-phone.html">Phone prototype</a></nav><span class="grow"></span><span class="build" data-build="long">Build</span><span class="seg" role="group" aria-label="Theme"><button type="button" data-theme="dark" aria-pressed="true">Dark</button><button type="button" data-theme="light" aria-pressed="false">Light</button></span></header>
-<script>(function () { var iso = "2026-12-10T12:24:27+00:00"; var M = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']; var d = new Date(iso); var t = d.getDate() + ' ' + M[d.getMonth()] + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); window.__BUILD = t; document.querySelectorAll('[data-build]').forEach(function (e) { e.textContent = (e.dataset.build === 'short' ? '' : 'Build ') + t; e.title = 'Built ' + d.toString(); }); })();</script><div class="ix"><p class="kicker">Variants to compare · 3 Dec 2026</p><h1>Every design item and its variants</h1><p>Each link opens the prototype on that variant. On the page, the small <b>Variants</b> bar next to the design flips between them in place, on the same data.</p></div><script>
+<script>(function () { var iso = "2026-12-10T12:31:34+00:00"; var M = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']; var d = new Date(iso); var t = d.getDate() + ' ' + M[d.getMonth()] + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); window.__BUILD = t; document.querySelectorAll('[data-build]').forEach(function (e) { e.textContent = (e.dataset.build === 'short' ? '' : 'Build ') + t; e.title = 'Built ' + d.toString(); }); })();</script><div class="ix"><p class="kicker">Variants to compare · 3 Dec 2026</p><h1>Every design item and its variants</h1><p>Each link opens the prototype on that variant. On the page, the small <b>Variants</b> bar next to the design flips between them in place, on the same data.</p></div><script>
 document.addEventListener('click', function (ev) {
   var th = ev.target.closest('[data-theme]'); if (!th) return;
   document.documentElement.classList.toggle('light', th.dataset.theme === 'light');

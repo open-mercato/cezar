@@ -70,6 +70,8 @@ export function todoNeedsYou(item: WhatsLeftItem, goal: Pick<GoalSummary, 'atten
   if (item.done) return false
   if (item.work?.state === 'waiting') return true
   if (item.routine && (item.routine.state === 'awaiting-you' || item.routine.decision)) return true
+  // A routine's declared action with no one else named is the user's to do (item-226b11).
+  if (item.routine?.evidence !== undefined && item.routine.state === 'open' && !item.routine.task && !item.routine.owner) return true
   if (item.linkedTaskState === 'waiting_on_you') return true
   const attention = goal.attention
   if (item.fromMessageId && attention) {

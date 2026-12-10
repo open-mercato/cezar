@@ -886,6 +886,22 @@ export function mergeRoutineChecklistHistory(items: readonly GoalRoutineItem[] =
   return [...items, ...history.filter((item) => !ids.has(item.id))];
 }
 
+/** A row whose card the user skipped is settled, as an answered one is (item-226b11). */
+function skippedRoutineItems(
+  items: GoalRoutineItem[],
+  messages: readonly ManagerMessage[] | undefined,
+  skipped: ((message: ManagerMessage) => boolean) | undefined,
+): GoalRoutineItem[] {
+  if (!skipped || !messages?.length) return items;
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  return items.map((item) => {
+    const card = item.state === 'awaiting-you' && item.decision?.kind === 'goal-message' ? byId.get(item.decision.messageId) : undefined;
+    if (!card || !skipped(card)) return item;
+    const { decision: _decision, ...rest } = item;
+    return { ...rest, state: 'done' as const, doneAt: card.at };
+  });
+}
+
 export function summarizeGoal(
   manager: Manager,
   goal: Goal,
@@ -922,7 +938,8 @@ export function summarizeGoal(
       : undefined,
   );
   const { routineChecklistHistory, ...landed } = withLandedChecklist(routine?.aliases?.size ? withRoutineChecklistIds(goal, routine.aliases) : goal, runsByProject, context);
-  const items = mergeRoutineChecklistHistory(routine?.items, routineChecklistHistory?.items);
+  const items = skippedRoutineItems(mergeRoutineChecklistHistory(routine?.items, routineChecklistHistory?.items),
+    skipped && goalsStore.allMessages(manager.id, goal.id), skipped);
   const itemWork = goalItemWork(landed, runsByProject, context);
   return {
     ...landed,

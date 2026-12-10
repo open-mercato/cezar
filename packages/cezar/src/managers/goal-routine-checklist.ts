@@ -27,6 +27,7 @@ import type { RoutinePrCheck, RoutinePrEnd } from './goal-tick-history.ts';
 import { goalTaskPr, ownedGoalPrs, type GoalPrContext, type GoalRunPr, type GoalRunsByProject } from './goal-prs.ts';
 import { openAsk } from './questions.ts';
 import { projectRoutineFollowUps } from './goal-routine-followups.ts';
+import { readRoutineFollowUps } from './routine-follow-up.ts';
 
 type TaskRef = Pick<GoalTaskRef, 'projectId' | 'runId'>;
 type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>;
@@ -65,6 +66,8 @@ export function routinePrItemId(pr: RoutinePrRef): string {
 }
 
 const keyOf = ({ projectId, runId }: TaskRef) => `${projectId}/${runId}`;
+/** A card's `report` may spell the project by another id (a hash, not the slug): the run id decides (item-226b11). */
+const sameReport = (report: string, task: TaskRef) => report === keyOf(task) || report.slice(report.lastIndexOf('/') + 1) === task.runId;
 const after = (at: string | undefined, floor: string): at is string => at !== undefined && Date.parse(at) >= Date.parse(floor);
 const scoped = (manager: Manager, goal: Goal, projectId: string) =>
   (manager.projects === 'all' || manager.projects.includes(projectId)) &&
@@ -300,7 +303,7 @@ function matchesAsk(message: Assistant, task: TaskRef, subject: Subject | undefi
   const target = githubReviewPrRef(ask.preview?.prUrl);
   if (target && (subject?.kind !== 'pr' || target.number !== subject.number ||
     (subject.url && target.url.toLowerCase() !== subject.url.toLowerCase()))) return false;
-  if (ask.preview?.report) return ask.preview.report === report;
+  if (ask.preview?.report) return sameReport(ask.preview.report, task);
   const linked = ask.about?.flatMap((ref) => 'task' in ref ? [ref.task] : []) ?? [];
   if (linked.length) return linked.includes(report);
   if (target && subject?.kind === 'pr' && subject.url) return true;
@@ -318,7 +321,7 @@ function receiptFor(message: ManagerMessage, match: MatchedRoutineRun, subject: 
   const key = receipt.taskQuestionKey && parseQuestionKey(receipt.taskQuestionKey);
   const linked = key && key.kind === 'task' ? keyOf(key) : undefined;
   if (receipt.taskQuestionKey && linked !== keyOf(match.ref)) return undefined;
-  return (report ?? linked) === keyOf(match.ref) || (!report && !linked && matchesAsk(message, match.ref, subject))
+  return (report !== undefined ? sameReport(report, match.ref) : linked === keyOf(match.ref)) || (!report && !linked && matchesAsk(message, match.ref, subject))
     ? receipt : undefined;
 }
 
@@ -376,6 +379,21 @@ function verifiedReviewResult(match: MatchedRoutineRun, subject: Subject | undef
     pin.headSha.toLowerCase() === entry.headSha.toLowerCase() &&
     routinePrRef(entry.url)?.url.toLowerCase() === subject.url?.toLowerCase());
   return result ? { resultUrl: result.url, doneAt: result.at } : undefined;
+}
+
+/** `resolved` follow-up markers from goal-chat turns, which only job turns used to read (item-226b11). */
+export function chatResolvedKeys(messages: readonly ManagerMessage[]): Map<string, string> {
+  const keys = new Map<string, string>();
+  for (const message of messages) {
+    if (message.kind !== 'assistant' || message.turn === 'job' || message.streaming || message.error) continue;
+    const entries = [...message.routineFollowUps ?? [], ...readRoutineFollowUps(message.text).followUps];
+    for (const entry of entries) {
+      if (entry.state !== 'resolved') continue;
+      const previous = keys.get(entry.key);
+      if (!previous || previous < message.at) keys.set(entry.key, message.at);
+    }
+  }
+  return keys;
 }
 
 function legacyRoutineRow(match: MatchedRoutineRun, subject: Subject | undefined, goal: Goal, review: boolean): GoalRoutineItem | undefined {
@@ -546,7 +564,7 @@ export function projectGoalRoutineWork(
     const receiptOutcome = posted ? { resultUrl: posted, ...(doneAt ? { doneAt } : {}) }
       : reviewNotPosted === 'nothing-to-post' ? { doneAt: latestEntry!.at }
         : semiAuto ? undefined : verifiedReviewResult(match, subject);
-    const outcome: VerifiedOutcome | undefined = ended && exact
+    const settled: VerifiedOutcome | undefined = ended && exact
       ? { resultUrl: receiptOutcome?.resultUrl ?? superseded?.url ?? exact.url, ...(evidence.endedAt && Number.isFinite(Date.parse(evidence.endedAt)) ? { doneAt: evidence.endedAt } : {}) }
       // An open PR still closes a review item once its review is posted (item-57061c).
       : evidence && !review ? undefined : receiptOutcome;
@@ -560,6 +578,9 @@ export function projectGoalRoutineWork(
     const taskState = deriveTaskState(run);
     const decision: Decision | undefined = chatDecision ? { kind: 'goal-message', messageId: chatDecision.id }
       : taskAsk ? { kind: 'task-question', requestId: taskAsk.requestId } : undefined;
+    // An approved PR leaves its reviewer nothing to do unless a card still asks (item-226b11).
+    const outcome: VerifiedOutcome | undefined = settled ?? (review && !decision && status === 'approved'
+      ? {} : undefined);
     const unverifiedDraft = review && Boolean(latest && latest.status !== 'discarded') && !receiptOutcome;
     // A review left unposted still needs a decision, unless its PR has since ended.
     const undecided = reviewNotPosted === 'needs-decision' && !run.prEnded && !ended;
@@ -570,8 +591,10 @@ export function projectGoalRoutineWork(
           : taskState === 'queued' ? 'queued'
             : taskState === 'in_progress' ? 'working'
               : unverifiedDraft ? 'unconfirmed' : 'open';
+    // A row waiting on a review card names the ask: post your review (item-226b11).
+    const asked = state === 'awaiting-you' && review && !ended ? `Post your review of PR ${subject.number}${description ? `: ${description}` : ''}` : title;
     items.set(id, {
-      id, title, task: ref, state, routineId: match.routineId,
+      id, title: asked, task: ref, state, routineId: match.routineId,
       ...(status ? { prOutcome: status } : {}),
       ...(status === 'folded' && superseded ? { supersededBy: { number: superseded.number, url: superseded.url } } : {}),
       ...(subject ? { subject } : {}),
@@ -586,6 +609,8 @@ export function projectGoalRoutineWork(
   // A question about a PR that has since merged or closed no longer waits on the user.
   const endedPrs = new Set([...items.values()].flatMap((item) =>
     item.subject?.kind === 'pr' && item.subject.url && ['merged', 'closed', 'folded'].includes(item.prOutcome ?? '') ? [item.subject.url.toLowerCase()] : []));
+  const endedUrls = new Set([...endedPrs, ...Object.values(options?.saved ?? {}).flatMap((end) =>
+    end.status === 'merged' || end.status === 'closed' ? [routinePrRef(end.url)?.url.toLowerCase() ?? ''] : [])]);
   const followUps = projectRoutineFollowUps(ordered.map((match) => ({
     ...match,
     subject: subjectOf(match.run, undefined, match.log),
@@ -597,6 +622,11 @@ export function projectGoalRoutineWork(
       const url = match.subject?.kind === 'pr' ? routinePrRef(match.subject.url ?? options?.defaultUrl?.(match.ref.projectId, match.subject.number))?.url : undefined;
       return url !== undefined && endedPrs.has(url.toLowerCase());
     },
+    urlEnded: (url) => {
+      const pr = routinePrRef(url);
+      return pr !== undefined && endedUrls.has(pr.url.toLowerCase());
+    },
+    resolvedKeys: chatResolvedKeys(input.goalMessages),
   });
   for (const item of followUps) items.set(item.id, item);
   const legacy = [...legacyItems.values()].filter((item) => !items.has(aliases.get(item.id) ?? item.id));

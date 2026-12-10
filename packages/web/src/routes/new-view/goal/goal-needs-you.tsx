@@ -1,0 +1,82 @@
+import { Link } from 'react-router'
+
+import { githubReviewPrRef } from '@open-mercato/cezar-api-client'
+
+import { goalPath } from '../paths'
+import { todoNeedsYou } from '../todos-model'
+import type { GoalSummary } from './goal-data'
+import type { GoalScope } from './goal-panel'
+import type { WhatsLeftItem } from './goal-whats-left'
+
+export interface NeedsYouEntry {
+  id: string
+  label: string
+  href?: string
+}
+
+const VERBS: ReadonlyArray<[RegExp, string]> = [
+  [/^post\b/i, 'post'],
+  [/^approve\b/i, 'approve'],
+  [/^reply\b/i, 'reply on'],
+  [/^merge\b/i, 'merge'],
+  [/^decide\b/i, 'decide on'],
+  [/^review\b/i, 'review'],
+]
+
+function prNumberOf(item: WhatsLeftItem): number | undefined {
+  const subject = item.routine?.subject
+  if (subject?.kind === 'pr') return subject.number
+  const named = /\b(?:PR\s*#?|#)(\d+)\b/i.exec(item.title)?.[1]
+  return item.pr?.number ?? githubReviewPrRef(item.routine?.resultUrl)?.number ?? (named ? Number(named) : undefined)
+}
+
+/** A short verb phrase for one row: "post #22426", else its title. */
+export function needsYouLabel(item: WhatsLeftItem): string {
+  const number = prNumberOf(item)
+  const title = item.title.trim()
+  if (number !== undefined) {
+    const verb = VERBS.find(([pattern]) => pattern.test(title))?.[1] ?? (title.endsWith('?') ? 'answer' : 'act on')
+    return `${verb} #${number}`
+  }
+  const short = title.length > 48 ? `${title.slice(0, 47).trimEnd()}…` : title
+  return short.charAt(0).toLowerCase() + short.slice(1)
+}
+
+/**
+ * What still needs the user on a goal: its open checklist rows the To-dos bold rule (`todoNeedsYou`)
+ * marks, so the line, the bold rows and For you count the same thing (item-226b11).
+ */
+export function needsYouEntries(items: readonly WhatsLeftItem[], goal: Pick<GoalSummary, 'attention'>, scope?: GoalScope | null): NeedsYouEntry[] {
+  return items.filter((item) => todoNeedsYou(item, goal)).map((item) => {
+    // A declared action with no card opens the message that reported it.
+    const href = item.decisionHref ?? item.href ?? item.sourceHref
+      ?? (scope && item.fromMessageId ? `${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}` : undefined)
+    return { id: item.id, label: needsYouLabel(item), ...(href ? { href } : {}) }
+  })
+}
+
+export function needsYouSentence(entries: readonly NeedsYouEntry[]): string {
+  if (!entries.length) return 'Nothing needs you'
+  return `${entries.length} ${entries.length === 1 ? 'thing needs' : 'things need'} you: ${entries.map((entry) => entry.label).join(', ')}`
+}
+
+/** One short line on top of a routine goal's checklist: what is left for the user, or that nothing is. */
+export function GoalNeedsYouLine({ items, goal, scope }: { items: readonly WhatsLeftItem[]; goal: Pick<GoalSummary, 'attention'>; scope?: GoalScope | null }) {
+  const entries = needsYouEntries(items, goal, scope)
+  if (!entries.length) {
+    return <p data-slot="goal-needs-you" className="px-2 pb-1 text-meta text-success-strong">Nothing needs you</p>
+  }
+  return (
+    <p data-slot="goal-needs-you" aria-label={needsYouSentence(entries)} className="px-2 pb-1 text-meta text-foreground">
+      <span className="font-semibold">{entries.length} {entries.length === 1 ? 'thing needs' : 'things need'} you:</span>{' '}
+      {entries.map((entry, index) => (
+        <span key={entry.id}>
+          {index > 0 ? ', ' : null}
+          {entry.href ? (
+            <Link to={entry.href} className="underline decoration-muted-foreground/50 underline-offset-2 hover:decoration-foreground">{entry.label}</Link>
+          ) : entry.label}
+        </span>
+      ))}
+    </p>
+  )
+}

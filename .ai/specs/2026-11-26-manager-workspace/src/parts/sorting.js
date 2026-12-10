@@ -366,8 +366,16 @@ function leftItems(m, g) {
   (g.leftMine || []).forEach((x) => out.push({ id: x.id, t: x.t, done: !!x.done, mine: true }));
   return out.filter((x) => !gone[x.id]).map((x) => (tick[x.id] ? Object.assign({}, x, { done: true, ticked: true }) : x));
 }
+/* A recurring goal names what still needs you, from its open cards: the same rows For you and the sidebar count (item-226b11).
+ * Answered, skipped or replaced cards and reviews posted, approved, merged or closed are not here. */
+function needsYouLine(m, g) {
+  const ds = openDecs(m, g.id);
+  const label = (d) => `${d.kind === 'review' || /^post\b/i.test(d.q || '') ? 'post' : d.kind === 'merge' ? 'merge' : 'answer'}${d.pr ? ` #${d.pr}` : `: ${cut(lc(d.q || ''), 28)}`}`;
+  if (!ds.length) return `<span class="needsyou ok" data-uc="needs-you-none">Nothing needs you</span>`;
+  return `<span class="needsyou" data-uc="needs-you"><b>${word(ds.length)} ${ds.length === 1 ? 'thing needs' : 'things need'} you:</b> ${ds.map((d) => `<button class="linkbtn" data-act="open-dec" data-id="${d.id}" data-uc="needs-you-${d.id}">${esc(label(d))}</button>`).join(', ')}</span>`;
+}
 function leftButtons(m, g) {
-  if (g.kind === 'ongoing') return `<button class="btn btn-ghost btn-sm" data-act="goal-close" data-uc="goal-done">${I('check', 's14')}Mark goal as done</button>`;
+  if (g.kind === 'ongoing') return `${needsYouLine(m, g)}<button class="btn btn-ghost btn-sm" data-act="goal-close" data-uc="goal-done">${I('check', 's14')}Mark goal as done</button>`;
   const items = leftItems(m, g); const n = items.filter((x) => !x.done).length;
   return `<span class="anchor leftgrp"><button class="btn ${n ? 'btn-ghost' : 'btn-primary'} btn-sm" data-act="goal-close" data-uc="goal-done">${I('check', 's14')}Mark goal as done</button><button class="btn btn-ghost btn-sm leftbtn" data-act="left-open" data-uc="left-open" aria-expanded="${S.menu === 'left'}" title="What’s left before this goal is complete">${n ? `${n} left` : 'Nothing left'}${I('down', 's12')}</button>${S.menu === 'left' ? leftPop(m, g, items) : ''}</span>`;
 }
