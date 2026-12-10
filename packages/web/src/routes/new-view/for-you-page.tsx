@@ -39,6 +39,7 @@ import {
 import { ForYouSkipped } from './for-you-skipped'
 import { digestSince, updateForYou, useForYouState, useForYouVisit } from './for-you-store'
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
+import { goalPath } from './paths'
 import { nowItemHref } from './now-decision-target'
 import type { PhoneQuestionState } from './phone-navigation'
 import { useWorkspaceIndex } from './workspace-index'
@@ -172,8 +173,14 @@ const CARD_TAG: Record<AttentionItem['kind'], string> = {
   message: 'Needs you',
 }
 
-function More({ more }: { more: number }) {
-  return more > 0 ? <span className="text-soft-foreground"> · +{more} more here</span> : null
+/** The rest of a goal's asks: a quiet link to its answer stack. */
+function More({ more, workspaceId, goal }: { more: number; workspaceId: string | undefined; goal: { id: string; title: string } | undefined }) {
+  if (more <= 0 || !workspaceId || !goal) return null
+  return (
+    <Link data-slot="for-you-more" to={goalPath(workspaceId, goal.id)} state={{ phoneQuestions: workspaceId } satisfies PhoneQuestionState} className="text-soft-foreground underline decoration-dotted underline-offset-2 hover:text-foreground">
+      {` · +${more} more in ${inlineReferenceText(goal.title)}`}
+    </Link>
+  )
 }
 
 function DecideRowView({ row, actions }: { row: DecideRow; actions: AttentionActions }) {
@@ -245,7 +252,7 @@ function DecideCardRow({ row, actions }: { row: DecideCard; actions: AttentionAc
         <>
           <b>{inlineReferenceText(where)}</b>{workspaceName ? ` · ${workspaceName}` : ''}
           <Tag>{CARD_TAG[item.kind]}</Tag>
-          <More more={row.more} />
+          <More more={row.more} workspaceId={place.workspace?.id} goal={place.goal} />
           <span className="ml-auto text-soft-foreground tabular-nums"><RelativeAge at={item.since} /></span>
         </>
       )}
@@ -266,7 +273,7 @@ function DecideItemRow({ row: { row, more } }: { row: DecideItem }) {
       state={state}
       label={inlineReferenceText(row.item.title)}
       workspace={row.workspace}
-      kicker={<><b>{inlineReferenceText(row.goal.title)}</b> · {row.workspace.name}<Tag>Your call</Tag><More more={more} /></>}
+      kicker={<><b>{inlineReferenceText(row.goal.title)}</b> · {row.workspace.name}<Tag>Your call</Tag><More more={more} workspaceId={row.workspace.id} goal={row.goal} /></>}
       title={inlineReferenceText(row.item.title)}
     >
       <Button asChild size="sm"><Link to={row.href} state={state} data-slot="for-you-open">Open</Link></Button>

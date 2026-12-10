@@ -44,10 +44,16 @@ function fyRestore() {
   if (FY.inside) { if (isPhone()) { S.ptab = 'now'; S.pList = false; } else S.view = 'foryou'; }
 }
 const fyScoped = (id) => !S.nowScope || S.nowScope === id || !isPhone();
-/* Decide: one row per goal that asks (its first open question), every kind a manager cannot answer for you. */
+/* Decide: every open ask is its own row (answer in place); past three per goal, the third row carries "+N more in <goal>". */
+const FY_PER_GOAL = 3;
 function fyDecide() {
-  return W.morder.filter((id) => !W.mgrs[id].closed && fyScoped(id)).flatMap((id) => { const m = W.mgrs[id]; return needHeads(m).map((d) => ({ m, d, more: loudDecs(m, d.goal).length - 1 })); })
-    .sort((a, b) => ((RANK[a.d.kind] ?? 3) - (RANK[b.d.kind] ?? 3)) || byAt(a.d, b.d));
+  return W.morder.filter((id) => !W.mgrs[id].closed && fyScoped(id)).flatMap((id) => {
+    const m = W.mgrs[id];
+    return [...new Set(loudDecs(m).map((d) => d.goal))].flatMap((gid) => {
+      const all = loudDecs(m, gid); const shown = all.slice(0, FY_PER_GOAL);
+      return shown.map((d, i) => ({ m, d, more: i === shown.length - 1 ? all.length - shown.length : 0 }));
+    });
+  }).sort((a, b) => ((RANK[a.d.kind] ?? 3) - (RANK[b.d.kind] ?? 3)) || byAt(a.d, b.d));
 }
 function fyCovered(tr) { const m = W.mgrs[tr.mgr]; const d = tr.dec && m && m.decs[tr.dec]; return !!(d && d.state === 'open') || !!(tr.goal && m && m.goals[tr.goal] && m.goals[tr.goal].done); }
 function fyTry() { return FY_TRIES.filter((tr) => W.mgrs[tr.mgr] && !FY.tries[tr.id] && !fyCovered(tr) && fyScoped(tr.mgr)); }
@@ -81,7 +87,7 @@ function fyDecRow({ m, d, more }, phone) {
   const g = G(m, d.goal); const where = d.goal === '__ws' ? 'Workspace chat' : g ? g.title : '';
   const p = d.pr && m.prs[d.pr];
   const q = d.kind === 'send' ? chatQ(m, d) : d.q;
-  return `<div class="fy-row pnow" data-fy="dec" data-uc="fy-dec-${d.id}"${holdAttr(`now:${m.id}:${d.id}`)}>${avatar(phone ? 28 : 26, m.color)}<div class="grow"><p class="fy-k"><b>${esc(where)}</b> · ${esc(m.name)}<span class="fy-tag">${esc(FY_KIND[d.kind] || KLABEL[d.kind] || 'Needs you')}</span>${more > 0 ? `<span class="soft"> · +${more} more here</span>` : ''}<span class="fy-at">${esc(d.at || '')}</span></p><p class="fy-q">${p ? prChip(p) + ' ' : ''}${esc(q)}</p>${d.why && !phone ? `<p class="fy-w">${esc(d.why)}</p>` : ''}<div class="acts fy-acts">${fyActs(m, d)}</div></div></div>`;
+  return `<div class="fy-row pnow" data-fy="dec" data-uc="fy-dec-${d.id}"${holdAttr(`now:${m.id}:${d.id}`)}>${avatar(phone ? 28 : 26, m.color)}<div class="grow"><p class="fy-k"><b>${esc(where)}</b> · ${esc(m.name)}<span class="fy-tag">${esc(FY_KIND[d.kind] || KLABEL[d.kind] || 'Needs you')}</span>${more > 0 ? `<button class="linkbtn soft" data-act="fy-open-dec" data-id="${m.id}:${d.id}" data-uc="fy-more-${d.id}"> · +${more} more in ${esc(where)}</button>` : ''}<span class="fy-at">${esc(d.at || '')}</span></p><p class="fy-q">${p ? prChip(p) + ' ' : ''}${esc(q)}</p>${d.why && !phone ? `<p class="fy-w">${esc(d.why)}</p>` : ''}<div class="acts fy-acts">${fyActs(m, d)}</div></div></div>`;
 }
 function fyTryRow(tr, phone) {
   const m = W.mgrs[tr.mgr]; const g = tr.goal && m.goals[tr.goal];

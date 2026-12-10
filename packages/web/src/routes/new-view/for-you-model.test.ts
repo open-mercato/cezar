@@ -27,15 +27,29 @@ describe('Decide', () => {
     expect(isDecideItem(card('e', { kind: 'failed', failureCall: { call: 'needs-you', why: 'The CI image is gone.', at: at(2) } }))).toBe(true)
   })
 
-  it('shows one row per goal that asks, its first open ask, with the rest counted', () => {
+  it('gives every open ask its own row, oldest first, never folded under another', () => {
     const attention = { items: [
       card('later', { managerId: 'delivery', goalId: 'search', since: at(5) }),
       card('first', { managerId: 'delivery', goalId: 'search', since: at(1) }),
       card('chat', { managerId: 'delivery', since: at(3) }),
     ] }
     const rows = forYouRows(index([goal('search')]), attention)
-    expect(rows.decide.map((row) => [row.key, row.more])).toEqual([['first', 1], ['chat', 0]])
-    expect(forYouCount(rows)).toBe(2)
+    expect(rows.decide.map((row) => [row.key, row.more])).toEqual([['first', 0], ['chat', 0], ['later', 0]])
+    expect(forYouCount(rows)).toBe(3)
+  })
+
+  it('shows three asks per goal and puts the rest behind the third row', () => {
+    const attention = { items: [1, 2, 3, 4, 5].map((n) => card(`q${n}`, { managerId: 'delivery', goalId: 'search', since: at(n) })) }
+    const rows = forYouRows(index([goal('search')]), attention)
+    expect(rows.decide.map((row) => [row.key, row.more])).toEqual([['q1', 0], ['q2', 0], ['q3', 2]])
+    // The badge equals the rows shown.
+    expect(forYouCount(rows)).toBe(3)
+  })
+
+  it('drops a checklist row a question card already covers', () => {
+    const item = mine('pick', { needsYou: true, fromMessageId: 'msg1' } as Partial<GoalChecklistUserItem>)
+    const rows = forYouRows(index([goal('search', [item])]), { items: [card('m:delivery:msg1:search', { managerId: 'delivery', goalId: 'search', questionKey: 'm:delivery:msg1:search' })] })
+    expect(rows.decide.map((row) => row.kind)).toEqual(['card'])
   })
 })
 

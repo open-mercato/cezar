@@ -28,7 +28,7 @@ export interface DecideCard {
   key: string
   item: AttentionItem
   place: TaskPlace
-  /** More open asks of the same goal, folded into this row ("+N more here"). */
+  /** Open asks of the same goal past the first three, behind "+N more in <goal>" on the last shown row. */
   more: number
 }
 
@@ -142,19 +142,22 @@ const goalKey = (row: DecideRow): string | undefined => {
   return row.place.workspace && row.place.goal ? `${row.place.workspace.id}/${row.place.goal.id}` : undefined
 }
 
-/** One row per goal that asks (spec § Rules): its first open ask, "+N more here" for the rest. */
-export function groupPerGoal(rows: readonly DecideRow[]): DecideRow[] {
-  const firsts = new Map<string, DecideRow>()
+/** Per goal, Decide shows this many rows; the rest sit behind "+N more in <goal>". */
+export const DECIDE_PER_GOAL = 3
+
+/** Every open ask is its own row (answer in place); past three per goal, the third row carries the rest. */
+export function capPerGoal(rows: readonly DecideRow[]): DecideRow[] {
+  const shown = new Map<string, DecideRow[]>()
   const out: DecideRow[] = []
   for (const row of rows) {
     const key = goalKey(row)
-    const first = key ? firsts.get(key) : undefined
-    if (first) {
-      first.more += 1
+    const kept = key ? shown.get(key) ?? [] : []
+    if (key && kept.length >= DECIDE_PER_GOAL) {
+      kept[kept.length - 1]!.more += 1
       continue
     }
     const copy = { ...row, more: 0 }
-    if (key) firsts.set(key, copy)
+    if (key) shown.set(key, [...kept, copy])
     out.push(copy)
   }
   return out
@@ -199,7 +202,7 @@ export function forYouRows(
   local: Readonly<Record<string, LocalVerdict>> = {},
 ): ForYouRows {
   const all = decideAll(index, attention, pendingQuestions)
-  return { decide: groupPerGoal(all.rows), tryIt: tryRows(index, all, local) }
+  return { decide: capPerGoal(all.rows), tryIt: tryRows(index, all, local) }
 }
 
 export const forYouCount = (rows: ForYouRows): number => rows.decide.length + rows.tryIt.length
