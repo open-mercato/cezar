@@ -165,7 +165,7 @@ import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { numberWord, planWorkspaceChat, proposalTitle, ROUTING_KINDS, routingChoices, sureRouting, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
-import { parsePrReview, prOwnerGoal, prReviewProject, REVIEW_WORKFLOW, reviewGoal } from './pr-review.ts';
+import { parsePrReview, prOwnerGoal, prReviewHome, prReviewProject, REVIEW_WORKFLOW, reviewGoal } from './pr-review.ts';
 import { isReviewRun, type WorkPr } from './existing-work.ts';
 import { ExistingWorkChat } from './existing-work-chat.ts';
 import { forwardGoalItemCancellation, GoalItemRemovals } from './goal-item-removal.ts';
@@ -4631,6 +4631,12 @@ export class ManagerEngine {
    */
   async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; model?: string; allowed: boolean }, fileInGoal: boolean | 'explicit' = true, user?: { attachments: AttachmentInput[] }, turnToken?: string, defaults?: SayTaskDefaults): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
     const manager = this.deps.store.get(id);
+    if (manager) {
+      // A PR review runs in the project whose remote holds the PR's repo, whichever path named another (item-2d27cf).
+      const writable = (await this.sources(manager)).filter((source) => source.available && managerAccessOf(manager, source.id) === 'write');
+      const home = await prReviewHome(input, writable);
+      if (home !== input.projectId) input = { ...input, projectId: home };
+    }
     const chosen = defaults ?? (retry ? undefined : this.turnTaskDefaults(id, turnToken));
     const { input: filled, applied } = manager ? applyTaskDefaults(input, chosen, manager, managerAccessOf(manager, input.projectId) === 'read') : { input, applied: [] };
     const landed = (created: ManagerCreateTaskResponse): ManagerCreateTaskResponse => {
@@ -5537,12 +5543,14 @@ export class ManagerEngine {
     const goal = action.goalId === undefined ? undefined : goals.get(id, action.goalId);
     const note = (goalId: string, text: string) => this.publishGoal(id, goalId, { id: randomUUID(), seq: goals.nextSeq(id, goalId), at, kind: 'notice', text }, true);
     const startIn = async (target: Goal, result: string): Promise<{ ok: boolean; result: string; action?: GoalProposalAction }> => {
-      const projectId = action.projectId ?? target.projects?.[0] ?? (await this.sources(manager))[0]?.id;
-      if (!projectId) return { ok: false, result: 'This workspace has no project to run a task in.' };
+      const named = action.projectId ?? target.projects?.[0] ?? (await this.sources(manager))[0]?.id;
+      if (!named) return { ok: false, result: 'This workspace has no project to run a task in.' };
       // A pasted failure is the task's evidence, not its instruction; a PR review's workflow takes the PR's URL.
       const task = action.failure ? `Investigate this failure and fix it:\n\n${said}` : action.workflow === REVIEW_WORKFLOW && action.prUrl ? action.prUrl : said;
-      const created = await this.createTask(id, { projectId, task, title: action.title, goalId: target.id, ...(action.workflow ? { workflow: action.workflow } : {}) }, undefined, false, undefined, undefined, options);
+      const created = await this.createTask(id, { projectId: named, task, title: action.title, goalId: target.id, ...(action.workflow ? { workflow: action.workflow } : {}) }, undefined, false, undefined, undefined, options);
       if ('error' in created) return { ok: false, result: created.error };
+      // A review may run in another project than the one named: the one holding its PR's repo.
+      const { projectId } = created;
       const started = { ...action, projectId, runId: created.runId };
       const linked = goals.linkTask(id, target.id, { projectId, runId: created.runId }, at);
       if (!linked || 'error' in linked) return { ok: false, result: `Started the task, but it could not be filed under “${target.title}”.`, action: started };
