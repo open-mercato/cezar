@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { FolderGit2Icon } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { putConfig } from '@/api/client'
 import { queryKeys, useConfig } from '@/api/queries'
@@ -73,6 +73,7 @@ function WorktreesForm({ config }: { config: ConfigResponse }) {
   const [savedKey, setSavedKey] = useState<keyof SetConfigInput | null>(null)
   // Turning discard on deletes files for good on the next pass, so it asks first; off is one click.
   const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const discardSwitch = useRef<HTMLButtonElement>(null)
 
   const save = useMutation({
     mutationFn: (patch: SetConfigInput) => putConfig(patch),
@@ -162,6 +163,7 @@ function WorktreesForm({ config }: { config: ConfigResponse }) {
           description={`Removes a done, failed or cancelled task's worktree even when it holds uncommitted, untracked or ignored files (.env, notes, local data). They are lost for good. Commits stay on the task's branch. Tasks in review or waiting, pinned tasks and trees in use are not affected.${config.worktreeDiscardLocalChangesBlocked ? ` Not honored: ${config.worktreeDiscardLocalChangesBlocked}.` : ''}`}
         >
           <Switch
+            ref={discardSwitch}
             id="worktrees-discard-local-changes"
             data-slot="worktrees-discard-local-changes"
             checked={config.worktreeDiscardLocalChanges ?? false}
@@ -171,7 +173,14 @@ function WorktreesForm({ config }: { config: ConfigResponse }) {
         </FormRow>
 
         <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
-          <AlertDialogContent data-slot="worktrees-discard-confirm">
+          <AlertDialogContent
+            data-slot="worktrees-discard-confirm"
+            // No trigger to return to (the switch opens it by state), so hand focus back ourselves.
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              discardSwitch.current?.focus()
+            }}
+          >
             <AlertDialogHeader>
               <AlertDialogTitle>Discard local changes in finished worktrees?</AlertDialogTitle>
               <AlertDialogDescription>

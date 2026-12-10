@@ -294,5 +294,7 @@ describe('Project settings → Worktrees: discard local changes', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Discard local changes' })).toBeNull())
     expect(requests.some((r) => r.method === 'PUT')).toBe(false)
     expect(toggle.getAttribute('aria-checked')).toBe('false')
+    // Keyboard users land back on the switch, not on the page body.
+    await waitFor(() => expect(document.activeElement).toBe(toggle))
   })
 })
