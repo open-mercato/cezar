@@ -30,6 +30,8 @@ under the name the user attached it with (`brief.md`), not as `pasted-1.md`.
 
 ## Progress
 
+PR: #2748
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Name stored attachments after the upload
