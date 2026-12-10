@@ -271,7 +271,7 @@ describe('user instructions addressed to existing work', () => {
     const review = run('Review checkout', { workflow: 'review', pullRequestUrl: 'https://github.com/acme/shop/pull/2641' });
     await link(goalId, fix);
     await link(goalId, review);
-    await routed(await send({ text: 'Resolve conflict on #2641', propose: true }));
+    await routed(await send({ text: 'Resolve conflict on #2641', routeOnly: true }));
     expect(live).toHaveBeenCalledExactlyOnceWith(fix, [{ type: 'text', text: 'Resolve conflict on #2641' }], {});
     expect(resume).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
@@ -283,7 +283,7 @@ describe('user instructions addressed to existing work', () => {
     const old = run('Earlier repair', { prNumber: 2641, branch: 'cez/old' });
     await link(goalId, fix);
     await link(goalId, old);
-    expect((await routed(await send({ text: 'Fix conflict on [[pr:shop/2641]]' }))).sourceTasks).toEqual([{ projectId: SHOP, runId: fix }]);
+    expect((await routed(await send({ text: 'Fix conflict on [[pr:shop/2641]]', routeOnly: true }))).sourceTasks).toEqual([{ projectId: SHOP, runId: fix }]);
     expect(pullRequest).toHaveBeenCalledWith(expect.stringContaining('shop'), 2641);
     expect(resume).toHaveBeenCalledExactlyOnceWith(fix, expect.anything());
   });
@@ -291,7 +291,7 @@ describe('user instructions addressed to existing work', () => {
   it('asks for a target when the bare conflict instruction cannot be verified', async () => {
     pullRequest.mockResolvedValue(undefined);
     await goal('Safer checkout', [SHOP]);
-    const reply = await routed(await send({ text: REPORTED, propose: true }));
+    const reply = await routed(await send({ text: REPORTED, routeOnly: true }));
     expect(reply.text).toContain('Which existing task or goal should handle it?');
     expect((await messages()).map(({ kind }) => kind)).toEqual(['user', 'assistant']);
     expect(start).not.toHaveBeenCalled();
@@ -325,7 +325,7 @@ describe('user instructions addressed to existing work', () => {
     await link(first, run('Repair checkout', { prNumber: 2641 }));
     const payments = run('Repair payments', { prNumber: 2641 });
     await link(second, payments);
-    const question = await routed(await send({ text: 'Fix PR 2641', propose: true }));
+    const question = await routed(await send({ text: 'Fix PR 2641', routeOnly: true }));
     const options = question.ask?.questions[0]?.options ?? [];
     expect(options).toHaveLength(3);
     expect(options.map(({ description }) => description)).toEqual(expect.arrayContaining([
@@ -344,20 +344,25 @@ describe('user instructions addressed to existing work', () => {
     expect(resume).toHaveBeenCalledExactlyOnceWith(payments, expect.objectContaining({ text: 'Fix PR 2641' }));
   });
 
-  it('honors explicit scoped task markers from manager chat and scoped ids from an owning goal', async () => {
+  it('honors explicit scoped task markers and scoped ids via routeOnly, while plain goal chat stays conversation', async () => {
     const goalId = await goal('Safer checkout', [SHOP]);
     const runId = run('Repair checkout', { status: 'running' });
     await link(goalId, runId);
     const managerText = `Send [[task:shop/${runId.slice(0, 8)}]] the retry instruction`;
-    await routed(await send({ text: managerText }));
-    const goalText = `Continue shop/${runId} with the retry instruction`;
-    const goalSend = await request(`${workspace()}/goals/${goalId}/messages`, { text: goalText });
-    expect(goalSend.status).toBe(201);
-    expect(goalMessageResponseSchema.parse(await goalSend.json()).routing).toMatchObject({ kind: 'assistant', sourceTasks: [{ projectId: SHOP, runId }] });
-    expect(live.mock.calls).toEqual([[runId, [{ type: 'text', text: managerText }], {}], [runId, [{ type: 'text', text: goalText }], {}]]);
-    expect((await messages(goalId)).filter(({ kind }) => kind === 'user').map((entry) => 'text' in entry && entry.text)).toEqual([managerText, goalText]);
+    await routed(await send({ text: managerText, routeOnly: true }));
+    const scopedText = `Continue shop/${runId} with the retry instruction`;
+    await routed(await send({ text: scopedText, routeOnly: true }));
+    expect(live.mock.calls).toEqual([[runId, [{ type: 'text', text: managerText }], {}], [runId, [{ type: 'text', text: scopedText }], {}]]);
+    expect((await messages(goalId)).filter(({ kind }) => kind === 'user').map((entry) => 'text' in entry && entry.text)).toEqual([managerText, scopedText]);
     expect(pullRequest).not.toHaveBeenCalled();
     expect(startManager).not.toHaveBeenCalled();
+
+    // Plain goal chat messages go to the goal's manager as conversation, not the work router (item-61b916).
+    const goalChatText = `Continue shop/${runId} after reviewing the logs`;
+    const goalSend = await request(`${workspace()}/goals/${goalId}/messages`, { text: goalChatText });
+    expect(goalSend.status).toBe(201);
+    expect(goalMessageResponseSchema.parse(await goalSend.json()).routing).toBeUndefined();
+    expect(live).toHaveBeenCalledTimes(2);
   });
 
   it('matches an open title but excludes questions, quoted text, unrelated numbers and agent sources', async () => {
@@ -373,7 +378,7 @@ describe('user instructions addressed to existing work', () => {
     expect(live).not.toHaveBeenCalled();
     expect(pullRequest).not.toHaveBeenCalled();
 
-    expect((await routed(await send({ text: 'Tell Repair checkout to add coverage' }))).sourceTasks).toEqual([{ projectId: SHOP, runId }]);
+    expect((await routed(await send({ text: 'Tell Repair checkout to add coverage', routeOnly: true }))).sourceTasks).toEqual([{ projectId: SHOP, runId }]);
     expect(live).toHaveBeenCalledTimes(1);
   });
 
@@ -389,7 +394,7 @@ describe('user instructions addressed to existing work', () => {
     expect(live).not.toHaveBeenCalled();
 
     resume.mockReturnValueOnce({ ok: false, error: 'the account is unavailable' });
-    const refused = await send({ text: REPORTED, propose: true });
+    const refused = await send({ text: REPORTED, routeOnly: true });
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({ error: 'the account is unavailable' });
     expect(await messages(target)).toEqual([]);

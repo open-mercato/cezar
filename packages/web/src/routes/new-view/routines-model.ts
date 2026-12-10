@@ -75,8 +75,8 @@ export function weekOf(routine: Routine, now = Date.now()): Week {
 }
 
 /** "This week, 12 runs: 9 did something · 2 cancelled · 1 failed" (prototype `rtWeekLine`). */
-export function weekLine(routine: Routine): string {
-  const week = weekOf(routine)
+export function weekLine(routine: Routine, now = Date.now()): string {
+  const week = weekOf(routine, now)
   const parts = [
     week.done ? `${week.done} did something` : '',
     week.nothing ? `${week.nothing} quiet ${week.nothing === 1 ? 'check' : 'checks'}` : '',
@@ -87,9 +87,9 @@ export function weekLine(routine: Routine): string {
 }
 
 /** The row's right-hand words: what it achieved, else why not. */
-export function achievedLine(routine: Routine): string {
+export function achievedLine(routine: Routine, now = Date.now()): string {
   if (routine.results?.length) return resultSummary(routine.results)
-  const week = weekOf(routine)
+  const week = weekOf(routine, now)
   if (week.done) return `Did something ${week.done} ${week.done === 1 ? 'time' : 'times'}`
   if (week.runs) return week.nothing ? `${week.nothing} with nothing to do` : `${week.runs} ${week.runs === 1 ? 'run' : 'runs'} this week`
   return routine.runs.length ? 'No runs this week' : 'No runs yet'

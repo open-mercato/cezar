@@ -93,9 +93,9 @@ describe('a week of runs', () => {
 
   it('says what a week achieved', () => {
     const routine = automation('a', { runs: [run('done', 1), run('nothing', 2)] })
-    expect(weekLine(routine)).toMatch(/^This week, 2 runs: 1 did something · 1 quiet check$/)
-    expect(achievedLine(routine)).toBe('Did something 1 time')
-    expect(achievedLine(automation('b'))).toBe('No runs yet')
+    expect(weekLine(routine, NOW)).toMatch(/^This week, 2 runs: 1 did something · 1 quiet check$/)
+    expect(achievedLine(routine, NOW)).toBe('Did something 1 time')
+    expect(achievedLine(automation('b'), NOW)).toBe('No runs yet')
   })
 })
 
@@ -130,7 +130,7 @@ describe('the Runs log', () => {
     const runs = [quiet(0.25), handled(0.5), run('done', 1)]
     const routine = automation('a', { runs })
     expect(weekOf(routine, NOW)).toMatchObject({ runs: 3, done: 1, nothing: 2 })
-    expect(weekLine(routine)).toBe('This week, 3 runs: 1 did something · 2 quiet checks')
+    expect(weekLine(routine, NOW)).toBe('This week, 3 runs: 1 did something · 2 quiet checks')
   })
 })
 
