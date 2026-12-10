@@ -101,16 +101,21 @@ export function attachmentMediaType(file: File): string {
   return BINARY_ATTACHMENT_MEDIA_TYPE
 }
 
+declare const notAWireName: unique symbol
+
 /** A pending attachment: the wire shape, plus what the composer's row needs to show it. */
-export interface PendingAttachment extends AttachmentInput {
+export interface PendingAttachment extends Pick<AttachmentInput, 'mediaType' | 'data'> {
   /** Server-minted id when this attachment is backed by the in-task draft store. */
   id?: string
   /** Data-URL for the thumbnail — images only; a file has nothing to preview. */
   preview?: string
   /** What the chip shows. Always present, because a chip with no label is worse than a generic
    *  one — so for an upload that carried no name of its own this is a FALLBACK (`pasted image`,
-   *  `pasted.md`), not something the user chose. Never sent; `originalName` is. */
-  name: string
+   *  `pasted.md`), not something the user chose. Never sent (and named `label`, not `name`, so a PendingAttachment is not assignable to AttachmentInput — #989); `originalName` is. */
+  label: string
+  /** Type-level only (#989): `name` is the wire field, and a unique-symbol type is not a string, so a
+   *  PendingAttachment is not assignable to AttachmentInput — `toAttachmentInput` is the way across. */
+  name?: typeof notAWireName
   /** The name the upload itself carried, absent when it had none — a clipboard paste, typically.
    *  This is the only one that goes on the wire (#929), because it is the only one the attachment
    *  library should file a copy under: a library of `pasted.md`, `pasted-2.md`, `pasted-3.md` is
@@ -151,7 +156,7 @@ export async function fileToPendingAttachment(file: File, source: 'file' | 'clip
     mediaType,
     data,
     ...(isImage ? { preview: `data:${mediaType};base64,${data}` } : {}),
-    name: originalName || fallbackAttachmentName(mediaType, isImage),
+    label: originalName || fallbackAttachmentName(mediaType, isImage),
     ...(originalName ? { originalName } : {}),
     isImage,
   }

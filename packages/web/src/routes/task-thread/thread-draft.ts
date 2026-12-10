@@ -77,7 +77,7 @@ function draftImages(images: readonly PendingAttachment[]): DraftImage[] {
   const out: DraftImage[] = []
   for (const image of images) {
     if (image.id === undefined) continue
-    out.push({ id: image.id, mediaType: image.mediaType, name: image.name, bytes: 0 })
+    out.push({ id: image.id, mediaType: image.mediaType, name: image.label, bytes: 0 })
   }
   return out
 }
@@ -275,7 +275,7 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
         void postRunDraftImage(forRunId, forSurface, {
           mediaType: image.mediaType,
           data: image.data,
-          name: image.name,
+          name: image.label,
         })
           .then((stored) => {
             if (latest.current.runId !== forRunId || latest.current.surface !== forSurface) return
@@ -373,7 +373,7 @@ export function useDraft(runId: string, surface: string, { enabled = true }: Dra
             id: blob.id,
             mediaType: blob.mediaType,
             data: blob.data,
-            name: blob.name || fallbackAttachmentName(blob.mediaType, isImage),
+            label: blob.name || fallbackAttachmentName(blob.mediaType, isImage),
             ...(carried ? { originalName: blob.name } : {}),
             ...(isImage ? { preview: `data:${blob.mediaType};base64,${blob.data}` } : {}),
             isImage,
