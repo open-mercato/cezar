@@ -156,7 +156,7 @@ describe('work another workspace tracks (#uc=route, handoff)', () => {
   it('passes it to the goal there, when no goal here takes it', () => {
     expect(planWorkspaceChatMessage(goals, 'The release notes for 2.15 need the new payment SDK', others)).toEqual({
       kind: 'propose', proposalKind: 'pass-to-workspace', goalId: 'notes', goalTitle: 'Release notes for 2.15', workspaceId: 'docs', workspaceName: 'Docs',
-      title: 'The release notes for 2.15 need the new payment SDK', reason: 'Docs already tracks that work.',
+      title: 'The release notes for 2.15 need the new payment SDK', reason: 'Docs already tracks that work.', sure: false,
     });
     expect(planWorkspaceChat(goals, 'Bump vite in storefront, and the release notes for 2.15 need the new payment SDK.', others).map((entry) => entry.plan)).toMatchObject([
       { proposalKind: 'quick-task', segment: 0 }, { proposalKind: 'pass-to-workspace', workspaceId: 'docs', segment: 1 },

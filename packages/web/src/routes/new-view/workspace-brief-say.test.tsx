@@ -246,7 +246,7 @@ describe('workspace delegation', () => {
   it('sends changes to running work through the existing proposal flow', async () => {
     renderBrief()
     await send('Close the paper samples goal')
-    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith(workspace.id, 'Close the paper samples goal', undefined, undefined, { propose: true })
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith(workspace.id, 'Close the paper samples goal', undefined, undefined, { propose: true, decide: { always: true } })
     expect(api.createGoal).not.toHaveBeenCalled()
     expect(open()).toBe('/ws/sample-workspace/chat')
   })

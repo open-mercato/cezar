@@ -212,6 +212,35 @@ describe('SaySomethingModal', () => {
     expect(within(routeLine()).getByRole('button', { name: 'Let cezar choose' })).toBeTruthy()
   })
 
+  it('asks in the modal only when it is unclear where the work goes, and sends the pick (item-7fb3fc)', async () => {
+    routeTo({ target: beta, sure: true, alternative: null, ask: { question: 'Where should “Improve the dashboard” go?', choices: [
+      { label: 'Start a new goal', choice: 'new-goal' },
+      { label: 'Add it to “Search speed”', choice: 'add-to-goal' },
+      { label: 'Make it a quick task', choice: 'quick-task' },
+    ] } })
+    renderModal()
+    await open()
+    await type('Improve the dashboard')
+    await sendAndWait()
+    // Nothing sent yet: the choices wait in the modal, never as a card in a chat.
+    expect(api.sendManagerMessage).not.toHaveBeenCalled()
+    const ask = screen.getByRole('group', { name: 'Where should “Improve the dashboard” go?' })
+    fireEvent.click(within(ask).getByRole('button', { name: 'Make it a quick task' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_100) })
+    expect(api.sendManagerMessage).toHaveBeenCalledWith('beta', 'Improve the dashboard', [], undefined, { propose: true, decide: { always: true, choice: 'quick-task' } })
+    expect(screen.queryByRole('group', { name: /Where should/ })).toBeNull()
+  })
+
+  it('sends a clear one to the workspace chat at once, which decides where it goes (item-7fb3fc)', async () => {
+    routeTo({ target: beta, sure: true, alternative: null })
+    renderModal()
+    await open()
+    await type('Review https://github.com/acme/widgets/pull/42')
+    await sendAndWait()
+    expect(screen.queryByRole('group', { name: /Where should/ })).toBeNull()
+    expect(api.sendManagerMessage).toHaveBeenCalledWith('beta', 'Review https://github.com/acme/widgets/pull/42', [], undefined, { propose: true, decide: { always: true } })
+  })
+
   it('holds a send for the undo window: Undo and Esc both cancel it and keep the draft', async () => {
     renderModal()
     await open()
@@ -440,6 +469,21 @@ describe('SaySomethingModal', () => {
     view.rerender(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/ws/alpha']}><SaySomethingModal /></MemoryRouter></QueryClientProvider>)
     expect(within(card()).getByRole('status').textContent).toBe('New goal “Make search faster”, tracking it')
     expect(within(card()).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/beta/goals/search/tasks/sample/r7')
+  })
+
+  it('offers Move on the task a decided send started at once (item-7fb3fc)', async () => {
+    routeTo({ target: beta, sure: true, alternative: null })
+    api.sendManagerMessage.mockResolvedValue({ ok: true, attachments: 0, messageId: 'u1' })
+    const said = { id: 'u1', seq: 1, at: '2026-12-10T10:00:00.000Z', kind: 'user', text: 'Bump the date library' }
+    api.chat = [said, { id: 'p2', seq: 2, at: said.at, kind: 'action', status: 'done', result: 'Started as a quick task', reason: 'r', action: { type: 'goal-proposal', proposalKind: 'quick-task', sourceMessageId: 'u1', title: 'Bump the date library', projectId: 'sample', runId: 'r7', resultGoalId: 'quick-tasks' } }]
+    renderModal()
+    await open()
+    await type('Bump the date library')
+    await sendAndWait()
+    const card = () => document.querySelector<HTMLElement>('[data-slot="say-answer"]')!
+    expect(within(card()).getByRole('status').textContent).toBe('Started as a quick task')
+    expect(within(card()).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/beta/goals/quick-tasks/tasks/sample/r7')
+    expect(within(card()).getByRole('button', { name: 'Move this task to another goal' })).toBeTruthy()
   })
 
   it('offers no Move when the send started no task', async () => {

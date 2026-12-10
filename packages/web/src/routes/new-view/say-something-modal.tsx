@@ -1,5 +1,5 @@
 import { useQueries } from '@tanstack/react-query'
-import type { ManagerSummary, SayRouteResponse, SayTarget } from '@open-mercato/cezar-api-client'
+import type { ManagerGoalProposalChoice, ManagerSummary, SayRouteResponse, SayTarget } from '@open-mercato/cezar-api-client'
 import { ArrowRightIcon, ChevronDownIcon, FileIcon, PaperclipIcon, PlusIcon, XIcon } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
@@ -20,7 +20,7 @@ import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import { AddRepoMenu, wantsAddRepo } from './add-repo'
 import { useWorkspaces } from './new-view-sidebar'
 import { workspaceIdOf } from './paths'
-import { SayAnswerCard, SayHeading, SaySuggestions } from './say-answer'
+import { SayAnswerCard, SayAskChoices, SayHeading, SaySuggestions } from './say-answer'
 import { SayOptionsRow, sayOptionsSummary } from './say-options'
 import { deliverFirstSay, deliverSay, NO_SAY_OPTIONS, SayPausedError, type SayOptions, type SayReceipt } from './say-send'
 import { SAY_SOMETHING_LABEL, SAY_SOMETHING_UNDO_MS } from './say-something'
@@ -93,6 +93,8 @@ function SayModalBody() {
   const [lastSent, setLastSent] = useState<string>()
   const [error, setError] = useState<string>()
   const [refused, setRefused] = useState<SayTarget | null>(null)
+  // Truly unclear where it goes (item-7fb3fc): the choices show here and the pick sends.
+  const [asking, setAsking] = useState<NonNullable<SayRouteResponse['ask']> | null>(null)
   const [dragging, setDragging] = useState(false)
   const [resumed, setResumed] = useState<ReadonlySet<string>>(() => new Set())
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -136,6 +138,7 @@ function SayModalBody() {
     if (text.trim()) setReceipt(null)
     setError(undefined)
     setRefused(null)
+    setAsking(null)
     const at = firstRun ? null : sayAtQuery(text, caret)
     if (at !== null) setPicker({ via: 'at', query: at, index: 0 })
     else if (picker?.via === 'at') setPicker(null)
@@ -181,19 +184,23 @@ function SayModalBody() {
     }
   }
 
-  const send = async () => {
+  const send = async (choice?: ManagerGoalProposalChoice) => {
     timer.current = null
     setPhase('sending')
     const { text, files, pinned } = getSayDraft()
     let target: SayTarget | null = null
     try {
-      target = pinned ?? (firstRun ? null : destination?.target ?? (await routeSay(text.trim(), currentWorkspaceId)).target)
+      const fresh = pinned || firstRun || destination?.target ? undefined : await routeSay(text.trim(), currentWorkspaceId)
+      // Sent before the route came back, and it is unclear: ask first, send nothing yet.
+      if (fresh?.ask && !choice && files.length === 0) { setAsking(fresh.ask); return }
+      target = pinned ?? (firstRun ? null : destination?.target ?? fresh?.target ?? null)
       const to = target
       const delivered = await sendWithStaged(files, (wire) => to
-        ? deliverSay(to, text.trim(), wire, options)
+        ? deliverSay(to, text.trim(), wire, options, to.goalId ? undefined : choice)
         : deliverFirstSay(text, wire, projects?.projects ?? [], projects?.bootProject, options))
       releaseStaged(files)
       setLastSent(text.trim())
+      setAsking(null)
       clearSayDraft()
       setReceipt({ ...delivered, paused: to?.paused ? to : null })
       flashSayTarget(delivered)
@@ -205,14 +212,18 @@ function SayModalBody() {
     }
   }
 
-  const queueSend = () => {
+  const queueSend = (choice?: ManagerGoalProposalChoice) => {
     if (!has || busy) return
     setError(undefined)
     setRefused(null)
     setPicker(null)
     setReceipt(null)
+    // The router could not tell where it goes: the modal asks, and the pick sends (item-7fb3fc).
+    const ask = draft.pinned || draft.files.length ? undefined : routed?.ask
+    if (ask && !choice) { setAsking(ask); return }
+    setAsking(null)
     setPhase('queued')
-    timer.current = setTimeout(() => void send(), SAY_SOMETHING_UNDO_MS)
+    timer.current = setTimeout(() => void send(choice), SAY_SOMETHING_UNDO_MS)
   }
 
   const cancelSend = () => {
@@ -399,6 +410,7 @@ function SayModalBody() {
               </div>
             ) : null}
             {phase === 'sending' ? <p role="status" className="m-0 px-4 pb-2.5 text-label text-muted-foreground">Sending…</p> : null}
+            {asking && !busy ? <SayAskChoices ask={asking} className="px-4 pb-3" onPick={(choice) => queueSend(choice)} /> : null}
             {refused ? <p role="alert" className="m-0 px-4 pb-2.5 text-label">{pausedLine(refused, false)}</p> : null}
             {error ? <p role="alert" className="m-0 px-4 pb-2.5 text-label text-danger">{error}</p> : null}
             {showAddRepo && targetWorkspace ? (
@@ -434,7 +446,7 @@ function SayModalBody() {
                 <span><Kbd>⇧↵</Kbd> new line</span>
               </span>
               <span className="flex-1" />
-              <button type="button" aria-label="Send" disabled={!has || busy} onClick={queueSend} className="flex size-[30px] items-center justify-center rounded-[8px] bg-primary text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40">
+              <button type="button" aria-label="Send" disabled={!has || busy} onClick={() => queueSend()} className="flex size-[30px] items-center justify-center rounded-[8px] bg-primary text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40">
                 <ArrowRightIcon className="size-3.5" aria-hidden="true" />
               </button>
             </div>

@@ -35,6 +35,29 @@ of the workspace, Quick tasks, or New goal (named after the request). The task i
 and the line follows it: *Moved to “Search speed”*. Do something's answer card has the same Move; Classic's manager chat
 shows the line, read-only.
 
+## Chat messages are conversation (item-61b916, 2026-12-10)
+
+**Superseded for typed chat messages.** A message typed in a workspace chat or a goal chat goes straight to its
+manager as conversation: no proposal card, no work-router card. Follow-ups, clarifications, short replies and
+corrections are never read as new work; the manager reads the context and decides itself (task say, task create,
+goal create). The journeys below now run only from Do something (and the workspace Brief's say line), and only an
+answer to an existing routing card still goes through the router.
+
+## Do something decides (item-7fb3fc, 2026-12-10)
+
+Do something no longer leaves a proposal waiting in the workspace chat. The send carries `decide`, and every routing
+move the rules below are sure of runs at once: the task starts, and the answer card shows the outcome line
+(*Added to “…”, a task started*, *Started as a quick task*, *New goal “…”, tracking it*) with Move. Only a truly
+unclear one asks: a request bigger than one task that shares a title topic word with a goal (journey 2), or work
+another workspace's goal tracks (journey 8). The router (`POST /workspace/say/route`) returns that as `ask`, and the
+choices show inside the modal; nothing is sent until the pick, which goes with the send as `decide.choice`. Close,
+done and move still confirm.
+
+A PR review (“review #484”, “review <PR url>”) is filed by its own rule: the goal whose tasks or checklist reference
+that PR, else the workspace's review goal, else Quick tasks. Its task runs in the project whose git remote owns the
+PR's repository (for a bare number: the project of the goal that owns it, else the only GitHub project), with the
+`review-pr` workflow and the PR's URL as its objective (`managers/pr-review.ts`).
+
 ## How it decides (cheap first, no extra model call)
 
 1. Split the message into requests (sentences joined by “and”, lines, semicolons); “give it to …” stays with its request.

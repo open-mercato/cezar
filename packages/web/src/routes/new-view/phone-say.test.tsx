@@ -143,7 +143,7 @@ describe('PhoneSay', () => {
     expect(routeLine()).toContain('Docs›Workspace chat')
     fireEvent.click(screen.getByRole('button', { name: 'Storefront' }))
     await sendNow()
-    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('shop', 'Tidy things up a lot', [], undefined, { propose: true })
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('shop', 'Tidy things up a lot', [], undefined, { propose: true, decide: { always: true } })
   })
 
   it('opens the picker on @, strips the @name and pins the pick', async () => {
@@ -243,7 +243,7 @@ describe('PhoneSay', () => {
     expect(screen.getByRole('button', { name: /Options/ }).textContent).toBe('Options · Codex · gpt-5 · bugfix')
     await sendNow()
     expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('docs', 'Fix the search', [], undefined, {
-      propose: true, taskDefaults: { runner: 'codex', model: 'gpt-5', workflow: 'bugfix' },
+      propose: true, decide: { always: true }, taskDefaults: { runner: 'codex', model: 'gpt-5', workflow: 'bugfix' },
     })
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
     await act(() => vi.advanceTimersByTimeAsync(500))

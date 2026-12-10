@@ -184,7 +184,7 @@ function Composer({ placeholder, label, onSend, compact = false, hint, chat, hel
   )
 }
 
-export const WORKSPACE_CHAT_HINT = 'I propose where it goes… Nothing happens until you pick.'
+export const WORKSPACE_CHAT_HINT = 'Talk to the workspace manager: it keeps up with what you mean and files the work itself.'
 
 /**
  * The workspace chat page (WORKSPACE-CHAT.md, #uc=wc-chat): say what you need, the manager proposes
@@ -255,7 +255,8 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   useDismissStaleMerges(messages, decide)
 
   const send = useCallback(async (text: string, attachments: AttachmentEntry[] = []) => {
-    await sendManagerMessage(workspace.id, text, attachments, undefined, { propose: true, ...(workspace.inactive ? { reactivate: true } : {}) })
+    // Conversation for the manager, never routed as new work (item-61b916): Do something is where work gets filed.
+    await sendManagerMessage(workspace.id, text, attachments, undefined, workspace.inactive ? { reactivate: true } : {})
     // Delivered: held questions come back now, not after the chat re-reads.
     void refresh()
   }, [refresh, workspace.id, workspace.inactive])

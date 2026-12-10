@@ -27,6 +27,12 @@ export type WorkspaceChatPlan =
     /** Another workspace whose goal (`goalId`) already tracks the work (#uc=route, handoff). */
     workspaceId?: string;
     workspaceName?: string;
+    /** It could as well be that goal's work, or another workspace's (item-7fb3fc): the user picks. */
+    sure?: false;
+    /** A pull request review: the project, workflow and PR its task runs with. */
+    projectId?: string;
+    workflow?: string;
+    prUrl?: string;
   }
   /** A question, a rule or chat: the manager answers; `goalId` is the goal it was about. */
   | { kind: 'answer'; goalId?: string }
@@ -241,6 +247,26 @@ function otherGoal(others: readonly WorkspaceChatOther[], text: string): { other
   return undefined;
 }
 
+/** Moves the chat files at once when it is sure (item-7fb3fc); done, close and move always ask. */
+export const ROUTING_KINDS: ReadonlySet<string> = new Set(['add-to-goal', 'quick-task', 'new-goal', 'pass-to-goal', 'pass-to-workspace']);
+
+/** A proposal it may act on without asking: a routing move it is sure of. */
+export function sureRouting(plan: Extract<WorkspaceChatPlan, { kind: 'propose' }>): boolean {
+  return ROUTING_KINDS.has(plan.proposalKind) && plan.sure !== false;
+}
+
+/** The modal's choices for an unsure proposal, recommended first (item-7fb3fc). */
+export function routingChoices(plan: Extract<WorkspaceChatPlan, { kind: 'propose' }>): Array<{ label: string; choice: 'add-to-goal' | 'new-goal' | 'quick-task' | 'pass-to-workspace' }> {
+  const goal = plan.goalTitle ? cut(plan.goalTitle, 80) : undefined;
+  const all = [
+    ...(plan.proposalKind === 'pass-to-workspace' && goal ? [{ label: `Pass it to “${goal}” in ${cut(plan.workspaceName ?? 'the other workspace', 60)}`, choice: 'pass-to-workspace' as const }] : []),
+    { label: 'Start a new goal', choice: 'new-goal' as const },
+    ...(plan.proposalKind !== 'pass-to-workspace' && goal ? [{ label: `Add it to “${goal}”`, choice: 'add-to-goal' as const }] : []),
+    { label: 'Make it a quick task', choice: 'quick-task' as const },
+  ];
+  return all;
+}
+
 export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: string, others: readonly WorkspaceChatOther[] = []): WorkspaceChatPlan {
   const text = rawText.trim();
   const ranked = candidates(goals)
@@ -323,6 +349,7 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
       workspaceName: elsewhere.other.workspaceName,
       title,
       reason: `${elsewhere.other.workspaceName} already tracks that work.`,
+      sure: false,
     };
   }
   const closest = near ? { goalId: near.id, goalTitle: near.title } : {};
@@ -335,5 +362,7 @@ export function planWorkspaceChatMessage(goals: readonly GoalLike[], rawText: st
     ...closest,
     title,
     reason: `Bigger than one task: a goal plans the steps, runs the tasks and tracks it until it’s done.${near ? ` The closest goal now is “${near.title}”.` : ''}`,
+    // A goal sharing a topic word of its title could be where it belongs: that is the user's call.
+    ...(hit ? { sure: false as const } : {}),
   };
 }

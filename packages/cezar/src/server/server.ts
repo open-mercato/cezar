@@ -10517,7 +10517,11 @@ export function createAppParts(deps: ServerDeps) {
           .reduce((a, b) => (b > a ? b : a));
         return { manager, goals, lastUsedAt };
       });
-      const body: SayRouteResponse = routeSay(c.req.valid('json'), workspaces, projectNames);
+      const input = c.req.valid('json');
+      const routed = routeSay(input, workspaces, projectNames);
+      // Truly unclear where it goes inside that workspace: the modal asks before sending (item-7fb3fc).
+      const ask = routed.target && !routed.target.goalId ? await managerEngine.sayAsk(routed.target.workspaceId, input.text) : undefined;
+      const body: SayRouteResponse = { ...routed, ...(ask ? { ask } : {}) };
       return c.json(body);
     })
     // Deactivate or reactivate every manager (spec 2026-11-19-manager-deactivate). Cockpit-only: `cez manager` never calls it.
@@ -10585,7 +10589,7 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(body, 200);
     })
     .post('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), jsonZodValidator(sendManagerMessageInputSchema), async (c) => {
-      const { text, images, askId, idempotencyKey, reactivate, propose, routeOnly, hold, taskDefaults } = c.req.valid('json');
+      const { text, images, askId, idempotencyKey, reactivate, propose, routeOnly, hold, taskDefaults, decide } = c.req.valid('json');
       const { id } = c.req.valid('param');
       // A message is a model turn: an inactive manager takes one only once the user confirmed reactivating it,
       // or holds it for Resume when sent with `hold` (item-7d3375).
@@ -10609,7 +10613,7 @@ export function createAppParts(deps: ServerDeps) {
         if (reactivate === true && managerStore.get(id)?.inactive) await managerEngine.update(id, { active: true });
         const fromAgent = c.req.header(MANAGER_TURN_TOKEN_HEADER) !== undefined || managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER));
         let messageId = undefined as string | undefined;
-        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent, ...(taskDefaults ? { taskDefaults } : {}), onSent: (sent) => { messageId = sent; } });
+        const routed = await managerEngine.sendUserMessage(id, text, attachments, askId, { propose: propose === true, routeOnly: routeOnly === true, fromAgent, hold: hold === true && !fromAgent, ...(taskDefaults ? { taskDefaults } : {}), ...(decide ? { decide } : {}), onSent: (sent) => { messageId = sent; } });
         if (routed && 'status' in routed) return c.json({ error: routed.error }, routed.status);
         return c.json((answered = { ok: true as const, attachments: attachments.length, ...(routed !== undefined ? { routing: routed } : {}), ...(messageId !== undefined ? { messageId } : {}) }));
       } finally {
