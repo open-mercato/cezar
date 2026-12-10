@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { QUICK_TASKS_GOAL, type GoalDetailResponse, type GoalListResponse, type ManagerMessage, type ManagerSendResponse } from '@open-mercato/cezar-contract';
+import { QUICK_TASKS_GOAL, type GoalDetailResponse, type GoalListResponse, type ManagerMessage, type ManagerSendResponse, type SayRouteResponse } from '@open-mercato/cezar-contract';
 import type { ManagerEngine } from '../managers/engine.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -78,7 +78,7 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     });
     return { status: response.status, body: (await response.json()) as T };
   };
-  const workspace = async () => (await api<{ id: string }>('', { instructions: '', projects: 'all', cronMinutes: 0 })).body.id;
+  const workspace = async (name?: string) => (await api<{ id: string }>('', { instructions: '', projects: 'all', cronMinutes: 0, ...(name ? { name } : {}) })).body.id;
   const messages = async (id: string, goalId?: string) =>
     (await api<{ messages: ManagerMessage[] }>(goalId ? `/${id}/goals/${goalId}/messages` : `/${id}/messages`)).body.messages;
   const goals = async (id: string) => (await api<GoalListResponse>(`/${id}/goals`)).body.goals;
@@ -97,6 +97,25 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
   };
   const userMessage = async (id: string, text: string, goalId?: string) =>
     (await messages(id, goalId)).find((message): message is UserMessage => message.kind === 'user' && message.text === text)!;
+
+  /** Do something, as the cockpit sends it (say-send.ts `deliverSay`): the router picks, then a goal chat or the workspace chat takes it. */
+  const doSomething = async (text: string, currentWorkspaceId: string) => {
+    const routed = (await (await fetch(`${process.env.CEZ_API_URL}/api/v1/workspace/say/route`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, currentWorkspaceId }),
+    })).json()) as SayRouteResponse;
+    const target = routed.target!;
+    if (target.goalId) await api(`/${target.workspaceId}/goals/${target.goalId}/messages`, { text });
+    else await api(`/${target.workspaceId}/messages`, { text, propose: true });
+    return routed;
+  };
+  /** The proposal Do something's message got in the workspace chat, picked with its recommended choice. */
+  const approveProposal = async (id: string, text: string) => {
+    const message = await userMessage(id, text);
+    expect(message).toBeDefined();
+    const card = (await messages(id)).find((entry) => entry.kind === 'action' && entry.action.type === 'goal-proposal' && entry.action.sourceMessageId === message.id);
+    expect(card?.kind === 'action' && card.action.type === 'goal-proposal' && card.action.proposalKind).toBe('new-goal');
+    expect((await api(`/${id}/actions/${card!.id}/decision`, { decision: 'approve', proposalChoice: 'new-goal' })).status).toBe(200);
+  };
 
   it('creates a new goal from a manager chat and files the work there, with a link on the message', async () => {
     const id = await workspace();
@@ -187,4 +206,39 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     await reply(id, made.id);
     expect((await goals(id)).find((entry) => entry.id === made.id)!.taskRefs.map((ref) => ref.runId)).toEqual(['run-1']);
   }, 180_000);
+  it('never lands Do something in a similarly named goal of another workspace (item-a7bf0f)', async () => {
+    const docs = await workspace('Docs');
+    const { body: { goal: theirs } } = await api<GoalDetailResponse>(`/${docs}/goals`, { title: 'Make search results faster' });
+    const site = await workspace('Site');
+    const text = 'Make search faster for the storefront';
+    const routed = await doSomething(text, site);
+    expect(routed.target).toMatchObject({ workspaceId: site });
+    expect(routed.target?.goalId).toBeUndefined();
+    await approveProposal(site, text);
+
+    const made = (await goals(site)).find((goal) => goal.title === 'Make search faster for the storefront')!;
+    expect(made).toBeDefined();
+    await reply(site, made.id);
+    expect((await goals(site)).find((goal) => goal.id === made.id)!.taskRefs.map((ref) => ref.runId)).toEqual(['run-1']);
+    // The other workspace's goal heard nothing and tracks nothing.
+    expect((await goals(docs)).find((goal) => goal.id === theirs.id)!.taskRefs).toEqual([]);
+    expect((await messages(docs, theirs.id)).filter((message) => message.kind === 'user')).toEqual([]);
+  }, 120_000);
+
+  it('starts a new goal for a weak match in the same workspace, leaving the older goal alone (item-a7bf0f)', async () => {
+    const id = await workspace();
+    const { body: { goal: older } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Improve the dashboard for the framework team' });
+    const text = 'Improve the dashboard for the mobile team';
+    const routed = await doSomething(text, id);
+    expect(routed.target).toMatchObject({ workspaceId: id });
+    expect(routed.target?.goalId).toBeUndefined();
+    await approveProposal(id, text);
+
+    const made = (await goals(id)).find((goal) => goal.title === 'Improve the dashboard for the mobile team')!;
+    expect(made).toBeDefined();
+    await reply(id, made.id);
+    expect((await goals(id)).find((goal) => goal.id === made.id)!.taskRefs.map((ref) => ref.runId)).toEqual(['run-1']);
+    expect((await goals(id)).find((goal) => goal.id === older.id)!.taskRefs).toEqual([]);
+    expect((await messages(id, older.id)).filter((message) => message.kind === 'user')).toEqual([]);
+  }, 120_000);
 });

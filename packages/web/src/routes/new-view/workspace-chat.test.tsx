@@ -77,8 +77,8 @@ describe('outcomeOf', () => {
   it('says where a manager turn filed the message, linked, instead of Answered (item-a7bf0f)', () => {
     const landed = (kind: 'new-goal' | 'goal' | 'quick-task', task?: object) => user('u1', 1, 'Make search faster', { landed: { kind, goalId: 'search', goalTitle: 'Make search faster', ...(task ? { task } : {}) } })
     const task = { projectId: 'p', runId: 'r1' }
-    expect(outcomeOf(landed('new-goal', task), [landed('new-goal', task), reply(2, 'Started it.')])).toEqual({ state: 'done', text: 'New goal “Make search faster”, tracking it', goalId: 'search' })
-    expect(outcomeOf(landed('goal', task), [landed('goal', task)])).toEqual({ state: 'done', text: 'Added to “Make search faster”, a task started', goalId: 'search' })
+    expect(outcomeOf(landed('new-goal', task), [landed('new-goal', task), reply(2, 'Started it.')])).toEqual({ state: 'done', text: 'New goal “Make search faster”, tracking it', goalId: 'search', task })
+    expect(outcomeOf(landed('goal', task), [landed('goal', task)])).toEqual({ state: 'done', text: 'Added to “Make search faster”, a task started', goalId: 'search', task })
     expect(outcomeOf(landed('goal'), [landed('goal')])).toMatchObject({ text: 'Added to “Make search faster”' })
     expect(outcomeOf(landed('quick-task', task), [landed('quick-task', task)])).toMatchObject({ text: 'Started as a quick task', goalId: 'search' })
   })

@@ -4102,7 +4102,8 @@ describe('ManagerEngine', () => {
         await settled(engine);
         expect(backend.specs).toHaveLength(0);
         const card = proposalOf(message.id);
-        expect(card).toMatchObject({ status: 'pending', reason: expect.stringContaining('Ship the checkout redesign'), action: { proposalKind: 'add-to-goal', goalId: checkout.id, title: 'The coupon field on checkout rejects lowercase codes' } });
+        // One shared word ("checkout") is not a clear match (item-a7bf0f): a new goal, with that goal one pick away.
+        expect(card).toMatchObject({ status: 'pending', reason: expect.stringContaining('Ship the checkout redesign'), action: { proposalKind: 'new-goal', goalId: checkout.id, title: 'The coupon field on checkout rejects lowercase codes' } });
         expect(requests.some((request) => request.path.endsWith('/runs'))).toBe(false);
         await engine.decide(id, card!.id, 'approve', {}, false, undefined, 'add-to-goal');
         expect(requests.find((request) => request.path.endsWith('/runs'))?.body).toMatchObject({ task: 'The coupon field on checkout rejects lowercase codes.' });
@@ -4175,7 +4176,7 @@ describe('ManagerEngine', () => {
         const cards = actions(id).filter((card) => card.action.type === 'goal-proposal' && card.action.sourceMessageId === message.id);
         expect(cards.map((card) => card.action)).toMatchObject([
           { proposalKind: 'quick-task', title: 'Bump vite in storefront', text: 'Bump vite in storefront', segment: 0 },
-          { proposalKind: 'add-to-goal', goalId: checkout.id, text: 'The coupon field on checkout rejects lowercase codes', segment: 1 },
+          { proposalKind: 'new-goal', goalId: checkout.id, text: 'The coupon field on checkout rejects lowercase codes', segment: 1 },
         ]);
         await settled(engine);
         expect(backend.specs).toHaveLength(0);

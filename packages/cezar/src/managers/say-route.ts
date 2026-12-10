@@ -1,6 +1,7 @@
 import { QUICK_TASKS_GOAL, type Goal, type Manager, type SayRouteInput, type SayRouteResponse, type SayTarget } from '@open-mercato/cezar-contract';
 
 import { existingWorkInstruction, goalsNamed } from './existing-work.ts';
+import { clearGoal, namesGoal } from './goal-match.ts';
 
 /** One workspace as the router sees it; `lastUsedAt` orders the "last used" fallback. */
 export interface SayWorkspace {
@@ -17,9 +18,6 @@ const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0
 const reasonOf = (choice: Choice | undefined, why: string, sure: boolean): string =>
   clip(`${choice?.goal ? 'as a message' : 'the workspace decides'} · ${sure ? '' : 'best guess: '}${why}`, REASON_MAX);
 
-// Generic title words that would match half the goals (the prototype's `matchGoal` skip list, widened).
-const COMMON = new Set(['keep', 'current', 'ship', 'make', 'with', 'from', 'that', 'this', 'into', 'over', 'more', 'less', 'some', 'when', 'what', 'goal', 'work', 'task', 'tasks', 'have', 'should', 'please']);
-const words = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}\s-]+/gu, ' ').split(/[\s-]+/).filter((word) => word.length >= 4 && !COMMON.has(word));
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const mentions = (text: string, name: string) => name.trim().length > 1
   && new RegExp(`(?:^|[^\\p{L}\\p{N}])${escape(name.trim().toLowerCase()).replace(/[-_\s]+/g, '[-_\\s]+')}(?=$|[^\\p{L}\\p{N}])`, 'iu').test(text);
@@ -68,32 +66,28 @@ function projectMatches(text: string, pool: readonly SayWorkspace[], projectName
   return { workspaces: listing.length ? listing : pool.filter(({ manager }) => manager.projects === 'all'), name: mentions(text, name) ? name : id };
 }
 
-/** Words of an open goal's title in the text: the whole title, or at least two of its words. */
-function goalMatches(text: string, pool: readonly SayWorkspace[]): Choice[] {
-  const said = new Set(words(text));
-  let best = 0;
-  let picks: Choice[] = [];
-  for (const workspace of pool) {
-    for (const goal of workspace.goals.filter(routable)) {
-      const titleWords = [...new Set(words(goal.title))];
-      const hitWords = titleWords.filter((word) => said.has(word));
-      const whole = mentions(text, goal.title);
-      const score = whole ? 100 + hitWords.length : hitWords.length;
-      if (score < 2 || score < best) continue;
-      if (score > best) picks = [];
-      best = score;
-      picks.push({ workspace, goal, hit: `matches “${clip(whole ? goal.title : hitWords.join(' '), 60)}”` });
-    }
-  }
-  return picks;
+/** Each workspace's goal the text clearly means (goal-match.ts), never a goal of another workspace. */
+function clearGoals(text: string, workspaces: readonly SayWorkspace[]): Choice[] {
+  return workspaces.flatMap((workspace) => {
+    const goal = clearGoal(text, workspace.goals.filter(routable));
+    return goal ? [{ workspace, goal, hit: `matches “${clip(goal.title, 60)}”` }] : [];
+  });
+}
+
+/** Goals whose whole title the text says, in any workspace: only when none is in view. */
+function namedGoals(text: string, pool: readonly SayWorkspace[]): Choice[] {
+  return pool.flatMap((workspace) => workspace.goals.filter((goal) => routable(goal) && namesGoal(text, goal.title))
+    .map((goal) => ({ workspace, goal, hit: `names “${clip(goal.title, 60)}”` })));
 }
 
 const recent = (a: SayWorkspace, b: SayWorkspace) => b.lastUsedAt.localeCompare(a.lastUsedAt);
 
 /**
- * Where the composer's text goes, across every workspace: the existing rules, then `@name`, a
- * project the text names, an open goal's title words; else the workspace in view, else the last
- * one used. A tie or a fallback is a guess (`sure` false) offering one alternative. Reads only.
+ * Where the composer's text goes: the existing rules, then `@name`, a project the text names; else
+ * the workspace in view, else the last one used. A goal is picked only inside that workspace and
+ * only on a clear match (goal-match.ts); with no workspace in view, a goal whose whole title the
+ * text says may pick its workspace. A tie or a fallback is a guess (`sure` false) offering one
+ * alternative. Reads only.
  */
 export function routeSay(
   { text, currentWorkspaceId }: SayRouteInput,
@@ -112,19 +106,31 @@ export function routeSay(
   };
 
   const ruled = ruleMatches(text, pool);
-  if (ruled.length) return decide(ruled);
+  const ruledHere = current ? ruled.filter((choice) => choice.workspace === current) : ruled;
+  if (ruledHere.length) return decide(ruledHere);
+  // A goal named in another workspace: the workspace in view asks before passing it on (canRouteToGoal's card).
+  if (ruled.length) return decide([{ workspace: current!, hit: `${ruled[0]!.hit ?? 'you named a goal'} in ${clip(ruled[0]!.workspace.manager.name, 40)}: it asks first` }]);
   const at = atMatches(text, pool);
   const project = at.length ? undefined : projectMatches(text, pool, projectNames);
   const scoped = at.length ? at : project!.workspaces;
   const scopeWhy = at.length ? `you wrote @${clip(/(?:^|\s)@([\p{L}\p{N}_-]+)/u.exec(text)?.[1] ?? '', 40)}` : project?.name ? `mentions ${clip(project.name, 60)}` : undefined;
-  const goals = goalMatches(text, scoped.length ? scoped : pool);
-  if (goals.length) return decide(goals);
-  if (scoped.length) return decide(scoped.map((workspace) => ({ workspace })), scopeWhy);
+  if (scoped.length) {
+    const goals = clearGoals(text, scoped);
+    return goals.length ? decide(goals) : decide(scoped.map((workspace) => ({ workspace })), scopeWhy);
+  }
+  if (current) {
+    const [goal] = clearGoals(text, [current]);
+    if (goal) return decide([goal]);
+  } else {
+    const named = namedGoals(text, pool);
+    if (named.length) return decide(named);
+  }
 
   // A guess: paused workspaces are left out unless in view or nothing else is left.
   const active = pool.filter(({ manager }) => !manager.inactive);
   const guess = current ?? active[0] ?? pool[0]!;
   const other = active.find((workspace) => workspace !== guess) ?? pool.find((workspace) => workspace !== guess);
   const why = current ? 'the workspace you are in' : other ? 'the last workspace you used' : 'your only workspace';
-  return { target: target({ workspace: guess }), sure: !other, alternative: other ? target({ workspace: other }) : null, reason: reasonOf(undefined, why, !other) };
+  const [goal] = current ? [] : clearGoals(text, [guess]);
+  return { target: target(goal ?? { workspace: guess }), sure: !other, alternative: other ? target({ workspace: other }) : null, reason: reasonOf(goal, goal?.hit ? `${goal.hit} in ${why}` : why, !other) };
 }

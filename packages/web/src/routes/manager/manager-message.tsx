@@ -27,6 +27,7 @@ import {
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
 import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
+import { landingText } from '@/routes/new-view/landing'
 import { goalPath } from '@/routes/new-view/paths'
 import { continueFromReviewReport } from '@/routes/new-view/pr-task-reuse'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
@@ -565,6 +566,17 @@ function ResumeHint({ managerId, at }: { managerId: string; at: string }) {
 }
 
 /** One chat row. Memoized: a streaming reply re-renders only the message that grew. */
+/** Classic chat's "where it went" under a message a manager turn filed (item-a7bf0f), linked to its goal. */
+export function ManagerLandedLine({ message, workspaceId }: { message: ManagerMessage; workspaceId: string }) {
+  if (message.kind !== 'user' || !message.landed) return null
+  return (
+    <p data-slot="manager-landed" className="-mt-2 flex items-center justify-end gap-1.5 text-xs text-muted-foreground">
+      <CheckIcon className="size-3" aria-hidden="true" />
+      <Link to={goalPath(workspaceId, message.landed.goalId)} className="underline decoration-foreground/30 underline-offset-2 hover:text-foreground">{landingText(message.landed)}</Link>
+    </p>
+  )
+}
+
 export const ManagerMessageRow = memo(function ManagerMessageRow({
   message,
   origin,

@@ -11,7 +11,7 @@ import { supersededAskIds, type ManagerMessage } from '@open-mercato/cezar-api-c
 import { previewFingerprint, writeRereviewMark } from '@/routes/task-thread/publish-revise'
 
 import { actionMessage, assistantMessage, userMessage } from './manager-fixtures'
-import { answersShownOnCard, askAnswerLines, CommandsRow, ManagerChatActionsContext, ManagerMessageRow, PrTitlesContext, usePrTitles } from './manager-message'
+import { answersShownOnCard, askAnswerLines, CommandsRow, ManagerChatActionsContext, ManagerLandedLine, ManagerMessageRow, PrTitlesContext, usePrTitles } from './manager-message'
 
 const origin = { id: 'global', name: 'Global Manager' }
 
@@ -835,6 +835,13 @@ describe('ManagerMessageRow', () => {
   it('renders a notice as a quiet line', () => {
     renderMessage({ id: 'n', seq: 1, at: '', kind: 'notice', text: 'Merged #12' })
     expect(document.querySelector('[data-slot="manager-notice"]')?.textContent).toBe('Merged #12')
+  })
+
+  it('says where a filed message went, linked, in Classic too; nothing for an unfiled one (item-a7bf0f)', () => {
+    const filed: ManagerMessage = { id: 'u', seq: 1, at: '', kind: 'user', text: 'Make search faster', landed: { kind: 'new-goal', goalId: 'search', goalTitle: 'Make search faster' } }
+    const { container } = render(<MemoryRouter><ManagerLandedLine message={filed} workspaceId="alpha" /><ManagerLandedLine message={{ ...filed, id: 'v', landed: undefined }} workspaceId="alpha" /></MemoryRouter>)
+    expect(screen.getByRole('link', { name: 'New goal “Make search faster”, tracking it' }).getAttribute('href')).toBe('/ws/alpha/goals/search')
+    expect(container.querySelectorAll('[data-slot="manager-landed"]')).toHaveLength(1)
   })
 
   it('links a notice that names a goal, as a split into its own goal does (item-a7bf0f)', () => {

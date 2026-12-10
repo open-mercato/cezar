@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { ArrowLeftIcon, BotIcon, ListChecksIcon, LoaderCircleIcon, PanelRightIcon, PauseIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router'
 
 import {
@@ -68,7 +68,7 @@ import { ManagerAvatar } from './manager-avatar'
 import { ActiveAgentInfo } from './manager-agent-chain'
 import { ManagerChatLoading, useHideShellTopBar } from './manager-loading'
 import { ReconnectSurfaceContext, type ReconnectSurface } from '@/components/reconnect/surface'
-import { answersShownOnCard, ManagerChatActionsContext, ManagerMessageRow, PrTitlesContext, usePrTitles, type ManagerChatActions } from './manager-message'
+import { answersShownOnCard, ManagerChatActionsContext, ManagerLandedLine, ManagerMessageRow, PrTitlesContext, usePrTitles, type ManagerChatActions } from './manager-message'
 import { useManagerMyMessages } from './use-manager-my-messages'
 import type { ManagerPatch } from './manager-pickers'
 import { ManagerSettings, useCheckNow, type ManagerSettingsHandle } from './manager-settings'
@@ -877,8 +877,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             <ReconnectSurfaceContext.Provider value={reconnectSurface}>
             <PrTitlesContext.Provider value={prTitles}>
               {chat.messages.map((message, index) => (onCard.has(message.id) ? null : (
+                <Fragment key={message.id}>
                 <ManagerMessageRow
-                  key={message.id}
                   message={message}
                   origin={origin}
                   onDecide={onDecide}
@@ -889,6 +889,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
                   answerOnCard={onCard.has(chat.messages[index + 1]?.id ?? '')}
                   {...(retry?.messageId === message.id ? { onRetry: () => resend(retry.text) } : {})}
                 />
+                <ManagerLandedLine message={message} workspaceId={manager.id} />
+                </Fragment>
               )))}
             </PrTitlesContext.Provider>
             </ReconnectSurfaceContext.Provider>

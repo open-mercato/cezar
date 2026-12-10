@@ -10,22 +10,29 @@ const goals = [
 ];
 
 describe('planWorkspaceChatMessage', () => {
-  it('proposes adding a bug to the goal that owns it (#uc=wcj-bug)', () => {
-    expect(planWorkspaceChatMessage(goals, 'The coupon field on checkout rejects lowercase codes.')).toMatchObject({
-      kind: 'propose', proposalKind: 'add-to-goal', goalId: 'checkout', goalTitle: 'Ship the checkout redesign', title: 'The coupon field on checkout rejects lowercase codes',
+  it('proposes adding work to the goal it clearly names (#uc=wcj-bug)', () => {
+    expect(planWorkspaceChatMessage(goals, 'Ship the checkout redesign: the coupon field rejects lowercase codes.')).toMatchObject({
+      kind: 'propose', proposalKind: 'add-to-goal', goalId: 'checkout', goalTitle: 'Ship the checkout redesign', title: 'Ship the checkout redesign: the coupon field rejects lowercase codes',
     });
   });
 
-  it('one topic word of a short title is enough; activity words never are', () => {
+  it('a shared word is not enough to add to a goal: it becomes the card’s alternative (item-a7bf0f)', () => {
+    expect(planWorkspaceChatMessage(goals, 'The coupon field on checkout rejects lowercase codes.')).toMatchObject({
+      kind: 'propose', proposalKind: 'new-goal', goalId: 'checkout', goalTitle: 'Ship the checkout redesign', title: 'The coupon field on checkout rejects lowercase codes',
+    });
+  });
+
+  it('the title near word for word is a clear match; a topic word or two is not; activity words never count', () => {
     const v2 = [{ id: 'v2', title: 'Ship checkout v2', purpose: 'New checkout live for all EU shoppers.', status: 'active' as const }, { id: 'speed', title: 'Make search faster', status: 'active' as const }];
-    expect(planWorkspaceChatMessage(v2, 'The checkout v2 summary step shows the wrong total')).toMatchObject({ proposalKind: 'add-to-goal', goalId: 'v2' });
+    expect(planWorkspaceChatMessage(v2, 'Ship checkout v2 summary')).toMatchObject({ proposalKind: 'add-to-goal', goalId: 'v2' });
+    expect(planWorkspaceChatMessage(v2, 'The checkout v2 summary step shows the wrong total')).toMatchObject({ proposalKind: 'new-goal', goalId: 'v2' });
     expect(planWorkspaceChatMessage(v2, 'Product pages should feel faster on phones')).toMatchObject({ proposalKind: 'new-goal' });
   });
 
   it('proposes a new goal for a bigger idea no goal owns, naming the closest (#uc=wcj-idea)', () => {
     const plan = planWorkspaceChatMessage(goals, 'We should make the product pages feel faster on phones.');
     expect(plan).toMatchObject({ kind: 'propose', proposalKind: 'new-goal', title: 'Make the product pages feel faster on phones' });
-    expect(planWorkspaceChatMessage(goals, 'Add offline mode with background sync for tablets and phones everywhere')).toMatchObject({ proposalKind: 'add-to-goal', goalId: 'offline' });
+    expect(planWorkspaceChatMessage(goals, 'Add offline mode with background sync for tablets and phones everywhere')).toMatchObject({ proposalKind: 'new-goal', goalId: 'offline' });
   });
 
   it('proposes a quick task for small work with no goal', () => {
@@ -48,7 +55,8 @@ describe('planWorkspaceChatMessage', () => {
     expect(planWorkspaceChatMessage(goals, 'For search, try caching the facet counts too.')).toMatchObject({
       kind: 'propose', proposalKind: 'pass-to-goal', goalId: 'search', goalTitle: 'Make search faster', title: 'For search, try caching the facet counts too',
     });
-    expect(planWorkspaceChatMessage(goals, 'Search filters ignore the brand facet')).toMatchObject({ proposalKind: 'add-to-goal', goalId: 'search' });
+    // Without "for search, …" a shared word only names the closest goal.
+    expect(planWorkspaceChatMessage(goals, 'Search filters ignore the brand facet')).toMatchObject({ proposalKind: 'new-goal', goalId: 'search' });
   });
 
   it('a pasted failure goes to the goal whose work it names, else a quick task (#uc=wcj-log)', () => {
@@ -108,7 +116,7 @@ describe('workspaceChatSegments (#uc=wcj-multi)', () => {
   it('plans each request, numbered', () => {
     expect(planWorkspaceChat(goals, 'Bump vite in storefront, and the coupon field on checkout rejects lowercase codes.').map((entry) => entry.plan)).toMatchObject([
       { kind: 'propose', proposalKind: 'quick-task', segment: 0 },
-      { kind: 'propose', proposalKind: 'add-to-goal', goalId: 'checkout', segment: 1 },
+      { kind: 'propose', proposalKind: 'new-goal', goalId: 'checkout', segment: 1 },
     ]);
     expect(planWorkspaceChat(goals, 'Bump vite in storefront.')).toEqual([{ text: 'Bump vite in storefront.', plan: expect.not.objectContaining({ segment: expect.anything() }) }]);
   });
@@ -155,8 +163,11 @@ describe('work another workspace tracks (#uc=route, handoff)', () => {
     ]);
   });
 
-  it('a goal here wins; a weak match there is not enough', () => {
-    expect(planWorkspaceChatMessage(goals, 'Release notes for the checkout redesign', others)).toMatchObject({ proposalKind: 'add-to-goal', goalId: 'checkout' });
+  it('a goal here wins; shared words never reach a goal there (item-a7bf0f)', () => {
+    expect(planWorkspaceChatMessage(goals, 'Ship the checkout redesign release notes', others)).toMatchObject({ proposalKind: 'add-to-goal', goalId: 'checkout' });
+    expect(planWorkspaceChatMessage(goals, 'Release notes for the checkout redesign', others)).toMatchObject({ proposalKind: 'new-goal', goalId: 'checkout' });
+    // A near-identical title there ("Release notes for 2.15") is still another goal.
+    expect(planWorkspaceChatMessage(goals, 'Release notes for 2.16 need the payment SDK', others)).toMatchObject({ proposalKind: 'new-goal' });
     expect(planWorkspaceChatMessage(goals, 'Plan the meetup notes', others)).toMatchObject({ proposalKind: 'new-goal' });
   });
 });

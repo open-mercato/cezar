@@ -28,7 +28,8 @@ import { anchorTarget } from './anchor-seek'
 import { chatNavItems } from './chat-nav-items'
 import { QuestionNav, useQuestionCursor, useQuestionKeys, useQuestionSwipe } from './goal/question-nav'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
-import { isGoalProposal, outcomesOf, type GoalProposalCard, type Outcome } from './chat-outcome'
+import { isGoalProposal, movedOutcome, outcomesOf, type GoalProposalCard, type Outcome } from './chat-outcome'
+import { MoveLanded } from './move-landed'
 import { goalDecisionPath, goalPath, newViewTaskPath } from './paths'
 import { questionStackWorkspace } from './phone-navigation'
 import { refreshPhoneQuestions } from './phone-questions'
@@ -41,7 +42,9 @@ function decisionIdOf(target: string | null) {
   return target?.startsWith('decision-') ? target.slice('decision-'.length) : undefined
 }
 
-function OutcomeLine({ outcome, workspaceId }: { outcome: Outcome; workspaceId: string }) {
+/** "Where it went", with a quiet Move when the message started a task here (item-a7bf0f). */
+function OutcomeLine({ outcome: landed, workspaceId, request, goals }: { outcome: Outcome; workspaceId: string; request: string; goals: Parameters<typeof movedOutcome>[1] }) {
+  const outcome = movedOutcome(landed, goals)
   if (outcome.state === 'ask') {
     return (
       <p data-slot="wc-outcome" data-state="ask" className="flex items-center justify-end gap-1.5 text-meta text-pending-strong">
@@ -56,6 +59,12 @@ function OutcomeLine({ outcome, workspaceId }: { outcome: Outcome; workspaceId: 
       {outcome.goalId ? (
         <Link to={goalPath(outcome.workspaceId ?? workspaceId, outcome.goalId)} className="underline decoration-foreground/30 underline-offset-2 hover:text-foreground">{outcome.text}</Link>
       ) : outcome.text}
+      {outcome.state === 'done' && outcome.task && !outcome.workspaceId ? (
+        <>
+          <span aria-hidden="true">·</span>
+          <MoveLanded workspaceId={workspaceId} currentGoalId={outcome.goalId} task={outcome.task} request={request} />
+        </>
+      ) : null}
     </p>
   )
 }
@@ -185,6 +194,8 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const queryClient = useQueryClient()
   const connected = useChatProjects(workspace.connectedProjectIds)
   const { messages, isLoading, hasNextPage, fetchNextPage, isFetching, isFetchNextPageError } = useManagerChat(workspace.id)
+  // Where each message's task is now: a Move re-files it, and its line follows.
+  const workspaceGoals = useGoals(workspace.id).data?.goals
   const location = useLocation()
   const phone = useNewViewPhone()
   const inQuestionStack = phone && Boolean(questionStackWorkspace(location.state))
@@ -304,7 +315,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
               <div key={message.id} className="flex min-w-0 flex-col gap-1">
                 <ManagerMessageRow message={row} origin={origin} onDecide={decide} superseded={superseded.has(message.id)} />
                 {found ? <FindResults found={found} workspaceId={workspace.id} /> : null}
-                {outcomes.map((outcome, index) => <OutcomeLine key={index} outcome={outcome} workspaceId={workspace.id} />)}
+                {outcomes.map((outcome, index) => <OutcomeLine key={index} outcome={outcome} workspaceId={workspace.id} request={message.kind === 'user' ? message.text : ''} goals={workspaceGoals} />)}
               </div>
             )
           })}
