@@ -79,11 +79,14 @@ A live session over one spawned process, alive between turns:
 
 ```ts
 interface AgentSession {
-  result: Promise<AgentRunResult>;   // resolves when the process exits
+  result: Promise<AgentRunResult>;   // resolves when the session is fully over (process exited, output drained)
   readonly pid?: number;             // root of the run's process tree (resource telemetry, #348)
   sendMessage(content: ContentBlock[]): boolean;  // false when closed
   end(): void;                       // graceful: end input, SIGTERM→SIGKILL watchdog
   interrupt(): void;                 // hard stop (cancel)
+  hardStop?(): void;                 // bounded process kill when a cancel's interrupt is ignored
+  readonly processExited?: Promise<void>; // the spawned process exited, even while `result` cannot
+                                     // settle because a surviving descendant holds its stdout (#1929)
   readonly open: boolean;
 }
 ```
@@ -126,7 +129,8 @@ Notable fields (full doc-comments in the source):
   blocks — pasted screenshots), `cwd` (the run dir and the only writable root),
   `model?`, `reasoningEffort?` (Codex `turn/start.effort` and Claude `--effort`, the
   `REASONING_EFFORT_RUNNERS` set in `packages/contract`; every other runner must refuse it with
-  `assertReasoningEffortSupported`, never ignore it), `timeoutMs?`, `env?` (merged over
+  `assertReasoningEffortSupported`, never ignore it; antigravity's effort is a model variant, which
+  managers and workflow steps resolve to the model id before the spawn — `core/antigravity-effort.ts`), `timeoutMs?`, `env?` (merged over
   `process.env` — carries
   `CEZ_HANDOFF_FILE` / `CEZ_TODOS_FILE` / `CEZ_TASK_ID`).
   Codex sends the current `systemPrompt` with each invocation's opening user turn, preserving
@@ -140,7 +144,8 @@ Notable fields (full doc-comments in the source):
   rules cannot widen a deny), Pi through `allowedTools` (no shell), Codex through an isolated home, environment-free native turns and cezar’s read broker,
   OpenCode denied `edit`/`bash` in `OPENCODE_CONFIG_CONTENT` at the top level and in every agent, Cursor `--mode ask` without `--force`, Copilot
   `--deny-tool` with its permission prompts refused, Junie without `brave_mode` with its prompts
-  refused, Gemini `--approval-mode default` with its prompts refused. Kimi, omp and Antigravity
+  refused, Gemini `--approval-mode default` with its prompts refused, Antigravity native `--settings`
+  deny rules plus a `PreToolUse` hook (`antigravity-tool-guard.ts`). Kimi and omp
   cannot, so `runner-factory.ts` refuses a read-only run on them. `read-only-env.ts` is the shared floor (no `gh` login, no git credential). A new runner
   that cannot enforce it must fail the run, never ignore the field.
 - `allowedTools?` / `bashAllowlist?` / `additionalDirectories?` — tool access.

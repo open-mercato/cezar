@@ -10,7 +10,7 @@ import { queryKeys } from '@/api/queries'
 import { createQueryClient } from '@/api/query-client'
 import type { ProcessUsage, RunRecord } from '@open-mercato/cezar-api-client'
 import { ListViewProvider } from '@/components/list-view'
-import { TaskQuickListContainer } from '@/components/task-quick-list'
+import { RepoBaseContext, TaskQuickListContainer } from '@/components/task-quick-list'
 import { TasksOverview, TasksOverviewRoute } from '@/routes/tasks-overview'
 
 const NOW = Date.parse('2026-07-14T12:00:00.000Z')
@@ -1215,6 +1215,19 @@ describe('TasksOverview — mobile cards and FAB', () => {
     expect(card('quiet-title')!.querySelector('[data-slot="task-card-head"]')!.lastElementChild).not.toBe(title)
   })
 
+  it('keeps tags off the card head and the table title: all on the card bottom, one chip + N in the row', () => {
+    const tags = ['hello', 'Review', 'QA'].map((name, i) => ({ id: `tt-tag0000${i}`, name }))
+    renderOverview({ runs: [run({ id: 'tagged', status: 'done', title: 'reviewing task acknowledgment', tags })] })
+    const c = card('tagged')!
+    expect(c.querySelector('[data-slot="task-card-head"] [data-slot="run-tag-chips"]')).toBeNull()
+    const cardChips = c.querySelector('[data-slot="run-tag-chips"]')!
+    expect(c.lastElementChild).toBe(cardChips)
+    expect(cardChips.querySelectorAll('[data-slot="task-tag-chip"]')).toHaveLength(3)
+    const rowChips = tableRow('tagged')!.querySelector('[data-slot="run-tag-chips"]')!
+    expect(rowChips.querySelectorAll('[data-slot="task-tag-chip"]')).toHaveLength(1)
+    expect(rowChips.textContent).toContain('+2')
+  })
+
   it('floats the New task FAB, linking to /new', () => {
     // A non-empty list, so the FAB is the only "New task" link (the empty state carries its own).
     renderOverview({ runs: [run()] })
@@ -1826,4 +1839,49 @@ describe('TasksOverviewRoute — scheduled tasks gate', () => {
     expect(screen.getByRole('link', { name: 'View run 1' }).getAttribute('href')).toBe('/tasks/started-run')
   })
 
+})
+
+describe('TasksOverview — number-only reference chips (#2678)', () => {
+  const REPO = 'https://github.com/o/r'
+  const renderWithRepo = (runs: RunRecord[], repoBase?: string) =>
+    render(
+      <RepoBaseContext.Provider value={repoBase}>
+        <MemoryRouter initialEntries={['/']}>
+          <LocationProbe />
+          <Routes>
+            <Route
+              path="/"
+              element={
+                <TasksOverview runs={runs} view="active" now={NOW} onViewChange={vi.fn()} onArchiveFinished={vi.fn()} onMarkAllRead={vi.fn()} onRename={vi.fn()} />
+              }
+            />
+            <Route path="*" element={null} />
+          </Routes>
+        </MemoryRouter>
+      </RepoBaseContext.Provider>,
+    )
+
+  it('links a PR known only by number to the project repo, in the table row and the card', () => {
+    renderWithRepo([run({ id: 'n1', status: 'review', markerRefs: { pr: 42 } })], REPO)
+    for (const host of [tableRow('n1'), card('n1')]) {
+      const chip = host?.querySelector('[data-slot="pr-chip"]')
+      expect(chip?.tagName).toBe('A')
+      expect(chip?.getAttribute('href')).toBe(`${REPO}/pull/42`)
+    }
+  })
+
+  it('links an issue known only by number', () => {
+    renderWithRepo([run({ id: 'n2', issueNumber: 7 })], REPO)
+    expect(tableRow('n2')?.querySelector('[data-slot="issue-chip"]')?.getAttribute('href')).toBe(`${REPO}/issues/7`)
+  })
+
+  it('never opens the task when an inert chip is clicked (no repo base)', () => {
+    renderWithRepo([run({ id: 'n3', status: 'review', markerRefs: { pr: 42 } })])
+    for (const host of [tableRow('n3'), card('n3')]) {
+      const chip = host?.querySelector('[data-slot="pr-chip"]') as HTMLElement
+      expect(chip.tagName).toBe('SPAN')
+      fireEvent.click(chip)
+      expect(location()).toBe('/')
+    }
+  })
 })

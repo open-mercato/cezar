@@ -51,6 +51,48 @@ export type AgentAccountFile = z.infer<typeof agentAccountFileSchema>;
  * persistence side (`src/workspace/agent-accounts.ts`) is a durability promise about
  * `~/.cezar/agent-accounts.json`, not a promise that the API answers arbitrary keys.
  */
+export const apiKeyProviderSchema = z.enum(['claude', 'codex']);
+export type ApiKeyProvider = z.infer<typeof apiKeyProviderSchema>;
+
+export const apiKeyAccountStateSchema = z.enum(['connected', 'no-credit', 'key-rejected', 'signed-out']);
+export type ApiKeyAccountState = z.infer<typeof apiKeyAccountStateSchema>;
+
+export const apiKeyModelIdSchema = z.string().trim().min(1).max(200).regex(/^[^\s\u0000-\u001f\u007f]+$/u);
+export const apiKeyAccountSchema = z.object({
+  endpoint: z.string(),
+  lastFour: z.string().optional(),
+  models: z.array(apiKeyModelIdSchema),
+  state: apiKeyAccountStateSchema,
+});
+export type ApiKeyAccount = z.infer<typeof apiKeyAccountSchema>;
+
+export const apiKeyConnectionInputSchema = z.object({
+  endpoint: z.string().trim().min(1).max(2048),
+  key: z.string().trim().min(1).max(8192).regex(/^[!-~]+$/),
+  model: apiKeyModelIdSchema.optional(),
+  allowInference: z.boolean().optional(),
+  saveWithoutCredit: z.boolean().optional(),
+});
+export type ApiKeyConnectionInput = z.infer<typeof apiKeyConnectionInputSchema>;
+export const createApiKeyAccountSchema = apiKeyConnectionInputSchema.extend({
+  provider: apiKeyProviderSchema,
+  label: z.string().trim().max(200).optional(),
+});
+export type CreateApiKeyAccountInput = z.infer<typeof createApiKeyAccountSchema>;
+
+export const apiKeyRecheckInputSchema = z.object({
+  allowInference: z.literal(true),
+  model: apiKeyModelIdSchema.optional(),
+});
+export type ApiKeyRecheckInput = z.infer<typeof apiKeyRecheckInputSchema>;
+
+export const apiKeyProblemSchema = z.enum([
+  'invalid-url', 'unreachable', 'invalid-key', 'no-credit', 'no-models',
+  'probe-required', 'model-required', 'model-check-failed', 'check-failed',
+]);
+export type ApiKeyProblem = z.infer<typeof apiKeyProblemSchema>;
+export const apiKeyProblemResponseSchema = z.object({ problem: apiKeyProblemSchema });
+
 export const agentProfileSchema = z.object({
   /** `default` for the discovered profile, else the stored slug. */
   id: z.string(),
@@ -81,6 +123,9 @@ export const agentProfileSchema = z.object({
    *  serves a cached forge answer. Absent means "not determined yet" — NOT `unknown`, which is a
    *  real probe result — and the cockpit fills it in from `…/:id/status`. */
   status: providerStatusSchema.optional(),
+  apiKey: apiKeyAccountSchema.optional(),
+  /** Model IDs available for an API-key profile, with credential echoes removed. */
+  endpointModels: z.array(apiKeyModelIdSchema).optional(),
   /** This agent's own user-scope config files, resolved inside THIS account's folder — so a
    *  second login's `settings.json` is the one you open, not the default account's. */
   files: z.array(agentAccountFileSchema),
@@ -207,7 +252,13 @@ export type PutAgentFallbackPolicy = z.infer<typeof putAgentFallbackPolicySchema
 /** `GET /api/v1/workspace/agent-profiles/:id/status` — one account's auth state, probed for real.
  *  `?refresh=1` drops this account's cached answer and re-probes; `?recheck=1` (the pane's Check
  *  again) also lets that probe lift a dead login. Kept off the listing so a cold load pays no CLI spawn. */
-export const agentAccountStatusResponseSchema = z.object({ status: providerStatusSchema });
+export const agentAccountStatusResponseSchema = z.object({
+  status: providerStatusSchema,
+  /** The free model list could not verify the key. A paid recheck requires confirmation. */
+  inferenceRequired: z.literal(true).optional(),
+  /** The catalog rejected the refresh. Inference sign-in state is reported separately. */
+  modelRefreshProblem: z.enum(['invalid-key', 'no-credit']).optional(),
+});
 export type AgentAccountStatusResponse = z.infer<typeof agentAccountStatusResponseSchema>;
 
 /**
@@ -281,6 +332,8 @@ export type CreateAgentProfileInput = z.infer<typeof createAgentProfileInputSche
  */
 export const agentProfileResponseSchema = z.object({ profile: agentProfileSchema });
 export type AgentProfileResponse = z.infer<typeof agentProfileResponseSchema>;
+export const signOutApiKeyAccountResponseSchema = agentProfileResponseSchema.extend({ warning: z.string().optional() });
+export type SignOutApiKeyAccountResponse = z.infer<typeof signOutApiKeyAccountResponseSchema>;
 
 /** `PATCH /api/v1/workspace/agent-profiles/:id` — partial; absent keys stay untouched. */
 export const updateAgentProfileInputSchema = z.object({

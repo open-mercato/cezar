@@ -20,6 +20,7 @@
  *                 Kimi Code (both ACP over stdio).
  */
 
+import type { CredentialPublication } from './secret-redaction.ts';
 import {
   REASONING_EFFORT_RUNNERS,
   runnerSchema,
@@ -72,6 +73,10 @@ export interface AgentRunSpec {
   onUsageWindows?: (observation: UsageWindowsObservation) => void;
   /** Appended to the CLI's default system prompt (`--append-system-prompt`). */
   systemPrompt?: string;
+  /** `false` only for a call that must not be steered: a health probe, a tool call the user
+   *  approved verbatim. `'format-bound'`: a helper whose answer is parsed (they may not change
+   *  its format). Every other spec gets Settings → Global instructions (`createRunner`). */
+  globalInstructions?: false | 'format-bound';
   userPrompt: string;
   /** Image blocks delivered with the first user message — screenshots pasted
    *  into the new-task form (spec 002's paste path, at task start). */
@@ -100,6 +105,15 @@ export interface AgentRunSpec {
   sandboxExcludedCommands?: string[];
   /** Extra directories the agent may read/write besides `cwd`. */
   additionalDirectories?: string[];
+  /** Claude only: the run's own artifacts directory, writable even when `allowedTools` grants no
+   *  Write — a read-only reviewer still saves its findings there. `enforceReadOnly` wins. */
+  artifactsWriteDir?: string;
+  /** Claude only: always `--permission-mode dontAsk` — never `acceptEdits` (`CEZ_APPROVAL_GATE`),
+   *  which would let edits reach every added directory, nor `bypassPermissions`. Read-only workflows. */
+  strictPermissions?: boolean;
+  /** Claude only: absolute paths or globs no file-writing tool may touch, as `--disallowedTools`
+   *  `Edit(//…)` deny rules, which outrank every allow rule and permission mode (a PR export). */
+  readOnlyPaths?: string[];
   /** Must not change the repository or publish anything, enforced by each backend's own control
    *  (AGENT_PROTOCOL.md); a runner that cannot has to fail the run. Set only for a manager's
    *  read-only work: an Ask task's read-only tools are not this (spec 2026-10-31-managers). */
@@ -107,6 +121,8 @@ export interface AgentRunSpec {
   /** Extra env vars for the agent process (merged over `process.env`) —
    *  e.g. CEZ_HANDOFF_FILE / CEZ_TODOS_FILE / CEZ_TASK_ID (spec 007). */
   env?: Record<string, string>;
+  /** In-memory publication context shared with the state/event sinks for this run. */
+  publication?: CredentialPublication;
   /** The project's private MCP servers (`.ai/cezar/mcp.local.json`), injected at launch through
    *  each backend's own channel — never written into `cwd` (spec 2026-10-07-private-project-mcp). */
   mcpServers?: PrivateMcpServer[];
@@ -240,9 +256,8 @@ export type AgentEvent =
   /** Live session gauges (context fill, plan usage windows) for the run header. Folded onto the
    *  run record, never persisted as a transcript line. Each field is the latest reading. */
   | { type: 'usage-status'; status: AgentUsageStatus }
-  /** The backend's real session id, once known — codex threads and opencode
-   *  sessions mint their own id, so the run manager persists this to enable
-   *  resume ("Continue") and "open in CLI". Claude's equals `spec.sessionId`. */
+  /** Session reference for event consumers. With managed credentials this can
+   *  be an opaque alias. Continue uses the internal onResumeSession callback. */
   | { type: 'session'; sessionId: string }
   /** The MCP servers and tool names the session loaded (Claude's `system/init`). Claude only; a
    *  manager reads it for connectors (spec 2026-11-12-manager-connectors), a task ignores it. */
@@ -285,7 +300,22 @@ export interface AgentRunResult {
   toolCalls: AgentToolCallRecord[];
   /** Cost-weighted token usage; 0 when the backend surfaced no telemetry. */
   tokensUsed: number;
+  /** Public session reference, following the same policy as the v1 session event. */
   sessionId?: string;
+}
+
+/** Backend identity used by the internal resume path. */
+export interface AgentResumeHandle {
+  sessionId: string;
+}
+
+export function stringifyToolPayload(value: unknown, publication?: CredentialPublication): string {
+  const safe = publication ? publication.redactValue(value) : value;
+  try {
+    return JSON.stringify(safe);
+  } catch {
+    return String(safe);
+  }
 }
 
 export interface SessionOptions {
@@ -297,6 +327,8 @@ export interface SessionOptions {
    *  ALONGSIDE the v1 `AgentEvent`s (additive — v1 keeps flowing unchanged).
    *  RunManager consumption lands in R2 step 2.1. */
   onUiEvent?: (event: UiEvent) => void;
+  /** Internal-only notification when the backend confirms its real resume ID. */
+  onResumeSession?: (handle: AgentResumeHandle) => void;
   /** Can a human answer a backend permission prompt right now? Read when one arrives, so an
    *  Autonomous toggle mid-run counts. Absent = nobody can: the runner answers it itself (#2042). */
   canAskPermission?: () => boolean;
@@ -328,6 +360,9 @@ export interface AgentSession {
   readonly processExited?: Promise<void>;
   /** True while the session still accepts messages. */
   readonly open: boolean;
+  /** False when the backend cannot take a message while its turn runs (one-shot print mode): the
+   *  engine then holds the message and delivers it once the turn ends. Absent means it can. */
+  readonly acceptsMessages?: boolean;
 }
 
 export interface AgentRunner {

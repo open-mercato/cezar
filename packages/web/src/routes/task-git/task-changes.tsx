@@ -187,6 +187,8 @@ export function ChangesView({
   const effectiveMode: DiffMode = desktop ? mode : 'unified'
   const effectiveWrap = desktop ? wrap : true
 
+  // The renderer's own ready signal (#1286): it lands after a lazy chunk, or never (fallback).
+  const [diffReady, setDiffReady] = useState(false)
   // Through the facade's handle, not the DOM: past `diff-scroll.ts`'s threshold the diff is
   // virtualized and the picked file may not be mounted to scroll to. A file alone scrolls to its
   // top (and leaves a held-back large file closed); a comment or line reveals that exact spot.
@@ -201,22 +203,17 @@ export function ChangesView({
   const [pendingJump, setPendingJump] = useState<Jump | null>(null)
   const jumpOrWait = useCallback(
     (target: Jump) => {
-      if (diffRef.current && !diffRendering) jump(target)
+      if (diffReady && !diffRendering) jump(target)
       else setPendingJump(target)
     },
-    [diffRendering, jump],
+    [diffReady, diffRendering, jump],
   )
   useEffect(() => {
     if (pendingJump === null || diffRendering) return
-    let tries = 0
-    const timer = setInterval(() => {
-      if (!diffRef.current && ++tries < 40) return
-      clearInterval(timer)
-      jump(pendingJump)
-      setPendingJump(null)
-    }, 75)
-    return () => clearInterval(timer)
-  }, [diffRendering, jump, pendingJump])
+    if (!diffReady) return
+    jump(pendingJump)
+    setPendingJump(null)
+  }, [diffReady, diffRendering, jump, pendingJump])
   const selectFile = (path: string) => {
     setSelected(path)
     jumpOrWait({ path })
@@ -232,7 +229,7 @@ export function ChangesView({
 
   // Arrived from a link to a comment or a line (a chip on the Session tab, a review in the
   // transcript): reveal it once the diff has rendered. The renderer is a lazy chunk, so its handle
-  // may appear a moment after the files do — keep checking briefly. Once per target.
+  // may appear a moment after the files do — wait for its ready signal. Once per target.
   const [searchParams] = useSearchParams()
   const searchTarget = useMemo(() => revealFromSearch(searchParams), [searchParams])
   const revealed = useRef<string | null>(null)
@@ -240,15 +237,10 @@ export function ChangesView({
     if (!searchTarget || !diffShown || diffRendering) return
     const key = searchParams.toString()
     if (revealed.current === key) return
-    let tries = 0
-    const timer = setInterval(() => {
-      if (!diffRef.current && ++tries < 40) return
-      clearInterval(timer)
-      revealed.current = key
-      revealOrScroll(searchTarget)
-    }, 75)
-    return () => clearInterval(timer)
-  }, [diffRendering, diffShown, revealOrScroll, searchParams, searchTarget])
+    if (!diffReady) return
+    revealed.current = key
+    revealOrScroll(searchTarget)
+  }, [diffReady, diffRendering, diffShown, revealOrScroll, searchParams, searchTarget])
 
   return (
     // Embedded, the tree follows the COLUMN's width (container query), not the window's: a third
@@ -353,6 +345,7 @@ export function ChangesView({
                 key={run.id}
                 files={diffFiles}
                 viewRef={diffRef}
+                onReady={setDiffReady}
                 mode={effectiveMode}
                 wrap={effectiveWrap}
                 preview={desktop && hasMarkdown && preview}

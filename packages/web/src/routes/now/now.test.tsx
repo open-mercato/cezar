@@ -299,14 +299,11 @@ describe('NowView — what main showed on the home', () => {
     expect(screen.queryByTestId('setup-pill')).toBeNull()
   })
 
-  it('leaves mobile task creation to Manager when it is available, as the Tasks page does (#2272)', () => {
-    renderNow({ runs: [run({ status: 'running' })], managersAvailable: true })
-    expect(document.querySelector('[data-slot="new-task-fab"]')).toBeNull()
-    cleanup()
-
-    // The capability fallback: without Manager the FAB is still the phone's way to start a task.
+  it('keeps the phone New task button, a phone-only control that opens the composer', () => {
     renderNow({ runs: [run({ status: 'running' })] })
-    expect(document.querySelector('[data-slot="new-task-fab"]')?.getAttribute('href')).toBe('/p/cezar/new')
+    const fab = document.querySelector('[data-slot="new-task-fab"]')
+    expect(fab?.getAttribute('href')).toBe('/p/cezar/new')
+    expect(fab?.className).toContain('md:hidden')
   })
 })
 
@@ -389,7 +386,7 @@ describe('NowRoute', () => {
     await waitFor(() => expect(document.querySelector('[data-slot="now-date"]')?.textContent).toContain('cezar · '))
   })
 
-  // The route reads Manager availability from health (now.tsx's `managersAvailable` prop).
+  // The route reads capabilities from health.
   function renderRouteWith(
     capabilities: Record<string, unknown>,
     entry: string | { pathname: string; state: unknown } = '/p/cezar/',
@@ -435,16 +432,8 @@ describe('NowRoute', () => {
     await waitFor(() => expect(seen).toEqual({ pathname: '/p/cezar/', state: null }))
   })
 
-  it('hides the New task button when health says Manager is available', async () => {
-    renderRouteWith({ managers: true })
-    // Health has answered (the project name comes from it) before the absence is read.
-    await waitFor(() => expect(document.querySelector('[data-slot="now-date"]')?.textContent).toContain('cezar · '))
-    await waitFor(() => expect(rowsOf('needs-you')).toEqual(['rv']))
-    expect(screen.queryByRole('link', { name: 'New task' })).toBeNull()
-  })
-
-  it('keeps the New task button when Manager is off or health does not mention it', async () => {
-    for (const capabilities of [{ managers: false }, {}]) {
+  it('shows the New task button whether Manager is on, off or unmentioned by health', async () => {
+    for (const capabilities of [{ managers: true }, { managers: false }, {}]) {
       renderRouteWith(capabilities)
       await waitFor(() => expect(document.querySelector('[data-slot="now-date"]')?.textContent).toContain('cezar · '))
       expect(screen.getByRole('link', { name: 'New task' }).getAttribute('href')).toBe('/p/cezar/new')
