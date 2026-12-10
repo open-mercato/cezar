@@ -391,7 +391,9 @@ export function useThreadScroll(
       }
       else if (['ArrowDown', 'PageDown', 'End'].includes(event.key)) markDown()
     }
-    const onPointerDown = () => {
+    const onPointerDown = (event: PointerEvent) => {
+      // The dock sits inside the scroller: pressing Send after the composer grew is not leaving the tail.
+      if (event.target instanceof Element && event.target.closest('[data-slot="thread-dock"]')) return
       pointerScrolling = true
       pointerHistoryConsumedRef.current = false
       previousScrollTop = scroller.scrollTop

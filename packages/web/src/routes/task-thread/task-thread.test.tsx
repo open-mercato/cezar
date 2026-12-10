@@ -23,9 +23,11 @@ import { buildTranscriptRows, mainTranscriptSections } from './session-transcrip
 import { reduceThread, type ThreadTurn } from './thread-state'
 import quotaFailure from './__fixtures__/codex-usage-limit.json'
 import { clearThreadScrollCaches, saveThreadScroll } from './thread-scroll'
+import { addPendingMessage, resetPendingMessages } from './pending-messages'
 
 afterEach(() => {
   act(() => resetToasts())
+  act(() => resetPendingMessages())
   cleanup()
   vi.unstubAllGlobals()
 })
@@ -1090,6 +1092,149 @@ describe('ThreadView', () => {
       )
       // Landed, so the box is empty — not restored as a failed send would be.
       await waitFor(() => expect(composer.value).toBe(''))
+    })
+
+    /** #2668: the thread renders only server events, so a send used to show nothing until the
+     *  server wrote its `user-message`. It shows at once now, and a refusal takes it away again. */
+    it('shows a sent message at once as a pending bubble, and drops it when the send fails', async () => {
+      let answer!: (response: Response) => void
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const path = String(input)
+          const json = (body: unknown) =>
+            Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }))
+          if (path === '/api/v1/runs/r1/messages') return new Promise<Response>((resolve) => { answer = resolve })
+          if (path === '/api/v1/providers/status')
+            return json({ providers: [{ provider: 'claude', status: 'connected', enabled: true }] })
+          if (path === '/api/v1/runs/r1/drafts') return json({ surfaces: {} })
+          return json([])
+        }),
+      )
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter>
+            <ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />
+            <Toaster />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      const composer = (await screen.findByLabelText('Reply to the agent')) as HTMLTextAreaElement
+      const send = () =>
+        composer.closest('[data-slot="composer"]')!.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!
+      fireEvent.change(composer, { target: { value: 'please also update the docs' } })
+      await waitFor(() => expect(send().disabled).toBe(false))
+      fireEvent.click(send())
+
+      const pending = await waitFor(() => {
+        const bubble = document.querySelector('[data-slot="pending-user-message"]')
+        expect(bubble).not.toBeNull()
+        return bubble!
+      })
+      expect(pending.textContent).toContain('please also update the docs')
+      expect(pending.textContent).toContain('Sending…')
+
+      await act(async () => {
+        answer(new Response(JSON.stringify({ error: 'session closed' }), { status: 409, headers: { 'content-type': 'application/json' } }))
+      })
+      await waitFor(() => expect(document.querySelector('[data-slot="pending-user-message"]')).toBeNull())
+    })
+
+    describe('pending bubbles (#2668)', () => {
+      function mountThread(record: ApiRun, response: unknown, thread = reduceThread(EVENTS)) {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn((input: RequestInfo | URL) => {
+            const path = String(input)
+            const json = (body: unknown) =>
+              Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }))
+            if (path === '/api/v1/runs/r1/messages') return json(response)
+            if (path === '/api/v1/providers/status')
+              return json({ providers: [{ provider: 'claude', status: 'connected', enabled: true }] })
+            if (path === '/api/v1/runs/r1/drafts') return json({ surfaces: {} })
+            return json([])
+          }),
+        )
+        const client = createQueryClient()
+        const tree = (next: ApiRun) => (
+          <QueryClientProvider client={client}>
+            <MemoryRouter>
+              <main data-slot="main">
+                <ThreadView run={next} thread={thread} />
+              </main>
+            </MemoryRouter>
+          </QueryClientProvider>
+        )
+        const view = render(tree(record))
+        return { rerender: (next: ApiRun) => view.rerender(tree(next)) }
+      }
+      async function sendReply(text: string) {
+        const composer = (await screen.findByLabelText(/Reply to the agent|Message/)) as HTMLTextAreaElement
+        const button = () =>
+          composer.closest('[data-slot="composer"]')!.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!
+        fireEvent.change(composer, { target: { value: text } })
+        await waitFor(() => expect(button().disabled).toBe(false))
+        fireEvent.click(button())
+      }
+      const bubbles = () => [...document.querySelectorAll<HTMLElement>('[data-slot="pending-user-message"]')]
+      const expectLabel = (label: string) =>
+        waitFor(() => expect(bubbles().map((bubble) => bubble.textContent).join()).toContain(label))
+
+      it('sits in a right-aligned column and re-pins a reader at the bottom', async () => {
+        mountThread(run('waiting'), { delivered: true })
+        const scroller = document.querySelector<HTMLElement>('[data-slot="main"]')!
+        // A thread that is exactly one bubble taller once the bubble is drawn.
+        Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 400 })
+        Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => 1000 + bubbles().length * 100 })
+        await sendReply('and the docs')
+        await expectLabel('Sent — waiting for the session…')
+        expect(bubbles()[0]!.className).toContain('flex flex-col items-end')
+        expect(scroller.scrollTop).toBe(700)
+      })
+
+      /** The dock is inside the scroller, and typing grows it: pressing Send must not unpin. */
+      it('stays pinned when Send is pressed after the composer grew', async () => {
+        mountThread(run('waiting'), { delivered: true })
+        const scroller = document.querySelector<HTMLElement>('[data-slot="main"]')!
+        Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 400 })
+        // 200px short of the tail, as after a seven-line draft.
+        Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => 1200 + bubbles().length * 100 })
+        scroller.scrollTop = 600
+        await screen.findByLabelText('Reply to the agent')
+        fireEvent.pointerDown(document.querySelector('[data-slot="composer"] button[aria-label="Send"]')!)
+        await sendReply('seven lines')
+        await expectLabel('Sent — waiting for the session…')
+        expect(scroller.scrollTop).toBe(900)
+      })
+
+      it('says a deferred send waits for the current turn, then for the session', async () => {
+        const view = mountThread(run('running'), { deferred: true })
+        await sendReply('after this turn')
+        await expectLabel('Queued — waiting for current turn…')
+        view.rerender(run('waiting'))
+        await expectLabel('Queued — waiting for the session…')
+        view.rerender(run('cancelled'))
+        await waitFor(() => expect(bubbles()).toEqual([]))
+      })
+
+      it('draws the server deferred list once, instead of its own copy', async () => {
+        const view = mountThread(run('running'), { deferred: true })
+        await sendReply('after this turn')
+        await expectLabel('Queued — waiting for current turn…')
+        view.rerender({
+          ...run('running'),
+          deferredMessages: [{ id: 'd1', text: 'after this turn', imageCount: 0, createdAt: '2026-01-01T00:00:00Z' }],
+        } as ApiRun)
+        await waitFor(() => expect(bubbles()).toHaveLength(1))
+        expect(bubbles()[0]!.textContent).toContain('Queued — waiting for current turn…')
+      })
+
+      it('keeps the queued placeholder while a send to a queued run is in flight', () => {
+        addPendingMessage('r1', 'one more thing', 0)
+        mountThread(run('queued'), { queued: true }, reduceThread([]))
+        expect(bubbles()).toHaveLength(1)
+        expect(document.querySelector('[data-slot="queued-state"]')).not.toBeNull()
+      })
     })
 
     // ---- diff comments (self-review) ------------------------------------------------------
