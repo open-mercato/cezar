@@ -100,7 +100,7 @@ describe('a skipped card leaves the attention list and every count', () => {
     }));
     expect(attentionResponseSchema.parse(list).items).toEqual([]);
     expect(list.counts.total).toBe(0);
-    expect(list.skipped?.map((item) => item.skipKey).sort()).toEqual(['ask:mgr:h:scope', 'ask:mgr:id:review-41', 'merge:mgr:app#41']);
+    expect(list.skipped?.map((item) => item.skipKey).sort()).toEqual(['ask:mgr:h:scope=ship-the-docs-too', 'ask:mgr:id:review-41', 'merge:mgr:app#41']);
   });
 
   it('keeps a same-id re-ask skipped, re-worded, and brings it back on a new head', () => {

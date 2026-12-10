@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   send: vi.fn(async (): Promise<unknown> => ({})),
   detailError: null as ApiError | null,
   refetch: vi.fn(),
+  skipped: [] as unknown[],
 }))
 
 const goal = { id: 'g1', title: 'Ship it', status: 'active', kind: 'one-off', routineRefs: [], effectiveMergeProposals: 'card' } as unknown as GoalSummary
@@ -96,6 +97,20 @@ vi.mock('./goal-task-view', () => ({
 vi.mock('@/routes/manager/manager-avatar', () => ({
   ManagerAvatar: ({ avatar }: { avatar: number }) => <span data-slot="manager-avatar" data-avatar={avatar} />,
 }))
+// Skip's server call (item-cfec0d): recorded, and laid into the skips cache the way the real one does.
+vi.mock('@/api/attention-skips', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/api/attention-skips')>()
+  return {
+    ...real,
+    skipCard: vi.fn(async (client: QueryClient, managerId: string, card: { key: string; head?: string }) => {
+      mocks.skipped.push(card)
+      client.setQueryData(real.attentionSkipKeys.all, (skips: unknown[] = []) => [...skips, { key: card.key, at: '2026-12-10T12:00:00.000Z', managerId, ...(card.head ? { head: card.head } : {}) }])
+    }),
+    reopenSkippedCard: vi.fn(async (client: QueryClient, key: string) => {
+      client.setQueryData(real.attentionSkipKeys.all, (skips: Array<{ key: string }> = []) => skips.filter((skip) => skip.key !== key))
+    }),
+  }
+})
 vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions: () => ({ reactivate: vi.fn(), dialog: null }) }))
 
 import { HOLD_RELEASE_MS, type ChatComposerBinding } from '@/components/composer/held-draft'
@@ -108,6 +123,7 @@ afterEach(() => {
   mocks.decisions = []
   mocks.messages = []
   mocks.detailError = null
+  mocks.skipped = []
   mocks.refetch.mockReset()
   forgetWorkspaceDrafts('ws')
   localStorage.clear()
@@ -548,7 +564,7 @@ describe('the question in the reply box', () => {
     ask: { questions: [{ header: 'Pick', question: text, options: [{ label: 'Yes' }, { label: 'No' }] }] },
   })
 
-  it('is not repeated as an "Asked you" line above it; a later one waiting its turn keeps its line', () => {
+  it('is not repeated as an "Asked you" line above it; a later one waiting its turn keeps its line', async () => {
     mocks.phone = false
     mocks.decisions = [question('q1', 'Ship the first one?', '2026-12-03T08:00:00.000Z'), question('q2', 'Ship the second one?', '2026-12-03T08:05:00.000Z')]
     const manager = managerFixture({ id: 'ws' })
@@ -571,10 +587,85 @@ describe('the question in the reply box', () => {
 
     const sends = mocks.send.mock.calls.length
     fireEvent.click(screen.getByRole('button', { name: /^Skip$/ }))
-    expect(document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe('q2')
-    fireEvent.click(screen.getByRole('button', { name: 'Previous question' }))
-    expect(document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe('q1')
+    await waitFor(() => expect(document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe('q2'))
+    // Skip is "not now" (item-cfec0d): q1 left the stack and waits under Skipped; nothing was sent.
+    expect(screen.queryByRole('button', { name: 'Previous question' })).toBeNull()
+    expect(screen.getByRole('button', { name: /Skipped \(1\)/ })).toBeTruthy()
     expect(mocks.send).toHaveBeenCalledTimes(sends)
+  })
+})
+
+describe('Skip sticks (item-cfec0d)', () => {
+  const HEAD_A = 'a'.repeat(40)
+  const HEAD_B = 'b'.repeat(40)
+  const review = (id: string, head: string, text = 'Post the #41 review?') => ({
+    id, seq: 1, at: '2026-12-10T08:00:00.000Z', kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: `Words of ${id}.`,
+    ask: {
+      id: 'review-41',
+      questions: [{ header: 'Review', question: text, options: [{ label: 'Approve' }, { label: 'Not yet' }] }],
+      preview: { kind: 'other', summary: 'Two nits', reviewHeadSha: head },
+    },
+  })
+  const plain = (id: string) => ({
+    id, seq: 2, at: '2026-12-10T08:05:00.000Z', kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: `Words of ${id}.`,
+    ask: { questions: [{ header: 'Scope', question: 'Ship the docs too?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+  })
+  const selected = () => document.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')
+  const page = (client: QueryClient) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+        <Routes>
+          <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+  const client = (skips: unknown[] = []) => {
+    const made = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+    made.setQueryData(['workspace', 'attention', 'skips'], skips)
+    return made
+  }
+
+  it('records the skip against the card and its head, and the card leaves the stack', async () => {
+    mocks.phone = false
+    mocks.decisions = [review('r1', HEAD_A), plain('p1')]
+    render(page(client()))
+    expect(selected()).toBe('r1')
+    fireEvent.click(screen.getByRole('button', { name: /^Skip$/ }))
+    await waitFor(() => expect(selected()).toBe('p1'))
+    expect(mocks.skipped).toEqual([{ key: 'ask:ws:id:review-41', head: HEAD_A }])
+    expect(screen.getByRole('button', { name: /Skipped \(1\)/ })).toBeTruthy()
+  })
+
+  it('stays skipped on reload and on a same-id re-ask, comes back on a new head', () => {
+    mocks.phone = false
+    const skips = [{ key: 'ask:ws:id:review-41', at: '2026-12-10T09:00:00.000Z', head: HEAD_A }]
+    // A reload: the server's skips, the manager's re-ask with the same id under a new message.
+    mocks.decisions = [review('r2', HEAD_A, 'Post the #41 review now?'), plain('p1')]
+    const view = render(page(client(skips)))
+    expect(selected()).toBe('p1')
+    expect(screen.queryByText('Post the #41 review now?')).toBeNull()
+    expect(screen.getByRole('button', { name: /Skipped \(1\)/ })).toBeTruthy()
+    // A new PR head is a material change: the card is back.
+    mocks.decisions = [review('r3', HEAD_B), plain('p1')]
+    view.rerender(page(client(skips)))
+    expect(screen.queryByRole('button', { name: /Skipped/ })).toBeNull()
+    expect(document.querySelector('[data-decision="r3"]')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Next question' })).toBeTruthy()
+  })
+
+  it('skips a merge proposal and a lone plain question too', async () => {
+    mocks.phone = false
+    mocks.decisions = [actionMessage(7, { action: { type: 'merge-pr', projectId: 'alpha', number: 41, headSha: HEAD_A } })]
+    const view = render(page(client()))
+    fireEvent.click(screen.getByRole('button', { name: /^Skip$/ }))
+    await waitFor(() => expect(mocks.skipped).toEqual([{ key: 'merge:ws:alpha#41', head: HEAD_A }]))
+    await waitFor(() => expect(document.querySelector('[data-slot="goal-reply"]')).toBeNull())
+    view.unmount()
+    mocks.decisions = [plain('p1')]
+    render(page(client()))
+    fireEvent.click(screen.getByRole('button', { name: /^Skip$/ }))
+    await waitFor(() => expect(mocks.skipped.at(-1)).toEqual({ key: 'ask:ws:h:scope=ship-the-docs-too' }))
   })
 })
 

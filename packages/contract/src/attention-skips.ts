@@ -45,15 +45,20 @@ export interface SkipCard {
   head?: string;
 }
 
-type AskShape = { id?: string | undefined; questions: ReadonlyArray<{ header: string }>; preview?: { reviewHeadSha?: string | undefined } | undefined };
+type AskShape = { id?: string | undefined; questions: ReadonlyArray<{ header: string; question: string }>; preview?: { reviewHeadSha?: string | undefined } | undefined };
 
 const headerHandle = (header: string): string => header.trim().toLowerCase().replace(/\s+/g, '-');
+/** Case, spacing and punctuation ignored: a verbatim re-ask matches, another question does not. */
+const textHandle = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/ /g, '-');
 const clip = (key: string): string => key.slice(0, 400);
 const headOf = (sha: string | undefined): string | undefined => (sha ? sha.toLowerCase().slice(0, 200) : undefined);
 
-/** An ask: its `CEZ:ASK` id, else its headers (the same rule a header-only re-ask replaces by), else the message. */
+/** An ask: its `CEZ:ASK` id; a card without one, its headers and questions (re-asked verbatim, it is the
+ *  same card; two cards that only share a header are not); else the message. */
 export function askSkipCard(managerId: string, ask: AskShape, messageId: string): SkipCard {
-  const handle = ask.id ? `id:${ask.id}` : ask.questions.length > 0 ? `h:${ask.questions.map((question) => headerHandle(question.header)).join('/')}` : `m:${messageId}`;
+  const handle = ask.id ? `id:${ask.id}`
+    : ask.questions.length > 0 ? `h:${ask.questions.map((question) => `${headerHandle(question.header)}=${textHandle(question.question)}`).join('/')}`
+      : `m:${messageId}`;
   const head = headOf(ask.preview?.reviewHeadSha);
   return { key: clip(`ask:${managerId}:${handle}`), ...(head ? { head } : {}) };
 }

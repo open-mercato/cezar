@@ -144,8 +144,10 @@ export function usePhoneQuestions(workspace: ManagerSummary) {
   const questions = useQuestions(enabled)
   const dismissals = usePendingDismissals()
   const items = attention.data?.items ?? []
-  const hidden = new Set(attention.data?.overrides.filter((override) => override.mode === 'dismiss'
-    && (!override.until || Date.parse(override.until) > Date.now())).map((override) => override.key))
+  const hidden = new Set([...(attention.data?.overrides.filter((override) => override.mode === 'dismiss'
+    && (!override.until || Date.parse(override.until) > Date.now())).map((override) => override.key) ?? []),
+  // Skipped cards (item-cfec0d) wait under Skipped, out of the stack.
+  ...(attention.data?.skipped ?? []).map((item) => item.key)])
   const open = questions.data ? visibleOpen(questions.data, dismissals) : undefined
   return {
     goals: goals.data?.goals ?? [],

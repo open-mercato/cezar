@@ -7,6 +7,7 @@ import type { AttentionItem, GoalChecklistUserItem, GoalSummary, ManagerSummary,
 
 const state = vi.hoisted(() => ({
   attention: [] as AttentionItem[],
+  skipped: [] as AttentionItem[],
   goals: [] as GoalSummary[],
   runs: [] as RunIndexEntry[],
   decide: vi.fn(),
@@ -14,7 +15,7 @@ const state = vi.hoisted(() => ({
 
 const ws = { id: 'delivery', name: 'Delivery', avatar: 0, projects: ['shop'], followedTasks: [] } as unknown as ManagerSummary
 
-vi.mock('@/api/attention', () => ({ useAttention: () => ({ data: { items: state.attention, overrides: [] }, isPending: false, isError: false, refetch: vi.fn() }) }))
+vi.mock('@/api/attention', async (load) => ({ ...(await load<object>()), useAttention: () => ({ data: { items: state.attention, overrides: [], skipped: state.skipped }, isPending: false, isError: false, refetch: vi.fn() }) }))
 vi.mock('@/api/queries', () => ({ useRunsIndex: () => ({ data: { runs: state.runs } }) }))
 vi.mock('./workspace-index', async (load) => ({
   ...(await load<object>()),
@@ -57,6 +58,7 @@ beforeEach(() => {
   localStorage.clear()
   resetForYouState()
   state.attention = []
+  state.skipped = []
   state.goals = []
   state.runs = []
   fetchMock = vi.fn(async () => new Response(JSON.stringify({ goal: {}, item: {} }), { status: 200, headers: { 'content-type': 'application/json' } }))
@@ -68,6 +70,18 @@ afterEach(() => {
 })
 
 describe('ForYouPage', () => {
+  it('keeps a skipped card out of Decide and one step away under Skipped (item-cfec0d)', async () => {
+    state.skipped = [{ key: 'question:m:delivery:r1', kind: 'question', title: 'Post the #41 review?', since: at(20), counted: true, managerId: 'delivery', skipKey: 'ask:delivery:id:review-41' }]
+    view()
+    expect(sections()).not.toContain('for-you-decide')
+    const link = screen.getByRole('button', { name: /Skipped \(1\)/ })
+    fireEvent.pointerDown(link, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Post the #41 review\?/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.map(([input]) => String(input)).join(' ')).toContain('/workspace/attention/skips/clear'))
+    const [, init] = fetchMock.mock.calls.find(([url]) => String(url).includes('/skips/clear'))! as [string, RequestInit]
+    expect(JSON.parse(String(init.body))).toEqual({ key: 'ask:delivery:id:review-41' })
+  })
+
   it('stacks Decide, Try it and Since you looked, with an escalated failure and never a retried one', () => {
     state.attention = [
       { key: 'q1', kind: 'question', title: 'Quarantine the checkout test?', since: at(20), counted: true, managerId: 'delivery', goalId: 'home', options: ['Quarantine it', 'Fix it first'] },

@@ -23,6 +23,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from '@/components/ui/input'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { toast } from '@/components/ui/toaster'
+import { reopenSkippedCard, skipCard } from '@/api/attention-skips'
 import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manager-approval'
@@ -32,7 +33,7 @@ import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-cha
 import { ManagerMessageRow } from '@/routes/manager/manager-message'
 import { PrTitlesContext, usePrTitles } from '@/routes/manager/manager-reference'
 import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
-import { reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
+import { messageSkipCard, reviewCardMatchesGoal, type AttachmentEntry, type DecideGoalCompletionInput, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
@@ -64,6 +65,7 @@ import {
 import { AllTasksView, GoalPanel, GoalScopeContext, GoalTaskListOriginContext, type GoalTaskListOrigin, type PhoneGoalList } from './goal-panel'
 import { GoalRoutines } from './goal-routines'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
+import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
 import { AskedLine, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
 import { useQuestionCursor } from './question-nav'
@@ -81,6 +83,7 @@ const safeDecode = (value: string) => {
     return value
   }
 }
+const NO_SKIPPED: ReadonlySet<string> = new Set()
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** F5's goal settings page (`/ws/:id/goals/:goal/settings`, PR 2608): the one place goal settings live. */
@@ -125,7 +128,7 @@ export const decisionHref = (workspaceId: string, goalId: string, decisionId: st
  * (prototype `responseArea`, F1 #2600); where it was asked the stream keeps a quiet "Asked you"
  * marker. A settled merge, or one with proposals off, is one quiet line.
  */
-function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition }: {
+function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED }: {
   box: RefObject<HTMLElement | null>
   manager: ManagerSummary
   goal: GoalSummary
@@ -138,6 +141,8 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
   settingsHref: string
   /** The decision the reply box shows right now: its "Asked you" line would only repeat it. */
   inReplyBox?: string | undefined
+  /** Skipped cards (item-cfec0d): their words stay, their "Asked you" line waits under Skipped. */
+  skipped?: ReadonlySet<string>
   /** The reply box holds your draft: the questions wait behind it. */
   held?: boolean
   visible: boolean
@@ -232,11 +237,12 @@ function GoalChat({ box, manager, goal, messages, decisions, merges, decide, tas
               return (
                 <div key={message.id} className="flex flex-col gap-2">
                   {said.text.trim() || said.commands.length || said.stackedAsks?.length ? <ManagerMessageRow message={said} origin={origin} onDecide={decide} /> : null}
-                  {decision.id === inReplyBox ? <span id={`decision-${decision.id}`} hidden /> : <AskedLine decision={decision} held={held} />}
+                  {decision.id === inReplyBox ? <span id={`decision-${decision.id}`} hidden /> : skipped.has(decision.id) ? null : <AskedLine decision={decision} held={held} />}
                 </div>
               )
             }
             if (decision.id === inReplyBox) return <span key={message.id} id={`decision-${decision.id}`} hidden />
+            if (skipped.has(decision.id)) return null
             return <AskedLine key={message.id} decision={decision} held={held} />
           }
           if (isMergeDecision(message)) return <MergeLine key={message.id} decision={message} task={taskOfMerge(tasks, message)} settingsHref={settingsHref} />
@@ -519,7 +525,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
 
   // With a task or the full list open, a merge waits in the chat (prototype compact mode, `mergeNote`).
   const compact = Boolean(openTask || activeList)
-  const shown = compact ? decisions.filter((decision) => !isMergeDecision(decision)) : decisions
+  // Skipped cards (item-cfec0d) wait under "Skipped (N)", out of the stack, until reopened.
+  const skipView = useSkippedDecisions(manager.id, decisions)
+  const skippedIds = useMemo(() => new Set(skipView.skipped.map((decision) => decision.id)), [skipView.skipped])
+  const shown = compact ? skipView.open.filter((decision) => !isMergeDecision(decision)) : skipView.open
   // Your unsent words keep the reply box: a question waits behind them until it is empty (user, 3 Dec).
   const chat = useChatComposer(chatDraftKey.goal(manager.id, goalId), shown[0]?.id)
   const composer = useRef<ComposerHandle>(null)
@@ -540,6 +549,15 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // The question in the reply line: ‹ › move through the stack, an answer drops it (#2616).
   const cursor = useQuestionCursor(shown, chat.key, decisionId === undefined ? undefined : { id: decisionId, key: location.key })
   const exact = phone && decisionId !== undefined ? shown.find((decision) => decision.id === decisionId) : undefined
+  const skipDecision = async (decision: Decision) => {
+    const card = messageSkipCard(manager.id, decision)
+    if (card) await skipCard(queryClient, manager.id, card)
+  }
+  const reopenSkipped = (row: SkippedRow) => {
+    void reopenSkippedCard(queryClient, row.skipKey, manager.id)
+      .then(() => navigate(decisionHref(manager.id, goalId, row.id)))
+      .catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
+  }
   const replying = inQuestionStack ? exact : cursor.current
   const { hold } = chat
   const held = hold.held && !exact
@@ -982,7 +1000,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             <div hidden={!chatVisible} data-slot="goal-chat-column" className="flex min-h-28 min-w-0 flex-1 flex-col">
               {chatVisible && !done ? <ReplySelection key={chat.key} scope={{ within: transcript }} {...replyQuotes} /> : null}
               {chatVisible && !done && !inQuestionStack ? <GoalAttentionBar workspaceId={manager.id} goalId={goalId} /> : null}
-              <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} />
+              <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} manager={manager} goal={goal} messages={goalMessages} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} />
             </div>
             {openMerge && compact ? (
               <div className="mx-auto w-full min-w-0 max-w-[860px] px-3 pt-2 md:px-6">
@@ -992,6 +1010,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             {/* An open task has its own composer. A card takes what the chat leaves and scrolls inside (item-937413). */}
             <div data-slot="goal-composer" className={cn('mx-auto flex min-h-0 min-w-0 w-full max-w-[860px] flex-col px-3 pb-3 md:px-6', openTask && 'hidden')}>
               <GoalHandoffs goal={goal} />
+              {!done && !held ? <SkippedCardsLink rows={skippedRows(manager.id, skipView.skipped)} onReopen={reopenSkipped} className="mb-1 self-start" /> : null}
               {!done && replying && !held ? (
                 <GoalReplyLine
                   key={replying.id}
@@ -1010,7 +1029,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                     return result
                   }}
                   onAnswerAsk={answerAsk}
-                  onSkipAsk={!inQuestionStack && shown.length > 1 ? async () => cursor.next() : undefined}
+                  onSkipAsk={(decision) => skipDecision(decision)}
                   onSend={(text) => sendToGoal(text, replying)}
                   {...(isGoalCompletion(replying) ? {
                     completion: {
