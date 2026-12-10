@@ -310,25 +310,12 @@ function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, r
           />
           {review || kept ? 'Post' : 'Skip'}
         </label>
-        {where ? (
+        {where && !phone ? (
           <ReviewDraftLocation id={label} where={where} />
-        ) : <span id={label} className="sr-only">Item {id}</span>}
+        ) : !where ? <span id={label} className="sr-only">Item {id}</span> : null}
         {item.severity ? <span data-slot="ask-preview-severity" className="shrink-0 rounded-full bg-muted px-1.5 py-px text-micro font-medium text-muted-foreground">{item.severity}</span> : null}
         {mark.node}
-        {revise && phone ? (
-          // A 28px icon with a 44px hit area (the ::before), so one header row still fits a phone.
-          <button
-            type="button"
-            data-slot="ask-preview-revise-item"
-            aria-expanded={revising}
-            aria-label={`Revise item ${id}`}
-            title="Revise"
-            onClick={() => setRevising((value) => !value)}
-            className="relative ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none before:absolute before:top-1/2 before:left-1/2 before:size-11 before:-translate-x-1/2 before:-translate-y-1/2 before:content-[''] hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
-          >
-            <PencilIcon aria-hidden="true" className="size-3.5" />
-          </button>
-        ) : revise ? (
+        {revise ? (
           <button
             type="button"
             data-slot="ask-preview-revise-item"
@@ -341,6 +328,8 @@ function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, r
           </button>
         ) : null}
       </header>
+      {/* Phone: the path gets its own row, middle-truncated, full path on tap (item-86672d). */}
+      {where && phone ? <div data-slot="ask-preview-where-row" className="flex min-w-0"><ReviewDraftLocation id={label} where={where} /></div> : null}
       {editedBody !== undefined ? <p className="text-meta text-muted-foreground">Edited</p> : null}
       {mark.earlier !== undefined ? <EarlierText text={mark.earlier} /> : <ReviewDraftText text={editedBody ?? item.body} slot="ask-preview-text" className={cn(!kept && 'text-muted-foreground')} />}
       {item.hunk ? (

@@ -362,12 +362,14 @@ describe('a draft header on a phone', () => {
   const LONG = 'src/Fixes/SEC2024a1b2/AuthContextCompilerPass.php'
   const header = () => section().querySelector('[data-slot="ask-preview-item-header"]') as HTMLElement
 
-  it('is one row: Post, the middle-truncated path with the full one in its title, severity, an icon Revise', () => {
+  it('keeps Post, severity and a worded Revise on one row and puts the middle-truncated path on its own row below', () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', media: query, addEventListener: () => {}, removeEventListener: () => {} }))
     mount({ ...PREVIEW, items: [{ file: LONG, line: 39, body: 'x', severity: 'important' }] }, { askId: 'review-466', send: vi.fn(async () => undefined) })
     expect(header().className).toContain('flex-nowrap')
-    expect(header().className).not.toContain('flex-wrap ')
-    const where = header().querySelector('[data-slot="ask-preview-where"]') as HTMLElement
+    expect(header().querySelector('[data-slot="ask-preview-where"]')).toBeNull()
+    const row = section().querySelector('[data-slot="ask-preview-where-row"]') as HTMLElement
+    expect(header().compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const where = row.querySelector('[data-slot="ask-preview-where"]') as HTMLElement
     expect(where.dataset.truncate).toBe('middle')
     expect(where.title).toBe(`${LONG}:39`)
     expect(where.textContent).toBe(`${LONG}:39`)
@@ -375,12 +377,11 @@ describe('a draft header on a phone', () => {
     expect(where.querySelector('[data-slot="ask-preview-where-head"]')?.textContent).toBe('src/Fixes/SEC2024a1b2/')
     const tail = where.querySelector('[data-slot="ask-preview-where-tail"]') as HTMLElement
     expect(tail.textContent).toBe('AuthContextCompilerPass.php:39')
-    expect(tail.className).toContain('truncate')
     expect(tail.className).toContain('[direction:rtl]')
     const revise = within(header()).getByRole('button', { name: 'Revise item 1' })
-    expect(revise.textContent).toBe('')
-    expect(revise.className).toContain('size-7')
-    expect(revise.className).toContain('before:size-11')
+    expect(revise.textContent).toBe('Revise')
+    expect(revise.className).toContain('whitespace-nowrap')
+    expect(revise.className).toContain('shrink-0')
   })
 
   it('keeps the path compact and shows a worded Revise on desktop', () => {
