@@ -6,6 +6,8 @@ import { dirname, join, relative } from 'node:path';
 import {
   githubReviewPrRef,
   isReviewPreview,
+  reviewAskIsSuccessor,
+  reviewDraftPrKey,
   reviewRunPrPin,
   QUESTION_PREVIEW_ITEMS_MAX,
   questionPreviewItemSchema,
@@ -445,7 +447,9 @@ export async function readTaskDrafts(projectId: string, dataDir: string, run: Dr
   // An authored ASK bypasses cached recovery, including when a linked card was closed.
   const asks = run.asks ?? [];
   if (askId) {
-    const linked = [...asks].reverse().find((ask) => ask.requestId === askId || ask.cardId === askId);
+    const linkedAt = card.askedAt ?? new Date().toISOString();
+    const successor = asks.filter((ask) => !ask.closed && reviewAskIsSuccessor(asks, askId, ask.requestId, linkedAt)).at(-1);
+    const linked = successor ?? [...asks].reverse().find((ask) => ask.requestId === askId || ask.cardId === askId);
     if (!linked || linked.closed) return undefined;
     if (linked.preview) return match(linked.preview, prRefs(linked), taskRefs(linked), true);
     // A linked question may itself be blind. Only its own legacy marker or a report can fill it.
@@ -576,11 +580,48 @@ export function bindReviewAskHead<A extends Card>(ask: A, sources: readonly Draf
   return { ...ask, preview: { ...preview, report, ...(targetUrl ? { prUrl: targetUrl } : {}) } };
 }
 
-export async function askWithTaskDrafts<A extends Card>(ask: A, sources: readonly DraftsSource[]): Promise<A> {
+function latestTaskReviewAsk(ask: Card, sources: readonly DraftsSource[], askedAt?: string): QuestionPreview | undefined {
+  if (!ask.preview || !isReviewPreview(ask.preview)) return undefined;
+  const refs = taskRefs(ask);
+  if (ask.preview.report) refs.add(ask.preview.report);
+  if (refs.size !== 1) return undefined;
+  const report = [...refs][0]!;
+  const [projectId, runId] = report.split('/');
+  if (!projectId || !runId || `${projectId}/${runId}` !== report) return undefined;
+  const run = sources.find((source) => source.projectId === projectId)?.runs().find((candidate) => candidate.id === runId);
+  if (!run) return undefined;
+  const asks = run.asks ?? [];
+  const askRefs = (ask.about ?? []).flatMap((ref) => 'task' in ref && ref.task === report && ref.ask ? [ref.ask] : []);
+  if (new Set(askRefs).size > 1) return undefined;
+  const linkedAskId = askRefs[0];
+  const linkedAt = askedAt ?? ask.askedAt ?? new Date().toISOString();
+  const open = asks.filter((candidate) => !candidate.closed && candidate.preview && isReviewPreview(candidate.preview)
+    && (!linkedAskId || reviewAskIsSuccessor(asks, linkedAskId, candidate.requestId, linkedAt)));
+  if (open.length !== 1) return undefined;
+  const latest = open[0]!;
+  const preview = latest.preview!;
+  const cardPr = reviewDraftPrKey(ask.preview.prUrl);
+  const taskPr = reviewDraftPrKey(preview.prUrl);
+  if (cardPr && taskPr && cardPr !== taskPr) return undefined;
+  const sameAsk = Date.parse(latest.askedAt) <= Date.parse(linkedAt)
+    || (preview.body === ask.preview.body && JSON.stringify(preview.items) === JSON.stringify(ask.preview.items));
+  const reviewHeadSha = preview.reviewHeadSha ?? (sameAsk ? ask.preview.reviewHeadSha : undefined);
+  const prUrl = preview.prUrl ?? ask.preview.prUrl;
+  return {
+    ...preview,
+    ...(prUrl ? { prUrl } : {}),
+    ...(reviewHeadSha ? { reviewHeadSha } : {}),
+  };
+}
+
+export async function askWithTaskDrafts<A extends Card>(ask: A, sources: readonly DraftsSource[], askedAt?: string): Promise<A> {
   const task = taskDraftReference(ask);
-  if (!task) return bindReviewAskHead(ask, sources);
+  if (!task) {
+    const latest = latestTaskReviewAsk(ask, sources, askedAt);
+    return bindReviewAskHead(latest ? { ...ask, preview: latest } : ask, sources);
+  }
   const source = sources.find((candidate) => candidate.projectId === task.projectId);
   const run = source?.runs().find((candidate) => candidate.id === task.runId);
-  const preview = source && run ? await readTaskDrafts(task.projectId, source.dataDir, run, ask) : undefined;
+  const preview = source && run ? await readTaskDrafts(task.projectId, source.dataDir, run, askedAt ? { ...ask, askedAt } : ask) : undefined;
   return preview && run ? { ...ask, preview: bindReviewDraftHead(preview, run) } : ask;
 }

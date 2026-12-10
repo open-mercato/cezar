@@ -123,7 +123,7 @@ export function createReviewQuestionLifecycle(deps: {
     const preview = ask.preview ?? await readTaskDrafts(project.id, project.dataDir, run, ask);
     if (!preview || !isReviewPreview(preview)) return undefined;
     const pr = taskPr(run, preview, project.id);
-    if (!pr || !declaredPrMatches(ask, pr) || !await matchesRemote(project.root, pr)) return undefined;
+    if (!pr || !declaredPrMatches(ask, pr) || !isGithubHost(pr.host)) return undefined;
     return { preview, pr };
   }
 
@@ -184,16 +184,17 @@ export function createReviewQuestionLifecycle(deps: {
       const project = projects.find((entry) => entry.id === projectId);
       const run = project?.runs().find((entry) => entry.id === runId);
       const pr = run && !run.archived && taskPr(run, preview, projectId);
-      if (project && run && pr && declaredPrMatches(message.ask, pr) && await matchesRemote(project.root, pr)) {
+      if (project && run && pr && declaredPrMatches(message.ask, pr) && isGithubHost(pr.host)) {
         return { project, pr, createdAt: run.createdAt };
       }
       return undefined;
     }
-    if (!exact || !declaredPrMatches(message.ask, exact)) return undefined;
+    if (!exact || !declaredPrMatches(message.ask, exact) || !isGithubHost(exact.host)) return undefined;
     const pinned = new Set(prRefs(message.text).filter((ref) => ref.number === exact.number).map((ref) => ref.projectId));
     const possible = projects.filter((project) => !pinned.size || pinned.has(project.id));
     const matches = (await Promise.all(possible.map(async (project) => await matchesRemote(project.root, exact) ? project : undefined))).filter(Boolean);
-    return matches.length === 1 && matches[0] ? { project: matches[0], pr: exact, createdAt: undefined } : undefined;
+    const owner = matches.length === 1 ? matches[0] : !matches.length && possible.length === 1 ? possible[0] : undefined;
+    return owner ? { project: owner, pr: exact, createdAt: undefined } : undefined;
   }
 
   /** Closed (resident project) or `prEnded`-annotated (unopened project) rows, by message id. */

@@ -289,4 +289,20 @@ process.stdout.write(JSON.stringify({ data: { repository } }));
     expect(JSON.stringify(managerStore.message('manager', 'review'))).not.toContain('prEnded');
     assertReadOnly();
   });
+
+  it('auto-closes a merged PR review using stored PR identity even when the project remote is a different repo', async () => {
+    managerStore.mutate((list) => list.map((entry) => ({ ...entry, projects: 'all' as const })));
+    const cold = await coldProject('other-repo', 'https://github.com/acme/unrelated-repo.git');
+    const { key, runId } = cold.review();
+    const card = message('review-other', { ask: { about: [{ task: `${cold.project.id}/${runId}` }], questions,
+      preview: { ...preview, report: `${cold.project.id}/${runId}` } } });
+    const goal = goalsStore.create('manager', { title: 'Cross-repo review', projects: [cold.project.id] }, at);
+    goalsStore.persistMessage('manager', goal.id, card);
+    managerStore.persistMessage('manager', card);
+    answer('MERGED', null);
+    const inbox = await get('/workspace/questions', questionsResponseSchema);
+    expect(inbox.open).toContainEqual(expect.objectContaining({ key, prEnded: { state: 'merged' } }));
+    expect(inbox.open).toContainEqual(expect.objectContaining({ key: 'm:manager:review-other', prEnded: { state: 'merged' } }));
+    assertReadOnly();
+  });
 });

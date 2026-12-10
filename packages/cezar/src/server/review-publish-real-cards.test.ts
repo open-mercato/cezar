@@ -8,7 +8,7 @@ import type { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   goalReviewReceiptResponseSchema, managerMessagesResponseSchema, questionsResponseSchema, REVIEW_ATTEMPT_UNCONFIRMED,
-  REVIEW_CARD_REPLACED, reviewRefusalStep, type ManagerMessage, type TaskAskRecord,
+  REVIEW_CARD_REPLACED, REVIEW_DRAFTS_CHANGED, reviewRefusalStep, type ManagerMessage, type TaskAskRecord,
 } from '@open-mercato/cezar-contract';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -346,6 +346,173 @@ describe('publish card on the real stored cards', () => {
     expect(await response.json()).toEqual({ error: REVIEW_ATTEMPT_UNCONFIRMED });
     expect(reviewRefusalStep(REVIEW_ATTEMPT_UNCONFIRMED)).toBe('check');
     expect(posts()).toEqual([]);
+  });
+
+  it('a relayed goal card with rewritten drafts shows and posts the task’s exact drafts (c1910ce03a36)', async () => {
+    const reviewHeadSha = 'c1910ce03a36b7b2376d1844906514a9040535a9';
+    heads[23900] = reviewHeadSha;
+    const run = store.createRun({
+      title: '23900: review OpenAPI builders internal',
+      task: 'Review https://github.com/shopware/shopware/pull/23900',
+      workflow: 'review-pr',
+      branch: 'cez/1d3330d7',
+      worktreePath: join(dir, 'wt-23900'),
+      prNumber: 23900,
+      referencedPullRequestUrl: 'https://github.com/shopware/shopware/pull/23900',
+      steps: [],
+    } as unknown as Parameters<RunStore['createRun']>[0]);
+    const file = draftFiles()[0]!;
+    const taskPreview = {
+      kind: 'review' as const,
+      summary: 'No correctness bugs; two optional nits.',
+      recommendation: { state: 'approve' as const, reason: 'Safe to approve.' },
+      body: 'Looks good. Two optional nits inline.',
+      items: [
+        {
+          id: 'schema-subfolder',
+          file,
+          line: 25,
+          side: 'RIGHT' as const,
+          body: 'Could we name both subfolders here?',
+          hunk: '+Extensions should contribute API schema',
+          severity: 'nit' as const,
+        },
+        {
+          id: 'deprecation-trigger-scope',
+          file,
+          line: 26,
+          side: 'RIGHT' as const,
+          body: 'Minor: the deprecation only fires in validate().',
+          hunk: '+Feature::triggerDeprecationOrThrow(',
+          severity: 'nit' as const,
+        },
+      ],
+      prUrl: 'https://github.com/shopware/shopware/pull/23900',
+      reviewHeadSha,
+    };
+    const taskAsk: TaskAskRecord = {
+      requestId: 'ae79c959-0be9-4bea-a595-3a3655552228',
+      askedAt: '2026-12-10T14:01:28.274Z',
+      cardId: 'pr23900-correctness-review',
+      about: [{ pr: 23900 }],
+      questions: [{
+        header: 'Review',
+        question: 'How should the correctness review of PR 23900 be published?',
+        options: [
+          { label: 'Approve with nits', description: 'Approve and post the inline nits.' },
+          { label: 'Don’t post', description: 'Keep drafts local.' },
+        ],
+      }],
+      preview: taskPreview,
+    };
+    store.recordTaskAsk(run.id, taskAsk);
+    store.updateRun(run.id, { status: 'failed' });
+    store.flush();
+
+    const relayedId = 'ec066943-c7bd-486c-aad9-67b6f0f022a8';
+    const relayed: Assistant = {
+      id: relayedId,
+      seq: 79,
+      at: '2026-12-10T14:01:30.489Z',
+      kind: 'assistant',
+      turn: 'chat',
+      text: `The [[pr:shopware/23900]] review in [[task:shopware/${run.id}]] recommends approving.`,
+      ask: {
+        id: 'pr-23900-review',
+        about: [{ task: `shopware/${run.id}`, ask: 'pr23900-correctness-review' }],
+        preview: {
+          ...taskPreview,
+          body: 'LGTM, rewritten by manager.',
+          items: [
+            { ...taskPreview.items[0]!, id: '1', body: 'Rewritten nit 1' },
+            { ...taskPreview.items[1]!, id: '2', body: 'Rewritten nit 2' },
+          ],
+          report: `shopware/${run.id}`,
+        },
+        questions: [{
+          header: '23900 review',
+          question: 'How should the review of [[pr:shopware/23900]] be published?',
+          options: [
+            { label: 'Approve with the nits inline (recommended)', description: 'Approve with inline nits' },
+            { label: 'Don’t post', description: 'Keep the drafts local' },
+          ],
+        }],
+      },
+      streaming: false,
+      commands: [],
+    };
+    boot([relayed]);
+
+    // Both goal chat and Questions inbox surface the task's exact drafts, never the manager's stale rewrite.
+    const shown = await shownPreview(REVIEW_GOAL, relayedId);
+    expect(shown.items?.map((item) => item.id)).toEqual(['schema-subfolder', 'deprecation-trigger-scope']);
+    expect(shown.body).toBe(taskPreview.body);
+    expect(shown.reviewHeadSha).toBe(reviewHeadSha);
+
+    const inbox = questionsResponseSchema.parse(await (await app.request('/api/v1/workspace/questions', { headers: sameOrigin }, incoming)).json());
+    const inboxCard = inbox.open.find((item) => item.key.includes(`:${relayedId}`) || item.linked?.key.includes(`:${relayedId}`));
+    expect(inboxCard?.preview?.items?.map((item) => item.id)).toEqual(['schema-subfolder', 'deprecation-trigger-scope']);
+
+    // Acting on the card posts Approve with 1 comment and settles the linked task ask.
+    const answer = '23900 review: Post selected\nPost items: schema-subfolder · skip: deprecation-trigger-scope · state: approve · body: skip';
+    const response = await submit(REVIEW_GOAL, relayedId, { answer, preview: shown });
+    expect(await response.clone().json()).not.toHaveProperty('error');
+    expect(response.status).toBe(200);
+    expect((await settled(REVIEW_GOAL, relayedId)).reviewPublishReceipt).toMatchObject({
+      status: 'posted', action: 'approve', commentCount: 1, headSha: reviewHeadSha,
+    });
+    expect(posts()).toEqual([expect.objectContaining({
+      path: 'repos/shopware/shopware/pulls/23900/reviews',
+      body: expect.objectContaining({
+        event: 'APPROVE',
+        commit_id: reviewHeadSha,
+        comments: [expect.objectContaining({ body: taskPreview.items[0]!.body })],
+      }),
+    })]);
+    expect(store.getRun(run.id)?.asks?.[0]?.closed).toBeDefined();
+  });
+
+  it('when a task re-asks with changed drafts, every surface serves v2 and stale v1 returns REVIEW_DRAFTS_CHANGED', async () => {
+    const id = v2().id;
+    boot(reviewGoalWith(v2()));
+    const v1Preview = await shownPreview(REVIEW_GOAL, id);
+    const v3 = structuredClone(fixture.run.asks.find((ask) => ask.requestId.startsWith('0467cf04'))!);
+    v3.requestId = 'v3-changed';
+    v3.askedAt = '2026-12-04T14:45:00.000Z';
+    v3.preview = {
+      ...v3.preview!,
+      body: 'Updated review summary (v2).',
+      items: v3.preview!.items!.map((item) => ({ ...item, id: `${item.id}-v2`, body: `${item.body} (v2)` })),
+    };
+    store.updateRun(fixture.run.id, {
+      asks: (store.getRun(fixture.run.id)?.asks ?? []).map((ask) =>
+        ask.requestId.startsWith('0467cf04')
+          ? { ...ask, closed: { reason: 'replaced' as const, at: v3.askedAt, replacedByRequestId: v3.requestId } }
+          : ask).concat(v3),
+    });
+    store.flush();
+
+    // Goal chat and Questions inbox immediately serve the latest (v2) drafts, never v1.
+    const latest = await shownPreview(REVIEW_GOAL, id);
+    expect(latest.body).toBe('Updated review summary (v2).');
+    expect(latest.items?.map((item) => item.id)).toEqual(v3.preview.items!.map((item) => item.id));
+    const inbox = questionsResponseSchema.parse(await (await app.request('/api/v1/workspace/questions', { headers: sameOrigin }, incoming)).json());
+    const inboxCard = inbox.open.find((item) => item.key.includes(`:${id}`));
+    expect(inboxCard?.preview?.body).toBe('Updated review summary (v2).');
+
+    // Acting with the stale v1 preview returns REVIEW_DRAFTS_CHANGED (never "Open the task’s card").
+    const staleAnswer = '23632 post: Post selected\nPost items: features-required-enum · skip: changelog-type-lists, extension-nullable, version-test, format-regex · state: approve · body: skip';
+    const staleRes = await submit(REVIEW_GOAL, id, { answer: staleAnswer, preview: v1Preview });
+    expect(staleRes.status).toBe(409);
+    expect(await staleRes.json()).toEqual({ error: REVIEW_DRAFTS_CHANGED });
+    expect(posts()).toEqual([]);
+
+    // Posting with the refreshed v2 preview succeeds on the same card and closes v2 on the task.
+    const v2Answer = '23632 post: Post selected\nPost items: features-required-enum-v2 · skip: changelog-type-lists-v2, extension-nullable-v2, version-test-v2, format-regex-v2 · state: approve · body: skip';
+    const ok = await submit(REVIEW_GOAL, id, { answer: v2Answer, preview: latest });
+    expect(ok.status).toBe(200);
+    expect((await settled(REVIEW_GOAL, id)).reviewPublishReceipt).toMatchObject({ status: 'posted', action: 'approve', commentCount: 1 });
+    expect(store.getRun(fixture.run.id)?.asks?.find((ask) => ask.requestId === 'v3-changed')?.closed).toBeDefined();
   });
 });
 

@@ -2782,9 +2782,8 @@ export class ManagerEngine {
       && message.askClosed?.reason === 'expired' && /^Task finished(?:, ready for review)?$/.test(message.askClosed.detail ?? '')
       && !message.ask.about?.some((ref) => 'task' in ref && ref.ask);
     const needsDrafts = (message: ManagerMessage): message is AskMessage =>
-      (openAsk(message) && !message.streaming && (taskDraftReference(message.ask) !== undefined
-        || (isReviewPreview(message.ask.preview)
-          && (!message.ask.preview?.reviewHeadSha || !message.ask.preview.report || !message.ask.preview.prUrl)))) || expiredReport(message);
+      (openAsk(message) && !message.streaming && !message.reviewPublishReceipt && (taskDraftReference(message.ask) !== undefined
+        || isReviewPreview(message.ask.preview))) || expiredReport(message);
     if (!manager || !messages.some(needsDrafts)) return [...messages];
     try {
       const sources = draftsSources(await this.sources(manager));
@@ -2794,7 +2793,7 @@ export class ManagerEngine {
           read.push(message);
           continue;
         }
-        const ask = await askWithTaskDrafts(message.ask, sources).catch(() => message.ask);
+        const ask = await askWithTaskDrafts(message.ask, sources, message.at).catch(() => message.ask);
         if (expiredReport(message) && ask.preview?.kind === 'review' && ask.preview.report) {
           const { askClosed: _closed, ...reopened } = message;
           read.push({ ...reopened, ask } as T);
