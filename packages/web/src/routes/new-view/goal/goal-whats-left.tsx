@@ -9,6 +9,7 @@ import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, isQui
 
 import { goalDecisionPath, goalPath, goalTaskPath } from '../paths'
 import type { GoalSummary, GoalTask } from './goal-data'
+import { caughtUpLine } from './goal-needs-you'
 import { groupCodeChanges, taskHref, type GoalScope } from './goal-panel'
 import type { GoalTasksView } from './goal-tasks'
 
@@ -343,6 +344,11 @@ export function emptyChecklist(current?: GoalChecklist): GoalChecklist {
   }
 }
 
+/** A recurring or routine goal: it keeps running, so its Mark done lives in the ⋯ menu (item-e188be). */
+export function isRoutineGoal(goal: Pick<GoalSummary, 'kind' | 'routineCount' | 'routineItems'>): boolean {
+  return goal.kind === 'ongoing' || goal.routineCount > 0 || !!goal.routineItems?.length
+}
+
 /**
  * Header control for open goals: `Mark goal as done` (primary when nothing is left) and
  * the open count, a shortcut to the checklist at the top of the goal sidebar (`GoalChecklistSection`).
@@ -373,6 +379,7 @@ export function GoalWhatsLeftControl({
     [goal, tasks, mergeLinks, prStatuses],
   )
   const openCount = openItems.length
+  const routine = isRoutineGoal(goal)
 
   if (phone) {
     return (
@@ -402,7 +409,7 @@ export function GoalWhatsLeftControl({
   return (
     <div data-slot="goal-whats-left-group" className="inline-flex items-center gap-1">
       {/* Quick tasks is the workspace's pinned catch-all: never done (item-3ce5f2). */}
-      {isQuickTasksGoal(goal) ? null : (
+      {isQuickTasksGoal(goal) || routine ? null : (
         <Button
           variant={openCount === 0 ? 'primary' : 'ghost'}
           size="sm"
@@ -426,7 +433,8 @@ export function GoalWhatsLeftControl({
         className={cn('px-2 text-meta', openCount === 0 ? 'text-success-strong' : 'text-muted-foreground')}
         onClick={onShowChecklist}
       >
-        <span className="tabular-nums">{openCount === 0 ? 'Nothing left' : `${openCount} left`}</span>
+        {/* A caught-up routine goal says when it runs next instead (item-e188be). */}
+        <span className="tabular-nums">{openCount > 0 ? `${openCount} left` : routine ? caughtUpLine(goal.nextRoutineRunAt) : 'Nothing left'}</span>
       </Button>
     </div>
   )

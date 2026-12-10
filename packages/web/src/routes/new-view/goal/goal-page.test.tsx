@@ -25,6 +25,8 @@ const mocks = vi.hoisted(() => ({
   skipped: [] as unknown[],
   messagesPending: false,
   refetchMessages: vi.fn(async () => ({})),
+  routine: false,
+  markDone: vi.fn(),
 }))
 
 const goal = { id: 'g1', title: 'Ship it', status: 'active', kind: 'one-off', routineRefs: [], effectiveMergeProposals: 'card' } as unknown as GoalSummary
@@ -48,7 +50,9 @@ vi.mock('./goal-data', async (importOriginal) => ({
     isFetching: false,
     refetch: mocks.refetch,
     data: mocks.detailError ? undefined : {
-      goal: mocks.doneChecklist ? {
+      goal: mocks.routine ? {
+        ...goal, kind: 'ongoing', routineCount: 1, nextRoutineRunAt: '2030-01-01T09:00:00.000Z',
+      } : mocks.doneChecklist ? {
         ...goal,
         checklist: { mine: [{ id: 'todo-1', title: 'Verify the fix', done: true, task: { projectId: 'alpha', runId: 'r1' } }] },
       } : goal,
@@ -62,7 +66,7 @@ vi.mock('./goal-data', async (importOriginal) => ({
   }),
   useSendGoalMessage: () => ({ mutateAsync: mocks.send }),
   useGoalDecide: () => vi.fn(),
-  useMarkGoalDone: () => ({ mutate: vi.fn(), isPending: false }),
+  useMarkGoalDone: () => ({ mutate: mocks.markDone, isPending: false }),
   useUpdateGoal: () => ({ mutate: mocks.updateGoal, isPending: false }),
   useMergeGoal: () => ({ mutate: mocks.mergeGoal, isPending: false }),
   useMoveGoalTask: () => ({ mutate: mocks.moveTask, isPending: false }),
@@ -224,6 +228,32 @@ describe('GoalPage overflow (item-e84064)', () => {
     expect(composer.className).toContain('w-full')
     // Desktop keeps the 860px readable measure; the phone uses the same class and shrinks.
     expect(composer.className).toContain('max-w-[860px]')
+  })
+})
+
+describe('a caught-up routine goal (item-e188be)', () => {
+  afterEach(() => { mocks.routine = false })
+  it.each([false, true])('shows the next run instead of a primary Mark done, which sits in the ⋯ menu (phone: %s)', async (phone) => {
+    mocks.phone = phone
+    mocks.routine = true
+    mocks.markDone.mockClear()
+    const manager = managerFixture({ id: 'ws' })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={[{ pathname: '/ws/ws/goals/g1', state: phone ? { phoneGoalList: { kind: 'rail' }, phoneChecklistFrom: true } : null }]}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeNull()
+    expect(document.querySelector('[data-slot="whats-left-mark-done"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Mark goal as done/ })).toBeNull()
+    if (!phone) expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toMatch(/^All caught up · next run /)
+    fireEvent.pointerDown(document.querySelector('[data-slot="goal-more-menu"]')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark goal as done' }))
+    expect(mocks.markDone).toHaveBeenCalledWith(undefined, expect.anything())
   })
 })
 
