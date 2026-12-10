@@ -1,6 +1,7 @@
 import {
   BotIcon,
   CheckIcon,
+  CircleDotIcon,
   ListChecksIcon,
   MonitorIcon,
   MoonIcon,
@@ -52,16 +53,18 @@ import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
+import { useForYou } from './for-you'
 import { useWorkspaceGoals, type ShellGoal } from './goals-source'
 import { GoalAttentionDot } from './goal-attention-dot'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { SaySomethingButton, useSayFlashClass } from './say-something-button'
-import { doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
+import { doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, subRowSize, workspaceNeedsCount } from './sidebar-density'
 import { useSwitchView } from './view-preference'
 import { useWorkspaceMenu } from './workspace-merge-menu'
+import { useWorkspaceIndex } from './workspace-index'
 
 /** Workspaces keep their place (prototype: a fixed order), unlike Manager's most-recent-first list. */
 export function orderWorkspaces(managers: readonly ManagerSummary[]): ManagerSummary[] {
@@ -134,6 +137,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
           <Kbd>⌘K</Kbd>
         </button>
       </div>
+      <ForYouNavRow current={pathname === NEW_VIEW_FOR_YOU} onNavigate={onNavigate} />
       <nav aria-label="Workspaces" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2.5">
         <div className="flex items-center pt-2.5 pr-0.5 pb-1.5 pl-2">
           <h2 className="flex-1 text-label font-normal text-soft-foreground">Workspaces</h2>
@@ -171,6 +175,27 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
     </div>
   )
 })
+
+/** For you, first under Search (item-a18b49), with the same count as its Decide + Try it rows. */
+function ForYouNavRow({ current, onNavigate }: { current: boolean; onNavigate?: (() => void) | undefined }) {
+  const count = useForYou(useWorkspaceIndex()).count
+  return (
+    <div className="px-2.5 pb-1.5">
+      <Link
+        to={NEW_VIEW_FOR_YOU}
+        onClick={onNavigate}
+        aria-current={current ? 'page' : undefined}
+        aria-label={count ? `For you, ${count} ${count === 1 ? 'thing needs' : 'things need'} you` : 'For you'}
+        data-slot="new-view-for-you-nav"
+        className={cn(ROW, 'h-[34px] gap-2 rounded-[9px] px-2.5 text-ui font-semibold', current ? 'bg-muted text-foreground' : 'text-foreground')}
+      >
+        <CircleDotIcon className="size-3.5 text-soft-foreground" aria-hidden="true" />
+        <span className="flex-1">For you</span>
+        {count ? <span data-slot="new-view-for-you-count" className="rounded-full bg-pending/20 px-1.5 text-label leading-[18px] text-pending-strong tabular-nums">{count}</span> : null}
+      </Link>
+    </div>
+  )
+}
 
 // The hover ⋯ sits over the row's right edge, like Classic's manager rows (design § 02).
 const ROW_MENU = 'absolute top-1/2 right-1 -translate-y-1/2 bg-muted'

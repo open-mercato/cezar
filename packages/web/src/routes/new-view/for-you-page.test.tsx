@@ -1,0 +1,173 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AttentionItem, GoalChecklistUserItem, GoalSummary, ManagerSummary, RunIndexEntry } from '@open-mercato/cezar-api-client'
+
+const state = vi.hoisted(() => ({
+  attention: [] as AttentionItem[],
+  goals: [] as GoalSummary[],
+  runs: [] as RunIndexEntry[],
+  decide: vi.fn(),
+}))
+
+const ws = { id: 'delivery', name: 'Delivery', avatar: 0, projects: ['shop'], followedTasks: [] } as unknown as ManagerSummary
+
+vi.mock('@/api/attention', () => ({ useAttention: () => ({ data: { items: state.attention, overrides: [] }, isPending: false, isError: false, refetch: vi.fn() }) }))
+vi.mock('@/api/queries', () => ({ useRunsIndex: () => ({ data: { runs: state.runs } }) }))
+vi.mock('./workspace-index', async (load) => ({
+  ...(await load<object>()),
+  useWorkspaceIndex: () => ({ workspaces: [ws], goals: new Map([[ws.id, state.goals]]), routines: new Map(), loading: false, confirmedEmpty: false }),
+}))
+vi.mock('@/routes/now/use-needs-you-actions', () => ({
+  useNeedsYouActions: () => ({ attentionActions: { answer: vi.fn(), decide: state.decide, markRead: vi.fn() }, referenceProjects: [], stopDialog: null }),
+}))
+vi.mock('./new-view-shell', () => ({
+  NewViewPage: ({ title, subtitle, children }: { title: string; subtitle?: ReactNode; children: ReactNode }) => <main><h1>{title}</h1><p>{subtitle}</p>{children}</main>,
+  useNewViewPhone: () => false,
+}))
+vi.mock('@/routes/manager/manager-avatar', () => ({ ManagerAvatar: () => <span /> }))
+
+import { resetForYouState, updateForYou } from './for-you-store'
+import { ForYouPage } from './for-you-page'
+
+const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+const goal = (id: string, items: GoalChecklistUserItem[] = []) =>
+  ({ id, title: id === 'home' ? 'Workspace home' : id, status: 'active', taskRefs: [], checklist: { mine: items }, attention: { unread: false, tasks: [], pullRequests: [], decisions: [] } }) as unknown as GoalSummary
+const run = (id: string, extra: Partial<RunIndexEntry>) =>
+  ({ projectId: 'shop', id, title: id, status: 'done', taskState: 'done', archived: false, workflow: 'quick-task', createdAt: at(300), lastActivityAt: at(1), ...extra }) as RunIndexEntry
+
+const Landed = () => <p data-testid="landed">{useLocation().pathname}</p>
+function view() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/w/for-you']}>
+        <Routes><Route path="/w/for-you" element={<ForYouPage />} /><Route path="*" element={<Landed />} /></Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+const section = (name: string) => screen.getByRole('region', { name: new RegExp(`^${name}`) })
+const sections = () => screen.queryAllByRole('region').map((element) => element.getAttribute('data-slot'))
+
+let fetchMock: ReturnType<typeof vi.fn>
+beforeEach(() => {
+  localStorage.clear()
+  resetForYouState()
+  state.attention = []
+  state.goals = []
+  state.runs = []
+  fetchMock = vi.fn(async () => new Response(JSON.stringify({ goal: {}, item: {} }), { status: 200, headers: { 'content-type': 'application/json' } }))
+  vi.stubGlobal('fetch', fetchMock)
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+describe('ForYouPage', () => {
+  it('stacks Decide, Try it and Since you looked, with an escalated failure and never a retried one', () => {
+    state.attention = [
+      { key: 'q1', kind: 'question', title: 'Quarantine the checkout test?', since: at(20), counted: true, managerId: 'delivery', goalId: 'home', options: ['Quarantine it', 'Fix it first'] },
+      { key: 'cart', kind: 'failed', title: 'Fix the cart badge', since: at(15), counted: false, projectId: 'shop', runId: 'cart', failureCall: { call: 'needs-you', why: 'It needs the CI image you own.', at: at(14) } },
+      { key: 'beta', kind: 'failed', title: 'Build beta 215', since: at(10), counted: false, projectId: 'shop', runId: 'beta', failureCall: { call: 'retrying', at: at(9) } },
+    ]
+    state.goals = [goal('home', [{ id: 'redesign', title: 'The workspace home redesign', done: false, tryIt: { target: '/ws/delivery', label: 'Open the workspace home', note: 'Check it on a long list.', at: at(30) } }])]
+    state.runs = [run('notes', { finishedAt: at(5), title: 'Release notes drafted' }), run('build', { status: 'running', taskState: 'in_progress' })]
+    view()
+    expect(sections()).toEqual(['for-you-decide', 'for-you-try', 'for-you-digest'])
+    expect(screen.getByText('Three things need you, across your workspaces.')).toBeTruthy()
+    const decide = section('Decide')
+    expect(within(decide).getByText('Fix the cart badge')).toBeTruthy()
+    expect(within(decide).getByText('It needs the CI image you own.')).toBeTruthy()
+    expect(screen.queryByText('Build beta 215')).toBeNull()
+    expect(within(section('Try it')).getByRole('button', { name: 'Open the workspace home' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^Not here, handled without you: one failure the manager is retrying · one task running or queued/ })).toBeTruthy()
+  })
+
+  it('opens the Try it target in the app with its one button', () => {
+    state.goals = [goal('home', [{ id: 'redesign', title: 'Redesign', done: false, tryIt: { target: '/ws/delivery', at: at(30) } }])]
+    view()
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+    expect(screen.getByTestId('landed').textContent).toBe('/ws/delivery')
+  })
+
+  it('sends Looks good through the try-verdict route and keeps the answer across a reload', async () => {
+    state.goals = [goal('home', [{ id: 'redesign', title: 'Redesign', done: false, tryIt: { target: 'https://preview.example.test/home', label: 'Open the preview', at: at(30) } }])]
+    view()
+    expect(screen.getByRole('link', { name: 'Open the preview' }).getAttribute('target')).toBe('_blank')
+    fireEvent.click(screen.getByRole('button', { name: 'Looks good' }))
+    await waitFor(() => expect(screen.queryByText('Redesign')).toBeNull())
+    const [url, init] = fetchMock.mock.calls.find(([input]) => String(input).includes('try-verdict'))!
+    expect(String(url)).toContain('/api/v1/workspace/managers/delivery/goals/home/items/redesign/try-verdict')
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ verdict: 'good' })
+    cleanup()
+    resetForYouState()
+    view()
+    expect(screen.queryByText('Redesign')).toBeNull()
+    expect(screen.getByText('Nothing needs you.')).toBeTruthy()
+  })
+
+  it('sends Not yet with the optional note', async () => {
+    state.goals = [goal('home', [{ id: 'redesign', title: 'Redesign', done: false, tryIt: { target: '/ws/delivery', at: at(30) } }])]
+    view()
+    fireEvent.click(screen.getByRole('button', { name: 'Not yet' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What is not right yet? (optional)' }), { target: { value: 'The list jumps on load' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+    await waitFor(() => expect(screen.queryByText('Redesign')).toBeNull())
+    const [, init] = fetchMock.mock.calls.find(([input]) => String(input).includes('try-verdict'))!
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ verdict: 'not-yet', note: 'The list jumps on load' })
+  })
+
+  it('asks for a second press before approving', () => {
+    state.attention = [{ key: 'm', kind: 'approval', title: 'Merge #2318?', since: at(3), counted: true, managerId: 'delivery', goalId: 'home', actionId: 'merge2318' }]
+    state.goals = [goal('home')]
+    state.decide.mockResolvedValue(undefined)
+    view()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(state.decide).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Press again to approve' }))
+    expect(state.decide).toHaveBeenCalledWith(expect.objectContaining({ key: 'm' }), 'approve')
+  })
+
+  it('folds the digest after four lines and keeps the fold across a reload', () => {
+    updateForYou(() => ({ mark: at(120) }))
+    state.runs = Array.from({ length: 6 }, (_, position) => run(`r${position}`, { finishedAt: at(10 + position), title: `Finished ${position}` }))
+    view()
+    const digest = section('Since you looked')
+    expect(within(digest).getAllByRole('listitem')).toHaveLength(4)
+    fireEvent.click(within(digest).getByRole('button', { name: 'Show two more' }))
+    expect(within(section('Since you looked')).getAllByRole('listitem')).toHaveLength(6)
+    cleanup()
+    resetForYouState()
+    view()
+    expect(within(section('Since you looked')).getAllByRole('listitem')).toHaveLength(6)
+    expect(within(section('Since you looked')).getByRole('button', { name: 'Show less' })).toBeTruthy()
+  })
+
+  it('moves the mark only when the user leaves', async () => {
+    updateForYou(() => ({ mark: at(120) }))
+    state.runs = [run('r', { finishedAt: at(10), title: 'Finished earlier' })]
+    const page = view()
+    expect(screen.getByText('Finished earlier')).toBeTruthy()
+    page.unmount()
+    await act(() => new Promise((resolve) => setTimeout(resolve, 5)))
+    view()
+    expect(screen.queryByText('Finished earlier')).toBeNull()
+  })
+
+  it('is calm when nothing needs you, with and without the digest', () => {
+    view()
+    expect(screen.getByText('Nothing needs you.')).toBeTruthy()
+    expect(screen.getByText(/show up here\.$/)).toBeTruthy()
+    expect(sections()).toEqual([])
+    cleanup()
+    updateForYou(() => ({ mark: at(120), since: undefined, inside: false }))
+    state.runs = [run('r', { finishedAt: at(10), title: 'Finished earlier' })]
+    view()
+    expect(screen.getByText(/below is what finished meanwhile\.$/)).toBeTruthy()
+    expect(sections()).toEqual(['for-you-digest'])
+  })
+})

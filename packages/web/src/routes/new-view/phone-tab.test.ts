@@ -23,17 +23,17 @@ const walk = (steps: [string, PhoneVisit?][], from: PhoneTabState = emptyPhoneTa
 describe('newViewHomeTarget', () => {
   const workspaces = [{ id: 'm1' }, { id: 'm2' }] as unknown as Parameters<typeof newViewHomeTarget>[1]
 
-  it('opens Needs you on a phone, the remembered workspace on desktop', () => {
-    expect(newViewHomeTarget(true, workspaces, 'm2')).toBe('/w/todos')
+  it('opens For you on a phone, the remembered workspace on desktop', () => {
+    expect(newViewHomeTarget(true, workspaces, 'm2')).toBe('/w/for-you')
     expect(newViewHomeTarget(false, workspaces, 'm2')).toBe('/ws/m2')
     expect(newViewHomeTarget(false, workspaces, 'gone')).toBe('/ws/m1')
   })
 })
 
 describe('the /w redirect', () => {
-  it('leaves no trace in a stack, so Workspaces never bounces back to Needs you', () => {
-    const state = walk([['/w'], ['/w/todos', 'replace']])
-    expect(phoneTabHref('workspaces', state, '/w/todos')).toBe(NEW_VIEW_WORKSPACES)
+  it('leaves no trace in a stack, so Workspaces never bounces back to For you', () => {
+    const state = walk([['/w'], ['/w/for-you', 'replace']])
+    expect(phoneTabHref('workspaces', state, '/w/for-you')).toBe(NEW_VIEW_WORKSPACES)
   })
 
   it('opens a legacy deep link with its workspace under it, not the Workspaces list', () => {
@@ -44,7 +44,7 @@ describe('the /w redirect', () => {
 
 describe('currentTab', () => {
   it.each([
-    ['/w/todos', 'todos'],
+    ['/w/for-you', 'todos'],
     ['/w/now', 'todos'],
     ['/w/tasks', 'tasks'],
     ['/w/tasks/p1/run', 'tasks'],
@@ -68,11 +68,11 @@ describe('currentTab', () => {
 })
 
 describe('per-tab back stacks', () => {
-  it('opens a goal from Needs you as list › workspace › goal in the Workspaces stack (prototype openGoal)', () => {
-    const state = walk([['/w/todos'], ['/ws/m1/goals/g1?item=i1']])
+  it('opens a goal from For you as list › workspace › goal in the Workspaces stack (prototype openGoal)', () => {
+    const state = walk([['/w/for-you'], ['/ws/m1/goals/g1?item=i1']])
     expect(state.tab).toBe('workspaces')
     expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1', '/ws/m1/goals/g1?item=i1'])
-    expect(state.stacks.todos).toEqual(['/w/todos'])
+    expect(state.stacks.todos).toEqual(['/w/for-you'])
     expect(phoneStackBack(state)).toBe('/ws/m1')
   })
 
@@ -80,13 +80,13 @@ describe('per-tab back stacks', () => {
     let state = walk([['/w/workspaces'], ['/ws/m1'], ['/ws/m1/goals/g1']])
     state = walk([[phoneTabHref('todos', state, '/ws/m1/goals/g1'), 'tab']], state)
     expect(state.tab).toBe('todos')
-    expect(phoneTabHref('workspaces', state, '/w/todos')).toBe('/ws/m1/goals/g1')
+    expect(phoneTabHref('workspaces', state, '/w/for-you')).toBe('/ws/m1/goals/g1')
     state = walk([['/ws/m1/goals/g1', 'tab']], state)
     expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1', '/ws/m1/goals/g1'])
   })
 
-  it('keeps the goal in the bar while visiting Needs you', () => {
-    const state = walk([['/ws/m1/goals/g1'], ['/w/todos', 'tab']])
+  it('keeps the goal in the bar while visiting For you', () => {
+    const state = walk([['/ws/m1/goals/g1'], ['/w/for-you', 'tab']])
     expect(state.tab).toBe('todos')
     expect(phoneGoalContext(state)).toEqual({ workspaceId: 'm1', goalId: 'g1' })
   })
@@ -106,7 +106,7 @@ describe('per-tab back stacks', () => {
   })
 
   it('a tab’s root has nothing to go back to', () => {
-    expect(phoneStackBack(walk([['/w/todos']]))).toBeNull()
+    expect(phoneStackBack(walk([['/w/for-you']]))).toBeNull()
     expect(phoneStackBack(walk([['/w/workspaces']]))).toBeNull()
     expect(phoneStackBack(walk([['/w/more']]))).toBeNull()
   })
@@ -132,7 +132,7 @@ describe('tapping the current tab again', () => {
 describe('phoneStackLabel', () => {
   const names = { workspace: (id: string) => (id === 'm1' ? 'cezar' : undefined), goal: () => 'New view on phones' }
   it.each([
-    ['/w/todos', 'Needs you'],
+    ['/w/for-you', 'For you'],
     ['/w/tasks', 'Tasks'],
     ['/ws/m1/goals/g1/todo', 'Checklist'],
     [NEW_VIEW_WORKSPACES, 'Workspaces'],
