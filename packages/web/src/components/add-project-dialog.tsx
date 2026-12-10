@@ -13,7 +13,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { ADD_PROJECT_PHONE_SHEET } from '@/components/add-project-sheet'
 import { FolderBrowser, useBrowseTarget } from '@/components/folder-browser'
+import { cn } from '@/lib/utils'
 
 /**
  * "Add project → Open local folder" (multi-project spec, "Add project" / step 4.2).
@@ -38,7 +40,7 @@ export function AddProjectDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   /** Stay where you are and hand the new project back (the new view's first run), instead of opening it. */
-  onAdded?: (projectId: string) => void
+  onAdded?: (projectId: string, name: string) => void
 }) {
   // `null` = the independently configured browse root. The dialog never spells that path itself
   // — it only ever echoes what it was told.
@@ -76,7 +78,7 @@ export function AddProjectDialog({
     register.mutate(target, {
       onSuccess: ({ project }) => {
         onOpenChange(false)
-        if (onAdded) return onAdded(project.id)
+        if (onAdded) return onAdded(project.id, project.name)
         // Raw react-router `useNavigate`, not the scope-aware wrapper: this is a deliberate
         // cross-project jump, and `/p/…` targets pass through the wrapper untouched anyway.
         navigate(`/p/${encodeURIComponent(project.id)}/`)
@@ -86,7 +88,7 @@ export function AddProjectDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-slot="add-project-dialog" className="sm:max-w-lg">
+      <DialogContent data-slot="add-project-dialog" className={cn('sm:max-w-lg', ADD_PROJECT_PHONE_SHEET)}>
         <DialogHeader>
           <DialogTitle>Open local folder</DialogTitle>
           <DialogDescription>
@@ -134,7 +136,7 @@ export function AddProjectDialog({
           >
             {target ?? ''}
           </span>
-          <span className="flex shrink-0 gap-2">
+          <span className="flex shrink-0 gap-2 max-sm:[&>button]:min-h-11 max-sm:[&>button]:flex-1">
             <Button variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>

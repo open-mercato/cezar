@@ -338,7 +338,7 @@ describe('AddProjectDialog with onAdded (the first run)', () => {
     await waitFor(() => expect(rows().getByText('notes')).toBeTruthy())
     fireEvent.click(rows().getByText('notes'))
     fireEvent.click(addButton())
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith('notes'))
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith('notes', 'notes'))
     expect(screen.getByTestId('location').textContent).toBe('/p/cezar/')
   })
 })

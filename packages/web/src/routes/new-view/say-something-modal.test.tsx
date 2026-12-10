@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
   moveTask: vi.fn(),
   predictions: { predictions: [] as unknown[], loading: false },
   predictedFor: [] as unknown[],
+  connected: [{ id: 'sample' }] as unknown[],
 }))
 
 
@@ -58,7 +59,7 @@ vi.mock('./workspace-predictions', () => ({
   useWorkspacePredictions: (workspace: unknown, options: unknown) => { api.predictedFor.push([workspace, options]); return api.predictions },
 }))
 vi.mock('./goal/goal-data', () => ({ useMoveGoalTask: () => ({ mutate: api.moveTask, isPending: false }) }))
-vi.mock('./use-workspace-workflows', () => ({ resolveWorkspaceProjects: () => [], useWorkspaceWorkflows: () => ({ allItems: [{ workflow: { name: 'bugfix' } }] }) }))
+vi.mock('./use-workspace-workflows', () => ({ resolveWorkspaceProjects: () => api.connected, useWorkspaceWorkflows: () => ({ allItems: [{ workflow: { name: 'bugfix' } }] }) }))
 
 import { SaySomethingModal } from './say-something-modal'
 import { openSaySomething, resetSaySomething, useSayFlash } from './say-something-store'
@@ -118,6 +119,7 @@ beforeEach(() => {
   api.moveTask.mockReset()
   api.predictions = { predictions: [], loading: false }
   api.predictedFor = []
+  api.connected = [{ id: 'sample' }]
 })
 
 afterEach(() => {
@@ -417,5 +419,35 @@ describe('SaySomethingModal', () => {
     expect(input()).toBe(box)
     expect(order()).toEqual(['say-heading', 'say-input', 'say-below'])
     expect(modal.querySelector('[data-slot="say-below"]')!.contains(document.querySelector('[data-slot="say-answer"]'))).toBe(true)
+  })
+})
+
+describe('SaySomethingModal Add a repo shortcut (item-5b4756)', () => {
+  const shortcut = () => document.querySelector<HTMLElement>('[data-slot="say-add-repo"]')
+
+  it('stays hidden for ordinary requests', async () => {
+    renderModal()
+    await open()
+    await type('Fix the login redirect')
+    expect(shortcut()).toBeNull()
+  })
+
+  it('shows when the draft asks to add a repo, opening the add choices for the target workspace', async () => {
+    renderModal()
+    await open()
+    await type('add the payments repo')
+    expect(shortcut()?.textContent).toContain('Adding a repo?')
+    fireEvent.pointerDown(within(shortcut()!).getByRole('button', { name: 'Add a repo' }), { button: 0, ctrlKey: false })
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    expect(screen.getByText('Add a repo to Alpha')).toBeTruthy()
+    expect(document.querySelector('[data-slot="add-project-local"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="add-project-clone"]')).not.toBeNull()
+  })
+
+  it('offers it up front when the workspace has no repos', async () => {
+    api.connected = []
+    renderModal()
+    await open()
+    expect(shortcut()?.textContent).toContain('Alpha has no repos yet.')
   })
 })

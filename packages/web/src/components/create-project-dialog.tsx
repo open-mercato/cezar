@@ -18,6 +18,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { GithubTemplateInput } from '@/components/github-template-input'
+import { ADD_PROJECT_PHONE_SHEET } from '@/components/add-project-sheet'
 import { cn } from '@/lib/utils'
 
 /** Typing a space gives a dash, the way GitHub's own new-repository form suggests it: the name is
@@ -40,7 +41,7 @@ function toRepoName(input: string): string {
  * Same conventions as the clone dialog: progress is `checkout-progress` filtered to this
  * dialog's own id, and errors are the server's words, verbatim.
  */
-export function CreateProjectDialog({ open, onOpenChange, onAdded }: { open: boolean; onOpenChange: (open: boolean) => void; onAdded?: (projectId: string) => void }) {
+export function CreateProjectDialog({ open, onOpenChange, onAdded }: { open: boolean; onOpenChange: (open: boolean) => void; onAdded?: (projectId: string, name: string) => void }) {
   const [name, setName] = useState('')
   const [useGithub, setUseGithub] = useState(true)
   const [owner, setOwner] = useState('')
@@ -114,7 +115,7 @@ export function CreateProjectDialog({ open, onOpenChange, onAdded }: { open: boo
       {
         onSuccess: ({ project }) => {
           onOpenChange(false)
-          if (onAdded) return onAdded(project.id)
+          if (onAdded) return onAdded(project.id, project.name)
           navigate(`/p/${encodeURIComponent(project.id)}/`)
         },
       },
@@ -134,6 +135,7 @@ export function CreateProjectDialog({ open, onOpenChange, onAdded }: { open: boo
         data-slot="create-project-dialog"
         className={cn(
           'max-h-[calc(100dvh-2rem)] overflow-y-auto',
+          ADD_PROJECT_PHONE_SHEET,
           // Desktop: a FIXED height, header/body/footer rows, each column scrolling on its own —
           // so choosing "From a template", filtering the list or a long org list never resizes
           // (and so never re-centres and shifts) the dialog.

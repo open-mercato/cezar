@@ -255,3 +255,7 @@ Data and AI calls: `AI-SORTING.md`. Questions: [sort-view], [sort-threshold], [h
 - Assisted review (`ar-*`) and Notes (`nt-*`) scenarios: they follow existing review and trunk features; map them when
   their stack PRs are planned.
 - Classic stays today’s cockpit; only the view switch and the legend touch it.
+
+## Add a repo (item-5b4756)
+
+Settings › Projects › Add repo, the Say something shortcut and phone More reuse `AddProjectMenu` and its dialogs; see `ADD-REPO.md`. Scenario: `add-repo`.

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { getGoals, goalQueryKeys } from '@/api/goals'
 import { sendManagerMessage, useCreateManager, useManagers, useSetManagerActive } from '@/api/managers'
+import { useProjects } from '@/api/queries'
 import { routeSay } from '@/api/say-route'
 import { Composer, type ComposerHandle } from '@/components/composer/composer'
 import type { AttachmentsChangeReason, PendingAttachment } from '@/components/composer/composer-attachments'
@@ -12,13 +13,16 @@ import { useChatDraft } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { useKeyboardOpen } from '@/lib/keyboard-inset'
+import { cn } from '@/lib/utils'
 
+import { AddRepoMenu, wantsAddRepo } from './add-repo'
 import { workspacePath } from './paths'
 import { SayOptionsRow, sayOptionsSummary } from './say-options'
 import { SayAnswerCard, SayHeading, SaySuggestions } from './say-answer'
 import { deliverSay, NO_SAY_OPTIONS, routedSayReceipt, SayPausedError, sayTaskDefaults, type SayOptions, type SayReceipt } from './say-send'
 import { SAY_SOMETHING_LABEL, SAY_SOMETHING_UNDO_MS } from './say-something'
 import { sameSayTarget, sayAtQuery, sayDestination, sayPickerGroups, sayTargetLabel, stripSayAt, type SayDestination } from './say-target'
+import { resolveWorkspaceProjects } from './use-workspace-workflows'
 
 const LINK = 'text-muted-foreground underline decoration-foreground/30 underline-offset-2 hover:text-foreground'
 const LINE = 'flex flex-wrap items-baseline gap-x-2 gap-y-1 px-1 text-meta text-muted-foreground'
@@ -224,6 +228,7 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
   lastSent: string | undefined
 }) {
   const managers = useManagers().data?.managers
+  const projects = useProjects().data
   const composer = useRef<ComposerHandle>(null)
   const [override, setOverride] = useState<SayTarget | null>(null)
   // Options reset on every open (the user's decision): this body unmounts with the sheet.
@@ -260,6 +265,9 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
   // The heading and rows follow where the draft goes, else the workspace on screen.
   const targetId = line?.target && (hasText || line.pinned) ? line.target.workspaceId : current?.id
   const targetWorkspace = managers?.find((entry) => entry.id === targetId) ?? (targetId === current?.id ? current : undefined)
+  // item-5b4756: the same Add a repo shortcut as the desktop modal.
+  const connectedRepos = targetWorkspace && projects ? resolveWorkspaceProjects(targetWorkspace, projects.projects).length : undefined
+  const showAddRepo = !busy && !noWorkspaces && targetWorkspace !== undefined && wantsAddRepo(text, connectedRepos)
   const prefill = (next: string) => {
     onText(next)
     requestAnimationFrame(() => composer.current?.focusAt(next.length))
@@ -302,6 +310,15 @@ function SayBody({ current, text, onText, images, onImagesChange, busy, status, 
       ) : (
         <TargetLine line={line} hasText={hasText} onPicker={() => setPicker({ query: '', fromAt: false })} onPin={setOverride} onUnpin={() => setOverride(null)} />
       )}
+      {showAddRepo && targetWorkspace ? (
+        <p className={LINE} data-slot="phone-say-add-repo">
+          <span>{connectedRepos === 0 ? `${targetWorkspace.name} has no repos yet.` : 'Adding a repo?'}</span>
+          <AddRepoMenu
+            workspace={targetWorkspace}
+            trigger={<button type="button" className={cn(LINK, 'min-h-8')} data-slot="phone-say-add-repo-open">Add a repo</button>}
+          />
+        </p>
+      ) : null}
       {status}
       {blocked ? <PausedLine target={blocked} /> : null}
       <p className={LINE}>

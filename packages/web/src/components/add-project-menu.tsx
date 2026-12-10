@@ -25,21 +25,30 @@ import { trackAddProjectOpened } from '@/lib/telemetry'
  * Not gh-gated here: the dialogs are mounted only while open, so a shell without a QueryClient
  * still renders the menu, and the degradation lands one click later with the server's own words.
  */
-/** `onAdded` keeps the user where they are (the new view's first run) instead of opening the project. */
-export function AddProjectMenu({ className, onAdded }: { className?: string; onAdded?: (projectId: string) => void }) {
+/** `onAdded` keeps the user where they are (the new view's first run) instead of opening the project.
+ *  `trigger` replaces the button (the new view's Add repo rows), `heading` the menu's label. */
+export function AddProjectMenu({ className, onAdded, trigger, heading = 'Add project', align = 'start' }: {
+  className?: string
+  onAdded?: (projectId: string, name: string) => void
+  trigger?: React.ReactElement
+  heading?: string
+  align?: 'start' | 'end'
+}) {
   const [browsing, setBrowsing] = React.useState(false)
   const [cloning, setCloning] = React.useState(false)
   const [creating, setCreating] = React.useState(false)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="sm" data-slot="add-project" aria-label="Add project" className={className}>
-          <PlusIcon className="size-3.5" aria-hidden="true" />
-          Add project
-        </Button>
+        {trigger ?? (
+          <Button variant="ghost" size="sm" data-slot="add-project" aria-label="Add project" className={className}>
+            <PlusIcon className="size-3.5" aria-hidden="true" />
+            Add project
+          </Button>
+        )}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-56">
-        <DropdownMenuLabel className="text-xs text-soft-foreground">Add project</DropdownMenuLabel>
+      <DropdownMenuContent align={align} className="w-56">
+        <DropdownMenuLabel className="truncate text-xs text-soft-foreground">{heading}</DropdownMenuLabel>
         <DropdownMenuItem
           data-slot="add-project-local"
           onSelect={() => {

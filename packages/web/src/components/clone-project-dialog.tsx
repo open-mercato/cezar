@@ -16,6 +16,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { ADD_PROJECT_PHONE_SHEET } from '@/components/add-project-sheet'
+import { cn } from '@/lib/utils'
 import { Label } from '@/components/ui/label'
 
 /**
@@ -70,7 +72,7 @@ export function CloneProjectDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   /** Hand the clone back instead of opening it (the new view's first run). */
-  onAdded?: (projectId: string) => void
+  onAdded?: (projectId: string, name: string) => void
 }) {
   const [url, setUrl] = useState('')
   const [name, setName] = useState('')
@@ -127,7 +129,7 @@ export function CloneProjectDialog({
       {
         onSuccess: ({ project }) => {
           onOpenChange(false)
-          if (onAdded) return onAdded(project.id)
+          if (onAdded) return onAdded(project.id, project.name)
           // Raw react-router `useNavigate`, not the scope-aware wrapper — a deliberate
           // cross-project jump, exactly as the folder-browser dialog does.
           navigate(`/p/${encodeURIComponent(project.id)}/`)
@@ -164,7 +166,7 @@ export function CloneProjectDialog({
     <Dialog open={open} onOpenChange={(next) => (checkout.isPending ? undefined : onOpenChange(next))}>
       <DialogContent
         data-slot="clone-project-dialog"
-        className="min-w-0 max-h-[calc(100dvh-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-lg"
+        className={cn('min-w-0 max-h-[calc(100dvh-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-lg', ADD_PROJECT_PHONE_SHEET)}
       >
         <DialogHeader>
           <DialogTitle>Clone from GitHub</DialogTitle>

@@ -1,4 +1,4 @@
-import { BotIcon, ChevronRightIcon, CircleCheckIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SearchIcon, ServerIcon, SettingsIcon, SlidersHorizontalIcon, SmartphoneIcon } from 'lucide-react'
+import { BotIcon, ChevronRightIcon, CircleCheckIcon, FolderPlusIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RepeatIcon, SearchIcon, ServerIcon, SettingsIcon, SlidersHorizontalIcon, SmartphoneIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 
@@ -12,6 +12,7 @@ import { CONNECT_PHONE_HREF } from '@/components/phones-summary'
 import { phoneIconState } from '@/components/relay-status'
 import { ThemeToggle } from '@/components/theme-toggle'
 
+import { AddRepoMenu } from './add-repo'
 import { NewViewPage } from './new-view-shell'
 import { useWorkspaces } from './new-view-sidebar'
 import { doneGoalsPath, NEW_VIEW_SETUP, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, routinesPath, workspaceChatPath, workspaceIdOf, workspaceSettingsPath } from './paths'
@@ -92,6 +93,19 @@ export function PhoneMore() {
       <Row icon={<SearchIcon aria-hidden="true" />} onClick={() => openCommandPalette()}>Search everything</Row>
       {workspace ? (
         <Row icon={<SlidersHorizontalIcon aria-hidden="true" />} to={workspaceSettingsPath(workspace.id)}>Settings for {workspace.name}</Row>
+      ) : null}
+      {workspace ? (
+        // item-5b4756: one tap to a folder, a clone or a new repo; it joins this workspace.
+        <AddRepoMenu
+          workspace={workspace}
+          trigger={(
+            <button type="button" className={ROW} data-slot="more-add-repo">
+              <span className="text-muted-foreground [&>svg]:size-[18px]"><FolderPlusIcon aria-hidden="true" /></span>
+              <span className="min-w-0 flex-1 truncate">Add a repo to {workspace.name}</span>
+              <ChevronRightIcon className="size-4 text-soft-foreground" aria-hidden="true" />
+            </button>
+          )}
+        />
       ) : null}
       <Row icon={<SettingsIcon aria-hidden="true" />} to="/settings/global">Global settings</Row>
       <Row icon={<PlusIcon aria-hidden="true" />} to={NEW_VIEW_WELCOME}>New workspace</Row>

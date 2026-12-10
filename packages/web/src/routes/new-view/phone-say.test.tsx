@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   resume: vi.fn(),
   predictions: { predictions: [] as unknown[], loading: false },
   predictedFor: [] as unknown[],
+  connected: [{ id: 'docs' }] as unknown[],
 }))
 
 
@@ -40,7 +41,7 @@ vi.mock('./workspace-predictions', () => ({
   MAX_PREDICTIONS: 3,
   useWorkspacePredictions: (workspace: unknown, options: unknown) => { api.predictedFor.push([workspace, options]); return api.predictions },
 }))
-vi.mock('./use-workspace-workflows', () => ({ resolveWorkspaceProjects: () => [], useWorkspaceWorkflows: () => ({ allItems: [{ workflow: { name: 'bugfix' } }] }) }))
+vi.mock('./use-workspace-workflows', () => ({ resolveWorkspaceProjects: () => api.connected, useWorkspaceWorkflows: () => ({ allItems: [{ workflow: { name: 'bugfix' } }] }) }))
 vi.mock('@/api/managers', async (original) => ({
   ...await original<typeof import('@/api/managers')>(),
   sendManagerMessage: api.sendManagerMessage,
@@ -90,6 +91,7 @@ beforeEach(() => {
   api.sendGoalMessage.mockResolvedValue({ message: {} })
   api.predictions = { predictions: [], loading: false }
   api.predictedFor = []
+  api.connected = [{ id: 'docs' }]
 })
 afterEach(() => {
   cleanup()
@@ -324,5 +326,29 @@ describe('PhoneSay', () => {
     expect(document.querySelector('[data-slot="say-answer"]')).toBeNull()
     expect(suggestions()).not.toBeNull()
     expect((api.predictedFor.at(-1) as [unknown, { exclude: unknown[] }])[1].exclude).toEqual(['', 'Tidy the guides'])
+  })
+})
+
+describe('PhoneSay Add a repo shortcut (item-5b4756)', () => {
+  const shortcut = () => document.querySelector<HTMLElement>('[data-slot="phone-say-add-repo"]')
+
+  it('stays hidden for ordinary requests and shows when the draft asks to add a repo', async () => {
+    routed({ target: target({ workspaceId: 'docs', workspaceName: 'Docs' }), sure: true, alternative: null })
+    renderSay()
+    openSheet()
+    await type('Fix the broken link on the home page')
+    expect(shortcut()).toBeNull()
+    await type('clone the design tokens repo')
+    expect(shortcut()?.textContent).toContain('Adding a repo?')
+    fireEvent.pointerDown(within(shortcut()!).getByRole('button', { name: 'Add a repo' }), { button: 0, ctrlKey: false })
+    expect(await screen.findByText('Add a repo to Docs')).toBeTruthy()
+  })
+
+  it('offers it up front when the workspace on screen has no repos', async () => {
+    api.connected = []
+    renderSay()
+    openSheet()
+    await act(() => vi.advanceTimersByTimeAsync(10))
+    expect(shortcut()?.textContent).toContain('Docs has no repos yet.')
   })
 })

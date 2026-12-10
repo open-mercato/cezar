@@ -1024,6 +1024,8 @@ svg.i.s16{width:16px;height:16px}
 .chipbtn.addp{border-style:dashed}
 .pop.approp{left:0;top:calc(100% + 6px);width:224px}
 .pop.approp button{gap:10px}
+.anchor.pmore-anchor{display:flex;width:100%}
+
 .ag-list{display:flex;flex-direction:column;gap:12px;margin:6px 0 18px}
 .ag-card{border:1px solid var(--border);border-radius:14px;background:var(--card);padding:14px 16px}
 .ag-card.ok{border-color:color-mix(in srgb,var(--success) 40%,var(--border))}
