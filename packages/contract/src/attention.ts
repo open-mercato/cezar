@@ -29,6 +29,24 @@ export const attentionFailureCallSchema = z.object({
 });
 export type AttentionFailureCall = z.infer<typeof attentionFailureCallSchema>;
 
+/** `POST /workspace/managers/:id/failure-call` (`cez manager task needs-you|retrying|clear-call`): `call: null` clears it. */
+export const managerFailureCallInputSchema = z.object({
+  projectId: z.string().min(1).max(200),
+  runId: z.string().min(1).max(200),
+  call: attentionFailureCallSchema.shape.call.nullable(),
+  why: attentionFailureCallSchema.shape.why,
+});
+export type ManagerFailureCallInput = z.infer<typeof managerFailureCallInputSchema>;
+
+export const managerFailureCallResponseSchema = z.object({
+  projectId: z.string(),
+  runId: z.string(),
+  /** The failed attention item the call sits on; a newer failure of the run has a new key and drops it. */
+  key: z.string(),
+  failureCall: attentionFailureCallSchema.nullable(),
+});
+export type ManagerFailureCallResponse = z.infer<typeof managerFailureCallResponseSchema>;
+
 export const attentionItemSchema = z.object({
   /** Stable per item: a re-raised wait gets a new key. */
   key: z.string(),

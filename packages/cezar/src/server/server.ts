@@ -10,6 +10,7 @@ import { answerQuestionInputSchema, messageInputSchema, parseQuestionKey, questi
 import { DEFAULT_PHONE_PUSH_PREFS, attentionOverrideClearInputSchema, attentionOverrideInputSchema, phonePushPrefsSchema, phonePushSettingsSchema, type AttentionResponse, type GitStatusResponse } from '@open-mercato/cezar-contract';
 import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount } from '../attention/list.ts';
 import { createAttentionOverrideStore, nextOverrideWake, type AttentionOverrideStore } from '../attention/overrides.ts';
+import { createFailureCallStore, type FailureCallStore } from '../attention/failure-calls.ts';
 import { createPrEndMemory, prEndLookup, type PrEndMemory } from '../attention/pr-ends.ts';
 import { createAttentionAnnouncer, createAttentionService } from '../attention/service.ts';
 import { bulkRunsInputSchema, deleteExpiredArchivedInputSchema, deriveTaskState, reclaimWorktreesInputSchema } from '@open-mercato/cezar-contract';
@@ -68,6 +69,8 @@ import {
   managerFollowTaskInputSchema,
   managerGoalTaskInputSchema,
   managerCancelTaskInputSchema,
+  managerFailureCallInputSchema,
+  type ManagerFailureCallResponse,
   managerRetryTaskInputSchema,
   managerSwitchTaskInputSchema,
   runsListQuerySchema,
@@ -642,6 +645,8 @@ export interface ServerDeps {
   reviewPublishTask?: ReturnType<typeof createReviewPublishTask>;
   /** Tests inject one off disk; the default lives in `~/.cezar/attention-overrides.json`. */
   attentionOverrides?: AttentionOverrideStore;
+  /** Tests inject one off disk; the default lives in `~/.cezar/attention-failure-calls.json`. */
+  failureCalls?: FailureCallStore;
   /** Tests inject one off disk; the default lives in `~/.cezar/attention-pr-ends.json`. */
   prEnds?: PrEndMemory;
   /** How `POST /api/projects/checkout` (step 4.3) actually clones. Defaults to
@@ -10198,6 +10203,7 @@ export function createAppParts(deps: ServerDeps) {
     const projects = available.map((source) => ({ id: source.id, runs: source.runs() }));
     const roots = new Map(available.map((source) => [source.id, source.root]));
     const overrides = await attentionOverrides.list().catch(() => []);
+    const calls = await failureCalls.list().catch(() => []);
     armSnoozeWake(overrides);
     // Fresh forge answers first; what the cache has forgotten, from what cezar saw end (review 2, finding 1).
     const ends = prEndLookup(await prEnds.load().catch(() => new Map()), {
@@ -10217,6 +10223,7 @@ export function createAppParts(deps: ServerDeps) {
       now: Date.now(),
       olderAfterDays: inbox?.olderAfterDays ?? 0,
       overrides,
+      failureCalls: calls,
       prState: (projectId, number) => {
         const root = roots.get(projectId);
         return root ? ends.lookup(root, number) : undefined;
@@ -10254,6 +10261,7 @@ export function createAppParts(deps: ServerDeps) {
   };
   deps.onDispose?.(() => { if (snoozeTimer) clearTimeout(snoozeTimer); });
   const attentionOverrides = deps.attentionOverrides ?? createAttentionOverrideStore();
+  const failureCalls = deps.failureCalls ?? createFailureCallStore();
   const prEnds = deps.prEnds ?? createPrEndMemory();
   // Recounts only while a phone could hear a count push; health and GET read lazily through the cache.
   const attention = createAttentionService({ read: readAttention, wanted: () => phonePairing.wantsCounts() });
@@ -10618,6 +10626,19 @@ export function createAppParts(deps: ServerDeps) {
     .post('/workspace/managers/:id/task-cancel', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerCancelTaskInputSchema), async (c) => {
       const cancelled = await managerEngine.cancelTask(c.req.valid('param').id, c.req.valid('json'), c.req.header(MANAGER_TURN_TOKEN_HEADER));
       return 'error' in cancelled ? c.json({ error: cancelled.error }, cancelled.status) : c.json(cancelled);
+    })
+    // A manager's call on a failed task (spec 2026-12-10-for-you): For you's Decide reads it off the attention list.
+    .post('/workspace/managers/:id/failure-call', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerFailureCallInputSchema), async (c) => {
+      const id = c.req.valid('param').id;
+      const input = c.req.valid('json');
+      const target = await managerEngine.failureCallTarget(id, input);
+      if ('error' in target) return c.json({ error: target.error }, target.status);
+      const failureCall = input.call === null ? null : { call: input.call, ...(input.why ? { why: input.why } : {}), at: new Date().toISOString() };
+      if (failureCall) await failureCalls.set({ ...target, managerId: id, ...failureCall });
+      else await failureCalls.clear(target.projectId, target.runId);
+      attentionChanged();
+      const body: ManagerFailureCallResponse = { ...target, failureCall };
+      return c.json(body);
     })
     .post('/workspace/managers/:id/task-switch', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerSwitchTaskInputSchema), async (c) => {
       const switched = await managerEngine.switchTask(c.req.valid('param').id, c.req.valid('json'));

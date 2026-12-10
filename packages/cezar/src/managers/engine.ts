@@ -24,6 +24,7 @@ import {
   type ManagerActionStatus,
   type ManagerActivityNotice,
   type ManagerCancelTaskInput,
+  type ManagerFailureCallInput,
   type ManagerCancelTaskResponse,
   type ManagerCommand,
   type ManagerConnectorsResponse,
@@ -169,7 +170,7 @@ import { goalChecklistPriorities } from './goal-priorities.ts';
 import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
 import { effectiveMergeProposals, goalRunRefs, withLandedChecklist } from './routines.ts';
 import { claudeAutoMemory, memoryCompaction, memoryResponse, persistMemoryResult, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
-import { buildSnapshot, findRun, gateAttention, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
+import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
 import { askWithTaskDrafts, isReviewQuestion, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
 import {
   ageLabel,
@@ -4881,6 +4882,19 @@ export class ManagerEngine {
    * Stops a task and every task it dispatched through the cockpit's own cancel route. By default
    * only a task this manager started; `cancelAnyTask` widens that to its write projects.
    */
+  /** `cez manager task needs-you|retrying|clear-call` (spec 2026-12-10-for-you): the failed run and the
+   *  attention key the call sits on. The server stores it; a watch check makes no call. */
+  async failureCallTarget(id: string, input: ManagerFailureCallInput): Promise<{ projectId: string; runId: string; key: string } | ManagerRefusal> {
+    const scope = await this.toolScope(id, input.projectId, true);
+    if ('error' in scope) return scope;
+    const run = findRun(scope.source?.runs() ?? [], input.runId);
+    if (!run) return { error: 'task not found', status: 404 };
+    if (input.call !== null && run.status !== 'failed') {
+      return { error: `task ${run.id} is ${run.status}, not failed: only a failed task takes needs-you or retrying`, status: 409 };
+    }
+    return { projectId: input.projectId, runId: run.id, key: settledKey('task-failed', input.projectId, run) };
+  }
+
   async cancelTask(id: string, input: ManagerCancelTaskInput, token?: string): Promise<ManagerCancelTaskResponse | ManagerRefusal> {
     const turn = this.runtimes.get(id)?.active;
     if (turn?.removalRequestId && turn.token === token) {

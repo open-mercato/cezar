@@ -18,6 +18,7 @@ import {
   type GoalChecklistFinalRole,
   type GoalChecklistPlacement,
   type GoalChecklistUserItem,
+  type GoalChecklistTryVerdict,
   type GoalHandedFrom,
   type GoalHandoff,
   type GoalRoutineRef,
@@ -713,7 +714,10 @@ export class GoalsStore {
           result = null;
           return goal;
         }
-        const { task: _task, doneAt: _doneAt, doneBy: _doneBy, reopened: _reopened, fixedIn, ...base } = current;
+        const { task: _task, doneAt: _doneAt, doneBy: _doneBy, reopened: _reopened, fixedIn, tryIt: oldTry, tryVerdict: oldVerdict, ...base } = current;
+        // A new or cleared Try it asks again: the old verdict answered the old one (item-a18b49).
+        const tryIt = input.tryIt === undefined ? oldTry : input.tryIt === null ? undefined : { ...input.tryIt, at };
+        const tryVerdict = input.tryIt === undefined ? oldVerdict : undefined;
         // A relink or an untick starts the work over; a rename keeps where it landed.
         const keepFixed = fixedIn && input.task === undefined && input.done !== false;
         const done = input.done ?? current.done;
@@ -724,6 +728,8 @@ export class GoalsStore {
           done,
           ...(task ? { task } : {}),
           ...(keepFixed ? { fixedIn } : {}),
+          ...(tryIt ? { tryIt } : {}),
+          ...(tryVerdict ? { tryVerdict } : {}),
           ...(done
             ? input.done === true && (!current.done || isAutomaticDoneBy(current.doneBy))
               ? { doneAt: at, doneBy: input.by ?? 'user' }
@@ -732,6 +738,33 @@ export class GoalsStore {
           // Unticking an item its task's landed work ticked keeps it open; a new task starts over.
           ...(!done && ((input.done === false && (readLanded || Boolean(fixedIn) || isAutomaticDoneBy(current.doneBy))) || (current.reopened && input.task === undefined)) ? { reopened: true as const } : {}),
         };
+        const next = { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt: at };
+        result = { goal: next, item };
+        return next;
+      }),
+    );
+    return result;
+  }
+
+  /** The user's Looks good / Not yet on an item's Try it (item-a18b49). Never ticks it; `'no-try'` when nothing is to try. */
+  setTryVerdict(
+    managerId: string,
+    goalId: string,
+    itemId: string,
+    verdict: Omit<GoalChecklistTryVerdict, 'at'>,
+    at: string,
+  ): { goal: Goal; item: GoalChecklistUserItem } | 'no-try' | null | undefined {
+    let result: { goal: Goal; item: GoalChecklistUserItem } | 'no-try' | null | undefined;
+    this.mutate(managerId, (goals) =>
+      goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        const mine = goal.checklist?.mine ?? [];
+        const current = mine.find((item) => item.id === itemId);
+        if (!current || !current.tryIt) {
+          result = current ? 'no-try' : null;
+          return goal;
+        }
+        const item: GoalChecklistUserItem = { ...current, tryVerdict: { verdict: verdict.verdict, ...(verdict.note ? { note: verdict.note } : {}), at } };
         const next = { ...goal, checklist: { ...goal.checklist, mine: mine.map((entry) => (entry.id === itemId ? item : entry)) }, updatedAt: at };
         result = { goal: next, item };
         return next;

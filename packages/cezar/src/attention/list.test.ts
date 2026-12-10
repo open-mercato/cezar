@@ -391,4 +391,21 @@ describe('phoneBadgeCount', () => {
     expect(phoneBadgeCount(items, ['failed'])).toBe(1);
     expect(phoneBadgeCount(items, [])).toBe(0);
   });
+
+  it('attaches a manager\'s failure call only to the failure it was made on (item-a18b49)', () => {
+    const failed = run('bad', { status: 'failed', finishedAt: ago(2) });
+    const key = `task-failed:app:bad:${failed.finishedAt}`;
+    const call = { projectId: 'app', runId: 'bad', managerId: 'mgr', call: 'needs-you' as const, why: 'Sign in to the registry', at: ago(1) };
+    const base = sources({ projects: [{ id: 'app', runs: [failed] }] });
+    const without = buildAttentionList(base);
+    const marked = buildAttentionList({ ...base, failureCalls: [{ ...call, key }] });
+    const item = attentionResponseSchema.parse(marked).items.find((entry) => entry.kind === 'failed');
+    expect(item?.key).toBe(key);
+    expect(item?.failureCall).toEqual({ call: 'needs-you', why: 'Sign in to the registry', at: call.at });
+    expect(marked.revision).not.toBe(without.revision);
+    // The same run failed again later: a new key, so the old call is stale and dropped.
+    const stale = buildAttentionList({ ...base, failureCalls: [{ ...call, key: `task-failed:app:bad:${ago(30)}` }] });
+    expect(stale.items.find((entry) => entry.kind === 'failed')?.failureCall).toBeUndefined();
+    expect(stale.revision).toBe(without.revision);
+  });
 });

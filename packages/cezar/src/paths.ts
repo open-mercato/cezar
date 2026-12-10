@@ -161,6 +161,11 @@ export function attentionOverridesPath(): string {
   return join(cezarHomeDir(), 'attention-overrides.json');
 }
 
+/** A manager's needs-you / retrying calls on failed tasks (spec 2026-12-10-for-you, SIGNALS.md). */
+export function attentionFailureCallsPath(): string {
+  return join(cezarHomeDir(), 'attention-failure-calls.json');
+}
+
 /** Pull requests cezar has seen end, so a Probably done verdict outlives the forge cache. */
 export function attentionPrEndsPath(): string {
   return join(cezarHomeDir(), 'attention-pr-ends.json');

@@ -20,6 +20,7 @@ import { taskAttention } from '../managers/snapshot.ts';
 import { activeOverrides } from './overrides.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { attentionDecisionGoals } from './decision-goals.ts';
+import { failureCallFor, type FailureCallRecord } from './failure-calls.ts';
 
 /**
  * The attention list (spec 2026-11-20-phone-notifications-inbox, variant D): one list per computer,
@@ -45,6 +46,8 @@ export interface AttentionSources {
   /** Any PR in a project, as the forge cache already knows it: a question card's declared or mentioned PR. */
   prState?: (projectId: string, number: number) => PrEnd | undefined;
   overrides?: readonly AttentionOverride[];
+  /** Managers' calls on failed tasks (spec 2026-12-10-for-you): each lands only on the failure it was made on. */
+  failureCalls?: readonly FailureCallRecord[];
 }
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -204,6 +207,7 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
       const since = row.since ?? new Date(sources.now).toISOString();
       const wentQuiet = kind === 'task' && days > 0 && sources.now - Date.parse(since) > days * DAY_MS;
       const settled = prSettled(project.id, row.runId, since) ?? (wentQuiet ? quiet(since, sources.now) : undefined);
+      const failureCall = kind === 'failed' ? failureCallFor(sources.failureCalls ?? [], row.key) : undefined;
       items.push({
         key: row.key,
         kind,
@@ -214,6 +218,7 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
         projectId: project.id,
         runId: row.runId,
         ...(settled ? { settled } : {}),
+        ...(failureCall ? { failureCall } : {}),
       });
     }
   }
@@ -262,7 +267,7 @@ export function phoneBadgeCount(items: readonly AttentionItem[], kinds: readonly
 
 const revisionOf = (items: readonly AttentionItem[], overrides: readonly AttentionOverride[]): string =>
   createHash('sha256')
-    .update([...items.map((item) => `${item.key}|${item.counted ? 1 : 0}|${item.settled?.why ?? ''}`), ...overrides.map((entry) => `o:${entry.key}|${entry.mode}`)].join('\n'))
+    .update([...items.map((item) => `${item.key}|${item.counted ? 1 : 0}|${item.settled?.why ?? ''}${item.failureCall ? `|${item.failureCall.call}:${item.failureCall.at}` : ''}`), ...overrides.map((entry) => `o:${entry.key}|${entry.mode}`)].join('\n'))
     .digest('base64url').slice(0, 22);
 
 /** The task's current PR: the newest it created or declared, else its created URL, else its `CEZ:PR`.
