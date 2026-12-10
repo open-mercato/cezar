@@ -254,6 +254,21 @@ describe('attachment routes (#950)', () => {
       expect(txt.headers.get('x-content-type-options')).toBe('nosniff');
     });
 
+    it('serves a named upload by its encoded URL and downloads it under the user\'s own name', async () => {
+      const run = store.createRun({ title: 't', workflow: 'w', task: 'x', steps: [] });
+      seed(run.id, 'pasted-6-nótki ż.md', 'notes');
+      const res = await apiRequest(app, `/api/v1/runs/${run.id}/images/${encodeURIComponent('pasted-6-nótki ż.md')}`);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('notes');
+      expect(res.headers.get('content-disposition')).toBe(
+        `attachment; filename="n_tki__.md"; filename*=UTF-8''${encodeURIComponent('nótki ż.md')}`,
+      );
+      seed(run.id, 'pasted-7-server.log', 'line');
+      const log = await apiRequest(app, `/api/v1/runs/${run.id}/images/pasted-7-server.log`);
+      expect(log.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+      expect(log.headers.get('content-disposition')).toBe('attachment; filename="server.log"');
+    });
+
     /** The pre-existing catch-all: an `.img` (an SVG paste, historically) keeps answering
      *  `application/octet-stream`, and now carries the download headers too. */
     it('keeps the octet-stream default for an extension it does not name', async () => {

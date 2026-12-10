@@ -1125,13 +1125,15 @@ export function attachmentExtension(mediaType: string): string {
 /**
  * The run-folder extension for an attachment: `attachmentExtension`, except that a binary file
  * keeps its own extension when `sanitizeAttachmentName` let its name keep one — so the agent is
- * handed `pasted-2.zip`, not an opaque `pasted-2.bin`. `name` must already be sanitized.
+ * handed `pasted-2-data.zip`, not an opaque `pasted-2.bin`. `name` must already be sanitized.
  */
 export function storedAttachmentExtension(mediaType: string, name?: string): string {
   const canonical = attachmentExtension(mediaType);
-  if (mediaType !== BINARY_ATTACHMENT_MEDIA_TYPE || !name) return canonical;
+  if (isImageMediaType(mediaType) || !name) return canonical;
   const ext = name.includes('.') ? (name.split('.').pop()?.toLowerCase() ?? '') : '';
-  return BINARY_NAME_EXTENSIONS.includes(ext) ? ext : canonical;
+  // A document keeps its own spelling too (`server.log`, `notes.markdown`), so the stored name
+  // reads as what the user attached; images keep the canonical one `isImageAttachmentName` knows.
+  return (ALLOWED_NAME_EXTENSIONS[mediaType] ?? []).includes(ext) ? ext : canonical;
 }
 
 /** Extensions `attachmentExtension` produces for an inline image. */
@@ -1299,6 +1301,41 @@ export function sanitizeAttachmentName(name: string, mediaType: string): string 
 }
 
 /**
+ * The run-folder name of a user attachment: `pasted-<n>.<ext>`, or `pasted-<n>-<label>.<ext>`
+ * when the upload carried a name, so the thread and the agent see `brief.md` rather than a number.
+ * `name` must already be through `sanitizeAttachmentName`; `ext` is the stored extension. The
+ * name's own extension is dropped when it matches `ext`, and dot runs collapse so the `..` guard
+ * every URL reader applies never refuses a real file.
+ */
+export function storedAttachmentFileName(prefix: string, seq: number, ext: string, name?: string): string {
+  if (!name) return `${prefix}-${seq}.${ext}`;
+  const dot = name.lastIndexOf('.');
+  const own = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  // `photo.jpeg` is stored as `.jpg` (`attachmentExtension`): one spelling, not `photo.jpeg.jpg`.
+  const same = own === ext || (own === 'jpeg' && ext === 'jpg');
+  const stem = same ? name.slice(0, dot) : name;
+  const label = stem.replace(/%/g, '-').replace(/\.{2,}/g, '.').replace(/\.$/, '');
+  return label ? `${prefix}-${seq}-${label}.${ext}` : `${prefix}-${seq}.${ext}`;
+}
+
+/** What a stored attachment is called to the user: `pasted-3-brief.md` → `brief.md`. An unnamed
+ *  one (`pasted-3.md`, every attachment from before names were kept) is its own file name. */
+export function attachmentDisplayName(file: string): string {
+  return /^(?:pasted|screenshot)-\d+-(.+)$/.exec(file)?.[1] ?? file;
+}
+
+/** The decoded file name an attachment URL serves (`…/images/pasted-1-n%C3%B3tki.md` →
+ *  `pasted-1-nótki.md`). URLs are minted with an encoded segment; a malformed escape is kept raw. */
+export function attachmentFileFromUrl(url: string): string {
+  const last = url.split(/[?#]/)[0]?.split('/').pop() ?? '';
+  try {
+    return decodeURIComponent(last);
+  } catch {
+    return last;
+  }
+}
+
+/**
  * One inline attachment, base64 — ~5 MB each once decoded; a request carries an
  * `attachmentListSchema` of them.
  *
@@ -1307,10 +1344,10 @@ export function sanitizeAttachmentName(name: string, mediaType: string): string 
  * the only form that survives the codex/opencode backends (they drop image blocks before the
  * model sees them), and the one that keeps a multi-megabyte PDF out of the prompt bounds.
  *
- * `name` is the user's own filename, additive and optional (#929). It never names the file in the
- * RUN folder — that keeps its `pasted-<n>.<ext>` numbering, which several readers depend on — it
- * is what the per-project attachment library files the copy under, and it is bounded here only
- * loosely because `sanitizeAttachmentName` is what actually decides whether it may touch a path.
+ * `name` is the user's own filename, additive and optional (#929). The per-project attachment
+ * library files its copy under it, and the RUN folder appends it after the `pasted-<n>` number
+ * (`storedAttachmentFileName`). It is bounded here only loosely because `sanitizeAttachmentName`
+ * is what actually decides whether it may touch a path.
  * A client that omits it behaves exactly as it did before this key existed.
  */
 export const attachmentInputSchema = z.object({

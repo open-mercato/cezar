@@ -30,7 +30,7 @@ import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { toast } from '@/components/ui/toaster'
 import { ZoomableImage } from '@/components/zoomable-image'
 import { Link } from '@/lib/project-router'
-import { isImageAttachmentName, type FileDiff, type ToolKind, type UiToolItem } from '@open-mercato/cezar-api-client'
+import { attachmentDisplayName, attachmentFileFromUrl, isImageAttachmentName, type FileDiff, type ToolKind, type UiToolItem } from '@open-mercato/cezar-api-client'
 import { cn } from '@/lib/utils'
 
 import { parseReviewMessage } from './diff-comments'
@@ -297,7 +297,7 @@ export function UserBubble({
               image is shown, a file is offered as a download — rendering a `.pdf` in an `<img>`
               would show the user a broken image where their attachment should be. */}
           {images.map((url) =>
-            isImageAttachmentName(url.split('/').pop() ?? '') ? (
+            isImageAttachmentName(attachmentFileFromUrl(url)) ? (
               <ZoomableImage
                 key={url}
                 src={url}
@@ -313,7 +313,7 @@ export function UserBubble({
                 className="inline-flex max-w-[220px] items-center gap-1.5 rounded-md border border-border bg-background/60 px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
               >
                 <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="truncate">{url.split('/').pop()}</span>
+                <span className="truncate">{attachmentDisplayName(attachmentFileFromUrl(url))}</span>
               </a>
             ),
           )}

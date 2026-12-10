@@ -86,11 +86,13 @@ import { continuePromptRefusal, messageText, queuedStackRefusal } from './queued
 // wire and the disk can never disagree about what counts as an image (#950).
 import {
   attachmentExtension,
+  attachmentFileFromUrl,
   isImageAttachmentName,
   isImageMediaType,
   PENDING_ASK_MAX_QUESTIONS,
   sanitizeAttachmentName,
   storedAttachmentExtension,
+  storedAttachmentFileName,
 } from '@open-mercato/cezar-contract';
 import type { AgentEvent, AgentRunResult, AgentRunSpec, ContentBlock } from '../core/agent-runner.ts';
 import { discoverSkills, parseFrontmatter, type Skill } from '../skills.ts';
@@ -1543,7 +1545,7 @@ export function mediaTypeFor(name: string): string {
 export function highestImageSeq(dir: string): number {
   try {
     return readdirSync(dir).reduce((max, name) => {
-      const m = /^(?:screenshot|pasted)-(\d+)\./.exec(name);
+      const m = /^(?:screenshot|pasted)-(\d+)[.-]/.exec(name);
       return m ? Math.max(max, Number(m[1])) : max;
     }, 0);
   } catch {
@@ -6367,7 +6369,7 @@ export class RunManager {
     const blocks: ContentBlock[] = [];
     const attachments: PersistedAttachment[] = [];
     for (const url of urls) {
-      const name = url.split('/').pop();
+      const name = attachmentFileFromUrl(url);
       if (!name || name.includes('..') || name.includes('/') || name.includes('\\')) continue;
       const path = join(this.attachmentsDir(runId), name);
       try {
@@ -6491,7 +6493,7 @@ export class RunManager {
     ]);
     for (const url of candidates) {
       if (referenced.has(url)) continue;
-      const name = url.split('/').pop();
+      const name = attachmentFileFromUrl(url);
       // Defend the join against a crafted URL: only a bare file name may be deleted.
       if (!name || name.includes('..') || name.includes('/') || name.includes('\\')) continue;
       try {
@@ -8553,7 +8555,7 @@ export class RunManager {
       ...(startRecord?.queuedMessages ?? []).flatMap((m) => m.images ?? []),
     ]
       .map((url): PersistedAttachment | null => {
-        const name = url.split('/').pop();
+        const name = attachmentFileFromUrl(url);
         if (!name || name.includes('..') || name.includes('/') || name.includes('\\')) return null;
         const path = join(this.dataDir, 'runs', `${runId}-images`, name);
         return existsSync(path) ? { name, url, path } : null;
@@ -11729,11 +11731,15 @@ export class RunManager {
       .map((b) =>
         b.type === 'image'
           ? this.fileInAttachmentLibrary(
-              this.persistAttachment(runId, b.source.media_type, b.source.data, 'pasted'), imageLibraryNames.get(b), imageLibraryWrites,
+              this.persistAttachment(
+                runId, b.source.media_type, b.source.data, 'pasted', attachmentExtension(b.source.media_type), imageLibraryNames.get(b),
+              ),
+              imageLibraryNames.get(b),
+              imageLibraryWrites,
             )
           : b.type === 'file'
             ? this.fileInAttachmentLibrary(
-                this.persistAttachment(runId, b.mediaType, b.data, 'pasted', storedAttachmentExtension(b.mediaType, b.name)),
+                this.persistAttachment(runId, b.mediaType, b.data, 'pasted', storedAttachmentExtension(b.mediaType, b.name), b.name),
                 b.name,
               )
             : null,
@@ -11836,7 +11842,7 @@ export class RunManager {
    * `.ai/cezar/runs/<id>-images/` and the transcript event carries only the name +
    * serving URL. `namePrefix` distinguishes the two origins on disk
    * (`screenshot-<n>.<ext>` for agent tool screenshots, `pasted-<n>.<ext>` for user
-   * attachments, #357) and the absolute `path` lets the agent operate on the file
+   * attachments, #357 — `pasted-<n>-<name>.<ext>` when the upload had a name) and the absolute `path` lets the agent operate on the file
    * directly (save/attach/upload) — for a non-image attachment that path is the ONLY
    * way it ever reaches the agent.
    * Best effort: on failure the attachment is dropped, the transcript still
@@ -11848,6 +11854,8 @@ export class RunManager {
     data: string,
     namePrefix: string = 'screenshot',
     ext: string = attachmentExtension(mediaType),
+    /** The upload's sanitized name: appended after the number so the thread and the agent see it. */
+    label?: string,
   ): PersistedAttachment | null {
     try {
       // One mapping, shared with the wire (`packages/contract`): an image keeps the extension it
@@ -11868,7 +11876,7 @@ export class RunManager {
       // than a silent overwrite.
       for (let attempt = 0; attempt < 100; attempt += 1) {
         seq += 1;
-        const name = `${namePrefix}-${seq}.${ext}`;
+        const name = storedAttachmentFileName(namePrefix, seq, ext, label);
         const path = join(dir, name);
         try {
           writeFileSync(path, Buffer.from(data, 'base64'), { flag: 'wx' });
@@ -11880,7 +11888,7 @@ export class RunManager {
         // Versioned, because that is the only surface served now. The cockpit still upgrades
         // the unversioned URLs sitting in OLD transcripts when it renders them
         // (`resolveApiUrl`), but a URL minted today must be fetchable as written.
-        return { name, url: `/api/v1/runs/${runId}/images/${name}`, path };
+        return { name, url: `/api/v1/runs/${runId}/images/${encodeURIComponent(name)}`, path };
       }
       return null;
     } catch {

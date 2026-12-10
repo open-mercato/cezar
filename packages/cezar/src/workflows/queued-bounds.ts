@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
-import { isImageAttachmentName, MAX_ATTACHMENTS_PER_MESSAGE, MAX_ATTACHMENTS_TOTAL_BASE64, type QueuedMessage } from '@open-mercato/cezar-contract';
+import { attachmentFileFromUrl, isImageAttachmentName, MAX_ATTACHMENTS_PER_MESSAGE, MAX_ATTACHMENTS_TOTAL_BASE64, type QueuedMessage } from '@open-mercato/cezar-contract';
 import type { PastedContent } from './run.ts';
 
 // Queued prompt stack bounds (#472), shared by `POST /runs/:id/messages` and the engine's own
@@ -29,7 +29,7 @@ export function foldedLength(task: string, stack: Array<{ text: string }>): numb
 export function queuedImageChars(dataDir: string, runId: string, urls: readonly string[]): number {
   let bytes = 0;
   for (const url of urls) {
-    const name = url.split('/').pop() ?? '';
+    const name = attachmentFileFromUrl(url);
     if (!isImageAttachmentName(name) || name.includes('..')) continue;
     try {
       bytes += statSync(join(dataDir, 'runs', `${runId}-images`, name)).size;

@@ -7,6 +7,7 @@ import { resolveDeferredReset, deferredHoldUntil } from '../automations/deferred
 import { deferredStartOptions, previewDeferredStart, digest, validateDeferredBinding } from '../automations/deferred-start.ts';
 import { deferredOptionsInputSchema, deferredPreviewInputSchema, deferredCreateInputSchema, deferredMutationQuerySchema } from '@open-mercato/cezar-contract';
 import { answerQuestionInputSchema, messageInputSchema, questionKeyParamSchema } from '@open-mercato/cezar-contract';
+import { attachmentDisplayName } from '@open-mercato/cezar-contract';
 import { DEFAULT_PHONE_PUSH_PREFS, attentionOverrideClearInputSchema, attentionOverrideInputSchema, phonePushPrefsSchema, phonePushSettingsSchema, type AttentionResponse, type GitStatusResponse } from '@open-mercato/cezar-contract';
 import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount } from '../attention/list.ts';
 import { createAttentionOverrideStore, nextOverrideWake, type AttentionOverrideStore } from '../attention/overrides.ts';
@@ -1246,11 +1247,21 @@ const FILE_TYPES: Record<string, string> = {
   pdf: 'application/pdf',
   txt: 'text/plain; charset=utf-8',
   md: 'text/plain; charset=utf-8',
+  markdown: 'text/plain; charset=utf-8',
+  text: 'text/plain; charset=utf-8',
+  log: 'text/plain; charset=utf-8',
 };
+
+function attachmentDisposition(name: string): string {
+  const ascii = name.replace(/[^A-Za-z0-9._-]/g, '_');
+  return ascii === name
+    ? `attachment; filename="${ascii}"`
+    : `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
 
 /** One saved attachment. An image renders in an `<img>`; anything else is the user's own file and
  *  leaves under download headers (#950). */
-function attachmentFileResponse(path: string, file: string): Response {
+function attachmentFileResponse(path: string, file: string, downloadName = file): Response {
   const ext = file.split('.').pop() ?? '';
   const image = IMAGE_TYPES[ext];
   const type = image ?? FILE_TYPES[ext] ?? 'application/octet-stream';
@@ -1262,10 +1273,9 @@ function attachmentFileResponse(path: string, file: string): Response {
         ? {}
         : {
             'x-content-type-options': 'nosniff',
-            // Engine-generated names are `pasted-3.pdf`-shaped, but a header value is not the
-            // place to find out otherwise: anything exotic degrades to an underscore rather
-            // than to a quote that could split the header.
-            'content-disposition': `attachment; filename="${file.replace(/[^A-Za-z0-9._-]/g, '_')}"`,
+            // The ASCII `filename` degrades anything exotic to an underscore rather than to a quote
+            // that could split the header; `filename*` carries the user's own name (RFC 6266).
+            'content-disposition': attachmentDisposition(downloadName),
           }),
     },
   });
@@ -6725,7 +6735,7 @@ export function createAppParts(deps: ServerDeps) {
       const path = join(dataDir, 'runs', `${run.id}-images`, file);
       if (!existsSync(path)) return c.json({ error: 'not found' }, 404);
       try {
-        return attachmentFileResponse(path, file);
+        return attachmentFileResponse(path, file, attachmentDisplayName(file));
       } catch {
         return c.json({ error: 'attachment is not readable' }, 404); // EPERM/EACCES: degrade, don't 500
       }
