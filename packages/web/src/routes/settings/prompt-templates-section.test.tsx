@@ -190,7 +190,66 @@ describe('the prompt templates section', () => {
 
     fireEvent.change(screen.getByLabelText('New template label'), { target: { value: 'Half-filled' } })
     expect(saveButton().disabled).toBe(true)
-    expect(document.querySelector('[data-slot="prompt-templates-invalid"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="prompt-templates-invalid"]')?.textContent).toBe(
+      'Finish or clear the new template to save.',
+    )
+  })
+
+  it('input typed while a direct Save is in flight survives the save (QA step 13 on #2742)', async () => {
+    serve()
+    // Hold the PUT open so the test can type while the save is pending.
+    const served = globalThis.fetch
+    let releasePut: () => void = () => {}
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'PUT') await new Promise<void>((resolve) => (releasePut = resolve))
+        return served(input, init)
+      }),
+    )
+    renderSection()
+    await waitFor(() => expect(rows()).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length))
+
+    fireEvent.change(screen.getByLabelText('New template label'), { target: { value: 'First draft' } })
+    fireEvent.change(screen.getByLabelText('New template text'), { target: { value: 'First text.' } })
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(saveButton().disabled).toBe(true))
+
+    const firstLabelInput = rows()[0]!.querySelector<HTMLInputElement>('[data-slot="prompt-template-label-input"]')!
+    fireEvent.change(firstLabelInput, { target: { value: 'Renamed while saving' } })
+    fireEvent.change(screen.getByLabelText('New template label'), { target: { value: 'Second draft' } })
+    fireEvent.change(screen.getByLabelText('New template text'), { target: { value: 'Second text.' } })
+
+    await act(async () => releasePut())
+    await waitFor(() => expect(rows()).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length + 1))
+    expect(putBody()?.promptTemplates).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length + 1)
+    expect(screen.getByDisplayValue('First draft')).toBeTruthy()
+    expect(screen.getByDisplayValue('Renamed while saving')).toBeTruthy()
+    expect(screen.getByLabelText('New template label')).toHaveProperty('value', 'Second draft')
+    expect(screen.getByLabelText('New template text')).toHaveProperty('value', 'Second text.')
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+  })
+
+  it('a failed direct Save keeps the draft in the New template fields', async () => {
+    serve()
+    const served = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+        init?.method === 'PUT' ? new Response('{"error":"boom"}', { status: 500 }) : served(input, init),
+      ),
+    )
+    renderSection()
+    await waitFor(() => expect(rows()).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length))
+
+    fireEvent.change(screen.getByLabelText('New template label'), { target: { value: 'Kept draft' } })
+    fireEvent.change(screen.getByLabelText('New template text'), { target: { value: 'Kept text.' } })
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+    expect(rows()).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length)
+    expect(screen.getByLabelText('New template label')).toHaveProperty('value', 'Kept draft')
+    expect(screen.getByLabelText('New template text')).toHaveProperty('value', 'Kept text.')
   })
 
   it('clearing a label disables Save again and shows the "needs both" validation message', async () => {
