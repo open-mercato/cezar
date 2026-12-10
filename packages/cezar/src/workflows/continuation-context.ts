@@ -1,5 +1,7 @@
 import { join } from 'node:path';
 
+import { attachmentFileFromUrl } from '@open-mercato/cezar-contract';
+
 import type { RunEvent, RunRecord } from '../runs/store.ts';
 
 /** Keep a backend hand-off useful without turning an old, very long thread into an unbounded
@@ -20,7 +22,7 @@ function cleanText(value: unknown): string | undefined {
 function attachmentLines(urls: unknown, attachmentsDir: string): string[] {
   if (!Array.isArray(urls)) return [];
   return urls.flatMap((url) => {
-    const name = typeof url === 'string' ? url.split('/').pop() : undefined;
+    const name = typeof url === 'string' ? attachmentFileFromUrl(url) : undefined;
     if (!name || name.includes('..') || name.includes('\\')) return [];
     return [`- ${join(attachmentsDir, name)}`];
   });

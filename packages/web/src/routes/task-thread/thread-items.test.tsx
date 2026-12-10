@@ -668,6 +668,23 @@ describe('UserBubble attachments', () => {
     expect(screen.getByText('pasted-2.txt')).toBeTruthy()
   })
 
+  it('labels a named upload with the name it was attached under, not its stored number', () => {
+    const url = `/api/v1/runs/r1/images/${encodeURIComponent('pasted-1-nótki ż.md')}`
+    render(withQueries(
+      <MemoryRouter>
+        <UserBubble
+          text="read it"
+          imageCount={1}
+          images={[url, `/api/v1/runs/r1/images/${encodeURIComponent('pasted-2-shot.png')}`]}
+        />
+      </MemoryRouter>,
+    ))
+    const chip = screen.getByText('nótki ż.md').closest('a') as HTMLAnchorElement
+    expect(chip.getAttribute('href')).toBe(url)
+    expect(screen.queryByText('pasted-1-nótki ż.md')).toBeNull()
+    expect(screen.queryAllByAltText('attached')).toHaveLength(1)
+  })
+
   it('does not offer copy for an attachment-only user bubble', () => {
     render(withQueries(
       <MemoryRouter>

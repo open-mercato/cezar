@@ -13,6 +13,7 @@ import {
   attachmentLibraryDir,
   contentBlocksOf,
   copyToAttachmentLibrary,
+  highestImageSeq,
   mediaTypeFor,
   pastedAttachmentsNote,
   pastedAttachmentsText,
@@ -20,11 +21,14 @@ import {
   type PastedContent,
 } from './run.ts';
 import {
+  attachmentDisplayName,
   attachmentExtension,
+  attachmentFileFromUrl,
   isAttachmentMediaType,
   isImageAttachmentName,
   sanitizeAttachmentName,
   storedAttachmentExtension,
+  storedAttachmentFileName,
 } from '@open-mercato/cezar-contract';
 
 const run = promisify(execFile);
@@ -256,6 +260,43 @@ describe('attachment media types, extensions and blocks (#950)', () => {
     expect(storedAttachmentExtension('application/octet-stream')).toBe('bin');
     // Every other type keeps `attachmentExtension`, whatever name it carries.
     expect(storedAttachmentExtension('text/plain', 'archive.zip.txt')).toBe('txt');
+  });
+
+  it('names a stored upload after the user\'s file, and reads it back from an encoded URL', () => {
+    // A named document keeps its own spelling of the validated type, and its name after the number.
+    expect(storedAttachmentExtension('text/plain', 'server.log')).toBe('log');
+    expect(storedAttachmentExtension('text/markdown', 'notes.markdown')).toBe('markdown');
+    expect(storedAttachmentExtension('image/jpeg', 'photo.jpeg')).toBe('jpg');
+    expect(storedAttachmentFileName('pasted', 1, 'md', 'brief.md')).toBe('pasted-1-brief.md');
+    expect(storedAttachmentFileName('pasted', 2, 'jpg', 'photo.jpeg')).toBe('pasted-2-photo.jpg');
+    expect(storedAttachmentFileName('pasted', 3, 'txt', 'install.sh.txt')).toBe('pasted-3-install.sh.txt');
+    // Unnamed (a clipboard paste) keeps the numbered name every old transcript already has.
+    expect(storedAttachmentFileName('pasted', 4, 'png')).toBe('pasted-4.png');
+    // Dot runs collapse so the readers' `..` guard never refuses a real file; `%` cannot fake an escape.
+    expect(storedAttachmentFileName('pasted', 5, 'md', 'a..b%20.md')).toBe('pasted-5-a.b-20.md');
+
+    expect(attachmentDisplayName('pasted-1-brief.md')).toBe('brief.md');
+    expect(attachmentDisplayName('pasted-12-spec v2-final.zip')).toBe('spec v2-final.zip');
+    expect(attachmentDisplayName('pasted-3.md')).toBe('pasted-3.md');
+    expect(attachmentDisplayName('screenshot-2.png')).toBe('screenshot-2.png');
+
+    const file = storedAttachmentFileName('pasted', 7, 'md', 'nótki ż#1?.md');
+    const url = `/api/v1/runs/r/images/${encodeURIComponent(file)}`;
+    expect(attachmentFileFromUrl(url)).toBe(file);
+    expect(attachmentDisplayName(attachmentFileFromUrl(url))).toBe('nótki ż#1?.md');
+    expect(attachmentFileFromUrl('/api/v1/runs/r/images/pasted-3.md')).toBe('pasted-3.md');
+    expect(attachmentFileFromUrl('/api/v1/runs/r/images/bad%E0.md')).toBe('bad%E0.md');
+  });
+
+  it('seeds the per-run counter past named uploads too', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-seq-'));
+    try {
+      writeFileSync(join(dir, 'pasted-2.png'), '');
+      writeFileSync(join(dir, 'pasted-9-brief.md'), '');
+      expect(highestImageSeq(dir)).toBe(9);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('derives the on-disk extension from the media type alone — no user filename reaches a path', () => {
@@ -833,9 +874,9 @@ describe('pasted screenshots materialize to disk and reach the agent as file pat
 
     const lines = readStdinLines();
     // Both run-folder paths are still announced — the library is additive, not a replacement.
-    expect(lines[0]?.userText).toContain(`- ${join(dataDir, 'runs', `${record.id}-images`, 'pasted-1.md')}`);
+    expect(lines[0]?.userText).toContain(`- ${join(dataDir, 'runs', `${record.id}-images`, 'pasted-1-alpha-brief.md')}`);
     expect(lines[0]?.userText).toContain(`- ${join(dataDir, 'runs', `${record.id}-images`, 'pasted-2.pdf')}`);
-    expect(lines[0]?.userText).toContain(`- ${join(dataDir, 'runs', `${record.id}-images`, 'pasted-3.zip')}`);
+    expect(lines[0]?.userText).toContain(`- ${join(dataDir, 'runs', `${record.id}-images`, 'pasted-3-spec v2.zip')}`);
     expect(lines[0]?.userText).not.toContain(ZIP_B64);
     // …and the library is named, so a later task can find `alpha-brief.md` by the name the user
     // knows it by rather than by this run's `pasted-1.md`.
@@ -1057,11 +1098,12 @@ describe('pasted screenshots materialize to disk and reach the agent as file pat
 
     // The mock's own turn-1 tool screenshot shares the same on-disk counter, so
     // this pasted follow-up doesn't have to land on seq 1 — it must land on
-    // *some* `pasted-<n>.jpg`, with the exact path echoed back in the prompt.
-    const pathMatch = followUp?.userText.match(/- (.*pasted-\d+\.jpg)/);
+    // *some* `pasted-<n>-live-photo.jpg` (named after the upload, `.jpeg` folded into the stored
+    // `.jpg`), with the exact path echoed back in the prompt.
+    const pathMatch = followUp?.userText.match(/- (.*pasted-\d+-live-photo\.jpg)/);
     expect(pathMatch).toBeTruthy();
     const filePath = pathMatch?.[1] as string;
-    expect(filePath).toMatch(new RegExp(`^${join(liveDataDir, 'runs', `${record.id}-images`).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/pasted-\\d+\\.jpg$`));
+    expect(filePath).toMatch(new RegExp(`^${join(liveDataDir, 'runs', `${record.id}-images`).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/pasted-\\d+-live-photo\\.jpg$`));
     expect(existsSync(filePath)).toBe(true);
     expect(readFileSync(filePath).equals(Buffer.from(TINY_PNG_B64, 'base64'))).toBe(true);
 
@@ -1149,7 +1191,7 @@ describe('pasted screenshots materialize to disk and reach the agent as file pat
     // Inline, so the model can view it…
     expect(reopened?.imageCount).toBe(1);
     // …and on disk, so it can operate on it.
-    const pathMatch = reopened?.userText.match(/- (.*pasted-\d+\.png)/);
+    const pathMatch = reopened?.userText.match(/- (.*pasted-\d+-continued-diagram\.png)/);
     expect(pathMatch).toBeTruthy();
     const filePath = pathMatch?.[1] as string;
     expect(existsSync(filePath)).toBe(true);
@@ -1163,7 +1205,7 @@ describe('pasted screenshots materialize to disk and reach the agent as file pat
       .split('\n')
       .map((line) => JSON.parse(line) as { type: string; text?: string; images?: string[] })
       .find((event) => event.type === 'user-message' && event.text === 'fix what this shows');
-    expect(userMessage?.images?.[0]).toBe(`/api/v1/runs/${record.id}/images/${filePath.split('/').pop()}`);
+    expect(userMessage?.images?.[0]).toBe(`/api/v1/runs/${record.id}/images/${encodeURIComponent(filePath.split('/').pop()!)}`);
     expect(ndjson).not.toContain(TINY_PNG_B64);
 
     manager.finish(record.id);
