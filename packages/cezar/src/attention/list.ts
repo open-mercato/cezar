@@ -146,6 +146,7 @@ function questionItem(item: QuestionItem, muted: (managerId: string) => boolean,
       : { projectId: source.projectId, runId: source.runId, detail: source.title }),
     questionKey: item.key,
     ...(goalId ? { goalId } : {}),
+    ...(goalId && item.goalId === goalId && item.goalTitle ? { goalTitle: item.goalTitle } : {}),
     ...(only ? { options: only.options.map((option) => option.label), header: only.header } : {}),
     ...(settled ? { settled } : {}),
   };
@@ -182,7 +183,7 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
       return ended ? { why: ended.state === 'merged' ? 'pr-merged' as const : 'pr-closed' as const, detail: `PR #${pr.number} ${pr.declared ? '' : 'it mentions was '}${ended.state}` } : undefined;
     }).find((found) => found !== undefined);
     const stale = question.stale ? { why: STALE_REASON[question.stale.why] ?? 'overtaken', detail: question.stale.detail } : undefined;
-    items.push(questionItem(question, muted, settled ?? cardPr ?? stale ?? (question.older ? quiet(question.askedAt, sources.now) : undefined), decisionGoals.question(question)));
+    items.push(questionItem(question, muted, settled ?? cardPr ?? stale ?? (question.older ? quiet(question.askedAt, sources.now) : undefined), question.goalId ?? decisionGoals.question(question)));
     const card = sources.skips?.length ? questionCard(question, sources.cardOf) : undefined;
     if (card) skipCards.set(`question:${question.key}`, card);
   }

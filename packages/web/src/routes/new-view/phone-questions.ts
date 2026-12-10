@@ -85,7 +85,7 @@ export function phoneQuestions(
       if (source?.kind === 'manager' && source.managerId === workspace.id) {
         // When the original is live the inbox emits the paired task item instead.
         if (item.about?.some((ref) => 'task' in ref && ref.ask)) continue
-        const goalId = projections.get(source.messageId) ?? (keepsReceipt ? undefined : byKey.get(item.key)?.goalId)
+        const goalId = source.goalId ?? projections.get(source.messageId) ?? (keepsReceipt ? undefined : byKey.get(item.key)?.goalId)
         decision(item.key, source.messageId, goalId, keepsReceipt)
       } else if (source?.kind === 'task') {
         const goalId = relay?.kind === 'manager' && relay.managerId === workspace.id ? projections.get(relay.messageId) : undefined
@@ -99,15 +99,17 @@ export function phoneQuestions(
       if (item.kind !== 'question' || !item.questionKey || closedKeys.has(item.questionKey) || unavailableQuestion(item.questionKey)) continue
       const source = parseQuestionKey(item.questionKey)
       if (source?.kind === 'manager' && source.managerId === workspace.id) {
-        decision(item.questionKey, source.messageId, projections.get(source.messageId) ?? item.goalId, true)
+        decision(item.questionKey, source.messageId, source.goalId ?? projections.get(source.messageId) ?? item.goalId, true)
       } else if (source?.kind === 'task') taskQuestion(item.questionKey, source.projectId, source.runId, source.requestId, true)
     }
     for (const [messageId, goalId] of projections) {
       const goal = byGoalId.get(goalId)
       const direct = goal?.attention?.decisions.find((card) => card.messageId === messageId)
       if (!direct || direct.kind !== 'question') continue
-      const key = questionKey({ kind: 'manager', managerId: workspace.id, messageId })
-      if (!closedKeys.has(key) && !unavailableQuestion(key)) decision(key, messageId, goalId, true)
+      // A goal chat's card is keyed with its goal (item-cfec0d); the workspace spelling is an older server's.
+      const keys = [questionKey({ kind: 'manager', managerId: workspace.id, messageId, goalId }), questionKey({ kind: 'manager', managerId: workspace.id, messageId })]
+      if (keys.some((key) => cards.has(key) || closedKeys.has(key) || unavailableQuestion(key))) continue
+      decision(keys[byKey.has(keys[0]!) ? 0 : 1]!, messageId, goalId, true)
     }
   }
 

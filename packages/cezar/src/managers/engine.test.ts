@@ -2700,6 +2700,45 @@ describe('ManagerEngine', () => {
         expect(provider.owns('r:p:r:q')).toBe(false);
       });
 
+      it('lists goal-chat and Quick tasks cards with their goal, and answers and dismisses them in that chat (item-cfec0d)', async () => {
+        const goalsStore = new GoalsStore(() => {});
+        const engine = makeEngine({ goalsStore });
+        const id = await create(engine, 0);
+        const provider = createManagerQuestionProvider(engine);
+        const changes: unknown[] = [];
+        provider.onChange((change) => changes.push(change));
+        const at = new Date().toISOString();
+        const goal = goalsStore.create(id, { title: 'Ship the widget' }, at);
+        const quick = goalsStore.ensureQuickTasks(id, at);
+        const done = goalsStore.create(id, { title: 'Old goal' }, at);
+        const card = (askId: string, header: string) => ({ id: askId, seq: 1, at, kind: 'assistant' as const, turn: 'chat' as const, text: '', streaming: false, commands: [], ask: ask(header) });
+        goalsStore.persistMessage(id, goal.id, card('g-card', 'Rollout'));
+        goalsStore.persistMessage(id, quick.id, card('q-card', 'Footer'));
+        goalsStore.persistMessage(id, done.id, card('d-card', 'Leftover'));
+        goalsStore.setLifecycle(id, done.id, 'done', at);
+        persistCard(id, 'w-card', ask('Tone'));
+
+        const items = await provider.list();
+        expect(items.map((item) => item.key).sort()).toEqual([`m:${id}:g-card:${goal.id}`, `m:${id}:q-card:quick-tasks`, `m:${id}:w-card`].sort());
+        expect(items.find((item) => item.key.includes(':g-card'))).toMatchObject({ goalId: goal.id, goalTitle: 'Ship the widget', source: { kind: 'manager', managerId: id } });
+        expect(items.find((item) => item.key.includes(':q-card'))).toMatchObject({ goalId: 'quick-tasks', goalTitle: 'Quick tasks' });
+        expect(items.find((item) => item.key === `m:${id}:w-card`)?.goalId).toBeUndefined();
+
+        backend.scripts.push(say('ok'));
+        expect(await provider.answer(`m:${id}:g-card:${goal.id}`, 'Rollout: A')).toMatchObject({ ok: true, item: { goalId: goal.id, closed: { reason: 'answered' } } });
+        const answered = goalsStore.message(id, goal.id, 'g-card');
+        expect(answered?.kind === 'assistant' && answered.askAnswer).toBe('Rollout: A');
+        expect(engine.messages(id, {}).messages.some((message) => message.kind === 'user' && message.text === 'Rollout: A')).toBe(false);
+        // The inbox hears a goal card close, as it hears a workspace one.
+        expect(changes).toContainEqual({ closedItem: expect.objectContaining({ key: `m:${id}:g-card:${goal.id}` }) });
+        await settled(engine);
+
+        expect(await provider.dismiss(`m:${id}:q-card:quick-tasks`)).toMatchObject({ ok: true, item: { closed: { reason: 'dismissed' } } });
+        expect(await provider.dismiss(`m:${id}:q-card:quick-tasks`)).toMatchObject({ ok: false, status: 409 });
+        expect(await provider.close(`m:${id}:nope:${goal.id}`, { reason: 'expired', at })).toMatchObject({ ok: false, status: 404 });
+        expect((await provider.list()).filter((item) => !item.closed).map((item) => item.key)).toEqual([`m:${id}:w-card`]);
+      });
+
       it('a card a newer one re-asked before replaced was persisted lists as replaced, matching the count (#2307)', async () => {
         const engine = makeEngine();
         const id = await create(engine, 0);

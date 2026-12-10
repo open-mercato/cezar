@@ -326,9 +326,12 @@ export const questionPrEndedSchema = z.object({ state: z.enum(['merged', 'closed
 export type QuestionPrEnded = z.infer<typeof questionPrEndedSchema>;
 
 export const questionItemSchema = z.object({
-  /** `m:<managerId>:<messageId>` or `r:<projectId>:<runId>:<requestId>` (`questionKey`). */
+  /** `m:<managerId>:<messageId>[:<goalId>]` or `r:<projectId>:<runId>:<requestId>` (`questionKey`). */
   key: z.string(),
   source: questionSourceSchema,
+  /** A manager card asked in a goal's chat (Quick tasks included), and that goal's title (item-cfec0d). */
+  goalId: z.string().optional(),
+  goalTitle: z.string().optional(),
   cardId: z.string().optional(),
   askedAt: z.string(),
   questions: z.array(questionQuestionSchema),
@@ -405,16 +408,19 @@ export type TaskAskRecord = z.infer<typeof taskAskRecordSchema>;
 export const TASK_ASKS_MAX = 10;
 
 export type QuestionKey =
-  | { kind: 'manager'; managerId: string; messageId: string }
+  | { kind: 'manager'; managerId: string; messageId: string; goalId?: string }
   | { kind: 'task'; projectId: string; runId: string; requestId: string };
 
+/** A goal chat's card appends its goal; the workspace chat's three-part key is unchanged. */
 export function questionKey(key: QuestionKey): string {
-  return key.kind === 'manager' ? `m:${key.managerId}:${key.messageId}` : `r:${key.projectId}:${key.runId}:${key.requestId}`;
+  if (key.kind === 'task') return `r:${key.projectId}:${key.runId}:${key.requestId}`;
+  return key.goalId ? `m:${key.managerId}:${key.messageId}:${key.goalId}` : `m:${key.managerId}:${key.messageId}`;
 }
 
 export function parseQuestionKey(key: string): QuestionKey | undefined {
   const parts = key.split(':');
   if (parts[0] === 'm' && parts.length === 3 && parts[1] && parts[2]) return { kind: 'manager', managerId: parts[1], messageId: parts[2] };
+  if (parts[0] === 'm' && parts.length === 4 && parts[1] && parts[2] && parts[3]) return { kind: 'manager', managerId: parts[1], messageId: parts[2], goalId: parts[3] };
   if (parts[0] === 'r' && parts.length === 4 && parts[1] && parts[2] && parts[3]) return { kind: 'task', projectId: parts[1], runId: parts[2], requestId: parts[3] };
   return undefined;
 }

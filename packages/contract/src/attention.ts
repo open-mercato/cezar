@@ -62,6 +62,8 @@ export const attentionItemSchema = z.object({
   managerName: z.string().optional(),
   /** The manager goal whose reply box shows this decision. */
   goalId: z.string().optional(),
+  /** That goal's title, for a question asked in its chat (item-cfec0d). */
+  goalTitle: z.string().optional(),
   /** `question`: the Questions inbox key, for answer and dismiss. */
   questionKey: z.string().optional(),
   /** `question`: one single-select question's choices, answerable in place. */

@@ -186,7 +186,7 @@ function DecideCardRow({ row, actions }: { row: DecideCard; actions: AttentionAc
   const [busy, setBusy] = React.useState(false)
   const [armed, setArmed] = React.useState(false)
   const href = nowItemHref(item, phone)
-  const where = place.goal?.title ?? (item.managerId ? 'Workspace chat' : 'A task')
+  const where = place.goal?.title ?? item.goalTitle ?? (item.managerId ? 'Workspace chat' : 'A task')
   const workspaceName = place.workspace?.name ?? item.managerName
   const run = (work: () => Promise<unknown>, failed: string) => {
     if (busy) return
