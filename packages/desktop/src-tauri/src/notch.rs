@@ -585,7 +585,8 @@ pub fn notch_expand(window: WebviewWindow, notch: tauri::State<'_, Arc<Notch>>) 
     }
 }
 
-/// `/manager/:id`, client-side like `OPEN_NEW_TASK_SCRIPT`, so the cockpit keeps its state.
+/// `/manager/:id`, client-side like `OPEN_NEW_TASK_SCRIPT`, so the cockpit keeps its state. In the new
+/// view the cockpit's deep-link resolver turns it into the open question's goal chat (item-28a057).
 fn open_manager_script(id: &str) -> Option<String> {
     let valid = !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
     valid.then(|| {

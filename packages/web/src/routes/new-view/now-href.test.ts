@@ -35,6 +35,12 @@ describe('Now decision destinations', () => {
     expect(itemHref(goalQuestion)).toBe('/manager/delivery#decision-message%20%2F%2028')
   })
 
+  it('opens a workspace message in its goal, else the workspace', () => {
+    const message = item({ kind: 'message', key: 'message:delivery:m9', questionKey: undefined })
+    expect(nowItemHref(message)).toBe('/ws/delivery')
+    expect(nowItemHref({ ...message, goalId: 'ship-checkout' }, true)).toBe('/ws/delivery/goals/ship-checkout')
+  })
+
   it('opens a workspace decision directly in phone chat', () => {
     expect(nowItemHref(item({}), true)).toBe('/ws/delivery/chat#decision-msg-28')
     expect(nowItemHref(item({ kind: 'approval', actionId: 'action' }), true)).toBe('/ws/delivery/chat#decision-action')

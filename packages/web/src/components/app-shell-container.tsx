@@ -40,8 +40,9 @@ import { pageTitleContext, preloadManagerRoutes } from '@/routes'
 import { NewViewShell, useNewViewPhone } from '@/routes/new-view/new-view-shell'
 import { TryNewViewMenuItem } from '@/routes/new-view/new-view-pill'
 import { PrepBanner, PrepNewViewDialog } from '@/routes/new-view/prep-new-view'
-import { isNewViewPathname, lastNewViewPage, NEW_VIEW_NOW, newViewFromClassic, noteShownView, shouldUseNewViewShell } from '@/routes/new-view/paths'
-import { phoneManagerDestination } from '@/routes/new-view/phone-navigation'
+import { isNewViewPathname, lastNewViewPage, noteShownView, shouldUseNewViewShell } from '@/routes/new-view/paths'
+import { deepLinkNeedsAttention, resolveNewViewDeepLink } from '@/routes/new-view/deep-link'
+import { ScreenLoading } from '@/components/loading-state'
 import { useViewPreferenceSync } from '@/routes/new-view/view-preference'
 import { isSettingsPathname } from '@/lib/settings-path'
 
@@ -113,14 +114,13 @@ export function sidebarCounts(runs: readonly RunRecord[]): SidebarCounts {
  * reconcile — not a change here.
  */
 export const AppShellContainer = memo(function AppShellContainer({ children }: { children: ReactNode }) {
-  const { pathname, search, hash } = useLocation()
+  const { pathname } = useLocation()
   const viewPref = useViewPreferenceSync()
   // In the new view, every reachable route (workflow graph editor, settings, PR views, project
   // pages, usage, agents, etc.) stays inside the new-view shell — Classic's sidebar never appears.
   const newPath = isNewViewPathname(pathname)
   const bootProject = useProjects(!newPath).data?.bootProject ?? null
   const useNewShell = shouldUseNewViewShell(pathname, viewPref === 'new')
-  const intoNewView = !newPath && useNewShell ? newViewFromClassic(pathname, bootProject, search, hash) : null
   // Global settings and other shared pages keep the view they were opened from.
   const neutral = isSettingsPathname(pathname) || (!newPath && useNewShell)
   useEffect(() => {
@@ -128,17 +128,20 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
   }, [neutral, useNewShell])
   return useNewShell ? (
     <NewViewShellContainer>
-      <NewViewManagerEntry desktopTarget={intoNewView}>{children}</NewViewManagerEntry>
+      <NewViewManagerEntry bootProject={bootProject}>{children}</NewViewManagerEntry>
     </NewViewShellContainer>
   ) : <ClassicShellContainer>{children}</ClassicShellContainer>
 })
 
-function NewViewManagerEntry({ children, desktopTarget }: { children: ReactNode; desktopTarget: string | null }) {
+/** Every deep link (notch, notification, push tap, Classic link) goes through one resolver (item-28a057). */
+function NewViewManagerEntry({ children, bootProject }: { children: ReactNode; bootProject: string | null }) {
   const { pathname, search, hash } = useLocation()
   const phone = useNewViewPhone()
-  const target = phone
-    ? phoneManagerDestination(pathname, hash, search) ?? (desktopTarget?.split('?')[0] === NEW_VIEW_NOW ? null : desktopTarget)
-    : desktopTarget
+  const waits = !isNewViewPathname(pathname) && deepLinkNeedsAttention(pathname)
+  const attention = useAttention(waits)
+  // The question's goal comes from the attention list; never show the Classic page meanwhile.
+  if (waits && attention.isPending) return <ScreenLoading label="Opening…" />
+  const target = resolveNewViewDeepLink({ pathname, search, hash }, { phone, bootProjectId: bootProject, attention: attention.data?.items })
   return target ? <Navigate to={target} replace state={{ from: lastNewViewPage() ?? undefined }} /> : children
 }
 
