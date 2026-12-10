@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckIcon, Loader2Icon } from 'lucide-react'
+import { CheckIcon } from 'lucide-react'
 import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 
 import { githubReviewPrRef, hasReviewDraftBody, isReviewPreview, parsePreviewKept, parseReviewDraftEdits, parseReviewThreadSelection, previewItemIds, questionKey, reviewPublishChoice, reviewRefusalStep, splitQuestionText, type ApiRun, type GoalReviewReceiptInput, type QuestionPrEnded, type QuestionPreview, type QuestionReviewState, type TaskReviewPublication } from '@open-mercato/cezar-api-client'
@@ -25,6 +25,7 @@ import { useAskAnswer, type AskAnswerDelivery } from './ask-answer'
 import { ManagerAskText } from '@/routes/manager/manager-reference'
 
 import { AskPreview } from './ask-preview'
+import { PlacedStatus, RevisionStatus, revisingIds, revisionChanges } from './ask-revision'
 import { formatDraftSelection, hasPublishDrafts, normalizeReviewPreview, reviewSelectionTarget, withTaskReport } from './draft-selection'
 import { useReviewDraftDecisions, useReviewDraftReset, type ReviewDraftDecision, type ReviewDraftReset } from './review-draft-decisions'
 import { ReviewThreadCard, ReviewThreadsStatus, SelectedReviewThreads, useReviewThreads } from './review-threads'
@@ -500,6 +501,7 @@ function AskFormBody({
         writeReviseMark(key, {
           at: new Date().toISOString(), from: fingerprint, askId: revise.askId,
           ...(revise.previousKey ? { previousKey: revise.previousKey } : {}),
+          ids: Object.entries(notes).flatMap(([id, note]) => (note.trim() ? [id] : [])),
         })
         setNotes({})
         setReviseRound((round) => round + 1)
@@ -547,6 +549,14 @@ function AskFormBody({
       {older ? <span data-slot="ask-preview-older" className="ml-1">Earlier version · read only</span> : null}
     </p>
   ) : null
+  // Revising, then revised: one calm line in the host's sticky bar, never only at the top (item-69c7b5).
+  const revisedFrom = mark && !revising && current > 0 ? versions[current - 1] : undefined
+  const changes = revisedFrom && review ? revisionChanges(revisedFrom, preview) : undefined
+  const beingRevised = revising ? revisingIds(mark?.ids, preview) : undefined
+  const statusState = reviseError ? 'failed' as const : revising ? 'revising' as const : revisedFrom ? 'revised' as const : undefined
+  const status = statusState ? (
+    <RevisionStatus state={statusState} error={reviseError} count={statusState === 'revising' ? beingRevised?.size ?? 0 : changes?.size ?? 0} />
+  ) : null
   const previewBlock = older
     ? <AskPreview preview={older} kept={new Set(previewItemIds(older))} onToggle={() => {}} disabled header={versionSwitch} fold={fold} />
     : preview
@@ -562,6 +572,7 @@ function AskFormBody({
           disabled={delivery.isPending || blocked}
           fold={fold}
           header={versionSwitch}
+          revisions={review && !older ? { revising: beingRevised, previous: changes } : undefined}
           earlierThreads={review ? (
             <section aria-label="Earlier review threads" className="flex min-w-0 flex-col gap-2">
               <ReviewThreadsStatus loading={earlier.loading} reason={earlier.reason} />
@@ -579,18 +590,9 @@ function AskFormBody({
         />
       )
       : null
-  const reviseLine = revising || reviseError ? (
-    <p data-slot="ask-revising" data-state={reviseError ? 'failed' : 'revising'} aria-live="polite" className={cn('flex items-start gap-1.5 text-ui text-muted-foreground', phone && !publish ? 'mt-3' : 'mb-2.5')}>
-      {reviseError
-        ? <span className="text-danger">Couldn’t ask for a revision: {reviseError}</span>
-        : (
-          <>
-            <Loader2Icon aria-hidden="true" className="mt-[3px] size-3.5 shrink-0 animate-spin" />
-            <span><b className="font-semibold text-foreground">Revising…</b> Asked {reviseTarget ?? 'the task'} for new drafts; they replace these here. You can still post or answer meanwhile.</span>
-          </>
-        )}
-    </p>
-  ) : null
+  const reviseLine = (
+    <PlacedStatus fallback={(line) => (framed && publish ? null : <div className={phone && !publish ? 'mt-3' : 'mb-2.5'}>{line}</div>)}>{status}</PlacedStatus>
+  )
   const [publishError, setPublishError] = useState<string>()
   const [posting, setPosting] = useState(false)
   // State alone is one render too late: a double tap posted twice.
@@ -724,7 +726,7 @@ function AskFormBody({
             question={question}
             disabled={delivery.isPending || blocked}
             oneTap={oneTap}
-            {...(publish ? { fixed: null } : {})}
+            {...(publish ? { fixed: null, extrasBelow: true } : {})}
             answer={answerOf(index)}
             onChange={(answer) => {
               if (!blocked) setQuestion(index, answer)
@@ -785,11 +787,12 @@ function AskFormBody({
             // Framed (task thread): stick so long drafts never hide Post selected. Inline
             // manager/workspace cards keep the footer in the card — sticky there floats it
             // onto the page chrome (#2616 walk).
-            'mt-4 min-w-0 max-w-full border-t border-border/70 pt-3 pb-3',
+            'mt-3 min-w-0 max-w-full border-t border-border/60 pt-3 pb-3',
             framed && 'sticky -bottom-2.5 z-20 bg-[color-mix(in_oklab,var(--info)_5%,var(--background))]',
             !framed && 'bg-card',
           )}
         >
+          {framed && status ? <div className="mb-2">{status}</div> : null}
           {review && (older ?? preview)?.reviewHeadSha && !reviewRefusal ? (
             staleReviewHeadLine((older ?? preview)?.reviewHeadSha, liveHead) ? (
               <p data-slot="ask-review-stale-head" className="mb-1.5 text-label text-muted-foreground" title={`${(older ?? preview)?.reviewHeadSha} → ${liveHead}`}>
@@ -825,6 +828,18 @@ function AskFormBody({
         </div>
       ) : null}
       {extraActions && !fixed ? <div data-slot="ask-extra-actions" className="mt-3 flex flex-wrap items-center gap-2">{extraActions}</div> : null}
+      {publish && questions[0] ? (
+        <div className="mt-1 flex flex-col gap-2">
+          <QuestionExtras
+            question={questions[0]}
+            disabled={delivery.isPending || blocked}
+            oneTap={oneTap}
+            answer={answerOf(0)}
+            onChange={(value) => { if (!blocked) setQuestion(0, value) }}
+            onSubmit={(value) => { if (!blocked && isAnswered(value)) void answer(withKept(formatAnswer(questions[0]!, value), [value])) }}
+          />
+        </div>
+      ) : null}
       {ask.preview && !publish && phone ? previewBlock : null}
       {ask.preview && !publish && phone ? reviseLine : null}
       {delivery.blockedBy === 'provider' ? (
@@ -856,6 +871,7 @@ function AskQuestionBlock({
   disabled,
   oneTap,
   fixed,
+  extrasBelow = false,
   answer,
   onChange,
   onSubmit,
@@ -866,6 +882,8 @@ function AskQuestionBlock({
   oneTap: boolean
   /** Fixed actions in place of the task's own options (a publishing card). */
   fixed?: ReactNode
+  /** Other… and Need more info sit at the card's end, by the reply input, not above the drafts. */
+  extrasBelow?: boolean
   answer: AskQuestionAnswer
   onChange: (answer: AskQuestionAnswer) => void
   onSubmit: (answer: AskQuestionAnswer) => void
@@ -873,20 +891,10 @@ function AskQuestionBlock({
   const multiSelect = question.multiSelect === true
   const text = useContext(AskTextContext)
   const body = splitQuestionText(question.question)
-  const newlineOnEnter = useEnterInsertsNewline()
   const questionId = useId()
-  const otherOpen = answer.other !== undefined
-  const otherInput = useRef<HTMLTextAreaElement>(null)
-  // Focus only on the click that opens the field — never `autoFocus`, which would also fire
-  // when a virtualized row remounts on scroll and yank the viewport to it.
-  const [focusOther, setFocusOther] = useState(false)
-  useEffect(() => {
-    if (!focusOther) return
-    otherInput.current?.focus()
-    setFocusOther(false)
-  }, [focusOther])
   // A pick that settles the question: sent at once on a one-tap card, held otherwise.
   const settle = (next: AskQuestionAnswer) => (oneTap ? onSubmit(next) : onChange(next))
+  const otherOpen = answer.other !== undefined
 
   const pick = (label: string) => {
     if (!multiSelect) {
@@ -899,23 +907,11 @@ function AskQuestionBlock({
     onChange({ labels, ...(otherOpen ? { other: answer.other } : {}) })
   }
 
-  // Own text sits beside the picked options on a multi-select question, and replaces them on
-  // a single-select one.
-  const toggleOther = () => {
-    if (otherOpen) {
-      onChange({ labels: answer.labels })
-      return
-    }
-    onChange({ labels: multiSelect ? answer.labels : [], other: '' })
-    setFocusOther(true)
-  }
-
-  const toggleMoreInfo = () => (answer.moreInfo ? onChange(EMPTY_ANSWER) : settle({ labels: [], moreInfo: true }))
-
   return (
     <div role="group" aria-labelledby={questionId}>
       <div className="mb-0.5 flex items-center gap-2">
-        <span data-slot="ask-header" className="rounded-md bg-primary px-1.5 py-0.5 eyebrow text-primary-foreground">
+        {/* A quiet chip in sentence case: the question leads, not its label (item-86672d). */}
+        <span data-slot="ask-header" className="min-w-0 truncate rounded-full bg-muted px-2 py-0.5 text-micro font-medium text-muted-foreground">
           {text.render(question.header, 'option')}
         </span>
         {multiSelect ? (
@@ -940,59 +936,101 @@ function AskQuestionBlock({
             onClick={() => pick(option.label)}
           />
         ))}
-        <div className="flex flex-wrap gap-2">
-          <AskExtraChoice slot="ask-other" selected={otherOpen} disabled={disabled} onClick={toggleOther}>
-            Other…
-          </AskExtraChoice>
-          <AskExtraChoice
-            slot="ask-more-info"
-            selected={answer.moreInfo === true}
-            disabled={disabled}
-            onClick={toggleMoreInfo}
-          >
-            Need more info
-          </AskExtraChoice>
-        </div>
-        {otherOpen ? (
-          <div data-slot="ask-other-input" className="flex flex-col gap-2">
-            <Textarea
-              ref={otherInput}
-              rows={2}
-              aria-label={`Your own answer: ${text.plain(body.main)}`}
-              placeholder="Type your own answer"
-              value={answer.other}
-              disabled={disabled}
-              // Same rule as the composer: on a phone Enter is a newline and only Send sends.
-              enterKeyHint={oneTap && !newlineOnEnter ? 'send' : 'enter'}
-              onChange={(event) => onChange({ ...answer, other: event.target.value })}
-              onKeyDown={(event) => {
-                const sends = composerEnterSends({
-                  key: event.key,
-                  shiftKey: event.shiftKey,
-                  metaKey: event.metaKey,
-                  ctrlKey: event.ctrlKey,
-                  altKey: event.altKey,
-                  repeat: event.repeat,
-                  isComposing: event.nativeEvent.isComposing,
-                  keyCode: event.keyCode,
-                }, newlineOnEnter)
-                if (oneTap && sends) {
-                  event.preventDefault()
-                  onSubmit(answer)
-                }
-              }}
-            />
-            {oneTap ? (
-              <div>
-                <Button size="sm" disabled={disabled || !isAnswered(answer)} onClick={() => onSubmit(answer)}>
-                  Send answer
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
+        {extrasBelow ? null : <QuestionExtras question={question} disabled={disabled} oneTap={oneTap} answer={answer} onChange={onChange} onSubmit={onSubmit} />}
       </div>
     </div>
+  )
+}
+
+/** "Other…" and "Need more info": quiet text actions, with the own-answer field they open. */
+function QuestionExtras({ question, disabled, oneTap, answer, onChange, onSubmit }: {
+  question: UiAskQuestion
+  disabled: boolean
+  oneTap: boolean
+  answer: AskQuestionAnswer
+  onChange: (answer: AskQuestionAnswer) => void
+  onSubmit: (answer: AskQuestionAnswer) => void
+}) {
+  const multiSelect = question.multiSelect === true
+  const text = useContext(AskTextContext)
+  const body = splitQuestionText(question.question)
+  const newlineOnEnter = useEnterInsertsNewline()
+  const otherOpen = answer.other !== undefined
+  const otherInput = useRef<HTMLTextAreaElement>(null)
+  // Focus only on the click that opens the field — never `autoFocus`, which would also fire
+  // when a virtualized row remounts on scroll and yank the viewport to it.
+  const [focusOther, setFocusOther] = useState(false)
+  useEffect(() => {
+    if (!focusOther) return
+    otherInput.current?.focus()
+    setFocusOther(false)
+  }, [focusOther])
+  const settle = (next: AskQuestionAnswer) => (oneTap ? onSubmit(next) : onChange(next))
+  // Own text sits beside the picked options on a multi-select question, and replaces them on
+  // a single-select one.
+  const toggleOther = () => {
+    if (otherOpen) {
+      onChange({ labels: answer.labels })
+      return
+    }
+    onChange({ labels: multiSelect ? answer.labels : [], other: '' })
+    setFocusOther(true)
+  }
+  const toggleMoreInfo = () => (answer.moreInfo ? onChange(EMPTY_ANSWER) : settle({ labels: [], moreInfo: true }))
+  return (
+    <>
+      <div data-slot="ask-extras" className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <AskExtraChoice slot="ask-other" selected={otherOpen} disabled={disabled} onClick={toggleOther}>
+          Other…
+        </AskExtraChoice>
+        <AskExtraChoice
+          slot="ask-more-info"
+          selected={answer.moreInfo === true}
+          disabled={disabled}
+          onClick={toggleMoreInfo}
+        >
+          Need more info
+        </AskExtraChoice>
+      </div>
+      {otherOpen ? (
+        <div data-slot="ask-other-input" className="flex flex-col gap-2">
+          <Textarea
+            ref={otherInput}
+            rows={2}
+            aria-label={`Your own answer: ${text.plain(body.main)}`}
+            placeholder="Type your own answer"
+            value={answer.other}
+            disabled={disabled}
+            // Same rule as the composer: on a phone Enter is a newline and only Send sends.
+            enterKeyHint={oneTap && !newlineOnEnter ? 'send' : 'enter'}
+            onChange={(event) => onChange({ ...answer, other: event.target.value })}
+            onKeyDown={(event) => {
+              const sends = composerEnterSends({
+                key: event.key,
+                shiftKey: event.shiftKey,
+                metaKey: event.metaKey,
+                ctrlKey: event.ctrlKey,
+                altKey: event.altKey,
+                repeat: event.repeat,
+                isComposing: event.nativeEvent.isComposing,
+                keyCode: event.keyCode,
+              }, newlineOnEnter)
+              if (oneTap && sends) {
+                event.preventDefault()
+                onSubmit(answer)
+              }
+            }}
+          />
+          {oneTap ? (
+            <div>
+              <Button size="sm" disabled={disabled || !isAnswered(answer)} onClick={() => onSubmit(answer)}>
+                Send answer
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </>
   )
 }
 
@@ -1084,7 +1122,7 @@ function PublishActions({ review, reviewState, state, onState, keptCount, body, 
     <div data-slot="ask-publish-actions" className="flex min-w-0 max-w-full flex-col gap-3">
       {reviewState ? (
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 max-md:flex-col max-md:items-stretch">
-          {review ? <span aria-hidden="true" className="eyebrow text-muted-foreground">Review state</span> : null}
+          {review ? <span aria-hidden="true" className="text-label text-muted-foreground">Review state</span> : null}
           <div
             ref={group}
             role="radiogroup"
@@ -1235,7 +1273,7 @@ function AskChoice({
   )
 }
 
-/** The two answers cezar adds to every question — smaller than the agent's own options. */
+/** The two answers cezar adds to every question: quiet text beside the agent's own options. */
 function AskExtraChoice({
   slot,
   selected,
@@ -1257,10 +1295,11 @@ function AskExtraChoice({
       aria-pressed={selected}
       onClick={onClick}
       className={cn(
-        'rounded-md border border-dashed px-3 py-1.5 text-label font-medium text-muted-foreground outline-none transition-colors motion-reduce:transition-none',
-        'focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11 pointer-coarse:px-3.5',
-        'hover:border-primary/50 hover:bg-primary/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-50',
-        selected ? 'border-primary/60 bg-primary/[0.06] text-foreground' : 'border-border bg-card',
+        // Quiet text actions, no boxes (item-86672d); pressed reads as ink and an underline.
+        'rounded py-0.5 text-label text-muted-foreground underline-offset-4 outline-none transition-colors motion-reduce:transition-none',
+        'focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11',
+        'hover:text-foreground disabled:pointer-events-none disabled:opacity-50',
+        selected && 'font-medium text-foreground underline',
       )}
     >
       {children}

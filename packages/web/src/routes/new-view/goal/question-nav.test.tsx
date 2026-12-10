@@ -159,3 +159,59 @@ describe('useQuestionCursor links (#2616 item-de2229)', () => {
     expect(result.current.current?.id).toBe('d3') // a card no longer in the stack leaves the selection alone
   })
 })
+
+describe('the pager stays on a revised card (item-cefad9)', () => {
+  const revised = split('d1v2', 'Widget docs, revised', '2026-12-01T10:05:00Z')
+  const follow = (id: string) => (id === 'd1' ? 'd1v2' : undefined)
+
+  it('question-nav-revised-stays: a revision landing keeps the same card, mount and scroll; only the user moves on', () => {
+    let replace: (() => void) | undefined
+    function Revising() {
+      const [items, setItems] = useState(STACK)
+      replace = () => setItems((list) => [...list.filter((item) => item.id !== 'd1'), revised])
+      const cursor = useQuestionCursor(items, 'g1', undefined, follow)
+      const current = cursor.current!
+      return (
+        <GoalReplyLine key={cursor.key} decision={current} position={cursor.index + 1} total={items.length} tasks={[]} ownerId="ws"
+          onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn(() => Promise.resolve())} onPrev={cursor.prev} onNext={cursor.next} />
+      )
+    }
+    render(<QueryClientProvider client={createQueryClient()}><MemoryRouter><Revising /></MemoryRouter></QueryClientProvider>)
+    const scroller = document.querySelector<HTMLElement>('[data-slot="goal-reply-content"]')!
+    scroller.scrollTop = 140
+    act(() => replace!())
+    expect(question()).toContain('Widget docs, revised')
+    const after = document.querySelector<HTMLElement>('[data-slot="goal-reply-content"]')!
+    expect(after).toBe(scroller)
+    expect(after.scrollTop).toBe(140)
+    fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
+    expect(question()).toContain('Acme banner') // the user's Next: wraps from the end to the first
+  })
+
+  it('question-nav-pinned: a question sorted in ahead, or a refetch that drops the card for a moment, never moves the pager', () => {
+    const early = split('d0', 'Early bird', '2026-12-01T09:00:00Z')
+    const { result, rerender } = renderHook(({ items }: { items: readonly Decision[] }) => useQuestionCursor(items, 'goal', undefined, follow), {
+      initialProps: { items: STACK as readonly Decision[] },
+    })
+    expect(result.current.current?.id).toBe('d1')
+    rerender({ items: [early, ...STACK] })
+    expect(result.current.current?.id).toBe('d1')
+    act(() => result.current.next())
+    expect(result.current.current?.id).toBe('d2')
+    rerender({ items: [early, STACK[0]!, STACK[2]!] })
+    rerender({ items: [early, ...STACK] })
+    expect(result.current.current?.id).toBe('d2')
+    rerender({ items: [early, STACK[1]!, STACK[2]!, revised] })
+    expect(result.current.current?.id).toBe('d2')
+  })
+
+  it('question-nav-revised-key: the revised copy keeps the first card\'s key; a move by the user takes a new one', () => {
+    const { result, rerender } = renderHook(({ items }: { items: readonly Decision[] }) => useQuestionCursor(items, 'goal', undefined, follow), {
+      initialProps: { items: STACK as readonly Decision[] },
+    })
+    rerender({ items: [STACK[1]!, STACK[2]!, revised] })
+    expect([result.current.current?.id, result.current.key]).toEqual(['d1v2', 'd1'])
+    act(() => result.current.next())
+    expect([result.current.current?.id, result.current.key]).toEqual(['d2', 'd2'])
+  })
+})

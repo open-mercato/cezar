@@ -377,10 +377,15 @@ describe('revising a publish card in the reply box', () => {
     expect(text).toContain('SAME card id "review-466"')
     expect(text).toContain('- Item 2 (b.ts:9): Drop it.')
     expect(await screen.findByText('Revising…')).toBeTruthy()
+    // In the sticky head, not at the top of the scrolled drafts (item-69c7b5).
+    const head = () => view.container.querySelector('[data-slot="goal-reply-head"] [data-slot="goal-reply-status"]')!
+    expect(head().querySelector('[data-slot="ask-revision-status"]')?.getAttribute('data-state')).toBe('revising')
+    expect(view.container.querySelector('[data-slot="goal-reply-content"] [data-slot="ask-revision-status"]')).toBeNull()
     // The task re-asks on the same card id with the revised drafts.
     api.open = [taskCard('r:p:r1:q2', '2026-12-03T09:00:00.000Z', { ...drafts, items: [drafts.items[0]] })]
     rerender()
     await waitFor(() => expect(screen.queryByText('Revising…')).toBeNull())
+    expect(head().querySelector('[data-slot="ask-revision-status"]')?.textContent).toContain('Revised')
     expect(view.container.querySelectorAll('[data-slot="ask-preview-item"]')).toHaveLength(1)
     expect(view.container.querySelectorAll('[data-slot="ask-card"]')).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'v1' }))

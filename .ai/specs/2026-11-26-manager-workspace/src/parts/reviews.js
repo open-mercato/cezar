@@ -193,8 +193,10 @@ function draftTab(m, t) {
     return `<div class="rvd"><div class="rv-verdict v-${tone === 'nit' ? 'nit' : tone}">${I(tone === 'ok' ? 'check-c' : 'send', 's14')}<span class="grow"><b>You sent: ${esc(label.toLowerCase())}.</b><span class="soft"> · ${esc(d.sent.day || 'Today')} ${esc(d.sent.at)}</span></span>${prChip(m.prs[t.pr])}</div><p class="lead">${esc(d.summary)}</p>${d.sentList.length ? `<p class="kick">Comments you sent</p>${d.sentList.map(([f, l, x]) => `<div class="rvc sent flat"><span class="rv-path mono soft small" title="${esc(f)}:${l}">${pathHtml(f, l)}</span><p>${esc(x)}</p></div>`).join('')}` : '<p class="rempty">No line comments: the summary said it all.</p>'}</div>`;
   }
   const dd = drafted(d); const acc = outgoing(d).filter((c) => !c.mine).length; const dis = dd.filter((c) => c.st === 'dismissed').length; const k = toDecide(d).length; const mine = live(d).filter((c) => c.mine).length;
+  const v1 = !ro && d.prevSummary != null && S.rvV1[t.id + ':sum'];
+  const sumMark = !ro && d.prevSummary != null ? revMark(t.id + ':sum', v1) : '';
   const sumBox = ro ? `<div class="rv-summary"><p class="kick">Summary · posted as the review’s body</p><p class="rv-sumtext">${esc(d.summary)}</p></div>`
-    : `<div class="rv-summary"><label class="kick" for="rv-sum-${t.id}">Summary · posted as the review’s body</label><textarea id="rv-sum-${t.id}" data-bind="rv-sum" data-id="${t.id}" data-uc="rv-sum" rows="3">${esc(d.summary)}</textarea><div class="rv-ran">${d.ran.map((x) => `<div>${esc(x)}</div>`).join('')}</div></div>`;
+    : `<div class="rv-summary${d.revising ? ' revising' : ''}"><p class="rv-sumhead"><label class="kick" for="rv-sum-${t.id}">Summary · posted as the review’s body</label>${sumMark}</p>${v1 ? `<p class="rv-sumtext rv-earlier">${esc(d.prevSummary)}</p>` : `<textarea id="rv-sum-${t.id}" data-bind="rv-sum" data-id="${t.id}" data-uc="rv-sum" rows="3">${esc(d.summary)}</textarea>`}<div class="rv-ran">${d.ran.map((x) => `<div>${esc(x)}</div>`).join('')}</div></div>`;
   const sentHead = d.sent ? `<div class="rv-verdict v-${SENT_PILL[d.sent.verdict][0]}">${I('send', 's14')}<span class="grow"><b>${d.sent.auto ? 'Sent automatically' : 'Sent under your name'}: ${esc(SENT_PILL[d.sent.verdict][1].toLowerCase())}, ${word(d.sent.n, true)} ${d.sent.n === 1 ? 'comment' : 'comments'}.</b><span class="soft"> · ${esc(d.sent.at)}</span></span>${prChip(m.prs[t.pr])}</div>` : '';
   const upd = d.updated && !d.sent ? `<p class="rv-upd">${I('refresh', 's12')}${esc(d.updated)}</p>` : '';
   const thN = d.threads.length, thR = d.threads.filter((x) => x.resolve).length;
@@ -260,17 +262,29 @@ function sendBox(m, dc, where, pos, total) {
   const label = `Ready to send${total > 1 ? ` · ${pos} of ${total}` : ''}`;
   const input = `<div class="compose in"><input id="resp-input" placeholder="Or ask the draft to check something…" data-enter="resp-send" data-id="${dc.id}" data-uc="resp-input" autocomplete="off"><button class="iconbtn" data-act="resp-send" data-id="${dc.id}" aria-label="Send" data-uc="resp-send">${I('send', 's14')}</button></div>`;
   const cls = dc.anim ? 'resp enter' : 'resp'; dc.anim = false;
+  const rs = revStatus(d);
   if (where === 'tab') {
     const armed = S.armed === dc.id;
     const note = k ? `<span class="rw">${word(k)} undecided, not sent</span>` : '';
     // A segmented review state, never a native select (design rules); the primary comes first, nothing squeezes.
     const seg = `<span class="seg rv-state" role="radiogroup" aria-label="Review state" data-uc="rv-verdict">${['comment', 'approve', 'changes'].map((v) => `<button role="radio" aria-checked="${d.verdict === v}" aria-pressed="${d.verdict === v}" data-act="rv-verdict-set" data-id="${t.id}" data-v="${v}" data-uc="rv-verdict-${v}" title="${v === d.suggest ? 'Suggested' : ''}">${VERB[v]}${v === d.suggest ? '<i class="rv-sugdot" aria-label="suggested"></i>' : ''}</button>`).join('')}</span>`;
-    return `<div class="${cls} compact rvsend" data-dec="${dc.id}"><p class="rrow"><span class="rk">${label}</span><span class="rq" title="${esc(q)}">${esc(q)}</span>${note}</p><div class="rrow2"><div class="acts"><button class="btn btn-primary btn-sm ${armed ? 'armed' : ''}" data-act="rv-send" data-id="${dc.id}" data-uc="resp-yes">${armed ? 'Press again to post it under your name' : 'Send review'}</button>${seg}</div>${input}</div></div>`;
+    return `<div class="${cls} compact rvsend" data-dec="${dc.id}"><p class="rrow"><span class="rk">${label}</span><span class="rq" title="${esc(q)}">${esc(q)}</span>${note}</p>${rs}<div class="rrow2"><div class="acts"><button class="btn btn-primary btn-sm ${armed ? 'armed' : ''}" data-act="rv-send" data-id="${dc.id}" data-uc="resp-yes">${armed ? 'Press again to post it under your name' : 'Send review'}</button>${seg}</div>${input}</div></div>`;
   }
   const armed = S.armed === dc.id + ':all';
   const n = outgoing(d).length + k;
   const allLabel = armed ? 'Press again to post it under your name' : k ? `Accept all and send` : 'Send as drafted';
-  return `<div class="${cls}" data-dec="${dc.id}"><p class="rk">${label}</p><p class="rsub">${prChip(p)}<span class="rpt">${esc(p.t)}</span><span class="soft">· ${esc(p.by)} · ${esc(p.proj)}</span></p><p class="rq">${esc(chatQ(m, dc))}</p><p class="rw">${esc(d.summary)}</p><div class="acts"><button class="btn btn-primary btn-sm" data-act="tab" data-v="${t.id}" data-uc="resp-open">Open the draft</button><button class="btn btn-quiet btn-sm ${armed ? 'armed' : ''}" data-act="rv-send-all" data-id="${dc.id}" data-uc="resp-all">${allLabel}</button></div>${input}</div>`;
+  return `<div class="${cls}" data-dec="${dc.id}"><p class="rk">${label}</p>${rs}<p class="rsub">${prChip(p)}<span class="rpt">${esc(p.t)}</span><span class="soft">· ${esc(p.by)} · ${esc(p.proj)}</span></p><p class="rq">${esc(chatQ(m, dc))}</p><p class="rw">${esc(d.summary)}</p><div class="acts"><button class="btn btn-primary btn-sm" data-act="tab" data-v="${t.id}" data-uc="resp-open">Open the draft</button><button class="btn btn-quiet btn-sm ${armed ? 'armed' : ''}" data-act="rv-send-all" data-id="${dc.id}" data-uc="resp-all">${allLabel}</button></div>${input}</div>`;
+}
+
+/* The revision's one calm line, in the reply box that stays in sight (item-69c7b5). */
+function revStatus(d) {
+  if (d.revising) return `<p class="rv-revstat" role="status" data-uc="rv-revstat"><span class="spin" aria-hidden="true"></span><b>Revising…</b><span class="soft">you can still send meanwhile.</span></p>`;
+  if (d.revised) return `<p class="rv-revstat done" role="status" data-uc="rv-revstat">${I('check', 's12')}<b>Revised</b><span class="soft">${d.revised.n ? `· ${d.revised.n} drafts updated` : '· nothing to change'}</span></p>`;
+  return '';
+}
+/* A revised draft's chip and its own v1 · v2. */
+function revMark(key, v1) {
+  return `<span class="revtag">Revised</span><span class="vtog" role="group" aria-label="Draft version">${['v1', 'v2'].map((v, i) => `<button aria-pressed="${i === 0 ? !!v1 : !v1}" data-act="rv-ver" data-v="${key}:${i}" data-uc="rv-ver-${key}-${v}">${v}</button>`).join('<span aria-hidden="true">·</span>')}</span>`;
 }
 
 /* In the chat the question is about sending the draft as it stands, every undecided comment included. */
@@ -320,16 +334,21 @@ function askDraft(m, dc, text) {
   const t = m.tasks[dc.task]; const d = t.draft;
   post(m, dc.goal, { who: 'you', text, to: t.t, toTask: t.id });
   t.log.push('you asked: ' + cut(text, 50));
+  d.revising = true; d.revised = null;
   later(1600, () => {
+    d.revising = false;
     const mi = d.files.findIndex((f) => /migrations?\//.test(f.f));
     if (/migrat|schema|sql/i.test(text) && mi >= 0 && !d.comments.some((c) => c.isNew)) {
       const c = cmt({ f: mi, at: 1, sev: 'imp', isNew: true, text: 'Adding seats as NOT NULL without a default fails on a table that already has rows. Add a default, or backfill first.', sugg: [['-', 'ALTER TABLE invoice_lines ADD COLUMN seats integer NOT NULL;'], ['+', 'ALTER TABLE invoice_lines ADD COLUMN seats integer NOT NULL DEFAULT 1;']], why: 'Ran the migration on a copy of the test database with 1,204 invoice lines: “column seats contains null values”. With DEFAULT 1 it runs in 0.3 s.', rule: 'migration checks' });
-      d.comments.push(c); S.rvOpen[t.id + ':' + mi] = true; S.rvJump = 'rvc-' + c.id;
-      d.summary += ' The migration also fails on existing rows.';
+      // No jump: the revision lands where the user is; the sticky status and the chips say what changed (item-cefad9).
+      d.comments.push(c); S.rvOpen[t.id + ':' + mi] = true;
+      d.prevSummary = d.summary; d.summary += ' The migration also fails on existing rows.';
+      d.revised = { n: 2, at: now() };
       t.log.push('ran 0087_invoice_seats.sql on a copy of the test db: fails on existing rows', 'drafted 1 new comment');
       post(m, dc.goal, { who: 'task', task: t.id, text: 'Checked the migration: it fails on existing rows. Added one comment, marked New.' });
       S.flags.rvAsked = true;
     } else {
+      d.revised = { n: 0, at: now() };
       post(m, dc.goal, { who: 'task', task: t.id, text: `Checked “${cut(text, 50)}”: nothing to add to the draft.` });
       S.flags.rvAsked = true;
     }
@@ -343,6 +362,7 @@ function rvAct(a, el, m) {
     case 'rv-dismiss': { const c = findC(m, tid, v); if (c) c.st = 'dismissed'; S.flags.rvDecided = true; return true; }
     case 'rv-undo': { const c = findC(m, tid, v); if (c) { c.st = 'proposed'; c.edited = false; } return true; }
     case 'rv-remove': { if (t) t.draft.comments = t.draft.comments.filter((c) => c.id !== v); return true; }
+    case 'rv-ver': { const i = v.lastIndexOf(':'); S.rvV1[v.slice(0, i)] = v.slice(i + 1) === '0'; return true; }
     case 'rv-why': S.rvWhy[v] = !S.rvWhy[v]; if (S.rvWhy[v]) S.flags.rvWhy = true; return true;
     case 'rv-edit': { const c = findC(m, tid, v); if (c) { S.rvEdit = { c: v, text: c.text }; setTimeout(() => { const i = $('#rv-edit-input'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 20); } return true; }
     case 'rv-edit-save': { const c = findC(m, tid, v); const txt = (S.rvEdit && S.rvEdit.text || '').trim(); if (c && txt) { if (txt !== c.text) c.edited = true; c.text = txt; c.st = 'accepted'; S.flags.rvEdited = true; } S.rvEdit = null; return true; }
