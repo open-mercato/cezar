@@ -34,8 +34,8 @@ function phoneList() {
   const goalRow = (m, gid) => { const g = m.goals[gid]; const nd = goalNeeds(m, gid); return `<button class="pgoal sub ${nd ? 'is-need' : g.unread ? 'is-new' : ''} ${g.done ? 'done' : ''}" data-act="goal" data-id="${gid}" data-uc="row-${gid}"${holdAttr(`goal:${m.id}:${gid}`)}><span class="soft" aria-label="${g.kind === 'ongoing' ? 'Recurring' : 'One-off'}">${I(g.kind === 'ongoing' ? 'repeat' : 'target', 's14')}</span><span class="grow"><span class="pg-t">${esc(g.title)}</span>${nd ? `<span class="pg-n you">Next: ${esc(lc(g.next || 'your answer'))}</span>` : ''}</span><span class="soft tm">${esc(g.lastAt || '')}</span></button>`; };
   const wsIds = W.morder.filter((id) => !W.mgrs[id].closed); const wsDense = wsIds.length > SIDE_DENSE.ws;
   const rows = wsIds.map((id) => {
-    const m = W.mgrs[id]; const cur = id === S.mgr; const cls = needsMgr(m) ? 'is-need' : unreadMgr(m) ? 'is-new' : ''; const nd = loudDecs(m).length;
-    const row = `<button class="mrow prow-w ${m.desc ? 'wdesc' : 'one'} ${wsDense ? 'dense' : ''} ${cls}" data-act="mgr" data-id="${id}" data-uc="nav-mgr-${id}" aria-current="${cur}"${holdAttr(`ws:${id}`)}>${avatar(wsDense ? 26 : 32, m.color)}<span class="grow"><span class="nm">${esc(m.name)}</span>${m.desc ? `<span class="ln">${esc(m.desc)}</span>` : ''}</span>${nd ? `<span class="wsn">${nd}</span>` : ''}${I('msg', 's14 soft')}</button>`;
+    const m = W.mgrs[id]; const cur = id === S.mgr; const cls = needsMgr(m) ? 'is-need' : unreadMgr(m) ? 'is-new' : '';
+    const row = `<button class="mrow prow-w ${m.desc ? 'wdesc' : 'one'} ${wsDense ? 'dense' : ''} ${cls}" data-act="mgr" data-id="${id}" data-uc="nav-mgr-${id}" aria-current="${cur}"${holdAttr(`ws:${id}`)}>${avatar(wsDense ? 26 : 32, m.color)}<span class="grow"><span class="nm">${esc(m.name)}</span>${m.desc ? `<span class="ln">${esc(m.desc)}</span>` : ''}</span>${I('msg', 's14 soft')}</button>`;
     if (!cur) return row;
     const dn = doneGoals(m);
     const nRows = activeGoals(m).length + (doneGoals(m).length ? 1 : 0);

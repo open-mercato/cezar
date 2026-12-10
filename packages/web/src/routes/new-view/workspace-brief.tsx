@@ -435,7 +435,7 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
   return (
     <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
       <SheetTrigger asChild>
-        <Button className="min-h-11 w-full max-w-64"><PlusIcon aria-hidden="true" /> Say something</Button>
+        <Button className="min-h-11 w-full max-w-64"><PlusIcon aria-hidden="true" /> Do something</Button>
       </SheetTrigger>
       <SheetContent side="bottom" aria-describedby={undefined} className="max-h-[85dvh] gap-0 rounded-t-2xl" onOpenAutoFocus={(event) => {
         if (!input.current || unavailable) return

@@ -61,7 +61,7 @@ import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { SaySomethingButton, useSayFlashClass } from './say-something-button'
 import { doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
-import { denseRows, denseWorkspaces, subRowSize, workspaceNeedsCount } from './sidebar-density'
+import { denseRows, denseWorkspaces, subRowSize } from './sidebar-density'
 import { useSwitchView } from './view-preference'
 import { useWorkspaceMenu } from './workspace-merge-menu'
 import { useWorkspaceIndex } from './workspace-index'
@@ -122,7 +122,7 @@ export const NewViewSidebar = memo(function NewViewSidebar({ onNavigate }: { onN
         <BrandLockup name={branding?.name ?? 'cezar'} logoUrl={branding?.logoUrl ?? null} />
         <NewViewPill className="ml-auto" />
       </div>
-      <div className="px-2.5 pt-0.5 pb-2">
+      <div className="px-2.5 pt-0.5 pb-4">
         <SaySomethingButton />
       </div>
       <div className="px-2.5 pb-1.5">
@@ -207,7 +207,6 @@ function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavig
   const needsYou = attention === 'needs-you'
   const home = workspacePath(workspace.id)
   const preview = workspace.closed ? `Closed · ${workspace.closed.reason}` : managerRowPreview(workspace)
-  const needsCount = workspaceNeedsCount(workspace)
   const flash = useSayFlashClass(workspace.id, undefined, current)
   return (
     <div data-slot="new-view-workspace" data-current={current || undefined} data-closed={workspace.closed ? 'true' : undefined} data-dense={dense || undefined}>
@@ -217,7 +216,6 @@ function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavig
         onClick={onNavigate}
         title={preview}
         aria-current={current && pathname === home ? 'page' : undefined}
-        aria-label={needsCount > 0 ? `${workspace.name}, ${needsCount} waiting on you` : undefined}
         className={cn(
           ROW,
           'gap-2.5 rounded-[9px] px-2',
@@ -231,11 +229,6 @@ function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavig
           {workspace.name}
           {attention ? <span className="sr-only">{MANAGER_ATTENTION_TEXT[attention]}</span> : null}
         </span>
-        {needsCount > 0 ? (
-          <span data-slot="ws-needs-count" aria-hidden="true" className="shrink-0 rounded-full bg-pending/15 px-1.5 font-mono text-meta leading-[18px] font-medium text-pending-strong tabular-nums">
-            {needsCount}
-          </span>
-        ) : null}
       </Link>
       <RowMenu label={`More for ${workspace.name}`} title={workspace.name} items={items} open={menu.open} onOpenChange={menu.setOpen} className={ROW_MENU} />
       </div>

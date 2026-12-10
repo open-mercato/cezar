@@ -12,7 +12,7 @@ import { SaySomethingButton, SaySomethingHost } from './say-something-button'
 
 afterEach(() => { cleanup(); store.openSaySomething.mockReset() })
 
-describe('Say something shortcut (item-7d3375)', () => {
+describe('Do something shortcut (item-7d3375)', () => {
   it('C opens the composer when nothing is focused', () => {
     render(<SaySomethingHost />)
     fireEvent.keyDown(window, { key: 'c' })
@@ -38,7 +38,7 @@ describe('Say something shortcut (item-7d3375)', () => {
   it('shows C on the sidebar button', () => {
     render(<SaySomethingButton />)
     const button = document.querySelector<HTMLElement>('[data-slot="say-something-button"]')!
-    expect(button.title).toBe('Say something (C)')
+    expect(button.title).toBe('Do something (C)')
     expect(button.querySelector('[data-slot="say-something-shortcut"]')?.textContent).toBe('C')
   })
 })

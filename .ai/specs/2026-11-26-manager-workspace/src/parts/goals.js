@@ -882,8 +882,7 @@ function sidebar() {
   const rows = wsIds.map((id) => {
     const m = W.mgrs[id]; const cur = S.mgr === id;
     const cls = needsMgr(m) ? 'is-need' : unreadMgr(m) ? 'is-new' : '';
-    const nd = loudDecs(m).length;
-    const row = `<button class="mrow ${m.desc ? 'wdesc' : 'one'} ${wsDense ? 'dense' : ''} ${cur ? (S.view === 'home' ? 'is-here' : wsCls(m)) : cls}" aria-current="${cur}" data-act="mgr" data-id="${id}" data-uc="nav-mgr-${id}" title="${esc(mgrLine(m))}">${avatar(22, m.color)}<span class="grow">${m.desc ? `<span class="nm">${esc(m.name)}</span><span class="ln">${esc(m.desc)}</span>` : `<span class="nm">${esc(m.name)}</span>`}</span>${nd ? `<span class="wsn" aria-label="${nd} waiting on you">${nd}</span>` : ''}</button>`;
+    const row = `<button class="mrow ${m.desc ? 'wdesc' : 'one'} ${wsDense ? 'dense' : ''} ${cur ? (S.view === 'home' ? 'is-here' : wsCls(m)) : cls}" aria-current="${cur}" data-act="mgr" data-id="${id}" data-uc="nav-mgr-${id}" title="${esc(mgrLine(m))}">${avatar(22, m.color)}<span class="grow">${m.desc ? `<span class="nm">${esc(m.name)}</span><span class="ln">${esc(m.desc)}</span>` : `<span class="nm">${esc(m.name)}</span>`}</span></button>`;
     if (!cur) return row;
     const dn = doneGoals(m);
     const nRows = activeGoals(m).length + (doneGoals(m).length ? 1 : 0) + 2;

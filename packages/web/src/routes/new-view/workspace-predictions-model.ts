@@ -1,7 +1,7 @@
 import type { GoalSummary, GoalTaskEntry, ManagerMessage } from '@open-mercato/cezar-api-client'
 
 /**
- * Say something shortcuts (spec 2026-11-26-manager-workspace/workspace-home, DECISIONS.md Round 2):
+ * Do something shortcuts (spec 2026-11-26-manager-workspace/workspace-home, DECISIONS.md Round 2):
  * only concrete, timely actions backed by real state — failing CI, requested changes, an evidenced
  * follow-up of a fresh landing. Never waiting items, goal rows, habits or echoes; often none at all.
  */

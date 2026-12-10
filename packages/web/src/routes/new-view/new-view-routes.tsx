@@ -140,7 +140,7 @@ function NewViewHome() {
   if (loading || (setup.isPending && setup.fetchStatus !== 'idle')) return <ScreenLoading label="Loading workspaces…" />
   // Onboarding has its own URLs, so finishing it (a workspace appears) cannot yank it away mid-step.
   if (setup.data?.status === 'pending') return <Navigate to={NEW_VIEW_SETUP} replace />
-  // Desktop has no home page (item-7d3375): one sentence and the Say something button.
+  // Desktop has no home page (item-7d3375): one sentence and the Do something button.
   if (workspaces.length === 0 && !phone) return <SayFirstRun />
   if (workspaces.length === 0 && setup.data) return <Navigate to={NEW_VIEW_WELCOME} replace />
   if (workspaces.length === 0) {

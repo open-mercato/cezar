@@ -15,7 +15,7 @@ export function sayOptionsSummary(options: SayOptions): string[] {
 }
 
 /**
- * Say something's Options row (item-7d3375, prototype Variant A), on desktop and phone: runner,
+ * Do something's Options row (item-7d3375, prototype Variant A), on desktop and phone: runner,
  * model and workflow for any task the message starts. Loads the target's workflows only while open.
  */
 // Radix Select cannot hold an empty value; this stands for "Workspace default" (no override).

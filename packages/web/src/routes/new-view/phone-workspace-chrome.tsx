@@ -102,7 +102,7 @@ const TAB =
 
 /**
  * The phone bottom bar (spec 2026-12-04-phone-bottom-nav, Variant B): For you · Tasks · Workspaces,
- * then Say something as a fixed + at the end. Inside a goal, Tasks becomes that goal's "Checklist N"
+ * then Do something as a fixed + at the end. Inside a goal, Tasks becomes that goal's "Checklist N"
  * and Workspaces carries the goal's name; each tab keeps its own back stack.
  */
 export function NewViewTabBar({ index, onSay }: { index: WorkspaceIndex; onSay: () => void }) {
