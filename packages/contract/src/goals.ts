@@ -140,13 +140,10 @@ export type GoalChecklistTryIt = z.infer<typeof goalChecklistTryItSchema>;
 
 /** A Try it target: an in-app path (`/…`, never protocol-relative `//host`) or an http(s) URL. */
 export function isGoalTryItTarget(target: string): boolean {
+  // No `URL` here: the contract is lib-only, bundled into the browser and the service alike.
+  if (/\s/.test(target)) return false;
   if (target.startsWith('/')) return !/^\/[/\\]/.test(target);
-  try {
-    const url = new URL(target);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
+  return /^https?:\/\/[^/?#\\]+/i.test(target);
 }
 
 /** What the manager sends; the server stamps `at`. */
