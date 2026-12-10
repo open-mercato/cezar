@@ -92,7 +92,14 @@ describe('chat directive filtering', () => {
       'CEZ:',
       'After.',
     ].join('\n')
-    expect(parse(text)).toEqual([markdown('Before.\nAfter.')])
+    const systemNote = { kind: 'note', tone: 'system', text: 'System note' }
+    expect(parse(text)).toEqual([
+      markdown('Before.'),
+      systemNote,
+      systemNote,
+      systemNote,
+      markdown('After.'),
+    ])
   })
 
   it('keeps inline code and fences with real code, drops a fence that only wraps directives', () => {

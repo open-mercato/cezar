@@ -2841,7 +2841,7 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
 
   // Review of #2616: a task run used to raise only the last stacked card, and a broken middle
   // line or a `CEZ:ASK` inside a question's own text lost the cards above it.
-  it('stacked CEZ:ASK lines raise one card with every question; a broken line stays and is noted', async () => {
+  it('stacked CEZ:ASK lines raise one card with every question; a broken line is stripped and noted', async () => {
     const record = manager.startRun(SINGLE_STEP, { task: 'mock:ask-stack choose', worktree: false });
     currentId = record.id;
     await waitFor(record.id, (r) => r?.status === 'waiting');
@@ -2854,7 +2854,7 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     ]);
     expect(events.filter((e) => e.type === 'note' && String(e.message).includes('not valid JSON'))).toHaveLength(1);
     const assistantText = events.filter((e) => e.type === 'text').map((e) => String(e.text)).join('\n');
-    expect(assistantText).toContain('CEZ:ASK {broken');
+    expect(assistantText).not.toContain('CEZ:ASK');
     expect(assistantText).not.toContain('"questions"');
   }, 30_000);
 
