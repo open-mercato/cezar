@@ -25,6 +25,7 @@ import {
 import type { GoalPrContext } from '../managers/goal-prs.ts';
 import { taskAttention } from '../managers/snapshot.ts';
 import { activeOverrides } from './overrides.ts';
+import { answeredPark } from '../runs/task-asks.ts';
 import type { RunRecord } from '../runs/store.ts';
 import { attentionDecisionGoals } from './decision-goals.ts';
 import { failureCallFor, type FailureCallRecord } from './failure-calls.ts';
@@ -225,10 +226,12 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
     const idleClosed = new Set(project.runs.filter((run) => deriveTaskState(run, { now: sources.now }) === 'closed_after_inactivity').map((run) => run.id));
     // Its own PR merged or closed after the wait began: done, so no row and no count (`supersedingPrEnd`).
     const prDone = new Set(project.runs.filter((run) => supersedingPrEnd(run) !== undefined).map((run) => run.id));
+    // Its question was answered after the park began: nothing waits on the user (item-226b11).
+    const answeredRuns = new Set(project.runs.filter(answeredPark).map((run) => run.id));
     for (const row of taskAttention(project.id, [...project.runs], sources.now)) {
       const kind = TASK_KIND[row.kind];
       if (!kind || !row.runId) continue;
-      if (kind === 'task' && idleClosed.has(row.runId)) continue;
+      if (kind === 'task' && (idleClosed.has(row.runId) || answeredRuns.has(row.runId))) continue;
       if (prDone.has(row.runId)) continue;
       // Its question is already a row of its own.
       if (kind === 'task' && asked.has(`${project.id}/${row.runId}`)) continue;

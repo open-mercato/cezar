@@ -35,6 +35,16 @@ const sources = (patch: Partial<AttentionSources> = {}): AttentionSources => ({
 });
 
 describe('buildAttentionList', () => {
+  it('drops a parked task whose question was answered after the park began, before and after a restart (item-226b11)', () => {
+    const answeredAsk = { requestId: 'q1', askedAt: ago(60), questions: [{ header: 'Post', question: 'Post it?', options: [] }], closed: { reason: 'answered' as const, at: ago(30) } };
+    const list = buildAttentionList(sources({ projects: [{ id: 'app', runs: [
+      run('stale', { status: 'waiting', askParked: true, waitingSince: ago(60), asks: [answeredAsk] } as Partial<RunRecord>),
+      run('restarted', { status: 'failed', waitingSince: ago(60), awaitingAnswerSince: ago(1), finishedAt: ago(1), asks: [answeredAsk] } as Partial<RunRecord>),
+      run('parked', { status: 'waiting', askParked: true, waitingSince: ago(10), asks: [] } as Partial<RunRecord>),
+    ] }] }));
+    expect(list.items.filter((item) => item.kind === 'task').map((item) => item.runId)).toEqual(['parked']);
+  });
+
   it('keeps goal locations on the wire for linked asks, merge and move approvals', () => {
     const first = { id: 'release', taskRefs: [{ projectId: 'app', runId: 'ship', linkedAt: ago(60) }] };
     const other = { id: 'docs', taskRefs: [{ projectId: 'docs', runId: 'edit', linkedAt: ago(60) }] };

@@ -45,6 +45,19 @@ export function askAlreadyClosed(run: { asks?: readonly TaskAskRecord[] }, askRe
   return askRequestId !== undefined && (run.asks ?? []).some((ask) => ask.requestId === askRequestId && ask.closed !== undefined);
 }
 
+/**
+ * A park on a question that was answered after it began, with no question still open: the run waits
+ * on nobody, however stale its `askParked` or a restart's `awaitingAnswerSince` (item-226b11).
+ */
+export function answeredPark(run: { asks?: readonly TaskAskRecord[]; waitingSince?: string; awaitingAnswerSince?: string; askParked?: boolean }): boolean {
+  const asks = run.asks ?? [];
+  if (!asks.length || asks.some(isOpenAsk)) return false;
+  const waiting = run.awaitingAnswerSince ?? (run.askParked ? run.waitingSince : undefined);
+  // A restart re-stamps `awaitingAnswerSince`; `waitingSince` keeps when the park began.
+  const began = run.waitingSince && waiting && run.waitingSince < waiting ? run.waitingSince : waiting;
+  return began !== undefined && asks.some((ask) => ask.closed !== undefined && Date.parse(ask.closed.at) >= Date.parse(began));
+}
+
 export function openTaskAsks(asks: readonly TaskAskRecord[] | undefined): TaskAskRecord[] {
   return (asks ?? []).filter(isOpenAsk);
 }
