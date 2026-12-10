@@ -1497,18 +1497,23 @@ export class ManagerEngine {
     // A PR review is filed by its own rule before the existing-work router (item-7fb3fc).
     const decide = opts.fromAgent || opts.hold || askId !== undefined || attachments.length > 0 || opts.routeOnly ? undefined : opts.decide;
     const review = decide ? await this.prReviewPlan(id, text) : undefined;
-    const routed = opts.fromAgent || review ? undefined : await this.workChat.route({ workspaceId: id }, text, attachments, askId);
+    // A message typed in the chat is conversation for the manager (item-61b916): only Do something's
+    // `decide`, the Brief's `routeOnly` and an answer to a routing card go through the work router.
+    const routes = decide !== undefined || opts.routeOnly || askId !== undefined;
+    const routed = opts.fromAgent || review || !routes ? undefined : await this.workChat.route({ workspaceId: id }, text, attachments, askId);
     if (routed) {
       if ('error' in routed) return routed;
       if (opts.propose && askId === undefined) this.dismissWorkspaceProposals(id, this.deps.store.messages(id));
       return routed.routing;
     }
     if (opts.routeOnly) return null;
-    const goals = opts.propose || review ? await this.workspaceChatGoals(id) : undefined;
+    // Proposals come only from an entry point that asked for a decision, never from a chat message.
+    const propose = (opts.propose === true && decide !== undefined) || review !== undefined;
+    const goals = propose ? await this.workspaceChatGoals(id) : undefined;
     const taskDefaults = opts.fromAgent ? undefined : cleanTaskDefaults(opts.taskDefaults);
     const decided: Array<{ actionId: string; choice: ManagerGoalProposalChoice }> = [];
     const sent = this.send(id, text.trim(), attachments, askId, {
-      propose: opts.propose === true || review !== undefined, ...(goals ? { goals } : {}), ...(opts.hold ? { hold: true } : {}), ...(taskDefaults ? { taskDefaults } : {}), ...(opts.onSent ? { onSent: opts.onSent } : {}),
+      propose, ...(goals ? { goals } : {}), ...(opts.hold ? { hold: true } : {}), ...(taskDefaults ? { taskDefaults } : {}), ...(opts.onSent ? { onSent: opts.onSent } : {}),
       ...(decide ? { decide, decided } : {}), ...(review ? { plans: [{ text: text.trim(), plan: review }] } : {}),
     });
     if (!sent) return { error: 'manager not found', status: 404 };
@@ -1565,7 +1570,8 @@ export class ManagerEngine {
     if (this.inactive(id) && !hold) return { error: MANAGER_INACTIVE, status: 409 };
     const card = fromAgent && askId ? this.deps.goalsStore.message(id, goalId, askId) : undefined;
     if (card?.kind === 'assistant' && card.workRouting) return { error: 'Only the user can choose where to send this work.', status: 403 };
-    const routed = fromAgent ? undefined : await this.workChat.route({ workspaceId: id, goalId }, text, attachments, askId);
+    // A goal chat message goes to its manager as conversation (item-61b916); only a routing card's answer routes.
+    const routed = fromAgent || askId === undefined ? undefined : await this.workChat.route({ workspaceId: id, goalId }, text, attachments, askId);
     if (routed) return routed;
     const sent = this.sendGoalMessage(id, goalId, text, askId, attachments, undefined, hold, fromAgent ? undefined : cleanTaskDefaults(taskDefaults));
     return 'kind' in sent ? { message: sent } : sent;

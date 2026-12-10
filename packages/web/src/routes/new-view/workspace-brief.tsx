@@ -174,7 +174,7 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
         if (result.routing?.kind === 'assistant') showRouted(result.routing)
         else setResponse({ kind: 'asked', text: said, floor })
       } else {
-        const result = await sendManagerMessage(workspace.id, draft, undefined, undefined, proposal ? { propose: true } : { routeOnly: true })
+        const result = await sendManagerMessage(workspace.id, draft, undefined, undefined, proposal ? { propose: true, decide: { always: true } } : { routeOnly: true })
         if (result.routing?.kind === 'assistant') {
           showRouted(result.routing)
         } else if (proposal) {

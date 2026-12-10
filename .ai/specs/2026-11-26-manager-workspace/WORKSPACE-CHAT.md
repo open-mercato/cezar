@@ -35,6 +35,14 @@ of the workspace, Quick tasks, or New goal (named after the request). The task i
 and the line follows it: *Moved to “Search speed”*. Do something's answer card has the same Move; Classic's manager chat
 shows the line, read-only.
 
+## Chat messages are conversation (item-61b916, 2026-12-10)
+
+**Superseded for typed chat messages.** A message typed in a workspace chat or a goal chat goes straight to its
+manager as conversation: no proposal card, no work-router card. Follow-ups, clarifications, short replies and
+corrections are never read as new work; the manager reads the context and decides itself (task say, task create,
+goal create). The journeys below now run only from Do something (and the workspace Brief's say line), and only an
+answer to an existing routing card still goes through the router.
+
 ## Do something decides (item-7fb3fc, 2026-12-10)
 
 Do something no longer leaves a proposal waiting in the workspace chat. The send carries `decide`, and every routing

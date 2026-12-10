@@ -178,29 +178,53 @@ await import(${JSON.stringify(join(root, 'packages', 'cezar', 'src', 'index.ts')
     expect((await userMessage(id, text)).landed).toMatchObject({ kind: 'goal', goalId: goal.id, goalTitle: 'Ship the checkout', task: { runId: 'run-1' } });
   }, 120_000);
 
-  it('passes a message addressed to an existing goal there once the user picks it, from Do something', async () => {
+  it('passes a message addressed to an existing goal there, from Do something', async () => {
     const id = await workspace();
     const { body: { goal } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Ship the checkout' });
-    const asked = await api<ManagerSendResponse>(`/${id}/messages`, { text: 'For the goal "Ship the checkout": fix the pay button', propose: true });
-    const card = asked.body.routing;
-    expect(card?.kind === 'assistant' && card.workRouting?.choices.map((choice) => choice.label)).toBeTruthy();
-    const choice = card?.kind === 'assistant' ? card.workRouting!.choices.find((entry) => 'kind' in entry && entry.goalId === goal.id)! : undefined;
-    const picked = await api<ManagerSendResponse>(`/${id}/messages`, { text: choice!.label, askId: card!.id });
-    expect(picked.body.routing).toMatchObject({ routedGoal: { workspaceId: id, goalId: goal.id } });
+    const routed = await doSomething('For the goal "Ship the checkout": fix the pay button', id);
+    expect(routed.target).toMatchObject({ workspaceId: id, goalId: goal.id });
     // The goal's manager files the work in that goal.
     await reply(id, goal.id);
     expect((await goals(id)).find((entry) => entry.id === goal.id)!.taskRefs.map((ref) => ref.runId)).toEqual(['run-1']);
   }, 120_000);
 
-  it('lands a Do something message in a new goal once its proposal is picked, and names the message it sent', async () => {
+  it('takes a follow-up typed in the workspace chat as conversation: the manager answers, nothing is routed (item-61b916)', async () => {
+    const id = await workspace();
+    await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Keep pull requests reviewed' });
+    const text = 'i mean the previous review we already started';
+    // As the workspace chat page has always sent it.
+    expect((await api(`/${id}/messages`, { text, propose: true })).status).toBe(200);
+    await reply(id);
+    const thread = await messages(id);
+    expect(thread.filter((message) => message.kind === 'action')).toEqual([]);
+    expect(thread.filter((message) => message.kind === 'assistant' && message.workRouting)).toEqual([]);
+    // Do something still decides and starts the work (the run after any the manager's turn started).
+    const before = runs;
+    await doSomething('Bump the date library', id);
+    await noCardWaits(id);
+    expect((await goals(id)).find((goal) => goal.id === QUICK_TASKS_GOAL.id)!.taskRefs.map((ref) => ref.runId)).toContain(`run-${before + 1}`);
+  }, 120_000);
+
+  it('takes a follow-up typed in a goal chat as conversation, with no routing card (item-61b916)', async () => {
+    const id = await workspace();
+    const { body: { goal } } = await api<GoalDetailResponse>(`/${id}/goals`, { title: 'Ship the checkout' });
+    expect((await api(`/${id}/goals/${goal.id}/messages`, { text: 'Fix PR #12 like we discussed' })).status).toBeLessThan(300);
+    await reply(id, goal.id);
+    const thread = await messages(id, goal.id);
+    expect(thread.filter((message) => message.kind === 'assistant' && (message.workRouting || message.ask))).toEqual([]);
+    // The router's canned answer ("which task or goal should handle it?") never stands in for the manager.
+    expect(thread.filter((message) => message.kind === 'assistant' && /owning task|Which (?:task|existing task)/i.test(message.text))).toEqual([]);
+    expect(thread.filter((message) => message.kind === 'action')).toEqual([]);
+  }, 120_000);
+
+  it('lands a Do something message in a new goal at once, and names the message it sent', async () => {
     const id = await workspace();
     const text = 'Improve the dashboard for the framework team';
-    const sent = await api<ManagerSendResponse>(`/${id}/messages`, { text, propose: true });
+    const sent = await api<ManagerSendResponse>(`/${id}/messages`, { text, propose: true, decide: { always: true } });
     expect(sent.status).toBe(200);
     expect(sent.body.messageId).toBe((await userMessage(id, text)).id);
     const card = (await messages(id)).find((message) => message.kind === 'action' && message.action.type === 'goal-proposal')!;
     expect(card.kind === 'action' && card.action.type === 'goal-proposal' && card.action.proposalKind).toBe('new-goal');
-    expect((await api(`/${id}/actions/${card.id}/decision`, { decision: 'approve', proposalChoice: 'new-goal' })).status).toBe(200);
 
     const made = (await goals(id)).find((goal) => goal.title === 'Improve the dashboard for the framework team')!;
     expect(made).toBeDefined();

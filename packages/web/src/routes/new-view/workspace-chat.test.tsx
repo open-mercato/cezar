@@ -213,7 +213,7 @@ describe('the workspace chat page', () => {
     expect(screen.getByText('Answered')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Tell the workspace what you need'), { target: { value: 'Add offline mode' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(api.send).toHaveBeenCalledWith('delivery', 'Add offline mode', [], undefined, { propose: true }))
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith('delivery', 'Add offline mode', [], undefined, {}))
   })
 
   it('a settled proposal leaves only its outcome line, linked to the goal', () => {
@@ -236,7 +236,7 @@ describe('a typed message holds an incoming proposal (user, 3 Dec)', () => {
     expect(screen.getByRole('button', { name: '1 question waiting' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(document.querySelector('[data-slot="wc-proposal"]')).toBeTruthy())
-    expect(api.send).toHaveBeenCalledWith('delivery', 'Also the login page', [], undefined, { propose: true })
+    expect(api.send).toHaveBeenCalledWith('delivery', 'Also the login page', [], undefined, {})
   })
 
   it('opens the proposal early from the hint and comes back to the draft', () => {
