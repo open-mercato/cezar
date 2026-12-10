@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { shouldOpenBrowser } from './browser-open.ts';
 import { initCommand } from './init.ts';
 import { installCrashLogging } from './crash-logging.ts';
 import { guardChildProcessKill } from './core/child-kill-guard.ts';
@@ -142,7 +143,8 @@ Options:
       --workflow <name>       workflow for \`run\` (default: quick-task)
       --model <model>         model override for \`run\`
       --effort <value>        Codex/Claude reasoning-effort override for \`run\`
-      --no-open               don't open the browser
+      --no-open               don't open the browser (also off without a TTY,
+                              inside a cezar task, or with CEZAR_NO_OPEN=1)
       --preview-url <url>     serve: open the project's workspace — this app in the Preview and
                               a terminal in the project checkout — before any task exists
                               (http/https only; no task, worktree or agent is started)
@@ -328,7 +330,12 @@ async function main(): Promise<void> {
         }
         previewUrl = parsed.url;
       }
-      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host'], previewUrl, await restartPredecessor,
+      const openBrowser = shouldOpenBrowser({
+        noOpenFlag: values['no-open'] === true,
+        env: process.env,
+        interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
+      });
+      await serveCommand(repoRoot, Number(values.port), openBrowser, values['bind-host'], previewUrl, await restartPredecessor,
         { devReviewSecret, devMergeEnabled });
       return;
     }
