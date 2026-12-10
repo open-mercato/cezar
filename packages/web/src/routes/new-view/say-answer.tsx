@@ -54,7 +54,8 @@ export function useLandedReceipt(receipt: SayReceipt): SayReceipt {
     if (outcome?.state === 'ask') return { ...receipt, text: 'It waits for your answer in the workspace chat: pick where it goes there.' }
     if (outcome?.state !== 'done' || !outcome.goalId) return receipt
     const workspaceId = outcome.workspaceId ?? follow.workspaceId
-    const task = message.landed?.goalId === outcome.goalId ? message.landed.task : undefined
+    // A task the decided card started (item-7fb3fc), else one the manager's turn landed: Move re-files it.
+    const task = outcome.task ?? (message.landed?.goalId === outcome.goalId ? message.landed.task : undefined)
     return {
       ...receipt,
       headline: outcome.text,

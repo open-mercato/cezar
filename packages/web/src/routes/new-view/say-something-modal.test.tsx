@@ -471,6 +471,21 @@ describe('SaySomethingModal', () => {
     expect(within(card()).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/beta/goals/search/tasks/sample/r7')
   })
 
+  it('offers Move on the task a decided send started at once (item-7fb3fc)', async () => {
+    routeTo({ target: beta, sure: true, alternative: null })
+    api.sendManagerMessage.mockResolvedValue({ ok: true, attachments: 0, messageId: 'u1' })
+    const said = { id: 'u1', seq: 1, at: '2026-12-10T10:00:00.000Z', kind: 'user', text: 'Bump the date library' }
+    api.chat = [said, { id: 'p2', seq: 2, at: said.at, kind: 'action', status: 'done', result: 'Started as a quick task', reason: 'r', action: { type: 'goal-proposal', proposalKind: 'quick-task', sourceMessageId: 'u1', title: 'Bump the date library', projectId: 'sample', runId: 'r7', resultGoalId: 'quick-tasks' } }]
+    renderModal()
+    await open()
+    await type('Bump the date library')
+    await sendAndWait()
+    const card = () => document.querySelector<HTMLElement>('[data-slot="say-answer"]')!
+    expect(within(card()).getByRole('status').textContent).toBe('Started as a quick task')
+    expect(within(card()).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/ws/beta/goals/quick-tasks/tasks/sample/r7')
+    expect(within(card()).getByRole('button', { name: 'Move this task to another goal' })).toBeTruthy()
+  })
+
   it('offers no Move when the send started no task', async () => {
     renderModal()
     await open()
