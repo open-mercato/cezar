@@ -88,6 +88,7 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
   // Read in onSuccess: the inputs stay editable while a save is in flight, and that input must survive.
   const draftRef = useRef({ label: newLabel, text: newText })
   draftRef.current = { label: newLabel, text: newText }
+  const savingRef = useRef(false)
 
   const save = useMutation({
     mutationFn: ({ next }: { next: PromptTemplate[]; draft?: SubmittedDraft }) =>
@@ -116,6 +117,9 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
       toast('Prompt templates saved')
     },
     onError: (error: Error) => toast(error.message, { tone: 'danger' }),
+    onSettled: () => {
+      savingRef.current = false
+    },
   })
 
   const trimmedNewLabel = newLabel.trim()
@@ -128,7 +132,9 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
   const invalid = hasIncompleteTemplate || hasPartialDraft
 
   const handleSave = () => {
-    if (invalid) return
+    // `save.isPending` lands a render late; two clicks in one tick would each mint a draft id.
+    if (invalid || savingRef.current) return
+    savingRef.current = true
     if (!hasCompleteDraft) {
       save.mutate({ next: templates })
       return

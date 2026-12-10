@@ -230,6 +230,25 @@ describe('the prompt templates section', () => {
     await waitFor(() => expect(saveButton().disabled).toBe(false))
   })
 
+  it('two Save activations in the same tick save the draft once (QA re-run on #2742)', async () => {
+    serve()
+    renderSection()
+    await waitFor(() => expect(rows()).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length))
+
+    fireEvent.change(screen.getByLabelText('New template label'), { target: { value: 'Once' } })
+    fireEvent.change(screen.getByLabelText('New template text'), { target: { value: 'Only once.' } })
+    const button = saveButton()
+    act(() => {
+      button.click()
+      button.click()
+    })
+
+    await waitFor(() => expect(saveButton().disabled).toBe(true))
+    expect(requests.filter((r) => r.method === 'PUT')).toHaveLength(1)
+    expect(rows()).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length + 1)
+    expect(screen.getAllByDisplayValue('Once')).toHaveLength(1)
+  })
+
   it('a failed direct Save keeps the draft in the New template fields', async () => {
     serve()
     const served = globalThis.fetch
