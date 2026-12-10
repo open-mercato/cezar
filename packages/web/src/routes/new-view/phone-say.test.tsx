@@ -146,6 +146,26 @@ describe('PhoneSay', () => {
     expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('shop', 'Tidy things up a lot', [], undefined, { propose: true, decide: { always: true } })
   })
 
+  it('asks in the sheet when it is unclear where the work goes, and sends only after a pick (item-7fb3fc)', async () => {
+    routed({ target: target({ workspaceId: 'docs', workspaceName: 'Docs' }), sure: true, alternative: null, ask: { question: 'Where should “Improve the dashboard” go?', choices: [
+      { label: 'Start a new goal', choice: 'new-goal' },
+      { label: 'Make it a quick task', choice: 'quick-task' },
+    ] } })
+    renderSay()
+    openSheet()
+    await type('Improve the dashboard')
+    await sendNow()
+    // Nothing sent yet: the choices wait in the sheet, and the request stays in the box.
+    expect(api.sendManagerMessage).not.toHaveBeenCalled()
+    expect(box().value).toBe('Improve the dashboard')
+    const ask = screen.getByRole('group', { name: 'Where should “Improve the dashboard” go?' })
+    fireEvent.click(within(ask).getByRole('button', { name: 'Make it a quick task' }))
+    expect(api.sendManagerMessage).not.toHaveBeenCalled()
+    await act(() => vi.advanceTimersByTimeAsync(4_000))
+    expect(api.sendManagerMessage).toHaveBeenCalledExactlyOnceWith('docs', 'Improve the dashboard', [], undefined, { propose: true, decide: { always: true, choice: 'quick-task' } })
+    expect(screen.queryByRole('group', { name: /Where should/ })).toBeNull()
+  })
+
   it('opens the picker on @, strips the @name and pins the pick', async () => {
     routed({ target: target({ workspaceId: 'docs', workspaceName: 'Docs' }), sure: true, alternative: null })
     renderSay()

@@ -1,15 +1,16 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { controlFreePreview, parseQuestionKey, stripControlLines, type ManagerMessage, type ManagerSummary, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { controlFreePreview, parseQuestionKey, stripControlLines, type ManagerGoalProposalChoice, type ManagerMessage, type ManagerSummary, type QuestionPreview, type SayRouteResponse } from '@open-mercato/cezar-api-client'
 import { PlusIcon, SendIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { useAttention } from '@/api/attention'
 import { ApiError } from '@/api/client'
-import { createGoal, goalQueryKeys, linkRoutineToGoal, linkTaskToGoal, useGoals, type GoalSummary } from '@/api/goals'
-import { createWorkspaceTask, getManagerMessages, getManagers, sendManagerMessage, updateManagerReviewReceipt, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
+import { createGoal, goalQueryKeys, linkRoutineToGoal, useGoals, type GoalSummary } from '@/api/goals'
+import { getManagerMessages, getManagers, sendManagerMessage, updateManagerReviewReceipt, useManagerChat, useSetManagerActive, useUpdateManager } from '@/api/managers'
 import { reviewReceiptError } from '@/api/review-receipts'
 import { useProjects } from '@/api/queries'
+import { routeSay } from '@/api/say-route'
 import { useChatDraft } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
@@ -23,7 +24,9 @@ import { GoalFirstMessageRecovery, useGoalFirstMessage } from './goal-first-mess
 import { useNewViewPhone } from './new-view-shell'
 import { nowItemHref } from './now-decision-target'
 import { goalPath, goalTaskPath, newViewTaskPath, routinesPath, workspaceChatPath } from './paths'
+import { SayAnswerCard, SayAskChoices } from './say-answer'
 import { INTERVALS, sayKind, saySpec, type SayProject, type SaySpec } from './say-route'
+import { routedSayReceipt, type SayReceipt } from './say-send'
 import { WorkspaceBriefActivity } from './workspace-brief-activity'
 
 const LINK = 'text-muted-foreground underline decoration-foreground/30 underline-offset-2 hover:text-foreground'
@@ -47,6 +50,9 @@ type Response =
   | { kind: 'routed'; reply: Assistant }
   | { kind: 'asked'; text: string; floor: number | null }
   | { kind: 'routine'; spec: Routine; goalId: string; createdGoal?: GoalSummary; armed?: boolean; adjusting?: boolean }
+  // Do something's router (item-7fb3fc): a decided send's answer card, or the choices before an unclear one is sent.
+  | { kind: 'answer'; receipt: SayReceipt }
+  | { kind: 'choose'; ask: NonNullable<SayRouteResponse['ask']>; draft: string }
 
 export function WorkspaceBrief({ workspace, inPhoneSheet = false }: { workspace: ManagerSummary; inPhoneSheet?: boolean }) {
   // A workspace switch retires its pending timer and restores that workspace's draft on return.
@@ -153,7 +159,7 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
     if (!stored || stored === sent) setText('')
   }
 
-  const send = async (draft: string) => {
+  const send = async (draft: string, choice?: ManagerGoalProposalChoice) => {
     timer.current = null
     if (activeSends.has(workspace.id)) {
       setPhase(null)
@@ -162,62 +168,49 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
     }
     activeSends.add(workspace.id)
     setPhase('sending')
-    let newWork = false
     try {
       const said = draft.trim()
-      const kind = sayKind(said)
-      const proposal = WORKSPACE_PROPOSAL.test(said)
-      if (kind === 'ask' && !proposal) {
+      const kind = choice ? 'work' : sayKind(said)
+      if (kind === 'ask' && !WORKSPACE_PROPOSAL.test(said)) {
+        // A question is conversation: the manager answers it in place.
         const floor = await getManagerMessages(workspace.id, undefined, { limit: 1 })
           .then((result) => result.messages.at(-1)?.seq ?? -1, () => null)
         const result = await sendManagerMessage(workspace.id, said)
         if (result.routing?.kind === 'assistant') showRouted(result.routing)
         else setResponse({ kind: 'asked', text: said, floor })
+      } else if (kind === 'routine') {
+        // A routine waits for its own explicit approval.
+        const spec = saySpec(said, kind, projects)
+        if (spec.kind === 'routine') {
+          const fit = findFittingGoalForRoutine(goals, spec.routine)
+          setResponse({ kind: 'routine', spec: spec.routine, goalId: fit?.id ?? NEW_RECURRING_GOAL })
+          return
+        }
       } else {
-        const result = await sendManagerMessage(workspace.id, draft, undefined, undefined, proposal ? { propose: true, decide: { always: true } } : { routeOnly: true })
-        if (result.routing?.kind === 'assistant') {
-          showRouted(result.routing)
-        } else if (proposal) {
-          setResponse({ kind: 'receipt', text: 'Sent to workspace chat', to: workspaceChatPath(workspace.id) })
-        } else {
-          const spec = saySpec(said, kind, projects)
-          if (spec.kind === 'routine') {
-            const fit = findFittingGoalForRoutine(goals, spec.routine)
-            setResponse({ kind: 'routine', spec: spec.routine, goalId: fit?.id ?? NEW_RECURRING_GOAL })
+        // Work goes through Do something's router: a sure one runs at once, an unclear one asks first.
+        if (!choice) {
+          const route = await routeSay(said, workspace.id).catch(() => null)
+          if (route?.ask) {
+            setResponse({ kind: 'choose', ask: route.ask, draft })
             return
           }
-          if (spec.kind === 'goal') {
-            newWork = true
-            const delivered = await firstMessage.start({ input: { ...spec.goal, purpose: said }, text: draft })
-            if (delivered) finishGoal(delivered)
-          }
-          if (spec.kind === 'task') {
-            const { projectId, workflow, title } = spec.task
-            if (!projectId) throw new Error('This workspace has no project to run a task in.')
-            newWork = true
-            const { runId, agent } = await createWorkspaceTask(workspace.id, { projectId, workflow, task: said })
-            let to = newViewTaskPath(projectId, runId)
-            let receipt = `${agent?.queuedUntil ? 'Queued' : 'Started'} task: ${title}`
-            try {
-              const quick = goals.find((goal) => goal.title === QUICK_TASKS && goal.status !== 'done')
-                ?? (await createGoal(workspace.id, { title: QUICK_TASKS, kind: 'ongoing', purpose: 'Small one-off tasks you asked for.' })).goal
-              await linkTaskToGoal(workspace.id, quick.id, { projectId, runId })
-              to = goalTaskPath(workspace.id, quick.id, projectId, runId)
-            } catch {
-              receipt += '. Could not file it under Quick tasks.'
-            }
-            setResponse({ kind: 'receipt', text: receipt, to })
-            refreshGoals()
-          }
+        }
+        const result = await sendManagerMessage(workspace.id, said, undefined, undefined, { propose: true, decide: { always: true, ...(choice ? { choice } : {}) } })
+        if (result.routing?.kind === 'assistant' && result.routing.ask) {
+          showRouted(result.routing)
+        } else {
+          setResponse({ kind: 'answer', receipt: routedSayReceipt({
+            request: said, headline: `Sent to ${workspace.name}`,
+            text: 'It went to the workspace chat, which files it and starts the work.',
+            to: workspaceChatPath(workspace.id), workspaceId: workspace.id,
+            ...(result.messageId ? { follow: { workspaceId: workspace.id, messageId: result.messageId } } : {}),
+          }, result.routing) })
+          refreshGoals()
         }
       }
       clearDraft(draft)
     } catch (failure) {
-      const detail = failure instanceof Error ? failure.message : 'Could not send this request.'
-      // Goal creation and task start have no idempotency key before their first response.
-      const uncertain = newWork && mayHaveApplied(failure)
-      if (uncertain) setUncertainDraft(draft.trim())
-      setError(uncertain ? `Could not confirm whether work started. Check the workspace before sending again. ${detail}` : detail)
+      setError(failure instanceof Error ? failure.message : 'Could not send this request.')
     } finally {
       activeSends.delete(workspace.id)
       setPhase(null)
@@ -226,7 +219,7 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
 
   const queueSend = () => {
     if (!text.trim() || text.trim() === uncertainDraft || timer.current !== null || phase || unavailable || firstMessage.busy || firstMessage.pending) return
-    if (response?.kind === 'routine' || response?.kind === 'routed' && response.reply.ask) return
+    if (response?.kind === 'routine' || response?.kind === 'choose' || response?.kind === 'routed' && response.reply.ask) return
     if (activeSends.has(workspace.id)) {
       setError('A request is already being sent from this workspace.')
       return
@@ -370,7 +363,10 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
               rows={3}
               value={text}
               readOnly={phase !== null || held}
-              onChange={(event) => setText(event.target.value)}
+              onChange={(event) => {
+                setText(event.target.value)
+                if (response?.kind === 'choose') setResponse(null)
+              }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()
@@ -415,6 +411,20 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
               reviewSubmit={reviewSubmit}
             />
           ) : <p className={LINE} role="status">{stripControlLines(response.reply.text)}</p>
+        ) : null}
+        {response?.kind === 'choose' && !sending ? (
+          <SayAskChoices ask={response.ask} className="px-1" onPick={(choice) => {
+            const { draft } = response
+            setResponse(null)
+            void send(draft, choice)
+          }} />
+        ) : null}
+        {response?.kind === 'answer' ? (
+          <SayAnswerCard
+            receipt={response.receipt}
+            onMoved={(moved) => setResponse({ kind: 'answer', receipt: moved })}
+            onBack={() => { setResponse(null); input.current?.focus({ preventScroll: true }) }}
+          />
         ) : null}
         {response?.kind === 'asked' ? <AskReply workspaceId={workspace.id} text={response.text} floor={response.floor} /> : null}
         {response?.kind === 'routine' ? (
