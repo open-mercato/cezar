@@ -119,7 +119,7 @@ export function AskPreview({ preview, kept, onToggle, onSelectAll, edits, bodyKe
       {items.length > 0 ? (
         <ol data-slot="ask-preview-items" className="flex min-w-0 flex-col">
           {items.map((item, index) => (
-            <PreviewItem key={ids[index]} id={ids[index]!} item={item} editedBody={edits?.get(ids[index]!)} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} revise={revise} review={onSelectAll !== undefined} revisions={revisions} />
+            <PreviewItem key={ids[index]} id={ids[index]!} item={item} editedBody={edits?.get(ids[index]!)} kept={kept.has(ids[index]!)} disabled={disabled} onToggle={onToggle} revise={revise} revisions={revisions} />
           ))}
         </ol>
       ) : null}
@@ -279,7 +279,7 @@ function RevisionActions({ revise, inline }: { revise: PreviewRevise; inline: bo
   )
 }
 
-function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, review, revisions }: {
+function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, revisions }: {
   id: string
   item: NonNullable<QuestionPreview['items']>[number]
   editedBody?: string | undefined
@@ -287,7 +287,6 @@ function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, r
   disabled: boolean
   onToggle: (id: string) => void
   revise?: PreviewRevise | undefined
-  review: boolean
   revisions?: DraftRevisions | undefined
 }) {
   const [revising, setRevising] = useState(() => (revise?.notes[id] ?? '') !== '')
@@ -308,7 +307,7 @@ function PreviewItem({ id, item, editedBody, kept, disabled, onToggle, revise, r
             onChange={() => onToggle(id)}
             className="size-4 accent-primary"
           />
-          {review || kept ? 'Post' : 'Skip'}
+          Post
         </label>
         {where && !phone ? (
           <ReviewDraftLocation id={label} where={where} />

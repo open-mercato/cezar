@@ -1205,6 +1205,14 @@ describe('reduceThread — AskUser cards (#473)', () => {
     ).toBe(false)
   })
 
+  it('drops a corrupt ask.requested preview instead of keeping invalid fields', () => {
+    const ask = allItems([
+      line(1, 'ask.requested', { ...ASK, preview: { kind: 'review', prUrl: 42 } }),
+    ]).find((i) => i.kind === 'ask')
+    expect(ask).toMatchObject({ kind: 'ask', id: 'ask_1' })
+    expect(ask).not.toHaveProperty('preview')
+  })
+
   it('strips a CEZ:ASK marker from a v2 assistant message when its turn holds the ask card', () => {
     const markerJson = JSON.stringify({ questions: ASK.questions })
     const msg = allItems([

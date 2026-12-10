@@ -727,4 +727,15 @@ describe('review fixes: a revision, a failed send and the kinds of card', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Comment with 3 comments' }))
     expect(send).toHaveBeenCalledExactlyOnceWith('466 POST: Post selected\nPost items: 1, 2, 3 · state: comment · body: skip')
   })
+
+  it('keeps the item checkbox label as Post when unchecked on non-review previews', () => {
+    const { kind: _kind, recommendation: _recommendation, ...bare } = PREVIEW
+    mount({ ...bare, kind: 'comment' })
+    const boxes = within(section()).getAllByRole<HTMLInputElement>('checkbox', { name: 'Post' })
+    expect(boxes).toHaveLength(3)
+    fireEvent.click(boxes[1]!)
+    expect(boxes[1]!.checked).toBe(false)
+    expect(within(section()).getAllByRole('checkbox', { name: 'Post' })).toHaveLength(3)
+    expect(within(section()).queryByRole('checkbox', { name: 'Skip' })).toBeNull()
+  })
 })

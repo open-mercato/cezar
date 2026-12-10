@@ -3,6 +3,7 @@ import { runItemKey } from '@/api/run-events'
 import { stripChatDirectives } from '@/components/chat/chat-protocol'
 import { isOutdatedBackendError } from '@/lib/agent-errors'
 import {
+  questionPreviewSchema,
   runnerSchema,
   toolDisplay,
   type PlanEntry,
@@ -65,8 +66,7 @@ export interface ThreadImage {
  */
 /** A wire preview worth drawing; the server validated it, this only guards a corrupt line. */
 const isPreview = (value: unknown): value is QuestionPreview =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-  && (!('items' in value) || Array.isArray((value as { items?: unknown }).items))
+  questionPreviewSchema.safeParse(value).success
 
 export interface ThreadAsk {
   kind: 'ask'
