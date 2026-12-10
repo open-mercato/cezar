@@ -55,6 +55,8 @@ interface NewViewRunsDeps {
   followed: (id: string) => string[];
   tidy: () => BriefRunsResponse['tidy'];
   indexEntry: (projectId: string, run: RunRecord) => RunIndexEntry;
+  /** Skipped cards (item-cfec0d) leave the brief's decisions too. */
+  skipped?: (managerId: string) => ((message: ManagerMessage) => boolean) | undefined;
 }
 
 interface Candidate {
@@ -338,10 +340,10 @@ function briefJobMessage(message: ManagerMessage): message is Extract<ManagerMes
   return !message.ask || Boolean(message.text.trim() || message.error || message.stopped || message.jobStartedTasks?.length);
 }
 
-function briefGoalDecisions(manager: Manager, goal: Goal, messages: ManagerMessage[]): BriefGoalDecision[] {
+function briefGoalDecisions(manager: Manager, goal: Goal, messages: ManagerMessage[], skipped?: (message: ManagerMessage) => boolean): BriefGoalDecision[] {
   if (manager.inactive || goal.status === 'done') return [];
   const mergeStyle = effectiveMergeProposals(manager, goal);
-  return openGoalDecisions(messages, mergeStyle).flatMap((message) => {
+  return openGoalDecisions(messages, mergeStyle, skipped).flatMap((message) => {
     const title = message.kind === 'action' ? describeAction(message.action) : message.ask.questions[0]?.question;
     return title ? [{ goalId: goal.id, goalTitle: goal.title, messageId: message.id, title: title.slice(0, 512), at: message.at }] : [];
   });
@@ -391,7 +393,7 @@ export function newViewRunRoutes(deps: NewViewRunsDeps) {
       const hasJob = goal.routineRefs.some((ref) => ref.kind === 'manager-job');
       if (!hasJob && (manager.inactive || goal.status === 'done')) continue;
       const thread = deps.goalMessages(id, goal.id);
-      decisions.push(...briefGoalDecisions(manager, goal, thread));
+      decisions.push(...briefGoalDecisions(manager, goal, thread, deps.skipped?.(id)));
       if (hasJob) collectJobs(thread, goal.id);
     }
     messages.push(...oldJobResults.values());

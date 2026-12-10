@@ -74,6 +74,7 @@ import type { ManagerEngine, ManagerRefusal } from '../managers/engine.ts';
 import { CHECKLIST_FIXER_REQUIRED } from '../dispatch/engine.ts';
 import { automaticChecklistItemTitle, applyDetectedFixes, canFixChecklistItem } from '../managers/goal-items.ts';
 import { openGoalDecisions } from '../managers/goal-attention.ts';
+import { skippedCard, type AttentionSkipStore } from '../attention/skips.ts';
 import { goalRoutineReads, type GoalRoutineMatch } from '../managers/goal-routine-reads.ts';
 import { hasExactRoutinePr, projectGoalRoutineWork } from '../managers/goal-routine-checklist.ts';
 import type { GoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
@@ -101,6 +102,8 @@ import { jsonZodValidator, paramZodValidator, queryZodValidator } from './valida
 
 export interface GoalsRoutesDeps {
   requireManagers: (c: Context, next: Next) => Promise<Response | void>;
+  /** Skipped cards (item-cfec0d): left out of a goal's open cards and its banner. */
+  attentionSkips?: Pick<AttentionSkipStore, 'snapshot'>;
   managerStore: ManagerStore;
   goalsStore: GoalsStore;
   /** Resolve the manager's connected projects with their read-only dataDirs and runs. */
@@ -243,9 +246,11 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       .filter((goal) => goal.routineRefs.length > 0)
       .flatMap((goal) => deps.goalsStore.allMessages(id, goal.id).filter((message) => message.kind === 'assistant' && message.turn === 'job')),
   ];
+  const skippedIn = (managerId: string) => skippedCard(managerId, deps.attentionSkips?.snapshot() ?? []);
+  const workspaceDecisions = (managerId: string) => openGoalDecisions(deps.managerStore.messages(managerId), 'card', skippedIn(managerId));
   const summarize = (manager: Manager, goal: Goal, sources: readonly ProjectRoutineSource[], runs = runsMapOf(sources)) =>
     summarizeGoal(manager, goal, deps.goalsStore, runs, cachedGoalPrContext(projectRootsOf(sources)), undefined,
-      openGoalDecisions(deps.managerStore.messages(manager.id), 'card'));
+      workspaceDecisions(manager.id), skippedIn(manager.id));
   const sendReceipts = new MessageReceipts<GoalMessageResponse>();
   const reorg =
     deps.reorg ??
@@ -420,14 +425,14 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         goalsToSummarize.map((goal) => withFixedItems(deps.goalsStore, manager.id, goal, roots, runsByProject, at, prContext)),
       );
       const routineMatches = routineReads.match(sources, runsByProject);
-      const decisions = openGoalDecisions(deps.managerStore.messages(manager.id), 'card');
+      const decisions = workspaceDecisions(manager.id);
       const checklistTasks: NonNullable<GoalListResponse['checklistTasks']> = {};
       const goals = stored.map((goal) => {
         const match = routineMatches.get(goal.id);
         const routine = match && projectRoutine(goal, match, runsByProject, prContext);
         const current = routine && routineReads.ready(goal.id, runsByProject)
           ? deps.goalsStore.migrateRoutineChecklist(goal, routine.legacy ?? [], at) : goal;
-        const summary = summarizeGoal(manager, current, deps.goalsStore, runsByProject, prContext, routine, decisions);
+        const summary = summarizeGoal(manager, current, deps.goalsStore, runsByProject, prContext, routine, decisions, skippedIn(manager.id));
         // The phone To-dos derive PR and live-task rows from these, as the goal page does from its detail.
         const rowTasks = summary.status === 'done' ? [] : checklistRowTasks(summary, resolveGoalTasks(summary, runsByProject, prContext, routine?.tasks));
         if (rowTasks.length) checklistTasks[summary.id] = rowTasks;
@@ -476,7 +481,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       const goal = routine && routineReads.ready(goalId, runsByProject)
         ? deps.goalsStore.migrateRoutineChecklist(fixed, routine.legacy ?? [], iso()) : fixed;
       const summary = summarizeGoal(manager, goal, deps.goalsStore, runsByProject, prContext, routine,
-        openGoalDecisions(deps.managerStore.messages(id), 'card'));
+        workspaceDecisions(id), skippedIn(id));
       deps.goalsStore.observeChecklistTicks(id, goal, summary, runsByProject, iso());
       const tasks = resolveGoalTasks(summary, runsByProject, prContext, routine?.tasks);
       const checklistRemovals = readGoalItemRemovals(deps.goalsStore, id, goalId);
@@ -845,7 +850,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (updated === 'done') return c.json({ error: 'a done goal has no open checklist to reorder' }, 409);
         if ('error' in updated) return c.json({ error: updated.error }, updated.status);
         const body: GoalResponse = { goal: summarizeGoal(manager, updated, deps.goalsStore, runs, prContext, routine,
-          openGoalDecisions(deps.managerStore.messages(id), 'card')) };
+          workspaceDecisions(id), skippedIn(id)) };
         return c.json(body);
       },
     )

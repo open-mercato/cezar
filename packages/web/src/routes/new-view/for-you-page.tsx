@@ -36,6 +36,7 @@ import {
   type HandledRow,
   type TryRow,
 } from './for-you-model'
+import { ForYouSkipped } from './for-you-skipped'
 import { digestSince, updateForYou, useForYouState, useForYouVisit } from './for-you-store'
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
 import { nowItemHref } from './now-decision-target'
@@ -90,6 +91,7 @@ export function ForYouPage() {
                 {forYou.decide.map((row) => <DecideRowView key={row.key} row={row} actions={attentionActions} />)}
               </Section>
             ) : null}
+            <ForYouSkipped />
             {forYou.tryIt.length > 0 ? (
               <Section slot="for-you-try" title="Try it" count={forYou.tryIt.length} hint="Ready for you to check">
                 {forYou.tryIt.map((row) => <TryRowView key={row.key} row={row} />)}

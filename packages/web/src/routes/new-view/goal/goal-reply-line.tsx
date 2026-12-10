@@ -350,7 +350,7 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
   )
 }
 
-function SkipAsk({ decision, onSkip }: { decision: Assistant; onSkip: (question: Assistant) => void | Promise<unknown> }) {
+function SkipAsk<D extends Decision>({ decision, onSkip }: { decision: D; onSkip: (decision: D) => void | Promise<unknown> }) {
   const [busy, setBusy] = useState(false)
   return (
     <Button
@@ -359,7 +359,7 @@ function SkipAsk({ decision, onSkip }: { decision: Assistant; onSkip: (question:
       disabled={busy}
       className="shrink-0 whitespace-nowrap text-muted-foreground pointer-coarse:min-h-11"
       data-slot="goal-ask-skip"
-      title="Next question"
+      title="Not now: it waits under Skipped until you reopen it"
       onClick={() => {
         setBusy(true)
         void Promise.resolve(onSkip(decision)).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })).finally(() => setBusy(false))
@@ -575,8 +575,8 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
   onAnswerSplit: (actionId: string, answer: SplitAnswer) => Promise<unknown>
   /** A question's answer, delivered where it was asked (its workspace chat or the goal's). */
   onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
-  /** Navigate past this question in the stack. */
-  onSkipAsk?: ((question: Assistant) => void | Promise<unknown>) | undefined
+  /** Not now (item-cfec0d): the card leaves the stack, kept skipped until reopened. Any card type. */
+  onSkipAsk?: ((decision: Decision) => void | Promise<unknown>) | undefined
   /** Free words for an approval: the goal's chat (a merge reply also sends it back). */
   onSend: (text: string) => Promise<unknown>
   draftKey?: string
@@ -735,7 +735,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         <AskStatusSlotContext.Provider value={statusSlot}>
           {input === null ? buttons : (
             <>
-              <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}</div>
+              <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}{decision.kind === 'action' && onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}</div>
               {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} />}
             </>
           )}

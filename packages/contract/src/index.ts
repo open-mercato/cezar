@@ -38,6 +38,7 @@ export * from './secrets.ts';
 export * from './e2e.ts';
 
 export * from './webhooks.ts';
+export * from './attention-skips.ts';
 export * from './terminal.ts';
 export * from './agent-setup.ts';
 export * from './workspace-layouts.ts';

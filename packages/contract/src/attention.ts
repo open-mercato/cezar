@@ -74,6 +74,8 @@ export const attentionItemSchema = z.object({
   settled: attentionSettledSchema.optional(),
   /** `failed`: the manager's call, when one was made. Absent means the manager has not escalated it. */
   failureCall: attentionFailureCallSchema.optional(),
+  /** A skipped card (item-cfec0d): its skip key, for Reopen. Only on `skipped` rows. */
+  skipKey: z.string().optional(),
 });
 export type AttentionItem = z.infer<typeof attentionItemSchema>;
 
@@ -132,6 +134,8 @@ export const attentionResponseSchema = z.object({
   overrides: z.array(attentionOverrideSchema),
   /** The Questions page's Older days (`0` = off): past it an item is quiet, past half it sorts below fresh ones. */
   olderAfterDays: z.number().int().min(0),
+  /** Cards the user skipped ("not now", item-cfec0d): out of `items` and every count, listed for Reopen. */
+  skipped: z.array(attentionItemSchema).optional(),
 });
 export type AttentionResponse = z.infer<typeof attentionResponseSchema>;
 

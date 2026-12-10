@@ -9,11 +9,12 @@ import { withStackedAsksAll } from './stacked-asks.ts';
 
 type GoalDecision = AskMessage | Extract<ManagerMessage, { kind: 'action' }>;
 
-/** The open or pending cards from one chat, with superseded questions removed. */
-export function openGoalDecisions(messages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode): GoalDecision[] {
+/** The open or pending cards from one chat, with superseded and skipped (item-cfec0d) cards removed. */
+export function openGoalDecisions(messages: readonly ManagerMessage[], mergeStyle: MergeProposalsMode, skipped?: (message: ManagerMessage) => boolean): GoalDecision[] {
   const cards = withStackedAsksAll(messages);
   const superseded = supersededAskIds(cards);
   return cards.flatMap<GoalDecision>((message) => {
+    if (skipped?.(message)) return [];
     if (openAsk(message) && !superseded.has(message.id)) return [message];
     if (message.kind === 'action' && message.status === 'pending' && (message.action.type !== 'merge-pr' || mergeStyle !== 'off')) return [message];
     return [];

@@ -14,6 +14,13 @@ import {
   type QuestionItem,
   deriveTaskState,
   supersedingPrEnd,
+  askSkipCard,
+  messageSkipCard,
+  parseQuestionKey,
+  questionSkipCard,
+  skipFor,
+  type AttentionSkip,
+  type SkipCard,
 } from '@open-mercato/cezar-contract';
 import type { GoalPrContext } from '../managers/goal-prs.ts';
 import { taskAttention } from '../managers/snapshot.ts';
@@ -48,6 +55,22 @@ export interface AttentionSources {
   overrides?: readonly AttentionOverride[];
   /** Managers' calls on failed tasks (spec 2026-12-10-for-you): each lands only on the failure it was made on. */
   failureCalls?: readonly FailureCallRecord[];
+  /** Skipped cards (item-cfec0d): out of the list and every count, listed apart for Reopen. */
+  skips?: readonly AttentionSkip[];
+  /** A manager's card by message id, so a skip matches the card's own `CEZ:ASK` id and head. */
+  cardOf?: (managerId: string, messageId: string) => ManagerMessage | undefined;
+}
+
+/** A question's card identity. A task's item folding a manager's relay is that manager card: its own
+ *  `CEZ:ASK` id comes from the message, the drafts (and their head) from the item, as the chat shows them. */
+function questionCard(question: QuestionItem, cardOf: AttentionSources['cardOf']): SkipCard | undefined {
+  const own = questionSkipCard(question);
+  if (own) return own;
+  const linked = question.linked ? parseQuestionKey(question.linked.key) : undefined;
+  if (linked?.kind !== 'manager') return undefined;
+  const message = cardOf?.(linked.managerId, linked.messageId);
+  const ask = message?.kind === 'assistant' ? message.ask : undefined;
+  return askSkipCard(linked.managerId, { id: ask?.id, questions: ask?.questions ?? question.questions, preview: question.preview ?? ask?.preview }, linked.messageId);
 }
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -146,6 +169,7 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
     return ended && endedAfter(ended, since) ? { why: ended.state === 'merged' ? 'pr-merged' : 'pr-closed', detail: `PR #${ended.number} ${ended.state}` } : undefined;
   };
 
+  const skipCards = new Map<string, SkipCard>();
   const asked = new Set<string>();
   for (const question of sources.questions) {
     if (question.closed) continue;
@@ -159,11 +183,15 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
     }).find((found) => found !== undefined);
     const stale = question.stale ? { why: STALE_REASON[question.stale.why] ?? 'overtaken', detail: question.stale.detail } : undefined;
     items.push(questionItem(question, muted, settled ?? cardPr ?? stale ?? (question.older ? quiet(question.askedAt, sources.now) : undefined), decisionGoals.question(question)));
+    const card = sources.skips?.length ? questionCard(question, sources.cardOf) : undefined;
+    if (card) skipCards.set(`question:${question.key}`, card);
   }
 
   for (const { managerId, message, title } of sources.approvals) {
     const manager = managers.get(managerId);
     const goalId = decisionGoals.approval(managerId, message.action);
+    const card = sources.skips?.length ? messageSkipCard(managerId, message) : undefined;
+    if (card) skipCards.set(`approval:${managerId}:${message.id}`, card);
     items.push({
       key: `approval:${managerId}:${message.id}`,
       kind: 'approval',
@@ -230,9 +258,15 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
   const runDismissals = overrides.filter((entry) => entry.mode === 'dismiss' && entry.projectId && entry.runId);
   const coveredByRun = (item: AttentionItem) => runDismissals.some((entry) =>
     entry.projectId === item.projectId && entry.runId === item.runId && Date.parse(item.since) <= Date.parse(entry.at));
+  const skipped: AttentionItem[] = [];
   const shown = items.flatMap((item) => {
     const said = mode.get(item.key);
     if (said === 'dismiss' || (said !== 'keep' && coveredByRun(item))) return [];
+    const skip = skipFor(sources.skips ?? [], skipCards.get(item.key));
+    if (skip) {
+      skipped.push({ ...item, skipKey: skip.key });
+      return [];
+    }
     // Probably done is listed and never counted; `counted` keeps what it would be, so "keep" restores it.
     return [item];
   }).map((item) => (mode.get(item.key) === 'keep' && item.settled ? withoutSettled(item) : item));
@@ -240,7 +274,15 @@ export function buildAttentionList(sources: AttentionSources): AttentionResponse
   const aging = (item: AttentionItem) => Number(days > 0 && sources.now - Date.parse(item.since) > (days * DAY_MS) / 2);
   shown.sort((a, b) => Number(!!a.settled) - Number(!!b.settled) || TIER[a.kind] - TIER[b.kind] || aging(a) - aging(b)
     || KIND_RANK[a.kind] - KIND_RANK[b.kind] || b.since.localeCompare(a.since));
-  return { items: shown, counts: countAttention(shown), revision: revisionOf(shown, overrides), overrides, olderAfterDays: days };
+  skipped.sort((a, b) => b.since.localeCompare(a.since));
+  return {
+    items: shown,
+    counts: countAttention(shown),
+    revision: revisionOf(shown, overrides, skipped),
+    overrides,
+    olderAfterDays: days,
+    ...(skipped.length > 0 ? { skipped } : {}),
+  };
 }
 
 function withoutSettled(item: AttentionItem): AttentionItem {
@@ -265,9 +307,9 @@ export function phoneBadgeCount(items: readonly AttentionItem[], kinds: readonly
   return items.filter((item) => chosen.has(item.kind) && !item.settled && (item.counted || item.kind === 'failed')).length;
 }
 
-const revisionOf = (items: readonly AttentionItem[], overrides: readonly AttentionOverride[]): string =>
+const revisionOf = (items: readonly AttentionItem[], overrides: readonly AttentionOverride[], skipped: readonly AttentionItem[]): string =>
   createHash('sha256')
-    .update([...items.map((item) => `${item.key}|${item.counted ? 1 : 0}|${item.settled?.why ?? ''}${item.failureCall ? `|${item.failureCall.call}:${item.failureCall.at}` : ''}`), ...overrides.map((entry) => `o:${entry.key}|${entry.mode}`)].join('\n'))
+    .update([...items.map((item) => `${item.key}|${item.counted ? 1 : 0}|${item.settled?.why ?? ''}${item.failureCall ? `|${item.failureCall.call}:${item.failureCall.at}` : ''}`), ...overrides.map((entry) => `o:${entry.key}|${entry.mode}`), ...skipped.map((item) => `s:${item.key}`)].join('\n'))
     .digest('base64url').slice(0, 22);
 
 /** The task's current PR: the newest it created or declared, else its created URL, else its `CEZ:PR`.
