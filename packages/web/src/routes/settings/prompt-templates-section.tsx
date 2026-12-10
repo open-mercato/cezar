@@ -87,14 +87,31 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
     mutationFn: (next: PromptTemplate[]) => putUiState({ promptTemplates: next }),
     onSuccess: (merged) => {
       queryClient.setQueryData(queryKeys.uiState, merged)
+      setTemplates(normalizePromptTemplates(merged.promptTemplates))
+      setNewLabel('')
+      setNewText('')
       flash()
       toast('Prompt templates saved')
     },
     onError: (error: Error) => toast(error.message, { tone: 'danger' }),
   })
 
-  const dirty = JSON.stringify(templates) !== JSON.stringify(initial)
-  const invalid = templates.some((t) => t.label.trim() === '' || t.text.trim() === '')
+  const trimmedNewLabel = newLabel.trim()
+  const trimmedNewText = newText.trim()
+  const hasCompleteDraft = trimmedNewLabel !== '' && trimmedNewText !== ''
+  const hasPartialDraft = (trimmedNewLabel !== '') !== (trimmedNewText !== '')
+
+  const dirty = JSON.stringify(templates) !== JSON.stringify(initial) || hasCompleteDraft
+  const invalid =
+    templates.some((t) => t.label.trim() === '' || t.text.trim() === '') || hasPartialDraft
+
+  const handleSave = () => {
+    if (invalid) return
+    const next = hasCompleteDraft
+      ? [...templates, { id: makeTemplateId(), label: trimmedNewLabel, text: trimmedNewText }]
+      : templates
+    save.mutate(next)
+  }
 
   const updateTemplate = (id: string, patch: Partial<Pick<PromptTemplate, 'label' | 'text'>>) =>
     setTemplates((current) => current.map((t) => (t.id === id ? { ...t, ...patch } : t)))
@@ -272,7 +289,7 @@ function PromptTemplatesForm({ initial, embedded }: { initial: PromptTemplate[];
             size="sm"
             data-action="prompt-templates-save"
             disabled={!dirty || invalid || save.isPending}
-            onClick={() => save.mutate(templates)}
+            onClick={handleSave}
           >
             Save
           </Button>

@@ -151,6 +151,48 @@ describe('the prompt templates section', () => {
     await waitFor(() => expect(putBody()?.promptTemplates).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length + 1))
   })
 
+  it('filling both new template fields enables Save directly without clicking Add template', async () => {
+    serve()
+    renderSection()
+    await waitFor(() => expect(rows()).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length))
+
+    expect(saveButton().disabled).toBe(true)
+
+    fireEvent.change(screen.getByLabelText('New template label'), { target: { value: 'Direct save' } })
+    expect(saveButton().disabled).toBe(true)
+    expect(document.querySelector('[data-slot="prompt-templates-invalid"]')).not.toBeNull()
+
+    fireEvent.change(screen.getByLabelText('New template text'), {
+      target: { value: 'Save this without clicking Add template first.' },
+    })
+    expect(saveButton().disabled).toBe(false)
+    expect(document.querySelector('[data-slot="prompt-templates-invalid"]')).toBeNull()
+
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(putBody()?.promptTemplates).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length + 1))
+    expect(rows()).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length + 1)
+    expect(screen.getByDisplayValue('Direct save')).toBeTruthy()
+    expect(screen.getByLabelText('New template label')).toHaveProperty('value', '')
+    expect(screen.getByLabelText('New template text')).toHaveProperty('value', '')
+    await waitFor(() => expect(saveButton().disabled).toBe(true))
+  })
+
+  it('a half-filled new template draft blocks Save even when an existing template is edited', async () => {
+    serve()
+    renderSection()
+    await waitFor(() => expect(rows()).toHaveLength(DEFAULT_PROMPT_TEMPLATES.length))
+
+    const firstLabelInput = rows()[0]!.querySelector<HTMLInputElement>(
+      '[data-slot="prompt-template-label-input"]',
+    )!
+    fireEvent.change(firstLabelInput, { target: { value: 'Renamed template' } })
+    expect(saveButton().disabled).toBe(false)
+
+    fireEvent.change(screen.getByLabelText('New template label'), { target: { value: 'Half-filled' } })
+    expect(saveButton().disabled).toBe(true)
+    expect(document.querySelector('[data-slot="prompt-templates-invalid"]')).not.toBeNull()
+  })
+
   it('clearing a label disables Save again and shows the "needs both" validation message', async () => {
     serve()
     renderSection()
