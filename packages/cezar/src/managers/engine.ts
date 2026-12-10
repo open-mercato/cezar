@@ -654,6 +654,33 @@ const unseen = (state: ManagerState, message: { id: string; seq: number }): bool
 /** A hand-edited date reads as long past: one early check, then a real stamp. Never `NaN`. */
 const msOf = (iso: string): number => Date.parse(iso) || 0;
 
+/** One chat's cards, open or closed since `closedSince`; a card a newer one re-asked reads as replaced (#2307). */
+function chatAskCards(messages: readonly ManagerMessage[], base: Omit<ManagerAskCard, 'message' | 'answeredAt'>, closedSince: number): ManagerAskCard[] {
+  const cards = messages.filter((message): message is AskMessage => message.kind === 'assistant' && message.ask !== undefined)
+    .sort((a, b) => a.seq - b.seq);
+  const superseded = supersededAskIds(cards);
+  // Indexed by text once: a per-card scan of the whole chat is O(cards × messages).
+  const replies = new Map<string, ManagerMessage[]>();
+  for (const other of messages) {
+    if (other.kind !== 'user') continue;
+    const text = other.text || 'Sent attachments';
+    replies.set(text, [...(replies.get(text) ?? []), other]);
+  }
+  return cards.flatMap((message, index): ManagerAskCard[] => {
+    if (message.askClosed) return msOf(message.askClosed.at) >= closedSince ? [{ ...base, message }] : [];
+    if (message.askAnswer !== undefined) {
+      const reply = replies.get(message.askAnswer)?.find((other) => other.seq > message.seq);
+      return msOf(reply?.at ?? message.at) >= closedSince ? [{ ...base, message, ...(reply ? { answeredAt: reply.at } : {}) }] : [];
+    }
+    if (superseded.has(message.id)) {
+      const newer = cards.slice(index + 1).find((other) => replaces(other.ask, message.ask))!;
+      if (msOf(newer.at) < closedSince) return [];
+      return [{ ...base, message: { ...message, askClosed: { reason: 'replaced', at: newer.at, replacedBy: newer.id } } }];
+    }
+    return [{ ...base, message }];
+  });
+}
+
 /** Claude prints its limit as the reply and exits 1: only a short, tool-free reply is read as one. */
 const LIMIT_REPLY_MAX = 500;
 
@@ -1154,6 +1181,10 @@ export class ManagerEngine {
       ? goalsStore.persistMessage(id, goalId, safe)
       : goalsStore.setLiveMessage(id, goalId, safe);
     this.deps.emit('manager-message', { managerId: id, goalId, message: written });
+    // The Questions inbox and For you hear goal cards too (item-cfec0d).
+    if (persist && written.kind === 'assistant' && written.ask && !written.streaming) {
+      this.askChanged(id, written, written.askAnswer !== undefined || written.askClosed !== undefined, goalId);
+    }
     return written;
   }
 
@@ -2448,11 +2479,19 @@ export class ManagerEngine {
     return () => this.askListeners.delete(listener);
   }
 
-  private askChanged(id: string, message: AssistantMessage, closed: boolean): void {
+  private askChanged(id: string, message: AssistantMessage, closed: boolean, goalId?: string): void {
     if (!message.ask || this.askListeners.size === 0) return;
     const manager = this.deps.store.get(id);
     if (!manager) return;
-    const card: ManagerAskCard = { managerId: id, managerName: manager.name, message: message as AskMessage, ...(message.askAnswer !== undefined ? { answeredAt: this.iso() } : {}) };
+    const goal = goalId ? this.deps.goalsStore?.get(id, goalId) : undefined;
+    if (goalId && !goal) return;
+    const card: ManagerAskCard = {
+      managerId: id,
+      managerName: manager.name,
+      ...(goal ? { goalId: goal.id, goalTitle: goal.title } : {}),
+      message: message as AskMessage,
+      ...(message.askAnswer !== undefined ? { answeredAt: this.iso() } : {}),
+    };
     for (const listener of this.askListeners) {
       try {
         listener({ card, closed });
@@ -2468,32 +2507,62 @@ export class ManagerEngine {
    */
   askCards(closedSince = 0): ManagerAskCard[] {
     return this.deps.store.list().flatMap((manager) => {
-      const messages = this.deps.store.messages(manager.id);
-      const cards = messages.filter((message): message is AskMessage => message.kind === 'assistant' && message.ask !== undefined)
-        .sort((a, b) => a.seq - b.seq);
-      const superseded = supersededAskIds(cards);
-      // Indexed by text once: a per-card scan of the whole chat is O(cards × messages).
-      const replies = new Map<string, ManagerMessage[]>();
-      for (const other of messages) {
-        if (other.kind !== 'user') continue;
-        const text = other.text || 'Sent attachments';
-        replies.set(text, [...(replies.get(text) ?? []), other]);
-      }
-      return cards.flatMap((message, index): ManagerAskCard[] => {
-        const card = { managerId: manager.id, managerName: manager.name };
-        if (message.askClosed) return msOf(message.askClosed.at) >= closedSince ? [{ ...card, message }] : [];
-        if (message.askAnswer !== undefined) {
-          const reply = replies.get(message.askAnswer)?.find((other) => other.seq > message.seq);
-          return msOf(reply?.at ?? message.at) >= closedSince ? [{ ...card, message, ...(reply ? { answeredAt: reply.at } : {}) }] : [];
-        }
-        if (superseded.has(message.id)) {
-          const newer = cards.slice(index + 1).find((other) => replaces(other.ask, message.ask))!;
-          if (msOf(newer.at) < closedSince) return [];
-          return [{ ...card, message: { ...message, askClosed: { reason: 'replaced', at: newer.at, replacedBy: newer.id } } }];
-        }
-        return [{ ...card, message }];
-      });
+      const base = { managerId: manager.id, managerName: manager.name };
+      // Goal chats too (item-cfec0d): Quick tasks included; a done goal's leftovers wait on nobody.
+      const goals = (this.deps.goalsStore?.list(manager.id) ?? []).filter((goal) => goal.status !== 'done');
+      return [
+        ...chatAskCards(this.deps.store.messages(manager.id), base, closedSince),
+        ...goals.flatMap((goal) => chatAskCards(this.deps.goalsStore!.allMessages(manager.id, goal.id), { ...base, goalId: goal.id, goalTitle: goal.title }, closedSince)),
+      ];
     });
+  }
+
+  /** A goal chat's card, addressed like a workspace card plus its goal. */
+  private goalAskCard(id: string, goalId: string, messageId: string): { card: ManagerAskCard } | ManagerAskResult {
+    const manager = this.deps.store.get(id);
+    const goal = manager ? this.deps.goalsStore?.get(id, goalId) : undefined;
+    const message = goal ? this.deps.goalsStore!.message(id, goalId, messageId) : undefined;
+    if (!manager || !goal || message?.kind !== 'assistant' || !message.ask) return { ok: false, status: 404, error: 'question not found' };
+    return { card: { managerId: id, managerName: manager.name, goalId, goalTitle: goal.title, message: message as AskMessage } };
+  }
+
+  private goalRefreshed(id: string, goalId: string, messageId: string): ManagerAskResult {
+    const found = this.goalAskCard(id, goalId, messageId);
+    return 'card' in found ? { ok: true, card: found.card } : found;
+  }
+
+  /** The inbox's Answer on a goal card: the goal chat's own send, as the reply box would. */
+  async answerGoalAsk(id: string, goalId: string, messageId: string, text: string, reactivate = false): Promise<ManagerAskResult> {
+    const found = this.goalAskCard(id, goalId, messageId);
+    if (!('card' in found)) return found;
+    if (!openAsk(found.card.message)) return { ok: false, status: 409, error: 'question already closed' };
+    if (this.inactive(id)) {
+      if (!reactivate) return { ok: false, status: 409, error: MANAGER_INACTIVE };
+      this.applyActivity(id, true);
+    }
+    const sent = await this.sendGoalUserMessage(id, goalId, text, messageId);
+    if ('error' in sent) return { ok: false, status: sent.status === 404 ? 404 : 409, error: sent.error };
+    return this.goalRefreshed(id, goalId, messageId);
+  }
+
+  dismissGoalAsk(id: string, goalId: string, messageId: string): ManagerAskResult {
+    const found = this.goalAskCard(id, goalId, messageId);
+    if (!('card' in found)) return found;
+    const { message } = found.card;
+    if (!openAsk(message)) return { ok: false, status: 409, error: 'question already closed' };
+    if (this.workChat.isAnswering(messageId)) return { ok: false, status: 409, error: 'question is being answered' };
+    const headers = cardHeaders(message.ask);
+    this.publishGoal(id, goalId, { ...message, askClosed: { reason: 'dismissed', at: this.iso(), detail: `You skipped «${headers}»`.slice(0, 300) } }, true);
+    if (!message.workRouting) this.addNote(id, `The user skipped your question «${headers}» in the goal «${found.card.goalTitle}». Don't wait for an answer; decide yourself, or ask again later only if it still blocks you.`.slice(0, 2_000));
+    return this.goalRefreshed(id, goalId, messageId);
+  }
+
+  closeGoalAsk(id: string, goalId: string, messageId: string, closed: QuestionClosed): ManagerAskResult {
+    const found = this.goalAskCard(id, goalId, messageId);
+    if (!('card' in found)) return found;
+    if (!openAsk(found.card.message)) return { ok: true, card: found.card };
+    this.publishGoal(id, goalId, { ...found.card.message, askClosed: closed.detail === undefined ? closed : { ...closed, detail: closed.detail.slice(0, 300) } }, true);
+    return this.goalRefreshed(id, goalId, messageId);
   }
 
   private askCard(id: string, messageId: string): { card: ManagerAskCard } | ManagerAskResult {

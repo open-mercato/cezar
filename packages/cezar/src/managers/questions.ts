@@ -144,6 +144,9 @@ export function openCardsUnchanged(cards: AskMessage[]): string {
 export interface ManagerAskCard {
   managerId: string;
   managerName: string;
+  /** Asked in a goal's chat (item-cfec0d). */
+  goalId?: string;
+  goalTitle?: string;
   message: AskMessage;
   answeredAt?: string;
 }
@@ -164,8 +167,9 @@ export function questionItemOf(card: ManagerAskCard): QuestionItem {
   const closed: QuestionClosed | undefined = message.askClosed
     ?? (message.askAnswer !== undefined ? { reason: 'answered', at: card.answeredAt ?? message.at, answer: message.askAnswer.slice(0, ANSWER_LIMIT) } : undefined);
   return {
-    key: questionKey({ kind: 'manager', managerId: card.managerId, messageId: message.id }),
+    key: questionKey({ kind: 'manager', managerId: card.managerId, messageId: message.id, ...(card.goalId ? { goalId: card.goalId } : {}) }),
     source: { kind: 'manager', managerId: card.managerId, name: card.managerName },
+    ...(card.goalId ? { goalId: card.goalId, ...(card.goalTitle ? { goalTitle: card.goalTitle } : {}) } : {}),
     ...(message.ask.id ? { cardId: message.ask.id } : {}),
     askedAt: message.at,
     questions: message.ask.questions,
@@ -187,7 +191,7 @@ const notFound: QuestionResult = { ok: false, status: 404, error: 'question not 
 /** The manager engine's questions for the inbox: open cards plus those closed in the last 7 days. */
 export function createManagerQuestionProvider(
   engine: ManagerEngine,
-  reconcile?: (managerId: string, messages: readonly AskMessage[]) => Promise<Map<string, ManagerMessage>>,
+  reconcile?: (scope: { managerId: string; goalId?: string }, messages: readonly AskMessage[]) => Promise<Map<string, ManagerMessage>>,
 ): QuestionProvider {
   const target = (key: string) => {
     const parsed = parseQuestionKey(key);
@@ -196,15 +200,18 @@ export function createManagerQuestionProvider(
   return {
     list: async (options) => {
       const cutoff = engine.clock() - QUESTIONS_CLOSED_WINDOW_DAYS * DAY_MS;
-      const byManager = new Map<string, ManagerAskCard[]>();
+      // One batch per chat: a goal chat's cards reconcile against that goal's chat.
+      const byChat = new Map<string, ManagerAskCard[]>();
       for (const card of engine.askCards(cutoff)) {
-        const cards = byManager.get(card.managerId);
+        const chat = `${card.managerId}\u0000${card.goalId ?? ''}`;
+        const cards = byChat.get(chat);
         if (cards) cards.push(card);
-        else byManager.set(card.managerId, [card]);
+        else byChat.set(chat, [card]);
       }
       const items: QuestionItem[] = [];
-      for (const [id, cards] of byManager) {
-        const closed = options?.reconcileReviews ? await reconcile?.(id, cards.map((card) => card.message)) : undefined;
+      for (const cards of byChat.values()) {
+        const { managerId: id, goalId } = cards[0]!;
+        const closed = options?.reconcileReviews ? await reconcile?.({ managerId: id, ...(goalId ? { goalId } : {}) }, cards.map((card) => card.message)) : undefined;
         const messages = await engine.withStoredDrafts(id, cards.map((card) => card.message));
         for (const [index, card] of cards.entries()) {
           const current = closed?.get(card.message.id);
@@ -217,15 +224,21 @@ export function createManagerQuestionProvider(
     owns: (key) => target(key) !== undefined,
     answer: async (key, text, options) => {
       const parsed = target(key);
-      return parsed ? result(await engine.answerUserAsk(parsed.managerId, parsed.messageId, text, options?.reactivate === true)) : notFound;
+      if (!parsed) return notFound;
+      const reactivate = options?.reactivate === true;
+      return result(parsed.goalId
+        ? await engine.answerGoalAsk(parsed.managerId, parsed.goalId, parsed.messageId, text, reactivate)
+        : await engine.answerUserAsk(parsed.managerId, parsed.messageId, text, reactivate));
     },
     dismiss: async (key) => {
       const parsed = target(key);
-      return parsed ? result(engine.dismissAsk(parsed.managerId, parsed.messageId)) : notFound;
+      if (!parsed) return notFound;
+      return result(parsed.goalId ? engine.dismissGoalAsk(parsed.managerId, parsed.goalId, parsed.messageId) : engine.dismissAsk(parsed.managerId, parsed.messageId));
     },
     close: async (key, closed) => {
       const parsed = target(key);
-      return parsed ? result(engine.closeAsk(parsed.managerId, parsed.messageId, closed)) : notFound;
+      if (!parsed) return notFound;
+      return result(parsed.goalId ? engine.closeGoalAsk(parsed.managerId, parsed.goalId, parsed.messageId, closed) : engine.closeAsk(parsed.managerId, parsed.messageId, closed));
     },
     onChange: (listener) => engine.onAskChange((change) => listener(change.closed ? { closedItem: questionItemOf(change.card) } : {})),
   };

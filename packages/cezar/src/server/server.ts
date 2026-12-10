@@ -10234,7 +10234,7 @@ export function createAppParts(deps: ServerDeps) {
   const questionInbox = createQuestionInbox({
     task: deps.questionProviders?.task ?? taskQuestions,
     manager: deps.questionProviders?.manager ?? createManagerQuestionProvider(managerEngine,
-      (managerId, messages) => reviewQuestions.messages({ managerId }, messages)),
+      (scope, messages) => reviewQuestions.messages(scope, messages)),
     managersEnabled: () => capabilities().managers !== false,
     managerInactive: (managerId) => managerStore.get(managerId)?.inactive !== undefined,
     olderAfterDays: async () => (await readWorkspaceUiState()).questions?.olderAfterDays,

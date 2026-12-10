@@ -421,6 +421,28 @@ export function buildManagers(ids: RunIds, projects: Record<string, FixtureProje
   return [delivery, mobile, reviews, docs];
 }
 
+// ---- Quick tasks (full only) -------------------------------------------------------------------
+
+/** The Quick tasks chat's own open question, so For you and the phone stack list one (item-cfec0d). */
+export function buildQuickTasksChat(): MessageSpec[] {
+  return [
+    say(5 * H, 'Bump the footer year to 2027.'),
+    reply(5 * H - 2, 'One thing first.', {
+      ask: {
+        id: 'footer-year-scope',
+        questions: [{
+          header: 'Footer year',
+          question: 'Should the footer year bump also go to the docs site?',
+          options: [
+            { label: 'Storefront only', description: 'Leave the docs site as it is.' },
+            { label: 'Both sites', description: 'Same change in the docs footer.' },
+          ],
+        }],
+      },
+    }),
+  ];
+}
+
 // ---- goals (full only) ------------------------------------------------------------------------
 
 export function buildGoals(ids: RunIds, projects: Record<string, FixtureProject>): Record<string, GoalSpec[]> {

@@ -35,6 +35,12 @@ describe('Now decision destinations', () => {
     expect(itemHref(goalQuestion)).toBe('/manager/delivery#decision-message%20%2F%2028')
   })
 
+  it('opens a goal-chat question at its exact card, keyed with its goal (item-cfec0d)', () => {
+    const quick = item({ key: 'question:m:delivery:msg-31:quick-tasks', questionKey: 'm:delivery:msg-31:quick-tasks', goalId: 'quick-tasks', goalTitle: 'Quick tasks' })
+    expect(nowItemHref(quick)).toBe('/ws/delivery/goals/quick-tasks#decision-msg-31')
+    expect(nowItemHref(quick, true)).toBe('/ws/delivery/goals/quick-tasks#decision-msg-31')
+  })
+
   it('opens a workspace message in its goal, else the workspace', () => {
     const message = item({ kind: 'message', key: 'message:delivery:m9', questionKey: undefined })
     expect(nowItemHref(message)).toBe('/ws/delivery')

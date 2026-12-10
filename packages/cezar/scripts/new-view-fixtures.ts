@@ -53,7 +53,7 @@ process.env.CEZ_HOME = home;
 const { GoalsStore } = await import('../src/managers/goals-store.ts');
 const { ManagerStore } = await import('../src/managers/store.ts');
 const { createRepo, toMessages, writeAutomations, writeGoals, writeManagers, writeRuns } = await import('./new-view-fixtures/write.ts');
-const { BOOT_PROJECT, PROJECT_NAMES, buildAutomations, buildGoals, buildManagers, buildRuns, buildSplit } = await import(
+const { BOOT_PROJECT, PROJECT_NAMES, buildAutomations, buildGoals, buildManagers, buildQuickTasksChat, buildRuns, buildSplit } = await import(
   './new-view-fixtures/scenarios.ts'
 );
 
@@ -97,6 +97,10 @@ if (scenario === 'first') {
     const [split] = toMessages([buildSplit(ids, goalIdOf)]);
     managerStore.persistMessage('delivery', { ...split!, seq: managerStore.nextSeq('delivery') });
     summary.push('delivery: one pending split on Ship checkout v2');
+    // A question in Quick tasks beside the goal's own (item-cfec0d): For you lists both.
+    const quick = goalsStore.ensureQuickTasks('delivery', new Date().toISOString());
+    for (const message of toMessages(buildQuickTasksChat())) goalsStore.persistMessage('delivery', quick.id, message);
+    summary.push('delivery: one open question in Quick tasks');
     // A user who already works in goals has had their first visit: `/w` opens a workspace, and More ›
     // First-visit setup can still show the review.
     writeFileSync(join(home, 'new-view-setup.json'), `${JSON.stringify({ version: 1, status: 'fresh', at: new Date().toISOString(), created: [] })}\n`);

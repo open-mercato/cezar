@@ -82,6 +82,22 @@ describe('ForYouPage', () => {
     expect(JSON.parse(String(init.body))).toEqual({ key: 'ask:delivery:id:review-41' })
   })
 
+  it('lists workspace, goal and Quick tasks questions, each with where it was asked (item-cfec0d)', () => {
+    state.attention = [
+      { key: 'question:m:delivery:w1', kind: 'question', title: 'Which error tone?', since: at(30), counted: true, managerId: 'delivery', managerName: 'Delivery', questionKey: 'm:delivery:w1' },
+      { key: 'question:m:delivery:g1:home', kind: 'question', title: 'How should it roll out?', since: at(20), counted: true, managerId: 'delivery', questionKey: 'm:delivery:g1:home', goalId: 'home', goalTitle: 'Workspace home' },
+      // A goal the sidebar index has not loaded yet still shows its name.
+      { key: 'question:m:delivery:q1:quick-tasks', kind: 'question', title: 'Docs footer too?', since: at(10), counted: true, managerId: 'delivery', questionKey: 'm:delivery:q1:quick-tasks', goalId: 'quick-tasks', goalTitle: 'Quick tasks' },
+    ]
+    state.goals = [goal('home')]
+    view()
+    const decide = section('Decide')
+    const row = (title: string) => within(decide).getByText(title).closest('li') ?? within(decide).getByText(title).parentElement!.parentElement!
+    expect(row('Which error tone?').textContent).toContain('Workspace chat')
+    expect(row('How should it roll out?').textContent).toContain('Workspace home')
+    expect(row('Docs footer too?').textContent).toContain('Quick tasks')
+  })
+
   it('stacks Decide, Try it and Since you looked, with an escalated failure and never a retried one', () => {
     state.attention = [
       { key: 'q1', kind: 'question', title: 'Quarantine the checkout test?', since: at(20), counted: true, managerId: 'delivery', goalId: 'home', options: ['Quarantine it', 'Fix it first'] },

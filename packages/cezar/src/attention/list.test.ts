@@ -69,6 +69,26 @@ describe('buildAttentionList', () => {
     expect(response.counts).toMatchObject({ total: 7, question: 4, approval: 3 });
   });
 
+  it('a goal-chat question carries its own goal and title, counts once, and a skip moves it to skipped (item-cfec0d)', () => {
+    const goalCard = question('m:mgr:g1:quick-tasks', { cardId: 'footer', goalId: 'quick-tasks', goalTitle: 'Quick tasks', about: [{ task: 'app/ship' }] });
+    const base = {
+      projects: [{ id: 'app', runs: [run('ship', { status: 'done' })] }],
+      // Another goal owns the task the card names: the chat the card lives in still wins.
+      goals: () => [{ id: 'release', taskRefs: [{ projectId: 'app', runId: 'ship', linkedAt: ago(60) }] }] as Goal[],
+      questions: [goalCard, question('m:mgr:w1')],
+    };
+    const response = attentionResponseSchema.parse(buildAttentionList(sources(base)));
+    expect(response.items.map((item) => [item.questionKey, item.goalId, item.goalTitle])).toEqual([
+      ['m:mgr:g1:quick-tasks', 'quick-tasks', 'Quick tasks'],
+      ['m:mgr:w1', undefined, undefined],
+    ]);
+    expect(response.counts).toMatchObject({ total: 2, question: 2 });
+    const skipped = buildAttentionList(sources({ ...base, skips: [{ key: 'ask:mgr:id:footer', at: ago(1) }] }));
+    expect(skipped.items.map((item) => item.questionKey)).toEqual(['m:mgr:w1']);
+    expect(skipped.skipped?.map((item) => [item.questionKey, item.goalTitle, item.skipKey])).toEqual([['m:mgr:g1:quick-tasks', 'Quick tasks', 'ask:mgr:id:footer']]);
+    expect(skipped.counts).toMatchObject({ total: 1, question: 1 });
+  });
+
   it('uses a unique declared PR when no linked task is named', () => {
     const response = buildAttentionList(sources({
       projects: [{ id: 'app', runs: [run('ship', { status: 'done', markerRefs: { pr: 12 } })] }],
