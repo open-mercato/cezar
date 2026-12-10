@@ -196,6 +196,8 @@ import {
   type WorkspaceConfigResponse,
   workspaceBrandingLogoResponseSchema,
   githubAssetInputSchema,
+  githubReviewReplyInputSchema,
+  githubReviewReplyParamsSchema,
   githubListQuerySchema,
   githubMergeInputSchema,
   githubReviewThreadsQuerySchema,
@@ -521,7 +523,7 @@ import { createGithubDriver } from './forge/github.ts';
 import { createGoalRoutineReconciler } from '../managers/goal-routine-reconcile.ts';
 import { onPrClosed, reportPrClosed, reportPrObservation } from './forge/pr-closed.ts';
 import { stampEndedPr } from './pr-ended-runs.ts';
-import { fetchGithub, fetchGithubChecks, fetchGithubComments, fetchGithubPrDiff, fetchGithubRefStatus, forgetRefStatus, readCachedPrEnds, readCachedRefStatuses, refNumberFromUrl, searchGithubItems, GithubPrNotFoundError, GH_CHECKS_MAX, GH_SEARCH_MAX, GH_REF_STATUS_MAX, forgetGithubListCache } from './github.ts';
+import { fetchGithub, fetchGithubChecks, fetchGithubComments, fetchGithubPrDiff, fetchGithubReviewComments, replyToReviewComment, fetchGithubRefStatus, forgetRefStatus, readCachedPrEnds, readCachedRefStatuses, refNumberFromUrl, searchGithubItems, GithubPrNotFoundError, GH_CHECKS_MAX, GH_SEARCH_MAX, GH_REF_STATUS_MAX, forgetGithubListCache } from './github.ts';
 import { ensureLaunchKey } from './launch-key.ts';
 import { openInTerminal } from './open-in-terminal.ts';
 import { AGENT_SETUP_OWNER, agentSetupRoutes, withoutHostPaths } from './agent-setup-routes.ts';
@@ -8797,6 +8799,33 @@ export function createAppParts(deps: ServerDeps) {
           if (err instanceof GithubPrNotFoundError) return c.json({ error: err.message }, 404);
           throw err;
         }
+      },
+    )
+
+    // A PR's inline review comments for the task Changes tab (spec 2026-07-18-github-comment-threads,
+    // follow-up). Lazy, cached 60 s, and degrades in the payload like /github/comments.
+    .get(
+      '/github/prs/:number/review-comments',
+      paramZodValidator(prChangesParams, { message: 'invalid pull request number' }),
+      queryZodValidator(refreshQuery),
+      async (c) => {
+        const { root: repoRoot } = c.get('project');
+        return c.json(
+          await fetchGithubReviewComments(repoRoot, c.req.valid('param').number, c.req.valid('query').refresh === '1'),
+        );
+      },
+    )
+    // A reply in one of those threads, typed in the Changes tab and posted with the user's own `gh`.
+    // The CSRF guard covers it like every mutating route.
+    .post(
+      '/github/prs/:number/review-comments/:commentId/replies',
+      paramZodValidator(githubReviewReplyParamsSchema, { message: 'invalid pull request or comment number' }),
+      jsonZodValidator(githubReviewReplyInputSchema, { message: 'invalid reply' }),
+      async (c) => {
+        const { number, commentId } = c.req.valid('param');
+        const result = await replyToReviewComment(c.get('project').root, number, commentId, c.req.valid('json').body);
+        if (!result.ok) return c.json({ error: result.error }, result.status);
+        return c.json({ comment: result.comment }, 200);
       },
     );
 

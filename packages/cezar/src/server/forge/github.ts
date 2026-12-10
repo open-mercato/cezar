@@ -6,7 +6,7 @@ import { link, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import { githubReviewPrRef, REFERENCE_STATUS_MAX } from '@open-mercato/cezar-contract';
+import { githubReviewPrRef, REFERENCE_STATUS_MAX, type GithubReviewComment, type GithubReviewCommentsData } from '@open-mercato/cezar-contract';
 import { autosaveCommit, taskRemotes } from '../../git-worktree.ts';
 import { parseRemote, splitRemoteRef } from '../../git-remotes.ts';
 import { GITHUB_COM, isGithubHost } from '../../github-hosts.ts';
@@ -15,6 +15,18 @@ import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
 import { fetchIssueMetadata } from './github-issue-metadata.ts';
 import { reportPrClosed, reportPrObservation } from './pr-closed.ts';
+import {
+  applyResolved,
+  mockGithubReviewComments,
+  mockReviewReply,
+  normalizeReviewComments,
+  parseReviewThreads,
+  REVIEW_COMMENT_MAX_PAGES,
+  REVIEW_RECHECK_RETRY_MS,
+  reviewCommentsRecheckAfter,
+  reviewThreadsQuery,
+  type ReviewThreadsInfo,
+} from './github-review-comments.ts';
 import type {
   DraftPrInput,
   DraftPrOutcome,
@@ -3125,6 +3137,127 @@ function mockGithubComments(kind: 'issue' | 'pr'): ForgeCommentsData {
     events,
     detail: { body: kind === 'pr' ? 'Mock pull request body.' : 'Mock issue body.' },
   };
+}
+
+// ---- inline review comments (Changes tab) ----------------------------------
+// `pulls/{n}/comments` for the task Changes tab: the same bounded page walk, LRU and in-payload
+// degrade as the thread above. Pure half in `github-review-comments.ts`.
+
+const reviewCommentsCache = new Map<string, { at: number; data: GithubReviewCommentsData }>();
+
+/** Test-only: drop the review-comments cache. */
+export function __clearReviewCommentsCacheForTests(): void {
+  reviewCommentsCache.clear();
+}
+
+/**
+ * The PR's inline review comments, oldest first, replies threaded by `inReplyTo`. Resolved state
+ * is one best-effort GraphQL call; when it fails, `resolved` is simply absent. Never throws.
+ */
+export async function fetchGithubReviewComments(
+  repoRoot: string,
+  number: number,
+  refresh = false,
+): Promise<GithubReviewCommentsData> {
+  if (process.env.CEZ_DRY_RUN === '1') return mockGithubReviewComments();
+  const key = `${repoRoot}\0pr#${number}#review`;
+  const hit = reviewCommentsCache.get(key);
+  if (!refresh && hit && Date.now() - hit.at < CACHE_MS) return hit.data;
+  try {
+    const pages = await fetchTimelinePages((page, timeoutMs) =>
+      gh(
+        repoRoot,
+        ['api', '-H', 'Accept: application/vnd.github+json', `repos/{owner}/{repo}/pulls/${number}/comments?per_page=${TIMELINE_PER_PAGE}&page=${page}`],
+        timeoutMs,
+      ),
+      { maxPages: REVIEW_COMMENT_MAX_PAGES },
+    );
+    const { comments, truncated } = normalizeReviewComments(pages.rows);
+    // One GraphQL call for resolved state AND the PR's state, which sets the recheck cadence.
+    let info: ReviewThreadsInfo | undefined;
+    try {
+      const handle = await resolveRepoHandle(repoRoot);
+      if (handle) {
+        const out = await gh(repoRoot, [
+          'api', 'graphql',
+          '-f', `query=${reviewThreadsQuery(number)}`,
+          '-f', `owner=${handle.owner}`,
+          '-f', `name=${handle.name}`,
+        ]);
+        info = parseReviewThreads(out);
+        applyResolved(comments, info.resolved);
+      }
+    } catch {
+      // Optional: the comments render without resolved state, and the recheck falls back.
+    }
+    const data: GithubReviewCommentsData = {
+      available: true,
+      comments,
+      recheckAfterMs: reviewCommentsRecheckAfter(info, comments),
+    };
+    if (truncated || pages.stoppedShort) data.truncated = true;
+    if (info?.headRef) data.headRef = info.headRef;
+    reviewCommentsCache.delete(key);
+    reviewCommentsCache.set(key, { at: Date.now(), data });
+    while (reviewCommentsCache.size > COMMENTS_CACHE_MAX) {
+      const oldest = reviewCommentsCache.keys().next().value;
+      if (oldest === undefined) break;
+      reviewCommentsCache.delete(oldest);
+    }
+    return data;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    // Classify on gh's own stderr, never `message`: that starts with the command line, whose URL
+    // carries the PR number, so PR 404 or 1404 would read as "not found" (#969's `ghStderr`).
+    const stderr = ghStderr(err);
+    const missingGh = (err as { code?: unknown } | null)?.code === 'ENOENT' || /\bENOENT\b/.test(message);
+    const notFound = !missingGh && stderr !== undefined && /HTTP 404|\bNot Found\b/i.test(stderr);
+    const reason = missingGh
+      ? 'gh CLI not found — install it and run `gh auth login`'
+      : notFound
+        ? 'pull request not found on GitHub'
+        : whyLine(stderr ?? message);
+    // A missing `gh` or PR will not fix itself in minutes; a network blip may.
+    const permanent = missingGh || notFound;
+    return { available: false, reason, comments: [], recheckAfterMs: permanent ? null : REVIEW_RECHECK_RETRY_MS };
+  }
+}
+
+/**
+ * Reply in a PR review thread with the user's own `gh` login. GitHub threads replies under the
+ * ROOT comment only, so `commentId` is resolved to its thread's root by the caller. Forgets the
+ * cached list, so the next read shows the reply. Never throws.
+ */
+export async function replyToReviewComment(
+  repoRoot: string,
+  number: number,
+  commentId: number,
+  body: string,
+): Promise<{ ok: true; comment: GithubReviewComment } | { ok: false; status: 409 | 502; error: string }> {
+  if (process.env.CEZ_DRY_RUN === '1') {
+    const comment = mockReviewReply(commentId, body);
+    return comment ? { ok: true, comment } : { ok: false, status: 502, error: 'review comment not found on GitHub' };
+  }
+  try {
+    // `-f` (raw field), never `-F`: a body starting with `@` must not be read as a file path.
+    const out = await gh(
+      repoRoot,
+      ['api', '-X', 'POST', '-H', 'Accept: application/vnd.github+json',
+        `repos/{owner}/{repo}/pulls/${number}/comments/${commentId}/replies`, '-f', `body=${body}`],
+      30_000,
+    );
+    reviewCommentsCache.delete(`${repoRoot}\0pr#${number}#review`);
+    const [comment] = normalizeReviewComments([JSON.parse(out) as unknown]).comments;
+    if (!comment) return { ok: false, status: 502, error: 'GitHub answered with an unreadable comment' };
+    return { ok: true, comment };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    // The code, not `message`: that carries the command line, and so the reply's own text.
+    if ((err as { code?: unknown } | null)?.code === 'ENOENT') {
+      return { ok: false, status: 409, error: 'gh CLI not found — install it and run `gh auth login`' };
+    }
+    return { ok: false, status: 502, error: whyLine(ghStderr(err) ?? message) };
+  }
 }
 
 // ---- draft-PR creation (review gate, spec 009) ------------------------------

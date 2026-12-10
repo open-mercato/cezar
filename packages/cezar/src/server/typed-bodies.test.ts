@@ -86,6 +86,7 @@ describe('every mutating route carries a typed body into AppType', () => {
     Assert<HasTypedBody<'/api/v1/providers/:provider/retry', '$post'>>,
     Assert<HasTypedBody<'/api/v1/groups/:groupId/pick', '$post'>>,
     Assert<HasTypedBody<'/api/v1/github/prs/:number/merge', '$post'>>,
+    Assert<HasTypedBody<'/api/v1/github/prs/:number/review-comments/:commentId/replies', '$post'>>,
     Assert<HasTypedBody<'/api/v1/agent-config/:id', '$put'>>,
     Assert<HasTypedBody<'/api/v1/config', '$put'>>,
     Assert<HasTypedBody<'/api/v1/runs/:id', '$patch'>>,
@@ -144,6 +145,9 @@ describe('every mutating route carries a typed body into AppType', () => {
     Assert<HasTypedInput<'/api/v1/github/prs/:number/merge-state', '$get', 'query'>>,
     Assert<HasTypedInput<'/api/v1/github/prs/:number/changes', '$get', 'query'>>,
     Assert<HasTypedInput<'/api/v1/github/prs/:number/changes', '$get', 'param'>>,
+    Assert<HasTypedInput<'/api/v1/github/prs/:number/review-comments', '$get', 'query'>>,
+    Assert<HasTypedInput<'/api/v1/github/prs/:number/review-comments', '$get', 'param'>>,
+    Assert<HasTypedInput<'/api/v1/github/prs/:number/review-comments/:commentId/replies', '$post', 'param'>>,
     Assert<HasTypedInput<'/api/v1/repo/commit/:sha', '$get', 'query'>>,
     Assert<HasTypedInput<'/api/v1/automation-log', '$get', 'query'>>,
     // The draft surface reaches the filesystem as a path segment, so its validation must be

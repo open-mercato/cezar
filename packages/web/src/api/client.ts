@@ -109,6 +109,8 @@ import type {
   GithubSearchData,
   GithubRefStatusData,
   GithubCommentsData,
+  GithubReviewCommentsData,
+  GithubReviewReplyResponse,
   GithubData,
   GithubMergeResponse,
   GithubPrMergeStateResponse,
@@ -1357,6 +1359,23 @@ export async function getGithubRefStatus(
   )
 }
 
+/** A PR's inline review comments for the task Changes tab; re-asked on the server's `recheckAfterMs`. */
+export async function getGithubReviewComments(
+  number: number,
+  opts?: ReadOptions,
+): Promise<GithubReviewCommentsData> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].github.prs[':number']['review-comments'].$get(
+      {
+        param: { projectId: queryScope(), number: String(number) },
+        query: {},
+      },
+      init(opts),
+    ),
+    `/github/prs/${number}/review-comments`,
+  )
+}
+
 /** The full comment thread for one issue/PR (#499). Degrades to `{ available: false, reason }`
  *  server-side — an unreachable thread is a one-line hint in the detail view, not an ApiError. */
 export async function getGithubComments(
@@ -1407,6 +1426,21 @@ export async function mergeGithubPr(
       json: input,
     }, desktopForgeOptions()),
     '/github/prs/:number/merge',
+  )
+}
+
+/** Reply in a PR review thread with the user's own `gh` login. `commentId` is the thread's root. */
+export async function replyToGithubReviewComment(
+  number: number,
+  commentId: number,
+  body: string,
+): Promise<GithubReviewReplyResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].github.prs[':number']['review-comments'][':commentId'].replies.$post({
+      param: { projectId: queryScope(), number: String(number), commentId: String(commentId) },
+      json: { body },
+    }),
+    '/github/prs/:number/review-comments/:commentId/replies',
   )
 }
 

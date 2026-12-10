@@ -38,6 +38,8 @@ import {
   getGithubChecks,
   getGithubSearch,
   getGithubComments,
+  getGithubReviewComments,
+  replyToGithubReviewComment,
   getGithubPrChanges,
   getGithubPrMergeState,
   getGithubRefStatus,
@@ -151,6 +153,7 @@ import type {
   ProjectsResponse,
   GithubLoginState,
   GithubRefStatusData,
+  GithubReviewCommentsData,
   AgentSetupAction,
   AgentSetupProvider,
   AgentSetupState,
@@ -342,6 +345,7 @@ export const queryKeys = {
   githubComments: (kind: 'issue' | 'pr', number: number) =>
     [queryScope(), 'github', 'comments', kind, number] as const,
   githubMergeState: (number: number) => [queryScope(), 'github', 'merge-state', number] as const,
+  githubReviewComments: (number: number) => [queryScope(), 'github', 'review-comments', number] as const,
   get openTargets() {
     return [queryScope(), 'open-targets'] as const
   },
@@ -3054,6 +3058,46 @@ export function useGithubComments(kind: 'issue' | 'pr', number: number, enabled 
     queryFn: ({ signal }) => getGithubComments(kind, number, {}, { signal }),
     enabled,
     staleTime: 60_000,
+  })
+}
+
+/** Before the first answer, the server's 60 s cache is the only cadence known. */
+const REVIEW_COMMENTS_FALLBACK_MS = 60_000
+
+/** When to ask again: the server's `recheckAfterMs` (`null` = never), the fallback before an answer. */
+export function reviewCommentsRefetchAfter(data: GithubReviewCommentsData | undefined): number | null {
+  return data ? data.recheckAfterMs : REVIEW_COMMENTS_FALLBACK_MS
+}
+
+/** A PR's inline review comments for the task Changes tab; idle without a PR. */
+export function useGithubReviewComments(number: number | undefined, requireHead?: string) {
+  // A PR whose head is not the task's branch (one it reviewed) is asked once, never polled.
+  const recheck = (data: GithubReviewCommentsData | undefined) =>
+    requireHead !== undefined && data && data.headRef !== requireHead ? null : reviewCommentsRefetchAfter(data)
+  return useQuery({
+    queryKey: queryKeys.githubReviewComments(number ?? 0),
+    queryFn: ({ signal }) => getGithubReviewComments(number as number, { signal }),
+    enabled: number !== undefined,
+    // GitHub pushes the cockpit nothing, so like `useReferenceStatuses` this polls — on the
+    // server's `recheckAfterMs`, never a constant here; `null` (merged PR, no gh) stops it.
+    staleTime: (query) => recheck(query.state.data) ?? Infinity,
+    refetchInterval: (query) => recheck(query.state.data) ?? false,
+    refetchOnWindowFocus: true,
+    retry: false,
+  })
+}
+
+/** Reply in a review thread; the reply joins the cached list at once, ahead of the next recheck. */
+export function useReplyToGithubReviewComment(number: number | undefined) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ commentId, body }: { commentId: number; body: string }) =>
+      replyToGithubReviewComment(number as number, commentId, body),
+    onSuccess: ({ comment }) => {
+      queryClient.setQueryData<GithubReviewCommentsData>(queryKeys.githubReviewComments(number ?? 0), (data) =>
+        data && !data.comments.some((c) => c.id === comment.id) ? { ...data, comments: [...data.comments, comment] } : data,
+      )
+    },
   })
 }
 

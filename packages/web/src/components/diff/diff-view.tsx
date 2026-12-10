@@ -1,5 +1,5 @@
 import { CheckIcon, ChevronRightIcon, CopyIcon } from 'lucide-react'
-import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Virtualizer, type VirtualizerHandle } from 'virtua'
 
 import type { DiffStat } from '@open-mercato/cezar-api-client'
@@ -45,6 +45,7 @@ import {
   useLineComments,
   type FileLines,
   type LineCommentsApi,
+  type LineMark,
   type LineSelection,
 } from './line-comments'
 
@@ -63,6 +64,7 @@ import {
   type UnifiedRow,
 } from './parse-patch'
 import type {
+  DiffExternalThread,
   DiffFileChange,
   DiffLineAnchor,
   DiffLineComment,
@@ -93,6 +95,10 @@ const SYNC_HIGHLIGHT_MAX_CHARS = 20_000
 
 /** Stable empty map, so a file with no expanded gaps keeps prop identity across renders. */
 const NO_GAPS: ExpandedGaps = new Map()
+const NO_EXTERNAL: readonly DiffExternalThread[] = []
+const NO_EXTERNAL_COUNTS: ReadonlyMap<string, number> = new Map()
+/** Context rather than a prop through the virtualized list — only the file headers read it. */
+const ExternalCountsContext = createContext<ReadonlyMap<string, number>>(NO_EXTERNAL_COUNTS)
 
 /**
  * The card element for a path, matched on `dataset` rather than an attribute selector: a
@@ -149,8 +155,12 @@ export function DiffView({
   onAddComment,
   onEditComment,
   onRemoveComment,
+  externalThreads: externalThreadsProp,
+  renderExternalThread,
+  externalCounts = NO_EXTERNAL_COUNTS,
   className,
 }: DiffProps) {
+  const externalThreads = renderExternalThread ? (externalThreadsProp ?? NO_EXTERNAL) : NO_EXTERNAL
   const stat: DiffStat = useMemo(
     () => ({
       adds: files.reduce((sum, file) => sum + file.adds, 0),
@@ -170,7 +180,10 @@ export function DiffView({
 
   // A large file opens collapsed (`isLargeDiff`) — unless it carries comments, which the reader
   // must see.
-  const commentedPaths = useMemo(() => new Set((comments ?? []).map((comment) => comment.path)), [comments])
+  const commentedPaths = useMemo(
+    () => new Set([...(comments ?? []), ...externalThreads].map((comment) => comment.path)),
+    [comments, externalThreads],
+  )
   const opensByDefault = useCallback(
     (file: DiffFileChange) => !isLargeDiff(file) || commentedPaths.has(file.path),
     [commentedPaths],
@@ -298,16 +311,24 @@ export function DiffView({
     return () => window.removeEventListener('mouseup', finish)
   }, [openEditor, selecting])
   const commentsApi = useMemo((): LineCommentsApi | null => {
-    if (!onAddComment && (comments?.length ?? 0) === 0) return null
+    if (!onAddComment && (comments?.length ?? 0) === 0 && externalThreads.length === 0) return null
     const byKey = new Map<string, DiffLineComment[]>()
     for (const comment of comments ?? []) {
       const key = anchorKey(comment)
       byKey.set(key, [...(byKey.get(key) ?? []), comment])
     }
+    const externalByKey = new Map<string, DiffExternalThread[]>()
+    for (const thread of externalThreads) {
+      const key = anchorKey(thread)
+      externalByKey.set(key, [...(externalByKey.get(key) ?? []), thread])
+    }
     return {
       comments: comments ?? [],
       renderComment,
       byKey,
+      external: externalThreads,
+      externalByKey,
+      renderExternal: renderExternalThread,
       editing,
       selection,
       canAdd: onAddComment !== undefined,
@@ -359,7 +380,7 @@ export function DiffView({
       pendingText,
       focusRequest,
     }
-  }, [comments, renderComment, editing, onAddComment, onEditComment, onRemoveComment, openEditor, pendingText, selection])
+  }, [comments, renderComment, editing, externalThreads, onAddComment, onEditComment, onRemoveComment, openEditor, pendingText, renderExternalThread, selection])
 
   // Over EVERY file, open or not: opening one must never swap the flat list for the virtualized one
   // (or back), which remounts the list and moves the reader away from the file they just loaded.
@@ -459,6 +480,7 @@ export function DiffView({
   }
 
   return (
+    <ExternalCountsContext.Provider value={externalCounts}>
     <LineCommentsContext.Provider value={commentsApi}>
     <div
       ref={(el) => {
@@ -512,6 +534,7 @@ export function DiffView({
       )}
     </div>
     </LineCommentsContext.Provider>
+    </ExternalCountsContext.Provider>
   )
 }
 
@@ -670,6 +693,7 @@ function DiffFileCard({
 }) {
   const badge = STATUS_BADGE[file.status]
   const commentCount = useLineComments()?.comments.filter((comment) => comment.path === file.path).length ?? 0
+  const externalCount = useContext(ExternalCountsContext).get(file.path) ?? 0
   return (
     <section
       data-slot="diff-file"
@@ -732,6 +756,7 @@ function DiffFileCard({
           ) : null}
           <span className="ml-auto flex shrink-0 items-center gap-2">
             <CommentCount count={commentCount} />
+            <CommentCount count={externalCount} variant="github" />
             <DiffStatLabel stat={{ adds: file.adds, dels: file.dels, files: 1 }} className="text-meta" />
           </span>
         </button>
@@ -849,19 +874,22 @@ function DiffFileBody({
       if (at) orderByKey.set(anchorKey(at), order)
     })
     const orderOf = (end: DiffLineEnd) => orderByKey.get(anchorKey({ path: file.path, side: end.side, line: end.line }))
-    const marks = new Map<number, 'selected' | 'commented'>()
-    const mark = (a: number, b: number, kind: 'selected' | 'commented') => {
+    const marks = new Map<number, LineMark>()
+    const mark = (a: number, b: number, kind: LineMark) => {
       for (let order = Math.min(a, b); order <= Math.max(a, b); order++) {
         if (kind === 'selected' || !marks.has(order)) marks.set(order, kind)
       }
     }
-    const markEnds = (end: DiffLineEnd, start: DiffLineEnd | undefined, kind: 'selected' | 'commented') => {
+    const markEnds = (end: DiffLineEnd, start: DiffLineEnd | undefined, kind: LineMark) => {
       const to = orderOf(end)
       if (to === undefined) return
       mark(start ? (orderOf(start) ?? to) : to, to, kind)
     }
     for (const comment of commentsApi.comments) {
       if (comment.path === file.path) markEnds(comment, comment.start, 'commented')
+    }
+    for (const thread of commentsApi.external) {
+      if (thread.path === file.path) markEnds(thread, thread.start, 'external')
     }
     const { editing, selection } = commentsApi
     if (editing && editing.anchor.path === file.path) markEnds(editing.anchor, editing.start, 'selected')

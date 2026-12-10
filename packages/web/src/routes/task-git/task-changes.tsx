@@ -4,7 +4,7 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, ty
 import { useParams, useSearchParams } from 'react-router'
 
 import { ApiError, getRunFile, openRunFileInApp, runFileRawUrl } from '@/api/client'
-import { queryKeys, useHealth, useRepo, useRun, useRunChanges } from '@/api/queries'
+import { queryKeys, useGithubReviewComments, useReplyToGithubReviewComment, useHealth, useRepo, useRun, useRunChanges } from '@/api/queries'
 import type { ApiRun, ChangedFile } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
 import { canPreviewMarkdown, Diff, type DiffHandle, type DiffMode, type DiffRevealTarget } from '@/components/diff'
@@ -12,7 +12,7 @@ import { toast } from '@/components/ui/toaster'
 import { gitActionPolicy, type GitActionId } from '@/lib/git-actions'
 import { useIsDesktop } from '@/lib/use-desktop'
 
-import { useDiffComments } from '../task-thread/diff-comments'
+import { isOwnLineComment, useDiffComments } from '../task-thread/diff-comments'
 import { useContinueAction } from '../task-thread/follow-up-engine'
 import { revealFromSearch } from '../task-thread/review-comments-block'
 import { TaskComposer, TaskDock } from '../task-thread/task-composer'
@@ -31,6 +31,16 @@ import { GitToolbar } from './git-toolbar'
 import { ReviewTaskDrafts, useReviewTaskDrafts } from './review-task-drafts'
 import type { DiffNewLineComment } from '@/components/diff/types'
 import { trackDiffCommentAdded } from '@/lib/telemetry'
+import { reviewCommentsBelong, taskReviewPr } from '@/lib/task-review-pr'
+import type { DiffExternalThread } from '@/components/diff'
+import {
+  GithubCommentsOffDiff,
+  GithubReviewThreadCard,
+  reviewThreadComment,
+  type ReviewThread,
+  groupReviewThreads,
+  placeReviewThreads,
+} from './github-review-comments'
 
 /**
  * `/tasks/:id/changes` — the session git view's Changes tab (spec §"Session git view —
@@ -132,11 +142,14 @@ function WorktreeChangesView({ run, embedded = false, stateKey }: ChangesViewPro
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
+  // The user's own line comments: what the diff draws and the tree counts. GitHub threads added to
+  // the chat ride the review (and keep the dock up) but are drawn as the GitHub thread itself.
+  const ownLineComments = useMemo(() => diffComments.comments.filter(isOwnLineComment), [diffComments.comments])
   const commentCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const comment of diffComments.comments) counts.set(comment.path, (counts.get(comment.path) ?? 0) + 1)
+    for (const comment of ownLineComments) counts.set(comment.path, (counts.get(comment.path) ?? 0) + 1)
     return counts
-  }, [diffComments.comments])
+  }, [ownLineComments])
 
   const queryClient = useQueryClient()
   const invalidateRuns = () => queryClient.invalidateQueries({ queryKey: queryKeys.runs.all })
@@ -161,6 +174,71 @@ function WorktreeChangesView({ run, embedded = false, stateKey }: ChangesViewPro
   const diffRendering = diffFiles !== files
   const diffShown = !changes.isPending && !changes.isError && files.length > 0
   const tree = useMemo(() => buildFileTree(files), [files])
+  // The task PR's GitHub review threads: read-only, drawn beside the user's own self-review
+  // comments; one enters them only through its "Add to chat" button.
+  // A PR only declared with `CEZ:PR` counts once GitHub confirms its head is this task's branch: a
+  // review task declares the PR it reviews the same way. A mismatch is checked once, then dropped.
+  const taskPr = taskReviewPr(run)
+  const reviewPr = taskPr?.number
+  const reviewComments = useGithubReviewComments(reviewPr, taskPr?.requireHead)
+  const reviewData = reviewCommentsBelong(taskPr, reviewComments.data) ? reviewComments.data : undefined
+  const placed = useMemo(
+    () => placeReviewThreads(groupReviewThreads(reviewData?.comments ?? []), files),
+    [reviewData, files],
+  )
+  const externalThreads = useMemo(() => [...placed.anchored.values()].map((entry) => entry.anchor), [placed])
+  // Every GitHub comment on a file, replies and off-diff ones included — badged like the user's own.
+  const githubCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const comment of reviewData?.comments ?? []) counts.set(comment.path, (counts.get(comment.path) ?? 0) + 1)
+    return counts
+  }, [reviewData])
+  // "Add to chat": the thread joins the review as a chip in the message box, like any other comment,
+  // and goes with the next message. The diff draws no extra card for it. Pressed twice, kept once.
+  const { comments: ownComments, ready: commentsReady } = diffComments
+  const addThreadToChat = useCallback(
+    (thread: ReviewThread, anchor?: DiffExternalThread) => {
+      const comment = reviewThreadComment(thread, anchor)
+      if (!comment || !commentsReady) return undefined
+      return () => {
+        const held = ownComments.some((c) => c.github?.url === comment.github?.url)
+        if (held) return toast('Already in the chat — it goes with your next message.')
+        if (addDiffComment(comment)) toast('Added to the chat — it goes with your next message.')
+        else toast('Could not add it — your review is full.', { tone: 'danger' })
+      }
+    },
+    [addDiffComment, commentsReady, ownComments],
+  )
+  // "Reply": posted to the GitHub thread with the user's own `gh` (always under the thread's root —
+  // GitHub threads no deeper). A refusal keeps the text in the box and says why.
+  const { mutateAsync: postReply } = useReplyToGithubReviewComment(reviewPr)
+  const replyToThread = useCallback(
+    (thread: ReviewThread) => async (body: string) => {
+      try {
+        await postReply({ commentId: thread.root.id, body })
+        toast('Reply posted on GitHub.')
+        return true
+      } catch (error) {
+        toast(error instanceof Error ? error.message : 'GitHub did not take the reply.', { tone: 'danger' })
+        return false
+      }
+    },
+    [postReply],
+  )
+  const canReply = reviewData?.available === true
+  const renderExternalThread = useCallback(
+    (anchor: DiffExternalThread) => {
+      const entry = placed.anchored.get(anchor.id)
+      return entry ? (
+        <GithubReviewThreadCard
+          thread={entry.thread}
+          onAddToChat={addThreadToChat(entry.thread, entry.anchor)}
+          onReply={canReply ? replyToThread(entry.thread) : undefined}
+        />
+      ) : null
+    },
+    [placed, addThreadToChat, canReply, replyToThread],
+  )
   const hasMarkdown = useMemo(() => files.some(canPreviewMarkdown), [files])
 
   // Phones force the readable combination; the toggles only exist ≥md (toolbar hides them).
@@ -294,7 +372,7 @@ function WorktreeChangesView({ run, embedded = false, stateKey }: ChangesViewPro
               treeWidthProps.className,
             )}
           >
-            <ChangesTree root={tree} selected={selected} onSelect={selectFile} commentCounts={commentCounts} />
+            <ChangesTree root={tree} selected={selected} onSelect={selectFile} commentCounts={commentCounts} githubCounts={githubCounts} />
           </aside>
           <TreePaneResizeHandle
             paneRef={treePaneRef}
@@ -311,6 +389,32 @@ function WorktreeChangesView({ run, embedded = false, stateKey }: ChangesViewPro
             data-diff-scroller={desktop ? '' : undefined}
             className="min-w-0 flex-1 md:overflow-y-auto md:overscroll-contain"
           >
+            <div className="md:pt-4 empty:hidden">
+              {reviewData && !reviewData.available ? (
+                <p data-slot="gh-review-unavailable" className="mb-3 px-1 text-label text-soft-foreground">
+                  GitHub review comments unavailable — {reviewData.reason ?? 'GitHub did not answer'}
+                </p>
+              ) : null}
+              {reviewData?.available && reviewData.truncated ? (
+                <p data-slot="gh-review-truncated" className="mb-3 px-1 text-label text-soft-foreground">
+                  Showing the first {reviewData.comments.length.toLocaleString()} GitHub review comments
+                  {run.pullRequestUrl ? (
+                    <>
+                      {' — '}
+                      <a href={run.pullRequestUrl} target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">
+                        open the PR on GitHub
+                      </a>{' '}
+                      for the rest
+                    </>
+                  ) : null}
+                </p>
+              ) : null}
+              <GithubCommentsOffDiff
+                items={placed.offDiff}
+                onAddToChat={addThreadToChat}
+                onReply={canReply ? replyToThread : undefined}
+              />
+            </div>
             {diffFiles.length === 0 ? (
               <p data-slot="diff-rendering" className="px-1 pt-4 text-label text-soft-foreground">
                 Rendering {files.length.toLocaleString()} {files.length === 1 ? 'file' : 'files'}…
@@ -334,11 +438,14 @@ function WorktreeChangesView({ run, embedded = false, stateKey }: ChangesViewPro
                 onOpenInApp={
                   health.data?.capabilities.localHandoff ? (path) => openImage.mutate(path) : undefined
                 }
-                comments={diffComments.comments}
+                comments={ownLineComments}
                 // Not until the stored comments have loaded — see `DiffComments.ready`.
                 onAddComment={diffComments.ready ? addComment : undefined}
                 onEditComment={diffComments.update}
                 onRemoveComment={diffComments.remove}
+                externalThreads={externalThreads}
+                renderExternalThread={renderExternalThread}
+                externalCounts={githubCounts}
                 // The column runs under the floating dock, so its content pads its end by the dock's
                 // height, and reveals keep their target above the box. Diff targets only: scroll
                 // padding on a scroller also affects the dock textarea, and Chromium scrolls the page
