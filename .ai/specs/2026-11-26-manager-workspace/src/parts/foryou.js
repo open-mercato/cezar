@@ -187,7 +187,7 @@ function fyAct(a, el) {
 /* Scenario setups. */
 function fyStart(o) {
   fyClear(); o = o || {};
-  if (o.layout) FY.layout = o.layout; if (o.dmode) FY.dmode = o.dmode;
+  FY.layout = o.layout || 'stack'; FY.dmode = o.dmode || 'open';
   if (o.empty) { W.morder.forEach((id) => Object.values(W.mgrs[id].decs).forEach((d) => { if (d.state === 'open') { d.state = 'done'; d.answer = 'Answered earlier'; d.how = 'you'; } })); W.events = []; FY_TRIES.forEach((t) => { FY.tries[t.id] = { st: 'ok' }; }); }
   if (o.quiet) { FY.mark = FY.since = FY.seen = '12:10'; }
   fySave();
