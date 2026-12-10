@@ -16,7 +16,12 @@ import {
   applyResolved,
   mockGithubReviewComments,
   normalizeReviewComments,
-  parseResolvedThreads,
+  parseReviewThreads,
+  REVIEW_RECHECK_ACTIVE_MS,
+  REVIEW_RECHECK_QUIET_MS,
+  REVIEW_RECHECK_RECENT_MS,
+  REVIEW_RECHECK_RETRY_MS,
+  reviewCommentsRecheckAfter,
   REVIEW_COMMENT_CAP,
   REVIEW_COMMENT_MAX_PAGES,
 } from './github-review-comments.ts';
@@ -110,7 +115,7 @@ describe('normalizeReviewComments', () => {
 
   it('produces contract-valid output', () => {
     const { comments } = normalizeReviewComments([row(), row({ id: 2, line: null })]);
-    expect(githubReviewCommentsDataSchema.safeParse({ available: true, comments }).success).toBe(true);
+    expect(githubReviewCommentsDataSchema.safeParse({ available: true, comments, recheckAfterMs: null }).success).toBe(true);
   });
 });
 
@@ -122,16 +127,53 @@ describe('resolved threads', () => {
     const { comments } = normalizeReviewComments([row({ id: 1 }), row({ id: 2, in_reply_to_id: 1 }), row({ id: 3 })]);
     applyResolved(
       comments,
-      parseResolvedThreads(graphql([
+      parseReviewThreads(graphql([
         { isResolved: true, comments: { nodes: [{ databaseId: 1 }] } },
         { isResolved: false, comments: { nodes: [{ databaseId: 2 }] } },
-      ])),
+      ])).resolved,
     );
     expect(comments.map((c) => [c.id, c.resolved])).toEqual([[1, true], [2, undefined], [3, undefined]]);
   });
 
   it('throws on a malformed answer', () => {
-    expect(() => parseResolvedThreads('{"data":{}}')).toThrow();
+    expect(() => parseReviewThreads('{"data":{}}')).toThrow();
+  });
+
+  it('reads the PR state and last update beside the threads', () => {
+    const info = parseReviewThreads(
+      JSON.stringify({ data: { repository: { pullRequest: { state: 'MERGED', updatedAt: '2026-11-01T00:00:00Z', reviewThreads: { nodes: [] } } } } }),
+    );
+    expect(info).toMatchObject({ state: 'MERGED', updatedAt: '2026-11-01T00:00:00Z' });
+  });
+});
+
+describe('reviewCommentsRecheckAfter', () => {
+  const now = Date.parse('2026-11-10T12:00:00Z');
+  const ago = (ms: number) => new Date(now - ms).toISOString();
+  const at = (createdAt: string) => normalizeReviewComments([row({ created_at: createdAt })]).comments;
+
+  it('stops once the PR is merged or closed', () => {
+    expect(reviewCommentsRecheckAfter({ state: 'MERGED', updatedAt: ago(0) }, [], now)).toBeNull();
+    expect(reviewCommentsRecheckAfter({ state: 'CLOSED', updatedAt: ago(0) }, [], now)).toBeNull();
+  });
+
+  it('asks sooner the more recent the activity', () => {
+    expect(reviewCommentsRecheckAfter({ state: 'OPEN', updatedAt: ago(10 * 60_000) }, [], now)).toBe(REVIEW_RECHECK_ACTIVE_MS);
+    expect(reviewCommentsRecheckAfter({ state: 'OPEN', updatedAt: ago(5 * 3_600_000) }, [], now)).toBe(REVIEW_RECHECK_RECENT_MS);
+    expect(reviewCommentsRecheckAfter({ state: 'OPEN', updatedAt: ago(3 * 86_400_000) }, [], now)).toBe(REVIEW_RECHECK_QUIET_MS);
+  });
+
+  it('counts the newest comment as activity too', () => {
+    expect(reviewCommentsRecheckAfter({ state: 'OPEN', updatedAt: ago(3 * 86_400_000) }, at(ago(60_000)), now))
+      .toBe(REVIEW_RECHECK_ACTIVE_MS);
+  });
+
+  it('retries later when the PR state is unknown', () => {
+    expect(reviewCommentsRecheckAfter(undefined, [], now)).toBe(REVIEW_RECHECK_RETRY_MS);
+  });
+
+  it('stays above the 60 s server cache, so a recheck is never answered from it', () => {
+    expect(REVIEW_RECHECK_ACTIVE_MS).toBeGreaterThan(60_000);
   });
 });
 
@@ -192,6 +234,8 @@ describe('fetchGithubReviewComments', () => {
     expect(data.comments).toHaveLength(103);
     expect(data.truncated).toBeUndefined();
     expect(data.comments.find((c) => c.id === 1)!.resolved).toBe(true);
+    // No PR state in this answer: the recheck falls back to the retry cadence.
+    expect(data.recheckAfterMs).toBe(REVIEW_RECHECK_RETRY_MS);
     expect(restCalls()).toHaveLength(2);
     expect(restCalls()[0]![1]).toContain('repos/{owner}/{repo}/pulls/7/comments?per_page=100&page=1');
   });
@@ -228,7 +272,7 @@ describe('fetchGithubReviewComments', () => {
   it('degrades when gh is missing', async () => {
     answerGh(() => Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }));
     const data = await fetchGithubReviewComments('/repo/rc-enoent', 7);
-    expect(data).toEqual({ available: false, reason: expect.stringContaining('gh CLI not found'), comments: [] });
+    expect(data).toEqual({ available: false, reason: expect.stringContaining('gh CLI not found'), comments: [], recheckAfterMs: null });
   });
 
   it('degrades on a 404', async () => {
@@ -236,12 +280,42 @@ describe('fetchGithubReviewComments', () => {
     const data = await fetchGithubReviewComments('/repo/rc-404', 7);
     expect(data.available).toBe(false);
     expect(data.reason).toMatch(/not found/i);
+    expect(data.recheckAfterMs).toBeNull();
+  });
+
+  it('retries a transient failure later', async () => {
+    answerGh(() => new Error('HTTP 502: Bad Gateway'));
+    const data = await fetchGithubReviewComments('/repo/rc-502', 7);
+    expect(data.available).toBe(false);
+    expect(data.recheckAfterMs).toBe(REVIEW_RECHECK_RETRY_MS);
+  });
+
+  it('stops rechecking once the PR is merged', async () => {
+    answerGh((argv) => {
+      if (argv.some((a) => a.includes('/comments?'))) return JSON.stringify([row()]);
+      if (argv[0] === 'repo') return 'o/r\n';
+      return JSON.stringify({ data: { repository: { pullRequest: { state: 'MERGED', updatedAt: new Date().toISOString(), reviewThreads: { nodes: [] } } } } });
+    });
+    const data = await fetchGithubReviewComments('/repo/rc-merged', 7);
+    expect(data.available).toBe(true);
+    expect(data.recheckAfterMs).toBeNull();
+  });
+
+  it('asks again soon while an open PR is active', async () => {
+    answerGh((argv) => {
+      if (argv.some((a) => a.includes('/comments?'))) return JSON.stringify([row()]);
+      if (argv[0] === 'repo') return 'o/r\n';
+      return JSON.stringify({ data: { repository: { pullRequest: { state: 'OPEN', updatedAt: new Date().toISOString(), reviewThreads: { nodes: [] } } } } });
+    });
+    const data = await fetchGithubReviewComments('/repo/rc-open', 7);
+    expect(data.recheckAfterMs).toBe(REVIEW_RECHECK_ACTIVE_MS);
   });
 
   it('returns the fixture under CEZ_DRY_RUN without spawning gh', async () => {
     vi.stubEnv('CEZ_DRY_RUN', '1');
     const data = await fetchGithubReviewComments('/repo/rc-dry', 7);
     expect(data.comments.length).toBeGreaterThan(0);
+    expect(data.recheckAfterMs).toBeNull();
     expect(execFileMock).not.toHaveBeenCalled();
   });
 });

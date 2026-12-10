@@ -125,6 +125,8 @@ export function reviewThreadsQuery(number: number): string {
   return `query ($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: ${number}) {
+      state
+      updatedAt
       reviewThreads(first: ${REVIEW_THREADS_FIRST}) { nodes { isResolved comments(first: 1) { nodes { databaseId } } } }
     }
   }
@@ -135,6 +137,8 @@ const reviewThreadsSchema = z.object({
   data: z.object({
     repository: z.object({
       pullRequest: z.object({
+        state: z.string().nullish(),
+        updatedAt: z.string().nullish(),
         reviewThreads: z.object({
           nodes: z.array(
             z.object({
@@ -148,15 +152,55 @@ const reviewThreadsSchema = z.object({
   }),
 });
 
-/** GraphQL `reviewThreads` output → root comment id → resolved. Throws on a malformed answer. */
-export function parseResolvedThreads(raw: string): Map<number, boolean> {
+export interface ReviewThreadsInfo {
+  /** Root comment id → resolved. */
+  resolved: Map<number, boolean>;
+  /** `OPEN`, `CLOSED` or `MERGED` when GitHub said. */
+  state?: string;
+  updatedAt?: string;
+}
+
+/** GraphQL `reviewThreads` output → resolved state plus the PR's state and last update. Throws
+ *  on a malformed answer. */
+export function parseReviewThreads(raw: string): ReviewThreadsInfo {
   const parsed = reviewThreadsSchema.parse(JSON.parse(raw));
-  const out = new Map<number, boolean>();
-  for (const node of parsed.data.repository?.pullRequest?.reviewThreads.nodes ?? []) {
+  const pr = parsed.data.repository?.pullRequest;
+  const resolved = new Map<number, boolean>();
+  for (const node of pr?.reviewThreads.nodes ?? []) {
     const rootId = node?.comments.nodes[0]?.databaseId;
-    if (node && rootId != null) out.set(rootId, node.isResolved);
+    if (node && rootId != null) resolved.set(rootId, node.isResolved);
   }
-  return out;
+  const info: ReviewThreadsInfo = { resolved };
+  if (pr?.state) info.state = pr.state;
+  if (pr?.updatedAt) info.updatedAt = pr.updatedAt;
+  return info;
+}
+
+/** Recheck cadence by how recently the PR saw activity: a review in progress shows up within
+ *  minutes, a quiet PR is asked rarely. All above the 60 s server cache, so a recheck is fresh. */
+export const REVIEW_RECHECK_ACTIVE_MS = 2 * 60_000;
+export const REVIEW_RECHECK_RECENT_MS = 10 * 60_000;
+export const REVIEW_RECHECK_QUIET_MS = 30 * 60_000;
+/** PR state unknown (GraphQL failed) or GitHub unreachable for a moment. */
+export const REVIEW_RECHECK_RETRY_MS = 5 * 60_000;
+const HOUR_MS = 3_600_000;
+
+/** `recheckAfterMs` for a fetched list: `null` once the PR is merged or closed. */
+export function reviewCommentsRecheckAfter(
+  info: Pick<ReviewThreadsInfo, 'state' | 'updatedAt'> | undefined,
+  comments: readonly GithubReviewComment[],
+  now = Date.now(),
+): number | null {
+  if (!info?.state) return REVIEW_RECHECK_RETRY_MS;
+  if (info.state !== 'OPEN') return null;
+  const times = [info.updatedAt, ...comments.map((c) => c.createdAt)]
+    .map((t) => (t ? Date.parse(t) : NaN))
+    .filter((t) => Number.isFinite(t));
+  const latest = times.length > 0 ? Math.max(...times) : NaN;
+  const age = Number.isFinite(latest) ? now - latest : Number.POSITIVE_INFINITY;
+  if (age <= HOUR_MS) return REVIEW_RECHECK_ACTIVE_MS;
+  if (age <= 24 * HOUR_MS) return REVIEW_RECHECK_RECENT_MS;
+  return REVIEW_RECHECK_QUIET_MS;
 }
 
 /** Marks ROOT comments resolved or not; replies and unknown threads are left without the field. */
@@ -215,5 +259,5 @@ export function mockGithubReviewComments(): GithubReviewCommentsData {
       body: 'A 5 s timeout here hides slow responses; can we keep it at 1 s?',
     },
   ];
-  return { available: true, comments };
+  return { available: true, comments, recheckAfterMs: null };
 }

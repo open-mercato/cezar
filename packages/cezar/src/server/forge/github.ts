@@ -14,9 +14,12 @@ import {
   applyResolved,
   mockGithubReviewComments,
   normalizeReviewComments,
-  parseResolvedThreads,
+  parseReviewThreads,
   REVIEW_COMMENT_MAX_PAGES,
+  REVIEW_RECHECK_RETRY_MS,
+  reviewCommentsRecheckAfter,
   reviewThreadsQuery,
+  type ReviewThreadsInfo,
 } from './github-review-comments.ts';
 import type {
   DraftPrInput,
@@ -2856,23 +2859,28 @@ export async function fetchGithubReviewComments(
       { maxPages: REVIEW_COMMENT_MAX_PAGES },
     );
     const { comments, truncated } = normalizeReviewComments(pages.rows);
-    if (comments.some((c) => c.inReplyTo === undefined)) {
-      try {
-        const handle = await resolveRepoHandle(repoRoot);
-        if (handle) {
-          const out = await gh(repoRoot, [
-            'api', 'graphql',
-            '-f', `query=${reviewThreadsQuery(number)}`,
-            '-f', `owner=${handle.owner}`,
-            '-f', `name=${handle.name}`,
-          ]);
-          applyResolved(comments, parseResolvedThreads(out));
-        }
-      } catch {
-        // Resolved state is optional: the comments render without it.
+    // One GraphQL call for resolved state AND the PR's state, which sets the recheck cadence.
+    let info: ReviewThreadsInfo | undefined;
+    try {
+      const handle = await resolveRepoHandle(repoRoot);
+      if (handle) {
+        const out = await gh(repoRoot, [
+          'api', 'graphql',
+          '-f', `query=${reviewThreadsQuery(number)}`,
+          '-f', `owner=${handle.owner}`,
+          '-f', `name=${handle.name}`,
+        ]);
+        info = parseReviewThreads(out);
+        applyResolved(comments, info.resolved);
       }
+    } catch {
+      // Optional: the comments render without resolved state, and the recheck falls back.
     }
-    const data: GithubReviewCommentsData = { available: true, comments };
+    const data: GithubReviewCommentsData = {
+      available: true,
+      comments,
+      recheckAfterMs: reviewCommentsRecheckAfter(info, comments),
+    };
     if (truncated || pages.stoppedShort) data.truncated = true;
     reviewCommentsCache.delete(key);
     reviewCommentsCache.set(key, { at: Date.now(), data });
@@ -2889,7 +2897,9 @@ export async function fetchGithubReviewComments(
       : /404|not found/i.test(message)
         ? 'pull request not found on GitHub'
         : firstLine(message);
-    return { available: false, reason, comments: [] };
+    // A missing `gh` or PR will not fix itself in minutes; a network blip may.
+    const permanent = /ENOENT|404|not found/i.test(message);
+    return { available: false, reason, comments: [], recheckAfterMs: permanent ? null : REVIEW_RECHECK_RETRY_MS };
   }
 }
 

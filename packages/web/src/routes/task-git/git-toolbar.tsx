@@ -45,7 +45,6 @@ export function GitToolbar({
   onModeChange,
   onWrapChange,
   onPreviewChange,
-  extra,
 }: {
   branch?: string
   stat?: DiffStat
@@ -56,8 +55,6 @@ export function GitToolbar({
   onWrapChange: (wrap: boolean) => void
   /** Present only when the diff has a Markdown file to preview — see `DiffViewToggles`. */
   onPreviewChange?: (preview: boolean) => void
-  /** Controls a caller adds before the view toggles, shown at every width. */
-  extra?: ReactNode
 }) {
   return (
     <div
@@ -68,7 +65,6 @@ export function GitToolbar({
       {stat ? <AnimatedDiffStat stat={stat} /> : null}
 
       <span className="ml-auto flex items-center gap-1">
-        {extra}
         {/* View toggles — layout preferences, not git actions, so not the policy's business.
             Hidden below md: phones force unified+wrap (the parent owns that rule). */}
         <span className="hidden items-center gap-1 md:flex">

@@ -149,6 +149,7 @@ import type {
   ProjectsResponse,
   GithubLoginState,
   GithubRefStatusData,
+  GithubReviewCommentsData,
   AgentSetupAction,
   AgentSetupProvider,
   AgentSetupState,
@@ -3031,28 +3032,23 @@ export function useGithubComments(kind: 'issue' | 'pr', number: number, enabled 
   })
 }
 
-/** A PR's inline review comments for the task Changes tab; idle without a PR. `staleTime`
- *  matches the 60 s server cache. */
+/** Before the first answer, the server's 60 s cache is the only cadence known. */
+const REVIEW_COMMENTS_FALLBACK_MS = 60_000
+
+/** A PR's inline review comments for the task Changes tab; idle without a PR. */
 export function useGithubReviewComments(number: number | undefined) {
+  const recheck = (data: GithubReviewCommentsData | undefined) =>
+    data ? data.recheckAfterMs : REVIEW_COMMENTS_FALLBACK_MS
   return useQuery({
     queryKey: queryKeys.githubReviewComments(number ?? 0),
     queryFn: ({ signal }) => getGithubReviewComments(number as number, {}, { signal }),
     enabled: number !== undefined,
-    staleTime: 60_000,
+    // GitHub pushes the cockpit nothing, so like `useReferenceStatuses` this polls — on the
+    // server's `recheckAfterMs`, never a constant here; `null` (merged PR, no gh) stops it.
+    staleTime: (query) => recheck(query.state.data) ?? Infinity,
+    refetchInterval: (query) => recheck(query.state.data) ?? false,
+    refetchOnWindowFocus: true,
     retry: false,
-  })
-}
-
-/** Re-reads the PR's review comments past the 60 s server cache, for the Changes tab's refresh. */
-export function useRefreshGithubReviewComments() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async (number: number) => {
-      // Captured before the await, so a project switch mid-flight cannot file it under another scope.
-      const key = queryKeys.githubReviewComments(number)
-      return { key, data: await getGithubReviewComments(number, { refresh: true }) }
-    },
-    onSuccess: ({ key, data }) => queryClient.setQueryData(key, data),
   })
 }
 

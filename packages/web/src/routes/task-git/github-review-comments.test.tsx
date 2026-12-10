@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { cleanup, render, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -138,6 +138,7 @@ const CHANGES: ChangesPayload = { files: FILES, stat: { adds: 4, dels: 1, files:
 
 const REVIEW: GithubReviewCommentsData = {
   available: true,
+  recheckAfterMs: null,
   comments: [
     comment({ id: 1, author: 'ada', line: 2, body: 'Use **bold** here', resolved: false }),
     comment({ id: 2, author: 'lin', inReplyTo: 1, line: 2, body: 'Agreed' }),
@@ -227,7 +228,7 @@ describe('GitHub review comments on the Changes tab', () => {
   })
 
   it('collapses a resolved thread to its summary', async () => {
-    stubFetch(RUN, { available: true, comments: [comment({ id: 1, line: 1, resolved: true })] })
+    stubFetch(RUN, { recheckAfterMs: null, available: true, comments: [comment({ id: 1, line: 1, resolved: true })] })
     renderRoute()
     const thread = await waitFor(() => {
       const el = rowThread('notes.md', 'data-new-line', 1)?.querySelector('[data-slot="gh-review-thread"]')
@@ -239,7 +240,7 @@ describe('GitHub review comments on the Changes tab', () => {
   })
 
   it('says so quietly when GitHub is unavailable', async () => {
-    stubFetch(RUN, { available: false, reason: 'gh CLI not found', comments: [] })
+    stubFetch(RUN, { recheckAfterMs: null, available: false, reason: 'gh CLI not found', comments: [] })
     renderRoute()
     await waitFor(() =>
       expect(document.querySelector('[data-slot="gh-review-unavailable"]')?.textContent).toContain('gh CLI not found'),
@@ -247,7 +248,7 @@ describe('GitHub review comments on the Changes tab', () => {
   })
 
   it('says when GitHub returned only part of the comments, and links the PR', async () => {
-    stubFetch(RUN, { available: true, truncated: true, comments: [comment({ id: 1, line: 1 })] })
+    stubFetch(RUN, { recheckAfterMs: null, available: true, truncated: true, comments: [comment({ id: 1, line: 1 })] })
     renderRoute()
     const note = await waitFor(() => {
       const el = document.querySelector('[data-slot="gh-review-truncated"]')
@@ -271,11 +272,14 @@ describe('GitHub review comments on the Changes tab', () => {
     await waitFor(() => expect(document.querySelectorAll('[data-slot="diff-file"]')).toHaveLength(2))
     expect(paths.some((p) => p.includes('review-comments'))).toBe(false)
     expect(document.querySelector('[data-slot="gh-review-thread"]')).toBeNull()
-    expect(document.querySelector('[data-slot="gh-review-refresh"]')).toBeNull()
   })
 
-  it('refreshes past the server cache and draws what GitHub answers now', async () => {
-    let review: GithubReviewCommentsData = { available: true, comments: [comment({ id: 1, line: 1, body: 'first' })] }
+  it('asks again when the server says to, and draws what GitHub answers then', async () => {
+    let review: GithubReviewCommentsData = {
+      available: true,
+      recheckAfterMs: 50,
+      comments: [comment({ id: 1, line: 1, body: 'first' })],
+    }
     const paths: string[] = []
     vi.stubGlobal(
       'fetch',
@@ -292,10 +296,12 @@ describe('GitHub review comments on the Changes tab', () => {
     )
     renderRoute()
     await waitFor(() => expect(rowThread('notes.md', 'data-new-line', 1)?.querySelector('[data-slot="gh-review-thread"]')).toBeTruthy())
-    review = { available: true, comments: [comment({ id: 2, line: 2, body: 'second' })] }
-    fireEvent.click(document.querySelector('[data-slot="gh-review-refresh"]')!)
+    review = { available: true, recheckAfterMs: null, comments: [comment({ id: 2, line: 2, body: 'second' })] }
     await waitFor(() => expect(rowThread('notes.md', 'data-new-line', 2)?.querySelector('[data-slot="gh-review-thread"]')).toBeTruthy())
-    expect(paths.some((p) => p.includes('/review-comments') && p.includes('refresh=1'))).toBe(true)
     expect(rowThread('notes.md', 'data-new-line', 1)?.querySelector('[data-slot="gh-review-thread"]') ?? null).toBeNull()
+    // `null` stops it: no further request after the second answer.
+    const asked = paths.filter((p) => p.includes('/review-comments')).length
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(paths.filter((p) => p.includes('/review-comments')).length).toBe(asked)
   })
 })

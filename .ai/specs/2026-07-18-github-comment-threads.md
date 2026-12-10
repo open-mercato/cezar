@@ -166,7 +166,11 @@ The Changes tab is the diff view this spec waited for. `GET /api/v1/github/prs/:
 seam — bounded page loop under one time budget, zod boundary, 60 s LRU, `refresh=1`, in-payload
 degrade, `CEZ_DRY_RUN=1` fixtures anchored on the mock agent's `notes.md`. Resolved state comes from
 one best-effort GraphQL `reviewThreads(first: 100)` call and is absent when it fails or the thread
-is past the first 100.
+is past the first 100. The same call reads the PR's `state` and `updatedAt`, which set
+`recheckAfterMs` (the `/github/ref-status` pattern): 2 min after activity in the last hour, 10 min
+within a day, 30 min after that, 5 min when the state is unknown or GitHub blipped, and `null` for a
+merged or closed PR, no `gh` or a 404, which stops the cockpit asking. The Changes tab re-fetches on
+that cadence and on window focus; there is no refresh button.
 
 - Anchor: `path` + side (`RIGHT` → new, `LEFT` → old) + `line`. Replies group under their root by
   `in_reply_to_id`.

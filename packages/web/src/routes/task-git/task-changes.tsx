@@ -4,7 +4,7 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, ty
 import { useParams, useSearchParams } from 'react-router'
 
 import { ApiError, getRunFile, openRunFileInApp, runFileRawUrl } from '@/api/client'
-import { queryKeys, useGithubReviewComments, useRefreshGithubReviewComments, useHealth, useRepo, useRun, useRunChanges } from '@/api/queries'
+import { queryKeys, useGithubReviewComments, useHealth, useRepo, useRun, useRunChanges } from '@/api/queries'
 import type { ApiRun, ChangedFile } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
 import { canPreviewMarkdown, Diff, type DiffHandle, type DiffMode, type DiffRevealTarget } from '@/components/diff'
@@ -34,7 +34,6 @@ import { taskReviewPrNumber } from '@/lib/task-review-pr'
 import type { DiffExternalThread } from '@/components/diff'
 import {
   GithubCommentsOffDiff,
-  GithubReviewRefresh,
   GithubReviewThreadCard,
   groupReviewThreads,
   placeReviewThreads,
@@ -170,7 +169,6 @@ export function ChangesView({
   // self-review comments, so they can be neither edited nor sent to the agent.
   const reviewPr = taskReviewPrNumber(run)
   const reviewComments = useGithubReviewComments(reviewPr)
-  const refreshReview = useRefreshGithubReviewComments()
   const placed = useMemo(
     () => placeReviewThreads(groupReviewThreads(reviewComments.data?.comments ?? []), files),
     [reviewComments.data, files],
@@ -259,14 +257,6 @@ export function ChangesView({
         onModeChange={setMode}
         onWrapChange={setWrap}
         onPreviewChange={hasMarkdown ? setPreview : undefined}
-        extra={
-          reviewPr !== undefined ? (
-            <GithubReviewRefresh
-              refreshing={refreshReview.isPending}
-              onRefresh={() => refreshReview.mutate(reviewPr)}
-            />
-          ) : undefined
-        }
       />
 
       {changes.data?.repointedHead ? (

@@ -373,6 +373,9 @@ export const githubReviewCommentsDataSchema = z.object({
   comments: z.array(githubReviewCommentSchema),
   /** True when the entry cap or the page cap cut the list. */
   truncated: z.boolean().optional(),
+  /** When to ask again, or `null` when the answer cannot usefully change (a merged or closed PR,
+   *  no `gh`, dry run). The server's call, like `/github/ref-status`'s. */
+  recheckAfterMs: recheckAfterMsSchema,
 });
 export type GithubReviewCommentsData = z.infer<typeof githubReviewCommentsDataSchema>;
 
