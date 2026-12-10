@@ -420,6 +420,14 @@
       "hint": "Open the workspace settings (top right): pick how much it does alone, pause it, switch a project to read only, or prune its rules; suggested rules fit this workspace and come with a reason."
     },
     {
+      "id": "add-repo",
+      "grp": "Workspaces",
+      "label": "Add a repo",
+      "of": [],
+      "desc": "Add repo in the workspace's Projects, the say line's shortcut and the phone's More: a folder, a clone or a new repo, joined to this workspace.",
+      "hint": "Workspace settings › Projects › Add repo: pick Open local folder, Clone from GitHub or New project; the repo joins this workspace and a short confirmation says so. Typing about adding a repo on the workspace page shows the same shortcut. On the phone: More › Add a repo."
+    },
+    {
       "id": "classic",
       "grp": "Workspaces",
       "label": "Classic and the manager view",

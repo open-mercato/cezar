@@ -315,7 +315,7 @@ function sayInput(m) {
   const sv = S.say || (S.say = { text: '' });
   const od = openDecs(m, '__ws')[0];
   const ph = od ? PH[od.kind] || PH.question : 'Say what you want: something to get done, something to do regularly, or a question';
-  return `<div class="decl say-in"><textarea id="ws-input" rows="2" placeholder="${ph}" data-bind="say-text" data-enter="say-go" data-uc="ws-input">${esc(sv.text)}</textarea>${`<div class="decl-f"><span class="soft small">${I('bot', 's12')} I propose where it goes. Nothing happens until you pick.</span><span class="grow"></span><button class="tbtn" data-act="new-goal" data-uc="decl-more">New goal page</button><button class="btn btn-primary btn-sm" data-act="say-go" data-uc="say-go" aria-label="Send">${I('send', 's14')}</button></div>`}</div>`;
+  return `<div class="decl say-in"><textarea id="ws-input" rows="2" placeholder="${ph}" data-bind="say-text" data-enter="say-go" data-uc="ws-input">${esc(sv.text)}</textarea>${`<div class="decl-f"><span class="soft small">${I('bot', 's12')} I propose where it goes. Nothing happens until you pick.</span><span class="grow"></span><span data-slot="say-add-repo"${wantsRepo(m, sv.text) ? '' : ' hidden'}>${addRepoBtn('say-add-repo', 'Add a repo')}</span><button class="tbtn" data-act="new-goal" data-uc="decl-more">New goal page</button><button class="btn btn-primary btn-sm" data-act="say-go" data-uc="say-go" aria-label="Send">${I('send', 's14')}</button></div>`}</div>`;
 }
 /* Brief: two lines of news, one line to say what you want, one row of settings. */
 /* Where the workspace chat is (3 Dec): Chat in the header, and one quiet line here when it has something new. */
