@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { useRowMenu } from './row-menu'
+import { NewViewPhoneProvider } from './new-view-shell'
+import { RowMenu, useRowMenu } from './row-menu'
 
 function Fixture({ onOpenRow, onLink }: { onOpenRow: () => void; onLink: () => void }) {
-  const { open, press } = useRowMenu({ nativeLinkMenu: true, onOpenRow })
+  const { open, press } = useRowMenu({ onOpenRow })
   return (
     <>
       <div {...press}>
@@ -67,5 +68,55 @@ describe('row menu activation', () => {
     }
     expect(onOpenRow).not.toHaveBeenCalled()
     expect(screen.getByText('More details').closest('details')?.open).toBe(true)
+  })
+
+  it('defaults to nativeLinkMenu so right-clicking a link keeps the browser menu while non-link right-click and touch hold open the row menu', () => {
+    vi.useFakeTimers()
+    try {
+      render(<Fixture onOpenRow={vi.fn()} onLink={vi.fn()} />)
+      const link = screen.getByRole('link', { name: 'Open task' })
+      expect(fireEvent.contextMenu(link, { button: 2 })).toBe(true)
+      expect(screen.queryByText('Menu open')).toBeNull()
+
+      fireEvent.pointerDown(link, { button: 0, pointerType: 'touch' })
+      act(() => vi.advanceTimersByTime(450))
+      expect(screen.getByText('Menu open')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('renders phone sheet items as plain buttons inside the dialog without menu roles', () => {
+    const onOpen = vi.fn()
+    const onDelete = vi.fn()
+    const onOpenChange = vi.fn()
+    render(
+      <NewViewPhoneProvider value={true}>
+        <RowMenu
+          label="More for Delivery"
+          title="Delivery"
+          open={true}
+          onOpenChange={onOpenChange}
+          items={[
+            { key: 'open', label: 'Open goal', slot: 'goal-menu-open', onSelect: onOpen },
+            { key: 'delete', label: 'Delete', slot: 'goal-menu-delete', separated: true, destructive: true, onSelect: onDelete },
+          ]}
+        />
+      </NewViewPhoneProvider>,
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Delivery' })
+    expect(within(dialog).queryByRole('menu')).toBeNull()
+    expect(within(dialog).queryAllByRole('menuitem')).toHaveLength(0)
+    expect(within(dialog).getByRole('separator')).toBeTruthy()
+
+    const openBtn = within(dialog).getByRole('button', { name: 'Open goal' })
+    expect(openBtn.dataset.slot).toBe('goal-menu-open')
+    fireEvent.click(openBtn)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(onOpen).toHaveBeenCalledOnce()
+
+    const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' })
+    fireEvent.click(cancelBtn)
+    expect(onOpenChange).toHaveBeenCalledTimes(2)
   })
 })

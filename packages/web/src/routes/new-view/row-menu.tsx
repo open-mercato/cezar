@@ -50,7 +50,7 @@ function hasSelectedRowText(row: HTMLElement): boolean {
  * (450 ms, cancelled by an 8 px move or a scroll) or a right-click opens it; a plain tap still
  * reaches the row's link, and the click a hold leaves behind never does.
  */
-export function useRowMenu({ nativeLinkMenu = false, onOpenRow }: { nativeLinkMenu?: boolean; onOpenRow?: () => void } = {}): { open: boolean; setOpen: (open: boolean) => void; press: PressProps } {
+export function useRowMenu({ nativeLinkMenu = true, onOpenRow }: { nativeLinkMenu?: boolean; onOpenRow?: () => void } = {}): { open: boolean; setOpen: (open: boolean) => void; press: PressProps } {
   const [open, setOpen] = useState(false)
   const handlers = useLongPress({ onLongPress: () => setOpen(true), touchOnly: true, haptic: true, nativeLinkMenu })
   const { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onContextMenu, onClickCapture } = handlers
@@ -170,13 +170,12 @@ export function RowMenu({
         }}>
           <SheetTitle className={cn('truncate px-3 pt-2 pb-1.5 text-meta font-semibold text-muted-foreground', !title && 'sr-only')}>{title ?? label}</SheetTitle>
           <SheetDescription className={description ? 'px-3 pb-2 text-label text-muted-foreground' : 'sr-only'}>{description ?? label}</SheetDescription>
-          <div role="menu" aria-label={title ?? label} className="flex flex-col">
+          <div className="flex flex-col">
             {items.map((item) => (
               <Fragment key={item.key}>
                 {item.separated ? <div role="separator" className="mx-3 my-1 h-px bg-border" /> : null}
                 <button
                   type="button"
-                  role="menuitem"
                   data-slot={item.slot}
                   disabled={item.disabled}
                   onClick={() => {

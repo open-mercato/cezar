@@ -65,6 +65,10 @@ export const PRESSABLE_CLASS = 'pointer-coarse:select-none [-webkit-touch-callou
 const isInside = (event: { currentTarget: HTMLElement; target: EventTarget }) =>
   event.target instanceof Node && event.currentTarget.contains(event.target)
 
+// Keyboard and assistive activation have detail 0, even when a previous hold ended elsewhere.
+const swallows = (fired: boolean, event: MouseEvent<HTMLElement>) =>
+  fired && event.detail > 0
+
 /** A short tick the moment a hold opens something: the native shells by `cezar://haptic`, Android Chrome by vibrate. */
 export function pressHaptic(): void {
   if (isCezarShell()) shellRequest.open('cezar://haptic')
@@ -164,13 +168,9 @@ export function useLongPress({
     [cancel, holdOnly, nativeLinkMenu],
   )
 
-  // Keyboard and assistive activation have detail 0, even when a previous hold ended elsewhere.
-  const swallows = (event: MouseEvent<HTMLElement>) =>
-    fired.current && event.detail > 0
-
   const onClickHandler = useCallback((event: MouseEvent<HTMLElement>) => {
     if (!isInside(event)) return
-    if (swallows(event)) {
+    if (swallows(fired.current, event)) {
       fired.current = false
       event.preventDefault()
       return
@@ -179,7 +179,7 @@ export function useLongPress({
   }, [])
 
   const onClickCapture = useCallback((event: MouseEvent<HTMLElement>) => {
-    if (!isInside(event) || !swallows(event)) return
+    if (!isInside(event) || !swallows(fired.current, event)) return
     fired.current = false
     // Both: the router's handler never runs, and the anchor's native navigation is cancelled.
     event.preventDefault()
