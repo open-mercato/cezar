@@ -37,8 +37,8 @@ Allow users in Settings → Prompt templates to save a newly typed template dire
 
 ### Phase 1: Update form dirty/validation/save logic and unit tests
 
-- [ ] 1.1 Update PromptTemplatesForm dirty, validation, and save handling
-- [ ] 1.2 Add unit tests for direct Save, partial draft validation, and multi-add
+- [x] 1.1 Update PromptTemplatesForm dirty, validation, and save handling — 2932e1c22
+- [x] 1.2 Add unit tests for direct Save, partial draft validation, and multi-add — 2932e1c22
 
 ### Phase 2: Validation & Review
 
