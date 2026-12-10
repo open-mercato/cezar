@@ -137,6 +137,12 @@ describe('todoNeedsYou (bold rule)', () => {
     expect(todoNeedsYou(item({ fromMessageId: 'm1' }), answered)).toBe(false)
   })
 
+  it('is bold for a routine’s declared action that names no other owner (item-226b11)', () => {
+    expect(todoNeedsYou(item({ routine: routine('open', { evidence: 'still open' }) }), plain)).toBe(true)
+    expect(todoNeedsYou(item({ routine: routine('open', { evidence: 'x', owner: 'Ana' }) }), plain)).toBe(false)
+    expect(todoNeedsYou(item({ routine: routine('done', { evidence: 'x' }) }), plain)).toBe(false)
+  })
+
   it('is never bold once done', () => {
     expect(todoNeedsYou(item({ done: true, work: { state: 'waiting' } }), plain)).toBe(false)
   })
