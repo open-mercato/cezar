@@ -61,6 +61,8 @@ import { collectFeatureInventory } from './feature-telemetry.ts';
 import { runTaskCommand } from './dispatch/task-cli.ts';
 import { runAutomationCommand } from './automations/automation-cli.ts';
 import { runManagerCommand } from './managers/manager-cli.ts';
+import { killLiveChecks } from './workflows/check-process.ts';
+import { installRunSignalHandlers } from './run-signals.ts';
 import { runHandoffCommand } from './handoff-cli.ts';
 import { apiOrigin } from './api-origin.ts';
 import { handleListenError, pickStartupPort } from './startup-port.ts';
@@ -515,6 +517,7 @@ async function serveCommand(
   const shutdown = (reason: 'signal' | 'supervisor_gone') => {
     if (stopping) process.exit(0); // a second Ctrl-C never waits on scripts or telemetry
     stopping = true;
+    killLiveChecks();
     // A quitting shell stops its cockpit first (SIGTERM); a vanished one was killed or crashed.
     if (reason === 'supervisor_gone') reportError(supervisorGoneError(), {}, { code: 'supervisor_gone' });
     store.flush({ pretty: true }); // before the drain too: a second Ctrl-C must not lose run state
@@ -621,6 +624,7 @@ async function serveCommand(
     // mode through `resolveCapabilities`, and the two must never disagree (they did, on 127.0.0.2).
     trimPaths: () => !narrowForRelay(resolveCapabilities(process.env, bindHost)).localHandoff,
     restart: () => {
+      killLiveChecks();
       void (httpServer?.shutdownLifecycle() ?? manager.lifecycle.shutdown()).then(() => {
         store.flush({ pretty: true });
         // The old process stops here, so it reports its own stop before handing over (bounded).
@@ -910,19 +914,8 @@ async function runCommand(
   const semaphore = new WorkspaceSemaphore();
   await semaphore.refresh();
   const manager = new RunManager(store, repoRoot, { semaphore, parkOnAuth: false });
-  let shuttingDown = false;
-  const shutdown = (exitCode: number) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    void manager.lifecycle.shutdown().then(() => process.exit(exitCode)).catch((error: unknown) => {
-      console.error('cezar: lifecycle shutdown failed', error);
-      process.exit(1);
-    });
-  };
-  const interrupt = () => shutdown(130);
-  const terminate = () => shutdown(143);
-  process.on('SIGINT', interrupt);
-  process.on('SIGTERM', terminate);
+  // Check steps run in their own process group, out of reach of the terminal's Ctrl-C.
+  const uninstallSignalHandlers = installRunSignalHandlers(store, undefined, () => manager.lifecycle.shutdown());
 
   store.on('event', ({ event }) => {
     switch (event.type) {
@@ -974,8 +967,7 @@ async function runCommand(
   console.log(`\nrun ${final} — ${record?.tokensUsed ?? 0} tokens — details in the cockpit: npx cezar`);
   await manager.lifecycle.shutdown();
   manager.dispose();
-  process.off('SIGINT', interrupt);
-  process.off('SIGTERM', terminate);
+  uninstallSignalHandlers();
   process.exitCode = final === 'done' || final === 'review' ? 0 : 1;
   await flushTelemetry();
 }

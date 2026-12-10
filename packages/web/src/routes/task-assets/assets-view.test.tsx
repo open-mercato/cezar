@@ -538,4 +538,37 @@ describe('AssetsView — Copy button for text assets', () => {
     resolveText(new Response('# Loaded', { status: 200 }))
     await waitFor(() => expect(button.disabled).toBe(false))
   })
+
+  it('resets Copied on Reload and disables Copy if the refetch fails', async () => {
+    const writeText = vi.fn(async () => undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+
+    let textFetches = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input)
+        if (path.endsWith('/runs/r1/artifacts')) {
+          return new Response(JSON.stringify(listing), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        if (path.endsWith('/artifacts/notes.md')) {
+          textFetches += 1
+          if (textFetches === 1) return new Response('# Hello notes\n\nBody text.', { status: 200 })
+          return new Response('unavailable', { status: 500 })
+        }
+        return new Response('not found', { status: 404 })
+      }),
+    )
+
+    mount('/tasks/r1/assets/notes.md')
+    await screen.findByText('Hello notes')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+    await screen.findByText('Could not load this asset')
+    expect(document.querySelector<HTMLButtonElement>('[data-action="assets-copy"]')?.disabled).toBe(true)
+  })
 })
