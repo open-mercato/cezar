@@ -3,6 +3,7 @@
   "groups": [
     "Start",
     "Decide",
+    "For you",
     "Follow the work",
     "Routines",
     "Talk",
@@ -447,6 +448,60 @@
       "label": "Phone: tab bar, hold for shortcuts",
       "of": [],
       "desc": "The app’s tabs; tap opens, press and hold for shortcuts."
+    },
+    {
+      "id": "fy",
+      "grp": "For you",
+      "label": "For you: decide, try it, since you looked",
+      "of": [
+        "fy-merge",
+        "fy-enable",
+        "fy-publish",
+        "fy-escalated",
+        "fy-excluded"
+      ],
+      "desc": "The For you page across workspaces: Decide rows answered in place, Try it with one button, a folded digest; the badge counts Decide + Try it."
+    },
+    {
+      "id": "fy-try",
+      "grp": "For you",
+      "label": "For you: try it, looks good or not yet",
+      "of": [
+        "fy-covered"
+      ],
+      "desc": "Open the exact place to check, then Looks good or Not yet with a note; a row a Decide card covers never shows twice."
+    },
+    {
+      "id": "fy-digest",
+      "grp": "For you",
+      "label": "For you: since you looked",
+      "of": [
+        "fy-seen"
+      ],
+      "desc": "What finished or merged since you last left For you; four lines, the rest folded. The until-marked-seen variant is its own id."
+    },
+    {
+      "id": "fy-chips",
+      "grp": "For you",
+      "label": "For you layout: one list, section chips",
+      "of": [],
+      "desc": "Layout variant: sections as filter chips over one list."
+    },
+    {
+      "id": "fy-cols",
+      "grp": "For you",
+      "label": "For you layout: two columns and a rail",
+      "of": [],
+      "desc": "Layout variant: Decide | Try it with the digest as a side rail (desktop)."
+    },
+    {
+      "id": "fy-empty",
+      "grp": "For you",
+      "label": "For you: nothing needs you",
+      "of": [
+        "fy-empty-quiet"
+      ],
+      "desc": "The calm empty state, with the digest under it; nothing-at-all is its own id."
     }
   ]
 }

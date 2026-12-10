@@ -866,6 +866,7 @@ function createWorkspace() {
 /*@WORKFLOWS@*/
 /*@WSCHAT@*/
 /*@SORTING@*/
+/*@FORYOU@*/
 
 /* ============================== rendering: sidebar & header ============================== */
 const wsCls = (m) => (loudDecs(m, '__ws').length ? 'is-need' : m.ws.unread ? 'is-new' : '');
@@ -888,7 +889,7 @@ function sidebar() {
     const nRows = activeGoals(m).length + (doneGoals(m).length ? 1 : 0) + 2;
     return row + `<div class="gnav ${nRows > SIDE_DENSE.rows ? 'dense' : ''}">${activeGoals(m).map((gid) => navGoal(m, gid)).join('')}${dn.length ? `<button class="grow-btn done ${S.view === 'done' ? '' : ''}" aria-current="${S.view === 'done'}" data-act="done-list" data-uc="nav-done"><span class="soft">${I('check', 's12')}</span><span class="t">Done</span><span class="cnt">${dn.length}</span></button>` : ''}${wfReach() ? `<button class="grow-btn" aria-current="${S.view === 'workflows'}" data-act="wf-page" data-uc="nav-workflows"><span class="soft">${I('wrench', 's12')}</span><span class="t">Workflows</span><span class="cnt">${wfVisible().filter((w) => !w.proj || m.projects.some((p) => p[0] === w.proj)).length}</span></button>` : ''}${liveRoutines(m).length ? (() => { const n = needCount(m); return `<button class="grow-btn ${S.view === 'routines' ? '' : n ? 'is-need' : ''}" aria-current="${S.view === 'routines'}" data-act="routines" data-uc="nav-routines"><span class="soft">${I('repeat', 's12')}</span><span class="t">Routines</span><span class="cnt">${n ? `${n} to look at` : liveRoutines(m).length}</span></button>`; })() : ''}</div>`;
   }).join('');
-  return `<aside class="side"><div class="side-top">${lockup()}<span class="anchor vp-a"><button class="vpill" data-act="view-pill" data-uc="view-pill" aria-expanded="${S.menu === 'vpill'}" title="You are trying the new view">New view · preview</button>${S.menu === 'vpill' ? `<div class="pop wide vpop" role="dialog" aria-label="The new view"><p class="pt">You are trying the new view</p><p class="soft small">Workspaces and goals over the same tasks, workflows and automations. Classic shows the same data; nothing moves when you switch.</p><div class="acts"><button class="btn btn-quiet btn-sm" data-act="set-view" data-v="classic" data-uc="vpill-classic">Back to Classic</button></div></div>` : ''}</span></div><button class="search" data-act="palette" data-uc="search">${I('search', 's14')}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button><div class="side-scroll" data-keep="side"><div class="lab"><span class="grow">Workspaces</span><button class="iconbtn lab-add" data-act="new-ws" data-uc="new-ws" aria-label="New workspace" title="New workspace">${I('plus', 's12')}</button></div>${rows || '<p class="side-empty">No workspaces yet.</p>'}${closedFold(false)}</div><div class="side-foot">${footStatus()}</div></aside>`;
+  return `<aside class="side"><div class="side-top">${lockup()}<span class="anchor vp-a"><button class="vpill" data-act="view-pill" data-uc="view-pill" aria-expanded="${S.menu === 'vpill'}" title="You are trying the new view">New view · preview</button>${S.menu === 'vpill' ? `<div class="pop wide vpop" role="dialog" aria-label="The new view"><p class="pt">You are trying the new view</p><p class="soft small">Workspaces and goals over the same tasks, workflows and automations. Classic shows the same data; nothing moves when you switch.</p><div class="acts"><button class="btn btn-quiet btn-sm" data-act="set-view" data-v="classic" data-uc="vpill-classic">Back to Classic</button></div></div>` : ''}</span></div><button class="search" data-act="palette" data-uc="search">${I('search', 's14')}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button>${fyNav()}<div class="side-scroll" data-keep="side"><div class="lab"><span class="grow">Workspaces</span><button class="iconbtn lab-add" data-act="new-ws" data-uc="new-ws" aria-label="New workspace" title="New workspace">${I('plus', 's12')}</button></div>${rows || '<p class="side-empty">No workspaces yet.</p>'}${closedFold(false)}</div><div class="side-foot">${footStatus()}</div></aside>`;
 }
 /* Round 3f: the real cockpit's brand lockup and sidebar footer (brand-mark.tsx, sidebar-status-line.tsx). */
 const MARK = (h) => `<svg class="mark" viewBox="177.9 78.7 348.2 546.6" height="${h}" width="${(h * 348.2 / 546.6).toFixed(1)}" fill="currentColor" aria-hidden="true"><polygon points="354.6,217.3 511.0,307.6 421.0,359.6 354.6,321.2 267.9,371.2 267.9,471.3 444.6,573.3 354.6,625.3 177.9,523.3 177.9,319.3"/><polygon points="177.9,284.6 354.6,182.6 354.6,78.7 177.9,180.7"/><polygon points="354.6,372.3 397.0,396.8 397.0,445.8 354.6,470.3 312.1,445.8 312.1,396.8"/><polygon points="483.7,372.3 526.1,396.8 526.1,445.8 483.7,470.3 441.2,445.8 441.2,396.8"/></svg>`;
@@ -954,7 +955,7 @@ function healthBanner() {
   const h = W.health; if (!h || (S.healthDismissed || {})[h.id]) return '';
   return `<div class="hbanner" role="status" data-uc="health-banner">${I('alert', 's16')}<span class="grow"><b>${esc(h.t)}</b> ${esc(h.d)}</span><button class="btn btn-quiet btn-sm" data-act="health-fix" data-uc="health-fix">${esc(h.fix)}</button><button class="iconbtn" data-act="health-dismiss" data-uc="health-dismiss" aria-label="Dismiss" title="Dismiss">${I('x', 's14')}</button></div>`;
 }
-const modals = () => `${S.modal === 'pair' ? pairModal() : ''}${S.modal === 'wsmerge' || S.modal === 'gmove' ? reorgModal() : ''}${S.modal === 'prep' ? prepModal() : ''}${S.modal === 'gren' || S.modal === 'gmerge' ? geditModal() : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.modal === 'version' ? versionModal() : ''}${S.modal === 'signin' ? signinModal() : ''}`;
+const modals = () => `${S.modal === 'pair' ? pairModal() : ''}${S.modal === 'wsmerge' || S.modal === 'gmove' ? reorgModal() : ''}${S.modal === 'prep' ? prepModal() : ''}${S.modal === 'gren' || S.modal === 'gmerge' ? geditModal() : ''}${S.modal === 'new-ws' ? newWsModal() : ''}${S.modal === 'version' ? versionModal() : ''}${S.modal === 'signin' ? signinModal() : ''}${fyPreview()}`;
 function gsBack() { const b = S.gsBack || { view: 'home' }; S.view = b.view === 'gsettings' ? 'home' : b.view; S.goal = b.goal; S.tab = b.tab || 'chat'; if (b.mgr && W.mgrs[b.mgr]) S.mgr = b.mgr; if (b.ptab) S.ptab = b.ptab; if (S.view === 'goal' && (!M() || !M().goals[S.goal])) S.view = 'home'; }
 function applyTheme(v) {
   S.theme = v;
@@ -1545,6 +1546,7 @@ function render() {
   if (!W.mgrs[S.mgr]) S.mgr = W.morder[0];
   W.morder.forEach((id) => { const mm = W.mgrs[id]; Object.values(mm.recs).forEach((r) => { ensureJob(mm, r); const g = mm.goals[r.goal]; if (g && g.done && r.on && !r.pausedWithGoal) { r.on = false; r.pausedWithGoal = true; syncJob(r); post(mm, g.id, { who: 'quiet', text: `“${r.t}” is paused with the goal. Reopening the goal asks whether to resume it.` }); } }); });
   if (S.view === 'goal' && !M().goals[S.goal]) { S.view = 'home'; S.goal = null; }
+  fyTrack();
   if (S.view === 'goal' && !['chat', 'all', 'tasks'].includes(S.tab)) { const t = M().tasks[S.tab]; if (!t || t.goal !== S.goal) S.tab = 'chat'; }
   const keep = {};
   root.querySelectorAll('[data-keep]').forEach((e) => { keep[e.dataset.keep] = e.scrollTop; });
@@ -1556,10 +1558,10 @@ function render() {
   const ae = document.activeElement;
   const fid = ae && root.contains(ae) && ae.id ? ae.id : null;
   let caret = null; try { caret = fid ? ae.selectionStart : null; } catch (e) { caret = null; }
-  const view = phone ? '' : S.view === 'goal' ? goalPage() : S.view === 'settings' ? settingsPage() : S.view === 'done' ? doneList(M()) : S.view === 'newgoal' ? newGoalPage() : S.view === 'routines' ? routinesPage() : S.view === 'wschat' ? wsChatPage() : S.view === 'workflows' ? wfListPage() : wsPage();
+  const view = phone ? '' : S.view === 'foryou' ? fyPage() : S.view === 'goal' ? goalPage() : S.view === 'settings' ? settingsPage() : S.view === 'done' ? doneList(M()) : S.view === 'newgoal' ? newGoalPage() : S.view === 'routines' ? routinesPage() : S.view === 'wschat' ? wsChatPage() : S.view === 'workflows' ? wfListPage() : wsPage();
   if (!phone && S.view === 'gsettings') root.innerHTML = `<div class="frame"><div class="app nosidebar"><div class="main">${gsettingsPage()}${toasts()}</div></div>${modals()}</div>`;
   else if (phone) root.innerHTML = `<div class="frame pframe"><div class="main pmain">${healthBanner()}${phoneView()}${drawer()}${toasts()}</div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
-  else root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${healthBanner()}${header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
+  else root.innerHTML = `<div class="frame"><div class="app">${sidebar()}<div class="main">${healthBanner()}${S.view === 'foryou' ? '' : header()}${view}${drawer()}${toasts()}</div></div>${S.menu ? '<div class="scrim clear" data-act="menu-close"></div>' : ''}${modals()}${S.palette ? palette() : ''}</div>`;
   for (const id in vals) { const e = document.getElementById(id); if (e) e.value = vals[id]; }
   root.querySelectorAll('[data-keep]').forEach((e) => { if (keep[e.dataset.keep] != null) e.scrollTop = keep[e.dataset.keep]; });
   const conv = root.querySelector('.conv');
@@ -1605,7 +1607,7 @@ function openRef(m, ref) {
 function act(el) {
   const a = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
   const m = M();
-  if (!['decide', 'rv-send', 'rv-send-all', 'jb-delete', 'jb-enable', 'rt-merge', 'say-yes'].includes(a)) S.armed = null;
+  if (!['decide', 'fy-yes', 'rv-send', 'rv-send-all', 'jb-delete', 'jb-enable', 'rt-merge', 'say-yes'].includes(a)) S.armed = null;
   if (a !== 'hold-open') S.hold = null;
   if (a.startsWith('rv-') && rvAct(a, el, m)) { render(); return; }
   if (a.startsWith('jb-') && jbAct(a, el, m)) { render(); return; }
@@ -1621,6 +1623,7 @@ function act(el) {
   if (a.startsWith('pair-') && pairAct(a, el)) { render(); return; }
   if (['ws-menu', 'ws-menu-settings', 'ws-merge-open', 'ws-merge-ok', 'goal-move-ok', 'undo'].includes(a) && reorgAct(a, el)) { render(); return; }
   if ((a.startsWith('hint-') || a === 'hv') && hintAct(a, el, m)) { render(); return; }
+  if ((a.startsWith('fy-') || a === 'vb') && fyAct(a, el)) { render(); return; }
   if (a === 'vb' && vbAct(el, m)) { render(); return; }
   if (a === 'dr-back') { S.drawer.pop(); S.wfEdit = null; render(); return; }
   if (a === 'run-msg') { const [gid, mid] = (el.dataset.v || '').split('|'); S.drawer = []; if (gid === '__ws') go('home'); else go('goal', m.id, gid); render(); setTimeout(() => { const e = document.getElementById('m-' + mid); if (e) { e.scrollIntoView({ block: 'center' }); e.classList.add('flash'); } }, 60); S.flags.runMsgOpened = true; return; }
@@ -1901,7 +1904,21 @@ const UC = [
   { id: 'phone-link', grp: 'Workspaces', label: 'Connect a phone from the sidebar', hint: 'The phone icon at the bottom of the sidebar (on the phone: More › Connect a phone) is the same as in Classic. Not paired: it opens the pairing code. Paired: a small dot shows its state, and a click shows it.', need: () => true, setup: () => { PAIR().paired = false; go('home', 'dl'); }, done: () => !!S.flags.phonePaired },
   { id: 'classic', grp: 'Workspaces', label: 'Switch to Classic and back', hint: 'Manager is a preview. Global Settings › View (or ⚙ › Switch to Classic view) shows today’s layout: Tasks, Workflows, Automations and Projects over the same data. Goals show up there as tags. Switch back with “Manager · Preview”.', need: () => true, setup: () => go('home', 'dl'), done: () => !!(S.flags.viewClassic && S.flags.viewBack) },
   { id: 'classic-same', grp: 'Workspaces', label: 'Start a task in Classic, see it in Manager', hint: 'In Classic, start a task (or create an automation, or pause one). Then switch to the manager preview: the task sits in “Started in the classic view” in the workspace that sees its project, still running.', need: () => true, setup: () => { go('home', 'dl'); setView('classic'); S.flags = {}; S.ptab = 'tasks'; }, done: () => !!S.flags.classicTask && VIEW === 'manager' && S.view === 'goal' && S.goal === 'classic' },
-  { id: 'pnav-tabs', grp: 'Phone', label: 'Phone: tab bar, hold for shortcuts', hint: 'The phone’s navigation. The app’s tabs: Now, Tasks, Manager, More. Tap opens; press and hold a tab, a goal, a workspace or a task for its shortcuts (hold Manager to switch workspace or start a goal; hold a goal to mark it done). Tap Manager again to go up a level. Best in the phone prototype.', need: () => true, setup: () => { go('home', 'dl'); S.pList = true; S.ptab = 'manager'; HOLD_SEEN = false; }, done: () => !!S.flags.holdUsed },
+  { id: 'fy', grp: 'For you', label: 'For you: decide, try it, since you looked', hint: 'One place across workspaces: Decide (only what you can answer), Try it (work to check) and Since you looked (read only). Answer “Quarantine the checkout test?” right on its row; the badge counts Decide and Try it rows only.', need: () => true, setup: () => fyStart(), done: () => !!S.flags.fyAnswered },
+  { id: 'fy-merge', grp: 'For you', label: 'For you: approve a merge', hint: '“Merge the checkout redesign?” is the first Decide row. Press Merge, then press again to confirm. The row leaves For you and the goal finishes.', need: () => true, setup: () => fyStart(), done: () => !!S.flags['fy-merge'] },
+  { id: 'fy-enable', grp: 'For you', label: 'For you: turn on an automation', hint: 'Weekly dependency updates waits for your yes. Turn on, then press again.', need: () => true, setup: () => fyStart(), done: () => !!S.flags['fy-enable'] },
+  { id: 'fy-publish', grp: 'For you', label: 'For you: publish a review', hint: 'Reviews has three drafted reviews to send: one row, “+2 more here”. Open the review: it opens the draft, where you send it.', need: () => true, setup: () => fyStart(), done: () => !!S.flags.fyPublishOpened },
+  { id: 'fy-escalated', grp: 'For you', label: 'For you: a failure the manager escalates', hint: 'The cart badge fix failed and the manager says it needs you: retry it on the CI image right from its row. The beta build that failed is NOT here: the manager retries that one itself.', need: () => true, setup: () => fyStart(), done: () => !!S.flags['fy-failure'] },
+  { id: 'fy-excluded', grp: 'For you', label: 'For you: what is left out, one step away', hint: 'Failures the manager retries itself and tasks still running never show as rows. One quiet line at the bottom says how many; open it to see them, and open one.', need: () => true, setup: () => fyStart(), done: () => !!S.flags.fyHandled },
+  { id: 'fy-try', grp: 'For you', label: 'For you: try it, looks good or not yet', hint: 'Faster search results is ready to try. Open the preview: it opens the exact page to check, with Looks good and Not yet below it. Then send another one back with Not yet and a note. Both survive a reload.', need: () => true, setup: () => fyStart(), done: () => !!(S.flags.fyGood || S.flags.fyNot) },
+  { id: 'fy-covered', grp: 'For you', label: 'For you: never twice', hint: 'The one-page checkout is also ready to try, but the Merge card already covers it, so it is not under Try it. Choose Don’t merge in the goal: then it shows up under Try it.', need: () => true, setup: () => fyStart(), done: () => fyTry().some((t) => t.id === 'checkout') },
+  { id: 'fy-digest', grp: 'For you', label: 'For you: since you looked', hint: 'Six things finished or merged since 10:30, when you last looked. Four show; Show two more unfolds the rest. Leave For you and come back: the mark moves to when you left, so it starts empty. Folding and the mark survive a reload.', need: () => true, setup: () => fyStart(), done: () => !!S.flags.fyFold },
+  { id: 'fy-seen', grp: 'For you', label: 'For you: since you looked, until marked seen', hint: 'The variant where the digest stays until you clear it: Mark as seen empties it.', need: () => true, setup: () => fyStart({ dmode: 'seen' }), done: () => !!S.flags.fySeen },
+  { id: 'fy-chips', grp: 'For you', label: 'For you layout: one list, section chips', hint: 'Layout variant: one list, the sections as chips on top. Pick a chip to show only that section.', need: () => true, setup: () => fyStart({ layout: 'chips' }), done: () => !!S.flags.fyChip },
+  { id: 'fy-cols', grp: 'For you', label: 'For you layout: two columns and a rail', hint: 'Layout variant (desktop): Decide and Try it side by side, the digest as a rail on the right. On the phone it falls back to stacked sections.', need: () => true, setup: () => fyStart({ layout: 'cols' }), done: () => !!S.flags.fyAnswered },
+  { id: 'fy-empty', grp: 'For you', label: 'For you: nothing needs you', hint: 'Everything is answered and checked: a calm line, and the digest below it, because some things finished since you looked.', need: () => true, setup: () => fyStart({ empty: true }), done: () => !!S.flags.fyFold || !!S.flags.fyOpened },
+  { id: 'fy-empty-quiet', grp: 'For you', label: 'For you: nothing at all', hint: 'Nothing needs you and nothing finished since you looked: only the calm line.', need: () => true, setup: () => fyStart({ empty: true, quiet: true }), done: () => true },
+  { id: 'pnav-tabs', grp: 'Phone', label: 'Phone: tab bar, hold for shortcuts', hint: 'The phone’s navigation. The app’s tabs: For you, Tasks, Manager, More. Tap opens; press and hold a tab, a goal, a workspace or a task for its shortcuts (hold Manager to switch workspace or start a goal; hold a goal to mark it done). Tap Manager again to go up a level. Best in the phone prototype.', need: () => true, setup: () => { go('home', 'dl'); S.pList = true; S.ptab = 'manager'; HOLD_SEEN = false; }, done: () => !!S.flags.holdUsed },
   { id: 'update', grp: 'Workspaces', label: 'A new version is out', hint: 'A subtle dot blinks on ⚙ at the bottom of the sidebar (on the phone, on More). Open it: the version row says v0.15.0 is available. Open it, read what changed and update.', need: () => hasUpdate(), setup: () => go('home', 'dl'), done: () => !!S.flags.updated },
   { id: 'diskwarn', grp: 'Workspaces', label: 'Something is wrong on this computer', hint: 'cezar shows no “Healthy” line; only a problem appears, as a banner at the top. Free up the space, or dismiss it.', need: () => true, setup: () => { go('home', 'dl'); W.health = { id: 'disk', t: 'Low disk space.', d: '3.1 GB left on this computer; new tasks may fail to start their worktrees.', fix: 'Remove old worktrees', done: 'Removed 14 old worktrees and freed 6.2 GB. Their branches stay.' }; }, done: () => !!(S.flags.healthDismissed || S.flags.healthFixed) },
   { id: 'gsmenu', grp: 'Workspaces', label: 'Settings and more', hint: 'The ⚙ at the bottom of the sidebar opens what the cockpit’s footer has today: this machine at a glance, Global Settings, Tools, What’s new, Star, the version, and the theme. Your phone sits beside it. Global Settings opens its own page; Back returns here. On the phone it is under More.', need: () => true, setup: () => go('home', 'dl'), done: () => !!S.flags.gsettings && S.view !== 'gsettings' },
@@ -2001,12 +2018,12 @@ function hintBar() {
   h.hidden = false;
   h.innerHTML = `<span class="hl">${esc(u.label)}</span><span class="grow">${esc((isPhone() && PHINT[u.id]) || u.hint)}${S.scnFresh ? ' <span class="soft">(The afternoon started over for this one.)</span>' : ''}</span>${S.scnDone ? '<span class="ok">✓ Done</span>' : ''}<button class="iconbtn" data-scn-end aria-label="Close the hint">${I('x', 's12')}</button>`;
 }
-function resetWorld() { build(); const a = S ? S.auto : true; S = freshState(); S.auto = a; S.pList = isPhone(); lastVkey = ''; }
+function resetWorld() { build(); fySeed(); const a = S ? S.auto : true; S = freshState(); S.auto = a; S.pList = isPhone(); lastVkey = ''; }
 function startUC(id) {
   const u = UC.find((x) => x.id === id); if (!u) return;
   let fresh = false;
   if (W.kind !== 'full' || !u.need()) { resetWorld(); fresh = W.kind === 'full' && !['first', 'existing'].includes(id); }
-  S.flags = {}; S.modal = null; S.menu = null; S.palette = false; VIEW = 'manager';
+  S.flags = {}; S.modal = null; S.menu = null; S.palette = false; VIEW = 'manager'; S.fyPrev = null; S.fyNot = null; if (!/^fy/.test(id)) fyClear();
   S.scn = id; S.scnDone = false; S.scnFresh = fresh;
   u.setup();
   S.toasts = S.toasts.filter((t) => !(t.mgr === S.mgr && (t.goal === S.goal || S.view === 'home')));
@@ -2016,14 +2033,14 @@ function startUC(id) {
 
 /* ============================== boot ============================== */
 function boot() {
-  resetWorld();
+  resetWorld(); fyRestore();
   const ucBox = $('#uc');
   if (ucBox) ucBox.innerHTML = GROUPS.map((gname) => `<div class="ucg"><span class="ul">${gname}</span>${visibleUC().filter((u) => u.grp === gname).map((u) => `<button data-uc-btn="${u.id}" aria-pressed="false">${esc(u.label)}</button>`).join('')}</div>`).join('');
   const root = $('#proto');
   root.addEventListener('click', (ev) => {
     const el = ev.target.closest('[data-act]');
     if (!el || !root.contains(el)) return;
-    if (['pal-close', 'modal-close', 'si-close'].includes(el.dataset.act) && el.classList.contains('scrim') && ev.target.closest('[data-stop]')) return;
+    if (['pal-close', 'modal-close', 'si-close', 'fy-prev-close'].includes(el.dataset.act) && el.classList.contains('scrim') && ev.target.closest('[data-stop]')) return;
     if (el.tagName === 'INPUT') { act(el); return; }
     ev.preventDefault();
     act(el);
@@ -2105,7 +2122,7 @@ function boot() {
     if ((ev.key === 'Enter' || ev.key === ' ') && t && t.matches && t.matches('[role="button"][data-act]')) { ev.preventDefault(); act(t); return; }
     if (ev.key === 'Enter' && !ev.shiftKey && t && t.dataset && t.dataset.enter) { ev.preventDefault(); act({ dataset: { act: t.dataset.enter, id: t.dataset.id } }); return; }
     if (ev.key === 'Escape' && S.hold) { S.hold = null; render(); return; }
-    if (ev.key === 'Escape') { if (S.modal) S.modal = null; else if (S.menu) S.menu = null; else if (S.drawer.length) S.drawer = []; else if (S.armed) S.armed = null; else if (S.view === 'goal' && S.tab !== 'chat') S.tab = 'chat'; else return; render(); }
+    if (ev.key === 'Escape') { if (S.fyPrev) S.fyPrev = null; else if (S.modal) S.modal = null; else if (S.menu) S.menu = null; else if (S.drawer.length) S.drawer = []; else if (S.armed) S.armed = null; else if (S.view === 'goal' && S.tab !== 'chat') S.tab = 'chat'; else return; render(); }
   });
   document.addEventListener('click', (ev) => {
     const th = ev.target.closest('[data-theme]');

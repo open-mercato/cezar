@@ -786,7 +786,7 @@ A 4px difference; sharing keeps one remembered width when you switch views.
 - decision: As the prototype says: open work and work finished in the last 30 days are read, one call per 100 items, then one merge call names and de-duplicates the goals (title match is the fallback); work finished earlier goes, unread, to a done "Earlier work" goal per workspace. Where the prototype is silent, the calmest option: one review for the whole cockpit, a goal lands in the workspace most of its items come from, a pull request with no task is not read (a goal holds tasks and routines only), and the call's usage is booked under the namer model's consumer.
 - default: as decided
 - options: Keep these defaults | Per-project proposals | Read untasked PRs too
-- scenario: sort-list, existing
+- scenario: existing
 - from: cez/new-view-preview (F7 #2605, data layer #2599)
 - status: decided
 Source: AI-SORTING.md § 1 and the prototype's `sort-list` intro ("The N tasks finished more than a month ago go to Earlier work without being read").
@@ -795,7 +795,7 @@ Source: AI-SORTING.md § 1 and the prototype's `sort-list` intro ("The N tasks f
 - decision: No. The first visit offers only "Propose goals" (with AI) and "Sort them myself"; the review offers Apply and Start over. "Leave them as they are" is gone: users could not tell where unsorted work would show up, and the prototype files everything (unplaced work in "Other work", work finished more than a month ago in a done "Earlier work"). The review is offered while any task or routine has no goal. A first run that starts a workspace from nothing records `fresh` and is not offered the review; More › First-visit setup can still start it. A `skipped` an earlier preview wrote reads as unset, so that user gets the review again.
 - default: as decided
 - options: Keep these defaults | Offer "Put everything in one goal for now" (prototype tertiary)
-- scenario: sort-list, sort-noai, existing
+- scenario: existing
 - from: cez/new-view-preview (F7 #2605, data layer #2599)
 - status: decided
 User feedback on the preview (2 Dec).
@@ -804,7 +804,7 @@ User feedback on the preview (2 Dec).
 - decision: 7 days, as the prototype's decided `idle-close`: a task reads "Closed after 7 days · write to reopen it" once it saw 7 days without activity. The session reap after idleTimeoutMinutes (15 minutes by default) stays invisible: until the 7 days, the task is still waiting on you (spec 2026-11-04 § Revision).
 - default: as decided
 - options: 7 days, as the prototype | The session's real idle period
-- scenario: task-states, full
+- scenario: task-states
 - from: cez/new-view-preview (data layer #2599, F2 #2602)
 - status: decided
 Legacy records (`failed` with `idleClosedAt`) keep their own idle period in the label.
@@ -813,7 +813,6 @@ Legacy records (`failed` with `idleClosedAt`) keep their own idle period in the 
 - decision: No. A task closed after inactivity is no attention item and no count: idle-close is not news (user, 2 Dec). A question it is parked on still shows. The attention list is shared, so Classic's Now, the badge and phone push follow it; the manager watch does not change.
 - default: as decided
 - options: Leave it out of Now | Keep it under Needs you
-- scenario: full
 - from: cez/new-view-preview (data layer #2599, F6 #2606)
 - status: decided
 
@@ -838,7 +837,7 @@ Automations are stored per project, so a move is a re-create. History is still r
 - decision: Yes. Once a GitHub read sees the task's own PR merged or closed, the run is stamped (`prEnded`) and a wait that began before that reads Done everywhere (Classic and the new view): no Asked chip, no Answer, no Waiting on you, no count. The task's open questions asked before it expire ("PR #N merged"). A question asked after the merge still waits on you. A closed (not merged) PR counts the same as merged.
 - default: as decided
 - options: Merged and closed both settle it | Only merged settles it; closed keeps the wait
-- scenario: task-states, full
+- scenario: task-states
 - from: cez/new-view (task 36e5ee88)
 - status: open
 User report: goal "Shepherd telemetry PRs into the merge queue" listed four merged PRs as Waiting on you · 49d.
@@ -854,7 +853,6 @@ User report: goal "Shepherd telemetry PRs into the merge queue" listed four merg
 ## nv-chat-card-menu · Should chat cards (task, PR, question cards) get a row menu?
 - default: No. Phone long-press opens a menu only on rows that have a desktop menu: sidebar workspaces and goals, phone workspace and goal rows, Tasks tab rows, routine rows, goal rail task and PR rows. Chat cards have no desktop menu, so a hold on them does nothing.
 - options: No menu on chat cards | Give task and PR cards the rail task's menu (open, merge question, pull request)
-- scenario: full
 - from: cez/new-view (task 7f7fe77c)
 - status: open
 User report: "In phone version context menu is not working". Cards were named in the request, but there was no existing menu to reuse, and the brief said not to build a second one.
@@ -863,7 +861,6 @@ User report: "In phone version context menu is not working". Cards were named in
 - decision: The merge-gate PR most checklist items' dispatched work flows into (stacked PRs that base on another candidate are excluded). A tie means there is no goal PR, so those items keep the merge-into-main rule. Legacy `fixedIn` stamps without `goalPr` still read "done, work landed".
 - default: as decided
 - options: The PR most items flow into; a tie has none | Always the lead task's PR | Always the first merge-gate row
-- scenario: full
 - from: cez/new-view (task eb8e214b, item-d346a7)
 - status: decided
 A goal shipped as one PR ticks linked items "done, in goal PR" once their work is on that PR's pushed head. Review and merge gates never tick from this.
@@ -872,7 +869,6 @@ A goal shipped as one PR ticks linked items "done, in goal PR" once their work i
 - decision: Decided by the user. When the verdict was approve or no changes, the PR item closes with "Reviewed, nothing to post". When it was request changes or comment, the item stays open with "Not posted, still needs a decision". A card with no state reads its "(recommended)" option. With no verdict, the item stays open.
 - default: as decided
 - options: Close on approve or no changes, else keep open | Always close | Never close
-- scenario: full
 - from: cez/new-view (task 9a5f3e62)
 - status: decided
 Settled means a discarded receipt, on the goal chat card or the task's own card, or an older card's "Post items: none" with no state and no body. An unposted review whose PR has since ended leaves the list as before.
