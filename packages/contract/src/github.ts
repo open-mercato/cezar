@@ -376,6 +376,9 @@ export const githubReviewCommentsDataSchema = z.object({
   /** When to ask again, or `null` when the answer cannot usefully change (a merged or closed PR,
    *  no `gh`, dry run). The server's call, like `/github/ref-status`'s. */
   recheckAfterMs: recheckAfterMsSchema,
+  /** The PR's head branch, when GitHub said: a task shows a PR it only DECLARED (`CEZ:PR`) only
+   *  when this is the task's own branch — a PR it reviewed has other line numbers. */
+  headRef: z.string().optional(),
 });
 export type GithubReviewCommentsData = z.infer<typeof githubReviewCommentsDataSchema>;
 

@@ -3042,8 +3042,10 @@ export function reviewCommentsRefetchAfter(data: GithubReviewCommentsData | unde
 }
 
 /** A PR's inline review comments for the task Changes tab; idle without a PR. */
-export function useGithubReviewComments(number: number | undefined) {
-  const recheck = reviewCommentsRefetchAfter
+export function useGithubReviewComments(number: number | undefined, requireHead?: string) {
+  // A PR whose head is not the task's branch (one it reviewed) is asked once, never polled.
+  const recheck = (data: GithubReviewCommentsData | undefined) =>
+    requireHead !== undefined && data && data.headRef !== requireHead ? null : reviewCommentsRefetchAfter(data)
   return useQuery({
     queryKey: queryKeys.githubReviewComments(number ?? 0),
     queryFn: ({ signal }) => getGithubReviewComments(number as number, { signal }),

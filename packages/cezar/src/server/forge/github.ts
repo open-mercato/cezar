@@ -2883,6 +2883,7 @@ export async function fetchGithubReviewComments(
       recheckAfterMs: reviewCommentsRecheckAfter(info, comments),
     };
     if (truncated || pages.stoppedShort) data.truncated = true;
+    if (info?.headRef) data.headRef = info.headRef;
     reviewCommentsCache.delete(key);
     reviewCommentsCache.set(key, { at: Date.now(), data });
     while (reviewCommentsCache.size > COMMENTS_CACHE_MAX) {

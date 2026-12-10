@@ -30,7 +30,7 @@ import { GitTabLoadError, GitTabLoading } from './git-tab-loading'
 import { GitToolbar } from './git-toolbar'
 import type { DiffNewLineComment } from '@/components/diff/types'
 import { trackDiffCommentAdded } from '@/lib/telemetry'
-import { taskReviewPrNumber } from '@/lib/task-review-pr'
+import { reviewCommentsBelong, taskReviewPr } from '@/lib/task-review-pr'
 import type { DiffExternalThread } from '@/components/diff'
 import {
   GithubCommentsOffDiff,
@@ -172,19 +172,23 @@ export function ChangesView({
   const tree = useMemo(() => buildFileTree(files), [files])
   // The task PR's GitHub review threads: read-only, drawn beside the user's own self-review
   // comments; one enters them only through its "Add to chat" button.
-  const reviewPr = taskReviewPrNumber(run)
-  const reviewComments = useGithubReviewComments(reviewPr)
+  // A PR only declared with `CEZ:PR` counts once GitHub confirms its head is this task's branch: a
+  // review task declares the PR it reviews the same way. A mismatch is checked once, then dropped.
+  const taskPr = taskReviewPr(run)
+  const reviewPr = taskPr?.number
+  const reviewComments = useGithubReviewComments(reviewPr, taskPr?.requireHead)
+  const reviewData = reviewCommentsBelong(taskPr, reviewComments.data) ? reviewComments.data : undefined
   const placed = useMemo(
-    () => placeReviewThreads(groupReviewThreads(reviewComments.data?.comments ?? []), files),
-    [reviewComments.data, files],
+    () => placeReviewThreads(groupReviewThreads(reviewData?.comments ?? []), files),
+    [reviewData, files],
   )
   const externalThreads = useMemo(() => [...placed.anchored.values()].map((entry) => entry.anchor), [placed])
   // Every GitHub comment on a file, replies and off-diff ones included — badged like the user's own.
   const githubCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const comment of reviewComments.data?.comments ?? []) counts.set(comment.path, (counts.get(comment.path) ?? 0) + 1)
+    for (const comment of reviewData?.comments ?? []) counts.set(comment.path, (counts.get(comment.path) ?? 0) + 1)
     return counts
-  }, [reviewComments.data])
+  }, [reviewData])
   // "Add to chat": the thread joins the review as a chip in the message box, like any other comment,
   // and goes with the next message. The diff draws no extra card for it. Pressed twice, kept once.
   const { comments: ownComments, ready: commentsReady } = diffComments
@@ -217,7 +221,7 @@ export function ChangesView({
     },
     [postReply],
   )
-  const canReply = reviewComments.data?.available === true
+  const canReply = reviewData?.available === true
   const renderExternalThread = useCallback(
     (anchor: DiffExternalThread) => {
       const entry = placed.anchored.get(anchor.id)
@@ -375,14 +379,14 @@ export function ChangesView({
             className="min-w-0 flex-1 md:overflow-y-auto md:overscroll-contain"
           >
             <div className="md:pt-4 empty:hidden">
-              {reviewComments.data && !reviewComments.data.available ? (
+              {reviewData && !reviewData.available ? (
                 <p data-slot="gh-review-unavailable" className="mb-3 px-1 text-label text-soft-foreground">
-                  GitHub review comments unavailable — {reviewComments.data.reason ?? 'GitHub did not answer'}
+                  GitHub review comments unavailable — {reviewData.reason ?? 'GitHub did not answer'}
                 </p>
               ) : null}
-              {reviewComments.data?.available && reviewComments.data.truncated ? (
+              {reviewData?.available && reviewData.truncated ? (
                 <p data-slot="gh-review-truncated" className="mb-3 px-1 text-label text-soft-foreground">
-                  Showing the first {reviewComments.data.comments.length.toLocaleString()} GitHub review comments
+                  Showing the first {reviewData.comments.length.toLocaleString()} GitHub review comments
                   {run.pullRequestUrl ? (
                     <>
                       {' — '}

@@ -172,6 +172,10 @@ within a day, 30 min after that, 5 min when the state is unknown or GitHub blipp
 merged or closed PR, no `gh` or a 404, which stops the cockpit asking. The Changes tab re-fetches on
 that cadence and on window focus; there is no refresh button.
 
+- Which PR: the one cezar recorded the task opening (`pullRequestUrl`); else the one it declared with
+  `CEZ:PR`, but only when the answer's `headRef` (the PR's head branch, read by the same GraphQL
+  call) is the task's own branch. A review task declares the PR it reviews the same way, and that
+  PR's line numbers belong to another diff; such an answer is dropped after one check and not polled.
 - Anchor: `path` + side (`RIGHT` → new, `LEFT` → old) + `line`. Replies group under their root by
   `in_reply_to_id`.
 - A comment with no current line (outdated), a file-level comment, or one whose line is outside the

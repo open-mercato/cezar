@@ -127,6 +127,7 @@ export function reviewThreadsQuery(number: number): string {
     pullRequest(number: ${number}) {
       state
       updatedAt
+      headRefName
       reviewThreads(first: ${REVIEW_THREADS_FIRST}) { nodes { isResolved comments(first: 1) { nodes { databaseId } } } }
     }
   }
@@ -139,6 +140,7 @@ const reviewThreadsSchema = z.object({
       pullRequest: z.object({
         state: z.string().nullish(),
         updatedAt: z.string().nullish(),
+        headRefName: z.string().nullish(),
         reviewThreads: z.object({
           nodes: z.array(
             z.object({
@@ -158,6 +160,8 @@ export interface ReviewThreadsInfo {
   /** `OPEN`, `CLOSED` or `MERGED` when GitHub said. */
   state?: string;
   updatedAt?: string;
+  /** The PR's head branch — what tells a task's own PR from one it only reviewed. */
+  headRef?: string;
 }
 
 /** GraphQL `reviewThreads` output → resolved state plus the PR's state and last update. Throws
@@ -173,6 +177,7 @@ export function parseReviewThreads(raw: string): ReviewThreadsInfo {
   const info: ReviewThreadsInfo = { resolved };
   if (pr?.state) info.state = pr.state;
   if (pr?.updatedAt) info.updatedAt = pr.updatedAt;
+  if (pr?.headRefName) info.headRef = pr.headRefName;
   return info;
 }
 

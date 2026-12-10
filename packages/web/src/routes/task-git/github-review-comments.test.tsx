@@ -414,6 +414,24 @@ describe('GitHub review comments on the Changes tab', () => {
     expect(document.querySelector('[data-slot="gh-review-truncated"]')).toBeNull()
   })
 
+  it('skips a PR the task only declared when its head is another branch (a reviewed PR)', async () => {
+    const reviewer: ApiRun = { ...RUN, pullRequestUrl: undefined, markerRefs: { pr: 9 } }
+    const paths = stubFetch(reviewer, { ...REVIEW, headRef: 'feature/someone-else' })
+    renderRoute()
+    await waitFor(() => expect(paths.some((p) => p.includes('/github/prs/9/review-comments'))).toBe(true))
+    await waitFor(() => expect(document.querySelector('[data-slot="diff-file"]')).not.toBeNull())
+    expect(document.querySelector('[data-slot="gh-review-thread"]')).toBeNull()
+    expect(document.querySelector('[data-slot="gh-review-off-diff"]')).toBeNull()
+    expect(document.querySelector('[data-slot="github-comment-count"]')).toBeNull()
+  })
+
+  it('shows a declared PR whose head is the task branch', async () => {
+    const own: ApiRun = { ...RUN, pullRequestUrl: undefined, markerRefs: { pr: 9 } }
+    stubFetch(own, { ...REVIEW, headRef: 'cez/abc12345' })
+    renderRoute()
+    await waitFor(() => expect(rowThread('notes.md', 'data-new-line', 2)?.querySelector('[data-slot="gh-review-thread"]')).toBeTruthy())
+  })
+
   it('asks for nothing when the task has no PR', async () => {
     const paths = stubFetch({ ...RUN, pullRequestUrl: undefined })
     renderRoute()

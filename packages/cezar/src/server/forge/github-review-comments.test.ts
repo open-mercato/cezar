@@ -306,10 +306,13 @@ describe('fetchGithubReviewComments', () => {
     answerGh((argv) => {
       if (argv.some((a) => a.includes('/comments?'))) return JSON.stringify([row()]);
       if (argv[0] === 'repo') return 'o/r\n';
-      return JSON.stringify({ data: { repository: { pullRequest: { state: 'OPEN', updatedAt: new Date().toISOString(), reviewThreads: { nodes: [] } } } } });
+      return JSON.stringify({ data: { repository: { pullRequest: { state: 'OPEN', updatedAt: new Date().toISOString(), headRefName: 'cez/abc', reviewThreads: { nodes: [] } } } } });
     });
     const data = await fetchGithubReviewComments('/repo/rc-open', 7);
     expect(data.recheckAfterMs).toBe(REVIEW_RECHECK_ACTIVE_MS);
+    // The head branch rides along, so the cockpit can tell a task's own PR from a reviewed one.
+    expect(data.headRef).toBe('cez/abc');
+    expect(githubReviewCommentsDataSchema.safeParse(data).success).toBe(true);
   });
 
   it('returns the fixture under CEZ_DRY_RUN without spawning gh', async () => {
