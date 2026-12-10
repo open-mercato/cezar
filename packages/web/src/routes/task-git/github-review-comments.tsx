@@ -1,7 +1,13 @@
 import type { ChangedFile, GithubReviewComment } from '@open-mercato/cezar-api-client'
-import { ChevronRightIcon, ExternalLinkIcon } from 'lucide-react'
+import { ChevronRightIcon, ExternalLinkIcon, MessageSquarePlusIcon } from 'lucide-react'
 
-import { createAnchorResolver, type DiffExternalThread, type DiffLineAnchor } from '@/components/diff'
+import {
+  createAnchorResolver,
+  type DiffExternalThread,
+  type DiffLineAnchor,
+  type DiffNewLineComment,
+} from '@/components/diff'
+import { Button } from '@/components/ui/button'
 import { GithubIcon } from '@/components/icons'
 import { shortAge } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -12,7 +18,8 @@ import { GithubMarkdown } from '../github/github-markdown'
 /**
  * GitHub inline review comments on the task Changes tab (spec 2026-07-18-github-comment-threads,
  * follow-up). Read-only: they are drawn here and never enter the self-review store
- * (`useDiffComments`), so they can be neither edited nor sent to the agent.
+ * (`useDiffComments`) on their own. Only an explicit "Add to chat" copies a thread in, as a new
+ * comment of the user's that they can edit or drop before sending (`reviewThreadComment`).
  */
 
 /** A root comment and its replies, oldest first. */
@@ -85,14 +92,57 @@ export function placeReviewThreads(threads: readonly ReviewThread[], files: read
   return placed
 }
 
+/** The last `count` code lines of GitHub's hunk excerpt, which ends at the commented line. */
+function hunkTail(hunk: string | undefined, count: number): string {
+  if (!hunk) return ''
+  const code = hunk.split('\n').filter((line) => !line.startsWith('@@'))
+  return code
+    .slice(-Math.max(1, count))
+    .map((line) => line.slice(1))
+    .join('\n')
+}
+
+/** A thread as the note of a comment for the agent: who said what, quoted, with the link. */
+export function reviewThreadNote(thread: ReviewThread): string {
+  const quote = (body: string) => (body.trim() === '' ? '> (no body)' : body.trim().split('\n').map((line) => `> ${line}`).join('\n'))
+  const parts = [`GitHub review comment by @${thread.root.author} (${thread.root.url}):`, quote(thread.root.body)]
+  for (const reply of thread.replies) parts.push(`@${reply.author} replied:`, quote(reply.body))
+  return parts.join('\n\n')
+}
+
+/**
+ * The thread as a new line comment of the user's ("Add to chat"): on the row the diff placed it
+ * at, else on the line it was left on. `undefined` for a whole-file comment, which has no line.
+ */
+export function reviewThreadComment(thread: ReviewThread, anchor?: DiffExternalThread): DiffNewLineComment | undefined {
+  const { root } = thread
+  const line = anchor?.line ?? root.line ?? root.originalLine
+  if (root.subjectType === 'file' || line === undefined) return undefined
+  const startLine = anchor ? anchor.start?.line : (root.startLine ?? root.originalStartLine)
+  const side = anchor?.side ?? root.side
+  const startSide = anchor ? anchor.start?.side : (root.startSide ?? root.side)
+  const span = startLine !== undefined && startSide === side ? line - startLine + 1 : 1
+  return {
+    path: root.path,
+    side,
+    line,
+    ...(startLine !== undefined && startSide !== undefined && startLine !== line ? { start: { side: startSide, line: startLine } } : {}),
+    excerpt: hunkTail(root.diffHunk, span),
+    body: reviewThreadNote(thread),
+  }
+}
+
 /** One GitHub review thread as a card: collapsed to a summary line once resolved. */
 export function GithubReviewThreadCard({
   thread,
   reason,
+  onAddToChat,
 }: {
   thread: ReviewThread
   /** Set for a thread listed apart from the diff — says why and shows the code it was left on. */
   reason?: OffDiffReason
+  /** Copies the thread into the user's own comments for the agent; absent ⇒ no button. */
+  onAddToChat?: () => void
 }) {
   const { root, replies } = thread
   return (
@@ -133,6 +183,14 @@ export function GithubReviewThreadCard({
               </li>
             ))}
           </ol>
+        ) : null}
+        {onAddToChat ? (
+          <div className="flex justify-end">
+            <Button type="button" variant="ghost" size="sm" data-slot="gh-review-add-to-chat" onClick={onAddToChat}>
+              <MessageSquarePlusIcon aria-hidden="true" />
+              Add to chat
+            </Button>
+          </div>
         ) : null}
       </div>
     </details>
@@ -188,7 +246,14 @@ function ReasonChip({ comment, reason }: { comment: GithubReviewComment; reason:
  * The GitHub threads the diff cannot place under a line — outdated, file-level, or outside the
  * displayed hunks — grouped per file, so none of them vanishes.
  */
-export function GithubCommentsOffDiff({ items }: { items: PlacedThreads['offDiff'] }) {
+export function GithubCommentsOffDiff({
+  items,
+  onAddToChat,
+}: {
+  items: PlacedThreads['offDiff']
+  /** As on the card; the host decides which threads can be added. */
+  onAddToChat?: (thread: ReviewThread) => (() => void) | undefined
+}) {
   if (items.length === 0) return null
   const byPath = new Map<string, PlacedThreads['offDiff']>()
   for (const item of items) byPath.set(item.thread.root.path, [...(byPath.get(item.thread.root.path) ?? []), item])
@@ -204,7 +269,7 @@ export function GithubCommentsOffDiff({ items }: { items: PlacedThreads['offDiff
           <section key={path} data-slot="gh-review-off-diff-file" data-path={path} className="flex flex-col gap-2">
             <h3 className="truncate font-mono text-label text-foreground">{path}</h3>
             {group.map(({ thread, reason }) => (
-              <GithubReviewThreadCard key={thread.root.id} thread={thread} reason={reason} />
+              <GithubReviewThreadCard key={thread.root.id} thread={thread} reason={reason} onAddToChat={onAddToChat?.(thread)} />
             ))}
           </section>
         ))}

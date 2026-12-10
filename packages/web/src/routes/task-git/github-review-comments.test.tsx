@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -13,7 +13,7 @@ import type {
   HealthResponse,
 } from '@open-mercato/cezar-api-client'
 
-import { groupReviewThreads, placeReviewThreads } from './github-review-comments'
+import { groupReviewThreads, placeReviewThreads, reviewThreadComment, reviewThreadNote } from './github-review-comments'
 import { TaskChangesRoute } from './task-changes'
 
 afterEach(() => {
@@ -105,6 +105,40 @@ describe('placeReviewThreads', () => {
   })
 })
 
+describe('reviewThreadComment (Add to chat)', () => {
+  const thread = groupReviewThreads([
+    comment({ id: 1, author: 'ada', line: 2, body: 'Use **bold**\nhere', diffHunk: '@@ -0,0 +1,2 @@\n+one\n+two' }),
+    comment({ id: 2, author: 'lin', inReplyTo: 1, line: 2, body: 'Agreed' }),
+  ])[0]!
+
+  it('quotes the thread with its authors and link', () => {
+    expect(reviewThreadNote(thread)).toBe(
+      'GitHub review comment by @ada (https://github.com/acme/demo/pull/9#discussion_r1):\n\n> Use **bold**\n> here\n\n@lin replied:\n\n> Agreed',
+    )
+  })
+
+  it('anchors on the placed row, with the commented code from the hunk', () => {
+    expect(reviewThreadComment(thread, { id: 'gh-1', path: 'notes.md', side: 'new', line: 2 })).toMatchObject({
+      path: 'notes.md',
+      side: 'new',
+      line: 2,
+      excerpt: 'two',
+    })
+  })
+
+  it('keeps a range and falls back to the original line for an outdated thread', () => {
+    const [range] = groupReviewThreads([comment({ id: 7, line: 2, startLine: 1, diffHunk: '@@ -0,0 +1,2 @@\n+one\n+two' })])
+    expect(reviewThreadComment(range!)).toMatchObject({ line: 2, start: { side: 'new', line: 1 }, excerpt: 'one\ntwo' })
+    const [stale] = groupReviewThreads([comment({ id: 8, line: undefined, originalLine: 7, outdated: true, diffHunk: '@@ -0,0 +1 @@\n+old' })])
+    expect(reviewThreadComment(stale!)).toMatchObject({ line: 7, excerpt: 'old' })
+  })
+
+  it('offers nothing for a whole-file comment', () => {
+    const [file] = groupReviewThreads([comment({ id: 9, line: undefined, subjectType: 'file' })])
+    expect(reviewThreadComment(file!)).toBeUndefined()
+  })
+})
+
 // ---- the Changes tab -------------------------------------------------------------------------
 
 const RUN: ApiRun = {
@@ -151,14 +185,24 @@ const REVIEW: GithubReviewCommentsData = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
+/** Each PUT of the run's diff comments, as the stored list. */
+let savedComments: unknown[][] = []
+
 function stubFetch(run: ApiRun, review: GithubReviewCommentsData = REVIEW): string[] {
   const paths: string[] = []
+  savedComments = []
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL) => {
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input)
       paths.push(path)
       if (path.includes('/review-comments')) return json(review)
+      if (path === '/api/v1/runs/r1/drafts') return json({ surfaces: {} })
+      if (path === '/api/v1/runs/r1/drafts/diff-comments' && init?.method === 'PUT') {
+        const { text } = JSON.parse(String(init.body)) as { text: string }
+        savedComments.push(JSON.parse(text) as unknown[])
+        return json({ ok: true })
+      }
       if (path === '/api/v1/runs/r1') return json(run)
       if (path === '/api/v1/runs/r1/changes') return json(CHANGES)
       if (path === '/api/v1/health') return json(HEALTH)
@@ -195,12 +239,51 @@ describe('GitHub review comments on the Changes tab', () => {
     await waitFor(() => expect(thread.querySelector('[data-slot="gh-review-body"]')?.textContent).toContain('Use bold here'))
     expect(thread.querySelectorAll('[data-slot="gh-review-replies"] [data-slot="gh-review-comment"]')).toHaveLength(1)
     expect(thread.querySelector('a[href="https://github.com/acme/demo/pull/9#discussion_r1"]')).not.toBeNull()
-    expect(thread.querySelector('button')).toBeNull()
+    // Read-only: no edit or remove — its one button copies it into the user's own review.
+    expect([...thread.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Add to chat'])
     // Nothing on line 1, and the GitHub thread is not one of the user's own comments.
     expect(rowThread('notes.md', 'data-new-line', 1)?.querySelector('[data-slot="gh-review-thread"]') ?? null).toBeNull()
     expect(document.querySelector('[data-slot="diff-line-comment"]')).toBeNull()
     expect(document.querySelector('[data-slot="diff-line"][data-new-line="2"]')?.getAttribute('data-mark')).toBe('external')
     expect(paths.some((p) => p.includes('/github/prs/9/review-comments'))).toBe(true)
+  })
+
+  it('adds a thread to the chat as the user\'s own line comment, once', async () => {
+    stubFetch(RUN)
+    renderRoute()
+    const button = () =>
+      rowThread('notes.md', 'data-new-line', 2)?.querySelector<HTMLButtonElement>('[data-slot="gh-review-add-to-chat"]') ?? null
+    await waitFor(() => expect(button()).toBeTruthy())
+    fireEvent.click(button()!)
+    await waitFor(() => expect(savedComments.length).toBe(1))
+    expect(savedComments[0]).toEqual([
+      expect.objectContaining({ path: 'notes.md', side: 'new', line: 2, body: expect.stringContaining('> Use **bold** here') }),
+    ])
+    // Now it is the user's comment on that line, and a second press keeps just the one.
+    await waitFor(() => expect(document.querySelector('[data-slot="diff-line-comment"]')).not.toBeNull())
+    fireEvent.click(button()!)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(savedComments).toHaveLength(1)
+  })
+
+  it('counts GitHub comments per file in the tree and on the file header', async () => {
+    stubFetch(RUN)
+    renderRoute()
+    // notes.md: a thread of two plus the outdated one; src/a.ts: one.
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-slot="tree-file"][data-path="notes.md"] [data-slot="github-comment-count"]')?.textContent,
+      ).toBe('3'),
+    )
+    expect(
+      document.querySelector('[data-slot="tree-file"][data-path="src/a.ts"] [data-slot="github-comment-count"]')?.getAttribute('aria-label'),
+    ).toBe('1 GitHub review comment')
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-slot="diff-file"][data-path="notes.md"] [data-slot="diff-file-header"] [data-slot="github-comment-count"]')
+          ?.textContent,
+      ).toBe('3'),
+    )
   })
 
   it('places a LEFT comment under the removed line', async () => {

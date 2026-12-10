@@ -181,5 +181,8 @@ export interface DiffProps {
    *  without `renderExternalThread`, and by the fallback renderer. */
   externalThreads?: readonly DiffExternalThread[]
   renderExternalThread?: (thread: DiffExternalThread) => ReactNode
+  /** External (GitHub) comments per file path, badged on the file header — every one, including
+   *  those the host lists apart from the diff. */
+  externalCounts?: ReadonlyMap<string, number>
   className?: string
 }

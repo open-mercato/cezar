@@ -177,8 +177,12 @@ that cadence and on window focus; there is no refresh button.
 - A comment with no current line (outdated), a file-level comment, or one whose line is outside the
   task's displayed hunks is listed in a "not on this diff" group with its original line and a GitHub
   link — never dropped.
-- Read-only: never editable or deletable, never part of the user's self-review draft, never sent to
-  the agent.
+- Read-only: never editable or deletable, and never part of the user's self-review draft on their
+  own. A thread's **Add to chat** button copies it in, once, as a new line comment of the user's (the
+  thread quoted with its authors and link, the code from its hunk), which they can edit or remove
+  before it goes with the next message. A file-level thread has no line and offers no button.
+- The file tree and each diff file header badge the file's GitHub comment count (GitHub mark,
+  neutral tone) beside the user's own count, replies and off-diff comments included.
 - Line numbers are the PR head's. When the worktree has unpushed edits, a comment can sit on a
   shifted line; the GitHub link is the source of truth.
 - A reclaimed worktree leaves the Changes tab empty (known gap, unchanged here), so the GitHub

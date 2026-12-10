@@ -1,5 +1,5 @@
 import { CheckIcon, ChevronRightIcon, CopyIcon } from 'lucide-react'
-import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Virtualizer, type VirtualizerHandle } from 'virtua'
 
 import type { DiffStat } from '@open-mercato/cezar-api-client'
@@ -96,6 +96,9 @@ const SYNC_HIGHLIGHT_MAX_CHARS = 20_000
 /** Stable empty map, so a file with no expanded gaps keeps prop identity across renders. */
 const NO_GAPS: ExpandedGaps = new Map()
 const NO_EXTERNAL: readonly DiffExternalThread[] = []
+const NO_EXTERNAL_COUNTS: ReadonlyMap<string, number> = new Map()
+/** Context rather than a prop through the virtualized list — only the file headers read it. */
+const ExternalCountsContext = createContext<ReadonlyMap<string, number>>(NO_EXTERNAL_COUNTS)
 
 /**
  * The card element for a path, matched on `dataset` rather than an attribute selector: a
@@ -153,6 +156,7 @@ export function DiffView({
   onRemoveComment,
   externalThreads: externalThreadsProp,
   renderExternalThread,
+  externalCounts = NO_EXTERNAL_COUNTS,
   className,
 }: DiffProps) {
   const externalThreads = renderExternalThread ? (externalThreadsProp ?? NO_EXTERNAL) : NO_EXTERNAL
@@ -474,6 +478,7 @@ export function DiffView({
   }
 
   return (
+    <ExternalCountsContext.Provider value={externalCounts}>
     <LineCommentsContext.Provider value={commentsApi}>
     <div
       ref={(el) => {
@@ -527,6 +532,7 @@ export function DiffView({
       )}
     </div>
     </LineCommentsContext.Provider>
+    </ExternalCountsContext.Provider>
   )
 }
 
@@ -685,6 +691,7 @@ function DiffFileCard({
 }) {
   const badge = STATUS_BADGE[file.status]
   const commentCount = useLineComments()?.comments.filter((comment) => comment.path === file.path).length ?? 0
+  const externalCount = useContext(ExternalCountsContext).get(file.path) ?? 0
   return (
     <section
       data-slot="diff-file"
@@ -747,6 +754,7 @@ function DiffFileCard({
           ) : null}
           <span className="ml-auto flex shrink-0 items-center gap-2">
             <CommentCount count={commentCount} />
+            <CommentCount count={externalCount} variant="github" />
             <DiffStatLabel stat={{ adds: file.adds, dels: file.dels, files: 1 }} className="text-meta" />
           </span>
         </button>

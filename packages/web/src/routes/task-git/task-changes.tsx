@@ -35,6 +35,8 @@ import type { DiffExternalThread } from '@/components/diff'
 import {
   GithubCommentsOffDiff,
   GithubReviewThreadCard,
+  reviewThreadComment,
+  type ReviewThread,
   groupReviewThreads,
   placeReviewThreads,
 } from './github-review-comments'
@@ -165,8 +167,8 @@ export function ChangesView({
   const diffRendering = diffFiles !== files
   const diffShown = !changes.isPending && !changes.isError && files.length > 0
   const tree = useMemo(() => buildFileTree(files), [files])
-  // The task PR's GitHub review threads: read-only, drawn beside — never inside — the user's own
-  // self-review comments, so they can be neither edited nor sent to the agent.
+  // The task PR's GitHub review threads: read-only, drawn beside the user's own self-review
+  // comments; one enters them only through its "Add to chat" button.
   const reviewPr = taskReviewPrNumber(run)
   const reviewComments = useGithubReviewComments(reviewPr)
   const placed = useMemo(
@@ -174,12 +176,36 @@ export function ChangesView({
     [reviewComments.data, files],
   )
   const externalThreads = useMemo(() => [...placed.anchored.values()].map((entry) => entry.anchor), [placed])
+  // Every GitHub comment on a file, replies and off-diff ones included — badged like the user's own.
+  const githubCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const comment of reviewComments.data?.comments ?? []) counts.set(comment.path, (counts.get(comment.path) ?? 0) + 1)
+    return counts
+  }, [reviewComments.data])
+  // "Add to chat": the thread becomes the user's OWN line comment (editable, removable), so it
+  // rides the next message like any other. Pressed twice, it is kept once.
+  const { comments: ownComments, ready: commentsReady } = diffComments
+  const addThreadToChat = useCallback(
+    (thread: ReviewThread, anchor?: DiffExternalThread) => {
+      const comment = reviewThreadComment(thread, anchor)
+      if (!comment || !commentsReady) return undefined
+      return () => {
+        const held = ownComments.some(
+          (c) => c.path === comment.path && c.side === comment.side && c.line === comment.line && c.body === comment.body,
+        )
+        if (held) return toast('Already in your review — it goes with your next message.')
+        if (addDiffComment(comment)) toast('Added to your review — it goes with your next message.')
+        else toast('Could not add it — your review is full.', { tone: 'danger' })
+      }
+    },
+    [addDiffComment, commentsReady, ownComments],
+  )
   const renderExternalThread = useCallback(
     (anchor: DiffExternalThread) => {
       const entry = placed.anchored.get(anchor.id)
-      return entry ? <GithubReviewThreadCard thread={entry.thread} /> : null
+      return entry ? <GithubReviewThreadCard thread={entry.thread} onAddToChat={addThreadToChat(entry.thread, entry.anchor)} /> : null
     },
-    [placed],
+    [placed, addThreadToChat],
   )
   const hasMarkdown = useMemo(() => files.some(canPreviewMarkdown), [files])
 
@@ -307,7 +333,7 @@ export function ChangesView({
               treeWidthProps.className,
             )}
           >
-            <ChangesTree root={tree} selected={selected} onSelect={selectFile} commentCounts={commentCounts} />
+            <ChangesTree root={tree} selected={selected} onSelect={selectFile} commentCounts={commentCounts} githubCounts={githubCounts} />
           </aside>
           <TreePaneResizeHandle
             paneRef={treePaneRef}
@@ -344,7 +370,7 @@ export function ChangesView({
                   ) : null}
                 </p>
               ) : null}
-              <GithubCommentsOffDiff items={placed.offDiff} />
+              <GithubCommentsOffDiff items={placed.offDiff} onAddToChat={addThreadToChat} />
             </div>
             {diffFiles.length === 0 ? (
               <p data-slot="diff-rendering" className="px-1 pt-4 text-label text-soft-foreground">
@@ -376,6 +402,7 @@ export function ChangesView({
                 onRemoveComment={diffComments.remove}
                 externalThreads={externalThreads}
                 renderExternalThread={renderExternalThread}
+                externalCounts={githubCounts}
                 // The column runs under the floating dock, so its content pads its end by the dock's
                 // height, and reveals keep their target above the box. Diff targets only: scroll
                 // padding on a scroller also affects the dock textarea, and Chromium scrolls the page
