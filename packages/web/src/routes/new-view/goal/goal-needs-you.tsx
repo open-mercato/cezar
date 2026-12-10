@@ -26,7 +26,8 @@ const VERBS: ReadonlyArray<[RegExp, string]> = [
 function prNumberOf(item: WhatsLeftItem): number | undefined {
   const subject = item.routine?.subject
   if (subject?.kind === 'pr') return subject.number
-  return item.pr?.number ?? githubReviewPrRef(item.routine?.resultUrl)?.number
+  const named = /\b(?:PR\s*#?|#)(\d+)\b/i.exec(item.title)?.[1]
+  return item.pr?.number ?? githubReviewPrRef(item.routine?.resultUrl)?.number ?? (named ? Number(named) : undefined)
 }
 
 /** A short verb phrase for one row: "post #22426", else its title. */

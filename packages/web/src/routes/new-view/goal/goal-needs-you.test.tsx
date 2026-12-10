@@ -58,5 +58,6 @@ describe('what needs you on a routine goal', () => {
   it('shortens a row to a verb and its PR, else its title', () => {
     expect(needsYouLabel({ id: 'a', title: 'Reply to the task on PR 23331', done: false, routine: row('a', 'x', 'awaiting-you', { subject: { kind: 'pr', number: 23331 } }) })).toBe('reply on #23331')
     expect(needsYouLabel({ id: 'b', title: 'Which reviews should start?', done: false })).toBe('which reviews should start?')
+    expect(needsYouLabel({ id: 'c', title: 'Reply to the task on PR 105', done: false })).toBe('reply on #105')
   })
 })
