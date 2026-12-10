@@ -74,7 +74,7 @@ describe('resolveNewViewDeepLink', () => {
 
   it('ignores another workspace’s and settled items', () => {
     const other = item({ managerId: 'docs', questionKey: 'm:docs:msg-1', goalId: 'g' })
-    const settled = { ...goalQuestion, settled: { reason: 'answered-elsewhere', at: '2026-12-10T10:00:00Z' } } as AttentionItem
+    const settled = { ...goalQuestion, settled: { why: 'work-ended', detail: 'answered elsewhere' } } as AttentionItem
     expect(resolveNewViewDeepLink({ pathname: '/manager/delivery' }, desktop([other, settled]))).toBe('/ws/delivery')
   })
 
