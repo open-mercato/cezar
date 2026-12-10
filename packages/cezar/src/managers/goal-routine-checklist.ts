@@ -330,7 +330,9 @@ function verifiedPost(receipt: NonNullable<ReturnType<typeof receiptFor>>, match
   const pin = reviewRunPrPin(match.run);
   const head = 'headSha' in receipt && typeof receipt.headSha === 'string' ? receipt.headSha.toLowerCase() : undefined;
   if ('report' in receipt && receipt.report !== undefined) {
-    if (!pin || pin.number !== subject.number || receipt.report !== keyOf(match.ref) || head !== pin.headSha.toLowerCase()) return undefined;
+    if (!sameReport(receipt.report, match.ref)) return undefined;
+    // An assess run with no PR checkout has no pin: its own card's posted review, at a recorded head, still counts (item-e188be).
+    if (pin ? pin.number !== subject.number || head !== pin.headSha.toLowerCase() : head === undefined) return undefined;
   // A goal-chat card names only its PR: that PR's posted review closes the item, unless it reviewed another commit (item-57061c).
   } else if (pin && (pin.number !== subject.number || (head !== undefined && head !== pin.headSha.toLowerCase()))) return undefined;
   if (githubReviewPrRef(receipt.prUrl)?.url.toLowerCase() !== subject.url.toLowerCase()) return undefined;
@@ -592,7 +594,10 @@ export function projectGoalRoutineWork(
             : taskState === 'in_progress' ? 'working'
               : unverifiedDraft ? 'unconfirmed' : 'open';
     // A row waiting on a review card names the ask: post your review (item-226b11).
-    const asked = state === 'awaiting-you' && review && !ended ? `Post your review of PR ${subject.number}${description ? `: ${description}` : ''}` : title;
+    // A failed post may have reached GitHub anyway: the user checks it, then retries or dismisses (item-e188be).
+    const postFailed = state === 'failed' && review && latest?.status === 'failed';
+    const asked = state === 'awaiting-you' && review && !ended ? `Post your review of PR ${subject.number}${description ? `: ${description}` : ''}`
+      : postFailed ? `Posting your review of PR ${subject.number} failed: check it on GitHub, then retry or dismiss` : title;
     items.set(id, {
       id, title: asked, task: ref, state, routineId: match.routineId,
       ...(status ? { prOutcome: status } : {}),
@@ -602,6 +607,7 @@ export function projectGoalRoutineWork(
       ...(outcome?.resultUrl ? { resultUrl: outcome.resultUrl } : {}),
       ...(outcome?.doneAt ? { doneAt: outcome.doneAt } : {}),
       ...(reviewNotPosted ? { reviewNotPosted } : {}),
+      ...(postFailed ? { needsYou: true } : {}),
     });
   }
   const byId = new Map([...input.workspaceMessages, ...input.goalMessages].map((message) => [message.id, message]));

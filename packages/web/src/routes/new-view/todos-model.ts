@@ -2,7 +2,7 @@
  * The phone's To-dos tab (spec 2026-12-04-phone-bottom-nav, Variant B): every goal's checklist
  * across workspaces, grouped by workspace then goal, with Done as the last 7 days by day.
  */
-import { sortGoalChecklistItems, type GoalSummary, type GoalTaskEntry, type ManagerSummary, type ReferenceStatus } from '@open-mercato/cezar-api-client'
+import { routineItemNeedsYou, sortGoalChecklistItems, type GoalSummary, type GoalTaskEntry, type ManagerSummary, type ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { dueFirst } from './goal/goal-checklist-order'
 import { deriveWhatsLeftItems, type WhatsLeftItem } from './goal/goal-whats-left'
@@ -69,9 +69,8 @@ export function checklistTasksOf(index: Pick<WorkspaceIndex, 'checklistTasks'>, 
 export function todoNeedsYou(item: WhatsLeftItem, goal: Pick<GoalSummary, 'attention'>): boolean {
   if (item.done) return false
   if (item.work?.state === 'waiting') return true
-  if (item.routine && (item.routine.state === 'awaiting-you' || item.routine.decision)) return true
-  // A routine's declared action with no one else named is the user's to do (item-226b11).
-  if (item.routine?.evidence !== undefined && item.routine.state === 'open' && !item.routine.task && !item.routine.owner) return true
+  // The server's own rule, so the goal line, For you, the sidebar and the notification agree (item-e188be).
+  if (item.routine && routineItemNeedsYou(item.routine)) return true
   if (item.linkedTaskState === 'waiting_on_you') return true
   const attention = goal.attention
   if (item.fromMessageId && attention) {

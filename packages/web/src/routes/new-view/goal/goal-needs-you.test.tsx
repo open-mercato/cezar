@@ -44,10 +44,10 @@ describe('what needs you on a routine goal', () => {
     expect(open).toHaveLength(3)
   })
 
-  it('says “Nothing needs you” when every pending row is settled', () => {
+  it('says “All caught up” when every pending row is settled', () => {
     const settled = { ...goal, routineItems: goal.routineItems!.map((item) => ({ ...item, state: 'done' as const })) }
     render(<MemoryRouter><GoalNeedsYouLine items={deriveWhatsLeftItems(settled, [], undefined, scope).filter((item) => !item.done)} goal={settled} /></MemoryRouter>)
-    expect(screen.getByText('Nothing needs you')).toBeTruthy()
+    expect(screen.getByText('All caught up')).toBeTruthy()
   })
 
   it('links each label to its card', () => {

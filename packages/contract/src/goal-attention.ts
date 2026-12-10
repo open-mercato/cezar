@@ -21,4 +21,6 @@ export const goalAttentionSchema = z.object({
     approvals: z.number().int().nonnegative(),
     messageIds: z.array(z.string()).optional(),
   }).optional(),
+  /** Routine checklist rows waiting on the user (`routineItemNeedsYou`), for the sidebar's bold state (item-e188be). */
+  routineSteps: z.array(z.object({ itemId: z.string(), title: z.string() })).optional(),
 });
