@@ -1,6 +1,7 @@
 import { execFile } from '../core/process-launch.ts';
-import { copyFileSync, rmSync } from 'node:fs';
+import { constants, copyFileSync, rmSync } from 'node:fs';
 import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { stripInheritedEndpointEnv } from '../core/agent-env.ts';
@@ -605,7 +606,7 @@ export interface DirEntry {
 
 export type FilesResult =
   | { kind: 'dir'; path: string; entries: DirEntry[] }
-  | { kind: 'file'; path: string; size: number; binary: boolean; tooLarge: boolean; content?: string }
+  | { kind: 'file'; path: string; size: number; binary: boolean; tooLarge: boolean; content?: string; bytes?: Buffer }
   | { kind: 'invalid'; error: string }
   | { kind: 'missing'; error: string };
 
@@ -702,17 +703,12 @@ export function isOsOpenableImage(path: string): boolean {
 }
 
 /** True when the first 8 KB contain a NUL byte — good enough for a viewer flag. */
-async function sniffBinary(path: string, size: number): Promise<boolean> {
-  const handle = await open(path, 'r');
-  try {
-    const len = Math.min(size, 8192);
-    if (len === 0) return false;
-    const buf = Buffer.alloc(len);
-    await handle.read(buf, 0, len, 0);
-    return buf.includes(0);
-  } finally {
-    await handle.close();
-  }
+async function sniffBinary(handle: FileHandle, size: number): Promise<boolean> {
+  const len = Math.min(size, 8192);
+  if (len === 0) return false;
+  const buf = Buffer.alloc(len);
+  await handle.read(buf, 0, len, 0);
+  return buf.includes(0);
 }
 
 /**
@@ -725,6 +721,7 @@ export async function readWorktreePath(
   root: string,
   relPath: string,
   contentCap = FILE_CONTENT_CAP,
+  includeImageBytes = false,
 ): Promise<FilesResult> {
   if (relPath.includes('\0')) return { kind: 'invalid', error: 'invalid path' };
   const rootAbs = resolve(root);
@@ -740,7 +737,7 @@ export async function readWorktreePath(
 
   let info;
   try {
-    info = await lstat(target);
+    info = await lstat(target, { bigint: true });
   } catch {
     return { kind: 'missing', error: `no such file or directory in the worktree: ${relPath || '/'}` };
   }
@@ -784,13 +781,34 @@ export async function readWorktreePath(
 
   if (!info.isFile()) return { kind: 'invalid', error: `not a regular file: ${display}` };
 
-  const binary = await sniffBinary(target, info.size).catch(() => true);
-  const tooLarge = info.size > contentCap;
-  if (binary || tooLarge) {
-    return { kind: 'file', path: display, size: info.size, binary, tooLarge };
+  const rawImage = includeImageBytes && imageMimeType(display) !== null;
+  let handle: FileHandle;
+  try {
+    // No-follow guards the leaf; nonblocking avoids hanging on a replacement FIFO.
+    // Neither guards an ancestor swap, so the descriptor is bound to the lstat identity
+    // below (#2006). Flags absent on a platform contribute zero.
+    handle = await open(realTarget, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch {
+    return { kind: 'invalid', error: `file changed or is unreadable: ${display}` };
   }
-  const content = await readFile(target, 'utf8');
-  return { kind: 'file', path: display, size: info.size, binary: false, tooLarge: false, content };
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) {
+      return { kind: 'invalid', error: `file changed while opening: ${display}` };
+    }
+    const size = Number(opened.size);
+    const binary = await sniffBinary(handle, size).catch(() => true);
+    const tooLarge = size > contentCap;
+    // Raw image bytes come from this same descriptor; an over-cap image is never served raw.
+    const bytes = rawImage && !tooLarge ? await handle.readFile() : undefined;
+    if (binary || tooLarge) {
+      return { kind: 'file', path: display, size, binary, tooLarge, ...(bytes ? { bytes } : {}) };
+    }
+    const content = bytes ? bytes.toString('utf8') : await handle.readFile('utf8');
+    return { kind: 'file', path: display, size, binary: false, tooLarge: false, content, ...(bytes ? { bytes } : {}) };
+  } finally {
+    await handle.close();
+  }
 }
 
 // ---- branches -------------------------------------------------------------
