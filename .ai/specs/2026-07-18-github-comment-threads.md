@@ -163,13 +163,15 @@ query ($owner: String!, $name: String!, $endCursor: String) {
 
 The Changes tab is the diff view this spec waited for. `GET /api/v1/github/prs/:number/review-comments`
 (additive; contract `githubReviewCommentsDataSchema`) fetches `pulls/{n}/comments` through the forge
-seam — bounded page loop under one time budget, zod boundary, 60 s LRU, `refresh=1`, in-payload
+seam — bounded page loop under one time budget (the 300-row cap's 3 pages plus one, so exactly 300
+comments end on an empty page and are not flagged `truncated`), zod boundary, 60 s LRU, `refresh=1`, in-payload
 degrade, `CEZ_DRY_RUN=1` fixtures anchored on the mock agent's `notes.md`. Resolved state comes from
 one best-effort GraphQL `reviewThreads(first: 100)` call and is absent when it fails or the thread
 is past the first 100. The same call reads the PR's `state` and `updatedAt`, which set
 `recheckAfterMs` (the `/github/ref-status` pattern): 2 min after activity in the last hour, 10 min
 within a day, 30 min after that, 5 min when the state is unknown or GitHub blipped, and `null` for a
-merged or closed PR, no `gh` or a 404, which stops the cockpit asking. The Changes tab re-fetches on
+merged or closed PR, no `gh` or a 404 (read from gh's stderr, never the command line, whose URL
+holds the PR number), which stops the cockpit asking. The Changes tab re-fetches on
 that cadence and on window focus; there is no refresh button.
 
 - Which PR: the one cezar recorded the task opening (`pullRequestUrl`); else the one it declared with

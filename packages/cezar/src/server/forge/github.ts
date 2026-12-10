@@ -2894,13 +2894,18 @@ export async function fetchGithubReviewComments(
     return data;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    const reason = /ENOENT/.test(message)
+    // Classify on gh's own stderr, never `message`: that starts with the command line, whose URL
+    // carries the PR number, so PR 404 or 1404 would read as "not found" (#969's `ghStderr`).
+    const stderr = ghStderr(err);
+    const missingGh = (err as { code?: unknown } | null)?.code === 'ENOENT' || /\bENOENT\b/.test(message);
+    const notFound = !missingGh && stderr !== undefined && /HTTP 404|\bNot Found\b/i.test(stderr);
+    const reason = missingGh
       ? 'gh CLI not found — install it and run `gh auth login`'
-      : /404|not found/i.test(message)
+      : notFound
         ? 'pull request not found on GitHub'
-        : firstLine(message);
+        : whyLine(stderr ?? message);
     // A missing `gh` or PR will not fix itself in minutes; a network blip may.
-    const permanent = /ENOENT|404|not found/i.test(message);
+    const permanent = missingGh || notFound;
     return { available: false, reason, comments: [], recheckAfterMs: permanent ? null : REVIEW_RECHECK_RETRY_MS };
   }
 }
@@ -2934,7 +2939,10 @@ export async function replyToReviewComment(
     return { ok: true, comment };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    if (/ENOENT/.test(message)) return { ok: false, status: 409, error: 'gh CLI not found — install it and run `gh auth login`' };
+    // The code, not `message`: that carries the command line, and so the reply's own text.
+    if ((err as { code?: unknown } | null)?.code === 'ENOENT') {
+      return { ok: false, status: 409, error: 'gh CLI not found — install it and run `gh auth login`' };
+    }
     return { ok: false, status: 502, error: whyLine(ghStderr(err) ?? message) };
   }
 }

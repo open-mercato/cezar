@@ -241,12 +241,26 @@ describe('fetchGithubReviewComments', () => {
     expect(restCalls()[0]![1]).toContain('repos/{owner}/{repo}/pulls/7/comments?per_page=100&page=1');
   });
 
-  it('flags truncated when the page cap stops the walk', async () => {
+  it('flags truncated when rows follow the cap', async () => {
     answerGh((argv) => (argv.some((a) => a.includes('/comments?')) ? page(1, 100) : new Error('no graphql')));
     const data = await fetchGithubReviewComments('/repo/rc-cap', 7);
     expect(data.available).toBe(true);
     expect(data.truncated).toBe(true);
+    expect(data.comments).toHaveLength(REVIEW_COMMENT_CAP);
     expect(restCalls()).toHaveLength(REVIEW_COMMENT_MAX_PAGES);
+  });
+
+  it('does not flag exactly 300 comments: three full pages, then an empty one', async () => {
+    answerGh((argv) => {
+      const n = Number(/&page=(\d+)$/.exec(argv.find((a) => a.includes('/comments?')) ?? '')?.[1])
+      if (n >= 1 && n <= 3) return page(n * 100, 100);
+      if (n === 4) return '[]';
+      return new Error('no graphql');
+    });
+    const data = await fetchGithubReviewComments('/repo/rc-300', 7);
+    expect(data.comments).toHaveLength(300);
+    expect(data.truncated).toBeUndefined();
+    expect(restCalls()).toHaveLength(4);
   });
 
   it('leaves resolved absent when GraphQL fails', async () => {
@@ -277,11 +291,25 @@ describe('fetchGithubReviewComments', () => {
   });
 
   it('degrades on a 404', async () => {
-    answerGh(() => new Error('gh: Not Found (HTTP 404)'));
+    answerGh(() => Object.assign(new Error('Command failed: gh api …'), { stderr: 'gh: Not Found (HTTP 404)\n' }));
     const data = await fetchGithubReviewComments('/repo/rc-404', 7);
     expect(data.available).toBe(false);
     expect(data.reason).toMatch(/not found/i);
     expect(data.recheckAfterMs).toBeNull();
+  });
+
+  it('never reads the PR number in the command line as a 404', async () => {
+    // Node's message starts with the command line, whose URL holds the PR number.
+    answerGh(() =>
+      Object.assign(
+        new Error('Command failed: gh api -H Accept: application/vnd.github+json repos/{owner}/{repo}/pulls/404/comments?per_page=100&page=1\ngh: HTTP 502: Bad Gateway'),
+        { stderr: 'gh: HTTP 502: Bad Gateway\n' },
+      ),
+    );
+    const data = await fetchGithubReviewComments('/repo/rc-pr404', 404);
+    expect(data.available).toBe(false);
+    expect(data.reason).toBe('gh: HTTP 502: Bad Gateway');
+    expect(data.recheckAfterMs).toBe(REVIEW_RECHECK_RETRY_MS);
   });
 
   it('retries a transient failure later', async () => {
@@ -352,6 +380,8 @@ describe('replyToReviewComment', () => {
   });
 
   it('answers 409 without gh and 502 with GitHub\'s own reason', async () => {
+    answerGh(() => Object.assign(new Error('Command failed: gh api … body=ENOENT in the docs'), { stderr: 'gh: HTTP 500\n' }));
+    expect(await replyToReviewComment('/repo/rp-text', 7, 1, 'ENOENT in the docs')).toMatchObject({ status: 502, error: 'gh: HTTP 500' });
     answerGh(() => Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }));
     expect(await replyToReviewComment('/repo/rp-enoent', 7, 1, 'x')).toMatchObject({ ok: false, status: 409, error: expect.stringContaining('gh CLI not found') });
     answerGh(() => Object.assign(new Error('Command failed: gh api …'), { stderr: 'gh: Resource not accessible by integration (HTTP 403)\n' }));
