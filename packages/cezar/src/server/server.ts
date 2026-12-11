@@ -432,6 +432,7 @@ import {
 import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
 import { DEFAULT_RESPONSE_STYLE, DEFAULT_WORK_STYLE } from '../core/global-instructions.ts';
 import { BYPASS_PERMISSIONS_HOSTED, bypassPermissionsBlocked } from '../bypass-permissions.ts';
+import { worktreeDiscardBlocked } from '../worktree-discard.ts';
 import { findConfigFile } from '../agent-config/catalog.ts';
 import { readConfigFile, statConfigPath, writeConfigFile } from '../agent-config/files.ts';
 import { type AgentModelDefaults, readAgentModelDefaults } from '../agent-config/models.ts';
@@ -7848,7 +7849,8 @@ export function createAppParts(deps: ServerDeps) {
           : await previewReclaim(repoRoot, store, targets, { explicit: true, lifecycle: manager.lifecycle });
         return c.json({ reclaimed, dryRun: true });
       }
-      // "Reclaim now" is the user's own ask: no grace period; never-reclaim and content checks hold.
+      // "Reclaim now" is the user's own ask: no grace period; never-reclaim holds, and content checks
+      // hold unless the project discards local changes (finished trees only).
       const reclaimed = targets === null
         ? await enforceWorktreeRetention(repoRoot, store, { ...opts, graceMs: 0 })
         : await reclaimSelectedWorktrees(repoRoot, store, targets, { ...opts, explicit: true });
@@ -9138,6 +9140,8 @@ export function createAppParts(deps: ServerDeps) {
       worktreeRetention: config.worktreeRetention,
       worktreeIdleDays: await resolveWorktreeIdleDays(repoRoot),
       worktreeIdleDaysOwn: config.worktreeIdleDays !== undefined,
+      worktreeDiscardLocalChanges: config.worktreeDiscardLocalChanges === true,
+      worktreeDiscardLocalChangesBlocked: await worktreeDiscardBlocked(repoRoot, config),
       archivedTaskDeleteDays: await resolveArchivedTaskDeleteDays(repoRoot),
       archivedTaskDeleteDaysOwn: config.archivedTaskDeleteDays !== undefined,
       ...(lifecycle.configured ? { worktreeLifecycle: lifecycle.config, worktreeLifecycleRevision: lifecycle.revision! } : {}),
@@ -9243,6 +9247,10 @@ export function createAppParts(deps: ServerDeps) {
             if (parsed.data.worktreeIdleDays === null) delete raw.worktreeIdleDays;
             else raw.worktreeIdleDays = parsed.data.worktreeIdleDays;
           }
+          if (parsed.data.worktreeDiscardLocalChanges !== undefined) {
+            if (parsed.data.worktreeDiscardLocalChanges) raw.worktreeDiscardLocalChanges = true;
+            else delete raw.worktreeDiscardLocalChanges;
+          }
           if (parsed.data.archivedTaskDeleteDays !== undefined) {
             if (parsed.data.archivedTaskDeleteDays === null) delete raw.archivedTaskDeleteDays;
             else raw.archivedTaskDeleteDays = parsed.data.archivedTaskDeleteDays;
@@ -9327,7 +9335,7 @@ export function createAppParts(deps: ServerDeps) {
           await save(false);
         }
         // A new keep-limit applies now, not at the next finished task (#2003).
-        if (parsed.data.worktreeRetention !== undefined || parsed.data.worktreeIdleDays !== undefined || parsed.data.archivedTaskDeleteDays !== undefined) c.get('project').manager.scheduleRetention();
+        if (parsed.data.worktreeRetention !== undefined || parsed.data.worktreeIdleDays !== undefined || parsed.data.archivedTaskDeleteDays !== undefined || parsed.data.worktreeDiscardLocalChanges !== undefined) c.get('project').manager.scheduleRetention();
         return c.json(await configAnswer(repoRoot, await loadConfig(repoRoot)));
       } catch (error) { return lifecycleError(c, error); }
     });

@@ -1075,6 +1075,8 @@ never blocks startup; configured lifecycle transitions pause on malformed config
   "worktreeRetention": 10,   // keep the last N finished worktrees on disk; 0 = unlimited (branch always kept)
   "worktreeIdleDays": 7,     // reclaim a non-running task's worktree after N idle days; 0 = off;
                              // absent = the workspace's resources.worktreeIdleDaysDefault (7)
+  "worktreeDiscardLocalChanges": false, // dangerous: a finished task's worktree is removed even with
+                             // uncommitted, untracked or ignored files (lost); local config only
   "defaultRunner": "claude", // agent backend: "claude" (default) · "codex" · "junie" · "opencode" · "pi"
   "modelsLocked": true,      // optional: native per-runner model is fixed/read-only; runner stays selectable
   "plannerModel": "sonnet",  // model the "Plan first" button uses to draft chains
@@ -1144,12 +1146,13 @@ that `~/.cezar`:
 Task worktrees are full checkouts and the largest thing cezar writes. These keys
 bound them (spec `.ai/specs/2026-11-19-worktree-disk-usage.md`); every one has a
 working default, and a reclaim removes the directory only (branch kept, Continue
-restores it, a tree with uncommitted changes is skipped):
+restores it, a tree with uncommitted changes is skipped unless `worktreeDiscardLocalChanges` is on):
 
 | Key | File | Default | Meaning |
 | --- | --- | --- | --- |
 | `worktreeRetention` | repo `.ai/cezar/config.json` | `10` | Keep the last N done/failed/cancelled worktrees; `0` = unlimited and never reclaims automatically: no landed, count, age, archive or disk-guard removal and no slimming. Only an explicit **Reclaim** / delete and deleting the task still free a tree. |
 | `worktreeIdleDays` | repo `.ai/cezar/config.json` | inherits | Reclaim a review/done/failed/cancelled task's tree after N days without activity (a `waiting` task is never touched); `0` = off. Absent (or `null` through the API) inherits the workspace default. |
+| `worktreeDiscardLocalChanges` | repo `.ai/cezar/config.json` | `false` | **Dangerous.** Automatic and manual reclaim of a done/failed/cancelled task's tree also discards its uncommitted, untracked and ignored files (`.env` included); they cannot be restored. Commits stay on the branch. Review, waiting, pinned and in-use trees are unaffected, as are the grace period and `worktreeRetention: 0`. Not honored from a git-tracked config file. |
 | `resources.worktreeIdleDaysDefault` | `~/.cezar/config.json` | `7` | The age limit for every repo that sets none. |
 | `resources.worktreeRemoveGraceHours` | `~/.cezar/config.json` | `24` | Hours after a task last did anything before any automatic pass may remove its worktree; 0 = as soon as it is safe. |
 | `resources.diskGuard.minFreePercent` | `~/.cezar/config.json` | `10` | Guard triggers when free space on the worktrees' volume is below the smaller of this percentage and `minFreeGb`; `0` = off. |

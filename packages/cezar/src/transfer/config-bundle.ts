@@ -59,6 +59,7 @@ export const PROJECT_EXCLUDED: Record<string, string> = {
   memoryLimitMb: 'workspace-wide now (resources)',
   landing: 'auto-landing is a grant made on the machine that pushes',
   bypassPermissions: 'skipping permission prompts is a grant made on the machine that runs the agent',
+  worktreeDiscardLocalChanges: 'deleting local worktree files is a grant made on the machine that holds them',
 };
 
 /** `host/owner/repo` — never the URL, which may carry `user:token@`. */
