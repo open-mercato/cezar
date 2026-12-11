@@ -20,6 +20,12 @@ const GOAL_TODO = /^\/ws\/[^/]+\/goals\/[^/]+\/todo(?:\/|$)/
 const under = (pathname: string, root: string) => pathname === root || pathname.startsWith(`${root}/`)
 const pathOf = (url: string) => url.split(/[?#]/)[0] ?? url
 
+/** For you URLs that only redirect on a phone: a question deep link (`/w/now…#…`) and legacy `/w/todos`. */
+function isTabRedirect(url: string): boolean {
+  const path = pathOf(url)
+  return path === NEW_VIEW_TODOS || (path === NEW_VIEW_NOW && url.includes('#'))
+}
+
 /** The bottom-bar tab a URL belongs to (spec 2026-12-04-phone-bottom-nav, Variant B); null for pages outside the tabs. */
 export function currentTab(pathname: string): PhoneTabId | null {
   if (pathname === NEW_VIEW_FOR_YOU || pathname === NEW_VIEW_TODOS || pathname === NEW_VIEW_NOW) return 'todos'
@@ -102,7 +108,8 @@ export type PhoneVisit = 'push' | 'replace' | 'pop' | 'tab'
 export function visitPhoneTab(state: PhoneTabState, url: string, how: PhoneVisit): PhoneTabState {
   const path = pathOf(url)
   const tab = currentTab(path)
-  if (!tab) return { ...state, tab: null }
+  // A redirect never becomes a tab's page, or the tab would reopen the deep-linked question.
+  if (!tab || isTabRedirect(url)) return { ...state, tab: null }
   const key = stackKey(tab, state)
   const fresh = tab === 'workspaces' ? [...workspacesAncestors(path), url] : [rootOf(key, state), url]
   const own = stackOf(key, state)
@@ -201,7 +208,7 @@ export function loadPhoneTabs(): PhoneTabState {
     if (!raw || typeof raw !== 'object' || !raw.stacks) return fresh
     for (const key of Object.keys(fresh.stacks) as PhoneStackKey[]) {
       const list = (raw.stacks as Record<string, unknown>)[key]
-      if (Array.isArray(list)) fresh.stacks[key] = list.filter((entry): entry is string => typeof entry === 'string' && entry.startsWith('/')).slice(-30)
+      if (Array.isArray(list)) fresh.stacks[key] = list.filter((entry): entry is string => typeof entry === 'string' && entry.startsWith('/') && !isTabRedirect(entry)).slice(-30)
     }
     return fresh
   } catch {

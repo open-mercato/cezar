@@ -180,6 +180,9 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   expect(writes).toHaveLength(2)
 
   await back()
+  // A deep-linked question never becomes For you's home: one tap opens the list.
+  await tab(/^For you/).tap()
+  await expect(browser).toHaveURL('/w/for-you')
   await enterStack(2)
   await pager.getByRole('button', 'Next question').tap()
   await expect(browser).toHaveURL(workspacePath + '/chat#decision-notes')
