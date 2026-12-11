@@ -122,13 +122,15 @@ export const discoveredCommandSchema = z.object({
   /** The file it came from, so `dev` from a Makefile is never confused with `dev` from npm. */
   source: z.string(),
   detail: z.string().optional(),
+  /** Starts the app (a dev server, a framework's run command) — Preview suggests these (#2645). */
+  start: z.literal(true).optional(),
 });
 export type DiscoveredCommandEntry = z.infer<typeof discoveredCommandSchema>;
 
 export const discoveredCommandsSchema = z.object({
   commands: z.array(discoveredCommandSchema),
-  /** What installs the worktree's dependencies, present only when it has a `package.json` and no
-   *  `node_modules` of its own. "Run the app" runs it first. */
+  /** What installs the worktree's in-tree dependencies (`node_modules`, `vendor`, …) when they are
+   *  missing, from the project's own manager or lockfile only. "Run the app" runs it first. */
   install: z.string().optional(),
   /** The project's start recipe, when one is defined — personal over project. */
   recipe: effectiveStartAppSchema.optional(),

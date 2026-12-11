@@ -33,8 +33,8 @@ const session = (overrides: Partial<TerminalSession> = {}): TerminalSession => (
 
 const commands = [
   { command: 'npm run build', source: 'package.json' },
-  { command: 'npm run dev', source: 'package.json', detail: 'vite' },
-  { command: 'make start', source: 'Makefile' },
+  { command: 'npm run dev', source: 'package.json', detail: 'vite', start: true as const },
+  { command: 'make start', source: 'Makefile', start: true as const },
 ]
 
 beforeEach(() => {
@@ -53,6 +53,17 @@ describe('suggestCommand', () => {
     expect(suggestCommand(commands)).toBe('npm run dev')
     expect(suggestCommand(commands.filter((entry) => entry.command !== 'npm run dev'))).toBe('make start')
     expect(suggestCommand([{ command: 'npm run build', source: 'package.json' }])).toBeNull()
+  })
+
+  it('suggests only what the server marked as starting the app, whatever the ecosystem (#2645)', () => {
+    expect(suggestCommand([{ command: 'npm run dev', source: 'package.json' }])).toBeNull()
+    const php = [
+      { command: 'composer run-script test', source: 'composer.json' },
+      { command: 'php artisan serve', source: 'artisan', start: true as const },
+      { command: 'composer run-script dev', source: 'composer.json', start: true as const },
+    ]
+    expect(suggestCommand(php)).toBe('composer run-script dev')
+    expect(suggestCommand(php.slice(0, 2))).toBe('php artisan serve')
   })
 })
 

@@ -49,13 +49,15 @@ function remember(projectId: string | null, command: string): void {
   }
 }
 
-/** The discovered command most likely to start the app: `npm run dev`, then `start`, `serve`… */
+/** The discovered command most likely to start the app: among those the server marks as starting
+ *  it, a `dev` script or task first, then `start`, `serve`…, then a framework's own (#2645). */
 export function suggestCommand(commands: readonly DiscoveredCommandEntry[]): string | null {
+  const starters = commands.filter((entry) => entry.start)
   for (const name of START_SCRIPTS) {
-    const hit = commands.find((entry) => new RegExp(`^(npm run|make) ${name}$`).test(entry.command))
+    const hit = starters.find((entry) => entry.command.split(/\s+/).at(-1) === name)
     if (hit) return hit.command
   }
-  return null
+  return starters[0]?.command ?? null
 }
 
 /** `localhost` and `127.0.0.1` are the same machine; a printed address uses either. */
@@ -340,7 +342,7 @@ export function RunAppPanel({
             onChange={(event) => setCustom(event.target.value)}
             // Radix would treat typing as menu type-ahead and steal the keystrokes.
             onKeyDown={(event) => event.stopPropagation()}
-            placeholder="e.g. npm run dev"
+            placeholder={suggested ? `e.g. ${suggested}` : 'A command that starts the app'}
             aria-label="Custom command"
             spellCheck={false}
             className="h-8 px-2 font-mono text-xs shadow-none focus-visible:ring-0 md:text-xs"
