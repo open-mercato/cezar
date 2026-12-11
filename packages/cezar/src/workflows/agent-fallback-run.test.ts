@@ -1521,6 +1521,67 @@ describe('automatic agent fallback', () => {
       await until(() => store.getRun(queued.id)?.status !== 'queued', 'the task to start');
     }, 40_000);
 
+    it('takes the model the manager configured for the new account', async () => {
+      registerAccounts(['second']);
+      setManagerTaskAccountsLookup(() => ({ agents: [{ runner: 'claude', agentProfile: 'default' }, { runner: 'claude', agentProfile: 'second', model: 'opus' }] }));
+      manager = new RunManager(store, repoRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 1 } }) });
+      limited('default', '3600');
+      const queued = pinnedTask();
+      await until(() => store.getRun(queued.id)?.agentProfile === 'second', 'the queued task to move');
+      expect(store.getRun(queued.id)?.model).toBe('opus');
+      expect(messages(queued.id).some((m) => m.startsWith('Switched from claude') && m.includes('to claude (opus, second)'))).toBe(true);
+    }, 40_000);
+
+    it('moves a task the user started along the project’s automatic fallback list', async () => {
+      registerAccounts(['second']);
+      await enable([{ provider: 'claude', profileId: 'second' }]);
+      manager = new RunManager(store, repoRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 1 } }) });
+      limited('default', '3600');
+      const queued = manager.startRun(workflow, { task: 'quick one mock:done', worktree: false, agentProfile: 'default' });
+      expect(store.getRun(queued.id)?.fallbackPolicy?.source).toBeUndefined();
+      await until(() => store.getRun(queued.id)?.agentProfile === 'second', 'the queued task to move');
+      expect(messages(queued.id).some((m) => m.startsWith('Rerouted to claude · second: claude · default is out of usage limits'))).toBe(true);
+    }, 40_000);
+
+    it('skips an allowed account already running as many tasks as the manager allows', async () => {
+      registerAccounts(['second', 'third']);
+      setManagerTaskAccountsLookup(() => ({
+        agents: [{ runner: 'claude', agentProfile: 'default' }, { runner: 'claude', agentProfile: 'second' }, { runner: 'claude', agentProfile: 'third' }],
+        maxRunning: 1,
+      }));
+      manager = new RunManager(store, repoRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 2 } }) });
+      const first = limited('default', '3600');
+      await until(() => store.getRun(first.id)?.autoResumeAt !== undefined, 'the default account to run out');
+      const busy = manager.startRun(workflow, { task: 'hold the account mock:slow', worktree: false, agentProfile: 'second' });
+      await until(() => store.getRun(busy.id)?.status === 'running', 'the second account to be busy');
+      const queued = manager.startRun(workflow, {
+        task: 'quick one mock:done', worktree: false, agentProfile: 'default', startedByManager,
+        managerAgent: { note: 'chosen', fallback: [...both, { provider: 'claude', profileId: 'third' }] },
+      });
+      await until(() => store.getRun(queued.id)?.agentProfile === 'third', 'the queued task to skip the busy account');
+      expect(messages(queued.id).some((m) => m.startsWith('Rerouted to claude · second'))).toBe(false);
+    }, 40_000);
+
+    it('a role-routed task moved off a limit is not routed again in the same sweep', async () => {
+      registerAccounts(['second', 'third']);
+      setManagerTaskAccountsLookup(() => ({
+        agents: ['default', 'second', 'third'].map((agentProfile) => ({ runner: 'claude', agentProfile, role: 'main' as const })),
+        maxRunning: 1,
+      }));
+      manager = new RunManager(store, repoRoot);
+      const first = limited('default', '3600');
+      await until(() => store.getRun(first.id)?.autoResumeAt !== undefined, 'the default account to run out');
+      // Still queued after its first start was refused: routing then leaves it to the limit reroute.
+      const queued = manager.startRun(workflow, {
+        task: 'quick one mock:done', worktree: false, agentProfile: 'default', startedByManager,
+        managerAgent: { note: 'chosen', routed: true, fallback: [...both, { provider: 'claude', profileId: 'third' }] },
+      });
+      await until(() => store.getRun(queued.id)?.status !== 'queued', 'the task to start');
+      const moves = messages(queued.id).filter((m) => m.startsWith('Rerouted to') || m.startsWith('Routed to'));
+      expect(moves).toHaveLength(1);
+      expect(store.getRun(queued.id)?.agentProfile).toBe('second');
+    }, 40_000);
+
     it('stays on an account the user picked by hand', async () => {
       registerAccounts(['second']);
       manager = new RunManager(store, repoRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 1 } }) });

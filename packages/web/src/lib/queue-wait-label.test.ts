@@ -12,6 +12,11 @@ it('says when a task resumes once every account it may move to is out of limits'
     .toBe('Waiting for limits on every allowed account · resumes 18:30 · Europe/Warsaw')
 })
 
+it('does not call a merely busy allowed account limited', () => {
+  expect(queueWaitLabel({ ...reason, othersBusy: true }, 'Europe/Warsaw'))
+    .toBe('Waiting for usage limit reset · 18:30 · Europe/Warsaw, or a busy allowed account to free up')
+})
+
 it('names the browser zone when the server zone is unknown', () => {
   const label = queueWaitLabel(reason)!
   const zone = new Date(reason.until).toLocaleTimeString([], { timeZoneName: 'short' }).split(' ').pop()!

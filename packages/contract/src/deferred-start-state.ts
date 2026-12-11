@@ -32,8 +32,12 @@ export const deferredCreationRecordSchema = z.object({
 export type DeferredCreationRecord = z.infer<typeof deferredCreationRecordSchema>;
 
 export const queueWaitReasonSchema = z.discriminatedUnion('kind', [
-  /** `anyAccount`: every account the task may move to is out of limits too; `until` is the first reset. */
-  z.object({ kind: z.literal('usage-reset'), until: z.string().datetime(), timeZone: z.string().optional(), anyAccount: z.literal(true).optional() }),
+  /** `anyAccount`: every account the task may move to is out of limits too; `until` is the first reset.
+   *  `othersBusy`: some of those accounts are only busy, so the task may also start when one frees up. */
+  z.object({
+    kind: z.literal('usage-reset'), until: z.string().datetime(), timeZone: z.string().optional(),
+    anyAccount: z.literal(true).optional(), othersBusy: z.literal(true).optional(),
+  }),
   z.object({ kind: z.literal('account-resume') }),
   /** Every account a manager may route this task to already runs as many tasks as it allows. */
   z.object({ kind: z.literal('account-busy') }),

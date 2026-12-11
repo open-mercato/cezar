@@ -3039,6 +3039,7 @@ export class RunManager {
           if (this.store.getRun(runId)?.promotedAt) this.store.updateRun(runId, { promotedAt: undefined });
           // Retired here: a run `requeueWhileHeld` sends back waits its turn again, Start now dropped.
           this.startNowRequested.delete(runId);
+          this.rerouteRefusals.delete(runId);
           // A forced sweep has to reach the spawn: the gate inside `execute` asks the same
           // question and would send this run straight back to the queue.
           if (forced) this.forceStarted.add(runId);
@@ -5098,6 +5099,8 @@ export class RunManager {
       }
       // Only once the handoff is queued: a skipped candidate never ran on that variant.
       if (effortNote) this.store.appendEvent(runId, { type: 'note', message: effortNote });
+      // The user never chose this fallback account: a later limit may move the task off it.
+      if (this.store.getRun(runId)?.accountPinnedByUser) this.store.updateRun(runId, { accountPinnedByUser: undefined });
       const stepId = [...(this.store.getRun(runId)?.steps ?? [])].reverse().find((step) => step.id.startsWith('continue-'))?.id;
       this.store.updateRun(runId, { fallbackEpisode: { attempted: [...attempted], ...(stepId ? { current: { key, stepId } } : {}) } });
       this.store.appendEvent(runId, {
@@ -5515,6 +5518,7 @@ export class RunManager {
   };
   private readonly onRunDeletedHolds = (id: string) => {
     this.holdInputs.delete(id);
+    this.rerouteRefusals.delete(id);
     this.onQueueHoldChange();
   };
 
@@ -5564,11 +5568,16 @@ export class RunManager {
     // Allowed accounts it may move to: the task resumes on whichever reopens first.
     const plan = until !== undefined && this.accountStore
       ? this.limitReroutePlan(run, this.accountStore, new Set(), defaultRunner) : undefined;
+    // Out of limits on every one of them, or some are only busy (running their cap, an API-key or
+    // resume hold): those free up at no known time, so the card must not call them limited.
+    let spread: { anyAccount: true } | { othersBusy: true } | undefined;
     if (plan && until !== undefined) {
-      for (const candidate of plan.candidates) {
+      const limited = plan.candidates.filter((candidate) => holds.deadline.has(candidateKey(candidate)));
+      for (const candidate of limited) {
         const at = holds.deadlines?.get(candidateKey(candidate));
         if (at !== undefined && at < until) until = at;
       }
+      spread = limited.length === plan.candidates.length ? { anyAccount: true } : { othersBusy: true };
       // That reset may not be this project's own hold: wake the queue for it.
       this.armHoldExpiry(until);
     }
@@ -5577,7 +5586,7 @@ export class RunManager {
       ? (run.queueWaitReason?.kind === 'heavy-slot' && this.heavyWaits.has(run.id) ? run.queueWaitReason : undefined)
       : until !== undefined ? {
         kind: 'usage-reset', until: new Date(until).toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        ...(plan ? { anyAccount: true as const } : {}),
+        ...spread,
       }
       : (holds.inFlight.has(key) && !resumeInFlight(run)) || waitingForManagerResume(this.queueAccountWaits.get(run.id), holds)
         ? { kind: 'account-resume' }
@@ -5668,9 +5677,14 @@ export class RunManager {
     const ownRunner = own.slice(0, own.indexOf(':'));
     const workflowDef = run.enforceReadOnly ? undefined : run.workflowDef;
     const { eligible } = eligibleFallbackCandidates(policy, new Set([own]), held, accounts, this.repoRoot, ownRunner, load, workflowDef);
-    const candidates = [...eligible.filter((c) => c.provider === ownRunner), ...eligible.filter((c) => c.provider !== ownRunner)];
+    // As in `managerRoute`: a pinned model or effort belongs to its runner, so it moves only between its accounts.
+    const pinned = (policy.modelExplicit ?? run.model !== undefined) || run.reasoningEffort !== undefined;
+    const candidates = [...eligible.filter((c) => c.provider === ownRunner), ...(pinned ? [] : eligible.filter((c) => c.provider !== ownRunner))];
     return candidates.length > 0 ? { own, candidates } : undefined;
   }
+
+  /** Refusals already noted per queued task, so a held queue does not repeat them every pump. */
+  private readonly rerouteRefusals = new Map<string, Set<string>>();
 
   /**
    * A queued task whose account is out of usage limits moves at once to an allowed account with
@@ -5716,9 +5730,14 @@ export class RunManager {
         changedBy: 'cezar: the account is out of usage limits',
       });
       if ('error' in moved) {
-        this.store.appendEvent(id, { type: 'note', message: `could not move to ${key.replace(':', ' · ')} — ${moved.error}` });
+        // Once per refusal: the sweep re-asks on every pump while the hold lasts.
+        const message = `could not move to ${key.replace(':', ' · ')} — ${moved.error}`;
+        const noted = this.rerouteRefusals.get(id) ?? new Set<string>();
+        if (!noted.has(message)) this.store.appendEvent(id, { type: 'note', message });
+        this.rerouteRefusals.set(id, noted.add(message));
         continue;
       }
+      this.rerouteRefusals.delete(id);
       load.set(key, (load.get(key) ?? 0) + 1);
       const resets = until !== undefined ? ` until ${formatWakeInstant(new Date(until))}` : '';
       this.store.appendEvent(id, { type: 'note', message: `Rerouted to ${key.replace(':', ' · ')}: ${plan.own.replace(':', ' · ')} is out of usage limits${resets}` });
@@ -5785,12 +5804,12 @@ export class RunManager {
         waiting.set(id, undefined);
         continue;
       }
-      if (limited && await this.rerouteOffLimit(id, holds, accounts, load, endpointHolds, projectConfig, modelsLocked)) {
-        if (this.disposed) return waiting;
-        run = this.store.getRun(id) ?? run;
-      }
+      const rerouted = limited && await this.rerouteOffLimit(id, holds, accounts, load, endpointHolds, projectConfig, modelsLocked);
+      if (this.disposed) return waiting;
+      if (rerouted) run = this.store.getRun(id) ?? run;
       if (!this.queue.includes(id)) continue;
-      const route: ManagerQueueRoute = routed ? this.managerRoute(run, holds, accounts, load, endpointHolds) : { kind: 'stay' };
+      // Just moved and already counted on its new account: routing it again would read it as busy there.
+      const route: ManagerQueueRoute = routed && !rerouted ? this.managerRoute(run, holds, accounts, load, endpointHolds) : { kind: 'stay' };
       let routeWait = route.kind === 'stay' ? undefined : route.reason;
       if (route.kind === 'move') {
         const projectModel = projectConfig?.defaultModelsAuto?.[route.runner] ? undefined : projectConfig?.defaultModels?.[route.runner];
@@ -7165,8 +7184,11 @@ export class RunManager {
       if (state) this.stopForAgentSwitch(runId, state);
       else if (this.starting.has(runId)) this.cancelledStarting.add(runId);
     }
-    // A later switch replaces a hand-picked account, so limits may move the task again.
-    if (this.store.getRun(runId)?.accountPinnedByUser) this.store.updateRun(runId, { accountPinnedByUser: undefined });
+    // A switch to another account replaces a hand-picked one, so limits may move the task again;
+    // a restart on the same account (the stall watchdog) keeps the user's pick.
+    const keptAccount = current.runner === input.runner
+      && (current.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID) === (input.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID);
+    if (!keptAccount && this.store.getRun(runId)?.accountPinnedByUser) this.store.updateRun(runId, { accountPinnedByUser: undefined });
     this.store.appendEvent(runId, { type: 'lifecycle', tone: 'info', message: summary });
     this.store.flush();
     void this.pump();
