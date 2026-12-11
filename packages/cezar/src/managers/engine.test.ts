@@ -3102,6 +3102,7 @@ describe('ManagerEngine', () => {
       const big = await goalTurn('third', reply('Three.'));
       expect(big.resume).toBeUndefined();
       expect(big.userPrompt).toContain('This is a new session');
+      expect(goals.session(id, goal.id).meta).toMatchObject({ turns: 1, contextTokens: 30_000 });
       clock += 56 * 60_000;
       expect((await goalTurn('fourth', reply('Four.'))).resume).toBeUndefined();
     });
@@ -3131,6 +3132,51 @@ describe('ManagerEngine', () => {
       expect(changed).not.toContain('unchanged since your previous turn');
       expect(changed).not.toContain('When the user raises a new problem in this chat');
       expect(await goalTurn('fourth')).toContain('unchanged since your previous turn');
+    });
+
+    it('a goal turn that failed leaves the next resumed turn the changed context in full', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ now: () => clock, goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Ship the drafts view' }, '2026-11-21T07:00:00.000Z');
+      const goalTurn = async (text: string, answer: Script) => {
+        backend.scripts.push(answer);
+        engine.sendGoalMessage(id, goal.id, text);
+        await settled(engine);
+        clock += 60_000;
+        return backend.specs.at(-1)!.userPrompt ?? '';
+      };
+      await goalTurn('first', reply('ok'));
+      goals.addChecklistItem(id, goal.id, { title: 'Phone row' }, '2026-11-21T08:30:00.000Z');
+      expect(await goalTurn('second', { play: (emit) => { emit({ type: 'usage-status', status: { contextTokens: 31_000 } }); emit({ type: 'error', message: 'boom' }); } })).toContain('(open) Phone row');
+      const after = await goalTurn('third', reply('ok'));
+      expect(backend.specs.at(-1)?.resume).toBe(true);
+      expect(after).toContain('(open) Phone row');
+      expect(after).not.toContain('unchanged since your previous turn');
+    });
+
+    it('a session a goal routine started gets the goal guidance on the next chat or follow-up turn', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ now: () => clock, goalsStore: goals });
+      const id = await create(engine, 0);
+      await engine.update(id, { jobs: [{ id: 'j1', name: 'Sweep', prompt: 'Check the open drafts', everyMinutes: 1440, enabled: true }] });
+      const goal = goals.create(id, { title: 'Ship the drafts view' }, '2026-11-21T07:00:00.000Z');
+      goals.linkRoutine(id, goal.id, { kind: 'manager-job', jobId: 'j1' }, '2026-11-21T07:00:00.000Z');
+      backend.scripts.push(reply('Swept.'));
+      await engine.runJob(id, 'j1');
+      await settled(engine);
+      expect(backend.specs[0]?.userPrompt).not.toContain('When the user raises a new problem in this chat');
+      clock += 5 * 60_000;
+      backend.scripts.push(reply('ok'));
+      engine.sendGoalMessage(id, goal.id, 'and now?');
+      await settled(engine);
+      expect(backend.specs[1]?.resume).toBe(true);
+      expect(backend.specs[1]?.userPrompt).toContain('When the user raises a new problem in this chat');
+      clock += 60_000;
+      backend.scripts.push(reply('ok'));
+      engine.sendGoalMessage(id, goal.id, 'next?');
+      await settled(engine);
+      expect(backend.specs[2]?.userPrompt).not.toContain('When the user raises a new problem in this chat');
     });
 
     it('in a trial copy, never resumes a session that came with the copy, only one the trial started (TRY-ON-MY-DATA.md)', async () => {
@@ -7508,6 +7554,31 @@ describe('ManagerEngine', () => {
       // The main chat has the card only: no follow-up turn there.
       expect(assistants(id).filter((message) => !message.taskReport)).toEqual([]);
       expect(store.state(id).followups).toEqual([]);
+    });
+
+    it('a goal task settling twice in the warm window: the second follow-up drops the guidance and says the context is unchanged', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = followedEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Ship the parser' }, '2026-12-01T10:00:00.000Z');
+      expect(await engine.createTask(id, { projectId: 'alpha', task: 'Parse the header', goalId: goal.id })).toMatchObject({ goal: { id: goal.id } });
+      const settle = async (seconds: number, count: number) => {
+        finalMessage('new-run', `Pass ${count} is in.`);
+        const done = run({ id: 'new-run', title: 'Parse the header', status: 'review', finishedAt: later(seconds) });
+        runs = [done];
+        backend.scripts.push(say(`Noted pass ${count}.`));
+        engine.taskChanged('alpha', dataDir(), done, () => undefined);
+        await vi.waitFor(() => expect(backend.specs).toHaveLength(count), { timeout: 5_000 });
+        await settled(engine);
+      };
+      await settle(1, 1);
+      await settle(2, 2);
+      expect(prompts()[0]).toContain('Tasks linked to this goal changed state');
+      expect(prompts()[0]).toContain('When the user raises a new problem in this chat');
+      expect(backend.specs[1]?.resume).toBe(true);
+      expect(prompts()[1]).toContain('Tasks linked to this goal changed state');
+      expect(prompts()[1]).not.toContain('When the user raises a new problem in this chat');
+      expect(prompts()[1]).toContain(`Goal: Ship the parser (id: ${goal.id}, unchanged since your previous turn`);
     });
 
     describe('a goal task reports in the goal chat (item-f3b833)', () => {

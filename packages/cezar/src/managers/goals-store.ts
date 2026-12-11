@@ -301,6 +301,8 @@ const goalSessionSchema = z.object({
     contextTokens: z.number().int().min(0).optional(),
     /** The goal context this transcript was last shown in full (`goalContextBlock`). */
     contextDigest: z.string().optional(),
+    /** A goal chat or follow-up turn showed the goal guidance; a routine's turn never does. */
+    guidanceShown: z.boolean().optional(),
   }).optional().catch(undefined),
 });
 export type GoalSessionState = z.infer<typeof goalSessionSchema>;

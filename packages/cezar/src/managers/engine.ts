@@ -605,7 +605,7 @@ interface Forward {
 interface TurnOrigin {
   startedAt: number;
   /** The session record before this turn, when it resumes one. */
-  prior?: NonNullable<ManagerState['sessions']['chat']> & { contextDigest?: string };
+  prior?: NonNullable<ManagerState['sessions']['chat']> & { contextDigest?: string; guidanceShown?: boolean };
 }
 
 const SESSION_FIELD = { chat: 'sessionId', watch: 'watchSessionId', job: 'jobSessionId' } as const;
@@ -4035,12 +4035,14 @@ export class ManagerEngine {
     if (saved && savedId && store.get(id) && turn.goalId && this.deps.goalsStore) {
       // Shown in full only once the turn ran; a failed one keeps what the resumed transcript had.
       const contextDigest = !error && turn.goalContext ? turn.goalContext.digest : resumeId ? priorSession?.contextDigest : undefined;
+      const guidanceShown = (!error && turn.goalContext !== undefined) || (resumeId !== undefined && priorSession?.guidanceShown === true);
       this.deps.goalsStore.saveSessionMeta(id, turn.goalId, savedId, {
         startedAt: priorSession?.startedAt ?? new Date(turnStartedAt).toISOString(),
         lastAt: this.iso(),
         turns: sessionTurn,
         ...(turnStats.context > 0 ? { contextTokens: turnStats.context } : priorSession?.contextTokens !== undefined ? { contextTokens: priorSession.contextTokens } : {}),
         ...(contextDigest !== undefined ? { contextDigest } : {}),
+        ...(guidanceShown ? { guidanceShown } : {}),
       });
     }
     if (saved && store.get(id) && !turn.goalId) {
@@ -4375,11 +4377,12 @@ export class ManagerEngine {
       && (meta.contextTokens ?? 0) < SESSION_CONTEXT_MAX;
   }
 
-  /** A resumed goal transcript already holds the guidance and, while unchanged, the context: each repeat cost ~5k tokens a turn. */
-  private resumedGoalPrompt(turn: ActiveTurn, meta: { contextDigest?: string } | undefined, prompt: string): string {
+  /** A resumed goal transcript that saw the guidance and, while unchanged, the context gets neither again: each repeat cost ~5k tokens a turn.
+   *  A session a routine started never saw the guidance, so it gets it once. */
+  private resumedGoalPrompt(turn: ActiveTurn, meta: { contextDigest?: string; guidanceShown?: boolean } | undefined, prompt: string): string {
     const context = turn.goalContext;
     if (!context) return prompt;
-    const trimmed = prompt.replace(`\n${context.guidance}`, () => '');
+    const trimmed = meta?.guidanceShown ? prompt.replace(`\n${context.guidance}`, () => '') : prompt;
     return meta?.contextDigest === context.digest ? trimmed.replace(context.full, () => context.same) : trimmed;
   }
 
