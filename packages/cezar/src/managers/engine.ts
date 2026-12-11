@@ -6094,6 +6094,8 @@ export class ManagerEngine {
       const sources = current.sourceTasks ?? [];
       const fresh = this.deps.store.get(id);
       if (!fresh || this.mergeModeFor(fresh, sources) !== 'auto') continue;
+      // New commits nobody judged: only an approval or a deliberate merge call merges this card now.
+      if (current.autoMergeHeld) continue;
       const action = current.action;
       const key = `${id}\0${action.projectId}\0${action.number}`;
       if (this.autoMerging.has(key)) continue;
@@ -6124,15 +6126,13 @@ export class ManagerEngine {
         this.settleAction(id, current, 'dismissed', MERGE_PROPOSALS_OFF_RESULT);
         continue;
       }
-      // New commits since the proposal: re-pin the card at the new head and keep it waiting, so a later
-      // check (or the user's approval) merges what is there now. Nothing for the user to do.
+      // New commits since the proposal: re-pin the card at the new head and hold it. Watch checks never
+      // merge commits nobody judged (a contributor's push included); an approval or a deliberate
+      // `cez-manager merge` does. Nothing for the user to do.
       if (outcome.movedTo) {
-        const repinned = { ...current, status: 'pending' as const, action: { ...action, headSha: outcome.movedTo } };
-        this.publish(id, repinned, true);
-        if (this.autoMergeBlocked.get(card.id) !== 'moved') {
-          this.autoMergeBlocked.set(card.id, 'moved');
-          this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `#${action.number} got new commits since it was proposed. Its card now points at the new head, and it merges once GitHub allows it.` }, true);
-        }
+        const held = { ...current, status: 'pending' as const, action: { ...action, headSha: outcome.movedTo }, autoMergeHeld: true as const };
+        this.publish(id, held, true);
+        this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `#${action.number} got new commits since it was proposed. Its card now points at the new head and waits for an approval or the next merge run.` }, true);
         this.emitChange(id);
         continue;
       }
@@ -6482,8 +6482,9 @@ export class ManagerEngine {
     if (body.mergeState.eligibility === 'queued') return settled('queued');
     const method = mergeMethod ?? action.method ?? body.mergeState.defaultMethod ?? body.mergeState.methods[0];
     if (!method) return { ok: false, result: 'This repository allows no merge method.' };
-    // The head the card pinned. An automatic merge refuses a push after it; one the user approved merges the
-    // current head (the card warns about the new commits), still pinned so a later push never merges unseen.
+    // The head the card pinned. An automatic merge refuses a push after it. One the user approved merges the
+    // head read at merge time, not the one the card showed: a moved head never blocks an approval (user
+    // decision, #2769); the card warns about it beforehand, and gh pins that read so nothing later slips in.
     const freshHead = body.mergeState.headSha;
     const moved = (code: unknown) => (code === 'stale-head' && freshHead !== action.headSha ? { movedTo: freshHead } : {});
     // Approved, yet a push landed mid-merge (gh's head pin held): nothing for the user to review, Retry merges it.

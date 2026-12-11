@@ -49,6 +49,8 @@ function stub(options: {
   rollup?: unknown[]; requiredContexts?: string[];
   /** GitHub answers mergeability UNKNOWN on this many core reads before computing it. */
   unknownReads?: number;
+  /** GitHub's compare between the card's head and the live one. */
+  compare?: { status: string; ahead_by: number };
 } = {}) {
   let coreReads = 0;
   let merged = options.merged ?? false;
@@ -75,6 +77,10 @@ function stub(options: {
           url: options.queueRead === 'different-url' ? url.replace('fixture-repo', 'other-repo') : url,
           headRefOid: options.queueRead === 'different-head' ? nextHead : headRefOid,
         } } };
+      }
+      if (verb?.includes('/compare/')) {
+        if (!options.compare) throw new Error('Synthetic compare unavailable');
+        return options.compare;
       }
       if (verb?.includes('/rules/branches/')) {
         if (options.rulesUnreadable) throw new Error('Rules unavailable');
@@ -236,6 +242,16 @@ describe('human GitHub merge executor', () => {
   });
 
   describe('a head that moved after the proposal', () => {
+    it.each([
+      ['a fast-forward counts its new commits', { status: 'ahead', ahead_by: 2 }, { newCommits: 2 }],
+      ['a rebase reads as rewritten, never the base commits it picked up', { status: 'diverged', ahead_by: 40 }, { rewritten: true }],
+      ['a rewound branch reads as rewritten', { status: 'behind', ahead_by: 0 }, { rewritten: true }],
+      ['an unreadable compare says nothing', undefined, undefined],
+    ] as const)('%s', async (_name, compare, expected) => {
+      stub(compare ? { compare } : {});
+      await expect(createGithubDriver(root, ref).commitsSince!(head, nextHead)).resolves.toEqual(expected);
+    });
+
     it('merges the current head when the user approved, pinning it with --match-head-commit', async () => {
       stub({ moved: true });
       await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, userApproved: true })).resolves.toMatchObject({ outcome: 'merged', mergeCommitSha: mergeCommit });

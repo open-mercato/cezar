@@ -866,6 +866,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     mergeOutcome: githubMergeOutcomeSchema.optional(),
     /** GitHub's refusal of the user's last merge attempt: the card stays pending with a Retry. */
     mergeError: z.object({ reason: z.string().max(1000), at: z.string() }).optional(),
+    /** An automatic merge met new commits: the card moved to the new head and watch checks no longer retry it (#2769). */
+    autoMergeHeld: z.literal(true).optional(),
   }),
   /** A quiet system line: "Connected to meblohand", "Merged #12". */
   z.object({

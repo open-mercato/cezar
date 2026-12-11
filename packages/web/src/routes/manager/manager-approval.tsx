@@ -264,10 +264,10 @@ export function MovedHeadWarning({ action, className }: { action: Extract<Manage
   const live = data.mergeState.headSha
   if (live.toLowerCase() === pinned.toLowerCase()) return null
   const count = data.newCommits
-  const text = count === undefined
-    ? 'The branch changed since this was proposed'
-    : count === 0
-      ? 'The branch was rewritten since this was proposed'
+  const text = data.rewritten
+    ? 'The branch was rewritten since this was proposed'
+    : count === undefined || count === 0
+      ? 'The branch changed since this was proposed'
       : `${count} new ${count === 1 ? 'commit' : 'commits'} since this was proposed`
   const href = compareUrl(action.prUrl ?? data.mergeState.url, pinned, live)
   return (

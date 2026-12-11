@@ -461,6 +461,8 @@ export const githubPrMergeStateResponseSchema = z.discriminatedUnion('available'
     mergeState: githubPrMergeStateSchema,
     /** With `?since=<sha>` and a head that moved: commits since it. Absent when GitHub cannot say. */
     newCommits: z.number().int().nonnegative().optional(),
+    /** With `?since=<sha>`: the branch was rebased or force-pushed, so a count would mislead. */
+    rewritten: z.literal(true).optional(),
   }),
   z.object({ available: z.literal(false), reason: z.string() }),
 ]);

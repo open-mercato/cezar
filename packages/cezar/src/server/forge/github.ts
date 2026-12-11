@@ -4543,13 +4543,18 @@ async function adminPermission(repoRoot: string, repoRef: GithubRepoRef | null, 
   return answer === undefined || answer === null ? 'unknown' : answer ? 'yes' : 'no';
 }
 
-const compareSchema = z.object({ ahead_by: z.number().int().nonnegative() });
+const compareSchema = z.object({ status: z.string(), ahead_by: z.number().int().nonnegative() });
 
-/** Commits on `to` that `from` lacks (a merge card's "new commits"); undefined when GitHub cannot say. */
-async function countCommitsSince(repoRoot: string, repoRef: GithubRepoRef, from: string, to: string): Promise<number | undefined> {
+/**
+ * A merge card's "new commits": a count only for a plain fast-forward. After a rebase `ahead_by` also
+ * counts the base's commits, so a diverged (or rewound) branch reads as rewritten instead.
+ */
+async function countCommitsSince(repoRoot: string, repoRef: GithubRepoRef, from: string, to: string): Promise<{ newCommits: number } | { rewritten: true } | undefined> {
   try {
     const out = await gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}/compare/${from}...${to}`, '--hostname', repoRef.host ?? GITHUB_COM]);
-    return compareSchema.parse(JSON.parse(out)).ahead_by;
+    const compare = compareSchema.parse(JSON.parse(out));
+    if (compare.status === 'ahead') return { newCommits: compare.ahead_by };
+    return compare.status === 'diverged' || compare.status === 'behind' ? { rewritten: true } : undefined;
   } catch {
     return undefined;
   }

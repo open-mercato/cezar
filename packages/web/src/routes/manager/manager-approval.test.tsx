@@ -71,9 +71,10 @@ describe('ActionCard', () => {
     const pinned = 'a'.repeat(40)
     const live = 'b'.repeat(40)
     const card = { ...merge, headSha: pinned, prUrl: 'https://github.com/fixture-owner/fixture-repo/pull/12' } as ManagerActionRequest
-    const seedHead = (headSha: string, newCommits?: number) => (client: QueryClient) => client.setQueryData(['merge-card-head', 'alpha', 12, pinned], {
+    const seedHead = (headSha: string, newCommits?: number, rewritten?: true) => (client: QueryClient) => client.setQueryData(['merge-card-head', 'alpha', 12, pinned], {
       available: true,
       ...(newCommits !== undefined ? { newCommits } : {}),
+      ...(rewritten ? { rewritten } : {}),
       mergeState: { number: 12, title: 'Fix the thing', url: 'https://github.com/fixture-owner/fixture-repo/pull/12', state: 'open', headSha },
     })
 
@@ -83,6 +84,14 @@ describe('ActionCard', () => {
       expect(warning?.textContent).toContain('3 new commits since this was proposed')
       expect(warning?.querySelector('a')?.getAttribute('href')).toBe(`https://github.com/fixture-owner/fixture-repo/compare/${pinned}...${live}`)
       expect(screen.getByRole('button', { name: 'Merge' })).toBeTruthy()
+    })
+
+    it('says the branch was rewritten after a rebase or force-push, with no count', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(live, undefined, true))
+      const warning = document.querySelector('[data-slot="manager-merge-moved-head"]')
+      expect(warning?.textContent).toContain('The branch was rewritten since this was proposed')
+      expect(warning?.textContent).not.toMatch(/new commits?/)
+      expect(warning?.querySelector('a')?.getAttribute('href')).toBe(`https://github.com/fixture-owner/fixture-repo/compare/${pinned}...${live}`)
     })
 
     it('says nothing while the head is the one proposed', () => {

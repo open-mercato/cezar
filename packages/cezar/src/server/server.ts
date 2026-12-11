@@ -8746,8 +8746,8 @@ export function createAppParts(deps: ServerDeps) {
         const state = await forge.prMergeState(parsed.data.number, { refresh: query.refresh === '1' });
         // A merge card's pinned head: how many commits landed since, for its warning.
         if (!state.available || !query.since || state.mergeState.headSha.toLowerCase() === query.since.toLowerCase()) return c.json(state);
-        const newCommits = await forge.commitsSince?.(query.since, state.mergeState.headSha);
-        return c.json({ ...state, ...(newCommits !== undefined ? { newCommits } : {}) });
+        const since = await forge.commitsSince?.(query.since, state.mergeState.headSha);
+        return c.json({ ...state, ...(since && 'newCommits' in since ? { newCommits: since.newCommits } : {}), ...(since && 'rewritten' in since ? { rewritten: true as const } : {}) });
       },
     )
 
