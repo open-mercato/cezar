@@ -9932,20 +9932,41 @@ export function createAppParts(deps: ServerDeps) {
   // from here while its runs are unchanged: a live store's run events bump its version, a cold
   // project's runs.json stat is its key, and the TTL lets time-based states move on their own.
   const RUNS_INDEX_COUNTS_TTL_MS = 5 * 60_000;
-  const storeVersions = new WeakMap<object, { version: number }>();
-  const storeVersion = (store: { on(event: string, listener: () => void): unknown }): number => {
+  // Keyed by store INSTANCE as well as its version: a rebuilt context's fresh store must never
+  // reuse the share its predecessor cached, whatever its recovery changed.
+  const storeVersions = new WeakMap<object, { instance: number; version: number }>();
+  let storeInstances = 0;
+  const storeVersion = (store: { on(event: string, listener: () => void): unknown }): string => {
     let entry = storeVersions.get(store);
     if (!entry) {
-      const created = { version: 0 };
+      storeInstances += 1;
+      const created = { instance: storeInstances, version: 0 };
       const bump = () => { created.version += 1; };
       store.on('run', bump);
       store.on('deleted', bump);
       storeVersions.set(store, created);
       entry = created;
     }
-    return entry.version;
+    return `${entry.instance}.${entry.version}`;
   };
   const countsShares = new Map<string, { key: string; at: number; share: RunsIndexCountsShare }>();
+
+  // One All tasks refresh refetches every loaded page and the Needs you strip, each with the same
+  // `snapshot` id: the first request scans, the rest page the same rows, so a refresh costs one
+  // scan however many pages are loaded. Short-lived and bounded; a miss just scans again.
+  const RUNS_INDEX_SNAPSHOT_TTL_MS = 20_000;
+  const RUNS_INDEX_SNAPSHOT_MAX = 8;
+  interface RunsIndexSnapshot { at: number; projects: ProjectListEntry[]; roots: Map<string, string>; runs: RunIndexEntry[] }
+  const runsIndexSnapshots = new Map<string, RunsIndexSnapshot>();
+  const readRunsIndexSnapshot = (key: string): RunsIndexSnapshot | undefined => {
+    const now = Date.now();
+    for (const [id, entry] of runsIndexSnapshots) if (now - entry.at >= RUNS_INDEX_SNAPSHOT_TTL_MS) runsIndexSnapshots.delete(id);
+    return runsIndexSnapshots.get(key);
+  };
+  const writeRunsIndexSnapshot = (key: string, entry: Omit<RunsIndexSnapshot, 'at'>) => {
+    runsIndexSnapshots.set(key, { at: Date.now(), ...entry });
+    while (runsIndexSnapshots.size > RUNS_INDEX_SNAPSHOT_MAX) runsIndexSnapshots.delete(runsIndexSnapshots.keys().next().value!);
+  };
 
   const runsIndexRoutes = new Hono()
     .get('/workspace/runs-index', queryZodValidator(runsIndexQuerySchema), async (c) => {
@@ -9955,20 +9976,24 @@ export function createAppParts(deps: ServerDeps) {
       const countsCached = countsOnly && query.goal === undefined && query.workspace === undefined && query.project === undefined
         && query.q === undefined && query.archived === undefined;
       const shares: RunsIndexCountsShare[] = [];
-      let projects: ProjectListEntry[] = [];
-      try {
-        const selector = capabilities().singleProject
-          ? { projectId: await resolveBootProject() }
-          : undefined;
-        projects = await listProjects(selector);
-      } catch {
-        // unreadable workspace — an empty index, never a 500. The palette degrades to the
-        // active project's own run list, which it holds either way.
+      const snapshotKey = paged && !countsOnly ? query.snapshot : undefined;
+      const snapshot = snapshotKey ? readRunsIndexSnapshot(snapshotKey) : undefined;
+      let projects: ProjectListEntry[] = snapshot ? snapshot.projects : [];
+      if (!snapshot) {
+        try {
+          const selector = capabilities().singleProject
+            ? { projectId: await resolveBootProject() }
+            : undefined;
+          projects = await listProjects(selector);
+        } catch {
+          // unreadable workspace — an empty index, never a 500. The palette degrades to the
+          // active project's own run list, which it holds either way.
+        }
       }
       const bootId = await resolveBootProject(projects);
       // The unfiltered ⌘K index stays exactly as it was: no labels, no lookups. Counts alone read
       // places only when a goal or workspace filter needs them, and never the accounts.
-      const needsPlaces = paged && (!countsOnly || query.goal !== undefined || query.workspace !== undefined || query.q !== undefined);
+      const needsPlaces = !snapshot && paged && (!countsOnly || query.goal !== undefined || query.workspace !== undefined || query.q !== undefined);
       let places: TaskPlaceLookup | undefined;
       if (needsPlaces) {
         try {
@@ -9977,11 +10002,11 @@ export function createAppParts(deps: ServerDeps) {
           // Unreadable manager state: rows go out without goal labels rather than not at all.
         }
       }
-      const accountNames = paged && !countsOnly ? await agentAccountNames() : undefined;
-      let runs: RunIndexEntry[] = [];
+      const accountNames = !snapshot && paged && !countsOnly ? await agentAccountNames() : undefined;
+      let runs: RunIndexEntry[] = snapshot ? [...snapshot.runs] : [];
       const truncated: string[] = [];
-      const roots = new Map<string, string>();
-      for (const project of projects) {
+      const roots = new Map<string, string>(snapshot?.roots ?? []);
+      for (const project of snapshot ? [] : projects) {
         // No folder, no runs to read. `not-git` still has an `.ai/cezar` worth indexing.
         if (project.status === 'missing') continue;
         roots.set(project.id, project.root);
@@ -10059,6 +10084,7 @@ export function createAppParts(deps: ServerDeps) {
       }
       // The slim rows carry no steps — sort on the value computed from them, never re-derive it.
       runs.sort((a, b) => compareIsoDesc(a.lastActivityAt, b.lastActivityAt));
+      if (snapshotKey && !snapshot) writeRunsIndexSnapshot(snapshotKey, { projects, roots: new Map(roots), runs: [...runs] });
       const page = paged
         ? queryRunsIndex(
             runs,

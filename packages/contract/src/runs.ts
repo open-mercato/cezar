@@ -885,6 +885,8 @@ export const runsIndexQuerySchema = z.object({
   archived: z.enum(['0', '1']).optional(),
   /** `counts`: tab counts only, no rows and no per-row labels (the sidebar's All tasks row). */
   view: z.enum(['counts']).optional(),
+  /** One All tasks refresh's id: every page asked with it is cut from one scan (short-lived). */
+  snapshot: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
 });
 export type RunsIndexQuery = z.infer<typeof runsIndexQuerySchema>;
 

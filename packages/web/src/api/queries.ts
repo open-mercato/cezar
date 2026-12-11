@@ -1400,7 +1400,11 @@ export const ALL_TASKS_REFRESH_MS = 10_000
 export function useRunsIndexPages(query: Omit<RunsIndexQuery, 'before' | 'paged'>, enabled = true) {
   return useInfiniteQuery({
     queryKey: [...allTasksPagesKey, query] as const,
-    queryFn: ({ pageParam, signal }) => getRunsIndexPage({ ...query, ...(pageParam ? { before: pageParam } : {}) }, { signal }),
+    queryFn: ({ pageParam, signal }) => getRunsIndexPage({
+      ...query,
+      ...(pageParam ? { before: pageParam } : {}),
+      ...(refreshSnapshot ? { snapshot: refreshSnapshot } : {}),
+    }, { signal }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => (page.hasMore && page.nextCursor ? page.nextCursor : undefined),
     enabled,
@@ -1419,18 +1423,30 @@ export function useRunsIndexCounts(enabled = true) {
   })
 }
 
+/** Set while a refresh refetches: every page it asks for names it, so the server scans once. */
+let refreshSnapshot: string | undefined
+let refreshCount = 0
+
 /**
  * Refresh what All tasks shows now: the counts, and every loaded page of each open list. An
  * infinite query refetches its pages in order, each from the fresh previous page's cursor, so a
  * task that arrived at the top pushes rows down instead of dropping them off a page boundary, and
  * no row shows twice. The run stream calls this through `createAllTasksRefresher` (at most every
- * 10 s); lists nobody shows are only marked stale.
+ * 10 s); lists nobody shows are only marked stale. Every page of one refresh, across the list and
+ * the Needs you strip, carries one `snapshot` id, so the server scans the workspace once for it.
  */
 export async function refreshAllTasks(queryClient: QueryClient): Promise<void> {
-  await Promise.allSettled([
-    queryClient.invalidateQueries({ queryKey: allTasksCountsKey }),
-    queryClient.invalidateQueries({ queryKey: allTasksPagesKey }),
-  ])
+  refreshCount += 1
+  const id = `r${Date.now().toString(36)}${refreshCount.toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  refreshSnapshot = id
+  try {
+    await Promise.allSettled([
+      queryClient.invalidateQueries({ queryKey: allTasksCountsKey }),
+      queryClient.invalidateQueries({ queryKey: allTasksPagesKey }),
+    ])
+  } finally {
+    if (refreshSnapshot === id) refreshSnapshot = undefined
+  }
 }
 
 /** `refreshAllTasks` at most once per `ALL_TASKS_REFRESH_MS`, the last call trailing. */
@@ -2297,8 +2313,11 @@ export function writePatchedRunToCaches(queryClient: QueryClient, updated: RunRe
  * keys on `projectId + id`, because a run id is only unique inside one project), and this
  * mutation knows a run only by id — deriving the project from the router would couple a data hook
  * to a `<Router>` that its own unit tests, and any non-routed caller, do not provide. Nothing is
- * observing the index while you are in a thread, so this costs no request: it simply means the
- * global page's next mount reads the truth instead of a stale snapshot.
+ * observing the ⌘K index while you are in a thread, so that half costs no request: the global
+ * page's next mount reads the truth instead of a stale snapshot. The All tasks half does cost
+ * one: the sidebar's All tasks counts are always mounted, so each call refetches them once
+ * (`view=counts`, which the server answers from its per-project cache). Pages refetch only
+ * while the All tasks view is open.
  */
 function invalidateRunsIndex(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.runsIndex })

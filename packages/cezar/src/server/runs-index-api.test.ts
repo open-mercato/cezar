@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, wri
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunsIndexResponse } from '@open-mercato/cezar-contract';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -731,6 +731,64 @@ describe('workspace runs index API', () => {
       expect((await counts())?.all).toBe(2);
       store.updateRun(live.id, { status: 'failed' });
       expect(await counts()).toMatchObject({ failed: 2 });
+    });
+
+    it('cuts every page of one refresh from one scan', async () => {
+      await registerProject(otherRoot);
+      const cold = (titles: string[]) => seedColdProject(otherRoot, titles.map((title, index) =>
+        storedRun({ id: `t${index}`, title, createdAt: `2026-07-14T10:0${index}:00Z` })));
+      cold(['Task zero', 'Task one', 'Task two']);
+      const app = makeApp();
+      const page = async (path: string) => {
+        const res = await apiRequest(app, `/api/v1/workspace/runs-index?paged=1&limit=1${path}`);
+        expect(res.status).toBe(200);
+        return (await res.json()) as RunsIndexResponse;
+      };
+      const first = await page('&snapshot=refresh-1');
+      expect(first.runs.map((run) => run.title)).toEqual(['Task two']);
+
+      // The workspace changes between pages: one refresh's later pages still read its one scan.
+      cold(['Task zero', 'Task one', 'Task two', 'Task three']);
+      const second = await page(`&snapshot=refresh-1&before=${encodeURIComponent(first.nextCursor!)}`);
+      const third = await page(`&snapshot=refresh-1&before=${encodeURIComponent(second.nextCursor!)}`);
+      expect([second, third].map((answer) => answer.runs[0]?.title)).toEqual(['Task one', 'Task zero']);
+      expect(third.hasMore).toBe(false);
+      expect(third.counts?.all).toBe(3);
+
+      // A new refresh, or a plain page load, scans again.
+      expect((await page('&snapshot=refresh-2')).counts?.all).toBe(4);
+      expect((await page('')).counts?.all).toBe(4);
+    });
+
+    it('never answers a rebuilt store with the counts its predecessor cached', async () => {
+      await registerProject(repoRoot);
+      const other = await registerProject(otherRoot);
+      const dirA = mkdtempSync(join(realpathSync(tmpdir()), 'cez-runs-index-store-a-'));
+      const dirB = mkdtempSync(join(realpathSync(tmpdir()), 'cez-runs-index-store-b-'));
+      const before = RunStore.open(dirA);
+      const after = RunStore.open(dirB);
+      try {
+        before.createRun({ title: 'Before rebuild', workflow: 'build', task: 't', steps: [] });
+        // The rebuilt project's recovery left two failed tasks, before anything subscribed to it.
+        for (const title of ['Recovered one', 'Recovered two']) {
+          const run = after.createRun({ title, workflow: 'build', task: 't', steps: [] });
+          after.updateRun(run.id, { status: 'failed' });
+        }
+        const contexts = new ProjectContexts({ listProjects });
+        let current = before;
+        vi.spyOn(contexts, 'peek').mockImplementation((id) => (id === other.id ? ({ store: current } as unknown as ReturnType<ProjectContexts['peek']>) : undefined));
+        const app = makeApp({ contexts });
+        const counts = async () => ((await (await apiRequest(app, '/api/v1/workspace/runs-index?view=counts')).json()) as RunsIndexResponse).counts;
+        expect(await counts()).toMatchObject({ all: 1, failed: 0 });
+        current = after;
+        expect(await counts()).toMatchObject({ all: 2, failed: 2 });
+        contexts.disposeAll();
+      } finally {
+        before.flush();
+        after.flush();
+        rmSync(dirA, { recursive: true, force: true });
+        rmSync(dirB, { recursive: true, force: true });
+      }
     });
 
     it('reads no manager state with managers off', async () => {
