@@ -9,11 +9,13 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { LinkScope } from '@/lib/project-router'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
+import { HeaderGitSlotContext } from '@/routes/task-git/header-git-slot'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useNewViewPhone } from '../new-view-shell'
 import { usePhoneBack } from '../phone-back'
 import { PhoneWorkspaceMenu } from '../phone-workspace-chrome'
+import { HeaderGitButton } from '../task/header-git-button'
 
 /** The task workspace's views (`layout-state.ts` `ViewId`). */
 export type TaskView = 'session' | 'changes' | 'commits' | 'files' | 'browser' | 'graph' | 'assets' | 'terminal'
@@ -93,9 +95,13 @@ export function GoalTaskView({
         <div className="min-h-0 min-w-0 flex-1 overflow-clip">
           <ProjectScopeProvider projectId={scopeId}>
             <LinkScope projectId={projectId}>
-              <Suspense fallback={<LoadingState label="Loading task…" />}>
-                {view === 'notes' ? <TaskNotes /> : <TaskWorkspace {...(view ? { view } : {})} />}
-              </Suspense>
+              {/* The new view's header git button (spec 2026-12-11-chat-first-task-view § 1); Classic
+                  never sets the slot, so its header is unchanged. */}
+              <HeaderGitSlotContext.Provider value={HeaderGitButton}>
+                <Suspense fallback={<LoadingState label="Loading task…" />}>
+                  {view === 'notes' ? <TaskNotes /> : <TaskWorkspace {...(view ? { view } : {})} />}
+                </Suspense>
+              </HeaderGitSlotContext.Provider>
             </LinkScope>
           </ProjectScopeProvider>
         </div>
