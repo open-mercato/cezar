@@ -562,7 +562,7 @@ describe('the managers routes', () => {
     }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
     expect(await decided.json()).toEqual({ ok: true });
     const { messages } = (await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; result?: string }> };
-    expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'done', result: 'Merged #128' });
+    expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'done', result: 'Merged #128 (merge commit abcdef0)' });
 
     const again = await runInRelayScope({ deviceId: 'fixture' }, approve);
     expect(again.status).toBe(409);

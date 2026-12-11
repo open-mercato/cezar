@@ -4569,7 +4569,8 @@ async function mergePullRequest(
       // The user approved this merge: branch rules alone never stop it, gh runs and GitHub decides (#2760).
       const userMay = input.userApproved === true && !current.canMerge
         && current.blockers.length > 0 && current.blockers.every(({ code }) => BRANCH_RULE_BLOCKERS.has(code));
-      const bypass = autoBypass || (forceAdmin && input.userApproved === true);
+      // The admin retry re-reads the state: a conflict, draft or merge queue that appeared meanwhile is never bypassed.
+      const bypass = autoBypass || (forceAdmin && input.userApproved === true && (current.canMerge || userMay));
       const bypassedRules = bypass ? (autoBypass ? 'review required' : branchRuleReasons(current)) : undefined;
       if (!current.canMerge && !bypass && !userMay) {
         const error = reviewBlocked
