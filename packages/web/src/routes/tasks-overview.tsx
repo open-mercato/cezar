@@ -1,5 +1,6 @@
 import { ScheduledTasks } from '@/components/scheduled-tasks'
 import { useScheduledTasksGate } from '@/lib/scheduled-tasks-gate'
+import { useHasSendingMessage } from '@/routes/task-thread/pending-messages'
 import { runModelLine, titleWithModel } from '@/lib/actual-model'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
@@ -18,6 +19,7 @@ import {
   GitBranchIcon,
   ListChecksIcon,
   LinkIcon,
+  LoaderCircleIcon,
   MemoryStickIcon,
   PencilIcon,
   PlusIcon,
@@ -1404,13 +1406,19 @@ function TaskTableCell({
   gitRepo: boolean
 }) {
   const repoBase = React.useContext(RepoBaseContext)
+  const sending = useHasSendingMessage(run.id) && run.status !== 'running'
   if (!expanded) return <FoldedTd column={column.id} />
 
   switch (column.id) {
     case 'status':
       return (
         <td data-column-id={column.id} className={TD_BASE}>
-          {isQuietStatus(run) ? (
+          {sending ? (
+            <Pill data-slot="sending-pill">
+              <LoaderCircleIcon aria-hidden="true" className="size-3 shrink-0 animate-spin text-muted-foreground" />
+              sending…
+            </Pill>
+          ) : isQuietStatus(run) ? (
             <QuietStatus attention={attention} archived={Boolean(run.archived)} />
           ) : (
             /* A scheduled run wears its appointment in the pill, the way a queued one wears its
@@ -1546,7 +1554,8 @@ function TitleCell({
   const title = runTitle(run)
   const editor = useTitleEditor(title, (next) => onRename(run.id, next))
   const statusId = React.useId()
-  const quiet = isQuietStatus(run)
+  const sending = useHasSendingMessage(run.id) && run.status !== 'running'
+  const quiet = isQuietStatus(run) && !sending
   // Read/unread (#unread-done-items): promote an unread done item (bright + semibold)
   // and dim a read one, matching the sidebar row exactly so the two surfaces read as one grammar.
   const unread = isUnread(run)
@@ -1747,7 +1756,8 @@ const TaskCard = React.memo(function TaskCard({
   const subtasks = subtaskLabel(childCount)
   const hasDirectionalUsage = run.inputTokens !== undefined || run.outputTokens !== undefined
   const statusId = React.useId()
-  const quiet = isQuietStatus(run)
+  const sending = useHasSendingMessage(run.id) && run.status !== 'running'
+  const quiet = isQuietStatus(run) && !sending
 
   // Open cards put the title on its own line after the status, age and pin: rendered there in the
   // DOM too, so reading and focus order follow what the eye sees.
@@ -1794,7 +1804,12 @@ const TaskCard = React.memo(function TaskCard({
       <div data-slot="task-card-head" className={cn('flex items-start gap-2.5', !quiet && 'flex-wrap gap-y-1.5')}>
         {selectable ? <TaskSelectionCheckbox label={`Select ${runTitle(run)}`} checked={selected}
           disabled={actionsBusy} onChange={() => onSelect(run.id)} /> : null}
-        {quiet ? (
+        {sending ? (
+          <Pill data-slot="sending-pill" className="mt-px shrink-0">
+            <LoaderCircleIcon aria-hidden="true" className="size-3 shrink-0 animate-spin text-muted-foreground" />
+            sending…
+          </Pill>
+        ) : quiet ? (
           <QuietStatus attention={attention} archived={Boolean(run.archived)} className="mt-1.5 px-1" />
         ) : (
           <Pill dot={attention.tone} pulse={attention.pulse} className="mt-px shrink-0" title={scheduled?.title}>

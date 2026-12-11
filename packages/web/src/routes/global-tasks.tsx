@@ -7,6 +7,7 @@ import {
   EyeOffIcon,
   LayersIcon,
   ListChecksIcon,
+  LoaderCircleIcon,
   SearchIcon,
   SearchXIcon,
   XIcon,
@@ -14,6 +15,7 @@ import {
 import * as React from 'react'
 import { useOptionalTaskTags } from '@/api/task-tags'
 import { groupTagsByName, NO_TASK_TAG, tagSwatchClass } from '@/lib/task-tags'
+import { useHasSendingMessage } from '@/routes/task-thread/pending-messages'
 import { Link, useLocation, useNavigationType, useSearchParams } from 'react-router'
 
 import { archiveProjectRun, setProjectRunRead } from '@/api/client'
@@ -1080,7 +1082,8 @@ const TaskRow = React.memo(function TaskRow({
   // is project-scoped and so cannot reach forty projects at once.
   const usage = usageCells(run, run.usage)
   const statusId = React.useId()
-  const quiet = isQuietStatus(run)
+  const sending = useHasSendingMessage(run.id) && run.status !== 'running'
+  const quiet = isQuietStatus(run) && !sending
 
   return (
     <tr
@@ -1092,7 +1095,12 @@ const TaskRow = React.memo(function TaskRow({
       className="group/row hover:bg-muted"
     >
       <td className={TD_BASE}>
-        {quiet ? (
+        {sending ? (
+          <Pill data-slot="sending-pill">
+            <LoaderCircleIcon aria-hidden="true" className="size-3 shrink-0 animate-spin text-muted-foreground" />
+            sending…
+          </Pill>
+        ) : quiet ? (
           <QuietStatus attention={attention} archived={Boolean(run.archived)} />
         ) : (
           <Pill dot={attention.tone} pulse={attention.pulse}>

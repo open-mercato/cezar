@@ -1,3 +1,4 @@
+import { LoaderCircleIcon } from 'lucide-react'
 import * as React from 'react'
 import { useLocation } from 'react-router'
 
@@ -14,6 +15,7 @@ import { RepoBaseContext, ROW_ACTION_BUTTON_CLASS, ROW_ACTIONS_CLASS, ROW_META_Y
 import { toast } from '@/components/ui/toaster'
 import { UnreadMarker } from '@/components/unread-marker'
 import { deriveAttention } from '@/lib/attention'
+import { useHasSendingMessage } from '@/routes/task-thread/pending-messages'
 import { currentTasks } from '@/lib/current-tasks'
 import { shortAge } from '@/lib/format'
 import { Link, pathnameProjectId, useActiveProjectId, useProjectMatch } from '@/lib/project-router'
@@ -100,6 +102,7 @@ const CurrentTaskRow = React.memo(function CurrentTaskRow({
   const canArchive = Boolean(onToggleArchive) && (Boolean(run.archived) || !isRunActive(run.status))
   const hasActions = Boolean(onTogglePin) || canArchive
   const attention = deriveAttention(run)
+  const sending = useHasSendingMessage(run.id) && run.status !== 'running'
   const statusId = React.useId()
   const reference = taskReference(run, React.useContext(RepoBaseContext))
   const title = runTitle(run)
@@ -124,7 +127,11 @@ const CurrentTaskRow = React.memo(function CurrentTaskRow({
         onClick={onNavigate}
         className="-ml-2.5 flex shrink-0 items-center self-stretch pl-2.5"
       >
-        <StatusDot id={statusId} tone={attention.tone} pulse={attention.pulse} aria-label={attention.label} role="img" />
+        {sending ? (
+          <LoaderCircleIcon id={statusId} role="img" aria-label="sending" className="size-3 shrink-0 animate-spin text-muted-foreground" />
+        ) : (
+          <StatusDot id={statusId} tone={attention.tone} pulse={attention.pulse} aria-label={attention.label} role="img" />
+        )}
       </Link>
       {reference ? (
         <TaskReferenceChip run={run} reference={reference} compact className="h-auto shrink-0 gap-[2px] px-1.5 py-px text-micro" />

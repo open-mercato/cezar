@@ -10,6 +10,7 @@ import {
   resetPendingMessages,
   serverDeferredMessages,
   trackPendingSend,
+  useHasSendingMessage,
   usePendingMessages,
   type PendingMessage,
   type ServerDeferredMessage,
@@ -361,5 +362,47 @@ describe('serverDeferredMessages', () => {
     expect(serverDeferredMessages({
       deferredMessages: [{ id: 'd1', text: 'held', imageCount: 2, createdAt: 'now' }, null, { id: 3 }],
     } as unknown as ApiRun)).toEqual([{ id: 'd1', text: 'held', imageCount: 2 }])
+  })
+})
+
+describe('useHasSendingMessage', () => {
+  afterEach(() => {
+    resetPendingMessages()
+  })
+
+  it('is true only while a send is awaiting the server response', async () => {
+    const { result } = renderHook(() => useHasSendingMessage('r1'))
+    expect(result.current).toBe(false)
+
+    let resolve!: (value: unknown) => void
+    const promise = new Promise((r) => { resolve = r })
+    let tracked!: Promise<unknown>
+    act(() => {
+      tracked = trackPendingSend('r1', 'hello', 0, () => promise)
+    })
+    expect(result.current).toBe(true)
+
+    await act(async () => {
+      resolve({ continued: true })
+      await tracked
+    })
+    expect(result.current).toBe(false)
+  })
+
+  it('clears when the send fails', async () => {
+    const { result } = renderHook(() => useHasSendingMessage('r1'))
+    let reject!: (err: Error) => void
+    const promise = new Promise((_r, j) => { reject = j })
+    let tracked!: Promise<unknown>
+    act(() => {
+      tracked = trackPendingSend('r1', 'hello', 0, () => promise).catch(() => undefined)
+    })
+    expect(result.current).toBe(true)
+
+    await act(async () => {
+      reject(new Error('network'))
+      await tracked
+    })
+    expect(result.current).toBe(false)
   })
 })

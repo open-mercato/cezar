@@ -321,6 +321,7 @@ export function statusChipLabel(run: ApiRun, queuePosition?: number): string | n
       return run.fallbackEpisode?.pending ? 'Switching agent' : `Queued${queuePosition !== undefined ? ` #${queuePosition}` : ''}`
     case 'running': {
       if (run.activity === 'monitoring') return 'Monitoring'
+      if (run.activity === 'starting') return 'Starting…'
       // The step name only where there is more than one to tell apart.
       const step = run.steps.length > 1 ? run.steps[activeStepIndex(run.steps)]?.name : undefined
       return step ? `Running · ${step}` : 'Running'

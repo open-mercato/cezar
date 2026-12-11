@@ -227,6 +227,11 @@ export function deriveAttention(run: AttentionInput): Attention {
     // `running` bucket — no notification, no "Needs you" — with its own label.
     return { bucket: 'running', tone: 'violet', pulse: true, label: 'monitoring' }
   }
+  if (run.status === 'running' && run.activity === 'starting') {
+    // A Continue cezar accepted and is still preparing (worktree, dependencies): the message is
+    // with cezar, the agent has not started. Still the `running` bucket, with its own words.
+    return { bucket: 'running', tone: 'violet', pulse: true, label: 'starting' }
+  }
   if (run.status === 'running') {
     return { bucket: 'running', tone: 'violet', pulse: true, label: 'running' }
   }
