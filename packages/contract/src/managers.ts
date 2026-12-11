@@ -375,6 +375,8 @@ export type ManagerStatus = z.infer<typeof managerStatusSchema>;
 /** A manager plus what the sidebar row and the chat header show. */
 export const managerSummarySchema = managerSchema.extend({
   status: managerStatusSchema,
+  /** Goal ids with a manager turn currently running or queued. */
+  workingGoalIds: z.array(z.string()).optional(),
   /** The registered projects `projects` resolves to right now — `all` included. */
   connectedProjectIds: z.array(z.string()),
   lastActivityAt: z.string().optional(),
@@ -841,6 +843,12 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     }).optional(),
     /** The owning goal when an instruction was routed to a goal chat or filed task. */
     routedGoal: z.object({ workspaceId: managerIdSchema, goalId: splitGoalId }).optional(),
+    /** Tasks started when this goal opened or during this turn: rendered as live clickable chips. */
+    startedTasks: z.array(z.object({
+      projectId: boundedId,
+      runId: boundedId,
+      title: z.string().max(200).optional(),
+    })).max(20).optional(),
     /** Posted by the server when a task this manager follows settles or needs the user, with no
      *  model turn (`turn: 'watch'`, the card in `text`, so an older cockpit still renders it). */
     taskReport: z.object({

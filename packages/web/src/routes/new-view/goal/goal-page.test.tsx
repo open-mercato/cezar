@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { actionMessage, assistantMessage, managerFixture, userMessage } from '@/routes/manager/manager-fixtures'
 import { ApiError } from '@/api/client'
+import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import type { GoalSummary, GoalTask } from './goal-data'
 import type { Decision } from './goal-reply'
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   moveToWorkspace: vi.fn(),
   decisions: [] as unknown[],
   messages: [] as unknown[],
+  tasks: null as GoalTask[] | null,
   send: vi.fn(async (): Promise<unknown> => ({})),
   detailError: null as ApiError | null,
   refetch: vi.fn(),
@@ -58,7 +60,7 @@ vi.mock('./goal-data', async (importOriginal) => ({
         ...goal,
         checklist: { mine: [{ id: 'todo-1', title: 'Verify the fix', done: true, task: { projectId: 'alpha', runId: 'r1' } }] },
       } : goal,
-      tasks,
+      tasks: mocks.tasks ?? tasks,
     },
   }),
   useGoalMessages: () => ({
@@ -829,17 +831,19 @@ describe('opening a question while the chat still loads (item-845533)', () => {
     )
   }
 
-  it('shows a skeleton, never the empty "Ask how it is going" state, until the history arrives', () => {
+  it('shows a skeleton, never the waiting-on-you empty state, until the history arrives', () => {
     mocks.phone = false
     mocks.messagesPending = true
     const view = page('/ws/ws/goals/g1')
     expect(document.querySelector('[data-slot="goal-chat-loading"]')).toBeTruthy()
-    expect(screen.queryByText('Ask how it is going, or say what to do next.')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeNull()
     view.unmount()
     mocks.messagesPending = false
     page('/ws/ws/goals/g1')
     expect(document.querySelector('[data-slot="goal-chat-loading"]')).toBeNull()
-    expect(screen.getByText('Ask how it is going, or say what to do next.')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeTruthy()
+    expect(screen.getByText(/Nothing is running for this goal yet/i)).toBeTruthy()
+    expect(document.querySelectorAll('[data-slot="goal-starter-chip"]').length).toBeGreaterThan(0)
   })
 
   it('holds the linked card’s place with a skeleton at once, then "Still loading… Retry" after 8s', () => {
@@ -1313,5 +1317,144 @@ describe('GoalPage your-messages navigator (item-131d7d)', () => {
     await waitFor(() => expect(box.querySelector('[data-message-id="m6"]')).toBeTruthy())
     expect(box.scrollTop).toBe(3400)
     expect(pill()).toBeNull()
+  })
+})
+
+describe('GoalPage — new goal start Variant A', () => {
+  beforeEach(() => {
+    mocks.phone = false
+    mocks.messages = []
+    mocks.decisions = []
+    mocks.tasks = []
+    mocks.messagesPending = false
+    mocks.send.mockReset().mockResolvedValue({})
+  })
+
+  afterEach(() => {
+    mocks.tasks = null
+  })
+
+  const baseManager = {
+    id: 'ws',
+    name: 'Demo Workspace',
+    status: 'idle',
+    connectedProjectIds: ['proj-a'],
+    unread: 0,
+    important: 0,
+    pendingActions: 0,
+    pendingQuestions: 0,
+    costUsd: 0,
+    followedTasks: [],
+    jobs: [],
+  } as unknown as ManagerSummary
+
+  function renderGoalPage(managerOverrides: Partial<ManagerSummary> = {}) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const m = { ...baseManager, ...managerOverrides }
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={m} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('shows shimmering planning state, quiet working footer, and header pulsing dot when workingGoalIds includes the goal', () => {
+    renderGoalPage({ status: 'working', workingGoalIds: ['g1'] })
+    const planning = document.querySelector('[data-slot="goal-planning"]')!
+    expect(planning).toBeTruthy()
+    const shimmer = planning.querySelector('.shimmer.checklist-shimmer')
+    expect(shimmer?.textContent).toBe('Planning the first step')
+    expect(planning.querySelectorAll('.animate-pulse')).toHaveLength(0)
+
+    const footer = document.querySelector('[data-slot="goal-working-footer"]')!
+    expect(footer).toBeTruthy()
+    expect(footer.textContent).toContain('Planning the first step')
+    expect(footer.querySelector('[data-slot="goal-working-view-task"]')).toBeNull()
+
+    const tasksToggle = document.querySelector('[data-slot="goal-panel-toggle"]')!
+    expect(tasksToggle.querySelector('[data-slot="task-state-dot"]')).toBeTruthy()
+  })
+
+  it('shows phone Working indicator in subtitle when working on 390px phone', () => {
+    mocks.phone = true
+    renderGoalPage({ status: 'working', workingGoalIds: ['g1'] })
+    const phoneWorking = document.querySelector('[data-slot="goal-phone-working"]')
+    expect(phoneWorking?.textContent).toContain('Working')
+    expect(document.querySelector('[data-slot="goal-working-footer"]')).toBeTruthy()
+  })
+
+  it('renders opening brief startedTasks as live clickable chips and shows View task in quiet working footer', () => {
+    mocks.tasks = [
+      { projectId: 'proj-a', runId: 'r-start-1', linkedAt: 't', title: 'Build CSV export route', status: 'running', taskState: 'in_progress', workflow: 'quick-task', lastActivityAt: '2026-10-31T10:01:00Z', createdAt: '2026-10-31T10:01:00Z' },
+    ]
+    mocks.messages = [
+      {
+        id: 'brief-1',
+        seq: 1,
+        at: '2026-10-31T10:01:00Z',
+        kind: 'assistant',
+        turn: 'chat',
+        sourceTasks: [],
+        text: 'Understood — adding a streaming CSV export. Started the serializer task.\n\nI will report back once tests pass.',
+        streaming: false,
+        commands: [],
+        startedTasks: [{ projectId: 'proj-a', runId: 'r-start-1', title: 'Build CSV export route' }],
+      },
+    ]
+    renderGoalPage()
+    const chip = document.querySelector<HTMLAnchorElement>('[data-slot="chat-task-update"]')!
+    expect(chip).toBeTruthy()
+    expect(chip.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/proj-a/r-start-1')
+    expect(chip.textContent).toContain('Build CSV export route')
+    expect(chip.querySelector('[data-slot="task-state-dot"]')).toBeTruthy()
+
+    const footer = document.querySelector('[data-slot="goal-working-footer"]')!
+    expect(footer.textContent).toContain('Working · Build CSV export route')
+    const viewLink = footer.querySelector<HTMLAnchorElement>('[data-slot="goal-working-view-task"]')!
+    expect(viewLink.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/proj-a/r-start-1')
+  })
+
+  it('hides the working footer once tasks settle or when an open decision sits in the reply line', () => {
+    mocks.tasks = [
+      { projectId: 'proj-a', runId: 'r-done-1', linkedAt: 't', title: 'Build CSV export route', status: 'done', taskState: 'done', workflow: 'quick-task', lastActivityAt: '2026-10-31T10:01:00Z', createdAt: '2026-10-31T10:01:00Z' },
+    ]
+    const settledView = renderGoalPage()
+    expect(document.querySelector('[data-slot="goal-working-footer"]')).toBeNull()
+    settledView.unmount()
+
+    mocks.tasks = [
+      { projectId: 'proj-a', runId: 'r-live-1', linkedAt: 't', title: 'Build CSV export route', status: 'running', taskState: 'in_progress', workflow: 'quick-task', lastActivityAt: '2026-10-31T10:01:00Z', createdAt: '2026-10-31T10:01:00Z' },
+    ]
+    const openAsk = {
+      id: 'ask-1',
+      seq: 2,
+      at: '2026-10-31T10:02:00Z',
+      kind: 'assistant',
+      turn: 'chat',
+      sourceTasks: [],
+      text: 'Need one quick choice.',
+      streaming: false,
+      commands: [],
+      ask: {
+        id: 'format-choice',
+        questions: [{ header: 'Format', question: 'Which format?', multiSelect: false, options: [{ label: 'Decimal' }, { label: 'Cents' }] }],
+      },
+    }
+    mocks.messages = [openAsk]
+    mocks.decisions = [openAsk]
+    renderGoalPage()
+    expect(document.querySelector('[data-slot="goal-working-footer"]')).toBeNull()
+  })
+
+  it('sends a starter prompt when clicked in the waiting-on-you empty start', async () => {
+    renderGoalPage()
+    const starter = document.querySelector<HTMLButtonElement>('[data-slot="goal-starter-chip"]')!
+    expect(starter).toBeTruthy()
+    fireEvent.click(starter)
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ text: starter.textContent }))
   })
 })
