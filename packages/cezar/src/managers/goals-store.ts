@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -104,22 +104,29 @@ function extraGoalFiles(dir: string): string[] {
 const normalizedMemoryText = (text: string): string =>
   text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 
-function entriesEqual(a: string, b: string): boolean {
+function readFileOrDir(path: string): { kind: 'file'; data: Buffer } | { kind: 'dir'; entries: string[] } | undefined {
   try {
-    const sa = statSync(a);
-    const sb = statSync(b);
-    if (sa.isFile() && sb.isFile()) {
-      return sa.size === sb.size && readFileSync(a).equals(readFileSync(b));
+    return { kind: 'file', data: readFileSync(path) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'EISDIR') return undefined;
+    try {
+      return { kind: 'dir', entries: readdirSync(path).sort() };
+    } catch {
+      return undefined;
     }
-    if (sa.isDirectory() && sb.isDirectory()) {
-      const ea = readdirSync(a).sort();
-      const eb = readdirSync(b).sort();
-      return ea.length === eb.length && ea.every((name, idx) => name === eb[idx] && entriesEqual(join(a, name), join(b, name)));
-    }
-    return false;
-  } catch {
-    return false;
   }
+}
+
+function entriesEqual(a: string, b: string): boolean {
+  const left = readFileOrDir(a);
+  const right = readFileOrDir(b);
+  if (!left || !right || left.kind !== right.kind) return false;
+  if (left.kind === 'file' && right.kind === 'file') return left.data.equals(right.data);
+  if (left.kind === 'dir' && right.kind === 'dir') {
+    return left.entries.length === right.entries.length
+      && left.entries.every((name, idx) => name === right.entries[idx] && entriesEqual(join(a, name), join(b, name)));
+  }
+  return false;
 }
 
 export const GOAL_TASK_REFS_MAX = 2000;

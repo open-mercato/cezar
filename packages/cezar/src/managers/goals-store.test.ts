@@ -562,7 +562,6 @@ describe('GoalsStore', () => {
         ],
         gaps: [{ id: 'gap-1', title: 'Uncovered gap' }],
         ticked: { 'tick-1': true },
-        tickedAt: { 'tick-1': at },
         dismissed: { 'dismiss-1': true },
       },
     }, at);
