@@ -23,8 +23,9 @@ export type TaskView = 'session' | 'changes' | 'commits' | 'files' | 'browser' |
 /** The handoff journal is its own page in Classic (`/tasks/:id/notes`), so it has its own mode here. */
 const TaskNotes = lazy(() => import('@/routes/task-thread/task-notes').then((m) => ({ default: m.TaskNotesRoute })))
 
-/** Classic's task workspace, lazy: the goal page should not pay for its diff and terminal chunks. */
-const TaskWorkspace = lazy(() => import('@/routes/task-workspace/task-workspace').then((m) => ({ default: m.TaskWorkspaceRoute })))
+/** The task workspace in its chat-first arrangement (spec 2026-12-11-chat-first-task-view § 2),
+ *  lazy: the goal page should not pay for its diff and terminal chunks. */
+const TaskWorkspace = lazy(() => import('../task/chat-first-task').then((m) => ({ default: m.ChatFirstTaskRoute })))
 
 /**
  * A goal's task, opened in place of the goal's chat (prototype `taskView`, scenario `taskview`):

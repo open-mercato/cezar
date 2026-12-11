@@ -1,0 +1,457 @@
+import {
+  GitCompareArrowsIcon,
+  GlobeIcon,
+  ImagesIcon,
+  LoaderCircleIcon,
+  NotebookPenIcon,
+  TerminalIcon,
+  XIcon,
+} from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+
+import { useHealth } from '@/api/queries'
+import type { ApiRun } from '@open-mercato/cezar-api-client'
+import { CenteredState } from '@/components/centered-state'
+import { Button } from '@/components/ui/button'
+import { IconTooltip } from '@/components/ui/icon-tooltip'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useActiveProjectId } from '@/lib/project-router'
+import { publishTaskWorkspace, takeQueuedFileOpen, withdrawTaskWorkspace, type TaskWorkspaceBridge } from '@/lib/task-workspace-bridge'
+import { isEditableTarget } from '@/lib/use-command-shortcut'
+import { cn } from '@/lib/utils'
+import { rememberViewState } from '@/lib/view-memory'
+import { ChangesView } from '@/routes/task-git/task-changes'
+import { CommitsView } from '@/routes/task-git/task-commits'
+import { FilesView } from '@/routes/task-git/task-files'
+import { BrowserView } from '@/routes/task-preview/browser-view'
+import { DesignNotePopup, DesignNotesTray } from '@/routes/task-preview/design-note-popup'
+import { useDesignNotes } from '@/routes/task-preview/design-notes'
+import { RunAppPanel } from '@/routes/task-preview/run-app'
+import { latestOpenAskCard, revealAskCard } from '@/routes/task-thread/ask-card'
+import { RunHeader } from '@/routes/task-thread/run-header'
+import { NotesBody } from '@/routes/task-thread/task-notes'
+import { readDrawerState, writeDrawerState, type DrawerState } from '@/routes/task-workspace/drawer-state'
+import { emptyBrowserState, type BrowserState, type ViewId } from '@/routes/task-workspace/layout-state'
+import { ConversationColumn, TaskWorkspaceRoute } from '@/routes/task-workspace/task-workspace'
+import { taskTerminalScope } from '@/routes/task-workspace/terminal-scope'
+
+import { useNewViewPhone } from '../new-view-shell'
+import { useTaskApp, WorkCards } from './work-cards'
+
+const TerminalDrawer = lazy(() =>
+  import('@/routes/task-workspace/terminal-drawer').then((m) => ({ default: m.TerminalDrawer })),
+)
+const AssetsView = lazy(() => import('@/routes/task-assets/assets-view').then((m) => ({ default: m.AssetsView })))
+
+/** What can open beside the chat. Changes, Commits and Files share one pane behind a switch. */
+export type TaskPane = 'changes' | 'commits' | 'files' | 'app' | 'assets' | 'notes'
+
+const GIT_PANES = ['changes', 'commits', 'files'] as const
+const isGitPane = (pane: TaskPane | null): pane is (typeof GIT_PANES)[number] =>
+  pane === 'changes' || pane === 'commits' || pane === 'files'
+
+/** A workspace deep link (`/changes`, `/preview`, …) → the pane it opens; null = the chat alone. */
+export function paneOfView(view: ViewId | undefined): TaskPane | null {
+  switch (view) {
+    case 'changes':
+    case 'commits':
+    case 'files':
+    case 'assets':
+      return view
+    case 'browser':
+      return 'app'
+    default:
+      return null
+  }
+}
+
+const VIEW_OF_PANE: Record<TaskPane, ViewId> = {
+  changes: 'changes',
+  commits: 'commits',
+  files: 'files',
+  app: 'browser',
+  assets: 'assets',
+  notes: 'session',
+}
+
+const EMPTY_TABS = <></>
+
+/** The new view's task page: `TaskWorkspaceRoute` (its loading, errors and read receipt) with the
+ *  chat-first arrangement instead of the layout strip. */
+export function ChatFirstTaskRoute({ view }: { view?: ViewId }) {
+  return <TaskWorkspaceRoute {...(view ? { view } : {})} arrangement={ChatFirstTask} />
+}
+
+/**
+ * The chat-first task (spec 2026-12-11-chat-first-task-view § 2): no tab row; the chat always in
+ * the middle; work cards on the right, each opening its view as a pane beside the chat, which then
+ * folds the cards into an icon rail; the terminal as a bottom strip. The views are the workspace's
+ * own components, arranged differently.
+ */
+export function ChatFirstTask({
+  run,
+  deepLinkView,
+  onMarkedUnread,
+}: {
+  run: ApiRun
+  deepLinkView?: ViewId
+  onMarkedUnread: (runId: string) => void
+}) {
+  const phone = useNewViewPhone()
+  const projectId = useActiveProjectId()
+  const terminalAllowed = useHealth().data?.capabilities?.terminal === true
+  const app = useTaskApp(run)
+
+  const [pane, setPane] = useState<TaskPane | null>(() => paneOfView(deepLinkView))
+  // A deep link that changes under the mounted page (the URL moved to /changes) opens its pane.
+  const linked = useRef(deepLinkView)
+  if (linked.current !== deepLinkView) {
+    linked.current = deepLinkView
+    const next = paneOfView(deepLinkView)
+    if (next !== pane) setPane(next)
+  }
+  const closePane = useCallback(() => setPane(null), [])
+
+  const [browser, setBrowser] = useState<BrowserState>(() => emptyBrowserState())
+  const openApp = useCallback((url?: string) => {
+    if (url) setBrowser((current) => (current.tabs.includes(url) ? { ...current, active: current.tabs.indexOf(url) } : { tabs: [url], active: 0 }))
+    setPane('app')
+  }, [])
+
+  // The terminal strip: the workspace's drawer state, per task.
+  const [drawer, setDrawer] = useState<DrawerState>(() => readDrawerState(run.id))
+  const updateDrawer = useCallback(
+    (patch: Partial<DrawerState>) => {
+      setDrawer((current) => {
+        const next = { ...current, ...patch }
+        writeDrawerState(run.id, next)
+        return next
+      })
+    },
+    [run.id],
+  )
+  const toggleTerminal = useCallback(() => updateDrawer({ open: !drawer.open }), [drawer.open, updateDrawer])
+
+  // A file named in the chat (or picked in the palette) opens in Files, at that file.
+  const [filesEpoch, setFilesEpoch] = useState(0)
+  const filesKey = `${run.id}:chat-first:files`
+  const openFile = useCallback(
+    (path: string) => {
+      rememberViewState(filesKey, path)
+      setFilesEpoch((epoch) => epoch + 1)
+      setPane('files')
+    },
+    [filesKey],
+  )
+  const openReference = useCallback(
+    (reference: { view: 'files' | 'commits'; value: string }) => {
+      if (reference.view === 'files') return openFile(reference.value)
+      rememberViewState(`${run.id}:chat-first:commits`, reference.value)
+      setPane('commits')
+    },
+    [openFile, run.id],
+  )
+  useEffect(() => {
+    const path = takeQueuedFileOpen(run.id)
+    if (path) openFile(path)
+  }, [openFile, run.id])
+
+  // Esc closes the pane — never while typing, or while a dialog or menu has the keyboard.
+  useEffect(() => {
+    if (!pane) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isEditableTarget(event.target)) return
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+      setPane(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [pane])
+
+  // The ⌘P palette's and the header's handle on this page (as the workspace publishes its own).
+  const chatRef = useRef<HTMLDivElement>(null)
+  const markedUnread = useCallback(() => onMarkedUnread(run.id), [onMarkedUnread, run.id])
+  useEffect(() => {
+    const composer = () => chatRef.current?.querySelector<HTMLElement>('[data-slot="composer"] textarea, [data-slot="composer-input"]') ?? null
+    const openView = (view: ViewId) => {
+      if (view === 'terminal') return updateDrawer({ open: true })
+      setPane(view === 'browser' ? 'app' : paneOfView(view))
+    }
+    const bridge: TaskWorkspaceBridge = {
+      runId: run.id,
+      views: ['session', 'changes', 'commits', 'files', 'browser', 'assets', ...(terminalAllowed ? (['terminal'] as const) : [])],
+      activeView: pane ? VIEW_OF_PANE[pane] : 'session',
+      openView,
+      openViewBeside: openView,
+      layouts: [],
+      selectLayout: () => {},
+      maximized: false,
+      toggleMaximized: () => {},
+      splitView: null,
+      terminal: {
+        allowed: terminalAllowed,
+        open: drawer.open,
+        inColumn: false,
+        toggle: toggleTerminal,
+        openInColumn: () => updateDrawer({ open: true }),
+      },
+      get focusComposer() {
+        return composer() ? () => composer()?.focus() : null
+      },
+      get focusQuestion() {
+        const card = chatRef.current ? latestOpenAskCard(chatRef.current) : null
+        return card ? () => revealAskCard(card) : null
+      },
+      openFile,
+      markedUnread,
+    }
+    publishTaskWorkspace(bridge)
+    return () => withdrawTaskWorkspace(bridge)
+  })
+
+  const designNotes = useDesignNotes(run)
+  const { addDraft, discard: discardNote, note: noteFor, marks: designMarks } = designNotes
+  const escapeNote = useCallback(
+    (mark: string) => {
+      const note = noteFor(mark)
+      if (note?.phase === 'draft' && !note.added) discardNote(mark)
+    },
+    [discardNote, noteFor],
+  )
+
+  const paneView = (open: TaskPane): ReactNode => {
+    switch (open) {
+      case 'changes':
+        return <ChangesView key={run.id} run={run} embedded stateKey={`${run.id}:chat-first:changes`} />
+      case 'commits':
+        return <CommitsView run={run} embedded stateKey={`${run.id}:chat-first:commits`} />
+      case 'files':
+        return <FilesView key={filesEpoch} run={run} embedded stateKey={filesKey} />
+      case 'assets':
+        return (
+          <Suspense fallback={<PaneLoading title="Loading assets…" />}>
+            <AssetsView runId={run.id} run={run} routed={false} />
+          </Suspense>
+        )
+      case 'notes':
+        return (
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-6">
+            <NotesBody runId={run.id} />
+          </div>
+        )
+      case 'app':
+        return (
+          <BrowserView
+            runId={run.id}
+            state={browser}
+            onChange={setBrowser}
+            onPickElement={addDraft}
+            designMarks={designMarks}
+            onDesignEscape={escapeNote}
+            designTray={designNotes.ready > 0 || designNotes.sending ? <DesignNotesTray notes={designNotes} /> : null}
+            renderEmpty={
+              terminalAllowed
+                ? (open) => (
+                    <RunAppPanel
+                      runId={run.id}
+                      projectId={projectId}
+                      onOpen={open}
+                      setup={run.worktreeLifecycle}
+                      onShowTerminal={() => updateDrawer({ open: true })}
+                    />
+                  )
+                : undefined
+            }
+            renderDesignNote={({ mark, close }) => {
+              const note = noteFor(mark)
+              return note ? <DesignNotePopup note={note} notes={designNotes} onClose={close} /> : null
+            }}
+          />
+        )
+    }
+  }
+
+  const changesCard = () => setPane((current) => (isGitPane(current) ? current : 'changes'))
+
+  return (
+    <div data-route="task-workspace" data-arrangement="chat-first" data-run-id={run.id} className="flex h-full min-h-0 min-w-0 flex-col">
+      <RunHeader run={run} tab={isGitPane(pane) ? 'changes' : 'session'} onMarkedUnread={markedUnread} tabs={EMPTY_TABS} wide />
+      {phone && !pane ? (
+        // A phone has no room for a panel: its cards ride on one scrolling row above the chat.
+        <WorkCards run={run} app={app} onOpenChanges={changesCard} onOpenApp={openApp} className="shrink-0 flex-row overflow-x-auto border-b border-border p-2 [&>*]:min-w-[220px]" />
+      ) : null}
+      <div data-slot="chat-first-stage" className="flex min-h-0 min-w-0 flex-1">
+        <div
+          ref={chatRef}
+          data-slot="chat-first-chat"
+          className={cn(
+            'flex min-h-0 min-w-0 flex-col',
+            pane ? 'w-[clamp(300px,34%,520px)] shrink-0 border-r border-border max-md:hidden' : 'flex-1',
+          )}
+        >
+          <ConversationColumn run={run} onMarkedUnread={onMarkedUnread} onOpenReference={openReference} />
+        </div>
+        {pane ? (
+          <section data-slot="task-pane" data-pane={pane} aria-label={paneTitle(pane)} className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
+              <span className="text-label font-semibold">{isGitPane(pane) ? 'Changes' : paneTitle(pane)}</span>
+              {isGitPane(pane) ? (
+                <Tabs value={pane} onValueChange={(value) => setPane(value as TaskPane)}>
+                  <TabsList className="h-7">
+                    <TabsTrigger value="changes">Diff</TabsTrigger>
+                    <TabsTrigger value="commits">Commits</TabsTrigger>
+                    <TabsTrigger value="files">Files</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              ) : null}
+              <span className="flex-1" />
+              <IconTooltip label="Close (Esc)">
+                <Button type="button" variant="ghost" size="icon-sm" aria-label="Close" data-action="close-pane" onClick={closePane}>
+                  <XIcon aria-hidden="true" />
+                </Button>
+              </IconTooltip>
+            </div>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">{paneView(pane)}</div>
+          </section>
+        ) : null}
+        {phone ? null : pane ? (
+          <IconRail
+            pane={pane}
+            terminal={terminalAllowed ? { open: drawer.open, toggle: toggleTerminal } : null}
+            onOpen={(next) => setPane((current) => (current === next || (next === 'changes' && isGitPane(current)) ? null : next))}
+          />
+        ) : (
+          <WorkCards
+            run={run}
+            app={app}
+            onOpenChanges={changesCard}
+            onOpenApp={openApp}
+            className="w-[300px] shrink-0 border-l border-border"
+          >
+            {/* Assets and Notes stay one click away, as on the rail. */}
+            <div data-slot="work-cards-more" className="flex gap-1">
+              <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" data-action="open-assets" onClick={() => setPane('assets')}>
+                <ImagesIcon aria-hidden="true" />
+                Assets
+              </Button>
+              <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" data-action="open-notes" onClick={() => setPane('notes')}>
+                <NotebookPenIcon aria-hidden="true" />
+                Notes
+              </Button>
+            </div>
+          </WorkCards>
+        )}
+      </div>
+      {terminalAllowed ? (
+        drawer.open ? (
+          <Suspense fallback={null}>
+            <TerminalDrawer
+              scope={taskTerminalScope(run.id)}
+              height={drawer.height}
+              onHeightChange={(height) => updateDrawer({ height })}
+              onClose={() => updateDrawer({ open: false })}
+              onOpenInBrowser={(url) => {
+                openApp(url)
+                return true
+              }}
+            />
+          </Suspense>
+        ) : (
+          <button
+            type="button"
+            data-slot="terminal-strip"
+            aria-expanded={false}
+            onClick={() => updateDrawer({ open: true })}
+            className="flex h-8 shrink-0 items-center gap-2 border-t border-border px-4 text-meta text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          >
+            <TerminalIcon aria-hidden="true" className="size-3.5" />
+            Terminal
+            {app.running ? (
+              <span className="inline-flex items-center gap-1.5">
+                <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />
+                app running
+              </span>
+            ) : null}
+          </button>
+        )
+      ) : null}
+    </div>
+  )
+}
+
+function paneTitle(pane: TaskPane): string {
+  switch (pane) {
+    case 'changes':
+      return 'Changes'
+    case 'commits':
+      return 'Commits'
+    case 'files':
+      return 'Files'
+    case 'app':
+      return 'App'
+    case 'assets':
+      return 'Assets'
+    case 'notes':
+      return 'Notes'
+  }
+}
+
+/** The work cards, folded while a pane is open: one icon per view, the open one marked. */
+function IconRail({
+  pane,
+  terminal,
+  onOpen,
+}: {
+  pane: TaskPane
+  terminal: { open: boolean; toggle: () => void } | null
+  onOpen: (pane: TaskPane) => void
+}) {
+  const item = (target: TaskPane, label: string, icon: ReactNode) => {
+    const active = target === 'changes' ? isGitPane(pane) : pane === target
+    return (
+      <IconTooltip key={target} label={label} side="left">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label={label}
+          aria-pressed={active}
+          data-rail={target}
+          onClick={() => onOpen(target)}
+          className={cn('text-muted-foreground', active && 'bg-muted text-foreground')}
+        >
+          {icon}
+        </Button>
+      </IconTooltip>
+    )
+  }
+  return (
+    <nav data-slot="task-rail" aria-label="Task views" className="flex w-11 shrink-0 flex-col items-center gap-1 border-l border-border py-2">
+      {item('changes', 'Changes', <GitCompareArrowsIcon aria-hidden="true" />)}
+      {item('app', 'App', <GlobeIcon aria-hidden="true" />)}
+      {terminal ? (
+        <IconTooltip label="Terminal" side="left">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Terminal"
+            aria-pressed={terminal.open}
+            data-rail="terminal"
+            onClick={terminal.toggle}
+            className={cn('text-muted-foreground', terminal.open && 'bg-muted text-foreground')}
+          >
+            <TerminalIcon aria-hidden="true" />
+          </Button>
+        </IconTooltip>
+      ) : null}
+      <span aria-hidden="true" className="my-1 h-px w-5 bg-border" />
+      {item('assets', 'Assets', <ImagesIcon aria-hidden="true" />)}
+      {item('notes', 'Notes', <NotebookPenIcon aria-hidden="true" />)}
+    </nav>
+  )
+}
+
+function PaneLoading({ title }: { title: string }) {
+  return <CenteredState icon={<LoaderCircleIcon className="motion-safe:animate-spin" />} tone="neutral" heading="h2" title={title} />
+}

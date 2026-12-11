@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -50,6 +50,14 @@ const HEALTH = {
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
+const CHANGES = {
+  files: [
+    { path: 'packages/web/src/components/composer.tsx', status: 'modified', adds: 31, dels: 8, binary: false, patch: '' },
+    { path: 'packages/web/src/components/send-button.tsx', status: 'added', adds: 11, dels: 0, binary: false, patch: '' },
+  ],
+  stat: { adds: 42, dels: 8, files: 2 },
+}
+
 let gitStatus: GitStatusResponse = { uncommitted: 0, unpushed: 2, behind: 0, ahead: 2 }
 let run: ApiRun = RUN
 
@@ -72,7 +80,7 @@ beforeEach(() => {
     if (path.startsWith(`/api/v1/runs/${RUN.id}/history`)) return json({ events: [], olderCursor: null, newerCursor: null })
     if (path.startsWith(`/api/v1/runs/${RUN.id}/events`)) return json([])
     if (path.startsWith(`/api/v1/runs/${RUN.id}/drafts`)) return json({ surfaces: {} })
-    if (path.startsWith(`/api/v1/runs/${RUN.id}/changes`)) return json({ files: [], stat: { adds: 0, dels: 0, files: 0 } })
+    if (path.startsWith(`/api/v1/runs/${RUN.id}/changes`)) return json(CHANGES)
     if (path.startsWith(`/api/v1/runs/${RUN.id}/commits`)) return json({ commits: [] })
     if (path === `/api/v1/runs/${RUN.id}/artifacts`) return json({ artifacts: [], truncated: false })
     if (path.endsWith('/layouts')) return json({ layouts: null })
@@ -89,12 +97,12 @@ afterEach(() => {
   resetViewMemory()
 })
 
-function renderNewView(entry = '/w/tasks/demo/r1') {
+function renderNewView(view?: 'changes' | 'browser') {
   return render(
     <QueryClientProvider client={createQueryClient()}>
-      <MemoryRouter initialEntries={[entry]}>
+      <MemoryRouter initialEntries={['/w/tasks/demo/r1']}>
         <Routes>
-          <Route path="/w/tasks/:projectId/:id/*" element={<GoalTaskView projectId="demo" view={undefined} backTo="/w/tasks" />} />
+          <Route path="/w/tasks/:projectId/:id/*" element={<GoalTaskView projectId="demo" view={view} backTo="/w/tasks" />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -153,5 +161,58 @@ describe('Classic /tasks/:id is unchanged', () => {
     await waitFor(() => expect(document.querySelector('[data-slot="layout-cards"]')).not.toBeNull())
     const tabs = [...document.querySelectorAll('[data-slot="layout-card"]')].map((tab) => tab.textContent?.replace(/\s+/g, ' ').trim())
     expect(tabs).toEqual(['Chat', 'Changes2', 'Commits', 'Files', 'Preview', 'Assets', 'Terminal'])
+  })
+})
+
+describe('the chat-first task page (spec 2026-12-11-chat-first-task-view § 2)', () => {
+  const stage = () => document.querySelector<HTMLElement>('[data-arrangement="chat-first"]')
+  const card = (name: string) => document.querySelector<HTMLElement>(`[data-slot="work-card"][data-card="${name}"]`)
+  const pane = () => document.querySelector<HTMLElement>('[data-slot="task-pane"]')
+
+  it('has no tab row: the chat in the middle, the work cards on the right, the terminal as a strip', async () => {
+    renderNewView()
+    await waitFor(() => expect(stage()).not.toBeNull())
+    expect(document.querySelector('[data-slot="layout-cards"]')).toBeNull()
+    expect(document.querySelector('[data-slot="layout-card"]')).toBeNull()
+    expect(document.querySelector('[data-slot="chat-first-chat"]')).not.toBeNull()
+    await waitFor(() => expect(card('status')).not.toBeNull())
+    expect(card('changes')?.textContent).toMatch(/\+42/)
+    expect(card('app')?.textContent).toMatch(/stopped/)
+    expect(document.querySelector('[data-slot="terminal-strip"]')).not.toBeNull()
+    expect(pane()).toBeNull()
+  })
+
+  it('a card opens its view beside the chat; the cards fold into a rail; ✕ and Esc close it', async () => {
+    renderNewView()
+    await waitFor(() => expect(card('changes')).not.toBeNull())
+    fireEvent.click(card('changes')!)
+    await waitFor(() => expect(pane()?.getAttribute('data-pane')).toBe('changes'))
+    // The chat stays, narrowed; the cards became the rail.
+    expect(document.querySelector('[data-slot="chat-first-chat"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="work-cards"]')).toBeNull()
+    const rail = within(document.querySelector<HTMLElement>('[data-slot="task-rail"]')!)
+    expect(rail.getByRole('button', { name: 'Changes' }).getAttribute('aria-pressed')).toBe('true')
+    expect(rail.getByRole('button', { name: 'Assets' })).toBeTruthy()
+    expect(rail.getByRole('button', { name: 'Notes' })).toBeTruthy()
+
+    // Changes, Commits and Files share the pane behind one switch.
+    const commits = within(pane()!).getByRole('tab', { name: 'Commits' })
+    fireEvent.mouseDown(commits)
+    fireEvent.click(commits)
+    await waitFor(() => expect(pane()?.getAttribute('data-pane')).toBe('commits'))
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(pane()).toBeNull())
+    expect(document.querySelector('[data-slot="work-cards"]')).not.toBeNull()
+
+    fireEvent.click(card('changes')!)
+    await waitFor(() => expect(pane()).not.toBeNull())
+    fireEvent.click(within(pane()!).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(pane()).toBeNull())
+  })
+
+  it('a deep link opens its pane: /preview is the App', async () => {
+    renderNewView('browser')
+    await waitFor(() => expect(pane()?.getAttribute('data-pane')).toBe('app'))
   })
 })
