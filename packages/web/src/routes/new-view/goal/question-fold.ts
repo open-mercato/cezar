@@ -1,0 +1,78 @@
+import { useEffect, useRef, useState, type TouchEvent } from 'react'
+
+// One key per card, so a card that never folded leaves nothing behind (item-f45f3b).
+const FOLD_KEY = (decisionId: string) => `cez-goal-question-folded:${decisionId}`
+const UNFOLD_EVENT = 'cez:goal-question-unfold'
+
+function readFolded(decisionId: string): boolean {
+  try {
+    return globalThis.localStorage?.getItem(FOLD_KEY(decisionId)) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeFolded(decisionId: string, folded: boolean) {
+  try {
+    if (folded) localStorage.setItem(FOLD_KEY(decisionId), '1')
+    else localStorage.removeItem(FOLD_KEY(decisionId))
+  } catch {
+    // Private mode or a full store: the fold still holds for this mount.
+  }
+}
+
+/** Unfold a card from elsewhere (the top bar's "Open question"), mounted or not. */
+export function unfoldQuestion(decisionId: string) {
+  writeFolded(decisionId, false)
+  globalThis.dispatchEvent?.(new CustomEvent(UNFOLD_EVENT, { detail: decisionId }))
+}
+
+/** A phone question card's fold, per card and kept across reloads. A card never seen starts unfolded. */
+export function useQuestionFold(decisionId: string, enabled: boolean) {
+  const [folded, setState] = useState(() => enabled && readFolded(decisionId))
+  useEffect(() => {
+    if (!enabled) return
+    const onUnfold = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === decisionId) setState(false)
+    }
+    globalThis.addEventListener(UNFOLD_EVENT, onUnfold)
+    return () => globalThis.removeEventListener(UNFOLD_EVENT, onUnfold)
+  }, [decisionId, enabled])
+  const setFolded = (next: boolean) => {
+    writeFolded(decisionId, next)
+    setState(next)
+  }
+  return [enabled && folded, setFolded] as const
+}
+
+const FOLD_SWIPE_PX = 48
+
+/**
+ * A vertical swipe: down folds, up unfolds. A swipe down inside a scrolled card scrolls it instead,
+ * so the card folds only from its top edge.
+ */
+export function useFoldSwipe(enabled: boolean, folded: boolean, setFolded: (next: boolean) => void, scroller?: () => HTMLElement | null) {
+  const start = useRef<{ x: number; y: number; atTop: boolean } | null>(null)
+  if (!enabled) return {}
+  return {
+    onTouchStart: (event: TouchEvent) => {
+      const touch = event.touches[0]
+      const box = scroller?.()
+      const inside = box && event.target instanceof Node && box.contains(event.target)
+      start.current = touch && event.touches.length === 1
+        ? { x: touch.clientX, y: touch.clientY, atTop: !inside || box.scrollTop <= 0 }
+        : null
+    },
+    onTouchEnd: (event: TouchEvent) => {
+      const from = start.current
+      start.current = null
+      const touch = event.changedTouches[0]
+      if (!from || !touch) return
+      const dx = touch.clientX - from.x
+      const dy = touch.clientY - from.y
+      if (Math.abs(dy) < FOLD_SWIPE_PX || Math.abs(dy) < Math.abs(dx) * 1.5) return
+      if (dy > 0 && !folded && from.atTop) setFolded(true)
+      else if (dy < 0 && folded) setFolded(false)
+    },
+  }
+}

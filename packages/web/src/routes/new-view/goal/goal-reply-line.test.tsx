@@ -1,0 +1,826 @@
+import { QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { ApiError } from '@/api/client'
+import { createQueryClient } from '@/api/query-client'
+import { REVIEW_DRAFTS_CHANGED, REVIEW_DRAFTS_MISSING } from '@open-mercato/cezar-api-client'
+
+const api = vi.hoisted(() => ({
+  continueRun: vi.fn(async () => undefined),
+  runs: [] as Array<{ projectId: string; id: string; status: string; lastActivityAt?: string }>,
+  open: [] as unknown[],
+  closed: [] as unknown[],
+  goalMessages: [] as unknown[],
+  answer: vi.fn(async (key: string) => ({ key, closed: { reason: 'answered' } })),
+  goalReceipt: vi.fn(async (_client: unknown, _workspaceId: string, _goalId: string, messageId: string) => ({
+    message: { id: messageId, seq: 1, at: '2026-12-04T00:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [] },
+  })),
+  managerReceipt: vi.fn(async (_client: unknown, _managerId: string, messageId: string) => ({
+    message: { id: messageId, seq: 1, at: '2026-12-04T00:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [] },
+  })),
+}))
+vi.mock('../pr-task-reuse', () => ({ continueExistingPrRun: api.continueRun }))
+vi.mock('@/components/ui/toaster', () => ({ toast: vi.fn() }))
+vi.mock('@/api/new-view-runs', async (load) => ({
+  ...(await load<object>()),
+  useRunReference: (projectId?: string, runId?: string) => ({
+    data: projectId && runId ? { runs: api.runs.filter((run) => run.projectId === projectId && run.id === runId) } : undefined,
+  }),
+}))
+vi.mock('@/api/questions', async (load) => ({
+  ...(await load<object>()),
+  useQuestions: () => ({ data: { open: api.open, closed: api.closed, counts: { live: 0, older: 0 }, olderAfterDays: 7 } }),
+  answerQuestion: api.answer,
+  settleQuestion: vi.fn(),
+}))
+vi.mock('@/api/goals', async (load) => ({
+  ...(await load<object>()),
+  updateGoalReviewReceipt: api.goalReceipt,
+  useGoalMessages: () => ({ data: { messages: api.goalMessages, hasMore: false } }),
+}))
+vi.mock('@/api/managers', async (load) => ({
+  ...(await load<object>()),
+  updateManagerReviewReceipt: api.managerReceipt,
+}))
+
+import { selectGoalDecisions, type Decision } from './goal-reply'
+import { GoalScopeContext } from './goal-panel'
+import { GoalReplyLine } from './goal-reply-line'
+import { isRereviewingAskId } from '@/routes/task-thread/publish-revise'
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {})))
+  localStorage.clear()
+  api.runs = [{ projectId: 'p', id: 'r1', status: 'done', lastActivityAt: '2026-12-01T09:00:00.000Z' }]
+  api.open = []
+  api.closed = []
+  api.goalMessages = []
+  api.continueRun.mockClear()
+  api.answer.mockClear()
+  api.goalReceipt.mockClear()
+  api.managerReceipt.mockClear()
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+/** The user's "466 POST" card: publishes drafts it does not carry. */
+const blind = {
+  id: 'm1',
+  seq: 1,
+  at: '2026-12-03T08:00:00.000Z',
+  kind: 'assistant',
+  text: 'How should it go?',
+  turn: 'chat',
+  ask: {
+    about: [{ task: 'p/r1' }, { pr: 466 }],
+    questions: [{
+      header: '466 POST',
+      question: 'How should the re-review drafts go on PR 466?',
+      options: [
+        { label: 'Comment only, inline', description: 'Post the drafts word for word.' },
+        { label: 'Approve with inline comments' },
+        { label: "Don't post", description: 'Keep the drafts.' },
+      ],
+    }],
+  },
+} as unknown as Decision
+
+function renderLine(decision: Decision = blind, onDecide = vi.fn(() => Promise.resolve())) {
+  const onAnswerAsk = vi.fn(() => Promise.resolve())
+  const onSkipAsk = vi.fn(() => Promise.resolve())
+  const onSend = vi.fn(() => Promise.resolve())
+  const elsewhere = vi.fn()
+  const client = createQueryClient()
+  const element = () => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        {/* The rest of the view: a sidebar goal must stay reachable while the card waits. */}
+        <button type="button" onClick={elsewhere}>Sidebar goal</button>
+        <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+          <GoalReplyLine decision={decision} position={1} total={1} tasks={[]} ownerId="ws" onDecide={onDecide} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSkipAsk={onSkipAsk} onSend={onSend} />
+        </GoalScopeContext.Provider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+  const view = render(element())
+  return { onAnswerAsk, onSkipAsk, onSend, onDecide, elsewhere, view, rerender: (next = decision) => {
+    decision = next
+    view.rerender(element())
+  } }
+}
+
+describe('a card asked without its drafts (#2616)', () => {
+  it('never locks: nothing inert, the rest of the view clickable, the publishing picks absent', () => {
+    const { elsewhere, view } = renderLine()
+    expect(view.container.querySelector('[inert]')).toBeNull()
+    expect(view.container.querySelector('[aria-disabled="true"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Sidebar goal' }))
+    expect(elsewhere).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('button', { name: /Comment only/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Approve with inline/ })).toBeNull()
+  })
+
+  it('keeps Don’t post, your own words and Skip answerable', async () => {
+    const { onAnswerAsk, onSkipAsk } = renderLine()
+    fireEvent.click(screen.getByRole('button', { name: /Don't post/ }))
+    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, expect.stringContaining("Don't post")))
+    fireEvent.change(screen.getByPlaceholderText('Or answer in your own words…'), { target: { value: 'Hold it until Monday' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, 'Hold it until Monday'))
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+    await waitFor(() => expect(onSkipAsk).toHaveBeenCalledWith(blind))
+  })
+
+  it('asks the task at once, and the pending line survives leaving and coming back', async () => {
+    renderLine()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the task to resend' }))
+    await waitFor(() => expect(api.continueRun).toHaveBeenCalledWith('p', 'r1', expect.stringContaining('"preview" object')))
+    await screen.findByText(/updates here when they arrive/)
+    cleanup()
+    // Back on the page: the task is working on it now.
+    api.runs = [{ projectId: 'p', id: 'r1', status: 'running', lastActivityAt: new Date().toISOString() }]
+    renderLine()
+    expect(screen.getByText(/updates here when they arrive/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Ask the task to resend' })).toBeNull()
+    expect(screen.getByRole('button', { name: /Don't post/ })).toBeTruthy()
+  })
+
+  it('held after the round trip closed it, the drafts show in place and answering them closes nothing twice', async () => {
+    localStorage.setItem('cez:drafts-asked:m1', '2026-12-03T08:05:00.000Z')
+    api.open = [{
+      key: 'r:p:r1:q2',
+      source: { kind: 'task', projectId: 'p', runId: 'r1', title: 'Re-review 466', status: 'waiting' },
+      askedAt: '2026-12-03T08:10:00.000Z',
+      older: false,
+      questions: [{ header: '466 POST', question: 'Post these drafts on PR 466?', options: [{ label: 'Comment only' }, { label: "Don't post" }] }],
+      preview: { summary: 'Two findings', items: [{ file: 'a.ts', line: 3, body: 'Check the null case' }] },
+    }]
+    const held = { ...blind, askClosed: { reason: 'replaced', at: '2026-12-03T08:10:00.000Z' } } as unknown as Decision
+    const { onAnswerAsk, onSkipAsk } = renderLine(held)
+    expect(screen.getByText(/The drafts are here/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(api.answer).toHaveBeenCalledWith('r:p:r1:q2', expect.stringContaining('Post selected')))
+    await waitFor(() => expect(localStorage.getItem('cez:drafts-asked:m1')).toBeNull())
+    expect(onAnswerAsk).not.toHaveBeenCalled()
+    expect(onSkipAsk).not.toHaveBeenCalled()
+  })
+
+  it('a failed request says so and offers another explicit resend', async () => {
+    api.continueRun.mockRejectedValueOnce(new Error('session closed'))
+    renderLine()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the task to resend' }))
+    expect(await screen.findByText(/session closed/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Ask the task to resend' })).toBeTruthy()
+    expect(localStorage.getItem('cez:drafts-asked:m1')).toBeNull()
+  })
+
+  it('the task’s re-asked card takes its place; answering it closes the old card too', async () => {
+    localStorage.setItem('cez:drafts-asked:m1', '2026-12-03T08:05:00.000Z')
+    api.open = [{
+      key: 'r:p:r1:q2',
+      source: { kind: 'task', projectId: 'p', runId: 'r1', title: 'Re-review 466', status: 'waiting' },
+      askedAt: '2026-12-03T08:10:00.000Z',
+      older: false,
+      questions: [{ header: '466 POST', question: 'Post these drafts on PR 466?', options: [{ label: 'Comment only' }, { label: "Don't post" }] }],
+      preview: { summary: 'Two findings', items: [{ file: 'a.ts', line: 3, body: 'Check the null case' }] },
+    }]
+    const { onAnswerAsk } = renderLine()
+    expect(screen.queryByText('Drafts not attached.')).toBeNull()
+    expect(screen.getByText(/The drafts are here/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(api.answer).toHaveBeenCalledWith('r:p:r1:q2', expect.stringContaining('Post selected')))
+    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, expect.stringContaining('[[task:p/r1]]')))
+  })
+})
+
+describe('drafts cezar already has', () => {
+  it('Show drafts shows an earlier card’s drafts at once, every item tickable, with no round trip', async () => {
+    // Asked before this card: not the re-asked answer, but the same task's drafts.
+    api.open = [{
+      key: 'r:p:r1:q1',
+      source: { kind: 'task', projectId: 'p', runId: 'r1', title: 'Re-review 466', status: 'waiting' },
+      askedAt: '2026-12-03T07:00:00.000Z',
+      older: false,
+      questions: [{ header: '466 POST', question: 'Post these?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+      preview: { summary: 'Two findings', items: [{ file: 'a.ts', line: 3, body: 'Check the null case', severity: 'nit' }, { body: 'Second' }] },
+    }]
+    const { onAnswerAsk } = renderLine()
+    expect(screen.getByText('Drafts not attached.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
+    expect(await screen.findByText('Two findings')).toBeTruthy()
+    expect(api.continueRun).not.toHaveBeenCalled()
+    expect(screen.queryByText('Drafts not attached.')).toBeNull()
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(blind, expect.stringContaining('Post items: 1, 2')))
+  })
+})
+
+describe('resending and displaying drafts', () => {
+  const card = {
+    id: 'publish-widget', seq: 1, at: '2025-01-01T10:00:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+    ask: {
+      about: [{ task: 'acme/widget-review', ask: 'review' }, { pr: 1234 }],
+      questions: [{ header: 'Publish', question: 'Post the widget review drafts?', options: [{ label: 'Post' }, { label: "Don't post" }] }],
+    },
+  } satisfies Decision
+  const other: Decision = { ...card, id: 'another-question', seq: 2, at: '2025-01-01T10:01:00.000Z', ask: {
+    questions: [{ header: 'Scope', question: 'Which widget size?', options: [{ label: 'Small' }, { label: 'Large' }] }],
+  } }
+  const taskDrafts = () => ({
+    key: 'r:acme:widget-review:replacement',
+    source: { kind: 'task', projectId: 'acme', runId: 'widget-review', title: 'Review widgets', status: 'waiting' },
+    askedAt: new Date().toISOString(), older: false, questions: card.ask.questions,
+    preview: { summary: 'Widget review draft', items: [{ file: 'widget.ts', line: 12, body: 'Handle an empty widget list.' }] },
+  })
+  const originalDraft = () => ({
+    ...taskDrafts(), key: 'r:acme:widget-review:review', cardId: 'review', askedAt: card.at,
+  })
+  const heldCard = (): Decision => ({ ...card, askClosed: { reason: 'replaced', at: new Date().toISOString() } })
+  const current = (decision: Decision) => selectGoalDecisions([], [decision, other], [], 'card')[0]!
+  const marker = 'cez:drafts-asked:publish-widget'
+
+  it('Show drafts displays a known preview on the same card without sending or answering', async () => {
+    api.open = [originalDraft()]
+    const { onAnswerAsk, onSkipAsk, onSend, view } = renderLine(current(card))
+    expect(screen.queryByText('Widget review draft')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
+    expect(await screen.findByText('Widget review draft')).toBeTruthy()
+    expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe(card.id)
+    expect(screen.queryByRole('button', { name: 'Ask the task to resend' })).toBeNull()
+    expect(localStorage.getItem(marker)).toBeNull()
+    for (const send of [onAnswerAsk, onSkipAsk, onSend, api.continueRun, api.answer]) expect(send).not.toHaveBeenCalled()
+  })
+
+  it('explicit resend holds the relayed card if it closes before the request returns and shows the replacement there', async () => {
+    let finishRequest: (() => void) | undefined
+    api.continueRun.mockImplementationOnce(() => new Promise<undefined>((resolve) => { finishRequest = () => resolve(undefined) }))
+    const { onAnswerAsk, onSkipAsk, onSend, view, rerender } = renderLine(current(card))
+    expect(screen.queryByRole('button', { name: 'Show drafts' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the task to resend' }))
+    try {
+      expect(api.continueRun).toHaveBeenCalledExactlyOnceWith('acme', 'widget-review', expect.stringContaining('reuse the drafts'))
+      const held = heldCard()
+      expect(current(held).id).toBe(card.id)
+      rerender(current(held))
+      expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe(card.id)
+      expect(screen.getByText(/updates here when they arrive/)).toBeTruthy()
+      const replacement = taskDrafts()
+      api.closed = [{ ...originalDraft(), closed: { reason: 'replaced', at: replacement.askedAt, replacedByRequestId: 'replacement' } }]
+      api.open = [replacement]
+      rerender(current(held))
+      expect(await screen.findByText('Widget review draft')).toBeTruthy()
+      expect(view.container.querySelector('[data-slot="goal-reply"]')?.getAttribute('data-decision')).toBe(card.id)
+      for (const send of [onAnswerAsk, onSkipAsk, onSend, api.answer]) expect(send).not.toHaveBeenCalled()
+    } finally {
+      finishRequest?.()
+    }
+  })
+
+  it.each([{ choice: 'own words', answer: 'Hold this until Tuesday.' }, { choice: "Don't post", answer: "Don't post" }])('delivers $choice while a held card waits for the task', async ({ choice, answer }) => {
+    localStorage.setItem(marker, new Date().toISOString())
+    const { onAnswerAsk, onSkipAsk, onSend } = renderLine(current(heldCard()))
+    if (choice === 'own words') {
+      fireEvent.change(screen.getByRole('textbox', { name: 'Answer: Needs your answer' }), { target: { value: answer } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: /Don't post/ }))
+    }
+    await waitFor(() => expect(api.continueRun).toHaveBeenCalledExactlyOnceWith('acme', 'widget-review', expect.stringContaining(answer)))
+    await waitFor(() => expect(localStorage.getItem(marker)).toBeNull())
+    for (const send of [onAnswerAsk, onSkipAsk, onSend, api.answer]) expect(send).not.toHaveBeenCalled()
+  })
+
+  it('Skip calls navigation and keeps a held card in the stack without answering or clearing it', async () => {
+    const mark = new Date().toISOString()
+    localStorage.setItem(marker, mark)
+    const decision = current(heldCard())
+    const { onAnswerAsk, onSkipAsk, onSend } = renderLine(decision)
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+    await waitFor(() => expect(onSkipAsk).toHaveBeenCalledExactlyOnceWith(decision))
+    expect(localStorage.getItem(marker)).toBe(mark)
+    expect(current(decision).id).toBe(card.id)
+    for (const send of [onAnswerAsk, onSend, api.answer, api.continueRun]) expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe('a publish-review card with its preview (PR 4242)', () => {
+  const reviewed = {
+    ...blind,
+    id: 'm4242',
+    ask: {
+      id: 'pr-4242-final-post',
+      about: [{ pr: 4242 }],
+      preview: {
+        summary: 'APPROVE on 4242, with up to 3 non-blocking inline comments and no body text',
+        recommendation: { state: 'approve', reason: 'All five earlier points are fixed.' },
+        prUrl: 'https://github.com/acme/shop/pull/4242',
+        items: [
+          { file: 'src/WidgetRoute.php', line: 249, severity: 'non-blocking', body: 'Every `WidgetError` becomes a 400.' },
+          { file: 'src/widget.json', line: 1339, severity: 'non-blocking', body: 'Consider `widget-expired`.' },
+          { file: 'src/widget.json', line: 1364, severity: 'nit', body: 'Use `"const": "widget_confirm"`.' },
+        ],
+      },
+      questions: [{
+        header: '4242 post',
+        question: 'Approve [[pr:shop/4242]] with which inline comments (no body text)?',
+        options: [{ label: 'Approve with A, B, C (recommended)' }, { label: 'Approve, no comments' }, { label: "Don't post" }],
+      }],
+    },
+  } as unknown as Decision
+
+  it('shows the summary, the recommendation, each item with file:line and severity, tickable, and the PR link', () => {
+    const { view } = renderLine(reviewed)
+    expect(screen.queryByText('Drafts not attached.')).toBeNull()
+    expect(screen.getByText(/APPROVE on 4242/)).toBeTruthy()
+    expect(view.container.querySelector('[data-slot="ask-preview-recommendation"]')?.textContent).toMatch(/Recommended: Approve — All five earlier points are fixed/)
+    const where = [...view.container.querySelectorAll('[data-slot="ask-preview-where"]')].map((node) => node.textContent)
+    expect(where).toEqual(['src/WidgetRoute.php:249', 'src/widget.json:1339', 'src/widget.json:1364'])
+    expect([...view.container.querySelectorAll('[data-slot="ask-preview-severity"]')].map((node) => node.textContent)).toEqual(['non-blocking', 'non-blocking', 'nit'])
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3)
+    expect(screen.getByRole('link', { name: /PR diff/ }).getAttribute('href')).toBe('https://github.com/acme/shop/pull/4242/files')
+  })
+})
+
+describe('revising a publish card in the reply box', () => {
+  const drafts = {
+    summary: 'Two findings',
+    recommendation: { state: 'comment', reason: 'Nothing blocks.' },
+    items: [{ file: 'a.ts', line: 3, body: 'Check the null case', severity: 'important' }, { file: 'b.ts', line: 9, body: 'Rename x', severity: 'nit' }],
+  }
+  const relayed = {
+    ...blind,
+    id: 'm466',
+    ask: { id: 'post-466', about: [{ task: 'p/r1', ask: 'q1' }, { pr: 466 }], preview: drafts, questions: [{ header: '466 POST', question: 'Post these drafts on PR 466?', options: [{ label: 'Comment only' }, { label: "Don't post" }] }] },
+  } as unknown as Decision
+  const taskCard = (key: string, askedAt: string, preview: unknown) => ({
+    key, cardId: 'review-466', source: { kind: 'task', projectId: 'p', runId: 'r1', title: 'Re-review 466', status: 'waiting' },
+    askedAt, older: false, questions: [{ header: '466 POST', question: 'Post these drafts on PR 466?', options: [{ label: 'Comment only' }] }], preview,
+  })
+
+  it('sends the notes to the drafting task and replaces the card in place with v1 reachable', async () => {
+    api.open = [taskCard('r:p:r1:q1', '2026-12-03T07:00:00.000Z', drafts)]
+    const { view, rerender } = renderLine(relayed)
+    const box = view.container.querySelector('[data-slot="goal-reply"]') as HTMLElement
+    expect(box.dataset.publish).toBe('true')
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Revise item 2' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 2' }), { target: { value: 'Drop it.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
+    await waitFor(() => expect(api.continueRun).toHaveBeenCalledTimes(1))
+    const [projectId, runId, text] = api.continueRun.mock.calls[0] as unknown as [string, string, string]
+    expect([projectId, runId]).toEqual(['p', 'r1'])
+    expect(text).toContain('SAME card id "review-466"')
+    expect(text).toContain('- Item 2 (b.ts:9): Drop it.')
+    expect(await screen.findByText('Revising…')).toBeTruthy()
+    // In the sticky head, not at the top of the scrolled drafts (item-69c7b5).
+    const head = () => view.container.querySelector('[data-slot="goal-reply-head"] [data-slot="goal-reply-status"]')!
+    expect(head().querySelector('[data-slot="ask-revision-status"]')?.getAttribute('data-state')).toBe('revising')
+    expect(view.container.querySelector('[data-slot="goal-reply-content"] [data-slot="ask-revision-status"]')).toBeNull()
+    // The task re-asks on the same card id with the revised drafts.
+    api.open = [taskCard('r:p:r1:q2', '2026-12-03T09:00:00.000Z', { ...drafts, items: [drafts.items[0]] })]
+    rerender()
+    await waitFor(() => expect(screen.queryByText('Revising…')).toBeNull())
+    expect(head().querySelector('[data-slot="ask-revision-status"]')?.textContent).toContain('Revised')
+    expect(view.container.querySelectorAll('[data-slot="ask-preview-item"]')).toHaveLength(1)
+    expect(view.container.querySelectorAll('[data-slot="ask-card"]')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'v1' }))
+    expect(view.container.querySelectorAll('[data-slot="ask-preview-item"]')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'v2' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment with 1 comment' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(
+      expect.anything(), 'ws', 'g1', 'm466', expect.objectContaining({
+        operation: 'submit',
+        answer: '466 POST: Post selected\nPost items: 1 · state: comment · body: skip',
+        taskQuestionKey: 'r:p:r1:q2',
+      }),
+    ))
+    expect(api.answer).not.toHaveBeenCalled()
+  })
+
+  it('revises a body-only card through its drafting task and delivers the explicit choice to that card', async () => {
+    if (relayed.kind !== 'assistant') throw new Error('test card missing')
+    const preview = { kind: 'review' as const, body: 'Two fixes verified.' }
+    const decision = { ...relayed, ask: { ...relayed.ask!, preview } }
+    api.open = [taskCard('r:p:r1:q1', '2026-12-03T08:01:00.000Z', preview)]
+    const { rerender, onAnswerAsk } = renderLine(decision)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Post review summary' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Revise review body' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in the review body' }), { target: { value: 'Describe the fixes.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
+    expect(await screen.findByText('Revising…')).toBeTruthy()
+    expect(api.continueRun).toHaveBeenCalledExactlyOnceWith('p', 'r1', expect.stringContaining('- Review body (preview.body): Describe the fixes.'))
+    expect(api.answer).not.toHaveBeenCalled()
+    expect(onAnswerAsk).not.toHaveBeenCalled()
+
+    const revisedAt = '2026-12-03T09:00:00.000Z'
+    const unrelated = { ...taskCard('r:p:r1:other', revisedAt, { ...preview, body: 'Different review.' }), cardId: 'other' }
+    api.open = [unrelated, ...api.open]
+    rerender()
+    expect(screen.queryByText('Different review.')).toBeNull()
+    expect(screen.getByText('Revising…')).toBeTruthy()
+    api.open = [unrelated, taskCard('r:p:r1:q2', revisedAt, { ...preview, body: 'Checked the two fixes.' })]
+    rerender()
+    expect(screen.getByText('Checked the two fixes.')).toBeTruthy()
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Post review summary' }).checked).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve, no comments' }))
+    const answer = '466 POST: Post selected\nPost items: none · state: approve · body: skip'
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(), 'ws', 'g1', 'm466', expect.objectContaining({
+        operation: 'submit',
+        answer,
+        taskQuestionKey: 'r:p:r1:q2',
+      }),
+    ))
+    expect(api.answer).not.toHaveBeenCalled()
+    expect(onAnswerAsk).not.toHaveBeenCalled()
+  })
+})
+
+describe('a borrowed publish card is the same publish card (the 466 card)', () => {
+  const items = [
+    { file: 'src/Pass.php', line: 39, body: 'Throwing here takes down the container.', severity: 'important', hunk: '@@ -37,3 +37,4 @@\n if ($x) {\n-    return;\n+    throw new LogicException();\n+    // fail closed\n }' },
+    { file: 'src/Pass.php', line: 162, body: 'Runs before AutowirePass.', severity: 'important' },
+    { file: 'src/Pass.php', line: 185, body: 'Argument 0 is wrapped unchecked.', severity: 'nit' },
+    { file: 'tests/Test.php', line: 50, body: 'continue passes vacuously.', severity: 'nit' },
+    { file: 'tests/Test.php', line: 89, body: 'The comment looks wrong.', severity: 'nit' },
+  ]
+  const reasked = {
+    key: 'r:p:r1:q2', cardId: 'review-466',
+    source: { kind: 'task', projectId: 'p', runId: 'r1', title: '466: review MCP auth context fix', status: 'waiting' },
+    askedAt: '2026-12-03T08:10:00.000Z', older: false,
+    questions: [{ header: 'Publish', question: 'Post these drafts on PR 466?', options: [{ label: 'Comment only' }, { label: "Don't post" }] }],
+    preview: { summary: 'All six earlier findings are fixed.', recommendation: { state: 'comment', reason: 'Needs confirmation.' }, items },
+  }
+
+  beforeEach(() => localStorage.setItem('cez:drafts-asked:m1', '2026-12-03T08:05:00.000Z'))
+
+  it('shows the publish action, review state, Revise and Redo drafts in the decision region', () => {
+    api.open = [reasked]
+    const { view } = renderLine()
+    expect(screen.getByText(/The drafts are here/)).toBeTruthy()
+    expect((view.container.querySelector('[data-slot="ask-card"]') as HTMLElement).dataset.publishCard).toBe('true')
+    const region = screen.getByRole('region', { name: 'Decision details' })
+    const footer = region.querySelector('[data-slot="ask-publish-footer"]') as HTMLElement
+    expect(footer.querySelector('[data-slot="ask-post-selected"]')).not.toBeNull()
+    expect(footer.querySelector('[role="radiogroup"][aria-label="Review state"]')).not.toBeNull()
+    expect(screen.getAllByRole('button', { name: /^Revise item / })).toHaveLength(5)
+    expect(screen.getByRole('button', { name: 'Redo drafts' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Comment only' })).toBeNull()
+    const discard = footer.querySelector('[data-slot="ask-dont-post"]')
+    const rereview = footer.querySelector('[data-slot="ask-rereview"]')
+    expect(discard?.textContent).toBe('Discard')
+    expect(rereview?.getAttribute('aria-label')).toBe('Re-review at the current PR head')
+    expect(discard && rereview && (discard.compareDocumentPosition(rereview) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy()
+  })
+
+  it('Re-review continues the same review task and does not replace Redo drafts', async () => {
+    api.open = [reasked]
+    renderLine()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
+    await waitFor(() => expect(api.continueRun).toHaveBeenCalledWith('p', 'r1', expect.stringContaining('Re-review this PR at the current head.')))
+    const [, runId] = api.continueRun.mock.calls[0] as unknown as [string, string, string]
+    expect(runId).toBe('r1')
+    expect(screen.getByRole('button', { name: 'Redo drafts' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Discard review (post nothing)' })).toBeTruthy()
+  })
+
+  it('folds to "5 comments · 2 important · 3 nits"', () => {
+    api.open = [reasked]
+    const { view } = renderLine()
+    fireEvent.click(screen.getByRole('button', { name: /What would be posted/ }))
+    expect(view.container.querySelector('[data-slot="ask-preview-fold-summary"]')?.textContent).toBe('5 comments · 2 important · 3 nits')
+    expect(view.container.querySelectorAll('[data-slot="ask-preview-item"]')).toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Comment with 5 comments' })).toBeTruthy()
+  })
+
+  it('renders the hunk as a coloured diff', async () => {
+    api.open = [reasked]
+    const { view } = renderLine()
+    const hunk = view.container.querySelector('[data-slot="ask-preview-hunk"]') as HTMLElement
+    await waitFor(() => expect(hunk.querySelectorAll('.bg-diff-add')).toHaveLength(2))
+    expect(hunk.querySelectorAll('.bg-diff-del')).toHaveLength(1)
+  })
+
+  it('Redo drafts goes to the task that drafted them, on its card', async () => {
+    api.open = [reasked]
+    renderLine()
+    fireEvent.click(screen.getByRole('button', { name: 'Redo drafts' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'A revision note for all drafts' }), { target: { value: 'Shorter.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
+    await waitFor(() => expect(api.continueRun).toHaveBeenCalledTimes(1))
+    const [projectId, runId, text] = api.continueRun.mock.calls[0] as unknown as [string, string, string]
+    expect([projectId, runId]).toEqual(['p', 'r1'])
+    expect(text).toContain('SAME card id "review-466"')
+    expect(text).toContain('- All items: Shorter.')
+  })
+
+  it('drafts held from an earlier card revise through the task that drafted them', async () => {
+    localStorage.removeItem('cez:drafts-asked:m1')
+    api.open = [{ ...reasked, key: 'r:p:r1:q1', askedAt: '2026-12-03T07:00:00.000Z' }]
+    renderLine()
+    fireEvent.click(screen.getByRole('button', { name: 'Show drafts' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Revise item 3' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'What should change in item 3' }), { target: { value: 'Drop it.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask for a revision' }))
+    await waitFor(() => expect(api.continueRun).toHaveBeenCalledTimes(1))
+    const [, runId, text] = api.continueRun.mock.calls[0] as unknown as [string, string, string]
+    expect(runId).toBe('r1')
+    expect(text).toContain('SAME card id "review-466"')
+    expect(screen.getByRole('radiogroup', { name: 'Review state' })).toBeTruthy()
+  })
+})
+
+describe('Post selected on a stacked review card (#4009d7)', () => {
+  // Older cards carry a recommendation without `kind: review`. AskForm still shows Review
+  // state + Post selected + Don’t post, but send() used to skip the receipt path.
+  const reviewAsk = {
+    id: 'review-card',
+    about: [{ pr: 2616 }],
+    preview: {
+      summary: 'Five findings remain.',
+      recommendation: { reason: 'Needs a comment.' },
+      prUrl: 'https://github.com/acme/shop/pull/2616',
+      items: [
+        { file: 'a.ts', line: 1, body: 'One' },
+        { file: 'b.ts', line: 2, body: 'Two' },
+        { file: 'c.ts', line: 3, body: 'Three' },
+        { file: 'd.ts', line: 4, body: 'Four' },
+        { file: 'e.ts', line: 5, body: 'Five' },
+        { file: 'f.ts', line: 6, body: 'Six' },
+      ],
+    },
+    questions: [{ header: 'Review', question: 'Post these drafts?', options: [{ label: 'Comment' }, { label: "Don't post" }] }],
+  }
+  const review = {
+    ...blind,
+    id: 'm-review',
+    ask: reviewAsk,
+  } as unknown as Decision
+
+  it('Post selected hits the goal review-receipt path, not questions or chat answer', async () => {
+    const { onAnswerAsk } = renderLine(review)
+    expect(screen.getByRole('radiogroup', { name: 'Review state' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Post selected' })).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('checkbox', { name: 'Post' })[5]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(
+      expect.anything(), 'ws', 'g1', 'm-review', expect.objectContaining({
+        operation: 'submit',
+        answer: expect.stringMatching(/^Review: Post selected\nPost items: 1, 2, 3, 4, 5 · skip: 6 · state: comment/),
+      }),
+    ))
+    expect(api.answer).not.toHaveBeenCalled()
+    expect(onAnswerAsk).not.toHaveBeenCalled()
+    expect(screen.queryByText(/typed reply cannot publish/i)).toBeNull()
+    expect(screen.queryByText(/Use the review card/)).toBeNull()
+  })
+
+  it('Don’t post hits the same receipt path', async () => {
+    const { onAnswerAsk } = renderLine(review)
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t post' }))
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(
+      expect.anything(), 'ws', 'g1', 'm-review', expect.objectContaining({
+        operation: 'submit',
+        answer: 'Review: Don’t post. Publish nothing; keep the drafts local.',
+      }),
+    ))
+    expect(api.answer).not.toHaveBeenCalled()
+    expect(onAnswerAsk).not.toHaveBeenCalled()
+  })
+
+  it('Discard on a merged PR hits the receipt path, not chat', async () => {
+    const ended = { ...review, ask: { ...reviewAsk, prEnded: { state: 'merged' as const } } } as unknown as Decision
+    const { onAnswerAsk } = renderLine(ended)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Discard review (post nothing)' })[0]!)
+    await waitFor(() => expect(api.goalReceipt).toHaveBeenCalledWith(
+      expect.anything(), 'ws', 'g1', 'm-review', expect.objectContaining({
+        operation: 'submit',
+        answer: expect.stringContaining('Don’t post. Publish nothing; keep the drafts local.'),
+      }),
+    ))
+    expect(api.answer).not.toHaveBeenCalled()
+    expect(onAnswerAsk).not.toHaveBeenCalled()
+  })
+
+  it('Re-review asks again on the card’s own id, not its message id, so the stack hides it (#2616 walk)', async () => {
+    const preview = { ...reviewAsk.preview, kind: 'review' as const }
+    const kinded = { ...review, ask: { ...reviewAsk, preview } } as unknown as Decision
+    const { onSend } = renderLine(kinded)
+    fireEvent.click(screen.getByRole('button', { name: 'Re-review at the current PR head' }))
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.stringContaining('SAME card id "review-card"')))
+    await waitFor(() => expect(isRereviewingAskId('review-card', preview)).toBe(true))
+  })
+
+  it('a typed Post selected in the reply box stays on chat, not the receipt path', async () => {
+    const { onAnswerAsk } = renderLine(review)
+    fireEvent.change(screen.getByPlaceholderText('Or answer in your own words…'), {
+      target: { value: 'Review: Post selected\nPost items: 1 · state: comment · body: skip' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(
+      review, 'Review: Post selected\nPost items: 1 · state: comment · body: skip',
+    ))
+    expect(api.goalReceipt).not.toHaveBeenCalled()
+    expect(api.answer).not.toHaveBeenCalled()
+  })
+})
+
+describe('publish card next steps (#2616 item-d38193)', () => {
+  const card = (id: string, seq: number) => ({
+    id, seq, at: '2026-12-04T13:10:00.000Z', kind: 'assistant', text: '', turn: 'chat', streaming: false, commands: [],
+    ask: {
+      id: 'pr-23632-post',
+      questions: [{ header: '23632 post', question: 'How should I post your review?', options: [{ label: 'Comment' }, { label: "Don't post" }] }],
+      preview: { recommendation: { reason: 'Needs a comment.' }, prUrl: 'https://github.com/acme/shop/pull/23632', items: [{ file: 'a.ts', line: 1, body: 'One' }] },
+    },
+  })
+
+  it('an older card a newer one replaced links the newer card instead of posting', () => {
+    const older = card('m-older', 22)
+    api.goalMessages = [older, card('m-newer', 48)]
+    renderLine(older as unknown as Decision)
+    const link = screen.getByRole('link', { name: 'open the newer card' })
+    expect(link.getAttribute('href')).toBe('#decision-m-newer')
+    expect(document.querySelector('[data-slot="publish-replaced"]')?.textContent).toBe('Replaced, open the newer card')
+    expect(screen.queryByRole('button', { name: 'Post selected' })).toBeNull()
+  })
+
+  it('a refusal names its next step: Retry for changed drafts, Redo review for missing ones', async () => {
+    const newest = card('m-newest', 48)
+    api.goalMessages = [newest]
+    api.goalReceipt.mockRejectedValueOnce(new ApiError(409, REVIEW_DRAFTS_CHANGED))
+    renderLine(newest as unknown as Decision)
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy()
+    expect(screen.getByText(REVIEW_DRAFTS_CHANGED)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    api.goalReceipt.mockRejectedValueOnce(new ApiError(409, REVIEW_DRAFTS_MISSING))
+    fireEvent.click(screen.getByRole('button', { name: 'Post selected' }))
+    expect(await screen.findByRole('button', { name: 'Redo review' })).toBeTruthy()
+    expect(screen.queryByText('The review draft is no longer available.')).toBeNull()
+  })
+
+  it('shows the task’s latest v2 drafts in place when the task re-asks without a revise mark', () => {
+    const decision = {
+      id: 'm-relayed-v1',
+      seq: 12,
+      at: '2026-12-10T14:01:30.489Z',
+      kind: 'assistant',
+      turn: 'chat',
+      text: 'Review ready',
+      ask: {
+        id: 'pr-23900-review',
+        about: [{ task: 'shopware/run-23900', ask: 'pr23900-review' }],
+        questions: [{
+          header: '23900 review',
+          question: 'How should the review be published?',
+          options: [{ label: 'Approve', description: 'Post review' }],
+        }],
+        preview: {
+          kind: 'review',
+          summary: 'Old v1 summary',
+          recommendation: { state: 'approve', reason: 'Old v1 reason' },
+          body: 'Old v1 body',
+          items: [{ id: 'old-1', file: 'a.php', line: 10, body: 'Old v1 comment', hunk: '+a' }],
+          prUrl: 'https://github.com/shopware/shopware/pull/23900',
+          report: 'shopware/run-23900',
+        },
+      },
+      streaming: false,
+    }
+    api.open = [{
+      key: 'r:shopware:run-23900:req-v2',
+      source: { kind: 'task', projectId: 'shopware', projectName: 'shopware', runId: 'run-23900', runTitle: 'Review 23900', runStatus: 'waiting' },
+      askedAt: '2026-12-10T14:05:00.000Z',
+      cardId: 'pr23900-review',
+      questions: decision.ask.questions,
+      preview: {
+        kind: 'review',
+        summary: 'Fresh v2 summary',
+        recommendation: { state: 'approve', reason: 'Fresh v2 reason' },
+        body: 'Fresh v2 body',
+        items: [{ id: 'new-1', file: 'b.php', line: 20, body: 'Fresh v2 comment', hunk: '+b' }],
+        prUrl: 'https://github.com/shopware/shopware/pull/23900',
+        report: 'shopware/run-23900',
+      },
+      older: false,
+    }]
+    api.closed = [{
+      key: 'r:shopware:run-23900:req-v1',
+      source: { kind: 'task', projectId: 'shopware', projectName: 'shopware', runId: 'run-23900', runTitle: 'Review 23900', runStatus: 'waiting' },
+      askedAt: '2026-12-10T14:01:28.000Z',
+      cardId: 'pr23900-review',
+      questions: decision.ask.questions,
+      older: false,
+      closed: { reason: 'replaced', at: '2026-12-10T14:05:00.000Z', replacedByRequestId: 'req-v2' },
+    }]
+    api.goalMessages = [decision]
+    renderLine(decision as unknown as Decision)
+    expect(screen.getByText('Fresh v2 comment')).toBeTruthy()
+    expect(screen.queryByText('Old v1 comment')).toBeNull()
+  })
+
+  it('refreshes in place, keeps chosen Approve state, and shows "Drafts were updated, check and post" on REVIEW_DRAFTS_CHANGED', async () => {
+    const v1Card = {
+      ...card('m-stale', 48),
+      ask: {
+        ...card('m-stale', 48).ask,
+        preview: {
+          kind: 'review' as const,
+          summary: 'Old summary',
+          recommendation: { state: 'comment' as const, reason: 'Check nits' },
+          body: 'Old body',
+          items: [{ id: 'old-nit', file: 'a.ts', line: 10, body: 'Old nit text', hunk: '+a' }],
+          prUrl: 'https://github.com/acme/repo/pull/42',
+          report: 'p/r1',
+        },
+      },
+    }
+    const v2Card = {
+      ...v1Card,
+      ask: {
+        ...v1Card.ask,
+        preview: {
+          ...v1Card.ask.preview,
+          body: 'New v2 body',
+          items: [{ id: 'new-nit', file: 'b.ts', line: 20, body: 'New v2 nit text', hunk: '+b' }],
+        },
+      },
+    }
+    api.goalMessages = [v1Card]
+    api.goalReceipt.mockRejectedValueOnce(new ApiError(409, REVIEW_DRAFTS_CHANGED))
+    const { rerender } = renderLine(v1Card as unknown as Decision)
+    fireEvent.click(screen.getByRole('radio', { name: 'Approve' }))
+    fireEvent.click(screen.getByRole('button', { name: /Approve with/i }))
+    expect(await screen.findByText(REVIEW_DRAFTS_CHANGED)).toBeTruthy()
+
+    // Simulated query refetch brings in v2 drafts on the same card.
+    api.goalMessages = [v2Card]
+    rerender(v2Card as unknown as Decision)
+    expect(await screen.findByText('Drafts were updated, check and post')).toBeTruthy()
+    expect(screen.getByText('New v2 nit text')).toBeTruthy()
+    expect(screen.getByRole('radio', { name: 'Approve' }).getAttribute('aria-checked')).toBe('true')
+  })
+})
+
+describe('merge proposal card (#2616 item-168879)', () => {
+  const merge = {
+    id: 'merge-1',
+    seq: 1,
+    at: '2026-12-04T08:00:00.000Z',
+    kind: 'action',
+    status: 'pending',
+    action: {
+      type: 'merge-pr',
+      projectId: 'p',
+      number: 42,
+      title: 'Fix overflow',
+      method: 'squash',
+      headSha: 'a'.repeat(40),
+    },
+  } as unknown as Decision
+
+  it('wraps the merge question so a phone does not clip it', () => {
+    renderLine(merge)
+    const question = document.querySelector('[data-slot="goal-reply-question"]') as HTMLElement
+    expect(question.className).toContain('wrap-anywhere')
+    expect(question.className).toContain('min-w-0')
+  })
+
+  it('approve-and-merge is one click, Don’t merge declines, a double tap posts once', async () => {
+    let settle = () => {}
+    const onDecide = vi.fn(() => new Promise<void>((resolve) => { settle = resolve }))
+    renderLine(merge, onDecide)
+    const approve = screen.getByRole('button', { name: 'Approve and merge' })
+    fireEvent.click(approve)
+    fireEvent.click(approve)
+    expect(onDecide).toHaveBeenCalledTimes(1)
+    expect(onDecide).toHaveBeenCalledWith('merge-1', 'approve', expect.objectContaining({ mergeMethod: 'squash' }))
+    expect(screen.getByRole('button', { name: 'Merging…' })).toBeTruthy()
+    settle()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    await waitFor(() => expect(onDecide).toHaveBeenCalledWith('merge-1', 'reject', undefined))
+  })
+
+  it('names the missing method and writes a failing merge on the card', async () => {
+    const onDecide = vi.fn().mockRejectedValueOnce(new Error('Pull request is not mergeable'))
+    const open = {
+      ...merge,
+      action: { type: 'merge-pr', projectId: 'p', number: 42, title: 'Fix overflow' },
+    } as unknown as Decision
+    renderLine(open, onDecide)
+    expect((screen.getByRole('button', { name: 'Approve and merge' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('Choose a merge method first.')).toBeTruthy()
+    cleanup()
+    renderLine(merge, onDecide)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('Pull request is not mergeable')
+  })
+})

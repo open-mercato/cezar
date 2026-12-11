@@ -351,11 +351,11 @@ export function FooterLabel({
   blockedReason?: string
 }) {
   const match = onContinue ? CONTINUE_ADVICE.exec(label) : null
-  if (!onContinue) return <span>{label}</span>
+  if (!onContinue) return <span className="min-w-0 wrap-anywhere">{label}</span>
   if (!match) {
-    if (!offerContinue) return <span>{label}</span>
+    if (!offerContinue) return <span className="min-w-0 wrap-anywhere">{label}</span>
     return (
-      <span>
+      <span className="min-w-0 wrap-anywhere">
         {label} <span aria-hidden="true">·</span>{' '}
         <FooterContinueButton onContinue={onContinue} blockedReason={blockedReason} />
       </span>
@@ -364,7 +364,7 @@ export function FooterLabel({
   const before = label.slice(0, match.index)
   const after = label.slice(match.index + match[0].length)
   return (
-    <span>
+    <span className="min-w-0 wrap-anywhere">
       {before}—{' '}
       <FooterContinueButton onContinue={onContinue} blockedReason={blockedReason} /> to {after}
     </span>

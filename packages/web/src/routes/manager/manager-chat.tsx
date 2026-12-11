@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowDownIcon, ArrowLeftIcon, BotIcon, ListChecksIcon, LoaderCircleIcon, PanelRightIcon, PauseIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { ArrowLeftIcon, BotIcon, ListChecksIcon, LoaderCircleIcon, PanelRightIcon, PauseIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router'
 
 import {
@@ -12,6 +12,7 @@ import {
   managerChat,
   managerKeys,
   markManagerRead,
+  refreshManagerChat,
   sendManagerMessage,
   stopManager,
   trimManagerChat,
@@ -19,15 +20,17 @@ import {
   useManagers,
   useUpdateManager,
 } from '@/api/managers'
-import { useHealth, useProjects } from '@/api/queries'
+import { useHealth } from '@/api/queries'
+import { useChatProjects } from '@/components/chat/chat-reference-scope'
 import type { AttachmentEntry } from '@open-mercato/cezar-api-client'
-import { MyMessagesPill } from '@/components/my-messages/my-messages-pill'
+import { ChatJumpControl } from '@/components/my-messages/chat-jump-control'
 import { useShellManagerMode, useShellTasksTab } from '@/components/app-shell'
 import { cachedAt } from '@/api/query-persist'
 import { CacheStatusChip } from '@/components/cache-status'
 import { CenteredState } from '@/components/centered-state'
 import { StatusDot } from '@/components/status-dot'
-import { Composer } from '@/components/composer/composer'
+import { Composer, type ComposerHandle } from '@/components/composer/composer'
+import { chatDraftKey, useChatComposer } from '@/components/composer/held-draft'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { ChatSkeleton, LoadingState } from '@/components/loading-state'
@@ -54,7 +57,7 @@ import { trackManagerMessageSent, trackManagerQuestionAnswered, useManagerChatOp
 import { isNearBottom } from '@/routes/task-thread/thread-scroll'
 import { QuoteChips } from '@/routes/task-thread/diff-comment-chips'
 import { messageWithReview, useHeldQuotes } from '@/routes/task-thread/diff-comments'
-import { ReplySelection, useReplyQuoteActions, type ReplyScope } from '@/routes/task-thread/reply-selection'
+import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply-selection'
 import { managerAccessOf, supersededAskIds, type ManagerListResponse, type ManagerMessage, type ManagerSummary, type PlanUsageProvider } from '@open-mercato/cezar-api-client'
 
 import { useDismissStaleMerges, type DecideAction } from './manager-approval'
@@ -65,7 +68,7 @@ import { ManagerAvatar } from './manager-avatar'
 import { ActiveAgentInfo } from './manager-agent-chain'
 import { ManagerChatLoading, useHideShellTopBar } from './manager-loading'
 import { ReconnectSurfaceContext, type ReconnectSurface } from '@/components/reconnect/surface'
-import { answersShownOnCard, ManagerChatActionsContext, ManagerMessageRow, PrTitlesContext, usePrTitles, type ManagerChatActions } from './manager-message'
+import { answersShownOnCard, ManagerChatActionsContext, ManagerLandedLine, ManagerMessageRow, PrTitlesContext, usePrTitles, type ManagerChatActions } from './manager-message'
 import { useManagerMyMessages } from './use-manager-my-messages'
 import type { ManagerPatch } from './manager-pickers'
 import { ManagerSettings, useCheckNow, type ManagerSettingsHandle } from './manager-settings'
@@ -84,10 +87,7 @@ const STOP_AFTER_SEND_GUARD_MS = 600
 /** What an empty draft offers on a phone, where typing `/` is slow (mobile spec, Composer). */
 
 /** Text selected in a reply's body (not its cards or meta line) can be quoted (#2554). */
-const REPLY_SCOPE: ReplyScope = { within: '[data-route="manager-chat"]', replies: '[data-slot="manager-assistant"] .thread-markdown' }
 
-/** Per-manager drafts for the session: switching chats must not eat what was typed. */
-const drafts = new Map<string, string>()
 
 const PENDING_CARD = '[data-slot="manager-action"][data-status="pending"]'
 const OPEN_QUESTION = '[data-slot="manager-ask"][data-resolved="false"]'
@@ -295,11 +295,16 @@ function useFloatingOverlap() {
     const row = ref.current
     if (!row) return undefined
     // `empty:hidden` makes an empty row 0 tall, so its size alone says whether anything floats.
-    const read = () => setOverlap(Math.ceil(row.getBoundingClientRect().height))
+    // A phone lays the row out in flow: it covers nothing, so it reserves nothing.
+    const read = () => setOverlap(getComputedStyle(row).position === 'absolute' ? Math.ceil(row.getBoundingClientRect().height) : 0)
     read()
     const observer = new ResizeObserver(read)
     observer.observe(row)
-    return () => observer.disconnect()
+    window.addEventListener('resize', read)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', read)
+    }
   }, [])
   return { ref, overlap }
 }
@@ -513,11 +518,7 @@ function inactiveLine(manager: ManagerSummary): string {
 function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const { id } = manager
   const chat = useManagerChat(id)
-  const registry = useProjects().data?.projects
-  const connected = useMemo(
-    () => (registry ?? []).filter((project) => manager.connectedProjectIds.includes(project.id)),
-    [registry, manager.connectedProjectIds],
-  )
+  const connected = useChatProjects(manager.connectedProjectIds)
   const update = useUpdateManager(id)
   useChatRecovery(chat, id)
   useMarkRead(manager)
@@ -530,7 +531,9 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const location = useLocation()
   // Read once: Composer's autoFocus is mount-only, and a later render must not re-ask.
   const [focusComposer] = useState(() => shouldFocusComposer(location.state))
-  const [draft, setDraft] = useState(() => drafts.get(id) ?? '')
+  // Per-manager drafts in this browser: switching chats or reloading must not eat what was typed.
+  const { composer: binding } = useChatComposer(chatDraftKey.manager(id), undefined)
+  const draft = binding.value
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = chat
   const loadOlder = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage) void fetchNextPage()
@@ -578,7 +581,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const planUsage = useManagerPlanUsage({ managerId: id, provider: usageProvider, agentProfile: manager.agentProfile }, chat.messages, now)
   const usageProps = usageProvider ? { usage: planUsage.usage, account: planUsage.account, provider: usageProvider, now } : null
   const subline = watchingLine({
-    names: connected.map((project) => project.name),
+    names: connected.map((project) => project.name ?? project.id),
     access: connected.map((project) => managerAccessOf(manager, project.id)),
     cronMinutes: manager.cronMinutes,
     nextCheckAt: manager.nextCheckAt,
@@ -617,7 +620,18 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
     update.mutate(patch, { onError: (error) => toast(error.message, { tone: 'danger' }) })
   }, [update])
 
-  const onDecide = useCallback<DecideAction>((actionId, decision, opts) => decideManagerAction(id, actionId, decision, opts), [id])
+  // Re-read after any decision: without the stream the card would keep its pending state.
+  const onDecide = useCallback<DecideAction>(async (actionId, decision, opts) => {
+    try {
+      return await decideManagerAction(id, actionId, decision, opts)
+    } finally {
+      await Promise.allSettled([
+        refreshManagerChat(queryClient, id),
+        queryClient.invalidateQueries({ queryKey: managerKeys.approvals(id) }),
+        queryClient.invalidateQueries({ queryKey: managerKeys.list }),
+      ])
+    }
+  }, [id, queryClient])
   useDismissStaleMerges(chat.messages, onDecide)
   const needsYou = useNeedsYouJump(manager, chat, scroll)
   const floating = useFloatingOverlap()
@@ -683,10 +697,15 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   // Quoted passages of replies ride the next message as one review block, like a task's (#2554).
   // A command (/stop, /check) is not a message: the quotes wait for the next one.
   const quotes = useHeldQuotes(id)
+  const replyScope = useRef<HTMLDivElement>(null)
+  const composer = useRef<ComposerHandle>(null)
   const focusBox = useCallback(() => {
-    document.querySelector<HTMLTextAreaElement>('[data-route="manager-chat"] [data-slot="composer"] textarea')?.focus()
+    replyScope.current?.querySelector<HTMLTextAreaElement>('[data-slot="composer"] textarea')?.focus()
   }, [])
-  const replyQuotes = useReplyQuoteActions({ held: quotes.all, addQuote: quotes.addQuote, focusComposer: focusBox })
+  const replyQuotes = useReplyQuoteActions({
+    composer,
+    review: { held: quotes.all, addQuote: quotes.addQuote, focusComposer: focusBox },
+  })
   const submit = (text: string, attachments: AttachmentEntry[]) => {
     if (quotes.all.length === 0) return deliver(text, attachments, 'composer')
     const command = attachments.length > 0 ? null : parseManagerCommand(text)
@@ -711,8 +730,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
     {/* `--kb` is the iOS lift; the shell's bottom safe-area row already sits under the keyboard. */}
-    <div data-route="manager-chat" className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col pb-[max(0px,calc(var(--kb,0px)-env(safe-area-inset-bottom)))]">
-      <ReplySelection scope={REPLY_SCOPE} onAddToChat={replyQuotes.onAddToChat} onComment={replyQuotes.onComment} canComment />
+    <div ref={replyScope} data-route="manager-chat" className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col pb-[max(0px,calc(var(--kb,0px)-env(safe-area-inset-bottom)))]">
+      <ReplySelection scope={{ within: replyScope }} {...replyQuotes} canComment />
       {/* One row on a phone (spec, Phones); the sub line, Check now and the panel fold are desktop. */}
       <header className="flex items-center gap-3 border-b border-border bg-card px-3 py-2.5 max-md:box-content max-md:h-13 max-md:gap-1 max-md:px-1 max-md:py-0 max-md:pt-[env(safe-area-inset-top)] md:px-5">
         <BackToList />
@@ -858,8 +877,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             <ReconnectSurfaceContext.Provider value={reconnectSurface}>
             <PrTitlesContext.Provider value={prTitles}>
               {chat.messages.map((message, index) => (onCard.has(message.id) ? null : (
+                <Fragment key={message.id}>
                 <ManagerMessageRow
-                  key={message.id}
                   message={message}
                   origin={origin}
                   onDecide={onDecide}
@@ -870,6 +889,8 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
                   answerOnCard={onCard.has(chat.messages[index + 1]?.id ?? '')}
                   {...(retry?.messageId === message.id ? { onRetry: () => resend(retry.text) } : {})}
                 />
+                <ManagerLandedLine message={message} workspaceId={manager.id} />
+                </Fragment>
               )))}
             </PrTitlesContext.Provider>
             </ReconnectSurfaceContext.Provider>
@@ -879,19 +900,10 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
       <ReplyAnnouncer messages={chat.messages} name={manager.name} />
 
       <div className="relative mx-auto w-full max-w-[860px] px-3 pb-2 md:px-6">
-        <div ref={floating.ref} data-slot="manager-floating" className="pointer-events-none absolute inset-x-0 bottom-full flex justify-center gap-2 pb-2 *:pointer-events-auto empty:hidden">
-          {scroll.away && myMessages.items.length > 0 ? <MyMessagesPill nav={myMessages} onLatest={scroll.jump} latestLabel="Scroll to bottom" latestSlot="manager-scroll-bottom" /> : null}
-          {scroll.away && myMessages.items.length === 0 ? (
-            <button
-              type="button"
-              aria-label="Scroll to bottom"
-              data-slot="manager-scroll-bottom"
-              onClick={scroll.jump}
-              className="flex size-9 items-center justify-center rounded-full border border-border bg-background shadow-modal outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:size-11"
-            >
-              <ArrowDownIcon aria-hidden="true" className="size-4" />
-            </button>
-          ) : null}
+        {/* A phone's card buttons span the column, so an overlay always lands on one (item 7f84e6):
+            there the row takes its own strip above the composer and the transcript shrinks instead. */}
+        <div ref={floating.ref} data-slot="manager-floating" className="pointer-events-none absolute inset-x-0 bottom-full flex justify-center gap-2 pb-2 *:pointer-events-auto empty:hidden max-md:static max-md:pt-2 max-md:pb-1">
+          {scroll.away ? <ChatJumpControl nav={myMessages} onLatest={scroll.jump} latestSlot="manager-scroll-bottom" /> : null}
         </div>
         {/* The user's own prompts (gear → Prompt buttons), plus the phone's Tasks chip; neither, no row and no room kept. */}
         {(quickPrompts.length > 0 || (startedCount > 0 && !tasksTab)) && draft.trim() === '' && quotes.all.length === 0 && !asking ? (
@@ -930,13 +942,10 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
         {usageProps ? <ManagerLimitStrip {...usageProps} /> : null}
         <Composer
           key={id}
+          ref={composer}
           dictation={false}
           autoFocus={focusComposer}
-          value={draft}
-          onValueChange={(text) => {
-            setDraft(text)
-            drafts.set(id, text)
-          }}
+          {...binding}
           onSubmit={submit}
           draftItems={quotes.all.length > 0 ? <QuoteChips comments={quotes.all} onRemove={quotes.remove} /> : undefined}
           allowEmptySubmit={quotes.all.length > 0}

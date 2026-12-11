@@ -31,7 +31,15 @@ function renderDialog() {
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
+  Element.prototype.hasPointerCapture = vi.fn(() => false)
+  Element.prototype.releasePointerCapture = vi.fn()
 })
+
+/** Radix Select in jsdom: open from the keyboard, then click the option (there is no real pointer). */
+async function pick(trigger: HTMLElement, option: string) {
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+  fireEvent.click(await screen.findByRole('option', { name: option }))
+}
 
 afterEach(() => {
   cleanup()
@@ -39,13 +47,33 @@ afterEach(() => {
 })
 
 describe('MemoryDialog (spec 2026-11-21-manager-short-sessions-and-memory § 2.1)', () => {
-  it('lists entries with their kind, why, source and the budget', async () => {
+  it('lists rules with the budget and discloses why on demand', async () => {
     stub({ get: memory() })
     renderDialog()
     expect(await screen.findByText('Open full PRs, not drafts')).toBeTruthy()
-    expect(screen.getByText('Why: reviews start sooner')).toBeTruthy()
-    expect(screen.getByText('Saved by imported')).toBeTruthy()
+    const why = screen.getByText('Why')
+    const disclosure = why.closest('details')!
+    expect(disclosure.open).toBe(false)
+    fireEvent.click(why)
+    expect(disclosure.open).toBe(true)
+    expect(disclosure.textContent).toContain('reviews start sooner')
     expect(screen.getByText('1 of 40 entries · 180 of 6144 bytes')).toBeTruthy()
+    expect(screen.queryByText('Manager memory full')).toBeNull()
+  })
+
+  it('shows the persisted full state and clears it after saving an edit that makes room', async () => {
+    const calls = stub({ get: { ...memory(), full: true }, write: memory([{ ...entry, text: 'Open full PRs' }]) })
+    renderDialog()
+    expect(await screen.findByText('Manager memory full')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit full-prs' }))
+    fireEvent.change(screen.getByLabelText('What to remember'), { target: { value: 'Open full PRs' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Open full PRs')).toBeTruthy()
+    expect(screen.queryByText('Manager memory full')).toBeNull()
+    expect(calls.at(-1)).toMatchObject({
+      method: 'PUT',
+      body: { kind: 'feedback', text: 'Open full PRs', why: 'reviews start sooner', source: 'user' },
+    })
   })
 
   it('adds an entry under a key made from its text, as the user', async () => {
@@ -76,5 +104,38 @@ describe('MemoryDialog (spec 2026-11-21-manager-short-sessions-and-memory § 2.1
     fireEvent.click(await screen.findByRole('button', { name: 'Delete full-prs' }))
     await waitFor(() => expect(calls.at(-1)?.method).toBe('DELETE'))
     expect(await screen.findByText(/Nothing yet/)).toBeTruthy()
+  })
+
+  it('switches the pruning list between independent workspace and goal stores', async () => {
+    const workspace = managerFixture({})
+    const base = `/api/v1/workspace/managers/${workspace.id}`
+    const goal = { id: 'samples', title: 'Update samples', status: 'done' }
+    const goalEntry = { ...entry, key: 'sample', text: 'Use amber markers', why: 'Fixture reason' }
+    const fetchMemory = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === `${base}/goals`) return Response.json({ goals: [goal] })
+      if (url === `${base}/memory`) return Response.json(memory())
+      if (url === `${base}/goals/samples/memory`) return Response.json({ ...memory([goalEntry]), full: true })
+      if (url === `${base}/goals/samples/memory/sample` && init?.method === 'DELETE') return Response.json(memory([]))
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMemory)
+    renderDialog()
+    await screen.findByText(entry.text)
+    const picker = await screen.findByRole('combobox', { name: 'Memory scope' })
+    expect(picker.textContent).toContain('Workspace')
+    fireEvent.keyDown(picker, { key: 'ArrowDown' })
+    expect(await screen.findByRole('option', { name: 'Workspace' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'Goals' })).toBeTruthy()
+    fireEvent.click(await screen.findByRole('option', { name: 'Update samples (done)' }))
+    await screen.findByText('Use amber markers')
+    expect(screen.getByText('Goal memory full')).toBeTruthy()
+    expect(screen.getByText(/Archived memory/)).toBeTruthy()
+    expect(screen.queryByText(entry.text)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete sample' }))
+    await waitFor(() => expect(fetchMemory).toHaveBeenCalledWith(`${base}/goals/samples/memory/sample`, expect.objectContaining({ method: 'DELETE' })))
+    await screen.findByText(/Nothing yet/)
+    await pick(picker, 'Workspace')
+    await screen.findByText(entry.text)
+    expect(screen.queryByText('Goal memory full')).toBeNull()
   })
 })

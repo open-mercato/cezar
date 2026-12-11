@@ -674,7 +674,7 @@ function VirtualRows({
         {...(measurements !== undefined ? { cache: measurements } : {})}
       >
         {rows.map((row) => (
-          <div key={row.key} data-slot="thread-row" data-row-key={row.key} className="flex w-full flex-col pb-2.5">
+          <div key={row.key} data-slot="thread-row" data-row-key={row.key} className="flex w-full min-w-0 flex-col pb-2.5">
             {row.node}
           </div>
         ))}

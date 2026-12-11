@@ -2,6 +2,7 @@ import { hashKey, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryC
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { mergeProviderStatusResponse } from '@/lib/provider-status'
+import { noteHealthBuild } from '@/lib/build-identity'
 import { mergeRun } from './events'
 
 import {
@@ -37,7 +38,10 @@ import {
   getGithubChecks,
   getGithubSearch,
   getGithubComments,
+  getGithubReviewComments,
+  replyToGithubReviewComment,
   getGithubPrChanges,
+  getGithubPrMergeState,
   getGithubRefStatus,
   getGroup,
   getHealth,
@@ -124,7 +128,8 @@ import {
   getRepoSync,
   runRepoSyncAction,
 } from './client'
-import { queryScope, REFERENCE_STATUS_MAX, runnerDiscoversModels, type ModelDiscoveryRunner } from '@open-mercato/cezar-api-client'
+import { isReviewPreview, queryScope, REFERENCE_STATUS_MAX, runnerDiscoversModels, type ModelDiscoveryRunner } from '@open-mercato/cezar-api-client'
+import { REVIEW_PROPOSAL_REFRESH_MS } from './review-proposal-refresh'
 import { useProjectScope } from './project-scope-context'
 import { isReferenceStatus } from '@/lib/reference-status'
 import { githubRepoBase } from '@/lib/tasks-table'
@@ -148,6 +153,7 @@ import type {
   ProjectsResponse,
   GithubLoginState,
   GithubRefStatusData,
+  GithubReviewCommentsData,
   AgentSetupAction,
   AgentSetupProvider,
   AgentSetupState,
@@ -339,6 +345,7 @@ export const queryKeys = {
   githubComments: (kind: 'issue' | 'pr', number: number) =>
     [queryScope(), 'github', 'comments', kind, number] as const,
   githubMergeState: (number: number) => [queryScope(), 'github', 'merge-state', number] as const,
+  githubReviewComments: (number: number) => [queryScope(), 'github', 'review-comments', number] as const,
   get openTargets() {
     return [queryScope(), 'open-targets'] as const
   },
@@ -716,9 +723,10 @@ export function useRetryProviderAuth() {
 /** The workspace project registry (`GET /api/projects`): the `/p/:projectId` route gate's
  *  known/unknown answer, the boot slug behind the `/p/default` alias, and the list the
  *  unknown-project screen offers. Step 3.3's sidebar reads it too. */
-export function useProjects() {
+export function useProjects(enabled = true) {
   return useQuery({
     queryKey: workspaceQueryKeys.projects,
+    enabled,
     queryFn: ({ signal }) => getProjects({ signal }),
   })
 }
@@ -1256,6 +1264,7 @@ export function useHealthSubscription(): void {
       const local = health?.capabilities?.localHandoff === true
       if (local && releaseTopic === undefined) {
         releaseTopic = subscribeTopic('health', (data) => {
+          noteHealthBuild((data as HealthResponse).build)
           queryClient.setQueryData(queryKeys.health, data as HealthResponse)
         })
       } else if (!local && releaseTopic !== undefined) {
@@ -1428,12 +1437,20 @@ export function useProjectRuns<TData = ApiRun[]>(
   boot = false,
   select?: (runs: ApiRun[]) => TData,
 ) {
-  return useQuery({
+  return useQuery({ ...projectRunsQueryOptions(projectId, boot), enabled, select })
+}
+
+function projectRunsQueryOptions(projectId: string, boot: boolean) {
+  return {
     queryKey: [boot ? 'default' : projectId, 'runs', 'list'] as const,
-    queryFn: ({ signal }) => getProjectRuns(projectId, { signal }),
-    enabled,
-    select,
-  })
+    queryFn: ({ signal }: { signal: AbortSignal }) => getProjectRuns(projectId, { signal }),
+  }
+}
+
+export function runsForProjectQueryOptions(projectId: string | null, bootProjectId: string | null | undefined) {
+  const selected = projectId === 'default' ? null : projectId
+  const boot = selected === null || (bootProjectId != null && selected === bootProjectId)
+  return projectRunsQueryOptions(boot ? 'default' : selected ?? 'default', boot)
 }
 
 /**
@@ -1446,10 +1463,9 @@ export function useRunsForProject<TData = ApiRun[]>(
   projectId: string | null,
   bootProjectId: string | null | undefined,
   select?: (runs: ApiRun[]) => TData,
+  enabled = true,
 ) {
-  const selected = projectId === 'default' ? null : projectId
-  const boot = selected === null || (bootProjectId != null && selected === bootProjectId)
-  return useProjectRuns(boot ? 'default' : selected ?? 'default', true, boot, select)
+  return useQuery({ ...runsForProjectQueryOptions(projectId, bootProjectId), enabled, select })
 }
 
 /**
@@ -1470,6 +1486,8 @@ export function useRun(id: string | undefined) {
   return useQuery({
     ...runQueryOptions(id ?? ''),
     enabled: Boolean(id),
+    refetchInterval: (query) => query.state.data?.asks?.some((ask) =>
+      !ask.closed && isReviewPreview(ask.preview)) ? REVIEW_PROPOSAL_REFRESH_MS : false,
   })
 }
 
@@ -2498,6 +2516,17 @@ export function useGithubChecks(prNumbers: number[], enabled = true) {
   })
 }
 
+/** Live PR head for a review card's stale-commit line. Lookup failure is silent. */
+export function useGithubPrMergeState(number: number | undefined, enabled = true) {
+  return useQuery({
+    queryKey: number !== undefined ? queryKeys.githubMergeState(number) : ['github-merge-state-idle'],
+    queryFn: ({ signal }) => getGithubPrMergeState(number!, {}, { signal }),
+    enabled: enabled && number !== undefined,
+    staleTime: 60_000,
+    retry: false,
+  })
+}
+
 /** Cross-state search (`/api/github/search`, #730). The list only ever holds OPEN items, so this
  *  is the only way the tab can surface a closed or merged issue/PR. `enabled` is what keeps it
  *  cheap: the caller turns it on only for a non-empty query that the in-memory filter could not
@@ -2577,6 +2606,8 @@ export interface ReferenceStatusEntry {
    * `true` may paint anything.
    */
   conflicting?: boolean
+  /** Current positive forge evidence for the exact PR. Never restored from chip memory. */
+  mergeReadyUrl?: string
   /** What the forge says this number IS, when it is not what the chip asked for: `#2104` asked as
    *  an issue that is really a pull request. Absent = the asked kind, or nothing known. */
   kind?: 'PR' | 'Issue'
@@ -2952,6 +2983,7 @@ export function useReferenceStatuses(
               state: 'ready',
               status,
               ...((conflicting ?? rememberedConflict) ? { conflicting: true } : {}),
+              ...(!result.isError && data.mergeReady?.[ref.number] ? { mergeReadyUrl: data.mergeReady[ref.number] } : {}),
               ...(kind ? { kind } : {}),
             })
           } else {
@@ -3026,6 +3058,46 @@ export function useGithubComments(kind: 'issue' | 'pr', number: number, enabled 
     queryFn: ({ signal }) => getGithubComments(kind, number, {}, { signal }),
     enabled,
     staleTime: 60_000,
+  })
+}
+
+/** Before the first answer, the server's 60 s cache is the only cadence known. */
+const REVIEW_COMMENTS_FALLBACK_MS = 60_000
+
+/** When to ask again: the server's `recheckAfterMs` (`null` = never), the fallback before an answer. */
+export function reviewCommentsRefetchAfter(data: GithubReviewCommentsData | undefined): number | null {
+  return data ? data.recheckAfterMs : REVIEW_COMMENTS_FALLBACK_MS
+}
+
+/** A PR's inline review comments for the task Changes tab; idle without a PR. */
+export function useGithubReviewComments(number: number | undefined, requireHead?: string) {
+  // A PR whose head is not the task's branch (one it reviewed) is asked once, never polled.
+  const recheck = (data: GithubReviewCommentsData | undefined) =>
+    requireHead !== undefined && data && data.headRef !== requireHead ? null : reviewCommentsRefetchAfter(data)
+  return useQuery({
+    queryKey: queryKeys.githubReviewComments(number ?? 0),
+    queryFn: ({ signal }) => getGithubReviewComments(number as number, { signal }),
+    enabled: number !== undefined,
+    // GitHub pushes the cockpit nothing, so like `useReferenceStatuses` this polls — on the
+    // server's `recheckAfterMs`, never a constant here; `null` (merged PR, no gh) stops it.
+    staleTime: (query) => recheck(query.state.data) ?? Infinity,
+    refetchInterval: (query) => recheck(query.state.data) ?? false,
+    refetchOnWindowFocus: true,
+    retry: false,
+  })
+}
+
+/** Reply in a review thread; the reply joins the cached list at once, ahead of the next recheck. */
+export function useReplyToGithubReviewComment(number: number | undefined) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ commentId, body }: { commentId: number; body: string }) =>
+      replyToGithubReviewComment(number as number, commentId, body),
+    onSuccess: ({ comment }) => {
+      queryClient.setQueryData<GithubReviewCommentsData>(queryKeys.githubReviewComments(number ?? 0), (data) =>
+        data && !data.comments.some((c) => c.id === comment.id) ? { ...data, comments: [...data.comments, comment] } : data,
+      )
+    },
   })
 }
 

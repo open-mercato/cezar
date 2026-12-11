@@ -1,0 +1,227 @@
+import { QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { createQueryClient } from '@/api/query-client'
+import { resetAskSelections } from '@/routes/task-thread/ask-selections'
+
+vi.mock('@/components/ui/toaster', () => ({ toast: vi.fn() }))
+
+import { NewViewPhoneProvider } from '../new-view-shell'
+import type { Decision } from './goal-reply'
+import { GoalScopeContext } from './goal-panel'
+import { GoalReplyLine } from './goal-reply-line'
+import { unfoldQuestion } from './question-fold'
+
+const ask = (id: string) => ({
+  id,
+  seq: 1,
+  at: '2026-12-04T08:00:00.000Z',
+  kind: 'assistant',
+  text: 'Two calls to make.',
+  turn: 'chat',
+  streaming: false,
+  commands: [],
+  ask: {
+    questions: [
+      { header: 'Variant', question: 'Which desktop Say something variant should be built?', options: [{ label: 'Centered modal' }, { label: 'Command palette' }] },
+      { header: 'Shortcut', question: 'Should N open the composer?', options: [{ label: 'Yes, N' }, { label: 'No shortcut' }] },
+    ],
+  },
+}) as unknown as Decision
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {})))
+  localStorage.clear()
+  resetAskSelections()
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+function renderLine(decision: Decision, phone = true, onAnswerAsk = vi.fn((_question: unknown, _text: string) => Promise.resolve())) {
+  const client = createQueryClient()
+  const element = (next: Decision) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <NewViewPhoneProvider value={phone}>
+          <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+            <GoalReplyLine key={next.id} decision={next} position={1} total={1} tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={onAnswerAsk} onSend={vi.fn(() => Promise.resolve())} />
+          </GoalScopeContext.Provider>
+        </NewViewPhoneProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+  const view = render(element(decision))
+  return { view, rerender: (next: Decision) => view.rerender(element(next)), unmount: () => view.unmount(), remount: () => render(element(decision)) }
+}
+
+const card = () => document.querySelector<HTMLElement>('[data-slot="goal-reply"]')!
+const content = () => document.querySelector<HTMLElement>('[data-slot="goal-reply-content"]')!
+const swipe = (target: Element, dy: number) => {
+  fireEvent.touchStart(target, { touches: [{ clientX: 100, clientY: 300 }] })
+  fireEvent.touchEnd(target, { changedTouches: [{ clientX: 100, clientY: 300 + dy }] })
+}
+const fold = () => fireEvent.click(screen.getByRole('button', { name: 'Fold the question' }))
+const unfoldBar = () => screen.getByRole('button', { name: /^Show the question: / })
+
+describe('folding the phone question card (item-f45f3b)', () => {
+  it('the grab handle folds it to a bar: chip, first question, how many', () => {
+    renderLine(ask('q1'))
+    expect(card().hasAttribute('data-folded')).toBe(false)
+    fold()
+    expect(card().getAttribute('data-folded')).toBe('true')
+    expect(content().hidden).toBe(true)
+    expect(document.querySelector('[data-slot="goal-reply-folded-chip"]')?.textContent).toBe('Variant')
+    expect(document.querySelector('[data-slot="goal-reply-folded-question"]')?.textContent).toBe('Which desktop Say something variant should be built?')
+    expect(document.querySelector('[data-slot="goal-reply-folded-count"]')?.textContent).toBe('2 questions')
+    fireEvent.click(unfoldBar())
+    expect(card().hasAttribute('data-folded')).toBe(false)
+    expect(content().hidden).toBe(false)
+  })
+
+  it('a swipe down folds and a swipe up unfolds; a swipe down inside a scrolled card scrolls instead', () => {
+    renderLine(ask('q1'))
+    content().scrollTop = 40
+    swipe(content(), 120)
+    expect(card().hasAttribute('data-folded')).toBe(false)
+    content().scrollTop = 0
+    swipe(content(), 120)
+    expect(card().getAttribute('data-folded')).toBe('true')
+    swipe(unfoldBar(), -120)
+    expect(card().hasAttribute('data-folded')).toBe(false)
+  })
+
+  it('keeps the options already picked across a fold', () => {
+    renderLine(ask('q1'))
+    const pick = () => screen.getByRole('button', { name: /Command palette/ })
+    fireEvent.click(pick())
+    expect(pick().getAttribute('aria-pressed')).toBe('true')
+    fold()
+    fireEvent.click(unfoldBar())
+    expect(pick().getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('stays folded across a remount (a reload), per card', () => {
+    const first = renderLine(ask('q1'))
+    fold()
+    first.unmount()
+    renderLine(ask('q1'))
+    expect(card().getAttribute('data-folded')).toBe('true')
+  })
+
+  it('a new card arrives unfolded', () => {
+    const view = renderLine(ask('q1'))
+    fold()
+    view.rerender(ask('q2'))
+    expect(card().getAttribute('data-decision')).toBe('q2')
+    expect(card().hasAttribute('data-folded')).toBe(false)
+  })
+
+  it('the top bar’s Open question unfolds it', () => {
+    renderLine(ask('q1'))
+    fold()
+    act(() => unfoldQuestion('q2'))
+    expect(card().getAttribute('data-folded')).toBe('true')
+    act(() => unfoldQuestion('q1'))
+    expect(card().hasAttribute('data-folded')).toBe(false)
+  })
+
+  it('desktop has no fold', () => {
+    renderLine(ask('q1'), false)
+    expect(screen.queryByRole('button', { name: 'Fold the question' })).toBeNull()
+    swipe(card(), 120)
+    expect(card().hasAttribute('data-folded')).toBe(false)
+  })
+})
+
+const single = (id: string) => ({
+  ...ask(id),
+  ask: { questions: [{ header: 'Variant', question: 'Which variant?', options: [{ label: 'Centered modal' }, { label: 'Command palette' }] }] },
+}) as unknown as Decision
+const foldedBox = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Answer: Needs your answer' })
+const reload = (view: { unmount: () => void }) => {
+  view.unmount()
+  resetAskSelections({ reload: true })
+}
+
+describe('the folded card keeps its reply line (item-42de31)', () => {
+  it('offers the free-text box under the bar; one question answers as its Other… would', async () => {
+    const answer = vi.fn((_question: unknown, _text: string) => Promise.resolve())
+    renderLine(single('q1'), true, answer)
+    fold()
+    expect(document.querySelector('[data-slot="goal-reply-folded-input"]')).not.toBeNull()
+    expect(screen.getAllByRole('textbox', { name: 'Answer: Needs your answer' })).toHaveLength(1)
+    fireEvent.change(foldedBox(), { target: { value: 'Neither,\n a sheet' } })
+    await act(async () => fireEvent.keyDown(foldedBox(), { key: 'Enter' }))
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Variant: Neither, a sheet')
+    expect(foldedBox().value).toBe('')
+  })
+
+  it('a card of several questions takes the words as they are', async () => {
+    const answer = vi.fn((_question: unknown, _text: string) => Promise.resolve())
+    renderLine(ask('q1'), true, answer)
+    fold()
+    fireEvent.change(foldedBox(), { target: { value: 'Build both, no shortcut' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Build both, no shortcut')
+  })
+
+  it('half-typed words move with the box between the bar and the open card', () => {
+    renderLine(ask('q1'))
+    fold()
+    fireEvent.change(foldedBox(), { target: { value: 'half a thought' } })
+    fireEvent.click(unfoldBar())
+    expect(document.querySelector('[data-slot="goal-reply-folded-input"]')).toBeNull()
+    expect(foldedBox().value).toBe('half a thought')
+    fold()
+    expect(foldedBox().value).toBe('half a thought')
+  })
+})
+
+describe('picks survive a reload (item-42de31)', () => {
+  const pick = () => screen.getByRole('button', { name: /Command palette/ })
+
+  it.each([['phone', true], ['desktop', false]] as const)('%s: picked options come back after a reload', (_name, phone) => {
+    const first = renderLine(ask('q1'), phone)
+    fireEvent.click(pick())
+    reload(first.view)
+    renderLine(ask('q1'), phone)
+    expect(pick().getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: /Centered modal/ }).getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('a folded card brings them back on unfold after a reload', () => {
+    const first = renderLine(ask('q1'))
+    fireEvent.click(pick())
+    fold()
+    reload(first.view)
+    renderLine(ask('q1'))
+    fireEvent.click(unfoldBar())
+    expect(pick().getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('answered in words, the picks are spent', async () => {
+    const first = renderLine(ask('q1'))
+    fireEvent.click(pick())
+    fold()
+    fireEvent.change(foldedBox(), { target: { value: 'Never mind' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
+    reload(first.view)
+    renderLine(ask('q1'))
+    fireEvent.click(unfoldBar())
+    expect(pick().getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('answered by its Send answer, the picks are spent', async () => {
+    const first = renderLine(ask('q1'), false)
+    fireEvent.click(pick())
+    fireEvent.click(screen.getByRole('button', { name: /Yes, N/ }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send answer' })))
+    reload(first.view)
+    renderLine(ask('q1'), false)
+    expect(pick().getAttribute('aria-pressed')).toBe('false')
+  })
+})

@@ -121,7 +121,7 @@ export function FolderBrowser({
       ) : (
         <ul
           data-slot="fs-listing"
-          className="max-h-64 divide-y divide-border/60 overflow-y-auto overscroll-contain rounded-md border border-border"
+          className="max-h-64 max-sm:max-h-[45dvh] divide-y divide-border/60 overflow-y-auto overscroll-contain rounded-md border border-border"
         >
           {/* Only when the server said there IS a parent — at the root there is no up. */}
           {parent !== null ? (
@@ -130,7 +130,7 @@ export function FolderBrowser({
                 type="button"
                 data-slot="fs-up"
                 onClick={() => onEnter(parent)}
-                className="flex flex-1 items-center gap-2 px-3 py-2 text-left text-ui hover:bg-muted"
+                className="flex flex-1 items-center gap-2 px-3 py-2 text-left text-ui hover:bg-muted max-sm:min-h-11"
               >
                 <CornerLeftUpIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 Up one level
@@ -146,7 +146,7 @@ export function FolderBrowser({
                 onClick={() => onSelect(dir)}
                 onDoubleClick={() => onEnter(dir.path)}
                 className={cn(
-                  'flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-ui hover:bg-muted',
+                  'flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-ui hover:bg-muted max-sm:min-h-11',
                   selected?.path === dir.path && 'bg-muted',
                 )}
               >
@@ -162,7 +162,7 @@ export function FolderBrowser({
                 data-slot="fs-enter"
                 aria-label={`Open ${dir.name}`}
                 onClick={() => onEnter(dir.path)}
-                className="flex shrink-0 items-center px-2.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="flex shrink-0 items-center px-2.5 max-sm:px-4 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <ChevronRightIcon className="size-3.5" aria-hidden="true" />
               </button>

@@ -18,7 +18,7 @@ import { subscribeTopic } from './ws'
  *   feeds the store, so the widget and the card read one sample and one history.
  * - **card** (`useHostUsageSubscription`, gated `enabled: !useIsDesktop()` by the card) stays the
  *   `<md` writer - it is the only local transport below `md`, where the root writer is off and the
- *   widget is unmounted.
+ *   widget is unmounted. The new view's phone More tab (`PhoneHostUsageWidget`) drives it too.
  * - **route** (`useHostUsageRoute`, remote only) reads `GET /api/v1/workspace/host-usage` with its
  *   one bounded warm-up pair and folds every answer into the same store; a remote cockpit opens no
  *   socket at all, because browser WebSocket carries no reverse-proxy credentials.
