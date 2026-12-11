@@ -35,18 +35,25 @@ function stub(options: {
   rulesUnreadable?: boolean; policyUnreadable?: boolean; mergeStateStatus?: string;
   timeout?: 'before-request' | 'unknown' | 'after-merge'; moved?: boolean; freshHeadMoved?: boolean;
   closed?: boolean; merged?: boolean; readback?: 'unavailable' | 'different-url';
-  beforeWrite?: () => Promise<void>;
+  beforeWrite?: () => Promise<void>; review?: string; admin?: boolean; checks?: string;
+  aggregate?: boolean; protection?: Record<string, unknown>; ruleTypes?: string[]; prRule?: Record<string, unknown>; allowMerge?: boolean;
 } = {}) {
   let merged = options.merged ?? false;
   let queued = options.queued ?? false;
   const headRefOid = options.moved ? nextHead : head;
   const url = options.host ? target.replace('github.com', options.host) : target;
-  const pr = { ...core, url, mergeStateStatus: options.mergeStateStatus ?? core.mergeStateStatus };
+  const pr = { ...core, url, mergeStateStatus: options.mergeStateStatus ?? core.mergeStateStatus, reviewDecision: options.review ?? core.reviewDecision };
   const forgeState = () => merged ? 'MERGED' : options.closed ? 'CLOSED' : 'OPEN';
   command.mockImplementation(async (args: string[]) => {
     const [mode, verb, subject] = args;
     if (mode === 'api') {
       if (verb === 'graphql') {
+        if (options.aggregate && args.some((arg) => arg.includes('p0'))) {
+          return { data: { repository: { p0: { commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] } } } } };
+        }
+        if (args.some((arg) => arg.includes('viewerCanMergeAsAdmin'))) {
+          return { data: { repository: { pullRequest: { viewerCanMergeAsAdmin: options.admin === true } } } };
+        }
         if (options.queueRead === 'unavailable') throw new Error('Cannot query field isInMergeQueue');
         return { data: { resource: {
           ...pr, state: forgeState(), isInMergeQueue: queued,
@@ -56,12 +63,16 @@ function stub(options: {
       }
       if (verb?.includes('/rules/branches/')) {
         if (options.rulesUnreadable) throw new Error('Rules unavailable');
-        return options.queue ? [{ type: 'merge_queue' }] : [];
+        return [
+          ...(options.queue ? [{ type: 'merge_queue' }] : []), ...(options.ruleTypes ?? []).map((type) => ({ type })),
+          ...(options.prRule ? [{ type: 'pull_request', parameters: options.prRule }] : []),
+        ];
       }
       if (verb?.endsWith('/required_status_checks')) return { contexts: options.required ? ['build'] : [] };
       if (verb?.endsWith('/required_pull_request_reviews')) return { required_approving_review_count: 0 };
+      if (verb?.endsWith('/protection')) return options.protection ?? {};
       if (options.policyUnreadable) throw new Error('Merge methods unavailable');
-      return { allow_squash_merge: true };
+      return { allow_squash_merge: true, ...(options.allowMerge ? { allow_merge_commit: true } : {}) };
     }
     if (mode === 'pr' && verb === 'merge') {
       await options.beforeWrite?.();
@@ -83,7 +94,10 @@ function stub(options: {
         headRefOid, state: forgeState(), mergeCommit: merged ? { oid: mergeCommit } : null,
       };
     }
-    if (args.at(-1) === 'statusCheckRollup') return { statusCheckRollup: [] };
+    if (args.at(-1) === 'statusCheckRollup') {
+      if (options.aggregate) throw Object.assign(new Error('Command failed: gh pr view'), { stderr: 'GraphQL: Resource not accessible by personal access token' });
+      return { statusCheckRollup: options.checks ? [{ name: 'build', state: options.checks }] : [] };
+    }
     return { ...pr, headRefOid: options.freshHeadMoved ? nextHead : headRefOid, state: forgeState() };
   });
 }
@@ -122,6 +136,73 @@ describe('human GitHub merge executor', () => {
     stub(options);
     await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 409, code });
     expect(writes()).toEqual([]);
+  });
+
+  describe('admin bypass (automatic merges)', () => {
+    const adminReads = () => command.mock.calls.map(([args]) => args).filter((args) => args.some((arg: string) => arg.includes('viewerCanMergeAsAdmin')));
+
+    // A missing review reads BLOCKED on GitHub; `build` passed unless a case says otherwise.
+    const blocked = { review: 'REVIEW_REQUIRED', mergeStateStatus: 'BLOCKED', checks: 'SUCCESS' } as const;
+
+    it('merges with --admin when a missing review is the only blocker and GitHub says the user may bypass it', async () => {
+      stub({ ...blocked, admin: true, required: true, ruleTypes: ['deletion', 'non_fast_forward', 'required_linear_history'], prRule: { required_approving_review_count: 1, required_review_thread_resolution: false, allowed_merge_methods: ['squash'] } });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ outcome: 'merged', bypassed: true });
+      expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', head, '--admin']]);
+    });
+
+    it('refuses without a write when the user cannot bypass the review', async () => {
+      stub({ ...blocked, admin: false });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({
+        status: 409, error: 'A required review is missing and your GitHub account cannot bypass it.',
+      });
+      expect(adminReads()).toHaveLength(1);
+      expect(writes()).toEqual([]);
+    });
+
+    it.each([
+      ['checks running', { checks: 'IN_PROGRESS' }, 'Checks or GitHub mergeability are still pending.'],
+      ['a required check that has not reported', { checks: undefined, required: true }, 'Checks or GitHub mergeability are still pending.'],
+      ['unreadable branch rules', { rulesUnreadable: true }, 'GitHub could not confirm review and branch-protection requirements.'],
+      ['a branch behind its base', { mergeStateStatus: 'BEHIND' }, 'The branch is behind its base and must be updated first.'],
+      ['an unstable merge state', { mergeStateStatus: 'UNSTABLE' }, 'Checks or GitHub mergeability are still pending.'],
+      ['no CI at all', { checks: undefined }, 'No check has passed on this pull request.'],
+      ['only a rolled-up check summary', { aggregate: true, required: true }, 'GitHub could not read every check on this pull request.'],
+      ['required signed commits', { protection: { required_signatures: { enabled: true } } }, 'The base branch requires signed commits, which a review bypass would skip.'],
+      ['required resolved conversations', { protection: { required_conversation_resolution: { enabled: true } } }, 'The base branch requires resolved conversations, which a review bypass would skip.'],
+      ['a ruleset rule cezar does not check', { ruleTypes: ['required_deployments'] }, 'The base branch requires the “required deployments” rule, which a review bypass would skip.'],
+      ['a pull_request rule requiring thread resolution', { prRule: { required_approving_review_count: 1, required_review_thread_resolution: true } }, 'The base branch requires resolved conversations, which a review bypass would skip.'],
+      ['a locked branch', { protection: { lock_branch: { enabled: true } } }, 'The base branch is locked.'],
+      ['a malformed allowed_merge_methods', { prRule: { required_approving_review_count: 1, allowed_merge_methods: 'squash' } }, 'The base branch’s rules do not allow a squash merge.'],
+      ['a pull_request rule excluding the method', { prRule: { required_approving_review_count: 1, allowed_merge_methods: ['merge', 'rebase'] } }, 'The base branch’s rules do not allow a squash merge.'],
+    ] as const)('never bypasses the review past %s, and does not ask about admin rights then', async (_name, options, error) => {
+      stub({ ...blocked, admin: true, ...(options as Parameters<typeof stub>[0]) });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ status: 409, error });
+      expect(adminReads()).toEqual([]);
+      expect(writes()).toEqual([]);
+    });
+
+    it('never bypasses required linear history for a merge commit, and does not ask about admin rights then', async () => {
+      stub({ ...blocked, admin: true, allowMerge: true, protection: { required_linear_history: { enabled: true } } });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, method: 'merge', admin: true })).resolves.toMatchObject({
+        status: 409, error: 'The base branch requires linear history, which a review bypass would skip.',
+      });
+      expect(adminReads()).toEqual([]);
+      expect(writes()).toEqual([]);
+    });
+
+    it('a card’s merge never asks for the bypass', async () => {
+      stub({ ...blocked, admin: true });
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 409, error: 'A required review is missing.' });
+      expect(adminReads()).toEqual([]);
+      expect(writes()).toEqual([]);
+    });
+
+    it('merges a ready pull request without --admin', async () => {
+      stub({ admin: true });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ outcome: 'merged' });
+      expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', head]]);
+      expect(adminReads()).toEqual([]);
+    });
   });
 
   it.each([

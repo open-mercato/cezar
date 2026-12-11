@@ -22,6 +22,7 @@ import {
   type ManagerActionRequest,
   type ManagerAsk,
   type ManagerActionStatus,
+  type MergeProposalsMode,
   type ManagerActivityNotice,
   type ManagerCancelTaskInput,
   type ManagerFailureCallInput,
@@ -214,6 +215,12 @@ export type ManagerRefusal = { error: string; status: 400 | 403 | 404 | 409 | 50
 
 type LoopbackRequest = (path: string, init?: RequestInit) => Response | Promise<Response>;
 
+/** `POST /workspace/managers/:id/actions`'s answer (`managerProposeActionResponseSchema`). */
+type ProposeResult = {
+  actionId: string; status: ManagerActionStatus; replaced?: string[]; alsoWaitingIn?: string[]; updated?: true;
+  autoMerge?: { outcome: GithubMergeOutcome | 'fallback'; result: string };
+};
+
 export interface ManagerEngineDeps {
   store: ManagerStore;
   goalsStore?: GoalsStore;
@@ -232,7 +239,7 @@ export interface ManagerEngineDeps {
   accountLoad?: () => ReadonlyMap<string, number>;
   /** The cockpit's own routes, in process. */
   request: LoopbackRequest;
-  merge?: (projectId: string, number: number, input: GithubMergeInput, stillApproved: () => boolean) => Promise<ForgeMergeResult>;
+  merge?: (projectId: string, number: number, input: GithubMergeInput & { admin?: true }, stillApproved: () => boolean) => Promise<ForgeMergeResult>;
   costVisible: () => boolean;
   /** Settings → Resources' auto-resume switch; off keeps a usage limit a plain failure. Absent = on. */
   autoResume?: () => boolean;
@@ -800,6 +807,8 @@ export class ManagerEngine {
   private recoveryTimer?: NodeJS.Timeout;
   /** Managers `recover` could not lease: swept by whichever lease this process takes first. */
   private readonly unrecovered = new Set<string>();
+  /** Automatic merges in flight, by manager, project and PR: a repeat call is refused, never run twice. */
+  private readonly autoMerging = new Set<string>();
   private started = false;
   private disposed = false;
 
@@ -5617,7 +5626,7 @@ export class ManagerEngine {
     return { ok: true, result, action: { ...action, resultGoalId: goal.id } };
   }
 
-  async propose(id: string, input: ManagerProposeActionInput): Promise<{ actionId: string; status: ManagerActionStatus; replaced?: string[]; alsoWaitingIn?: string[]; updated?: true } | ManagerRefusal> {
+  async propose(id: string, input: ManagerProposeActionInput): Promise<ProposeResult | ManagerRefusal> {
     const scope = await this.toolScope(id, actionProject(input.action), true);
     if ('error' in scope) return scope;
     const refused = accessRefusal(scope.manager, input.action);
@@ -5632,8 +5641,19 @@ export class ManagerEngine {
     }
     const action = await this.stampAction(id, input.action);
     if ('error' in action) return action;
-    if (action.type === 'merge-pr' && this.mergeProposalsOff(scope.manager, this.actionSources(action, input.reason ?? '', scope.source?.runs() ?? []))) {
-      return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
+    let fallback: { outcome: 'fallback'; result: string } | undefined;
+    if (action.type === 'merge-pr') {
+      const sources = this.actionSources(action, input.reason ?? '', scope.source?.runs() ?? []);
+      const mode = this.mergeModeFor(scope.manager, sources);
+      if (mode === 'off') {
+        return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
+      }
+      // Any open PR in a connected project, the user's own or a contributor's they review (#2755).
+      if (mode === 'auto') {
+        const auto = await this.autoMerge(id, action, input.reason, sources);
+        if (!('fallback' in auto)) return auto;
+        fallback = { outcome: 'fallback', result: auto.fallback };
+      }
     }
     // From here to `publish` nothing awaits, so two racing proposals see each other's card.
     const openHandoff = action.type === 'handoff' ? this.openHandoff(id, action.goalId, action.workspaceId) : undefined;
@@ -5645,7 +5665,7 @@ export class ManagerEngine {
     }
     const same = (other: ManagerActionRequest) => actionKey(other) === actionKey(action) && sameMethod(other, action);
     const pending = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending' && same(message.action));
-    if (pending) return { actionId: pending.id, status: 'pending' };
+    if (pending) return { actionId: pending.id, status: 'pending', ...(fallback ? { autoMerge: fallback } : {}) };
     const openSplit = action.type === 'split' ? this.openSplit(id, action.goalId) : undefined;
     if (openSplit) return { error: `this goal already waits on the user's answer to split card ${openSplit.id}: one open split per goal`, status: 409 };
     // One waiting card per PR or automation: a new head, method or revision replaces the older card.
@@ -5673,7 +5693,63 @@ export class ManagerEngine {
     this.emitChange(id);
     // An approval always waits on the user, so it never needs the agent's judgement.
     this.alert(id, message, askVisibleText(`Needs your approval: ${describeAction(action)}`), 'approval');
-    return { actionId: message.id, status: 'pending', ...(replaced.length ? { replaced } : {}), ...(alsoWaitingIn.length ? { alsoWaitingIn } : {}) };
+    return { actionId: message.id, status: 'pending', ...(replaced.length ? { replaced } : {}), ...(alsoWaitingIn.length ? { alsoWaitingIn } : {}), ...(fallback ? { autoMerge: fallback } : {}) };
+  }
+
+  /**
+   * Merges set to `auto`: merge now as the user through gh, the approved card's own path. A
+   * missing required review is bypassed only when GitHub says the user may (`--admin`); anything
+   * else GitHub blocks (pending or failing checks, no permission, a timeout) posts its reason and
+   * leaves the ordinary card. Never waits for checks: every gh call is time-bounded.
+   */
+  private async autoMerge(
+    id: string,
+    action: Extract<ManagerActionRequest, { type: 'merge-pr' }>,
+    reason: string | undefined,
+    sources: ManagerTaskSource[],
+  ): Promise<ProposeResult | ManagerRefusal | { fallback: string }> {
+    const key = `${id}\0${action.projectId}\0${action.number}`;
+    if (this.autoMerging.has(key)) return { error: `#${action.number} is already being merged automatically`, status: 409 };
+    this.autoMerging.add(key);
+    let outcome: Awaited<ReturnType<ManagerEngine['perform']>>;
+    try {
+      outcome = await this.perform(id, action, undefined, true);
+    } catch (cause) {
+      outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
+    } finally {
+      this.autoMerging.delete(key);
+    }
+    if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
+    if (!outcome.ok && outcome.dismissed) return { error: `${outcome.result}: nothing to merge`, status: 409 };
+    if (!outcome.ok) {
+      const why = outcome.result.replace(/[.\s]+$/, '');
+      const text = `Couldn’t merge #${action.number} automatically: ${why}. It waits for your approval on its merge card.`;
+      this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text }, true);
+      return { fallback: why };
+    }
+    const result = outcome.result.replace(/^Merged #(\d+)/, 'Merged #$1 automatically');
+    const message: Extract<ManagerMessage, { kind: 'action' }> = {
+      id: randomUUID(),
+      seq: this.deps.store.nextSeq(id),
+      at: this.iso(),
+      kind: 'action',
+      sourceTasks: sources,
+      action,
+      ...(reason ? { reason } : {}),
+      status: 'running',
+      ...(outcome.mergeOutcome ? { mergeOutcome: outcome.mergeOutcome } : {}),
+    };
+    this.settleAction(id, message, outcome.dismissed ? 'dismissed' : 'done', result);
+    // An older card for this PR is answered by the merge.
+    for (const older of this.deps.store.messages(id)) {
+      if (older.kind === 'action' && older.status === 'pending' && cardSubject(older.action) === cardSubject(action)) this.settleAction(id, older, 'dismissed', result);
+    }
+    this.managerActed(id, { prs: [{ projectId: action.projectId, number: action.number }] }, `you merged #${action.number} automatically since`);
+    return {
+      actionId: message.id,
+      status: outcome.dismissed ? 'dismissed' : 'done',
+      autoMerge: { outcome: outcome.mergeOutcome ?? 'merged', result },
+    };
   }
 
   /**
@@ -5709,9 +5785,14 @@ export class ManagerEngine {
 
   /** Whether merge proposals are off for a card: its goal's setting, or the workspace's when no goal holds its task. */
   private mergeProposalsOff(manager: Manager, sources: readonly ManagerTaskSource[]): boolean {
+    return this.mergeModeFor(manager, sources) === 'off';
+  }
+
+  /** A merge's mode: its goal's setting, or the workspace's when no goal holds its task. */
+  private mergeModeFor(manager: Manager, sources: readonly ManagerTaskSource[]): MergeProposalsMode {
     const goals = this.deps.goalsStore?.list(manager.id) ?? [];
     const goal = goals.find((candidate) => candidate.taskRefs.some((ref) => sources.some((source) => source.projectId === ref.projectId && source.runId === ref.runId)));
-    return (goal ? effectiveMergeProposals(manager, goal) : (manager.mergeProposals ?? 'card')) === 'off';
+    return goal ? effectiveMergeProposals(manager, goal) : (manager.mergeProposals ?? 'card');
   }
 
   /**
@@ -5913,7 +5994,7 @@ export class ManagerEngine {
     }
   }
 
-  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' }>, mergeMethod?: GithubMergeMethod): Promise<{ ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome }> {
+  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' }>, mergeMethod?: GithubMergeMethod, admin = false): Promise<{ ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome }> {
     if (action.type === 'connector-call') return this.callConnector(id, action);
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
@@ -5935,10 +6016,10 @@ export class ManagerEngine {
     if (!body.available || !body.mergeState) {
       return { ok: false, result: ('reason' in body ? body.reason : undefined) ?? 'GitHub merge is unavailable' };
     }
-    const settled = (mergeOutcome: GithubMergeOutcome) => {
+    const settled = (mergeOutcome: GithubMergeOutcome, bypassed = false) => {
       if (mergeOutcome === 'queued') return { ok: true, mergeOutcome, result: `#${action.number} is in GitHub’s merge queue` };
       if (mergeOutcome === 'already-merged') return { ok: true, dismissed: true, mergeOutcome, result: `#${action.number} was already merged` };
-      return { ok: true, mergeOutcome, result: `Merged #${action.number}` };
+      return { ok: true, mergeOutcome, result: bypassed ? `Merged #${action.number} as admin (required review bypassed)` : `Merged #${action.number}` };
     };
     const prState = body.mergeState.state;
     if (prState === 'merged') return settled('already-merged');
@@ -5952,11 +6033,11 @@ export class ManagerEngine {
       ...(action.prUrl ? { url: action.prUrl } : {}),
     };
     if (this.deps.merge) {
-      const merged = await this.deps.merge(action.projectId, action.number, input, () => {
+      const merged = await this.deps.merge(action.projectId, action.number, admin ? { ...input, admin: true } : input, () => {
         const owner = this.deps.store.get(id);
         return !!owner && (owner.projects === 'all' || owner.projects.includes(action.projectId)) && !accessRefusal(owner, action);
       });
-      return 'outcome' in merged ? settled(merged.outcome) : { ok: false, result: merged.error };
+      return 'outcome' in merged ? settled(merged.outcome, 'bypassed' in merged && merged.bypassed === true) : { ok: false, result: merged.error };
     }
     // Standalone engine consumers can supply the cockpit's project route as their executor.
     const merged = await this.forward(`${prefix}/github/prs/${action.number}/merge`, {

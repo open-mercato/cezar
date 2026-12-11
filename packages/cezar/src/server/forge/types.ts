@@ -204,6 +204,11 @@ export interface ForgeMergeInput {
   method: ForgeMergeMethod;
   expectedHeadSha: string;
   url?: string | undefined;
+  /**
+   * The manager's automatic merge only, never the HTTP route: when a missing required review is
+   * the one blocker and GitHub says the user may bypass it, merge with `gh pr merge --admin`.
+   */
+  admin?: boolean;
 }
 
 export type ForgeMergeRefusal = {
@@ -214,7 +219,8 @@ export type ForgeMergeRefusal = {
   current?: ForgePrMergeState;
 };
 
-export type ForgeMergeResult = GithubMergeResponse | ForgeMergeRefusal;
+/** `bypassed`: merged with `--admin` past a missing required review (`ForgeMergeInput.admin`). */
+export type ForgeMergeResult = (GithubMergeResponse & { bypassed?: true }) | ForgeMergeRefusal;
 
 export interface ForgePrChange {
   path: string;

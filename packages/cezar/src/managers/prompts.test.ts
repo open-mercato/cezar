@@ -48,10 +48,19 @@ describe('managerSystemPrompt and the manager goal', () => {
     const all = managerSystemPrompt({ ...manager(GOAL), autonomy: 'all', notifyMode: 'everything' }, []);
     expect(all).toContain('as far as the project access and approval rules below allow.');
     expect(all).toContain('Mark each substantive update, including routine progress.');
-    expect(all).toContain('A merge, an enabled automation or a new job only happens when the user approves');
+    expect(all).toContain('A merge needs the user to approve its card, unless a goal set its Merges to automatic');
+    expect(all).toContain('An enabled automation or a new job only happens when the user approves');
+    expect(all).toContain('PROPOSES a merge, or MERGES it now in a goal whose Merges is automatic');
     const legacy = managerSystemPrompt(manager(''), []);
     expect(legacy).not.toContain('Autonomy:');
     expect(legacy).toContain('Routine progress, and anything they can read later, stays unmarked.');
+  });
+
+  it('tells the manager when merges are automatic, for any pull request in a connected project', () => {
+    const auto = managerSystemPrompt({ ...manager(''), mergeProposals: 'auto' }, []);
+    expect(auto).toContain('MERGES it now (merges are automatic here), or proposes it when GitHub blocks that or a goal asks first');
+    expect(auto).toContain('It covers any open pull request in a connected project');
+    expect(auto).not.toContain('PROPOSES a merge');
   });
 
   it('routes agent changes and retries in place to the agent selection commands', () => {
