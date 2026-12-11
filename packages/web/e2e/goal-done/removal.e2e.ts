@@ -56,6 +56,9 @@ test('checklist status stays passive and only row-menu confirmation asks the man
     await browser.keyboard.press('Tab')
     await expect(actions('open', openTitle)).toBeFocused()
     await browser.keyboard.press('Enter')
+    await expect(menu(openTitle)).toBeVisible()
+    // Ask for status and Mark as done come first in the menu (#2758): move to Remove explicitly.
+    await remove(openTitle).focus()
     await expect(remove(openTitle)).toBeFocused()
     await browser.keyboard.press('Enter')
   } else {
