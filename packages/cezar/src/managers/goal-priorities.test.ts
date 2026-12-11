@@ -119,6 +119,38 @@ describe('goal priority context', () => {
     expect(reorderableGoalChecklistIds(goal, runsByProject)).toEqual(new Set());
   });
 
+  it('keeps an explicitly open PR row visible next to an item landed through fixedIn, and ticks it only on merge', () => {
+    const root = '/synthetic/fixedin-open-pr-test';
+    const goal: Goal = {
+      id: 'g', managerId: 'm', title: 'Ship invoice fixes', kind: 'once', status: 'active', createdAt: at, updatedAt: at,
+      taskRefs: [ref('pr-65')], routineRefs: [],
+      checklist: {
+        mine: [{ id: 'item-fixed', title: 'Fix rounding', done: false, task: { projectId: 'p', runId: 'pr-65' }, fixedIn: { sha: 'abc1234', at }, addedBy: 'user' }],
+      },
+    };
+    const runsByProject = new Map([['p', new Map([
+      ['pr-65', run('pr-65', 'Ship invoice fixes', { status: 'done', pullRequestUrl: 'https://github.com/o/r/pull/65' })],
+    ])]]);
+    __seedRefStatusCacheForTests(root, [
+      [65, { kind: 'pr', status: 'open', title: 'fix: Ship invoice fixes (#65)', url: 'https://github.com/o/r/pull/65' }],
+    ]);
+    try {
+      const source = { projectRoots: new Map([['p', root]]) };
+      expect(goalChecklistPriorities(goal, runsByProject, source).map(({ id, finalRole, done }) => [id, finalRole, done])).toEqual([
+        ['pr:p#65', 'merge', false],
+        ['item-fixed', undefined, true],
+      ]);
+      __seedRefStatusCacheForTests(root, [
+        [65, { kind: 'pr', status: 'merged', title: 'fix: Ship invoice fixes (#65)', url: 'https://github.com/o/r/pull/65', endedAt: at }],
+      ]);
+      expect(goalChecklistPriorities(goal, runsByProject, source).map(({ id, done }) => [id, done])).toEqual([
+        ['item-fixed', true],
+      ]);
+    } finally {
+      forgetRefStatus(root, 65);
+    }
+  });
+
   it('does not turn finished routine runs into generic open rows', () => {
     const goal: Goal = {
       id: 'g', managerId: 'm', title: 'Track personal tasks with daily briefs', kind: 'ongoing',

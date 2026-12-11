@@ -206,7 +206,7 @@ export function deriveWhatsLeftItems(
     const canImplement = mine.task !== undefined && (
       linked ? !isReviewTask(linked) : !work?.worker || !reviewTitleRe.test(work.worker.title.trim())
     )
-    const eligible = gate !== 'review' && gate !== 'verify' && mine.doneBy !== 'goal-pr' && !mine.fixedIn?.goalPr && canImplement
+    const eligible = gate !== 'review' && gate !== 'verify' && mine.doneBy !== 'goal-pr' && !mine.fixedIn && canImplement
     if (!eligible) continue
     const isDispatchedChild = Boolean(linked?.viaItem && linked.leadRunId)
     const minePrKeys = new Set<string>()

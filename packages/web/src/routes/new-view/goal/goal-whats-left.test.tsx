@@ -344,6 +344,41 @@ describe('deriveWhatsLeftItems: item-linked children', () => {
     ])
   })
 
+  it('keeps an explicitly open PR row visible next to an item landed through fixedIn, and ticks it only on merge', () => {
+    const goal = baseGoal({
+      checklist: {
+        mine: [{
+          id: 'item-fixed',
+          title: 'Fix rounding',
+          done: true,
+          doneBy: 'landed',
+          fixedIn: { sha: 'abc1234', at: '2026-12-01T10:00:00.000Z' },
+          task: { projectId: 'shop', runId: 'r-65' },
+        }],
+      },
+      itemWork: {
+        'item-fixed': { state: 'done', prs: [{ projectId: 'shop', number: 325, url: 'https://github.com/acme/shop/pull/325' }] },
+      },
+    })
+    const openPr = task({
+      runId: 'r-65',
+      title: 'Ship invoice fixes',
+      prNumber: 325,
+      prUrl: 'https://github.com/acme/shop/pull/325',
+      prStatus: 'open',
+      taskState: 'done',
+    })
+    expect(deriveWhatsLeftItems(goal, [openPr]).map(({ id, done }) => [id, done])).toEqual([
+      ['pr:shop#325', false],
+      ['item-fixed', true],
+    ])
+    const mergedPr = { ...openPr, prStatus: 'merged' as const, prEndedAt: '2026-12-02T10:00:00.000Z' }
+    expect(deriveWhatsLeftItems(goal, [mergedPr]).map(({ id, done }) => [id, done])).toEqual([
+      ['pr:shop#325', true],
+      ['item-fixed', true],
+    ])
+  })
+
   it('does not add a duplicate pr: item when an open item already shows that PR chip via itemWork', () => {
     const goal = baseGoal({
       checklist: {

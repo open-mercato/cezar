@@ -61,7 +61,7 @@ function checklistRows(
     if (dismissed[item.id]) continue;
     if (item.task) allMineTasks.add(taskKey(item.task));
     const gate = goalChecklistFinalRole(item);
-    const eligible = gate !== 'review' && gate !== 'verify' && item.doneBy !== 'goal-pr' && !item.fixedIn?.goalPr &&
+    const eligible = gate !== 'review' && gate !== 'verify' && item.doneBy !== 'goal-pr' && !item.fixedIn &&
       item.task !== undefined && canImplement(item.task);
     if (!eligible) continue;
     const linkedRun = runsByProject?.get(item.task!.projectId)?.get(item.task!.runId);
@@ -111,9 +111,9 @@ function checklistRows(
     groups.set(id, group);
   }
 
-  const mergedPrs = new Set<string>(landedMinePrs);
+  const mergedTaskPrs = new Set<string>();
   for (const task of tasks) {
-    if (task.prNumber !== undefined && task.prStatus === 'merged') mergedPrs.add(`${task.projectId}#${task.prNumber}`);
+    if (task.prNumber !== undefined && task.prStatus === 'merged') mergedTaskPrs.add(`${task.projectId}#${task.prNumber}`);
   }
   const mergeGateTakeovers = new Set<string>();
   const rows: GoalChecklistPriorityItem[] = [];
@@ -123,9 +123,10 @@ function checklistRows(
       ?? group.find((task) => task.taskState === 'waiting_on_you')
       ?? group[0]!;
     const prKey = `${main.projectId}#${main.prNumber}`;
-    const status = group.some((task) => task.prStatus === 'merged') || mergedPrs.has(prKey)
+    const groupStatus = group.some((task) => task.prStatus === 'merged') || mergedTaskPrs.has(prKey)
       ? 'merged'
       : group.find((task) => task.prStatus)?.prStatus;
+    const status = groupStatus ?? (landedMinePrs.has(prKey) ? 'merged' : undefined);
     if (status === 'closed') continue;
     const derivedDone = status === 'merged';
     const done = ticked[id] ?? derivedDone;
