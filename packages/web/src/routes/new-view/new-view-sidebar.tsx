@@ -59,7 +59,7 @@ import { GoalAttentionDot } from './goal-attention-dot'
 import { NewViewPill } from './new-view-pill'
 import { routinesNavLabel, useRoutinesNavCount } from './routines-nav'
 import { SaySomethingButton, useSayFlashClass } from './say-something-button'
-import { DESKTOP_FOR_YOU, doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspacePath } from './paths'
+import { DESKTOP_FOR_YOU, doneGoalsPath, goalIdOf, goalPath, NEW_VIEW_FOR_YOU, NEW_VIEW_WELCOME, routinesPath, workspaceIdOf, workspaceChatPath } from './paths'
 import { goalMenuItems, RowMenu, useRowMenu } from './row-menu'
 import { denseRows, denseWorkspaces, subRowSize } from './sidebar-density'
 import { useSwitchView } from './view-preference'
@@ -205,7 +205,7 @@ function WorkspaceRow({ workspace, workspaces, current, pathname, dense, onNavig
   const { items, dialog } = useWorkspaceMenu(workspace, workspaces)
   const attention = workspace.closed ? null : managerAttention(workspace)
   const needsYou = attention === 'needs-you'
-  const home = workspacePath(workspace.id)
+  const home = workspaceChatPath(workspace.id)
   const preview = workspace.closed ? `Closed · ${workspace.closed.reason}` : managerRowPreview(workspace)
   const flash = useSayFlashClass(workspace.id, undefined, current)
   return (

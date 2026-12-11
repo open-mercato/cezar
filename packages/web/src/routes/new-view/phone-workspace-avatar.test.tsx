@@ -12,7 +12,6 @@ vi.mock('@/routes/manager/manager-avatar', () => ({
   ManagerAvatar: ({ avatar }: { avatar: number }) => createElement('span', { 'data-slot': 'avatar', 'data-avatar': avatar }),
 }))
 vi.mock('./phone-servers', () => ({ PhoneServerSwitcher: () => null }))
-vi.mock('./workspace-brief-activity', () => ({ WorkspaceBriefActivity: () => null }))
 vi.mock('./phone-questions', () => ({
   usePhoneQuestions: () => ({ goals: [], cards: [], loading: false }),
   phoneGoals: () => [],
@@ -26,7 +25,6 @@ vi.mock('./workspace-index', () => ({
   }),
 }))
 
-import { PhoneHome } from './phone-home'
 import { PhoneWorkspaces } from './phone-workspaces'
 
 afterEach(cleanup)
@@ -40,11 +38,4 @@ describe('manager avatars on the phone (item-bc3e83)', () => {
     expect(rows.map((row) => row.firstElementChild?.getAttribute('data-avatar'))).toEqual(['3', '7'])
   })
 
-  it('puts the manager’s avatar left of the title in the workspace top bar', () => {
-    const workspace = { id: 'm1', name: 'Cezar Manager', avatar: 3 } as Parameters<typeof PhoneHome>[0]['workspace']
-    const { container } = inRouter(createElement(PhoneHome, { workspace }))
-    const header = container.querySelector('header')!
-    expect(header.firstElementChild?.getAttribute('data-avatar')).toBe('3')
-    expect(header.querySelector('h1')?.textContent).toBe('Cezar Manager')
-  })
 })

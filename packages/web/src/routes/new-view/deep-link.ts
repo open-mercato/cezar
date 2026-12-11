@@ -91,7 +91,7 @@ function workspaceTarget(workspaceId: string, goalId: string | null, search: str
     ?? items.find((item) => item.kind === 'question')
   if (first) return nowItemHref(first, ctx.phone)
   const goal = items.find((item) => item.goalId)?.goalId
-  return goal ? goalPath(workspaceId, goal) : workspacePath(workspaceId)
+  return goal ? goalPath(workspaceId, goal) : workspaceChatPath(workspaceId)
 }
 
 function messageIdOf(item: AttentionItem): string | undefined {
