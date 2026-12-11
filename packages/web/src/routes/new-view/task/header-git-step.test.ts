@@ -24,10 +24,10 @@ const label = (patch: Partial<GitActionState>) => step(patch).action?.label ?? n
 const ways = (patch: Partial<GitActionState>) => step(patch).action?.alternatives?.map((way) => way.label)
 
 describe('headerGitStep (spec 2026-12-11-chat-first-task-view § 1)', () => {
-  it('names the next step: Commit and push → Push and create PR → Create PR', () => {
+  it('names the next step: Commit and push → Create PR, pushing first when needed', () => {
     expect(label({ uncommitted: 4, unpushed: null })).toBe('Commit and push')
-    expect(label({ uncommitted: 0, unpushed: 3 })).toBe('Push and create PR')
-    expect(label({ uncommitted: 0, unpushed: null })).toBe('Push and create PR')
+    expect(label({ uncommitted: 0, unpushed: 3 })).toBe('Create PR')
+    expect(label({ uncommitted: 0, unpushed: null })).toBe('Create PR')
     expect(label({ uncommitted: 0, unpushed: 0 })).toBe('Create PR')
     expect(step({ unpushed: 3 }).combined).toBe(true)
     expect(step({ unpushed: 3 }).action?.id).toBe('create-pr')

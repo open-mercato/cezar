@@ -133,12 +133,12 @@ const header = async () => within(await waitFor(() => {
 }))
 
 describe('the new view’s header git button (spec 2026-12-11-chat-first-task-view § 1)', () => {
-  it('names the next step — committed, not pushed: Push and create PR, with the other ways under ▾', async () => {
+  it('names the next step — committed, not pushed: Create PR, with the other ways under ▾', async () => {
     renderNewView()
     const bar = await header()
-    const button = await bar.findByRole('button', { name: 'Push and create PR' })
+    const button = await bar.findByRole('button', { name: 'Create PR' })
     expect(button.closest('[data-slot="header-git"]')).not.toBeNull()
-    expect(bar.getByRole('button', { name: 'More ways to push and create pr' })).toBeTruthy()
+    expect(bar.getByRole('button', { name: 'More ways to create pr' })).toBeTruthy()
   })
 
   it('uncommitted work: Commit and push', async () => {
