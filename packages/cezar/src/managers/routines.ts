@@ -36,7 +36,7 @@ import {
 } from '../automations/types.ts';
 import { lastActivityAt } from '../runs/run-index.ts';
 import type { RunRecord } from '../runs/store.ts';
-import { automaticChecklistItemTitle, canFixChecklistItem, goalItemWork, hasImplementationFiles, taskChecklistOutcome } from './goal-items.ts';
+import { automaticChecklistItemTitle, canFixChecklistItem, dedupeGoalChecklist, goalItemWork, hasImplementationFiles, taskChecklistOutcome } from './goal-items.ts';
 import type { GoalRoutineProjection, GoalRoutineTask } from './goal-routine-checklist.ts';
 import { withRoutineChecklistIds } from './goal-tick-history.ts';
 import { goalPrOf, goalRunBranch, goalRunTaskState, goalTaskPr, isGoalPr, ownedGoalPrs, type GoalPr, type GoalPrContext, type GoalProjectPrs } from './goal-prs.ts';
@@ -834,13 +834,14 @@ export function withLandedChecklist(
   runsByProject: ReadonlyMap<string, ReadonlyMap<string, RunRecord>>,
   context?: GoalPrContext,
 ): Goal {
-  const mine = goal.checklist?.mine;
-  if (!mine?.length) return goal;
+  const deduped = dedupeGoalChecklist(goal, runsByProject, context);
+  const mine = deduped.checklist?.mine;
+  if (!mine?.length) return deduped;
   let goalPr: GoalPr | undefined | null = null;
-  const goalPrNow = () => goalPr === null ? (goalPr = goalPrOf(goal, runsByProject, context)) : goalPr;
+  const goalPrNow = () => goalPr === null ? (goalPr = goalPrOf(deduped, runsByProject, context)) : goalPr;
   const next = mine.map((stored) => {
     const item = stored.addedBy === 'manager' && legacyGoalChecklistPrNumber(stored.title) !== undefined
-      ? { ...stored, title: automaticChecklistItemTitle(goal, stored, runsByProject, context), finalRole: 'merge' as const }
+      ? { ...stored, title: automaticChecklistItemTitle(deduped, stored, runsByProject, context), finalRole: 'merge' as const }
       : stored;
     const runs = item.task && runsByProject.get(item.task.projectId);
     const run = item.task && runs?.get(item.task.runId);
@@ -879,12 +880,30 @@ export function withLandedChecklist(
     if (!at) return item;
     return { ...item, done: true, doneAt: at, doneBy: 'landed' as const };
   });
-  return next.some((item, index) => item !== mine[index]) ? { ...goal, checklist: { ...goal.checklist, mine: next } } : goal;
+  return next.some((item, index) => item !== mine[index]) ? { ...deduped, checklist: { ...deduped.checklist, mine: next } } : deduped;
 }
 
 export function mergeRoutineChecklistHistory(items: readonly GoalRoutineItem[] = [], history: readonly GoalRoutineItem[] = []): GoalRoutineItem[] {
   const ids = new Set(items.map((item) => item.id));
-  return [...items, ...history.filter((item) => !ids.has(item.id))];
+  const prKey = (item: GoalRoutineItem) =>
+    item.subject?.kind === 'pr'
+      ? (item.subject.url?.toLowerCase() ?? (item.task ? `${item.task.projectId}#${item.subject.number}` : undefined))
+      : undefined;
+  const seenPrs = new Set(items.flatMap((item) => {
+    const key = prKey(item);
+    return key ? [key] : [];
+  }));
+  return [
+    ...items,
+    ...history.filter((item) => {
+      if (ids.has(item.id)) return false;
+      const key = prKey(item);
+      if (key && seenPrs.has(key)) return false;
+      ids.add(item.id);
+      if (key) seenPrs.add(key);
+      return true;
+    }),
+  ];
 }
 
 /** A row whose card the user skipped is settled, as an answered one is (item-226b11). */

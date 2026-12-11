@@ -177,8 +177,64 @@ export function deriveWhatsLeftItems(
   const ticked = checklist?.ticked ?? {}
   const tickedAt = checklist?.tickedAt ?? {}
   const items: WhatsLeftItem[] = []
+  const taskKey = (ref: { projectId: string; runId: string }) => `${ref.projectId}/${ref.runId}`
+  const tasksByKey = new Map(tasks.map((task) => [taskKey(task), task]))
+
+  // Track which tasks and PRs are already represented by checklist items so derived PR/task rows
+  // never duplicate an existing item.
+  const openMineByTask = new Map<string, string[]>()
+  const openMineByPr = new Map<string, string[]>()
+  const allMineTasks = new Set<string>()
+  const allMinePrs = new Set<string>()
+  const addId = (map: Map<string, string[]>, key: string, id: string) => {
+    const list = map.get(key)
+    if (list) list.push(id)
+    else map.set(key, [id])
+  }
+  for (const mine of checklist?.mine ?? []) {
+    if (dismissed[mine.id]) continue
+    const work = goal.itemWork?.[mine.id]
+    const linked = mine.task ? tasksByKey.get(taskKey(mine.task)) : undefined
+    const minePrKeys = new Set<string>()
+    for (const pr of work?.prs ?? []) minePrKeys.add(prKey(pr))
+    if (linked?.prNumber !== undefined) minePrKeys.add(`${linked.projectId}#${linked.prNumber}`)
+    if (mine.fixedIn?.goalPr) minePrKeys.add(prKey(mine.fixedIn.goalPr))
+    if (mine.task) {
+      const key = taskKey(mine.task)
+      allMineTasks.add(key)
+      if (!mine.done) addId(openMineByTask, key, mine.id)
+    }
+    for (const key of minePrKeys) {
+      allMinePrs.add(key)
+      if (!mine.done) addId(openMineByPr, key, mine.id)
+    }
+  }
+  const openRoutineTasks = new Set<string>()
+  const openRoutinePrs = new Set<string>()
+  const allRoutineTasks = new Set<string>()
+  const allRoutinePrs = new Set<string>()
+  for (const routine of goal.routineItems ?? []) {
+    if (dismissed[routine.id]) continue
+    const done = routine.state === 'done' || ticked[routine.id] === true
+    if (routine.task) {
+      const key = taskKey(routine.task)
+      allRoutineTasks.add(key)
+      if (!done) openRoutineTasks.add(key)
+      if (routine.subject?.kind === 'pr') {
+        const pr = `${routine.task.projectId}#${routine.subject.number}`
+        allRoutinePrs.add(pr)
+        if (!done) openRoutinePrs.add(pr)
+      }
+    }
+  }
+  const gapTasks = new Set(
+    (checklist?.gaps ?? []).flatMap((gap) => (!dismissed[`gap:${gap.id}`] && gap.taskRef ? [taskKey(gap.taskRef)] : [])),
+  )
 
   // 1. Pull requests (grouped by project#prNumber). A task reached only through an item is that item's line.
+  // When an open item already links the task or carries the PR chip, attach the PR & merge-gate info
+  // to that item instead of adding a duplicate `pr:<project>#<n>` row.
+  const attachedPr = new Map<string, { pr: ItemPr; mergeLink?: string; sub?: string; linkedTaskState?: TaskState }>()
   const groups = groupCodeChanges(tasks.filter((task) => !task.viaItem && !task.viaRoutine), mergeLinks, prStatuses)
   for (const group of groups) {
     const id = `pr:${group.key}`
@@ -193,6 +249,26 @@ export function deriveWhatsLeftItems(
     const sub = group.mergeLink && (!forgeStatus || forgeStatus === 'ready')
       ? 'Ready to merge · in the chat'
       : forgeStatus ? PR_STATUS_SUB[forgeStatus] ?? 'Open pull request' : 'Pull request status unavailable'
+    const prRef: ItemPr = { projectId: group.projectId, number: group.prNumber, ...(group.prUrl ? { url: group.prUrl } : {}) }
+    const matchedOpenMine = new Set<string>([
+      ...(openMineByPr.get(group.key) ?? []),
+      ...group.tasks.flatMap((task) => openMineByTask.get(taskKey(task)) ?? []),
+    ])
+    if (matchedOpenMine.size > 0) {
+      for (const mineId of matchedOpenMine) {
+        if (!attachedPr.has(mineId)) {
+          attachedPr.set(mineId, {
+            pr: prRef,
+            ...(group.mergeLink ? { mergeLink: group.mergeLink } : {}),
+            ...(group.mergeLink && (!forgeStatus || forgeStatus === 'ready') ? { sub } : {}),
+            linkedTaskState: group.state,
+          })
+        }
+      }
+      continue
+    }
+    if (openRoutinePrs.has(group.key) || group.tasks.some((task) => openRoutineTasks.has(taskKey(task)))) continue
+    if (done && (allMinePrs.has(group.key) || group.tasks.some((task) => allMineTasks.has(taskKey(task))) || allRoutinePrs.has(group.key))) continue
     items.push({
       id,
       title: goalPrChecklistTitle(goal.title, group.main, group.tasks),
@@ -204,12 +280,12 @@ export function deriveWhatsLeftItems(
       href: group.mergeLink ?? taskHref(group.main, scope),
       task: { projectId: group.main.projectId, runId: group.main.runId },
       linkedTaskState: group.state,
-      pr: { projectId: group.projectId, number: group.prNumber, ...(group.prUrl ? { url: group.prUrl } : {}) },
+      pr: prRef,
     })
   }
 
-  // 2. Non-PR live or failed tasks; one a checklist item waits on shows as that item's chip instead.
-  const covered = new Set((checklist?.mine ?? []).flatMap((mine) => (mine.task ? [`${mine.task.projectId}/${mine.task.runId}`] : [])))
+  // 2. Non-PR live or failed tasks; one a checklist item, gap or routine waits on shows there instead.
+  const covered = new Set([...allMineTasks, ...gapTasks, ...allRoutineTasks])
   for (const task of tasks) {
     if (task.prNumber !== undefined || task.viaRoutine) continue
     const id = `task:${task.projectId}/${task.runId}`
@@ -274,6 +350,7 @@ export function deriveWhatsLeftItems(
   for (const mine of checklist?.mine ?? []) {
     if (dismissed[mine.id]) continue
     const work = goal.itemWork?.[mine.id]
+    const attached = attachedPr.get(mine.id)
     const doneAt = mine.done ? mine.doneAt ?? mine.fixedIn?.at : undefined
     items.push({
       id: mine.id,
@@ -283,6 +360,12 @@ export function deriveWhatsLeftItems(
       finalRole: goalChecklistFinalRole(mine),
       ...(mine.doneBy ? { doneBy: mine.doneBy } : {}),
       ...(work ? { work } : {}),
+      ...(attached ? {
+        pr: attached.pr,
+        ...(attached.mergeLink ? { href: attached.mergeLink } : {}),
+        ...(attached.sub ? { sub: attached.sub, decisionHref: attached.mergeLink } : {}),
+        ...(!work && attached.linkedTaskState ? { linkedTaskState: attached.linkedTaskState } : {}),
+      } : {}),
       mine: true,
       ...(mine.task ? { task: mine.task } : {}),
       ...(mine.fromMessageId ? { fromMessageId: mine.fromMessageId } : {}),
@@ -315,13 +398,21 @@ export function deriveWhatsLeftItems(
     })
   }
 
+  const uniqueItems: WhatsLeftItem[] = []
+  const seenIds = new Set<string>()
+  for (const item of items) {
+    if (seenIds.has(item.id)) continue
+    seenIds.add(item.id)
+    uniqueItems.push(item)
+  }
+
   const removals = new Map(goal.checklistRemovals?.map((request) => [request.itemId, request]))
-  const ids = new Set(items.map((item) => item.id))
   // A derived run can settle or its PR can close while the removal waits for the manager.
   for (const [id, request] of removals) {
-    if (request.status === 'completed' || request.kind === 'saved' || ids.has(id) || dismissed[id]) continue
+    if (request.status === 'completed' || request.kind === 'saved' || seenIds.has(id) || dismissed[id]) continue
     const linked = tasks.find((task) => request.tasks.some((ref) => task.projectId === ref.projectId && task.runId === ref.runId))
-    items.push({
+    seenIds.add(id)
+    uniqueItems.push({
       id, title: request.title, done: request.done,
       ...(linked ? {
         task: { projectId: linked.projectId, runId: linked.runId },
@@ -329,7 +420,7 @@ export function deriveWhatsLeftItems(
       } : {}),
     })
   }
-  return items.map((item) => {
+  return uniqueItems.map((item) => {
     const removal = removals.get(item.id)
     return removal ? { ...item, removal } : item
   })

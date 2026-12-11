@@ -223,6 +223,65 @@ describe('deriveWhatsLeftItems: item-linked children', () => {
     const kid = task({ runId: 'kid', prNumber: 31, taskState: 'in_progress', viaItem: true, items: [{ id: 'a', title: 'Fix the header' }] })
     expect(deriveWhatsLeftItems(goal, [kid]).map((item) => item.id)).toEqual(['a'])
   })
+
+  it('attaches the PR and merge gate to the linked open item instead of adding a duplicate pr: item', () => {
+    const goal = baseGoal({
+      checklist: {
+        mine: [{ id: 'item-a', title: 'Fix shipping estimates', done: false, task: { projectId: 'shop', runId: 'r-linked' } }],
+      },
+    })
+    const linked = task({
+      runId: 'r-linked',
+      title: 'Fix shipping estimates',
+      prNumber: 301,
+      prUrl: 'https://github.com/acme/shop/pull/301',
+      prStatus: 'ready',
+      taskState: 'done',
+    })
+    const standalone = task({
+      runId: 'r-standalone',
+      title: 'Add tax rounding tests',
+      prNumber: 302,
+      prUrl: 'https://github.com/acme/shop/pull/302',
+      prStatus: 'open',
+      taskState: 'in_progress',
+    })
+    const mergeLinks = new Map([['shop#301', '/ws/ws/goals/g1#decision-merge-301']])
+    const items = deriveWhatsLeftItems(goal, [linked, standalone], mergeLinks, { workspaceId: 'ws', goalId: 'g1' })
+    expect(items.map((item) => item.id)).toEqual(['pr:shop#302', 'item-a'])
+    expect(items.find((item) => item.id === 'item-a')).toMatchObject({
+      pr: { projectId: 'shop', number: 301, url: 'https://github.com/acme/shop/pull/301' },
+      href: '/ws/ws/goals/g1#decision-merge-301',
+      decisionHref: '/ws/ws/goals/g1#decision-merge-301',
+      sub: 'Ready to merge · in the chat',
+    })
+    expect(items.find((item) => item.id === 'pr:shop#302')).toMatchObject({
+      finalRole: 'merge',
+      pr: { projectId: 'shop', number: 302 },
+    })
+  })
+
+  it('does not add a duplicate pr: item when an open item already shows that PR chip via itemWork', () => {
+    const goal = baseGoal({
+      checklist: {
+        mine: [{ id: 'item-b', title: 'Improve retry backoff', done: false, task: { projectId: 'shop', runId: 'r-child' } }],
+      },
+      itemWork: {
+        'item-b': { state: 'working', prs: [{ projectId: 'shop', number: 305, url: 'https://github.com/acme/shop/pull/305' }] },
+      },
+    })
+    const reviewer = task({
+      runId: 'r-review',
+      title: 'Review PR #305',
+      workflow: 'review',
+      prNumber: 305,
+      prUrl: 'https://github.com/acme/shop/pull/305',
+      prStatus: 'open',
+    })
+    const items = deriveWhatsLeftItems(goal, [reviewer])
+    expect(items.map((item) => item.id)).toEqual(['item-b'])
+    expect(items[0]?.pr).toMatchObject({ projectId: 'shop', number: 305 })
+  })
 })
 
 describe('GoalWhatsLeftControl', () => {

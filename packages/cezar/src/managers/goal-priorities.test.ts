@@ -69,7 +69,7 @@ describe('goal priority context', () => {
         gaps: [{ id: 'audit', title: 'Final integration audit' }],
         mine: [
           { id: 'review', title: 'Final review of checkout', done: false },
-          { id: 'ordinary', title: 'Fix review findings', done: false, task: { projectId: 'p', runId: 'pr' } },
+          { id: 'ordinary', title: 'Fix review findings', done: false },
           { id: 'verify', title: 'Verify checkout retries', done: false },
           { id: 'follow-up', title: 'Review follow-up on retry copy', done: false },
         ],
@@ -83,6 +83,27 @@ describe('goal priority context', () => {
       ['ordinary', undefined], ['follow-up', undefined], ['gap:audit', 'verify'], ['verify', 'verify'],
       ['task:p/review', 'review'], ['review', 'review'], ['pr:p#42', 'merge'],
     ]);
+  });
+
+  it('does not add a duplicate PR merge row when an open item already links the task or carries the PR', () => {
+    const goal: Goal = {
+      id: 'g', managerId: 'm', title: 'Release billing', kind: 'once', status: 'active', createdAt: at, updatedAt: at,
+      taskRefs: ['linked-pr', 'standalone-pr'].map(ref), routineRefs: [],
+      checklist: {
+        mine: [
+          { id: 'item-linked', title: 'Fix invoice totals', done: false, task: { projectId: 'p', runId: 'linked-pr' } },
+        ],
+      },
+    };
+    const runsByProject = new Map([['p', new Map([
+      ['linked-pr', run('linked-pr', 'Fix invoice totals', { pullRequestUrl: 'https://github.com/o/r/pull/51' })],
+      ['standalone-pr', run('standalone-pr', 'Clean up webhook retries', { pullRequestUrl: 'https://github.com/o/r/pull/52' })],
+    ])]]);
+    expect(goalChecklistPriorities(goal, runsByProject).map(({ id, finalRole }) => [id, finalRole])).toEqual([
+      ['item-linked', undefined],
+      ['pr:p#52', 'merge'],
+    ]);
+    expect(reorderableGoalChecklistIds(goal, runsByProject)).toEqual(new Set(['item-linked', 'pr:p#52']));
   });
 
   it('does not turn finished routine runs into generic open rows', () => {

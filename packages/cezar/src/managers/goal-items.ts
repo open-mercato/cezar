@@ -482,3 +482,155 @@ export async function applyDetectedFixes(
   }
   return changed ? goalsStore.get(managerId, goal.id) ?? goal : goal;
 }
+
+const PR_ITEM_ID_RE = /^pr:([^#]+)#(\d+)$/;
+
+function prKeyFromItemId(id: string): string | undefined {
+  const match = PR_ITEM_ID_RE.exec(id);
+  return match ? `${match[1]}#${match[2]}` : undefined;
+}
+
+function isPureDuplicatePrItem(item: GoalChecklistUserItem): boolean {
+  if (item.fromMessageId || item.tryIt || item.tryVerdict || item.doneBy === 'user' || item.doneBy === 'manager') return false;
+  if (item.id.startsWith('pr:')) return item.addedBy !== 'user';
+  return item.addedBy === 'manager' && item.finalRole === 'merge' && Boolean(item.task || item.fixedIn?.goalPr);
+}
+
+/**
+ * Removes pure duplicate PR checklist items (`pr:<project>#<n>` or automatic manager merge-gate
+ * items) when another non-dismissed checklist item already carries that PR or task. Never removes
+ * items added by the user by hand. When merging a duplicate into a carrier without a linked task,
+ * carries the task across and preserves the checklist order slot.
+ */
+export function dedupeGoalChecklist(
+  goal: Goal,
+  runsByProject?: GoalRunsByProject,
+  context?: GoalPrContext,
+): Goal {
+  const mine = goal.checklist?.mine;
+  const history = goal.routineChecklistHistory?.items;
+  if (!mine?.length && !history?.length) return goal;
+  const dismissed = goal.checklist?.dismissed ?? {};
+  const taskKey = (ref: { projectId: string; runId: string }) => `${ref.projectId}/${ref.runId}`;
+
+  const carrierPrs = new Map<string, Set<string>>();
+  const candidatePrs = new Map<string, Set<string>>();
+  const candidates = new Set<string>();
+
+  for (const item of mine ?? []) {
+    const idPr = prKeyFromItemId(item.id);
+    const goalPr = item.fixedIn?.goalPr ? `${item.fixedIn.goalPr.projectId}#${item.fixedIn.goalPr.number}` : undefined;
+    const isCandidate = isPureDuplicatePrItem(item);
+    if (isCandidate) candidates.add(item.id);
+    const carrierSet = new Set<string>();
+    const candSet = new Set<string>();
+    if (idPr) {
+      carrierSet.add(idPr);
+      candSet.add(idPr);
+    }
+    if (goalPr) {
+      carrierSet.add(goalPr);
+      candSet.add(goalPr);
+    }
+    if (runsByProject && item.task) {
+      const runs = runsByProject.get(item.task.projectId);
+      const run = runs?.get(item.task.runId);
+      if (run) {
+        for (const pr of landingPrs(item.task.projectId, run, runs, context) ?? []) {
+          carrierSet.add(`${pr.projectId}#${pr.number}`);
+        }
+        for (const pr of ownedGoalPrs(run, context?.get(item.task.projectId), runs)) {
+          if (pr.status !== 'closed') candSet.add(`${item.task.projectId}#${pr.number}`);
+        }
+      }
+    }
+    carrierPrs.set(item.id, carrierSet);
+    candidatePrs.set(item.id, candSet);
+  }
+
+  const removedInto = new Map<string, string>();
+  const attachedTask = new Map<string, NonNullable<GoalChecklistUserItem['task']>>();
+  const items = mine ?? [];
+
+  for (let i = 0; i < items.length; i += 1) {
+    const dup = items[i]!;
+    if (!candidates.has(dup.id) || dismissed[dup.id]) continue;
+    const dupPrs = candidatePrs.get(dup.id)!;
+    const dupTaskKey = dup.task ? taskKey(dup.task) : undefined;
+    let carrier: GoalChecklistUserItem | undefined;
+    // Prefer a real (non-candidate) item; if only another candidate matches, keep the earlier one.
+    for (const preferNonCandidate of [true, false]) {
+      for (let j = 0; j < items.length; j += 1) {
+        if (i === j) continue;
+        const other = items[j]!;
+        if (dismissed[other.id] || removedInto.has(other.id)) continue;
+        const otherIsCandidate = candidates.has(other.id);
+        if (preferNonCandidate ? otherIsCandidate : (!otherIsCandidate || j > i)) continue;
+        if (dup.done !== other.done) continue;
+        const otherPrs = carrierPrs.get(other.id)!;
+        const samePr = [...dupPrs].some((key) => otherPrs.has(key));
+        const sameTask = Boolean(dup.id.startsWith('pr:') && dupTaskKey && other.task && taskKey(other.task) === dupTaskKey);
+        if (samePr || sameTask) {
+          carrier = other;
+          break;
+        }
+      }
+      if (carrier) break;
+    }
+    if (!carrier) continue;
+    removedInto.set(dup.id, carrier.id);
+    if (dup.task && !carrier.task && !attachedTask.has(carrier.id)) {
+      attachedTask.set(carrier.id, dup.task);
+    }
+  }
+
+  const nextMine = removedInto.size > 0
+    ? items
+      .filter((item) => !removedInto.has(item.id))
+      .map((item) => {
+        const task = attachedTask.get(item.id);
+        return task ? { ...item, task } : item;
+      })
+    : mine;
+
+  const remainingPrs = new Set<string>();
+  for (const item of nextMine ?? []) {
+    if (dismissed[item.id]) continue;
+    for (const key of carrierPrs.get(item.id) ?? []) remainingPrs.add(key);
+  }
+  const nextHistory = history?.some((item) => {
+    const key = prKeyFromItemId(item.id);
+    return key !== undefined && remainingPrs.has(key);
+  })
+    ? history.filter((item) => {
+      const key = prKeyFromItemId(item.id);
+      return key === undefined || !remainingPrs.has(key);
+    })
+    : history;
+
+  let nextOrder = goal.checklistOrder;
+  if (removedInto.size > 0 && goal.checklistOrder?.length) {
+    const kept = new Set(goal.checklistOrder.filter((id) => !removedInto.has(id)));
+    const replaced: string[] = [];
+    const emitted = new Set<string>();
+    for (const id of goal.checklistOrder) {
+      const target = removedInto.get(id);
+      const chosen = target ? (kept.has(target) ? undefined : target) : id;
+      if (chosen && !emitted.has(chosen)) {
+        emitted.add(chosen);
+        replaced.push(chosen);
+      }
+    }
+    if (replaced.length !== goal.checklistOrder.length || replaced.some((id, idx) => id !== goal.checklistOrder![idx])) {
+      nextOrder = replaced;
+    }
+  }
+
+  if (nextMine === mine && nextHistory === history && nextOrder === goal.checklistOrder) return goal;
+  return {
+    ...goal,
+    ...(nextMine !== mine ? { checklist: { ...goal.checklist, mine: nextMine } } : {}),
+    ...(nextOrder !== goal.checklistOrder ? { checklistOrder: nextOrder } : {}),
+    ...(nextHistory && nextHistory !== history && goal.routineChecklistHistory ? { routineChecklistHistory: { ...goal.routineChecklistHistory, items: nextHistory } } : {}),
+  };
+}
