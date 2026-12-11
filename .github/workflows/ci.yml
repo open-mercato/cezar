@@ -24,7 +24,8 @@ concurrency:
 
 jobs:
   # Decides what a run owes. A draft PR runs nothing: `scope` is skipped, and every job below
-  # needs it. A PR that only touches the paths listed here skips the suites.
+  # needs it. Pushes and manual runs owe everything; a PR owes what scripts/ci-scope.mjs derives
+  # from its diff (pinned by ci-scope.test.ts), or everything under the `ci:full` label.
   scope:
     name: Scope
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
@@ -32,6 +33,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      tests: ${{ steps.diff.outputs.tests }}
+      platform: ${{ steps.diff.outputs.platform }}
+      related: ${{ steps.diff.outputs.related }}
 
     steps:
       - name: Check out repository
@@ -39,24 +43,29 @@ jobs:
         with:
           fetch-depth: 2 # a PR checkout is the merge commit; its first parent is the base
 
-      # The path list lives in scripts/ci-scope.mjs (pinned by ci-scope.test.ts). Any doubt runs
-      # the suites. `--no-renames`: a file MOVED into a docs-only path still lists its old path.
-      - name: Decide whether the suites run
+      # Any doubt runs everything. `--no-renames`: a MOVED file lists its old path as a deletion.
+      - name: Decide what the suites run
         id: diff
         env:
           EVENT: ${{ github.event_name }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
-          if [ "$EVENT" = "pull_request" ] && files=$(git diff --name-only --no-renames HEAD^1 HEAD); then
+          full() { printf 'code=true\ntests=full\nplatform=true\n' >> "$GITHUB_OUTPUT"; }
+          if [ "$EVENT" = "pull_request" ] && [ "$FULL_LABEL" != "true" ] && files=$(git diff --name-status --no-renames HEAD^1 HEAD); then
             printf '%s\n' "$files"
             # A crash must not fail `scope`: dependents skipped on a failed need pass required checks.
-            printf '%s\n' "$files" | node scripts/ci-scope.mjs >> "$GITHUB_OUTPUT" || echo code=true >> "$GITHUB_OUTPUT"
+            if printf '%s\n' "$files" | node scripts/ci-scope.mjs > scope.out; then
+              cat scope.out >> "$GITHUB_OUTPUT"
+            else
+              full
+            fi
           else
-            echo code=true >> "$GITHUB_OUTPUT"
+            full
           fi
           cat "$GITHUB_OUTPUT"
 
   # The vitest suites were ~8 of the job's ~9 minutes, so they run as parallel shards
-  # beside `verify` instead of inside it.
+  # beside `verify` instead of inside it. A PR runs only the tests its diff reaches.
   vitest:
     name: Server and cockpit unit suites (${{ matrix.shard }}/3)
     needs: scope
@@ -71,23 +80,34 @@ jobs:
     # unexpanded name, and the three shard names are required checks on `main`.
     steps:
       - name: Check out repository
-        if: needs.scope.outputs.code == 'true'
+        if: needs.scope.outputs.tests != 'none'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
-        if: needs.scope.outputs.code == 'true'
+        if: needs.scope.outputs.tests != 'none'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: lts/*
           cache: npm
 
       - name: Install dependencies
-        if: needs.scope.outputs.code == 'true'
+        if: needs.scope.outputs.tests != 'none'
         run: npm ci
 
       - name: Run server and cockpit unit suites
-        if: needs.scope.outputs.code == 'true'
+        if: needs.scope.outputs.tests == 'full'
         run: npm test -- --shard=${{ matrix.shard }}/3
+
+      # `vitest related` walks the import graph from each changed source file to the tests that
+      # reach it; the list also carries the guard tests that read the tree as data.
+      - name: Run the unit tests the change reaches
+        if: needs.scope.outputs.tests == 'related'
+        env:
+          RELATED: ${{ needs.scope.outputs.related }}
+        run: |
+          mapfile -t files < <(printf '%s\n' "$RELATED" | sed '/^$/d')
+          printf '%s\n' "${files[@]}"
+          npm run test:related -- --shard=${{ matrix.shard }}/3 "${files[@]}"
 
   verify:
     name: Typecheck, build, E2E, and package
@@ -144,7 +164,8 @@ jobs:
     # Separate OS checks make platform failures visible in branch protection.
     name: Webhook ownership on ${{ matrix.os }}
     needs: scope
-    if: needs.scope.outputs.code == 'true' # not a required check, so the whole job may skip
+    # Not a required check, so the whole job may skip: a cockpit-only PR cannot change it.
+    if: needs.scope.outputs.platform == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -204,8 +225,12 @@ jobs:
   publish-snapshot:
     name: Publish npm snapshot
     needs: [scope, verify, vitest, webhooks-cross-platform]
+    # `!cancelled()` and the results: the cross-platform job may be skipped by scope.
     if: >-
+      !cancelled() &&
       needs.scope.outputs.code == 'true' &&
+      needs.verify.result == 'success' && needs.vitest.result == 'success' &&
+      contains(fromJSON('["success", "skipped"]'), needs.webhooks-cross-platform.result) &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/develop') ||
        (github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository))
@@ -299,3 +324,21 @@ jobs:
             } else {
               await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
             }
+
+  # One check that sums the run up, whatever scope skipped: skipped is fine, a failure or a
+  # cancellation is not. Branch protection can require this one name instead of each job's.
+  ci-ok:
+    name: CI ok
+    needs: [scope, vitest, verify, webhooks-cross-platform]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check every job passed or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do
+            case "$result" in success|skipped) ;; *) exit 1 ;; esac
+          done
