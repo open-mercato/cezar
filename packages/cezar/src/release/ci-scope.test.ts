@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -10,11 +10,12 @@ import { parse } from 'yaml';
 const root = new URL('../../../../', import.meta.url);
 const script = fileURLToPath(new URL('scripts/ci-scope.mjs', root));
 type Scope = { code: boolean; tests: 'none' | 'related' | 'full'; platform: boolean; related: string[] };
-const { DOCS_ONLY, TREE_GUARDS, RELATED_CAP, decideScope, suitesNeeded } = (await import(
+const { DOCS_ONLY, TREE_GUARDS, DATA_READERS, RELATED_CAP, decideScope, suitesNeeded } = (await import(
   new URL('scripts/ci-scope.mjs', root).href
 )) as {
   DOCS_ONLY: string[];
-  TREE_GUARDS: { tree: string; tests: string[] }[];
+  TREE_GUARDS: Record<string, string[]>;
+  DATA_READERS: Record<string, string[]>;
   RELATED_CAP: number;
   decideScope: (lines: string[]) => Scope;
   suitesNeeded: (paths: string[]) => boolean;
@@ -55,16 +56,33 @@ describe('ci scope', () => {
     expect(related).toContain('\npackages/web/src/lib/x.ts\n');
   });
 
-  it('runs only the tests a source change reaches, plus the tree guards', () => {
+  it('runs only the tests a source change reaches, plus the tree guards that read it', () => {
     const scope = decideScope(['M\tpackages/cezar/src/managers/x.ts', 'A\tpackages/cezar/src/managers/x.test.ts', 'M\t.ai/specs/x.md']);
     expect(scope).toMatchObject({ code: true, tests: 'related', platform: true });
-    expect(scope.related).toEqual([
+    const cezarGuards = Object.entries(TREE_GUARDS)
+      .filter(([, reads]) => reads.includes('packages/cezar/src/'))
+      .map(([test]) => test);
+    expect(cezarGuards).toEqual(expect.arrayContaining([
       'packages/cezar/src/data-gitignore.test.ts',
-      'packages/cezar/src/managers/x.test.ts',
-      'packages/cezar/src/managers/x.ts',
-    ]);
-    expect(decideScope(['packages/web/src/lib/x.ts']).related).toEqual(['packages/web/src/lib/x.ts']);
-    for (const test of TREE_GUARDS.flatMap((g) => g.tests)) expect(readFileSync(new URL(test, root), 'utf8'), test).toBeTruthy();
+      'packages/cezar/src/control-lines.guard.test.ts',
+      'packages/cezar/src/core/runner-union.test.ts',
+    ]));
+    expect(scope.related).toEqual(
+      [...new Set(['packages/cezar/src/managers/x.ts', 'packages/cezar/src/managers/x.test.ts', ...cezarGuards])].sort(),
+    );
+    expect(decideScope(['packages/web/src/routes/task-workspace/workspace-columns.tsx']).related).toEqual(expect.arrayContaining([
+      'packages/web/src/routes/task-workspace/column-containment.test.ts',
+      'packages/web/src/design-guardian.test.ts',
+      'packages/cezar/src/core/runner-union.test.ts',
+    ]));
+    expect(decideScope(['packages/cezar/src/index.ts']).related).toContain('packages/cezar/src/api-origin.test.ts');
+    expect(decideScope(['packages/cezar/src/git-worktree.ts']).related).toContain('packages/cezar/src/git-worktree-skill-links.test.ts');
+  });
+
+  it('names only tests and paths that exist', () => {
+    for (const [test, reads] of Object.entries({ ...TREE_GUARDS, ...DATA_READERS })) {
+      for (const path of [test, ...reads]) expect(existsSync(new URL(path, root)), path).toBe(true);
+    }
   });
 
   it('keeps a cockpit-only change off the cross-platform job', () => {
@@ -75,9 +93,15 @@ describe('ci scope', () => {
 
   it('maps data files to the tests that read them, and skips prose no test reads', () => {
     expect(decideScope(['BACKWARD_COMPATIBILITY.md']).related).toContain('packages/cezar/src/server/bc-route-inventory.test.ts');
-    expect(decideScope(['docs/webhooks.schema.json']).related).toContain('packages/cezar/src/webhooks/schema.test.ts');
-    for (const path of ['README.md', 'docs/reference.md', 'docs/site/content/docs/index.mdx', 'packages/web/e2e/x/flow.e2e.ts'])
+    expect(decideScope(['packages/cezar/docs/webhooks.schema.json']).related).toContain('packages/cezar/src/webhooks/schema.test.ts');
+    for (const path of ['README.md', 'docs/reference.md', 'docs/site/content/docs/index.mdx'])
       expect(decideScope([path]), path).toMatchObject({ code: true, tests: 'none', platform: false });
+    // design-guardian scans e2e/ as well as src/.
+    expect(decideScope(['packages/web/e2e/x/flow.e2e.ts'])).toMatchObject({
+      tests: 'related',
+      platform: false,
+      related: ['packages/web/src/design-guardian.test.ts'],
+    });
   });
 
   it('falls back to the full suite on a shared root, a deletion or an unknown path', () => {
@@ -94,6 +118,11 @@ describe('ci scope', () => {
       'scripts/ci-scope.mjs',
       'packages/cezar/scripts/mock-claude.mjs',
       'packages/cezar/src/workflows/fixtures/x.yaml',
+      // Started as child processes or read as data: no import edge reaches them.
+      'packages/cezar/src/core/__fixtures__/codex/mock-codex-app-server.mjs',
+      'packages/cezar/src/automations/store-lease-child.testkit.ts',
+      'packages/cezar/src/runs/fixtures/index-writer.mjs',
+      'packages/cezar/src/test-fixtures/x.mjs',
       '"docs/adr/\\303\\251.md"',
     ]) expect(decideScope(['M\tpackages/web/src/x.ts', `M\t${path}`]).tests, path).toBe('full');
     expect(decideScope(['D\tpackages/cezar/src/x.ts']).tests).toBe('full');

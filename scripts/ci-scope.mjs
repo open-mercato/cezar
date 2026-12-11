@@ -31,21 +31,97 @@ const GRAPH_SOURCE = [
 // Setup files no test imports, so the graph cannot see them: they run the whole suite.
 const SETUP_FILES = new Set(['packages/cezar/vitest.setup.ts', 'packages/web/src/test-setup.ts']);
 
-// Tests that read a source tree as text, not through imports: they ride along with any related
-// run touching that tree. Route guards need no entry: they import server.ts, so the graph has them.
-export const TREE_GUARDS = [
-  { tree: 'packages/cezar/src/', tests: ['packages/cezar/src/data-gitignore.test.ts'] },
-];
-
-// Non-source files a test reads by path: a change runs exactly those tests.
-const DATA_READERS = {
-  'BACKWARD_COMPATIBILITY.md': ['packages/cezar/src/server/bc-route-inventory.test.ts'],
-  'docs/webhooks.schema.json': ['packages/cezar/src/webhooks/schema.test.ts'],
+// Tests that read source as text, glob it raw, or start it as a separate process: the import
+// graph cannot see those reads, so each test runs whenever a path starting with one of its
+// prefixes changes. `ci-scope.test.ts` fails on a test that reads over the file system and is
+// neither listed here nor exempted there, so the list stays complete.
+const CEZAR = 'packages/cezar/src/';
+const WEB = 'packages/web/src/';
+export const TREE_GUARDS = {
+  // Walk the whole service tree, or start the CLI (`index.ts`) and everything it loads.
+  'packages/cezar/src/data-gitignore.test.ts': [CEZAR],
+  'packages/cezar/src/control-lines.guard.test.ts': [CEZAR],
+  'packages/cezar/src/core/gh-env.test.ts': [CEZAR],
+  'packages/cezar/src/core/process-launch.test.ts': [CEZAR],
+  'packages/cezar/src/relay/authorization.test.ts': [CEZAR],
+  'packages/cezar/src/impact/impact-cli.test.ts': [CEZAR],
+  'packages/cezar/src/index-env.test.ts': [CEZAR],
+  'packages/cezar/src/unclean-exit.test.ts': [CEZAR],
+  'packages/cezar/src/server/managers-api.test.ts': [CEZAR],
+  'packages/cezar/src/server/manager-routing-e2e.test.ts': [CEZAR],
+  'packages/cezar/src/core/runner-union.test.ts': ['packages/contract/src/', 'packages/api-client/src/', CEZAR, WEB],
+  // Scans every test file for unlisted readers of this very map.
+  'packages/cezar/src/release/ci-scope-guards.test.ts': [
+    'packages/contract/src/',
+    'packages/api-client/src/',
+    CEZAR,
+    WEB,
+    'packages/desktop/scripts/',
+  ],
+  // Read or start one file (and, for a started module, what it imports).
+  'packages/cezar/src/api-origin.test.ts': [`${CEZAR}index.ts`],
+  'packages/cezar/src/core/heavy-shims.test.ts': [`${CEZAR}workspace/config.ts`],
+  'packages/cezar/src/git-worktree-skill-links.test.ts': [`${CEZAR}git-worktree.ts`],
+  'packages/cezar/src/core/process-signals.test.ts': [`${CEZAR}core/process-signals.ts`],
+  'packages/cezar/src/core/usage-windows.test.ts': ['packages/contract/src/usage-windows.ts'],
+  'packages/cezar/src/webhooks/transport-diagnostics.test.ts': [`${CEZAR}webhooks/`, `${CEZAR}core/secret-redaction.ts`],
+  'packages/cezar/src/webhooks/transport-loopback.test.ts': [`${CEZAR}webhooks/`, `${CEZAR}core/secret-redaction.ts`],
+  'packages/cezar/src/workflows/node-outputs-parity.test.ts': [`${WEB}lib/workflow-node-outputs.ts`],
+  // Start vitest itself on a sibling test, so that test's whole graph is theirs.
+  'packages/cezar/src/workspace/home-safety.test.ts': [`${CEZAR}workspace/`, `${CEZAR}paths.ts`],
+  'packages/cezar/src/workspace/home-safety-isolation.test.ts': [`${CEZAR}workspace/`, `${CEZAR}paths.ts`],
+  // Cockpit sweeps over source text.
+  'packages/web/src/design-guardian.test.ts': [WEB, 'packages/web/e2e/'],
+  'packages/web/src/components/kit-contract.test.ts': [`${WEB}components/`],
+  'packages/web/src/routes/automations/design-sweep.test.ts': [
+    `${WEB}routes/automations/`,
+    `${WEB}routes/workflows/`,
+    `${WEB}routes/workflow-graph/`,
+    `${WEB}routes/inbox.tsx`,
+  ],
+  'packages/web/src/routes/settings/ui-strategy.test.ts': [
+    `${WEB}routes/settings/`,
+    `${WEB}components/telemetry-consent.tsx`,
+    `${WEB}components/host-usage-widget.tsx`,
+    `${WEB}api/agent-accounts.ts`,
+  ],
+  'packages/web/src/routes/task-workspace/column-containment.test.ts': [`${WEB}routes/task-workspace/workspace-columns.tsx`],
+  'packages/web/src/routes/manager/manager-message.test.tsx': [`${WEB}routes/manager/`],
+  'packages/web/src/components/chat/collapsible-message.test.tsx': [
+    `${WEB}routes/task-thread/thread-items.tsx`,
+    `${WEB}routes/manager/manager-message.tsx`,
+    `${WEB}routes/new-view/new-view-shell.tsx`,
+  ],
+  'packages/web/src/routes/new-view/new-view-task-page-layout.test.ts': [
+    `${WEB}routes/new-view/new-view-task-page.tsx`,
+    `${WEB}routes/new-view/goal/goal-task-view.tsx`,
+    `${WEB}routes/new-view/new-view-shell.tsx`,
+    `${WEB}routes/task-workspace/layout-cards.tsx`,
+    `${WEB}routes/task-thread/thread-items.tsx`,
+  ],
+  'packages/web/src/brand-asset.test.ts': [`${WEB}styles/index.css`],
+  'packages/web/src/lib/device-identity.test.ts': [`${WEB}styles/index.css`],
+  'packages/web/src/routes/task-thread/markdown.test.tsx': [`${WEB}styles/index.css`],
+  'packages/web/src/styles/checklist-shimmer.test.ts': [`${WEB}styles/index.css`],
+  'packages/web/src/styles/onboarding-accent.test.ts': [`${WEB}styles/index.css`],
+  'packages/desktop/scripts/notch-ui.test.mjs': [`${WEB}routes/manager/manager-avatar.tsx`, 'packages/contract/src/managers.ts'],
+  'packages/desktop/scripts/macos-icon.test.mjs': ['packages/desktop/scripts/icon.mjs'],
 };
 
-// Files no vitest suite reads: prose, and the browser e2e specs CI never runs. They still run
-// `code` (typecheck, and the package job packs READMEs), not the unit tests.
+// Non-source files a test reads by path: a change runs exactly those tests.
+export const DATA_READERS = {
+  'BACKWARD_COMPATIBILITY.md': ['packages/cezar/src/server/bc-route-inventory.test.ts'],
+  'packages/cezar/docs/webhooks.schema.json': ['packages/cezar/src/webhooks/schema.test.ts'],
+};
+
+// Files no import reaches: prose, and the browser e2e specs CI never runs. They run only the tree
+// guards that read them (`design-guardian` scans `e2e/`), plus `code`: typecheck, and the package
+// job packs READMEs.
 const NO_TESTS = [/^docs\/(?!site\/).+\.md$/, /^docs\/site\//, /^[^/]+\.md$/, /^packages\/web\/e2e\//];
+
+// Files tests start as separate processes or read as data (`new URL(…, import.meta.url)`): no
+// import edge leads to them, so they run the whole suite.
+const FIXTURES = [/(^|\/)(__fixtures__|fixtures|test-fixtures)\//, /\.testkit\.[^/]+$/];
 
 // Only the server side (and what it imports) runs on macOS and Windows; a cockpit-only change
 // cannot change filesystem ownership or worktree removal there.
@@ -75,6 +151,11 @@ export function decideScope(lines) {
     if (DOCS_ONLY.some((prefix) => path.startsWith(prefix))) continue;
     code = true;
     if (PLATFORM.test(path)) platform = true;
+    for (const [test, reads] of Object.entries(TREE_GUARDS)) {
+      if (!reads.some((prefix) => path.startsWith(prefix))) continue;
+      related.add(test);
+      runsTests = true;
+    }
     if (path in DATA_READERS) {
       for (const test of DATA_READERS[path]) related.add(test);
       runsTests = true;
@@ -82,10 +163,10 @@ export function decideScope(lines) {
     }
     if (NO_TESTS.some((re) => re.test(path))) continue;
     // A deleted module leaves no node in the graph to find its importers by.
-    if (SETUP_FILES.has(path) || status === 'D' || !GRAPH_SOURCE.some((re) => re.test(path))) return full;
+    if (SETUP_FILES.has(path) || status === 'D' || FIXTURES.some((re) => re.test(path))) return full;
+    if (!GRAPH_SOURCE.some((re) => re.test(path))) return full;
     related.add(path);
     runsTests = true;
-    for (const guard of TREE_GUARDS) if (path.startsWith(guard.tree)) for (const test of guard.tests) related.add(test);
   }
   if (related.size > RELATED_CAP) return full;
   if (!runsTests) return { code, tests: 'none', platform, related: [] };
