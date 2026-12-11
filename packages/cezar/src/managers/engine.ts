@@ -5384,6 +5384,18 @@ export class ManagerEngine {
     const needsTarget = action.mode === 'merge' || action.mode === 'merge-and-delete';
     const target = action.targetGoalId ? goals.get(id, action.targetGoalId) : undefined;
     if (needsTarget && !target) return { ok: false, result: 'Target goal is no longer there.' };
+    const dismissPendingGoalCards = (fromId: string, reason: string) => {
+      const pendingCompletion = goals.pendingCompletion(id, fromId);
+      if (pendingCompletion) this.settleGoalCompletion(id, fromId, pendingCompletion, 'dismissed', reason);
+      for (const message of this.deps.store.messages(id)) {
+        if (message.kind !== 'action' || message.status !== 'pending') continue;
+        if ((message.action.type === 'split' || message.action.type === 'handoff') && message.action.goalId === fromId) {
+          this.settleAction(id, message, 'dismissed', reason);
+        }
+      }
+    };
+    const activeTurn = this.runtimes.get(id)?.active;
+    const runningGoalId = activeTurn && !activeTurn.stopped ? activeTurn.goalId : undefined;
     let mergedCount = 0;
     let deletedCount = 0;
     let movedTasks = 0;
@@ -5395,6 +5407,10 @@ export class ManagerEngine {
       if (target && fromId === target.id) continue;
       const goal = goals.get(id, fromId);
       if (!goal || isQuickTasksGoal(goal)) continue;
+      if (runningGoalId === fromId) {
+        blockedReasons.push(`“${goal.title}” has a turn running right now`);
+        continue;
+      }
       if (action.mode === 'merge-and-delete' && target) {
         // Dry-run capacity check before touching target or source: a blocked target stays byte-identical.
         const check = goals.canMergeAndDelete(id, fromId, target.id, at);
@@ -5404,8 +5420,7 @@ export class ManagerEngine {
         }
         const merged = goals.merge(id, fromId, target.id, at, { carryContents: true });
         if (!merged) continue;
-        const pending = goals.pendingCompletion(id, fromId);
-        if (pending) this.settleGoalCompletion(id, fromId, pending, 'dismissed', 'Goal merged');
+        dismissPendingGoalCards(fromId, 'Goal merged');
         mergedCount += 1;
         movedTasks += merged.movedTasks;
         movedRoutines += merged.movedRoutines;
@@ -5416,8 +5431,7 @@ export class ManagerEngine {
       if (action.mode === 'merge' && target) {
         const merged = goals.merge(id, fromId, target.id, at);
         if (!merged) continue;
-        const pending = goals.pendingCompletion(id, fromId);
-        if (pending) this.settleGoalCompletion(id, fromId, pending, 'dismissed', 'Goal merged');
+        dismissPendingGoalCards(fromId, 'Goal merged');
         mergedCount += 1;
         movedTasks += merged.movedTasks;
         movedRoutines += merged.movedRoutines;
@@ -5429,6 +5443,7 @@ export class ManagerEngine {
           skippedNonEmpty += 1;
           continue;
         }
+        dismissPendingGoalCards(fromId, 'Goal deleted');
         if (goals.remove(id, fromId)) deletedCount += 1;
       }
     }

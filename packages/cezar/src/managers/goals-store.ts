@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -103,6 +103,24 @@ function extraGoalFiles(dir: string): string[] {
 
 const normalizedMemoryText = (text: string): string =>
   text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+
+function entriesEqual(a: string, b: string): boolean {
+  try {
+    const sa = statSync(a);
+    const sb = statSync(b);
+    if (sa.isFile() && sb.isFile()) {
+      return sa.size === sb.size && readFileSync(a).equals(readFileSync(b));
+    }
+    if (sa.isDirectory() && sb.isDirectory()) {
+      const ea = readdirSync(a).sort();
+      const eb = readdirSync(b).sort();
+      return ea.length === eb.length && ea.every((name, idx) => name === eb[idx] && entriesEqual(join(a, name), join(b, name)));
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
@@ -660,6 +678,123 @@ export class GoalsStore {
     movedFiles: number;
   } | undefined {
     if (fromGoalId === targetGoalId) return undefined;
+    const initialFrom = this.get(managerId, fromGoalId);
+    const initialInto = this.get(managerId, targetGoalId);
+    if (!initialFrom || !initialInto) return undefined;
+
+    // Only merge-and-delete carries chat, memory and files; plain merge leaves them on the done source goal.
+    // Run carry-over before mutating goals.json and make each step idempotent so a mid-merge disk error can be retried cleanly.
+    let movedMemory = 0;
+    let unmovedMemory = 0;
+    let movedFiles = 0;
+    let movedMessages = 0;
+
+    if (opts.carryContents) {
+      const fromMem = this.memory(managerId, fromGoalId).entries;
+      if (fromMem.length > 0) {
+        let targetMemFile = this.memoryFile(managerId, targetGoalId);
+        const existingKeys = new Set(targetMemFile.entries.map((entry) => entry.key));
+        const suffix = fromGoalId.replace(/[^a-z0-9-]/gi, '').slice(0, 12) || 'merged';
+        const targetDir = this.goalDir(managerId, targetGoalId);
+        let targetChanged = false;
+        for (const entry of fromMem) {
+          const norm = normalizedMemoryText(entry.text);
+          const alreadyPresent = targetMemFile.entries.some((existing) =>
+            norm ? normalizedMemoryText(existing.text) === norm : existing.text.trim() === entry.text.trim(),
+          );
+          if (alreadyPresent) continue;
+          let key = entry.key;
+          if (existingKeys.has(key)) {
+            key = `${entry.key.slice(0, 44)}-from-${suffix}`.slice(0, 64);
+            let n = 2;
+            while (existingKeys.has(key)) {
+              key = `${entry.key.slice(0, 40)}-m${n}`.slice(0, 64);
+              n += 1;
+            }
+          }
+          const source = entry.source === 'user' ? 'user' : 'manager';
+          const next = setMemoryEntry(
+            targetMemFile,
+            key,
+            { kind: entry.kind, text: entry.text, ...(entry.why ? { why: entry.why } : {}) },
+            at,
+            source,
+            [],
+          );
+          // Never persist a refusal's pendingOverflow compaction token into the target as a merge side effect.
+          if ('error' in next) {
+            unmovedMemory += 1;
+            continue;
+          }
+          targetMemFile = next;
+          existingKeys.add(key);
+          movedMemory += 1;
+          targetChanged = true;
+        }
+        if (targetChanged) persistMemoryResult(targetDir, targetMemFile);
+      }
+
+      const fromDir = this.goalDir(managerId, fromGoalId);
+      const toDir = this.goalDir(managerId, targetGoalId);
+      const extras = extraGoalFiles(fromDir);
+      if (extras.length > 0) {
+        this.ensureDir(toDir);
+        for (const name of extras) {
+          const src = join(fromDir, name);
+          let dest = join(toDir, name);
+          // Retry-safe: if an identical copy already exists in target, skip instead of creating name-2.
+          let alreadyCopied = false;
+          let n = 2;
+          while (existsSync(dest)) {
+            if (entriesEqual(src, dest)) {
+              alreadyCopied = true;
+              break;
+            }
+            dest = join(toDir, `${name}-${n}`);
+            n += 1;
+          }
+          if (alreadyCopied) continue;
+          cpSync(src, dest, { recursive: true });
+          movedFiles += 1;
+        }
+      }
+
+      const carried = this.allMessages(managerId, fromGoalId).filter((message) => {
+        if (message.kind === 'user') return Boolean(message.text.trim() || message.attachments?.length);
+        if (message.kind === 'assistant') return Boolean(!message.streaming && (message.text.trim() || message.error));
+        return false;
+      });
+      if (carried.length > 0) {
+        const existingIds = new Set(this.allMessages(managerId, targetGoalId).map((message) => message.id));
+        const headerId = `merged-chat:${fromGoalId}:header`;
+        let seq = this.nextSeq(managerId, targetGoalId);
+        if (!existingIds.has(headerId)) {
+          this.persistMessage(managerId, targetGoalId, {
+            id: headerId,
+            seq,
+            at,
+            kind: 'notice',
+            text: `Archived chat merged from “${initialFrom.title}”:`,
+          });
+          existingIds.add(headerId);
+          seq += 1;
+        }
+        for (const message of carried) {
+          const carriedId = `merged-chat:${fromGoalId}:${message.id}`;
+          if (existingIds.has(carriedId)) continue;
+          this.persistMessage(managerId, targetGoalId, {
+            ...message,
+            id: carriedId,
+            seq,
+            ...(message.kind === 'assistant' ? { streaming: false } : {}),
+          });
+          existingIds.add(carriedId);
+          seq += 1;
+          movedMessages += 1;
+        }
+      }
+    }
+
     let merged: Goal | undefined;
     let target: Goal | undefined;
     let movedTasks = 0;
@@ -740,95 +875,6 @@ export class GoalsStore {
       return goals.map((g) => (g.id === fromGoalId ? merged! : g.id === targetGoalId ? target! : g));
     });
     if (!merged || !target) return undefined;
-
-    // Only merge-and-delete carries chat, memory and files; plain merge leaves them on the done source goal.
-    let movedMemory = 0;
-    let unmovedMemory = 0;
-    let movedFiles = 0;
-    let movedMessages = 0;
-
-    if (opts.carryContents) {
-      const fromMem = this.memory(managerId, fromGoalId).entries;
-      if (fromMem.length > 0) {
-        let targetMemFile = this.memoryFile(managerId, targetGoalId);
-        const existingKeys = new Set(targetMemFile.entries.map((entry) => entry.key));
-        const suffix = fromGoalId.replace(/[^a-z0-9-]/gi, '').slice(0, 12) || 'merged';
-        const targetDir = this.goalDir(managerId, targetGoalId);
-        let targetChanged = false;
-        for (const entry of fromMem) {
-          const norm = normalizedMemoryText(entry.text);
-          const alreadyPresent = targetMemFile.entries.some((existing) =>
-            norm ? normalizedMemoryText(existing.text) === norm : existing.text.trim() === entry.text.trim(),
-          );
-          if (alreadyPresent) continue;
-          let key = entry.key;
-          if (existingKeys.has(key)) {
-            key = `${entry.key.slice(0, 44)}-from-${suffix}`.slice(0, 64);
-            let n = 2;
-            while (existingKeys.has(key)) {
-              key = `${entry.key.slice(0, 40)}-m${n}`.slice(0, 64);
-              n += 1;
-            }
-          }
-          const source = entry.source === 'user' ? 'user' : 'manager';
-          const next = setMemoryEntry(
-            targetMemFile,
-            key,
-            { kind: entry.kind, text: entry.text, ...(entry.why ? { why: entry.why } : {}) },
-            at,
-            source,
-            [],
-          );
-          // Never persist a refusal's pendingOverflow compaction token into the target as a merge side effect.
-          if ('error' in next) {
-            unmovedMemory += 1;
-            continue;
-          }
-          targetMemFile = next;
-          existingKeys.add(key);
-          movedMemory += 1;
-          targetChanged = true;
-        }
-        if (targetChanged) persistMemoryResult(targetDir, targetMemFile);
-      }
-
-      const fromDir = this.goalDir(managerId, fromGoalId);
-      const toDir = this.goalDir(managerId, targetGoalId);
-      const extras = extraGoalFiles(fromDir);
-      if (extras.length > 0) {
-        this.ensureDir(toDir);
-        for (const name of extras) {
-          let dest = join(toDir, name);
-          let n = 2;
-          while (existsSync(dest)) {
-            dest = join(toDir, `${name}-${n}`);
-            n += 1;
-          }
-          cpSync(join(fromDir, name), dest, { recursive: true });
-          movedFiles += 1;
-        }
-      }
-
-      const carried = this.allMessages(managerId, fromGoalId).filter((message) => {
-        if (message.kind === 'user') return Boolean(message.text.trim() || message.attachments?.length);
-        if (message.kind === 'assistant') return Boolean(!message.streaming && (message.text.trim() || message.error));
-        return false;
-      });
-      if (carried.length > 0) {
-        this.appendQuietNote(managerId, target.id, `Archived chat merged from “${merged.title}”:`, at);
-        let seq = this.nextSeq(managerId, target.id);
-        for (const message of carried) {
-          this.persistMessage(managerId, target.id, {
-            ...message,
-            id: randomUUID(),
-            seq,
-            ...(message.kind === 'assistant' ? { streaming: false } : {}),
-          });
-          seq += 1;
-          movedMessages += 1;
-        }
-      }
-    }
 
     this.appendQuietNote(managerId, merged.id, `Merged into “${target.title}”.`, at);
     const movedParts = [

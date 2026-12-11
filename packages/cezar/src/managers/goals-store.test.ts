@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routineIdOf, sortGoalChecklistItems } from '@open-mercato/cezar-contract';
 import { GoalsStore } from './goals-store.ts';
 import { memoryResponse, readMemory, setMemoryEntry, writeMemory } from './memory.ts';
@@ -652,5 +652,38 @@ describe('GoalsStore', () => {
     store.setMemory('m1', empty.id, 'k', { kind: 'decision', text: 'Remember this', source: 'user' }, at);
     writeFileSync(join(store.goalDir('m1', empty.id), 'notes.txt'), 'data');
     expect(store.nonEmptyReasons('m1', empty.id)).toEqual(expect.arrayContaining(['checklist items', 'chat history', 'memory', 'files']));
+  });
+
+  it('merge with carryContents is retry-safe after a mid-merge disk error without duplicating chat or files', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const target = store.create('m1', { title: 'Retry target' }, at);
+    const source = store.create('m1', { title: 'Retry source' }, at);
+    store.persistMessage('m1', source.id, { id: 'm1', seq: 0, at, kind: 'user', sourceTasks: [], text: 'First message' });
+    store.persistMessage('m1', source.id, { id: 'm2', seq: 1, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Second message', streaming: false, commands: [] });
+    writeFileSync(join(store.goalDir('m1', source.id), 'report.txt'), 'saved report');
+
+    // Inject a disk error partway through persisting carried chat messages (after file + header + m1 succeeded).
+    const origPersist = store.persistMessage.bind(store);
+    let calls = 0;
+    const spy = vi.spyOn(store, 'persistMessage').mockImplementation((...args) => {
+      calls += 1;
+      if (calls === 3) throw new Error('EIO: simulated disk write error');
+      return origPersist(...args);
+    });
+    try {
+      expect(() => store.merge('m1', source.id, target.id, '2026-12-01T11:00:00.000Z', { carryContents: true })).toThrow('EIO');
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Retry after transient failure: must succeed with exactly one copy of the file and every chat message.
+    const retried = store.merge('m1', source.id, target.id, '2026-12-01T11:05:00.000Z', { carryContents: true });
+    expect(retried).toBeDefined();
+    const msgs = store.allMessages('m1', target.id);
+    expect(msgs.filter((m) => m.kind === 'notice' && m.text.includes('Archived chat merged from “Retry source”'))).toHaveLength(1);
+    expect(msgs.filter((m) => m.kind === 'user' && m.text === 'First message')).toHaveLength(1);
+    expect(msgs.filter((m) => m.kind === 'assistant' && m.text === 'Second message')).toHaveLength(1);
+    expect(existsSync(join(store.goalDir('m1', target.id), 'report.txt'))).toBe(true);
+    expect(existsSync(join(store.goalDir('m1', target.id), 'report.txt-2'))).toBe(false);
   });
 });

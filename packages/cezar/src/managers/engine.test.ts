@@ -4492,6 +4492,47 @@ describe('ManagerEngine', () => {
         expect(mergedTargetMsgs.filter((m) => m.kind === 'user' && m.text === 'Carried chat note')).toHaveLength(1);
         expect(existsSync(join(goals.goalDir(id, fullTarget.id), 'saved.txt'))).toBe(true);
         expect(existsSync(join(goals.goalDir(id, fullTarget.id), 'saved.txt-2'))).toBe(false);
+
+        // Dismisses pending split/handoff cards on the source goal before deleting it,
+        // and refuses while the source goal has a running turn.
+        const runningSource = goals.create(id, { title: 'Running source' }, at);
+        const splitCard = {
+          id: 'split-on-source',
+          seq: store.nextSeq(id),
+          at,
+          kind: 'action' as const,
+          action: { type: 'split' as const, goalId: runningSource.id, goalTitle: runningSource.title, title: 'Sub-work', text: 'Sub-work' },
+          reason: 'belongs elsewhere',
+          status: 'pending' as const,
+        };
+        store.persistMessage(id, splitCard);
+        backend.scripts.push({ hold: true });
+        engine.sendGoalMessage(id, runningSource.id, 'Still working');
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+
+        const whileRunning = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [runningSource.id], targetGoalId: keep.id, goalId: keep.id },
+        });
+        const whileRunningId = 'actionId' in whileRunning ? whileRunning.actionId : '';
+        await engine.decide(id, whileRunningId, 'approve');
+        expect(store.message(id, whileRunningId)).toMatchObject({
+          status: 'failed',
+          result: expect.stringContaining('has a turn running right now'),
+        });
+        expect(goals.get(id, runningSource.id)).toBeDefined();
+        expect(store.message(id, splitCard.id)).toMatchObject({ status: 'pending' });
+
+        // Once the turn finishes, merge-and-delete dismisses the pending split card and removes the source.
+        backend.open[0]?.finish();
+        await settled(engine);
+        const afterFinish = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [runningSource.id], targetGoalId: keep.id, goalId: keep.id },
+        });
+        const afterFinishId = 'actionId' in afterFinish ? afterFinish.actionId : '';
+        await engine.decide(id, afterFinishId, 'approve');
+        expect(store.message(id, afterFinishId)).toMatchObject({ status: 'done' });
+        expect(goals.get(id, runningSource.id)).toBeUndefined();
+        expect(store.message(id, splitCard.id)).toMatchObject({ status: 'dismissed', result: 'Goal merged' });
       });
 
       it('approving a new-goal proposal enqueues its kickoff as seeded so direct workspace chat runs ahead of it', async () => {
