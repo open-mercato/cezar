@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { BrainIcon, CheckIcon, GitMergeIcon, ListIcon, MoreHorizontalIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
+import { BrainIcon, CheckIcon, GitMergeIcon, ListIcon, MoreHorizontalIcon, PaletteIcon, PencilIcon, SettingsIcon, TargetIcon } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
@@ -64,7 +64,8 @@ import {
   type GoalTask,
 } from './goal-data'
 import { AllTasksView, GoalPanel, GoalScopeContext, GoalTaskListOriginContext, type GoalTaskListOrigin, type PhoneGoalList } from './goal-panel'
-import { GoalRoutines } from './goal-routines'
+import { GOAL_ROUTINES_ID, GoalRoutines, useGoalRoutines } from './goal-routines'
+import { goalRoutineStatus, scheduleLine } from './goal-routine-model'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
@@ -433,6 +434,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     [workspaces, manager.id],
   )
   const [moreOpen, setMoreOpen] = useState(false)
+  const [colorOpen, setColorOpen] = useState(false)
+  const colorAfterMenu = useRef(false)
+  const goalRoutines = useGoalRoutines(manager, goalId)
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameValue, setRenameValue] = useState('')
   const [mergeTarget, setMergeTarget] = useState<{ id: string; title: string } | null>(null)
@@ -635,6 +639,23 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const done = goal.status === 'done'
   // A recurring or routine goal keeps running: Mark done sits in its ⋯ menu, not the header (item-e188be).
   const routineGoal = !done && isRoutineGoal(goal) && !isQuickTasksGoal(goal)
+  // The header's loop icon jumps to the goal panel's Routines section (variant C).
+  const firstRoutine = goalRoutines.routines[0]
+  const routineJump = goalRoutines.routines.length + goalRoutines.proposals.length > 0 ? {
+    label: goalRoutines.proposals.length ? 'A routine waits for your approval' : firstRoutine ? `Runs ${scheduleLine(firstRoutine, new Date(), Boolean(manager.inactive)).replace(/^Every/, 'every')}` : 'Routine',
+    onJump: () => {
+      setPanel(true)
+      let tries = 0
+      const reveal = () => {
+        const section = document.getElementById(GOAL_ROUTINES_ID)
+        if (section) {
+          section.scrollIntoView({ block: 'nearest' })
+          section.focus({ preventScroll: true })
+        } else if (++tries < 20) window.setTimeout(reveal, 50)
+      }
+      window.setTimeout(reveal, 0)
+    },
+  } : undefined
   // Reopen (and turning paused routines back on) lives in F5's goal settings, Status section.
   const startReopen = () => navigate(goalSettingsHref(manager.id, goalId, 'status'))
   const doMarkDone = (openChecklistItems?: readonly string[]) => markDone.mutate(openChecklistItems, {
@@ -808,7 +829,14 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             <MoreHorizontalIcon aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-56" data-slot="goal-more-content">
+        <DropdownMenuContent align="end" className="w-56" data-slot="goal-more-content"
+          onCloseAutoFocus={(event) => {
+            // Goal color opens once the menu has handed focus back, or that hand-back closes it.
+            if (!colorAfterMenu.current) return
+            colorAfterMenu.current = false
+            event.preventDefault()
+            setColorOpen(true)
+          }}>
           <DropdownMenuItem
             data-slot="goal-rename"
             onSelect={() => {
@@ -823,6 +851,12 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             <BrainIcon aria-hidden="true" />
             Goal memory
           </DropdownMenuItem>
+          {routineJump ? (
+            <DropdownMenuItem data-slot="goal-menu-color" onSelect={() => { colorAfterMenu.current = true }}>
+              <PaletteIcon aria-hidden="true" />
+              Goal color
+            </DropdownMenuItem>
+          ) : null}
           {routineGoal ? (
             <DropdownMenuItem
               data-slot="goal-menu-mark-done"
@@ -939,6 +973,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           markingDone={markDone.isPending}
           onMarkDone={doMarkDone}
           onShowChecklist={showChecklist}
+          routineStatus={goalRoutines.loading ? null : goalRoutineStatus(goalRoutines.routines, goalRoutines.proposals, Boolean(manager.inactive))}
         />
       )}
       <Button
@@ -1002,12 +1037,12 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       )}
       subtitle={phone ? (
         <span className="inline-flex items-center gap-1">
-          <GoalColorPicker managerId={manager.id} goalId={goalId} kind={goal.kind} color={goal.color} className="size-3" />
+          <GoalColorPicker managerId={manager.id} goalId={goalId} kind={goal.kind} color={goal.color} className="size-3" routine={routineJump} {...(routineJump ? { open: colorOpen, onOpenChange: setColorOpen } : {})} />
           {goal.kind === 'ongoing' ? 'Recurring' : 'One-off'}
         </span>
       ) : undefined}
       // The phone names the goal's workspace by its manager's avatar (item-61b560); desktop has the sidebar.
-      leading={phone ? <ManagerAvatar avatar={manager.avatar} mascot={manager.mascot} className="size-6" sizes="24px" /> : <GoalColorPicker managerId={manager.id} goalId={goalId} kind={goal.kind} color={goal.color} className="size-4" tone="text-muted-foreground" />}
+      leading={phone ? <ManagerAvatar avatar={manager.avatar} mascot={manager.mascot} className="size-6" sizes="24px" /> : <GoalColorPicker managerId={manager.id} goalId={goalId} kind={goal.kind} color={goal.color} className="size-4" tone="text-muted-foreground" routine={routineJump} {...(routineJump ? { open: colorOpen, onOpenChange: setColorOpen } : {})} />}
       actions={actions}
       back={back}
       slot="new-view-goal-page"

@@ -244,6 +244,20 @@ describe('GoalChecklistSection', () => {
     expect(section.querySelector('form')).toBeNull()
   })
 
+  it('a routine goal with an empty checklist says its runs fill it, not "All caught up"', () => {
+    renderSection({ goal: baseGoal({ kind: 'ongoing', routineCount: 1, nextRoutineRunAt: '2030-01-01T09:00:00.000Z' }), onShowDone: vi.fn() })
+    const section = screen.getByRole('region', { name: 'Checklist' })
+    expect(within(section).getByText('Runs add their follow-ups here.')).toBeTruthy()
+    expect(within(section).queryByText(/All caught up/)).toBeNull()
+  })
+
+  it('a recurring goal no routine serves keeps the plain empty checklist', () => {
+    renderSection({ goal: baseGoal({ kind: 'ongoing' }), onShowDone: vi.fn() })
+    const section = screen.getByRole('region', { name: 'Checklist' })
+    expect(within(section).getByText('Nothing on the checklist yet.')).toBeTruthy()
+    expect(within(section).queryByText(/Runs add their follow-ups/)).toBeNull()
+  })
+
   it('keeps a completed item and its read-only status while removal is pending in Done', async () => {
     const goal = baseGoal({ checklist: { mine: [mine('a', 'Phone rows too small', true), mine('b', 'Drafts card blocks the view', false)] } })
     const rerender = renderSection({

@@ -9,7 +9,8 @@ import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, isQui
 
 import { goalDecisionPath, goalPath, goalTaskPath } from '../paths'
 import type { GoalSummary, GoalTask } from './goal-data'
-import { caughtUpLine } from './goal-needs-you'
+import { caughtUpLine, nextRunLine } from './goal-needs-you'
+import type { GoalRoutineState } from './goal-routine-model'
 import { groupCodeChanges, taskHref, type GoalScope } from './goal-panel'
 import type { GoalTasksView } from './goal-tasks'
 
@@ -344,9 +345,32 @@ export function emptyChecklist(current?: GoalChecklist): GoalChecklist {
   }
 }
 
+const ROUTINE_TONE = { good: 'text-success-strong', ask: 'text-pending-strong', bad: 'text-danger-strong', idle: 'text-muted-foreground' } as const
+
+/**
+ * A routine goal's header when nothing is left: what its routine is doing, never "All caught up"
+ * while it waits for approval or before its first follow-up (design variant C).
+ */
+export function routineHeaderLine(status: GoalRoutineState | null, nextRunAt: string | undefined, emptyChecklist: boolean, now: Date = new Date()): { text: string; tone: keyof typeof ROUTINE_TONE } {
+  if (status === 'pending') return { text: 'Routine waiting for approval', tone: 'ask' }
+  if (status === 'failed') return { text: 'Last run failed', tone: 'bad' }
+  if (status === 'inactive') return { text: 'Workspace inactive', tone: 'idle' }
+  if (status === 'paused') return { text: 'Routine paused', tone: 'idle' }
+  if (emptyChecklist) return { text: nextRunLine(nextRunAt, now) ?? ROUTINE_EMPTY_CHECKLIST, tone: 'idle' }
+  return { text: caughtUpLine(nextRunAt, now), tone: 'good' }
+}
+
+/** A routine goal's empty checklist: its runs fill it, so "All caught up" would claim too much. */
+export const ROUTINE_EMPTY_CHECKLIST = 'Runs add their follow-ups here'
+
+/** A goal one or more routines serve; a recurring goal without one has no runs to fill its checklist. */
+export function hasRoutines(goal: Pick<GoalSummary, 'routineCount' | 'routineItems'>): boolean {
+  return goal.routineCount > 0 || !!goal.routineItems?.length
+}
+
 /** A recurring or routine goal: it keeps running, so its Mark done lives in the ⋯ menu (item-e188be). */
 export function isRoutineGoal(goal: Pick<GoalSummary, 'kind' | 'routineCount' | 'routineItems'>): boolean {
-  return goal.kind === 'ongoing' || goal.routineCount > 0 || !!goal.routineItems?.length
+  return goal.kind === 'ongoing' || hasRoutines(goal)
 }
 
 /**
@@ -362,8 +386,11 @@ export function GoalWhatsLeftControl({
   markingDone,
   onMarkDone,
   onShowChecklist,
+  routineStatus = null,
 }: {
   goal: GoalSummary
+  /** All of the goal's routines in one word (`goalRoutineStatus`); null before they load. */
+  routineStatus?: GoalRoutineState | null
   /** The page's one task source (`useGoalTasks`), shared with the rail. */
   view: GoalTasksView
   mergeLinks?: ReadonlyMap<string, string>
@@ -374,12 +401,14 @@ export function GoalWhatsLeftControl({
   onShowChecklist: () => void
 }) {
   const { tasks, prStatuses } = view
-  const openItems = useMemo(
-    () => deriveWhatsLeftItems(goal, tasks, mergeLinks, undefined, prStatuses).filter((item) => !item.done),
+  const allItems = useMemo(
+    () => deriveWhatsLeftItems(goal, tasks, mergeLinks, undefined, prStatuses),
     [goal, tasks, mergeLinks, prStatuses],
   )
+  const openItems = useMemo(() => allItems.filter((item) => !item.done), [allItems])
   const openCount = openItems.length
   const routine = isRoutineGoal(goal)
+  const routineLine = routine ? routineHeaderLine(routineStatus, goal.nextRoutineRunAt, allItems.length === 0 && hasRoutines(goal)) : undefined
 
   if (phone) {
     return (
@@ -387,13 +416,13 @@ export function GoalWhatsLeftControl({
         type="button"
         variant="ghost"
         size="icon-sm"
-        aria-label={openCount === 0 ? 'Nothing left · open the checklist' : `${openCount} left before goal is done · open the checklist`}
+        aria-label={openCount === 0 ? `${routineLine?.text ?? 'Nothing left'} · open the checklist` : `${openCount} left before goal is done · open the checklist`}
         aria-controls="goal-checklist"
         data-slot="goal-whats-left-trigger"
         className="relative"
         onClick={onShowChecklist}
       >
-        <CheckIcon className={cn('size-4', openCount === 0 && 'text-success-strong')} aria-hidden="true" />
+        <CheckIcon className={cn('size-4', openCount === 0 && (routineLine?.tone === 'ask' || routineLine?.tone === 'bad' ? ROUTINE_TONE[routineLine.tone] : 'text-success-strong'))} aria-hidden="true" />
         {openCount > 0 ? (
           <span
             aria-hidden="true"
@@ -430,11 +459,11 @@ export function GoalWhatsLeftControl({
         aria-controls="goal-checklist"
         title="Show the checklist"
         data-slot="goal-whats-left-trigger"
-        className={cn('px-2 text-meta', openCount === 0 ? 'text-success-strong' : 'text-muted-foreground')}
+        className={cn('px-2 text-meta', openCount > 0 ? 'text-muted-foreground' : routineLine ? ROUTINE_TONE[routineLine.tone] : 'text-success-strong')}
         onClick={onShowChecklist}
       >
         {/* A caught-up routine goal says when it runs next instead (item-e188be). */}
-        <span className="tabular-nums">{openCount > 0 ? `${openCount} left` : routine ? caughtUpLine(goal.nextRoutineRunAt) : 'Nothing left'}</span>
+        <span className="tabular-nums">{openCount > 0 ? `${openCount} left` : routineLine?.text ?? 'Nothing left'}</span>
       </Button>
     </div>
   )

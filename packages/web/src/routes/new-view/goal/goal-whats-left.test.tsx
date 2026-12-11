@@ -61,7 +61,7 @@ const task = (over: Partial<GoalTask> = {}): GoalTask => ({
   ...over,
 })
 
-function renderControl(props: { goal: GoalSummary; tasks: GoalTask[]; phone?: boolean }) {
+function renderControl(props: { goal: GoalSummary; tasks: GoalTask[]; phone?: boolean; routineStatus?: 'pending' | 'paused' | 'failed' | 'inactive' | 'active' }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
   const onMarkDone = vi.fn<(openChecklistItems?: readonly string[]) => void>()
   const onShowChecklist = vi.fn()
@@ -73,6 +73,7 @@ function renderControl(props: { goal: GoalSummary; tasks: GoalTask[]; phone?: bo
           view={{ tasks: props.tasks, prStatuses: new Map() }}
           phone={props.phone ?? false}
           markingDone={false}
+          {...(props.routineStatus ? { routineStatus: props.routineStatus } : {})}
           onMarkDone={onMarkDone}
           onShowChecklist={onShowChecklist}
         />
@@ -231,10 +232,25 @@ describe('GoalWhatsLeftControl', () => {
     expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toContain('1 left')
   })
 
-  it('says when a caught-up routine goal runs next instead of offering a primary Mark done (item-e188be)', () => {
+  it('says when a routine goal with an empty checklist runs next, without "All caught up" or a primary Mark done (item-e188be)', () => {
     renderControl({ goal: baseGoal({ kind: 'ongoing', routineCount: 1, nextRoutineRunAt: '2030-01-01T09:00:00.000Z' }), tasks: [task({ taskState: 'done' })] })
     expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeNull()
-    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toMatch(/^All caught up · next run .*at /)
+    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toMatch(/^Next run .*at /)
+  })
+
+  it('keeps "All caught up" on a recurring goal no routine serves: no runs will fill its checklist', () => {
+    renderControl({ goal: baseGoal({ kind: 'ongoing' }), tasks: [] })
+    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toBe('All caught up')
+  })
+
+  it.each([
+    ['pending', 'Routine waiting for approval'],
+    ['paused', 'Routine paused'],
+    ['failed', 'Last run failed'],
+    ['inactive', 'Workspace inactive'],
+  ] as const)('a %s routine names its state instead of "All caught up"', (routineStatus, text) => {
+    renderControl({ goal: baseGoal({ kind: 'ongoing', routineCount: 1, nextRoutineRunAt: '2030-01-01T09:00:00.000Z' }), tasks: [], routineStatus })
+    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toBe(text)
   })
 
   it('offers no Mark goal as done on Quick tasks, by pinned id or by title (item-3ce5f2)', () => {

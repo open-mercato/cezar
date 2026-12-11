@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   messagesPending: false,
   refetchMessages: vi.fn(async () => ({})),
   routine: false,
+  goalRoutine: false,
   markDone: vi.fn(),
 }))
 
@@ -38,7 +39,7 @@ const tasks: GoalTask[] = [{
 
 vi.mock('../new-view-shell', () => ({
   useNewViewPhone: () => mocks.phone,
-  NewViewPage: ({ title, leading, actions, children, hideHeader }: { title?: ReactNode; leading?: ReactNode; actions?: ReactNode; children?: ReactNode; hideHeader?: boolean }) => <div>{hideHeader ? null : <><span data-slot="page-leading">{leading}</span><h1>{title}</h1>{actions}</>}{children}</div>,
+  NewViewPage: ({ title, subtitle, leading, actions, children, hideHeader }: { title?: ReactNode; subtitle?: ReactNode; leading?: ReactNode; actions?: ReactNode; children?: ReactNode; hideHeader?: boolean }) => <div>{hideHeader ? null : <><span data-slot="page-leading">{leading}</span><h1>{title}</h1>{subtitle}{actions}</>}{children}</div>,
 }))
 vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -121,6 +122,16 @@ vi.mock('@/api/attention-skips', async (importOriginal) => {
     }),
   }
 })
+// A routine filed under g1 when mocks.goalRoutine is set; nothing otherwise.
+vi.mock('../routines-source', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useWorkspaceRoutines: () => ({ loading: false, routines: mocks.goalRoutine ? [{
+    id: 'job:j1', title: 'Nightly sweep', source: { kind: 'job', managerId: 'ws', job: { id: 'j1', name: 'Nightly sweep', prompt: 'p', everyMinutes: 60, enabled: true } },
+    goalId: 'g1', on: true, pausedWithGoal: false, pending: false, when: 'Every hour', what: { kind: 'ask', prompt: 'p' }, report: 'every',
+    whenValue: { k: 'every', minutes: 60 }, raw: 'every 60m', triggerKind: 'schedule', runs7d: 0, runs: [], canRunNow: true,
+  }] : [] }),
+  useRoutineActions: () => ({ busy: false, setOn: vi.fn(), runNow: vi.fn(), remove: vi.fn(), edit: vi.fn() }),
+}))
 vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions: () => ({ reactivate: vi.fn(), dialog: null }) }))
 
 import { HOLD_RELEASE_MS, type ChatComposerBinding } from '@/components/composer/held-draft'
@@ -135,6 +146,7 @@ afterEach(() => {
   mocks.detailError = null
   mocks.skipped = []
   mocks.messagesPending = false
+  mocks.goalRoutine = false
   mocks.refetchMessages.mockClear()
   mocks.refetch.mockReset()
   forgetWorkspaceDrafts('ws')
@@ -274,7 +286,7 @@ describe('a caught-up routine goal (item-e188be)', () => {
     expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeNull()
     expect(document.querySelector('[data-slot="whats-left-mark-done"]')).toBeNull()
     expect(screen.queryByRole('button', { name: /Mark goal as done/ })).toBeNull()
-    if (!phone) expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toMatch(/^All caught up · next run /)
+    if (!phone) expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toMatch(/^Next run /)
     fireEvent.pointerDown(document.querySelector('[data-slot="goal-more-menu"]')!)
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark goal as done' }))
     expect(mocks.markDone).toHaveBeenCalledWith(undefined, expect.anything())
@@ -369,6 +381,64 @@ describe('GoalPage on a phone', () => {
     const confirmBtn = await screen.findByRole('button', { name: 'Merge' })
     fireEvent.click(confirmBtn)
     expect(mocks.mergeGoal).toHaveBeenCalledWith('g2', expect.anything())
+  })
+
+  // jsdom has no scrollIntoView; the jump calls it.
+  beforeEach(() => { Element.prototype.scrollIntoView = () => {} })
+  const renderRoutinePage = (phone: boolean) => {
+    mocks.phone = phone
+    mocks.goalRoutine = true
+    mocks.routine = true
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it.each([['desktop', false], ['phone', true]] as const)('%s: the header loop icon opens the routine section and focuses it', async (_name, phone) => {
+    try {
+      renderRoutinePage(phone)
+      // The phone keeps the panel shut until asked; the jump has to open it.
+      if (phone) expect(document.getElementById('goal-routines')).toBeNull()
+      const jump = document.querySelector<HTMLElement>('[data-slot="goal-routine-jump"]')!
+      expect(jump.getAttribute('aria-label')).toMatch(/Runs every hour.*Show its routine$/)
+      fireEvent.click(jump)
+      await waitFor(() => expect(document.activeElement?.id).toBe('goal-routines'))
+      expect(document.querySelector('[data-slot="goal-color-picker"]')).toBeNull()
+    } finally {
+      mocks.routine = false
+    }
+  })
+
+  it('offers Goal color in the ⋯ menu on a routine goal only, and it opens the swatches', async () => {
+    try {
+      renderRoutinePage(false)
+      fireEvent.pointerDown(document.querySelector('[data-slot="goal-more-menu"]')!, { button: 0, pointerType: 'mouse' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Goal color' }))
+      expect(await screen.findByRole('radiogroup', { name: 'Goal color' })).toBeTruthy()
+    } finally {
+      mocks.routine = false
+    }
+    cleanup()
+    mocks.goalRoutine = false
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+          <Routes>
+            <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(document.querySelector('[data-slot="goal-routine-jump"]')).toBeNull()
+    fireEvent.pointerDown(document.querySelector('[data-slot="goal-more-menu"]')!, { button: 0, pointerType: 'mouse' })
+    await screen.findByRole('menuitem', { name: /Rename/ })
+    expect(screen.queryByRole('menuitem', { name: 'Goal color' })).toBeNull()
   })
 
   it('opens the full task list from See all tasks even while a task is open, and Back returns to the goal chat', () => {

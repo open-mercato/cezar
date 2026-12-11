@@ -58,13 +58,25 @@ export function needsYouEntries(items: readonly WhatsLeftItem[], goal: Pick<Goal
 
 /** "All caught up · next run at 09:00" (item-e188be): plain words for a routine goal with nothing left for the user. */
 export function caughtUpLine(nextRunAt: string | undefined, now: Date = new Date()): string {
+  const when = nextRunWhen(nextRunAt, now)
+  return when ? `All caught up · next run ${when}` : 'All caught up'
+}
+
+/** "Next run at 14:00" for a routine goal whose checklist is still empty: nothing to be caught up on yet. */
+export function nextRunLine(nextRunAt: string | undefined, now: Date = new Date()): string | undefined {
+  const when = nextRunWhen(nextRunAt, now)
+  return when ? `Next run ${when}` : undefined
+}
+
+/** "at 14:00", "tomorrow at 14:00", "Fri at 14:00". */
+function nextRunWhen(nextRunAt: string | undefined, now: Date): string | undefined {
   const at = nextRunAt ? new Date(nextRunAt) : undefined
-  if (!at || !Number.isFinite(at.getTime())) return 'All caught up'
+  if (!at || !Number.isFinite(at.getTime())) return undefined
   const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   const sameDay = at.toDateString() === now.toDateString()
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).toDateString() === at.toDateString()
   const day = sameDay || at.getTime() < now.getTime() ? '' : tomorrow ? 'tomorrow ' : `${at.toLocaleDateString([], { weekday: 'short' })} `
-  return `All caught up · next run ${day}at ${time}`
+  return `${day}at ${time}`
 }
 
 export function needsYouSentence(entries: readonly NeedsYouEntry[]): string {
