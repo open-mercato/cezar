@@ -579,15 +579,25 @@
   }
 }
 
-/* A goal checklist row whose task is working (goal-checklist-sidebar-item): a subtle violet
- * sweep across the title instead of a pulsing glyph; reduced motion gets a static tint. */
+/* A goal checklist row whose task is working (goal-checklist-sidebar-item): a neutral "thinking"
+ * sweep, a lighter band moving across muted gray text; reduced motion gets a static gray. */
 .checklist-shimmer {
-  background: linear-gradient(90deg, var(--foreground) 35%, var(--violet) 50%, var(--foreground) 65%);
+  --checklist-shimmer-highlight: var(--foreground);
+  background: linear-gradient(
+    90deg,
+    var(--muted-foreground) 35%,
+    var(--checklist-shimmer-highlight) 50%,
+    var(--muted-foreground) 65%
+  );
   background-size: 200% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   animation: shimmer 2.4s linear infinite;
+}
+/* On white a white band would erase the text: light mode sweeps a pale gray instead. */
+.light .checklist-shimmer {
+  --checklist-shimmer-highlight: color-mix(in oklab, var(--muted-foreground) 40%, var(--background));
 }
 /* A reference chip is its own positioned layer the text-clipped fill does not reach: keep its text opaque. */
 .checklist-shimmer [data-slot='manager-inline-reference'] {
@@ -597,7 +607,7 @@
   .checklist-shimmer {
     animation: none;
     background: none;
-    color: color-mix(in oklab, var(--foreground) 70%, var(--violet));
+    color: var(--muted-foreground);
   }
 }
 
