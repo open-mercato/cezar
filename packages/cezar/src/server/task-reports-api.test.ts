@@ -76,6 +76,7 @@ describe('a manager hears about its tasks', () => {
       } as unknown as RunManager,
       workspaceEvents: new WorkspaceEventBus(),
       managerRunnerFor: () => runner,
+      managerFollowupCoalesceMs: 2_000,
       onManagerEngine: (built) => { engine = built; },
     });
   });

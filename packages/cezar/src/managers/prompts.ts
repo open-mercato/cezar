@@ -212,14 +212,23 @@ export function memoryInstructionSources(
 
 const GOAL_OPENING_BRIEF_GUIDANCE = 'This is the opening reply for a newly started goal. Write a short, calm opening brief covering what you understood, any task(s) you started right now, and what comes next or when you will report back. Keep it concise — two or three short sentences.';
 
-export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = [], priorities?: readonly GoalChecklistPriorityItem[], opening = false): string {
+/** Linked tasks a goal turn lists, newest last; a long-lived goal links dozens (2-4k chars a turn). */
+const GOAL_TASKS_SHOWN = 20;
+
+/**
+ * A goal turn's two variable parts. `guidance` never changes within a session, so a resumed turn
+ * drops it; `context` is swapped for `goalContextUnchanged` while it matches what the transcript saw.
+ */
+export function goalPromptParts(goal: Goal, priorities?: readonly GoalChecklistPriorityItem[]): { guidance: string; context: string } {
   const details: string[] = [
     `Goal: ${goal.title} (id: ${goal.id}, kind: ${goal.kind}, status: ${goal.status})`,
   ];
   if (goal.purpose) details.push(`Purpose: ${goal.purpose}`);
   if (goal.projects?.length) details.push(`Projects: ${goal.projects.join(', ')}`);
   if (goal.taskRefs.length > 0) {
-    details.push(`Linked tasks: ${goal.taskRefs.map((ref) => `[[task:${ref.projectId}/${ref.runId}]]`).join(', ')}`);
+    const hidden = goal.taskRefs.length - GOAL_TASKS_SHOWN;
+    const shown = goal.taskRefs.slice(-GOAL_TASKS_SHOWN).map((ref) => `[[task:${ref.projectId}/${ref.runId}]]`).join(', ');
+    details.push(`Linked tasks${hidden > 0 ? ` (the newest ${GOAL_TASKS_SHOWN}; ${hidden} older ones: cez-manager tasks)` : ''}: ${shown}`);
   }
   if (goal.routineRefs.length > 0) {
     details.push(
@@ -230,11 +239,22 @@ export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = 
   }
   const checklist = formatGoalChecklistContext(goal, priorities);
   if (checklist) details.push(checklist);
+  if (goal.status === 'active' && !isQuickTasksGoal(goal)) details.push(GOAL_COMPLETION_GUIDANCE);
+  return { guidance: `${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}`, context: details.join('\n') };
+}
+
+/** Stands in for an unchanged `context` in a resumed session; keeps the `Goal: … (id: <id>,` line the dry-run mock reads. */
+export function goalContextUnchanged(goal: Goal): string {
+  return `Goal: ${goal.title} (id: ${goal.id}, unchanged since your previous turn in this session: details, checklist and linked tasks are as shown there)`;
+}
+
+export function goalChatPrompt(goal: Goal, text: string, messageIds: string[] = [], split?: SplitNudge, attachments: string[] = [], priorities?: readonly GoalChecklistPriorityItem[], opening = false): string {
+  const { guidance, context } = goalPromptParts(goal, priorities);
   const ids = messageIds.length > 0 ? `(message id${messageIds.length > 1 ? 's, oldest first' : ''}: ${messageIds.join(', ')})\n` : '';
   // Before the marker: the mock reads the user's words from it, and the user did not write this.
   const check = split ? `${splitGuidance(goal, split)}\n\n` : '';
   const files = attachedFiles(text, attachments);
-  return `${GOAL_SCOPE_GUIDANCE}\n${details.join('\n')}\n${HANDOFF_GUIDANCE}\n${CHECKLIST_GUIDANCE}${goal.status === 'active' && !isQuickTasksGoal(goal) ? `\n${GOAL_COMPLETION_GUIDANCE}` : ''}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}${opening ? `\n${GOAL_OPENING_BRIEF_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
+  return `${GOAL_SCOPE_GUIDANCE}\n${context}\n${guidance}${messageIds.length > 0 ? `\n${GOAL_FILING_GUIDANCE}` : ''}${opening ? `\n${GOAL_OPENING_BRIEF_GUIDANCE}` : ''}\n\n${check}${ids}${turnMarker('chat')}\n${text}${files}`;
 }
 
 export function jobPrompt(name: string, prompt: string, questions = ''): string {

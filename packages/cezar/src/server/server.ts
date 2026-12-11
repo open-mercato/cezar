@@ -646,6 +646,8 @@ export interface ServerDeps {
   relay?: RelayService;
   /** Test seam: the agent backend a manager turn talks to (spec 2026-10-31-managers). */
   managerRunnerFor?: ManagerEngineDeps['runnerFor'];
+  /** Test seam: the manager's follow-up coalesce window (`FOLLOWUP_COALESCE_MS`). */
+  managerFollowupCoalesceMs?: number;
   /** Test seam: the Questions inbox's providers (spec 2026-11-17-questions-inbox); default the real ones. */
   questionProviders?: { task?: QuestionProvider; manager?: QuestionProvider };
   reviewPublishTask?: ReturnType<typeof createReviewPublishTask>;
@@ -10192,6 +10194,7 @@ export function createAppParts(deps: ServerDeps) {
     // An inactive manager's cards leave the Questions count (spec 2026-11-19-manager-deactivate).
     onActivityChange: () => refreshQuestions(),
     ...(deps.managerRunnerFor ? { runnerFor: deps.managerRunnerFor } : {}),
+    ...(deps.managerFollowupCoalesceMs !== undefined ? { followupCoalesceMs: deps.managerFollowupCoalesceMs } : {}),
     ...(deps.semaphore ? { restartGate: deps.semaphore.restartGate } : {}),
     onAccountHoldsChanged: () => {
       deps.semaphore?.notifyAccountHoldsChanged();
