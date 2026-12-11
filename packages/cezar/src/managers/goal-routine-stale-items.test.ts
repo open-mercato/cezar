@@ -1,0 +1,187 @@
+import { describe, expect, it } from 'vitest';
+import type { Goal, GoalRoutineItem, GoalTaskRef, Manager, ManagerMessage } from '@open-mercato/cezar-contract';
+import type { RunRecord } from '../runs/store.ts';
+import { goalRoutineInput, goalRoutineTasks, projectGoalRoutineWork, routinePrItemId, routinePrRef, type RoutinePrOptions } from './goal-routine-checklist.ts';
+import { dismissedPrs } from './goal-routine-followups.ts';
+import { summarizeGoal } from './routines.ts';
+
+// A synthetic copy shaped like a real routine goal whose checklist kept stale rows (item-226b11).
+const day1 = '2026-12-03T11:00:00.000Z';
+const asked = '2026-12-03T11:48:00.000Z';
+const parked = '2026-12-04T13:10:06.147Z';
+const answered = '2026-12-04T21:15:53.118Z';
+const later = '2026-12-07T13:40:42.000Z';
+const projectId = 'acme';
+const repo = 'https://github.com/acme/shop/pull';
+const manager = {
+  id: 'mgr', name: 'Shop Manager', instructions: '', avatar: 0, projects: [projectId], cronMinutes: 0,
+  jobs: [{ id: 'job-1', name: 'Review PRs I am marked on', prompt: 'Review', everyMinutes: 1440, enabled: true }],
+  createdAt: day1, updatedAt: day1,
+} satisfies Manager;
+const link = (runId: string): GoalTaskRef => ({ projectId, runId, linkedAt: day1, job: { id: 'job-1', requestedAt: day1 } });
+const goalWith = (runIds: string[]): Goal => ({
+  id: 'review-prs', managerId: manager.id, title: 'Review PRs I am marked on', kind: 'ongoing', status: 'active',
+  taskRefs: runIds.map(link), routineRefs: [{ kind: 'manager-job', jobId: 'job-1', linkedAt: day1 }],
+  createdAt: day1, updatedAt: day1,
+});
+const review = (id: string, number: number, patch: Partial<RunRecord> = {}): RunRecord => ({
+  id, status: 'waiting', title: `${number}: review`, workflow: 'review-pr', archived: false, steps: [],
+  createdAt: day1, referencedPullRequestUrl: `${repo}/${number}`, startedByManager: { id: manager.id, name: manager.name },
+  ...patch,
+} as RunRecord);
+const taskAsk = (requestId: string, question: string, closed?: { reason: 'answered'; at: string; answer?: string }) => ({
+  requestId, askedAt: parked, questions: [{ header: 'Post', question, options: [{ label: 'Post', description: '' }] }],
+  ...(closed ? { closed } : {}),
+});
+type Assistant = Extract<ManagerMessage, { kind: 'assistant' }>;
+const assistant = (id: string, at: string, patch: Partial<Assistant>): ManagerMessage =>
+  ({ id, seq: 0, at, kind: 'assistant', turn: 'chat', text: '', streaming: false, commands: [], ...patch } as ManagerMessage);
+
+function project(runs: RunRecord[], messages: ManagerMessage[] = [], options?: RoutinePrOptions) {
+  const goal = goalWith(runs.map((run) => run.id));
+  const byProject = new Map([[projectId, new Map(runs.map((run) => [run.id, run]))]]);
+  const input = goalRoutineInput(manager, goal, messages);
+  const routine = projectGoalRoutineWork(goalRoutineTasks(manager, input, byProject), input, byProject, undefined, options);
+  return { goal, routine, byProject, input };
+}
+const open = (items: readonly GoalRoutineItem[]) => items.filter((item) => item.state !== 'done');
+
+describe('routine checklist: stale rows settle themselves (item-226b11)', () => {
+  it('drops the reply row of a parked run whose card was answered after the park began', () => {
+    const run = review('a1', 23632, { askParked: true, waitingSince: parked, asks: [taskAsk('q1', 'Post this review on PR #23632?', { reason: 'answered', at: answered })] });
+    expect(open(project([run]).routine.items)).toEqual([]);
+  });
+
+  it('keeps that row gone after a restart re-stamps the park as failed and awaiting an answer', () => {
+    const run = review('a3', 22945, {
+      status: 'failed', waitingSince: parked, awaitingAnswerSince: '2026-12-10T12:00:00.000Z',
+      asks: [taskAsk('q3', 'Post this review on PR 22945?', { reason: 'answered', at: answered })],
+    });
+    expect(open(project([run]).routine.items)).toEqual([]);
+  });
+
+  it('names the PR on a reply row that truly waits, never "the routine task"', () => {
+    const run = review('a2', 23331, { askParked: true, waitingSince: parked, asks: [] });
+    const rows = open(project([run]).routine.items);
+    expect(rows.map((item) => [item.title, item.state, item.decision?.kind])).toEqual([
+      ['Reply to the task on PR 23331', 'awaiting-you', 'task-reply'],
+    ]);
+  });
+
+  it('matches a review card whose report spells the project by another id, so Don’t post with approve ticks it', () => {
+    const run = review('b1', 23579, { asks: [{ ...taskAsk('q2', 'Post this review on PR #23579?', { reason: 'answered', at: asked, answer: 'Post review: Don’t post.' }), askedAt: asked }] });
+    const card = assistant('card', asked, {
+      ask: {
+        about: [{ task: `${projectId}/b1`, ask: 'q2' }],
+        preview: { kind: 'review', prUrl: `${repo}/23579`, report: 'ab294db76c400f08/b1', recommendation: { state: 'approve', reason: 'clean' } },
+        questions: [{ header: '23579 post', question: 'How should I post your review on #23579?', multiSelect: false, options: [{ label: 'Post', description: '' }, { label: 'Don’t post', description: '' }] }],
+      },
+      askAnswer: '23579 post: Don’t post. Publish nothing; keep the drafts local.',
+    });
+    const rows = project([run], [card]).routine.items.filter((item) => item.subject?.kind === 'pr');
+    expect(rows.map((item) => [item.state, item.reviewNotPosted])).toEqual([['done', 'nothing-to-post']]);
+  });
+
+  it('ticks a review row once its PR is approved and no card asks', () => {
+    const run = review('c1', 23580, { status: 'done', finishedAt: asked });
+    const card = assistant('c-card', asked, {
+      ask: { about: [{ task: `${projectId}/c1` }], preview: { kind: 'review', prUrl: `${repo}/23580` }, questions: [{ header: 'Post', question: 'Post it?', multiSelect: false, options: [{ label: 'Post', description: '' }, { label: 'Skip', description: '' }] }] },
+      askClosed: { reason: 'retracted', at: answered },
+    });
+    const observe: RoutinePrOptions['observe'] = (_project, pr) => ({ status: 'ready', approved: true, url: pr.url, checkedAt: Date.parse(later) } as never);
+    const rows = project([run], [card], { observe }).routine.items.filter((item) => item.subject?.kind === 'pr');
+    expect(rows.map((item) => [item.state, item.prOutcome])).toEqual([['done', 'approved']]);
+  });
+
+  it('names a row waiting on a review card as the post it asks for', () => {
+    const run = review('d1', 22945, { status: 'done', finishedAt: asked });
+    const card = assistant('d-card', asked, {
+      ask: { about: [{ task: `${projectId}/d1` }], preview: { kind: 'review', prUrl: `${repo}/22945` }, questions: [{ header: 'Post', question: 'Post it?', multiSelect: false, options: [{ label: 'Post', description: '' }, { label: 'Skip', description: '' }] }] },
+    });
+    const rows = open(project([run], [card]).routine.items);
+    expect(rows.map((item) => [item.title, item.state, item.decision])).toEqual([
+      ['Post your review of PR 22945', 'awaiting-you', { kind: 'goal-message', messageId: 'd-card' }],
+    ]);
+  });
+
+  describe('declared follow-ups', () => {
+    const job = (id: string, at: string, patch: Partial<Assistant>) => assistant(id, at, { turn: 'job', jobId: 'job-1', ...patch });
+    const declare = (key: string, title: string, number: number) => ({ key, state: 'action' as const, title, evidence: 'still open', url: `${repo}/${number}` });
+
+    it('closes an action whose PR has since closed', () => {
+      const message = job('j1', asked, { routineFollowUps: [declare('post-22426', 'Post the approval on 22426', 22426)] });
+      const pr = routinePrRef(`${repo}/22426`)!;
+      const saved = { [routinePrItemId(pr)]: { status: 'closed' as const, url: pr.url, checkedAt: Date.parse(later) } };
+      expect(open(project([], [message], { saved }).routine.items)).toEqual([]);
+      expect(open(project([], [message]).routine.items).map((item) => item.title)).toEqual(['Post the approval on 22426']);
+    });
+
+    it('closes an action a goal-chat turn resolved with its key', () => {
+      const message = job('j2', asked, { routineFollowUps: [declare('5857-fix', 'Decide on a follow-up fix for 5857', 5857)] });
+      const reply = assistant('r2', later, { text: 'I will leave it.\n\nCEZ:ROUTINE-FOLLOW-UP {"state":"resolved","key":"5857-fix","evidence":"User chose to leave it"}' });
+      expect(open(project([], [message, reply]).routine.items)).toEqual([]);
+    });
+
+    it('closes an action its own card dismissed with “Leave it”, but not on an unrelated “None for now”', () => {
+      const questions = [
+        { header: 'New reviews', question: 'Which review requests should get a review?', multiSelect: true, options: [{ label: 'None for now', description: '' }] },
+        { header: '5857 fix', question: '[[pr:acme/5857]] merged with schema bugs. Start a fix?', multiSelect: false, options: [{ label: 'Leave it', description: '' }] },
+      ];
+      const declared = [declare('5857-fix', 'Decide on a follow-up fix for 5857', 5857), declare('post-22426', 'Post the approval on 22426', 22426)];
+      const message = job('j3', asked, { routineFollowUps: declared, ask: { questions }, askAnswer: 'New reviews: None for now\n5857 fix: Leave it' });
+      expect(open(project([], [message]).routine.items).map((item) => item.title)).toEqual(['Post the approval on 22426']);
+    });
+
+    it('reads which PRs a dismissive answer settles', () => {
+      const questions = [{ header: 'Fix', question: 'Fix [[pr:acme/12]] and #13?' }];
+      expect([...dismissedPrs(questions, 'Fix: Leave it')]).toEqual([12, 13]);
+      expect([...dismissedPrs(questions, 'Fix: Now, please')]).toEqual([]);
+      expect([...dismissedPrs(questions, 'Fix: Start a fix')]).toEqual([]);
+    });
+  });
+
+  it('settles a row whose goal-chat card the user skipped', () => {
+    const run = review('e1', 23700, { status: 'done', finishedAt: asked });
+    const card = assistant('e-card', asked, {
+      ask: { about: [{ task: `${projectId}/e1` }], preview: { kind: 'review', prUrl: `${repo}/23700` }, questions: [{ header: 'Post', question: 'Post it?', multiSelect: false, options: [{ label: 'Post', description: '' }, { label: 'Skip', description: '' }] }] },
+    });
+    const { goal, routine, byProject, input } = project([run], [card]);
+    const store = { memoryCount: () => 0, allMessages: () => input.goalMessages.slice() };
+    const skipped = (message: ManagerMessage) => message.id === 'e-card';
+    const rows = (skip?: typeof skipped) => open(summarizeGoal(manager, goal, store, byProject, undefined, routine, undefined, skip).routineItems ?? []);
+    expect(rows().map((item) => item.state)).toEqual(['awaiting-you']);
+    expect(rows(skipped)).toEqual([]);
+  });
+
+  it('reconciles a stale goal shaped like the reported one to only its truly pending row', () => {
+    const runs = [
+      review('r-approved', 23579, { asks: [{ ...taskAsk('q-a', 'Post this review on PR #23579?', { reason: 'answered', at: asked, answer: 'Post review: Don’t post.' }), askedAt: asked }] }),
+      review('r-answered-1', 22945, { askParked: true, waitingSince: parked, asks: [taskAsk('q-b', 'Post this request-changes review on PR 22945?', { reason: 'answered', at: answered })] }),
+      review('r-answered-2', 23632, { askParked: true, waitingSince: parked, asks: [taskAsk('q-c', 'Post this review on PR #23632?', { reason: 'answered', at: answered })] }),
+      review('r-pending', 23713, { status: 'done', finishedAt: asked }),
+    ];
+    const messages = [
+      assistant('card-approved', asked, {
+        ask: { about: [{ task: `${projectId}/r-approved`, ask: 'q-a' }], preview: { kind: 'review', prUrl: `${repo}/23579`, report: 'hash/r-approved', recommendation: { state: 'approve', reason: 'ok' } }, questions: [{ header: 'P', question: 'Post?', multiSelect: false, options: [{ label: 'Post', description: '' }, { label: 'Don’t post', description: '' }] }] },
+        askAnswer: 'P: Don’t post. Publish nothing; keep the drafts local.',
+      }),
+      assistant('card-pending', asked, {
+        ask: { about: [{ task: `${projectId}/r-pending` }], preview: { kind: 'review', prUrl: `${repo}/23713` }, questions: [{ header: 'P', question: 'Post?', multiSelect: false, options: [{ label: 'Post', description: '' }, { label: 'Skip', description: '' }] }] },
+      }),
+      assistant('job-1', later, {
+        turn: 'job', jobId: 'job-1',
+        routineFollowUps: [
+          { key: '5857-fix', state: 'action', title: 'Decide on a follow-up fix for 5857', evidence: 'merged', url: `${repo}/5857` },
+          { key: 'post-22426', state: 'action', title: 'Post the approval on 22426', evidence: 'open', url: `${repo}/22426` },
+        ],
+        ask: { questions: [{ header: '5857 fix', question: '[[pr:acme/5857]] merged. Fix it?', multiSelect: false, options: [{ label: 'Leave it', description: '' }] }] },
+        askAnswer: '5857 fix: Leave it',
+      }),
+    ];
+    const pr = routinePrRef(`${repo}/22426`)!;
+    const saved = { [routinePrItemId(pr)]: { status: 'closed' as const, url: pr.url, checkedAt: Date.parse(later) } };
+    const rows = open(project(runs, messages, { saved }).routine.items);
+    expect(rows.map((item) => [item.title, item.state])).toEqual([['Post your review of PR 23713', 'awaiting-you']]);
+    expect(rows.some((item) => /routine task/.test(item.title))).toBe(false);
+  });
+});

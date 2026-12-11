@@ -1,0 +1,912 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cezar — global "Say something" composer (design prototype, 2026-12-04)</title>
+<style>
+/* Tokens mirror packages/web/src/styles/index.css (dark default, .light flips). System fonts only. */
+:root{
+  color-scheme:dark;
+  --background:#0d0d0d;--foreground:#fff;--card:#171717;--card-2:#1c1c1c;--sidebar:#141414;
+  --muted:#262626;--muted-foreground:#a3a3a3;--soft-foreground:#8a8a8a;--border:#2a2a2a;
+  --primary:#6457e8;--primary-foreground:#fff;--violet:#8f86e8;
+  --danger:#ef4444;--success:#10b981;--pending:#fbbf24;
+  --overlay:rgba(0,0,0,.55);
+  --shadow-modal:0 16px 48px 0 rgba(0,0,0,.45);
+  --sans:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;
+  --mono:ui-monospace,'SF Mono',Menlo,Consolas,monospace;
+}
+.light{
+  color-scheme:light;
+  --background:#fff;--foreground:#171717;--card:#fff;--card-2:#fbfbfb;--sidebar:#fafafa;--muted:#f2f2f2;
+  --muted-foreground:#5c5c5c;--soft-foreground:#767676;--border:#e6e6e6;
+  --primary:#5b52c7;--violet:#5b52c7;--overlay:rgba(20,20,20,.28);
+  --shadow-modal:0 16px 48px 0 rgba(0,0,0,.14);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--sans);font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer;background:none;border:0;padding:0}
+input,textarea,select{font:inherit;color:inherit}
+a{color:inherit}
+.muted{color:var(--muted-foreground)}.soft{color:var(--soft-foreground)}
+.row{display:flex;align-items:center;gap:8px}.grow{flex:1;min-width:0}
+.trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tnum{font-variant-numeric:tabular-nums}
+.ico{width:14px;height:14px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.kbd{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 4px;border-radius:5px;border:1px solid var(--border);font-family:var(--mono);font-size:10.5px;color:var(--soft-foreground);background:transparent}
+.link{color:var(--muted-foreground);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--foreground) 30%,transparent);text-underline-offset:2px}
+.link:hover{color:var(--foreground)}
+:focus-visible{outline:2px solid var(--violet);outline-offset:2px}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--border);background:var(--card);font-size:12px;font-weight:500;white-space:nowrap}
+.btn:hover{background:var(--muted)}
+.btn.primary{background:var(--primary);border-color:transparent;color:var(--primary-foreground)}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn[disabled]{opacity:.45;cursor:not-allowed;filter:none}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;padding:2px;background:var(--card);gap:2px}
+.seg button{height:22px;padding:0 9px;border-radius:6px;font-size:12px;color:var(--muted-foreground)}
+.seg button[aria-pressed=true]{background:var(--muted);color:var(--foreground);font-weight:500}
+select.sel{font-size:12px;height:26px;border-radius:8px;border:1px solid var(--border);background:var(--card);padding:0 6px}
+
+/* prototype chrome — not part of the design */
+.proto{border-bottom:1px solid var(--border);background:var(--card-2)}
+.proto-in{max-width:1320px;margin:0 auto;padding:10px 24px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.proto-in b{font-weight:600}
+.wrap{max-width:1320px;margin:0 auto;padding:18px 24px 56px}
+.stage{position:relative;border:1px solid var(--border);border-radius:14px;overflow:hidden;height:760px;display:flex;background:var(--background)}
+
+/* sidebar (new-view-sidebar.tsx) */
+.side{width:256px;flex:none;background:var(--sidebar);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.brand{display:flex;align-items:center;gap:8px;padding:16px 14px 12px}
+.logo{width:20px;height:20px;border-radius:6px;background:linear-gradient(135deg,#b4f372 12%,#eefb63 58%,#bc9aff 100%)}
+.brand b{font-size:15px;font-weight:600}
+.say-btn{margin:2px 10px 8px;display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border-radius:9px;background:var(--foreground);color:var(--background);font-weight:600;font-size:13px}
+.say-btn:hover{filter:brightness(.92)}
+.say-btn .kbd{margin-left:auto;border-color:color-mix(in srgb,var(--background) 35%,transparent);color:color-mix(in srgb,var(--background) 70%,transparent)}
+.say-btn.quiet{background:transparent;color:var(--foreground);border:1px solid var(--border);font-weight:500}
+.say-btn.quiet .kbd{border-color:var(--border);color:var(--soft-foreground)}
+.search{margin:0 10px 6px;display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;border-radius:9px;background:color-mix(in srgb,var(--foreground) 5%,transparent);color:var(--soft-foreground);font-size:12.5px;width:calc(100% - 20px)}
+.search:hover{color:var(--foreground);background:color-mix(in srgb,var(--foreground) 8%,transparent)}
+.search.merged{height:34px;color:var(--muted-foreground);border:1px solid var(--border);background:var(--card)}
+.nav{flex:1;min-height:0;overflow:auto;padding:4px 8px 10px}
+.nav h2{font-size:11.5px;font-weight:400;color:var(--soft-foreground);margin:8px 8px 6px}
+.ws{display:flex;align-items:center;gap:10px;width:100%;min-height:36px;padding:6px 8px;border-radius:9px;text-align:left;color:var(--muted-foreground);font-weight:500;font-size:13.5px}
+.ws:hover{background:var(--muted)}
+.ws.on{background:var(--muted);color:var(--foreground)}
+.ws.needs{color:var(--foreground);font-weight:700}
+.av{width:22px;height:22px;border-radius:50%;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#111}
+.av.sm{width:16px;height:16px;font-size:9px}
+.goals{display:flex;flex-direction:column;gap:1px;margin:2px 0 6px 20px}
+.g{display:flex;align-items:center;gap:8px;width:100%;min-height:28px;padding:4px 8px;border-radius:8px;text-align:left;color:var(--muted-foreground);font-size:13px}
+.g:hover{background:var(--muted);color:var(--foreground)}
+.g.on{color:var(--foreground);background:var(--muted)}
+.g.needs{color:var(--foreground);font-weight:700}
+.g .n{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--soft-foreground)}
+.gi{width:12px;height:12px;flex:none;border-radius:50%;border:1.5px solid currentColor;opacity:.7}
+.gi.ongoing{border-style:dashed}
+.flash{animation:flash 1.6s ease-out}
+@keyframes flash{0%{background:color-mix(in srgb,var(--violet) 32%,transparent)}100%{background:transparent}}
+.foot{border-top:1px solid var(--border);padding:8px 10px;display:flex;gap:4px;align-items:center}
+.icobtn{width:28px;height:28px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;color:var(--soft-foreground)}
+.icobtn:hover{background:var(--muted);color:var(--foreground)}
+
+/* main pane */
+.main{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
+.top{height:48px;flex:none;display:flex;align-items:center;gap:8px;padding:0 20px;border-bottom:1px solid var(--border)}
+.top .crumb{color:var(--muted-foreground)}
+.top b{font-weight:600}
+.body{flex:1;min-height:0;overflow:auto}
+.page{max-width:860px;margin:0 auto;padding:22px 28px 40px}
+.page h1{font-size:19px;margin:0 0 4px;font-weight:600}
+.table{margin-top:18px;border-top:1px solid var(--border)}
+.tr{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.4fr) 90px;gap:16px;align-items:center;padding:10px 4px;border-bottom:1px solid var(--border);width:100%;text-align:left}
+.tr.h{color:var(--soft-foreground);font-size:11.5px;padding:8px 4px}
+button.tr:hover{background:color-mix(in srgb,var(--foreground) 3%,transparent)}
+.tr .t{font-weight:500}
+.tr.needs .t{font-weight:700}
+.inline-say{margin-top:22px;display:flex;align-items:center;gap:10px;width:100%;height:44px;padding:0 14px;border:1px solid var(--border);border-radius:12px;background:var(--card);color:var(--soft-foreground);text-align:left}
+.inline-say:hover{border-color:color-mix(in srgb,var(--primary) 55%,var(--border));color:var(--muted-foreground)}
+.msgs{display:flex;flex-direction:column;gap:14px;padding-top:6px}
+.msg{max-width:640px}
+.msg .who{font-size:11.5px;color:var(--soft-foreground);margin-bottom:3px}
+.msg .txt{white-space:pre-wrap;word-break:break-word}
+.msg.you{align-self:flex-end;background:var(--muted);padding:9px 12px;border-radius:12px 12px 4px 12px}
+.msg.new{animation:rise .35s ease-out}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.task{display:flex;align-items:center;gap:10px;padding:9px 4px;border-bottom:1px solid var(--border)}
+.st{font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid var(--border);color:var(--muted-foreground)}
+.st.running{color:var(--violet);border-color:color-mix(in srgb,var(--violet) 45%,var(--border))}
+.st.review{color:var(--pending);border-color:color-mix(in srgb,var(--pending) 45%,var(--border))}
+.st.done{color:var(--success);border-color:color-mix(in srgb,var(--success) 40%,var(--border))}
+.reply{flex:none;border-top:1px solid var(--border);padding:12px 20px}
+.reply-in{max-width:804px;margin:0 auto;display:flex;align-items:center;gap:10px;height:42px;padding:0 12px;border:1px solid var(--border);border-radius:10px;color:var(--soft-foreground);background:var(--card)}
+.file{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 4px 0 8px;border:1px solid var(--border);border-radius:7px;font-size:12px;background:var(--card-2);max-width:260px}
+.file .x{width:18px;height:18px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;color:var(--soft-foreground)}
+.file .x:hover{background:var(--muted);color:var(--foreground)}
+.files{display:flex;flex-wrap:wrap;gap:6px}
+.empty{height:100%;display:flex;align-items:center;justify-content:center}
+.empty-in{max-width:420px;text-align:center;display:flex;flex-direction:column;gap:12px;align-items:center}
+.empty-in h1{font-size:17px;margin:0;font-weight:600}
+.dock{position:absolute;left:50%;transform:translateX(-50%);bottom:16px;width:min(620px,calc(100% - 48px));height:44px;border:1px solid var(--border);border-radius:12px;background:var(--card);box-shadow:var(--shadow-modal);display:flex;align-items:center;gap:10px;padding:0 14px;color:var(--soft-foreground);z-index:5}
+.dock:hover{color:var(--muted-foreground)}
+.dock.above-reply{bottom:80px}
+
+/* composer overlay */
+.overlay{position:absolute;inset:0;background:var(--overlay);z-index:20;display:flex;justify-content:center;align-items:flex-start}
+.overlay.sheet{left:256px;align-items:flex-end;background:color-mix(in srgb,var(--overlay) 60%,transparent)}
+.overlay.firstrun.sheet{left:256px}
+.modal{margin-top:13vh;width:620px;max-width:calc(100% - 40px);background:var(--card);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-modal);display:flex;flex-direction:column;position:relative}
+.modal:focus{outline:none}
+.modal.anim{animation:pop .14s ease-out}
+.modal.palette{margin-top:9vh;width:640px;border-radius:12px}
+.modal.sheet{margin:0;width:680px;border-radius:16px 16px 0 0;border-bottom:0}
+.modal.sheet.anim{animation:up .22s cubic-bezier(.2,.8,.2,1)}
+@keyframes pop{from{opacity:0;transform:scale(.98)}to{opacity:1;transform:none}}
+@keyframes up{from{transform:translateY(40px);opacity:0}to{transform:none;opacity:1}}
+.m-h{display:flex;align-items:center;gap:8px;padding:12px 14px 0 16px}
+.m-h b{font-size:13px;font-weight:600}
+.grip{width:36px;height:4px;border-radius:2px;background:var(--border);margin:8px auto 0}
+.ta{display:block;width:100%;min-height:96px;max-height:260px;resize:none;border:0;outline:0;background:transparent;padding:12px 16px 8px;font-size:15px;line-height:1.5}
+.ta::placeholder{color:var(--soft-foreground)}
+.palette .ta{min-height:52px;font-size:16px;padding:16px 16px 10px}
+.route{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:2px 16px 10px;font-size:12.5px;color:var(--muted-foreground)}
+.dest{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 6px 0 4px;border-radius:8px;border:1px solid var(--border);background:var(--card-2);color:var(--foreground);font-weight:500;max-width:360px}
+.dest:hover{border-color:color-mix(in srgb,var(--primary) 55%,var(--border))}
+.dest .sep{color:var(--soft-foreground);font-weight:400}
+.dest.pinned{border-color:color-mix(in srgb,var(--primary) 55%,var(--border))}
+.why{color:var(--soft-foreground)}
+.alt{color:var(--muted-foreground)}
+.m-files{padding:0 16px 10px}
+.m-f{display:flex;align-items:center;gap:6px;padding:8px 10px 10px 12px;border-top:1px solid var(--border)}
+.m-f .hint{font-size:11.5px;color:var(--soft-foreground);display:flex;gap:10px;align-items:center;margin-left:6px}
+.send{width:30px;height:30px;border-radius:8px;background:var(--primary);color:#fff;display:inline-flex;align-items:center;justify-content:center}
+.send[disabled]{opacity:.4;cursor:not-allowed}
+.opts{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;padding:10px 16px;border-top:1px solid var(--border);font-size:12px;color:var(--muted-foreground)}
+.opts label{display:flex;align-items:center;gap:6px}
+.status{padding:0 16px 10px;font-size:12.5px;color:var(--muted-foreground);display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline}
+.status.err{color:var(--danger)}
+.receipt{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.receipt .line{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.check{width:18px;height:18px;border-radius:50%;background:color-mix(in srgb,var(--success) 22%,transparent);color:var(--success);display:inline-flex;align-items:center;justify-content:center;flex:none;transform:translateY(3px)}
+.answer{border-left:2px solid var(--border);padding:2px 0 2px 12px;color:var(--muted-foreground);white-space:pre-wrap}
+.card-r{margin:0 16px 12px;border:1px solid var(--border);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px;background:var(--card-2)}
+.drop{position:absolute;inset:0;border:2px dashed var(--violet);border-radius:14px;background:color-mix(in srgb,var(--card) 88%,transparent);display:flex;align-items:center;justify-content:center;color:var(--foreground);font-weight:500;z-index:3;pointer-events:none}
+.results{border-top:1px solid var(--border);padding:6px;max-height:260px;overflow:auto}
+.results .lab{font-size:11px;color:var(--soft-foreground);padding:6px 10px 4px}
+.res{display:flex;align-items:center;gap:10px;width:100%;padding:7px 10px;border-radius:8px;text-align:left;color:var(--muted-foreground)}
+.res.on,.res:hover{background:var(--muted);color:var(--foreground)}
+.res .r{margin-left:auto;font-size:11.5px;color:var(--soft-foreground)}
+
+/* destination picker */
+.picker{position:absolute;z-index:6;width:340px;max-height:360px;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow-modal);overflow:hidden}
+.picker input{border:0;border-bottom:1px solid var(--border);outline:0;background:transparent;height:36px;padding:0 12px;font-size:13px}
+.picker .list{overflow:auto;padding:4px}
+.picker .grp{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--soft-foreground);padding:8px 8px 3px}
+.pi{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px 6px 14px;border-radius:7px;text-align:left;color:var(--muted-foreground);font-size:13px}
+.pi .k{margin-left:auto;font-size:11px;color:var(--soft-foreground)}
+.pi.on,.pi:hover{background:var(--muted);color:var(--foreground)}
+.pi.cur{color:var(--foreground);font-weight:500}
+
+/* notes */
+.notes{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:32px;margin-top:28px}
+.notes h2{font-size:15px;margin:0 0 8px;font-weight:600}
+.notes h3{font-size:13px;margin:18px 0 6px;font-weight:600}
+.notes p,.notes li{color:var(--muted-foreground);max-width:76ch}
+.notes ul{padding-left:18px;margin:6px 0}
+.notes li{margin:3px 0}
+.vt{width:100%;border-collapse:collapse;margin-top:8px;font-size:12.5px}
+.vt th,.vt td{border-bottom:1px solid var(--border);padding:8px 8px;text-align:left;vertical-align:top}
+.vt th{color:var(--soft-foreground);font-weight:500}
+.vt td{color:var(--muted-foreground)}
+.rec{border:1px solid color-mix(in srgb,var(--primary) 45%,var(--border));border-radius:10px;padding:12px 14px;background:color-mix(in srgb,var(--primary) 7%,transparent)}
+.rec p{color:var(--foreground)}
+
+/* phone reference */
+.phone{width:280px;height:560px;border:8px solid #2b2b2b;border-radius:34px;background:var(--background);position:relative;overflow:hidden;display:flex;flex-direction:column;font-size:13px}
+.p-top{height:46px;display:flex;align-items:center;gap:8px;padding:14px 14px 0;font-weight:600}
+.p-body{flex:1;padding:8px 14px;overflow:hidden}
+.p-goal{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--border);color:var(--muted-foreground)}
+.p-say{border-top:1px solid var(--border);padding:8px 14px;text-align:center}
+.p-say button{width:100%;max-width:220px;height:40px;border-radius:9px;background:var(--primary);color:#fff;font-weight:600}
+.p-tabs{display:flex;border-top:1px solid var(--border);height:52px}
+.p-tabs span{flex:1;display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted-foreground)}
+.p-tabs span.on{color:var(--foreground);font-weight:600}
+.p-sheet{position:absolute;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--border);border-radius:18px 18px 0 0;padding:10px 14px 18px;box-shadow:0 -12px 32px rgba(0,0,0,.35);animation:up .22s ease-out}
+.p-sheet textarea{width:100%;height:84px;resize:none;border:1px solid var(--border);background:var(--background);border-radius:8px;padding:10px;outline:0;font-size:14px}
+</style>
+</head>
+<body>
+<div class="proto">
+  <div class="proto-in">
+    <b>Global composer prototype</b>
+    <span class="soft">·</span>
+    <span class="soft">Variant</span>
+    <div class="seg" role="group" aria-label="Variant" id="variantSeg"></div>
+    <span class="soft">·</span>
+    <label class="row soft">Try a case
+      <select class="sel" id="scenario" aria-label="Try a case">
+        <option value="">Choose…</option>
+        <option value="bug">A new bug in a project</option>
+        <option value="quick">A quick one-off task</option>
+        <option value="goal">A message to an existing goal</option>
+        <option value="log">Paste a log and attach a file</option>
+        <option value="guess">A weak guess you change</option>
+        <option value="routine">A routine (every night)</option>
+        <option value="ask">A question</option>
+        <option value="first">First run (no workspaces)</option>
+      </select>
+    </label>
+    <span class="grow"></span>
+    <button class="btn" id="themeBtn" type="button">Light</button>
+    <button class="btn" id="resetBtn" type="button" title="Clear localStorage and reload the seed data">Reset</button>
+  </div>
+</div>
+
+<div class="wrap">
+  <div class="stage" id="stage"></div>
+  <p class="soft" style="margin:10px 2px 0">Press <span class="kbd">N</span> anywhere in the cockpit (or click the sidebar button) to open the composer. Everything you send changes the workspaces and is kept in this browser (localStorage). Esc closes; your draft stays.</p>
+
+  <div class="notes">
+    <div>
+      <h2>Recommendation: Variant A — sidebar button + centered modal</h2>
+      <div class="rec">
+        <p style="margin:0">Ship <b>A</b>. One button at the top of the sidebar, above every workspace, and the <span class="kbd">N</span> key. It opens a centered modal with one text box and one line under it: <i>goes to <u>Workspace › Goal</u></i>. Everything else (files, runner, model, workflow) is one click away.</p>
+      </div>
+      <h3>Why A</h3>
+      <ul>
+        <li><b>Same gesture as the phone.</b> The phone has a "Say something" button that opens a composer. A sidebar button that opens a modal maps one to one, so people learn it once.</li>
+        <li><b>⌘K keeps one meaning.</b> Search stays search. B merges finding and creating in one field, so Enter becomes ambiguous ("open that goal" or "send this as a new goal?"). A mistake there starts unwanted work, which costs more than a mis-opened page.</li>
+        <li><b>Room for the routing line and files.</b> The "goes to" line, a pasted log, a confirm card for a routine and the receipt all fit without crowding. In B they push the search results down.</li>
+        <li><b>No second composer on screen.</b> C's docked bar sits on top of every goal's own reply line, so a goal page has two text boxes at the bottom. That breaks "one clear place to look". Switch to a goal in C to see it.</li>
+        <li><b>Works with no home page.</b> The cockpit opens the last workspace you used. A brand-new install shows one sentence and the same button (try "First run"). No landing page is needed.</li>
+      </ul>
+      <h3>What to keep from B and C</h3>
+      <ul>
+        <li>From B: the palette may get a last row, <i>Say "…" instead</i>, which hands the text to this composer. It never sends from the palette.</li>
+        <li>From C: the workspace home keeps its centered "Say something to <i>Workspace</i>…" line, but it opens the same modal with that workspace already chosen. There is one composer and two ways in.</li>
+      </ul>
+
+      <h3>Variants at a glance</h3>
+      <table class="vt">
+        <tr><th></th><th>Entry</th><th>Composer</th><th>Trade-off</th></tr>
+        <tr><td><b>A</b></td><td>Solid button at the top of the sidebar, <span class="kbd">N</span></td><td>Centered modal, about 620 px</td><td>The calmest option. It covers the page you are on, which is fine for a short capture.</td></tr>
+        <tr><td><b>B</b></td><td>The search field becomes "Search or say something", <span class="kbd">⌘K</span></td><td>Command palette: one input, "Say it" first, jump-to results below</td><td>The fewest entry points, but Enter is ambiguous and ⌘K changes meaning.</td></tr>
+        <tr><td><b>C</b></td><td>Quiet sidebar button plus a bar docked at the bottom of the page</td><td>Sheet rising from the bottom of the main pane, like the phone</td><td>Closest to the phone, but it competes with goal reply lines.</td></tr>
+      </table>
+
+      <h3>How routing works (prototype rules, from the real code)</h3>
+      <ul>
+        <li><b>What it is</b> comes from <code>sayKind</code> in <code>new-view/say-route.ts</code>. A question goes to the workspace as an ask. "every / nightly / weekly" makes a routine. A short "fix / bump / rename / update…" is a one-off task. Anything else is a goal.</li>
+        <li><b>Where it goes</b> is new, because the phone composer only works inside one workspace. The order is: an <code>@name</code> you typed, then a project name in the text (the workspace that has it connected), then words that match an open goal, then the workspace you are in, then the last one you used. The first three are <i>sure</i>. The last two are a <i>best guess</i> and offer one alternative ("or Storefront").</li>
+        <li><b>One-off tasks</b> go into the workspace's <b>Quick tasks</b> goal (every workspace has one; it is created on first use if missing), as <code>WorkspaceBrief</code> does today, or into the matched goal. <b>Messages to a goal</b> land in that goal's chat. <b>Questions</b> go to the workspace chat, and the answer appears in the modal.</li>
+        <li><b>Override:</b> click the destination or type <code>@</code>. Once you choose, typing more does not move it again. "Let cezar choose" resets it.</li>
+        <li><b>Sending</b> keeps the phone's 4-second "Sending shortly… Undo" window. While it is open, Esc undoes the send instead of closing the modal.</li>
+        <li><b>Files:</b> paperclip, drag and drop, or paste. A long paste (12+ lines or 600+ characters) becomes a <code>pasted.log</code> chip with "Keep as text". This follows the classic composer's attachment chips. The phone composer has no attachments today.</li>
+      </ul>
+
+      <h3>Open questions</h3>
+      <ul>
+        <li><b>Name.</b> "Say something" is a placeholder and lives in one constant (<code>LABEL</code> at the top of the script). Other options: "New…", "Tell cezar", "Ask or add".</li>
+        <li><b>Shortcut.</b> <span class="kbd">N</span> (outside text fields) is proposed because ⌘K is taken by Search everything. Should <span class="kbd">C</span> or <span class="kbd">⌘J</span> also open it? A single-key shortcut must also be possible to turn off or remap (WCAG 2.1.4 Character Key Shortcuts), because it collides with screen-reader quick navigation and speech input.</li>
+        <li><b>Cross-workspace routing</b> needs a server step. Today <code>sendManagerMessage(…, {routeOnly})</code> is scoped to one manager. Options: a workspace-level router call, or the client-side rules above with the manager's routing inside the chosen workspace.</li>
+        <li><b>Should the phone go global too?</b> Today <code>showPhoneSay</code> limits it to the workspace home. Making it global would give one mental model on both devices.</li>
+        <li><b>Attachments on goal and workspace messages</b> need the brief's send path to accept files. The task path already does through the composer's staging.</li>
+        <li><b>Closed or paused workspaces</b> are left out of guesses but can be picked by hand. Should sending to a paused workspace resume it? Nothing does that today, and this prototype has no paused workspace to show it.</li>
+        <li><b>Machinery defaults:</b> runner, model and workflow come from the workspace. Only tasks and new goals use them. Should a changed option stick per workspace?</li>
+      </ul>
+    </div>
+    <div>
+      <h2>Phone today (reference)</h2>
+      <p class="soft" style="margin-top:0">CezarBot: the workspace home shows <b>Say something</b> above the tab bar, and a bottom sheet opens. Tap it.</p>
+      <div class="phone" id="phone"></div>
+    </div>
+  </div>
+</div>
+
+<input type="file" id="filePick" multiple hidden>
+
+<script>
+/* ---- The one place the entry point is named. ---- */
+const LABEL = 'Say something'
+const SHORTCUT = 'N'
+
+const STORE = 'cezar-say-proto-v2'
+const mem = {}
+const ls = {
+  get(k) { try { return localStorage.getItem(k) } catch { return mem[k] ?? null } },
+  set(k, v) { try { localStorage.setItem(k, v) } catch { mem[k] = v } },
+  del(k) { try { localStorage.removeItem(k) } catch { delete mem[k] } },
+}
+
+const COLORS = { cezar: '#bc9aff', store: '#7dd3a8', notes: '#f5c46b', new: '#8fb8ff' }
+
+function seed() {
+  return {
+    variant: 'A', theme: 'dark', firstRun: false,
+    view: { ws: 'cezar', goal: null }, lastWs: 'cezar',
+    draft: '', files: [], override: null, opts: { runner: '', model: '', workflow: '' }, open: false,
+    seq: 100,
+    workspaces: [
+      { id: 'cezar', name: 'Cezar dev', projects: ['cezar', 'cezar-docs'], chat: [], goals: [
+        { id: 'qt-cezar', title: 'Quick tasks', kind: 'ongoing', quick: true, stand: '1 in review', updated: '12m', keywords: [], msgs: [],
+          tasks: [{ title: 'Fix typo in docs/reference.md', status: 'review', project: 'cezar-docs' }, { title: 'Bump vitest to 3.2', status: 'done', project: 'cezar' }] },
+        { id: 'goals-view', title: 'Ship the goals view', kind: 'once', stand: '2 PRs in review, checks green', updated: '3m', keywords: ['goals view', 'goal page', 'new view', 'sidebar', 'workspace home'],
+          msgs: [{ from: 'ws', text: 'Opened #2671 (sidebar goal rows) and #2675 (goal page tabs). Both are green and waiting for review.' }], tasks: [] },
+        { id: 'docs', title: 'Keep the docs current', kind: 'ongoing', stand: 'Nightly check · last run clean', updated: '7h', keywords: ['docs', 'documentation', 'reference', 'mdx'],
+          msgs: [{ from: 'ws', text: 'Nightly docs check passed. Nothing to update.' }], tasks: [] },
+        { id: 'relay', title: 'Phone relay reliability', kind: 'once', needs: true, stand: 'Needs you: retry policy?', updated: '25m', keywords: ['relay', 'phone', 'pairing', 'push', 'reconnect'],
+          msgs: [{ from: 'ws', text: 'Should a dropped relay socket retry forever with backoff, or give up after 10 minutes and show "Can\'t reach cezar"?' }], tasks: [] },
+      ] },
+      { id: 'store', name: 'Storefront', projects: ['storefront', 'storefront-api'], chat: [], goals: [
+        { id: 'qt-store', title: 'Quick tasks', kind: 'ongoing', quick: true, stand: 'Nothing running', updated: '2d', keywords: [], msgs: [], tasks: [{ title: 'Rename CartLine to OrderLine', status: 'done', project: 'storefront' }] },
+        { id: 'checkout', title: 'Checkout v2', kind: 'once', stand: 'Task running: payment step', updated: '40m', keywords: ['checkout', 'payment', 'cart', 'order'],
+          msgs: [{ from: 'ws', text: 'Payment step is in progress in storefront-api. The address form landed yesterday.' }], tasks: [] },
+        { id: 'search', title: 'Search speed', kind: 'once', stand: 'Profiling', updated: '1d', keywords: ['search', 'slow', 'latency', 'index'], msgs: [], tasks: [] },
+      ] },
+      { id: 'notes', name: 'Notes', projects: ['notes'], chat: [], goals: [
+        { id: 'qt-notes', title: 'Quick tasks', kind: 'ongoing', quick: true, stand: 'Nothing running', updated: '5d', keywords: [], msgs: [], tasks: [] },
+        { id: 'weekly', title: 'Weekly review', kind: 'ongoing', stand: 'Friday routine', updated: '3d', keywords: ['weekly', 'review notes', 'journal'], msgs: [], tasks: [] },
+      ] },
+    ],
+  }
+}
+
+let S = load()
+function load() {
+  try { const v = JSON.parse(ls.get(STORE)); if (v && v.workspaces) return Object.assign(seed(), v) } catch {}
+  return seed()
+}
+function save() { ls.set(STORE, JSON.stringify(S)) }
+
+/* transient composer state */
+const T = { phase: null, timer: null, receipt: null, picker: false, pq: '', pidx: 0, pickerFromAt: false, optsOpen: false, routine: null, drag: false, err: '', resIdx: 0, flash: null, phoneSheet: false }
+
+const $ = (s, el = document) => el.querySelector(s)
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const I = {
+  plus: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  search: '<svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  send: '<svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+  clip: '<svg class="ico" viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.3 3.3 0 0 1 4.7 4.7L10.2 17a1.7 1.7 0 0 1-2.4-2.4L15.5 7"/></svg>',
+  x: '<svg class="ico" viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  chev: '<svg class="ico" viewBox="0 0 24 24" style="width:12px;height:12px"><path d="m6 9 6 6 6-6"/></svg>',
+  file: '<svg class="ico" viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/></svg>',
+  check: '<svg class="ico" viewBox="0 0 24 24" style="width:11px;height:11px"><path d="M20 6 9 17l-5-5"/></svg>',
+  gear: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  phone: '<svg class="ico" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>',
+}
+
+/* ---------------- routing ---------------- */
+// Port of new-view/say-route.ts sayKind.
+function sayKind(text) {
+  const t = text.trim(), s = t.toLowerCase()
+  if (/\?$/.test(t) || /^(what|why|how|is|are|did|does|do|can|who|where|which|any)\b/.test(s)) return 'ask'
+  if (/\b(add|connect|watch|include)\b/.test(s) && /\b(repo|repository|project)\b/.test(s)) return 'ask'
+  if (/^(always|never|don['’]?t|do not)\b/i.test(t)) return 'ask'
+  if (/^(when|whenever)\b/.test(s)) return 'ask'
+  if (/\b(every|each|nightly|daily|weekly|hourly|weekdays?)\b/.test(s)) return 'routine'
+  if (/^(fix|bump|rename|update|upgrade|remove|delete|add|revert|backport|rebase)\b/.test(s) && t.split(/\s+/).length <= 9) return 'task'
+  return 'goal'
+}
+function tidyTitle(text) {
+  const s = text.trim().split('\n')[0].replace(/[.!?]+$/, '').replace(/^(for|re|about) [^:]{1,40}:\s*/i, '')
+  const t = s.charAt(0).toUpperCase() + s.slice(1)
+  return t.length > 70 ? t.slice(0, 69) + '…' : t
+}
+function when(text) {
+  const s = text.toLowerCase(); const h = /every (\d+) hours?/.exec(s)
+  if (h) return `Every ${h[1]} hours`
+  if (/hourly|every hour/.test(s)) return 'Every hour'
+  if (/weekly|every (week|monday|tuesday|wednesday|thursday|friday)/.test(s)) return 'Every week'
+  if (/night|nightly/.test(s)) return 'Every night'
+  return 'Every day'
+}
+const live = () => S.workspaces.filter((w) => !w.closed)
+const wsById = (id) => S.workspaces.find((w) => w.id === id)
+const goalIn = (w, id) => w?.goals.find((g) => g.id === id)
+const quickOf = (w) => w.goals.find((g) => g.quick)
+/** Every workspace has one Quick tasks goal (the catch-all); one that lacks it gets it on first use. */
+function ensureQuick(w) {
+  let g = quickOf(w)
+  if (!g) { g = { id: 'qt-' + w.id, title: 'Quick tasks', kind: 'ongoing', quick: true, stand: 'Nothing running', updated: 'now', keywords: [], msgs: [], tasks: [] }; w.goals.unshift(g) }
+  return g
+}
+const words = (s) => s.toLowerCase().replace(/[^a-z0-9\s-]+/g, ' ').split(/\s+/).filter((x) => x.length >= 4)
+
+function matchGoal(text, onlyWs) {
+  const s = ' ' + text.toLowerCase() + ' '
+  const ws = new Set(words(text))
+  let best = null
+  for (const w of live()) {
+    if (onlyWs && w.id !== onlyWs) continue
+    for (const g of w.goals) {
+      if (g.quick || g.done) continue
+      let score = 0, hit = ''
+      for (const k of g.keywords) if (s.includes(k)) { score += k.includes(' ') ? 3 : 2; hit ||= k }
+      for (const x of words(g.title)) if (ws.has(x) && !['keep', 'current', 'ship'].includes(x)) { score += 1; hit ||= x }
+      if (score >= 2 && (!best || score > best.score)) best = { w, g, score, hit }
+    }
+  }
+  return best
+}
+
+/** Where the text goes and as what. `sure` false means a best guess that offers an alternative. */
+function route(text) {
+  const kind = sayKind(text)
+  if (S.firstRun || live().length === 0) return { ws: null, kind, as: kind === 'task' ? 'task' : kind === 'ask' ? 'question' : 'goal', sure: true, why: 'the repository this cockpit runs in' }
+  if (S.override && !S.override.wsOnly) return { ...S.override, kind, pinned: true, sure: true, why: 'you chose this' }
+  let w = null, why = '', sure = false
+  if (S.override?.wsOnly) { w = wsById(S.override.ws); why = `opened from ${w.name}`; sure = true }
+  const at = /(^|\s)@([\w-]+)/.exec(text)
+  if (at && !w) { const n = at[2].toLowerCase(); w = live().find((x) => x.name.toLowerCase().replace(/\s+/g, '').startsWith(n) || x.id.startsWith(n)); if (w) { why = `you wrote @${at[2]}`; sure = true } }
+  let project = null
+  if (!w) for (const x of live()) for (const p of [...x.projects].sort((a, b) => b.length - a.length)) if (new RegExp(`\\b${p.replace('-', '[- ]')}\\b`, 'i').test(text)) { if (!w) { w = x; project = p; why = `mentions ${p}`; sure = true } }
+  const gm = matchGoal(text, w?.id)
+  if (gm && (!w || gm.w.id === w.id)) {
+    w = gm.w; sure = true
+    const as = kind === 'task' ? 'task' : kind === 'routine' ? 'routine' : kind === 'ask' ? 'question' : 'message'
+    return { ws: w.id, goal: gm.g.id, kind, as, project: project ?? w.projects[0], sure, why: why || `matches “${gm.hit}”` }
+  }
+  if (!w) {
+    const here = S.view.ws && wsById(S.view.ws) && !wsById(S.view.ws).closed ? wsById(S.view.ws) : null
+    w = here ?? wsById(S.lastWs) ?? live()[0]
+    why = here ? 'the workspace you are in' : 'the last workspace you used'
+  }
+  const alt = sure ? null : live().find((x) => x.id !== w.id)
+  const base = { ws: w.id, kind, project: project ?? w.projects[0], sure, why, alt: alt?.id }
+  if (kind === 'task') return { ...base, goal: quickOf(w)?.id ?? 'qt-' + w.id, as: 'task' }
+  if (kind === 'routine') return { ...base, goal: null, as: 'routine' }
+  if (kind === 'ask') return { ...base, goal: 'chat', as: 'question' }
+  return { ...base, goal: 'new', as: 'goal' }
+}
+
+function destLabel(r) {
+  if (!r.ws) return { ws: 'New workspace', rest: 'cezar', color: COLORS.new, init: '+' }
+  const w = wsById(r.ws)
+  let rest = ''
+  if (r.goal === 'new') rest = 'New goal'
+  else if (r.goal === 'chat') rest = 'Workspace chat'
+  else if (r.as === 'routine' && !r.goal) rest = 'New routine'
+  else rest = goalIn(w, r.goal)?.title ?? 'Quick tasks'
+  return { ws: w.name, rest, color: COLORS[w.id] ?? COLORS.new, init: w.name[0] }
+}
+const AS_TEXT = { task: 'as a one-off task', goal: 'as a new goal', message: 'as a message', routine: 'as a routine', question: 'as a question' }
+
+/* ---------------- render ---------------- */
+function avatar(w, sm) { return `<span class="av${sm ? ' sm' : ''}" style="background:${COLORS[w.id] ?? COLORS.new}">${esc(w.name[0])}</span>` }
+
+function renderSidebar() {
+  const v = S.variant
+  const entry = v === 'B'
+    ? `<button class="search merged" data-act="open" type="button" data-slot="say-entry">${I.search}<span class="grow" style="text-align:left">Search or ${esc(LABEL.toLowerCase())}</span><span class="kbd">⌘K</span></button>`
+    : `<button class="say-btn${v === 'C' ? ' quiet' : ''}" data-act="open" type="button" data-slot="say-entry">${I.plus}<span>${esc(LABEL)}</span><span class="kbd">${SHORTCUT}</span></button>
+       <button class="search" data-act="search" type="button">${I.search}<span class="grow" style="text-align:left">Search everything</span><span class="kbd">⌘K</span></button>`
+  const rows = S.workspaces.map((w) => {
+    const on = S.view.ws === w.id
+    const needs = w.goals.some((g) => g.needs)
+    const goals = on ? `<div class="goals">${w.goals.filter((g) => !g.done).map((g) => {
+      const n = g.quick ? g.tasks.filter((t) => t.status !== 'done').length : 0
+      return `<button class="g${S.view.goal === g.id ? ' on' : ''}${g.needs ? ' needs' : ''}${T.flash === g.id ? ' flash' : ''}" data-act="goal" data-ws="${w.id}" data-goal="${g.id}" type="button"><span class="gi ${g.kind}"></span><span class="trunc">${esc(g.title)}</span>${n ? `<span class="n">${n}</span>` : ''}</button>`
+    }).join('')}<button class="g${S.view.goal === 'chat' ? ' on' : ''}${T.flash === 'chat-' + w.id ? ' flash' : ''}" data-act="goal" data-ws="${w.id}" data-goal="chat" type="button"><span class="gi" style="border-radius:3px"></span>Workspace chat</button></div>` : ''
+    return `<button class="ws${on ? ' on' : ''}${needs ? ' needs' : ''}${T.flash === w.id ? ' flash' : ''}" data-act="ws" data-ws="${w.id}" type="button">${avatar(w)}<span class="trunc grow">${esc(w.name)}</span></button>${goals}`
+  }).join('')
+  return `<aside class="side" aria-label="Sidebar">
+    <div class="brand"><span class="logo"></span><b>cezar</b></div>
+    ${entry}
+    <nav class="nav" aria-label="Workspaces"><h2>Workspaces</h2>${rows || '<p class="soft" style="padding:2px 8px;margin:0">No workspaces yet.</p>'}</nav>
+    <div class="foot"><span class="icobtn" title="Settings">${I.gear}</span><span class="icobtn" title="Phones">${I.phone}</span></div>
+  </aside>`
+}
+
+function renderMain() {
+  if (S.firstRun || S.workspaces.length === 0) {
+    return `<main class="main"><div class="top"><b>cezar</b></div><div class="body"><div class="empty"><div class="empty-in">
+      <h1>Nothing here yet</h1>
+      <p class="muted" style="margin:0">Say what you want done in <b>cezar</b>. cezar sets up a workspace for this repository and starts on it.</p>
+      <button class="say-btn" style="margin:4px 0 0;width:220px" data-act="open" type="button">${I.plus}<span>${esc(LABEL)}</span><span class="kbd">${SHORTCUT}</span></button>
+      <span class="soft" style="font-size:12px">or <a class="link" href="#" data-act="noop">add another project</a></span>
+    </div></div></div>${S.variant === 'C' ? dock(false) : ''}</main>`
+  }
+  const w = wsById(S.view.ws) ?? live()[0]
+  const g = S.view.goal
+  let top, body, reply = ''
+  if (!g) {
+    top = `${avatar(w, true)}<b>${esc(w.name)}</b><span class="soft">· ${w.projects.map(esc).join(', ')}</span>`
+    body = `<div class="page"><h1>${esc(w.name)}</h1><p class="muted" style="margin:0">${plural(w.goals.filter((x) => !x.done).length, 'goal')} · ${plural(w.projects.length, 'project')}</p>
+      <div class="table"><div class="tr h"><span>Goal</span><span>Where it stands</span><span>Updated</span></div>
+      ${w.goals.filter((x) => !x.done).map((x) => `<button class="tr${x.needs ? ' needs' : ''}" data-act="goal" data-ws="${w.id}" data-goal="${x.id}" type="button"><span class="t trunc">${esc(x.title)}</span><span class="muted trunc">${esc(x.stand)}</span><span class="soft">${esc(x.updated)}</span></button>`).join('')}
+      </div>
+      ${S.variant === 'C' ? '' : `<button class="inline-say" data-act="open-here" type="button">${I.plus}<span>${esc(LABEL)} to ${esc(w.name)}…</span><span class="grow"></span><span class="kbd">${SHORTCUT}</span></button>
+      <p class="soft" style="font-size:11.5px;margin:6px 2px 0">The workspace's own line opens the same composer, with ${esc(w.name)} already chosen.</p>`}
+    </div>`
+  } else if (g === 'chat') {
+    top = `<span class="crumb">${esc(w.name)}</span><span class="soft">/</span><b>Workspace chat</b>`
+    body = `<div class="page"><div class="msgs">${w.chat.length ? w.chat.map(msgHtml).join('') : '<p class="soft">Setup talk for this workspace: projects, rules, recurring work.</p>'}</div></div>`
+    reply = `<div class="reply"><div class="reply-in">Message ${esc(w.name)}…</div></div>`
+  } else {
+    const goal = goalIn(w, g)
+    top = `<span class="crumb">${esc(w.name)}</span><span class="soft">/</span><b>${esc(goal.title)}</b>`
+    const tasks = goal.tasks.length ? `<div style="margin:6px 0 18px">${goal.tasks.map((t) => `<div class="task${t.fresh ? ' msg new' : ''}" style="max-width:none"><span class="grow trunc">${esc(t.title)}</span>${t.files?.length ? `<span class="soft">${I.file} ${t.files.length}</span>` : ''}<span class="soft" style="font-size:11.5px">${esc(t.project)}</span><span class="st ${t.status}">${t.status}</span></div>`).join('')}</div>` : ''
+    body = `<div class="page"><h1>${esc(goal.title)}</h1><p class="muted" style="margin:0 0 14px">${esc(goal.stand)}</p>${tasks}<div class="msgs">${goal.msgs.map(msgHtml).join('')}</div></div>`
+    reply = `<div class="reply"><div class="reply-in">Reply in ${esc(goal.title)}…</div></div>`
+  }
+  return `<main class="main"><div class="top">${top}</div><div class="body" id="mainBody">${body}</div>${reply}${S.variant === 'C' ? dock(Boolean(reply)) : ''}</main>`
+}
+function msgHtml(m) {
+  const files = m.files?.length ? `<div class="files" style="margin-top:6px">${m.files.map((f) => `<span class="file">${I.file}<span class="trunc">${esc(f.name)}</span><span class="soft" style="padding-right:4px">${esc(f.meta)}</span></span>`).join('')}</div>` : ''
+  return `<div class="msg ${m.from === 'you' ? 'you' : ''}${m.fresh ? ' new' : ''}"><div class="who">${m.from === 'you' ? 'You' : 'cezar'}</div><div class="txt">${esc(m.text)}</div>${files}</div>`
+}
+function dock(aboveReply) {
+  return `<button class="dock${aboveReply ? ' above-reply' : ''}" data-act="open" type="button">${I.plus}<span>${esc(LABEL)}…</span><span class="grow"></span><span class="kbd">${SHORTCUT}</span></button>`
+}
+
+function renderComposer() {
+  if (!S.open) return ''
+  const v = S.variant
+  const r = route(S.draft)
+  const d = destLabel(r)
+  const has = S.draft.trim().length > 0 || S.files.length > 0
+  const busy = T.phase !== null
+  const held = Boolean(T.routine)
+  const title = v === 'A' ? `<div class="m-h"><b>${esc(LABEL)}</b><span class="grow"></span><span class="kbd">esc</span></div>` : v === 'C' ? '<div class="grip"></div>' : ''
+  const placeholder = v === 'B' ? `Search, or say what you want done…` : 'What do you want done?'
+
+  let routeLine = ''
+  if (has || S.override) {
+    const destBtn = `<button class="dest${r.pinned ? ' pinned' : ''}" data-act="picker" type="button" aria-haspopup="listbox" aria-expanded="${T.picker}" id="destBtn">
+      <span class="av sm" style="background:${d.color}">${esc(d.init)}</span><span class="trunc">${esc(d.ws)}</span><span class="sep">›</span><span class="trunc">${esc(d.rest)}</span>${I.chev}</button>`
+    const why = r.pinned || S.override?.wsOnly ? `${S.override?.wsOnly ? `<span class="why">${esc(r.why)}</span> ` : ''}<button class="link" data-act="unpin" type="button">Let cezar choose</button>` : `<span class="why">${r.sure ? '' : 'best guess: '}${esc(r.why)}</span>`
+    const alt = r.alt ? `<span class="alt">or <button class="link" data-act="alt" data-ws="${r.alt}" type="button">${esc(wsById(r.alt).name)}</button></span>` : ''
+    routeLine = `<div class="route" data-slot="say-route"><span>Goes to</span>${destBtn}<span>${AS_TEXT[r.as] ?? ''}</span><span class="soft">·</span>${why}${alt}</div>`
+  } else if (!S.firstRun && live().length) {
+    routeLine = `<div class="route"><span class="soft">cezar picks the workspace and goal from what you write. Type <b class="muted">@</b> to choose.</span></div>`
+  }
+
+  const files = S.files.length ? `<div class="m-files files">${S.files.map((f, i) => `<span class="file">${I.file}<span class="trunc">${esc(f.name)}</span><span class="soft">${esc(f.meta)}</span>${f.text ? `<button class="link" style="font-size:11px;margin-left:2px" data-act="astext" data-i="${i}" type="button">Keep as text</button>` : ''}<button class="x" data-act="rmfile" data-i="${i}" type="button" aria-label="Remove ${esc(f.name)}">${I.x}</button></span>`).join('')}</div>` : ''
+
+  const usesMachinery = r.as === 'task' || r.as === 'goal'
+  const custom = [S.opts.runner, S.opts.model, S.opts.workflow].filter(Boolean)
+  const opts = T.optsOpen ? `<div class="opts" data-slot="say-options">
+      ${usesMachinery ? '' : `<span class="soft" style="width:100%">${r.as === 'message' ? 'A message goes to a goal that already has its own agent.' : r.as === 'question' ? 'The workspace answers with its own agent.' : 'Routines run on the workspace agent.'} These apply to tasks and new goals.</span>`}
+      <label>Runner <select class="sel" data-opt="runner" ${usesMachinery ? '' : 'disabled'}><option value="">Workspace default (Claude)</option><option>Codex</option><option>OpenCode</option></select></label>
+      <label>Model <select class="sel" data-opt="model" ${usesMachinery ? '' : 'disabled'}><option value="">Default</option><option>Opus</option><option>Sonnet</option><option>gpt-5</option></select></label>
+      <label>Workflow <select class="sel" data-opt="workflow" ${usesMachinery ? '' : 'disabled'}><option value="">quick-task</option><option>plan-build-review</option><option>bugfix</option></select></label>
+    </div>` : ''
+
+  let status = ''
+  if (T.phase === 'queued') status = `<div class="status" role="status">Sending shortly… <button class="link" data-act="undo" type="button">Undo</button><span class="soft">esc</span></div>`
+  else if (T.phase === 'sending') status = `<div class="status" role="status">Sending…</div>`
+  if (T.err) status += `<div class="status err" role="alert">${esc(T.err)}</div>`
+
+  const routine = T.routine ? `<div class="card-r" data-slot="say-routine"><div><b>${esc(T.routine.name)}</b></div>
+      <div class="row muted" style="flex-wrap:wrap"><span>${esc(T.routine.when)}</span><span class="soft">·</span><span>in ${esc(wsById(T.routine.ws).name)}</span><span class="soft">·</span><label class="row">files under <select class="sel" id="routineGoal">${wsById(T.routine.ws).goals.filter((g) => !g.quick).map((g) => `<option value="${g.id}"${g.id === T.routine.goal ? ' selected' : ''}>${esc(g.title)}</option>`).join('')}<option value="__new"${T.routine.goal === '__new' ? ' selected' : ''}>New goal: ${esc(T.routine.name)}</option></select></label></div>
+      <div class="row"><button class="btn primary" data-act="enable" type="button">Enable routine</button><button class="btn" data-act="editroutine" type="button">Edit</button></div></div>` : ''
+
+  let receipt = ''
+  if (T.receipt) {
+    const rc = T.receipt
+    receipt = `<div class="receipt" data-slot="say-done"><div class="line"><span class="check">${I.check}</span><span class="grow">${esc(rc.text)}</span><button class="link" data-act="openres" type="button">Open</button><span class="kbd">↵</span></div>
+      ${rc.answer !== undefined ? `<div class="answer">${rc.answer ? esc(rc.answer) : '<span class="soft">Thinking…</span>'}</div>` : ''}
+      <div class="row soft" style="font-size:12px"><button class="link" data-act="another" type="button">${esc(LABEL)} else</button><span>·</span><span>esc to close</span></div></div>`
+  }
+
+  const results = v === 'B' && !T.receipt ? paletteResults() : ''
+  const sendBtn = `<button class="send" data-act="send" type="button" aria-label="Send" ${!has || busy || held ? 'disabled' : ''}>${I.send}</button>`
+  const footer = T.receipt ? '' : `<div class="m-f">
+      <button class="icobtn" data-act="attach" type="button" title="Attach files (or paste, or drop)" aria-label="Attach files">${I.clip}</button>
+      <button class="btn" style="border-color:transparent;background:transparent;color:var(--muted-foreground)" data-act="opts" type="button" aria-expanded="${T.optsOpen}">Options${custom.length ? `<span class="soft">· ${esc(custom.join(' · '))}</span>` : ''}</button>
+      <span class="hint"><span><span class="kbd">↵</span> send</span><span><span class="kbd">⇧↵</span> new line</span>${v === 'B' ? '<span><span class="kbd">↓</span> jump to</span>' : ''}</span>
+      <span class="grow"></span>${sendBtn}</div>`
+
+  const body = T.receipt ? receipt : `${title}<textarea class="ta" id="ta" rows="${v === 'B' ? 1 : 3}" placeholder="${placeholder}" aria-label="What do you want done?" ${busy || held ? 'readonly' : ''}>${esc(S.draft)}</textarea>${routeLine}${files}${status}${routine}${results}${opts}${footer}`
+  const cls = v === 'A' ? '' : v === 'B' ? ' palette' : ' sheet'
+  return `<div class="overlay${v === 'C' ? ' sheet' : ''}" data-act="backdrop">
+    <div class="modal${cls}${T.anim ? ' anim' : ''}" role="dialog" aria-modal="true" tabindex="-1" aria-label="${esc(LABEL)}" id="modal">${T.drag ? '<div class="drop">Drop files to attach</div>' : ''}${T.receipt ? title : ''}${body}${T.picker ? renderPicker(r) : ''}</div></div>`
+}
+
+function paletteResults() {
+  const q = S.draft.trim().toLowerCase()
+  const items = []
+  for (const w of live()) {
+    if (!q || w.name.toLowerCase().includes(q)) items.push({ ws: w.id, goal: null, label: w.name, r: 'Workspace' })
+    for (const g of w.goals) if (q && words(q).some((x) => g.title.toLowerCase().includes(x) || g.keywords.some((k) => k.includes(x)))) items.push({ ws: w.id, goal: g.id, label: g.title, r: w.name })
+  }
+  const list = items.slice(0, 5)
+  T.resList = list
+  const say = S.draft.trim() ? `<div class="lab">Say it</div><button class="res${T.resIdx === 0 ? ' on' : ''}" data-act="send" type="button">${I.plus}<span class="trunc">${esc(LABEL)}: “${esc(S.draft.trim().slice(0, 60))}”</span><span class="r">↵</span></button>` : ''
+  return `<div class="results">${say}${list.length ? `<div class="lab">Jump to</div>${list.map((x, i) => `<button class="res${T.resIdx === i + 1 ? ' on' : ''}" data-act="jump" data-i="${i}" type="button"><span class="gi ${x.goal ? '' : ''}" style="${x.goal ? '' : 'border-radius:50%'}"></span><span class="trunc">${esc(x.label)}</span><span class="r">${esc(x.r)}</span></button>`).join('')}` : ''}</div>`
+}
+
+function pickerItems(r) {
+  const q = T.pq.toLowerCase()
+  const out = []
+  const kind = sayKind(S.draft || 'x')
+  for (const w of S.workspaces) {
+    const entries = [
+      { ws: w.id, goal: 'new', as: 'goal', label: 'New goal', k: 'goal' },
+      { ws: w.id, goal: quickOf(w)?.id ?? 'qt-' + w.id, as: 'task', label: 'Quick tasks', k: 'one-off task' },
+      ...w.goals.filter((g) => !g.quick && !g.done).map((g) => ({ ws: w.id, goal: g.id, as: kind === 'task' ? 'task' : kind === 'ask' ? 'question' : 'message', label: g.title, k: kind === 'task' ? 'task' : 'message' })),
+      { ws: w.id, goal: 'chat', as: 'question', label: 'Workspace chat', k: 'question' },
+    ]
+    if (kind === 'routine') entries.unshift({ ws: w.id, goal: null, as: 'routine', label: 'New routine', k: 'routine' })
+    const match = entries.filter((e) => !q || e.label.toLowerCase().includes(q) || w.name.toLowerCase().includes(q))
+    if (match.length) out.push({ w, entries: match })
+  }
+  return out
+}
+function renderPicker(r) {
+  const groups = pickerItems(r)
+  let i = 0
+  const flat = []
+  const html = groups.map(({ w, entries }) => `<div class="grp">${avatar(w, true)}${esc(w.name)}${w.closed ? ' (closed)' : ''}</div>${entries.map((e) => {
+    const idx = i++; flat.push(e)
+    const cur = r.ws === e.ws && r.goal === e.goal && r.as === e.as
+    return `<button class="pi${idx === T.pidx ? ' on' : ''}${cur ? ' cur' : ''}" data-act="pick" data-i="${idx}" type="button" role="option"><span class="trunc">${esc(e.label)}</span><span class="k">${esc(e.k)}</span></button>`
+  }).join('')}`).join('')
+  T.pflat = flat
+  return `<div class="picker" id="picker" role="listbox" aria-label="Choose where it goes"><input id="pq" placeholder="Workspace or goal…" value="${esc(T.pq)}" aria-label="Filter destinations"><div class="list">${html || '<p class="soft" style="padding:8px 10px;margin:0">No match.</p>'}</div></div>`
+}
+
+function renderPhone() {
+  const el = $('#phone')
+  el.innerHTML = `<div class="p-top"><span class="av sm" style="background:${COLORS.cezar}">C</span>Cezar dev</div>
+    <div class="p-body">${['Quick tasks', 'Ship the goals view', 'Keep the docs current', 'Phone relay reliability'].map((t, i) => `<div class="p-goal" style="${i === 3 ? 'color:var(--foreground);font-weight:700' : ''}"><span class="gi ${i === 2 ? 'ongoing' : ''}"></span>${t}</div>`).join('')}</div>
+    ${T.phoneSheet ? '' : `<div class="p-say"><button data-act="phone-open" type="button">＋ ${esc(LABEL)}</button></div>`}
+    <div class="p-tabs"><span>Now</span><span>Tasks</span><span class="on">Manager</span><span>More</span></div>
+    ${T.phoneSheet ? `<div class="p-sheet"><div class="grip" style="margin:0 auto 10px"></div><div style="font-weight:600;margin-bottom:8px">Tell Cezar dev what you need</div><textarea placeholder="What do you want done?"></textarea><div class="row" style="margin-top:8px"><span class="soft" style="font-size:11px">Only this workspace. No files.</span><span class="grow"></span><button class="btn" data-act="phone-close" type="button">Close</button></div></div>` : ''}`
+}
+
+function renderVariantSeg() {
+  $('#variantSeg').innerHTML = [['A', 'A · Centered modal'], ['B', 'B · Command palette'], ['C', 'C · Bottom sheet']].map(([k, l]) => `<button type="button" aria-pressed="${S.variant === k}" data-variant="${k}">${l}</button>`).join('')
+}
+
+function render(focus = true) {
+  document.documentElement.classList.toggle('light', S.theme === 'light')
+  $('#themeBtn').textContent = S.theme === 'light' ? 'Dark' : 'Light'
+  renderVariantSeg()
+  const sel = document.activeElement
+  const caret = sel?.id === 'ta' ? [sel.selectionStart, sel.selectionEnd] : null
+  const pqFocus = sel?.id === 'pq'
+  $('#stage').innerHTML = renderSidebar() + renderMain() + renderComposer()
+  renderPhone()
+  const ta = $('#ta')
+  if (ta) { autosize(ta); if (T.picker) placePicker() }
+  if (focus) {
+    if (T.picker && (pqFocus || !T.pickerFromAt)) { const p = $('#pq'); p?.focus(); p?.setSelectionRange(p.value.length, p.value.length) }
+    else if (ta && !ta.readOnly) { ta.focus(); const c = caret ?? [ta.value.length, ta.value.length]; ta.setSelectionRange(c[0], c[1]) }
+    else if (S.open) $('#modal')?.focus?.()
+  }
+  T.anim = false
+  const mb = $('#mainBody'); if (mb && T.scrollEnd) { mb.scrollTop = mb.scrollHeight; T.scrollEnd = false }
+}
+function autosize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(260, Math.max(ta.scrollHeight, S.variant === 'B' ? 52 : 96)) + 'px' }
+function placePicker() {
+  const p = $('#picker'), b = $('#destBtn'), m = $('#modal')
+  if (!p || !m) return
+  const mb = m.getBoundingClientRect()
+  if (b) {
+    const bb = b.getBoundingClientRect()
+    p.style.left = Math.max(8, bb.left - mb.left) + 'px'
+    if (S.variant === 'C') p.style.bottom = (mb.bottom - bb.top + 4) + 'px'
+    else p.style.top = (bb.bottom - mb.top + 4) + 'px'
+  } else { p.style.left = '16px'; p.style.top = '60px' }
+}
+
+/* ---------------- actions ---------------- */
+function openComposer(preset) {
+  if (preset && !S.firstRun) S.override = preset
+  S.open = true; T.anim = true; T.receipt = null; T.err = ''; T.picker = false; T.resIdx = 0
+  save(); render()
+}
+function closeComposer() {
+  if (T.phase === 'queued') return cancelSend()
+  if (T.picker) { T.picker = false; render(); return }
+  S.open = false; T.receipt = null; T.routine = null; T.optsOpen = false
+  if (!S.draft.trim() && !S.files.length) S.override = null
+  save(); render(false)
+}
+function queueSend() {
+  if ((!S.draft.trim() && !S.files.length) || T.phase || T.routine) return
+  const r = route(S.draft)
+  if (r.as === 'routine' && r.ws) {
+    const gm = matchGoal(S.draft, r.ws)
+    T.routine = { ws: r.ws, name: tidyTitle(S.draft.replace(/\b(every (\d+ hours?|night|day|morning|hour|week)|nightly|daily|hourly|weekly)\b/gi, '').replace(/\s+/g, ' ')), when: when(S.draft), goal: gm?.g.id ?? (r.goal && r.goal !== 'new' ? r.goal : '__new') }
+    render(); return
+  }
+  T.err = ''; T.phase = 'queued'; render()
+  T.timer = setTimeout(() => { T.phase = 'sending'; render(false); setTimeout(() => deliver(r), 450) }, 4000)
+}
+function cancelSend() { clearTimeout(T.timer); T.timer = null; T.phase = null; render() }
+
+function deliver(r) {
+  const text = S.draft.trim(), files = S.files.map(({ name, meta }) => ({ name, meta }))
+  const title = tidyTitle(text || files[0]?.name || 'Attached file')
+  let w = r.ws ? wsById(r.ws) : null
+  if (!w) {
+    w = { id: 'cezar', name: 'Cezar', projects: ['cezar'], chat: [], goals: [{ id: 'qt-cezar', title: 'Quick tasks', kind: 'ongoing', quick: true, stand: 'Nothing running', updated: 'now', keywords: [], msgs: [], tasks: [] }] }
+    S.workspaces = [w]; S.firstRun = false
+  }
+  if (w.inactive) w.inactive = false
+  let to = { ws: w.id, goal: null }, rcText = '', answer
+  const extra = S.opts.runner || S.opts.model ? ` on ${[S.opts.runner, S.opts.model].filter(Boolean).join(' · ')}` : ''
+  if (r.as === 'task') {
+    const g = goalIn(w, r.goal) ?? ensureQuick(w)
+    g.tasks.unshift({ title, status: 'running', project: r.project ?? w.projects[0], files, fresh: true })
+    g.stand = `Task running: ${title}`; g.updated = 'now'
+    to.goal = g.id; rcText = `Started task “${title}”${extra} in ${w.name} › ${g.title}`
+  } else if (r.as === 'goal') {
+    const id = 'g' + (++S.seq)
+    w.goals.push({ id, title, kind: /^(keep|always)\b/i.test(text) ? 'ongoing' : 'once', stand: 'Starting', updated: 'now', keywords: words(title).slice(0, 4), tasks: [],
+      msgs: [{ from: 'you', text, files, fresh: true }, { from: 'ws', text: `On it. I'll start a task in ${r.project ?? w.projects[0]}${extra} and report back here.`, fresh: true }] })
+    to.goal = id; rcText = `New goal “${title}” in ${w.name}`
+  } else if (r.as === 'message') {
+    const g = goalIn(w, r.goal)
+    g.msgs.push({ from: 'you', text, files, fresh: true }, { from: 'ws', text: 'Got it. I\'ll fold this into the current work.', fresh: true })
+    g.updated = 'now'; to.goal = g.id; rcText = `Added to “${g.title}”`
+  } else if (r.as === 'question') {
+    const g = goalIn(w, r.goal)
+    const ans = answerFor(text, w, g)
+    if (g) { g.msgs.push({ from: 'you', text, files, fresh: true }, { from: 'ws', text: ans, fresh: true }); to.goal = g.id; rcText = `Asked in “${g.title}”` }
+    else { w.chat.push({ from: 'you', text, files, fresh: true }, { from: 'ws', text: ans, fresh: true }); to.goal = 'chat'; rcText = `Asked ${w.name}` }
+    answer = ''
+    setTimeout(() => { if (T.receipt) { T.receipt.answer = ans; render(false) } }, 1200)
+  }
+  S.lastWs = w.id; S.draft = ''; S.files = []; S.override = null
+  T.phase = null; T.receipt = { text: rcText, to, answer }
+  T.flash = to.goal && to.goal !== 'chat' ? to.goal : to.goal === 'chat' ? 'chat-' + w.id : w.id
+  S.view = { ws: w.id, goal: S.view.ws === w.id ? S.view.goal : null }
+  save(); render(false)
+  setTimeout(() => { T.flash = null; clearFresh() }, 1700)
+  $('#modal')?.focus()
+}
+function clearFresh() { for (const w of S.workspaces) { for (const m of w.chat) delete m.fresh; for (const g of w.goals) { g.msgs.forEach((m) => delete m.fresh); g.tasks.forEach((t) => delete t.fresh) } } save() }
+function answerFor(text, w, g) {
+  if (/relay/i.test(text) || g?.id === 'relay') return 'One decision: whether a dropped relay socket retries forever or gives up after 10 minutes. It is waiting in “Phone relay reliability”.'
+  if (/block/i.test(text)) return `Nothing is blocked in ${w.name}. One question is waiting on you in “Phone relay reliability”.`
+  return `${w.name}: ${w.goals.filter((x) => !x.quick).length} goals open, ${w.goals.reduce((n, x) => n + x.tasks.filter((t) => t.status === 'running').length, 0)} tasks running. Nothing needs you right now.`
+}
+function enableRoutine() {
+  const rt = T.routine, w = wsById(rt.ws)
+  rt.goal = $('#routineGoal')?.value ?? rt.goal
+  let g = goalIn(w, rt.goal)
+  if (!g) { g = { id: 'g' + (++S.seq), title: rt.name, kind: 'ongoing', stand: rt.when, updated: 'now', keywords: words(rt.name).slice(0, 3), msgs: [], tasks: [] }; w.goals.push(g) }
+  g.msgs.push({ from: 'ws', text: `Enabled routine “${rt.name}” (${rt.when.toLowerCase()}). Results will show up here.`, fresh: true })
+  g.stand = `${rt.when} · not run yet`; g.updated = 'now'
+  S.lastWs = w.id; S.draft = ''; S.files = []; S.override = null; T.routine = null
+  T.receipt = { text: `Enabled “${rt.name}” ${rt.when.toLowerCase()} in ${w.name} › ${g.title}`, to: { ws: w.id, goal: g.id } }
+  T.flash = g.id; S.view = { ws: w.id, goal: S.view.ws === w.id ? S.view.goal : null }
+  save(); render(false); setTimeout(() => { T.flash = null; clearFresh() }, 1700); $('#modal')?.focus()
+}
+function openResult() {
+  const to = T.receipt?.to; if (!to) return
+  S.view = { ws: to.ws, goal: to.goal }; S.open = false; T.receipt = null; T.scrollEnd = true
+  save(); render(false)
+}
+function pick(e) {
+  S.override = { ws: e.ws, goal: e.goal, as: e.as, project: wsById(e.ws).projects[0] }
+  if (T.pickerFromAt) S.draft = S.draft.replace(/(^|\s)@[\w-]*$/, '$1')
+  T.picker = false; T.pickerFromAt = false; T.pq = ''
+  save(); render()
+}
+function addFile(name, meta, text) { S.files.push({ name, meta, text }); save(); render() }
+
+/* ---------------- events ---------------- */
+document.addEventListener('click', (ev) => {
+  const vb = ev.target.closest('[data-variant]')
+  if (vb) { S.variant = vb.dataset.variant; T.picker = false; save(); render(S.open); return }
+  const el = ev.target.closest('[data-act]')
+  if (!el) { if (T.picker && !ev.target.closest('#picker')) { T.picker = false; render() } return }
+  const act = el.dataset.act
+  if (act === 'backdrop') { if (ev.target === el) closeComposer(); else if (T.picker && !ev.target.closest('#picker')) { T.picker = false; render() } return }
+  if (T.picker && act !== 'pick' && act !== 'picker' && !ev.target.closest('#picker')) T.picker = false
+  switch (act) {
+    case 'open': openComposer(); break
+    case 'open-here': openComposer({ ws: S.view.ws, wsOnly: true }); break
+    case 'search': if (S.variant === 'B') openComposer(); break
+    case 'ws': S.view = { ws: el.dataset.ws, goal: null }; S.lastWs = el.dataset.ws; save(); render(false); break
+    case 'goal': S.view = { ws: el.dataset.ws, goal: el.dataset.goal }; S.lastWs = el.dataset.ws; T.scrollEnd = true; save(); render(false); break
+    case 'picker': T.picker = !T.picker; T.pq = ''; T.pidx = 0; T.pickerFromAt = false; render(); break
+    case 'pick': pick(T.pflat[+el.dataset.i]); break
+    case 'unpin': S.override = null; save(); render(); break
+    case 'alt': { const r = route(S.draft); const w = wsById(el.dataset.ws); const goal = r.as === 'task' ? (quickOf(w)?.id ?? 'qt-' + w.id) : r.as === 'question' ? 'chat' : r.as === 'routine' ? null : 'new'; S.override = { ws: w.id, goal, as: r.as, project: w.projects[0] }; save(); render(); break }
+    case 'send': queueSend(); break
+    case 'undo': cancelSend(); break
+    case 'attach': $('#filePick').click(); break
+    case 'rmfile': S.files.splice(+el.dataset.i, 1); save(); render(); break
+    case 'astext': { const f = S.files.splice(+el.dataset.i, 1)[0]; S.draft = (S.draft ? S.draft + '\n\n' : '') + f.text; save(); render(); break }
+    case 'opts': T.optsOpen = !T.optsOpen; render(); break
+    case 'enable': enableRoutine(); break
+    case 'editroutine': T.routine = null; render(); break
+    case 'openres': openResult(); break
+    case 'another': T.receipt = null; render(); break
+    case 'jump': { const x = T.resList[+el.dataset.i]; S.view = { ws: x.ws, goal: x.goal }; S.open = false; save(); render(false); break }
+    case 'phone-open': T.phoneSheet = true; renderPhone(); break
+    case 'phone-close': T.phoneSheet = false; renderPhone(); break
+    case 'noop': ev.preventDefault(); break
+  }
+})
+
+document.addEventListener('input', (ev) => {
+  if (ev.target.id === 'ta') {
+    S.draft = ev.target.value; T.err = ''
+    const at = /(^|\s)@([\w-]*)$/.exec(S.draft.slice(0, ev.target.selectionStart))
+    if (at && !S.firstRun) { T.picker = true; T.pickerFromAt = true; T.pq = at[2]; T.pidx = 0 }
+    else if (T.pickerFromAt) { T.picker = false; T.pickerFromAt = false }
+    T.resIdx = 0
+    save(); render()
+  } else if (ev.target.id === 'pq') { T.pq = ev.target.value; T.pidx = 0; render() }
+})
+document.addEventListener('change', (ev) => {
+  if (ev.target.dataset?.opt) { S.opts[ev.target.dataset.opt] = ev.target.value; save(); render(false) }
+  if (ev.target.id === 'routineGoal') T.routine.goal = ev.target.value
+  if (ev.target.id === 'scenario') { runScenario(ev.target.value); ev.target.value = '' }
+  if (ev.target.id === 'filePick') { for (const f of ev.target.files) addFile(f.name, kb(f.size)); ev.target.value = '' }
+})
+const kb = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`
+
+document.addEventListener('paste', (ev) => {
+  if (!S.open || ev.target.id !== 'ta') return
+  const items = [...(ev.clipboardData?.files ?? [])]
+  if (items.length) { ev.preventDefault(); for (const f of items) addFile(f.type.startsWith('image/') ? 'pasted image' : (f.name || 'pasted file'), kb(f.size)); return }
+  const text = ev.clipboardData?.getData('text') ?? ''
+  const lines = text.split('\n').length
+  if (lines >= 12 || text.length >= 600) { ev.preventDefault(); addFile(/error|at |\[\d|warn|exit/i.test(text) ? 'pasted.log' : 'pasted.md', `${lines} lines`, text) }
+})
+document.addEventListener('dragover', (ev) => { if (!S.open) return; ev.preventDefault(); if (!T.drag) { T.drag = true; render(false) } })
+document.addEventListener('dragleave', (ev) => { if (T.drag && (ev.relatedTarget === null || !$('#stage').contains(ev.relatedTarget))) { T.drag = false; render(false) } })
+document.addEventListener('drop', (ev) => { if (!S.open) return; ev.preventDefault(); T.drag = false; const fs = [...ev.dataTransfer.files]; if (fs.length) for (const f of fs) addFile(f.name, kb(f.size)); else render() })
+
+document.addEventListener('keydown', (ev) => {
+  const typing = ev.target.matches?.('input,textarea,select,[contenteditable]')
+  if (!S.open) {
+    if (!typing && !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.key.toLowerCase() === SHORTCUT.toLowerCase()) { ev.preventDefault(); openComposer(); return }
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k' && S.variant === 'B') { ev.preventDefault(); openComposer(); return }
+    if (T.phoneSheet && ev.key === 'Escape') { T.phoneSheet = false; renderPhone() }
+    return
+  }
+  if (ev.key === 'Escape') { ev.preventDefault(); closeComposer(); return }
+  if (T.picker && T.pflat) {
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); T.pidx = Math.min(T.pflat.length - 1, T.pidx + 1); render(); $('#picker .pi.on')?.scrollIntoView({ block: 'nearest' }); return }
+    if (ev.key === 'ArrowUp') { ev.preventDefault(); T.pidx = Math.max(0, T.pidx - 1); render(); $('#picker .pi.on')?.scrollIntoView({ block: 'nearest' }); return }
+    if (ev.key === 'Enter') { ev.preventDefault(); if (T.pflat[T.pidx]) pick(T.pflat[T.pidx]); return }
+  }
+  if (T.receipt && ev.key === 'Enter') { ev.preventDefault(); openResult(); return }
+  if (S.variant === 'B' && ev.target.id === 'ta' && T.resList) {
+    const max = T.resList.length
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); T.resIdx = Math.min(max, T.resIdx + 1); render(); return }
+    if (ev.key === 'ArrowUp') { ev.preventDefault(); T.resIdx = Math.max(0, T.resIdx - 1); render(); return }
+    if (ev.key === 'Enter' && !ev.shiftKey && T.resIdx > 0) { ev.preventDefault(); const x = T.resList[T.resIdx - 1]; S.view = { ws: x.ws, goal: x.goal }; S.open = false; save(); render(false); return }
+  }
+  if (ev.target.id === 'ta' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); queueSend() }
+})
+
+/* ---------------- scenarios ---------------- */
+const LOG = Array.from({ length: 18 }, (_, i) => i === 11 ? 'Error: Missing frontmatter "description" in content/docs/04-features/08-managers.mdx' : `[docs:build] ${String(i).padStart(2, '0')}:14:0${i % 10} ${['compiling', 'collecting pages', 'generating static pages', 'warn: large page data'][i % 4]} …`).join('\n') + '\nexit code 1'
+function runScenario(k) {
+  if (!k) return
+  clearTimeout(T.timer); Object.assign(T, { phase: null, receipt: null, picker: false, routine: null, err: '', optsOpen: false })
+  if (k === 'first') { S = Object.assign(seed(), { variant: S.variant, theme: S.theme, workspaces: [], firstRun: true, view: { ws: null, goal: null }, open: false }); save(); render(false); return }
+  if (S.firstRun || !wsById('store')) { const keep = { variant: S.variant, theme: S.theme }; S = Object.assign(seed(), keep) }
+  S.override = null; S.files = []
+  const set = {
+    bug: { draft: 'Login fails on Safari in storefront. Works in Chrome.', view: { ws: 'cezar', goal: null } },
+    quick: { draft: 'Bump eslint to the latest patch in cezar', view: { ws: 'cezar', goal: null } },
+    goal: { draft: 'For the goals view: keep the sidebar width when a goal has a long title', view: { ws: 'store', goal: null } },
+    log: { draft: 'Docs build fails on main, log attached', view: { ws: 'cezar', goal: null }, files: [{ name: 'pasted.log', meta: '19 lines', text: LOG }, { name: 'build-screenshot.png', meta: '214 KB' }] },
+    guess: { draft: 'Make the empty states friendlier', view: { ws: 'notes', goal: null } },
+    routine: { draft: 'Check for dependency updates in storefront every night', view: { ws: 'cezar', goal: null } },
+    ask: { draft: 'What is blocking the relay work?', view: { ws: 'store', goal: null } },
+  }[k]
+  S.draft = set.draft; S.view = set.view; S.lastWs = set.view.ws; S.files = set.files ?? []
+  openComposer()
+}
+
+$('#themeBtn').addEventListener('click', () => { S.theme = S.theme === 'light' ? 'dark' : 'light'; save(); render(false) })
+$('#resetBtn').addEventListener('click', () => { ls.del(STORE); S = seed(); Object.assign(T, { phase: null, receipt: null, picker: false, routine: null }); render(false) })
+
+T.phase = null
+render(S.open)
+</script>
+</body>
+</html>

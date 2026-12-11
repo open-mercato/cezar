@@ -264,25 +264,33 @@ const ROUTE_CASES: Array<[url: string, route: string, title: string]> = [
 ]
 
 describe('scoped route map (/p/:projectId)', () => {
+  beforeAll(async () => {
+    await Promise.all([
+      import('./routes/now/now'),
+      import('./routes/new-task'),
+      import('./routes/tasks-overview'),
+    ])
+  }, 30_000)
+
   for (const [url, route, title] of ROUTE_CASES) {
-    it(`/p/${BOOT}${url} → ${route}`, () => {
+    it(`/p/${BOOT}${url} → ${route}`, async () => {
       renderAt(`/p/${BOOT}${url}`)
-      expect(routeName()).toBe(route)
+      await waitFor(() => expect(routeName()).toBe(route))
       expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(title)
     })
   }
 
   // Not in ROUTE_CASES: the flat `/tasks` is the GLOBAL page and must not redirect, while the
   // scoped spelling is the project's own table (moved off the root by the Now view).
-  it(`/p/${BOOT}/tasks → the project tasks table`, () => {
+  it(`/p/${BOOT}/tasks → the project tasks table`, async () => {
     renderAt(`/p/${BOOT}/tasks`)
-    expect(routeName()).toBe('tasks')
+    await waitFor(() => expect(routeName()).toBe('tasks'))
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Tasks')
   })
 
-  it('/tasks?q= opens the table with the search filled in', () => {
+  it('/tasks?q= opens the table with the search filled in', async () => {
     renderAt(`/p/${BOOT}/tasks?q=webhook`)
-    expect(routeName()).toBe('tasks')
+    await waitFor(() => expect(routeName()).toBe('tasks'))
     expect((screen.getByRole('textbox', { name: 'Search tasks' }) as HTMLInputElement).value).toBe('webhook')
   })
 
@@ -964,6 +972,35 @@ describe('a fresh load of / on a phone (spec 2026-10-31-managers, Phones)', () =
     load('/manager', { extra: <Link to="/">Tasks</Link> })
     fireEvent.click(tasksLink())
     await waitFor(() => expect(currentPathname()).toBe('/p/other/git'))
+  })
+})
+
+describe('the new view preference on a fresh / (spec 2026-11-26-manager-workspace)', () => {
+  const MANAGER_HEALTH = { ...HEALTH, capabilities: { ...HEALTH.capabilities, managers: true } } as typeof HEALTH
+  const load = (entry: string, view: string | null, options: Parameters<typeof renderAt>[1] = {}) => {
+    rememberLocation({ projectId: 'other', pathname: '/p/other/git' })
+    if (view !== null) localStorage.setItem('cez-view', view)
+    return renderAt(entry, { health: MANAGER_HEALTH, managers: [], ...options })
+  }
+
+  it('opens the new view when it was picked last', () => {
+    load('/', 'new')
+    expect(currentPathname()).toBe('/w')
+  })
+
+  it.each([['classic'], ['bogus'], [null]])('keeps the restore when the stored view is %s', (view) => {
+    load('/', view)
+    expect(currentPathname()).toBe('/p/other/git')
+  })
+
+  it('keeps a deep link even with the new view picked', () => {
+    load('/p/other/git/commits', 'new')
+    expect(currentPathname()).toBe('/p/other/git/commits')
+  })
+
+  it('falls back to Classic without looping when managers are off', () => {
+    load('/', 'new', { health: HEALTH })
+    expect(currentPathname()).toBe('/p/other/git')
   })
 })
 

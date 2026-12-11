@@ -47,7 +47,7 @@ import {
 } from './composer-attachments'
 import { releaseStaged, sendWithStaged, stageAttachment } from './attachment-staging'
 import { ComposerOptions, type ComposerOptionRow, type ComposerOptionSummary } from './composer-options'
-import { applyCompletion, detectTrigger, type TriggerState } from './composer-text'
+import { applyCompletion, detectTrigger, insertMarkdownQuote, type TriggerState } from './composer-text'
 import { formatElapsed, useDictation } from './dictation'
 import { dictationLanguageOptions, useDictationLanguage } from './dictation-language'
 
@@ -74,7 +74,7 @@ export interface ComposerProps {
    * completions, the optimistic clear, the on-error restore — flows through `onValueChange`.
    */
   value?: string
-  onValueChange?: (text: string) => void
+  onValueChange?: (text: string, reason?: 'restore') => void
   /**
    * Controlled attachments (pass BOTH or neither) — the exact mirror of the text seam above, and
    * it must stay that way: both hosts need the images to survive navigation with the text — the
@@ -86,6 +86,8 @@ export interface ComposerProps {
    */
   images?: PendingAttachment[]
   onImagesChange?: (images: PendingAttachment[], reason: AttachmentsChangeReason) => void
+  /** Identity of the draft when the same chat can remount its composer during a send. */
+  draftKey?: string
   /** Focus the textarea on mount — the /new hero, where typing is the whole point of arriving. */
   autoFocus?: boolean
   /**
@@ -182,16 +184,19 @@ export interface ComposerOptionsConfig {
   summary?: readonly ComposerOptionSummary[]
 }
 
-/** The imperative seam a host needs when it wants to write INTO the draft the composer owns —
- *  today only the /new prompt-template menu (#413 follow-up), which must land a snippet at the
- *  caret the same way the GitHub/Inbox composers do with their own textarea refs. */
+/** Insertions into the composer's draft use its textarea's caret and restore focus. */
 export interface ComposerHandle {
   /** Insert `snippet` at the caret, blank-line separated (`insertTemplate`), then refocus with
    *  the caret parked right after it. */
   insertAtCaret: (snippet: string) => void
+  insertQuote: (excerpt: string) => boolean
+  focusAt: (caret: number) => void
 }
 
 const QUICK_REPLIES: Record<string, string> = { KeyA: 'Yes, approved.', KeyC: 'Continue.' }
+
+type RestoreDraft = (text: string, attachments: PendingAttachment[]) => void
+const draftRestorers = new Map<string, { restore: RestoreDraft; mounted: boolean; pending: number }>()
 
 /** Every scrolled ancestor with its scrollTop, so the autosize pass can put them back. */
 function scrollAncestors(el: HTMLElement): Array<[Element, number]> {
@@ -208,6 +213,7 @@ export function Composer({
   onValueChange,
   images: controlledImages,
   onImagesChange,
+  draftKey,
   autoFocus = false,
   draftItems,
   footerStart,
@@ -241,10 +247,12 @@ export function Composer({
   textRef.current = text
   const onValueChangeRef = useRef(onValueChange)
   onValueChangeRef.current = onValueChange
-  const setText = useCallback((next: string | ((current: string) => string)) => {
+  const setText = useCallback((next: string | ((current: string) => string), reason?: 'restore') => {
     const resolved = typeof next === 'function' ? next(textRef.current) : next
+    textRef.current = resolved
     setInternalText(resolved)
-    onValueChangeRef.current?.(resolved)
+    if (reason) onValueChangeRef.current?.(resolved, reason)
+    else onValueChangeRef.current?.(resolved)
   }, [])
   // Optionally controlled, on the same terms as the text above: `controlledImages` (when given)
   // shadows the internal state and every write is mirrored to both.
@@ -287,6 +295,7 @@ export function Composer({
   // The thumbnail to focus once a removal has re-rendered the row (-1: the field).
   const pendingThumbFocus = useRef<number | null>(null)
   const pendingCaretRef = useRef<number | null>(null)
+  const quoteCaretRef = useRef<number | null>(null)
   const menuItemRefs = useRef<Map<string, HTMLElement>>(new Map())
 
   const skills = useSkills(autocompleteSkills && slashCommands === undefined && skillsWanted)
@@ -317,6 +326,25 @@ export function Composer({
         setText(result.text)
         pendingCaretRef.current = result.caret
         el?.focus()
+      },
+      insertQuote: (excerpt: string) => {
+        const el = textareaRef.current
+        if (!el || el.disabled) return false
+        const caret = quoteCaretRef.current ?? el.selectionStart
+        const draft = textRef.current
+        const next = insertMarkdownQuote(draft, Math.min(caret, draft.length), excerpt)
+        quoteCaretRef.current = next.caret
+        pendingCaretRef.current = next.caret
+        setText(next.text)
+        setTrigger(null)
+        el.focus()
+        return true
+      },
+      focusAt: (caret: number) => {
+        const el = textareaRef.current
+        el?.focus()
+        el?.setSelectionRange(caret, caret)
+        quoteCaretRef.current = caret
       },
     }),
     [setText],
@@ -526,6 +554,30 @@ export function Composer({
 
   // ---- submit --------------------------------------------------------------------------------
 
+  const restoreDraft = useCallback<RestoreDraft>((messageText, messageImages) => {
+    // Put the failed message in front of anything typed since it went out.
+    setText((current) => (current === '' ? messageText : `${messageText}\n${current}`), 'restore')
+    const restored = imagesRef.current.reduce((list, attachment) => {
+      const next = appendAttachment(list, attachment)
+      if (!next) toast(`“${attachment.name}” removed — the restored message fills the attachment limit`, { tone: 'danger' })
+      return next ?? list
+    }, messageImages)
+    setImages(restored, 'restore')
+  }, [setImages, setText])
+
+  useLayoutEffect(() => {
+    if (draftKey === undefined) return
+    const entry = draftRestorers.get(draftKey) ?? { restore: restoreDraft, mounted: true, pending: 0 }
+    entry.restore = restoreDraft
+    entry.mounted = true
+    draftRestorers.set(draftKey, entry)
+    return () => {
+      if (entry.restore !== restoreDraft) return
+      entry.mounted = false
+      if (entry.pending === 0) draftRestorers.delete(draftKey)
+    }
+  }, [draftKey, restoreDraft])
+
   const send = useCallback(
     async (
       messageText: string,
@@ -536,6 +588,8 @@ export function Composer({
       const body = messageText.trim()
       if (disabled || submitDisabled || busy) return
       if (body === '' && messageImages.length === 0 && !allowEmptySubmit) return
+      const draft = restoreOnError && draftKey !== undefined ? draftRestorers.get(draftKey) : undefined
+      if (draft) draft.pending += 1
       setBusy(true)
       try {
         // `meta` only when there is something to say, so an ordinary send keeps its two-argument call.
@@ -549,25 +603,19 @@ export function Composer({
         // The queued follow-up would overtake the message that failed; let the user re-send both.
         setQueued(false)
         if (restoreOnError) {
-          // The optimistic clear already happened — put the message back, in front of anything
-          // typed since, so nothing the user wrote is lost.
-          setText((current) => (current === '' ? messageText : `${messageText}\n${current}`))
-          // Outside the updater (StrictMode double-invokes it): what was attached since the send
-          // goes back behind the message's own, within both caps — and a drop is said, not silent.
-          const dropped: PendingAttachment[] = []
-          const restored = imagesRef.current.reduce((list, a) => {
-            const next = appendAttachment(list, a)
-            if (!next) dropped.push(a)
-            return next ?? list
-          }, messageImages)
-          for (const a of dropped) toast(`“${a.name}” removed — the restored message fills the attachment limit`, { tone: 'danger' })
-          setImages(restored)
+          // A mode or thread switch may have left another composer editing this draft.
+          const restore = draft?.restore ?? restoreDraft
+          restore(messageText, messageImages)
         }
       } finally {
+        if (draft && draftKey !== undefined) {
+          draft.pending -= 1
+          if (draft.pending === 0 && !draft.mounted) draftRestorers.delete(draftKey)
+        }
         setBusy(false)
       }
     },
-    [allowEmptySubmit, busy, disabled, submitDisabled, onSubmit],
+    [allowEmptySubmit, busy, disabled, submitDisabled, onSubmit, draftKey, restoreDraft],
   )
 
   const submitDraft = useCallback(() => {
@@ -870,11 +918,18 @@ export function Composer({
         textareaClassName,
       )}
       onChange={(event) => {
+        quoteCaretRef.current = event.currentTarget.selectionStart
         setText(event.target.value)
         syncTrigger()
       }}
       onKeyDown={onKeyDown}
-      onSelect={syncTrigger}
+      onBlur={(event) => {
+        if (window.getSelection()?.isCollapsed !== false) quoteCaretRef.current = event.currentTarget.selectionStart
+      }}
+      onSelect={(event) => {
+        if (window.getSelection()?.isCollapsed !== false) quoteCaretRef.current = event.currentTarget.selectionStart
+        syncTrigger()
+      }}
       onPaste={onPaste}
     />
   )
