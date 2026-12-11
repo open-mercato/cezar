@@ -68,6 +68,13 @@ describe('shortTime', () => {
     expect(shortTime(at(9).toISOString(), now)).toBe(`${at(9).toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time(at(9))}`)
   })
 
+  it('keeps a weekday six days back across a DST change', () => {
+    // Europe's 2026 autumn change is 25 Oct; in any zone without DST the span is plain.
+    const after = new Date(2026, 9, 28, 10, 0)
+    const sixBack = new Date(2026, 9, 22, 14, 30)
+    expect(shortTime(sixBack.toISOString(), after)).toBe(`${sixBack.toLocaleDateString([], { weekday: 'short' })} ${time(sixBack)}`)
+  })
+
   it('is empty for a bad timestamp', () => {
     expect(shortTime('not a date', now)).toBe('')
   })

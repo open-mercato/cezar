@@ -67,7 +67,8 @@ export function shortTime(iso: string, now: Date = new Date()): string {
   if (at.toDateString() === tomorrow.toDateString()) return `tomorrow ${time}`
   if (at.toDateString() === yesterday.toDateString()) return `yesterday ${time}`
   // A weekday alone is only unambiguous within the last six days (and the next six).
-  const days = Math.abs(new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86_400_000
+  // Rounded: a span across a DST change is a day ± one hour.
+  const days = Math.round(Math.abs(new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86_400_000)
   if (days > 6) return `${at.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time}`
   return `${at.toLocaleDateString([], { weekday: 'short' })} ${time}`
 }
