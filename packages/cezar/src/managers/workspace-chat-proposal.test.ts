@@ -120,6 +120,34 @@ describe('workspaceChatSegments (#uc=wcj-multi)', () => {
     ]);
     expect(planWorkspaceChat(goals, 'Bump vite in storefront.')).toEqual([{ text: 'Bump vite in storefront.', plan: expect.not.objectContaining({ segment: expect.anything() }) }]);
   });
+
+  it('keeps multi-line pasted chats and multi-sentence work descriptions as one request (at most one new goal)', () => {
+    const pastedChat = [
+      'Example multi-line request:',
+      '',
+      'Alice — 10:00 AM',
+      'We want a new export pipeline for quarterly reports.',
+      'It should be configurable via an environment variable.',
+      '',
+      'Bob — 10:05 AM',
+      'Sounds good, I can pick this up next week.',
+    ].join('\n');
+    expect(workspaceChatSegments(pastedChat)).toEqual([pastedChat]);
+    const multiLinePlans = planWorkspaceChat(goals, pastedChat);
+    expect(multiLinePlans).toHaveLength(1);
+    expect(multiLinePlans[0]).toMatchObject({
+      text: pastedChat,
+      plan: { kind: 'propose', proposalKind: 'new-goal', title: 'Example multi-line request:' },
+    });
+
+    const multiSentence = 'Build a new export pipeline for quarterly reports. Make it configurable via an environment variable. Document the usage in the guide.';
+    const singleLinePlans = planWorkspaceChat(goals, multiSentence);
+    expect(singleLinePlans).toHaveLength(1);
+    expect(singleLinePlans[0]).toMatchObject({
+      text: multiSentence,
+      plan: { kind: 'propose', proposalKind: 'new-goal' },
+    });
+  });
 });
 
 describe('moving work from the chat (#uc=wcj-move)', () => {

@@ -4292,6 +4292,91 @@ describe('ManagerEngine', () => {
         expect(backend.specs).toHaveLength(1);
         expect(await engine.propose(id, { action: { type: 'goal-proposal', proposalKind: 'complete-goal', goalId: checkout.id, title: 'x' } })).toMatchObject({ status: 400 });
       });
+
+      it('a multi-line pasted chat via Do something creates at most one new goal with the full text intact', async () => {
+        const { goals, engine, id } = await setup();
+        const beforeCount = goals.list(id).length;
+        const pasted = [
+          'Example multi-line request:',
+          '',
+          'Alice — 10:00 AM',
+          'We want a new export pipeline for quarterly reports.',
+          'It should be configurable via an environment variable.',
+          '',
+          'Bob — 10:05 AM',
+          'Sounds good, I can pick this up next week.',
+        ].join('\n');
+        backend.scripts.push(say('Tracked.'));
+        await engine.sendUserMessage(id, pasted, [], undefined, { propose: true, decide: { always: true } });
+        const created = goals.list(id).slice(beforeCount);
+        expect(created).toHaveLength(1);
+        expect(created[0]).toMatchObject({ title: 'Example multi-line request:', purpose: pasted });
+        await settled(engine);
+        expect(backend.specs).toHaveLength(1);
+      });
+
+      it('refuses to create a second new goal for the same sourceMessageId', async () => {
+        const { goals, engine, id } = await setup();
+        const beforeCount = goals.list(id).length;
+        const sourceMessageId = 'src-dup-1';
+        const firstId = 'proposal-dup-1';
+        const secondId = 'proposal-dup-2';
+        const makeCard = (cardId: string, title: string, segment: number) => ({
+          id: cardId,
+          seq: store.nextSeq(id),
+          at: '2026-12-11T08:34:02.784Z',
+          kind: 'action' as const,
+          action: { type: 'goal-proposal' as const, proposalKind: 'new-goal' as const, sourceMessageId, title, text: title, segment },
+          reason: 'test',
+          status: 'pending' as const,
+        });
+        store.persistMessage(id, makeCard(firstId, 'First goal title', 0));
+        store.persistMessage(id, makeCard(secondId, 'Second goal title', 1));
+        backend.scripts.push(say('Started first goal.'));
+        await engine.decide(id, firstId, 'approve', {}, false, undefined, 'new-goal');
+        await engine.decide(id, secondId, 'approve', {}, false, undefined, 'new-goal');
+        expect(goals.list(id)).toHaveLength(beforeCount + 1);
+        expect(store.message(id, secondId)).toMatchObject({ status: 'failed', result: expect.stringContaining('Already created goal') });
+        await settled(engine);
+        expect(backend.specs).toHaveLength(1);
+      });
+
+      it('direct workspace chat messages run ahead of queued auto-seeded goal kickoffs', async () => {
+        const { goals, engine, id } = await setup();
+        const g1 = goals.create(id, { title: 'Goal one' }, '2026-12-11T08:34:02.810Z');
+        const g2 = goals.create(id, { title: 'Goal two' }, '2026-12-11T08:34:02.820Z');
+        const g3 = goals.create(id, { title: 'Goal three' }, '2026-12-11T08:34:02.830Z');
+        backend.scripts.push({ hold: true }, say('Workspace reply'), say('Goal two reply'), say('Goal three reply'));
+        engine.sendGoalMessage(id, g1.id, 'Seeded goal 1', undefined, [], undefined, false, undefined, true);
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+        engine.sendGoalMessage(id, g2.id, 'Seeded goal 2', undefined, [], undefined, false, undefined, true);
+        engine.sendGoalMessage(id, g3.id, 'Seeded goal 3', undefined, [], undefined, false, undefined, true);
+        // User writes directly in workspace chat while seeded goal kickoffs are queued.
+        engine.send(id, 'Clean up those goals');
+        backend.open[0]?.finish();
+        await settled(engine);
+        expect(backend.specs).toHaveLength(4);
+        // Turn 0 = g1 (already running), Turn 1 = direct workspace chat (jumped ahead of g2 and g3!).
+        expect(backend.specs[1]?.userPrompt).toContain('Clean up those goals');
+        expect(assistants(id).at(-1)).toMatchObject({ streaming: false, text: 'Workspace reply' });
+      });
+
+      it('publishes a clear error in workspace chat when runTurn fails unexpectedly instead of silence', async () => {
+        const { engine, id } = await setup();
+        const spy = vi.spyOn(engine as unknown as { chainPlan: () => Promise<unknown> }, 'chainPlan')
+          .mockRejectedValueOnce(new Error('account store unreadable'));
+        try {
+          engine.send(id, 'Hello manager');
+          await settled(engine);
+        } finally {
+          spy.mockRestore();
+        }
+        expect(assistants(id).at(-1)).toMatchObject({
+          streaming: false,
+          turn: 'chat',
+          error: 'Couldn’t run the manager: account store unreadable',
+        });
+      });
     });
 
     it('a goal turn hears the split check only when the topic words flag it (AI-SORTING §3)', async () => {

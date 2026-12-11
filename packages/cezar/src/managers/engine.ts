@@ -434,7 +434,7 @@ const jobDueAt = (manager: Manager, job: ManagerJob): number => {
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
 type QueueItem =
-  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[]; removalRequestId?: string; held?: true }
+  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[]; removalRequestId?: string; held?: true; seeded?: true }
   | { kind: 'watch'; forced: boolean }
   /** `manual`: queued by Run now, so its reply reads as a by-hand run. */
   | { kind: 'job'; jobId: string; manual?: boolean }
@@ -471,6 +471,10 @@ interface ActiveTurn {
   timedOut?: boolean;
   /** The whole turn, gate and setup included: a delete waits for it before removing the files. */
   settled?: Promise<unknown>;
+  /** Streaming placeholder published by `visibleTurn`, so an unexpected error settles it instead of leaving it streaming. */
+  replyMessage?: { id: string; seq: number; at: string; goalId?: string };
+  /** True once `visibleTurn` published the final non-streaming reply for this turn. */
+  replied?: boolean;
   /** Plan-usage ledger: the reply this turn writes and the account it runs on (design rev 3). */
   ledgerMessageId?: string;
   planAccount?: LedgerAccountRef & { provider: 'claude' | 'codex' };
@@ -824,6 +828,8 @@ export class ManagerEngine {
   private readonly askListeners = new Set<(change: ManagerAskChange) => void>();
   private readonly workChat: ExistingWorkChat;
   private readonly itemRemovals?: GoalItemRemovals;
+  /** In-flight guard so concurrent approvals for one source message never create two goals. */
+  private readonly creatingGoalForMessage = new Set<string>();
 
   private readonly offRestartGate: Array<() => void> = [];
 
@@ -1689,7 +1695,7 @@ export class ManagerEngine {
    * goal as context. Neither the user message nor the manager's reply is written to the Classic
    * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
    */
-  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults): ManagerMessage | ManagerRefusal {
+  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults, seeded = false): ManagerMessage | ManagerRefusal {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     const goalsStore = this.deps.goalsStore;
@@ -1726,7 +1732,7 @@ export class ManagerEngine {
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
     const turnText = [reviewResultInstruction, text, taskDefaultsNote(taskDefaults)].filter(Boolean).join('\n\n');
-    this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}) });
+    this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}), ...(seeded ? { seeded: true as const } : {}) });
     return written;
   }
 
@@ -1999,9 +2005,11 @@ export class ManagerEngine {
     }
   }
 
-  /** Chat outranks timers, and everything the user typed in the same thread meanwhile folds into one turn. */
+  /** Direct user chat outranks auto-seeded goal kickoffs and timers; messages in the same thread fold into one turn. */
   private takeNext(runtime: Runtime): QueueItem | undefined {
-    const firstChat = runtime.queue.find((item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat');
+    const firstChat =
+      runtime.queue.find((item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat' && !item.seeded)
+      ?? runtime.queue.find((item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat');
     if (firstChat?.removalRequestId) {
       runtime.queue.splice(runtime.queue.indexOf(firstChat), 1);
       return firstChat;
@@ -2014,6 +2022,7 @@ export class ManagerEngine {
       runtime.queue = runtime.queue.filter(
         (item) => !(item.kind === 'chat' && !item.removalRequestId && item.goalId === targetGoalId),
       );
+      const seeded = chats.every((item) => item.seeded);
       return {
         kind: 'chat',
         ...(targetGoalId !== undefined ? { goalId: targetGoalId } : {}),
@@ -2021,6 +2030,7 @@ export class ManagerEngine {
         images: chats.flatMap((item) => item.images),
         paths: chats.flatMap((item) => item.paths),
         messageIds: chats.flatMap((item) => item.messageIds),
+        ...(seeded ? { seeded: true as const } : {}),
       };
     }
     return runtime.queue.shift();
@@ -2096,7 +2106,27 @@ export class ManagerEngine {
     turn.limit.unref?.();
     const running = this.runTurn(id, item, turn)
       .finally(() => this.failItemRemoval(id, item))
-      .catch((error) => console.warn(`[cezar] manager ${id}: ${error instanceof Error ? error.message : String(error)}`))
+      .catch((error) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        console.warn(`[cezar] manager ${id}: ${reason}`);
+        if (item.kind === 'chat' && !turn.replied && !runtime.deleted && this.deps.store.get(id)) {
+          const goalId = turn.goalId ?? item.goalId;
+          const goalsStore = this.deps.goalsStore;
+          const errorText = `Couldn’t run the manager: ${reason}`.slice(0, 500);
+          if (goalId && goalsStore?.get(id, goalId)) {
+            const replyBase = turn.replyMessage?.goalId === goalId
+              ? { id: turn.replyMessage.id, seq: turn.replyMessage.seq, at: turn.replyMessage.at }
+              : { id: randomUUID(), seq: goalsStore.nextSeq(id, goalId), at: this.iso() };
+            this.publishGoal(id, goalId, { ...replyBase, kind: 'assistant', turn: 'chat', sourceTasks: turn.sourceTasks ?? [], text: '', streaming: false, commands: [], error: errorText }, true);
+          } else if (!goalId) {
+            const replyBase = turn.replyMessage && !turn.replyMessage.goalId
+              ? { id: turn.replyMessage.id, seq: turn.replyMessage.seq, at: turn.replyMessage.at }
+              : { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso() };
+            this.publish(id, { ...replyBase, kind: 'assistant', turn: 'chat', sourceTasks: turn.sourceTasks ?? [], text: '', streaming: false, commands: [], error: errorText }, true);
+          }
+          turn.replied = true;
+        }
+      })
       .finally(() => {
         if (turn.stopTimer) clearTimeout(turn.stopTimer);
         clearTimeout(turn.limit);
@@ -2272,6 +2302,7 @@ export class ManagerEngine {
       ...(plan ? { agent: plan.infos[plan.row.slot]!.ref } : {}),
     };
     let sent = publishTurnMessage({ ...base, text: '', streaming: true, commands: [] }, true);
+    turn.replyMessage = { id: base.id, seq: base.seq, at: base.at, ...(goalId ? { goalId } : {}) };
     let keyframe = 0;
     let throttle: NodeJS.Timeout | undefined;
     let read: Progress = () => ({ text: '', commands: [] });
@@ -2333,6 +2364,7 @@ export class ManagerEngine {
         keyframe = 0;
         turn.ledgerMessageId = base.id;
         sent = publishTurnMessage({ ...base, text: '', streaming: true, commands: [] }, true);
+        turn.replyMessage = { id: base.id, seq: base.seq, at: base.at, ...(goalId ? { goalId } : {}) };
       },
     }).catch((error: unknown) => ({ result: turnFailure(error), ran: manager } as ChainOutcome));
     const result = chain.result;
@@ -2372,6 +2404,8 @@ export class ManagerEngine {
       ...(authFailure ? { authFailure } : {}),
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
+    turn.replied = true;
+    turn.replyMessage = undefined;
     // Each further card the reply stacked is its own message, right below it (PR 4242).
     const extras = judgement.moreAsks.map((ask) => publishTurnMessage({
       ...base, id: randomUUID(), seq: nextSeq(), at: this.iso(), text: '', ask, streaming: false, commands: [],
@@ -3477,6 +3511,8 @@ export class ManagerEngine {
       ...agent,
       ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
     }, true);
+    turn.replied = true;
+    turn.replyMessage = undefined;
     this.settleAsks(id, written, closes);
     for (const ask of judgement.moreAsks) {
       const extra = this.publish(id, {
@@ -5573,10 +5609,34 @@ export class ManagerEngine {
       return startIn(goals.ensureQuickTasks(id, at), 'Started as a quick task');
     }
     if (pick === 'new-goal') {
-      const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);
-      // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`).
-      if (!manager.inactive) this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options);
-      return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
+      if (action.sourceMessageId) {
+        const key = `${id}:${action.sourceMessageId}`;
+        const prior = this.deps.store.messages(id).find(
+          (message): message is Extract<ManagerMessage, { kind: 'action' }> =>
+            message.kind === 'action'
+            && message.action.type === 'goal-proposal'
+            && message.status === 'done'
+            && message.action.sourceMessageId === action.sourceMessageId
+            && typeof message.action.resultGoalId === 'string'
+            && (message.action.proposalKind === 'new-goal' || Boolean(message.result?.startsWith('New goal '))),
+        );
+        const priorGoal = prior?.action.type === 'goal-proposal' && prior.action.resultGoalId ? goals.get(id, prior.action.resultGoalId) : undefined;
+        if (priorGoal) {
+          return { ok: false, result: `Already created goal “${priorGoal.title}” for this message.`, action: { ...action, resultGoalId: priorGoal.id } };
+        }
+        if (this.creatingGoalForMessage.has(key)) {
+          return { ok: false, result: 'A goal is already being created for this message.' };
+        }
+        this.creatingGoalForMessage.add(key);
+      }
+      try {
+        const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);
+        // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`).
+        if (!manager.inactive) this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options, true);
+        return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
+      } finally {
+        if (action.sourceMessageId) this.creatingGoalForMessage.delete(`${id}:${action.sourceMessageId}`);
+      }
     }
     if (pick === 'pass-to-workspace') {
       // Into the other workspace's goal chat, where its manager picks it up (prototype `wcDo` `other`).
@@ -5585,7 +5645,7 @@ export class ManagerEngine {
       if (!other || !target || target.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
       if (other.inactive) return { ok: false, result: `${other.name} is switched off; switch it on to pass work there.` };
       this.publishGoal(other.id, target.id, { id: randomUUID(), seq: goals.nextSeq(other.id, target.id), at, kind: 'notice', text: `Passed on from ${manager.name}’s workspace chat.` }, true);
-      const sent = this.sendGoalMessage(other.id, target.id, said, undefined, [], undefined, false, options);
+      const sent = this.sendGoalMessage(other.id, target.id, said, undefined, [], undefined, false, options, true);
       if (!('kind' in sent)) return { ok: false, result: sent.error };
       return { ok: true, result: `Passed to “${target.title}” in ${other.name}`, action: { ...action, resultGoalId: target.id, resultWorkspaceId: other.id } };
     }
@@ -5608,7 +5668,7 @@ export class ManagerEngine {
     if (pick === 'pass-to-goal') {
       // Into the goal's chat: its manager reads it with the goal's context and passes it to its running task (prototype `wcDo` `follow`).
       if (goal.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
-      const sent = this.sendGoalMessage(id, goal.id, said, undefined, [], undefined, false, options);
+      const sent = this.sendGoalMessage(id, goal.id, said, undefined, [], undefined, false, options, true);
       if (!('kind' in sent)) return { ok: false, result: sent.error };
       return { ok: true, result: `Passed to “${goal.title}”`, action: { ...action, resultGoalId: goal.id } };
     }
