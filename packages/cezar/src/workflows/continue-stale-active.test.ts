@@ -155,7 +155,8 @@ describe("Continue reconciles a stale 'active' registration (#798)", () => {
     const runId = settledRunWithSession('interrupted');
 
     expect(manager.continueRun(runId, { text: 'go' })).toEqual({ ok: true });
-    await waitFor(() => store.getRun(runId)?.status === 'running');
+    // Past the run-up (`starting`, where a repeat Continue is folded in): the session is live.
+    await waitFor(() => store.getRun(runId)?.status === 'running' && store.getRun(runId)?.activity !== 'starting');
 
     // Record and registry agree that the run is live — that refusal is the guard working.
     expect(manager.continueRun(runId, { text: 'again' })).toEqual({
@@ -184,7 +185,7 @@ describe("Continue reconciles a stale 'active' registration (#798)", () => {
         .readEvents(runId)
         .some((event) => event.type === 'note' && String(event.message).includes('had been released')),
     );
-    await waitFor(() => store.getRun(runId)?.status === 'running');
+    await waitFor(() => store.getRun(runId)?.status === 'running' && store.getRun(runId)?.activity !== 'starting');
     const record = store.getRun(runId);
     expect(record?.steps.find((step) => step.id === 'continue-1')?.status).not.toBe('running');
     expect(record?.steps.find((step) => step.id === 'continue-2')?.status).toBe('running');
@@ -250,7 +251,7 @@ describe("Continue reconciles a stale 'active' registration (#798)", () => {
     expect(retention).not.toHaveBeenCalled();
 
     gate.release();
-    await waitFor(() => store.getRun(runId)?.status === 'running');
+    await waitFor(() => store.getRun(runId)?.status === 'running' && store.getRun(runId)?.activity !== 'starting');
     const record = store.getRun(runId);
     expect(record?.currentStepId).toBe('continue-1');
     expect(record?.steps.some((step) => step.id === 'continue-2')).toBe(false);
@@ -389,9 +390,9 @@ describe("Continue reconciles a stale 'active' registration (#798)", () => {
 });
 
 /**
- * A continuation parks on the repo-root lease BEFORE it writes `status: running`, so a
- * lease-blocked run sits in `active` with a terminal record. That is the run-up working as
- * designed, not a stall: Continue keeps refusing it, and the waiter keeps its place in line.
+ * A continuation parks on the repo-root lease BEFORE its session starts. Its record already reads
+ * `running` / `starting` (the Continue was accepted), so the waiter is visible, not a stall:
+ * a repeat Continue is folded into it, and the waiter keeps its place in line.
  */
 describe('a continuation parked on the repo-root lease (#798)', () => {
   let repoRoot: string;
@@ -453,17 +454,17 @@ describe('a continuation parked on the repo-root lease (#798)', () => {
     expect(manager.continueRun(holder, { text: 'hold the tree' })).toEqual({ ok: true });
     await waitFor(() => store.getRun(holder)?.status === 'running');
 
-    // The blocked run parks on the lease: registered as active, record still terminal.
+    // The blocked run parks on the lease: registered as active, record already starting.
     const blocked = rootRunWithSession();
     expect(manager.continueRun(blocked, { text: 'go' })).toEqual({ ok: true });
     await waitFor(() => manager.isActive(blocked));
-    expect(store.getRun(blocked)?.status).toBe('failed');
+    expect(store.getRun(blocked)?.status).toBe('running');
 
     expect(manager.continueRun(blocked, { text: 'carry on' })).toEqual({ ok: true });
 
     // Once the holder lets go, the waiter it was blocking is the one that runs.
     expect(manager.cancel(holder)).toBe(true);
-    await waitFor(() => store.getRun(blocked)?.status === 'running');
+    await waitFor(() => store.getRun(blocked)?.status === 'running' && store.getRun(blocked)?.activity !== 'starting');
     expect(store.getRun(blocked)?.currentStepId).toBe('continue-1');
     expect(store.getRun(blocked)?.steps.some((step) => step.id === 'continue-2')).toBe(false);
   }, 30_000);

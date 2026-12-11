@@ -112,8 +112,11 @@ export type RunStatus = z.infer<typeof runStatusSchema>;
  * Sub-state of `running` (spec 2026-07-18-subagent-monitoring-status, #490): the agent ended its
  * turn still working on its own downstream work (a sub-agent, a monitored command) and said so
  * with the `CEZ:MONITORING` marker — a non-attention state, not "needs you".
+ *
+ * `starting`: a Continue was accepted and its session is being prepared (worktree restore,
+ * dependency clone, working-tree lease) — the message is with cezar, the agent has not started.
  */
-export const runActivitySchema = z.enum(['monitoring']);
+export const runActivitySchema = z.enum(['monitoring', 'starting']);
 export type RunActivity = z.infer<typeof runActivitySchema>;
 
 export const stepStatusSchema = z.enum([

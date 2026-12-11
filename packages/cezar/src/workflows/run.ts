@@ -3212,6 +3212,24 @@ export class RunManager {
         await this.reviveQueuedRun(run, 'cezar restarted');
         continue;
       }
+      // A Continue that was still preparing its session: its message lived only in the previous
+      // process, so there is nothing to resume WITH. Say so and let the user send it again rather
+      // than spend an unattended turn on a generic restart prompt.
+      if (run.status === 'running' && run.activity === 'starting') {
+        const interruptedAt = new Date().toISOString();
+        for (const step of run.steps) {
+          if (step.status === 'running' || step.status === 'waiting' || (step.status === 'pending' && step.id.startsWith('continue-'))) {
+            this.store.updateStep(run.id, step.id, { status: 'cancelled', finishedAt: interruptedAt });
+          }
+        }
+        this.store.updateRun(run.id, {
+          status: 'failed', activity: undefined, currentStepId: undefined, finishedAt: interruptedAt,
+          error: 'interrupted — cezar restarted before the continuation started; send your message again',
+        });
+        this.store.appendEvent(run.id, { type: 'lifecycle', message: 'cezar restarted while the continuation was starting — the message was not delivered' });
+        this.reportSettledChildToParent(run.id);
+        continue;
+      }
       // A graph walk that was mid-node — running, or parked at a gate/question — goes back to the
       // queue and resumes AT that node (spec 2026-09-30-workflow-node-editor): `executeGraph`
       // reads the persisted cursor, loop counters and node outputs. A live interactive tail
@@ -6248,7 +6266,7 @@ export class RunManager {
     state.releaseRepoRoot?.();
     this.active.delete(runId); this.starting.delete(runId); this.waiting.delete(runId);
     this.monitoring.delete(runId); this.unitParents.delete(runId);
-    this.store.updateRun(runId, {status: 'waiting', error: `Worktree scripts need attention${operationId ? ` (${operationId})` : ''}`});
+    this.store.updateRun(runId, {status: 'waiting', activity: undefined, error: `Worktree scripts need attention${operationId ? ` (${operationId})` : ''}`});
     this.store.appendEvent(runId, {type: 'note', message: `Worktree preparation paused${operationId ? ` — operation ${operationId}` : ''}; use Worktrees settings to Retry, Start task anyway, or Cancel task.`});
     this.releaseSlot();
   }
@@ -7097,7 +7115,9 @@ export class RunManager {
       // The record already reads settled, but the turn-end autosave is still unwinding: take the
       // Continue now and start it from `dropActive`, the way Finish does (telemetry 77117b95).
       const unwinding = this.active.get(runId);
-      const resumable = run !== undefined && CONTINUABLE_STATUSES.includes(run.status) && run.steps.some((s) => s.sessionId);
+      // A starting Continue already reads `running`; it is still the settled run being resumed.
+      const resumable = run !== undefined && (CONTINUABLE_STATUSES.includes(run.status) || run.activity === 'starting')
+        && run.steps.some((s) => s.sessionId);
       // A Continue already owns the run (queued behind this teardown, or starting): a follow-up is
       // one more message for that session, not a second Continue (77117b95). An empty one already
       // happened; an engine override cannot be folded in, so it is still refused.
@@ -7318,6 +7338,16 @@ export class RunManager {
     return { ok: true };
   }
 
+  /**
+   * An accepted Continue reads `running` / `starting` until its session opens. Without it the
+   * record kept its settled status through the whole preparation, so a task that had just taken
+   * the user's message still said `done` on every list. `runContinuation`'s session-start write
+   * clears `activity`; every exit before it writes a status of its own.
+   */
+  private markContinuationStarting(runId: string): void {
+    this.store.updateRun(runId, { status: 'running', activity: 'starting', error: undefined, finishedAt: undefined });
+  }
+
   private launchContinuation(runId: string, opening: PendingContinuation, queued = false): void {
     const ownerToken = Symbol('run-owner');
     this.openingContinuations.set(runId, opening);
@@ -7328,6 +7358,13 @@ export class RunManager {
     )).catch((err: unknown) => {
       this.failOwnedContinuation(runId, ownerToken, err instanceof Error ? err.message : String(err));
       if (!this.abandonCancelledStart(runId)) this.starting.delete(runId);
+      // Crashed before any owner registered: nothing else retires the `starting` mark.
+      if (!this.active.has(runId) && !this.starting.has(runId) && this.store.getRun(runId)?.activity === 'starting') {
+        this.publishRunFailure(runId, {
+          status: 'failed', activity: undefined, currentStepId: undefined, finishedAt: new Date().toISOString(),
+          error: `continue crashed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
     }).finally(() => {
       // Dropping the old owner can start the successor before this callback runs.
       if (this.openingContinuations.get(runId) === opening) this.openingContinuations.delete(runId);
@@ -7408,6 +7445,20 @@ export class RunManager {
     // for retention again — otherwise it keeps a dir on disk while staying
     // invisible to the enforcer forever. Best-effort; falls back to repoRoot.
     const beforePreparation = this.store.getRun(runId);
+    // The settled state, kept for a Stop during the waits below (#2396): nothing ran, so the
+    // task goes back to exactly what it was.
+    const settledRun = beforePreparation && {
+      status: beforePreparation.status, error: beforePreparation.error, finishedAt: beforePreparation.finishedAt,
+      currentStepId: beforePreparation.currentStepId, activity: beforePreparation.activity,
+      graphState: beforePreparation.graphState, agentSwitch: beforePreparation.agentSwitch,
+    };
+    // The Continue is accepted the moment this runs (synchronously, before the first await): show
+    // it as starting NOW. The waits below — the lifecycle gate, re-materializing a reclaimed tree,
+    // cloning its dependencies, the agent lease — can take minutes, and until this write a task
+    // that had just taken the user's message still read `done` on every list. A dequeued
+    // continuation keeps `queued` here: it already reads as pending, and recovery revives a
+    // queued record from its steps (a `starting` one has no message to resume with).
+    if (beforePreparation && beforePreparation.status !== 'queued') this.markContinuationStarting(runId);
     const gatedContinuation = !!beforePreparation?.worktreePath && await this.lifecycle.requiresGate(runId).catch(() => true);
     if (this.abandonCancelledStart(runId)) return;
     if (beforePreparation?.worktreePath && gatedContinuation) {
@@ -7441,11 +7492,12 @@ export class RunManager {
     // portable context from Cezar's durable record + redacted event stream before this new turn's
     // user-message is appended. This works even when the interrupted agent never wrote HANDOFF.md.
     const portableContext = record && sessionId === undefined && !freshContext
-      ? freshContinuationContext(record, this.store.readEvents(runId), this.attachmentsDir(runId))
+      // Describes the task as it stood BEFORE this Continue, not the `starting` mark written above.
+      ? freshContinuationContext({ ...record, ...settledRun }, this.store.readEvents(runId), this.attachmentsDir(runId))
       : undefined;
     // The record is mutated in place below; a missing-session fallback needs it as it was.
     const recordBeforeTurn = record && sessionId !== undefined
-      ? { ...record, steps: record.steps.map((step) => ({ ...step })) }
+      ? { ...record, ...settledRun, steps: record.steps.map((step) => ({ ...step })) }
       : undefined;
     // A fresh session is pinned and recorded up front, exactly like a workflow step's
     // (`runAgentStep`): Claude emits no `session` event of its own, so an unpinned fresh
@@ -7495,11 +7547,7 @@ export class RunManager {
     }
     if (state.cancelled) { this.dropActive(runId, state); return; }
     // Show the Continue as running and the message in the thread BEFORE any wait for the tree, so
-    // a held message is never invisible (#2396). Keep the settled state for a Stop during the wait.
-    const settledRun = record && {
-      status: record.status, error: record.error, finishedAt: record.finishedAt, currentStepId: record.currentStepId,
-      activity: record.activity, graphState: record.graphState, agentSwitch: record.agentSwitch,
-    };
+    // a held message is never invisible (#2396). `settledRun`, taken above, restores a Stop here.
     const settledStep = record?.steps.find((step) => step.id === stepId);
     const settledStepPatch = settledStep && { status: settledStep.status, iterations: settledStep.iterations, startedAt: settledStep.startedAt, finishedAt: settledStep.finishedAt, sessionId: settledStep.sessionId, backend: settledStep.backend };
     this.store.updateRun(runId, {

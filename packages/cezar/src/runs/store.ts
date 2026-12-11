@@ -61,7 +61,7 @@ export type RunStatus = 'queued' | 'running' | 'waiting' | 'review' | 'done' | '
  * the cockpit shows a non-attention "monitoring" label instead of "needs you".
  * Only ever set while `status === 'running'`; cleared on resume/terminal.
  */
-export type RunActivity = 'monitoring';
+export type RunActivity = 'monitoring' | 'starting';
 export type StepStatus =
   | 'pending'
   | 'running'
@@ -358,8 +358,11 @@ export const runRecordSchema = z.object({
   askNotes: z.array(z.string().max(1000)).max(TASK_ASK_NOTES_MAX).optional().catch(undefined),
   /** Sub-state of `running` (spec 2026-07-18-subagent-monitoring-status, #490):
    *  `monitoring` while the agent is still working on its own downstream work.
-   *  Optional/absent on old runs; cleared when the run resumes or ends. */
-  activity: z.enum(['monitoring']).optional(),
+   *  `starting` from the moment a Continue is accepted until its session opens (worktree restore,
+   *  dependency clone, lease), so an accepted message never leaves the task reading settled.
+   *  Optional/absent on old runs; cleared when the run resumes or ends. A value a newer cezar
+   *  wrote is dropped rather than rejecting the whole record. */
+  activity: z.enum(['monitoring', 'starting']).optional().catch(undefined),
   /** Exact server-computed deadline for the next automatic monitoring check. */
   monitoringWakeAt: z.string().datetime().optional().catch(undefined),
   /** True only for the live epoch that exhausted all automatic monitoring checks. */
