@@ -1,6 +1,6 @@
-import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { currentRestrictedPlatform, expectedCodexPlatformOs, samePath, type RestrictedPlatform } from './codex-restricted-platform.ts';
 import { CODEX_ENDPOINT_PROVIDER } from './api-key-endpoint.ts';
 import { CodexToolPolicyError } from './codex-tool-policy.ts';
 import type { RestrictedCodexHome } from './codex-restricted-home.ts';
@@ -23,15 +23,17 @@ export const CODEX_VERIFIED_MIN: readonly [number, number, number] = [0, 169, 0]
  * steps). A newer Codex is held by `codexFeaturesToDisable`/`verifyRestrictedCodexFeatures` instead.
  * Returns whether the version is the static-list baseline that needs no feature listing.
  */
-export function verifyRestrictedCodexIdentity(value: unknown, home: RestrictedCodexHome): { baseline: boolean } {
-  const identity = z.object({ userAgent: z.string(), codexHome: z.string(), platformOs: z.enum(['macos', 'linux']) }).safeParse(value);
+export function verifyRestrictedCodexIdentity(value: unknown, home: RestrictedCodexHome, platform: RestrictedPlatform = currentRestrictedPlatform()): { baseline: boolean } {
+  const identity = z.object({ userAgent: z.string(), codexHome: z.string(), platformOs: z.enum(['macos', 'linux', 'windows']) }).safeParse(value);
   // SemVer: `-prerelease` and `+build` are the only suffixes; anything else is not a version we know.
   const version = identity.success ? /^cezar\/(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?(?=\s|$)/.exec(identity.data.userAgent) : null;
   const parts = version ? [Number(version[1]), Number(version[2]), Number(version[3])] : undefined;
   const order = parts ? (parts[0]! - CODEX_VERIFIED_MIN[0]) || (parts[1]! - CODEX_VERIFIED_MIN[1]) || (parts[2]! - CODEX_VERIFIED_MIN[2]) : -1;
   // A 0.169.0 prerelease predates the verified build and its feature listing, so it ranks below it.
   if (!identity.success || order < 0 || (order === 0 && version![4])) fail(`the installed Codex protocol has not been verified (needs Codex ${CODEX_VERIFIED_MIN.join('.')} or newer)`);
-  if (resolve(identity.data.codexHome) !== home.path) fail('Codex did not use the isolated account home');
+  // Codex must itself report the OS cezar is verifying for; Windows is never assumed.
+  if (identity.data.platformOs !== expectedCodexPlatformOs(platform)) fail('Codex did not report the platform it was verified on');
+  if (!samePath(platform, identity.data.codexHome, home.path)) fail('Codex did not use the isolated account home');
   // Only the exact 0.169.0 build is the static-list baseline; a `+build` of it or anything newer is checked live.
   return { baseline: order === 0 && !version![5] };
 }
@@ -66,7 +68,7 @@ export function verifyRestrictedCodexFeatures(features: readonly CodexFeature[])
   if (on.length) fail(`native Codex features stayed enabled (${on.map(feature => feature.name).slice(0, 5).join(', ')})`);
 }
 
-export function verifyRestrictedCodexConfig(value: unknown, home: RestrictedCodexHome): void {
+export function verifyRestrictedCodexConfig(value: unknown, home: RestrictedCodexHome, platform: RestrictedPlatform = currentRestrictedPlatform()): void {
   const parsed = configResponse.safeParse(value);
   if (!parsed.success) fail('Codex cannot report its effective configuration and layers');
   const { config, layers } = parsed.data;
@@ -78,6 +80,7 @@ export function verifyRestrictedCodexConfig(value: unknown, home: RestrictedCode
     if (!map.success || Object.keys(map.data).length) fail(`native ${key} are present`);
   }
   for (const key of ['hooks', 'apps', 'browser_use', 'computer_use', 'notify']) if (config[key] != null) fail(`native ${key} are present`);
+  const isolated = (file: string | undefined): boolean => file !== undefined && samePath(platform, file, platform.path.join(home.path, 'config.toml'));
   const endpoint = home.endpointProvider;
   if (endpoint) {
     const providers = object.safeParse(config.model_providers);
@@ -85,9 +88,9 @@ export function verifyRestrictedCodexConfig(value: unknown, home: RestrictedCode
     if (config.model_provider !== CODEX_ENDPOINT_PROVIDER || !provider.success
       || Object.entries(endpoint).some(([name, value]) => provider.data[name] !== value)) fail('the effective endpoint transport differs from the launch configuration');
   }
-  if (!layers.some(layer => layer.name.type === 'user' && layer.name.file === `${home.path}/config.toml`)) fail('the isolated config layer is missing');
+  if (!layers.some(layer => layer.name.type === 'user' && isolated(layer.name.file))) fail('the isolated config layer is missing');
   for (const layer of layers) {
-    if (layer.name.type === 'user' && layer.name.file === `${home.path}/config.toml`) {
+    if (layer.name.type === 'user' && isolated(layer.name.file)) {
       if (!isDeepStrictEqual(layer.config, JSON.parse(JSON.stringify(home.config)))) fail('the isolated configuration changed before startup');
       continue;
     }
@@ -126,7 +129,7 @@ export function verifyRestrictedCodexServices(hooks: unknown, mcp: unknown): voi
   if (!hooksResponse.safeParse(hooks).success || !emptyList.safeParse(mcp).success) fail('hooks or MCP services could not be proven absent');
 }
 
-export function verifyRestrictedCodexThread(value: unknown, cwd: string): void {
+export function verifyRestrictedCodexThread(value: unknown, cwd: string, platform: RestrictedPlatform = currentRestrictedPlatform()): void {
   const thread = z.object({ approvalPolicy: z.literal('never'), cwd: z.string(), sandbox: z.object({ type: z.literal('readOnly'), networkAccess: z.literal(false) }) }).safeParse(value);
-  if (!thread.success || resolve(thread.data.cwd) !== resolve(cwd)) fail('the thread did not retain its sandbox and approval policy');
+  if (!thread.success || !samePath(platform, thread.data.cwd, cwd)) fail('the thread did not retain its sandbox and approval policy');
 }
