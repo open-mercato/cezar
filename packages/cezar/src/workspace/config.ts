@@ -6,7 +6,7 @@ import { openSyncWithRetry, openWithRetry, readFileWithRetry, renameSyncWithRetr
 // Contract VALUES, like `workspaceUiStateSchema` in workspace/migrations.ts: the tag bounds this
 // file must not `.catch` away are the same constants the PATCH route validates against, so they
 // are imported rather than repeated.
-import { PROJECT_TAGS_MAX, PROJECT_TAG_MAX_LENGTH, perRunner } from '@open-mercato/cezar-contract';
+import { DEFAULT_TASK_FINISH, PROJECT_TAGS_MAX, PROJECT_TAG_MAX_LENGTH, perRunner, taskFinishSchema } from '@open-mercato/cezar-contract';
 import { PROVIDER_IDS, type ProviderId } from '../core/provider-auth.ts';
 import { assertCezarHomeWriteIsSandboxed, isAbsolutePath, workspaceConfigPath } from '../paths.ts';
 import { RUNS_KEPT_MAX } from '../runs/history-pools.ts';
@@ -172,6 +172,8 @@ const resourcesSchema = z
     /** Delete archived tasks after this many days (record, files, worktree and a branch holding
      *  nothing unique); 0 = never. Seeds projects that set no `archivedTaskDeleteDays`. */
     archivedTaskDeleteDaysDefault: z.number().int().min(0).max(3650).default(DEFAULT_ARCHIVED_TASK_DELETE_DAYS).catch(DEFAULT_ARCHIVED_TASK_DELETE_DAYS),
+    /** "When a task finishes" for projects that set no `taskFinish` (spec 2026-12-11 §3). */
+    taskFinishDefault: taskFinishSchema.default(DEFAULT_TASK_FINISH).catch(DEFAULT_TASK_FINISH),
     /** Settled tasks each project's index keeps, per origin (runs/history-pools.ts). Absent =
      *  `CEZ_RUNS_KEEP` / `CEZ_AUTOMATION_RUNS_KEEP`, else 300. */
     runsKept: z.number().int().min(1).max(RUNS_KEPT_MAX).optional().catch(undefined),

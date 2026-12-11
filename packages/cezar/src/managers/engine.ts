@@ -75,7 +75,7 @@ import {
 import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalChecklistPriorityItem, GoalMessageResponse, GoalTaskRef, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice, SayDecide } from '@open-mercato/cezar-contract';
 import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
 import { taskAgentSelection } from '../runs/agent-selection.ts';
-import { loadConfig } from '../config.ts';
+import { loadConfig, resolveTaskFinish } from '../config.ts';
 import { loadWorkspaceConfig } from '../workspace/config.ts';
 import { agentModelsLocked } from '../core/agent-model-policy.ts';
 import { shownAskIds, withStackedAsks, withStackedAsksAll } from './stacked-asks.ts';
@@ -3651,7 +3651,13 @@ export class ManagerEngine {
       publication: turn.publication,
       systemPrompt: managerSystemPrompt(
         promptManager,
-        sources.map((source) => ({ id: source.id, name: source.name, access: managerAccessOf(manager, source.id) })),
+        await Promise.all(sources.map(async (source) => ({
+          id: source.id,
+          name: source.name,
+          access: managerAccessOf(manager, source.id),
+          // Read per turn: Settings → "When a task finishes" (spec 2026-12-11 §3).
+          taskFinish: source.available ? await resolveTaskFinish(source.root).catch(() => 'stop' as const) : 'stop' as const,
+        }))),
         connectorTurn ? connectorPromptSection(manager.connectors, state.connectors) : '',
         // Only where the turn can Write the file it would pass.
         {

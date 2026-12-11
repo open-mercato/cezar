@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { perRunner } from '@open-mercato/cezar-contract';
+import { DEFAULT_TASK_FINISH, perRunner, taskFinishSchema, type TaskFinish } from '@open-mercato/cezar-contract';
 import { worktreeLifecycleConfigSchema } from '@open-mercato/cezar-contract';
 import { DEFAULT_ARCHIVED_TASK_DELETE_DAYS, DEFAULT_WORKTREE_IDLE_DAYS, DEFAULT_WORKTREE_REMOVE_GRACE_HOURS, loadWorkspaceConfig, type WorkspaceConfig } from './workspace/config.ts';
 import { RUNNER_IDS } from './core/agent-runner.ts';
@@ -52,6 +52,9 @@ export const configSchema = z.object({
   /** Delete archived tasks after N days; 0 = never. Absent = the workspace's
    *  `resources.archivedTaskDeleteDaysDefault` (90). */
   archivedTaskDeleteDays: z.number().int().min(0).max(3650).optional().catch(undefined),
+  /** "When a task finishes" (spec 2026-12-11-chat-first-task-view §3). Absent = the workspace's
+   *  `resources.taskFinishDefault` (`stop`). */
+  taskFinish: taskFinishSchema.optional().catch(undefined),
   /**
    * Per-task memory ceiling in MiB (whole process tree). When a running task's
    * RSS crosses this the engine pauses it with a warning and lets the queue
@@ -329,4 +332,13 @@ export async function resolveArchivedTaskDeleteDays(repoRoot: string): Promise<n
   if (own !== undefined) return own;
   const workspace = await loadWorkspaceConfig().catch(() => null);
   return workspace?.resources.archivedTaskDeleteDaysDefault ?? DEFAULT_ARCHIVED_TASK_DELETE_DAYS;
+}
+
+/** Effective "When a task finishes" for a repo, same precedence as `resolveWorktreeIdleDays`;
+ *  any read failure is `stop`, today's behaviour. */
+export async function resolveTaskFinish(repoRoot: string): Promise<TaskFinish> {
+  const own = (await loadConfig(repoRoot).catch(() => null))?.taskFinish;
+  if (own !== undefined) return own;
+  const workspace = await loadWorkspaceConfig().catch(() => null);
+  return workspace?.resources.taskFinishDefault ?? DEFAULT_TASK_FINISH;
 }

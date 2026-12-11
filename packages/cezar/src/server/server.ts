@@ -427,7 +427,7 @@ import {
   readWorktreePath,
   repoIndexContains,
 } from './git-changes.ts';
-import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
+import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveTaskFinish, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
 import { DEFAULT_RESPONSE_STYLE, DEFAULT_WORK_STYLE } from '../core/global-instructions.ts';
 import { BYPASS_PERMISSIONS_HOSTED, bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { findConfigFile } from '../agent-config/catalog.ts';
@@ -4554,6 +4554,7 @@ export function createAppParts(deps: ServerDeps) {
       worktreeRetentionDefault: config.resources.worktreeRetentionDefault,
       worktreeIdleDaysDefault: config.resources.worktreeIdleDaysDefault,
       archivedTaskDeleteDaysDefault: config.resources.archivedTaskDeleteDaysDefault,
+      taskFinishDefault: config.resources.taskFinishDefault,
       ...effectiveHistoryPools(config.resources),
       worktreeRemoveGraceHours: config.resources.worktreeRemoveGraceHours,
       diskGuard: {
@@ -4695,6 +4696,7 @@ export function createAppParts(deps: ServerDeps) {
           if (resources?.archivedTaskDeleteDaysDefault !== undefined) {
             config.resources.archivedTaskDeleteDaysDefault = resources.archivedTaskDeleteDaysDefault;
           }
+          if (resources?.taskFinishDefault !== undefined) config.resources.taskFinishDefault = resources.taskFinishDefault;
           if (resources?.runsKept !== undefined) config.resources.runsKept = resources.runsKept;
           if (resources?.automationRunsKept !== undefined) {
             config.resources.automationRunsKept = resources.automationRunsKept;
@@ -9124,6 +9126,8 @@ export function createAppParts(deps: ServerDeps) {
       worktreeIdleDaysOwn: config.worktreeIdleDays !== undefined,
       archivedTaskDeleteDays: await resolveArchivedTaskDeleteDays(repoRoot),
       archivedTaskDeleteDaysOwn: config.archivedTaskDeleteDays !== undefined,
+      taskFinish: await resolveTaskFinish(repoRoot),
+      taskFinishOwn: config.taskFinish !== undefined,
       ...(lifecycle.configured ? { worktreeLifecycle: lifecycle.config, worktreeLifecycleRevision: lifecycle.revision! } : {}),
       // Live title updates (task auto-naming spec): tri-state — null means "no
       // config key, the CEZ_TITLE_UPDATES env default (ON) decides".
@@ -9230,6 +9234,10 @@ export function createAppParts(deps: ServerDeps) {
           if (parsed.data.archivedTaskDeleteDays !== undefined) {
             if (parsed.data.archivedTaskDeleteDays === null) delete raw.archivedTaskDeleteDays;
             else raw.archivedTaskDeleteDays = parsed.data.archivedTaskDeleteDays;
+          }
+          if (parsed.data.taskFinish !== undefined) {
+            if (parsed.data.taskFinish === null) delete raw.taskFinish;
+            else raw.taskFinish = parsed.data.taskFinish;
           }
           if (parsed.data.liveTitleUpdates !== undefined) {
             if (parsed.data.liveTitleUpdates === null) delete raw.liveTitleUpdates;

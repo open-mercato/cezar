@@ -1,17 +1,20 @@
 import { ListChecksIcon } from 'lucide-react'
 
 import { useConfig, useRepo } from '@/api/queries'
-import type { ConfigResponse } from '@open-mercato/cezar-api-client'
+import type { ConfigResponse, SetConfigInput } from '@open-mercato/cezar-api-client'
 import { CenteredState } from '@/components/centered-state'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { LoadingState, SettingsSkeleton } from '@/components/loading-state'
 import { FormRow, SettingsCard } from './form-row'
 import { TrunkBasedFields } from './trunk-based-fields'
+import { TASK_FINISH_DESCRIPTION, TASK_FINISH_OPTIONS, taskFinishLabel } from './task-finish'
 import { useConfigSave } from './use-config-save'
 
 /** Radix Select refuses an empty item value; this stands in for "follow the checked-out branch". */
 const FOLLOW_CHECKOUT = '__follow__'
+/** …and for "inherit the workspace's When a task finishes". */
+const INHERIT_FINISH = '__inherit__'
 
 /**
  * Settings → Tasks: how a task of THIS repo behaves — which branch it forks from, whether it
@@ -86,6 +89,35 @@ function TasksForm({ config }: { config: ConfigResponse }) {
       </TrunkBasedFields>
 
       <SettingsCard id="review" title="Review and titles">
+        <FormRow
+          saved={save.savedFor('taskFinish')}
+          label="When a task finishes"
+          description={`${TASK_FINISH_DESCRIPTION} ${config.taskFinishOwn ? `This project: ${taskFinishLabel(config.taskFinish)}.` : `Inherited from Settings → Behaviour: ${taskFinishLabel(config.taskFinish ?? 'stop')}.`}`}
+        >
+          <Select
+            value={config.taskFinishOwn ? config.taskFinish : INHERIT_FINISH}
+            disabled={save.isPending}
+            onValueChange={(value) =>
+              save.mutate({ taskFinish: value === INHERIT_FINISH ? null : (value as NonNullable<SetConfigInput['taskFinish']>) })}
+          >
+            <SelectTrigger
+              size="sm"
+              aria-label="When a task finishes"
+              data-slot="tasks-task-finish"
+              data-value={config.taskFinishOwn ? config.taskFinish : 'inherit'}
+              className="w-56"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper">
+              <SelectItem value={INHERIT_FINISH}>Workspace default</SelectItem>
+              {TASK_FINISH_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </FormRow>
+
         <FormRow
           saved={save.savedFor('reviewGate')}
           htmlFor="tasks-review-gate"
