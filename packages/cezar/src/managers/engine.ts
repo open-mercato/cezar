@@ -166,6 +166,7 @@ import { chatPrompt, followupPrompt, goalChatPrompt, goalFollowupText, goalItemR
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
 import type { GoalsStore } from './goals-store.ts';
+import { linkLooseJobsToRoutineGoals } from './routine-goal-attach.ts';
 import { numberWord, planWorkspaceChat, proposalTitle, ROUTING_KINDS, routingChoices, sureRouting, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
 import { parsePrReview, prOwnerGoal, prReviewHome, prReviewProject, REVIEW_WORKFLOW, reviewGoal } from './pr-review.ts';
 import { isReviewRun, type WorkPr } from './existing-work.ts';
@@ -5318,6 +5319,9 @@ export class ManagerEngine {
 
   /** Checked against the forge now, so a card never offers a merge that was already impossible. */
   private async stampAction(id: string, action: ManagerActionRequest): Promise<ManagerActionRequest | ManagerRefusal> {
+    if (action.type === 'add-job' && action.goalId && !this.deps.goalsStore?.get(id, action.goalId)) {
+      return { error: `no goal ${action.goalId} in this workspace`, status: 404 };
+    }
     if (action.type === 'add-job' || action.type === 'goal-proposal' || action.type === 'complete-goal') return action;
     if (action.type === 'cleanup-goals') return this.stampCleanupGoals(id, action);
     if (action.type === 'split') return this.stampSplit(id, action);
@@ -6225,7 +6229,23 @@ export class ManagerEngine {
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
       const added = this.addJob(id, { name: action.name, prompt: action.prompt, everyMinutes: action.everyMinutes, enabled: true, lastRunAt: this.iso() });
-      return 'error' in added ? { ok: false, result: added.error } : { ok: true, result: `Added job ${action.name}` };
+      if ('error' in added) return { ok: false, result: added.error };
+      // The goal's page reads its routines from routineRefs; an unlinked job is invisible there.
+      const goals = this.deps.goalsStore;
+      let goal: Goal | undefined;
+      if (goals && action.goalId) {
+        const linked = goals.linkRoutine(id, action.goalId, { kind: 'manager-job', jobId: added.id }, this.iso());
+        if (!linked || 'error' in linked) {
+          const why = linked ? 'that goal holds the most routines it can' : 'that goal no longer exists';
+          return { ok: true, result: `Added job ${action.name}, not linked to its goal: ${why}` };
+        }
+        goal = linked;
+      } else if (goals) {
+        // No --goal: the recurring goal made for it in the same request, when one clearly fits.
+        const [repaired] = linkLooseJobsToRoutineGoals(this.deps.store, goals, id, this.iso(), added.id);
+        goal = repaired ? goals.get(id, repaired.goalId) : undefined;
+      }
+      return { ok: true, result: goal ? `Added job ${action.name} to ${goal.title}` : `Added job ${action.name}` };
     }
     const prefix = `/p/${encodeURIComponent(action.projectId)}`;
     if (action.type === 'enable-automation') {
@@ -6409,7 +6429,7 @@ const actionKey = (action: ManagerActionRequest): string => {
   if (action.type === 'handoff') return `handoff:${action.goalId}:${action.workspaceId ?? ''}`;
   if (action.type === 'complete-goal') return `complete-goal:${action.goalTitle}`;
   if (action.type === 'cleanup-goals') return `cleanup-goals:${action.mode}:${action.targetGoalId ?? ''}:${[...action.goalIds].sort().join(',')}`;
-  return `job:${action.name}:${action.everyMinutes}:${action.prompt}`;
+  return `job:${action.goalId ?? ''}:${action.name}:${action.everyMinutes}:${action.prompt}`;
 };
 
 /** What one waiting card may exist for: a PR or an automation. Other kinds may repeat. */
