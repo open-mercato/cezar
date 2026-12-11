@@ -473,6 +473,20 @@ describe('createFairLimiter', () => {
     expect(peak).toBe(2);
   });
 
+  it('frees the slot when a function rejects, so the next waiter still starts', async () => {
+    const limit = createFairLimiter(1)({});
+    let fail!: (error: Error) => void;
+    const first = limit(() => new Promise<never>((_, reject) => { fail = reject; }));
+    let started = false;
+    const second = limit(async () => { started = true; return 'second'; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toBe(false);
+    fail(new Error('synthetic git failure'));
+    await expect(first).rejects.toThrow('synthetic git failure');
+    expect(await second).toBe('second');
+    expect(started).toBe(true);
+  });
+
   it('gives a caller who arrives behind a long backlog the next free slot, within the same total', async () => {
     const limit = createFairLimiter(2);
     const list = limit({});

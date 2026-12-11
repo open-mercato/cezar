@@ -18,17 +18,19 @@ export function GoalCompletionEvidence({ text }: { text: string }) {
 export type GoalCompletionReply = {
   openItems: string[]
   busy: boolean
+  /** The goal detail is still out: say why the buttons wait. */
+  loading?: boolean
   decide: (input: DecideGoalCompletionInput) => Promise<unknown>
 }
 
-export function GoalCompletionButtons({ openItems, busy, decide }: GoalCompletionReply) {
+export function GoalCompletionButtons({ openItems, busy, loading = false, decide }: GoalCompletionReply) {
   const submit = (input: DecideGoalCompletionInput) => {
     void decide(input).catch((error: unknown) =>
       toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }),
     )
   }
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div aria-busy={loading || undefined} data-slot="goal-completion-buttons" className="flex flex-wrap items-center gap-2">
       {openItems.length > 0 ? (
         <p className="basis-full text-ui text-muted-foreground" data-slot="goal-completion-warning">
           {openItems.length === 1 ? '1 checklist item is' : `${openItems.length} checklist items are`} still open.
@@ -38,6 +40,7 @@ export function GoalCompletionButtons({ openItems, busy, decide }: GoalCompletio
         {openItems.length ? 'Mark done anyway' : 'Mark done'}
       </Button>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => submit({ decision: 'reject' })}>Keep open</Button>
+      {loading ? <span data-slot="goal-completion-loading" className="text-meta text-muted-foreground">Loading…</span> : null}
     </div>
   )
 }

@@ -311,6 +311,22 @@ describe('GoalPage while its detail still loads', () => {
     expect((screen.getByRole('button', { name: 'Keep open' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('says the completion buttons wait on the goal, and drops the hint once it loads', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    mocks.decisions = [actionMessage(9, { action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'All shipped.' } })]
+    const view = page()
+    const buttons = document.querySelector('[data-slot="goal-completion-buttons"]') as HTMLElement
+    expect(buttons.getAttribute('aria-busy')).toBe('true')
+    expect(within(buttons).getByText('Loading…')).toBeTruthy()
+    mocks.detailPending = false
+    view.rerender(tree())
+    const loaded = document.querySelector('[data-slot="goal-completion-buttons"]') as HTMLElement
+    expect(loaded.hasAttribute('aria-busy')).toBe(false)
+    expect(document.querySelector('[data-slot="goal-completion-loading"]')).toBeNull()
+    expect((screen.getByRole('button', { name: /Mark done/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('sketches the whole page, never a lone spinner, before the list knows the goal', () => {
     mocks.phone = false
     mocks.detailPending = true
