@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   refetchMessages: vi.fn(async () => ({})),
   routine: false,
   goalRoutine: false,
+  goalRoutineWhen: 'Every hour',
   markDone: vi.fn(),
 }))
 
@@ -127,7 +128,7 @@ vi.mock('../routines-source', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useWorkspaceRoutines: () => ({ loading: false, routines: mocks.goalRoutine ? [{
     id: 'job:j1', title: 'Nightly sweep', source: { kind: 'job', managerId: 'ws', job: { id: 'j1', name: 'Nightly sweep', prompt: 'p', everyMinutes: 60, enabled: true } },
-    goalId: 'g1', on: true, pausedWithGoal: false, pending: false, when: 'Every hour', what: { kind: 'ask', prompt: 'p' }, report: 'every',
+    goalId: 'g1', on: true, pausedWithGoal: false, pending: false, when: mocks.goalRoutineWhen, what: { kind: 'ask', prompt: 'p' }, report: 'every',
     whenValue: { k: 'every', minutes: 60 }, raw: 'every 60m', triggerKind: 'schedule', runs7d: 0, runs: [], canRunNow: true,
   }] : [] }),
   useRoutineActions: () => ({ busy: false, setOn: vi.fn(), runNow: vi.fn(), remove: vi.fn(), edit: vi.fn() }),
@@ -147,6 +148,7 @@ afterEach(() => {
   mocks.skipped = []
   mocks.messagesPending = false
   mocks.goalRoutine = false
+  mocks.goalRoutineWhen = 'Every hour'
   mocks.refetchMessages.mockClear()
   mocks.refetch.mockReset()
   forgetWorkspaceDrafts('ws')
@@ -410,6 +412,16 @@ describe('GoalPage on a phone', () => {
       fireEvent.click(jump)
       await waitFor(() => expect(document.activeElement?.id).toBe('goal-routines'))
       expect(document.querySelector('[data-slot="goal-color-picker"]')).toBeNull()
+    } finally {
+      mocks.routine = false
+    }
+  })
+
+  it.each([['When a pull request opens', 'Runs when a pull request opens'], ['Daily at 09:00', 'Runs daily at 09:00']])('the loop icon reads "%s" as a sentence', (when, line) => {
+    try {
+      mocks.goalRoutineWhen = when
+      renderRoutinePage(false)
+      expect(document.querySelector('[data-slot="goal-routine-jump"]')?.getAttribute('title')).toBe(line)
     } finally {
       mocks.routine = false
     }

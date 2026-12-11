@@ -86,6 +86,7 @@ const safeDecode = (value: string) => {
   }
 }
 const NO_SKIPPED: ReadonlySet<string> = new Set()
+const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** F5's goal settings page (`/ws/:id/goals/:goal/settings`, PR 2608): the one place goal settings live. */
@@ -642,7 +643,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // The header's loop icon jumps to the goal panel's Routines section (variant C).
   const firstRoutine = goalRoutines.routines[0]
   const routineJump = goalRoutines.routines.length + goalRoutines.proposals.length > 0 ? {
-    label: goalRoutines.proposals.length ? 'A routine waits for your approval' : firstRoutine ? `Runs ${scheduleLine(firstRoutine, new Date(), Boolean(manager.inactive)).replace(/^Every/, 'every')}` : 'Routine',
+    label: goalRoutines.proposals.length ? 'A routine waits for your approval' : firstRoutine ? `Runs ${lowerFirst(scheduleLine(firstRoutine, new Date(), Boolean(manager.inactive)))}` : 'Routine',
     onJump: () => {
       setPanel(true)
       let tries = 0

@@ -6,12 +6,13 @@ import type { ManagerActionRequest, ManagerMessage } from '@open-mercato/cezar-a
 
 import type { Routine, RoutineRun } from '../routines-source'
 
-export type GoalRoutineState = 'pending' | 'running' | 'paused' | 'inactive' | 'failed' | 'active'
+export type GoalRoutineState = 'pending' | 'running' | 'queued' | 'paused' | 'inactive' | 'failed' | 'active'
 export type GoalRoutinePrimary = 'approve' | 'resume' | 'run-again' | 'run-now' | null
 
 export const STATE_WORDS: Record<GoalRoutineState, string> = {
   pending: 'Waiting for your approval',
   running: 'Running now',
+  queued: 'Queued',
   paused: 'Paused',
   inactive: 'Workspace inactive',
   failed: 'Last run failed',
@@ -39,7 +40,8 @@ export function goalRoutineState(routine: StateInput, inactive = false): GoalRou
   if (routine.pending) return 'pending'
   if (blockedByInactive(routine, inactive)) return 'inactive'
   if (!routine.on) return 'paused'
-  if (liveRun(routine)) return 'running'
+  const live = liveRun(routine)
+  if (live) return live.state === 'queued' ? 'queued' : 'running'
   return lastFinishedRun(routine)?.state === 'failed' ? 'failed' : 'active'
 }
 
@@ -51,7 +53,7 @@ export function goalRoutinePrimary(routine: Pick<Routine, 'pending' | 'on' | 'ru
   if (state === 'inactive') return null
   // Paused with its goal: reopening the goal resumes it, not this button.
   if (state === 'paused') return routine.pausedWithGoal ? null : 'resume'
-  if (state === 'running' || !routine.canRunNow) return null
+  if (state === 'running' || state === 'queued' || !routine.canRunNow) return null
   return state === 'failed' ? 'run-again' : 'run-now'
 }
 
@@ -64,6 +66,9 @@ export function shortTime(iso: string, now: Date = new Date()): string {
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
   if (at.toDateString() === tomorrow.toDateString()) return `tomorrow ${time}`
   if (at.toDateString() === yesterday.toDateString()) return `yesterday ${time}`
+  // A weekday alone is only unambiguous within the last six days (and the next six).
+  const days = Math.abs(new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86_400_000
+  if (days > 6) return `${at.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time}`
   return `${at.toLocaleDateString([], { weekday: 'short' })} ${time}`
 }
 
