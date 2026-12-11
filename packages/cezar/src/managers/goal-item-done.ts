@@ -15,14 +15,14 @@ export const reopenedNotice = (title: string) => `I reopened “${title}”: it 
  * row (gap, PR, task, routine) a `checklist.ticked` override. `changed: false` when it already was
  * so (a repeated click). `null`: no such item; `'too-long'`: an id the tick map cannot hold.
  */
-export function tickGoalItem(store: GoalsStore, managerId: string, goalId: string, itemId: string, done: boolean, at: string):
+export function tickGoalItem(store: GoalsStore, managerId: string, goalId: string, itemId: string, done: boolean, at: string, by: 'user' | 'manager' = 'user'):
   { goal: Goal; changed: boolean } | null | 'too-long' | undefined {
   const goal = store.get(managerId, goalId);
   if (!goal) return undefined;
   const stored = goal.checklist?.mine?.find((item) => item.id === itemId);
   if (stored) {
     if (stored.done === done) return { goal, changed: false };
-    const updated = store.updateChecklistItem(managerId, goalId, itemId, done ? { done: true, by: 'user' } : { done: false }, at);
+    const updated = store.updateChecklistItem(managerId, goalId, itemId, done ? { done: true, by } : { done: false }, at);
     return updated ? { goal: updated.goal, changed: true } : null;
   }
   if (itemId.length > TICK_ID_MAX) return 'too-long';

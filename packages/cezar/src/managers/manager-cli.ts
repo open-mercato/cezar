@@ -1157,7 +1157,21 @@ export async function runManagerCommand(
             }
             const goal = await goalOf(values.goal);
             if (!(goal.checklist?.mine ?? []).some((item) => item.id === itemId)) {
-              fail(`no checklist item ${itemId} in goal ${goal.id}. Its items: ${(goal.checklist?.mine ?? []).map((item) => `${item.id} (${item.title})`).join(', ') || 'none'}`);
+              // Routine, PR, task and gap rows are not stored items: `done` ticks them through the manager tick route.
+              const rows = action === 'done' ? (await call<GoalDetailResponse>(`/goals/${encodeURIComponent(goal.id)}`)).checklistPriorities ?? [] : [];
+              const row = rows.find((candidate) => candidate.id === itemId);
+              if (row) {
+                if (!row.done) await call<GoalResponse>(`${itemPath(goal.id, itemId)}/tick`, { method: 'POST' });
+                io.log(`${row.done ? 'already ticked' : 'ticked'} ${itemId} in goal “${goal.title}”: ${row.title}`);
+                return 0;
+              }
+              // A done gap, PR or task row leaves the list (`goal-priorities.ts`); its tick stays on the goal.
+              if (action === 'done' && goal.checklist?.ticked?.[itemId] === true) {
+                io.log(`already ticked ${itemId} in goal “${goal.title}”`);
+                return 0;
+              }
+              const known = action === 'done' ? rows : goal.checklist?.mine ?? [];
+              fail(`no checklist item ${itemId} in goal ${goal.id}. Its items: ${known.map((item) => `${item.id} (${item.title})`).join(', ') || 'none'}`);
             }
             if (action === 'remove') {
               await call<GoalResponse>(itemPath(goal.id, itemId), { method: 'DELETE' });

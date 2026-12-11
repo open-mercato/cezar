@@ -1781,7 +1781,7 @@ export class ManagerEngine {
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
     // The user sees the item's title; the turn also gets its id (`cez-manager goal item …`).
-    const itemNote = aboutItem && `(Checklist item ${aboutItem.id}.)`;
+    const itemNote = aboutItem && `(Checklist item ${aboutItem.id} of this goal. When its work has clearly landed, tick it: cez manager goal item done ${aboutItem.id})`;
     const turnText = [reviewResultInstruction, text, itemNote, taskDefaultsNote(taskDefaults)].filter(Boolean).join('\n\n');
     this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}), ...(seeded ? { seeded: true as const } : {}) });
     return written;
@@ -3130,15 +3130,22 @@ export class ManagerEngine {
   }
 
   /** Calm opening brief copy for a goal seeded from workspace chat or a split proposal. */
-  private formatOpeningBriefText(goalTitle: string, purpose: string | undefined, tasks: ReadonlyArray<{ projectId: string; runId: string; title?: string }>): string {
-    const cleanPurpose = purpose?.trim().replace(/\s+/g, ' ');
+  private formatOpeningBriefText(
+    goalTitle: string,
+    purpose: string | undefined,
+    tasks: ReadonlyArray<{ projectId: string; runId: string; title?: string }>,
+    options: { moved?: boolean; skipPurpose?: boolean } = {},
+  ): string {
+    const cleanPurpose = options.skipPurpose ? undefined : purpose?.trim().replace(/\s+/g, ' ');
     const understood = cleanPurpose && cleanPurpose.toLowerCase() !== goalTitle.trim().toLowerCase()
       ? `Understood — ${cleanPurpose.replace(/[.!?]+$/, '')}.`
       : `Understood — I’ll track “${goalTitle}” here.`;
     const doing = tasks.length === 1
-      ? `Started “${tasks[0]!.title ?? tasks[0]!.runId.slice(0, 8)}”.`
+      ? options.moved
+        ? `Moved “${tasks[0]!.title ?? tasks[0]!.runId.slice(0, 8)}” here.`
+        : `Started “${tasks[0]!.title ?? tasks[0]!.runId.slice(0, 8)}”.`
       : tasks.length > 1
-        ? `Started ${tasks.length} tasks to move this forward.`
+        ? options.moved ? `Moved ${tasks.length} tasks here.` : `Started ${tasks.length} tasks to move this forward.`
         : 'I’ll track the work here and start tasks as needed.';
     const next = tasks.length > 0
       ? `I’ll report back here once ${tasks.length === 1 ? 'it settles' : 'they settle'} or if a decision comes up.`
@@ -5725,7 +5732,7 @@ export class ManagerEngine {
   }
 
   /** An approved split: a new goal, or the target goal, takes the task (or the message) over. */
-  private performSplit(id: string, action: SplitAction, choice: ManagerSplitChoice | undefined): { ok: boolean; result: string } {
+  private performSplit(id: string, action: SplitAction, choice: ManagerSplitChoice | undefined, sources: readonly ManagerProjectSource[] | undefined): { ok: boolean; result: string } {
     const goals = this.deps.goalsStore;
     const from = goals?.get(id, action.goalId);
     if (!goals || !from) return { ok: false, result: 'That goal is gone.' };
@@ -5744,7 +5751,9 @@ export class ManagerEngine {
       const linked = goals.linkTask(id, to.id, { projectId: action.projectId, runId: action.runId }, at);
       if (!linked || 'error' in linked) return { ok: false, result: linked ? linked.error : 'That goal is gone.' };
       if (how === 'own-goal') {
-        const startedTasks = [{ projectId: action.projectId, runId: action.runId, ...(action.title ? { title: action.title.slice(0, 200) } : {}) }];
+        // The moved run's own title: `action.title` names the new goal (#2779 review).
+        const runTitle = sources?.find((source) => source.id === action.projectId)?.runs().find((run) => run.id === action.runId)?.title?.trim();
+        const startedTasks = [{ projectId: action.projectId, runId: action.runId, ...(runTitle ? { title: runTitle.slice(0, 200) } : {}) }];
         this.publishGoal(id, to.id, {
           id: openingBriefId(),
           seq: goals.nextSeq(id, to.id),
@@ -5752,7 +5761,8 @@ export class ManagerEngine {
           kind: 'assistant',
           turn: 'chat',
           sourceTasks: [],
-          text: this.formatOpeningBriefText(to.title, to.purpose, startedTasks),
+          // The split notice above already says where it came from.
+          text: this.formatOpeningBriefText(to.title, to.purpose, startedTasks, { moved: true, skipPurpose: true }),
           streaming: false,
           commands: [],
           startedTasks,
@@ -6414,7 +6424,9 @@ export class ManagerEngine {
     const projectId = actionProject(message.action);
     let outcome: MergeAttempt & { action?: GoalProposalAction | HandoffAction };
     try {
-      const connected = projectId === undefined || (await this.sources(manager)).some((source) => source.id === projectId);
+      // A split reads its moved run's title from these, so it loads them too.
+      const sources = projectId !== undefined || (message.action.type === 'split' && message.action.runId !== undefined) ? await this.sources(manager) : undefined;
+      const connected = projectId === undefined || Boolean(sources?.some((source) => source.id === projectId));
       // Read fresh: access may have been lowered while the card waited.
       const refused = accessRefusal(this.deps.store.get(id) ?? manager, message.action);
       // Neither can succeed on a Retry: the card closes with the reason (#2763).
@@ -6422,7 +6434,7 @@ export class ManagerEngine {
         ? { ok: false, final: true, result: `This manager is no longer connected to ${projectId}.` }
         : refused
           ? { ok: false, final: true, result: refused }
-          : message.action.type === 'split' ? this.performSplit(id, message.action, choice)
+          : message.action.type === 'split' ? this.performSplit(id, message.action, choice, sources)
             : message.action.type === 'goal-proposal' ? await this.performGoalProposal(id, message.action, proposalChoice)
               : message.action.type === 'handoff' ? await this.performHandoff(id, message.action)
                 : message.action.type === 'cleanup-goals' ? this.performCleanupGoals(id, message.action)

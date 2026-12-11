@@ -14,6 +14,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunner, AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
 import { GOAL_ITEM_DONE_NOTICE_MS, markedDoneNotice, reopenedNotice } from '../managers/goal-item-done.ts';
+import { runManagerCommand } from '../managers/manager-cli.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { createApp, WorkspaceEventBus } from './server.ts';
@@ -27,10 +28,15 @@ describe('goal item mark-done', () => {
   let workspace: string;
   let goal: string;
   let turns: AgentRunSpec[];
+  /** What the manager does inside its turn, with the turn's own env (`cez-manager` calls). */
+  let duringTurn: ((spec: AgentRunSpec) => Promise<void>) | undefined;
 
   const startSession: AgentRunner['startSession'] = (spec) => {
     turns.push(spec);
-    const result = Promise.resolve<AgentRunResult>({ text: 'Noted.', toolCalls: [], tokensUsed: 0 });
+    const result = (async (): Promise<AgentRunResult> => {
+      await duringTurn?.(spec);
+      return { text: 'Noted.', toolCalls: [], tokensUsed: 0 };
+    })();
     return { result, end: () => {}, interrupt: () => {}, sendMessage: () => false, open: false };
   };
   const request = (path: string, init: { method?: string; body?: unknown; token?: string } = {}) => app.request(`/api/v1${path}`, {
@@ -52,6 +58,7 @@ describe('goal item mark-done', () => {
     vi.stubEnv('CEZ_MANAGERS', undefined);
     vi.stubEnv('CEZ_SKILLS_AUTO_UPDATE', '0');
     turns = [];
+    duringTurn = undefined;
     dispose = [];
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: scratch, timeout: 5000 });
     store = RunStore.open(join(scratch, '.ai/cezar'));
@@ -189,5 +196,81 @@ describe('goal item mark-done', () => {
     expect((await request(`/workspace/managers/${workspace}/goals/nope/items/${itemId}/mark-done`, { body: { title } })).status).toBe(404);
     await vi.advanceTimersByTimeAsync(GOAL_ITEM_DONE_NOTICE_MS * 2);
     expect(await userTexts()).toEqual([]);
+  });
+
+  /** `cez-manager` as the turn runs it: the turn's own env and token, against this app. */
+  const cliIn = async (spec: AgentRunSpec, args: string[]) => {
+    const lines: string[] = [];
+    const log = (line: unknown) => lines.push(String(line));
+    const code = await runManagerCommand(args, { ...spec.env, CEZ_API_URL: 'http://127.0.0.1' }, {
+      fetch: async (url, init) => {
+        const headers = new Headers(init?.headers);
+        headers.set('host', '127.0.0.1');
+        return app.request(String(url), { ...init, headers });
+      },
+      log, error: log,
+    });
+    return { code, lines };
+  };
+  const tickIn = (spec: AgentRunSpec, row: string) =>
+    request(goalPath(`/items/${encodeURIComponent(row)}/tick`), { body: {}, token: spec.env?.CEZ_MANAGER_TURN_TOKEN });
+  const gapTitle = 'Land the synthetic lint fix';
+  const addGap = async () =>
+    expect((await request(goalPath(), { method: 'PATCH', body: { checklist: { gaps: [{ id: 'g-1', title: gapTitle }] } } })).status).toBe(200);
+  const askStatus = async () => {
+    const asked = await request(goalPath('/messages'), { body: { text: `What’s the status of “${gapTitle}”?`, aboutItem: { id: 'gap:g-1', title: gapTitle } } });
+    expect(asked.status).toBe(201);
+  };
+  const tickedNow = async () => ((await (await request(goalPath())).json()) as GoalDetailResponse).goal.checklist?.ticked ?? {};
+
+  // Ask for status on a derived row (routine, PR, task, gap): the turn runs in the item's goal and can tick it.
+  it('an Ask for status turn lists the derived row as open, ticks it, and a second done says already ticked', async () => {
+    vi.useRealTimers();
+    await addGap();
+    const runs: Array<{ code: number; lines: string[] }> = [];
+    duringTurn = async (spec) => {
+      for (const args of [['goal', 'item', 'list'], ['goal', 'item', 'done', 'gap:g-1'], ['goal', 'item', 'done', 'gap:g-1']]) runs.push(await cliIn(spec, args));
+    };
+    await askStatus();
+    await vi.waitFor(() => expect(runs).toHaveLength(3));
+    expect(turns[0]?.env?.CEZ_GOAL_ID).toBe(goal);
+    expect(turns[0]?.userPrompt).toContain('cez manager goal item done gap:g-1');
+    const [list, done, again] = runs;
+    expect(list).toMatchObject({ code: 0 });
+    expect(list?.lines).toContain(`gap:g-1  open  ${gapTitle}  (derived)`);
+    expect(done).toEqual({ code: 0, lines: [`ticked gap:g-1 in goal “Faster search”: ${gapTitle}`] });
+    expect(again).toEqual({ code: 0, lines: ['already ticked gap:g-1 in goal “Faster search”'] });
+    expect(await tickedNow()).toEqual({ 'gap:g-1': true });
+    const detail = (await (await request(goalPath())).json()) as GoalDetailResponse;
+    expect(detail.checklistPriorities?.some((row) => row.id === 'gap:g-1' && !row.done)).toBe(false);
+  });
+
+  it('the tick route 404s a row the goal does not show, inside a live chat turn, and writes nothing', async () => {
+    vi.useRealTimers();
+    await addGap();
+    const statuses: number[] = [];
+    duringTurn = async (spec) => {
+      for (const row of ['gap:missing', 'routine:pr:synthetic', 'item-nope']) statuses.push((await tickIn(spec, row)).status);
+      statuses.push((await tickIn(spec, 'gap:g-1')).status);
+      statuses.push((await tickIn(spec, 'gap:g-1')).status);
+    };
+    await askStatus();
+    await vi.waitFor(() => expect(statuses).toHaveLength(5));
+    expect(statuses).toEqual([404, 404, 404, 200, 200]);
+    expect(await tickedNow()).toEqual({ 'gap:g-1': true });
+  });
+
+  it('refuses the tick route without a turn token and from a watch turn', async () => {
+    vi.useRealTimers();
+    await addGap();
+    expect((await request(goalPath('/items/gap%3Ag-1/tick'), { body: {} })).status).toBe(403);
+    const watched: number[] = [];
+    duringTurn = async (spec) => {
+      if (spec.env?.CEZ_MANAGER_TURN === 'watch') watched.push((await tickIn(spec, 'gap:g-1')).status);
+    };
+    expect((await request(`/workspace/managers/${workspace}/check`, { body: {} })).status).toBe(200);
+    await vi.waitFor(() => expect(watched).toHaveLength(1));
+    expect(watched).toEqual([409]);
+    expect(await tickedNow()).toEqual({});
   });
 });

@@ -3782,7 +3782,10 @@ describe('ManagerEngine', () => {
       expect(await engine.sendGoalUserMessage(id, goal.id, 'What’s the status of “Write the guide”?', undefined, [], false, false, undefined, aboutItem)).toHaveProperty('message');
       await vi.waitFor(() => expect(backend.open).toHaveLength(1));
       expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'user')).toMatchObject({ text: 'What’s the status of “Write the guide”?', aboutItem });
-      expect(backend.specs[0]?.userPrompt).toContain('(Checklist item item-abc123.)');
+      // Ask for status runs in the item's own goal and names the command that ticks it.
+      expect(backend.specs[0]?.userPrompt).toContain('Checklist item item-abc123 of this goal');
+      expect(backend.specs[0]?.userPrompt).toContain('cez manager goal item done item-abc123');
+      expect(backend.specs[0]?.env?.CEZ_GOAL_ID).toBe(goal.id);
       backend.open[0]?.finish();
       await settled(engine);
       await engine.sendGoalUserMessage(id, goal.id, 'Own note', undefined, [], true, false, undefined, aboutItem);
