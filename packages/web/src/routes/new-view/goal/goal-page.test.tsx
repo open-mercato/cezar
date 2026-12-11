@@ -271,6 +271,27 @@ describe('GoalPage while its detail still loads', () => {
     expect(screen.queryByRole('status', { name: 'Loading goal…' })).toBeNull()
   })
 
+  it('offers no starter prompts and shows placeholders until it knows which tasks run', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    page()
+    expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-starter-chip"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-tasks-loading"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-tasks-count-loading"]')).toBeTruthy()
+  })
+
+  it('does not save the panel choice as if the goal had no tasks', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    page()
+    const toggle = document.querySelector('[data-slot="goal-panel-toggle"]') as HTMLElement
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(sessionStorage.getItem('cez-goal-panel:ws:g1')).toBeNull()
+  })
+
   it('sketches the whole page, never a lone spinner, before the list knows the goal', () => {
     mocks.phone = false
     mocks.detailPending = true

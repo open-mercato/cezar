@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { goalItemWorkSchema, type Goal, type GoalChecklistUserItem } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { applyDetectedFixes, childLandedInParent, clearChildLandedCache, dedupeGoalChecklist, detectFixedItems, itemWorkOf } from './goal-items.ts';
+import { applyDetectedFixes, childLandedInParent, clearChildLandedCache, createLimiter, dedupeGoalChecklist, detectFixedItems, itemWorkOf, type GitRunner } from './goal-items.ts';
 import { goalChecklistPriorities } from './goal-priorities.ts';
 import type { GoalPrContext } from './goal-prs.ts';
 import { withLandedChecklist } from './routines.ts';
@@ -21,6 +21,22 @@ function run(over: Partial<RunRecord> = {}): RunRecord {
     createdAt: '2026-12-01T09:00:00.000Z',
     ...over,
   } as RunRecord;
+}
+
+/** Real git that records every call; `fail` makes a call fail as a timeout would (no exit code). */
+function countingGit(fail?: (args: string[]) => boolean) {
+  const calls: string[][] = [];
+  const runner: GitRunner = async (cwd, args) => {
+    calls.push(args);
+    if (fail?.(args)) return { ok: false, stdout: '', code: null };
+    try {
+      return { ok: true, stdout: execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'pipe'] }), code: 0 };
+    } catch (error) {
+      const failed = error as { stdout?: unknown; status?: unknown };
+      return { ok: false, stdout: String(failed.stdout ?? ''), code: typeof failed.status === 'number' ? failed.status : null };
+    }
+  };
+  return { calls, runner, commands: () => calls.map(([command]) => command) };
 }
 
 const lead = run({
@@ -138,31 +154,91 @@ describe('childLandedInParent against a real repository', () => {
     expect(await childLandedInParent(repo, '--evil', 'cez/lead')).toEqual({ landed: false });
   });
 
-  it('reuses an answer past its TTL while neither tip moves, and checks again once one does', async () => {
-    const calls: string[][] = [];
-    const counted = async (cwd: string, args: string[]) => {
-      calls.push(args);
-      try {
-        return { ok: true, stdout: execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 5_000 }) };
-      } catch (error) {
-        return { ok: false, stdout: String((error as { stdout?: unknown }).stdout ?? '') };
-      }
-    };
+  const landChild = () => {
     git('checkout', '-q', 'cez/child');
     commitFile('b.txt');
     git('checkout', '-q', 'cez/lead');
-    const [first, again] = await Promise.all([
-      childLandedInParent(repo, 'cez/child', 'cez/lead', counted, 0),
-      childLandedInParent(repo, 'cez/child', 'cez/lead', counted, 0),
-    ]);
-    expect([first, again]).toEqual([{ landed: false }, { landed: false }]);
-    const firstCheck = calls.length;
-    expect(firstCheck).toBeGreaterThan(2);
-    calls.length = 0;
-    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', counted, 60_000)).toEqual({ landed: false });
-    expect(calls.map(([command]) => command)).toEqual(['rev-parse', 'rev-parse']);
     git('merge', '-q', '--no-ff', '-m', 'merge child', 'cez/child');
-    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', counted, 120_000)).toEqual({ landed: true, sha: git('rev-parse', 'HEAD') });
+    return git('rev-parse', 'HEAD');
+  };
+
+  it('shares one check between reads that ask at once', async () => {
+    git('checkout', '-q', 'cez/child');
+    commitFile('b.txt');
+    git('checkout', '-q', 'cez/lead');
+    const alone = countingGit();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', alone.runner, 0)).toEqual({ landed: false });
+    clearChildLandedCache();
+    const both = countingGit();
+    const answers = await Promise.all([
+      childLandedInParent(repo, 'cez/child', 'cez/lead', both.runner, 0),
+      childLandedInParent(repo, 'cez/child', 'cez/lead', both.runner, 0),
+    ]);
+    expect(answers).toEqual([{ landed: false }, { landed: false }]);
+    expect(both.calls).toEqual(alone.calls);
+  });
+
+  it('reuses a landed answer past the TTL while the tips and the reflog stay, and checks again once a tip moves', async () => {
+    const merge = landChild();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', countingGit().runner, 0)).toEqual({ landed: true, sha: merge });
+    const later = countingGit();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', later.runner, 60_000)).toEqual({ landed: true, sha: merge });
+    expect(later.commands().sort()).toEqual(['reflog', 'rev-parse', 'rev-parse']);
+    commitFile('lead-more.txt');
+    const moved = countingGit();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', moved.runner, 120_000)).toEqual({ landed: true, sha: merge });
+    expect(moved.commands()).toContain('merge-base');
+  });
+
+  it('keeps no answer from a failed git call: a read past the TTL sees the landing', async () => {
+    const merge = landChild();
+    let failures = 1;
+    const flaky = countingGit((args) => args[0] === 'merge-base' && failures-- > 0);
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', flaky.runner, 0)).toEqual({ landed: false });
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', flaky.runner, 60_000)).toEqual({ landed: true, sha: merge });
+  });
+
+  it('checks again when the child branch is recreated at the same commit (a new reflog)', async () => {
+    const merge = landChild();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', countingGit().runner, 0)).toEqual({ landed: true, sha: merge });
+    const tip = git('rev-parse', 'cez/child');
+    git('branch', '-D', 'cez/child');
+    git('branch', 'cez/child', tip);
+    // A fresh check finds no commit the child made, so the old "landed" must not come back.
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', countingGit().runner, 60_000)).toEqual({ landed: false });
+  });
+
+  it('reads both tips from the shared ref list, and falls back to rev-parse without one', async () => {
+    const merge = landChild();
+    const refs = new Map([['refs/heads/cez/child', git('rev-parse', 'cez/child')], ['refs/heads/cez/lead', merge]]);
+    const listed = countingGit();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', listed.runner, 0, undefined, async () => refs)).toEqual({ landed: true, sha: merge });
+    expect(listed.commands()).not.toContain('rev-parse');
+    clearChildLandedCache();
+    const fallback = countingGit();
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', fallback.runner, 0, undefined, async () => undefined)).toEqual({ landed: true, sha: merge });
+    expect(fallback.commands().filter((command) => command === 'rev-parse')).toHaveLength(2);
+  });
+
+  it.each([
+    ['one for-each-ref per repository', undefined, 'for-each-ref'],
+    ['rev-parse when for-each-ref fails', (args: string[]) => args[0] === 'for-each-ref', 'rev-parse'],
+  ])('detects a fix reading the tips with %s', async (_label, fail, tipCommand) => {
+    const merge = landChild();
+    git('branch', 'cez/other', 'cez/child');
+    const goal = {
+      id: 'g1', managerId: 'm1', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      checklist: { mine: [item('done-child', 'child'), item('other-child', 'other')] },
+    } satisfies Goal;
+    const runs = new Map([['p1', new Map<string, RunRecord>([
+      ['lead', lead], ['child', child('child', { status: 'done' })], ['other', child('other', { status: 'done' })],
+    ])]]);
+    const counted = countingGit(fail);
+    expect(await detectFixedItems(goal, runs, () => repo, counted.runner)).toEqual([{ itemId: 'done-child', runId: 'child', sha: merge }]);
+    expect(counted.commands().filter((command) => command === 'for-each-ref')).toHaveLength(1);
+    expect(counted.commands()).toContain(tipCommand);
+    if (!fail) expect(counted.commands()).not.toContain('rev-parse');
   });
 
   it('detects the fixed items of finished children only', async () => {
@@ -364,6 +440,30 @@ describe('childLandedInParent against a real repository', () => {
   });
 });
 
+describe('createLimiter', () => {
+  it('runs at most its limit at once and answers each call with its own result, in order', async () => {
+    const limit = createLimiter(2);
+    let active = 0;
+    let peak = 0;
+    const releases: Array<() => void> = [];
+    const results = Promise.all([0, 1, 2, 3, 4].map((n) => limit(async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      active--;
+      return n * 10;
+    })));
+    // Release out of order, one at a time, until all five have run.
+    for (let done = 0; done < 5; done++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(active).toBeLessThanOrEqual(2);
+      releases.splice(releases.length - 1, 1)[0]!();
+    }
+    expect(await results).toEqual([0, 10, 20, 30, 40]);
+    expect(peak).toBe(2);
+  });
+});
+
 describe('a goal shipped as one PR ticks items once their work is pushed into it (#2616)', () => {
   let repo: string;
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', timeout: 5_000 }).trim();
@@ -481,6 +581,19 @@ describe('a goal shipped as one PR ticks items once their work is pushed into it
     const fixes = await detectFixedItems(goal, runs, () => repo, undefined, context);
     expect(fixes).toEqual([{ itemId: 'lead-item', runId: 'lead', sha: fix, goalPr: { projectId: 'p1', number: 2616 } }]);
     expect(ticks(stamp(goal, fixes), runs, context)).toEqual([['lead-item', true, 'goal-pr'], ['sibling', false, undefined], ['lead-item-2', false, undefined]]);
+  });
+
+  it('reads the trailers of one pushed head once for all the items on it', async () => {
+    git('checkout', '-q', 'cez/lead');
+    writeFileSync(join(repo, 'fix.ts'), 'fix\n');
+    git('add', 'fix.ts');
+    git('commit', '-qm', 'fix: the lead item\n\nGoal-Item: g1/lead-item');
+    const fix = git('rev-parse', 'HEAD');
+    const goal = goalWith([item('lead-item', 'lead'), item('sibling', 'lead'), item('lead-item-2', 'lead')]);
+    const counted = countingGit();
+    const fixes = await detectFixedItems(goal, runsOf(), () => repo, counted.runner, contextOf({ headSha: fix }));
+    expect(fixes).toEqual([{ itemId: 'lead-item', runId: 'lead', sha: fix, goalPr: { projectId: 'p1', number: 2616 } }]);
+    expect(counted.calls.filter(([command, flag]) => command === 'log' && flag === '--regexp-ignore-case')).toHaveLength(1);
   });
 
   it('reopens a lead item the old rule stamped from untagged lead commits, and keeps a trailer-proven one', async () => {

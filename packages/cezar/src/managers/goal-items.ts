@@ -4,6 +4,7 @@
  * only once its implementation changes reach the parent's branch or its own PR merges.
  */
 import { deriveTaskState, goalChecklistFinalRole, goalChecklistOutcome, goalChecklistTitle, legacyGoalChecklistPrNumber, type Goal, type GoalChecklistUserItem, type GoalItemChildTask, type GoalItemWork } from '@open-mercato/cezar-contract';
+import { createHash } from 'node:crypto';
 import { execFile } from '../core/process-launch.ts';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
 import { stepCanImplement } from '../dispatch/engine.ts';
@@ -182,24 +183,54 @@ export function goalItemWork(goal: Goal, runsByProject: GoalRunsByProject, conte
 
 // ---- did a child's commits reach its parent's branch? ------------------------------------------
 
-export type GitRunner = (cwd: string, args: string[]) => Promise<{ ok: boolean; stdout: string }>;
+/** `code`: git's exit status; absent or null when it never exited on its own (timeout, spawn error). */
+export type GitRunner = (cwd: string, args: string[]) => Promise<{ ok: boolean; stdout: string; code?: number | null }>;
 
 const runGit: GitRunner = (cwd, args) =>
   new Promise((resolve) => {
     execFile('git', args, { cwd, encoding: 'utf8', timeout: 5_000, maxBuffer: 1024 * 1024 }, (err, stdout) =>
-      resolve({ ok: !err, stdout: stdout ?? '' }),
+      resolve({ ok: !err, stdout: stdout ?? '', code: err ? (typeof err.code === 'number' && !err.killed ? err.code : null) : 0 }),
     );
   });
+
+/** A failed call that was not git answering "no" (`merge-base --is-ancestor` exits 1 for that). */
+function gitFailed(args: readonly string[], result: { ok: boolean; code?: number | null }): boolean {
+  return !result.ok && !(args[0] === 'merge-base' && args[1] === '--is-ancestor' && result.code === 1);
+}
 
 const BRANCH_RE = /^[A-Za-z0-9._/-]{1,200}$/;
 const COMMIT_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const CHECK_TTL_MS = 30_000;
 const checked = new Map<string, { at: number; sha?: string; landed: boolean }>();
 const inFlight = new Map<string, Promise<{ landed: boolean; sha?: string }>>();
-/** Answers keyed by both branch tips: outlives the TTL, since a check costs up to eight git calls. */
+/**
+ * Answers keyed by both branch tips and the child's reflog: outlive the TTL, since a check costs up
+ * to eight git calls. Only checks whose every git call answered are kept here.
+ */
 const byTips = new Map<string, { landed: boolean; sha?: string }>();
-/** Items whose git checks run at once on a goal read (was one after another: 14s for 80 tasks). */
+/** Fix checks at once across every goal read (were serial: 14s for 80 tasks). */
 const FIX_CHECK_CONCURRENCY = 8;
+
+/** Runs at most `limit` of the functions it is given at once; each call answers its own result. */
+export function createLimiter(limit: number): <R>(fn: () => Promise<R>) => Promise<R> {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async (fn) => {
+    if (active < limit) active++;
+    else await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+      return await fn();
+    } finally {
+      // Hand the slot straight to the next waiter, or give it back.
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
+
+/** Shared by the goal list (every goal at once) and the goal page, so git never runs wider than this. */
+const fixChecks = createLimiter(FIX_CHECK_CONCURRENCY);
 
 const TEST_DIR_RE = /(?:^|\/)(?:__tests__|__snapshots__|tests?)\//;
 const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go|rs|rb)$|_spec\.rb$)/;
@@ -238,8 +269,9 @@ async function childFixingWork(
   git: GitRunner,
   createdAt?: string,
   landedPaths?: ReadonlySet<string>,
+  read?: { ok: boolean; stdout: string },
 ): Promise<{ fork: string } | undefined> {
-  const reflog = await git(cwd, ['reflog', 'show', '--date=unix', '--format=%H%x09%gD%x09%gs', childRef]);
+  const reflog = read ?? await readReflog(cwd, childRef, git);
   if (!reflog.ok) return;
   const entries = reflog.stdout.trimEnd().split('\n').map((line) => {
     const [sha, selector, action] = line.split('\t', 3);
@@ -276,6 +308,10 @@ async function childFixingWork(
   if (!authored.size) return;
   const cherry = await git(cwd, ['cherry', tip, preRebase, fork]);
   if (cherry.ok && cherry.stdout.split('\n').some((line) => line.startsWith('- ') && authored.has(line.slice(2)))) return { fork };
+}
+
+function readReflog(cwd: string, ref: string, git: GitRunner) {
+  return git(cwd, ['reflog', 'show', '--date=unix', '--format=%H%x09%gD%x09%gs', ref]);
 }
 
 /**
@@ -316,24 +352,38 @@ async function landedCheck(
   createdAt?: string,
   tips?: BranchTips,
 ): Promise<{ landed: boolean; sha?: string }> {
+  // A timeout or a failed read is not an answer: such a check never enters `byTips`.
+  let sure = true;
+  const run = git;
+  const tracked: GitRunner = async (dir, args) => {
+    const result = await run(dir, args);
+    if (gitFailed(args, result)) sure = false;
+    return result;
+  };
   const known = await tips?.(cwd);
-  const [childTip, parentTip] = known
-    ? [known.get(childRef), known.get(parentRef)]
-    : await Promise.all([commitAt(cwd, childRef, git), commitAt(cwd, parentRef, git)]);
-  const tipsKey = childTip && parentTip ? `${key}\0${childTip}\0${parentTip}` : undefined;
+  const [childTip, parentTip, reflog] = await Promise.all([
+    known ? known.get(childRef) : commitAt(cwd, childRef, tracked),
+    known ? known.get(parentRef) : commitAt(cwd, parentRef, tracked),
+    readReflog(cwd, childRef, tracked),
+  ]);
+  // The child's provenance is its reflog: a recreated branch or a pruned log reads as a new key.
+  const tipsKey = childTip && parentTip && reflog.ok
+    ? `${key}\0${childTip}\0${parentTip}\0${createHash('sha1').update(reflog.stdout).digest('hex')}`
+    : undefined;
   const remember = (result: { landed: boolean; sha?: string }) => {
     checked.set(key, { at: now, ...result });
     if (checked.size > 500) checked.delete(checked.keys().next().value!);
-    if (tipsKey) {
+    if (tipsKey && sure) {
       byTips.set(tipsKey, result);
       if (byTips.size > 1000) byTips.delete(byTips.keys().next().value!);
     }
     return result;
   };
   if (!childTip || !parentTip) return remember({ landed: false });
-  // Neither tip moved: the commits behind them, and so the answer, are the same.
-  const same = byTips.get(tipsKey!);
+  // Neither tip nor the reflog moved: the commits behind them, and so the answer, are the same.
+  const same = tipsKey && byTips.get(tipsKey);
   if (same) return remember(same);
+  git = tracked;
   const ancestor = await git(cwd, ['merge-base', '--is-ancestor', childTip, parentTip]);
   if (ancestor.ok) {
     const merges = await git(cwd, ['rev-list', '--first-parent', '--merges', '--ancestry-path', '--reverse', `${childTip}..${parentTip}`]);
@@ -341,11 +391,11 @@ async function landedCheck(
     const merge = merges.stdout.split('\n')[0]?.trim();
     const integrated = merge && COMMIT_RE.test(merge) && !(await git(cwd, ['merge-base', '--is-ancestor', childTip, `${merge}^1`])).ok ? merge : undefined;
     const landedPaths = integrated ? new Set(await changedPaths(cwd, `${integrated}^1`, integrated, git)) : undefined;
-    const work = await childFixingWork(cwd, childRef, childTip, git, createdAt, landedPaths);
+    const work = await childFixingWork(cwd, childRef, childTip, git, createdAt, landedPaths, reflog);
     return remember(work ? { landed: true, sha: integrated ?? childTip } : { landed: false });
   }
   // A divergent fork can have its own unmerged patches. Count only commits made by the child.
-  const work = await childFixingWork(cwd, childRef, childTip, git, createdAt);
+  const work = await childFixingWork(cwd, childRef, childTip, git, createdAt, undefined, reflog);
   if (!work) return remember({ landed: false });
   const cherry = await git(cwd, ['cherry', parentTip, childTip, work.fork]);
   const lines = cherry.ok ? cherry.stdout.split('\n').filter(Boolean) : [];
@@ -428,7 +478,7 @@ export async function detectFixedItems(
     const result = await childLandedInParent(cwd, branch, parentBranch, git, undefined, run.createdAt, tips);
     if (result.landed) return { itemId: item.id, runId: run.id, ...(result.sha ? { sha: result.sha } : {}) };
   };
-  const found = await mapLimit(goal.checklist?.mine ?? [], FIX_CHECK_CONCURRENCY, check);
+  const found = await Promise.all((goal.checklist?.mine ?? []).map((item) => fixChecks(() => check(item))));
   return found.filter((fix): fix is FixedItem => fix !== undefined);
 }
 
@@ -454,20 +504,6 @@ function branchTips(git: GitRunner): BranchTips {
     }
     return read;
   };
-}
-
-/** `fn` over `items` with at most `limit` in flight; results in input order. */
-async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await fn(items[index]!);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
 }
 
 function isGoalPrRef(goalPr: { projectId: string; number: number }, ref: { projectId: string; number: number }): boolean {

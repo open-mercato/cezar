@@ -19,6 +19,7 @@ import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { LinesSkeleton, LoadingState } from '@/components/loading-state'
 import { OpeningQuestion } from '@/components/open-feedback'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -222,7 +223,7 @@ function GoalWorkingFooter({
  * (prototype `responseArea`, F1 #2600); where it was asked the stream keeps a quiet "Asked you"
  * marker. A settled merge, or one with proposals off, is one quiet line.
  */
-function GoalChat({ box, manager, goal, messages, loading = false, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED, jumpToEnd, managerWorking = false, runningTaskCount = 0, paused = false, sending = false, onSendStarter }: {
+function GoalChat({ box, manager, goal, messages, loading = false, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED, jumpToEnd, managerWorking = false, runningTaskCount = 0, tasksLoading = false, paused = false, sending = false, onSendStarter }: {
   box: RefObject<HTMLElement | null>
   manager: ManagerSummary
   goal: GoalSummary
@@ -249,6 +250,8 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   managerWorking?: boolean
   /** Number of running or queued tasks linked to this goal. */
   runningTaskCount?: number
+  /** The goal detail is still out: `tasks` and the merges it selects are not known yet. */
+  tasksLoading?: boolean
   paused?: boolean
   sending?: boolean
   onSendStarter?: (prompt: string) => void
@@ -336,7 +339,8 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   const hasAssistantReply = stream.some((message) => message.kind === 'assistant')
   const hasConversationMessages = stream.some((message) => message.kind === 'user' || message.kind === 'assistant' || message.kind === 'action')
   const showPlanning = !loading && goal.status !== 'done' && managerWorking && !hasStreamingAssistant && !hasAssistantReply
-  const showWaitingEmpty = !loading && !managerWorking && runningTaskCount === 0 && decisions.length === 0 && !hasConversationMessages
+  // Running tasks are unknown until the detail lands: never offer starters over them.
+  const showWaitingEmpty = !loading && !tasksLoading && !managerWorking && runningTaskCount === 0 && decisions.length === 0 && !hasConversationMessages
   const starters = useMemo(() => (showWaitingEmpty && goal.status !== 'done' ? goalStarterPrompts(goal) : []), [showWaitingEmpty, goal])
   return (
     <>
@@ -428,6 +432,12 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
           }
           return <ManagerMessageRow key={message.id} message={message} origin={origin} onDecide={decide} superseded={superseded} />
         })}
+        {tasksLoading && !loading ? (
+          // Task updates and merge cards arrive with the goal detail.
+          <LoadingState label="Loading this goal’s tasks…" data-slot="goal-tasks-loading" className="flex flex-col gap-2">
+            <LinesSkeleton lines={2} className="w-1/2" />
+          </LoadingState>
+        ) : null}
         {showPlanning ? (
           <article data-slot="goal-planning" className="min-w-0">
             <p className="mb-1 flex items-baseline gap-2 text-xs text-muted-foreground">
@@ -647,7 +657,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       return
     }
     setPanelChoice(open)
-    writeGoalPanelChoice(manager.id, goalId, open && tasks.length === 0)
+    // Whether it has tasks is unknown until the detail lands: keep the choice for this visit only.
+    if (!detailLoading) writeGoalPanelChoice(manager.id, goalId, open && tasks.length === 0)
   }
   const [list, setList] = useState<GoalList | null>(null)
   const retainedList = doneList ?? (phoneList?.kind === 'rail' ? null : phone ? phoneList : openTask ? null : list)
@@ -670,7 +681,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   }, [showingDone, closeDone])
   useEffect(() => { setList(null) }, [manager.id, goalId])
   // A chip's item finished or reopened since its link was drawn: show it where it is now.
-  const focusedItem = focusItemId ? goal?.checklist?.mine?.find((item) => item.id === focusItemId) : undefined
+  const focusedItem = focusItemId && !detailLoading ? goal?.checklist?.mine?.find((item) => item.id === focusItemId) : undefined
   useEffect(() => {
     if (!focusedItem || focusedItem.done === showingDone) return
     const item = `item=${encodeURIComponent(focusedItem.id)}`
@@ -1180,7 +1191,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         onClick={() => setPanel(!showPanel)}
       >
         {goalWorking ? <span data-slot="goal-header-working-dot" className="inline-flex"><TaskStateDot state="in_progress" decorative /></span> : <ListIcon aria-hidden="true" />}
-        Tasks{tasks.length ? <span className="tabular-nums text-muted-foreground">{tasks.length}</span> : null}
+        Tasks{detailLoading ? <Skeleton data-slot="goal-tasks-count-loading" className="h-3 w-4" /> : tasks.length ? <span className="tabular-nums text-muted-foreground">{tasks.length}</span> : null}
       </Button>
       {goalActions}
       {goalSettings}
@@ -1293,7 +1304,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             <div hidden={!chatVisible} data-slot="goal-chat-column" className="flex min-h-28 min-w-0 flex-1 flex-col">
               {chatVisible && !done ? <ReplySelection key={chat.key} scope={{ within: transcript }} {...replyQuotes} /> : null}
               {chatVisible && !done && !inQuestionStack ? <GoalAttentionBar workspaceId={manager.id} goalId={goalId} openingId={openingId} /> : null}
-              <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} jumpToEnd={toChatEnd ? location.key : undefined} manager={manager} goal={goal} messages={goalMessages} loading={messages.isPending} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} managerWorking={managerWorkingOnGoal} runningTaskCount={runningTaskCount} paused={paused} sending={send.isPending} onSendStarter={(prompt) => { void sendToGoal(prompt).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })) }} />
+              <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} jumpToEnd={toChatEnd ? location.key : undefined} manager={manager} goal={goal} messages={goalMessages} loading={messages.isPending} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} managerWorking={managerWorkingOnGoal} runningTaskCount={runningTaskCount} tasksLoading={detailLoading} paused={paused} sending={send.isPending} onSendStarter={(prompt) => { void sendToGoal(prompt).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })) }} />
             </div>
             {openMerge && compact ? (
               <div className="mx-auto w-full min-w-0 max-w-[860px] px-3 pt-2 md:px-6">
