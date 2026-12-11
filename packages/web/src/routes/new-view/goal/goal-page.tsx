@@ -625,7 +625,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   // The header's loop icon jumps to the goal panel's Routines section (variant C).
   const firstRoutine = goalRoutines.routines[0]
   const routineJump = goalRoutines.routines.length + goalRoutines.proposals.length > 0 ? {
-    label: goalRoutines.proposals.length ? 'A routine waits for your approval' : firstRoutine ? `Runs ${scheduleLine(firstRoutine).replace(/^Every/, 'every')}` : 'Routine',
+    label: goalRoutines.proposals.length ? 'A routine waits for your approval' : firstRoutine ? `Runs ${scheduleLine(firstRoutine, new Date(), Boolean(manager.inactive)).replace(/^Every/, 'every')}` : 'Routine',
     onJump: () => {
       setPanel(true)
       let tries = 0
@@ -956,7 +956,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           markingDone={markDone.isPending}
           onMarkDone={doMarkDone}
           onShowChecklist={showChecklist}
-          routineStatus={goalRoutines.loading ? null : goalRoutineStatus(goalRoutines.routines, goalRoutines.proposals)}
+          routineStatus={goalRoutines.loading ? null : goalRoutineStatus(goalRoutines.routines, goalRoutines.proposals, Boolean(manager.inactive))}
         />
       )}
       <Button

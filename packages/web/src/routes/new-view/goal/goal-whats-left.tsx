@@ -354,6 +354,7 @@ const ROUTINE_TONE = { good: 'text-success-strong', ask: 'text-pending-strong', 
 export function routineHeaderLine(status: GoalRoutineState | null, nextRunAt: string | undefined, emptyChecklist: boolean, now: Date = new Date()): { text: string; tone: keyof typeof ROUTINE_TONE } {
   if (status === 'pending') return { text: 'Routine waiting for approval', tone: 'ask' }
   if (status === 'failed') return { text: 'Last run failed', tone: 'bad' }
+  if (status === 'inactive') return { text: 'Workspace inactive', tone: 'idle' }
   if (status === 'paused') return { text: 'Routine paused', tone: 'idle' }
   if (emptyChecklist) return { text: nextRunLine(nextRunAt, now) ?? ROUTINE_EMPTY_CHECKLIST, tone: 'idle' }
   return { text: caughtUpLine(nextRunAt, now), tone: 'good' }
