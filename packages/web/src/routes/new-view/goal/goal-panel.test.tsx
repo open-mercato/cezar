@@ -57,6 +57,16 @@ describe('GoalPanel', () => {
     expect(screen.getByRole('button', { name: 'Hide the goal panel' })).toBeTruthy()
   })
 
+  it('gives the checklist, routines and See all tasks one even 16px inset, the checklist grip gutter', () => {
+    renderPanel([task()], { checklist: checklist(2), routines: <section data-slot="goal-routines">Routines</section> })
+    // The grip overlays 16px left of the rows (CHECKLIST_GRIP_GUTTER): a narrower inset clips it.
+    for (const slot of ['goal-panel-scroll', 'goal-panel-routines-dock', 'goal-panel-footer']) {
+      const classes = document.querySelector(`[data-slot="${slot}"]`)!.className.split(/\s+/)
+      expect(classes, slot).toContain('px-4')
+      expect(classes.filter((name) => /^p[lrx]-/.test(name)), slot).toEqual(['px-4'])
+    }
+  })
+
   it('pins See all tasks outside the scroller, so a long checklist never pushes it away', () => {
     const onToggleAll = vi.fn()
     renderPanel([task()], { checklist: checklist(200), onToggleAll })
