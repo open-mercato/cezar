@@ -333,7 +333,8 @@ export function ThreadView({
   }, [edit, run.queuedMessages])
   // #526: the footer's issue link may be synthesized from the CEZ:ISSUE marker, and the only
   // repository it may ever name is the one on screen — never the transcript's.
-  const issueUrl = taskIssueUrl(run, useProjectRepoBase())
+  const repoUrl = useProjectRepoBase()
+  const issueUrl = taskIssueUrl(run, repoUrl)
   const { search, hash } = useLocation()
   // "Continue with a hint" and Now's Reply (`#reply`) both end in the composer: the next message
   // is the hint. Reached by slot rather than a ref because the composer is the dock's.
