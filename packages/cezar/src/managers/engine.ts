@@ -5978,7 +5978,7 @@ export class ManagerEngine {
     return { ok: true, result, action: { ...action, resultGoalId: goal.id } };
   }
 
-  async propose(id: string, input: ManagerProposeActionInput): Promise<ProposeResult | ManagerRefusal> {
+  async propose(id: string, input: ManagerProposeActionInput, turnToken?: string): Promise<ProposeResult | ManagerRefusal> {
     const scope = await this.toolScope(id, actionProject(input.action), true);
     if ('error' in scope) return scope;
     const refused = accessRefusal(scope.manager, input.action);
@@ -6022,10 +6022,23 @@ export class ManagerEngine {
     const pending = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending' && same(message.action));
     if (pending) {
       if (pending.kind === 'action' && action.type === 'merge-pr' && pending.action.type === 'merge-pr') {
-        // Re-home onto the requesting goal thread and re-surface at the bottom of the stream
-        // (clearing any autoMergeHeld or attention skip) without creating a duplicate approval.
-        const { autoMergeHeld: _judged, ...base } = pending;
+        // `goalId` only chooses the thread that shows the card. Un-skip and move it to the bottom
+        // on the user's own turn, or when it actually changes threads. A job or routine reuses it
+        // in place: it must not undo a skip. The original proposal time stays either way.
         const nextGoalId = action.goalId ?? pending.action.goalId;
+        const goalMoved = nextGoalId !== pending.action.goalId;
+        const resurface = goalMoved || this.userAskedToSurfaceMerge(id, turnToken);
+        if (!resurface) {
+          // A repeat merge is still a judgement of the head, so a held card may merge on the next watch.
+          if (pending.autoMergeHeld) {
+            const { autoMergeHeld: _judged, ...released } = pending;
+            this.publish(id, released, true);
+            this.emitChange(id);
+          }
+          if (fallback) this.autoMergeBlocked.set(pending.id, fallback.result);
+          return { actionId: pending.id, status: 'pending', ...(fallback ? { autoMerge: fallback } : {}) };
+        }
+        const { autoMergeHeld: _judged, ...base } = pending;
         const nextAction: Extract<ManagerActionRequest, { type: 'merge-pr' }> = {
           ...pending.action,
           ...(nextGoalId ? { goalId: nextGoalId } : {}),
@@ -6033,7 +6046,6 @@ export class ManagerEngine {
         const surfacedMessage: Extract<ManagerMessage, { kind: 'action' }> = {
           ...base,
           seq: this.deps.store.nextSeq(id),
-          at: this.iso(),
           action: nextAction,
           ...(input.reason ? { reason: input.reason } : {}),
         };
@@ -6173,6 +6185,17 @@ export class ManagerEngine {
     return this.deps.store.list()
       .filter((manager) => manager.id !== id && this.deps.store.messages(manager.id).some((message) => message.kind === 'action' && message.status === 'pending' && cardSubject(message.action) === subject))
       .map((manager) => manager.name);
+  }
+
+  /**
+   * The user's own chat turn (`CEZ_TURN_TRIGGER=user`: a chat turn that answers their message).
+   * A follow-up, job, watch or a call with no live turn token does not count.
+   */
+  private userAskedToSurfaceMerge(id: string, token: string | undefined): boolean {
+    if (!token) return false;
+    const active = this.runtimes.get(id)?.active;
+    if (!active || active.token !== token) return false;
+    return active.kind === 'chat' && (active.messageIds?.length ?? 0) > 0;
   }
 
   /** Whether merge proposals are off for a card: its goal's setting, or the workspace's when no goal holds its task. */
