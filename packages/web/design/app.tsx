@@ -23,6 +23,51 @@ function createDesignQueryClient(): QueryClient {
   })
 }
 
+export const FRAME_BREATHING_PX = 12
+export const OVERLAY_BREATHING_PX = 20
+
+const OVERLAY_SELECTOR = [
+  '[data-radix-popper-content-wrapper]',
+  '[data-radix-select-viewport]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[role="tooltip"]',
+  '[role="dialog"]',
+  '[data-slot="select-content"]',
+  '[data-slot="popover-content"]',
+  '[data-slot="tooltip-content"]',
+  '[data-slot="dialog-content"]',
+].join(', ')
+
+/**
+ * Measure the real painted height of a design frame, including portalled overlays
+ * (Radix poppers, select menus, tooltips, dialogs) rendered outside the component root.
+ * Uses `Math.max(rect.bottom, rect.top + el.scrollHeight)` so overlays capped to the
+ * previous iframe height still report their full unclipped height.
+ */
+export function measureFrameExtent(canvasEl: HTMLElement, doc: Document = canvasEl.ownerDocument): { height: number; hasOverlay: boolean } {
+  const scrollY = doc.defaultView?.scrollY ?? 0
+  const baseRect = canvasEl.getBoundingClientRect()
+  const baseBottom = Math.ceil(Math.max(baseRect.bottom + scrollY, canvasEl.scrollHeight))
+
+  let overlayBottom = 0
+  let hasOverlay = false
+  for (const el of doc.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR)) {
+    const style = doc.defaultView?.getComputedStyle(el)
+    if (style && (style.display === 'none' || style.visibility === 'hidden')) continue
+    const rect = el.getBoundingClientRect()
+    if (rect.width === 0 && rect.height === 0 && el.scrollHeight === 0) continue
+    hasOverlay = true
+    const neededBottom = Math.ceil(Math.max(rect.bottom, rect.top + el.scrollHeight) + scrollY)
+    if (neededBottom > overlayBottom) overlayBottom = neededBottom
+  }
+
+  const height = hasOverlay
+    ? Math.max(baseBottom + FRAME_BREATHING_PX, overlayBottom + OVERLAY_BREATHING_PX)
+    : baseBottom + FRAME_BREATHING_PX
+  return { height, hasOverlay }
+}
+
 function FrameCanvas({
   scenario,
   theme,
@@ -44,21 +89,54 @@ function FrameCanvas({
   useEffect(() => {
     const el = mainRef.current
     if (!el) return
+    let raf = 0
     const postHeight = () => {
-      const h = Math.ceil(el.getBoundingClientRect().height)
-      if (h > 0) window.parent?.postMessage({ type: 'cez-design-height', id: window.name, height: h }, window.location.origin)
+      raf = 0
+      const { height } = measureFrameExtent(el, document)
+      if (height > 0) {
+        window.parent?.postMessage({ type: 'cez-design-height', id: window.name, height }, window.location.origin)
+      }
+    }
+    const schedule = () => {
+      if (raf) return
+      raf = requestAnimationFrame(postHeight)
     }
     postHeight()
-    const observer = new ResizeObserver(postHeight)
-    observer.observe(el)
-    return () => observer.disconnect()
+    const resizeObserver = new ResizeObserver(schedule)
+    resizeObserver.observe(el)
+    resizeObserver.observe(document.body)
+    const mutationObserver = new MutationObserver(schedule)
+    mutationObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-state', 'style', 'class', 'hidden', 'open'],
+    })
+    // Radix Select (item-aligned) closes itself on window `resize`. When the parent AutoIframe
+    // grows vertically to accommodate an open overlay, suppress the height-only resize event
+    // so the overlay stays open; width changes still propagate normally.
+    let lastWidth = window.innerWidth
+    const onResizeCapture = (event: Event) => {
+      const nextWidth = window.innerWidth
+      if (nextWidth === lastWidth && measureFrameExtent(el, document).hasOverlay) {
+        event.stopImmediatePropagation()
+      }
+      lastWidth = nextWidth
+    }
+    window.addEventListener('resize', onResizeCapture, true)
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      resizeObserver.disconnect()
+      mutationObserver.disconnect()
+      window.removeEventListener('resize', onResizeCapture, true)
+    }
   }, [])
 
   const content = scenario.render()
   return (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <main ref={mainRef} data-cez-design-canvas="true" className="bg-background p-4 text-foreground">
+        <main ref={mainRef} data-cez-design-canvas="true" className="bg-background p-4 pb-6 text-foreground">
           {scenario.wrap ? scenario.wrap(content) : content}
         </main>
         <Toaster />
@@ -72,6 +150,7 @@ declare global {
     __cezDesign?: {
       list: () => Array<{ component: string; scenarios: Array<{ id: string; label: string }>; widths: number[]; themes: ResolvedTheme[] }>
       set: (next: { component: string; scenario: string; theme: ResolvedTheme }) => void
+      measureHeight: () => number
     }
   }
 }
@@ -91,6 +170,7 @@ function FrameHost({
     mod: initialModule,
     scenario: initialScenario,
     theme: initialTheme,
+    nonce: 0,
   })
 
   useEffect(() => {
@@ -105,7 +185,12 @@ function FrameHost({
       set: ({ component, scenario: scenarioId, theme }) => {
         const mod = modules.find((m) => m.component.toLowerCase() === component.toLowerCase()) ?? modules[0]
         const scenario = mod?.scenarios.find((s) => s.id === scenarioId) ?? mod?.scenarios[0]
-        if (mod && scenario) setState({ mod, scenario, theme })
+        if (mod && scenario) setState((prev) => ({ mod, scenario, theme, nonce: prev.nonce + 1 }))
+      },
+      measureHeight: () => {
+        const canvas = document.querySelector<HTMLElement>('[data-cez-design-canvas="true"]')
+        if (!canvas) return document.documentElement.scrollHeight
+        return measureFrameExtent(canvas, document).height
       },
     }
     return () => {
@@ -115,7 +200,7 @@ function FrameHost({
 
   return (
     <FrameCanvas
-      key={`${state.mod.component}:${state.scenario.id}`}
+      key={`${state.mod.component}:${state.scenario.id}:${state.theme}:${state.nonce}`}
       scenario={state.scenario}
       theme={state.theme}
     />
@@ -554,6 +639,7 @@ function EmptyDesignHost() {
     window.__cezDesign = {
       list: () => [],
       set: () => {},
+      measureHeight: () => 0,
     }
     return () => {
       delete window.__cezDesign

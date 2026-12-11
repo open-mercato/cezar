@@ -1,7 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { DesignApp, enqueueIframeBoot, isTrustedDesignMessage, resetIframeBootQueue } from '../design/app'
+import {
+  DesignApp,
+  enqueueIframeBoot,
+  FRAME_BREATHING_PX,
+  isTrustedDesignMessage,
+  measureFrameExtent,
+  OVERLAY_BREATHING_PX,
+  resetIframeBootQueue,
+} from '../design/app'
 
 describe('design frame height messages', () => {
   it('trusts only messages from the design server origin', () => {
@@ -109,5 +117,39 @@ describe('DesignApp', () => {
     expect(screen.getByRole('combobox', { name: 'Switch component' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'ready' }).getAttribute('href')).toBe('#scenario-ready')
     expect(screen.getAllByRole('link', { name: 'Open frame' })[0]?.getAttribute('href')).toContain('mode=frame')
+  })
+
+  it('measures portalled overlays (listbox, tooltip, dialog) beyond the canvas root and shrinks back when removed', () => {
+    const canvas = document.createElement('main')
+    canvas.getBoundingClientRect = () => ({ top: 0, left: 0, right: 768, bottom: 260, width: 768, height: 260, x: 0, y: 0, toJSON: () => ({}) })
+    document.body.appendChild(canvas)
+
+    const base = measureFrameExtent(canvas, document)
+    expect(base).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false })
+
+    // Simulate a portalled Radix select menu clipped to 260px visually, but with scrollHeight 140px starting at top=200.
+    const listbox = document.createElement('div')
+    listbox.setAttribute('role', 'listbox')
+    listbox.getBoundingClientRect = () => ({ top: 200, left: 16, right: 300, bottom: 260, width: 284, height: 60, x: 16, y: 200, toJSON: () => ({}) })
+    Object.defineProperty(listbox, 'scrollHeight', { value: 140, configurable: true })
+    document.body.appendChild(listbox)
+
+    const withMenu = measureFrameExtent(canvas, document)
+    expect(withMenu).toEqual({ height: 340 + OVERLAY_BREATHING_PX, hasOverlay: true })
+
+    // Simulate a tooltip extending even further down.
+    const tooltip = document.createElement('div')
+    tooltip.setAttribute('role', 'tooltip')
+    tooltip.getBoundingClientRect = () => ({ top: 350, left: 20, right: 180, bottom: 382, width: 160, height: 32, x: 20, y: 350, toJSON: () => ({}) })
+    document.body.appendChild(tooltip)
+
+    const withTooltip = measureFrameExtent(canvas, document)
+    expect(withTooltip).toEqual({ height: 382 + OVERLAY_BREATHING_PX, hasOverlay: true })
+
+    // Removing overlays shrinks back to base height.
+    listbox.remove()
+    tooltip.remove()
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false })
+    canvas.remove()
   })
 })

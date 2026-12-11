@@ -1,5 +1,6 @@
 import type { GithubItem, GithubPrMergeState, GithubPrMergeStateResponse } from '@open-mercato/cezar-api-client'
 import type { QueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, type ReactNode } from 'react'
 
 import { queryKeys } from '@/api/queries'
 
@@ -51,6 +52,33 @@ function seedState(response: GithubPrMergeStateResponse) {
 const noop = () => {}
 const renderBox = () => <GithubMergeBox item={basePr} retainSelection={noop} />
 
+function OpenMethodMenuOnMount({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      const trigger = ref.current?.querySelector<HTMLButtonElement>('[data-slot="gh-merge-method"]')
+      if (!trigger || trigger.getAttribute('data-state') === 'open') return
+      trigger.dispatchEvent(
+        new PointerEvent('pointerdown', { button: 0, ctrlKey: false, pointerType: 'mouse', bubbles: true, cancelable: true }),
+      )
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [])
+  return <div ref={ref}>{children}</div>
+}
+
+const blockedMergeState: GithubPrMergeState = {
+  ...baseMergeState,
+  reviewDecision: 'changes-requested',
+  eligibility: 'blocked',
+  canMerge: false,
+  checks: [
+    { name: 'unit-tests', state: 'failing', required: true, url: 'https://github.com/acme/widget/actions/runs/102' },
+    { name: 'lint', state: 'pending', required: false },
+  ],
+  blockers: [{ code: 'review', message: 'Changes requested by a reviewer must be addressed.' }],
+}
+
 export default defineScenarios({
   component: 'GithubMergeBox',
   widths: [375, 768, 1280],
@@ -84,18 +112,18 @@ export default defineScenarios({
       label: 'Blocked (changes requested + failing CI)',
       seed: seedState({
         available: true,
-        mergeState: {
-          ...baseMergeState,
-          reviewDecision: 'changes-requested',
-          eligibility: 'blocked',
-          canMerge: false,
-          checks: [
-            { name: 'unit-tests', state: 'failing', required: true, url: 'https://github.com/acme/widget/actions/runs/102' },
-            { name: 'lint', state: 'pending', required: false },
-          ],
-          blockers: [{ code: 'review', message: 'Changes requested by a reviewer must be addressed.' }],
-        },
+        mergeState: blockedMergeState,
       }),
+      render: renderBox,
+    },
+    {
+      id: 'blocked-method-menu-open',
+      label: 'Blocked · merge method menu open',
+      seed: seedState({
+        available: true,
+        mergeState: blockedMergeState,
+      }),
+      wrap: (children) => <OpenMethodMenuOnMount>{children}</OpenMethodMenuOnMount>,
       render: renderBox,
     },
     {

@@ -289,15 +289,15 @@ export async function captureDesignScreenshots(opts: {
 
     for (const scenario of selectedScenarios) {
       for (const theme of themes) {
-        await page.evaluate(
-          ({ component, scenarioId, nextTheme }) => {
-            window.__cezDesign!.set({ component, scenario: scenarioId, theme: nextTheme })
-          },
-          { component: target.component, scenarioId: scenario.id, nextTheme: theme },
-        )
         for (const width of widths) {
           const tOne = performance.now()
           await page.setViewportSize({ width, height: 900 })
+          await page.evaluate(
+            ({ component, scenarioId, nextTheme }) => {
+              window.__cezDesign!.set({ component, scenario: scenarioId, theme: nextTheme })
+            },
+            { component: target.component, scenarioId: scenario.id, nextTheme: theme },
+          )
           await page.evaluate(
             () =>
               new Promise<void>((done) => {
@@ -306,8 +306,22 @@ export async function captureDesignScreenshots(opts: {
                 })
               }),
           )
-          const canvas = page.locator('[data-cez-design-canvas="true"]')
-          const png = Buffer.from(await canvas.screenshot({ type: 'png' }))
+          let measuredHeight = await page.evaluate(() => window.__cezDesign?.measureHeight() ?? 0)
+          if (measuredHeight > 900) {
+            await page.setViewportSize({ width, height: Math.min(4000, measuredHeight + 40) })
+            await page.evaluate(
+              () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+            )
+            measuredHeight = await page.evaluate(() => window.__cezDesign?.measureHeight() ?? measuredHeight)
+          }
+          const clipHeight = Math.max(80, Math.min(4000, measuredHeight || 200))
+          const png = Buffer.from(
+            await page.screenshot({
+              type: 'png',
+              animations: 'disabled',
+              clip: { x: 0, y: 0, width, height: clipHeight },
+            }),
+          )
           const meta = await sharp(png).metadata()
           cells.push({
             scenarioId: scenario.id,
