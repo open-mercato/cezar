@@ -1591,7 +1591,15 @@ describe('automatic agent fallback', () => {
       });
       await until(() => store.getRun(first.id)?.autoResumeAt !== undefined, 'the default account to run out');
       await until(() => store.getRun(queued.id)?.queueWaitReason?.kind === 'usage-reset', 'the task to wait');
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      // A sweep that really weighed this task against the open opencode account, not a fixed delay.
+      const sweeps = manager as unknown as { pump(): Promise<void>; pumping: boolean; rerouteOffLimit(id: string): Promise<boolean> };
+      const reroute = vi.spyOn(sweeps, 'rerouteOffLimit');
+      await sweeps.pump();
+      await until(() => !sweeps.pumping && reroute.mock.calls.some(([id]) => id === queued.id), 'a reroute sweep over the task');
+      await Promise.all(reroute.mock.results.map((result) => result.value));
+      for (const [index, [id]] of reroute.mock.calls.entries()) {
+        if (id === queued.id) expect(await reroute.mock.results[index]!.value).toBe(false);
+      }
       expect(store.getRun(queued.id)).toMatchObject({ agentProfile: 'default', model: 'opus', status: 'queued' });
       expect(store.getRun(queued.id)?.runner ?? 'claude').toBe('claude');
       expect(messages(queued.id).some((m) => m.startsWith('Rerouted to'))).toBe(false);
@@ -1610,6 +1618,32 @@ describe('automatic agent fallback', () => {
       for (let sweep = 0; sweep < 3; sweep += 1) await pump();
       await until(() => !(manager as unknown as { pumping: boolean }).pumping, 'the sweeps to finish');
       expect(refused()).toHaveLength(1);
+    }, 40_000);
+
+    it('never calls an API-key account that needs the user busy', async () => {
+      registerAccounts(['second']);
+      await mergeWriteAgentAccounts(({ accounts }) => {
+        const account = accounts.find((entry) => entry.id === 'second')!;
+        account.apiKeyAccount = true;
+      });
+      const account = { provider: 'claude' as const, id: 'second', path: join(cezarHomeDir(), 'claude-second'), addedAt: ACCOUNT_ADDED_AT };
+      const endpoint = 'https://gateway.example.test';
+      await saveApiKeyAccount(account, { endpoint, key: 'synthetic-reroute-credential' }, { endpoint, auth: 'bearer', state: 'connected', models: [] });
+      const env: Record<string, string> = {};
+      await applyEndpointAuth(account, env);
+      await recordApiKeyFailure(account, env[ENDPOINT_REVISION]!, 'key-rejected');
+      manager = new RunManager(store, repoRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 1 } }) });
+      const first = limited('default', '3600');
+      const queued = pinnedTask();
+      await until(() => store.getRun(first.id)?.autoResumeAt !== undefined, 'the default account to run out');
+      await until(() => store.getRun(queued.id)?.queueWaitReason?.kind === 'usage-reset', 'the task to wait');
+      const sweeps = manager as unknown as { pump(): Promise<void>; pumping: boolean };
+      await sweeps.pump();
+      await until(() => !sweeps.pumping, 'the sweep to finish');
+      const reason = store.getRun(queued.id)?.queueWaitReason;
+      expect(reason).toMatchObject({ kind: 'usage-reset' });
+      expect(reason).not.toHaveProperty('othersBusy');
+      expect(store.getRun(queued.id)?.agentProfile).toBe('default');
     }, 40_000);
 
     it('calls the other accounts busy only when they are, never a signed-out one', async () => {

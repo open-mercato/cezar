@@ -5568,9 +5568,9 @@ export class RunManager {
     // Allowed accounts it may move to: the task resumes on whichever reopens first.
     const plan = until !== undefined && this.accountStore
       ? this.limitReroutePlan(run, this.accountStore, new Set(), defaultRunner) : undefined;
-    // Out of limits on every one of them, or some are only busy (running their cap, an API-key or
-    // resume hold): those free up at no known time, so the card must not call them limited. An
-    // account that cannot take the task at all (signed out, refused) is left out of the wait.
+    // Out of limits on every one of them, or some are only busy (running their cap, or resuming):
+    // those free up at no known time, so the card must not call them limited. An account that
+    // needs the user (signed out, an API-key hold, refused) never frees up alone: left out.
     let spread: { anyAccount: true } | { othersBusy: true } | undefined;
     if (plan && until !== undefined) {
       const limited = plan.candidates.filter((candidate) => holds.deadline.has(candidateKey(candidate)));
@@ -5583,7 +5583,7 @@ export class RunManager {
       const load = maxRunning !== undefined ? this.semaphore.accountLoad() : undefined;
       const busy = plan.candidates.some((candidate) => {
         const candidateId = candidateKey(candidate);
-        return !holds.deadline.has(candidateId) && (holds.inFlight.has(candidateId) || this.lastEndpointHolds.has(candidateId)
+        return !holds.deadline.has(candidateId) && (holds.inFlight.has(candidateId)
           || (maxRunning !== undefined && (load?.get(candidateId) ?? 0) >= maxRunning));
       });
       spread = busy ? { othersBusy: true } : limited.length > 0 ? { anyAccount: true } : undefined;
@@ -5694,8 +5694,6 @@ export class RunManager {
 
   /** Refusals already noted per queued task, so a held queue does not repeat them every pump. */
   private readonly rerouteRefusals = new Map<string, Set<string>>();
-  /** API-key holds the last sweep read, for the card's synchronous "busy" wording. */
-  private lastEndpointHolds: ReadonlyMap<string, ApiKeyHold> = new Map();
 
   /**
    * A queued task whose account is out of usage limits moves at once to an allowed account with
@@ -5811,7 +5809,6 @@ export class RunManager {
         ? loadConfig(this.repoRoot) : undefined,
     ]);
     if (this.disposed) return waiting;
-    this.lastEndpointHolds = endpointHolds;
     const previousWaits = this.queueAccountWaits;
     this.queueAccountWaits = waiting;
     const defaultRunner = projectConfig?.defaultRunner ?? 'claude';
