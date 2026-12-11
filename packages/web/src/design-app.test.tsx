@@ -203,4 +203,57 @@ describe('DesignApp', () => {
     expect(screen.getByText('fast box')).toBeTruthy()
     expect(screen.queryByText('slow box')).toBeNull()
   })
+
+  it('clears a failed load when switching away, and ignores a load that fails after the user left', async () => {
+    let rejectLate: (e: Error) => void = () => {}
+    const okBox = { component: 'SteadyBox', scenarios: [{ id: 'one', label: 'Steady one', render: () => <div>steady box</div> }] }
+    window.history.replaceState({}, '', '/design/index.html?component=SteadyBox&scenario=one')
+    render(
+      <DesignApp
+        entries={[
+          { component: 'SteadyBox', scenarios: [{ id: 'one', label: 'Steady one' }], load: async () => okBox },
+          { component: 'BrokenBox', scenarios: [{ id: 'one', label: 'Broken one' }], load: () => Promise.reject(new Error('synthetic load failure')) },
+          { component: 'LateBox', scenarios: [{ id: 'one', label: 'Late one' }], load: () => new Promise((_, reject) => (rejectLate = reject)) },
+        ]}
+      />,
+    )
+    const pick = async (component: string) => {
+      fireEvent.click(document.querySelector('[data-slot="design-component-switcher"]')!)
+      const option = (await screen.findAllByRole('option')).find((o) => o.textContent?.startsWith(component))
+      fireEvent.click(option!)
+    }
+    await screen.findByRole('heading', { level: 1, name: 'Steady one' })
+
+    await pick('BrokenBox')
+    await screen.findByText(/Could not load BrokenBox: synthetic load failure/)
+
+    // SteadyBox is already loaded, so this is the early-return path that used to keep the error.
+    await pick('SteadyBox')
+    await screen.findByRole('heading', { level: 1, name: 'Steady one' })
+    expect(screen.queryByText(/Could not load/)).toBeNull()
+
+    await pick('LateBox')
+    await screen.findByText('Loading LateBox…')
+    await pick('SteadyBox')
+    await screen.findByRole('heading', { level: 1, name: 'Steady one' })
+    rejectLate(new Error('late synthetic failure'))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(screen.queryByText(/Could not load/)).toBeNull()
+    expect(screen.getByRole('heading', { level: 1, name: 'Steady one' })).toBeTruthy()
+  })
+
+  it('keeps a section the user collapsed closed across later control edits', async () => {
+    window.history.replaceState({}, '', '/design/index.html?component=GithubMergeBox&scenario=ready')
+    render(<DesignApp modules={[mergeBoxScenarios]} />)
+    await screen.findByRole('switch', { name: 'mergeState.isDraft' })
+
+    const checks = document.querySelector('details[data-path="mergeState.checks"]') as HTMLDetailsElement
+    expect(checks.open).toBe(true)
+    fireEvent.click(checks.querySelector('summary')!)
+    await waitFor(() => expect(checks.open).toBe(false))
+
+    fireEvent.click(screen.getByRole('switch', { name: 'mergeState.isDraft' }))
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'mergeState.isDraft' }).getAttribute('aria-checked')).toBe('true'))
+    expect((document.querySelector('details[data-path="mergeState.checks"]') as HTMLDetailsElement).open).toBe(false)
+  })
 })

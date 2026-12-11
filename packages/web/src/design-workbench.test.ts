@@ -73,6 +73,8 @@ describe('design address', () => {
     expect(shellQuote('GithubMergeBox')).toBe('GithubMergeBox')
     expect(shellQuote('shots/a-1.png')).toBe('shots/a-1.png')
     expect(shellQuote('a b')).toBe("'a b'")
+    expect(shellQuote('375,768')).toBe('375,768')
+    expect(addressCommand({ component: 'Box', themes: ['dark', 'light'], widths: [375, 768] })).toBe('npm run design -- Box --themes dark,light --widths 375,768')
     expect(shellQuote("x; rm -rf ~ 'y'")).toBe(`'x; rm -rf ~ '\\''y'\\'''`)
     expect(addressCommand({ component: 'Box$(id)', scenario: 'has space' }, { sheet: 'my sheet.png' })).toBe(
       "npm run design -- 'Box$(id)' --scenario 'has space' --sheet 'my sheet.png'",

@@ -69,7 +69,7 @@ export function isNavigation(from: DesignAddress, to: DesignAddress): boolean {
 
 /** POSIX-shell quote: safe words stay bare, anything else is single-quoted. */
 export function shellQuote(value: string): string {
-  return /^[A-Za-z0-9._:/-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`
+  return /^[A-Za-z0-9._:/,-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`
 }
 
 /** The headless/agent command that reproduces an address. */

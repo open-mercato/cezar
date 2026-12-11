@@ -208,6 +208,8 @@ export function FrameHost({ entries, initial }: { entries: readonly DesignScenar
       },
     }
     return () => {
+      // Supersede any set() still loading its module, so it never sets state after unmount.
+      seq.current += 1
       delete window.__cezDesign
     }
   }, [entries])
