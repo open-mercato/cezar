@@ -9824,6 +9824,7 @@ export function createAppParts(deps: ServerDeps) {
     ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
     ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
     ...(run.parked !== undefined ? { parked: run.parked } : {}),
+    ...(run.monitorHandoff !== undefined ? { monitorHandoff: run.monitorHandoff } : {}),
     workflow: run.workflow,
     ...(run.tags !== undefined && run.tags.length > 0 ? { tags: run.tags } : {}),
     ...(run.branch !== undefined ? { branch: run.branch } : {}),

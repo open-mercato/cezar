@@ -34,6 +34,7 @@ export function projectCostTask(
     status: DashboardCostTask['status'];
     awaitingAnswerSince?: string;
     idleClosedAt?: string;
+    monitorHandoff?: DashboardCostTask['monitorHandoff'];
     createdAt: string;
     startedAt?: string;
     finishedAt?: string;
@@ -57,6 +58,7 @@ export function projectCostTask(
     status: run.status,
     ...(run.awaitingAnswerSince !== undefined ? { awaitingAnswerSince: run.awaitingAnswerSince } : {}),
     ...(run.idleClosedAt !== undefined ? { idleClosedAt: run.idleClosedAt } : {}),
+    ...(run.monitorHandoff !== undefined ? { monitorHandoff: run.monitorHandoff } : {}),
     createdAt: run.createdAt,
     ...(run.startedAt !== undefined ? { startedAt: run.startedAt } : {}),
     ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
