@@ -694,10 +694,10 @@ describe('dedupeGoalChecklist', () => {
       ['pr:p1#95', 'merge', false],
     ]);
     const reviewRunsMerged = new Map([['p1', new Map([['rev-95', { ...reviewRun, prEnded: { number: 95, state: 'merged' as const, at } }]])]]);
+    // Once PR #95 merges, pr:p1#95 settles out of open priorities while the review item stays open.
     expect(goalChecklistPriorities(reviewGoal, reviewRunsMerged).map(({ id, done }) => [id, done])).toEqual([
       ['item-rev', false],
     ]);
-    // Standalone pr: row ticks done on merge (not hidden by a review item).
     expect(withLandedChecklist(reviewGoal, reviewRunsMerged).checklist?.mine?.[0]?.done).toBe(false);
 
     // An implementing item takes over pr:p1#95, keeps finalRole: 'merge', and ticks when the PR merges.

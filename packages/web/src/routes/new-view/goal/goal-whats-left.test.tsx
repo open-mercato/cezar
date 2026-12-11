@@ -309,6 +309,41 @@ describe('deriveWhatsLeftItems: item-linked children', () => {
     expect(open).toEqual([])
   })
 
+  it('keeps the parent PR row and ticks it on merge when an open item links a dispatched child', () => {
+    const goal = baseGoal({
+      checklist: {
+        mine: [{ id: 'item-child', title: 'Fix billing edge case', done: false, task: { projectId: 'shop', runId: 'r-child' } }],
+      },
+      itemWork: {
+        'item-child': { state: 'working', prs: [{ projectId: 'shop', number: 320, url: 'https://github.com/acme/shop/pull/320' }] },
+      },
+    })
+    const leadOpen = task({
+      runId: 'r-lead',
+      title: 'Ship billing updates',
+      prNumber: 320,
+      prUrl: 'https://github.com/acme/shop/pull/320',
+      prStatus: 'open',
+      taskState: 'in_progress',
+    })
+    const childTask = task({
+      runId: 'r-child',
+      title: 'Fix billing edge case',
+      viaItem: true,
+      leadRunId: 'r-lead',
+      taskState: 'in_progress',
+    })
+    expect(deriveWhatsLeftItems(goal, [leadOpen, childTask]).map(({ id, done }) => [id, done])).toEqual([
+      ['pr:shop#320', false],
+      ['item-child', false],
+    ])
+    const leadMerged = { ...leadOpen, prStatus: 'merged' as const, prEndedAt: '2026-12-02T10:00:00.000Z', taskState: 'done' as const }
+    expect(deriveWhatsLeftItems(goal, [leadMerged, childTask]).map(({ id, done }) => [id, done])).toEqual([
+      ['pr:shop#320', true],
+      ['item-child', false],
+    ])
+  })
+
   it('does not add a duplicate pr: item when an open item already shows that PR chip via itemWork', () => {
     const goal = baseGoal({
       checklist: {

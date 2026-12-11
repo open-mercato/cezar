@@ -208,9 +208,12 @@ export function deriveWhatsLeftItems(
     )
     const eligible = gate !== 'review' && gate !== 'verify' && mine.doneBy !== 'goal-pr' && !mine.fixedIn?.goalPr && canImplement
     if (!eligible) continue
+    const isDispatchedChild = Boolean(linked?.viaItem && linked.leadRunId)
     const minePrKeys = new Set<string>()
-    for (const pr of work?.prs ?? []) minePrKeys.add(prKey(pr))
-    if (linked?.prNumber !== undefined) minePrKeys.add(`${linked.projectId}#${linked.prNumber}`)
+    if (!isDispatchedChild) {
+      for (const pr of work?.prs ?? []) minePrKeys.add(prKey(pr))
+      if (linked?.prNumber !== undefined && !linked.viaItem) minePrKeys.add(`${linked.projectId}#${linked.prNumber}`)
+    }
     const key = taskKey(mine.task!)
     allEligibleMineTasks.add(key)
     if (!mine.done) addId(openMineByTask, key, mine.id)
