@@ -68,7 +68,9 @@ describe('ChecklistSidebarItem', () => {
     expect(title.getAttribute('title')).toBe(item.title)
     expect(title.firstElementChild?.classList.contains('truncate')).toBe(true)
     const titleLine = title.closest('[data-slot="checklist-item-title-line"]')!
-    expect(titleLine.nextElementSibling).toBe(chip)
+    // An item with no task says so between its title and its chips (spec 2026-12-11 §4).
+    expect(titleLine.nextElementSibling?.getAttribute('data-slot')).toBe('checklist-item-not-started')
+    expect(titleLine.nextElementSibling?.nextElementSibling).toBe(chip)
     expect(screen.queryByText(props.detail)).toBeNull()
     fireEvent.click(chip)
     expect(onChipClick).toHaveBeenCalledOnce()

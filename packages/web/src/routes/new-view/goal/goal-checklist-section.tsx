@@ -27,8 +27,8 @@ import { ChecklistSidebarItem, routineChecklistStatusText } from './goal-checkli
 import { itemNextStep } from './goal-item-next-step'
 import { ItemRaisedInChat, itemTasks } from './goal-item-tasks'
 import { GoalNeedsYouLine } from './goal-needs-you'
-import { goalPath } from '../paths'
-import { GoalDatedList, GoalListView, GoalScopeContext, GoalTaskListOriginContext, type GoalDatedListRow, type GoalScope } from './goal-panel'
+import { goalPath, goalTaskPath } from '../paths'
+import { GoalDatedList, GoalListView, GoalScopeContext, GoalTaskListOriginContext, taskHref, type GoalDatedListRow, type GoalScope } from './goal-panel'
 import { goalPrKey, type GoalTasksView } from './goal-tasks'
 import {
   deriveWhatsLeftItems,
@@ -65,8 +65,19 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     }
     return [...refs.values()]
   }, [derived, goalTasksByKey])
+  // Each open item's task, for its diff signal; the index row carries `diffStat` when known.
+  const primaryRefs = useMemo(() => {
+    const refs = new Map(missingWorkers.map((task) => [`${task.projectId}/${task.runId}`, task] as const))
+    for (const item of derived) {
+      if (item.done) continue
+      const [task] = itemTasks(item, tasks)
+      const ref = task ?? item.task
+      if (ref) refs.set(`${ref.projectId}/${ref.runId}`, { projectId: ref.projectId, runId: ref.runId })
+    }
+    return [...refs.values()]
+  }, [derived, missingWorkers, tasks])
   const workers = useQueries({
-    queries: missingWorkers.map((task) => runReferenceQuery(task.projectId, { runId: task.runId })),
+    queries: primaryRefs.map((task) => ({ ...runReferenceQuery(task.projectId, { runId: task.runId }), staleTime: 60_000 })),
     combine: (queries) => queries.flatMap((query) => query.data?.runs ?? []),
   })
   const items = useMemo(
@@ -141,7 +152,13 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     }
   }
 
+  const diffOf = (task: { projectId: string; runId: string } | undefined) => {
+    const stat = task && workers.find((run) => run.projectId === task.projectId && run.id === task.runId)?.diffStat
+    return stat && (stat.adds || stat.dels) ? { adds: stat.adds, dels: stat.dels } : undefined
+  }
+
   return {
+    diffOf,
     openItems: items.filter((item) => !item.done),
     doneItems: items.filter((item) => item.done),
     links,
@@ -289,6 +306,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 }) {
   const checklist = useGoalChecklist({ manager, goal, view, mergeLinks, scope })
   const { openItems, doneItems } = checklist
+  const taskOrigin = useContext(GoalTaskListOriginContext)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const phone = useNewViewPhone()
   const coarsePointer = useMediaQuery('(pointer: coarse)')
@@ -384,6 +402,9 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
       const status = checklist.statusOfPr(candidate)
       return status !== undefined && status !== 'merged' && status !== 'closed'
     }) ?? prs[0]
+    const [task] = tasks
+    const href = task ? taskHref(task, scope) : item.task ? goalTaskPath(scope.workspaceId, scope.goalId, item.task.projectId, item.task.runId) : undefined
+    const raisedHref = item.fromMessageId ? `${goalPath(scope.workspaceId, scope.goalId)}#message-${encodeURIComponent(item.fromMessageId)}` : undefined
     const detail = open ? (renderItemDetail ? renderItemDetail(item) : (
       <ItemStatusDetail item={item} scope={scope} tasks={tasks} prs={prs} primary={pr} statusOfPr={checklist.statusOfPr} />
     )) : null
@@ -404,8 +425,12 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
             expanded={open}
             detailId={detailId}
             onShowAll={() => { if (!open) toggleExpand(item.id) }}
+            diff={checklist.diffOf(task ?? item.task)}
           />
         )}
+        taskHref={href}
+        taskLinkState={href && taskOrigin && href.startsWith(`${taskOrigin.fromGoalList.goal}/tasks/`) ? taskOrigin : undefined}
+        raisedHref={raisedHref}
         orderControl={orderControl}
         running={running}
         reordering={compactReorder && reordering}

@@ -329,9 +329,46 @@ export function deriveWhatsLeftItems(
       } : {}),
     })
   }
-  return items.map((item) => {
+  return withoutDuplicatePrRows(items, tasks).map((item) => {
     const removal = removals.get(item.id)
     return removal ? { ...item, removal } : item
+  })
+}
+
+/**
+ * A PR that another row already carries as its chip is listed once (spec 2026-12-11 §4): its own
+ * `pr:` row goes, unless that row is still open while every row carrying it is done.
+ */
+function withoutDuplicatePrRows(items: WhatsLeftItem[], tasks: readonly GoalTask[]): WhatsLeftItem[] {
+  const taskKey = (ref: { projectId: string; runId: string }) => `${ref.projectId}/${ref.runId}`
+  const prOfTask = new Map(tasks.flatMap((task) => task.prNumber === undefined ? [] : [[taskKey(task), prKey({ projectId: task.projectId, number: task.prNumber })] as const]))
+  const carriedOpen = new Set<string>()
+  const carried = new Set<string>()
+  const carry = (key: string | undefined, item: WhatsLeftItem) => {
+    if (!key) return
+    carried.add(key)
+    if (!item.done) carriedOpen.add(key)
+  }
+  const byId = new Map(items.map((item) => [item.id, item]))
+  for (const item of items) {
+    if (item.id.startsWith('pr:')) continue
+    if (item.pr) carry(prKey(item.pr), item)
+    for (const pr of item.work?.prs ?? []) carry(prKey(pr), item)
+    if (item.task) carry(prOfTask.get(taskKey(item.task)), item)
+    if (item.work?.worker) carry(prOfTask.get(taskKey(item.work.worker)), item)
+  }
+  // A goal task that works on a listed item shows its PR on that item's row.
+  for (const task of tasks) {
+    if (task.prNumber === undefined) continue
+    for (const entry of task.items ?? []) {
+      const item = byId.get(entry.id)
+      if (item) carry(prOfTask.get(taskKey(task)), item)
+    }
+  }
+  return items.filter((item) => {
+    if (!item.id.startsWith('pr:') || !item.pr) return true
+    const key = prKey(item.pr)
+    return !(carriedOpen.has(key) || (item.done && carried.has(key)))
   })
 }
 

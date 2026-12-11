@@ -1,3 +1,4 @@
+import { ChevronRightIcon } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
@@ -78,8 +79,22 @@ function checklistStatus(item: WhatsLeftItem): { state: TaskState; label: string
   return { state: 'queued', label: 'Open' }
 }
 
-export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemoval, detail, onStartGap, startingGap, chips, orderControl, running, reordering, onToggleReordering, highlighted }: {
+/** Lines a task changed, when the run's index carries them (spec 2026-12-11 §4). */
+export function ChecklistDiffSignal({ adds, dels }: { adds: number; dels: number }) {
+  return (
+    <span data-slot="goal-checklist-diff" title={`${adds} added, ${dels} removed`} className="shrink-0 text-meta font-medium tabular-nums">
+      <span className="text-success-strong">+{adds}</span> <span className="text-danger-strong">−{dels}</span>
+    </span>
+  )
+}
+
+export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemoval, detail, onStartGap, startingGap, chips, orderControl, running, reordering, onToggleReordering, highlighted, taskHref, taskLinkState, raisedHref }: {
   item: WhatsLeftItem
+  /** The item's task: the title opens it, and expand moves to the chevron (spec 2026-12-11 §4). */
+  taskHref?: string | undefined
+  taskLinkState?: unknown
+  /** An item with no task and no way to start one points at the chat message that raised it. */
+  raisedHref?: string | undefined
   expanded: boolean
   onExpand: () => void
   onRequestRemoval: (item: WhatsLeftItem) => Promise<unknown>
@@ -106,6 +121,9 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   const marked = hasReferenceMarker(item.title)
   const plainTitle = inlineReferenceText(item.title)
   const press = useLongPress({ onLongPress: () => onToggleReordering?.(), onClick: onExpand, touchOnly: true, holdOnly: true, haptic: true })
+  const linkPress = useLongPress({ onLongPress: () => onToggleReordering?.(), touchOnly: true, holdOnly: true, haptic: true })
+  const notStarted = !item.done && !taskHref && !item.task && !item.routine && !item.pr && (item.work?.state ?? 'none') === 'none'
+  const startGap = notStarted ? onStartGap : undefined
   const gripVisibility = working || reordering
     ? '[--checklist-grip-opacity:1] [--checklist-grip-events:auto]'
     : [
@@ -140,7 +158,26 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             ) : null}
             <span id={statusId} hidden>{statusLabel}</span>
           </span>
-          {marked ? (
+          {taskHref ? (
+            <Link
+              to={taskHref}
+              state={taskLinkState}
+              aria-describedby={statusId}
+              data-slot="checklist-item-open"
+              {...(onToggleReordering ? linkPress : {})}
+              title={plainTitle}
+              className={cn(
+                'relative min-w-0 flex-1 rounded-lg text-left text-ui leading-5 text-foreground outline-none hover:underline hover:underline-offset-2 focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                onToggleReordering && PRESSABLE_CLASS,
+                item.done && 'text-muted-foreground line-through',
+              )}
+            >
+              <span data-slot="checklist-item-title" className={expanded ? 'block wrap-anywhere' : 'block truncate'}>
+                {/* Plain text: a reference chip's own link cannot nest in this one. */}
+                {plainTitle}
+              </span>
+            </Link>
+          ) : marked ? (
             // A button can't hold the chips' own links: it stays the title's overlay, the chips sit above it.
             <div className={cn('relative min-w-0 flex-1 text-ui leading-5 text-foreground', item.done && 'text-muted-foreground line-through')}>
               <button
@@ -180,6 +217,20 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             </button>
           )}
           <div className="relative z-10 flex shrink-0 items-center gap-0.5">
+            {taskHref ? (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                aria-controls={expanded ? detailId : undefined}
+                aria-label={`Details for ${plainTitle}`}
+                title="Details"
+                data-slot="checklist-item-expand"
+                onClick={onExpand}
+                className="grid size-6 place-items-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:size-8"
+              >
+                <ChevronRightIcon className={cn('size-3.5 transition-transform motion-reduce:transition-none', expanded && 'rotate-90')} aria-hidden="true" />
+              </button>
+            ) : null}
             <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} {...(reordering ? { reordering } : {})} onToggleReordering={onToggleReordering} />
           </div>
         </div>
@@ -194,13 +245,25 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             ) : null}
           </div>
         ) : null}
+        {notStarted ? (
+          <div data-slot="checklist-item-not-started" className="relative z-10 ml-(--checklist-title-indent) flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-muted-foreground">
+            <span>Not started</span>
+            {startGap ? (
+              <Button type="button" variant="outline" size="sm" disabled={startingGap} data-slot={`whats-left-start-${item.gapId}`} onClick={startGap} className="h-6 px-2 text-label">
+                {startingGap ? 'Starting…' : 'Start task'}
+              </Button>
+            ) : raisedHref ? (
+              <Link to={raisedHref} data-slot="checklist-item-raised" className="underline underline-offset-2 hover:text-foreground">Raised in the chat</Link>
+            ) : null}
+          </div>
+        ) : null}
         {chips?.(detailId)}
       </div>
       {expanded ? (
         <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-(--checklist-title-indent) flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
           {/* The detail carries the item's one action (item-57061c); no second Open or result link here. */}
           {detail}
-          {onStartGap && !item.done ? (
+          {onStartGap && !item.done && !startGap ? (
             <Button type="button" variant="outline" size="sm" disabled={startingGap} data-slot={`whats-left-start-${item.gapId}`} onClick={onStartGap} className="h-6 self-start px-2 text-label">
               {startingGap ? 'Starting…' : 'Start task'}
             </Button>
