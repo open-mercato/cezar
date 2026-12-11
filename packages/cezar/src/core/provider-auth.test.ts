@@ -2637,3 +2637,12 @@ describe('inconclusive probe reports', () => {
     expect(onInconclusive).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('mockProviderSignedOut (dry-run first-run fixture)', () => {
+  it('is inert outside a dry run and honours the list inside one', async () => {
+    const { mockProviderSignedOut } = await import('./provider-auth.ts');
+    expect(mockProviderSignedOut('claude', { CEZ_MOCK_PROVIDERS_SIGNED_OUT: '*' })).toBe(false);
+    expect(mockProviderSignedOut('claude', { CEZ_DRY_RUN: '1', CEZ_MOCK_PROVIDERS_SIGNED_OUT: 'codex' })).toBe(false);
+    expect(mockProviderSignedOut('codex', { CEZ_DRY_RUN: '1', CEZ_MOCK_PROVIDERS_SIGNED_OUT: 'codex' })).toBe(true);
+  });
+});

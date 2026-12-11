@@ -1,4 +1,4 @@
-import { lazy, useEffect, type ComponentType, type LazyExoticComponent } from 'react'
+import { createElement, lazy, useEffect, useState, type ComponentType, type LazyExoticComponent } from 'react'
 import { useLocation } from 'react-router'
 
 import {
@@ -334,13 +334,38 @@ export function isForeignError(
 ): boolean {
   const message = event.message ?? ''
   if (message === 'Script error.' && !event.filename && !event.error) return true
-  if (isExtensionError(event.error)) return true
+  if (isExtensionError(event.error) || isInlineScriptError(event.error)) return true
   // The thrown error's own words where there is one; the event's message adds an engine prefix.
   const text = event.error instanceof Error ? `${event.error.name}: ${event.error.message}` : message
   if (/\bwindow\.ethereum\b/.test(text)) return true
   return (
     /\btranslated-(ltr|rtl)\b/.test(root.className) &&
     /NotFoundError: (Failed to execute '(removeChild|insertBefore)' on 'Node'|Node\.(removeChild|insertBefore):)/.test(text)
+  ) || isWebKitDetachedNode(event.error, text)
+}
+
+/** WebKit's wording of React losing a DOM node (iOS Safari translation, reader or extensions
+ *  rewrite the tree): the message names no method, so the native top frame is the signature
+ *  (598e7390, 44b19e24). */
+function isWebKitDetachedNode(error: unknown, text: string): boolean {
+  if (!/^NotFoundError: The object can not be found here\.?$/.test(text)) return false
+  const stack = error instanceof Error ? error.stack : undefined
+  return /^(insertBefore|removeChild)@\[native code\]/.test((stack ?? '').trimStart())
+}
+
+/** An error whose every stack frame sits in the HTML document itself — an inline script. cezar's
+ *  bundle only ever runs from a script file, so these frames belong to something injected into
+ *  the page, e.g. an iOS Safari extension (604fe9c6, c5d4be31). */
+export function isInlineScriptError(error: unknown): boolean {
+  const stack = error instanceof Error ? error.stack : undefined
+  if (!stack) return false
+  const frames = stack.split('\n').filter((line) => STACK_FRAME.test(line))
+  return (
+    frames.length > 0 &&
+    frames.every((frame) => {
+      const url = frame.replace(/^\s+at\s+(?:.*\()?/, '').replace(/^[^\s@]*@/, '').replace(/\)?\s*$/, '')
+      return !/\[native code\]/.test(url) && !/\.(?:m?js|tsx?)(?::\d+){0,2}$/.test(url) && /:\d+:\d+$/.test(url)
+    })
   )
 }
 
@@ -376,7 +401,16 @@ function isFetchWrapped(): boolean {
 export function isForeignRejection(reason: unknown, fetchWrapped: () => boolean = isFetchWrapped): boolean {
   if (isExtensionError(reason)) return true
   const name = typeof reason === 'object' && reason !== null ? (reason as { name?: unknown }).name : undefined
-  return name === 'AbortError' && fetchWrapped()
+  if (name !== 'AbortError') return false
+  return fetchWrapped() || isSupersededQueryAbort(reason)
+}
+
+/** An `AbortError` TanStack Query raised itself: a refetch superseded an in-flight one
+ *  (`invalidateQueries` → `refetchQueries` → `cancel` → `onCancel` → `abort()`), so it is a
+ *  deliberate abort, never a crash (telemetry d91a3fdb). */
+export function isSupersededQueryAbort(reason: unknown): boolean {
+  const stack = typeof reason === 'object' && reason !== null ? (reason as { stack?: unknown }).stack : undefined
+  return typeof stack === 'string' && /\bonCancel\b/.test(stack) && /\b(?:refetchQueries|cancelQueries|invalidateQueries|resetQueries)\b/.test(stack)
 }
 
 /** An asset URL as the bundle file alone (`index-<hash>.js`) — never the origin or a query. */
@@ -528,9 +562,17 @@ export function scrubToastMessage(message: string, projects: readonly string[] =
   return out.replace(/:\s+\S.*$/s, ': <detail>')
 }
 
+/** The toast `fetchOrThrow` raises when the server never answered. */
+export function isUnreachableToast(message: string): boolean {
+  return message.startsWith('cannot reach the cezar server')
+}
+
 /** Every red toast the user saw — "session closed", "cannot reach the cezar server" — is a
  *  failure they hit, so it is reported like an uncaught one, with the call that caused it. */
 function reportErrorToast(message: string): void {
+  // The server was unreachable (restart, sleeping laptop, dropped link): the toast tells the user,
+  // but it is not a cockpit bug (telemetry 6aa63f26, c8bdcdac).
+  if (isUnreachableToast(message)) return
   const { type, context } = errorToastReport(recentFailedRequest())
   reportClientError(scrubToastMessage(message), 'toast', { type, context })
 }
@@ -582,6 +624,23 @@ export function lazyRoute<T extends ComponentType<any>>(
       throw error
     }),
   )
+}
+
+/** Render an already-loaded page directly, without a second Suspense reveal delay. */
+export function preloadableRoute<Props extends object>(name: string, load: () => Promise<ComponentType<Props>>) {
+  let loaded: ComponentType<Props> | undefined
+  let pending: Promise<ComponentType<Props>> | undefined
+  const preload = () => pending ??= load().then(
+    (component) => (loaded = component),
+    (error: unknown) => { pending = undefined; throw error },
+  )
+  const Lazy = lazyRoute(name, () => preload().then((component) => ({ default: component })))
+  function Route(props: Props) {
+    // Keep the chosen component type for this mount so a completed preload cannot reset page state.
+    const [Component] = useState(() => loaded ?? Lazy)
+    return createElement(Component as ComponentType<Props>, props)
+  }
+  return { Route, preload }
 }
 
 let handlersInstalled = false

@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../../core/process-launch.ts';
 
 /**
  * The process groups under a shell (spec `.ai/specs/2026-10-07-task-workspace.md` §6: "stops its

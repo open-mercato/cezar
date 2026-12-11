@@ -1,6 +1,6 @@
 # Manager connectors (2026-11-12)
 
-Extends `2026-10-31-managers.md` § Safety. Contract: `packages/contract/src/managers.ts` § connectors.
+Extends `implemented/2026-10-31-managers.md` § Safety. Contract: `packages/contract/src/managers.ts` § connectors.
 
 ## Problem
 

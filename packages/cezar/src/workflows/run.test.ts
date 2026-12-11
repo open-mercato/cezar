@@ -18,7 +18,7 @@ import { parseAskMarker } from '../core/ask.ts';
 import type { UiEvent } from '../core/ui-events.ts';
 import { ClaudeCliRunner } from '../core/claude-cli-runner.ts';
 import { createWorktree, removeWorktree } from '../git-worktree.ts';
-import { agentTmpDir } from '../runs/agent-tmpdir.ts';
+import { agentTmpRoots } from '../runs/agent-tmpdir.ts';
 import { RunStore, type RunRecord, type StepState } from '../runs/store.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { parseTaskMarkers } from '../runs/task-markers.ts';
@@ -2839,6 +2839,25 @@ describe('CEZ:ASK parks as waiting and emits ask.requested (#473)', () => {
     expect(assistantText.some((text) => text.includes('I wrote CEZ:ASK {"questions":[]} by mistake'))).toBe(true);
   }, 30_000);
 
+  // Review of #2616: a task run used to raise only the last stacked card, and a broken middle
+  // line or a `CEZ:ASK` inside a question's own text lost the cards above it.
+  it('stacked CEZ:ASK lines raise one card with every question; a broken line is stripped and noted', async () => {
+    const record = manager.startRun(SINGLE_STEP, { task: 'mock:ask-stack choose', worktree: false });
+    currentId = record.id;
+    await waitFor(record.id, (r) => r?.status === 'waiting');
+    const events = readEvents(record.id);
+    const asks = events.filter((e) => e.type === 'ask.requested');
+    expect(asks).toHaveLength(1);
+    expect((asks[0]!.questions as Array<{ question: string }>).map((q) => q.question)).toEqual([
+      'Ship the scope fix? It says CEZ:ASK in passing.',
+      'Update the docs too?',
+    ]);
+    expect(events.filter((e) => e.type === 'note' && String(e.message).includes('not valid JSON'))).toHaveLength(1);
+    const assistantText = events.filter((e) => e.type === 'text').map((e) => String(e.text)).join('\n');
+    expect(assistantText).not.toContain('CEZ:ASK');
+    expect(assistantText).not.toContain('"questions"');
+  }, 30_000);
+
   // #936 — a payload one closing brace short used to die at `JSON.parse` and
   // throw away a fully-formed card: no chips, the raw JSON left in the
   // transcript, and a dim note where the question should have been. The closer
@@ -4119,10 +4138,11 @@ describe('registry /skill expansion survives a continuation (#811)', () => {
     // #999 moved agent scratch out of the checkout, so occupying `.ai/cezar/tmp`
     // no longer breaks anything. Break the preflight where it now lives: the
     // run's hashed project namespace, held by a FILE so mkdir cannot pass it.
-    const scratch = agentTmpDir(join(repoRoot, '.ai/cezar'), id);
-    mkdirSync(dirname(dirname(scratch)), { recursive: true });
-    rmSync(dirname(scratch), { recursive: true, force: true });
-    writeFileSync(dirname(scratch), 'not a directory', 'utf8');
+    for (const ns of agentTmpRoots(join(repoRoot, '.ai/cezar'))) {
+      mkdirSync(dirname(ns), { recursive: true });
+      rmSync(ns, { recursive: true, force: true });
+      writeFileSync(ns, 'not a directory', 'utf8');
+    }
     expect(manager.continueRun(id, { runner: 'codex' })).toEqual({ ok: true });
     await waitFor(() => store.getRun(id)?.status === 'failed');
     const failed = store.getRun(id)?.steps.find((s) => s.id === 'continue-1');

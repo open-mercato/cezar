@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawnScript } from '../core/process-launch.ts';
 import type { LifecycleOutputFrame, LifecycleProcessIdentity } from '@open-mercato/cezar-contract';
 export type { LifecycleProcessIdentity } from '@open-mercato/cezar-contract';
+import { statSync } from 'node:fs';
 import { hostname } from 'node:os';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
+import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
 import { collectSecretValues, redactSecrets } from '../core/secret-redaction.ts';
 import { StreamRedaction } from '../runs/stream-redaction.ts';
 
@@ -11,6 +14,32 @@ export const LIFECYCLE_DEFAULT_TIMEOUT_SECONDS = 1_800;
 export const LIFECYCLE_OUTPUT_LIMIT = 1024 * 1024;
 export const LIFECYCLE_FRAME_LIMIT = 16 * 1024;
 const execFileAsync = promisify(execFile);
+
+/** System32/SysWOW64/WindowsApps bash.exe is the WSL launcher, not a shell (#2680). */
+const WSL_LAUNCHER_DIR = /(^|[\\/])(system32|syswow64|windowsapps)([\\/]|$)/i;
+
+/** The bash to run lifecycle commands under: an explicit bashPath wins, otherwise the first
+ *  bash.exe on PATH that is not the WSL launcher. Undefined when Windows has no usable bash,
+ *  so the caller fails with a visible spawn error instead of silently running inside WSL. */
+export function resolveBashPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (platform !== 'win32') return 'bash';
+  for (const entry of (env.PATH ?? env.Path ?? '').split(delimiter)) {
+    const dir = entry.replace(/^"(.*)"$/, '$1');
+    if (!isAbsolute(dir) || WSL_LAUNCHER_DIR.test(dir)) continue;
+    const candidate = join(dir, 'bash.exe');
+    try { if (statSync(candidate).isFile()) return candidate; } catch { /* not here */ }
+  }
+  // Git for Windows keeps bash.exe off PATH by default; probe its install locations (#2680).
+  const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LocalAppData && join(env.LocalAppData, 'Programs')].filter(Boolean) as string[];
+  for (const root of roots) {
+    for (const sub of [['Git', 'bin'], ['Git', 'usr', 'bin']] as const) {
+      const candidate = join(root, ...sub, 'bash.exe');
+      try { if (statSync(candidate).isFile()) return candidate; } catch { /* not here */ }
+    }
+  }
+  return undefined;
+}
+
 export type LifecycleExecutorOutput = Pick<LifecycleOutputFrame, 'stream' | 'text'>;
 export interface LifecycleExecutorOptions {
   /** Already validated/rendered by templates.ts. */
@@ -134,14 +163,23 @@ export async function executeLifecycleCommand(options: LifecycleExecutorOptions)
       }
     }
   };
-  const bash = options.bashPath ?? 'bash';
+  const bash = options.bashPath ?? resolveBashPath();
+  if (!bash) {
+    return { state: 'failed', exitCode: null, quiescent: true, truncated: false,
+      reason: 'No usable bash found on PATH: install Git Bash (the System32 bash.exe is the WSL launcher, #2680)' };
+  }
   // Keep the Windows supervisor alive until taskkill has captured its tree. The
   // command itself still receives EOF on stdin; the private marker is not output.
   const wrapper = windows
     ? `IFS= read -r _cezar_launch || exit 125; "$0" -c "$1" </dev/null; _cezar_status=$?; printf '\\n%s:%s\\n' "$2" "$_cezar_status" >&2; IFS= read -r _cezar_shutdown`
     : 'IFS= read -r _cezar_launch || exit 125; exec "$0" -c "$1"';
-  const child = spawn(bash, ['-c', wrapper, bash, options.command, completionMarker], {
-    cwd: options.cwd, env: process.env, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+  // Setup and teardown have no account or tracker grant of their own.
+  const accountOnly = inheritedEndpointEnvFilter(process.env);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    !accountOnly(name) && name.toUpperCase() !== 'CEZ_TRACKER_CAPABILITY',
+  ));
+  const child = spawnScript(bash, ['-c', wrapper, bash, options.command, completionMarker], {
+    cwd: options.cwd, env, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
   });
   const closed = new Promise<void>(resolve => child.once('close', () => { childClosed = true; resolve(); }));
   child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');

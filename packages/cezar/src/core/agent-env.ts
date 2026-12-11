@@ -17,7 +17,7 @@
  */
 
 import type { AgentBackend } from './agent-runner.ts';
-import { SECRET_NAME_RE } from './secret-redaction.ts';
+import { SECRET_NAME_RE, isCredentialName } from './secret-redaction.ts';
 
 /**
  * Env var names are matched case-INSENSITIVELY (#427 review). Windows spells
@@ -287,6 +287,15 @@ const GH_ALLOW_NAMES: ReadonlySet<string> = upperSet([
   'GH_CONFIG_DIR',
 ]);
 
+/** The `GH_ALLOW_NAMES` that authenticate: the tokens, and the config dir whose `hosts.yml` holds one.
+ *  `GH_HOST` only names a host and is not one of them. */
+const GH_CREDENTIAL_NAMES: ReadonlySet<string> = upperSet([
+  'GITHUB_TOKEN',
+  'GH_TOKEN',
+  'GH_ENTERPRISE_TOKEN',
+  'GH_CONFIG_DIR',
+]);
+
 /**
  * Claude Code can be pointed at Bedrock or Vertex instead of the Anthropic API
  * by `CLAUDE_CODE_USE_BEDROCK=1` / `CLAUDE_CODE_USE_VERTEX=1`. Those toggles
@@ -350,21 +359,58 @@ export function isClaudeBackend(backend: AgentBackend): boolean {
   return backend === 'claude' || backend === 'claude-cli';
 }
 
+export const MANAGED_ANTHROPIC_MARKER = 'CEZAR_MANAGED_ANTHROPIC_KEY';
+const ANTHROPIC_ENDPOINT_NAMES = upperSet(['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL']);
+
+function hasManagedClaudeEnv(source: NodeJS.ProcessEnv): boolean {
+  if (Object.entries(source).some(([name, value]) => name.toUpperCase() === MANAGED_ANTHROPIC_MARKER && value === '1')) return true;
+  // The selected account's launch spec carries metadata before spawning adds the marker.
+  const endpoint = readVar(source, 'CEZAR_ENDPOINT_URL');
+  return Boolean(endpoint && readVar(source, 'CEZAR_ENDPOINT_ACCOUNT') && endpoint === readVar(source, 'ANTHROPIC_BASE_URL'));
+}
+
+/** A nested cockpit must strip its parent account's credentials from unrelated launches. */
+export function inheritedEndpointEnvFilter(...sources: Array<NodeJS.ProcessEnv | undefined>): (name: string) => boolean {
+  const managedClaudeKey = sources.some((source) => source && hasManagedClaudeEnv(source));
+  return (name) => {
+    const key = name.toUpperCase();
+    return key.startsWith('CEZAR_ENDPOINT_')
+      || key === MANAGED_ANTHROPIC_MARKER
+      || (managedClaudeKey && ANTHROPIC_ENDPOINT_NAMES.has(key));
+  };
+}
+
+/** An explicit environment can replace inheritance, but cannot undo the inherited marker. */
+export function stripInheritedEndpointEnv(
+  source: NodeJS.ProcessEnv = process.env,
+  overrides?: NodeJS.ProcessEnv,
+  inherited?: NodeJS.ProcessEnv,
+): Record<string, string> {
+  const merged = overrides ? { ...source, ...overrides } : source;
+  const accountOnly = inheritedEndpointEnvFilter(source, overrides, overrides && merged, inherited);
+  return Object.fromEntries(
+    Object.entries(merged)
+      .filter((entry): entry is [string, string] => entry[1] !== undefined && !accountOnly(entry[0])),
+  );
+}
+
 export interface BuildChildEnvOptions {
   backend: AgentBackend;
-  /** Per-run env (CEZ_HANDOFF_FILE etc.) — always applied, wins over host. */
+  /** Per-run env (CEZ_HANDOFF_FILE etc.) overrides the host after credential filtering. */
   extraEnv?: Record<string, string>;
   /** Source env; defaults to `process.env`. */
   source?: NodeJS.ProcessEnv;
 }
 
 /**
- * Build the curated child environment for a spawned backend. `extraEnv`
- * (the runner's `spec.env`) is applied last so per-run vars always win.
+ * Build the curated child environment for a spawned backend. The provider
+ * launcher authorizes any selected account credential separately.
  */
 export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
   const source = opts.source ?? process.env;
-  const extra = opts.extraEnv ?? {};
+  const extraEnv = opts.extraEnv;
+  const accountOnly = inheritedEndpointEnvFilter(source, extraEnv, extraEnv && { ...source, ...extraEnv });
+  const extra = Object.fromEntries(Object.entries(opts.extraEnv ?? {}).filter(([name]) => !accountOnly(name)));
 
   // Names `extra` is about to define, normalized. The host copy of a var the
   // per-run env overrides must be DROPPED, not merely shadowed: env names are
@@ -383,19 +429,14 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
     const full: NodeJS.ProcessEnv = {};
     for (const [name, value] of Object.entries(source)) {
       // Task authority is per-launch even when full host inheritance is requested.
-      if (name.toUpperCase() === 'CEZ_TRACKER_CAPABILITY') continue;
+      if (name.toUpperCase() === 'CEZ_TRACKER_CAPABILITY' || accountOnly(name)) continue;
       if (!overridden.has(name.toUpperCase())) full[name] = value;
     }
     return { ...full, ...extra };
   }
 
   const backendPrefixes = BACKEND_ALLOW_PREFIXES[opts.backend] ?? BACKEND_ALLOW_PREFIXES.claude ?? [];
-  const passthrough = upperSet(
-    (readVar(source, 'CEZ_ENV_PASSTHROUGH') ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
-  );
+  const passthrough = readPassthrough(source);
 
   // Cloud auth is unlocked only for Claude Code backends. Keep this gate tied
   // to backend identity, not to whether an allowlist happens to contain the
@@ -419,7 +460,7 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
 
   const out: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(source)) {
-    if (value === undefined) continue;
+    if (value === undefined || accountOnly(name)) continue;
     if (overridden.has(name.toUpperCase())) continue; // the per-run value replaces it, whatever the spelling
     if (allow(name)) out[name] = value;
   }
@@ -452,4 +493,46 @@ export function buildChildEnv(opts: BuildChildEnvOptions): NodeJS.ProcessEnv {
     if (matchesPrefix(key, BASE_ALLOW_PREFIXES) && !looksSecret(key)) return true;
     return false;
   }
+}
+
+function readPassthrough(source: NodeJS.ProcessEnv): ReadonlySet<string> {
+  return upperSet(
+    (readVar(source, 'CEZ_ENV_PASSTHROUGH') ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+}
+
+/**
+ * The environment a workflow check command runs in: the host environment with its credentials
+ * removed. A check is the project's own verification command (`npm test`, `make lint`), so the
+ * host's PATH, toolchain and connection settings (`DATABASE_URL`, `REDIS_URL`, `AWS_PROFILE`)
+ * stay; what goes is every credential-shaped name — the one classification `secret-redaction.ts`
+ * also redacts by — except cezar's own `CEZ_*`, the shell/toolchain base the agent env forwards
+ * (`SSH_AUTH_SOCK`), and `gh` auth.
+ *
+ * `CEZ_ENV_PASSTHROUGH` names credentials to keep anyway; `CEZ_AGENT_ENV_FULL=1` keeps them all.
+ * `untrusted` (a fork PR's head) removes the `gh` credentials from whatever the rest of this
+ * function would have produced, the escape hatches included.
+ */
+export function buildCheckEnv(
+  source: NodeJS.ProcessEnv = process.env,
+  options: { untrusted?: boolean } = {},
+): NodeJS.ProcessEnv {
+  const full = isTruthy(readVar(source, 'CEZ_AGENT_ENV_FULL'));
+  const passthrough = readPassthrough(source);
+  const out: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    const key = name.toUpperCase();
+    if (options.untrusted && GH_CREDENTIAL_NAMES.has(key)) continue;
+    if (full || passthrough.has(key) || !isCheckCredential(key)) out[name] = value;
+  }
+  return out;
+}
+
+function isCheckCredential(key: string): boolean {
+  if (key.startsWith('CEZ_') || GH_ALLOW_NAMES.has(key) || BASE_ALLOW_NAMES.has(key)) return false;
+  return isCredentialName(key);
 }

@@ -116,6 +116,15 @@ export const selfUpdateApplyRequestSchema = z
   .strict();
 export type SelfUpdateApplyRequest = z.infer<typeof selfUpdateApplyRequestSchema>;
 
+/** `POST /api/v1/workspace/self-update/restart` — restarts the already-active managed install. */
+export const selfUpdateRestartRequestSchema = z
+  .object({
+    /** Wait until no task, manager turn or agent setup is working, then restart. */
+    whenIdle: z.boolean().optional(),
+  })
+  .strict();
+export type SelfUpdateRestartRequest = z.infer<typeof selfUpdateRestartRequestSchema>;
+
 /** `PUT /api/v1/workspace/self-update/channel`. */
 export const selfUpdateChannelRequestSchema = z.object({ channel: updateChannelSchema }).strict();
 export type SelfUpdateChannelRequest = z.infer<typeof selfUpdateChannelRequestSchema>;

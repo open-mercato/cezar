@@ -35,12 +35,14 @@ describe('every mutating route carries a typed body into AppType', () => {
   // mount is the same sub-app, so it stands or falls with this one.
   type _Checks = [
     Assert<HasTypedBody<'/api/v1/runs', '$post'>>,
+    Assert<HasTypedBody<'/api/v1/preview/heartbeat', '$post'>>,
     Assert<HasTypedBody<'/api/v1/impact', '$post'>>,
     Assert<HasTypedBody<'/api/v1/deferred-start/options', '$post'>>,
     Assert<HasTypedBody<'/api/v1/deferred-start/preview', '$post'>>,
     Assert<HasTypedBody<'/api/v1/deferred-start', '$post'>>,
     Assert<HasTypedBody<'/api/v1/tracker/association', '$put'>>,
     Assert<HasTypedBody<'/api/v1/tracker/connection', '$put'>>,
+    Assert<HasTypedBody<'/api/v1/tracker/connection/shared', '$put'>>,
     Assert<HasTypedBody<'/api/v1/plan', '$post'>>,
     Assert<HasTypedBody<'/api/v1/automations', '$post'>>,
     Assert<HasTypedBody<'/api/v1/automations/:id', '$put'>>,
@@ -54,6 +56,7 @@ describe('every mutating route carries a typed body into AppType', () => {
     Assert<HasTypedBody<'/api/v1/runs/:id/dispatch', '$post'>>,
     Assert<HasTypedBody<'/api/v1/runs/:id/report', '$post'>>,
     Assert<HasTypedBody<'/api/v1/workspace/managers', '$post'>>,
+    Assert<HasTypedBody<'/api/v1/workspace/say/route', '$post'>>,
     Assert<HasTypedBody<'/api/v1/workspace/phones/:deviceId', '$patch'>>,
     Assert<HasTypedBody<'/api/v1/workspace/managers/:id', '$patch'>>,
     Assert<HasTypedBody<'/api/v1/workspace/managers/:id/messages', '$post'>>,
@@ -83,6 +86,7 @@ describe('every mutating route carries a typed body into AppType', () => {
     Assert<HasTypedBody<'/api/v1/providers/:provider/retry', '$post'>>,
     Assert<HasTypedBody<'/api/v1/groups/:groupId/pick', '$post'>>,
     Assert<HasTypedBody<'/api/v1/github/prs/:number/merge', '$post'>>,
+    Assert<HasTypedBody<'/api/v1/github/prs/:number/review-comments/:commentId/replies', '$post'>>,
     Assert<HasTypedBody<'/api/v1/agent-config/:id', '$put'>>,
     Assert<HasTypedBody<'/api/v1/config', '$put'>>,
     Assert<HasTypedBody<'/api/v1/runs/:id', '$patch'>>,
@@ -92,6 +96,7 @@ describe('every mutating route carries a typed body into AppType', () => {
     Assert<HasTypedBody<'/api/v1/runs/:id/continue', '$post'>>,
     Assert<HasTypedBody<'/api/v1/todos/:id/start', '$post'>>,
     Assert<HasTypedBody<'/api/v1/runs/:id/messages', '$post'>>,
+    Assert<HasTypedBody<'/api/v1/runs/:id/review-receipts/:requestId', '$post'>>,
     Assert<HasTypedBody<'/api/v1/runs/:id/open-in', '$post'>>,
     Assert<HasTypedBody<'/api/v1/runs/:id/git/commit', '$post'>>,
     Assert<HasTypedBody<'/api/v1/runs/:id/queued-messages/:msgId', '$patch'>>,
@@ -104,6 +109,7 @@ describe('every mutating route carries a typed body into AppType', () => {
     Assert<HasTypedBody<'/api/v1/workspace/skills-update/apply', '$post'>>,
     Assert<HasTypedBody<'/api/v1/workspace/self-update/channel', '$put'>>,
     Assert<HasTypedBody<'/api/v1/workspace/self-update/apply', '$post'>>,
+    Assert<HasTypedBody<'/api/v1/workspace/self-update/restart', '$post'>>,
   ];
 
   type WorkspaceUiStatePutBody = Schema['/api/v1/workspace/ui-state']['$put']['input']['json'];
@@ -139,10 +145,14 @@ describe('every mutating route carries a typed body into AppType', () => {
     Assert<HasTypedInput<'/api/v1/github/prs/:number/merge-state', '$get', 'query'>>,
     Assert<HasTypedInput<'/api/v1/github/prs/:number/changes', '$get', 'query'>>,
     Assert<HasTypedInput<'/api/v1/github/prs/:number/changes', '$get', 'param'>>,
+    Assert<HasTypedInput<'/api/v1/github/prs/:number/review-comments', '$get', 'query'>>,
+    Assert<HasTypedInput<'/api/v1/github/prs/:number/review-comments', '$get', 'param'>>,
+    Assert<HasTypedInput<'/api/v1/github/prs/:number/review-comments/:commentId/replies', '$post', 'param'>>,
     Assert<HasTypedInput<'/api/v1/repo/commit/:sha', '$get', 'query'>>,
     Assert<HasTypedInput<'/api/v1/automation-log', '$get', 'query'>>,
     // The draft surface reaches the filesystem as a path segment, so its validation must be
     // middleware — a handler-side check would leave the route typed as taking any string (#939).
+    Assert<HasTypedInput<'/api/v1/runs/:id/review-receipts/:requestId', '$post', 'param'>>,
     Assert<HasTypedInput<'/api/v1/runs/:id/drafts/:surface', '$put', 'param'>>,
     Assert<HasTypedInput<'/api/v1/runs/:id/drafts/:surface', '$delete', 'param'>>,
     Assert<HasTypedInput<'/api/v1/runs/:id/drafts/:surface/images', '$post', 'param'>>,

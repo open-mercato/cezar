@@ -12,6 +12,7 @@ import { KILL_GRACE_MS } from './claude-cli-runner.js';
 import { CodexAppServerRunner, codexThreadOverrides, userInputAnswers } from './codex-app-server-runner.js';
 import { recordOwnSignal, resetOwnSignalsForTests } from './process-signals.ts';
 import { RunStore } from '../runs/store.ts';
+import { ENDPOINT_KEY, ENDPOINT_URL } from './api-key-endpoint.ts';
 
 const MOCK_BIN = fileURLToPath(
   new URL('./__fixtures__/codex/mock-codex-app-server.mjs', import.meta.url),
@@ -545,6 +546,76 @@ describe('Codex instruction App Server mapping', () => {
   });
 });
 
+describe('managed Codex shell environment', () => {
+  it.each([
+    {
+      label: 'unset shell policy from Codex 0.173.0', methods: ['thread/start'],
+      policy: {
+        exclude: null, experimental_use_profile: null, filters: null, ignore_default_excludes: null,
+        include_only: null, inherit: null, set: null,
+      },
+      expected: { 'shell_environment_policy.exclude': [ENDPOINT_KEY] },
+    },
+    {
+      label: 'legacy shell filters on start', methods: ['thread/start'],
+      policy: { exclude: ['PRIVATE_FIXTURE'], filters: null, include_only: ['*'] },
+      expected: { 'shell_environment_policy.exclude': ['PRIVATE_FIXTURE', ENDPOINT_KEY] },
+    },
+    {
+      label: 'named filters on resume and fork', methods: ['thread/resume', 'thread/fork'],
+      policy: { filters: { PRIVATE_FIXTURE: 'exclude', PATH: 'include' }, exclude: null },
+      expected: { [`shell_environment_policy.filters.${ENDPOINT_KEY}`]: 'exclude' },
+    },
+  ])('preserves $label and excludes the managed variable', async ({ methods, policy, expected }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cezar-codex-shell-policy-'));
+    const file = join(dir, 'requests.ndjson');
+    try {
+      const resume = methods.includes('thread/resume');
+      await new CodexAppServerRunner({ bin: MOCK_BIN, resumeLockRetryMs: [] }).run({
+        userPrompt: 'Use the account environment', cwd: dir,
+        ...(resume ? { resume: true, sessionId: 'th_saved' } : {}),
+        env: {
+          [ENDPOINT_URL]: 'https://codex.fixture.invalid/v1',
+          [ENDPOINT_KEY]: 'fixture-selected',
+          CEZ_MOCK_CODEX_REQUESTS_FILE: file,
+          MOCK_CODEX_SHELL_CONFIG: JSON.stringify({ shell_environment_policy: policy }),
+          ...(resume ? { MOCK_CODEX_RESUME_LOCKED: 'always' } : {}),
+        },
+      });
+      const requests = requestsFrom(file);
+      expect(requests.map(({ method }) => method)).toEqual([
+        'initialize', 'initialized', 'config/read', ...methods, 'turn/start',
+      ]);
+      for (const method of methods) expect(paramsFor(requests, method).config).toEqual(expected);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['missing config', null],
+    ['invalid named filters', { shell_environment_policy: { filters: [] } }],
+    ['invalid legacy exclusions', { shell_environment_policy: { exclude: ['PRIVATE_FIXTURE', 1] } }],
+  ])('refuses to open a managed thread with %s', async (_label, config) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cezar-codex-shell-policy-'));
+    const file = join(dir, 'requests.ndjson');
+    try {
+      await expect(new CodexAppServerRunner({ bin: MOCK_BIN }).run({
+        userPrompt: 'Use the account environment', cwd: dir,
+        env: {
+          [ENDPOINT_URL]: 'https://codex.fixture.invalid/v1',
+          [ENDPOINT_KEY]: 'fixture-selected',
+          CEZ_MOCK_CODEX_REQUESTS_FILE: file,
+          MOCK_CODEX_SHELL_CONFIG: JSON.stringify(config),
+        },
+      })).rejects.toThrow('could not protect the managed API key from native shell tools');
+      expect(requestsFrom(file).some(({ method }) => method === 'thread/start')).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('Codex reasoning effort App Server mapping', () => {
   it('sends effort only on turn/start, including a resumed thread, and never on steer', async () => {
     const captureDir = mkdtempSync(join(tmpdir(), 'cezar-codex-effort-'));
@@ -883,6 +954,17 @@ describe('userInputAnswers — the ask card answer read back for requestUserInpu
     expect(userInputAnswers(questions, 'Library: Temporal, once it ships\nParts: A, B')).toEqual({
       library: { answers: ['Temporal, once it ships'] },
       parts: { answers: ['A', 'B'] },
+    });
+  });
+
+  it('maps published headers and labels back to the original Codex answer', () => {
+    const published = [
+      { ...questions[0]!, id: 'public-library', header: '[REDACTED]', options: [{ label: '[REDACTED]' }, { label: 'B' }] },
+      questions[1]!,
+    ];
+    expect(userInputAnswers(questions, '[REDACTED]: [REDACTED]\nParts: B', published)).toEqual({
+      library: { answers: ['A'] },
+      parts: { answers: ['B'] },
     });
   });
 

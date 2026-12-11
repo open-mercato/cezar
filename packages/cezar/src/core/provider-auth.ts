@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './process-launch.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, opendirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -91,6 +91,22 @@ export function providerAuthChecksDisabled(
 ): boolean {
   return env[AGENT_MODELS_LOCKED_ENV] === '1';
 }
+
+/**
+ * Dry run only: agents named in `CEZ_MOCK_PROVIDERS_SIGNED_OUT` (comma list) start signed out, so
+ * the first-run sign-in can be clicked through offline. A connect "signs in" a few seconds later.
+ */
+const mockSignedIn = new Set<string>();
+export function mockProviderSignedOut(provider: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.CEZ_DRY_RUN !== '1') return false;
+  const listed = (env.CEZ_MOCK_PROVIDERS_SIGNED_OUT ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+  return (listed.includes('*') || listed.includes(provider)) && !mockSignedIn.has(provider);
+}
+export function mockProviderSignIn(provider: string, afterMs = 4_000): void {
+  setTimeout(() => mockSignedIn.add(provider), afterMs).unref?.();
+}
+const dryRunRow = (provider: ProviderId): ProviderStatus =>
+  mockProviderSignedOut(provider) ? { provider, status: 'disconnected' } : { provider, status: 'connected' };
 
 /** What a status parser may consult beyond the command's own answer. */
 export interface ProviderParseContext {
@@ -1046,7 +1062,7 @@ export class ProviderAuthService {
   status(options?: { refresh?: boolean }): Promise<ProviderStatusResponse> {
     if (process.env.CEZ_DRY_RUN === '1' || providerAuthChecksDisabled()) {
       return Promise.resolve({
-        providers: PROVIDER_IDS.map((provider) => ({ provider, status: 'connected' })),
+        providers: PROVIDER_IDS.map((provider) => (process.env.CEZ_DRY_RUN === '1' ? dryRunRow(provider) : { provider, status: 'connected' as const })),
       });
     }
 
@@ -1416,7 +1432,7 @@ export class ProviderAuthService {
    *  no-spawn contract as {@link peekProfileStatus}. */
   peekStatus(): ProviderStatusResponse | undefined {
     if (process.env.CEZ_DRY_RUN === '1') {
-      return { providers: PROVIDER_IDS.map((provider) => ({ provider, status: 'connected' })) };
+      return { providers: PROVIDER_IDS.map(dryRunRow) };
     }
     if (!this.completed) return undefined;
     return this.withRuntimeFailures(this.completed.response);

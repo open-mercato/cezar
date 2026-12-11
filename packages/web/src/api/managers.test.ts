@@ -2,6 +2,8 @@ import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { assistantMessage, managerFixture, userMessage } from '@/routes/manager/manager-fixtures'
+
+import { goalQueryKeys } from './goals'
 import {
   applyManagerChange,
   applyManagerEvent,
@@ -76,6 +78,15 @@ describe('applyManagerEvent', () => {
     client.setQueryData(managerKeys.messages('g'), pages(page([userMessage(1)])))
     applyManagerEvent(client, 'manager-message', JSON.stringify({ managerId: 'g', message: userMessage(2) }))
     expect(managerChat(client.getQueryData(managerKeys.messages('g')))).toHaveLength(2)
+  })
+
+  it('marks the routines read model stale when a manager job runs, not on other replies', () => {
+    const routines = goalQueryKeys.routines('g')
+    client.setQueryData(routines, { routines: [] })
+    applyManagerEvent(client, 'manager-message', JSON.stringify({ managerId: 'g', message: assistantMessage(1, { turn: 'chat' }) }))
+    expect(client.getQueryState(routines)?.isInvalidated).toBe(false)
+    applyManagerEvent(client, 'manager-message', JSON.stringify({ managerId: 'g', message: assistantMessage(2, { turn: 'job', jobName: 'Check PRs' }) }))
+    expect(client.getQueryState(routines)?.isInvalidated).toBe(true)
   })
 
   it('drops malformed and invalid frames', () => {

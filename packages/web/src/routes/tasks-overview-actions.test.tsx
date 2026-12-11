@@ -52,6 +52,43 @@ describe('Tasks selected and quick actions (#1599)', () => {
     expect(screen.getByTestId('location').textContent).toBe('/')
   })
 
+  it('toggles a row on a missed-checkbox click while selecting instead of navigating away', () => {
+    render(overview({ runs: [run('first'), run('second')], onTaskAction: vi.fn() }))
+    const node = (id: string) => document.querySelector(`[data-slot="task-table-row"][data-run-id="${id}"]`) as HTMLElement
+    const box = (id: string) => row(id).getByRole('checkbox') as HTMLInputElement
+    select('first')
+    fireEvent.click(node('second'))
+    expect(screen.getByTestId('location').textContent).toBe('/')
+    expect(box('second').checked).toBe(true)
+    fireEvent.click(node('first'))
+    expect(box('first').checked).toBe(false)
+    expect(box('second').checked).toBe(true)
+    // The title stays a real link: it still opens the task.
+    fireEvent.click(row('second').getAllByRole('link', { name: /second/ })[0]!)
+    expect(screen.getByTestId('location').textContent).toBe('/tasks/second')
+  })
+
+  it('toggles from the Select mode with nothing picked yet, and opens the task outside it', () => {
+    render(overview({ runs: [run('solo')], onTaskAction: vi.fn() }))
+    const node = () => document.querySelector('[data-slot="task-table-row"][data-run-id="solo"]') as HTMLElement
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }))
+    fireEvent.click(node())
+    expect(screen.getByTestId('location').textContent).toBe('/')
+    expect((row('solo').getByRole('checkbox') as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(node())
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }))
+    fireEvent.click(node())
+    expect(screen.getByTestId('location').textContent).toBe('/tasks/solo')
+  })
+
+  it('toggles a card on a body click while selecting', () => {
+    render(overview({ runs: [run('one'), run('two')], onTaskAction: vi.fn() }))
+    select('one', true)
+    fireEvent.click(document.querySelector('[data-slot="task-card"][data-run-id="two"]') as HTMLElement)
+    expect(screen.getByTestId('location').textContent).toBe('/')
+    expect((row('two', true).getByRole('checkbox') as HTMLInputElement).checked).toBe(true)
+  })
+
   it('restores archived selections and excludes them from read/unread', async () => {
     const onTaskAction = vi.fn().mockResolvedValue(undefined)
     render(overview({ view: 'archived', runs: [run('old', { archived: true })], onTaskAction }))

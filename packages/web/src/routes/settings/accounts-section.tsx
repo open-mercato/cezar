@@ -3,7 +3,7 @@ import { ExternalLinkIcon, IdCardIcon } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
 
-import { ApiError, putWorkspaceConfig } from '@/api/client'
+import { ApiError, putWorkspaceConfig, recheckApiKeyAccount, signOutApiKeyAccount } from '@/api/client'
 
 import {
   useAgentAccountDetails,
@@ -46,6 +46,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -58,6 +59,7 @@ import { DefaultAgentPicker, agentPickerRows } from '@/components/default-agent-
 import { LoadingState, SettingsSkeleton } from '@/components/loading-state'
 import { modelCatalogStatus, modelsForRunner, RUNNERS } from '@/routes/new-task-form'
 import { useAddAccount } from '@/components/add-account/add-account-host'
+import { ApiKeyProbeModelField, apiKeyProbeCost, apiKeyProblemCopy, endpointHost } from '@/components/add-account/api-key-form'
 import { CursorConnection } from './cursor-connection'
 import { CardNote, FormRow, SavedIndicator, SettingsCard, useSavedFlash } from './form-row'
 import { AccountPlanUsage } from './account-plan-usage'
@@ -555,6 +557,7 @@ function DefaultsForNewProjects({ profiles }: { profiles: AgentProfilesResponse 
 function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; hostPaths: boolean; onRemove: () => void }) {
   const addAccount = useAddAccount()
   const [showDetails, setShowDetails] = useState(false)
+  const [showKeyCheck, setShowKeyCheck] = useState(false)
   const routeId = agentAccountRouteId(account)
   const connect = useConnectAgentAccount()
   const recheck = useRecheckAgentAccount()
@@ -562,6 +565,18 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
   // is the normal case. Only ask for a probe when it does not. Either way the row renders at once.
   const probed = useAgentAccountStatus(routeId, account.status === undefined)
   const status = account.status ?? probed.data?.status
+  const apiKey = account.apiKey
+  const heldKeyCheckLabel = apiKey?.state === 'no-credit' ? 'Check credit'
+    : apiKey?.state === 'key-rejected' ? 'Check API key' : undefined
+  const inferenceRequired = apiKey?.state === 'connected' && recheck.data?.inferenceRequired === true
+  const modelRefreshProblem = apiKey?.state === 'connected' ? recheck.data?.modelRefreshProblem : undefined
+  const keyCheckLabel = heldKeyCheckLabel ?? (inferenceRequired ? 'Check with a model' : undefined)
+  const keyLabel = apiKey && ({
+    connected: 'Signed in · API key',
+    'no-credit': 'No credit',
+    'key-rejected': 'Key rejected',
+    'signed-out': 'Signed out',
+  } satisfies Record<string, string>)[apiKey.state]
   const presentation = status ? STATUS_PRESENTATION[status.status] : undefined
 
   return (
@@ -599,28 +614,41 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
             {/* "Checking…" is a real, distinct state from any probe RESULT: the answer is not in
                 yet. Showing `unknown` here would claim a verification that never ran. */}
             <StatusDot tone={presentation?.tone ?? 'neutral'} pulse={presentation === undefined} />
-            <span data-slot="account-status">{presentation?.label ?? 'Checking…'}</span>
-            {!account.exists ? (
+            <span data-slot="account-status">{keyLabel ?? presentation?.label ?? 'Checking…'}</span>
+            {!apiKey && !account.exists ? (
               <span data-slot="account-missing">— folder not created yet; Connect will make it</span>
-            ) : !account.looksValid ? (
+            ) : !apiKey && !account.looksValid ? (
               <span data-slot="account-unrecognised">
                 — this folder does not look like {PROVIDER_LABEL[account.provider]} config yet
               </span>
             ) : null}
           </div>
-          {status?.status !== 'connected' && status?.hint ? (
+          {apiKey ? (
+            <p className="mt-1 text-label text-muted-foreground">Pay per token{endpointHost(apiKey.endpoint) ? ` · ${endpointHost(apiKey.endpoint)}` : ''}</p>
+          ) : status?.status !== 'connected' && status?.hint ? (
             <p data-slot="account-install-hint" className="mt-1 text-label text-muted-foreground">
               {status.hint}
             </p>
           ) : null}
+          {inferenceRequired ? (
+            <p role="status" className="mt-1 text-label text-muted-foreground">The endpoint didn’t return a model list.</p>
+          ) : null}
+          {modelRefreshProblem ? (
+            <p role="status" className="mt-1 text-label text-muted-foreground">
+              {modelRefreshProblem === 'invalid-key' ? 'The model catalog rejected this key.' : 'The model catalog reported no credit.'}
+            </p>
+          ) : null}
         </div>
 
-        {/* The collapsed row is a READING surface. Connect and Check again are the two
-            exceptions, deliberately: they are how an account becomes usable at all. */}
+        {/* Keep sign-in and connection checks available without expanding account details. */}
         <div className="flex shrink-0 items-center gap-2">
           {/* No Connect for a CLI that is not installed: the login it opens cannot run, and the
               server only answers its install hint (telemetry 23976d8d) — the row shows that. */}
-          {account.pending && addAccount ? (
+          {apiKey ? (addAccount && apiKey.state !== 'connected' ? (
+            <Button type="button" size="sm" onClick={() => addAccount.open({ editApiKey: account })}>
+              {apiKey.state === 'signed-out' ? 'Connect API key' : 'Replace key'}
+            </Button>
+          ) : null) : account.pending && addAccount ? (
             <Button type="button" size="sm" data-action="account-finish-sign-in" onClick={() => addAccount.open({ resume: account })}>
               Finish signing in
             </Button>
@@ -651,7 +679,7 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
               Connect
             </Button>
           ) : null}
-          <Button
+          {!heldKeyCheckLabel && apiKey?.state !== 'signed-out' ? <Button
             type="button"
             variant="ghost"
             size="sm"
@@ -666,8 +694,12 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
               })
             }
           >
-            {account.provider === 'cursor' ? (recheck.isPending ? 'Verifying…' : 'Verify connection') : 'Check again'}
-          </Button>
+            {apiKey ? (recheck.isPending ? 'Refreshing…' : 'Refresh models')
+              : account.provider === 'cursor' ? (recheck.isPending ? 'Verifying…' : 'Verify connection') : 'Check again'}
+          </Button> : null}
+          {keyCheckLabel ? (
+            <Button type="button" variant="ghost" size="sm" onClick={() => setShowKeyCheck(true)}>{keyCheckLabel}</Button>
+          ) : null}
           {/* Identity is opt-in: nothing is requested until this is pressed, so an email is absent
               from the page rather than merely unrendered. */}
           <Button
@@ -684,11 +716,53 @@ function AccountRow({ account, hostPaths, onRemove }: { account: AgentProfile; h
       </div>
 
       {account.provider === 'cursor' ? <CursorConnection status={status} installCommand={PROVIDER_INSTALL.cursor} /> : null}
+      {showKeyCheck && keyCheckLabel ? <ApiKeyRecheckDialog account={account} label={keyCheckLabel} onClose={() => setShowKeyCheck(false)} /> : null}
 
       {showDetails ? (
         <AccountDetails account={account} routeId={routeId} hostPaths={hostPaths} onRemove={onRemove} />
       ) : null}
     </div>
+  )
+}
+
+function ApiKeyRecheckDialog({ account, label, onClose }: { account: AgentProfile; label: string; onClose: () => void }) {
+  const query = useQueryClient()
+  const routeId = agentAccountRouteId(account)
+  const check = useMutation({
+    mutationFn: (model: string) => recheckApiKeyAccount(account.id, { allowInference: true, ...(model ? { model } : {}) }),
+    onSuccess: (result) => {
+      if ('problem' in result) return
+      void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentProfiles })
+      void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentAccountStatus(routeId) })
+      void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentAccountDetails(routeId) })
+      onClose()
+    },
+  })
+  const problem = check.data && 'problem' in check.data ? check.data.problem : undefined
+  const error = problem === 'no-credit' ? 'The endpoint is out of credit.'
+    : problem === 'invalid-key' ? 'The endpoint rejected the saved key. Close this check and choose Replace key.'
+    : problem ? apiKeyProblemCopy[problem] : check.error?.message
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !check.isPending) onClose() }}>
+      <DialogContent showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle>{label} for {account.label}</DialogTitle>
+          <DialogDescription>{apiKeyProbeCost(account.provider)}</DialogDescription>
+        </DialogHeader>
+        <form className="flex flex-col gap-3" onSubmit={(event) => {
+          event.preventDefault()
+          if (check.isPending) return
+          check.mutate(String(new FormData(event.currentTarget).get('model') ?? '').trim())
+        }}>
+          <ApiKeyProbeModelField models={account.apiKey?.models ?? []} required={problem === 'model-required'} disabled={check.isPending} />
+          {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={check.isPending} onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={check.isPending}>{check.isPending ? 'Checking…' : 'Run billable check'}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -705,6 +779,20 @@ function AccountDetails({
   onRemove: () => void
 }) {
   const health = useHealth()
+  const addAccount = useAddAccount()
+  const query = useQueryClient()
+  const [confirmSignOut, setConfirmSignOut] = useState(false)
+  const signOut = useMutation({
+    mutationFn: () => signOutApiKeyAccount(account.id),
+    onSuccess: (result) => {
+      setConfirmSignOut(false)
+      if (result.warning) toast(result.warning)
+      void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentProfiles })
+      void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentAccountStatus(routeId) })
+      void query.invalidateQueries({ queryKey: workspaceQueryKeys.agentAccountDetails(routeId) })
+    },
+    onError: (error) => toast(error.message, { tone: 'danger' }),
+  })
   const details = useAgentAccountDetails(routeId, true)
   const open = useOpenAgentAccountFile()
   const targets = useOpenTargets()
@@ -761,20 +849,56 @@ function AccountDetails({
         </p>
       )}
 
-      {account.provider === 'claude' || account.provider === 'codex' ? (
+      {!account.apiKey && (account.provider === 'claude' || account.provider === 'codex') ? (
         <AccountPlanUsage provider={account.provider} accountId={account.id} />
+      ) : null}
+
+      {account.apiKey && account.apiKey.state !== 'signed-out' ? (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {account.apiKey.state === 'connected' && addAccount ? (
+            <Button type="button" variant="outline" size="sm" onClick={() => addAccount.open({ editApiKey: account })}>Replace key</Button>
+          ) : null}
+          <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmSignOut(true)}>Sign out</Button>
+          <AlertDialog open={confirmSignOut} onOpenChange={(open) => { if (!signOut.isPending) setConfirmSignOut(open) }}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Sign out of {account.label}?</AlertDialogTitle>
+                <AlertDialogDescription>The saved key is removed. You can connect another key to this account later.</AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={signOut.isPending}>Cancel</AlertDialogCancel>
+                <AlertDialogAction disabled={signOut.isPending} onClick={(event) => {
+                  event.preventDefault()
+                  signOut.mutate()
+                }}>Sign out</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </div>
       ) : null}
 
       {localHandoff ? (
         <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2.5">
           <span className="mr-1 text-label text-muted-foreground">Config files</span>
-          {(account.files ?? []).map((file) => (
+          {(account.files ?? []).map((file) => !file.exists ? (
+            // Nothing to open until the agent writes it; offering the menu only produced the
+            // server's 409 toast (telemetry 8b1ae4e3).
+            <Button
+              key={file.id}
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled
+              data-slot="account-open-file"
+              data-missing="true"
+            >
+              {`${file.label} (not created yet)`}
+            </Button>
+          ) : (
             <OpenInMenu
               key={file.id}
               slot="account-open-file"
-              // A file the agent has not written yet is offered but says so, because "Connect then
-              // it appears" is the normal path and a hidden button would look like a missing feature.
-              label={file.exists ? file.label : `${file.label} (not created yet)`}
+              label={file.label}
               triggerVariant="outline"
               disabled={open.isPending}
               choices={fileChoices}
