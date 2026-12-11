@@ -735,7 +735,14 @@ export function useProjects(enabled = true) {
 /** One directory listing for the add-project folder picker (step 4.2). `path: null` asks for
  *  the browse root. Retries are off: the interesting failures here are the deliberate 400/404s
  *  (outside the root, no such directory) — re-asking cannot change those answers, and the
- *  dialog shows the server's own words instead. */
+ *  dialog shows the server's own words instead.
+ *
+ *  Freshness overrides, scoped to this query (the global client keeps a 5-min staleTime and
+ *  no focus refetch, #query-client): the listing is the user's own disk, mutated by OTHER
+ *  programs — a folder renamed in Explorer while the picker is open must not be served from
+ *  cache on the next navigation, and nothing pushes that change (no stream covers it, unlike
+ *  the queries the doctrine's stream invalidation is about). Same reasoning as `useRunChanges`,
+ *  whose diff the user edits by hand. */
 export function useFsBrowse(path: string | null, showHidden = false) {
   return useQuery({
     // `showHidden` is part of the key: the two listings of one directory are different answers,
@@ -743,6 +750,8 @@ export function useFsBrowse(path: string | null, showHidden = false) {
     queryKey: workspaceQueryKeys.fsBrowse(path, showHidden),
     queryFn: ({ signal }) => browseFs(path ?? undefined, { signal, showHidden }),
     retry: false,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   })
 }
 
