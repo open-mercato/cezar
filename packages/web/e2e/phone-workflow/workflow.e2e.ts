@@ -9,6 +9,8 @@ import { apiPath, installFixture, workspacePath } from './fixture'
 const root = '/w'
 const paper = `${workspacePath}/goals/paper`
 const checkout = `${workspacePath}/goals/checkout`
+// A workspace opens its manager chat; the old overview URL redirects there.
+const chat = `${workspacePath}/chat`
 
 async function evidence(app: { screenshot: (label: string) => Promise<string> }, browser: Browser, label: string) {
   await browser.evaluate(async () => {
@@ -28,13 +30,9 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   // Phone headers have no Back button (item-a85792): Back is the system's.
   const back = () => app.back()
   if (width === 1440) {
-    await expect(browser).toHaveURL(workspacePath)
+    await expect(browser).toHaveURL(chat)
     await expect(screen.getByRole('heading', 'Paper Studio')).toBeVisible()
-    await expect(screen.getByRole('textbox', 'What do you want done?')).toBeVisible()
-    await expect(screen.getByRole('link', 'Chat')).toBeVisible()
-    await expect(screen.getByRole('button', 'Do something')).toHaveCount(0)
-    // For you is the sidebar's first row (item-a18b49), its count the Decide + Try it rows.
-    await expect(screen.getByRole('link', /^For you, \d+ things? needs? you$/)).toBeVisible()
+    await expect(screen.getByRole('textbox', 'What do you want done?')).toHaveCount(0)
     await evidence(app, browser, 'workspace-desktop-1440x900')
     await app.open(checkout)
     await expect(screen.getByRole('heading', 'Simplify checkout')).toBeVisible()
@@ -47,8 +45,7 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   expect(await browser.evaluate(() => innerHeight)).toBe(844)
   const bar = screen.getByRole('navigation', 'App')
   const tab = (name: RegExp) => bar.getByRole('link', name)
-  // The home's Questions card counts live cards; a For you Decide row opens the same pager.
-  const homeQuestions = (n: number) => screen.getByRole('link', new RegExp(`^Questions\\s+${n}$`))
+  // A For you Decide row opens the question pager.
   const pager = screen.getByRole('navigation', 'Question stack')
   const enterStack = async (remaining: number) => {
     await tab(/^For you/).tap()
@@ -82,9 +79,9 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await tab(/^Workspaces/).tap()
   await expect(browser).toHaveURL('/w/workspaces')
   await screen.getByRole('link', /^Paper Studio\s+\d+ goals/).tap()
-  await expect(browser).toHaveURL(workspacePath)
-  await expect(homeQuestions(3)).toBeVisible()
-  await evidence(app, browser, 'phone-home-three-390x844')
+  await expect(browser).toHaveURL(chat)
+  await expect(screen.getByRole('heading', 'Paper Studio')).toBeVisible()
+  await evidence(app, browser, 'phone-workspace-chat-390x844')
   await app.open(checkout)
   await expect(screen.getByRole('heading', 'Simplify checkout')).toBeVisible()
   // The goal's checklist is the bar's Checklist slot, opened as a sheet (item-0f5839).
@@ -97,8 +94,7 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await expect(goalChecklist).toHaveCount(0)
   await expect(browser).toHaveURL(checkout)
   await tab(/^Paper Studio/).tap()
-  await expect(browser).toHaveURL(workspacePath)
-  await expect(homeQuestions(3)).toBeVisible()
+  await expect(browser).toHaveURL(chat)
   await enterStack(3)
   await expect(browser).toHaveURL(paper + '#decision-finish')
   await expect(screen.getByRole('group', 'What paper finish should we use?')).toBeVisible()
@@ -139,25 +135,15 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await back()
   await expect(browser).toHaveURL('/w/for-you')
   await app.open(workspacePath)
-  await expect(homeQuestions(2)).toBeVisible()
+  await expect(browser).toHaveURL(chat)
 
-  await expect(screen.getByRole('link', /Archive the first proof/)).toHaveCount(0)
-  await screen.getByRole('link', 'See all open goals').tap()
-  await screen.getByRole('link', /Archive the first proof/).tap()
-  await expect(browser).toHaveURL(workspacePath + '/goals/archive-proof')
-  await back()
-  await expect(browser).toHaveURL(workspacePath + '?goals=all')
-  // System Back follows history (no header Back on phones, item-a85792): "all goals" returns to the workspace.
-  await back()
-  await expect(browser).toHaveURL(workspacePath)
-
-  await screen.getByRole('button', 'Do something').tap()
-  const say = screen.getByRole('dialog', 'Do something')
+  await screen.getByRole('button', /^Do something/).tap()
+  const say = screen.getByRole('dialog', /^Do something/)
   const input = say.getByRole('textbox', 'What do you want done?')
   const text = 'For Prepare paper samples, check the guides'
   await input.fill(text)
   await say.getByRole('button', 'Close').tap()
-  await screen.getByRole('button', 'Do something').tap()
+  await screen.getByRole('button', /^Do something/).tap()
   await expect(input).toHaveValue(text)
   await say.getByRole('button', 'Send').tap()
   await say.getByRole('button', 'Undo').tap()
@@ -172,7 +158,7 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await expect(browser).toHaveURL(paper)
   await expect(say).toHaveCount(0)
   await back()
-  await expect(browser).toHaveURL(workspacePath)
+  await expect(browser).toHaveURL(chat)
 
   await screen.getByRole('link', 'More').tap()
   await expect(browser).toHaveURL('/w/more')
@@ -180,14 +166,13 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await screen.getByRole('link', 'All tasks').tap()
   await expect(browser).toHaveURL('/w/tasks')
   await tab(/^Paper Studio/).tap()
-  await expect(browser).toHaveURL(workspacePath)
-  await expect(homeQuestions(2)).toBeVisible()
+  await expect(browser).toHaveURL(chat)
 
   await app.open('/manager/paper-studio#decision-review')
   await expect(browser).toHaveURL(checkout + '#decision-review')
   await expect(screen.getByText('Clarify the error label.')).toBeVisible()
   await back()
-  await expect(browser).toHaveURL(workspacePath)
+  await expect(browser).toHaveURL(chat)
 
   await app.open('/w/now?ws=paper-studio#now-decision-approval%3Apaper-studio%3Anotes')
   await expect(browser).toHaveURL(workspacePath + '/chat#decision-notes')
@@ -211,27 +196,15 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await expect(screen.getByText('Discarded, nothing posted.')).toBeVisible()
   await expect(pager).toHaveCount(0)
   await back()
-  await expect(screen.getByRole('link', /^Questions/)).toHaveCount(0)
   expect(writes).toHaveLength(4)
 
   await app.open('/w/workspaces')
   await expect(browser).toHaveURL('/w/workspaces')
   await screen.getByRole('link', /^Ink Studio/).tap()
-  await expect(browser).toHaveURL('/ws/ink-studio')
+  await expect(browser).toHaveURL('/ws/ink-studio/chat')
   await expect(screen.getByRole('heading', 'Ink Studio')).toBeVisible()
   await screen.getByRole('link', 'More').tap()
   await screen.getByRole('button', /^Switch to Classic view/).tap()
   await expect(browser.locator('[data-slot="app-shell"]')).toBeVisible()
   expect(writes[4]?.body.view).toBe('classic')
-})
-
-test('quiet phone home has no question entry when there are no live cards', async ({ app, browser, screen }) => {
-  await installFixture(browser, app.baseUrl!, 0)
-  await app.open(workspacePath)
-  await expect(screen.getByRole('heading', 'Paper Studio')).toBeVisible()
-  if (await browser.evaluate(() => innerWidth) !== 390) return
-  await expect(screen.getByRole('link', /^Prepare paper samples/)).toBeVisible()
-  await expect(screen.getByRole('link', /^Questions/)).toHaveCount(0)
-  await expect(screen.getByRole('navigation', 'Question stack')).toHaveCount(0)
-  await evidence(app, browser, 'phone-home-zero-390x844')
 })

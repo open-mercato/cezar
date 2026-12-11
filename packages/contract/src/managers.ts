@@ -545,6 +545,8 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     name: z.string().trim().min(1).max(80),
     prompt: z.string().trim().min(1).max(20_000),
     everyMinutes: z.number().int().min(5).max(10_080),
+    /** The goal it serves: approval links the new job into that goal's `routineRefs`. */
+    goalId: splitGoalId.optional(),
   }),
   /** One connector write call; on approval the server runs exactly this call, nothing else. */
   z.object({

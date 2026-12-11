@@ -47,7 +47,7 @@ import {
 import { AddRepoMenu } from './add-repo'
 import { anchorTarget, useAnchorSeek } from './anchor-seek'
 import { NewViewPage, useWorkspaceCrumb } from './new-view-shell'
-import { NEW_VIEW_HOME, newWorkflowPath, workflowPath, workspaceMemoryPath, workspacePath, workspaceSettingsPath } from './paths'
+import { NEW_VIEW_HOME, newWorkflowPath, workflowPath, workspaceMemoryPath, workspaceChatPath, workspaceSettingsPath } from './paths'
 import {
   resolveWorkspaceProjects,
   useWorkspaceWorkflows,
@@ -307,7 +307,7 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
   return (
     <NewViewPage
       {...crumb}
-      back={{ to: workspacePath(workspace.id), label: workspace.name }}
+      back={{ to: workspaceChatPath(workspace.id), label: workspace.name }}
       slot="new-view-settings-page"
     >
       <div className="flex flex-col">
