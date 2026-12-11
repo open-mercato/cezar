@@ -985,7 +985,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const openMerge = decisions.find(isMergeDecision)
   const mergeLinks = new Map(decisions.filter(isMergeDecision).flatMap((merge) =>
     merge.action.type === 'merge-pr' ? [[`${merge.action.projectId}#${merge.action.number}`, decisionHref(manager.id, goalId, merge.id)] as const] : []))
-  const completionOpenItems = replying && isGoalCompletion(replying) && goal.kind !== 'ongoing'
+  // The list's copy has no tasks or PR states: no open-items warning until the detail lands.
+  const completionOpenItems = !detailLoading && replying && isGoalCompletion(replying) && goal.kind !== 'ongoing'
     ? deriveWhatsLeftItems(goal, tasks, mergeLinks, scope, taskView.prStatuses).filter((item) => !item.done).map((item) => item.title)
     : []
   const checklistProps = { manager, goal, view: taskView, mergeLinks, scope }

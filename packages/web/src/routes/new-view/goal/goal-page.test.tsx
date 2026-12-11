@@ -315,10 +315,14 @@ describe('GoalPage while its detail still loads', () => {
     mocks.phone = false
     mocks.detailPending = true
     mocks.decisions = [actionMessage(9, { action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'All shipped.' } })]
+    // The list's copy still lists an open item the detail may settle: no warning from it.
+    mocks.listGoals = [{ ...goal, checklist: { mine: [{ id: 'todo-open', title: 'Write the synthetic note', done: false }] } } as unknown as GoalSummary]
     const view = page()
     const buttons = document.querySelector('[data-slot="goal-completion-buttons"]') as HTMLElement
     expect(buttons.getAttribute('aria-busy')).toBe('true')
     expect(within(buttons).getByText('Loading…')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-completion-warning"]')).toBeNull()
+    expect(within(buttons).getAllByRole('button').map((button) => button.textContent)).toEqual(['Mark done', 'Keep open'])
     mocks.detailPending = false
     view.rerender(tree())
     const loaded = document.querySelector('[data-slot="goal-completion-buttons"]') as HTMLElement
