@@ -10129,6 +10129,9 @@ export function createAppParts(deps: ServerDeps) {
     if (built) watchGoalRuns(built.id, built.store);
   }
   deps.onDispose?.(contexts.onContextBuilt((ctx) => watchGoalRuns(ctx.id, ctx.store)));
+  const attentionSkips = deps.attentionSkips ?? createAttentionSkipStore();
+  // The goal summaries read skips synchronously: load them once at boot, every list refreshes them.
+  void attentionSkips.list().catch(() => {});
   const managerEngine = new ManagerEngine({
     merge: async (projectId, number, input, stillApproved) => {
       const project = (await workspaceProjectSources()).find((entry) => entry.id === projectId && entry.available);
@@ -10186,6 +10189,15 @@ export function createAppParts(deps: ServerDeps) {
     onAccountHoldsChanged: () => {
       deps.semaphore?.notifyAccountHoldsChanged();
       void deps.semaphore?.release();
+    },
+    clearAttentionSkip: async (key, managerId) => {
+      const had = attentionSkips.snapshot().some((entry) => entry.key === key);
+      await attentionSkips.clear(key);
+      if (had) {
+        attentionChanged();
+        workspaceEvents.emit('goal-change', { managerId });
+      }
+      return had;
     },
   });
   onWorkspaceViewChanged = (isNew) => {
@@ -10364,9 +10376,6 @@ export function createAppParts(deps: ServerDeps) {
   };
   deps.onDispose?.(() => { if (snoozeTimer) clearTimeout(snoozeTimer); });
   const attentionOverrides = deps.attentionOverrides ?? createAttentionOverrideStore();
-  const attentionSkips = deps.attentionSkips ?? createAttentionSkipStore();
-  // The goal summaries read skips synchronously: load them once at boot, every list refreshes them.
-  void attentionSkips.list().catch(() => {});
   const failureCalls = deps.failureCalls ?? createFailureCallStore();
   const prEnds = deps.prEnds ?? createPrEndMemory();
   // Recounts only while a phone could hear a count push; health and GET read lazily through the cache.

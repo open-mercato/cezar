@@ -585,6 +585,19 @@ describe('cez manager', () => {
     expect(fresh.logs.at(-1)).toMatch(/^proposed a1: merging #4 waits/);
   });
 
+  it('passes CEZ_GOAL_ID on merge and reports when an existing pending card was surfaced in this chat', async () => {
+    actionsReply = { actionId: 'a1', status: 'pending', surfaced: true };
+    const { run, calls, logs } = harness({ CEZ_GOAL_ID: 'goal-alpha' }, {}, [{ id: 'a1', at: '2026-11-10T02:00:00.000Z' }]);
+    try {
+      expect(await run('merge', '--project', 'alpha', '4')).toBe(0);
+    } finally {
+      actionsReply = undefined;
+    }
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { action: { type: 'merge-pr', projectId: 'alpha', number: 4, goalId: 'goal-alpha' } } });
+    expect(logs.at(-1)).toMatch(/^surfaced a1: merging #4 now waits for the user's approval in this chat/);
+    expect(logs.at(-1)).toContain('no duplicate');
+  });
+
   describe('automations', () => {
     const json = '{"name":"n","enabled":true,"enable":true}';
 

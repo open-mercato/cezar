@@ -361,16 +361,21 @@ export function applyManagerChange(
 export function applyManagerMessage(pages: MessagePages | undefined, message: ManagerMessage): MessagePages | undefined {
   if (!pages || pages.pages.length === 0) return pages
   let replaced = false
+  let movedToNewest = false
   const next = pages.pages.map((page) => {
     const at = page.messages.findIndex((row) => row.id === message.id)
     if (at === -1) return page
     replaced = true
+    if (message.seq > page.messages[at]!.seq) {
+      movedToNewest = true
+      return { ...page, messages: page.messages.filter((row) => row.id !== message.id) }
+    }
     const messages = [...page.messages]
     messages[at] = message
     return { ...page, messages }
   })
-  if (replaced) return { ...pages, pages: next }
-  const [newest, ...older] = pages.pages
+  if (replaced && !movedToNewest) return { ...pages, pages: next }
+  const [newest, ...older] = replaced ? next : pages.pages
   return { ...pages, pages: [{ ...newest!, messages: [...newest!.messages, message] }, ...older] }
 }
 

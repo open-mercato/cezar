@@ -703,16 +703,18 @@ export async function runManagerCommand(
    */
   const propose = async (body: { action: Record<string, unknown>; reason?: string }, what: string) => {
     const before = await call<{ messages: Array<{ id: string; at: string }> }>('/messages?pending=1&limit=500');
-    const proposed = await call<{ actionId: string; replaced?: string[]; alsoWaitingIn?: string[]; autoMerge?: { outcome: string; result: string } }>('/actions', { method: 'POST', body });
+    const proposed = await call<{ actionId: string; replaced?: string[]; alsoWaitingIn?: string[]; surfaced?: true; autoMerge?: { outcome: string; result: string } }>('/actions', { method: 'POST', body });
     if (proposed.autoMerge && proposed.autoMerge.outcome !== 'fallback') {
       io.log(`${proposed.autoMerge.result}: merges are automatic in this workspace, so no card was needed. cezar already posted the result in the chat.`);
       return;
     }
     if (proposed.autoMerge) io.log(`not merged automatically: ${proposed.autoMerge.result}. cezar posted why in the chat; it now waits on a merge card instead.`);
     const waiting = before.messages.find((message) => message.id === proposed.actionId);
-    io.log(waiting
-      ? `already pending ${proposed.actionId} (proposed ${waiting.at}): ${what} still waits for the user's approval on that card, earlier in the chat. No new card was added; point the user to it instead of asking again.`
-      : `proposed ${proposed.actionId}: ${what} waits for the user's approval in the chat`);
+    io.log(proposed.surfaced
+      ? `surfaced ${proposed.actionId}: ${what} now waits for the user's approval in this chat (reused the existing pending card; no duplicate was created).`
+      : waiting
+        ? `already pending ${proposed.actionId} (proposed ${waiting.at}): ${what} still waits for the user's approval on that card, earlier in the chat. No new card was added; point the user to it instead of asking again.`
+        : `proposed ${proposed.actionId}: ${what} waits for the user's approval in the chat`);
     if (proposed.replaced?.length) io.log(`replaced ${proposed.replaced.join(', ')}: the older card for the same target was closed, only the new one waits.`);
     if (proposed.alsoWaitingIn?.length) io.log(`also waiting in ${proposed.alsoWaitingIn.join(', ')}: another manager's chat has a card for the same target. Either approval does it; say so to the user.`);
   };
@@ -1220,10 +1222,11 @@ export async function runManagerCommand(
       }
 
       case 'merge': {
-        const { values, positionals } = parse('merge', rest, { project: { type: 'string' }, method: { type: 'string' }, title: { type: 'string' }, reason: { type: 'string' } }, true);
+        const { values, positionals } = parse('merge', rest, { project: { type: 'string' }, method: { type: 'string' }, title: { type: 'string' }, reason: { type: 'string' }, goal: { type: 'string' } }, true);
         const number = Number(positionals[0]);
         if (!Number.isInteger(number) || number <= 0) fail('usage: cez manager merge --project <id> <number>');
         const project = await projectOf(values.project);
+        const goalId = values.goal?.trim() || env.CEZ_GOAL_ID;
         await propose({
           action: {
             type: 'merge-pr',
@@ -1231,6 +1234,7 @@ export async function runManagerCommand(
             number,
             ...(values.title ? { title: values.title } : {}),
             ...(values.method ? { method: values.method } : {}),
+            ...(goalId ? { goalId } : {}),
           },
           ...(values.reason ? { reason: values.reason } : {}),
         }, `merging #${number}`);
