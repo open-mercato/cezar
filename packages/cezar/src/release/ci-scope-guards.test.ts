@@ -14,8 +14,20 @@ const { TREE_GUARDS } = (await import(new URL('scripts/ci-scope.mjs', new URL('.
 
 const TEST_ROOTS = ['packages/cezar/src', 'packages/api-client/src', 'packages/contract/src', 'packages/web/src', 'packages/desktop/scripts'];
 const ANCHORED = /import\.meta\.(url|dirname|glob)|__dirname/;
-const READS = /\b(readFileSync|readFile|readdirSync|readdir)\(|import\.meta\.glob\(/;
+const READS = /\b(readFileSync|readFile|readdirSync|readdir|globSync|glob|createReadStream)\(|import\.meta\.glob\s*(<[^>]*>)?\(/;
 const STARTS = /new URL\(\s*['"`][^'"`]*\.(ts|tsx|mts|mjs)['"`]\s*,\s*import\.meta\.url\s*\)|'src',\s*'index\.ts'/;
+const SOURCE_LITERAL = /['"`][^'"`\s]*\.(ts|tsx|mts|mjs)['"`]/;
+const ANCHOR_TOKEN = /import\.meta\.(url|dirname)|__dirname/;
+
+/** A `join`/`resolve` that builds a source path from the test's own location, e.g.
+ *  `join(dirname(fileURLToPath(import.meta.url)), 'x.ts')` or `join(here, 'x.ts')`. */
+function joinsSourcePath(text: string): boolean {
+  const anchored = [...text.matchAll(/(?:const|let|var)\s+(\w+)\s*=[^;\n]*(?:import\.meta\.(?:url|dirname)|__dirname)/g)].map((m) => m[1]!);
+  const names = anchored.length ? new RegExp(`\\b(${anchored.join('|')})\\b`) : null;
+  return text.split('\n').some((line) =>
+    /\b(join|resolve)\(/.test(line) && SOURCE_LITERAL.test(line) && !/\.test\.(ts|tsx|mts|mjs)['"`]/.test(line)
+    && (ANCHOR_TOKEN.test(line) || (names?.test(line) ?? false)));
+}
 
 // Reviewed: these read or start only paths ci-scope already sends to the full suite (fixtures,
 // testkits, `scripts/`, `.github/`, JSON data, files outside a package's `src`), temp dirs they
@@ -64,6 +76,10 @@ const NOT_SOURCE_READERS = new Set([
   'packages/cezar/src/workflows/autonomous-nudge.test.ts',
   'packages/cezar/src/workflows/dispatch-engine.test.ts',
   'packages/cezar/src/workflows/run.test.ts',
+  'packages/cezar/src/core/kimi-runner.test.ts',
+  'packages/cezar/src/workflows/lifecycle-settlement.test.ts',
+  'packages/cezar/src/workflows/opencode-v2-failure.test.ts',
+  'packages/cezar/src/workflows/recover-session-failure.test.ts',
   // JSON data in `src`, `skills/`, `test-vectors/`, `docs/`, root scripts, workflows, desktop
   // assets, `index.html`: none of it is graph source.
   'packages/cezar/src/impact/publish.test.ts',
@@ -87,6 +103,9 @@ const NOT_SOURCE_READERS = new Set([
   'packages/cezar/src/webhooks/transport-retry-after.test.ts',
   'packages/cezar/src/workflows/check-step.test.ts',
   'packages/cezar/src/workspace/heavy-slots.test.ts',
+  'packages/cezar/src/core/child-kill-guard.test.ts',
+  'packages/cezar/src/crash-logging.test.ts',
+  'packages/cezar/src/workflows/check-process.test.ts',
 ]);
 
 const walk = (dir: string): string[] =>
@@ -101,7 +120,7 @@ const readers = TEST_ROOTS.flatMap((dir) => walk(join(root, dir)))
   .map((path) => relative(root, path).split('\\').join('/'))
   .filter((path) => {
     const text = readFileSync(join(root, path), 'utf8');
-    return ANCHORED.test(text) && (READS.test(text) || STARTS.test(text));
+    return ANCHORED.test(text) && (READS.test(text) || STARTS.test(text) || joinsSourcePath(text));
   });
 
 describe('ci scope tree guards', () => {
