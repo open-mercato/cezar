@@ -3,7 +3,7 @@ import { parseQuestionKey, type AttentionItem } from '@open-mercato/cezar-api-cl
 import { itemHref } from '@/routes/now/now-attention-model'
 
 import { anchorTarget } from './anchor-seek'
-import { NEW_VIEW_NOW, NOW_SCOPE_PARAM, goalDecisionPath, goalPath, newViewFromClassic, workspaceDecisionPath, workspacePath } from './paths'
+import { NEW_VIEW_NOW, NOW_SCOPE_PARAM, goalDecisionPath, goalPath, newViewFromClassic, workspaceDecisionPath, workspaceChatPath } from './paths'
 
 const NOW_DECISION_PREFIX = 'now-decision-'
 
@@ -37,7 +37,7 @@ export function nowItemHref(item: AttentionItem, phone = false): string {
   if (!isNowManagerDecision(item)) {
     // A workspace message with no question opens its goal, else the workspace (item-28a057).
     if (item.managerId && !(item.projectId && item.runId) && item.kind === 'message') {
-      return item.goalId ? goalPath(item.managerId, item.goalId) : workspacePath(item.managerId)
+      return item.goalId ? goalPath(item.managerId, item.goalId) : workspaceChatPath(item.managerId)
     }
     return newViewHref(itemHref(item))
   }

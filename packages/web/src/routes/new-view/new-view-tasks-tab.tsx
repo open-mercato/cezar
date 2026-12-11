@@ -22,7 +22,7 @@ import { TasksBulkActions } from '@/routes/tasks-bulk-actions'
 
 import { HandOffDialog, type HandOffTask } from './hand-off-dialog'
 import { NewViewPage } from './new-view-shell'
-import { goalPath, newViewTaskPath, workspacePath } from './paths'
+import { goalPath, newViewTaskPath, workspaceChatPath } from './paths'
 import { RowMenu, useRowMenu } from './row-menu'
 import { placeOf, placeTasks, useWorkspaceIndex, type TaskPlace } from './workspace-index'
 
@@ -271,7 +271,7 @@ export function NewViewTasksTab() {
                 {group.workspace ? (
                   <>
                     <ManagerAvatar avatar={group.workspace.avatar} mascot={group.workspace.mascot} className="size-5" sizes="20px" />
-                    <Link to={workspacePath(group.workspace.id)} className="text-ui font-semibold hover:underline">{group.workspace.name}</Link>
+                    <Link to={workspaceChatPath(group.workspace.id)} className="text-ui font-semibold hover:underline">{group.workspace.name}</Link>
                   </>
                 ) : <span className="text-ui font-semibold">Not in a workspace</span>}
                 <span className="font-mono text-meta text-muted-foreground tabular-nums">{group.count}</span>

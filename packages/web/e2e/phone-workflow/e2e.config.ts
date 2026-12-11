@@ -15,7 +15,7 @@ const app = {
 }
 
 export default {
-  tests: ['workflow.e2e.ts'],
+  tests: ['workflow.e2e.ts', 'landing.e2e.ts'],
   timeout: 60000,
   actionTimeout: 9000,
   workers: 1,

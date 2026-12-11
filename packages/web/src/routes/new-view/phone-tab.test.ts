@@ -25,8 +25,8 @@ describe('newViewHomeTarget', () => {
 
   it('opens For you on a phone, the remembered workspace on desktop', () => {
     expect(newViewHomeTarget(true, workspaces, 'm2')).toBe('/w/for-you')
-    expect(newViewHomeTarget(false, workspaces, 'm2')).toBe('/ws/m2')
-    expect(newViewHomeTarget(false, workspaces, 'gone')).toBe('/ws/m1')
+    expect(newViewHomeTarget(false, workspaces, 'm2')).toBe('/ws/m2/chat')
+    expect(newViewHomeTarget(false, workspaces, 'gone')).toBe('/ws/m1/chat')
   })
 })
 
@@ -38,7 +38,7 @@ describe('the /w redirect', () => {
 
   it('opens a legacy deep link with its workspace under it, not the Workspaces list', () => {
     const state = walk([['/manager/m1', 'pop'], ['/ws/m1/goals/g1', 'replace']])
-    expect(phoneStackBack(state)).toBe('/ws/m1')
+    expect(phoneStackBack(state)).toBe('/ws/m1/chat')
   })
 })
 
@@ -51,7 +51,7 @@ describe('currentTab', () => {
     ['/ws/m1/goals/g1/todo', 'tasks'],
     ['/w/workspaces', 'workspaces'],
     ['/w', null],
-    ['/ws/m1', 'workspaces'],
+    ['/ws/m1/chat', 'workspaces'],
     ['/ws/m1/goals/g1', 'workspaces'],
     ['/ws/m1/goals/g1/tasks/p1/r1', 'workspaces'],
     ['/ws/m1/chat', 'workspaces'],
@@ -71,18 +71,18 @@ describe('per-tab back stacks', () => {
   it('opens a goal from For you as list › workspace › goal in the Workspaces stack (prototype openGoal)', () => {
     const state = walk([['/w/for-you'], ['/ws/m1/goals/g1?item=i1']])
     expect(state.tab).toBe('workspaces')
-    expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1', '/ws/m1/goals/g1?item=i1'])
+    expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1/chat', '/ws/m1/goals/g1?item=i1'])
     expect(state.stacks.todos).toEqual(['/w/for-you'])
-    expect(phoneStackBack(state)).toBe('/ws/m1')
+    expect(phoneStackBack(state)).toBe('/ws/m1/chat')
   })
 
   it('keeps each tab where it was left: a tab tap returns to the top of that tab', () => {
-    let state = walk([['/w/workspaces'], ['/ws/m1'], ['/ws/m1/goals/g1']])
+    let state = walk([['/w/workspaces'], ['/ws/m1/chat'], ['/ws/m1/goals/g1']])
     state = walk([[phoneTabHref('todos', state, '/ws/m1/goals/g1'), 'tab']], state)
     expect(state.tab).toBe('todos')
     expect(phoneTabHref('workspaces', state, '/w/for-you')).toBe('/ws/m1/goals/g1')
     state = walk([['/ws/m1/goals/g1', 'tab']], state)
-    expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1', '/ws/m1/goals/g1'])
+    expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1/chat', '/ws/m1/goals/g1'])
   })
 
   it('keeps the goal in the bar while visiting For you', () => {
@@ -92,8 +92,8 @@ describe('per-tab back stacks', () => {
   })
 
   it('cuts the stack when Back revisits an earlier page', () => {
-    const state = walk([['/w/workspaces'], ['/ws/m1'], ['/ws/m1/goals/g1'], ['/ws/m1', 'replace']])
-    expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1'])
+    const state = walk([['/w/workspaces'], ['/ws/m1/chat'], ['/ws/m1/goals/g1'], ['/ws/m1/chat', 'replace']])
+    expect(state.stacks.workspaces).toEqual([NEW_VIEW_WORKSPACES, '/ws/m1/chat'])
     expect(phoneStackBack(state)).toBe(NEW_VIEW_WORKSPACES)
   })
 
@@ -115,12 +115,12 @@ describe('per-tab back stacks', () => {
 describe('tapping the current tab again', () => {
   it('goes up one level in Workspaces: under a goal → goal → workspace → list', () => {
     expect(workspacesUp('/ws/m1/goals/g1/tasks/p1/r1')).toBe('/ws/m1/goals/g1')
-    expect(workspacesUp('/ws/m1/goals/g1')).toBe('/ws/m1')
-    expect(workspacesUp('/ws/m1/routines')).toBe('/ws/m1')
-    expect(workspacesUp('/ws/m1')).toBe(NEW_VIEW_WORKSPACES)
+    expect(workspacesUp('/ws/m1/goals/g1')).toBe('/ws/m1/chat')
+    expect(workspacesUp('/ws/m1/routines')).toBe('/ws/m1/chat')
+    expect(workspacesUp('/ws/m1/chat')).toBe(NEW_VIEW_WORKSPACES)
     expect(workspacesUp(NEW_VIEW_WORKSPACES)).toBe(NEW_VIEW_WORKSPACES)
     const state = walk([['/ws/m1/goals/g1']])
-    expect(phoneTabHref('workspaces', state, '/ws/m1/goals/g1')).toBe('/ws/m1')
+    expect(phoneTabHref('workspaces', state, '/ws/m1/goals/g1')).toBe('/ws/m1/chat')
   })
 
   it('returns the other tabs to their root', () => {
@@ -136,6 +136,8 @@ describe('phoneStackLabel', () => {
     ['/w/tasks', 'Tasks'],
     ['/ws/m1/goals/g1/todo', 'Checklist'],
     [NEW_VIEW_WORKSPACES, 'Workspaces'],
+    ['/ws/m1/chat', 'cezar'],
+    // A stack saved before the overview became the chat still names the workspace.
     ['/ws/m1', 'cezar'],
     ['/ws/m1/goals/g1?item=x', 'New view on phones'],
     ['/ws/m1/routines', 'Back'],

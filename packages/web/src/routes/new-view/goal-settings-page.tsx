@@ -51,7 +51,7 @@ import {
 
 import { anchorTarget, useAnchorSeek } from './anchor-seek'
 import { useNewViewPhone } from './new-view-shell'
-import { goalMemoryPath, goalPath, workspacePath, workspaceSettingsPath } from './paths'
+import { goalMemoryPath, goalPath, workspaceChatPath, workspaceSettingsPath } from './paths'
 import { resolveWorkspaceProjects } from './use-workspace-workflows'
 import {
   AUTONOMY_OPTIONS,
@@ -237,7 +237,7 @@ function GoalSettingsBody({
       invalidate()
       setDeleteOpen(false)
       onClose()
-      void navigate(workspacePath(workspace.id), { replace: true })
+      void navigate(workspaceChatPath(workspace.id), { replace: true })
     },
     onError: (error) => toast(errorMessage(error), { tone: 'danger' }),
   })

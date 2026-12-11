@@ -38,7 +38,7 @@ import { isQuickTasksGoal, messageSkipCard, reviewCardMatchesGoal, type Attachme
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
-import { backLabel, goalMemoryPath, goalPath, goalTaskPath, workspaceMemoryPath, workspacePath, type TaskFrom } from '../paths'
+import { backLabel, goalMemoryPath, goalPath, goalTaskPath, workspaceMemoryPath, workspaceChatPath, type TaskFrom } from '../paths'
 import { questionStackWorkspace } from '../phone-navigation'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { GoalTaskView } from './goal-task-view'
@@ -1025,7 +1025,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 projectId={openTask.projectId}
                 view={openTask.view}
                 workspace={manager}
-                backTo={phone ? workspacePath(manager.id) : taskFrom ?? goalHref}
+                backTo={phone ? workspaceChatPath(manager.id) : taskFrom ?? goalHref}
                 {...(taskOrigin
                   ? { backText: taskOrigin.list.kind === 'rail' ? 'Back to Tasks' : taskOrigin.list.kind === 'tasks' ? 'Back to all tasks' : 'Back to done items', onBack: () => void navigate(-1) }
                   : taskFrom ? { backText: backLabel(taskFrom) } : {})}

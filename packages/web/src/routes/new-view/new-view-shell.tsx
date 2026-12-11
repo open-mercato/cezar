@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
 import { NewViewSidebar, NewViewSidebarFooter, useWorkspaces } from './new-view-sidebar'
-import { NEW_VIEW_MORE, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberNewViewPage, rememberWorkspace, workspaceIdOf, workspacePath } from './paths'
+import { NEW_VIEW_MORE, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, rememberNewViewPage, rememberWorkspace, workspaceIdOf, workspaceChatPath } from './paths'
 import { PhoneHistory, PhoneNamesContext, usePhoneBack, type PhoneNames } from './phone-back'
 import { activePhoneWorkspace, questionStackWorkspace } from './phone-navigation'
 import { NewViewTabBar, PhoneQuestionPager, PhoneSay, PhoneSetupMenu, PhoneWorkspaceMenu, PhoneWorkspacesContext } from './phone-workspace-chrome'
@@ -179,12 +179,12 @@ function BareTop() {
 
 /**
  * The header of a workspace's sub-page (prototype `.mhead .whobtn`): the workspace's avatar and name,
- * then "‹ Overview · Routines". Spread it into `NewViewPage`.
+ * then "‹ Chat · Routines". Spread it into `NewViewPage`.
  */
 export function useWorkspaceCrumb(workspaceId: string, label: string): { title: ReactNode; subtitle: ReactNode; leading: ReactNode } {
   const workspace = useWorkspaces().workspaces.find((candidate) => candidate.id === workspaceId)
   const phone = useNewViewPhone()
-  const home = workspacePath(workspaceId)
+  const home = workspaceChatPath(workspaceId)
   // A phone's top bar already has "‹ <workspace>" as its way back (prototype `ptop`): just the page's name.
   if (phone) return { title: label, subtitle: undefined, leading: undefined }
   const link = 'rounded-md outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
@@ -203,7 +203,7 @@ export function useWorkspaceCrumb(workspaceId: string, label: string): { title: 
       <span data-slot="new-view-crumb">
         <Link to={home} className={cn(link, 'inline-flex items-center')}>
           <ChevronLeftIcon className="size-3" aria-hidden="true" />
-          Overview
+          Chat
         </Link>
         {' · '}
         {label}

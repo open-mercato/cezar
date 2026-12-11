@@ -486,7 +486,7 @@ describe('GoalPage on a phone', () => {
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
         <MemoryRouter initialEntries={['/ws/ws/goals/g1/tasks/alpha/r1']}>
           <Routes>
-            <Route path="/ws/:workspaceId" element={<p>Workspace home</p>} />
+            <Route path="/ws/:workspaceId/chat" element={<p>Workspace chat</p>} />
             <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
             <Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} />
           </Routes>
@@ -496,10 +496,10 @@ describe('GoalPage on a phone', () => {
     expect(screen.getByText('The task view')).toBeTruthy()
     const title = phone ? screen.getByRole('link', { name: 'Back to the goal’s chat' }) : screen.getByRole('link', { name: 'Ship it' })
     expect(Boolean(title.closest('h1'))).toBe(!phone)
-    expect(title.getAttribute('href')).toBe(phone ? '/ws/ws' : '/ws/ws/goals/g1')
+    expect(title.getAttribute('href')).toBe(phone ? '/ws/ws/chat' : '/ws/ws/goals/g1')
     fireEvent.click(title)
     expect(screen.queryByText('The task view')).toBeNull()
-    if (phone) expect(screen.getByText('Workspace home')).toBeTruthy()
+    if (phone) expect(screen.getByText('Workspace chat')).toBeTruthy()
     else expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
   })
 
