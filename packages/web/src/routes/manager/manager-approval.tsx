@@ -269,7 +269,8 @@ export function MovedHeadWarning({ action, className }: { action: Extract<Manage
     : count === undefined || count === 0
       ? 'The branch changed since this was proposed'
       : `${count} new ${count === 1 ? 'commit' : 'commits'} since this was proposed`
-  const href = compareUrl(action.prUrl ?? data.mergeState.url, pinned, live)
+  // An unreadable compare usually means a force-push dropped the old head: the link would 404.
+  const href = count === undefined && !data.rewritten ? undefined : compareUrl(action.prUrl ?? data.mergeState.url, pinned, live)
   return (
     <p data-slot="manager-merge-moved-head" className={cn('flex items-start gap-1.5 text-sm text-warning', className)}>
       <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />

@@ -5252,6 +5252,38 @@ describe('ManagerEngine', () => {
         expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'dismissed' });
       });
 
+      it('a deliberate merge call that reuses a held card releases it, so a later watch check merges it', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => pending);
+        // The proposal read the old head; every read after the push sees the new one.
+        let pushed = false;
+        const engine = makeEngine({
+          merge: executor,
+          request: async (path) => {
+            if (path.includes('/merge-state')) {
+              const headSha = pushed || path.endsWith('?refresh=1') ? 'sha-pushed-later' : 'sha-at-proposal';
+              return Response.json({ available: true, mergeState: { title: 'Ship', state: 'open', headSha, defaultMethod: 'squash', methods: ['squash'] } });
+            }
+            if (path.startsWith('/api/v1/models?')) return Response.json({ models: [] });
+            return Response.json({ ok: true });
+          },
+        });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        const proposed = await engine.propose(id, { action: merge });
+        if (!('actionId' in proposed)) throw new Error('not proposed');
+        executor.mockResolvedValueOnce({ merged: false, status: 409, code: 'stale-head', error: 'The pull request head changed. Review the new commits before merging.' });
+        const watch = watchOf(engine, id);
+        await watch();
+        expect(store.message(id, proposed.actionId)).toMatchObject({ autoMergeHeld: true, action: { headSha: 'sha-pushed-later' } });
+        pushed = true;
+        // The manager merges it on purpose while CI still runs: the same card, now judged at its head.
+        expect(await engine.propose(id, { action: merge })).toMatchObject({ actionId: proposed.actionId, status: 'pending' });
+        expect(store.message(id, proposed.actionId)).not.toHaveProperty('autoMergeHeld');
+        executor.mockResolvedValue({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash' });
+        await watch();
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'done', result: 'Merged #7 automatically' });
+      });
+
       it('a card held on a moved head merges when the user approves it', async () => {
         const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () =>
           ({ merged: false, status: 409, code: 'stale-head', error: 'The pull request head changed. Review the new commits before merging.' }));

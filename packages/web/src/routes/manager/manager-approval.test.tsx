@@ -94,6 +94,18 @@ describe('ActionCard', () => {
       expect(warning?.querySelector('a')?.getAttribute('href')).toBe(`https://github.com/fixture-owner/fixture-repo/compare/${pinned}...${live}`)
     })
 
+    it('says the branch changed, with no compare link, when GitHub could not compare the heads', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(live))
+      const warning = document.querySelector('[data-slot="manager-merge-moved-head"]')
+      expect(warning?.textContent).toContain('The branch changed since this was proposed')
+      expect(warning?.querySelector('a')).toBeNull()
+    })
+
+    it('shows no warning when the merge state is unavailable', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, (client) => client.setQueryData(['merge-card-head', 'alpha', 12, pinned], { available: false, reason: 'GitHub is unavailable' }))
+      expect(document.querySelector('[data-slot="manager-merge-moved-head"]')).toBeNull()
+    })
+
     it('says nothing while the head is the one proposed', () => {
       renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(pinned))
       expect(document.querySelector('[data-slot="manager-merge-moved-head"]')).toBeNull()

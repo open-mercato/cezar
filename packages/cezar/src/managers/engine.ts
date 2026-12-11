@@ -5914,6 +5914,12 @@ export class ManagerEngine {
     const same = (other: ManagerActionRequest) => actionKey(other) === actionKey(action) && sameMethod(other, action);
     const pending = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending' && same(message.action));
     if (pending) {
+      // A deliberate merge call on a held card's head: the manager has judged it, so watch checks may merge it.
+      if (pending.kind === 'action' && pending.autoMergeHeld) {
+        const { autoMergeHeld: _judged, ...released } = pending;
+        this.publish(id, released, true);
+        this.emitChange(id);
+      }
       if (fallback) this.autoMergeBlocked.set(pending.id, fallback.result);
       return { actionId: pending.id, status: 'pending', ...(fallback ? { autoMerge: fallback } : {}) };
     }
