@@ -338,6 +338,8 @@ export const managerSchema = z.object({
   projectBranches: managerProjectBranchesSchema.optional(),
   /** How this workspace handles merges (`card`, `chip`, `off`, `auto`). Absent = `card`. */
   mergeProposals: mergeProposalsModeSchema.optional(),
+  /** true: an automatic merge may go past a missing review approval (gh --admin, when GitHub allows it). Absent = false. */
+  mergeWithoutReview: z.boolean().optional(),
   /** How much this workspace does alone (`ask`, `routine`, `all`). Absent = `routine`. */
   autonomy: workspaceAutonomySchema.optional(),
   /** Granular notification mode (`decisions`, `everything`, `off`). Absent = `decisions`. */
@@ -433,6 +435,7 @@ export const createManagerInputSchema = z.object({
   mascot: managerMascotSchema.optional(),
   connectors: managerConnectorsSchema.optional(),
   mergeProposals: mergeProposalsModeSchema.optional(),
+  mergeWithoutReview: z.boolean().optional(),
   autonomy: workspaceAutonomySchema.optional(),
   notifyMode: workspaceNotifyModeSchema.optional(),
   projectBranches: managerProjectBranchesSchema.optional(),
@@ -467,6 +470,7 @@ export const updateManagerInputSchema = z.object({
   notify: z.boolean().optional(),
   followUp: z.boolean().optional(),
   mergeProposals: mergeProposalsModeSchema.optional(),
+  mergeWithoutReview: z.boolean().optional(),
   autonomy: workspaceAutonomySchema.optional(),
   notifyMode: workspaceNotifyModeSchema.optional(),
   /** Replaces the whole map. */
@@ -1094,6 +1098,8 @@ export const managerSnapshotPrSchema = z.object({
   draft: z.boolean().optional(),
   status: z.string().optional(),
   mergeable: z.boolean().optional(),
+  /** false: a fork that refuses maintainer edits, so only its author can resolve conflicts. */
+  pushable: z.boolean().optional(),
 });
 export type ManagerSnapshotPr = z.infer<typeof managerSnapshotPrSchema>;
 

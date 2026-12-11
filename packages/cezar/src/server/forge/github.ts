@@ -261,6 +261,8 @@ const ghListNodeSchema = z.object({
   isDraft: z.boolean().default(false),
   additions: z.number().optional(),
   deletions: z.number().optional(),
+  isCrossRepository: z.boolean().optional(),
+  maintainerCanModify: z.boolean().optional(),
 });
 
 const ghListPageSchema = z.object({
@@ -518,7 +520,7 @@ query ($owner: String!, $name: String!, $issuesLimit: Int!, $prsLimit: Int!, $is
     }
     pullRequests(first: $prsLimit, after: $prsCursor, states: OPEN, orderBy: {field: CREATED_AT, direction: DESC}) {
       totalCount
-      nodes { number title author { login } createdAt labels(first: 20) { nodes { name color } } url comments { totalCount } isDraft additions deletions }
+      nodes { number title author { login } createdAt labels(first: 20) { nodes { name color } } url comments { totalCount } isDraft additions deletions isCrossRepository maintainerCanModify }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -641,6 +643,8 @@ export async function fetchGithub(
           isDraft: p.isDraft,
           additions: p.additions,
           deletions: p.deletions,
+          // A fork's branch takes a push only when its author allows maintainer edits.
+          ...(p.isCrossRepository !== undefined ? { pushable: !p.isCrossRepository || p.maintainerCanModify === true } : {}),
           // Hydrated lazily by `fetchGithubChecks` for on-screen rows (#664) — the list no
           // longer pays for the CI rollup of every open PR.
           checks: null,
@@ -3837,9 +3841,11 @@ export function normalizeMergeState(
         : methods[0] ?? null;
   const blockers: ForgePrMergeState['blockers'] = [];
   let eligibility: ForgePrMergeState['eligibility'] = 'ready';
-  // GitHub lets a PR merge past a pending or failing check it does not require; one whose
-  // requiredness is unknown (`null`) still counts, and a review bypass counts every check.
-  const counts = (check: ForgePrCheck) => skipReviews || check.required !== false;
+  // GitHub lets a PR merge past a pending or failing check it does not require, so one is ignored
+  // only when readable rules name required checks; with none named, a review bypass, or an unknown
+  // requiredness (`null`), every reported check counts.
+  const optionalIgnored = !skipReviews && requirements.readable && requirements.requiredChecks.length > 0;
+  const counts = (check: ForgePrCheck) => !optionalIgnored || check.required !== false;
   const status = pr.mergeStateStatus?.toUpperCase() ?? '';
   if (state !== 'open') {
     eligibility = 'terminal';
@@ -3888,7 +3894,7 @@ export function normalizeMergeState(
     mergeable !== 'mergeable' ||
     // A missing review reads BLOCKED: the one state `--admin` may pass, never BEHIND, DIRTY or UNSTABLE.
     // BLOCKED can hide other branch rules too; `unmetBypassRules` reads those before any bypass.
-    !['CLEAN', 'HAS_HOOKS', ...(skipReviews ? ['BLOCKED'] : ['UNSTABLE'])].includes(status) ||
+    !['CLEAN', 'HAS_HOOKS', ...(skipReviews ? ['BLOCKED'] : optionalIgnored ? ['UNSTABLE'] : [])].includes(status) ||
     methods.length === 0
   ) {
     eligibility = 'unknown';

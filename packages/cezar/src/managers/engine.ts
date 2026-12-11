@@ -1289,6 +1289,7 @@ export class ManagerEngine {
       ...(input.taskLimitSwitch !== undefined ? { taskLimitSwitch: input.taskLimitSwitch } : {}),
       ...(input.connectors !== undefined ? { connectors: input.connectors } : {}),
       ...(input.mergeProposals !== undefined ? { mergeProposals: input.mergeProposals } : {}),
+      ...(input.mergeWithoutReview !== undefined ? { mergeWithoutReview: input.mergeWithoutReview } : {}),
       ...(input.projectBranches !== undefined ? { projectBranches: input.projectBranches } : {}),
       ...(input.autonomy !== undefined ? { autonomy: input.autonomy } : {}),
       ...(input.notifyMode !== undefined ? { notifyMode: input.notifyMode, notify: input.notifyMode !== 'off' } : {}),
@@ -1357,6 +1358,7 @@ export class ManagerEngine {
       ...(input.notify !== undefined ? { notify: input.notify } : {}),
       ...(input.followUp !== undefined ? { followUp: input.followUp } : {}),
       ...(input.mergeProposals !== undefined ? { mergeProposals: input.mergeProposals } : {}),
+      ...(input.mergeWithoutReview !== undefined ? { mergeWithoutReview: input.mergeWithoutReview } : {}),
       ...(input.projectBranches !== undefined ? { projectBranches: input.projectBranches } : {}),
       ...(input.autonomy !== undefined ? { autonomy: input.autonomy } : {}),
       ...(input.notifyMode !== undefined ? { notifyMode: input.notifyMode } : {}),
@@ -5908,7 +5910,10 @@ export class ManagerEngine {
     }
     const same = (other: ManagerActionRequest) => actionKey(other) === actionKey(action) && sameMethod(other, action);
     const pending = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending' && same(message.action));
-    if (pending) return { actionId: pending.id, status: 'pending', ...(fallback ? { autoMerge: fallback } : {}) };
+    if (pending) {
+      if (fallback) this.autoMergeBlocked.set(pending.id, fallback.result);
+      return { actionId: pending.id, status: 'pending', ...(fallback ? { autoMerge: fallback } : {}) };
+    }
     const openSplit = action.type === 'split' ? this.openSplit(id, action.goalId) : undefined;
     if (openSplit) return { error: `this goal already waits on the user's answer to split card ${openSplit.id}: one open split per goal`, status: 409 };
     // One waiting card per PR or automation: a new head, method or revision replaces the older card.
@@ -5957,7 +5962,7 @@ export class ManagerEngine {
     this.autoMerging.add(key);
     let outcome: Awaited<ReturnType<ManagerEngine['perform']>>;
     try {
-      outcome = await this.perform(id, action, undefined, true);
+      outcome = await this.perform(id, action, undefined, { sources });
     } catch (cause) {
       outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
     } finally {
@@ -6032,6 +6037,14 @@ export class ManagerEngine {
     return this.mergeModeFor(manager, sources) === 'off';
   }
 
+  /** Whether an automatic merge may go past a missing review: the goal's explicit setting, else the workspace's. */
+  private mergeWithoutReviewFor(manager: Manager | undefined, sources: readonly ManagerTaskSource[]): boolean {
+    if (!manager) return false;
+    const goals = this.deps.goalsStore?.list(manager.id) ?? [];
+    const goal = goals.find((candidate) => candidate.taskRefs.some((ref) => sources.some((source) => source.projectId === ref.projectId && source.runId === ref.runId)));
+    return goal?.settings?.mergeWithoutReview ?? manager.mergeWithoutReview ?? false;
+  }
+
   /** A merge's mode: its goal's setting, or the workspace's when no goal holds its task. */
   private mergeModeFor(manager: Manager, sources: readonly ManagerTaskSource[]): MergeProposalsMode {
     const goals = this.deps.goalsStore?.list(manager.id) ?? [];
@@ -6074,21 +6087,26 @@ export class ManagerEngine {
     for (const card of cards) {
       const current = this.deps.store.message(id, card.id);
       if (current?.kind !== 'action' || current.status !== 'pending' || current.action.type !== 'merge-pr') continue;
+      // Read again per card: the user may switch away from automatic merges mid-batch.
+      const sources = current.sourceTasks ?? [];
+      const fresh = this.deps.store.get(id);
+      if (!fresh || this.mergeModeFor(fresh, sources) !== 'auto') continue;
       const action = current.action;
       const key = `${id}\0${action.projectId}\0${action.number}`;
       if (this.autoMerging.has(key)) continue;
       this.autoMerging.add(key);
       // `running` keeps a click from merging it a second time meanwhile.
       this.publish(id, { ...current, status: 'running' }, true);
-      let outcome: Awaited<ReturnType<ManagerEngine['perform']>>;
+      let outcome: MergeAttempt;
       try {
-        outcome = await this.perform(id, action, undefined, true);
+        outcome = await this.perform(id, action, undefined, { sources });
       } catch (cause) {
         outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
       } finally {
         this.autoMerging.delete(key);
       }
-      if (!this.deps.store.get(id)) return;
+      const after = this.deps.store.get(id);
+      if (!after) return;
       if (outcome.ok || outcome.dismissed) {
         this.autoMergeBlocked.delete(card.id);
         const result = outcome.result.replace(/^Merged #(\d+)/, 'Merged #$1 automatically');
@@ -6097,17 +6115,23 @@ export class ManagerEngine {
         continue;
       }
       const why = outcome.result.replace(/[.\s]+$/, '');
+      const mode = this.mergeModeFor(after, sources);
+      // Turned off while it ran: withdrawn like every other card of that switch, never left running.
+      if (mode === 'off') {
+        this.settleAction(id, current, 'dismissed', MERGE_PROPOSALS_OFF_RESULT);
+        continue;
+      }
       // A push after the proposal (or a lost project) never clears: close the card as an approval would.
       if (outcome.final) {
-        this.autoMergeBlocked.delete(card.id);
         this.settleAction(id, current, 'failed', outcome.result);
         this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `Couldn’t merge #${action.number} automatically: ${why}. A retry cannot change that, so the card is closed.` }, true);
         this.emitChange(id);
         continue;
       }
       this.publish(id, { ...current, status: 'pending' }, true);
-      // Retried on every watch check: say it once per reason, not once per check.
-      if (this.autoMergeBlocked.get(card.id) !== why) {
+      // Back to asking first: the card simply waits again. Otherwise it is retried on each watch check:
+      // say why once per reason, not once per check.
+      if (mode === 'auto' && this.autoMergeBlocked.get(card.id) !== why) {
         this.autoMergeBlocked.set(card.id, why);
         this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `Couldn’t merge #${action.number} automatically: ${why}. It still waits for your approval on its merge card.` }, true);
       }
@@ -6197,7 +6221,7 @@ export class ManagerEngine {
             : message.action.type === 'goal-proposal' ? await this.performGoalProposal(id, message.action, proposalChoice)
               : message.action.type === 'handoff' ? await this.performHandoff(id, message.action)
                 : message.action.type === 'cleanup-goals' ? this.performCleanupGoals(id, message.action)
-                : await this.perform(id, message.action, mergeMethod, false, message.action.type === 'merge-pr');
+                : await this.perform(id, message.action, mergeMethod, undefined, message.action.type === 'merge-pr');
     } catch (cause) {
       // `running` has no other exit but a restart.
       outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
@@ -6294,8 +6318,9 @@ export class ManagerEngine {
   }
 
   private settleAction(id: string, message: Extract<ManagerMessage, { kind: 'action' }>, status: ManagerActionStatus, result: string, note?: string): void {
-    // A settled card decides nothing more: its follow-up brake goes with it (#2763).
+    // A settled card decides nothing more: its follow-up brake goes with it (#2763), and its retry reason.
     this.mergeFollowupTurns.delete(message.id);
+    this.autoMergeBlocked.delete(message.id);
     // Deleted while the action ran: writing the result would recreate its directory.
     if (!this.deps.store.get(id)) return;
     // A settled card has no refusal left to retry (#2763).
@@ -6390,7 +6415,8 @@ export class ManagerEngine {
     }
   }
 
-  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' | 'cleanup-goals' }>, mergeMethod?: GithubMergeMethod, admin = false, userApproved = false): Promise<MergeAttempt> {
+  /** `auto`: the automatic merge, for a card with these source tasks; its mode is re-read up to the write. */
+  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' | 'cleanup-goals' }>, mergeMethod?: GithubMergeMethod, auto?: { sources: readonly ManagerTaskSource[] }, userApproved = false): Promise<MergeAttempt> {
     if (action.type === 'connector-call') return this.callConnector(id, action);
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
@@ -6447,9 +6473,13 @@ export class ManagerEngine {
       ...(action.prUrl ? { url: action.prUrl } : {}),
     };
     if (this.deps.merge) {
+      // A review is bypassed only where the user's setting allows merging without one, never for being an admin.
+      const admin = auto !== undefined && this.mergeWithoutReviewFor(this.deps.store.get(id), auto.sources);
       const merged = await this.deps.merge(action.projectId, action.number, { ...input, ...(admin ? { admin: true } : {}), ...(userApproved ? { userApproved: true } : {}) }, () => {
         const owner = this.deps.store.get(id);
-        return !!owner && (owner.projects === 'all' || owner.projects.includes(action.projectId)) && !accessRefusal(owner, action);
+        return !!owner && (owner.projects === 'all' || owner.projects.includes(action.projectId)) && !accessRefusal(owner, action)
+          // Switched away from automatic merges meanwhile: the automatic merge stops here.
+          && (auto === undefined || this.mergeModeFor(owner, auto.sources) === 'auto');
       });
       if (!('outcome' in merged)) return { ok: false, result: merged.error, ...(merged.code === 'stale-head' ? { final: true } : {}) };
       return settled(merged.outcome, 'bypassed' in merged && merged.bypassed === true, 'bypassedRules' in merged ? merged.bypassedRules : undefined, 'mergeCommitSha' in merged ? merged.mergeCommitSha : undefined);

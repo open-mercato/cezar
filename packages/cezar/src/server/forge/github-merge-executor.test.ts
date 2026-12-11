@@ -144,13 +144,14 @@ describe('human GitHub merge executor', () => {
   describe('readiness as GitHub reports it', () => {
     const coreReads = () => command.mock.calls.map(([args]) => args).filter((args) => args[0] === 'pr' && args[1] === 'view' && String(args.at(-1)).startsWith('number,title'));
 
-    it('counts a required classic status context, and passing, skipped and neutral check runs, as passing', async () => {
+    it('counts a required classic status context, and required passing, skipped and neutral check runs, as passing', async () => {
+      // All four required: a skipped or neutral one passes on its own, not by being ignored as optional.
       stub({
-        requiredContexts: ['license/agreement', 'build'],
+        requiredContexts: ['license/agreement', 'build', 'lint', 'advisory'],
         rollup: [
           { __typename: 'StatusContext', context: 'license/agreement', state: 'SUCCESS', targetUrl: 'https://example.test/agreement' },
           { __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://example.test/build' },
-          { __typename: 'CheckRun', name: 'optional-lint', status: 'COMPLETED', conclusion: 'SKIPPED' },
+          { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SKIPPED' },
           { __typename: 'CheckRun', name: 'advisory', status: 'COMPLETED', conclusion: 'NEUTRAL' },
         ],
       });
@@ -167,6 +168,22 @@ describe('human GitHub merge executor', () => {
         rollup: [{ name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'optional-extra', ...optional }],
       });
       await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ outcome: 'merged' });
+    });
+
+    it.each([
+      ['failing', { status: 'COMPLETED', conclusion: 'FAILURE' }, 'UNSTABLE'],
+      ['still running', { status: 'IN_PROGRESS' }, 'UNSTABLE'],
+      ['failing under a clean merge state', { status: 'COMPLETED', conclusion: 'FAILURE' }, 'CLEAN'],
+    ])('with no required check named, a %s check still blocks', async (_name, run, mergeStateStatus) => {
+      stub({ requiredContexts: [], mergeStateStatus, rollup: [{ name: 'build', ...run }] });
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 409 });
+      expect(writes()).toEqual([]);
+    });
+
+    it('with no required check named, an unstable state blocks even when every reported check passed', async () => {
+      stub({ requiredContexts: [], mergeStateStatus: 'UNSTABLE', rollup: [{ name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 409 });
+      expect(writes()).toEqual([]);
     });
 
     // One ready, one conflicting and one CI-pending pull request, as "merge what's ready" meets them.
@@ -228,6 +245,16 @@ describe('human GitHub merge executor', () => {
       stub({ ...blocked, admin: true, required: true, ruleTypes: ['deletion', 'non_fast_forward', 'required_linear_history'], prRule: { required_approving_review_count: 1, required_review_thread_resolution: false, allowed_merge_methods: ['squash'] } });
       await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ outcome: 'merged', bypassed: true });
       expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', head, '--admin']]);
+    });
+
+    it('never bypasses a review past a failing check GitHub does not require', async () => {
+      stub({
+        ...blocked, admin: true, requiredContexts: ['build'],
+        rollup: [{ name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'optional-extra', status: 'COMPLETED', conclusion: 'FAILURE' }],
+      });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ status: 409 });
+      expect(adminReads()).toEqual([]);
+      expect(writes()).toEqual([]);
     });
 
     it('refuses without a write when the user cannot bypass the review', async () => {

@@ -46,6 +46,8 @@ export const githubItemSchema = z.object({
   isDraft: z.boolean().optional(),
   additions: z.number().optional(),
   deletions: z.number().optional(),
+  /** PRs only: whether its head branch takes a push from the viewer's side (same repo, or a fork allowing maintainer edits). */
+  pushable: z.boolean().optional(),
   checks: checksGlyphSchema.optional(),
 });
 export type GithubItem = z.infer<typeof githubItemSchema>;
