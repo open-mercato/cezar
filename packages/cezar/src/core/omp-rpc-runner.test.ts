@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import type { AgentEvent } from './agent-runner.js';
-import { detectEnvironment } from './backend-detect.js';
-import { createRunner } from './runner-factory.js';
-import { buildOmpArgs, OmpRpcRunner } from './omp-rpc-runner.js';
+import type { AgentEvent } from './agent-runner.ts';
+import { detectEnvironment } from './backend-detect.ts';
+import { createRunner } from './runner-factory.ts';
+import { buildOmpArgs, OmpRpcRunner } from './omp-rpc-runner.ts';
 
 /**
  * The `omp` runner: a new AgentBackend slotted into the runner seam as ONE

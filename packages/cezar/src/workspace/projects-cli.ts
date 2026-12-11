@@ -16,7 +16,7 @@ import { track } from '../telemetry.ts';
  * terminal twin of Settings → Projects, for the operator who is on a server (or
  * an ssh session) and has no cockpit in front of them.
  *
- * It talks to `~/.cezar/config.json` through `./projects.js` directly, NOT over
+ * It talks to `~/.cezar/config.json` through `./projects.ts` directly, NOT over
  * HTTP: the whole point is that it works with no server running, on a box where
  * the cockpit is behind an nginx login. `CEZ_HOME` therefore selects which
  * workspace it operates on, exactly as it does for `serve`.

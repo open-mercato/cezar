@@ -3,15 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import type { AgentEvent, AgentRunSpec } from './agent-runner.js';
-import { buildChildEnv } from './agent-env.js';
-import { detectEnvironment } from './backend-detect.js';
-import { kimiModelsFromConfig } from './kimi-model-catalog.js';
-import { kimiHome } from './kimi-home.js';
-import type { PrivateMcpServer } from './private-mcp.js';
-import { KimiRunner, KimiUsageReader, resolveKimiExecutable } from './kimi-runner.js';
-import { createRunner } from './runner-factory.js';
-import type { UiEvent } from './ui-events.js';
+import type { AgentEvent, AgentRunSpec } from './agent-runner.ts';
+import { buildChildEnv } from './agent-env.ts';
+import { detectEnvironment } from './backend-detect.ts';
+import { kimiModelsFromConfig } from './kimi-model-catalog.ts';
+import { kimiHome } from './kimi-home.ts';
+import type { PrivateMcpServer } from './private-mcp.ts';
+import { KimiRunner, KimiUsageReader, resolveKimiExecutable } from './kimi-runner.ts';
+import { createRunner } from './runner-factory.ts';
+import type { UiEvent } from './ui-events.ts';
 
 const MOCK = join(import.meta.dirname, '..', '..', 'scripts', 'mock-kimi-acp.mjs');
 
