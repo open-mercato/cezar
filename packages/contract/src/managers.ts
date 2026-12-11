@@ -867,6 +867,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     ...managerMessageBase,
     kind: z.literal('action'),
     action: managerActionRequestSchema,
+    /** When the card was first proposed. `at` moves forward when a user turn surfaces it, so a goal thread (sorted by `at`) shows it at the bottom. */
+    proposedAt: z.string().optional(),
     /** The manager's reason, shown on the approval card. */
     reason: z.string().optional(),
     status: managerActionStatusSchema,

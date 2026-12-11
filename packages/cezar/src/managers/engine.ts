@@ -218,7 +218,7 @@ export type ManagerRefusal = { error: string; status: 400 | 403 | 404 | 409 | 50
 
 type LoopbackRequest = (path: string, init?: RequestInit) => Response | Promise<Response>;
 
-type MergePrRef = { projectId: string; number: number };
+type MergePrRef = { projectId: string; number: number; goalId?: string };
 
 /** `POST /workspace/managers/:id/actions`'s answer (`managerProposeActionResponseSchema`). */
 type ProposeResult = {
@@ -5988,7 +5988,7 @@ export class ManagerEngine {
     return { ok: true, result, action: { ...action, resultGoalId: goal.id } };
   }
 
-  async propose(id: string, input: ManagerProposeActionInput): Promise<ProposeResult | ManagerRefusal> {
+  async propose(id: string, input: ManagerProposeActionInput, turnToken?: string): Promise<ProposeResult | ManagerRefusal> {
     const scope = await this.toolScope(id, actionProject(input.action), true);
     if ('error' in scope) return scope;
     const refused = accessRefusal(scope.manager, input.action);
@@ -6032,10 +6032,21 @@ export class ManagerEngine {
     const pending = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending' && same(message.action));
     if (pending) {
       if (pending.kind === 'action' && action.type === 'merge-pr' && pending.action.type === 'merge-pr') {
-        // Re-home onto the requesting goal thread and re-surface at the bottom of the stream
-        // (clearing any autoMergeHeld or attention skip) without creating a duplicate approval.
-        const { autoMergeHeld: _judged, ...base } = pending;
+        // A user turn re-homes the card and moves it to the bottom of the goal thread (`at`).
+        // A job or routine reuses it in place, even across goals. `proposedAt` is the first proposal time.
+        const userTurn = this.userAskedToSurfaceMerge(id, turnToken);
+        if (!userTurn) {
+          // A repeat merge is still a judgement of the head, so a held card may merge on the next watch.
+          if (pending.autoMergeHeld) {
+            const { autoMergeHeld: _judged, ...released } = pending;
+            this.publish(id, released, true);
+            this.emitChange(id);
+          }
+          if (fallback) this.autoMergeBlocked.set(pending.id, fallback.result);
+          return { actionId: pending.id, status: 'pending', ...(fallback ? { autoMerge: fallback } : {}) };
+        }
         const nextGoalId = action.goalId ?? pending.action.goalId;
+        const { autoMergeHeld: _judged, ...base } = pending;
         const nextAction: Extract<ManagerActionRequest, { type: 'merge-pr' }> = {
           ...pending.action,
           ...(nextGoalId ? { goalId: nextGoalId } : {}),
@@ -6044,6 +6055,7 @@ export class ManagerEngine {
           ...base,
           seq: this.deps.store.nextSeq(id),
           at: this.iso(),
+          proposedAt: pending.proposedAt ?? pending.at,
           action: nextAction,
           ...(input.reason ? { reason: input.reason } : {}),
         };
@@ -6185,6 +6197,17 @@ export class ManagerEngine {
       .map((manager) => manager.name);
   }
 
+  /**
+   * The user's own chat turn (`CEZ_TURN_TRIGGER=user`: a chat turn that answers their message).
+   * A follow-up, job, watch or a call with no live turn token does not count.
+   */
+  private userAskedToSurfaceMerge(id: string, token: string | undefined): boolean {
+    if (!token) return false;
+    const active = this.runtimes.get(id)?.active;
+    if (!active || active.token !== token) return false;
+    return active.kind === 'chat' && (active.messageIds?.length ?? 0) > 0;
+  }
+
   /** Whether merge proposals are off for a card: its goal's setting, or the workspace's when no goal holds its task. */
   private mergeProposalsOff(manager: Manager, sources: readonly ManagerTaskSource[], pr?: MergePrRef): boolean {
     return this.mergeModeFor(manager, sources, pr) === 'off';
@@ -6204,8 +6227,9 @@ export class ManagerEngine {
   }
 
   /**
-   * The goal whose merge settings govern a PR, from server-side facts only: the goal holding its task,
-   * else the one goal whose checklist names it as fixed. A card's `goalId` only homes it (#2780).
+   * The goal whose merge settings govern a PR. The goal holding its task wins, else the one
+   * goal whose checklist names it as fixed. A card's `goalId` only chooses where the card shows,
+   * and supplies the setting only when no goal holds the PR (#2780).
    */
   private mergeSettingsGoal(managerId: string, sources: readonly ManagerTaskSource[], pr?: MergePrRef): Goal | undefined {
     const goals = this.deps.goalsStore?.list(managerId) ?? [];
@@ -6213,7 +6237,9 @@ export class ManagerEngine {
     if (owner || !pr) return owner;
     const listed = goals.filter((candidate) => candidate.checklist?.mine?.some((item) =>
       item.fixedIn?.goalPr?.projectId === pr.projectId && item.fixedIn.goalPr.number === pr.number));
-    return listed.length === 1 ? listed[0] : undefined;
+    // Several goals name it: none of them is the caller, so the caller's thread cannot pick.
+    if (listed.length > 0) return listed.length === 1 ? listed[0] : undefined;
+    return pr.goalId ? goals.find((candidate) => candidate.id === pr.goalId) : undefined;
   }
 
   /**
@@ -6369,7 +6395,7 @@ export class ManagerEngine {
     if (decision === 'approve' && message.action.type === 'connector-call' && manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
     const type = managerActionLabel(message.action);
     if (type) this.deps.telemetry?.track('manager_action_decided', `${type}:${decision}`, ctx);
-    const proposedAt = Date.parse(message.at);
+    const proposedAt = Date.parse(message.proposedAt ?? message.at);
     if (type && Number.isFinite(proposedAt)) this.deps.telemetry?.timing('manager_action_decision', Math.max(0, this.now() - proposedAt), { operation: type, target: decision, outcome: 'ok' });
     const settle = (status: ManagerActionStatus, result: string, mergeOutcome?: GithubMergeOutcome) =>
       this.settleAction(id, { ...message, ...(mergeOutcome ? { mergeOutcome } : {}) }, status, result);
