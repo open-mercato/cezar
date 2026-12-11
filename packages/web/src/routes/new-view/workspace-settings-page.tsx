@@ -93,7 +93,7 @@ export const MERGE_MODE_OPTIONS: ReadonlyArray<{ value: Exclude<MergeProposalsMo
   {
     value: 'auto',
     label: 'Merge automatically',
-    hint: 'Merges pull requests your tasks opened, as you through GitHub. A missing review is bypassed only when your account may and every other branch rule is met. If GitHub blocks it, you get the merge card with the reason.',
+    hint: 'Merges any pull request in your projects the manager is asked to merge, as you through GitHub. A missing review is bypassed only when your account may and every other branch rule is met. If GitHub blocks it, you get the merge card with the reason.',
   },
 ]
 /** The goal override's compact segments. */

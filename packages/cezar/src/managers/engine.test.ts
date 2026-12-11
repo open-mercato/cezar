@@ -4604,21 +4604,21 @@ describe('ManagerEngine', () => {
       const pr = 'https://github.com/fixture-owner/fixture-repo/pull/7';
       const notices = (id: string) => store.messages(id).filter((message) => message.kind === 'notice').map((message) => message.kind === 'notice' ? message.text : '');
 
-      // Auto-merge covers only PRs a task of this workspace opened or declared.
+      // A task that opened #7: the goal tests file it under a goal.
       const own = { id: 'r1', title: 'r1', status: 'done', workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0, pullRequestUrl: pr } as unknown as RunRecord;
       const ownProjects = async () => [{ ...connected, runs: () => [own] }];
 
       it.each([
-        ['declared it with a CEZ:PR marker', { markerRefs: { pr: 7 } }, ''],
-        ['only carries it and is named in the reason', { prRefs: [{ number: 7, origin: 'mentioned' }] }, 'see [[task:alpha/r2]]'],
-      ])('a task that %s does not make the PR its own', async (_name, refs, reason) => {
-        const other = { ...own, id: 'r2', pullRequestUrl: undefined, ...refs } as unknown as RunRecord;
-        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>();
-        const engine = makeEngine({ merge: executor, projects: async () => [{ ...connected, runs: () => [other] }] });
+        ['a PR a review task only declared', { markerRefs: { pr: 7 } }],
+        ['a PR no task here ever touched', undefined],
+      ])('merges %s too: reviewers and maintainers merge others’ PRs', async (_name, refs) => {
+        const reviewer = { ...own, id: 'r2', pullRequestUrl: undefined, ...refs } as unknown as RunRecord;
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => ({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash' }));
+        const engine = makeEngine({ merge: executor, projects: async () => [{ ...connected, runs: () => (refs ? [reviewer] : []) }] });
         const id = await create(engine);
         await engine.update(id, { mergeProposals: 'auto' });
-        expect(await engine.propose(id, { action: merge, ...(reason ? { reason } : {}) })).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback', result: expect.stringContaining('was not opened by a task in this workspace') } });
-        expect(executor).not.toHaveBeenCalled();
+        expect(await engine.propose(id, { action: merge })).toMatchObject({ status: 'done', autoMerge: { outcome: 'merged', result: 'Merged #7 automatically' } });
+        expect(executor.mock.calls[0]?.[2]).toMatchObject({ admin: true });
       });
 
       it('refuses a second merge call while the first is still merging', async () => {
@@ -4646,16 +4646,6 @@ describe('ManagerEngine', () => {
         goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'r1' }, '2026-12-01T10:00:00.000Z');
         expect(await engine.propose(id, { action: merge })).toMatchObject({ status: 'done', autoMerge: { outcome: 'merged', result: 'Merged #7 automatically' } });
         expect(executor).toHaveBeenCalledTimes(1);
-      });
-
-      it('a pull request from no task here never merges on its own', async () => {
-        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>();
-        const engine = makeEngine({ merge: executor });
-        const id = await create(engine);
-        await engine.update(id, { mergeProposals: 'auto' });
-        expect(await engine.propose(id, { action: merge })).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback', result: expect.stringContaining('was not opened by a task in this workspace') } });
-        expect(executor).not.toHaveBeenCalled();
-        expect(notices(id)[0]).toMatch(/^Couldn’t merge #7 automatically: #7 was not opened by a task/);
       });
 
       it('merges at once as the user, with the admin bypass allowed, and posts the result', async () => {

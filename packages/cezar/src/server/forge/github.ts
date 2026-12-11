@@ -4395,6 +4395,12 @@ async function unmetBypassRules(repoRoot: string, repoRef: GithubRepoRef, base: 
     if (protection.lock_branch?.enabled) return 'The base branch is locked.';
     if (protection.required_linear_history?.enabled && method === 'merge') return refuse('linear history');
     if (rules.length >= 100) return 'GitHub could not confirm every branch rule.';
+    for (const rule of rules.filter((candidate) => candidate.type === 'pull_request')) {
+      const params = rule.parameters ?? {};
+      if (params.required_review_thread_resolution === true) return refuse('resolved conversations');
+      const methods = params.allowed_merge_methods;
+      if (methods !== undefined && methods !== null && (!Array.isArray(methods) || !methods.includes(method))) return `The base branch’s rules do not allow a ${method} merge.`;
+    }
     const other = rules.find((rule) => !BYPASS_SAFE_RULES.has(rule.type) && !(rule.type === 'required_linear_history' && method !== 'merge'));
     return other ? refuse(`the “${other.type.replaceAll('_', ' ')}” rule`) : undefined;
   } catch {

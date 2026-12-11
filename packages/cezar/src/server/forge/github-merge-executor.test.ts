@@ -36,7 +36,7 @@ function stub(options: {
   timeout?: 'before-request' | 'unknown' | 'after-merge'; moved?: boolean; freshHeadMoved?: boolean;
   closed?: boolean; merged?: boolean; readback?: 'unavailable' | 'different-url';
   beforeWrite?: () => Promise<void>; review?: string; admin?: boolean; checks?: string;
-  aggregate?: boolean; protection?: Record<string, unknown>; ruleTypes?: string[];
+  aggregate?: boolean; protection?: Record<string, unknown>; ruleTypes?: string[]; prRule?: Record<string, unknown>;
 } = {}) {
   let merged = options.merged ?? false;
   let queued = options.queued ?? false;
@@ -63,7 +63,10 @@ function stub(options: {
       }
       if (verb?.includes('/rules/branches/')) {
         if (options.rulesUnreadable) throw new Error('Rules unavailable');
-        return [...(options.queue ? [{ type: 'merge_queue' }] : []), ...(options.ruleTypes ?? []).map((type) => ({ type }))];
+        return [
+          ...(options.queue ? [{ type: 'merge_queue' }] : []), ...(options.ruleTypes ?? []).map((type) => ({ type })),
+          ...(options.prRule ? [{ type: 'pull_request', parameters: options.prRule }] : []),
+        ];
       }
       if (verb?.endsWith('/required_status_checks')) return { contexts: options.required ? ['build'] : [] };
       if (verb?.endsWith('/required_pull_request_reviews')) return { required_approving_review_count: 0 };
@@ -142,7 +145,7 @@ describe('human GitHub merge executor', () => {
     const blocked = { review: 'REVIEW_REQUIRED', mergeStateStatus: 'BLOCKED', checks: 'SUCCESS' } as const;
 
     it('merges with --admin when a missing review is the only blocker and GitHub says the user may bypass it', async () => {
-      stub({ ...blocked, admin: true, required: true, ruleTypes: ['deletion', 'non_fast_forward', 'required_linear_history'] });
+      stub({ ...blocked, admin: true, required: true, ruleTypes: ['deletion', 'non_fast_forward', 'required_linear_history'], prRule: { required_approving_review_count: 1, required_review_thread_resolution: false, allowed_merge_methods: ['squash'] } });
       await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ outcome: 'merged', bypassed: true });
       expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', head, '--admin']]);
     });
@@ -167,6 +170,8 @@ describe('human GitHub merge executor', () => {
       ['required signed commits', { protection: { required_signatures: { enabled: true } } }, 'The base branch requires signed commits, which a review bypass would skip.'],
       ['required resolved conversations', { protection: { required_conversation_resolution: { enabled: true } } }, 'The base branch requires resolved conversations, which a review bypass would skip.'],
       ['a ruleset rule cezar does not check', { ruleTypes: ['required_deployments'] }, 'The base branch requires the “required deployments” rule, which a review bypass would skip.'],
+      ['a pull_request rule requiring thread resolution', { prRule: { required_approving_review_count: 1, required_review_thread_resolution: true } }, 'The base branch requires resolved conversations, which a review bypass would skip.'],
+      ['a pull_request rule excluding the method', { prRule: { required_approving_review_count: 1, allowed_merge_methods: ['merge', 'rebase'] } }, 'The base branch’s rules do not allow a squash merge.'],
     ] as const)('never bypasses the review past %s, and does not ask about admin rights then', async (_name, options, error) => {
       stub({ ...blocked, admin: true, ...(options as Parameters<typeof stub>[0]) });
       await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ status: 409, error });

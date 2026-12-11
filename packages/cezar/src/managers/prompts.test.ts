@@ -56,10 +56,10 @@ describe('managerSystemPrompt and the manager goal', () => {
     expect(legacy).toContain('Routine progress, and anything they can read later, stays unmarked.');
   });
 
-  it('tells the manager when merges are automatic, and that only its own tasks’ PRs merge on their own', () => {
+  it('tells the manager when merges are automatic, for any pull request in a connected project', () => {
     const auto = managerSystemPrompt({ ...manager(''), mergeProposals: 'auto' }, []);
     expect(auto).toContain('MERGES it now (merges are automatic here), or proposes it when GitHub blocks that or a goal asks first');
-    expect(auto).toContain('Only a pull request one of your tasks opened merges on its own.');
+    expect(auto).toContain('It covers any open pull request in a connected project');
     expect(auto).not.toContain('PROPOSES a merge');
   });
 
