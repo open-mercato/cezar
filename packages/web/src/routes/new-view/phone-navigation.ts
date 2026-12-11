@@ -20,6 +20,12 @@ const GOAL_TODO = /^\/ws\/[^/]+\/goals\/[^/]+\/todo(?:\/|$)/
 const under = (pathname: string, root: string) => pathname === root || pathname.startsWith(`${root}/`)
 const pathOf = (url: string) => url.split(/[?#]/)[0] ?? url
 
+/** For you URLs that only redirect on a phone: a question deep link (`/w/now…#…`) and legacy `/w/todos`. */
+function isTabRedirect(url: string): boolean {
+  const path = pathOf(url)
+  return path === NEW_VIEW_TODOS || (path === NEW_VIEW_NOW && url.includes('#'))
+}
+
 /** The bottom-bar tab a URL belongs to (spec 2026-12-04-phone-bottom-nav, Variant B); null for pages outside the tabs. */
 export function currentTab(pathname: string): PhoneTabId | null {
   if (pathname === NEW_VIEW_FOR_YOU || pathname === NEW_VIEW_TODOS || pathname === NEW_VIEW_NOW) return 'todos'
@@ -75,7 +81,7 @@ export function workspacesAncestors(pathname: string): string[] {
   const workspaceId = workspaceIdOf(pathname)
   const goalId = goalIdOf(pathname)
   const chain = [NEW_VIEW_WORKSPACES]
-  if (workspaceId) chain.push(workspacePath(workspaceId))
+  if (workspaceId) chain.push(workspaceChatPath(workspaceId))
   if (workspaceId && goalId) chain.push(goalPath(workspaceId, goalId))
   return chain.filter((url) => url !== pathname)
 }
@@ -102,7 +108,8 @@ export type PhoneVisit = 'push' | 'replace' | 'pop' | 'tab'
 export function visitPhoneTab(state: PhoneTabState, url: string, how: PhoneVisit): PhoneTabState {
   const path = pathOf(url)
   const tab = currentTab(path)
-  if (!tab) return { ...state, tab: null }
+  // A redirect never becomes a tab's page, or the tab would reopen the deep-linked question.
+  if (!tab || isTabRedirect(url)) return { ...state, tab: null }
   const key = stackKey(tab, state)
   const fresh = tab === 'workspaces' ? [...workspacesAncestors(path), url] : [rootOf(key, state), url]
   const own = stackOf(key, state)
@@ -156,7 +163,7 @@ export function phonePlaceTab(
   const task = TASK_PAGE.exec(path)
   const place = task && taskPlace ? taskPlace(decodeURIComponent(task[1]!), decodeURIComponent(task[2]!)) : undefined
   const href = place
-    ? place.goalId ? goalPath(place.workspaceId, place.goalId) : workspacePath(place.workspaceId)
+    ? place.goalId ? goalPath(place.workspaceId, place.goalId) : workspaceChatPath(place.workspaceId)
     : phoneTabHref('workspaces', state, currentUrl)
   return { href, label: placeLabel(href, names) }
 }
@@ -187,7 +194,7 @@ export function phoneStackLabel(url: string, names: { workspace: (id: string) =>
   const workspaceId = workspaceIdOf(path)
   const goalId = goalIdOf(path)
   if (workspaceId && goalId && path === goalPath(workspaceId, goalId)) return names.goal(workspaceId, goalId) ?? 'Goal'
-  if (workspaceId && path === workspacePath(workspaceId)) return names.workspace(workspaceId) ?? 'Workspace'
+  if (workspaceId && (path === workspaceChatPath(workspaceId) || path === workspacePath(workspaceId))) return names.workspace(workspaceId) ?? 'Workspace'
   return 'Back'
 }
 
@@ -201,7 +208,7 @@ export function loadPhoneTabs(): PhoneTabState {
     if (!raw || typeof raw !== 'object' || !raw.stacks) return fresh
     for (const key of Object.keys(fresh.stacks) as PhoneStackKey[]) {
       const list = (raw.stacks as Record<string, unknown>)[key]
-      if (Array.isArray(list)) fresh.stacks[key] = list.filter((entry): entry is string => typeof entry === 'string' && entry.startsWith('/')).slice(-30)
+      if (Array.isArray(list)) fresh.stacks[key] = list.filter((entry): entry is string => typeof entry === 'string' && entry.startsWith('/') && !isTabRedirect(entry)).slice(-30)
     }
     return fresh
   } catch {
@@ -229,7 +236,7 @@ export function isNewViewPhoneViewport(): boolean {
 export function newViewHomeTarget(phone: boolean, workspaces: readonly ManagerSummary[], remembered = rememberedWorkspace()): string {
   if (phone) return NEW_VIEW_FOR_YOU
   const target = workspaces.find((workspace) => workspace.id === remembered) ?? workspaces[0]
-  return target ? workspacePath(target.id) : NEW_VIEW_HOME
+  return target ? workspaceChatPath(target.id) : NEW_VIEW_HOME
 }
 
 export function activePhoneWorkspace(workspaces: readonly ManagerSummary[]) {

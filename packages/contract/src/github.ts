@@ -46,6 +46,8 @@ export const githubItemSchema = z.object({
   isDraft: z.boolean().optional(),
   additions: z.number().optional(),
   deletions: z.number().optional(),
+  /** PRs only: whether its head branch takes a push from the viewer's side (same repo, or a fork allowing maintainer edits). */
+  pushable: z.boolean().optional(),
   checks: checksGlyphSchema.optional(),
 });
 export type GithubItem = z.infer<typeof githubItemSchema>;
@@ -454,9 +456,23 @@ export type GithubPrMergeState = z.infer<typeof githubPrMergeStateSchema>;
 
 /** `GET /api/v1/github/prs/:number/merge-state` — 200 either way; the reason is the degrade. */
 export const githubPrMergeStateResponseSchema = z.discriminatedUnion('available', [
-  z.object({ available: z.literal(true), mergeState: githubPrMergeStateSchema }),
+  z.object({
+    available: z.literal(true),
+    mergeState: githubPrMergeStateSchema,
+    /** With `?since=<sha>` and a head that moved: commits since it. Absent when GitHub cannot say. */
+    newCommits: z.number().int().nonnegative().optional(),
+    /** With `?since=<sha>`: the branch was rebased or force-pushed, so a count would mislead. */
+    rewritten: z.literal(true).optional(),
+  }),
   z.object({ available: z.literal(false), reason: z.string() }),
 ]);
+
+/** `GET …/merge-state` query: `since` is the head a merge card pinned. */
+export const githubPrMergeStateQuerySchema = z.object({
+  // A repeated `refresh` keeps its first value, as the route always read it.
+  refresh: z.union([z.string(), z.array(z.string()).transform((value) => value[0])]).optional(),
+  since: z.string().regex(/^[0-9a-f]{40}$/i).optional(),
+});
 export type GithubPrMergeStateResponse = z.infer<typeof githubPrMergeStateResponseSchema>;
 
 const githubMergeTargetSchema = z.object({

@@ -1,7 +1,7 @@
 import { CheckIcon, RepeatIcon, TargetIcon } from 'lucide-react'
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
 
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { toast } from '@/components/ui/toaster'
 import { cn } from '@/lib/utils'
 import { GOAL_COLORS, type GoalColor } from '@open-mercato/cezar-api-client'
@@ -69,7 +69,13 @@ export function GoalIcon({
   )
 }
 
-/** The top bar's goal icon: a click opens a small swatch popover to tint the goal (or not). */
+const ICON_BUTTON = '-m-1 inline-flex items-center justify-center rounded-md p-1 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+
+/**
+ * The top bar's goal icon: a click opens a small swatch popover to tint the goal (or not). A goal
+ * with a routine jumps to its Routines section instead, and its color opens from the goal menu
+ * (`open`/`onOpenChange`), still anchored here (design goal-routine-design.html, variant C).
+ */
 export function GoalColorPicker({
   managerId,
   goalId,
@@ -77,6 +83,9 @@ export function GoalColorPicker({
   color,
   className,
   tone,
+  routine,
+  open: openProp,
+  onOpenChange,
 }: {
   managerId: string
   goalId: string
@@ -84,8 +93,16 @@ export function GoalColorPicker({
   color: GoalColor | undefined
   className?: string | undefined
   tone?: string | undefined
+  routine?: { label: string; onJump: () => void } | undefined
+  open?: boolean | undefined
+  onOpenChange?: ((open: boolean) => void) | undefined
 }) {
-  const [open, setOpen] = useState(false)
+  const [ownOpen, setOwnOpen] = useState(false)
+  const open = openProp ?? ownOpen
+  const setOpen = (next: boolean) => {
+    setOwnOpen(next)
+    onOpenChange?.(next)
+  }
   const update = useUpdateGoal(managerId, goalId)
   const pick = (next: GoalColor | null) => {
     setOpen(false)
@@ -99,14 +116,29 @@ export function GoalColorPicker({
   const tabStop = Math.max(0, OPTIONS.indexOf(shown ?? null))
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        data-slot="goal-color-trigger"
-        aria-label={`${kindLabel}${shown ? `, ${shown}` : ''}. Change color`}
-        title="Goal color"
-        className="-m-1 inline-flex items-center justify-center rounded-md p-1 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <GoalIcon kind={kind} color={shown} className={className} tone={tone} />
-      </PopoverTrigger>
+      {routine ? (
+        <PopoverAnchor asChild>
+          <button
+            type="button"
+            data-slot="goal-routine-jump"
+            aria-label={`${kindLabel}. ${routine.label}. Show its routine`}
+            title={routine.label}
+            onClick={routine.onJump}
+            className={ICON_BUTTON}
+          >
+            <GoalIcon kind={kind} color={shown} className={className} tone={tone} />
+          </button>
+        </PopoverAnchor>
+      ) : (
+        <PopoverTrigger
+          data-slot="goal-color-trigger"
+          aria-label={`${kindLabel}${shown ? `, ${shown}` : ''}. Change color`}
+          title="Goal color"
+          className={ICON_BUTTON}
+        >
+          <GoalIcon kind={kind} color={shown} className={className} tone={tone} />
+        </PopoverTrigger>
+      )}
       <PopoverContent align="start" className="w-auto p-2" data-slot="goal-color-picker">
         <div role="radiogroup" aria-label="Goal color" onKeyDown={moveFocus} className="flex items-center gap-1 pointer-coarse:max-md:grid pointer-coarse:max-md:grid-cols-5">
           {OPTIONS.map((preset, index) => (

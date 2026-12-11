@@ -1595,7 +1595,9 @@ describe('fetchGithub omits statusCheckRollup from the list call (#664)', () => 
         graphqlQuery = argv[argv.indexOf('-f') + 1] ?? '';
         stdout = JSON.stringify({ data: { repository: {
           issues: { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
-          pullRequests: { totalCount: 9, nodes: [{ number: 7, title: 'a pr', author: { login: 'x' }, createdAt: '2026-07-01T00:00:00Z', labels: [], url: 'https://github.com/owner/n/pull/7', comments: { totalCount: 4 }, isDraft: false, additions: 1, deletions: 2 }], pageInfo: { hasNextPage: true, endCursor: 'next-pr' } },
+          pullRequests: { totalCount: 9, nodes: [{ number: 7, title: 'a pr', author: { login: 'x' }, createdAt: '2026-07-01T00:00:00Z', labels: [], url: 'https://github.com/owner/n/pull/7', comments: { totalCount: 4 }, isDraft: false, additions: 1, deletions: 2, isCrossRepository: false },
+            { number: 8, title: 'b pr', author: { login: 'y' }, createdAt: '2026-07-01T00:00:00Z', labels: [], url: 'https://github.com/owner/n/pull/8', comments: { totalCount: 0 }, isDraft: false, isCrossRepository: true, maintainerCanModify: false },
+            { number: 9, title: 'c pr', author: { login: 'z' }, createdAt: '2026-07-01T00:00:00Z', labels: [], url: 'https://github.com/owner/n/pull/9', comments: { totalCount: 0 }, isDraft: false, isCrossRepository: true, maintainerCanModify: true }], pageInfo: { hasNextPage: true, endCursor: 'next-pr' } },
         } } });
       }
       cb(null, { stdout, stderr: '' });
@@ -1609,6 +1611,8 @@ describe('fetchGithub omits statusCheckRollup from the list call (#664)', () => 
     expect(data.prs[0]?.comments).toBe(4);
     expect(data.prsTotal).toBe(9);
     expect(data.prsNextCursor).toBe('next-pr');
+    // A fork's branch takes a push only when its author allows maintainer edits.
+    expect(data.prs.slice(0, 3).map((item) => item.pushable)).toEqual([true, false, true]);
   });
 
   it('sends page sizes typed and splits a limit above 100 into exact pages', async () => {

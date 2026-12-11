@@ -4,7 +4,7 @@ import { GoalIcon } from './goal-icon'
 import { CommandGroup, CommandItem } from '@/components/ui/command'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 
-import { goalPath, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, newGoalPath, routinesPath, workspacePath, workspaceSettingsPath } from './paths'
+import { goalPath, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, newGoalPath, routinesPath, workspaceChatPath, workspaceSettingsPath } from './paths'
 import { isNewViewPhoneViewport } from './phone-navigation'
 import { useSwitchView } from './view-preference'
 import { useWorkspaceIndex } from './workspace-index'
@@ -34,7 +34,7 @@ export function NewViewPaletteGroups({ searching, go, close }: { searching: bool
           Tasks
         </CommandItem>
         {index.workspaces.map((workspace) => (
-          <CommandItem key={workspace.id} value={`workspace ${workspace.name} ${workspace.id}`} data-slot="palette-workspace" onSelect={() => go(workspacePath(workspace.id))}>
+          <CommandItem key={workspace.id} value={`workspace ${workspace.name} ${workspace.id}`} data-slot="palette-workspace" onSelect={() => go(workspaceChatPath(workspace.id))}>
             <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-4 rounded-sm" sizes="16px" />
             {workspace.name}
           </CommandItem>

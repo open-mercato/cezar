@@ -204,6 +204,16 @@ export interface ForgeMergeInput {
   method: ForgeMergeMethod;
   expectedHeadSha: string;
   url?: string | undefined;
+  /**
+   * The manager's automatic merge only, never the HTTP route: when a missing required review is
+   * the one blocker and GitHub says the user may bypass it, merge with `gh pr merge --admin`.
+   */
+  admin?: boolean;
+  /**
+   * A merge the user approved on its card: when GitHub blocks it on branch rules alone (a review,
+   * a failing or pending check) and says the user may bypass them, merge with `--admin`.
+   */
+  userApproved?: boolean;
 }
 
 export type ForgeMergeRefusal = {
@@ -214,7 +224,8 @@ export type ForgeMergeRefusal = {
   current?: ForgePrMergeState;
 };
 
-export type ForgeMergeResult = GithubMergeResponse | ForgeMergeRefusal;
+/** `bypassed`: merged with `--admin` (`ForgeMergeInput.admin`/`userApproved`); `bypassedRules` says which rules, in plain words. */
+export type ForgeMergeResult = (GithubMergeResponse & { bypassed?: true; bypassedRules?: string }) | ForgeMergeRefusal;
 
 export interface ForgePrChange {
   path: string;
@@ -292,6 +303,8 @@ export interface ForgeDriver {
   prStatus(branch: string): Promise<ForgePrStatus | null>;
   prMergeState?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrMergeStateResult>;
   mergePR?(number: number, input: ForgeMergeInput, stillApproved?: () => boolean): Promise<ForgeMergeResult>;
+  /** How `to` relates to `from`: new commits on top, or a rewritten branch. Undefined when the forge cannot say. */
+  commitsSince?(from: string, to: string): Promise<{ newCommits: number } | { rewritten: true } | undefined>;
   /** Bounded, read-only file changes for a pull request. */
   prDiff?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrDiffResult>;
   /** Web URL for a ref on the forge, or null when the remote isn't parseable. */

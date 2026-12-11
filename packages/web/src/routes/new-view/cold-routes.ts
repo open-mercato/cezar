@@ -9,7 +9,6 @@ import { isNewViewPhoneViewport } from './phone-navigation'
 
 export const newViewRoutes = preloadableRoute('new-view', () => import('./new-view-routes').then((module) => module.NewViewRoutes))
 export const nowRoute = preloadableRoute('new-view/now', () => import('./now-page').then((module) => module.NowPage))
-export const briefRoute = preloadableRoute('new-view/brief', () => import('./workspace-brief').then((module) => module.WorkspaceBrief))
 export const goalRoute = preloadableRoute('new-view/goal', () => import('./goal/goal-page').then((module) => module.GoalPage))
 
 /** Start the visible page's chunk alongside the shared new-view router on a direct load. */
@@ -20,8 +19,7 @@ export function preloadNewViewRoute(pathname: string): void {
   void newViewRoutes.preload().catch(() => undefined)
   const route = base === 'w' && page === 'now' && !isNewViewPhoneViewport() ? nowRoute
     : base === 'ws' && area === 'goals' && goal && goal !== 'new' ? goalRoute
-      : base === 'ws' && page && !area && !isNewViewPhoneViewport() ? briefRoute
-        : undefined
+      : undefined
   void route?.preload().catch(() => undefined)
 }
 

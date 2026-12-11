@@ -48,10 +48,33 @@ describe('managerSystemPrompt and the manager goal', () => {
     const all = managerSystemPrompt({ ...manager(GOAL), autonomy: 'all', notifyMode: 'everything' }, []);
     expect(all).toContain('as far as the project access and approval rules below allow.');
     expect(all).toContain('Mark each substantive update, including routine progress.');
-    expect(all).toContain('A merge, an enabled automation or a new job only happens when the user approves');
+    expect(all).toContain('A merge needs the user to approve its card, unless Merges is automatic for the workspace or the goal');
+    expect(all).toContain('The setting is read on every call, so when the user says they switched merges to automatic, run `cez-manager merge`');
+    expect(all).toContain('An enabled automation or a new job only happens when the user approves');
+    expect(all).toContain('PROPOSES a merge, or MERGES it now when Merges is automatic for the workspace or the goal');
     const legacy = managerSystemPrompt(manager(''), []);
     expect(legacy).not.toContain('Autonomy:');
     expect(legacy).toContain('Routine progress, and anything they can read later, stays unmarked.');
+  });
+
+  it('tells the manager when merges are automatic, for any pull request in a connected project', () => {
+    const auto = managerSystemPrompt({ ...manager(''), mergeProposals: 'auto' }, []);
+    expect(auto).toContain('MERGES it now (merges are automatic here), or proposes it when GitHub blocks that or a goal asks first');
+    expect(auto).toContain('It covers any open pull request in a connected project');
+    expect(auto).not.toContain('PROPOSES a merge');
+  });
+
+  it('makes "merge what is ready" merge, resolve conflicts and explain the rest in one turn', () => {
+    for (const mergeProposals of ['card', 'auto'] as const) {
+      const prompt = managerSystemPrompt({ ...manager(''), mergeProposals }, []);
+      expect(prompt).toContain('When the user asks to merge what is ready (or anything like it), finish it in this same turn');
+      expect(prompt).toContain('For each conflicting one whose branch cezar can push to (no `no-push` in `cez-manager prs`), resolve the conflicts now: continue its existing fix task with `task say`, or start one with `task create`');
+      expect(prompt).toContain('A conflicting one marked `no-push` is a fork its author must fix');
+      expect(prompt).toContain('never bypass a review because the user is an admin');
+      expect(prompt).toContain('Never report a moved head as a reason to review, re-propose or wait.');
+      expect(prompt).toContain('A pull request that only lacks a review approval goes through the command too');
+      expect(prompt).toContain('Never just list pull requests that already have cards');
+    }
   });
 
   it('routes agent changes and retries in place to the agent selection commands', () => {

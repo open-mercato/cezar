@@ -45,11 +45,26 @@ describe('GoalPanel', () => {
     ]
     renderPanel(tasks, { checklist: checklist(2), routines: <section data-slot="goal-routines">Routines</section> })
     const scroller = document.querySelector('[data-slot="goal-panel-scroll"]')!
-    expect([...scroller.querySelectorAll('[data-slot="goal-checklist"], [data-slot="goal-routines"]')].map((node) => node.getAttribute('data-slot'))).toEqual(['goal-checklist', 'goal-routines'])
+    expect(scroller.querySelector('[data-slot="goal-checklist"]')).toBeTruthy()
+    // Routines sit under the checklist, pinned right above See all tasks (variant C).
+    const dock = document.querySelector('[data-slot="goal-panel-routines-dock"]')!
+    expect(scroller.contains(dock)).toBe(false)
+    expect(dock.querySelector('[data-slot="goal-routines"]')).toBeTruthy()
+    expect(dock.nextElementSibling?.getAttribute('data-slot')).toBe('goal-panel-footer')
     for (const title of ['Live PR', 'Live chore', 'Finished chore', 'Merged PR']) expect(screen.queryByText(title)).toBeNull()
     for (const text of ['Other tasks', 'Code changes', 'Done']) expect(screen.queryByText(text)).toBeNull()
     expect(screen.queryByLabelText('Find a task or pull request')).toBeNull()
     expect(screen.getByRole('button', { name: 'Hide the goal panel' })).toBeTruthy()
+  })
+
+  it('gives the checklist, routines and See all tasks one even 16px inset, the checklist grip gutter', () => {
+    renderPanel([task()], { checklist: checklist(2), routines: <section data-slot="goal-routines">Routines</section> })
+    // The grip overlays 16px left of the rows (CHECKLIST_GRIP_GUTTER): a narrower inset clips it.
+    for (const slot of ['goal-panel-scroll', 'goal-panel-routines-dock', 'goal-panel-footer']) {
+      const classes = document.querySelector(`[data-slot="${slot}"]`)!.className.split(/\s+/)
+      expect(classes, slot).toContain('px-4')
+      expect(classes.filter((name) => /^p[lrx]-/.test(name)), slot).toEqual(['px-4'])
+    }
   })
 
   it('pins See all tasks outside the scroller, so a long checklist never pushes it away', () => {

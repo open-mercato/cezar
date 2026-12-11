@@ -261,6 +261,8 @@ const ghListNodeSchema = z.object({
   isDraft: z.boolean().default(false),
   additions: z.number().optional(),
   deletions: z.number().optional(),
+  isCrossRepository: z.boolean().optional(),
+  maintainerCanModify: z.boolean().optional(),
 });
 
 const ghListPageSchema = z.object({
@@ -286,13 +288,21 @@ const ghPrViewSchema = z.object({
   statusCheckRollup: ghStatusCheckRollup,
 });
 
+// A classic commit status (`StatusContext`) names itself `context` and links `targetUrl`, a check run
+// `name`/`detailsUrl`: read as one shape, a required status context was never found and read as pending.
 const mergeCheckSchema = z.object({
-  name: z.string().default('Check'),
+  name: z.string().nullish(),
+  context: z.string().nullish(),
   state: z.string().nullish(),
   status: z.string().nullish(),
   conclusion: z.string().nullish(),
   detailsUrl: z.string().nullish(),
-});
+  targetUrl: z.string().nullish(),
+}).transform(({ name, context, detailsUrl, targetUrl, ...rest }) => ({
+  ...rest,
+  name: name || context || 'Check',
+  ...(detailsUrl ?? targetUrl ? { detailsUrl: detailsUrl ?? targetUrl } : {}),
+}));
 const mergePrSchema = z.object({
   number: z.number(),
   title: z.string(),
@@ -510,7 +520,7 @@ query ($owner: String!, $name: String!, $issuesLimit: Int!, $prsLimit: Int!, $is
     }
     pullRequests(first: $prsLimit, after: $prsCursor, states: OPEN, orderBy: {field: CREATED_AT, direction: DESC}) {
       totalCount
-      nodes { number title author { login } createdAt labels(first: 20) { nodes { name color } } url comments { totalCount } isDraft additions deletions }
+      nodes { number title author { login } createdAt labels(first: 20) { nodes { name color } } url comments { totalCount } isDraft additions deletions isCrossRepository maintainerCanModify }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -633,6 +643,8 @@ export async function fetchGithub(
           isDraft: p.isDraft,
           additions: p.additions,
           deletions: p.deletions,
+          // A fork's branch takes a push only when its author allows maintainer edits.
+          ...(p.isCrossRepository !== undefined ? { pushable: !p.isCrossRepository || p.maintainerCanModify === true } : {}),
           // Hydrated lazily by `fetchGithubChecks` for on-screen rows (#664) — the list no
           // longer pays for the CI rollup of every open PR.
           checks: null,
@@ -3778,6 +3790,8 @@ export function normalizeMergeState(
   },
   checkTier: { tier: ForgePrMergeState['checksTier']; reason?: string } = { tier: 'detailed' },
   queued = false,
+  /** The ladder with the review rung removed: what an `--admin` merge past a missing review would still face. */
+  skipReviews = false,
 ): ForgePrMergeState {
   const pr = mergePrSchema.parse(raw);
   const policy = repoMergePolicySchema.parse(policyRaw);
@@ -3827,6 +3841,12 @@ export function normalizeMergeState(
         : methods[0] ?? null;
   const blockers: ForgePrMergeState['blockers'] = [];
   let eligibility: ForgePrMergeState['eligibility'] = 'ready';
+  // GitHub lets a PR merge past a pending or failing check it does not require, so one is ignored
+  // only when readable rules name required checks; with none named, a review bypass, or an unknown
+  // requiredness (`null`), every reported check counts.
+  const optionalIgnored = !skipReviews && requirements.readable && requirements.requiredChecks.length > 0;
+  const counts = (check: ForgePrCheck) => !optionalIgnored || check.required !== false;
+  const status = pr.mergeStateStatus?.toUpperCase() ?? '';
   if (state !== 'open') {
     eligibility = 'terminal';
     blockers.push({ code: 'terminal', message: state === 'merged' ? 'This pull request is merged.' : 'This pull request is closed.' });
@@ -3841,10 +3861,10 @@ export function normalizeMergeState(
   } else if (requirements.queueRequired) {
     eligibility = 'blocked';
     blockers.push({ code: 'merge-queue', message: 'GitHub requires its merge queue for this branch.' });
-  } else if (checks.some((check) => check.state === 'failing')) {
+  } else if (checks.some((check) => check.state === 'failing' && counts(check))) {
     eligibility = 'blocked';
     blockers.push({ code: 'checks-failing', message: 'One or more checks are failing.' });
-  } else if (reviewDecision === 'changes-requested' || reviewDecision === 'review-required') {
+  } else if (!skipReviews && (reviewDecision === 'changes-requested' || reviewDecision === 'review-required')) {
     eligibility = 'blocked';
     blockers.push({ code: 'reviews', message: reviewDecision === 'changes-requested' ? 'Changes were requested.' : 'A required review is missing.' });
   } else if (checkTier.tier === 'none') {
@@ -3854,21 +3874,27 @@ export function normalizeMergeState(
       code: 'checks-unknown',
       message: 'This token cannot read the checks on this pull request.',
     });
-  } else if (reviewDecision === 'unknown' || !requirements.readable) {
+  } else if ((reviewDecision === 'unknown' && !skipReviews) || !requirements.readable) {
     eligibility = 'unknown';
     blockers.push({
       code: 'rules-unknown',
       message: 'GitHub could not confirm review and branch-protection requirements.',
     });
-  } else if (checks.some((check) => check.state === 'pending')
+  } else if (checks.some((check) => check.state === 'pending' && counts(check))
     || requirements.requiredChecks.some((name) => checkTier.tier === 'detailed' && !checks.some((check) => check.name === name && check.state === 'passing'))
     || (checkTier.tier === 'aggregate' && requirements.requiredChecks.length > 0 && !checks.some((check) => check.state === 'passing'))
-    || pr.mergeStateStatus?.toUpperCase() === 'UNSTABLE') {
+    // UNSTABLE: some check is not passing. That blocks only when it is one that counts (always for a bypass).
+    || (status === 'UNSTABLE' && (skipReviews || checks.some((check) => counts(check) && check.state !== 'passing')))) {
     eligibility = 'pending';
     blockers.push({ code: 'pending', message: 'Checks or GitHub mergeability are still pending.' });
+  } else if (skipReviews && pr.mergeStateStatus?.toUpperCase() === 'BEHIND') {
+    eligibility = 'blocked';
+    blockers.push({ code: 'behind', message: 'The branch is behind its base and must be updated first.' });
   } else if (
     mergeable !== 'mergeable' ||
-    !['CLEAN', 'HAS_HOOKS'].includes(pr.mergeStateStatus?.toUpperCase() ?? '') ||
+    // A missing review reads BLOCKED: the one state `--admin` may pass, never BEHIND, DIRTY or UNSTABLE.
+    // BLOCKED can hide other branch rules too; `unmetBypassRules` reads those before any bypass.
+    !['CLEAN', 'HAS_HOOKS', ...(skipReviews ? ['BLOCKED'] : optionalIgnored ? ['UNSTABLE'] : [])].includes(status) ||
     methods.length === 0
   ) {
     eligibility = 'unknown';
@@ -4077,6 +4103,15 @@ export function __clearMergeStateCacheForTests(): void {
   mergeQueueCache.clear();
 }
 
+const MERGEABILITY_RETRIES = 2;
+let mergeabilityRetryMs = 1_000;
+/** Test hook: the lazy-mergeability re-read waits this long between reads. */
+export function __setMergeabilityRetryMsForTests(ms: number): void {
+  mergeabilityRetryMs = ms;
+}
+const mergeabilityUnknown = (pr: { mergeable?: string | null; mergeStateStatus?: string | null }) =>
+  (pr.mergeable ?? 'UNKNOWN').toUpperCase() === 'UNKNOWN' || (pr.mergeStateStatus ?? 'UNKNOWN').toUpperCase() === 'UNKNOWN';
+
 /** Exported for unit tests (#969): the split-call behaviour is only observable end to end. */
 export async function fetchPrMergeState(
   repoRoot: string,
@@ -4118,11 +4153,17 @@ export async function fetchPrMergeState(
     // along here, and on a token that cannot read its contexts `gh` exits 1 with empty stdout,
     // taking `mergeable`, `mergeStateStatus` and `reviewDecision` down with it even though the same
     // token reads all three. The check detail now has its own call, and its own way to degrade.
-    const prOut = await gh(repoRoot, [
+    const readPr = async () => mergePrSchema.parse(JSON.parse(await gh(repoRoot, [
       'pr', 'view', String(number), '--repo', `${repoRef.host ?? GITHUB_COM}/${repoRef.owner}/${repoRef.repo}`, '--json',
       'number,title,url,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision',
-    ]);
-    const parsedPr = mergePrSchema.parse(JSON.parse(prOut));
+    ])));
+    let parsedPr = await readPr();
+    // GitHub computes mergeability lazily: the first read after a push often says UNKNOWN. A fresh
+    // read (a merge, a manager's check) asks again a bounded number of times instead of stalling.
+    for (let attempt = 0; refresh && parsedPr.state === 'OPEN' && mergeabilityUnknown(parsedPr) && attempt < MERGEABILITY_RETRIES; attempt += 1) {
+      await delay(mergeabilityRetryMs);
+      parsedPr = await readPr();
+    }
     const [policyOut, requirements, checks] = await Promise.all([
       gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}`, '--hostname', repoRef.host ?? GITHUB_COM])
         .then((out) => ({ out })).catch((error: unknown) => ({ error })),
@@ -4152,16 +4193,16 @@ export async function fetchPrMergeState(
     // Queue membership and a terminal PR state are still readable if access to merge methods is
     // lost. An ejected PR can show its new state with merging disabled until policy is readable.
     if ('error' in policyOut && !queued && !wasQueued && !terminal) throw policyOut.error;
-    const value: ForgePrMergeStateResult = {
-      available: true,
-      mergeState: normalizeMergeState(
-        { ...parsedPr, statusCheckRollup: checks.rollup },
-        'out' in policyOut ? JSON.parse(policyOut.out) : {},
-        requirements,
-        { tier: checks.tier, ...(checks.reason ? { reason: checks.reason } : {}) },
-        queued,
-      ),
-    };
+    const ladder = (skipReviews: boolean) => normalizeMergeState(
+      { ...parsedPr, statusCheckRollup: checks.rollup },
+      'out' in policyOut ? JSON.parse(policyOut.out) : {},
+      requirements,
+      { tier: checks.tier, ...(checks.reason ? { reason: checks.reason } : {}) },
+      queued,
+      skipReviews,
+    );
+    const value: ForgePrMergeStateResult = { available: true, mergeState: ladder(false) };
+    if (value.mergeState.reviewDecision === 'review-required') withoutReview.set(value.mergeState, ladder(true));
     const closed = value.mergeState.state;
     if (exact && wasQueued && !queued) {
       if (closed !== 'open') mergeQueueCache.delete(key);
@@ -4338,6 +4379,187 @@ function mergeCliRefusal(error: unknown): ForgeMergeRefusal | undefined {
   return undefined;
 }
 
+/** Blockers a user-approved `--admin` merge may pass: branch rules, never a conflict, a draft, a closed PR or the merge queue. */
+const BRANCH_RULE_BLOCKERS = new Set(['reviews', 'checks-failing', 'pending', 'behind', 'rules-unknown', 'checks-unknown', 'unknown']);
+
+const checkNames = (checks: readonly { name: string }[]) =>
+  `${checks.slice(0, 3).map((check) => check.name).join(', ')}${checks.length > 3 ? ` and ${checks.length - 3} more` : ''}`;
+
+/** The branch rules a merge is blocked on, in plain words: "review required; check failing: build". */
+export function branchRuleReasons(state: ForgePrMergeState): string {
+  const parts = branchRuleParts(state);
+  return parts.length > 0 ? parts.join('; ') : 'GitHub reports the merge as blocked';
+}
+
+function branchRuleParts(state: ForgePrMergeState): string[] {
+  const parts: string[] = [];
+  if (state.reviewDecision === 'review-required') parts.push('review required');
+  if (state.reviewDecision === 'changes-requested') parts.push('changes requested');
+  const failing = state.checks.filter((check) => check.state === 'failing');
+  if (failing.length > 0) parts.push(`${failing.some((check) => check.required === true) ? 'required check' : 'check'} failing: ${checkNames(failing)}`);
+  const pending = state.checks.filter((check) => check.state === 'pending');
+  if (pending.length > 0) parts.push(`${pending.some((check) => check.required === true) ? 'required check' : 'check'} pending: ${checkNames(pending)}`);
+  if (state.blockers.some((blocker) => blocker.code === 'behind')) parts.push('branch is behind its base');
+  return parts;
+}
+
+/** Every blocker GitHub reports, in plain words: "Blocked: review required.", "Merge conflict: …". */
+export function mergeBlockedReason(state: ForgePrMergeState): string {
+  const parts: string[] = [];
+  let rules = false;
+  for (const blocker of state.blockers) {
+    if (blocker.code === 'conflicts') parts.push('Merge conflict: resolve the conflicts before merging.');
+    else if (blocker.code === 'draft') parts.push('Draft: mark the pull request ready for review before merging.');
+    else if (BRANCH_RULE_BLOCKERS.has(blocker.code)) {
+      if (!rules) parts.push(`Blocked: ${branchRuleReasons(state)}.`);
+      rules = true;
+    } else parts.push(blocker.message);
+  }
+  return parts.join(' ') || 'The pull request is not eligible to merge.';
+}
+
+const NO_BYPASS = 'Your GitHub account cannot bypass branch rules here.';
+const PERMISSION_UNKNOWN = 'GitHub could not confirm whether your account may bypass branch rules. Try again.';
+
+/**
+ * `gh pr merge` refusals that are branch rules, and the rule each names (undefined: unnamed policy).
+ * Only these retry with `--admin`; anything else ("Base branch was modified", a conflict) is final (#2763).
+ */
+const RULE_REFUSALS: ReadonlyArray<readonly [RegExp, string | undefined]> = [
+  [/base branch policy prohibits the merge/i, undefined],
+  [/approving reviews?|reviews? (?:is |are )?required|review required|changes (?:were )?requested/i, 'review required'],
+  [/required status checks?|status checks? (?:is |are )?(?:expected|failing|pending|required)/i, 'required checks'],
+  [/verified signatures|signed commits|required signatures/i, 'signed commits'],
+  [/conversations? (?:must be |to be )?resolved|unresolved (?:review )?(?:conversations?|threads?)/i, 'resolved conversations'],
+  [/linear history/i, 'linear history'],
+  [/required deployments?|deployments? (?:must|to) succeed/i, 'required deployments'],
+  [/(?:must be|not) up[- ]to[- ]date|out[- ]of[- ]date with the base|branch is behind/i, 'branch is behind its base'],
+  [/repository rule violations?/i, 'repository rules'],
+  [/protected branch (?:rules?|hook)/i, undefined],
+];
+const NEVER_BYPASSED = /conflict|cannot be cleanly created|\bdraft\b|merge queue|is closed|was modified|head (?:branch|commit) (?:was |has (?:been )?)?(?:modified|changed)/i;
+
+/** The rules a refusal names, `[]` for an unnamed policy, or `undefined` when it is not a branch-rule refusal. */
+export function ruleRefusalNames(text: string): string[] | undefined {
+  if (NEVER_BYPASSED.test(text)) return undefined;
+  const hits = RULE_REFUSALS.filter(([pattern]) => pattern.test(text));
+  if (hits.length === 0) return undefined;
+  return [...new Set(hits.flatMap(([, name]) => (name ? [name] : [])))];
+}
+
+/** A review-blocked merge state's ladder without the review rung (`fetchPrMergeState`), for the `--admin` bypass. */
+const withoutReview = new WeakMap<ForgePrMergeState, ForgePrMergeState>();
+
+/** Why a review-blocked PR must still not be merged with `--admin`, which would bypass everything else too. */
+function bypassHold(state: ForgePrMergeState): string | undefined {
+  const rest = withoutReview.get(state);
+  if (!rest) return 'GitHub could not confirm every other merge requirement.';
+  if (!rest.canMerge) return rest.blockers[0]?.message ?? 'GitHub could not confirm every other merge requirement.';
+  // Only per-check rows prove every required check reported; a rolled-up summary does not.
+  if (rest.checksTier !== 'detailed') return 'GitHub could not read every check on this pull request.';
+  // A repository with no CI has nothing proving the change works: never bypass a review there.
+  if (!rest.checks.some((check) => check.state === 'passing')) return 'No check has passed on this pull request.';
+  return undefined;
+}
+
+/** Ruleset rules an `--admin` merge past a missing review may pass: the review itself, and rules cezar already checked or that never concern a merge. */
+const BYPASS_SAFE_RULES = new Set(['pull_request', 'required_status_checks', 'deletion', 'non_fast_forward', 'creation']);
+
+const bypassProtectionSchema = z.object({
+  required_signatures: z.object({ enabled: z.boolean() }).nullish(),
+  required_conversation_resolution: z.object({ enabled: z.boolean() }).nullish(),
+  required_linear_history: z.object({ enabled: z.boolean() }).nullish(),
+  lock_branch: z.object({ enabled: z.boolean() }).nullish(),
+});
+
+/**
+ * `--admin` bypasses every branch rule, not just the review, and the eligibility ladder reads only
+ * reviews, checks and the merge queue. Any other rule on the base branch (signed commits, resolved
+ * conversations, deployments, a locked branch…) refuses the bypass, as does a read that fails.
+ */
+async function readBranchRules(repoRoot: string, repoRef: GithubRepoRef, base: string) {
+  const repo = `repos/${repoRef.owner}/${repoRef.repo}`;
+  const pinnedHost = ['--hostname', repoRef.host ?? GITHUB_COM];
+  const [protection, rules] = await Promise.all([
+    gh(repoRoot, ['api', `${repo}/branches/${encodeURIComponent(base)}/protection`, ...pinnedHost], 10_000)
+      .then((out) => bypassProtectionSchema.parse(JSON.parse(out)))
+      .catch((err: unknown) => {
+        if (protectionAbsent(err)) return {} as z.infer<typeof bypassProtectionSchema>;
+        throw err;
+      }),
+    gh(repoRoot, ['api', `${repo}/rules/branches/${encodeURIComponent(base)}?per_page=100`, ...pinnedHost], 10_000)
+      .then((out) => rulesetRulesSchema.parse(JSON.parse(out))),
+  ]);
+  return { protection, rules };
+}
+
+async function unmetBypassRules(repoRoot: string, repoRef: GithubRepoRef, base: string, method: ForgeMergeMethod): Promise<string | undefined> {
+  const refuse = (what: string) => `The base branch requires ${what}, which a review bypass would skip.`;
+  try {
+    const { protection, rules } = await readBranchRules(repoRoot, repoRef, base);
+    if (protection.required_signatures?.enabled) return refuse('signed commits');
+    if (protection.required_conversation_resolution?.enabled) return refuse('resolved conversations');
+    if (protection.lock_branch?.enabled) return 'The base branch is locked.';
+    if (protection.required_linear_history?.enabled && method === 'merge') return refuse('linear history');
+    if (rules.length >= 100) return 'GitHub could not confirm every branch rule.';
+    for (const rule of rules.filter((candidate) => candidate.type === 'pull_request')) {
+      const params = rule.parameters ?? {};
+      if (params.required_review_thread_resolution === true) return refuse('resolved conversations');
+      const methods = params.allowed_merge_methods;
+      if (methods !== undefined && methods !== null && (!Array.isArray(methods) || !methods.includes(method))) return `The base branch’s rules do not allow a ${method} merge.`;
+    }
+    const other = rules.find((rule) => !BYPASS_SAFE_RULES.has(rule.type) && !(rule.type === 'required_linear_history' && method !== 'merge'));
+    return other ? refuse(`the “${other.type.replaceAll('_', ' ')}” rule`) : undefined;
+  } catch {
+    return 'GitHub could not confirm every branch rule.';
+  }
+}
+
+const adminMergeSchema = z.object({
+  data: z.object({ repository: z.object({ pullRequest: z.object({ viewerCanMergeAsAdmin: z.boolean() }).nullable() }).nullable() }),
+});
+
+/** GitHub's own answer to "may this user bypass branch protection here" (admin or a bypass allowance). False on any doubt. */
+async function viewerCanMergeAsAdmin(repoRoot: string, repoRef: GithubRepoRef | null, number: number): Promise<boolean> {
+  return (await adminPermission(repoRoot, repoRef, number)) === 'yes';
+}
+
+/** The same answer, telling "no" from a lookup that failed (network, GraphQL), which the user can retry. */
+async function adminPermission(repoRoot: string, repoRef: GithubRepoRef | null, number: number): Promise<'yes' | 'no' | 'unknown'> {
+  if (!repoRef) return 'no';
+  let out: string;
+  try {
+    out = await gh(repoRoot, [
+      'api', 'graphql', '--hostname', repoRef.host ?? GITHUB_COM,
+      '-f', 'query=query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){viewerCanMergeAsAdmin}}}',
+      '-f', `owner=${repoRef.owner}`, '-f', `repo=${repoRef.repo}`, '-F', `number=${number}`,
+    ], 10_000);
+  } catch {
+    return 'unknown';
+  }
+  const parsed = adminMergeSchema.safeParse((() => { try { return JSON.parse(out); } catch { return undefined; } })());
+  // A GraphQL error answers with no pull request: that is a failed lookup, not a "no".
+  const answer = parsed.success ? parsed.data.data.repository?.pullRequest?.viewerCanMergeAsAdmin : undefined;
+  return answer === undefined || answer === null ? 'unknown' : answer ? 'yes' : 'no';
+}
+
+const compareSchema = z.object({ status: z.string(), ahead_by: z.number().int().nonnegative() });
+
+/**
+ * A merge card's "new commits": a count only for a plain fast-forward. After a rebase `ahead_by` also
+ * counts the base's commits, so a diverged (or rewound) branch reads as rewritten instead.
+ */
+async function countCommitsSince(repoRoot: string, repoRef: GithubRepoRef, from: string, to: string): Promise<{ newCommits: number } | { rewritten: true } | undefined> {
+  try {
+    const out = await gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}/compare/${from}...${to}`, '--hostname', repoRef.host ?? GITHUB_COM]);
+    const compare = compareSchema.parse(JSON.parse(out));
+    if (compare.status === 'ahead') return { newCommits: compare.ahead_by };
+    return compare.status === 'diverged' || compare.status === 'behind' ? { rewritten: true } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function mergePullRequest(
   repoRoot: string,
   repoRef: GithubRepoRef | null,
@@ -4404,7 +4626,8 @@ async function mergePullRequest(
       }
     };
 
-    const perform = async (retries = 0): Promise<ForgeMergeResult> => {
+    /** `forced`: GitHub refused on branch rules (the ones it named) and the user may bypass them: retry with `--admin`. */
+    const perform = async (retries = 0, forced?: string[]): Promise<ForgeMergeResult> => {
       if (!dryRun) {
         const claimed = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'ENOENT') throw error;
@@ -4437,17 +4660,50 @@ async function mergePullRequest(
       if (current.state === 'merged') return alreadyMerged();
       if (current.eligibility === 'queued') return queued();
       if (current.headSha !== input.expectedHeadSha) {
-        return { merged: false, status: 409, error: 'The pull request head changed. Review the new commits before merging.', code: 'stale-head', current };
+        // The user approved this merge: new commits are a warning on the card, never a block. The head
+        // just read is pinned instead, so nothing pushed after this read merges unseen.
+        if (input.userApproved !== true) {
+          return { merged: false, status: 409, error: 'The pull request head changed. Review the new commits before merging.', code: 'stale-head', current };
+        }
+        approval.head = current.headSha;
       }
       if (!current.methods.includes(input.method)) {
         return { merged: false, status: 409, error: 'That merge method is no longer enabled.', code: 'disabled-method', current };
       }
-      if (!current.canMerge) {
-        return { merged: false, status: 409, error: current.blockers[0]?.message ?? 'The pull request is not eligible to merge.', code: current.blockers.find(({ code }) => code === 'merge-queue')?.code ?? current.eligibility, current };
+      // Only a missing required review is bypassed, and only when GitHub says this user may.
+      const reviewBlocked = !current.canMerge && input.admin === true && current.reviewDecision === 'review-required'
+        && current.blockers.length === 1 && current.blockers[0]?.code === 'reviews';
+      const held = reviewBlocked ? bypassHold(current) ?? await unmetBypassRules(repoRoot, repoRef, current.baseRef, input.method) : undefined;
+      const autoBypass = reviewBlocked && !held && await viewerCanMergeAsAdmin(repoRoot, repoRef, number);
+      // The user approved this merge: branch rules alone never stop it, gh runs and GitHub decides (#2760).
+      const ruleBlocked = current.blockers.length > 0 && current.blockers.every(({ code }) => BRANCH_RULE_BLOCKERS.has(code));
+      const userMay = input.userApproved === true && !current.canMerge && ruleBlocked;
+      // A forced retry checks the fresh state again: a queue, a draft or a closed PR is never bypassed (#2763).
+      // A fresh read that says mergeable merges plainly: nothing is bypassed, nothing reported as such (#2763).
+      const forcedOk = forced !== undefined && input.userApproved === true && !current.canMerge && ruleBlocked;
+      const bypass = autoBypass || forcedOk;
+      if (!current.canMerge && !bypass && !userMay) {
+        const error = reviewBlocked
+          ? held ?? 'A required review is missing and your GitHub account cannot bypass it.'
+          : input.userApproved === true ? mergeBlockedReason(current) : current.blockers[0]?.message ?? 'The pull request is not eligible to merge.';
+        return { merged: false, status: 409, error, code: current.blockers.find(({ code }) => code === 'merge-queue')?.code ?? current.eligibility, current };
       }
       if (dryRun) {
+        // A dry run never asks GitHub: the mock user may bypass what the mock state blocks.
         evictGithubProjectCaches(repoRoot);
-        return { outcome: 'merged', merged: true, number, url: current.url, method: input.method, mergeCommitSha: 'abcdef0123456789abcdef0123456789abcdef01' };
+        const rules = autoBypass ? 'review required' : userMay || forcedOk ? branchRuleReasons(current) : undefined;
+        return { outcome: 'merged', merged: true, number, url: current.url, method: input.method, mergeCommitSha: 'abcdef0123456789abcdef0123456789abcdef01', ...(rules ? { bypassed: true as const, bypassedRules: rules } : {}) };
+      }
+      let bypassedRules: string | undefined;
+      if (autoBypass) bypassedRules = 'review required';
+      else if (forcedOk && forced) {
+        // Only rules GitHub reported unmet: the read state and the refusal's own words, never merely configured ones.
+        const read = branchRuleParts(current);
+        // GitHub's generic words add nothing once the read names the same rule ("check failing: build").
+        const said = forced.filter((name) => !(name === 'required checks' && read.some((part) => /check/.test(part)))
+          && !(name === 'review required' && read.some((part) => /review|changes requested/.test(part))));
+        const names = [...new Set([...read, ...said])];
+        bypassedRules = names.length > 0 ? names.join('; ') : 'branch rules GitHub did not name';
       }
       const temp = `${path}.${randomUUID()}.tmp`;
       try {
@@ -4461,7 +4717,7 @@ async function mergePullRequest(
       }
       let dispatchedMethod: ForgeMergeMethod | undefined;
       try {
-        const { stderr } = await runGh(repoRoot, ['pr', 'merge', target.url, `--${input.method}`, '--match-head-commit', input.expectedHeadSha], 15_000, stillApproved);
+        const { stderr } = await runGh(repoRoot, ['pr', 'merge', target.url, `--${input.method}`, '--match-head-commit', approval.head, ...(bypass ? ['--admin'] : [])], 15_000, stillApproved);
         // gh can exit zero without sending the selected merge (an already merged PR or a queue race).
         if (!/was already merged|merge strategy for .* is set by the merge queue/i.test(stderr)) dispatchedMethod = input.method;
       } catch (error) {
@@ -4479,7 +4735,17 @@ async function mergePullRequest(
           await releaseClaim();
           if (retries < 2 && (mergeConnectionFailure.test(stderr) || mergeRateLimited.test(stderr))) {
             await delay(500 * 2 ** retries);
-            return perform(retries + 1);
+            return perform(retries + 1, forced);
+          }
+          // Refused on a known branch rule: retry once as admin when GitHub says the user may bypass it.
+          const ruleNames = input.userApproved === true && !bypass && forced === undefined && refusal.code === 'github-blocked' ? ruleRefusalNames(refusal.error) : undefined;
+          if (ruleNames) {
+            const permission = await adminPermission(repoRoot, repoRef, number);
+            if (permission === 'yes') return perform(retries, ruleNames);
+            const said = userMay ? mergeBlockedReason(current) : `GitHub refused the merge: ${refusal.error.replace(/[.\s]+$/, '')}.`;
+            return permission === 'unknown'
+              ? { ...refusal, code: 'permission-unknown', error: `${said} ${PERMISSION_UNKNOWN}`, current }
+              : { ...refusal, error: `${said} ${NO_BYPASS}`, current };
           }
           return refusal;
         }
@@ -4492,7 +4758,8 @@ async function mergePullRequest(
         }
         return ambiguous(ghStderr(error) && ghMergeFailure(error).error);
       }
-      return await observed(await readback(), dispatchedMethod) ?? ambiguous();
+      const result = await observed(await readback(), dispatchedMethod) ?? ambiguous();
+      return bypass && result.merged && result.outcome === 'merged' ? { ...result, bypassed: true, ...(bypassedRules ? { bypassedRules } : {}) } : result;
     };
     return dryRun ? await perform() : await withLifecycleFileLock(`${path}.lock`, perform, { wait: false });
   } catch (error) {
@@ -4557,6 +4824,8 @@ export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | nu
     },
 
     prMergeState: (number, opts) => fetchPrMergeState(repoRoot, repoRef, number, opts?.refresh, mergeLiveInTrial),
+
+    commitsSince: (from, to) => (repoRef ? countCommitsSince(repoRoot, repoRef, from, to) : Promise.resolve(undefined)),
 
     mergePR: (number, input, stillApproved) => mergePullRequest(repoRoot, repoRef, number, input, stillApproved, mergeLiveInTrial),
 

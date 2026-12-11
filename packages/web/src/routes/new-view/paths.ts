@@ -183,7 +183,7 @@ export function backLabel(from: string): string {
   if (/^\/ws\/[^/]+\/routines$/.test(path)) return 'Back to Routines'
   if (/^\/ws\/[^/]+\/done$/.test(path)) return 'Back to Done goals'
   if (/^\/ws\/[^/]+\/goals\/[^/]+$/.test(path)) return 'Back to the goal’s chat'
-  if (/^\/ws\/[^/]+$/.test(path)) return 'Back to the workspace'
+  if (/^\/ws\/[^/]+(?:\/chat)?$/.test(path)) return 'Back to the workspace'
   return 'Back'
 }
 

@@ -355,6 +355,8 @@ async function managerTurn(userText) {
     // Worded from the tool's output, as a real model would: a repeat finds the card already waiting.
     lines.push(!proposed
       ? 'There is no pull request I can propose merging.'
+      : /^surfaced/.test(proposed)
+        ? `I surfaced the pending merge card for [[pr:${pr.projectId}/${pr.number}]] right here in this chat. Approve it when you are ready.`
       : /^already pending/.test(proposed)
         ? `Merging [[pr:${pr.projectId}/${pr.number}]] is already waiting for your approval: its card is earlier in the chat, and the approvals button takes you there.`
         : `I proposed merging [[pr:${pr.projectId}/${pr.number}]]. Approve the card when you are ready.`);

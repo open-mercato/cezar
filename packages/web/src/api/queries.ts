@@ -42,6 +42,7 @@ import {
   replyToGithubReviewComment,
   getGithubPrChanges,
   getGithubPrMergeState,
+  getMergeCardHead,
   getGithubRefStatus,
   getGroup,
   getHealth,
@@ -2523,6 +2524,18 @@ export function useGithubPrMergeState(number: number | undefined, enabled = true
     queryFn: ({ signal }) => getGithubPrMergeState(number!, {}, { signal }),
     enabled: enabled && number !== undefined,
     staleTime: 60_000,
+    retry: false,
+  })
+}
+
+/** A merge card's live head (#2769): refetched whenever the card mounts again. Failure is silent. */
+export function useMergeCardHead(projectId: string, number: number, since: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: ['merge-card-head', projectId, number, since ?? ''] as const,
+    queryFn: ({ signal }) => getMergeCardHead(projectId, number, since!, { signal }),
+    enabled: enabled && since !== undefined,
+    staleTime: 30_000,
+    refetchOnMount: 'always',
     retry: false,
   })
 }

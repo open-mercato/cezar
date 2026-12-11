@@ -39,6 +39,7 @@ import { apiPath, getApiScope, queryScope } from '@open-mercato/cezar-api-client
 import { queryKeys, useHealthSubscription, workspaceQueryKeys } from './queries'
 import { noteQuestionsMaybeChanged, questionKeys, useQuestionsSubscription } from './questions'
 import { attentionKeys, noteAttentionMaybeChanged } from './attention'
+import { attentionSkipKeys } from './attention-skips'
 import { ApiError, getHealth, getProjectRun } from './client'
 import { HIDDEN_STREAM_GRACE_MS, RUN_EVENT_BATCH_MS } from './run-events'
 import { hiddenTabAwaitsUiState, hiddenTabNeedsWorkspaceStream } from './hidden-stream'
@@ -1006,6 +1007,9 @@ export function useGlobalEvents(usage: UsageStore, url: string = SSE_URL): void 
         if (disposed || source !== current) return
         lastFrameAt = Date.now()
         noteAttentionMaybeChanged(queryClient)
+        if (queryClient.getQueryData(attentionSkipKeys.all) !== undefined) {
+          void queryClient.invalidateQueries({ queryKey: attentionSkipKeys.all })
+        }
       })
 
       current.addEventListener('provider-status', (event) => {

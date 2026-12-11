@@ -21,6 +21,8 @@ import {
   type GoalSummary,
   type GoalTaskEntry,
   type GoalTryVerdictInput,
+  type GoalItemDoneInput,
+  type GoalItemReopenResponse,
   type LinkGoalRoutineInput,
   type LinkGoalTaskInput,
   type ManagerMemoryResponse,
@@ -291,6 +293,22 @@ export async function updateGoalChecklistItem(
       json: input,
     }),
     goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}`),
+  )
+}
+
+/** A checklist row's Mark as done: ticked now; the server tells the manager after the Undo window. */
+export async function markGoalItemDone(managerId: string, goalId: string, itemId: string, input: GoalItemDoneInput): Promise<GoalResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].items[':itemId']['mark-done'].$post({ param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) }, json: input }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}/mark-done`),
+  )
+}
+
+/** Undo and Done's Reopen: cancels a notice still waiting, else tells the manager it is open again. */
+export async function reopenGoalItem(managerId: string, goalId: string, itemId: string, input: GoalItemDoneInput): Promise<GoalItemReopenResponse> {
+  return unwrap(
+    await managers()[':id'].goals[':goalId'].items[':itemId'].reopen.$post({ param: { ...goalParam(managerId, goalId), itemId: encodeURIComponent(itemId) }, json: input }),
+    goalPath(managerId, `/goals/${encodeURIComponent(goalId)}/items/${encodeURIComponent(itemId)}/reopen`),
   )
 }
 

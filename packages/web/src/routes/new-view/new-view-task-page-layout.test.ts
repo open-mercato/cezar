@@ -37,6 +37,14 @@ describe('new-view task page containment', () => {
     expect(strip).toContain('data-slot="strip-fade"')
   })
 
+  // item-fd376e: a hidden box is a scroll container script can move; scrollIntoView shifted the whole app.
+  it('the shell and its grid clip instead of hiding overflow', () => {
+    const shell = read('new-view-shell.tsx')
+    expect(shell).toMatch(/className="flex h-dvh overflow-clip /)
+    expect(shell).toMatch(/'relative grid min-w-0 flex-1 grid-cols-\[minmax\(0,1fr\)\] grid-rows-\[auto_1fr_auto\] overflow-clip'/)
+    expect(shell).not.toMatch(/h-dvh overflow-hidden|grid-rows-\[auto_1fr_auto\] overflow-hidden/)
+  })
+
   it('the session status line wraps, and the composer dock can shrink', () => {
     const items = read('../task-thread/thread-items.tsx')
     expect(items).toMatch(/data-slot="note-group-summary"[^>]*wrap-anywhere/)

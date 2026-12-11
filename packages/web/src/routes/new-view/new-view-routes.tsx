@@ -1,25 +1,23 @@
-import { MessageSquareIcon, PlusIcon, SettingsIcon, SparklesIcon } from 'lucide-react'
+import { PlusIcon, SettingsIcon, SparklesIcon } from 'lucide-react'
 import { Link, Navigate, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router'
 
 import { CenteredState } from '@/components/centered-state'
 import { ScreenLoading } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { useGoalDetail, useGoalMessages } from '@/api/goals'
 import { lazyRoute } from '@/lib/telemetry'
 import { useSetupPlan } from '@/api/new-view-setup'
 
-import { briefRoute, goalRoute, nowRoute } from './cold-routes'
+import { goalRoute, nowRoute } from './cold-routes'
 import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
 import { useWorkspaces } from './new-view-sidebar'
 import { PhoneMore } from './phone-more'
 import { PhoneWorkspaces } from './phone-workspaces'
 import { activePhoneWorkspace, newViewHomeTarget, phoneNowDestination } from './phone-navigation'
-import { PhoneHome } from './phone-home'
 import { SayFirstRun } from './say-first-run'
-import { DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspacePath, workspaceSettingsPath } from './paths'
+import { DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspaceSettingsPath } from './paths'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 
 const DoneGoalsPage = lazyRoute('new-view/goal/done-goals', () => import('./goal/done-goals').then((module) => ({ default: module.DoneGoalsPage })))
@@ -35,7 +33,6 @@ const ForYouPage = lazyRoute('new-view/for-you-page', () => import('./for-you-pa
 const NewViewTasksTab = lazyRoute('new-view/new-view-tasks-tab', () => import('./new-view-tasks-tab').then((module) => ({ default: module.NewViewTasksTab })))
 const RoutinesPage = lazyRoute('new-view/routines-page', () => import('./routines-page').then((module) => ({ default: module.RoutinesPage })))
 const WorkflowDetailPage = lazyRoute('new-view/workflow-page', () => import('./workflow-page').then((module) => ({ default: module.WorkflowDetailPage })))
-const WorkspaceBrief = briefRoute.Route
 const WorkspaceChatRoute = lazyRoute('new-view/workspace-chat', () => import('./workspace-chat').then((module) => ({ default: module.WorkspaceChatRoute })))
 const WorkspaceSettingsPage = lazyRoute('new-view/workspace-settings-page', () => import('./workspace-settings-page').then((module) => ({ default: module.WorkspaceSettingsPage })))
 
@@ -63,7 +60,7 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
     </Routes>
   ) : (
     <Routes>
-      <Route path=":workspaceId" element={<WorkspaceScope page="brief" />} />
+      <Route path=":workspaceId" element={<WorkspaceHomeRedirect />} />
       <Route path=":workspaceId/goals/new" element={<WorkspaceScope page="new-goal" />} />
       <Route path=":workspaceId/goals/:goalId" element={<WorkspaceScope page="goal" />} />
       <Route path=":workspaceId/goals/:goalId/settings" element={<WorkspaceScope page="goal-settings" />} />
@@ -170,7 +167,14 @@ function NewViewHome() {
   return <Navigate to={newViewHomeTarget(phone, workspaces)} replace />
 }
 
-type WorkspacePage = 'chat' | 'brief' | 'new-goal' | 'goal' | 'goal-settings' | 'goal-todo' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
+/** A workspace opens its manager chat: the old overview URL redirects there, search and hash kept. */
+function WorkspaceHomeRedirect() {
+  const { workspaceId = '' } = useParams()
+  const { search, hash } = useLocation()
+  return <Navigate to={`${workspaceChatPath(workspaceId)}${search}${hash}`} replace />
+}
+
+type WorkspacePage = 'chat' | 'new-goal' | 'goal' | 'goal-settings' | 'goal-todo' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
 
 /** Resolves `:workspaceId` to its manager once, for every workspace page. */
 function WorkspaceScope({ page }: { page: WorkspacePage }) {
@@ -186,9 +190,14 @@ function WorkspaceScope({ page }: { page: WorkspacePage }) {
     return (
       <CenteredState
         icon={<SparklesIcon />}
-        title="This workspace is gone"
-        subtitle="It was deleted, or the link is from another computer."
-        action={<Button asChild variant="outline"><Link to={NEW_VIEW_HOME}>All workspaces</Link></Button>}
+        title="No manager here"
+        subtitle="This workspace was deleted, or the link is from another computer. Open another workspace's manager, or start a new one."
+        action={(
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button asChild variant="outline"><Link to={NEW_VIEW_HOME}>Open a workspace</Link></Button>
+            <Button asChild><Link to={NEW_VIEW_WELCOME}><PlusIcon aria-hidden="true" />New workspace</Link></Button>
+          </div>
+        )}
       />
     )
   }
@@ -198,8 +207,7 @@ function WorkspaceScope({ page }: { page: WorkspacePage }) {
 function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }: { workspace: ManagerSummary; workspaces: readonly ManagerSummary[]; page: WorkspacePage; goalId: string; workflowName: string }) {
   const phone = useNewViewPhone()
   const location = useLocation()
-  const home = workspacePath(workspace.id)
-  const upToWorkspace = { to: home, label: workspace.name }
+  const upToWorkspace = { to: workspaceChatPath(workspace.id), label: workspace.name }
   const settings = (
     <Button asChild variant="ghost" size="icon-sm" aria-label={`Settings for ${workspace.name}`} title="Workspace settings">
       <Link to={workspaceSettingsPath(workspace.id)}><SettingsIcon aria-hidden="true" /></Link>
@@ -216,50 +224,16 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
       </>
     )
   }
-  if (page === 'brief') {
-    if (phone) return <PhoneHome workspace={workspace} />
-    return (
-      <NewViewPage
-        title={workspace.name}
-        leading={<ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-[30px]" sizes="30px" />}
-        actions={(
-          <>
-            <WorkspaceChatButton workspace={workspace} />
-            <WorkspaceMoreMenu workspace={workspace} workspaces={workspaces} />
-            {settings}
-          </>
-        )}
-        back={{ to: NEW_VIEW_HOME, label: 'Workspaces' }}
-        slot="new-view-workspace-page"
-      >
-        <WorkspaceBrief workspace={workspace} />
-      </NewViewPage>
-    )
-  }
   // F5's goal settings popover opens over F1's goal page (preview integration, STACK.md).
   if (page === 'goal' || page === 'goal-settings') return <GoalPage key={goalId} manager={workspace} workspaces={workspaces} goalId={goalId} back={upToWorkspace} settingsOpen={page === 'goal-settings'} />
   if (page === 'chat') {
-    const fromOverview = (location.state as { from?: string } | null)?.from === home
-    return <WorkspaceChatRoute workspace={workspace} back={phone && !fromOverview ? { to: NEW_VIEW_HOME, label: 'Workspaces' } : upToWorkspace} />
+    const actions = phone ? undefined : <><WorkspaceMoreMenu workspace={workspace} workspaces={workspaces} />{settings}</>
+    return <WorkspaceChatRoute workspace={workspace} back={{ to: NEW_VIEW_HOME, label: 'Workspaces' }} actions={actions} />
   }
   if (page === 'goal-todo') return <GoalTodoPage workspace={workspace} goalId={goalId} />
   if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />
   if (page === 'new-goal') return <NewGoalRoute workspace={workspace} back={upToWorkspace} />
   return <RoutinesRoute workspace={workspace} back={upToWorkspace} />
-}
-
-/** The way into the workspace chat, left of ⋯ and settings, with a dot while it has unseen messages. */
-function WorkspaceChatButton({ workspace }: { workspace: ManagerSummary }) {
-  const unseen = workspace.unread > 0
-  return (
-    <Button asChild variant="ghost" size="sm" className="relative gap-1.5">
-      <Link to={workspaceChatPath(workspace.id)} data-slot="ws-chat-btn" aria-label={unseen ? 'Chat, new messages' : 'Chat'} title="Chat">
-        <MessageSquareIcon aria-hidden="true" />
-        Chat
-        {unseen ? <span data-slot="ws-chat-unread" aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-violet" /> : null}
-      </Link>
-    </Button>
-  )
 }
 
 /** Hooks need a component of their own: `WorkspacePageBody` branches before this page renders. */
