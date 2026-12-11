@@ -23,3 +23,7 @@ Settings → Global → Resources → New task defaults
 3. Check a new task. You can change the choice for that run.
 
 > **Good to know**: Multistep and parallel runs retain their required isolation. Inherited Autonomous behavior can depend on whether you are starting a skill or a workflow.
+
+## When a task finishes
+
+The same card sets what a workflow does at its "Open a PR?" question. **Stop and ask** (the default) keeps the question and pushes nothing. **Open a draft PR** and **Open a PR** skip it and open the pull request. A project can set its own value in Project settings → Tasks. Workflows without a PR step are not affected.

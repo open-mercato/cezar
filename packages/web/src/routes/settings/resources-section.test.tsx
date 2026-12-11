@@ -53,7 +53,7 @@ function serve(resources: Partial<WorkspaceConfigResponse['resources']> = {}) {
       monitoringWakeIntervalMinutes: null,
       autoResumeOnUsageLimit: true,
       memoryLimitMb: null,
-      worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, worktreeRemoveGraceHours: 24, runsKept: 300, automationRunsKept: 300, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
+      worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, taskFinishDefault: 'stop', worktreeRemoveGraceHours: 24, runsKept: 300, automationRunsKept: 300, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       ...resources,
     },
   }
@@ -426,6 +426,22 @@ describe('Settings → Resources → Worktrees (spec 2026-11-19-worktree-disk-us
     await waitFor(() => expect(puts()).toHaveLength(1))
     expect(puts()[0]?.body).toEqual({ resources: { archivedTaskDeleteDaysDefault: 0 } })
     await waitFor(() => expect(screen.getByText(/0 = never\. Never\./)).not.toBeNull())
+  })
+
+  it('"When a task finishes" defaults to Stop and ask and saves a new workspace default', async () => {
+    serve()
+    renderResources()
+    const trigger = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-slot="resources-task-finish"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    expect(trigger.dataset.value).toBe('stop')
+    expect(trigger.textContent).toContain('Stop and ask')
+    await pick(trigger, 'Open a draft PR')
+    await waitFor(() => expect(puts()).toHaveLength(1))
+    expect(puts()[0]?.body).toEqual({ resources: { taskFinishDefault: 'draft-pr' } })
+    await waitFor(() => expect(trigger.dataset.value).toBe('draft-pr'))
   })
 
   it('renders and saves the two task history pools separately', async () => {
