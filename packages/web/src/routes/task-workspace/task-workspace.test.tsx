@@ -1,20 +1,22 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createQueryClient } from '@/api/query-client'
 import { queryKeys } from '@/api/queries'
+import { LinkScope } from '@/lib/project-router'
 import { resetViewMemory } from '@/lib/view-memory'
 import type { ApiRun, HealthResponse } from '@open-mercato/cezar-api-client'
 
+import { TaskNotesRoute } from '../task-thread/task-notes'
 import { reviveState, type ViewId } from './layout-state'
 
 // The terminal needs xterm and a PTY; this suite is about the layout, so the view stands in and
 // says how it was mounted (a column fills, the drawer docks).
 vi.mock('./terminal-drawer', () => ({
-  TerminalDrawer: ({ runId, fill }: { runId: string; fill?: boolean }) => (
-    <section data-testid="terminal" data-run={runId} data-fill={fill ? '' : undefined} />
+  TerminalDrawer: ({ scope, fill }: { scope: { runId: string | null }; fill?: boolean }) => (
+    <section data-testid="terminal" data-run={scope.runId ?? undefined} data-fill={fill ? '' : undefined} />
   ),
 }))
 vi.mock('../workflow-graph/task-graph', () => ({
@@ -83,6 +85,7 @@ const health = (terminal: boolean): HealthResponse => ({
     tokenUsageMetrics: true,
     costMetrics: true,
     followups: false,
+    phonePairing: false,
     singleProject: false,
     automations: false,
     webhooks: false,
@@ -93,14 +96,18 @@ const health = (terminal: boolean): HealthResponse => ({
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
-function stubFetch({ terminal = true }: { terminal?: boolean } = {}) {
+function stubFetch({ terminal = true, run = RUN }: { terminal?: boolean; run?: ApiRun } = {}) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const path = String(input)
       const method = init.method ?? 'GET'
-      if (method === 'GET' && path === `/api/v1/runs/${RUN.id}`) return jsonResponse(RUN)
+      if (method === 'GET' && path === `/api/v1/runs/${RUN.id}`) return jsonResponse(run)
       if (method === 'GET' && path === '/api/v1/health') return jsonResponse(health(terminal))
+      if (method === 'GET' && path === '/api/v1/providers/status') {
+        return jsonResponse({ providers: [{ provider: 'claude', status: 'connected', enabled: true }] })
+      }
+      if (method === 'GET' && path === `/api/v1/runs/${RUN.id}/handoff`) return new Response('Synthetic handoff notes')
       if (method === 'GET' && path.startsWith(`/api/v1/runs/${RUN.id}/history`)) {
         return jsonResponse({ events: [], olderCursor: null, newerCursor: null })
       }
@@ -127,7 +134,7 @@ function stubFetch({ terminal = true }: { terminal?: boolean } = {}) {
         if (method === 'PUT') hostUiState = { ...hostUiState, ...JSON.parse(String(init.body ?? '{}')) }
         return jsonResponse(hostUiState)
       }
-      if (method === 'GET' && path === '/api/v1/runs') return jsonResponse([RUN])
+      if (method === 'GET' && path === '/api/v1/runs') return jsonResponse([run])
       if (method === 'GET' && path === '/api/v1/repo') return jsonResponse(health(terminal).repo)
       return jsonResponse({ error: `unstubbed: ${path}` }, 404)
     }),
@@ -164,6 +171,7 @@ const columnViews = () =>
 async function ready() {
   await waitFor(() => expect(document.querySelector('[data-route="task-workspace"]')).not.toBeNull())
   await waitFor(() => expect(activeCard()).toBeDefined())
+  expect(document.querySelector('[data-route="task-workspace"]')?.className).toContain('min-w-0')
 }
 
 async function pickTile(view: ViewId) {
@@ -171,6 +179,77 @@ async function pickTile(view: ViewId) {
   await waitFor(() => expect(tile()).not.toBeNull())
   fireEvent.click(tile()!)
 }
+
+describe('the finished task header on Changes', () => {
+  const prUrl = 'https://github.com/acme/demo/pull/2636'
+  const finished: ApiRun = {
+    ...RUN,
+    titleSummary: 'Auto-reviewing PR with autofix',
+    status: 'done',
+    finishedAt: RUN.seenAt,
+    pullRequestUrl: prUrl,
+    steps: [...RUN.steps, { ...RUN.steps[0]!, id: 'continue', name: 'Continue' }],
+  }
+  const visibleTabs = ['Chat', 'Changes', 'Commits', 'Files', 'Preview', 'Assets', 'Terminal']
+
+  it.each([
+    { layout: 'Classic', entry: '/tasks/r1/changes', path: '/tasks/:id/changes', newView: false },
+    { layout: 'standalone New View', entry: '/w/tasks/demo/r1/changes', path: '/w/tasks/:projectId/:id/changes', newView: true },
+    {
+      layout: 'goal-embedded New View',
+      entry: '/ws/work/goals/goal/tasks/demo/r1/changes',
+      path: '/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/changes',
+      newView: true,
+    },
+  ])('shows the expected task controls in $layout', async ({ entry, path, newView }) => {
+    if (newView) localStorage.setItem('cez:run-header-collapsed', '1')
+    stubFetch({ run: finished })
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={[entry]}>
+          <LinkScope projectId="demo">
+            <Routes>
+              <Route path={path} element={<TaskWorkspaceRoute view="changes" />} />
+              <Route path="/w/tasks/:projectId/:id/notes" element={<TaskNotesRoute />} />
+            </Routes>
+          </LinkScope>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(activeCard()).toBe('Changes'))
+    const header = within(document.querySelector<HTMLElement>('[data-slot="run-header"]')!)
+    const controls = [
+      header.queryByRole('button', { name: 'Full view' }),
+      header.queryByRole('button', { name: /^(Collapse|Expand) header$/ }),
+      header.queryByRole('button', { name: 'Open PR' }),
+      header.queryByRole('button', { name: /^Continue$/ }),
+      header.queryByRole('button', { name: 'Workflow: Continue, step 2 of 2' }),
+      header.queryByRole('link', { name: 'Notes' }),
+    ]
+    expect(controls.map(Boolean)).toEqual(Array(6).fill(!newView))
+    expect(Boolean(header.queryByRole('button', { name: /^(Show|Hide) run details$/ }))).toBe(!newView)
+    expect(cardNames()).toEqual(visibleTabs)
+    expect(await header.findByRole('button', { name: 'Open in…' })).toBeTruthy()
+    const more = header.getByRole('button', { name: 'More actions' })
+    expect(header.getByRole('link', { name: /^Open the pull request for Auto-reviewing PR with autofix/ }).getAttribute('href')).toBe(prUrl)
+    expect(document.querySelector('[data-slot="run-header-details"]')?.className).not.toContain('md:hidden')
+
+    if (!newView) return
+    fireEvent.pointerDown(more)
+    let menu = within(await screen.findByRole('menu'))
+    fireEvent.click(menu.getByRole('menuitem', { name: /^Continue$/ }))
+    await waitFor(() => expect(activeCard()).toBe('Chat'))
+    expect(columnViews()).toContain('session')
+
+    fireEvent.pointerDown(more)
+    menu = within(await screen.findByRole('menu'))
+    fireEvent.click(menu.getByRole('menuitem', { name: /^Notes$/ }))
+    expect(await screen.findByText('Synthetic handoff notes')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Notes' })).toBeNull()
+    expect(localStorage.getItem('cez:run-header-collapsed')).toBe('1')
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/continue'))).toBe(false)
+  })
+})
 
 describe('the task workspace (main)', () => {
   it('opens on Chat, with the layout strip in place of the route tabs', async () => {
@@ -622,6 +701,18 @@ describe('the task workspace (main)', () => {
   })
 })
 
+describe('the task workspace — unknown run', () => {
+  it('"Back to tasks" goes to the task list — `/` is the Now page', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ error: 'not found' }, 404)),
+    )
+    renderWorkspace()
+    const link = await screen.findByRole('link', { name: 'Back to tasks' })
+    expect(link.getAttribute('href')).toBe('/tasks')
+  })
+})
+
 describe('classifyReference', () => {
   it('claims task paths and commit shas, and leaves prose alone', () => {
     expect(classifyReference('src/app.ts:12')).toEqual({ view: 'files', value: 'src/app.ts' })
@@ -674,5 +765,170 @@ describe('the task workspace — Assets (spec 2026-10-22-html-artifacts-and-impa
     await ready()
     await waitFor(() => expect(document.querySelector('[data-fixed="assets"]')).not.toBeNull())
     expect(badge()).toBeNull()
+  })
+})
+
+describe('the grouped view strip (design 2026-11, Proposal 3)', () => {
+  const RUN_WITH_DIFF: ApiRun = { ...RUN, diffStat: { adds: 68, dels: 15, files: 3 } }
+  const stubWithRun = (record: ApiRun) => {
+    stubFetch()
+    const base = vi.mocked(fetch)
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const path = String(input)
+      if ((init.method ?? 'GET') === 'GET' && (path === `/api/v1/runs/${record.id}` || path === '/api/v1/runs')) {
+        return jsonResponse(path === '/api/v1/runs' ? [record] : record)
+      }
+      return base(input, init)
+    }))
+  }
+
+  it("reads Chat | Changes · Commits · Files | Notes · Preview · Assets · Terminal — main's 1–9 order", async () => {
+    stubFetch()
+    renderWorkspace()
+    await ready()
+    const strip = document.querySelector('[data-slot="layout-cards"]') as HTMLElement
+    const row = [...strip.querySelectorAll('[data-strip-item], [data-strip-separator]')].map((node) =>
+      node.hasAttribute('data-strip-separator') ? '|' : text(node),
+    )
+    expect(row).toEqual(['Chat', '|', 'Changes', 'Commits', 'Files', '|', 'Notes', 'Preview', 'Assets', 'Terminal'])
+    expect(strip.querySelectorAll('[role="separator"]')).toHaveLength(2)
+  })
+
+  it('the Changes tab counts the files the run changed; nothing while it changed none', async () => {
+    stubWithRun(RUN_WITH_DIFF)
+    renderWorkspace()
+    await ready()
+    const changes = document.querySelector('[data-slot="layout-card"][data-fixed="changes"]') as HTMLElement
+    expect(changes.querySelector('[data-slot="tab-badge"]')?.textContent).toBe('3')
+    cleanup()
+    stubFetch()
+    renderWorkspace()
+    await ready()
+    expect(document.querySelector('[data-fixed="changes"] [data-slot="tab-badge"]')).toBeNull()
+  })
+
+  it('a grouped tab still carries the view drag payload, and ⌥-click still opens it beside', async () => {
+    stubFetch()
+    renderWorkspace()
+    await ready()
+    const files = document.querySelector('[data-slot="layout-card"][data-fixed="files"]') as HTMLElement
+    expect(files.getAttribute('draggable')).toBe('true')
+    const data = new Map<string, string>()
+    const dataTransfer = {
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? '',
+      get types() {
+        return [...data.keys()]
+      },
+      effectAllowed: 'all',
+      dropEffect: 'none',
+    }
+    fireEvent.dragStart(files, { dataTransfer })
+    expect(data.get('text/cez-view')).toBe('files')
+    fireEvent.dragEnd(files, { dataTransfer })
+    fireEvent.click(document.querySelector<HTMLElement>('[data-fixed="graph"], [data-fixed="commits"]')!, { altKey: true })
+    await waitFor(() => expect(activeCard()).toBe('Custom'))
+    expect(columnViews()).toEqual(['session', 'commits'])
+  })
+
+  it('on a phone the row scrolls, every tab on it, instead of folding into …', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(max-width: 767px)',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(300)
+    vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockImplementation(function (this: Element) {
+      if (this.getAttribute('data-slot') !== 'layout-cards') return 0
+      return this.querySelectorAll('[data-slot="layout-card"]').length * 100 + 60
+    })
+    stubFetch()
+    renderWorkspace()
+    await ready()
+    await waitFor(() => expect(cardNames()).toEqual(['Chat', 'Changes', 'Commits', 'Files', 'Preview', 'Assets', 'Terminal']))
+    expect(screen.queryByRole('button', { name: /more views/ })).toBeNull()
+    const strip = document.querySelector('[data-slot="layout-cards"]') as HTMLElement
+    expect(strip.className).toContain('overflow-x-auto')
+    expect(strip.querySelector('[data-slot="strip-fade"]')).not.toBeNull()
+  })
+})
+
+describe('the built-in Review layout', () => {
+  it('is offered in every task, marked built-in, and opens Chat beside Changes', async () => {
+    stubFetch()
+    renderWorkspace()
+    await ready()
+    expect(activeCard()).toBe('Chat')
+    openLayoutMenu()
+    const row = await screen.findByRole('menuitem', { name: /Review/ })
+    expect(row.getAttribute('data-layout-kind')).toBe('built-in')
+    expect(row.querySelector('[data-slot="layout-built-in"]')?.textContent).toBe('Built-in')
+    fireEvent.click(row)
+    await waitFor(() => expect(activeCard()).toBe('Review'))
+    expect(columnViews()).toEqual(['session', 'changes'])
+    // A choice the user made is the task's saved state, as any layout switch is; nothing new.
+    await waitFor(() => expect(reviveState(hostLayouts.r1 ?? null).active).toBe('Review'))
+    expect(hostUiState.savedLayouts).toBeUndefined()
+  })
+
+  it('is never the default of a never-opened task: Chat alone, even on a wide window', async () => {
+    // Owner review (2026-11-12): Changes is opened by the user, not for them.
+    vi.stubGlobal('innerWidth', 1400)
+    stubFetch()
+    renderWorkspace()
+    await ready()
+    expect(activeCard()).toBe('Chat')
+    expect(columnViews()).toEqual(['session'])
+    // Merely opening the task writes nothing: the host still has never heard of it.
+    expect(hostLayouts.r1).toBeUndefined()
+  })
+
+  it('a task with saved layouts keeps them — the default is for the first visit only', async () => {
+    vi.stubGlobal('innerWidth', 1400)
+    hostLayouts.r1 = { layouts: [{ name: 'Files', columns: [{ view: 'files', width: 100 }] }], active: 'Files' }
+    stubFetch()
+    renderWorkspace()
+    await ready()
+    expect(activeCard()).toBe('Files')
+  })
+
+  it('a user layout saved under the same name stands in for it; deleting that brings it back', async () => {
+    hostUiState = { savedLayouts: [{ name: 'Review', columns: [{ view: 'files', width: 50 }, { view: 'changes', width: 50 }] }] }
+    stubFetch()
+    renderWorkspace()
+    await ready()
+    openLayoutMenu()
+    const rows = await screen.findAllByRole('menuitem', { name: /Review/ })
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.getAttribute('data-layout-kind')).toBe('saved')
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete saved layout Review' }))
+    await waitFor(() => expect(hostUiState.savedLayouts).toEqual([]))
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: /Review/ }).getAttribute('data-layout-kind')).toBe('built-in'))
+  })
+
+  it('can be hidden on this browser, and shown again — never deleted', async () => {
+    stubFetch()
+    renderWorkspace()
+    await ready()
+    openLayoutMenu()
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Review/ }))
+    await waitFor(() => expect(activeCard()).toBe('Review'))
+    openLayoutMenu()
+    fireEvent.click(await screen.findByRole('button', { name: 'Hide built-in layout Review' }))
+    // Gone from the saved list; the card this task already opened stays its own ("This task").
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: /^Review/ }).getAttribute('data-layout-kind')).toBe('task'))
+    expect(localStorage.getItem('cez:hidden-layouts')).toBe('["Review"]')
+    // A fresh task opens on Chat, hidden or not.
+    cleanup()
+    hostLayouts = {}
+    stubFetch()
+    renderWorkspace()
+    await ready()
+    expect(activeCard()).toBe('Chat')
+    openLayoutMenu()
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Show built-in layouts' }))
+    openLayoutMenu()
+    expect((await screen.findByRole('menuitem', { name: /Review/ })).getAttribute('data-layout-kind')).toBe('built-in')
+    expect(localStorage.getItem('cez:hidden-layouts')).toBeNull()
   })
 })

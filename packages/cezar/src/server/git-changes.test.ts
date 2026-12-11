@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Hono } from 'hono';
@@ -308,6 +308,76 @@ describe('collectChanges — structured diff vs base', () => {
     if (!result.ok) return;
     expect(result.changes.repointedHead?.headBranch).toBe('review/pr-42');
     expect(readFileSync(join(dir, '.git', 'index'))).toEqual(indexBefore);
+  });
+
+  it('seeds the scratch index from the real index, so index-only flags stay honoured', async () => {
+    // `read-tree HEAD` rebuilds entries from the tree, which drops the index-only flags. Copying
+    // the real index keeps them, so these paths report what the user's own `git diff` reports.
+    writeFileSync(join(dir, 'tracked.txt'), 'a\n');
+    writeFileSync(join(dir, 'pinned.txt'), 'p\n');
+    g(dir, 'add', '-A');
+    g(dir, 'commit', '-m', 'base');
+    g(dir, 'update-index', '--skip-worktree', 'tracked.txt');
+    g(dir, 'update-index', '--assume-unchanged', 'pinned.txt');
+    writeFileSync(join(dir, 'tracked.txt'), 'edited under skip-worktree\n');
+    writeFileSync(join(dir, 'pinned.txt'), 'edited under assume-unchanged\n');
+    writeFileSync(join(dir, 'fresh.txt'), 'untracked\n');
+
+    const result = await collectChanges(dir, 'main', { intentToAdd: false });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.changes.files.map((f) => f.path)).toEqual(['fresh.txt']);
+  });
+
+  it('seeds the scratch index by copying, not `read-tree` (the tree route zeroes the stat cache)', async () => {
+    // `read-tree HEAD` leaves every entry without stat data, so the `update-index --refresh` that
+    // follows re-stats the whole worktree — ~1s on a repo this size, on every poll of an in-place
+    // run's Changes tab. GIT_TRACE (pass-through env, git-changes-env.test.ts) records which git
+    // commands ran; the seed must not be one of them.
+    writeFileSync(join(dir, 'tracked.txt'), 'a\n');
+    g(dir, 'add', '-A');
+    g(dir, 'commit', '-m', 'base');
+
+    const trace = join(tmpdir(), `cez-git-trace-${process.pid}.log`);
+    rmSync(trace, { force: true });
+    const previousTrace = process.env.GIT_TRACE;
+    process.env.GIT_TRACE = trace;
+    try {
+      const result = await collectChanges(dir, 'main', { intentToAdd: false });
+      expect(result.ok).toBe(true);
+    } finally {
+      if (previousTrace === undefined) delete process.env.GIT_TRACE;
+      else process.env.GIT_TRACE = previousTrace;
+    }
+    const logged = existsSync(trace) ? readFileSync(trace, 'utf8') : '';
+    rmSync(trace, { force: true });
+    expect(logged).toContain('rev-parse'); // the trace channel worked — guards a vacuous pass
+    expect(logged).not.toContain('read-tree');
+  });
+
+  it('unborn HEAD: the scratch index falls back to read-tree (the real-index copy must not kick in)', async () => {
+    // The copy is skipped when HEAD is unborn — a staged file's index equals its worktree, so a
+    // copy would hide it from a fresh repository's first Changes view. Passes with and without
+    // the fix: a guard on the fallback, not a proof of it. Asserted through GIT_TRACE because the
+    // diff itself only answers once a first commit exists (#2686).
+    writeFileSync(join(dir, 'staged.txt'), 's\n');
+    g(dir, 'add', 'staged.txt');
+    writeFileSync(join(dir, 'loose.txt'), 'l\n');
+
+    const trace = join(tmpdir(), `cez-git-trace-unborn-${process.pid}.log`);
+    rmSync(trace, { force: true });
+    const previousTrace = process.env.GIT_TRACE;
+    process.env.GIT_TRACE = trace;
+    try {
+      await collectChanges(dir, 'main', { intentToAdd: false });
+    } finally {
+      if (previousTrace === undefined) delete process.env.GIT_TRACE;
+      else process.env.GIT_TRACE = previousTrace;
+    }
+    const logged = existsSync(trace) ? readFileSync(trace, 'utf8') : '';
+    rmSync(trace, { force: true });
+    expect(logged).toContain('rev-parse'); // the trace channel worked — guards a vacuous pass
+    expect(logged).toContain('read-tree'); // the fallback seed, not the real-index copy
   });
 });
 
@@ -654,6 +724,20 @@ describe('session git API routes', () => {
     g(worktree, 'checkout', '-q', 'task');
     const behind = await apiRequest(app, `/api/v1/runs/${run.id}/git/status`);
     expect(((await behind.json()) as { behind: number }).behind).toBe(2);
+
+    // With a remote-tracking base the route names the remote it counted against (#2428); the local
+    // answer above carries no `baseRemote` key at all.
+    const bare = mkdtempSync(join(tmpdir(), 'cez-gitstatus-route-remote-'));
+    try {
+      g(bare, 'init', '--bare', '-q');
+      g(worktree, 'remote', 'add', 'origin', bare);
+      g(worktree, 'push', '-q', 'origin', 'main');
+      const remote = await apiRequest(app, `/api/v1/runs/${run.id}/git/status`);
+      expect(await remote.json()).toMatchObject({ behind: 2, baseRemote: 'origin', baseTracked: false });
+    } finally {
+      g(worktree, 'remote', 'remove', 'origin');
+      rmSync(bare, { recursive: true, force: true });
+    }
 
     expect((await apiRequest(app, '/api/v1/runs/nope/git/status')).status).toBe(404);
 
@@ -1431,6 +1515,102 @@ describe('commitAll / pushCurrentBranch — direct degradation paths', () => {
   });
 });
 
+describe('pushCurrentBranch — a rebased branch (#1758)', () => {
+  function setup() {
+    const remote = mkdtempSync(join(tmpdir(), 'cez-lease-remote-'));
+    const dir = mkdtempSync(join(tmpdir(), 'cez-lease-'));
+    execFileSync('git', ['init', '--bare', '-q', remote]);
+    initRepo(dir);
+    writeFileSync(join(dir, 'a.txt'), 'a\n');
+    g(dir, 'add', '-A');
+    g(dir, 'commit', '-m', 'base');
+    g(dir, 'remote', 'add', 'origin', remote);
+    g(dir, 'checkout', '-q', '-b', 'cez/x');
+    writeFileSync(join(dir, 'b.txt'), 'b\n');
+    g(dir, 'add', '-A');
+    g(dir, 'commit', '-m', 'work');
+    return { remote, dir };
+  }
+
+  it('force-with-leases after the branch was amended, so the PR gets the rewritten commits', async () => {
+    const { remote, dir } = setup();
+    try {
+      expect((await pushCurrentBranch(dir)).ok).toBe(true);
+      g(dir, 'commit', '--amend', '-m', 'work, rewritten');
+      const res = await pushCurrentBranch(dir, { leaseRewrites: true });
+      expect(res.ok).toBe(true);
+      expect(g(remote, 'log', '-1', '--format=%s', 'cez/x').trim()).toBe('work, rewritten');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(remote, { recursive: true, force: true });
+    }
+  });
+
+  it('the repo-root push, without the option, still refuses a rewritten branch', async () => {
+    const { remote, dir } = setup();
+    try {
+      expect((await pushCurrentBranch(dir)).ok).toBe(true);
+      g(dir, 'commit', '--amend', '-m', 'work, rewritten');
+      expect((await pushCurrentBranch(dir)).ok).toBe(false);
+      expect(g(remote, 'log', '-1', '--format=%s', 'cez/x').trim()).toBe('work');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(remote, { recursive: true, force: true });
+    }
+  });
+
+  it('never rewrites a default branch, even with the option', async () => {
+    const { remote, dir } = setup();
+    try {
+      g(dir, 'checkout', '-q', '-B', 'main');
+      expect((await pushCurrentBranch(dir, { leaseRewrites: true })).ok).toBe(true);
+      g(dir, 'commit', '--amend', '-m', 'main, rewritten');
+      expect((await pushCurrentBranch(dir, { leaseRewrites: true })).ok).toBe(false);
+      expect(g(remote, 'log', '-1', '--format=%s', 'main').trim()).toBe('work');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(remote, { recursive: true, force: true });
+    }
+  });
+
+  it('never rewrites the task\'s own base branch, even one named neither main nor master', async () => {
+    const { remote, dir } = setup();
+    try {
+      g(dir, 'checkout', '-q', '-B', 'develop');
+      expect((await pushCurrentBranch(dir, { leaseRewrites: true, baseBranch: 'origin/develop' })).ok).toBe(true);
+      g(dir, 'commit', '--amend', '-m', 'develop, rewritten');
+      expect((await pushCurrentBranch(dir, { leaseRewrites: true, baseBranch: 'origin/develop' })).ok).toBe(false);
+      expect(g(remote, 'log', '-1', '--format=%s', 'develop').trim()).toBe('work');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(remote, { recursive: true, force: true });
+    }
+  });
+
+  it('never overwrites a remote tip this branch never held', async () => {
+    const { remote, dir } = setup();
+    const other = mkdtempSync(join(tmpdir(), 'cez-lease-other-'));
+    try {
+      expect((await pushCurrentBranch(dir)).ok).toBe(true);
+      execFileSync('git', ['clone', '-q', '-b', 'cez/x', remote, join(other, 'c')]);
+      const c = join(other, 'c');
+      writeFileSync(join(c, 'theirs.txt'), 't\n');
+      g(c, 'add', '-A');
+      g(c, '-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-m', 'theirs');
+      g(c, 'push', '-q', 'origin', 'cez/x');
+      g(dir, 'fetch', '-q', 'origin');
+      g(dir, 'commit', '--amend', '-m', 'work, rewritten');
+      const res = await pushCurrentBranch(dir, { leaseRewrites: true });
+      expect(res.ok).toBe(false);
+      expect(g(remote, 'log', '-1', '--format=%s', 'cez/x').trim()).toBe('theirs');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(remote, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('worktreeGitStatus — what has not left the worktree', () => {
   it('counts uncommitted files (untracked and renamed included) and reports no upstream as null', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cez-gitstatus-'));
@@ -1500,7 +1680,7 @@ describe('worktreeGitStatus — what has not left the worktree', () => {
       g(dir, 'reset', '-q', '--hard', fork);
       g(dir, 'checkout', '-q', 'task');
       expect(await worktreeGitStatus(dir, 'main')).toMatchObject({ behind: 1 });
-      expect(await worktreeGitStatus(dir, 'origin/main')).toMatchObject({ behind: 1, ahead: 0 });
+      expect(await worktreeGitStatus(dir, 'origin/main')).toMatchObject({ behind: 1, ahead: 0, baseRemote: 'origin' });
 
       // The task commits its own work: ahead counts only what the branch would propose.
       writeFileSync(join(dir, 'task.txt'), 't\n');
@@ -1508,7 +1688,7 @@ describe('worktreeGitStatus — what has not left the worktree', () => {
       g(dir, 'commit', '-qm', 'task work');
       expect(await worktreeGitStatus(dir, 'main')).toMatchObject({ behind: 1, ahead: 1 });
 
-      expect(await worktreeGitStatus(dir, fork)).toMatchObject({ behind: null, ahead: null });
+      expect(await worktreeGitStatus(dir, fork)).not.toHaveProperty('baseRemote');
       expect(await worktreeGitStatus(dir, 'no-such-branch')).toMatchObject({ behind: null, ahead: null });
       expect(await worktreeGitStatus(dir)).toMatchObject({ behind: null, ahead: null });
     } finally {
@@ -1545,12 +1725,47 @@ describe('worktreeGitStatus — what has not left the worktree', () => {
       g(dir, 'reset', '-q', '--hard', forkPoint);
       g(dir, 'checkout', '-q', '-b', 'task');
 
-      expect(await worktreeGitStatus(dir, 'main')).toMatchObject({ behind: 2 });
-      expect(await worktreeGitStatus(dir, 'upstream/main')).toMatchObject({ behind: 2 });
+      // `baseRemote` names the remote counted, so a land pushes where `ahead` is measured (#2428).
+      expect(await worktreeGitStatus(dir, 'main')).toMatchObject({ behind: 2, baseRemote: 'upstream' });
+      expect(await worktreeGitStatus(dir, 'upstream/main')).toMatchObject({ behind: 2, baseRemote: 'upstream' });
       // An old record that named the fork explicitly still measures against it.
-      expect(await worktreeGitStatus(dir, 'origin/main')).toMatchObject({ behind: 0 });
+      expect(await worktreeGitStatus(dir, 'origin/main')).toMatchObject({ behind: 0, baseRemote: 'origin' });
+      // `baseTracked`: does the local base track the counted remote — where `landInPlace` pushes?
+      expect(await worktreeGitStatus(dir, 'main')).toMatchObject({ baseRemote: 'upstream', baseTracked: false });
+      g(dir, 'config', 'branch.main.remote', 'origin');
+      expect(await worktreeGitStatus(dir, 'main')).toMatchObject({ baseRemote: 'upstream', baseTracked: false });
+      expect(await worktreeGitStatus(dir, 'origin/main')).toMatchObject({ baseRemote: 'origin', baseTracked: true });
+      g(dir, 'config', 'branch.main.remote', 'upstream');
+      expect(await worktreeGitStatus(dir, 'main')).toMatchObject({ baseRemote: 'upstream', baseTracked: true });
     } finally {
       for (const d of [fork, canonical, dir]) rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('a base remote whose <remote>/<base> was never fetched counts the local base and names no remote', async () => {
+    const canonical = mkdtempSync(join(tmpdir(), 'cez-gitstatus-unfetched-'));
+    const dir = mkdtempSync(join(tmpdir(), 'cez-gitstatus-unfetched-clone-'));
+    try {
+      g(canonical, 'init', '--bare', '-q');
+      initRepo(dir);
+      writeFileSync(join(dir, 'a.txt'), 'a\n');
+      g(dir, 'add', '-A');
+      g(dir, 'commit', '-qm', 'base');
+      g(dir, 'branch', '-M', 'main');
+      g(dir, 'remote', 'add', 'origin', canonical);
+      g(dir, 'config', 'remote.origin.gh-resolved', 'base');
+      g(dir, 'config', 'branch.main.remote', 'origin');
+      g(dir, 'checkout', '-q', '-b', 'task');
+      writeFileSync(join(dir, 't.txt'), 't\n');
+      g(dir, 'add', '-A');
+      g(dir, 'commit', '-qm', 'task');
+      // No `origin/main` ref exists: the counts read the local `main`, and no remote is claimed.
+      const status = await worktreeGitStatus(dir, 'main');
+      expect(status).toMatchObject({ behind: 0, ahead: 1 });
+      expect(status).not.toHaveProperty('baseRemote');
+      expect(status).not.toHaveProperty('baseTracked');
+    } finally {
+      for (const d of [canonical, dir]) rmSync(d, { recursive: true, force: true });
     }
   });
 
@@ -1562,5 +1777,61 @@ describe('worktreeGitStatus — what has not left the worktree', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+
+describe('repo git API routes on an unborn HEAD (a repository before its first commit)', () => {
+  let repoRoot: string;
+  let app: Hono;
+  let store: RunStore;
+
+  beforeEach(() => {
+    // `initRepo` makes one initial commit; this fixture deliberately stops at `git init`,
+    // the state a fresh `git init` checkout is in until the user commits for the first time.
+    repoRoot = mkdtempSync(join(tmpdir(), 'cez-unborn-'));
+    g(repoRoot, 'init', '-q', '-b', 'main');
+    writeFileSync(join(repoRoot, 'index.js'), 'console.log(1)\n');
+    store = RunStore.open(join(repoRoot, '.ai/cezar'));
+    app = createApp({
+      repoRoot,
+      store,
+      manager: {} as unknown as RunManager,
+      version: '0.0.0-test',
+    });
+  });
+
+  afterEach(() => {
+    store.flush();
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  it('GET /api/v1/repo reports the repository identity instead of "not a git repository"', async () => {
+    const res = await apiRequest(app, '/api/v1/repo');
+    const body = (await res.json()) as {
+      info: { root: string; branch: string } | null;
+      log: unknown[];
+      status: { path: string }[];
+    };
+    expect(res.status).toBe(200);
+    expect(body.info).not.toBeNull();
+    expect(body.info?.branch).toBe('main');
+    expect(body.log).toEqual([]);
+    expect(body.status.some((entry) => entry.path === 'index.js')).toBe(true);
+  });
+
+  it('GET /api/v1/repo/changes lists the files as added instead of answering 409', async () => {
+    const res = await apiRequest(app, '/api/v1/repo/changes');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ChangesPayload;
+    const byPath = new Map(body.files.map((f) => [f.path, f]));
+    expect(byPath.get('index.js')).toMatchObject({ status: 'added' });
+    expect(byPath.get('index.js')?.patch).toContain('+console.log(1)');
+  });
+
+  it('GET /api/v1/repo/tree lists the (untracked) files instead of answering 409', async () => {
+    const res = await apiRequest(app, '/api/v1/repo/tree');
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { paths: string[] }).paths).toContain('index.js');
   });
 });

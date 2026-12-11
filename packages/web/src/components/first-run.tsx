@@ -18,6 +18,7 @@ import * as React from 'react'
 import { useNavigate as useGlobalNavigate } from 'react-router'
 
 import { ApiError } from '@/api/client'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import {
   useConfig,
   useAgentSetup,
@@ -186,7 +187,7 @@ const GH_INSTALL_URL = 'https://cli.github.com'
  * a hosted cockpit, whose host is not the user's machine). GitHub Desktop and the device flow it mirrors: one action, no terminal. `onDone`
  * fires once GitHub approves, so the dialog that owns the sign-in can close itself or carry on.
  */
-function useGithubSignIn(enabled: boolean, onDone: (login: string | undefined) => void) {
+export function useGithubSignIn(enabled: boolean, onDone: (login: string | undefined) => void) {
   const login = useGithubLogin(onDone)
   const begin = login.start.mutate
   React.useEffect(() => {
@@ -195,9 +196,9 @@ function useGithubSignIn(enabled: boolean, onDone: (login: string | undefined) =
   return login
 }
 
-type GithubSignIn = ReturnType<typeof useGithubSignIn>
+export type GithubSignIn = ReturnType<typeof useGithubSignIn>
 
-function githubSignInLine(signIn: GithubSignIn): string {
+export function githubSignInLine(signIn: GithubSignIn): string {
   const state = signIn.state
   if (signIn.start.error) return signInErrorMissing(signIn.start.error) ? 'The GitHub CLI is not installed.' : 'Sign-in did not finish.'
   if (state?.status === 'pending') return 'Enter this code on GitHub. It opened in your browser.'
@@ -206,7 +207,7 @@ function githubSignInLine(signIn: GithubSignIn): string {
   return 'Signing in through your browser.'
 }
 
-function signInErrorMissing(error: Error): boolean {
+export function signInErrorMissing(error: Error): boolean {
   return error instanceof ApiError && error.status === 503
 }
 
@@ -232,7 +233,7 @@ function SignInProgress({ children }: { children: React.ReactNode }) {
   )
 }
 
-function GithubSignInBody({ signIn }: { signIn: GithubSignIn }) {
+export function GithubSignInBody({ signIn }: { signIn: GithubSignIn }) {
   const state = signIn.state
   if (signIn.start.error) {
     if (signInErrorMissing(signIn.start.error)) {
@@ -287,7 +288,7 @@ function GithubSignInBody({ signIn }: { signIn: GithubSignIn }) {
 
 /** Cancel while waiting (kills the login), Try again after a failure, and the GitHub page as the
  *  primary action while a code is showing — for when the browser did not open on its own. */
-function GithubSignInFooter({ signIn, onClose }: { signIn: GithubSignIn; onClose: () => void }) {
+export function GithubSignInFooter({ signIn, onClose }: { signIn: GithubSignIn; onClose: () => void }) {
   const state = signIn.state
   const failed = signIn.start.error !== null || state?.status === 'failed'
   if (failed) {
@@ -326,7 +327,7 @@ function GithubSignInFooter({ signIn, onClose }: { signIn: GithubSignIn; onClose
 }
 
 /** `$ command` with a copy button — the one shape every "run this in a terminal" step uses. */
-function CommandBox({ command }: { command: string }) {
+export function CommandBox({ command }: { command: string }) {
   return (
     <div className="flex items-center gap-3 rounded-lg border border-border bg-background px-3 py-2.5">
       <code className="min-w-0 flex-1 truncate font-mono text-ui text-foreground select-all">
@@ -830,13 +831,14 @@ export function SetupPill() {
 
 /** Set the agent up here when this cockpit can open a terminal on the user's machine; otherwise the
  *  commands to run elsewhere. Blank until the answer is in, like the rest of the first run. */
-function AgentStep() {
+export function AgentStep() {
   const setup = useAgentSetup()
   if (setup.isPending) return null
-  return setup.data?.available ? <SetUpAgentHere setup={setup.data} /> : <SignInToAgent />
+  // A paired phone cannot type or sign in here: it keeps the sign-in card built for it.
+  return setup.data?.available && setup.data.interactive ? <SetUpAgentHere setup={setup.data} /> : <SignInToAgent />
 }
 
-function SetUpAgentHere({ setup }: { setup: Extract<AgentSetupState, { available: true }> }) {
+function SetUpAgentHere({ setup }: { setup: AgentSetupState }) {
   const providers = useProviderStatus()
   const refresh = useRefreshProviderStatus()
   const write = useOnboardingWrite()
@@ -1438,10 +1440,11 @@ export function WelcomeBack({ runs }: { runs: readonly RunRecord[] }) {
 }
 
 /**
- * The sidebar's permanent way into "What's new" (Linear, Riverside): a quiet row above the
- * footer, with a dot while something shipped since the user last opened it.
+ * The sidebar's permanent way into "What's new" (Linear, Riverside): a row with a dot while
+ * something shipped since the user last opened it. `menuItem` renders it inside the sidebar's
+ * "⋯" menu (redesign, Proposal 1); the item keeps the menu open so its dialog outlives the click.
  */
-export function WhatsNewNavItem() {
+export function WhatsNewNavItem({ menuItem = false }: { menuItem?: boolean } = {}) {
   const uiState = useWorkspaceUiState()
   const health = useHealth()
   const write = useOnboardingWrite()
@@ -1451,26 +1454,44 @@ export function WhatsNewNavItem() {
   const items = recentAnnouncements(capabilities, now)
   if (!uiState.data || items.length === 0) return null
   const unseen = whatsNewHasUnseen(uiState.data.onboarding, capabilities, now)
+  const show = () => {
+    setOpen(true)
+    write({ whatsNewSeenAt: new Date().toISOString() })
+  }
+  const label = (
+    <>
+      <GiftIcon className="size-4 shrink-0" aria-hidden="true" />
+      What’s new
+      {unseen ? (
+        <span className="ml-auto flex items-center">
+          <span className="size-1.5 rounded-full bg-violet" aria-hidden="true" />
+          <span className="sr-only">Unread</span>
+        </span>
+      ) : null}
+    </>
+  )
   return (
     <>
-      <button
-        type="button"
-        data-slot="whats-new"
-        onClick={() => {
-          setOpen(true)
-          write({ whatsNewSeenAt: new Date().toISOString() })
-        }}
-        className="flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-ui text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-      >
-        <GiftIcon className="size-4 shrink-0" aria-hidden="true" />
-        What’s new
-        {unseen ? (
-          <span className="ml-auto flex items-center">
-            <span className="size-1.5 rounded-full bg-violet" aria-hidden="true" />
-            <span className="sr-only">Unread</span>
-          </span>
-        ) : null}
-      </button>
+      {menuItem ? (
+        <DropdownMenuItem
+          data-slot="whats-new"
+          onSelect={(event) => {
+            event.preventDefault()
+            show()
+          }}
+        >
+          {label}
+        </DropdownMenuItem>
+      ) : (
+        <button
+          type="button"
+          data-slot="whats-new"
+          onClick={show}
+          className="flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-ui text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          {label}
+        </button>
+      )}
       {open ? <WhatsNewDialog items={items} description="Recent changes in cezar." onOpenChange={setOpen} /> : null}
     </>
   )

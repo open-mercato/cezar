@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 
-import { ReferenceChip, useCloseReferenceCard } from './reference-chip'
+import { middleEllipsis, ReferenceChip, useCloseReferenceCard } from './reference-chip'
 import { REFERENCE_CONFLICT, REFERENCE_STATUS } from '@/lib/reference-status'
+import { workspaceQueryKeys } from '@/api/queries'
 
 beforeAll(() => {
   // Radix's tooltip arrow measures itself with a ResizeObserver; jsdom has none and never lays
@@ -35,12 +37,12 @@ function chipOf(ui: React.ReactElement) {
 }
 
 describe('ReferenceChip without a status', () => {
-  it('is the neutral violet chip, with the URL as its native tooltip', () => {
+  it('is the neutral chip, with the URL as its native tooltip', () => {
     // The pre-status treatment, unchanged: nothing is known about the PR, so nothing is claimed.
     const chip = chipOf(<ReferenceChip reference={PR} taskTitle="Add checkout" />)
 
     expect(chip.getAttribute('data-status')).toBeNull()
-    expect(chip.className).toContain('text-violet')
+    expect(chip.className).toContain('text-muted-foreground')
     expect(chip.getAttribute('title')).toBe('https://github.com/o/r/pull/402')
     expect(chip.textContent).toBe('#402')
   })
@@ -58,36 +60,47 @@ describe('ReferenceChip with a status', () => {
     const chip = chipOf(<ReferenceChip reference={PR} taskTitle="Add checkout" status="checks-failing" />)
 
     expect(chip.getAttribute('data-status')).toBe('checks-failing')
-    expect(chip.className).toContain('text-danger')
+    expect(chip.className).toContain('text-danger-strong')
     expect(chip.querySelector('svg')).not.toBeNull()
     expect(chip.getAttribute('aria-label')).toContain('Checks failing')
   })
 
+  // One colour per meaning, and a glyph beside it so colour is never the only channel.
   it.each([
-    ['merged', 'text-violet'],
-    ['ready', 'text-success'],
-    ['review-required', 'text-info'],
-    ['changes-requested', 'text-danger'],
-    ['closed', 'text-danger'],
-    ['draft', 'text-muted-foreground'],
-    ['open', 'text-success'],
-    ['completed', 'text-violet'],
-    ['not-planned', 'text-muted-foreground'],
-  ] as const)('paints %s with the %s tone', (status, tone) => {
+    ['review-required', 'text-info', 'lucide-git-pull-request'],
+    ['ready', 'text-success-strong', 'lucide-circle-check'],
+    ['merged', 'text-merged', 'lucide-git-merge'],
+    ['closed', 'text-closed', 'lucide-git-pull-request-closed'],
+    ['draft', 'text-muted-foreground', 'lucide-git-pull-request-draft'],
+    ['checks-failing', 'text-danger-strong', 'lucide-circle-x'],
+    ['changes-requested', 'text-danger-strong', 'lucide-message-square-warning'],
+    ['open', 'text-info', 'lucide-circle-dot'],
+    ['completed', 'text-merged', 'lucide-circle-check'],
+    ['not-planned', 'text-closed', 'lucide-circle-slash'],
+  ] as const)('paints %s with %s and the %s glyph', (status, tone, icon) => {
     const chip = chipOf(<ReferenceChip reference={PR} taskTitle="t" status={status} />)
     expect(chip.className).toContain(tone)
+    expect(chip.querySelector('svg')?.getAttribute('class')).toContain(icon)
   })
 
-  it('does not paint "waiting for review" the same as "merged"', () => {
-    // They were both violet, which read as two shades of done — where one of them is the opposite
-    // of done: it is waiting on a person.
-    const toneOf = (status: 'review-required' | 'merged') =>
+  // Pairs that once shared a colour and were reported for it: a merged PR read as a ready one
+  // (#2171), ready read as waiting for review, closed read as changes requested, then as a draft.
+  it.each([
+    ['merged', 'ready'],
+    ['ready', 'review-required'],
+    ['closed', 'changes-requested'],
+    ['closed', 'draft'],
+    ['completed', 'open'],
+  ] as const)('never paints %s in the colour of %s', (a, b) => {
+    const toneOf = (status: ReferenceStatus) =>
       chipOf(<ReferenceChip reference={PR} taskTitle="t" status={status} />).className
-    const waiting = toneOf('review-required')
+    const first = toneOf(a)
     cleanup()
-    const merged = toneOf('merged')
-    expect(waiting).not.toBe(merged)
-    expect(waiting).not.toContain('text-violet')
+    const second = toneOf(b)
+    expect(first).not.toBe(second)
+    // Nor the accent violet: that hue is the running pulse.
+    expect(first).not.toContain('text-violet')
+    expect(second).not.toContain('text-violet')
   })
 
   it('turns the WHOLE chip amber while checks run, and keeps the pulsing dot', () => {
@@ -134,7 +147,7 @@ describe('ReferenceChip with a status', () => {
       <ReferenceChip reference={PR} taskTitle="Add checkout" status={'queued-for-merge' as ReferenceStatus} />,
     )
 
-    expect(chip.className).toContain('text-violet')
+    expect(chip.className).toContain('text-muted-foreground')
     expect(chip.querySelector('svg[data-slot="status-dot"]')).toBeNull()
     // The neutral chip's own tooltip, not a described status: the URL, exactly as before statuses.
     expect(chip.getAttribute('title')).toBe('https://github.com/o/r/pull/402')
@@ -153,6 +166,22 @@ describe('ReferenceChip with a status', () => {
     )
     expect(chip.tagName).toBe('SPAN')
     expect(chip.getAttribute('data-status')).toBe('completed')
+  })
+})
+
+describe('the status card', () => {
+  it('writes the status in the chip’s own ink and glyph — merged reads purple there too', async () => {
+    chipOf(<ReferenceChip reference={PR} taskTitle="t" status="merged" />)
+    fireEvent.focus(screen.getByRole('link'))
+    const headline = await waitFor(() => {
+      const node = document.querySelector('[data-slot="reference-status-headline"]')
+      expect(node).not.toBeNull()
+      return node!
+    })
+    expect(headline.textContent).toBe('Merged')
+    expect(headline.className).toContain('text-merged')
+    expect(headline.querySelector('svg')?.getAttribute('class')).toContain('lucide-git-merge')
+    expect(panelText()).toContain(REFERENCE_STATUS.merged.hint)
   })
 })
 
@@ -199,7 +228,7 @@ describe('ReferenceChip on a pull request that will not merge', () => {
     // axis must never invent.
     for (const conflicting of [undefined, false]) {
       const chip = chipOf(<ReferenceChip reference={PR} taskTitle="t" status="ready" conflicting={conflicting} />)
-      expect(chip.className).toContain('text-success')
+      expect(chip.className).toContain('text-success-strong')
       expect(chip.getAttribute('data-conflicting')).toBeNull()
       cleanup()
     }
@@ -320,5 +349,61 @@ describe('the conflict chip’s offered action', () => {
     await waitFor(() => expect(panelText()).toContain(REFERENCE_STATUS.ready.hint))
     expect(screen.queryByRole('button', { name: 'Resolve conflicts' })).toBeNull()
     expect(onMount).not.toHaveBeenCalled()
+  })
+})
+
+describe('the chip card stays inside its box and the screen', () => {
+  const LONG = { kind: 'PR' as const, number: 466, url: 'https://github.com/acme/widget-guard-plugin/pull/466' }
+
+  it('cuts a long URL in the middle, keeps the host and the number, and carries the whole URL in its title', async () => {
+    render(<ReferenceChip reference={LONG} taskTitle="t" status="ready" />)
+    fireEvent.focus(screen.getByRole('link'))
+    const line = await waitFor(() => {
+      const found = document.querySelector('[data-slot="reference-card-url"]')
+      expect(found).toBeTruthy()
+      return found!
+    })
+    expect(line.getAttribute('title')).toBe(LONG.url)
+    expect(line.textContent!.length).toBeLessThanOrEqual(42)
+    expect(line.textContent).toMatch(/^github\.com\/acme.*….*pull\/466$/)
+    expect(line.className).toContain('overflow-hidden')
+  })
+
+  it('caps the card at the viewport width and wraps its words', async () => {
+    render(<ReferenceChip reference={LONG} taskTitle="t" status="ready" />)
+    fireEvent.focus(screen.getByRole('link'))
+    await waitFor(() => expect(document.querySelector('[data-slot="reference-status-card"]')).toBeTruthy())
+    const card = document.querySelector('[data-slot="reference-status-card"]')!
+    expect(card.className).toContain('max-w-[calc(100vw-1rem)]')
+    expect(card.className).toContain('wrap-anywhere')
+  })
+
+  it('middleEllipsis leaves a short text alone and never exceeds the limit', () => {
+    expect(middleEllipsis('github.com/o/r/pull/1', 42)).toBe('github.com/o/r/pull/1')
+    const cut = middleEllipsis('github.com/acme/widget-guard-plugin/pull/466', 30)
+    expect(cut).toHaveLength(30)
+    expect(cut.endsWith('pull/466')).toBe(true)
+  })
+})
+
+describe('ReferenceChip with only a project to go on', () => {
+  function withRegistry(ui: React.ReactElement) {
+    const client = new QueryClient()
+    client.setQueryData(workspaceQueryKeys.projects, { projects: [{ id: 'shop', repoUrl: 'https://github.com/acme/shop/' }] })
+    return <QueryClientProvider client={client}>{ui}</QueryClientProvider>
+  }
+
+  it('links a PR and an issue to the registered repository on GitHub', () => {
+    render(withRegistry(<>
+      <ReferenceChip reference={{ kind: 'PR', number: 12 }} taskTitle="t" projectId="shop" />
+      <ReferenceChip reference={{ kind: 'Issue', number: 7 }} taskTitle="t" projectId="shop" />
+    </>))
+    expect(document.querySelector('[data-slot="pr-chip"]')?.getAttribute('href')).toBe('https://github.com/acme/shop/pull/12')
+    expect(document.querySelector('[data-slot="issue-chip"]')?.getAttribute('href')).toBe('https://github.com/acme/shop/issues/7')
+  })
+
+  it('stays inert text for a project the registry does not know', () => {
+    const chip = chipOf(withRegistry(<ReferenceChip reference={{ kind: 'PR', number: 12 }} taskTitle="t" projectId="other" />))
+    expect(chip.tagName).toBe('SPAN')
   })
 })

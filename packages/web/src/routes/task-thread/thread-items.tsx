@@ -3,13 +3,13 @@ import {
   BrainIcon,
   CheckIcon,
   ChevronRightIcon,
+  ClipboardIcon,
   CopyIcon,
   FileTextIcon,
   FolderInputIcon,
   GlobeIcon,
   ListTodoIcon,
   LoaderCircleIcon,
-  PaperclipIcon,
   SearchIcon,
   SparklesIcon,
   SquarePenIcon,
@@ -19,23 +19,26 @@ import {
 } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { useMutation } from '@tanstack/react-query'
 import { Link as GlobalLink } from 'react-router'
-import { ApiError, updateProvider } from '@/api/client'
-import { useAgentProfiles } from '@/api/queries'
+import { useAgentProfiles, useRefreshSkillCatalog } from '@/api/queries'
+import { ChatMessageBody } from '@/components/chat/chat-message-body'
+import { ChatAttachments } from '@/components/chat/chat-attachments'
+import { CollapsibleMessage } from '@/components/chat/collapsible-message'
+import { ReconnectCard, ReconnectedLine } from '@/components/reconnect/reconnect-card'
+import { AgentSetupSheet } from '@/components/agent-setup-sheet'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { toast } from '@/components/ui/toaster'
 import { ZoomableImage } from '@/components/zoomable-image'
 import { Link } from '@/lib/project-router'
-import { isImageAttachmentName, type FileDiff, type ToolKind, type UiToolItem } from '@open-mercato/cezar-api-client'
+import { type FileDiff, type ToolKind, type UiToolItem } from '@open-mercato/cezar-api-client'
 import { cn } from '@/lib/utils'
 
-import { parseReviewMessage } from './diff-comments'
 import { Markdown } from './markdown'
-import { ReviewCommentsBlock } from './review-comments-block'
 import { useDraft } from './thread-draft'
-import { splitToolTitle, streakLabel, type ContextGroupBlock } from './thread-groups'
+import { splitToolTitle, type ActivityGroupBlock, type NoteGroupBlock } from './thread-groups'
+import { shortenWorktreePaths } from './thread-paths'
 import { useThreadCardCache } from './thread-open-cards'
 import { isNearBottom } from './thread-scroll'
 import { MessageTime, clockLabel, elapsedSince, exactLabel, useNow } from './thread-time'
@@ -51,6 +54,15 @@ import { writeClipboard } from '@/lib/clipboard'
 // The stick rule lives with the rest of the scroll math now; re-exported because this is
 // where the live tail below consumes it.
 export { isNearBottom }
+
+/**
+ * The thread's reading measure (redesign 2026-11, type scale): prose is `text-lead` and no
+ * paragraph runs wider than 72ch. The cap sits on the Markdown's prose BLOCKS, not the
+ * container, so diffs, tables and code blocks keep the full column. One string, so every
+ * reading surface (assistant turns, reasoning, notes, skill and issue bodies) measures alike.
+ */
+export const THREAD_PROSE_MEASURE =
+  'text-lead [&_.thread-markdown>:is(p,ul,ol,blockquote,h1,h2,h3,h4,h5,h6)]:max-w-[72ch]'
 
 /**
  * The thread's per-entry building blocks (mockup: docs/mockups/thread.html). Presentational
@@ -237,69 +249,53 @@ export function UserBubble({
   return (
     <div
       data-slot="user-bubble"
-      className="group max-w-[78%] min-w-0 self-end rounded-2xl rounded-br-md bg-muted px-[15px] py-2.5 text-ui leading-[1.55] md:max-w-[70%]"
+      className="group max-w-[78%] min-w-0 self-end rounded-2xl rounded-br-md bg-muted px-[15px] py-2.5 text-ui leading-[1.55] wrap-anywhere md:max-w-[70%]"
     >
-      {onEdit || onRemove ? (
+      {text.trim() !== '' || onEdit || onRemove ? (
         <span
           data-slot="bubble-actions"
-          className="mb-1 flex justify-end gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+          className="mb-1 flex justify-end gap-0.5"
         >
-          {onEdit ? (
-            <button
-              type="button"
-              aria-label={editLabel}
-              onClick={startEditing}
-              disabled={busy}
-              className="rounded-sm p-1 text-soft-foreground hover:bg-background hover:text-foreground focus-visible:opacity-100 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
-            >
-              <SquarePenIcon className="size-3.5" />
-            </button>
-          ) : null}
-          {onRemove ? (
-            <button
-              type="button"
-              aria-label={removeLabel}
-              onClick={() => void remove()}
-              disabled={busy}
-              className="rounded-sm p-1 text-soft-foreground hover:bg-background hover:text-danger focus-visible:opacity-100 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
-            >
-              <Trash2Icon className="size-3.5" />
-            </button>
+          {text.trim() !== '' ? <CopyMessageButton text={text} /> : null}
+          {onEdit || onRemove ? (
+            <span className="flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+              {onEdit ? (
+                <IconTooltip label={editLabel}>
+                  <button
+                    type="button"
+                    aria-label={editLabel}
+                    onClick={startEditing}
+                    disabled={busy}
+                    className="rounded-sm p-1 text-soft-foreground hover:bg-background hover:text-foreground focus-visible:opacity-100 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+                  >
+                    <SquarePenIcon className="size-3.5" />
+                  </button>
+                </IconTooltip>
+              ) : null}
+              {onRemove ? (
+                <IconTooltip label={removeLabel}>
+                  <button
+                    type="button"
+                    aria-label={removeLabel}
+                    onClick={() => void remove()}
+                    disabled={busy}
+                    className="rounded-sm p-1 text-soft-foreground hover:bg-background hover:text-danger focus-visible:opacity-100 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </button>
+                </IconTooltip>
+              ) : null}
+            </span>
           ) : null}
         </span>
       ) : null}
       {actionError ? <p role="alert" className="mb-1 text-xs text-danger">{actionError}</p> : null}
-      <UserText text={text} />
-      {images.length > 0 ? (
-        <span data-slot="user-images" className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
-          {/* One list carries both kinds (#950), so the NAME decides how each entry renders: an
-              image is shown, a file is offered as a download — rendering a `.pdf` in an `<img>`
-              would show the user a broken image where their attachment should be. */}
-          {images.map((url) =>
-            isImageAttachmentName(url.split('/').pop() ?? '') ? (
-              <ZoomableImage
-                key={url}
-                src={url}
-                alt="attached"
-                className="max-h-40 max-w-[220px] rounded-md border border-border object-contain"
-              />
-            ) : (
-              <a
-                key={url}
-                href={url}
-                download
-                data-slot="user-file"
-                className="inline-flex max-w-[220px] items-center gap-1.5 rounded-md border border-border bg-background/60 px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
-              >
-                <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="truncate">{url.split('/').pop()}</span>
-              </a>
-            ),
-          )}
-        </span>
-      ) : null}
+      <CollapsibleMessage text={text}>
+        <ChatMessageBody text={text} user taskReviewLinks />
+      </CollapsibleMessage>
+      <ChatAttachments surface="task" attachments={images.map((url) => ({ url, file: url.split('/').pop() ?? '' }))} />
       {missing > 0 ? (
-        <span className="mt-1 block text-xs text-soft-foreground">
+        <span className="mt-1 block text-label text-muted-foreground">
           {missing} image{missing > 1 ? 's' : ''} attached
         </span>
       ) : null}
@@ -312,28 +308,69 @@ export function UserBubble({
   )
 }
 
-/**
- * A user message's text. A message that carries a diff review (comments drafted on the Changes
- * tab) renders the review as comment cards under whatever was typed; anything else is the plain
- * Markdown it always was.
- */
-function UserText({ text }: { text: string }) {
-  const review = useMemo(() => parseReviewMessage(text), [text])
-  if (!review) return <Markdown breaks>{text}</Markdown>
-  return (
-    <>
-      {review.lead !== '' ? <Markdown breaks>{review.lead}</Markdown> : null}
-      <ReviewCommentsBlock items={review.items} />
-    </>
-  )
-}
-
 /** An assistant message item, as markdown. */
 export function AssistantMessage({ text }: { text: string }) {
   return (
-    <div data-slot="assistant-message" className="min-w-0 text-lead leading-[1.65]">
-      <Markdown>{text}</Markdown>
+    <div data-slot="assistant-message" className={cn('group min-w-0 leading-[1.65]', THREAD_PROSE_MEASURE)}>
+      {text.trim() !== '' ? (
+        <div className="mb-1 flex justify-end"><CopyMessageButton text={text} /></div>
+      ) : null}
+      <ChatMessageBody text={text} />
     </div>
+  )
+}
+
+/**
+ * Copies the original message source, rather than the rendered Markdown. The control is always
+ * in the tab order (including touch and keyboard use); only edit/remove remain hover-revealed.
+ * Clipboard support is optional in local/embedded browsers, so every access is guarded and
+ * rejected writes become honest, non-throwing feedback.
+ */
+export function CopyMessageButton({ text }: { text: string }) {
+  const [feedback, setFeedback] = useState<'idle' | 'success' | 'failure'>('idle')
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => () => {
+    if (timer.current !== undefined) clearTimeout(timer.current)
+  }, [])
+
+  const copy = async () => {
+    if (timer.current !== undefined) clearTimeout(timer.current)
+    try {
+      const writeText = typeof navigator !== 'undefined' ? navigator.clipboard?.writeText : undefined
+      if (typeof writeText !== 'function') throw new Error('Clipboard unavailable')
+      await writeText.call(navigator.clipboard, text)
+      setFeedback('success')
+    } catch {
+      setFeedback('failure')
+    }
+    timer.current = setTimeout(() => setFeedback('idle'), 2200)
+  }
+
+  const label =
+    feedback === 'success' ? 'Message copied' : feedback === 'failure' ? 'Could not copy message' : 'Copy message'
+  return (
+    <span className="inline-flex items-center gap-1">
+      <IconTooltip label="Copy message">
+        <button
+          type="button"
+          aria-label="Copy message"
+          onClick={() => void copy()}
+          className="rounded-sm p-1 text-soft-foreground hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+        >
+          {feedback === 'success' ? (
+            <CheckIcon aria-hidden className="size-3.5" />
+          ) : (
+            <ClipboardIcon aria-hidden className="size-3.5" />
+          )}
+        </button>
+      </IconTooltip>
+      {feedback !== 'idle' ? (
+        <span role="status" aria-live="polite" aria-label={label} className="text-meta text-soft-foreground">
+          {label}
+        </span>
+      ) : null}
+    </span>
   )
 }
 
@@ -344,12 +381,42 @@ export function NoteLine({ note }: { note: ThreadNote }) {
       data-slot="note-line"
       data-tone={note.tone}
       className={cn(
-        'px-0.5 text-xs',
+        'min-w-0 px-0.5 text-label wrap-anywhere',
         note.tone === 'danger' ? 'text-danger' : note.tone === 'info' ? 'text-foreground' : 'text-soft-foreground',
       )}
     >
       {note.tone === 'danger' ? '✗ ' : note.tone === 'info' ? '⇄ ' : '· '}
       {note.text}
+      {note.action === 'install-skills' ? <InstallSkillsAction skillNames={note.skillNames} /> : null}
+    </div>
+  )
+}
+
+function InstallSkillsAction({ skillNames }: { skillNames?: readonly string[] }) {
+  const refresh = useRefreshSkillCatalog()
+  const catalog = refresh.data ?? []
+  const stillMissing = skillNames?.filter((name) => !catalog.some((skill) => skill.name === name && !skill.kind && !skill.missingShared))
+
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-2">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="text-foreground"
+        disabled={refresh.isPending}
+        onClick={() => refresh.mutate()}
+      >
+        {refresh.isPending ? 'Refreshing skills…' : 'Install skills'}
+      </Button>
+      {refresh.isSuccess ? (
+        <span role="status" className="text-soft-foreground">
+          Skills catalog refreshed.
+          {stillMissing?.length ? ` The catalog is still missing ${stillMissing.join(', ')}.` : null}
+          {!skillNames && catalog.some((skill) => skill.missingShared) ? ' Some shared skills are still unavailable.' : null}
+        </span>
+      ) : null}
+      {refresh.isError ? <span role="alert">Could not refresh skills. {refresh.error.message}</span> : null}
     </div>
   )
 }
@@ -362,106 +429,43 @@ const PROVIDER_LABEL: Record<ThreadProviderAuthRequired['provider'], string> = {
   cursor: 'Cursor',
   pi: 'pi',
   copilot: 'GitHub Copilot CLI',
+  omp: 'OMP',
   antigravity: 'Antigravity CLI',
   gemini: 'Gemini CLI',
   kimi: 'Kimi Code',
 }
 
-/** Persisted recovery guidance for an authoritative runtime authentication rejection. */
+/**
+ * An authoritative runtime authentication rejection: the inline reconnect card (spec
+ * 2026-11-18-inline-account-reconnect). An older rejection on the same account, or one the
+ * account already came back from, is a quiet line instead.
+ */
 export function ProviderAuthRequiredCard({
   incident,
 }: {
   incident: ThreadProviderAuthRequired
 }) {
-  if (incident.profileId !== undefined) return <AccountAuthRequiredCard incident={incident} profileId={incident.profileId} />
-  const label = PROVIDER_LABEL[incident.provider]
+  const profileId = incident.profileId ?? 'default'
+  if (incident.state !== undefined) {
+    return (
+      <div data-slot="provider-auth-required" data-state={incident.state} data-profile-id={profileId}>
+        <ReconnectedLine provider={incident.provider} profileId={profileId} at={incident.reconnectedAt} signedOutHere={incident.state === 'older'} />
+      </div>
+    )
+  }
   return (
-    <div
-      role="alert"
-      data-slot="provider-auth-required"
-      className="rounded-md border border-danger/30 bg-danger/5 px-3.5 py-3"
-    >
-      <p className="text-ui font-semibold text-foreground">
-        This run needed {label} authorization
-      </p>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Review {label} settings before retrying.
-      </p>
-      <Link
-        to="/settings/agents#providers"
-        className="mt-2 inline-flex text-xs font-medium text-foreground underline-offset-2 hover:underline"
-      >
-        Open provider settings
-      </Link>
+    <div data-slot="provider-auth-required" data-profile-id={profileId}>
+      <ReconnectCard provider={incident.provider} profileId={profileId} place="task" />
     </div>
   )
 }
 
-/** A named account was rejected, not the default login (telemetry 9e4a95db): name it and send the
- *  user to the pane that can sign it in — the Providers card describes the default login only. */
-function AccountAuthRequiredCard({
-  incident,
-  profileId,
-}: {
-  incident: ThreadProviderAuthRequired
-  profileId: string
-}) {
-  const profiles = useAgentProfiles()
-  const label = PROVIDER_LABEL[incident.provider]
-  const account = profiles.data?.profiles
-    .find((p) => p.id === profileId && p.provider === incident.provider)?.label ?? profileId
-  return (
-    <div
-      role="alert"
-      data-slot="provider-auth-required"
-      data-profile-id={profileId}
-      className="rounded-md border border-danger/30 bg-danger/5 px-3.5 py-3"
-    >
-      <p className="text-ui font-semibold text-foreground">
-        This run needed {label} account “{account}” to be signed in
-      </p>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Sign that account in again before retrying.
-      </p>
-      {/* Global settings sit outside every project scope — react-router's own Link. */}
-      <GlobalLink
-        to="/settings/global/accounts"
-        className="mt-2 inline-flex text-xs font-medium text-foreground underline-offset-2 hover:underline"
-      >
-        Open agent accounts
-      </GlobalLink>
-    </div>
-  )
-}
-
-/** The CLIs with a self-update cezar can run (`updateArgs` in `provider-auth.ts`); the rest
- *  update the way they were installed, so the card says so instead of offering a 409. */
-const SELF_UPDATING: Record<ThreadProviderAuthRequired['provider'], boolean> = {
-  claude: true, codex: false, junie: false, opencode: true, cursor: true, pi: false, copilot: false, antigravity: false, gemini: false, kimi: false,
-}
-
-/** Follows an agent error saying its CLI is too old: hands the CLI's own update to a terminal,
- *  or shows the command to run when no terminal can be opened. */
+/** Follows an agent error saying its CLI is too old: opens the setup sheet's update, which runs the
+ *  update for the way this CLI was installed, or shows the command when cezar does not run it
+ *  (spec 2026-11-25-agent-cli-install-and-update). */
 export function AgentUpdateRequiredCard({ incident }: { incident: ThreadAgentUpdateRequired }) {
   const label = PROVIDER_LABEL[incident.provider]
-  const [manual, setManual] = useState<{ message: string; command?: string } | null>(null)
-  const update = useMutation({
-    mutationFn: () => updateProvider(incident.provider),
-    onSuccess: () => {
-      setManual(null)
-      toast(`Updating ${label} in a terminal. Continue the task once it finishes.`)
-    },
-    onError: (error: Error) =>
-      setManual({ message: error.message, command: error instanceof ApiError ? error.command : undefined }),
-  })
-  const copy = async (command: string) => {
-    try {
-      await writeClipboard(command)
-      toast('Command copied')
-    } catch {
-      toast('Could not copy the command', { tone: 'danger' })
-    }
-  }
+  const [open, setOpen] = useState(false)
   return (
     <div
       role="alert"
@@ -469,40 +473,11 @@ export function AgentUpdateRequiredCard({ incident }: { incident: ThreadAgentUpd
       className="rounded-md border border-danger/30 bg-danger/5 px-3.5 py-3"
     >
       <p className="text-ui font-semibold text-foreground">{label} needs an update</p>
-      {SELF_UPDATING[incident.provider] ? (
-        <>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Update it, then continue the task.
-          </p>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="mt-2"
-            disabled={update.isPending}
-            onClick={() => update.mutate()}
-          >
-            Update {label}
-          </Button>
-        </>
-      ) : (
-        <p className="mt-1 text-xs text-muted-foreground">
-          Update it the way you installed it, then continue the task.
-        </p>
-      )}
-      {manual ? (
-        <div data-slot="agent-update-manual" className="mt-2 text-xs text-muted-foreground">
-          <p>{manual.message}</p>
-          {manual.command ? (
-            <div className="mt-1 flex items-center gap-2">
-              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">{manual.command}</code>
-              <Button type="button" variant="ghost" size="sm" onClick={() => void copy(manual.command!)}>
-                Copy
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      <p className="mt-1 text-xs text-muted-foreground">Update it, then continue the task.</p>
+      <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => setOpen(true)}>
+        Update {label}
+      </Button>
+      {open ? <AgentSetupSheet provider={incident.provider} action="update" open onOpenChange={setOpen} /> : null}
     </div>
   )
 }
@@ -541,7 +516,7 @@ export function ReasoningItem({ text }: { text: string }) {
         />
       </div>
       <CollapsibleContent>
-        <div className="px-6 py-1.5 text-ui leading-[1.6] text-soft-foreground">
+        <div className={cn('px-6 py-1.5 leading-[1.6] text-muted-foreground', THREAD_PROSE_MEASURE)}>
           <Markdown>{text}</Markdown>
         </div>
       </CollapsibleContent>
@@ -569,20 +544,23 @@ export function WorkingIndicator({ since, lastActivityAt }: { since?: string; la
   return (
     <div
       data-slot="working-indicator"
-      // Wraps rather than overflows: with both stamps the line outgrows a 320px phone column.
-      className="flex flex-wrap items-center gap-x-2 gap-y-0.5 py-1 text-ui text-soft-foreground"
+      // Wraps rather than overflows on a 320px phone column.
+      className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 py-0.5 text-label text-soft-foreground"
     >
-      <LoaderCircleIcon role="status" aria-label="Working" className="size-3.5 shrink-0 animate-spin" />
+      <LoaderCircleIcon role="status" aria-label="Working" className="size-3 shrink-0 animate-spin" />
       <span className="shimmer font-medium">Working…</span>
       {elapsed !== undefined ? (
-        <span data-slot="working-elapsed" title={`Started ${exactLabel(since)}`} className="font-mono text-xs tabular-nums">
-          {elapsed}
-        </span>
+        <IconTooltip label={`Started ${exactLabel(since)}`}>
+          <span data-slot="working-elapsed" className="font-mono tabular-nums">
+            {elapsed}
+          </span>
+        </IconTooltip>
       ) : null}
       {quiet !== undefined && lastClock !== undefined ? (
-        <span data-slot="working-last-activity" title={exactLabel(lastActivityAt)} className="text-xs">
-          · last activity {lastClock} ({quiet} ago)
-        </span>
+        // The wall clock lives in the tooltip; the row keeps only the age.
+        <IconTooltip label={`Last activity ${exactLabel(lastActivityAt) ?? lastClock}`}>
+          <span data-slot="working-last-activity">· last activity {quiet} ago</span>
+        </IconTooltip>
       ) : null}
     </div>
   )
@@ -744,25 +722,34 @@ export function toolCommand(item: UiToolItem): string | undefined {
   return command !== undefined && command.trim() !== '' ? command : undefined
 }
 
-/** Copy for an expanded command — a sibling of the header trigger, since a button cannot nest one. */
-function CopyCommandButton({ command }: { command: string }) {
+/** Copy for any command — a sibling of the header trigger, since a button cannot nest one.
+ *  `reveal` hides it until the row is hovered or focused (pointer devices only), so a collapsed
+ *  row stays quiet; touch screens always show it. */
+function CopyCommandButton({ command, reveal = false }: { command: string; reveal?: boolean }) {
   const [copied, setCopied] = useState(false)
   return (
-    <button
-      type="button"
-      aria-label={copied ? 'Copied' : 'Copy command'}
-      onClick={() => {
-        void writeClipboard(command)
-          .then(() => {
-            setCopied(true)
-            setTimeout(() => setCopied(false), 1500)
-          })
-          .catch(() => toast(`Copy failed — select the command to copy it.`, { tone: 'danger' }))
-      }}
-      className="mt-[3px] mr-1.5 shrink-0 rounded p-1 text-soft-foreground hover:bg-muted hover:text-foreground"
-    >
-      {copied ? <CheckIcon aria-hidden className="size-3.5" /> : <CopyIcon aria-hidden className="size-3.5" />}
-    </button>
+    <IconTooltip label={copied ? 'Copied' : 'Copy command'}>
+      <button
+        type="button"
+        aria-label={copied ? 'Copied' : 'Copy command'}
+        onClick={() => {
+          void writeClipboard(command)
+            .then(() => {
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1500)
+            })
+            .catch(() => toast('Copy failed — the browser blocked clipboard access.', { tone: 'danger' }))
+        }}
+        className={cn(
+          'mt-[3px] mr-1.5 shrink-0 rounded p-1 text-soft-foreground hover:bg-muted hover:text-foreground',
+          reveal &&
+            !copied &&
+            '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/tool-row:opacity-100 [@media(hover:hover)]:group-focus-within/tool-row:opacity-100',
+        )}
+      >
+        {copied ? <CheckIcon aria-hidden className="size-3.5" /> : <CopyIcon aria-hidden className="size-3.5" />}
+      </button>
+    </IconTooltip>
   )
 }
 
@@ -833,7 +820,7 @@ export function ToolCard({
         item.status === 'failed' ? 'border-danger/25' : 'border-border',
       )}
     >
-      <div className="flex min-w-0 items-start">
+      <div className="group/tool-row flex min-w-0 items-start">
       <CollapsibleTrigger
         disabled={!hasDetail}
         className={cn(
@@ -870,14 +857,18 @@ export function ToolCard({
             {expandedCommand}
           </code>
         ) : detail !== undefined ? (
-          <code className="min-w-0 truncate font-mono text-xs text-muted-foreground">{detail}</code>
+          // Display-only: the worktree prefix is dropped here, the full text is on hover and in
+          // the expanded header (`thread-paths.ts`).
+          <code title={command ?? detail} className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+            {shortTitleParts(item).detail}
+          </code>
         ) : null}
         <span className="ml-auto flex shrink-0 items-center gap-2 pl-2">
           {busy ? (
             <LoaderCircleIcon role="status" aria-label="Running" className="size-3.5 animate-spin text-soft-foreground" />
           ) : null}
-          {item.status === 'failed' ? <span className="text-xs text-muted-foreground">failed</span> : null}
-          {item.status === 'declined' ? <span className="text-xs text-soft-foreground">declined</span> : null}
+          {item.status === 'failed' ? <span className="text-label text-muted-foreground">failed</span> : null}
+          {item.status === 'declined' ? <span className="text-label text-muted-foreground">declined</span> : null}
           {item.toolKind === 'execute' && typeof item.exitCode === 'number' ? (
             <span
               data-slot="tool-exit"
@@ -891,7 +882,9 @@ export function ToolCard({
           ) : null}
         </span>
       </CollapsibleTrigger>
-      {expandedCommand !== undefined ? <CopyCommandButton command={expandedCommand} /> : null}
+      {/* Every command is copyable, short ones too: the header text sits inside a button and
+          cannot be reliably selected. Copies the raw input, never the capped title. */}
+      {command !== undefined ? <CopyCommandButton command={command} reveal={expandedCommand === undefined} /> : null}
       </div>
       <CollapsibleContent>
         <div className="border-t border-border bg-card-2 empty:hidden">
@@ -915,43 +908,137 @@ export function ToolCard({
   )
 }
 
-/** "Explored N files · M searches" — consecutive finished read/search tools, one row,
- *  expandable to the individual cards (mockup `.ctx-group`). */
-export function ContextGroup({ group, scope }: { group: ContextGroupBlock; scope?: string }) {
+/** Open state for a group row, remembered per run like a tool card's (`thread-open-cards`). */
+function useCachedOpen(cacheKey: string | undefined): [boolean, (open: boolean) => void] {
+  const cache = useThreadCardCache()
+  const [open, setOpenState] = useState<boolean>(() => (cacheKey !== undefined ? cache?.get(cacheKey) : undefined) ?? false)
+  return [
+    open,
+    (next) => {
+      if (cacheKey !== undefined) cache?.set(cacheKey, next)
+      setOpenState(next)
+    },
+  ]
+}
+
+/** "Ran npm test" with the worktree prefix (and its leading `cd`) dropped from the detail. */
+function shortTitle(item: UiToolItem): string {
+  const { verb, detail } = shortTitleParts(item)
+  return detail !== undefined ? `${verb} ${detail}` : verb
+}
+
+/** Prefers the raw command over the title's detail: the title is capped server-side BEFORE the
+ *  worktree prefix is dropped, so shortening it would cut the command short. */
+function shortTitleParts(item: UiToolItem): { verb: string; detail?: string } {
+  const { verb, detail } = splitToolTitle(item.title)
+  const raw = toolCommand(item)
+  // A multi-line script keeps the title's one-line rendering.
+  const source = raw !== undefined && !raw.includes('\n') ? raw : detail
+  return source !== undefined ? { verb, detail: shortenWorktreePaths(source) } : { verb }
+}
+
+/** The running call, as one compact line: icon, verb, shortened detail, spinner. */
+function CurrentToolLine({ item }: { item: UiToolItem }) {
+  const Icon = TOOL_ICONS[item.toolKind] ?? WrenchIcon
+  const { verb, detail } = shortTitleParts(item)
   return (
-    <Collapsible data-slot="ctx-group" className="min-w-0">
-      <CollapsibleTrigger className="group flex h-[34px] w-full items-center gap-2 rounded-md px-2 -mx-2 text-left text-ui font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
+    <span data-slot="activity-current" className="flex min-w-0 items-center gap-1.5">
+      <Icon aria-hidden className="size-3.5 shrink-0" />
+      <span className="shimmer shrink-0 font-semibold text-foreground">{verb}</span>
+      {detail !== undefined ? (
+        <code className="min-w-0 truncate font-mono text-xs">{detail}</code>
+      ) : null}
+      <LoaderCircleIcon aria-hidden className="size-3 shrink-0 animate-spin text-soft-foreground" />
+    </span>
+  )
+}
+
+/**
+ * Consecutive tool calls between two pieces of prose, as ONE row: the summary once they are done,
+ * the newest running call while one is (the prose stays the thread's content). Expanding shows
+ * every call as its own card, so no detail is lost. The caller renders the members as children.
+ */
+export function ActivityGroup({
+  group,
+  cacheKey,
+  children,
+}: {
+  group: ActivityGroupBlock
+  cacheKey?: string
+  children: ReactNode
+}) {
+  const [open, setOpen] = useCachedOpen(cacheKey)
+  const { current, failed } = group
+  const calls = group.tools.length
+  const label = [
+    current !== undefined ? `Running: ${shortTitle(current)}.` : undefined,
+    `${group.summary}.`,
+    failed > 0 ? `${failed} failed.` : undefined,
+  ].filter(Boolean).join(' ')
+  return (
+    <Collapsible
+      data-slot="activity-group"
+      data-running={current !== undefined ? 'true' : undefined}
+      aria-busy={current !== undefined ? true : undefined}
+      open={open}
+      onOpenChange={setOpen}
+      className="min-w-0"
+    >
+      <CollapsibleTrigger
+        aria-label={label}
+        title={current !== undefined ? group.summary : undefined}
+        className="group/activity -mx-1.5 flex min-h-[28px] w-[calc(100%+0.75rem)] min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-ui text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+      >
         <ChevronRightIcon
           aria-hidden
-          className="size-3.5 shrink-0 text-soft-foreground transition-transform group-data-[state=open]:rotate-90"
+          className="size-3.5 shrink-0 text-soft-foreground transition-transform group-data-[state=open]/activity:rotate-90"
         />
-        {group.label}
+        {current !== undefined && !open ? (
+          <CurrentToolLine item={current} />
+        ) : (
+          <span data-slot="activity-summary" className="min-w-0 truncate">{group.summary}</span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-2 pl-2 text-label">
+          {failed > 0 ? <span className="text-danger">{failed} failed</span> : null}
+          <span className="text-soft-foreground tabular-nums">{calls} calls</span>
+        </span>
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <div className="flex flex-col gap-1.5 pt-1.5 pl-4">
-          {group.tools.map((tool) => (
-            <ToolCard key={tool.id} item={tool} cacheKey={scope !== undefined ? `${scope}:${tool.id}` : undefined} />
-          ))}
-        </div>
+        <div className="flex flex-col gap-1.5 pt-1.5 pl-4">{children}</div>
       </CollapsibleContent>
     </Collapsible>
   )
 }
 
-/** The legacy tool-streak fold, kept: older finished tool cards collapse under
- *  "▸ N earlier tool calls". The caller renders the folded blocks as children. */
-export function ToolStreak({ count, children }: { count: number; children: ReactNode }) {
+/**
+ * Consecutive lifecycle notes as one summary row ("Set up: worktree … · runner Claude"). Warnings
+ * stay on screen under it while collapsed, as the ordinary note line; expanded, every note shows
+ * in order.
+ */
+export function NoteGroup({ group, cacheKey }: { group: NoteGroupBlock; cacheKey?: string }) {
+  const [open, setOpen] = useCachedOpen(cacheKey)
   return (
-    <Collapsible data-slot="tool-streak" className="min-w-0">
-      <CollapsibleTrigger className="group flex items-center gap-1.5 rounded-md p-0.5 text-left text-xs text-soft-foreground hover:text-muted-foreground">
+    <Collapsible data-slot="note-group" open={open} onOpenChange={setOpen} className="min-w-0">
+      <CollapsibleTrigger
+        title={group.summary}
+        className="group/notes flex max-w-full min-w-0 items-center gap-1.5 rounded-md p-0.5 text-left text-label text-soft-foreground hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+      >
         <ChevronRightIcon
           aria-hidden
-          className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-90"
+          className="size-3.5 shrink-0 transition-transform group-data-[state=open]/notes:rotate-90"
         />
-        {streakLabel(count)}
+        <span data-slot="note-group-summary" className="min-w-0 wrap-anywhere">{group.summary}</span>
+        <span className="sr-only">{`, ${group.notes.length} notes`}</span>
       </CollapsibleTrigger>
+      {!open && group.warnings.length > 0 ? (
+        <div data-slot="note-group-warnings" className="flex flex-col gap-0.5 pl-5">
+          {group.warnings.map((note) => <NoteLine key={note.id} note={note} />)}
+        </div>
+      ) : null}
       <CollapsibleContent>
-        <div className="flex flex-col gap-2 pt-2">{children}</div>
+        <div className="flex flex-col gap-0.5 pt-0.5 pl-5">
+          {group.notes.map((note) => <NoteLine key={note.id} note={note} />)}
+        </div>
       </CollapsibleContent>
     </Collapsible>
   )

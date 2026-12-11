@@ -1,11 +1,14 @@
-import type { RunEvent, RunStatus, Runner } from '@open-mercato/cezar-api-client'
+import type { QuestionPreview, RunEvent, RunStatus, Runner } from '@open-mercato/cezar-api-client'
 import { runItemKey } from '@/api/run-events'
+import { stripChatDirectives } from '@/components/chat/chat-protocol'
 import { isOutdatedBackendError } from '@/lib/agent-errors'
 import {
+  questionPreviewSchema,
   runnerSchema,
   toolDisplay,
   type PlanEntry,
   type PlanStatus,
+  type QuestionClosed,
   type StopReason,
   type UiAskQuestion,
   type UiItem,
@@ -44,6 +47,8 @@ export interface ThreadNote {
   text: string
   /** `info`: an event the user should notice without alarm — another agent taking a task over. */
   tone: 'dim' | 'danger' | 'info'
+  action?: 'install-skills'
+  skillNames?: string[]
 }
 
 /** An image the run persisted (v1 `image` line: served from `/api/runs/:id/images/…`). */
@@ -56,19 +61,25 @@ export interface ThreadImage {
 
 /**
  * A structured AskUser question the agent posed via `CEZ:ASK` (#473, v2
- * `ask.requested`). The cockpit renders it as clickable option chips. Resolution
- * is client-side: the next `user-message` for the run flips `resolved` and
- * records the reply as `answer`, so a reloaded thread reconstructs the same
- * resolved/pending state from the persisted stream.
+ * `ask.requested`). The cockpit renders it as clickable option chips. It closes on the
+ * server's `ask.closed` (Questions inbox spec), so a reloaded thread draws the same state.
  */
+/** A wire preview worth drawing; the server validated it, this only guards a corrupt line. */
+const isPreview = (value: unknown): value is QuestionPreview =>
+  questionPreviewSchema.safeParse(value).success
+
 export interface ThreadAsk {
   kind: 'ask'
   id: string
   questions: UiAskQuestion[]
   resolved: boolean
   answer?: string
+  /** Why it closed, from `ask.closed`. Absent on a recording made before that event existed. */
+  closed?: Pick<QuestionClosed, 'reason' | 'detail' | 'replacedBy' | 'answer' | 'answeredIn'> & { at?: string }
   /** A workflow gate/question rather than the agent (spec 2026-09-30-workflow-node-editor). */
   fromWorkflow?: boolean
+  /** What a publishing question would publish (`ask.requested`'s preview). */
+  preview?: QuestionPreview
 }
 
 /** A persisted, cezar-owned recovery marker for a provider's runtime authentication failure. */
@@ -79,6 +90,11 @@ export interface ThreadProviderAuthRequired {
   authFailureId: string
   /** The named agent account the rejection came from; absent for the default login. */
   profileId?: string
+  /** Absent = the live reconnect card. `older`: a later rejection on the same account draws it;
+   *  `reconnected`: the account came back and the run resumed (spec 2026-11-18-inline-account-reconnect). */
+  state?: 'older' | 'reconnected'
+  /** When the run resumed after the reconnect. */
+  reconnectedAt?: string
 }
 
 /** Offered after an agent error saying its CLI is too old ("1.18.0 or newer is required"). */
@@ -124,15 +140,20 @@ export interface ThreadState {
   /** Wall clock of the newest stamped event — any kind, deltas included. The live Working…
    *  indicator reads it as "last activity", so a quiet session is told apart from a busy one. */
   lastEventAt?: string
+  /** The newest `session.started.model` — the actual model of a run recorded before
+   *  `RunRecord.actualModel` existed. */
+  sessionModel?: string
 }
 
 export interface ThreadReduceOptions {
-  /** The current assistant turn still belongs to a running session. A complete
-   * trailing ask block is provisional protocol text until turn-end either
-   * emits its card or settles into the readable invalid-marker fallback. */
+  /** The current assistant turn can still be streaming a directive. */
   activeTurn?: boolean
   /** The run's runner, naming an outdated-CLI error raised before any `session.started`. */
   runner?: string
+  /** The run record's `asks` (`[]` for a record without any). An ask it does not track and the
+   *  stream never closes (a pre-inbox card, a graph gate, a native ask) keeps the old rule: the
+   *  next user message closes it. Absent (record not loaded): no ask is read as legacy. */
+  trackedAsks?: ReadonlyArray<{ requestId: string }>
 }
 
 /** What the strip under the thread says. Pure so the mapping is table-testable. */
@@ -178,7 +199,26 @@ export function threadFilePaths(state: ThreadState): string[] {
   return deduped
 }
 
-export function threadFooter(status: RunStatus, error?: string, awaitingAnswer = false): ThreadFooter {
+const FAILURE_PREFIX = /^(?:continue failed|run failed|run stopped|step (?:"[^"]+"|\S+) failed)(?: — |: )/
+
+/** `CodexToolPolicyError`'s refusal: it is decided before the model starts, so every step repeats it. */
+const PRE_TURN_REFUSAL = /no model turn was started/
+
+/** Engine failure summaries wrap the provider text; compare the detail, not its wrapper. */
+function failureText(text: string): string {
+  let detail = text.trim()
+  while (FAILURE_PREFIX.test(detail)) detail = detail.replace(FAILURE_PREFIX, '').trim()
+  return detail
+}
+
+export function threadFooter(
+  status: RunStatus,
+  error?: string,
+  awaitingAnswer = false,
+  idleClosed = false,
+  thread?: ThreadState,
+  cancel?: { reason?: string | undefined; by?: string | undefined },
+): ThreadFooter {
   switch (status) {
     case 'waiting':
       return { state: 'waiting' }
@@ -188,11 +228,24 @@ export function threadFooter(status: RunStatus, error?: string, awaitingAnswer =
       if (awaitingAnswer) {
         return { state: 'closed', tone: 'dim', label: 'Session closed — waiting for your answer, which reopens it' }
       }
-      return { state: 'closed', tone: 'danger', label: error ? `Session failed — ${error}` : 'Session failed' }
+      // Legacy idle close: housekeeping, so it reads like `done` (spec 2026-11-04-idle-closed-attention-state).
+      if (idleClosed) {
+        return { state: 'closed', tone: 'dim', label: 'Session closed' }
+      }
+      const alreadyShown = error && thread?.turns.at(-1)?.items.some((item) =>
+        item.kind === 'note' && (item.tone === 'danger' || FAILURE_PREFIX.test(item.text)) &&
+        failureText(item.text) === failureText(error),
+      )
+      return { state: 'closed', tone: 'danger', label: error && !alreadyShown ? `Session failed — ${error}` : 'Session failed' }
     case 'review':
       return { state: 'closed', tone: 'dim', label: 'Session closed — waiting for your review' }
-    case 'done':
     case 'cancelled':
+      // A manager's `task cancel` says why (spec 2026-10-31-managers).
+      if (cancel?.reason || cancel?.by) {
+        return { state: 'closed', tone: 'dim', label: `Cancelled${cancel.by ? ` by ${cancel.by}` : ''}${cancel.reason ? ` — ${cancel.reason}` : ''}` }
+      }
+      return { state: 'closed', tone: 'dim', label: 'Session closed' }
+    case 'done':
       return { state: 'closed', tone: 'dim', label: 'Session closed' }
     default:
       // queued/running: the stream itself is the status.
@@ -207,6 +260,7 @@ export function threadFooter(status: RunStatus, error?: string, awaitingAnswer =
 interface DraftEntry {
   origin: 'v1' | 'v2' | 'meta'
   entry: ThreadEntry
+  failure?: { message: string; stepId: unknown; summary: boolean }
 }
 
 interface DraftTurn {
@@ -248,26 +302,73 @@ function providerId(value: unknown): ThreadProviderAuthRequired['provider'] | un
   return parsed.success ? parsed.data : undefined
 }
 
+const CLOSE_REASONS: ReadonlySet<string> = new Set<QuestionClosed['reason']>(['answered', 'dismissed', 'replaced', 'retracted', 'expired', 'ended', 'pr-ended'])
+const isCloseReason = (value: string | undefined): value is QuestionClosed['reason'] => value !== undefined && CLOSE_REASONS.has(value)
+
 const isAskQuestion = (value: unknown): value is UiAskQuestion =>
   isRecord(value) && typeof value.header === 'string' && Array.isArray(value.options)
 
-/** The engine's turn-end markers (`CEZ:DONE`, `CEZ:MONITORING` from #490) plus the in-band
- *  task-reference marker lines (`CEZ:PR=` / `CEZ:ISSUE=` / `CEZ:TITLE=`, spec
- *  2026-07-18-task-ref-markers). v1 `text` lines arrive pre-stripped by the server; v2 message
- *  items carry the raw text, so display strips them here. Named `stripDoneMarker` for
- *  continuity — it now strips every protocol marker. Mirrors `stripTaskMarkers` in
- *  `src/runs/task-markers.ts`.
- *
- *  `stripAsk` gates the `CEZ:ASK` strip on the turn actually holding an ask card (#473): the
- *  card is the only other place the questions exist, so a marker whose card never materialized
- *  (invalid payload, or the session died before turn-end) must stay visible as raw text — the
- *  user can still read the question and answer via the composer. Hiding it would delete the
- *  question from the thread entirely. */
-function stripDoneMarker(text: string, stripAsk: boolean): string {
-  let trailing = text
+/** `CEZ:ASK-CLOSE` lines (#2310): the server strips them from the v1 twin, so the v2 copy must
+ *  lose them too or the dedup misses and the reply renders twice. Mirrors `stripAskCloseMarkers`. */
+function withoutAskCloseLines(text: string): string {
+  if (!text.includes('CEZ:ASK-CLOSE')) return text
+  return text
+    .replace(/^[ \t]*CEZ:ASK-CLOSE[ \t]+\S{1,64}(?:[ \t]+[^\n]*?)?[ \t]*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trimEnd()
+}
+
+/** End index (exclusive) of the balanced `{…}` opening `text`, strings respected; else undefined. */
+function jsonObjectEnd(text: string): number | undefined {
+  let depth = 0
+  let inString = false
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === '\\') i += 1
+      else if (ch === '"') inString = false
+    } else if (ch === '"') inString = true
+    else if (ch === '{') depth += 1
+    else if (ch === '}' && --depth === 0) return i + 1
+  }
+  return undefined
+}
+
+/** Every line-opening `CEZ:ASK {…}` whose payload is JSON, stacked ones included, the way the
+ *  server's `splitAskMarkers` reads them; a broken line or a mid-sentence mention stays
+ *  (review of #2616: the old regex ran from the FIRST `CEZ:ASK` and hid everything after it). */
+function stripAskCardLines(text: string): string {
+  if (!text.includes('CEZ:ASK')) return text
+  const marker = /(^|\n)[ \t]*CEZ:ASK[ \t]+(?=\{)/g
+  const kept: string[] = []
+  let from = 0
+  for (let match = marker.exec(text); match; match = marker.exec(text)) {
+    const start = match.index + match[0].length
+    const end = jsonObjectEnd(text.slice(start))
+    if (end === undefined) continue
+    try {
+      JSON.parse(text.slice(start, start + end))
+    } catch {
+      continue
+    }
+    kept.push(text.slice(from, match.index))
+    from = start + end
+    marker.lastIndex = from
+  }
+  if (kept.length === 0) return text
+  kept.push(text.slice(from))
+  // Each removed card takes the blank lines around it; what is left joins as paragraphs.
+  return kept
+    .map((part, i) => (i === 0 ? part.trimEnd() : part.replace(/^\s*\n/, '').trimEnd()))
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+/** Normalize for replay deduplication using the same marker stripping as historical v1 text. */
+function textForLegacyMatch(text: string): string {
+  const trailing = stripAskCardLines(withoutAskCloseLines(text)
     .replace(/\s*CEZ:DONE\s*$/, '')
-    .replace(/\s*CEZ:MONITORING\s*$/, '')
-  if (stripAsk) trailing = trailing.replace(/\s*CEZ:ASK[ \t]+\{[\s\S]*\}\s*$/, '')
+    .replace(/\s*CEZ:MONITORING\s*$/, ''))
   if (!trailing.includes('CEZ:')) return trailing
   return trailing
     .split('\n')
@@ -288,9 +389,7 @@ function stripDoneMarker(text: string, stripAsk: boolean): string {
  * which per-event stripping let through. A run that reassembles nothing is kept untouched.
  */
 function dropLegacyDeltaRuns(draft: DraftTurn): void {
-  // Marker-insensitive comparison (stripAsk: true): the v1 side may or may not carry the
-  // marker depending on server-side validation, so equality must ignore it either way.
-  const norm = (text: string) => stripDoneMarker(text, true).replace(/\s+/g, '')
+  const norm = (text: string) => textForLegacyMatch(text).replace(/\s+/g, '')
   const v2Norms = new Set<string>()
   const inOrder: string[] = []
   for (const { origin, entry } of draft.entries) {
@@ -366,19 +465,35 @@ function planFromTodos(input: unknown): PlanEntry[] | undefined {
   return entries
 }
 
+const NO_ASKS: ReadonlyArray<{ requestId: string }> = []
+/** `trackedAsks` for `reduceThread`: undefined until the record loads, then its `asks` (or none). */
+export const trackedAsks = (run: { asks?: ReadonlyArray<{ requestId: string }> | undefined } | undefined) =>
+  run === undefined ? undefined : run.asks ?? NO_ASKS
+
 export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = {}): ThreadState {
   const turns: DraftTurn[] = []
   /** stepId:itemId → live item. Runner sessions restart ids at `item_1`, while every current
    *  persisted event is stamped with its workflow step. Old recordings without a step id keep
    *  the historical bare-id lookup semantics. */
   const itemsById = new Map<string, { turn: DraftTurn; entry: DraftEntry }>()
+  // One live reconnect card per account: later rejections and reconnects restyle earlier ones.
+  const authEntries: ThreadProviderAuthRequired[] = []
+  const sameAccount = (entry: ThreadProviderAuthRequired, provider: string, profileId: string | undefined) =>
+    entry.provider === provider && (entry.profileId ?? 'default') === (profileId ?? 'default')
   let sessionEnded: ThreadState['sessionEnded']
   let turnSeq = 0
   /** The latest unresolved AskUser card (#473). The next `user-message` resolves
    *  it client-side (only one ask is ever pending — the agent asks once, then
    *  parks `waiting` until the user answers). */
   let pendingAsk: ThreadAsk | undefined
+  const asksById = new Map<string, ThreadAsk>()
+  // Decided per ask: a pre-inbox card closed on the next reply; a tracked one stays open, flagged.
+  const tracked = options.trackedAsks === undefined ? undefined : new Set(options.trackedAsks.map((ask) => ask.requestId))
+  const legacyAsks = new WeakSet<ThreadAsk>()
+  // Graph gates and native asks are never tracked nor closed server-side, whatever closed before them.
+  const serverClosed = new Set(events.flatMap((event) => event.type === 'ask.closed' && typeof event.requestId === 'string' ? [event.requestId] : []))
   let lastEventAt: string | undefined
+  let sessionModel: string | undefined
 
   const newTurn = (sourceSeq?: number): DraftTurn => {
     turnSeq += 1
@@ -404,6 +519,28 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
       origin: 'meta',
       entry: { kind: 'agent-update-required', id: `${noteId}:update`, provider: sessionBackend },
     })
+  }
+
+  // Pair only opposite-channel copies, within the same turn and workflow step.
+  // Same-channel repetitions and unrelated failures must remain visible.
+  const errorTwins = new WeakMap<DraftTurn, Map<string, { v1: number; v2: number }>>()
+  const isErrorTwin = (event: RunEvent, text: string, origin: 'v1' | 'v2'): boolean => {
+    const turn = currentTurn()
+    let counts = errorTwins.get(turn)
+    if (!counts) {
+      counts = new Map()
+      errorTwins.set(turn, counts)
+    }
+    const key = JSON.stringify([event.stepId, text])
+    const pending = counts.get(key) ?? { v1: 0, v2: 0 }
+    counts.set(key, pending)
+    const opposite = origin === 'v1' ? 'v2' : 'v1'
+    if (pending[opposite] > 0) {
+      pending[opposite] -= 1
+      return true
+    }
+    pending[origin] += 1
+    return false
   }
 
   const itemKey = (event: RunEvent, itemId: string) => {
@@ -447,9 +584,8 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
       // ---- turn boundaries ------------------------------------------------------------
       case 'user-message': {
         const text = str(event.text) ?? ''
-        // Client-side resolution of the pending AskUser card (#473): the reply
-        // that follows an ask closes it and records the answer.
-        if (pendingAsk && !pendingAsk.resolved) {
+        // Legacy recordings only: the reply that followed an ask closed it (#473).
+        if (pendingAsk && !pendingAsk.resolved && legacyAsks.has(pendingAsk)) {
           pendingAsk.resolved = true
           if (text !== '') pendingAsk.answer = text
           pendingAsk = undefined
@@ -598,17 +734,26 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
         // it does not render as the dimmest line in the thread (#936). Events
         // written before that field exists carry no `tone` and stay dim.
         const tone = event.tone === 'danger' ? 'danger' : event.tone === 'info' ? 'info' : 'dim'
+        const installSkills = event.type === 'note' && event.action === 'install-skills'
+        const names = installSkills && Array.isArray(event.skillNames)
+          ? event.skillNames.filter((name): name is string => typeof name === 'string') : undefined
         currentTurn().entries.push({
           origin: 'meta',
-          entry: { kind: 'note', id: `v1:${event.seq}`, text, tone },
+          ...(event.type === 'lifecycle' && FAILURE_PREFIX.test(text)
+            ? { failure: { message: failureText(text), stepId: event.stepId, summary: true } } : {}),
+          entry: {
+            kind: 'note', id: `v1:${event.seq}`, text, tone,
+            ...(installSkills ? { action: 'install-skills', ...(names?.length ? { skillNames: names } : {}) } : {}),
+          },
         })
         break
       }
       case 'error': {
         const text = str(event.message) ?? ''
-        if (text === '') break
+        if (text === '' || isErrorTwin(event, text, 'v1')) break
         currentTurn().entries.push({
           origin: 'meta',
+          failure: { message: failureText(text), stepId: event.stepId, summary: false },
           entry: { kind: 'note', id: `v1:${event.seq}`, text, tone: 'danger' },
         })
         offerAgentUpdate(text, `v1:${event.seq}`)
@@ -616,24 +761,35 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
       }
       case 'session.error': {
         const text = str(event.message) ?? ''
-        if (text === '') break
+        if (text === '' || (event.fatal === true && isErrorTwin(event, text, 'v2'))) break
         currentTurn().entries.push({
           origin: 'meta',
+          ...(event.fatal === true
+            ? { failure: { message: failureText(text), stepId: event.stepId, summary: false } } : {}),
           entry: { kind: 'note', id: `v2:${event.seq}`, text, tone: 'danger' },
         })
         offerAgentUpdate(text, `v2:${event.seq}`)
         break
       }
-      case 'session.started':
+      case 'session.started': {
         sessionBackend = providerId(event.backend) ?? sessionBackend
+        sessionModel = str(event.model)?.trim() || sessionModel
+        const turn = turns.at(-1)
+        if (turn) errorTwins.delete(turn)
         break
+      }
       case 'step-end': {
         // Steps stay out of the thread (they are header material) except the one thing the
         // transcript must not hide: a step that failed — mirroring the legacy renderer.
         if (event.status !== 'failed') break
+        // An idle close is not a failure: the "session closed after Nm of inactivity" note already
+        // says what happened (spec 2026-11-04-idle-closed-attention-state).
+        if (event.idleClosed === true) break
         const suffix = str(event.error) ? ` — ${str(event.error)}` : ''
         currentTurn().entries.push({
           origin: 'meta',
+          ...(str(event.error)
+            ? { failure: { message: failureText(str(event.error)!), stepId: event.stepId, summary: true } } : {}),
           entry: { kind: 'note', id: `v1:${event.seq}`, text: `step ${str(event.stepId) ?? '?'} failed${suffix}`, tone: 'danger' },
         })
         break
@@ -665,16 +821,31 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
         const authFailureId = str(event.authFailureId)
         if (provider === undefined || authFailureId === undefined || authFailureId.length < 1 || authFailureId.length > 128) break
         const profileId = str(event.profileId)
-        currentTurn().entries.push({
-          origin: 'meta',
-          entry: {
-            kind: 'provider-auth-required',
-            id: `v1:${event.seq}`,
-            provider,
-            authFailureId,
-            ...(profileId !== undefined && profileId.length <= 128 ? { profileId } : {}),
-          },
-        })
+        const entry: ThreadProviderAuthRequired = {
+          kind: 'provider-auth-required',
+          id: `v1:${event.seq}`,
+          provider,
+          authFailureId,
+          ...(profileId !== undefined && profileId.length <= 128 ? { profileId } : {}),
+        }
+        for (const earlier of authEntries) {
+          if (earlier.state === undefined && sameAccount(earlier, provider, entry.profileId)) earlier.state = 'older'
+        }
+        authEntries.push(entry)
+        currentTurn().entries.push({ origin: 'meta', entry })
+        break
+      }
+      case 'account-reconnected': {
+        // The run was resumed after its account signed in again: its cards become quiet lines.
+        const provider = providerId(event.provider)
+        if (provider === undefined) break
+        const profileId = str(event.profileId)
+        const at = stamp(event.ts)
+        for (const earlier of authEntries) {
+          if (earlier.state === 'reconnected' || !sameAccount(earlier, provider, profileId)) continue
+          earlier.state = 'reconnected'
+          if (at !== undefined) earlier.reconnectedAt = at
+        }
         break
       }
       case 'image': {
@@ -721,9 +892,33 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
           questions,
           resolved: false,
           ...(event.source === 'workflow' ? { fromWorkflow: true } : {}),
+          ...(isPreview(event.preview) ? { preview: event.preview } : {}),
         }
         currentTurn().entries.push({ origin: 'meta', entry: ask })
         pendingAsk = ask
+        asksById.set(requestId, ask)
+        if (tracked !== undefined && !tracked.has(requestId) && !serverClosed.has(requestId)) legacyAsks.add(ask)
+        break
+      }
+      case 'ask.closed': {
+        // The server closed the card: answered (on the card or its linked copy), dismissed,
+        // replaced, withdrawn, expired or ended. The card redraws in its quiet closed state.
+        const requestId = str(event.requestId)
+        const reason = str(event.reason)
+        const ask = requestId === undefined ? undefined : asksById.get(requestId)
+        if (!ask || !isCloseReason(reason)) break
+        const answer = str(event.answer)
+        ask.resolved = true
+        ask.closed = {
+          reason,
+          ...(str(event.detail) !== undefined ? { detail: str(event.detail) } : {}),
+          ...(str(event.replacedBy) !== undefined ? { replacedBy: str(event.replacedBy) } : {}),
+          ...(answer !== undefined ? { answer } : {}),
+          ...(str(event.answeredIn) !== undefined ? { answeredIn: str(event.answeredIn) } : {}),
+          ...(stamp(event.ts) !== undefined ? { at: stamp(event.ts) } : {}),
+        }
+        if (reason === 'answered' && answer !== undefined && answer !== '') ask.answer = answer
+        if (pendingAsk === ask) pendingAsk = undefined
         break
       }
 
@@ -763,29 +958,33 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
   // persisting, while v2 items carry the raw text and are stripped below at render time.
   // Anything left unmatched is prose that exists ONLY in v1 — it renders rather than vanishing.
   for (const draft of turns) {
+    // Match summaries after replay so event order cannot hide the only error detail.
+    const failures = draft.entries.flatMap(({ failure }) => failure && !failure.summary ? [failure] : [])
+    draft.entries = draft.entries.filter(({ failure }) => !failure?.summary || !failures.some((source) =>
+      source.message === failure.message && (failure.stepId === undefined || source.stepId === failure.stepId),
+    ))
+    // Steps refused before any model turn say it once, not once per step (#2330 printed it 4×).
+    draft.entries = draft.entries.filter((entry, index, entries) => {
+      const previous = entries[index - 1]?.failure
+      return !entry.failure || entry.failure.summary || !PRE_TURN_REFUSAL.test(entry.failure.message)
+        || !previous || previous.summary || previous.message !== entry.failure.message
+    })
     if (!draft.v2Items) continue
     const v2Texts = new Set<string>()
     for (const { origin, entry } of draft.entries) {
-      // stripAsk: true — dedup equality must ignore the marker on both sides (see norm()).
-      if (origin === 'v2' && entry.kind === 'message') v2Texts.add(stripDoneMarker(entry.text, true).trim())
+      if (origin === 'v2' && entry.kind === 'message') v2Texts.add(textForLegacyMatch(entry.text).trim())
     }
     if (v2Texts.size === 0) continue
     draft.entries = draft.entries.filter(
       (e) =>
-        !(e.origin === 'v1' && e.entry.kind === 'message' && v2Texts.has(stripDoneMarker(e.entry.text, true).trim())),
+        !(e.origin === 'v1' && e.entry.kind === 'message' && v2Texts.has(textForLegacyMatch(e.entry.text).trim())),
     )
     dropLegacyDeltaRuns(draft)
   }
 
   return {
     turns: turns.map((draft, index) => {
-      // The ask card renders the questions, so only then is the marker redundant (#473).
-      const hasAskCard = draft.entries.some(({ entry }) => entry.kind === 'ask')
-      // A completed v2 assistant item lands before the v1 turn-end handler can
-      // parse the marker and emit ask.requested. Hide that provisional transport
-      // block only on the live latest turn. Once the run leaves `running`, a
-      // hard-invalid marker returns as readable fallback (#671).
-      const provisionalAsk = options.activeTurn === true && index === turns.length - 1
+      const streaming = options.activeTurn === true && index === turns.length - 1
       return {
         id: draft.id,
         ...(draft.turnId !== undefined ? { turnId: draft.turnId } : {}),
@@ -795,13 +994,14 @@ export function reduceThread(events: RunEvent[], options: ThreadReduceOptions = 
         ...(draft.completed !== undefined ? { completed: draft.completed } : {}),
         items: draft.entries.map(({ entry }) =>
           entry.kind === 'message' && entry.role === 'assistant'
-            ? { ...entry, text: stripDoneMarker(entry.text, hasAskCard || provisionalAsk) }
+            ? { ...entry, text: stripChatDirectives(entry.text, streaming) }
             : entry,
         ),
       }
     }),
     ...(sessionEnded !== undefined ? { sessionEnded } : {}),
     ...(lastEventAt !== undefined ? { lastEventAt } : {}),
+    ...(sessionModel !== undefined ? { sessionModel } : {}),
   }
 }
 

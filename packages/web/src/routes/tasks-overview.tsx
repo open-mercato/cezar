@@ -1,5 +1,6 @@
 import { ScheduledTasks } from '@/components/scheduled-tasks'
 import { useScheduledTasksGate } from '@/lib/scheduled-tasks-gate'
+import { runModelLine, titleWithModel } from '@/lib/actual-model'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   ArchiveIcon,
@@ -8,9 +9,12 @@ import {
   ChevronsRightIcon,
   Clock3Icon,
   CoinsIcon,
+  Columns3Icon,
   CpuIcon,
   DollarSignIcon,
   FileDiffIcon,
+  GaugeIcon,
+  InfoIcon,
   GitBranchIcon,
   ListChecksIcon,
   LinkIcon,
@@ -24,39 +28,61 @@ import {
   XIcon,
 } from 'lucide-react'
 import * as React from 'react'
+import { useLocation, useNavigate as useRouterNavigate } from 'react-router'
 import { Virtualizer } from 'virtua'
 import { Link, useNavigate } from '@/lib/project-router'
 
 import { archiveFinished, archiveProjectRun, markAllRunsSeen, patchRun, setProjectRunRead } from '@/api/client'
 import { useRunUsage } from '@/api/global-events'
-import { queryKeys, useHealth, usePinRun, useReferenceProjectId, useRepo, useRuns, workspaceQueryKeys, writePatchedRunToCaches } from '@/api/queries'
-import type { RunRecord } from '@open-mercato/cezar-api-client'
-import { queryScope } from '@open-mercato/cezar-api-client'
+import { CacheStatusChip } from '@/components/cache-status'
+import { isCezarShell } from '@/lib/phone-app'
+import { usePlanUsageConsumers } from '@/api/plan-usage'
+import { queryKeys, useConfig, useHealth, usePinRun, useProjectRepoBase, useReferenceProjectId, useRepo, useRuns, workspaceQueryKeys, writePatchedRunToCaches } from '@/api/queries'
+import type { PlanUsageConsumerWindow, RunRecord } from '@open-mercato/cezar-api-client'
+import { queryScope, RUN_TAGS_MAX } from '@open-mercato/cezar-api-client'
 import { TaskQuickActions, TaskSelectionCheckbox, TasksSelectionToolbar, useTasksOverviewSelection, type TasksOverviewActionHandler } from './tasks-overview-actions'
+import { planLimitCell, planWindowsByRun, PlanLimitCellView } from './tasks-plan-limit'
 import { CenteredState } from '@/components/centered-state'
-import { FirstRun, SetupPill, WelcomeBack } from '@/components/first-run'
+import { FirstRun } from '@/components/first-run'
 import { DiffStatLabel } from '@/components/diff-stat'
 import { DirectionalUsage } from '@/components/directional-usage'
 import { TitleEditInput, useTitleEditor } from '@/components/editable-title'
 import { FacetFilter } from '@/components/facet-filter'
+import { useOptionalTaskTags } from '@/api/task-tags'
+import { RunTagChips } from '@/components/run-tags'
+import { NO_TASK_TAG, resolveRunTags, type ResolvedRunTag } from '@/lib/task-tags'
 import { useListView } from '@/components/list-view'
 import { Pill } from '@/components/pill'
 import { PinToggle } from '@/components/pin-toggle'
 import { TaskReferenceChip } from '@/components/reference-conflict-action'
+import { RepoBaseContext } from '@/components/task-quick-list'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Segmented } from '@/components/segmented'
-import { StatusDot } from '@/components/status-dot'
+import { TaskStateDescription, TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 import { SubtaskToggle } from '@/components/subtask-toggle'
 import { Button } from '@/components/ui/button'
+import { IconTooltip } from '@/components/ui/icon-tooltip'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toast } from '@/components/ui/toaster'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { UnreadMarker } from '@/components/unread-marker'
-import { deriveAttention } from '@/lib/attention'
+import { isIdleClosed } from '@/lib/attention'
+import { taskState, taskStateMeta } from '@/lib/task-state'
 import { isReadDoneItem, isUnread, unreadDoneCount } from '@/lib/read-state'
 import {
+  CONTROLS_COLUMN_WIDTH_PX,
+  FOLDED_COLUMN_WIDTH_PX,
   isColumnExpanded,
   normalizeExpandedColumns,
+  tableMinWidth,
   taskColumnsForCapabilities,
   type NormalizedExpandedColumns,
   type TaskColumnDefinition,
@@ -87,7 +113,13 @@ import {
   type ListView,
   type SortBy,
 } from '@/lib/task-groups'
-import { TASK_ORIGIN_OPTIONS, useTaskOrigin, type TaskOrigin } from '@/lib/task-origin'
+import {
+  TASK_ORIGIN_OPTIONS,
+  automationFacetLabel,
+  recordedAutomationNames,
+  useTaskOrigin,
+  type TaskOrigin,
+} from '@/lib/task-origin'
 import { dispatchKindLabel, subtaskLabel, taskTreeRows } from '@/lib/task-tree'
 import {
   compareGroups,
@@ -110,6 +142,7 @@ import { cn } from '@/lib/utils'
 import { useAutomationsGate, useAutomationsQuery } from '@/routes/automations/use-automations'
 
 const NO_RUNS: RunRecord[] = []
+const NO_PLAN_WINDOWS: PlanUsageConsumerWindow[] = []
 const DEFAULT_EXPANDED_COLUMNS = normalizeExpandedColumns(undefined)
 const noToggle = (): void => undefined
 const AGE_TICK_MS = 30_000
@@ -148,21 +181,33 @@ export function TasksOverview({
   scheduledTasks,
   hasScheduledTasks = !!scheduledTasks,
   firstRun,
-  setupPill,
-  welcomeBack,
+  initialQuery = '',
+  initialStatuses,
+  cacheStatus,
+  managersAvailable = false,
+  planUsage,
+  defaultRunner,
 }: {
+  /** Plan-limit consumers (one query for the list); undefined until it answers or while folded. */
+  planUsage?: PlanUsageConsumerWindow[]
+  /** The project's default runner, for rows that did not pick one ("not reported" vs "not measured yet"). */
+  defaultRunner?: string
+  /** Manager owns task creation on mobile/app navigation when available. */
+  managersAvailable?: boolean
   /** Undefined while `/api/runs` has not answered: the header renders, the body stays empty —
    *  an empty state before we know there are no runs would be a lie. */
   runs: RunRecord[] | undefined
+  /** The search Now hands over (`/tasks?q=`); the box stays session-local after that. */
+  initialQuery?: string
+  /** The Status facet a link pre-selects (`/tasks?status=running`, the bottom bar's quick actions). */
+  initialStatuses?: readonly string[]
   scheduledTasks?: React.ReactNode
   hasScheduledTasks?: boolean
   /** First-run onboarding (spec 2026-10-26-first-run-onboarding): replaces the plain
    *  "No tasks yet" state when the route supplies it. Absent, the old state renders. */
   firstRun?: React.ReactNode
-  /** What is left of setup once tasks exist — rendered above the filter bar. */
-  setupPill?: React.ReactNode
-  /** After a long absence: what the user left and what changed — above the setup pill. */
-  welcomeBack?: React.ReactNode
+  /** Says the rows are the saved copy while they refresh (query-persist.ts). */
+  cacheStatus?: React.ReactNode
   view: ListView
   onViewChange: (view: ListView) => void
   onArchiveFinished: () => void
@@ -198,7 +243,7 @@ export function TasksOverview({
    *  automation, or automations off) is shown as itself. */
   automationNames?: ReadonlyMap<string, string>
 }) {
-  const [query, setQuery] = React.useState('')
+  const [query, setQuery] = React.useState(initialQuery)
   // The subtask accordion (#1110): ids of the parents whose dispatched rows are unfolded.
   // Empty on arrival — collapsed is the default, and the chip on the parent row is the handle.
   // Session-local on purpose: "collapsed by default" is the contract, so a fresh visit folds
@@ -214,19 +259,23 @@ export function TasksOverview({
     [],
   )
   // The facets are session-local, like the search text; only the origin is remembered.
-  const [filters, setFilters] = React.useState<TaskTableFilters>(NO_TASK_FILTERS)
+  const [filters, setFilters] = React.useState<TaskTableFilters>(() =>
+    initialStatuses?.length ? { ...NO_TASK_FILTERS, statuses: [...initialStatuses] } : NO_TASK_FILTERS)
   // Session-local like the facets; Recent on every fresh visit.
   const [sortBy, setSortBy] = React.useState<SortBy>('recent')
   const all = runs ?? NO_RUNS
   const viewHasRuns = React.useMemo(() => all.some((run) => (view === 'archived') === run.archived), [all, view])
   const automations = React.useMemo(() => automationIndex(all), [all])
+  const tagRegistry = useOptionalTaskTags()
+  const hiddenTags = React.useMemo(() => new Set(tagRegistry?.deletedIds ?? []), [tagRegistry])
   // Origin and facets narrow BEFORE everything else, so the tab counts, the queue-free rows and
   // the compare strips all describe the same list the table shows.
   const narrowed = React.useMemo(
-    () => filterTaskTable(all, origin, filters, automations),
-    [all, origin, filters, automations],
+    () => filterTaskTable(all, origin, filters, automations, hiddenTags),
+    [all, origin, filters, automations, hiddenTags],
   )
   const counts = React.useMemo(() => listCounts(narrowed), [narrowed])
+  const planByRun = React.useMemo(() => (planUsage ? planWindowsByRun(planUsage) : undefined), [planUsage])
   const matching = React.useMemo(() => filterRuns(narrowed, query), [narrowed, query])
   const visible = React.useMemo(() => sortTableRuns(matching, view, sortBy), [matching, view, sortBy])
   // A live search overrides the fold wholesale: `filterRuns` keeps a child whose parent also
@@ -266,6 +315,10 @@ export function TasksOverview({
   )
   const displayed = React.useMemo(() => sections.flatMap((section) => section.rows.map((node) => node.run)), [sections])
   const selection = useTasksOverviewSelection(displayed, onTaskAction)
+  // Selection mode (spec: attention-first cockpit (2026-11-11), Proposal 9): the row controls
+  // stay out of the way until a row is hovered or the toolbar's Select is on — or a row is picked.
+  const [selecting, setSelecting] = React.useState(false)
+  const selectionMode = selecting || selection.ids.size > 0
   // Positions come from the full list, never the filtered one: a search must not renumber the
   // queue the engine is actually going to drain.
   const positions = React.useMemo(() => queuePositions(all), [all])
@@ -291,10 +344,17 @@ export function TasksOverview({
   return (
     <LiveNowProvider intervalMs={AGE_TICK_MS} now={now}>
     <div data-route="tasks" className="flex min-h-full flex-col">
-      {/* Desktop header. Below `md` the shell's top bar already says "Tasks", and the drawer
-          carries the shared Active/Archived tabs — repeating them here would be a third copy. */}
-      <header className="sticky top-0 z-10 hidden h-14 shrink-0 items-center gap-3 border-b border-border bg-background px-5 md:flex">
-        <h1 className="text-base font-semibold">Tasks</h1>
+      {/* Below `md` the shell's top bar already says "Tasks", so the header shrinks to the
+          Active/Archived switch alone — the only way to reach (and restore) archived tasks there. */}
+      <header
+        data-slot="tasks-header"
+        className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-3 border-b border-border bg-background px-3 md:h-14 md:px-5"
+      >
+        <div className="flex items-center gap-1">
+          <h1 className="hidden text-base font-semibold md:block">Tasks</h1>
+          <TaskStateLegendButton />
+        </div>
+        {cacheStatus}
         <div className="inline-flex gap-0.5 rounded-md bg-muted p-[3px]">
           <OverviewTab view="active" current={view} onSelect={onViewChange} count={counts.active}>
             Active
@@ -313,6 +373,7 @@ export function TasksOverview({
             variant="ghost"
             size="sm"
             data-slot="mark-all-read"
+            className="hidden md:inline-flex"
             onClick={onMarkAllRead}
           >
             <CheckCheckIcon className="size-3.5" aria-hidden="true" />
@@ -321,18 +382,21 @@ export function TasksOverview({
         ) : null}
         {/* Only when there is something to sweep, like the legacy header's count-gated broom. */}
         {view === 'active' && finished > 0 ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-slot="archive-finished"
-            onClick={onArchiveFinished}
-          >
-            <ArchiveIcon className="size-3.5" aria-hidden="true" />
-            Archive finished
-          </Button>
+          <IconTooltip label="Archive every finished task and free its worktree (branches kept; Continue restores one)">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-slot="archive-finished"
+              className="hidden md:inline-flex"
+              onClick={onArchiveFinished}
+            >
+              <ArchiveIcon className="size-3.5" aria-hidden="true" />
+              Archive finished
+            </Button>
+          </IconTooltip>
         ) : null}
-        <div className="relative w-60">
+        <div className="relative hidden w-60 md:block">
           <SearchIcon
             className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-soft-foreground"
             aria-hidden="true"
@@ -340,6 +404,7 @@ export function TasksOverview({
           <input
             type="text"
             value={query}
+
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search tasks…"
             aria-label="Search tasks"
@@ -351,9 +416,8 @@ export function TasksOverview({
 
       <div className="flex flex-1 flex-col p-3 pb-[calc(90px+env(safe-area-inset-bottom))] md:p-5 md:pb-5">
         {/* No bar over the first-run hero: with nothing in this view to narrow, filters are noise —
-            archived history alone must not bring the chrome back over the welcome page. */}
-        {viewHasRuns ? welcomeBack : null}
-        {viewHasRuns ? setupPill : null}
+            archived history alone must not bring the chrome back over the welcome page. The
+            welcome-back card and setup pill live on Now, the landing page, so they show once. */}
         {viewHasRuns ? (
           <TasksFilterBar
             runs={all}
@@ -364,13 +428,31 @@ export function TasksOverview({
             onFiltersChange={setFilters}
             automations={automations}
             automationNames={automationNames}
+            hiddenTags={hiddenTags}
             sortBy={sortBy}
             onSortByChange={setSortBy}
+            columns={
+              <TaskColumnsMenu
+                columns={columns}
+                expandedColumns={expandedColumns}
+                onToggle={onToggleColumn}
+                disabled={columnsPending}
+              />
+            }
           />
         ) : null}
-        {onTaskAction ? <TasksSelectionToolbar displayed={displayed} selection={selection} archived={view === 'archived'} /> : null}
+        {onTaskAction ? (
+          <TasksSelectionToolbar
+            displayed={displayed}
+            selection={selection}
+            archived={view === 'archived'}
+            selecting={selecting}
+            onToggleSelecting={() => setSelecting((current) => !current)}
+          />
+        ) : null}
         {runs === undefined ? null : hasScheduledTasks && all.length === 0 ? <p className="text-sm text-muted-foreground">No tasks have started yet.</p> : visible.length === 0 ? (
           <TasksEmptyState
+            managersAvailable={managersAvailable}
             view={view}
             query={query}
             filtered={activeTaskFacetCount(filters) > 0}
@@ -378,7 +460,7 @@ export function TasksOverview({
             origin={origin}
             hiddenByOrigin={
               origin !== 'all' &&
-              filterTaskTable(sortRuns(all, view), 'all', filters, automations).length > 0
+              filterTaskTable(sortRuns(all, view), 'all', filters, automations, hiddenTags).length > 0
             }
             onShowAll={() => onOriginChange('all')}
             firstRun={firstRun}
@@ -391,9 +473,20 @@ export function TasksOverview({
               className="hidden overflow-x-auto rounded-lg border border-border bg-card shadow-xs md:block"
             >
               <TooltipProvider>
-                <table className="w-full border-collapse" aria-rowcount={tableWindow.ariaRowCount}>
+                {/* Fixed layout: the Task column takes whatever the fixed-width columns leave,
+                    so a title stops truncating at thirty characters while Branch, Ref and Mem keep
+                    their room (spec: attention-first cockpit (2026-11-11), Finding 1). */}
+                {/* A fixed table ignores the Task cell's own floor: below the columns' sum it gave the
+                    title 0px (iPad portrait), so the table keeps that floor and scrolls instead. */}
+                <table
+                  className="w-full table-fixed border-collapse"
+                  style={{ minWidth: `${tableMinWidth(columns, expandedColumns, Boolean(onTaskAction))}px` }}
+                  aria-rowcount={tableWindow.ariaRowCount}
+                >
                   <colgroup>
-                    {onTaskAction ? <col style={{ width: '112px' }} /> : null}
+                    {/* The checkbox is all the controls column reserves; the quick actions float over
+                        the row on hover (owner review, 2026-11-12: "the left side fell apart"). */}
+                    {onTaskAction ? <col data-column-id="controls" style={{ width: `${CONTROLS_COLUMN_WIDTH_PX}px` }} /> : null}
                     {columns.map((column) => {
                       const expanded = isColumnExpanded(column.id, expandedColumns)
                       return (
@@ -401,14 +494,18 @@ export function TasksOverview({
                           key={column.id}
                           data-column-id={column.id}
                           data-expanded={expanded}
-                          style={{ width: expanded ? column.width : '42px' }}
+                          style={{ width: expanded ? column.width : `${FOLDED_COLUMN_WIDTH_PX}px` }}
                         />
                       )
                     })}
                   </colgroup>
                   <thead>
                     <tr aria-rowindex={tableWindow.windowed ? 1 : undefined}>
-                      {onTaskAction ? <th scope="col"><span className="sr-only">Task controls</span></th> : null}
+                      {onTaskAction ? (
+                        <th scope="col" data-column-id="controls" className="h-[38px] border-b border-border px-2">
+                          <span className="sr-only">Task controls</span>
+                        </th>
+                      ) : null}
                       {columns.map((column) => (
                         <TaskColumnHeader
                           key={column.id}
@@ -455,6 +552,7 @@ export function TasksOverview({
                         onRename={onRename}
                         onTogglePin={pinToggle}
                         selectable={!!onTaskAction}
+                        selectionMode={selectionMode}
                         selected={selection.ids.has(item.node.run.id)}
                         onSelect={selection.toggle}
                         actionsBusy={selection.busy}
@@ -462,6 +560,8 @@ export function TasksOverview({
                         sortBy={sortBy}
                         columns={columns}
                         expandedColumns={expandedColumns}
+                        planWindows={planByRun ? (planByRun.get(item.node.run.id) ?? NO_PLAN_WINDOWS) : undefined}
+                        defaultRunner={defaultRunner}
                       />
                     ))}
                     <RowSpacer height={tableWindow.padBottom} colSpan={columns.length + (onTaskAction ? 1 : 0)} />
@@ -498,6 +598,7 @@ export function TasksOverview({
                   showCost={showCost}
                   onTogglePin={pinToggle}
                   selectable={!!onTaskAction}
+                  selectionMode={selectionMode}
                   selected={selection.ids.has(item.node.run.id)}
                   onSelect={selection.toggle}
                   actionsBusy={selection.busy}
@@ -528,19 +629,18 @@ export function TasksOverview({
         ))}
       </div>
 
-      {/* The mobile New-task FAB. The desktop CTA lives in the sidebar. A router Link since
-          R4 step 1.3 re-pointed /new at the React composer — no full page load needed. */}
-      <Link
-        to="/new"
-        data-slot="new-task-fab"
-        aria-label="New task"
-        className="fixed right-4 bottom-[calc(16px+env(safe-area-inset-bottom))] z-20 inline-flex size-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-modal md:hidden"
-      >
-        <PlusIcon className="size-[22px]" aria-hidden="true" />
-      </Link>
+      {!managersAvailable ? <ManualTaskFab /> : null}
     </div>
     </LiveNowProvider>
   )
+}
+
+/** The capability fallback stays available when Manager cannot create tasks. */
+function ManualTaskFab() {
+  return <Link to="/new" data-slot="new-task-fab" aria-label="New task"
+    className="fixed right-4 bottom-[calc(16px+var(--phone-bar,0px)+env(safe-area-inset-bottom))] z-20 inline-flex size-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-modal md:hidden">
+    <PlusIcon className="size-[22px]" aria-hidden="true" />
+  </Link>
 }
 
 /**
@@ -602,6 +702,7 @@ function TaskCardList({ cards }: { cards: React.ReactElement[] }) {
  * a fact, so those stay flat. `heading="h2"` because the page's h1 is the header's "Tasks".
  */
 function TasksEmptyState({
+  managersAvailable = false,
   view,
   query,
   filtered = false,
@@ -611,6 +712,7 @@ function TasksEmptyState({
   onShowAll = () => undefined,
   firstRun,
 }: {
+  managersAvailable?: boolean
   view: ListView
   query: string
   /** A status/workflow/automation facet is narrowing the list. */
@@ -680,7 +782,10 @@ function TasksEmptyState({
           subtitle="Finished tasks you archive land here."
         />
       ) : firstRun ? (
-        firstRun
+        managersAvailable ? <>
+          <div className={isCezarShell() ? 'p-4' : 'p-4 md:hidden'}><Button asChild><Link to="/manager">Ask a manager to start a task</Link></Button></div>
+          <div className={isCezarShell() ? 'hidden' : 'hidden md:block'}>{firstRun}</div>
+        </> : firstRun
       ) : (
         <CenteredState
           heading="h2"
@@ -690,12 +795,12 @@ function TasksEmptyState({
           title="No tasks yet"
           subtitle="Describe a task to get started."
           actions={
-            <Button asChild>
-              <Link to="/new">
-                <PlusIcon aria-hidden="true" />
-                New task
-              </Link>
-            </Button>
+            <>
+              {managersAvailable ? <Button asChild className={isCezarShell() ? undefined : "md:hidden"}><Link to="/manager">Ask a manager</Link></Button> : null}
+              <Button asChild className={managersAvailable ? (isCezarShell() ? 'hidden' : 'hidden md:inline-flex') : undefined}>
+                <Link to="/new"><PlusIcon aria-hidden="true" />New task</Link>
+              </Button>
+            </>
           }
         />
       )}
@@ -721,8 +826,10 @@ function TasksFilterBar({
   onFiltersChange,
   automations,
   automationNames,
+  hiddenTags,
   sortBy,
   onSortByChange,
+  columns,
 }: {
   runs: readonly RunRecord[]
   view: ListView
@@ -732,19 +839,32 @@ function TasksFilterBar({
   onFiltersChange: (update: (current: TaskTableFilters) => TaskTableFilters) => void
   automations: ReadonlyMap<string, string | undefined>
   automationNames?: ReadonlyMap<string, string>
+  /** Tombstoned task-tag ids (spec 2026-11-23-task-tags). */
+  hiddenTags?: ReadonlySet<string>
   sortBy: SortBy
   onSortByChange: (next: SortBy) => void
+  /** The desktop Columns menu, rendered at the bar's end. */
+  columns?: React.ReactNode
 }) {
   const inView = React.useMemo(
     () => runs.filter((run) => (view === 'archived' ? run.archived : !run.archived)),
     [runs, view],
   )
   const perOrigin = originCounts(inView, filters, automations)
-  const countsOf = (facet: TaskFacetId) => taskFacetCounts(inView, origin, filters, automations, facet)
+  const countsOf = (facet: TaskFacetId) => taskFacetCounts(inView, origin, filters, automations, facet, hiddenTags)
+  const tagRegistry = useOptionalTaskTags()
+  const tagCounts = countsOf('tags')
+  // Options are the resolved tags present on loaded runs; the facet shows only once one exists.
+  const tagOptions = React.useMemo(() => {
+    const byId = new Map<string, ResolvedRunTag>()
+    for (const run of runs) for (const tag of resolveRunTags(run.tags, tagRegistry)) byId.set(tag.id, tag)
+    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+  }, [runs, tagRegistry])
   const statusCounts = countsOf('statuses')
   const workflowCounts = countsOf('workflows')
   const automationCounts = countsOf('automations')
   const automationIds = distinctValues(inView.map((run) => automations.get(run.id)))
+  const recordedNames = React.useMemo(() => recordedAutomationNames(runs), [runs])
   const toggle = (facet: TaskFacetId, value: string) =>
     onFiltersChange((current) => ({
       ...current,
@@ -791,6 +911,20 @@ function TasksFilterBar({
         }))}
         emptyLabel="No tasks to filter"
       />
+      {tagOptions.length > 0 ? (
+        <FacetFilter
+          slot="task-tag"
+          label="Tag"
+          selected={filters.tags}
+          onToggle={(value) => toggle('tags', value)}
+          onClear={() => clear('tags')}
+          options={[
+            ...tagOptions.map((tag) => ({ value: tag.id, label: tag.name, count: tagCounts.get(tag.id) ?? 0 })),
+            { value: NO_TASK_TAG, label: 'No tag', count: tagCounts.get(NO_TASK_TAG) ?? 0 },
+          ]}
+          emptyLabel="No tagged tasks"
+        />
+      ) : null}
       {origin !== 'regular' && automationIds.length > 0 ? (
         <FacetFilter
           slot="automation"
@@ -800,7 +934,7 @@ function TasksFilterBar({
           onClear={() => clear('automations')}
           options={automationIds.map((id) => ({
             value: id,
-            label: automationNames?.get(id) ?? id,
+            label: automationFacetLabel(id, automationNames, recordedNames),
             count: automationCounts.get(id) ?? 0,
           }))}
           emptyLabel="No automation tasks"
@@ -821,6 +955,7 @@ function TasksFilterBar({
       <span className="mx-1 h-5 w-px bg-border" aria-hidden="true" />
       <span className="text-meta font-medium text-soft-foreground">Sort by</span>
       <Segmented slot="sort-by" label="Sort tasks by" value={sortBy} options={SORT_OPTIONS} onChange={onSortByChange} />
+      {columns ? <span className="ml-auto">{columns}</span> : null}
     </div>
   )
 }
@@ -876,7 +1011,7 @@ function Th({
       data-column-id={columnId}
       data-folded={folded || undefined}
       className={cn(
-        'h-[38px] border-b border-border px-2.5 text-left eyebrow whitespace-nowrap text-soft-foreground first:pl-4 last:pr-4',
+        'group/th h-[38px] border-b border-border px-2.5 text-left eyebrow whitespace-nowrap text-soft-foreground first:pl-4 last:pr-4',
         right && 'text-right',
         folded && 'px-0 first:pl-0 last:pr-0',
       )}
@@ -906,8 +1041,10 @@ function TaskColumnHeader({
   }
 
   const action = expanded ? 'Fold' : 'Expand'
+  const hint = expanded ? column.hint : undefined
   return (
     <Th columnId={column.id} right={column.align === 'right'} folded={!expanded}>
+      <span className={cn('flex items-center gap-0.5', hint ? '' : 'contents')}>
       <Tooltip>
         <TooltipTrigger asChild>
           <button
@@ -922,21 +1059,35 @@ function TaskColumnHeader({
               !expanded && 'justify-center px-0',
             )}
           >
+            {/* The fold chevron is a hover/focus affordance, not a header glyph (Proposal 9). */}
             {expanded ? (
               <>
                 <span>{column.label}</span>
-                <ChevronsLeftIcon className="size-3 opacity-55" aria-hidden="true" />
+                <ChevronsLeftIcon className={FOLD_CHEVRON_CLASS} aria-hidden="true" />
               </>
             ) : (
               <>
                 <TaskColumnIconView icon={column.icon} />
-                <ChevronsRightIcon className="size-3 opacity-70" aria-hidden="true" />
+                <ChevronsRightIcon className={FOLD_CHEVRON_CLASS} aria-hidden="true" />
               </>
             )}
           </button>
         </TooltipTrigger>
         <TooltipContent side="top">{column.label} · {action} column</TooltipContent>
       </Tooltip>
+      {hint ? (
+        <IconTooltip label={hint} side="top">
+          <span
+            data-slot="column-hint"
+            tabIndex={0}
+            aria-label={`About ${column.label}: ${hint}`}
+            className="inline-flex shrink-0 rounded-sm outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          >
+            <InfoIcon className="size-3" aria-hidden="true" />
+          </span>
+        </IconTooltip>
+      ) : null}
+      </span>
     </Th>
   )
 }
@@ -960,6 +1111,8 @@ function TaskColumnIconView({ icon }: { icon?: TaskColumnIcon }) {
       return <CpuIcon className={className} aria-hidden="true" />
     case 'memory':
       return <MemoryStickIcon className={className} aria-hidden="true" />
+    case 'planLimit':
+      return <GaugeIcon className={className} aria-hidden="true" />
     case 'started':
       return <Clock3Icon className={className} aria-hidden="true" />
     default:
@@ -970,7 +1123,96 @@ function TaskColumnIconView({ icon }: { icon?: TaskColumnIcon }) {
 /** A section header's label — the sidebar's bucket header, so `Pinned` reads the same in both. */
 const SECTION_LABEL_CLASS = 'eyebrow text-soft-foreground'
 
-const TD_BASE = 'h-11 border-b border-border px-2.5 whitespace-nowrap first:pl-4 last:pr-4'
+const FOLD_CHEVRON_CLASS =
+  'size-3 opacity-0 transition-opacity group-hover/th:opacity-70 group-focus-within/th:opacity-70 no-hover:opacity-55'
+
+/** `overflow-hidden` goes with the fixed table layout: a nowrap cell must clip, not spill. */
+/** Controls that own their click: a row/card click on one must never also open the task. */
+const CLICK_OWNER_SELECTOR = 'a, button, input, [data-slot="pr-chip"], [data-slot="issue-chip"]'
+const TD_BASE = 'h-11 overflow-hidden border-b border-border px-2.5 whitespace-nowrap first:pl-4 last:pr-4'
+
+/**
+ * The status grammar (spec: attention-first cockpit (2026-11-11), Proposal 7): a word only where
+ * the state is still open. A finished, cancelled, idle-closed or archived row shows its mark and no
+ * pill — the mark keeps the state's colour (green done, grey queued/cancelled/idle: owner
+ * review, 2026-11-12), the news is elsewhere.
+ */
+function isQuietStatus(run: RunRecord): boolean {
+  return run.archived || run.status === 'done' || run.status === 'cancelled' || isIdleClosed(run)
+}
+
+/** A live run's state as a pill; the dot is decorative because the word beside it says the state. */
+function StatePill({ run, scheduled, className }: { run: RunRecord; scheduled: ReturnType<typeof scheduledResume>; className?: string }) {
+  const state = taskState(run)
+  return (
+    <Pill leading={<TaskStateDot state={state} decorative />} className={className} title={scheduled?.title}>
+      {taskStateMeta(state).label}
+      {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
+    </Pill>
+  )
+}
+
+/** One canonical dot rule across both views; the Archived view, where outcomes mix, also prints the word. */
+function QuietStatus({ run, archived, className }: { run: RunRecord; archived: boolean; className?: string }) {
+  return (
+    // `px-2.5` is the pill's own padding, so the mark sits on one vertical line down the column.
+    <span data-slot="status-quiet" className={cn('inline-flex h-5 items-center px-2.5', className)}>
+      <TaskStateDot run={run} showLabel={archived} />
+    </span>
+  )
+}
+
+/**
+ * One "Columns" menu instead of a chevron in every header (Proposal 9): a checkbox per foldable
+ * column, and a reset to the registry defaults. Folding and persistence are unchanged — this is
+ * the same `onToggle` the headers fire.
+ */
+function TaskColumnsMenu({
+  columns,
+  expandedColumns,
+  onToggle,
+  disabled,
+}: {
+  columns: readonly TaskColumnDefinition[]
+  expandedColumns: NormalizedExpandedColumns
+  onToggle: (id: TaskColumnId) => void
+  disabled: boolean
+}) {
+  const foldable = columns.filter((column) => column.canFold)
+  const offDefault = foldable.filter((column) => isColumnExpanded(column.id, expandedColumns) !== column.defaultExpanded)
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="ghost" size="sm" data-slot="columns-menu" disabled={disabled} className="hidden md:inline-flex">
+          <Columns3Icon className="size-3.5" aria-hidden="true" />
+          Columns
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {foldable.map((column) => (
+          <DropdownMenuCheckboxItem
+            key={column.id}
+            data-column-id={column.id}
+            checked={isColumnExpanded(column.id, expandedColumns)}
+            onCheckedChange={() => onToggle(column.id)}
+          >
+            {column.label}
+          </DropdownMenuCheckboxItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          data-action="reset-columns"
+          disabled={offDefault.length === 0}
+          onSelect={() => {
+            for (const column of offDefault) onToggle(column.id)
+          }}
+        >
+          Reset to defaults
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
 
 /**
  * One run, one row.
@@ -994,8 +1236,13 @@ const TableRow = React.memo(function TableRow({
   sortBy,
   columns,
   expandedColumns,
-  selectable, selected, onSelect, actionsBusy, onAction,
+  planWindows,
+  defaultRunner,
+  selectable, selectionMode, selected, onSelect, actionsBusy, onAction,
 }: {
+  /** This run's 5-hour plan windows; undefined while the ledger has not answered. */
+  planWindows?: PlanUsageConsumerWindow[]
+  defaultRunner?: string
   ariaRowIndex?: number
   run: RunRecord
   /** Nesting level under the task that dispatched this one; 0 for a top-level row. */
@@ -1013,17 +1260,19 @@ const TableRow = React.memo(function TableRow({
   expandedColumns: NormalizedExpandedColumns
   gitRepo: boolean
   selectable: boolean
+  /** Selection mode is on (toolbar Select, or a row already picked): controls stay visible. */
+  selectionMode: boolean
   selected: boolean
   onSelect: (id: string) => void
   actionsBusy: boolean
   onAction: ReturnType<typeof useTasksOverviewSelection>['apply']
 }) {
   const navigate = useNavigate()
-  const attention = deriveAttention(run)
   const scheduled = scheduledResume(run)
   const to = `/tasks/${run.id}`
   const cost = formatCost(run.costUsd)
-  const reference = taskReference(run)
+  const repoBase = React.useContext(RepoBaseContext)
+  const reference = taskReference(run, repoBase)
 
   return (
     <tr
@@ -1034,15 +1283,45 @@ const TableRow = React.memo(function TableRow({
       // stylesheet) should be able to ask how deep a row sits without parsing an indent.
       data-depth={depth}
       onClick={(event) => {
-        if ((event.target as Element).closest('a, button, input')) return
+        if ((event.target as Element).closest(CLICK_OWNER_SELECTOR)) return
+        // While selecting, a click that misses the checkbox toggles the row; navigating away
+        // would drop the whole selection. The title link still opens the task.
+        if (selectable && selectionMode) {
+          if (!actionsBusy) onSelect(run.id)
+          return
+        }
         navigate(to)
       }}
       className="group/row cursor-pointer hover:bg-muted"
     >
-      {selectable ? <td className="border-b border-border px-2"><span className="inline-flex items-center gap-1">
-        <TaskSelectionCheckbox label={`Select ${runTitle(run)}`} checked={selected} disabled={actionsBusy} onChange={() => onSelect(run.id)} />
-        <TaskQuickActions run={run} busy={actionsBusy} onAction={onAction} />
-      </span></td> : null}
+      {/* The leading controls show on hover, focus, or in selection mode — never as a column of
+          400 icons. Always in the DOM, so the keyboard reaches them (focus reveals). The column
+          is the checkbox's width only; the quick actions float over the status cell beside it,
+          so neither the hover nor Select shifts the row. No `no-hover:` reveal for the overlay —
+          it would cover every status on a touch tablet; Select and the bulk bar serve there. So the
+          hidden overlay takes no taps either: invisible-but-tappable fired actions on an iPad. */}
+      {selectable ? (
+        <td data-column-id="controls" className="border-b border-border px-2">
+          <span
+            data-slot="row-controls"
+            data-selection-mode={selectionMode || undefined}
+            className={cn(
+              'relative inline-flex items-center',
+              !selectionMode &&
+                'opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 no-hover:opacity-100',
+            )}
+          >
+            <TaskSelectionCheckbox label={`Select ${runTitle(run)}`} checked={selected} disabled={actionsBusy} onChange={() => onSelect(run.id)} />
+            <span
+              data-slot="row-quick-actions"
+              className="pointer-events-none absolute top-1/2 left-full z-10 ml-1 -translate-y-1/2 rounded-md bg-muted opacity-0 transition-opacity group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100"
+
+            >
+              <TaskQuickActions run={run} busy={actionsBusy} onAction={onAction} />
+            </span>
+          </span>
+        </td>
+      ) : null}
       {columns.map((column) => {
         if (column.id === 'memory') return null
         if (column.id === 'cpu') {
@@ -1081,10 +1360,11 @@ const TableRow = React.memo(function TableRow({
             childCount={childCount}
             subtasksExpanded={subtasksExpanded}
             onToggleSubtasks={onToggleSubtasks}
-            attention={attention}
             scheduled={scheduled}
             reference={reference}
             cost={cost}
+            planWindows={planWindows}
+            defaultRunner={defaultRunner}
             to={to}
             onRename={onRename}
             onTogglePin={onTogglePin}
@@ -1105,15 +1385,18 @@ function TaskTableCell({
   childCount,
   subtasksExpanded,
   onToggleSubtasks,
-  attention,
   scheduled,
   reference,
   cost,
+  planWindows,
+  defaultRunner,
   to,
   onRename,
   onTogglePin,
   sortBy,
 }: {
+  planWindows?: PlanUsageConsumerWindow[]
+  defaultRunner?: string
   column: TaskColumnDefinition
   expanded: boolean
   run: RunRecord
@@ -1121,7 +1404,6 @@ function TaskTableCell({
   childCount: number
   subtasksExpanded: boolean
   onToggleSubtasks: (id: string) => void
-  attention: ReturnType<typeof deriveAttention>
   scheduled: ReturnType<typeof scheduledResume>
   reference: ReturnType<typeof taskReference>
   cost: string
@@ -1131,18 +1413,20 @@ function TaskTableCell({
   sortBy: SortBy
   gitRepo: boolean
 }) {
+  const repoBase = React.useContext(RepoBaseContext)
   if (!expanded) return <FoldedTd column={column.id} />
 
   switch (column.id) {
     case 'status':
       return (
         <td data-column-id={column.id} className={TD_BASE}>
-          {/* A scheduled run wears its appointment in the pill, the way a queued one wears its
-              queue position — the row's whole answer to "what is this waiting for?". */}
-          <Pill dot={attention.tone} pulse={attention.pulse} title={scheduled?.title}>
-            {attention.label}
-            {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
-          </Pill>
+          {isQuietStatus(run) ? (
+            <QuietStatus run={run} archived={Boolean(run.archived)} />
+          ) : (
+            /* A scheduled run wears its appointment in the pill, the way a queued one wears its
+               queue position — the row's whole answer to "what is this waiting for?". */
+            <StatePill run={run} scheduled={scheduled} />
+          )}
         </td>
       )
     case 'task':
@@ -1185,7 +1469,7 @@ function TaskTableCell({
     case 'reference':
       return (
         <td data-column-id={column.id} className={TD_BASE}>
-          {reference ? <TaskReferenceChip run={run} reference={reference} /> : <Dash />}
+          {reference ? <TaskReferenceChip run={run} reference={reference} repoBase={repoBase} /> : <Dash />}
         </td>
       )
     case 'tokens':
@@ -1203,11 +1487,20 @@ function TaskTableCell({
       return (
         <td
           data-column-id={column.id}
+          title={runModelLine(run)}
           className={cn(TD_BASE, 'text-right font-mono text-xs text-muted-foreground tabular-nums')}
         >
           {cost || <Dash />}
         </td>
       )
+    case 'planLimit': {
+      const cell = planLimitCell(run, planWindows, defaultRunner)
+      return (
+        <td data-column-id={column.id} title={cell.kind === 'share' ? cell.title : undefined} className={cn(TD_BASE, 'text-right')}>
+          <PlanLimitCellView cell={cell} />
+        </td>
+      )
+    }
     case 'started':
       return (
         <td data-column-id={column.id} className={cn(TD_BASE, 'text-right text-xs text-soft-foreground tabular-nums')}>
@@ -1259,6 +1552,8 @@ function TitleCell({
 }) {
   const title = runTitle(run)
   const editor = useTitleEditor(title, (next) => onRename(run.id, next))
+  const statusId = React.useId()
+  const quiet = isQuietStatus(run)
   // Read/unread (#unread-done-items): promote an unread done item (bright + semibold)
   // and dim a read one, matching the sidebar row exactly so the two surfaces read as one grammar.
   const unread = isUnread(run)
@@ -1293,15 +1588,20 @@ function TitleCell({
       ) : null}
       <Link
         to={to}
-        title={title}
+        title={titleWithModel(title, run)}
+        aria-describedby={quiet ? statusId : undefined}
         className={cn(
           'min-w-0 truncate text-ui',
           unread ? 'font-semibold text-foreground' : readDone ? 'font-medium text-muted-foreground' : 'font-medium'
         )}
       >
         {title}
+        {/* The status cell may be folded, and a quiet one is a glyph: the title says it too. */}
+        {quiet ? <TaskStateDescription id={statusId} run={run} /> : null}
         {unread ? <UnreadMarker /> : null}
       </Link>
+      {/* One chip plus `+N`: the title keeps the cell's width. */}
+      <RunTagChips tags={run.tags} max={1} className="shrink-0" />
       {/* What a DISPATCHED row is for — `review` or `implement` — so a tester can tell a child
           from a task a person typed without opening it. Null on every root. */}
       {dispatchKindLabel(run) ? (
@@ -1418,7 +1718,7 @@ const TaskCard = React.memo(function TaskCard({
   showCost,
   onTogglePin,
   gitRepo,
-  selectable, selected, onSelect, actionsBusy, onAction,
+  selectable, selectionMode, selected, onSelect, actionsBusy, onAction,
 }: {
   run: RunRecord
   /** Nesting level under the task that dispatched this one; 0 for a top-level card. */
@@ -1434,22 +1734,45 @@ const TaskCard = React.memo(function TaskCard({
   onTogglePin?: (run: RunRecord, pinned: boolean) => void
   gitRepo: boolean
   selectable: boolean
+  /** Same as the row's: while selecting, a card-body click toggles instead of opening. */
+  selectionMode: boolean
   selected: boolean
   onSelect: (id: string) => void
   actionsBusy: boolean
   onAction: ReturnType<typeof useTasksOverviewSelection>['apply']
 }) {
   const navigate = useNavigate()
-  const attention = deriveAttention(run)
   const scheduled = scheduledResume(run)
   const to = `/tasks/${run.id}`
-  const reference = taskReference(run)
+  const repoBase = React.useContext(RepoBaseContext)
+  const reference = taskReference(run, repoBase)
   // Read/unread (#unread-done-items) — the same promote-unread / dim-read treatment as the row.
   const unread = isUnread(run)
   const readDone = isReadDoneItem(run)
   const cost = formatCost(run.costUsd)
   const subtasks = subtaskLabel(childCount)
   const hasDirectionalUsage = run.inputTokens !== undefined || run.outputTokens !== undefined
+  const statusId = React.useId()
+  const quiet = isQuietStatus(run)
+
+  // Open cards put the title on its own line after the status, age and pin: rendered there in the
+  // DOM too, so reading and focus order follow what the eye sees.
+  const title = (
+    <Link
+      to={to}
+      aria-describedby={quiet ? statusId : undefined}
+      data-slot="task-card-title"
+      className={cn(
+        'min-w-0 flex-1 text-ui leading-[1.35] [overflow-wrap:anywhere]',
+        !quiet && 'basis-full',
+        unread ? 'font-semibold text-foreground' : readDone ? 'font-medium text-muted-foreground' : 'font-medium'
+      )}
+    >
+      {runTitle(run)}
+      {quiet ? <TaskStateDescription id={statusId} run={run} /> : null}
+      {unread ? <UnreadMarker /> : null}
+    </Link>
+  )
 
   return (
     <div
@@ -1463,28 +1786,26 @@ const TaskCard = React.memo(function TaskCard({
       onClick={(event) => {
         // `button` as well as `a` since the card grew the pin (#935): a control inside the card
         // owns its own click, exactly as the desktop row has always had it.
-        if ((event.target as Element).closest('a, button, input')) return
+        if ((event.target as Element).closest(CLICK_OWNER_SELECTOR)) return
+        if (selectable && selectionMode) {
+          if (!actionsBusy) onSelect(run.id)
+          return
+        }
         navigate(to)
       }}
       className="cursor-pointer rounded-lg border border-border bg-card px-3.5 py-3 shadow-xs"
     >
-      <div className="flex items-start gap-2.5">
+      {/* A status pill beside the title left a phone title one word wide, overlapping the age at
+          large text: the title gets its own full-width line below the pill and age. */}
+      <div data-slot="task-card-head" className={cn('flex items-start gap-2.5', !quiet && 'flex-wrap gap-y-1.5')}>
         {selectable ? <TaskSelectionCheckbox label={`Select ${runTitle(run)}`} checked={selected}
           disabled={actionsBusy} onChange={() => onSelect(run.id)} /> : null}
-        <Pill dot={attention.tone} pulse={attention.pulse} className="mt-px shrink-0" title={scheduled?.title}>
-          {attention.label}
-          {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
-        </Pill>
-        <Link
-          to={to}
-          className={cn(
-            'min-w-0 flex-1 text-ui leading-[1.35]',
-            unread ? 'font-semibold text-foreground' : readDone ? 'font-medium text-muted-foreground' : 'font-medium'
-          )}
-        >
-          {runTitle(run)}
-          {unread ? <UnreadMarker /> : null}
-        </Link>
+        {quiet ? (
+          <QuietStatus run={run} archived={Boolean(run.archived)} className="mt-1.5 px-1" />
+        ) : (
+          <StatePill run={run} scheduled={scheduled} className="mt-px shrink-0" />
+        )}
+        {quiet ? title : null}
         {/* Same kind chip as the table's Task cell — what this dispatched card is for. */}
         {dispatchKindLabel(run) ? (
           <span
@@ -1504,7 +1825,7 @@ const TaskCard = React.memo(function TaskCard({
             className="mt-px"
           />
         ) : null}
-        <span className="mt-0.5 shrink-0 text-meta text-soft-foreground tabular-nums">
+        <span className={cn('mt-0.5 shrink-0 text-meta text-soft-foreground tabular-nums', !quiet && 'ml-auto')}>
           <RelativeAge at={sortTimestamp(run, sortBy)} />
         </span>
         {/* Always visible here, not hover-revealed: a card has no hover to speak of on the
@@ -1516,6 +1837,7 @@ const TaskCard = React.memo(function TaskCard({
             className="-mr-1 mt-px"
           />
         ) : null}
+        {quiet ? null : title}
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-meta font-medium text-muted-foreground tabular-nums">
         <span>{workflowLabel(run)}</span>
@@ -1559,10 +1881,12 @@ const TaskCard = React.memo(function TaskCard({
           </>
         )}
         {reference ? (
-          <TaskReferenceChip run={run} reference={reference} className="h-5" />
+          <TaskReferenceChip run={run} reference={reference} repoBase={repoBase} className="h-5" />
         ) : null}
         {selectable ? <TaskQuickActions run={run} busy={actionsBusy} onAction={onAction} /> : null}
       </div>
+      {/* Tags get the card's last line, all of them: beside the title they left it one word wide. */}
+      <RunTagChips tags={run.tags} max={RUN_TAGS_MAX} className="mt-2 flex flex-wrap" />
     </div>
   )
 })
@@ -1607,6 +1931,26 @@ function BranchSkeleton() {
 }
 
 /**
+ * `?status=` (the bottom bar's quick actions) seeds the Status facet once and leaves the URL, so
+ * clearing the facet stays cleared on Back or a reload. A new seed remounts the table.
+ */
+function useStatusSeed(location: ReturnType<typeof useLocation>): { key: string; statuses: string[] } | null {
+  // The router's own navigate: `location.pathname` is already project-prefixed.
+  const navigate = useRouterNavigate()
+  const param = new URLSearchParams(location.search).get('status')
+  const [seed, setSeed] = React.useState<{ key: string; statuses: string[] } | null>(null)
+  if (param !== null && seed?.key !== location.key) setSeed({ key: location.key, statuses: param.split(',').filter(Boolean) })
+  React.useEffect(() => {
+    if (param === null) return
+    const rest = new URLSearchParams(location.search)
+    rest.delete('status')
+    const query = rest.toString()
+    void navigate({ pathname: location.pathname, search: query ? `?${query}` : '', hash: location.hash }, { replace: true, state: location.state })
+  }, [param, location, navigate])
+  return seed
+}
+
+/**
  * The overview wired to live data: `useRuns()` (kept fresh by the global SSE stream), the shared
  * Active/Archived context (the sidebar's tabs and these are one state), and the archive-finished
  * mutation. The invalidate on success is the authoritative half of the doctrine — the stream will
@@ -1614,6 +1958,10 @@ function BranchSkeleton() {
  */
 export function TasksOverviewRoute() {
   const runs = useRuns()
+  const location = useLocation()
+  const search = new URLSearchParams(location.search)
+  const initialQuery = search.get('q') ?? ''
+  const statusSeed = useStatusSeed(location)
   const health = useHealth()
   const metricVisibility = usageMetricVisibility(health.data)
   // Project-scoped, unlike health. Unknown (still loading) counts as git so a fresh task's
@@ -1633,7 +1981,7 @@ export function TasksOverviewRoute() {
     void queryClient.invalidateQueries({ queryKey: [actionScope, 'runs'] })
   }, [actionScope, queryClient])
   const archive = useMutation({
-    mutationFn: archiveFinished,
+    mutationFn: () => archiveFinished(),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.runs.all }),
   })
   // "Mark all read" (#unread-done-items): one call stamps every unread finished run; the
@@ -1668,6 +2016,9 @@ export function TasksOverviewRoute() {
     [pinMutate],
   )
   const taskTableColumns = useTaskTableColumns()
+  // One consumers query for the whole list, asked only while the Plan limit column is open.
+  const planUsage = usePlanUsageConsumers(taskTableColumns.isExpanded('planLimit'))
+  const defaultRunner = useConfig().data?.defaultRunner
   const [origin, setOrigin] = useTaskOrigin()
   // Names for the Automation facet and the Scheduled group. Only asked for while automations are
   // on AND automation rows are on screen or a schedule is known — a project that never ran or
@@ -1681,8 +2032,12 @@ export function TasksOverviewRoute() {
   const automationsQuery = useAutomationsQuery(
     gate.known && !gate.off && ((hasAutomationRuns && origin !== 'regular') || (scheduledGate && view === 'active')),
   )
+  // Undefined until the definitions arrive, so a deleted automation is not guessed at (#2100).
   const automationNames = React.useMemo(
-    () => new Map((automationsQuery.data?.automations ?? []).map((entry) => [entry.id, entry.name])),
+    () =>
+      automationsQuery.data
+        ? new Map(automationsQuery.data.automations.map((entry) => [entry.id, entry.name]))
+        : undefined,
     [automationsQuery.data],
   )
   // Chip statuses are hydrated HERE rather than inside `TasksOverview`, which is a pure
@@ -1690,6 +2045,8 @@ export function TasksOverviewRoute() {
   // provider wraps it instead, so the chips deep in the table and the cards read their status
   // from context and nothing in between has to relay it.
   const projectId = useReferenceProjectId()
+  // Same repo base the sidebar and All tasks pass, so a number-only chip links to GitHub (#2678).
+  const repoBase = useProjectRepoBase()
   const referenceRequests = React.useMemo(
     () =>
       // `taskReference`, singular: this table paints exactly one chip per row (the strongest
@@ -1697,18 +2054,23 @@ export function TasksOverviewRoute() {
       projectId === undefined
         ? []
         : (runs.data ?? []).flatMap((run) =>
-            taskReferences(run).map((reference) => ({
+            taskReferences(run, repoBase).map((reference) => ({
               projectId,
               kind: reference.kind,
               number: reference.number,
             })),
           ),
-    [runs.data, projectId],
+    [runs.data, projectId, repoBase],
   )
 
   return (
+    <RepoBaseContext.Provider value={repoBase}>
     <ReferenceStatusProvider projectId={projectId} requests={referenceRequests}>
       <TasksOverview
+        // A new `?status=` while already here (a quick action) re-seeds the facets.
+        key={statusSeed?.key}
+        initialStatuses={statusSeed?.statuses}
+        managersAvailable={health.data?.capabilities?.managers === true}
         scheduledTasks={view === 'active' ? <ScheduledTasks enabled={scheduledGate} /> : undefined}
         hasScheduledTasks={view === 'active' && !!automationsQuery.data?.automations.some(a => a.deferredStart)}
         runs={runs.data}
@@ -1731,9 +2093,12 @@ export function TasksOverviewRoute() {
         // The first run waits for the git answer (a failed read falls back to "git", like the
         // table does) instead of guessing, so it never shows the welcome page to a plain folder.
         firstRun={view === 'active' ? <FirstRun gitRepo={repo.data ? repo.data.info !== null : repo.isError ? true : undefined} /> : undefined}
-        setupPill={view === 'active' ? <SetupPill /> : undefined}
-        welcomeBack={view === 'active' ? <WelcomeBack runs={runs.data ?? NO_RUNS} /> : undefined}
+        initialQuery={initialQuery}
+        planUsage={planUsage.data?.entries}
+        defaultRunner={defaultRunner}
+        cacheStatus={<CacheStatusChip queryKey={queryKeys.runs.list()} isFetching={runs.isFetching} isError={runs.isError} />}
       />
     </ReferenceStatusProvider>
+    </RepoBaseContext.Provider>
   )
 }

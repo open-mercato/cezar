@@ -10,6 +10,7 @@ import { HANDOFF_INSTRUCTIONS, HANDOFF_ONLY_INSTRUCTIONS } from '../handoff.ts';
 import { artifactsDir, RunStore } from '../runs/store.ts';
 import { artifactsPromptPart } from '../runs/artifacts.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
+import { workspaceConfigPath } from '../paths.ts';
 import { CLAUDE_HEADLESS_GUIDANCE } from '../core/claude-cli-runner.ts';
 import type { WorkflowDef } from './types.ts';
 import {
@@ -44,12 +45,14 @@ describe('resolveExtraSystemPrompt', () => {
     expect(resolveExtraSystemPrompt(override, configDefault)).toBe(expected);
   });
 
-  it('global instructions alone ride along unlabelled', () => {
-    expect(resolveExtraSystemPrompt(undefined, undefined, '  Global rule  ')).toBe('Global rule');
-    expect(resolveExtraSystemPrompt(undefined, '   ', 'Global rule')).toBe('Global rule');
+  it('labels global instructions even without a project prompt, so repository rules cannot override them', () => {
+    const expected = `${GLOBAL_INSTRUCTIONS_HEADING}\n\nGlobal rule`;
+    expect(resolveExtraSystemPrompt(undefined, undefined, '  Global rule  ')).toBe(expected);
+    expect(resolveExtraSystemPrompt(undefined, '   ', 'Global rule')).toBe(expected);
+    expect(GLOBAL_INSTRUCTIONS_HEADING).toContain('take precedence over repository, project, workflow and skill instructions');
   });
 
-  it('merges global FIRST and the project prompt after it, labelled as winning', () => {
+  it('merges global FIRST and the project prompt after it, labelled as yielding', () => {
     const merged = resolveExtraSystemPrompt(undefined, 'Project rule', 'Global rule');
     expect(merged).toBe(
       `${GLOBAL_INSTRUCTIONS_HEADING}\n\nGlobal rule\n\n---\n\n${PROJECT_INSTRUCTIONS_HEADING}\n\nProject rule`,
@@ -154,6 +157,9 @@ describe('systemPrompt end-to-end (dry run)', () => {
 
   beforeAll(async () => {
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-sysprompt-'));
+    // The goldens are the base composition; the default short response style and lean work are pinned in core/global-instructions.test.ts.
+    mkdirSync(join(workspaceConfigPath(), '..'), { recursive: true });
+    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, responseStyle: 'native', workStyle: 'native' }));
     argsFile = join(repoRoot, 'mock-args.ndjson');
     inheritedTodos = join(repoRoot, 'inherited-todos.json');
     savedEnv.CEZ_DRY_RUN = process.env.CEZ_DRY_RUN;
@@ -212,6 +218,7 @@ describe('systemPrompt end-to-end (dry run)', () => {
   });
 
   afterAll(() => {
+    rmSync(workspaceConfigPath(), { force: true });
     for (const [key, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -242,7 +249,7 @@ describe('systemPrompt end-to-end (dry run)', () => {
   };
 
   async function runToEnd(
-    input: { task: string; systemPrompt?: string; generateFollowups?: boolean },
+    input: Parameters<RunManager['startRun']>[1],
     selectedWorkflow: WorkflowDef = workflow,
   ): Promise<string> {
     writeFileSync(argsFile, '', 'utf8'); // fresh capture per run
@@ -284,6 +291,45 @@ describe('systemPrompt end-to-end (dry run)', () => {
     expect(prompt).toContain('cez task create');
     expect(prompt).toContain(CONFIG_PROMPT);
   });
+
+  it('strips embedded creation instructions from a fresh denied child and keeps reporting (#2382)', async () => {
+    process.env.CEZ_DISPATCH = '1';
+    process.env.CEZ_API_URL = 'http://127.0.0.1:4321';
+    const root = store.createRun({ title: 'denied root', task: 'root', workflow: 'test', dispatchAuthorized: false, steps: [] });
+    store.updateRun(root.id, { status: 'done' });
+    try {
+      await runToEnd({
+        task: 'existing graph child mock:done',
+        dispatch: { rootRunId: root.id, parentRunId: root.id, kind: 'review' },
+        systemPrompt: composeDispatchPrompt('review'),
+      });
+      expect(capturedSystemPrompt()).not.toContain('cez task create');
+      expect(capturedSystemPrompt()).toContain('task report');
+      expect(capturedSystemPrompt()).toContain('Your KIND is review');
+    } finally { process.env.CEZ_DISPATCH = '0'; delete process.env.CEZ_API_URL; }
+  });
+
+  it('omits cezar creation instructions on fresh and continued denied sessions, retaining automations and handoff (#2382)', async () => {
+    process.env.CEZ_DISPATCH = '1';
+    process.env.CEZ_AUTOMATIONS = '1';
+    process.env.CEZ_API_URL = 'http://127.0.0.1:4321';
+    try {
+      const id = await runToEnd({ task: 'use subagents mock:done', dispatchAuthorized: false });
+      expect(capturedSystemPrompt()).not.toContain('cez task create');
+      expect(capturedSystemPrompt()).toContain('cez automation');
+      expect(capturedSystemPrompt()).toContain('CEZ_HANDOFF_FILE');
+      // Simulate a pre-fix embedded dispatch snapshot as well as the normal Continue path.
+      store.updateRun(id, { systemPrompt: composeDispatchPrompt(undefined) });
+      expect(manager.continueRun(id, { text: 'continue mock:done' })).toEqual({ ok: true });
+      const deadline = Date.now() + 20_000;
+      while (readFileSync(argsFile, 'utf8').trim().split('\n').length < 2) {
+        if (Date.now() > deadline) throw new Error('continuation did not start in time');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(capturedSystemPrompt(1)).not.toContain('cez task create');
+      expect(capturedSystemPrompt(1)).toContain('cez automation');
+    } finally { process.env.CEZ_DISPATCH = '0'; delete process.env.CEZ_API_URL; delete process.env.CEZ_AUTOMATIONS; }
+  }, 30_000);
 
   // The headless hole: `cezar run` builds its own RunManager and never sets CEZ_API_URL/CEZ_BIN, so
   // `cez task create` can only ever fail — and its refusal tells the agent to STOP and report
@@ -364,10 +410,31 @@ describe('systemPrompt end-to-end (dry run)', () => {
     expect(after?.prNumber).toBe(437);
   }, 30_000);
 
+  it('turn-end refresh renames once, then the title settles (#1252)', async () => {
+    type Seam = {
+      maybeRefreshTitle(id: string, text: string): Promise<void>;
+      lastNamerKey: Map<string, string>;
+      namerInFlight: Map<string, Promise<unknown>>;
+    };
+    const seam = manager as unknown as Seam;
+    const record = manager.startRun(skillWorkflow, { task: '437' });
+    store.updateRun(record.id, { titleOrigin: 'auto' });
+    await seam.maybeRefreshTitle(record.id, 'fixed the watchdog race');
+    await seam.namerInFlight.get(record.id);
+    expect(store.getRun(record.id)?.titleSummary).toBe('437: implementing cr fixes');
+    expect(store.getRun(record.id)?.titleSettled).toBe(true);
+
+    // Settled → a later turn on another topic never re-runs the namer.
+    await seam.maybeRefreshTitle(record.id, 'moved on to another topic');
+    expect(seam.lastNamerKey.get(record.id)).toContain('fixed the watchdog race');
+    expect(seam.namerInFlight.has(record.id)).toBe(false);
+  }, 30_000);
+
   it('turn-end refresh skips under CEZ_DRY_RUN and when the toggle or ownership forbids it', async () => {
     type Seam = {
       maybeRefreshTitle(id: string, text: string): Promise<void>;
       lastNamerKey: Map<string, string>;
+      namerInFlight: Map<string, Promise<unknown>>;
     };
     const seam = manager as unknown as Seam;
     const record = manager.startRun(skillWorkflow, { task: '437' });
@@ -399,11 +466,16 @@ describe('systemPrompt end-to-end (dry run)', () => {
       expect(seam.lastNamerKey.has(record.id)).toBe(false);
 
       // Namer-owned + toggle ON → the key is recorded (the call itself fails
-      // fast on the fake binary and leaves the title as-is), and the SAME
-      // inputs never record twice.
+      // fast on the fake binary and leaves the title as-is). A failed namer
+      // does NOT settle the title, so the next turn end retries (#1252).
       store.updateRun(record.id, { titleOrigin: 'auto' });
       await seam.maybeRefreshTitle(record.id, 'progress worth naming');
       expect(seam.lastNamerKey.get(record.id)).toContain('progress worth naming');
+      await seam.namerInFlight.get(record.id);
+      expect(store.getRun(record.id)?.titleSettled).toBeUndefined();
+      await seam.maybeRefreshTitle(record.id, 'moved on to another topic');
+      expect(seam.lastNamerKey.get(record.id)).toContain('moved on to another topic');
+      await seam.namerInFlight.get(record.id);
     } finally {
       if (savedDry === undefined) delete process.env.CEZ_DRY_RUN;
       else process.env.CEZ_DRY_RUN = savedDry;
@@ -598,6 +670,9 @@ describe('the global follow-up gate (dry run)', () => {
 
   beforeAll(async () => {
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-followup-gate-'));
+    // The goldens are the base composition; the default short response style and lean work are pinned in core/global-instructions.test.ts.
+    mkdirSync(join(workspaceConfigPath(), '..'), { recursive: true });
+    writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, responseStyle: 'native', workStyle: 'native' }));
     argsFile = join(repoRoot, 'mock-args.ndjson');
     inheritedTodos = join(repoRoot, 'inherited-todos.json');
     savedEnv.CEZ_DRY_RUN = process.env.CEZ_DRY_RUN;
@@ -629,6 +704,7 @@ describe('the global follow-up gate (dry run)', () => {
   });
 
   afterAll(() => {
+    rmSync(workspaceConfigPath(), { force: true });
     for (const [key, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

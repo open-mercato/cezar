@@ -12,7 +12,8 @@ import {
   TriangleAlertIcon,
   type LucideIcon,
 } from 'lucide-react'
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { QueryClientContext } from '@tanstack/react-query'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type * as React from 'react'
 import type { ReferenceStatus } from '@open-mercato/cezar-api-client'
 
@@ -26,16 +27,47 @@ import {
   type ReferenceStatusPresentation,
   type ReferenceStatusTone,
 } from '@/lib/reference-status'
+import { useProjectScope } from '@/api/project-scope-context'
 import { cn, isHttpUrl } from '@/lib/utils'
 
-/** Border + text per status tone. `violet` IS the chip's own resting look, which is why a
- *  reference with no status known keeps it: nothing has been learned, so nothing changes. */
+/** The ink per status tone — the chip's text and the status card's headline. The `-strong`
+ *  tokens, not the fills: emerald-500 and red-500 fail AA as words on the light theme. */
+const TONE_TEXT: Record<ReferenceStatusTone, string> = {
+  success: 'text-success-strong',
+  danger: 'text-danger-strong',
+  merged: 'text-merged',
+  closed: 'text-closed',
+  neutral: 'text-muted-foreground',
+  info: 'text-info',
+  pending: 'text-pending-strong',
+  conflict: 'text-conflict',
+}
+
+type ChipReference = { kind: 'PR' | 'Issue'; number?: number; url?: string }
+
+/** Resolve the same destination for a chip and any menu that offers its link. */
+export function useReferenceLink(reference: ChipReference, projectId?: string, lookupStatus = true) {
+  const { number } = reference
+  const entry = useReferenceStatus(reference.kind, lookupStatus ? number : undefined, projectId)
+  // The forge can tell us that a reference was entered as the wrong kind.
+  const kind = entry.kind ?? reference.kind
+  const scopeProjectId = useProjectScope().projectId
+  const repoUrl = useRegisteredRepoUrl(reference.url || !number ? undefined : projectId ?? scopeProjectId ?? undefined)
+  const given = reference.url ?? (repoUrl && number ? `${repoUrl}/${reference.kind === 'PR' ? 'pull' : 'issues'}/${number}` : undefined)
+  const url = kind === reference.kind ? given : retargetReferenceUrl(given, kind)
+  return { entry, kind, url: url && isHttpUrl(url) ? url : undefined }
+}
+
+/** Border + text per status tone (see `REFERENCE_STATUS`). A reference with no status known is
+ *  the NEUTRAL chip: nothing has been learned, so nothing is claimed. The accent violet is not here
+ *  on purpose — `merged` is GitHub's redder purple, its own token. */
 const TONE_CLASS: Record<ReferenceStatusTone, string> = {
-  success: 'border-success/40 text-success',
-  danger: 'border-danger/40 text-danger',
-  violet: 'border-violet/35 text-violet',
-  info: 'border-info/40 text-info',
+  success: 'border-success/40 text-success-strong',
+  danger: 'border-danger/40 text-danger-strong',
+  merged: 'border-merged/45 text-merged',
+  closed: 'border-closed/45 text-closed',
   neutral: 'border-border text-muted-foreground',
+  info: 'border-info/40 text-info',
   // The WHOLE chip goes amber while checks run, not just its dot: "something is happening to this
   // right now" is the state a table is scanned for, and a neutral chip with a coloured dot reads
   // as neutral at a glance. `text-pending-strong`, not `text-pending` — the dot's amber-400 is a
@@ -52,7 +84,8 @@ const TONE_CLASS: Record<ReferenceStatusTone, string> = {
 const TONE_HOVER: Record<ReferenceStatusTone, string> = {
   success: 'hover:bg-success/10',
   danger: 'hover:bg-danger/10',
-  violet: 'hover:bg-violet/10',
+  merged: 'hover:bg-merged/10',
+  closed: 'hover:bg-closed/10',
   info: 'hover:bg-info/10',
   neutral: 'hover:bg-muted',
   pending: 'hover:bg-pending-strong/10',
@@ -77,6 +110,10 @@ const STATUS_ICON: Record<ReferenceStatus, LucideIcon | null> = {
 }
 
 /**
+ * Family: CHIP (static fact) — an inline chip (h-5, rounded-full, `text-ui font-mono` because a
+ * `#402` is an identifier) that is also a link. Its tone is the forge's answer, not the task's
+ * attention state; the hover card is a Popover with labelled lines, not a tooltip.
+ *
  * A task's out-of-app tracker link.
  *
  * Without a `status` this is the neutral chip it has always been: the record itself carries no
@@ -91,17 +128,21 @@ export function ReferenceChip({
   reference,
   taskTitle,
   status: explicitStatus,
+  lookupStatus = true,
   conflicting: explicitConflicting,
   conflictAction,
   projectId,
   className,
   compact = false,
+  statusIcons,
 }: {
-  reference: { kind: 'PR' | 'Issue'; number?: number; url?: string }
+  reference: ChipReference
   taskTitle: string
   /** Absent = nothing known (not fetched, forge unreachable, number not found) — NOT "fine".
    *  Normally left unset: the chip reads its own status from `ReferenceStatusProvider`. */
   status?: ReferenceStatus
+  /** Whether the surface can supplement an exact reference with its project/number lookup. */
+  lookupStatus?: boolean
   /** The mergeability axis, same escape hatch as `status` and the same rule: absent means nothing
    *  is known, never "merges cleanly". Only `true` paints. */
   conflicting?: boolean
@@ -124,12 +165,13 @@ export function ReferenceChip({
    * label, exactly as in the full treatment.
    */
   compact?: boolean
+  statusIcons?: Partial<Record<ReferenceStatus, LucideIcon>>
 }) {
-  const { kind, number, url } = reference
+  const { number } = reference
   // An explicit `status` wins — it is what a test or a one-off caller passes — and otherwise the
   // surface's provider answers. Outside a provider neither exists and this is the chip the cockpit
   // has always painted.
-  const entry = useReferenceStatus(kind, number, projectId)
+  const { entry, kind, url } = useReferenceLink(reference, projectId, lookupStatus)
   const status = explicitStatus ?? entry.status
   // A status this bundle has never heard of resolves to `undefined` here and is then treated
   // exactly like no status at all — the neutral chip, no glyph, no claim in the accessible name.
@@ -145,8 +187,8 @@ export function ReferenceChip({
   const conflicting = kind === 'PR' && (explicitConflicting ?? entry.conflicting) === true
   const presentation = conflicting ? REFERENCE_CONFLICT : statusPresentation
   const chipClass = cn(
-    'inline-flex h-[22px] items-center gap-1 rounded-full border px-2 font-mono text-meta font-semibold',
-    TONE_CLASS[presentation?.tone ?? 'violet'],
+    'inline-flex h-5 items-center gap-1 rounded-full border px-2 font-mono text-ui font-medium',
+    TONE_CLASS[presentation?.tone ?? 'neutral'],
     className,
   )
   // The overridden status rides along into the tooltip whenever the conflict took the chip.
@@ -165,15 +207,14 @@ export function ReferenceChip({
       {conflicting ? (
         <TriangleAlertIcon className="size-2.5 shrink-0" aria-hidden="true" />
       ) : (
-        <StatusGlyph status={presentation ? status : undefined} />
+        <StatusGlyph status={presentation ? status : undefined} icons={statusIcons} />
       )}
       {label}
     </>
   )
 
   // href protocol guard (#431): a transcript-scraped non-http URL degrades to inert text.
-  const chip =
-    !url || !isHttpUrl(url) ? (
+  const chip = !url ? (
       <span
         data-slot={kind === 'PR' ? 'pr-chip' : 'issue-chip'}
         // The STATUS stays here even when the conflict has taken the paint: it is still what the
@@ -199,7 +240,7 @@ export function ReferenceChip({
         // element is a browser popup fighting a designed one.
         title={tooltip ? undefined : url}
         aria-label={ariaLabel}
-        className={cn(chipClass, TONE_HOVER[presentation?.tone ?? 'violet'])}
+        className={cn(chipClass, TONE_HOVER[presentation?.tone ?? 'neutral'])}
       >
         {body}
         <ArrowUpRightIcon className="size-2.5" aria-hidden="true" />
@@ -212,7 +253,20 @@ export function ReferenceChip({
     <>
       <span className="block font-medium">
         {kind === 'PR' ? 'Pull request' : 'Issue'}
-        {number ? ` #${number}` : ''} · {tooltip.headline}
+        {number ? ` #${number}` : ''} ·{' '}
+        {/* The status word in the chip's own ink and glyph, so the card and the chip agree. */}
+        <span data-slot="reference-status-headline" className={presentation && TONE_TEXT[presentation.tone]}>
+          {presentation ? (
+            <span className="mr-1 inline-flex align-middle">
+              {conflicting ? (
+                <TriangleAlertIcon className="size-2.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <StatusGlyph status={status} icons={statusIcons} />
+              )}
+            </span>
+          ) : null}
+          {tooltip.headline}
+        </span>
       </span>
       <span className="block">{tooltip.detail}</span>
       {/* The status the conflict painted over. It is still true — a conflicting PR can also be
@@ -221,8 +275,9 @@ export function ReferenceChip({
       {/* The URL the native `title` used to carry. Worth keeping: a reference can name a
           DIFFERENT repository than the project on screen (#526), and the host is the only
           thing that says so. */}
-      {url && isHttpUrl(url) ? (
-        <span className="block opacity-70">{url.replace(/^https?:\/\//, '')}</span>
+      {url ? (
+        // One line inside the card: a long repository path is cut in the middle, the whole URL in its title.
+        <span data-slot="reference-card-url" title={url} className="block overflow-hidden whitespace-nowrap opacity-70">{middleEllipsis(url.replace(/^https?:\/\//, ''), URL_CHARS)}</span>
       ) : null}
     </>
   )
@@ -377,7 +432,10 @@ function ReferenceChipCard({
         role={action ? 'dialog' : 'tooltip'}
         data-slot="reference-status-card"
         data-tooltip-state={state}
-        className="w-64 space-y-2 p-3 text-xs"
+        // Never wider than the screen (a 390 px phone included), every word wrapped inside it, and
+        // kept 8 px off the viewport's edges: Radix flips and shifts it within that padding.
+        className="w-64 max-w-[calc(100vw-1rem)] space-y-2 p-3 text-xs wrap-anywhere"
+        collisionPadding={8}
         // Opening because a pointer paused must never move the caret.
         onOpenAutoFocus={(event) => event.preventDefault()}
         // Radix would hand focus back to a TRIGGER; this panel is anchored, not triggered, so the
@@ -461,13 +519,50 @@ function lowerFirst(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1)
 }
 
+const NO_SUBSCRIPTION = () => () => {}
+/** `workspaceQueryKeys.projects`, spelled out: a type-only import keeps the chip loadable under a
+ *  test's partial `@/api/queries` mock (the chip test pins the two together). */
+const PROJECTS_KEY = ['workspace', 'projects'] as const
+
+/** The registered project's repository, read from the projects query when one is cached. Outside a
+ *  query client (a bare render, a test) there is none, and the chip stays as it was. */
+function useRegisteredRepoUrl(projectId: string | undefined): string | undefined {
+  const client = useContext(QueryClientContext)
+  const subscribe = useCallback(
+    (onChange: () => void) => (client && projectId ? client.getQueryCache().subscribe(onChange) : NO_SUBSCRIPTION()),
+    [client, projectId],
+  )
+  return useSyncExternalStore(subscribe, () => {
+    if (!client || !projectId) return undefined
+    const data = client.getQueryData<{ projects?: readonly { id: string; repoUrl?: string | undefined }[] }>(PROJECTS_KEY)
+    const repoUrl = data?.projects?.find((project) => project.id === projectId)?.repoUrl
+    return repoUrl?.replace(/\/+$/, '')
+  })
+}
+
+/** How many characters of a URL fit one line of the 16rem card at `text-xs`. */
+const URL_CHARS = 42
+
+/** `github.com/shopw…/pull/466`: the start and the end, which say the host and the number, kept. */
+export function middleEllipsis(text: string, max: number): string {
+  if (text.length <= max) return text
+  const tail = Math.ceil((max - 1) * 0.45)
+  return `${text.slice(0, max - 1 - tail)}…${text.slice(text.length - tail)}`
+}
+
+/** `…/issues/12` ⇄ `…/pull/12` on a github-shaped URL; anything else is left alone. */
+export function retargetReferenceUrl(url: string | undefined, kind: 'PR' | 'Issue'): string | undefined {
+  if (!url) return url
+  return kind === 'PR' ? url.replace(/\/issues\/(\d+)(?=$|[?#/])/, '/pull/$1') : url.replace(/\/pull\/(\d+)(?=$|[?#/])/, '/issues/$1')
+}
+
 /** The status channel that is not color: an icon, or — for checks still running — the pulsing dot
  *  the design system reserves for a transitioning state, inside its now-amber chip. */
-function StatusGlyph({ status }: { status?: ReferenceStatus }) {
+function StatusGlyph({ status, icons }: { status?: ReferenceStatus | undefined; icons?: Partial<Record<ReferenceStatus, LucideIcon>> | undefined }) {
   if (!status) return null
   if (status === 'checks-pending') {
     return <StatusDot tone="pending" pulse className="size-[6px]" aria-hidden="true" />
   }
-  const Icon = STATUS_ICON[status]
+  const Icon = icons?.[status] ?? STATUS_ICON[status]
   return Icon ? <Icon className="size-2.5 shrink-0" aria-hidden="true" /> : null
 }

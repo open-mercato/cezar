@@ -6,6 +6,8 @@ import { useFsBrowse } from '@/api/queries'
 import type { FsBrowseDir } from '@open-mercato/cezar-api-client'
 import { parentDir } from '@/lib/fs-path'
 import { cn } from '@/lib/utils'
+import { LoadingState } from '@/components/loading-state'
+import { Skeleton } from '@/components/ui/skeleton'
 
 /** System Settings ▸ Privacy & Security ▸ Files & Folders. */
 const PRIVACY_SETTINGS_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders'
@@ -61,13 +63,19 @@ export function FolderBrowser({
   return (
     <>
       {/* The breadcrumb is the server's realpath'd answer, not the spelling we asked for. */}
-      <p
-        data-slot="fs-breadcrumb"
-        className="truncate font-mono text-meta text-soft-foreground"
-        title={listing.data?.path ?? undefined}
-      >
-        {listing.data?.path ?? (listing.isError ? '' : 'Loading…')}
-      </p>
+      {listing.data || listing.isError ? (
+        <p
+          data-slot="fs-breadcrumb"
+          className="truncate font-mono text-meta text-soft-foreground"
+          title={listing.data?.path ?? undefined}
+        >
+          {listing.data?.path ?? ''}
+        </p>
+      ) : (
+        <LoadingState label="Loading folder…" data-slot="fs-breadcrumb">
+          <Skeleton className="my-[3px] h-3 w-48 max-w-full" />
+        </LoadingState>
+      )}
 
       {!listing.isError && listing.data?.parent === null ? (
         <p data-slot="fs-root-hint" className="text-label text-soft-foreground">
@@ -113,7 +121,7 @@ export function FolderBrowser({
       ) : (
         <ul
           data-slot="fs-listing"
-          className="max-h-64 divide-y divide-border/60 overflow-y-auto overscroll-contain rounded-md border border-border"
+          className="max-h-64 max-sm:max-h-[45dvh] divide-y divide-border/60 overflow-y-auto overscroll-contain rounded-md border border-border"
         >
           {/* Only when the server said there IS a parent — at the root there is no up. */}
           {parent !== null ? (
@@ -122,7 +130,7 @@ export function FolderBrowser({
                 type="button"
                 data-slot="fs-up"
                 onClick={() => onEnter(parent)}
-                className="flex flex-1 items-center gap-2 px-3 py-2 text-left text-ui hover:bg-muted"
+                className="flex flex-1 items-center gap-2 px-3 py-2 text-left text-ui hover:bg-muted max-sm:min-h-11"
               >
                 <CornerLeftUpIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 Up one level
@@ -138,7 +146,7 @@ export function FolderBrowser({
                 onClick={() => onSelect(dir)}
                 onDoubleClick={() => onEnter(dir.path)}
                 className={cn(
-                  'flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-ui hover:bg-muted',
+                  'flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-ui hover:bg-muted max-sm:min-h-11',
                   selected?.path === dir.path && 'bg-muted',
                 )}
               >
@@ -154,7 +162,7 @@ export function FolderBrowser({
                 data-slot="fs-enter"
                 aria-label={`Open ${dir.name}`}
                 onClick={() => onEnter(dir.path)}
-                className="flex shrink-0 items-center px-2.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="flex shrink-0 items-center px-2.5 max-sm:px-4 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <ChevronRightIcon className="size-3.5" aria-hidden="true" />
               </button>

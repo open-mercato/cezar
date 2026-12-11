@@ -19,7 +19,9 @@
     "build:web": "npm run build -w @open-mercato/cezar-web",
     "check:pack": "npm run check:pack -w @open-mercato/cezar",
     "dev": "node scripts/dev.mjs",
+    "dev:fixtures": "node scripts/dev-fixtures.mjs",
     "dev:server": "npm run dev -w @open-mercato/cezar --",
+    "new-view:try-my-data": "node scripts/try-my-data.mjs",
     "dev:web": "npm run dev -w @open-mercato/cezar-web --",
     "docs:dev": "npm --prefix docs/site install --no-audit --no-fund && npm --prefix docs/site run dev",
     "docs:check": "npm --prefix docs/site install --no-audit --no-fund && npm --prefix docs/site run check",
@@ -35,11 +37,10 @@
     "test:unit": "npm run test:unit -w @open-mercato/cezar",
     "test:package": "npm run test:package -w @open-mercato/cezar",
     "test:e2e": "sh .ai/scripts/e2e.sh",
-    "pretypecheck": "npm run build:server",
     "typecheck": "npm run typecheck:contract && npm run typecheck:client && npm run typecheck:server && npm run typecheck:web && npm run typecheck:release",
     "typecheck:client": "npm run typecheck -w @open-mercato/cezar-api-client",
     "typecheck:server": "npm run typecheck -w @open-mercato/cezar",
-    "typecheck:web": "npm run typecheck -w @open-mercato/cezar-web",
+    "typecheck:web": "npm run build:server && npm run typecheck -w @open-mercato/cezar-web",
     "typecheck:contract": "npm run typecheck -w @open-mercato/cezar-contract",
     "typecheck:release": "tsc -p scripts/tsconfig.release.json"
   },
@@ -48,11 +49,11 @@
     "@e2e-dev/web": "^0.14.0",
     "@types/node": "^20.14.0",
     "ai": "^7.0.0",
-    "e2e": "^0.19.0",
+    "e2e": "^0.22.0",
     "tsx": "^4.19.0",
     "typescript": "^7.0.2",
     "vitest": "^4.1.10",
-    "zod": "^4.1.8"
+    "zod": "^4.6.7"
   },
   "repository": {
     "type": "git",

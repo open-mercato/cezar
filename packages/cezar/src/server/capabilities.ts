@@ -52,8 +52,11 @@
  * changes collection, persistence, events, or API run records.
  */
 
+import { systemNotificationsAvailable } from '../managers/system-notify.ts';
+import { trialMode } from '../trial.ts';
 import { webhookPlatformSupported } from '../webhooks/platform.ts';
 import { followupsEnabled } from '../handoff.ts';
+import { relayBlocked } from '../relay/wire.ts';
 import type { Capabilities } from '@open-mercato/cezar-contract';
 
 /** Every IPv4 address in 127.0.0.0/8, anchored. Anchoring is load-bearing: a
@@ -178,6 +181,12 @@ export function isLoopbackHostHeader(host: string | null | undefined): boolean {
   return isLoopbackName(normalizeHostname(host));
 }
 
+/** A loopback or link-local origin: the machine itself, which a hosted viewer's app is never on. */
+export function isLocalOrigin(origin: URL): boolean {
+  const hostname = normalizeHostname(origin.hostname);
+  return isLoopbackName(hostname) || /^(169\.254\.|fe[89ab][0-9a-f]:|0:0:0:0:0:ffff:a9fe:)/i.test(hostname);
+}
+
 /**
  * Whether the agent-account store may cross the HTTP boundary.
  *
@@ -198,12 +207,16 @@ function localHandoffEnabled(env: NodeJS.ProcessEnv, bindHost?: string): boolean
 }
 
 /**
- * Whether the Preview tab may offer Design Mode (spec `2026-10-09-design-mode`). Only on a local
- * cockpit: the picker proxy listens on loopback, which a hosted cockpit's viewer cannot reach.
- * `CEZ_DESIGN_MODE=0` is the off switch; there is deliberately no `=1` for hosted mode.
+ * How the Preview tab's Design Mode gets its picker into the app (specs `2026-10-09-design-mode`,
+ * `2026-11-28-hosted-design-mode`): `mirror` — a loopback listener re-serves the dev server, local
+ * cockpit only; `host` — `CEZ_REMOTE=1` + `CEZ_DESIGN_MODE=hosted`, the ingress injects the picker
+ * served by `GET /preview/picker.js`; `null` — off. `CEZ_DESIGN_MODE=0` is the off switch, and
+ * hosted stays off unless it is asked for by name.
  */
-function designModeEnabled(env: NodeJS.ProcessEnv, bindHost?: string): boolean {
-  return env.CEZ_DESIGN_MODE !== '0' && localHandoffEnabled(env, bindHost);
+export function designPicker(env: NodeJS.ProcessEnv, bindHost?: string): 'mirror' | 'host' | null {
+  if (env.CEZ_DESIGN_MODE === '0') return null;
+  if (localHandoffEnabled(env, bindHost)) return 'mirror';
+  return env.CEZ_REMOTE === '1' && env.CEZ_DESIGN_MODE === 'hosted' ? 'host' : null;
 }
 
 /** `CEZ_REMOTE=1` or a non-loopback bind host ⇒ hosted mode (no local handoff).
@@ -232,24 +245,37 @@ function terminalEnabled(env: NodeJS.ProcessEnv, bindHost?: string): boolean {
   return localHandoffEnabled(env, bindHost);
 }
 
+/** On the user's own machine only: a hosted cockpit's OS has nobody in front of it. */
+export function managerSystemNotificationsEnabled(env: NodeJS.ProcessEnv, bindHost?: string): boolean {
+  return env.CEZ_MANAGERS !== '0' && env.CEZ_DRY_RUN !== '1' && localHandoffEnabled(env, bindHost) && systemNotificationsAvailable(process.platform, env);
+}
+
 export function resolveCapabilities(env: NodeJS.ProcessEnv = process.env, bindHost?: string): Capabilities {
   const hideAllUsage = env.CEZ_HIDE_TOKEN_METRICS === '1';
   const tokenUsageMetrics = !hideAllUsage && env.CEZ_HIDE_TOKEN_USAGE !== '1';
   const costMetrics = !hideAllUsage && env.CEZ_HIDE_COST !== '1';
+  const picker = designPicker(env, bindHost);
   return {
     localHandoff: localHandoffEnabled(env, bindHost),
     terminal: terminalEnabled(env, bindHost),
-    designMode: designModeEnabled(env, bindHost),
+    designMode: picker !== null,
+    ...(picker !== null ? { designPicker: picker } : {}),
     // Deliberately not re-derived here: RunManager enforces the same predicate,
     // and two spellings of "is the inbox on" would eventually disagree.
     followups: followupsEnabled(env),
+    projectWorkspace: true,
+    // Not the address: it is a setting read per request, so the section can ask for it.
+    phonePairing: !relayBlocked(env),
     singleProject: env.CEZ_SINGLE_PROJECT === '1',
     automations: env.CEZ_AUTOMATIONS !== '0',
+    managers: env.CEZ_MANAGERS !== '0',
+    managerSystemNotifications: managerSystemNotificationsEnabled(env, bindHost),
     webhooks: webhookPlatformSupported() && env.CEZ_WEBHOOKS === '1',
     ...(!webhookPlatformSupported() ? { webhooksUnavailableReason: 'unsupported_platform' as const } : {}),
     dispatch: env.CEZ_DISPATCH !== '0',
     tokenMetrics: tokenUsageMetrics && costMetrics,
     tokenUsageMetrics,
     costMetrics,
+    ...(trialMode(env) ? { trial: true } : {}),
   };
 }

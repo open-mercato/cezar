@@ -1,8 +1,8 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './process-launch.ts';
 import { randomUUID } from 'node:crypto';
-import { opendirSync } from 'node:fs';
+import { existsSync, opendirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { extname, isAbsolute } from 'node:path';
+import { extname, isAbsolute, join } from 'node:path';
 import { AGENT_MODELS_LOCKED_ENV } from './agent-model-policy.ts';
 import { profileEnv } from './agent-profiles.ts';
 import { RUNNER_IDS, isSignalTerminationExit, type RunnerId } from './agent-runner.ts';
@@ -11,6 +11,8 @@ import { resolveAntigravityBin } from './antigravity-runner.ts';
 import { isForeignCursorAgent, resolveCursorAgentBin } from './cursor-bin.ts';
 import { quoteExecutable, withEnvPrefix } from './shell-env.ts';
 import { probeJunieAuthentication } from './junie-auth-probe.ts';
+import { agentHomePaths } from '../paths.ts';
+import { installHintCommand, locateInstalledCli, planUpdate, type CommandPlan, type InstallEnv, type InstalledCli } from './agent-install.ts';
 import { resolveKimiExecutable } from './kimi-runner.ts';
 import { spawnableCommand } from './windows-shim.ts';
 import { geminiHasCredentials } from './gemini-credentials.ts';
@@ -90,15 +92,37 @@ export function providerAuthChecksDisabled(
   return env[AGENT_MODELS_LOCKED_ENV] === '1';
 }
 
+/**
+ * Dry run only: agents named in `CEZ_MOCK_PROVIDERS_SIGNED_OUT` (comma list) start signed out, so
+ * the first-run sign-in can be clicked through offline. A connect "signs in" a few seconds later.
+ */
+const mockSignedIn = new Set<string>();
+export function mockProviderSignedOut(provider: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.CEZ_DRY_RUN !== '1') return false;
+  const listed = (env.CEZ_MOCK_PROVIDERS_SIGNED_OUT ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+  return (listed.includes('*') || listed.includes(provider)) && !mockSignedIn.has(provider);
+}
+export function mockProviderSignIn(provider: string, afterMs = 4_000): void {
+  setTimeout(() => mockSignedIn.add(provider), afterMs).unref?.();
+}
+const dryRunRow = (provider: ProviderId): ProviderStatus =>
+  mockProviderSignedOut(provider) ? { provider, status: 'disconnected' } : { provider, status: 'connected' };
+
+/** What a status parser may consult beyond the command's own answer. */
+export interface ProviderParseContext {
+  /** The account's config dir when a non-default account is being probed; absent = the default. */
+  configDir?: string;
+  /** The environment credential discovery reads — the service's injected `env`, never `process.env` directly. */
+  env: NodeJS.ProcessEnv;
+}
+
 interface ProviderDescriptor {
   id: ProviderId;
   executable: () => string;
   statusArgs: readonly string[];
   loginArgs: readonly string[];
-  /** The CLI's own self-update, where it has one; others update the way they were installed. */
-  updateArgs?: readonly string[];
   installHint: string;
-  parse: (result: ProviderCommandResult) => ProviderConnectionState | null;
+  parse: (result: ProviderCommandResult, context: ProviderParseContext) => ProviderConnectionState | null;
   /** See {@link RunProviderCommand}'s `stdin`. */
   stdin?: () => ProviderStdin;
   /** Arguments that print the CLI's version for an inconclusive report; default `--version`. */
@@ -426,6 +450,63 @@ function parseCopilotStatus(result: ProviderCommandResult): ProviderConnectionSt
 }
 
 /**
+ * omp has no auth-status subcommand: `--version` proves the CLI is there. Credentials live in
+ * omp's own `agent.db` / OS keychain plus the provider-key environment (the same MULTI_PROVIDER_*
+ * set `buildChildEnv` forwards). Evidence — a NON-EMPTY provider key in the environment, or an
+ * agent.db in the active agent dir (`$PI_CODING_AGENT_DIR` or `~/.omp/agent`) — counts as
+ * `connected`; its absence is `unknown`, never `disconnected` (a keychain-only login is invisible
+ * from outside), and carries the auth hint.
+ */
+const OMP_AUTH_HINT =
+  'omp keeps its login in its own auth store — run `omp` once and log in; provider API keys in the environment (e.g. OPENROUTER_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY) also work';
+
+function parseOmpStatus(result: ProviderCommandResult, context: ProviderParseContext): ProviderConnectionState | null {
+  if (result.exitCode !== 0 || !/\d+\.\d+/.test(result.stdout)) return null;
+  return ompHasConfiguredCredential(context.env, context.configDir) ? 'connected' : 'unknown';
+}
+
+/**
+ * Evidence of an omp login, for the account being probed: a non-empty provider KEY in the
+ * environment, or the `agent.db` omp writes on login into the account's own agent dir (a second
+ * account is its own `$PI_CODING_AGENT_DIR`, so the default account's store says nothing about it).
+ * `env` is the service's injected environment (`ProviderAuthService`'s `env` option): the only
+ * host state this probe reads, so a test pins both answers instead of asking the developer's shell.
+ */
+function ompHasConfiguredCredential(env: NodeJS.ProcessEnv, configDir?: string): boolean {
+  const hasNonEmptyKey = Object.keys(env).some((name) => isOmpCredentialVariable(name) && (env[name] ?? '').trim() !== '');
+  if (hasNonEmptyKey) return true;
+  return existsSync(join(configDir ?? agentHomePaths(env).omp, 'agent.db'));
+}
+
+/**
+ * Only a KEY-shaped variable of a provider family omp resolves is a credential: `OPENAI_BASE_URL`
+ * or `ANTHROPIC_MODEL` name a provider without authenticating anything. Mirrors
+ * MULTI_PROVIDER_PREFIXES in agent-env.ts for the families; exported so the tests strip exactly
+ * the variables the check reads.
+ */
+export function isOmpCredentialVariable(name: string): boolean {
+  const upper = name.toUpperCase();
+  return OMP_CREDENTIAL_PREFIXES.some((prefix) => upper.startsWith(prefix)) && /(_API_KEY|_KEY|_TOKEN)$/.test(upper);
+}
+
+/** The provider-key families omp resolves from the environment (mirrors MULTI_PROVIDER_PREFIXES in agent-env.ts). */
+export const OMP_CREDENTIAL_PREFIXES: readonly string[] = [
+  'OPENAI_',
+  'ANTHROPIC_',
+  'AZURE_OPENAI_',
+  'OPENROUTER_',
+  'GROQ_',
+  'MISTRAL_',
+  'GEMINI_',
+  'GOOGLE_GENERATIVE_AI_',
+  'DEEPSEEK_',
+  'XAI_',
+  'PERPLEXITY_',
+  'TOGETHER_',
+  'FIREWORKS_',
+];
+
+/**
  * Gemini CLI has no `auth status` subcommand (#581): `--version` proves the CLI is there, and the
  * credentials are read where the CLI itself reads them (`gemini-credentials.ts`). Evidence of a key,
  * a gateway or a Vertex project is `connected`; its absence is `unknown`, never `disconnected` — a
@@ -441,7 +522,8 @@ function parseGeminiStatus(result: ProviderCommandResult): ProviderConnectionSta
 function copilotUnrecognizedHint(result: ProviderCommandResult): string | undefined {
   if (/"jsonrpc"\s*:/.test(`${result.stdout}\n${result.stderr}`)) return undefined;
   return 'The `copilot` command did not start GitHub Copilot CLI\'s ACP server. Update it with '
-    + '`npm i -g @github/copilot`, or point CEZ_COPILOT_BIN at the GitHub Copilot CLI if another '
+    + `\`${installHintCommand('copilot')}\``
+    + ', or point CEZ_COPILOT_BIN at the GitHub Copilot CLI if another '
     + 'program named `copilot` comes first on PATH.';
 }
 
@@ -462,8 +544,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     executable: () => resolveClaudeBin(),
     statusArgs: ['auth', 'status', '--json'],
     loginArgs: ['auth', 'login'],
-    updateArgs: ['update'],
-    installHint: 'Install Claude Code, then run `claude auth login`.',
+    installHint: `Install Claude Code (${installHintCommand('claude')}), then run \`claude auth login\`.`,
     parse: parseClaudeStatus,
   },
   {
@@ -472,7 +553,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     executable: () => process.env.CEZ_CODEX_BIN ?? 'codex',
     statusArgs: ['login', 'status'],
     loginArgs: ['login'],
-    installHint: 'Install the Codex CLI, then run `codex login`.',
+    installHint: `Install the Codex CLI (${installHintCommand('codex')}), then run \`codex login\`.`,
     parse: parseCodexStatus,
   },
   {
@@ -482,8 +563,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     statusArgs: ['auth', 'list'],
     fallbackArgs: openCodeFallbackArgs,
     loginArgs: ['auth', 'login'],
-    updateArgs: ['upgrade'],
-    installHint: 'Install OpenCode, then run `opencode auth login`.',
+    installHint: `Install OpenCode (${installHintCommand('opencode')}), then run \`opencode auth login\`.`,
     parse: parseOpenCodeStatus,
   },
   {
@@ -498,9 +578,8 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
       version.exitCode === 0 ? cliVersionFrom(version.stdout) : null,
     ),
     loginArgs: ['login'],
-    updateArgs: ['update'],
     installHint:
-      'Install the Cursor CLI (`curl https://cursor.com/install -fsS | bash`), then run `agent login` (or set CURSOR_API_KEY).',
+      `Install the Cursor CLI (\`${installHintCommand('cursor')}\`), then run \`agent login\` (or set CURSOR_API_KEY).`,
     parse: parseCursorStatus,
     // `agent status` doesn't itself know about CURSOR_API_KEY — see the `precheck` field's doc.
     precheck: () => (process.env.CURSOR_API_KEY?.trim() ? 'connected' : undefined),
@@ -511,7 +590,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     executable: () => process.env.CEZ_PI_BIN ?? 'pi',
     statusArgs: ['--list-models'],
     loginArgs: ['/login'],
-    installHint: 'Install pi, then run `pi /login`.',
+    installHint: `Install pi (${installHintCommand('pi')}), then run \`pi /login\`.`,
     parse: parsePiStatus,
     // Real pi answers `--version` with exit 0, like detection requires; a `pi` that can't is a shim
     // or another tool whose wording no pattern list keeps up with (telemetry f67df9d2, after #1504).
@@ -523,7 +602,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     executable: () => process.env.CEZ_JUNIE_BIN ?? 'junie',
     statusArgs: [],
     loginArgs: [],
-    installHint: 'Install Junie (https://junie.jetbrains.com/cli), then run `junie` once and log in.',
+    installHint: `Install Junie (${installHintCommand('junie')}), then run \`junie\` once and log in.`,
     parse: parseJunieStatus,
   },
   {
@@ -534,7 +613,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     // cached newer package than the one a run will launch (telemetry 298c2e1f).
     statusArgs: ['--acp', '--no-auto-update'],
     loginArgs: ['login'],
-    installHint: 'Install GitHub Copilot CLI (`npm i -g @github/copilot`), then run `copilot login`.',
+    installHint: `Install GitHub Copilot CLI (\`${installHintCommand('copilot')}\`), then run \`copilot login\`.`,
     parse: parseCopilotStatus,
     stdin: copilotAcpProbeStdin,
     // The version of the binary the probe ran, not a cached newer package.
@@ -547,6 +626,17 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     unrecognizedHint: copilotUnrecognizedHint,
   },
   {
+    id: 'omp',
+    overrideEnv: 'CEZ_OMP_BIN',
+    executable: () => process.env.CEZ_OMP_BIN ?? 'omp',
+    statusArgs: ['--version'],
+    // No login subcommand: the interactive CLI's own auth flow (agent.db / keychain) is the entry.
+    loginArgs: [],
+    installHint: `Install OMP (${installHintCommand('omp')}). ${OMP_AUTH_HINT}`,
+    parse: parseOmpStatus,
+    unknownHint: OMP_AUTH_HINT,
+  },
+  {
     id: 'antigravity',
     overrideEnv: 'CEZ_AGY_BIN',
     executable: () => resolveAntigravityBin(),
@@ -555,8 +645,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     statusArgs: ['models'],
     // agy has no login subcommand; the first interactive `agy` launch runs the Google sign-in.
     loginArgs: [],
-    updateArgs: ['update'],
-    installHint: 'Install the Antigravity CLI (https://antigravity.google/docs/cli), then run `agy` once and sign in with Google.',
+    installHint: `Install the Antigravity CLI (${installHintCommand('antigravity')}), then run \`agy\` once and sign in with Google.`,
     parse: parseAntigravityStatus,
   },
   {
@@ -566,7 +655,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     statusArgs: ['--version'],
     // No login subcommand: the interactive CLI's `/auth` is where a key is entered.
     loginArgs: [],
-    installHint: `Install Gemini CLI (npm i -g @google/gemini-cli). ${GEMINI_AUTH_HINT}`,
+    installHint: `Install Gemini CLI (${installHintCommand('gemini')}). ${GEMINI_AUTH_HINT}`,
     parse: parseGeminiStatus,
     unknownHint: GEMINI_AUTH_HINT,
   },
@@ -576,7 +665,7 @@ const DESCRIPTORS: readonly ProviderDescriptor[] = [
     executable: () => resolveKimiExecutable(),
     statusArgs: ['provider', 'list'],
     loginArgs: ['login'],
-    installHint: 'Install Kimi Code, then run `kimi login`.',
+    installHint: `Install Kimi Code (${installHintCommand('kimi')}), then run \`kimi login\`.`,
     parse: parseKimiStatus,
   },
 ];
@@ -888,6 +977,7 @@ export class ProviderAuthService {
   private readonly platform: NodeJS.Platform;
   private readonly createAuthFailureId: () => string;
   private readonly probeJunie: () => Promise<{ connected: boolean; hint?: string; notInstalled?: boolean }>;
+  private readonly env: NodeJS.ProcessEnv;
   private readonly onInconclusive?: (probe: InconclusiveProbe) => void;
   /** Once per provider, reason and account kind per process: the background re-check runs every
    *  minute while a provider is logged out, and one broken install must not become a report a minute. */
@@ -919,6 +1009,7 @@ export class ProviderAuthService {
   /** The last probe that answered connected, keyed by provider (default login) or `profileCacheKey`;
    *  only {@link bridgeTimeout} reads it. */
   private readonly lastConnected = new Map<string, { status: ProviderStatus; at: number; configDir: string | null }>();
+  private readonly locateCli: (executable: string, platform: NodeJS.Platform) => InstalledCli;
 
   constructor(options?: {
     runCommand?: RunProviderCommand;
@@ -930,11 +1021,20 @@ export class ProviderAuthService {
      *  discovery cwd (`server.ts`'s `bootRoot`) instead of silently diverging from it. */
     cwd?: string;
     probeJunie?: () => Promise<{ connected: boolean; hint?: string; notInstalled?: boolean }>;
+    /** The environment a status parser may read (omp's credential discovery is env- and
+     *  file-shaped evidence, not a CLI answer). Injected like `runCommand` and `now` so the suite
+     *  pins both of omp's answers instead of inheriting whatever keys the developer's shell exports. */
+    env?: NodeJS.ProcessEnv;
     /** Told when a CLI probe ends `unknown`, at most once per provider/reason/account kind. */
     onInconclusive?: (probe: InconclusiveProbe) => void;
+    /** Where an agent's binary is and how it was installed; injected so an update test does not
+     *  read the developer's own PATH. */
+    locateCli?: (executable: string, platform: NodeJS.Platform) => InstalledCli;
   }) {
     this.onInconclusive = options?.onInconclusive;
+    this.locateCli = options?.locateCli ?? ((executable, platform) => locateInstalledCli(executable, platform));
     this.runCommand = options?.runCommand ?? defaultRunProviderCommand;
+    this.env = options?.env ?? process.env;
     this.now = options?.now ?? Date.now;
     this.platform = options?.platform ?? process.platform;
     this.createAuthFailureId = options?.createAuthFailureId ?? randomUUID;
@@ -962,7 +1062,7 @@ export class ProviderAuthService {
   status(options?: { refresh?: boolean }): Promise<ProviderStatusResponse> {
     if (process.env.CEZ_DRY_RUN === '1' || providerAuthChecksDisabled()) {
       return Promise.resolve({
-        providers: PROVIDER_IDS.map((provider) => ({ provider, status: 'connected' })),
+        providers: PROVIDER_IDS.map((provider) => (process.env.CEZ_DRY_RUN === '1' ? dryRunRow(provider) : { provider, status: 'connected' as const })),
       });
     }
 
@@ -1149,11 +1249,15 @@ export class ProviderAuthService {
     return withEnvPrefix(command, env, this.platform);
   }
 
-  /** The agent CLI's self-update command (`opencode upgrade`), or null when it has none. */
-  updateCommand(provider: ProviderId): string | null {
-    const descriptor = descriptorFor(provider);
-    if (!descriptor.updateArgs) return null;
-    return [quoteExecutable(descriptor.executable(), this.platform), ...descriptor.updateArgs].join(' ');
+  /** What cezar spawns for this agent: an override, a resolved path, or the bare name. */
+  executable(provider: ProviderId): string {
+    return descriptorFor(provider).executable();
+  }
+
+  /** The update for the copy of the CLI that is installed (`core/agent-install.ts`), or null when
+   *  none is known. A plan that is not `runnable` is a command to copy, never one to run. */
+  updatePlan(provider: ProviderId, env: Omit<InstallEnv, 'platform'>): CommandPlan | null {
+    return planUpdate(provider, this.locateCli(this.executable(provider), this.platform), { ...env, platform: this.platform });
   }
 
   installHint(provider: ProviderId): string {
@@ -1328,7 +1432,7 @@ export class ProviderAuthService {
    *  no-spawn contract as {@link peekProfileStatus}. */
   peekStatus(): ProviderStatusResponse | undefined {
     if (process.env.CEZ_DRY_RUN === '1') {
-      return { providers: PROVIDER_IDS.map((provider) => ({ provider, status: 'connected' })) };
+      return { providers: PROVIDER_IDS.map(dryRunRow) };
     }
     if (!this.completed) return undefined;
     return this.withRuntimeFailures(this.completed.response);
@@ -1388,16 +1492,17 @@ export class ProviderAuthService {
           ? this.runCommand(executable, args, timeoutMs)
           : this.runCommand(executable, args, timeoutMs, env);
     };
+    const parseContext: ProviderParseContext = { env: this.env, ...(configDir ? { configDir } : {}) };
     try {
       result = await run();
       // A hang is reported only when it survives a second, longer ask outside the concurrent burst.
       if (result.timedOut) result = await run(descriptor.statusArgs, RETRY_TIMEOUT_MS);
       // A CLI that exits 0 having printed nothing at all did not answer — `claude auth status
       // --json` does this intermittently (telemetry 35838a52). Ask once more before giving up.
-      if (isSilentSuccess(result) && descriptor.parse(result) === null) result = await run();
+      if (isSilentSuccess(result) && descriptor.parse(result, parseContext) === null) result = await run();
       // A signal meant for someone else (or the OOM killer) is not an answer: ask once more.
-      if (wasInterrupted(result) && descriptor.parse(result) === null) result = await run();
-      const fallback = descriptor.parse(result) === null ? descriptor.fallbackArgs?.(result) : undefined;
+      if (wasInterrupted(result) && descriptor.parse(result, parseContext) === null) result = await run();
+      const fallback = descriptor.parse(result, parseContext) === null ? descriptor.fallbackArgs?.(result) : undefined;
       if (fallback) result = await run(fallback);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -1427,7 +1532,9 @@ export class ProviderAuthService {
           + `${descriptor.installHint} Or point ${descriptor.overrideEnv} at the CLI.`,
       };
     }
-    const status = descriptor.parse(result);
+    const status = descriptor.parse(result, parseContext);
+    // A deliberate `unknown` (omp: no credential visible) is the parser's answer, not an
+    // inconclusive probe — it carries the descriptor's own hint and is never reported.
     if (status === 'unknown') return { provider: descriptor.id, status, hint: descriptor.unknownHint ?? UNKNOWN_HINT };
     if (status !== null) return { provider: descriptor.id, status };
     // Still interrupted: unknown, but unreported — there is no CLI defect to group on.

@@ -9,6 +9,7 @@ import { clearProjectProbeCache, listProjects, registerProject } from '../worksp
 import { ProjectContexts } from './project-context.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp, type ServerDeps } from './server.ts';
+import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
 import { __seedRefStatusCacheForTests } from './forge/github.ts';
 
 /**
@@ -85,8 +86,14 @@ describe('workspace runs index API', () => {
   it('merges the boot project’s live store with a cold project read off disk, newest first', async () => {
     const boot = await registerProject(repoRoot);
     const other = await registerProject(otherRoot);
-    const live = store.createRun({ title: 'Boot task', workflow: 'build', task: 't', steps: [] });
+    const live = store.createRun({
+      title: 'Boot task', workflow: 'build', task: 't', model: 'opus',
+      steps: [{ id: 's1', name: 'Work', kind: 'agent' }],
+    });
     store.updateRun(live.id, { createdAt: '2026-07-10T10:00:00Z' });
+    store.appendEvent(live.id, {
+      type: 'session.started', stepId: 's1', sessionId: 'session-1', backend: 'claude', model: 'claude-opus-5',
+    });
     seedColdProject(otherRoot, [
       storedRun({ id: 'cold-1', title: 'Cold task', createdAt: '2026-07-15T10:00:00Z' }),
     ]);
@@ -95,6 +102,8 @@ describe('workspace runs index API', () => {
 
     expect(body.runs.map((run) => run.id)).toEqual(['cold-1', live.id]);
     expect(body.runs.map((run) => run.projectId)).toEqual([other.id, boot.id]);
+    expect(body.runs[1]).toMatchObject({ model: 'opus', actualModel: 'claude-opus-5' });
+    expect(body.runs[0]).not.toHaveProperty('actualModel');
     expect(body.truncated).toEqual([]);
   });
 
@@ -138,6 +147,7 @@ describe('workspace runs index API', () => {
       titleSummary: 'Nice summary',
       titleOrigin: 'auto',
       status: 'done',
+      taskState: 'done',
       createdAt: '2026-07-14T10:00:00Z',
       finishedAt: '2026-07-14T11:00:00Z',
       // The read receipt and the archive flag ride along so the palette can compute `isUnread`
@@ -171,6 +181,7 @@ describe('workspace runs index API', () => {
       'referencedIssueCandidates',
       'markerRefs',
       'prRefs',
+      'prEnded',
       'costUsd',
       'peakRssBytes',
       'peakProcCount',
@@ -215,6 +226,9 @@ describe('workspace runs index API', () => {
         pullRequestUrl: 'https://github.com/acme/demo/pull/42',
         prNumber: 42,
         markerRefs: { pr: 42 },
+        status: 'waiting',
+        waitingSince: '2026-07-14T11:00:00Z',
+        prEnded: { number: 42, state: 'merged', at: '2026-07-15T09:00:00Z' },
       }),
     ]);
 
@@ -227,6 +241,9 @@ describe('workspace runs index API', () => {
       pullRequestUrl: 'https://github.com/acme/demo/pull/42',
       prNumber: 42,
       markerRefs: { pr: 42 },
+      // Its own PR merged after the wait began: done, under the one rule (`supersedingPrEnd`).
+      prEnded: { number: 42, state: 'merged', at: '2026-07-15T09:00:00Z' },
+      taskState: 'done',
     });
     // Still the slim row — the expensive half never rides along.
     expect(row).not.toHaveProperty('steps');
@@ -414,6 +431,24 @@ describe('workspace runs index API', () => {
     });
   });
 
+  it('carries `idleClosedAt`, so an idle close reads as "closed · idle" rather than "failed"', async () => {
+    await registerProject(repoRoot);
+    await registerProject(otherRoot);
+    seedColdProject(otherRoot, [
+      storedRun({
+        id: 'idle',
+        title: 'Nobody replied',
+        status: 'failed',
+        finishedAt: '2026-07-14T11:00:00Z',
+        idleClosedAt: '2026-07-14T11:00:00.000Z',
+      }),
+    ]);
+
+    const body = await getIndex();
+
+    expect(body.runs[0]).toMatchObject({ id: 'idle', status: 'failed', idleClosedAt: '2026-07-14T11:00:00.000Z' });
+  });
+
   it('carries `automationId` from every provenance key, so the origin filter can split the rows', async () => {
     await registerProject(repoRoot);
     await registerProject(otherRoot);
@@ -450,6 +485,27 @@ describe('workspace runs index API', () => {
     ]);
     // Absent, not null, on a person's task — the slim row's rule for every optional key.
     expect(Object.keys(body.runs[0]!)).not.toContain('automationId');
+  });
+
+  it('carries the running step and the workspace slots, so a phone row says "Running checks (4 of 4 busy)"', async () => {
+    await registerProject(repoRoot);
+    const live = store.createRun({
+      title: 'Merge prep', workflow: 'build', task: 't',
+      steps: [{ id: 's1', name: 'implement', kind: 'agent' }, { id: 's2', name: 'checks', kind: 'check' }],
+    });
+    store.updateStep(live.id, 's1', { status: 'done' });
+    store.updateStep(live.id, 's2', { status: 'running' });
+    store.updateRun(live.id, { status: 'running' });
+    const idle = store.createRun({ title: 'Queued', workflow: 'build', task: 't', steps: [{ id: 's1', name: 'work', kind: 'agent' }] });
+    const semaphore = new WorkspaceSemaphore({ initial: { maxParallel: 4 } });
+    semaphore.register({ busySlots: () => 4, oldestQueuedAt: () => null } as unknown as Parameters<WorkspaceSemaphore['register']>[0]);
+
+    const body = await getIndex({ semaphore });
+
+    expect(body.runs.find((run) => run.id === live.id)?.currentStep).toEqual({ name: 'checks', kind: 'check', index: 2, total: 2 });
+    expect(body.runs.find((run) => run.id === idle.id)).not.toHaveProperty('currentStep');
+    expect(body.slots).toEqual({ busy: 4, total: 4 });
+    expect(await getIndex()).not.toHaveProperty('slots');
   });
 
   it('reads a crashed process’s `running` row as interrupted, exactly as opening it would', async () => {

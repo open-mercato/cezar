@@ -12,6 +12,7 @@ import {
   deleteRun,
   deleteAutomation,
   finishRun,
+  getAgentSetup,
   getGithub,
   getGithubChecks,
   getGithubRefStatus,
@@ -48,6 +49,7 @@ import {
   retryProviderAuth,
 } from './client'
 import { setApiBaseUrl, setApiScope } from '@open-mercato/cezar-api-client'
+import { connectionStatus, nativeConnectionStatus } from './connection-status'
 
 /** A message's idempotency key (telemetry 1a212342) — fixed here so the request shape is exact. */
 const KEY = '0190f5d6-1c2b-7a3d-8e4f-5a6b7c8d9e0f'
@@ -142,6 +144,7 @@ describe('request shapes', () => {
       body: { authFailureId: 'incident-1' },
     },
     { name: 'getRunnerModels', call: () => getRunnerModels('codex'), path: '/api/v1/models?runner=codex', method: 'GET' },
+    { name: 'getRunnerModels(refresh)', call: () => getRunnerModels('codex', { refresh: true }), path: '/api/v1/models?runner=codex&refresh=1', method: 'GET' },
     { name: 'getRunnerModels(claude)', call: () => getRunnerModels('claude'), path: '/api/v1/models?runner=claude', method: 'GET' },
     { name: 'getRunnerModels(opencode)', call: () => getRunnerModels('opencode'), path: '/api/v1/models?runner=opencode', method: 'GET' },
     { name: 'getRunnerModels(cursor)', call: () => getRunnerModels('cursor'), path: '/api/v1/models?runner=cursor', method: 'GET' },
@@ -221,7 +224,7 @@ describe('request shapes', () => {
       method: 'POST',
       body: { task: 'do it', workflow: 'quick-task', variants: 2 },
     },
-    { name: 'cancelRun', call: () => cancelRun('run-1'), path: '/api/v1/runs/run-1/cancel', method: 'POST' },
+    { name: 'cancelRun', call: () => cancelRun('run-1'), path: '/api/v1/runs/run-1/cancel', method: 'POST', body: {} },
     {
       name: 'archiveRun (default)',
       call: () => archiveRun('run-1'),
@@ -327,7 +330,7 @@ describe('request shapes', () => {
   ]
 
   it.each(cases)('$name hits $method $path', async ({ call, path, method, body }) => {
-    reply(path.startsWith('/api/v1/providers/') ? VALID_PROVIDER_STATUS : { ok: true })
+    reply(path.startsWith('/api/v1/providers/') ? VALID_PROVIDER_STATUS : path.endsWith('/cancel') ? { cancelled: true } : { ok: true })
     await call()
 
     const sent = lastCall()
@@ -400,7 +403,7 @@ describe('workspace branding logo client', () => {
       browseRoot: '~/source', projectsDir: '~/projects', skillsAutoUpdate: null,
       effectiveSkillsAutoUpdate: true,
       composerDefaults: { autonomous: null, worktree: null, inheritedAutonomous: 'source-dependent', inheritedWorktree: true },
-      resources: { maxParallel: 2, maxMonitoringSessions: 2, idleTimeoutMinutes: 15, monitoringWakeIntervalMinutes: 5, autoResumeOnUsageLimit: true, memoryLimitMb: null, worktreeRetentionDefault: 10 },
+      resources: { maxParallel: 2, maxMonitoringSessions: 2, idleTimeoutMinutes: 15, stallTimeoutMinutes: 10, monitoringWakeIntervalMinutes: 5, autoResumeOnUsageLimit: true, memoryLimitMb: null, maxActiveWorktrees: 6, maxHeavyRuns: 2, worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, worktreeRemoveGraceHours: 24, runsKept: 300, automationRunsKept: 300, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 }, },
       agentDefaults: {},
     })
     const config = await getWorkspaceConfig()
@@ -423,7 +426,7 @@ describe('project scope (multi-project spec, step 3.1)', () => {
     await getRuns()
     expect(lastCall().path).toBe('/api/v1/p/proj-a/runs')
 
-    reply({ ok: true })
+    reply({ cancelled: true })
     await cancelRun('run-1')
     expect(lastCall().path).toBe('/api/v1/p/proj-a/runs/run-1/cancel')
 
@@ -464,7 +467,7 @@ describe('response parsing', () => {
       monitoringWakeIntervalMinutes: 5,
       autoResumeOnUsageLimit: true,
       memoryLimitMb: null,
-      worktreeRetentionDefault: 10,
+      maxActiveWorktrees: 6, maxHeavyRuns: 2, worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, worktreeRemoveGraceHours: 24, runsKept: 300, automationRunsKept: 300, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
       ...resources,
     },
     agentDefaults: {},
@@ -849,5 +852,57 @@ describe('history responses are validated at the boundary (#827)', () => {
     const error = (await getRunHistory('nope').catch((e: unknown) => e)) as ApiError
     expect(error.status).toBe(404)
     expect(error.message).toBe('run not found')
+  })
+})
+
+describe("the CezarBot shell's 502", () => {
+  afterEach(() => nativeConnectionStatus.clear())
+
+  it('carries why the relay is down, and the next answer that gets through clears it', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('', {
+      status: 502,
+      headers: { 'X-Cezar-Unreachable': 'peer-offline', 'X-Cezar-Computer': encodeURIComponent('Studio Mac') },
+    }))
+    await expect(getHealth()).rejects.toBeInstanceOf(ApiError)
+    expect(nativeConnectionStatus.current()).toEqual({ reason: 'peer-offline', computerName: 'Studio Mac' })
+    reply({ ok: true })
+    await getHealth()
+    expect(nativeConnectionStatus.current()).toBeUndefined()
+  })
+})
+
+describe('whether cezar still answers plain requests', () => {
+  afterEach(() => connectionStatus.requestSettled(false))
+
+  it("is cezar's own answer, not a gateway's 502/503/504 or no answer at all", async () => {
+    reply({ ok: true })
+    await getHealth()
+    expect(connectionStatus.answering()).toBe(true)
+    for (const status of [502, 503, 504]) {
+      connectionStatus.requestSettled(true)
+      fetchMock.mockResolvedValueOnce(new Response('', { status }))
+      await expect(getHealth()).rejects.toBeInstanceOf(ApiError)
+      expect(connectionStatus.answering()).toBe(false)
+    }
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'nope' }), { status: 404 }))
+    await expect(getHealth()).rejects.toBeInstanceOf(ApiError)
+    expect(connectionStatus.answering()).toBe(true)
+    fetchMock.mockRejectedValueOnce(new TypeError('Load failed'))
+    await expect(getHealth()).rejects.toBeInstanceOf(ApiError)
+    expect(connectionStatus.answering()).toBe(false)
+  })
+})
+
+describe('getAgentSetup (spec 2026-11-25-agent-cli-install-and-update)', () => {
+  const STATE = { available: true, reason: null, interactive: true, session: null, agents: [] }
+
+  it('asks for the newest releases only with x-cezar-latest: 1', async () => {
+    reply(STATE)
+    await getAgentSetup({ latest: true })
+    expect(lastCall().path).toContain('/api/v1/providers/setup')
+    expect(lastCall().headers.get('x-cezar-latest')).toBe('1')
+    reply(STATE)
+    await getAgentSetup()
+    expect(lastCall().headers.get('x-cezar-latest')).toBeNull()
   })
 })

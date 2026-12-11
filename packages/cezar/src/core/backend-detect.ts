@@ -1,10 +1,11 @@
-import { execFile } from 'node:child_process';
+import { execFile } from './process-launch.ts';
 import { promisify } from 'node:util';
 import { resolveCursorAgentBin } from './cursor-agent-runner.ts';
 import type { RunnerId } from './agent-runner.ts';
 import { resolveAntigravityBin } from './antigravity-runner.ts';
 import { isForeignCursorAgent } from './cursor-bin.ts';
 import { cliVersionFrom } from './provider-auth.ts';
+import { installHintCommand } from './agent-install.ts';
 import { resolveClaudeBin } from './claude-bin.ts';
 import { geminiHasCredentials } from './gemini-credentials.ts';
 import { GEMINI_AUTH_HINT } from './gemini-ui-mapper.ts';
@@ -26,12 +27,43 @@ export interface BackendCheck {
 
 /**
  * Probe the host for everything cez leans on: the agent CLIs (`claude`, and
- * the optional `codex` / `opencode` / `cursor` / `pi` / `junie` / `copilot` / `agy` / `gemini`
+ * the optional `codex` / `opencode` / `cursor` / `pi` / `junie` / `copilot` / `omp` / `agy` / `gemini` / `kimi`
  * alternatives), `gh` (GitHub auth for PR creation) and `git`. Nothing is required except at
  * least one agent CLI — the GUI degrades gracefully, only offers the
  * runners that are present, and shows the hints for the rest.
  */
-export async function detectEnvironment(): Promise<BackendCheck[]> {
+export function detectEnvironment(): Promise<BackendCheck[]> {
+  return environmentRound.get();
+}
+
+/** After an agent install or update: the next caller starts a fresh round instead of joining one
+ *  that began before the CLI changed. */
+export function invalidateEnvironment(): void {
+  environmentRound.invalidate();
+}
+
+/** Concurrent callers share one in-flight `probe` (at boot the banner and health's pre-warm ask
+ *  together); `invalidate` detaches it so later callers start their own. */
+export function sharedRound<T>(probe: () => Promise<T>): { get(): Promise<T>; invalidate(): void } {
+  let inFlight: Promise<T> | undefined;
+  return {
+    get() {
+      if (inFlight) return inFlight;
+      const round: Promise<T> = probe().finally(() => {
+        if (inFlight === round) inFlight = undefined;
+      });
+      inFlight = round;
+      return round;
+    },
+    invalidate() {
+      inFlight = undefined;
+    },
+  };
+}
+
+const environmentRound = sharedRound(() => probeAll());
+
+function probeAll(): Promise<BackendCheck[]> {
   return Promise.all([
     probeClaude(),
     probeCodex(),
@@ -41,6 +73,7 @@ export async function detectEnvironment(): Promise<BackendCheck[]> {
     probeJunie(),
     probeAntigravity(),
     probeCopilot(),
+    probeOmp(),
     probeGemini(),
     probeKimi(),
     probeGh(),
@@ -80,15 +113,15 @@ async function probeClaude(): Promise<BackendCheck> {
     return {
       name: 'claude',
       available: false,
-      // npm, to match what cezar's own installer runs (`server-install/steps.ts`, `NPM_GLOBAL`)
-      // and what the cockpit's accounts panel tells users — and because it is the one route
-      // that works on every platform this runs on.
-      hint: 'install Claude Code (npm i -g @anthropic-ai/claude-code) and log in',
+      hint: `install Claude Code (${installHintCommand('claude')}) and log in`,
     };
   }
 }
 
 async function probeCodex(): Promise<BackendCheck> {
+  if (process.env.CEZ_DRY_RUN === '1') {
+    return { name: 'codex', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
+  }
   const bin = process.env.CEZ_CODEX_BIN ?? 'codex';
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
@@ -102,12 +135,15 @@ async function probeCodex(): Promise<BackendCheck> {
     return {
       name: 'codex',
       available: false,
-      hint: 'optional: install the Codex CLI (npm i -g @openai/codex) and log in to use the Codex runner',
+      hint: `optional: install the Codex CLI (${installHintCommand('codex')}) and log in to use the Codex runner`,
     };
   }
 }
 
 async function probeOpencode(): Promise<BackendCheck> {
+  if (process.env.CEZ_DRY_RUN === '1') {
+    return { name: 'opencode', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
+  }
   const bin = process.env.CEZ_OPENCODE_BIN ?? 'opencode';
   try {
     const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
@@ -121,7 +157,7 @@ async function probeOpencode(): Promise<BackendCheck> {
     return {
       name: 'opencode',
       available: false,
-      hint: 'optional: install OpenCode (https://opencode.ai) and configure a provider to use the OpenCode runner',
+      hint: `optional: install OpenCode (${installHintCommand('opencode')}) and configure a provider to use the OpenCode runner`,
     };
   }
 }
@@ -138,7 +174,7 @@ async function probeCursor(): Promise<BackendCheck> {
       return {
         name: 'cursor',
         available: false,
-        hint: `\`${bin}\` resolves but doesn't look like the Cursor CLI (got: ${stdout.trim().slice(0, 80)}); install it (curl https://cursor.com/install -fsS | bash) or set CEZ_CURSOR_AGENT_BIN`,
+        hint: `\`${bin}\` resolves but doesn't look like the Cursor CLI (got: ${stdout.trim().slice(0, 80)}); install it (${installHintCommand('cursor')}) or set CEZ_CURSOR_AGENT_BIN`,
       };
     }
     return {
@@ -151,7 +187,7 @@ async function probeCursor(): Promise<BackendCheck> {
     return {
       name: 'cursor',
       available: false,
-      hint: 'optional: install the Cursor CLI (curl https://cursor.com/install -fsS | bash) and run `agent login`',
+      hint: `optional: install the Cursor CLI (${installHintCommand('cursor')}) and run \`agent login\``,
     };
   }
 }
@@ -176,7 +212,7 @@ async function probePi(): Promise<BackendCheck> {
     return {
       name: 'pi',
       available: false,
-      hint: 'optional: install the pi CLI and log in to use the pi runner',
+      hint: `optional: install the pi CLI (${installHintCommand('pi')}) and log in to use the pi runner`,
     };
   }
 }
@@ -207,7 +243,7 @@ async function probeJunie(): Promise<BackendCheck> {
     return {
       name: 'junie',
       available: false,
-      hint: 'optional: install Junie (https://junie.jetbrains.com/cli) and log in to use the Junie runner',
+      hint: `optional: install Junie (${installHintCommand('junie')}) and log in to use the Junie runner`,
     };
   }
 }
@@ -241,7 +277,7 @@ async function probeAntigravity(): Promise<BackendCheck> {
     return {
       name: 'antigravity',
       available: false,
-      hint: 'optional: install the Antigravity CLI (https://antigravity.google/docs/cli) and sign in with `agy` to use the Antigravity runner',
+      hint: `optional: install the Antigravity CLI (${installHintCommand('antigravity')}) and sign in with \`agy\` to use the Antigravity runner`,
     };
   }
 }
@@ -267,7 +303,34 @@ async function probeCopilot(): Promise<BackendCheck> {
     return {
       name: 'copilot',
       available: false,
-      hint: 'optional: install GitHub Copilot CLI (`npm i -g @github/copilot`) and run `copilot login` to use the copilot runner',
+      hint: `optional: install GitHub Copilot CLI (\`${installHintCommand('copilot')}\`) and run \`copilot login\` to use the copilot runner`,
+    };
+  }
+}
+
+async function probeOmp(): Promise<BackendCheck> {
+  // Dry-run stands the runner up on the bundled mock (`scripts/mock-omp-rpc.mjs`).
+  if (process.env.CEZ_DRY_RUN === '1') {
+    return { name: 'omp', available: true, version: 'mock (CEZ_DRY_RUN=1)' };
+  }
+  const bin = process.env.CEZ_OMP_BIN ?? 'omp';
+  try {
+    // `omp --version` answers `omp/18.4.2` (an oclif banner), so accept any
+    // non-empty banner — same tolerance pi gets.
+    const { stdout } = await exec(bin, ['--version'], { timeout: 10_000 });
+    return {
+      name: 'omp',
+      available: true,
+      version: stdout.trim(),
+      hint: 'if not authenticated, run `omp` once and log in',
+    };
+  } catch {
+    // A missing `omp` CLI is never a boot failure — the runner just isn't
+    // offered, exactly like an absent pi/opencode.
+    return {
+      name: 'omp',
+      available: false,
+      hint: `optional: install OMP (${installHintCommand('omp')}) and log in to use the omp runner`,
     };
   }
 }
@@ -291,7 +354,7 @@ async function probeGemini(): Promise<BackendCheck> {
     return {
       name: 'gemini',
       available: false,
-      hint: `optional: install Gemini CLI (npm i -g @google/gemini-cli) to use the Gemini runner. ${GEMINI_AUTH_HINT}`,
+      hint: `optional: install Gemini CLI (${installHintCommand('gemini')}) to use the Gemini runner. ${GEMINI_AUTH_HINT}`,
     };
   }
 }
@@ -313,7 +376,7 @@ async function probeKimi(): Promise<BackendCheck> {
     return {
       name: 'kimi',
       available: false,
-      hint: 'optional: install Kimi Code (https://moonshotai.github.io/kimi-code/) and run `kimi login` to use the Kimi runner',
+      hint: `optional: install Kimi Code (${installHintCommand('kimi')}) and run \`kimi login\` to use the Kimi runner`,
     };
   }
 }

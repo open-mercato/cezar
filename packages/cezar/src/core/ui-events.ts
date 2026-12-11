@@ -21,11 +21,12 @@
  * This module is pure vocabulary: no runtime imports, no runner coupling.
  * Mirrored into `packages/api-client/src/protocol/`.
  */
+import type { QuestionClosed } from '@open-mercato/cezar-contract';
 
 /** The backend that produced a session — mirrors `RunnerId` in
  *  `agent-runner.ts` (kept structurally identical; a type-level test
  *  guards against drift so this module stays dependency-free). */
-export type UiBackend = 'claude' | 'codex' | 'opencode' | 'cursor' | 'pi' | 'junie' | 'copilot' | 'antigravity' | 'gemini' | 'kimi';
+export type UiBackend = 'claude' | 'codex' | 'opencode' | 'cursor' | 'pi' | 'junie' | 'copilot' | 'omp' | 'antigravity' | 'gemini' | 'kimi';
 
 /**
  * Tool lifecycle status (ACP: pending/in_progress/completed/failed).
@@ -260,6 +261,17 @@ export interface UiTurnCompletedEvent {
   stopReason: StopReason;
   usage?: TokenUsage;
   costUsd?: number;
+  /** Every model the turn billed, with its share when known — claude's `result.modelUsage`.
+   *  A turn can use several (a Haiku sub-call); absent when the backend does not report it. */
+  models?: UiModelUsage[];
+}
+
+/** One model's share of a turn (`turn.completed.models`). */
+export interface UiModelUsage {
+  model: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
 }
 
 /** An item entered the stream (tools usually with status pending/running). */
@@ -349,17 +361,59 @@ export interface UiAskQuestion {
 }
 
 /**
+ * A task's question closed without being answered from its card, or was answered (Questions inbox
+ * spec). The thread redraws the card in its quiet closed state; a replay draws the same.
+ */
+export interface UiAskClosedEvent {
+  type: 'ask.closed';
+  requestId: string;
+  reason: QuestionClosed['reason'];
+  detail?: string;
+  replacedBy?: string;
+  answer?: string;
+}
+
+/** Build the `ask.closed` event for a closed task question; the answer is bounded like the record's. */
+export function askClosedEvent(
+  requestId: string,
+  closed: { reason: UiAskClosedEvent['reason']; detail?: string; replacedBy?: string; answer?: string },
+): UiAskClosedEvent {
+  return {
+    type: 'ask.closed',
+    requestId,
+    reason: closed.reason,
+    ...(closed.detail ? { detail: closed.detail } : {}),
+    ...(closed.replacedBy ? { replacedBy: closed.replacedBy } : {}),
+    ...(closed.answer ? { answer: closed.answer.slice(0, 4000) } : {}),
+  };
+}
+
+/** What a publishing question would publish, shown in its card (contract `questionPreviewSchema`). */
+export interface UiAskPreview {
+  kind?: 'review' | 'comment' | 'pr-body' | 'release-note' | 'other';
+  summary?: string;
+  recommendation?: { state?: 'comment' | 'approve' | 'request-changes'; reason: string };
+  body?: string;
+  items?: Array<{ id?: string; file?: string; line?: number; body: string; hunk?: string; severity?: string }>;
+  prUrl?: string;
+  report?: string;
+  links?: Array<{ label: string; url: string }>;
+}
+
+/**
  * The agent asked the user a structured multiple-choice question via a
  * `CEZ:ASK` marker (spec `2026-07-18-askuser-across-runners`). Emitted by the
  * RunManager off the assembled turn text — uniform across claude/codex/opencode
  * with no per-backend mapper work. The run parks `waiting`; the cockpit renders
- * clickable option chips. Resolution is client-side — the next user message for
- * the run closes the card — so there is no separate `ask.resolved` event.
+ * clickable option chips. A `CEZ:ASK` card stays open until its `ask.closed`
+ * (Questions inbox spec); a plain chat reply no longer closes it.
  */
 export interface UiAskRequestedEvent {
   type: 'ask.requested';
   requestId: string;
   questions: UiAskQuestion[];
+  /** What the card would publish; absent on an ordinary question. */
+  preview?: UiAskPreview;
   /** Who asks: absent = the agent (a `CEZ:ASK` marker); `'workflow'` = a graph gate or
    *  question node (spec 2026-09-30-workflow-node-editor) — the card says so. */
   source?: 'workflow';
@@ -403,6 +457,7 @@ export type UiEvent =
   | UiPermissionRequestedEvent
   | UiPermissionResolvedEvent
   | UiAskRequestedEvent
+  | UiAskClosedEvent
   | UiUsageUpdatedEvent
   | UiImageEvent;
 

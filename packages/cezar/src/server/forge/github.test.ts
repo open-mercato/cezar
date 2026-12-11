@@ -25,15 +25,18 @@ import {
   resolveRepoHandle,
   createGithubDriver,
   detectGithubCached,
+  evictGithubProjectCaches,
   fetchGithubComments,
   fetchTimelinePages,
   fetchCommentCounts,
   fetchCommitChecks,
   fetchPrHeadChecks,
+  fetchPrWatchFingerprint,
   fetchPrChecks,
   fetchPrMergeState,
   fetchRefStatuses,
   fetchGithubRefStatus,
+  readExactPrStatus,
   whyLine,
   derivePrReferenceStatus,
   deriveIssueReferenceStatus,
@@ -47,7 +50,6 @@ import {
   ghCheckRunSchema,
   ghTimelineEventSchema,
   mergeThread,
-  mergePreflightAllowed,
   normalizeComments,
   normalizeEvents,
   normalizeReviews,
@@ -61,6 +63,7 @@ import {
   TIMELINE_EVENT_KINDS,
 } from './github.ts';
 import type { ForgeComment } from './types.ts';
+import { onPrClosed } from './pr-closed.ts';
 
 /** `rollupToChecks` collapses a `gh … --json statusCheckRollup` array — already zod-validated
  *  via `ghCheckRunSchema` at the call site — down to the single enum the GitHub tab renders,
@@ -221,14 +224,14 @@ describe('normalizeMergeState', () => {
       allow_rebase_merge: true,
     }, { readable: true, requiredChecks: [] });
     expect(unknown.eligibility).toBe('unknown');
-    expect(unknown.canOverride).toBe(true);
+    expect(unknown.canOverride).toBe(false);
     const changesRequested = normalizeMergeState({ ...ready, reviewDecision: 'CHANGES_REQUESTED' }, {
       allow_merge_commit: true,
       allow_squash_merge: true,
       allow_rebase_merge: true,
     }, { readable: true, requiredChecks: [] });
     expect(changesRequested.eligibility).toBe('blocked');
-    expect(changesRequested.canOverride).toBe(true);
+    expect(changesRequested.canOverride).toBe(false);
     expect(normalizeMergeState(ready, {
       allow_merge_commit: true,
       allow_squash_merge: true,
@@ -247,16 +250,7 @@ describe('normalizeMergeState', () => {
     expect(normalizeMergeState({ ...ready, mergeable: 'CONFLICTING' }, policy).canOverride).toBe(false);
   });
 
-  it('requires explicit override intent before attempting an overridable merge', () => {
-    const state = normalizeMergeState({ ...ready, reviewDecision: 'REVIEW_REQUIRED' }, {
-      allow_merge_commit: true,
-      allow_squash_merge: true,
-      allow_rebase_merge: true,
-    }, { readable: true, requiredChecks: [] });
-    expect(mergePreflightAllowed(state)).toBe(false);
-    expect(mergePreflightAllowed(state, true)).toBe(true);
-    expect(mergePreflightAllowed({ ...state, canOverride: false }, true)).toBe(false);
-  });
+
 });
 
 /** Comment counts (#499 Phase 1): the GraphQL seam that replaces the hard-coded `comments: 0`.
@@ -537,6 +531,23 @@ describe('fetchGithub per-project list-cache isolation (step 2.6)', () => {
     expect(execFileMock.mock.calls.length).toBe(calls);
     // …and it is A's data, not B's (B's fetch didn't overwrite A's key).
     expect(a2.issues[0]?.title).toBe('a-issue');
+  });
+
+  it('evicts cached list pages and PR details for only the project whose merge state changed', async () => {
+    const root = '/repo/queue-exit/proj-a';
+    const other = '/repo/queue-exit/proj-b';
+    const cursors = { prsCursor: 'page-two' };
+    const page = await fetchGithub(root, false, 50, cursors);
+    const thread = await fetchGithubComments(root, 'pr', 42);
+    const otherPage = await fetchGithub(other, false, 50, cursors);
+    const otherThread = await fetchGithubComments(other, 'pr', 42);
+
+    evictGithubProjectCaches(root);
+
+    expect(await fetchGithub(root, false, 50, cursors)).not.toBe(page);
+    expect(await fetchGithubComments(root, 'pr', 42)).not.toBe(thread);
+    expect(await fetchGithub(other, false, 50, cursors)).toBe(otherPage);
+    expect(await fetchGithubComments(other, 'pr', 42)).toBe(otherThread);
   });
 });
 
@@ -2512,20 +2523,83 @@ describe('fetchRefStatuses', () => {
   });
   const reply = (repository: Record<string, unknown>) => JSON.stringify({ data: { repository } });
 
+  it('uses only a current, exact forge duplicate relationship on a closed PR as supersession', async () => {
+    const source = 'https://github.com/example/Rome/pull/16';
+    const target = 'https://github.com/example/rome/pull/28';
+    const mark = { __typename: 'MarkedAsDuplicateEvent', canonical: { url: target }, duplicate: { url: source } };
+    const closed = { url: source, state: 'CLOSED', title: 'Closed in favor of work elsewhere' };
+    const resolve = async (over: Record<string, unknown>, nodes: unknown[]) => {
+      const result = await fetchRefStatuses(async (query) => {
+        expect(query).toContain('MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT');
+        return reply({ r0: prNode({ ...closed, ...over, duplicates: { nodes } }) });
+      }, 'example', 'Rome', [16]);
+      return result.resolved[16];
+    };
+    expect(await resolve({}, [mark])).toMatchObject({ status: 'closed', supersededBy: target });
+    expect((await resolve({}, [mark, { __typename: 'UnmarkedAsDuplicateEvent' }]))?.supersededBy).toBeUndefined();
+    expect((await resolve({}, [{ ...mark, duplicate: { url: 'https://github.com/example/rome/pull/15' } }]))?.supersededBy).toBeUndefined();
+    expect((await resolve({}, [{ ...mark, canonical: { url: 'https://github.com/example/other/pull/28' } }]))?.supersededBy).toBeUndefined();
+    expect((await resolve({ state: 'OPEN' }, [mark]))?.supersededBy).toBeUndefined();
+    expect((await resolve({ title: 'Folded into #17' }, []))?.supersededBy).toBeUndefined();
+  });
+
+  it('distinguishes a writable, clean PR from positive-looking chip statuses', async () => {
+    const clean = { mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED' };
+    const { resolved } = await fetchRefStatuses(async () => reply({
+      viewerPermission: 'WRITE',
+      r0: prNode(clean),
+      r1: prNode({ ...clean, mergeStateStatus: 'BLOCKED' }),
+      r2: prNode({ ...clean, mergeable: 'CONFLICTING' }),
+      r3: prNode({ ...clean, isDraft: true }),
+      r4: prNode({ ...clean, reviewDecision: 'REVIEW_REQUIRED' }),
+      r5: prNode({ ...clean, state: 'MERGED' }),
+      r6: prNode({ ...clean, mergeable: 'UNKNOWN' }),
+    }), 'o', 'n', [1, 2, 3, 4, 5, 6, 7]);
+    expect(Object.keys(resolved).filter((number) => resolved[Number(number)]?.mergeReady)).toEqual(['1']);
+    expect(resolved[2]?.status).toBe('ready');
+    expect(resolved[3]?.status).toBe('ready');
+    expect(resolved[4]?.status).toBe('draft');
+    const readOnly = await fetchRefStatuses(async () => reply({ viewerPermission: 'READ', r0: prNode(clean) }), 'o', 'n', [1]);
+    expect(readOnly.resolved[1]).toMatchObject({ status: 'ready' });
+    expect(readOnly.resolved[1]?.mergeReady).toBeUndefined();
+  });
+
   it('asks one alias per NUMBER and files each answer under what it turned out to be', async () => {
     // Issues and pull requests share one numbering space, so `issueOrPullRequest` is the question
     // with an answer — and the answer says which kind it is, rather than trusting the caller.
     let sent = '';
     const runGraphql = vi.fn(async (query: string) => {
       sent = query;
-      return reply({ r0: prNode(), r1: prNode({ state: 'MERGED' }), r2: issueNode({ state: 'CLOSED', stateReason: 'NOT_PLANNED' }) });
+      return reply({
+        r0: prNode({ title: 'Retry checkout after a timeout', url: 'https://github.com/o/n/pull/7' }),
+        r1: prNode({ state: 'MERGED' }),
+        r2: issueNode({ state: 'CLOSED', stateReason: 'NOT_PLANNED' }),
+      });
     });
     const { resolved: out } = await fetchRefStatuses(runGraphql, 'o', 'n', [7, 12, 3]);
     expect(runGraphql).toHaveBeenCalledTimes(1);
     expect(sent).toContain('issueOrPullRequest');
-    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'mergeable' });
+    expect(sent).toContain('... on PullRequest { title url state');
+    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'mergeable', title: 'Retry checkout after a timeout', url: 'https://github.com/o/n/pull/7' });
     expect(out[12]).toEqual({ kind: 'pr', status: 'merged' });
     expect(out[3]).toEqual({ kind: 'issue', status: 'not-planned' });
+  });
+
+  it('keeps when a merged or closed PR ended, from the same query (spec 2026-11-23-needs-you-triage)', async () => {
+    let sent = '';
+    const runGraphql = vi.fn(async (query: string) => {
+      sent = query;
+      return reply({
+        r0: prNode({ state: 'MERGED', mergedAt: '2026-11-20T10:00:00Z', closedAt: '2026-11-20T10:00:00Z' }),
+        r1: prNode({ state: 'CLOSED', mergedAt: null, closedAt: '2026-11-21T09:00:00Z' }),
+        r2: prNode({ mergedAt: null, closedAt: null }),
+      });
+    });
+    const { resolved: out } = await fetchRefStatuses(runGraphql, 'o', 'n', [1, 2, 3]);
+    expect(sent).toContain('mergedAt closedAt');
+    expect(out[1]).toMatchObject({ status: 'merged', endedAt: '2026-11-20T10:00:00Z' });
+    expect(out[2]).toMatchObject({ status: 'closed', endedAt: '2026-11-21T09:00:00Z' });
+    expect(out[3]).not.toHaveProperty('endedAt');
   });
 
   it('files a number the CALLER thought was a PR under the kind it really is', async () => {
@@ -2860,6 +2934,41 @@ describe('fetchGithubRefStatus', () => {
     const second = await fetchGithubRefStatus('/repo/ref-status-cache', { prs: [7] });
     expect(second.available && second.prs[7]).toBe('merged');
     expect(execFileMock.mock.calls.length).toBe(calls); // nothing spawned the second time
+  });
+
+  it('shares an exact PR batch with the default repo only if the remote and number match', async () => {
+    const root = '/repo/ref-status-exact';
+    const rome = { host: 'github.com', owner: 'owner', repo: 'Rome', number: 16 };
+    const defaultPr = { ...rome, repo: 'n' };
+    const graphqlCalls = () => execFileMock.mock.calls.filter(([bin, argv]) => bin === 'gh' && (argv as string[])[1] === 'graphql');
+    stubGh(JSON.stringify({ data: { repository: {
+      r0: { __typename: 'PullRequest', state: 'MERGED', url: 'https://github.com/owner/n/pull/16' },
+    } } }));
+    await Promise.all([fetchGithubRefStatus(root, { prs: [16] }, defaultPr), fetchGithubRefStatus(root, { prs: [16] })]);
+    expect(graphqlCalls()).toHaveLength(1);
+    expect(readExactPrStatus(root, defaultPr)?.status).toBe('merged');
+
+    await fetchGithubRefStatus(root, { prs: [16] }, rome);
+    expect(readExactPrStatus(root, rome)).toBeUndefined();
+    expect(graphqlCalls()).toHaveLength(2);
+    expect(graphqlCalls()[1]?.[1]).toEqual(expect.arrayContaining(['--hostname', 'github.com', 'owner=owner', 'name=Rome']));
+  });
+
+  it('reports a fresh merged or closed PR to the closed-PR bus, never an open one or a cached read', async () => {
+    const heard: Array<[string, number, string]> = [];
+    const stop = onPrClosed((root, number, state) => heard.push([root, number, state]));
+    try {
+      stubGh(JSON.stringify({ data: { repository: {
+        r0: { __typename: 'PullRequest', state: 'MERGED', isDraft: false, reviewDecision: null, commits: { nodes: [] } },
+        r1: { __typename: 'PullRequest', state: 'CLOSED', isDraft: false, reviewDecision: null, commits: { nodes: [] } },
+        r2: { __typename: 'PullRequest', state: 'OPEN', isDraft: false, reviewDecision: null, commits: { nodes: [] } },
+      } } }));
+      await fetchGithubRefStatus('/repo/ref-status-bus', { prs: [7, 8, 9] });
+      await fetchGithubRefStatus('/repo/ref-status-bus', { prs: [7, 8, 9] });
+      expect(heard).toEqual([['/repo/ref-status-bus', 7, 'merged'], ['/repo/ref-status-bus', 8, 'closed']]);
+    } finally {
+      stop();
+    }
   });
 
   it('names the conflicting pull requests beside the statuses, and only those', async () => {
@@ -3271,6 +3380,23 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
       { code: 1, stdout: '', stderr: '' },
     );
 
+  /** GitHub's 404 for a rule that is not configured, as `gh api` reports it. */
+  const notProtected = (message: string) =>
+    Object.assign(new Error(`Command failed: gh api …\ngh: ${message} (HTTP 404)`), {
+      code: 1,
+      stdout: JSON.stringify({ message, status: '404' }),
+      stderr: `gh: ${message} (HTTP 404)`,
+    });
+
+  /** A 403 body as `gh api` reports it: the JSON on stdout, the message on stderr. */
+  const forbiddenWith = (message: string) =>
+    Object.assign(new Error(`Command failed: gh api …\ngh: ${message} (HTTP 403)`), {
+      code: 1,
+      stdout: JSON.stringify({ message, documentation_url: 'https://docs.github.com/rest', status: '403' }),
+      stderr: `gh: ${message} (HTTP 403)`,
+    });
+  const planGated = () => forbiddenWith('Upgrade to GitHub Pro or make this repository public to enable this feature.');
+
   const aggregate = (state: string | null) => ({
     data: { repository: { p0: { commits: { nodes: [{ commit: { statusCheckRollup: state === null ? null : { state } } }] } } } },
   });
@@ -3282,6 +3408,9 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
     detail?: () => unknown;
     aggregate?: () => unknown;
     protection?: () => unknown;
+    reviews?: () => unknown;
+    rules?: () => unknown;
+    branch?: () => unknown;
   }) {
     const calls: string[] = [];
     execFileMock.mockImplementation((...args: unknown[]) => {
@@ -3305,10 +3434,22 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
         return answer(routes.core ?? (() => corePr));
       }
       if (argv[0] === 'api' && argv[1] === 'graphql') {
+        if (argv.some((arg) => arg.includes('isInMergeQueue'))) {
+          return answer(() => { throw notAccessible('gh api graphql (queue membership)'); });
+        }
         return answer(routes.aggregate ?? (() => { throw notAccessible('gh api graphql'); }));
+      }
+      if (argv[0] === 'api' && (argv[1] ?? '').includes('/protection/required_pull_request_reviews')) {
+        return answer(routes.reviews ?? (() => { throw notProtected('Required pull request reviews not enabled'); }));
       }
       if (argv[0] === 'api' && (argv[1] ?? '').includes('/protection/')) {
         return answer(routes.protection ?? (() => { throw notAccessible('gh api …/protection/required_status_checks'); }));
+      }
+      if (argv[0] === 'api' && (argv[1] ?? '').includes('/rules/branches/')) {
+        return answer(routes.rules ?? (() => []));
+      }
+      if (argv[0] === 'api' && /\/branches\/[^/]+$/.test(argv[1] ?? '')) {
+        return answer(routes.branch ?? (() => { throw notAccessible('gh api …/branches/main'); }));
       }
       if (argv[0] === 'api') return answer(() => policy);
       return cb(new Error(`unexpected gh ${argv.join(' ')}`), null);
@@ -3333,7 +3474,7 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
     const coreCall = calls.find((c) => c.includes(CORE_FIELDS));
     expect(coreCall).toBeDefined();
     expect(coreCall).not.toContain('statusCheckRollup');
-    expect(calls).toContain('pr view 353 --json statusCheckRollup');
+    expect(calls).toContain('pr view 353 --repo github.com/acme/demo --json statusCheckRollup');
   });
 
   it('keeps mergeable, mergeStateStatus and reviewDecision when the rollup detail is unreadable', async () => {
@@ -3362,7 +3503,7 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
   });
 
   it('still blocks on a red CI it could only read in aggregate', async () => {
-    routeGh({ aggregate: () => aggregate('FAILURE'), protection: () => ['ci'] });
+    routeGh({ aggregate: () => aggregate('FAILURE'), protection: () => ({ contexts: ['ci'] }) });
 
     const out = await fetchPrMergeState('/repo/aggregate-red', repoRef, 353);
 
@@ -3379,7 +3520,7 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
   it('says so, rather than "no checks", when neither tier is readable', async () => {
     // Empty `checks` with a `detailed` tier means "this PR has no CI"; here it means "we never
     // found out", and that must never read as ready to merge.
-    routeGh({ protection: () => ['ci'] });
+    routeGh({ protection: () => ({ contexts: ['ci'] }) });
 
     const out = await fetchPrMergeState('/repo/both-dark', repoRef, 353);
 
@@ -3389,11 +3530,11 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
     expect(out.mergeState.eligibility).toBe('unknown');
     expect(out.mergeState.blockers.map((b) => b.code)).toContain('checks-unknown');
     expect(out.mergeState.canMerge).toBe(false);
-    expect(out.mergeState.canOverride).toBe(true); // a human may still merge deliberately
+    expect(out.mergeState.canOverride).toBe(false);
   });
 
   it('reports a head with no CI as no CI, not as an unreadable tier', async () => {
-    routeGh({ aggregate: () => aggregate(null), protection: () => ['ci'] });
+    routeGh({ aggregate: () => aggregate(null), protection: () => ({ contexts: ['ci'] }) });
 
     const out = await fetchPrMergeState('/repo/no-ci', repoRef, 353);
 
@@ -3406,7 +3547,7 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
   it('keeps the full per-check detail on a token that can read it', async () => {
     // The classic-token shape — nothing about the split may cost the readable case its rows.
     routeGh({
-      protection: () => ['lint · typecheck · build'],
+      protection: () => ({ contexts: [], checks: [{ context: 'lint · typecheck · build' }] }),
       detail: () => ({
         statusCheckRollup: [
           { name: 'lint · typecheck · build', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/1' },
@@ -3433,7 +3574,265 @@ describe('fetchPrMergeState and an unreadable statusCheckRollup (#969)', () => {
 
     await fetchPrMergeState('/repo/no-wasted-call', repoRef, 353);
 
-    expect(calls.some((c) => c.startsWith('api graphql'))).toBe(false);
+    expect(calls.some((c) => c.startsWith('api graphql') && c.includes('statusCheckRollup'))).toBe(false);
+  });
+
+  describe('reading the base branch rules', () => {
+    const noReviewPolicy = { ...corePr, reviewDecision: '' };
+    const passingDetail = () => ({ statusCheckRollup: [{ name: 'ci', conclusion: 'SUCCESS' }] });
+
+    it('treats an unprotected branch as readable with no requirements', async () => {
+      routeGh({
+        core: () => noReviewPolicy,
+        detail: passingDetail,
+        protection: () => { throw notProtected('Branch not protected'); },
+        reviews: () => { throw notProtected('Branch not protected'); },
+      });
+
+      const out = await fetchPrMergeState('/repo/unprotected', repoRef, 353);
+
+      if (!out.available) throw new Error('expected the merge state to survive');
+      expect(out.mergeState.reviewDecision).toBe('not-required');
+      expect(out.mergeState.checks).toEqual([{ name: 'ci', state: 'passing', required: false }]);
+      expect(out.mergeState.blockers).toEqual([]);
+      expect(out.mergeState.canMerge).toBe(true);
+    });
+
+    it('reads classic protection: required checks and a required review', async () => {
+      routeGh({
+        core: () => noReviewPolicy,
+        detail: passingDetail,
+        protection: () => ({ contexts: ['ci'] }),
+        reviews: () => ({ required_approving_review_count: 1 }),
+      });
+
+      const out = await fetchPrMergeState('/repo/classic-rules', repoRef, 353);
+
+      if (!out.available) throw new Error('expected the merge state to survive');
+      expect(out.mergeState.checks[0]?.required).toBe(true);
+      // Reviews are required, so an empty decision is not GitHub saying "none needed".
+      expect(out.mergeState.reviewDecision).toBe('unknown');
+      expect(out.mergeState.blockers.map((b) => b.code)).toEqual(['rules-unknown']);
+      expect(out.mergeState.canMerge).toBe(false);
+    });
+
+    it('treats classic protection without status checks as no required checks', async () => {
+      routeGh({
+        detail: passingDetail,
+        protection: () => { throw notProtected('Required status checks not enabled'); },
+      });
+
+      const out = await fetchPrMergeState('/repo/classic-no-checks', repoRef, 353);
+
+      if (!out.available) throw new Error('expected the merge state to survive');
+      expect(out.mergeState.checks[0]?.required).toBe(false);
+      expect(out.mergeState.canMerge).toBe(true);
+    });
+
+    it('reads ruleset-only required checks and reviews', async () => {
+      routeGh({
+        core: () => noReviewPolicy,
+        detail: () => ({
+          statusCheckRollup: [
+            { name: 'ci', conclusion: 'SUCCESS' },
+            { name: 'lint', conclusion: 'SUCCESS' },
+          ],
+        }),
+        protection: () => { throw notProtected('Branch not protected'); },
+        reviews: () => { throw notProtected('Branch not protected'); },
+        rules: () => [
+          { type: 'deletion' },
+          { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'ci', integration_id: 1 }] } },
+          { type: 'pull_request', parameters: { required_approving_review_count: 1, require_code_owner_review: false } },
+        ],
+      });
+
+      const out = await fetchPrMergeState('/repo/rulesets', repoRef, 353);
+
+      if (!out.available) throw new Error('expected the merge state to survive');
+      expect(out.mergeState.checks.map((c) => [c.name, c.required])).toEqual([['ci', true], ['lint', false]]);
+      expect(out.mergeState.reviewDecision).toBe('unknown');
+      expect(out.mergeState.blockers.map((b) => b.code)).toEqual(['rules-unknown']);
+      expect(out.mergeState.canMerge).toBe(false);
+    });
+
+    it('lets an approved PR through ruleset-required reviews', async () => {
+      routeGh({
+        detail: passingDetail,
+        protection: () => { throw notProtected('Branch not protected'); },
+        reviews: () => { throw notProtected('Branch not protected'); },
+        rules: () => [{ type: 'pull_request', parameters: { required_approving_review_count: 1 } }],
+      });
+
+      const out = await fetchPrMergeState('/repo/rulesets-approved', repoRef, 353);
+
+      if (!out.available) throw new Error('expected the merge state to survive');
+      expect(out.mergeState.reviewDecision).toBe('approved');
+      expect(out.mergeState.canMerge).toBe(true);
+    });
+
+    describe('on a plan without branch protection (#2173)', () => {
+      const gated = { protection: () => { throw planGated(); }, reviews: () => { throw planGated(); }, rules: () => { throw planGated(); } };
+
+      it('reads an unprotected base branch as no policy', async () => {
+        const calls = routeGh({ core: () => noReviewPolicy, detail: passingDetail, ...gated, branch: () => ({ name: 'main', protected: false }) });
+
+        const out = await fetchPrMergeState('/repo/free-private', repoRef, 353);
+
+        if (!out.available) throw new Error('expected the merge state to survive');
+        expect(calls).toContain('api repos/acme/demo/branches/main --hostname github.com');
+        expect(out.mergeState.reviewDecision).toBe('not-required');
+        expect(out.mergeState.checks).toEqual([{ name: 'ci', state: 'passing', required: false }]);
+        expect(out.mergeState.blockers).toEqual([]);
+        expect(out.mergeState.canMerge).toBe(true);
+      });
+
+      it('reads a body without `status` by the HTTP code gh reports', async () => {
+        const message = 'Upgrade to GitHub Pro or make this repository public to enable this feature.';
+        const noStatus = (stderr: string) => () => {
+          throw Object.assign(new Error(`Command failed: gh api …\n${stderr}`), { code: 1, stdout: JSON.stringify({ message }), stderr });
+        };
+        const cases = [
+          { stderr: `gh: ${message} (HTTP 403)`, canMerge: true },
+          { stderr: `gh: ${message} (HTTP 404)`, canMerge: false },
+        ];
+        for (const [i, { stderr, canMerge }] of cases.entries()) {
+          __clearMergeStateCacheForTests();
+          const gate = noStatus(stderr);
+          routeGh({ core: () => noReviewPolicy, detail: passingDetail, protection: gate, reviews: gate, rules: gate, branch: () => ({ name: 'main', protected: false }) });
+
+          const out = await fetchPrMergeState(`/repo/ghes-no-status-${i}`, repoRef, 353);
+
+          if (!out.available) throw new Error('expected the merge state to survive');
+          expect(out.mergeState.canMerge).toBe(canMerge);
+        }
+      });
+
+      it('keeps the CI and mergeable gates', async () => {
+        routeGh({
+          core: () => ({ ...noReviewPolicy, mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }),
+          detail: () => ({ statusCheckRollup: [{ name: 'ci', conclusion: 'FAILURE' }] }),
+          ...gated,
+          branch: () => ({ name: 'main', protected: false }),
+        });
+
+        const out = await fetchPrMergeState('/repo/free-private-red', repoRef, 353);
+
+        if (!out.available) throw new Error('expected the merge state to survive');
+        expect(out.mergeState.blockers.map((b) => b.code)).not.toContain('rules-unknown');
+        expect(out.mergeState.canMerge).toBe(false);
+      });
+
+      it('fails closed on a 403 with any other message', async () => {
+        const other = () => { throw forbiddenWith('Resource not accessible by integration'); };
+        routeGh({ core: () => noReviewPolicy, detail: passingDetail, ...gated, rules: other, branch: () => ({ name: 'main', protected: false }) });
+
+        const out = await fetchPrMergeState('/repo/other-403', repoRef, 353);
+
+        if (!out.available) throw new Error('expected the merge state to survive');
+        expect(out.mergeState.blockers.map((b) => b.code)).toEqual(['rules-unknown']);
+        expect(out.mergeState.canMerge).toBe(false);
+      });
+
+      it('fails closed when the branch says it is protected', async () => {
+        routeGh({ core: () => noReviewPolicy, detail: passingDetail, ...gated, branch: () => ({ name: 'main', protected: true }) });
+
+        const out = await fetchPrMergeState('/repo/protected-403', repoRef, 353);
+
+        if (!out.available) throw new Error('expected the merge state to survive');
+        expect(out.mergeState.reviewDecision).toBe('unknown');
+        expect(out.mergeState.blockers.map((b) => b.code)).toEqual(['rules-unknown']);
+        expect(out.mergeState.canMerge).toBe(false);
+      });
+
+      it('fails closed when the branch cannot be read or does not match', async () => {
+        const answers: Array<() => unknown> = [
+          () => { throw forbiddenWith('Bad credentials'); },
+          () => 'not json',
+          () => ({ name: 'main' }),
+          () => ({ name: 'main', protected: 'false' }),
+          () => ({ name: 'develop', protected: false }),
+        ];
+        for (const [i, branch] of answers.entries()) {
+          __clearMergeStateCacheForTests();
+          routeGh({ core: () => noReviewPolicy, detail: passingDetail, ...gated, branch });
+
+          const out = await fetchPrMergeState(`/repo/branch-unreadable-${i}`, repoRef, 353);
+
+          if (!out.available) throw new Error('expected the merge state to survive');
+          expect(out.mergeState.blockers.map((b) => b.code)).toEqual(['rules-unknown']);
+          expect(out.mergeState.canMerge).toBe(false);
+        }
+      });
+
+      it('fails closed when a readable source contradicts "unprotected"', async () => {
+        routeGh({
+          core: () => noReviewPolicy,
+          detail: passingDetail,
+          ...gated,
+          rules: () => [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'ci' }] } }],
+          branch: () => ({ name: 'main', protected: false }),
+        });
+
+        const out = await fetchPrMergeState('/repo/contradicted', repoRef, 353);
+
+        if (!out.available) throw new Error('expected the merge state to survive');
+        expect(out.mergeState.blockers.map((b) => b.code)).toEqual(['rules-unknown']);
+        expect(out.mergeState.canMerge).toBe(false);
+      });
+
+      it('accepts a mix of plan-gated, "not configured" and empty rulesets', async () => {
+        routeGh({
+          core: () => noReviewPolicy,
+          detail: passingDetail,
+          protection: () => { throw planGated(); },
+          reviews: () => { throw notProtected('Branch not protected'); },
+          rules: () => [],
+          branch: () => ({ name: 'main', protected: false }),
+        });
+
+        const out = await fetchPrMergeState('/repo/free-mixed', repoRef, 353);
+
+        if (!out.available) throw new Error('expected the merge state to survive');
+        expect(out.mergeState.blockers).toEqual([]);
+        expect(out.mergeState.canMerge).toBe(true);
+      });
+    });
+
+    it('fails closed when protection answers 403', async () => {
+      const forbidden = Object.assign(
+        new Error('Command failed: gh api …\ngh: Resource not accessible by integration (HTTP 403)'),
+        { code: 1, stdout: '', stderr: 'gh: Resource not accessible by integration (HTTP 403)' },
+      );
+      routeGh({ core: () => noReviewPolicy, detail: passingDetail, protection: () => { throw forbidden; } });
+
+      const out = await fetchPrMergeState('/repo/forbidden', repoRef, 353);
+
+      if (!out.available) throw new Error('expected the merge state to survive');
+      expect(out.mergeState.reviewDecision).toBe('unknown');
+      expect(out.mergeState.checks[0]?.required).toBeNull();
+      expect(out.mergeState.blockers.map((b) => b.code)).toEqual(['rules-unknown']);
+      expect(out.mergeState.canMerge).toBe(false);
+      expect(out.mergeState.canOverride).toBe(false);
+    });
+
+    it('fails closed on a 404 that is not "not configured", or unreadable rulesets', async () => {
+      routeGh({ core: () => noReviewPolicy, detail: passingDetail, protection: () => { throw notProtected('Not Found'); } });
+      const notFound = await fetchPrMergeState('/repo/not-found', repoRef, 353);
+      if (!notFound.available) throw new Error('expected the merge state to survive');
+      expect(notFound.mergeState.canMerge).toBe(false);
+
+      routeGh({
+        core: () => noReviewPolicy,
+        detail: passingDetail,
+        protection: () => { throw notProtected('Branch not protected'); },
+        rules: () => { throw notAccessible('gh api …/rules/branches/main'); },
+      });
+      const noRules = await fetchPrMergeState('/repo/no-rules', repoRef, 353);
+      if (!noRules.available) throw new Error('expected the merge state to survive');
+      expect(noRules.mergeState.reviewDecision).toBe('unknown');
+      expect(noRules.mergeState.blockers.map((b) => b.code)).toEqual(['rules-unknown']);
+    });
   });
 
   it('still reports the whole state unavailable when the CORE call fails', async () => {
@@ -3589,5 +3988,72 @@ describe('fetchPrHeadChecks (#1533)', () => {
   it('is unavailable (keep polling) when gh fails', async () => {
     route('fail', null);
     expect(await fetchPrHeadChecks('/r', 7, SHA)).toEqual({ kind: 'unavailable' });
+  });
+});
+
+describe('fetchPrWatchFingerprint (#2040)', () => {
+  const route = (pr: unknown) =>
+    execFileMock.mockImplementation((...args: unknown[]) => {
+      const cb = args[args.length - 1] as (e: unknown, r: unknown) => void;
+      if (pr === 'fail') return cb(new Error('offline'), null);
+      cb(null, { stdout: typeof pr === 'string' ? pr : JSON.stringify(pr), stderr: '' });
+    });
+  const pr = (over: Record<string, unknown> = {}) => ({
+    state: 'OPEN',
+    headRefOid: 'a'.repeat(40),
+    mergeable: 'MERGEABLE',
+    reviewDecision: 'REVIEW_REQUIRED',
+    statusCheckRollup: [
+      { name: 'unit', workflowName: 'CI', status: 'IN_PROGRESS', conclusion: '', startedAt: '2026-11-10T00:00:00Z' },
+      { context: 'deploy', state: 'PENDING' },
+    ],
+    reviews: [],
+    comments: [{ body: 'hi' }],
+    ...over,
+  });
+  const print = async (over?: Record<string, unknown>) => {
+    route(pr(over));
+    return fetchPrWatchFingerprint('/r', 7);
+  };
+
+  beforeEach(() => {
+    vi.stubEnv('CEZ_DRY_RUN', '');
+    execFileMock.mockReset();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('reads the same while checks are still running, whatever their timings and order', async () => {
+    const first = await print();
+    expect(first).not.toBeNull();
+    const rollup = pr().statusCheckRollup;
+    expect(await print({ statusCheckRollup: [{ ...rollup[1] }, { ...rollup[0], startedAt: '2026-11-10T00:05:00Z' }] })).toBe(first);
+    // GitHub recomputing mergeability is not a change the agent can act on.
+    expect(await print({ mergeable: 'UNKNOWN' })).toBe(first);
+  });
+
+  it.each([
+    ['a check completing', { statusCheckRollup: [{ name: 'unit', workflowName: 'CI', status: 'COMPLETED', conclusion: 'FAILURE' }, { context: 'deploy', state: 'PENDING' }] }],
+    ['a new head', { headRefOid: 'b'.repeat(40) }],
+    ['a conflict', { mergeable: 'CONFLICTING' }],
+    ['a review', { reviews: [{ state: 'CHANGES_REQUESTED' }], reviewDecision: 'CHANGES_REQUESTED' }],
+    ['a comment', { comments: [{ body: 'hi' }, { body: 'please fix' }] }],
+    ['a merge', { state: 'MERGED' }],
+  ])('changes on %s', async (_name, over) => {
+    const before = await print();
+    expect(await print(over)).not.toBe(before);
+  });
+
+  it('is null when gh fails, answers garbage or runs dry', async () => {
+    route('fail');
+    expect(await fetchPrWatchFingerprint('/r', 7)).toBeNull();
+    route('not json');
+    expect(await fetchPrWatchFingerprint('/r', 7)).toBeNull();
+    route({ state: 'OPEN' });
+    expect(await fetchPrWatchFingerprint('/r', 7)).toBeNull();
+    vi.stubEnv('CEZ_DRY_RUN', '1');
+    route(pr());
+    const calls = execFileMock.mock.calls.length;
+    expect(await fetchPrWatchFingerprint('/r', 7)).toBeNull();
+    expect(execFileMock.mock.calls.length).toBe(calls);
   });
 });

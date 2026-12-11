@@ -1,9 +1,11 @@
 import * as React from 'react'
-import { ArchiveIcon, ArchiveRestoreIcon, EyeIcon, EyeOffIcon } from 'lucide-react'
+import { ArchiveIcon, ArchiveRestoreIcon, EyeIcon, EyeOffIcon, ListChecksIcon } from 'lucide-react'
 import type { RunRecord } from '@open-mercato/cezar-api-client'
 import { Button } from '@/components/ui/button'
+import { BulkTagButton, RunTagQuickAction } from '@/components/run-tags'
 import { canBeUnread, isDoneItem, isUnread } from '@/lib/read-state'
 import { runTitle } from '@/lib/task-groups'
+import { TasksBulkActions } from './tasks-bulk-actions'
 
 export type TasksOverviewAction = 'archive' | 'restore' | 'read' | 'unread'
 export type TasksOverviewActionHandler = (run: RunRecord, action: TasksOverviewAction) => Promise<void>
@@ -43,6 +45,8 @@ export function useTasksOverviewSelection(
     })
   }, [])
   const clear = () => { if (!locked.current) setIds(new Set()) }
+  /** After a bulk server action: drop the selection whatever the per-row lock says. */
+  const reset = React.useCallback(() => setIds(new Set()), [])
   const toggleAll = () => {
     if (!locked.current) setIds(selected.length === displayed.length ? new Set() : new Set(displayed.map((r) => r.id)))
   }
@@ -68,7 +72,7 @@ export function useTasksOverviewSelection(
     locked.current = false
     setBusy(false)
   }, [onAction])
-  return { ids, selected, busy, message, toggle, clear, toggleAll, apply }
+  return { ids, selected, busy, message, setMessage, toggle, clear, reset, toggleAll, apply }
 }
 
 export function TaskSelectionCheckbox({ checked, mixed = false, label, disabled, onChange }: {
@@ -84,23 +88,38 @@ export function TaskSelectionCheckbox({ checked, mixed = false, label, disabled,
     onChange={onChange} className="size-4 shrink-0 cursor-pointer accent-primary focus-visible:outline-2 focus-visible:outline-ring" />
 }
 
-export function TasksSelectionToolbar({ displayed, selection, archived }: {
+/** The compact selection toolbar (spec: attention-first cockpit (2026-11-11), Proposal 9): a
+ *  Select toggle that keeps every row's controls visible, the select-all box, and — once rows are
+ *  picked — the bulk actions. No full-width bar until there is something to act on. */
+export function TasksSelectionToolbar({ displayed, selection, archived, selecting = false, onToggleSelecting }: {
   displayed: readonly RunRecord[]
   selection: ReturnType<typeof useTasksOverviewSelection>
   archived: boolean
+  /** Selection mode is on: the rows show their controls without a hover. */
+  selecting?: boolean
+  onToggleSelecting?: () => void
 }) {
   const { selected, busy } = selection
-  const actions: TasksOverviewAction[] = [archived ? 'restore' : 'archive', 'read', 'unread']
-  return <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
+  // Archive is the server-side bulk action below (any state, confirmed); Restore stays per-row eligible.
+  const actions: TasksOverviewAction[] = archived ? ['restore', 'read', 'unread'] : ['read', 'unread']
+  return <div data-slot="tasks-selection" data-selecting={selecting || selected.length > 0 || undefined}
+    className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+    {onToggleSelecting ? <Button type="button" size="sm" variant={selecting ? 'outline' : 'ghost'} aria-pressed={selecting}
+      data-slot="select-toggle" disabled={busy} onClick={onToggleSelecting}>
+      <ListChecksIcon className="size-3.5" aria-hidden="true" />
+      Select
+    </Button> : null}
     <TaskSelectionCheckbox label="Select displayed tasks" checked={displayed.length > 0 && selected.length === displayed.length}
       mixed={selected.length > 0 && selected.length < displayed.length} disabled={busy || displayed.length === 0} onChange={selection.toggleAll} />
-    <span>{selected.length > 0 ? `${selected.length} selected` : 'Select tasks'}</span>
+    {selected.length > 0 ? <span>{`${selected.length} selected`}</span> : null}
     {selected.length > 0 ? <>
+      <TasksBulkActions selected={selected} archived={archived} disabled={busy} onDone={selection.reset} />
       {actions.map((action) => {
         const count = selected.filter((run) => taskActionEligible(run, action)).length
         return <Button key={action} type="button" size="sm" variant="outline" disabled={busy || count === 0}
           onClick={() => void selection.apply(action, selected)}>{labels[action]} ({count})</Button>
       })}
+      <BulkTagButton runs={selected} disabled={busy} onMessage={selection.setMessage} />
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={selection.clear}>Clear selection</Button>
       <span className="text-xs text-muted-foreground">Only eligible selected tasks are changed; others are skipped.</span>
     </> : null}
@@ -122,5 +141,6 @@ export function TaskQuickActions({ run, busy, onAction }: {
       return <Button key={action} type="button" variant="ghost" size="icon-sm" title={label} aria-label={label}
         disabled={busy} onClick={() => void onAction(action, [run])}><Icon className="size-3.5" aria-hidden="true" /></Button>
     })}
+    <RunTagQuickAction run={run} title={runTitle(run)} disabled={busy} />
   </span>
 }

@@ -1,7 +1,8 @@
-import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { hashKey, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { mergeProviderStatusResponse } from '@/lib/provider-status'
+import { noteHealthBuild } from '@/lib/build-identity'
 import { mergeRun } from './events'
 
 import {
@@ -20,6 +21,8 @@ import {
   createProject,
   getGithubOwners,
   connectProvider,
+  cancelLoginSession,
+  startLoginSession,
   continueRun,
   continueProjectRun,
   createAgentProfile,
@@ -35,7 +38,10 @@ import {
   getGithubChecks,
   getGithubSearch,
   getGithubComments,
+  getGithubReviewComments,
+  replyToGithubReviewComment,
   getGithubPrChanges,
+  getGithubPrMergeState,
   getGithubRefStatus,
   getGroup,
   getHealth,
@@ -73,8 +79,9 @@ import {
   getImportableSkillsWhenReady,
   getSkills,
   getSkillsWhenReady,
+  refreshSkills,
   getTodos,
-  getTrackerAssociation, getTrackerConnection, getProjectSecrets, getWorkspaceSecrets, getE2eStatus,
+  getTrackerAssociation, getTrackerConnection, getTrackerSharedConnections, getProjectSecrets, getWorkspaceSecrets, getE2eStatus,
   getTrackerCandidates,
   getTrackerItem,
   getTrackerItems,
@@ -92,6 +99,7 @@ import {
   setSelfUpdateChannel,
   applySelfUpdate,
   scheduleSelfUpdate,
+  restartCezar,
   cancelScheduledSelfUpdate,
   checkSkillsUpdate,
   applySkillsUpdate,
@@ -120,7 +128,8 @@ import {
   getRepoSync,
   runRepoSyncAction,
 } from './client'
-import { queryScope, REFERENCE_STATUS_MAX, runnerDiscoversModels } from '@open-mercato/cezar-api-client'
+import { isReviewPreview, queryScope, REFERENCE_STATUS_MAX, runnerDiscoversModels, type ModelDiscoveryRunner } from '@open-mercato/cezar-api-client'
+import { REVIEW_PROPOSAL_REFRESH_MS } from './review-proposal-refresh'
 import { useProjectScope } from './project-scope-context'
 import { isReferenceStatus } from '@/lib/reference-status'
 import { githubRepoBase } from '@/lib/tasks-table'
@@ -144,9 +153,14 @@ import type {
   ProjectsResponse,
   GithubLoginState,
   GithubRefStatusData,
+  GithubReviewCommentsData,
   AgentSetupAction,
   AgentSetupProvider,
   AgentSetupState,
+  AgentProfilesResponse,
+  ProviderConnectInput,
+  LoginSession,
+  LoginSessionStartInput,
   ProviderStatusResponse,
   ReferenceStatus,
   RunRecord,
@@ -195,6 +209,7 @@ export const queryKeys = {
     association: () => ['tracker', queryScope(), 'association'] as const,
     candidates: (kind: TrackerKind, query = '') => ['tracker', queryScope(), 'candidates', kind, query] as const,
     connection: () => ['tracker', queryScope(), 'connection'] as const,
+    shared: () => ['tracker', queryScope(), 'shared-connections'] as const,
     items: (
       association: TrackerAssociation,
       params: { state: 'active' | 'all'; labels: readonly string[]; query?: string },
@@ -330,6 +345,7 @@ export const queryKeys = {
   githubComments: (kind: 'issue' | 'pr', number: number) =>
     [queryScope(), 'github', 'comments', kind, number] as const,
   githubMergeState: (number: number) => [queryScope(), 'github', 'merge-state', number] as const,
+  githubReviewComments: (number: number) => [queryScope(), 'github', 'review-comments', number] as const,
   get openTargets() {
     return [queryScope(), 'open-targets'] as const
   },
@@ -353,6 +369,11 @@ export function useE2eStatus() {
 
 export function useTrackerConnection() {
   return useQuery({ queryKey: queryKeys.tracker.connection(), queryFn: ({ signal }) => getTrackerConnection({ signal }) })
+}
+
+/** Only once the project is known not to be in demo mode, which has no shared connections. */
+export function useTrackerSharedConnections(enabled: boolean) {
+  return useQuery({ queryKey: queryKeys.tracker.shared(), queryFn: ({ signal }) => getTrackerSharedConnections({ signal }), enabled })
 }
 
 export function useTrackerAssociation() {
@@ -496,6 +517,11 @@ export const workspaceQueryKeys = {
   /** One account's auth state — a child of `agentProfiles`, so removing an account drops it too. */
   agentAccountStatus: (routeId: string) =>
     ['workspace', 'agent-profiles', 'status', routeId] as const,
+  /** The newest inline login session per account (spec 2026-11-18-inline-account-reconnect), fed
+   *  by the start route and the `agent-login` SSE event. Never carries a pasted code or key. */
+  agentLogin: (provider: string, profileId: string) => ['workspace', 'agent-login', provider, profileId] as const,
+  /** The last `account-reconnected` news per account: what the card and quiet lines say after. */
+  accountReconnected: (provider: string, profileId: string) => ['workspace', 'account-reconnected', provider, profileId] as const,
   skillsUpdateAll: ['workspace', 'skills-update'] as const,
   skillsUpdate: (projectId: string) => ['workspace', 'skills-update', projectId] as const,
   /** cezar's own updater via `GET /api/v1/workspace/self-update` (self-update PoC). */
@@ -542,6 +568,31 @@ export function useRunnerModels(runner: Runner, enabled = true) {
 }
 
 /**
+ * Force an on-demand refresh of a runner's discovered host models, bypassing the in-memory cache.
+ */
+export function useRefreshRunnerModels() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (runner: ModelDiscoveryRunner) => getRunnerModels(runner, { refresh: true }),
+    onSuccess: (data, runner) => {
+      queryClient.setQueryData(workspaceQueryKeys.models(runner), data)
+    },
+  })
+}
+
+/** The model pill's "Refresh models…" action — `undefined` for a runner with no host catalog. */
+export function useModelRefreshAction(runner: Runner) {
+  const refresh = useRefreshRunnerModels()
+  if (!runnerDiscoversModels(runner)) return undefined
+  return {
+    label: refresh.isPending ? 'Refreshing models…' : 'Refresh models…',
+    slot: 'model-pill-refresh',
+    disabled: refresh.isPending,
+    onSelect: () => refresh.mutate(runner),
+  }
+}
+
+/**
  * Every runner's catalog at once, keyed by runner — for the screens that render a row PER runner
  * (the Settings default-model selects) rather than one for the runner the user picked.
  *
@@ -558,10 +609,11 @@ export function useRunnerModelCatalogs(
   const pi = useRunnerModels('pi', enabled)
   const junie = useRunnerModels('junie', enabled)
   const copilot = useRunnerModels('copilot', enabled)
+  const omp = useRunnerModels('omp', enabled)
   const antigravity = useRunnerModels('antigravity', enabled)
   const gemini = useRunnerModels('gemini', enabled)
   const kimi = useRunnerModels('kimi', enabled)
-  return { claude, codex, junie, opencode, cursor, pi, copilot, antigravity, gemini, kimi }
+  return { claude, codex, junie, opencode, cursor, pi, copilot, omp, antigravity, gemini, kimi }
 }
 
 export function useProviderStatus() {
@@ -605,10 +657,12 @@ export function useRefreshProviderStatus() {
 /** While a setup terminal runs, its exit code is the page's only signal: read it often, in a hidden
  *  tab too, because the server forgets an exited session after a minute. Nothing is kept for a later
  *  visit: a session remembered as running would read as one that vanished. */
-export function useAgentSetup() {
+export function useAgentSetup(options: { latest?: boolean; enabled?: boolean } = {}) {
   return useQuery({
-    queryKey: workspaceQueryKeys.agentSetup,
-    queryFn: ({ signal }) => getAgentSetup({ signal }),
+    // `latest` asks npm for the newest releases (Settings → Agents only), so it is its own entry.
+    queryKey: options.latest ? [...workspaceQueryKeys.agentSetup, 'latest'] : workspaceQueryKeys.agentSetup,
+    queryFn: ({ signal }) => getAgentSetup({ signal, latest: options.latest }),
+    enabled: options.enabled ?? true,
     retry: false,
     gcTime: 0,
     refetchInterval: (state) => {
@@ -630,10 +684,11 @@ export function useInvalidateHealth() {
 export function useStartAgentSetup() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ provider, action }: { provider: AgentSetupProvider; action: AgentSetupAction }) => startAgentSetup(provider, action),
+    mutationFn: ({ provider, action, force }: { provider: AgentSetupProvider; action: AgentSetupAction; force?: boolean }) => startAgentSetup(provider, action, force),
     retry: false,
     // Written straight in: the polling above starts from this, even if the next read fails.
-    onSuccess: (session) => queryClient.setQueryData<AgentSetupState>(workspaceQueryKeys.agentSetup, (state) => (state?.available ? { ...state, session } : state)),
+    // `joined` is the client's own note on the response, not part of the contract: kept out of the cache.
+    onSuccess: ({ joined: _joined, ...session }) => queryClient.setQueryData<AgentSetupState>(workspaceQueryKeys.agentSetup, (state) => (state?.available ? { ...state, session } : state)),
     onSettled: () => queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.agentSetup }),
   })
 }
@@ -668,9 +723,10 @@ export function useRetryProviderAuth() {
 /** The workspace project registry (`GET /api/projects`): the `/p/:projectId` route gate's
  *  known/unknown answer, the boot slug behind the `/p/default` alias, and the list the
  *  unknown-project screen offers. Step 3.3's sidebar reads it too. */
-export function useProjects() {
+export function useProjects(enabled = true) {
   return useQuery({
     queryKey: workspaceQueryKeys.projects,
+    enabled,
     queryFn: ({ signal }) => getProjects({ signal }),
   })
 }
@@ -834,8 +890,8 @@ function applyProjectPatch(
  * every project's reference to it server-side, so a projects cache left alone would keep showing
  * a selection that no longer exists.
  */
-function useAgentProfileMutation<TVariables>(
-  mutationFn: (variables: TVariables) => Promise<unknown>,
+function useAgentProfileMutation<TVariables, TData = unknown>(
+  mutationFn: (variables: TVariables) => Promise<TData>,
 ) {
   const queryClient = useQueryClient()
   return useMutation({
@@ -920,8 +976,8 @@ export function useAgentAccountStatus(routeId: string, enabled: boolean) {
 export function useConnectAgentAccount() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ provider, profileId }: { provider: ProviderId; profileId?: string }) =>
-      connectProvider(provider, profileId),
+    mutationFn: ({ provider, profileId, reconnect }: ProviderConnectInput) =>
+      connectProvider(provider, profileId, reconnect),
     retry: false,
     onSuccess: async () => {
       await Promise.all([
@@ -929,6 +985,58 @@ export function useConnectAgentAccount() {
         queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.providerStatus }),
       ])
     },
+  })
+}
+
+/**
+ * Start an inline sign-in for one account (spec 2026-11-18-inline-account-reconnect). The answer
+ * is written to the account's session cache, which the `agent-login` SSE event keeps current.
+ * A pasted code or key is never sent through a mutation: `variables` would sit in the mutation
+ * cache, so `sendLoginSessionInput` is called directly by the card.
+ */
+export function writeLoginSession(queryClient: QueryClient, session: LoginSession): void {
+  const key = workspaceQueryKeys.agentLogin(session.provider, session.profileId)
+  const current = queryClient.getQueryData<LoginSession | null>(key)
+  // A late frame from an older session never overwrites the one the user just started.
+  if (current && current.sessionId !== session.sessionId && isActiveLoginSession(current) && !isActiveLoginSession(session)) return
+  // The start route's answer can land after the SSE frame that moved the same session on.
+  if (current?.sessionId === session.sessionId && session.phase === 'starting' && current.phase !== 'starting') return
+  queryClient.setQueryData(key, session)
+  // A finished success must not greet the account's NEXT expiry; the quiet lines take over from here.
+  if (session.phase === 'connected' || session.phase === 'cancelled') {
+    setTimeout(() => {
+      if (queryClient.getQueryData<LoginSession | null>(key)?.sessionId === session.sessionId) queryClient.setQueryData(key, null)
+    }, session.phase === 'connected' ? LOGIN_SUCCESS_SHOWN_MS : 0)
+  }
+}
+
+/** How long the card's "signed in again" state stays before the surface's quiet line replaces it. */
+export const LOGIN_SUCCESS_SHOWN_MS = 30_000
+
+export function clearLoginSession(queryClient: QueryClient, provider: ProviderId, profileId: string): void {
+  queryClient.setQueryData(workspaceQueryKeys.agentLogin(provider, profileId), null)
+}
+
+export function isActiveLoginSession(session: Pick<LoginSession, 'phase'> | undefined | null): boolean {
+  return !!session && (session.phase === 'starting' || session.phase === 'waiting' || session.phase === 'needs-input' || session.phase === 'verifying')
+}
+
+export function useStartLoginSession() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (input: LoginSessionStartInput) => startLoginSession(input),
+    retry: false,
+    onSuccess: (session) => writeLoginSession(queryClient, session),
+  })
+}
+
+export function useCancelLoginSession() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (session: Pick<LoginSession, 'sessionId' | 'provider' | 'profileId'>) => cancelLoginSession(session.sessionId),
+    retry: false,
+    // Cancelled either way: a session the server already dropped is not one to keep showing.
+    onSettled: (_answer, _error, session) => clearLoginSession(queryClient, session.provider, session.profileId),
   })
 }
 
@@ -942,10 +1050,36 @@ export function useConnectAgentAccount() {
 export function useRecheckAgentAccount() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (routeId: string) => getAgentAccountStatus(routeId, { recheck: true }),
+    mutationFn: async (routeId: string) => {
+      if (routeId === 'default:cursor') {
+        const cached = queryClient.getQueryData<ProviderStatusResponse>(workspaceQueryKeys.providerStatus)
+        const profiles = queryClient.getQueryData<AgentProfilesResponse>(workspaceQueryKeys.agentProfiles)
+        const observed = cached?.providers.find((row) => row.provider === 'cursor')
+          ?? profiles?.profiles.find((row) => row.isDefault && row.provider === 'cursor')?.status
+        // Verify is explicit recovery; the retry endpoint refuses an incident newer than this click.
+        if (observed?.authFailureId) await retryProviderAuth('cursor', observed.authFailureId)
+      }
+      return getAgentAccountStatus(routeId, { recheck: true })
+    },
     retry: false,
-    onSuccess: (answer, routeId) => {
-      queryClient.setQueryData(workspaceQueryKeys.agentAccountStatus(routeId), answer)
+    onMutate: () => queryClient.getQueryData<ProviderStatusResponse>(workspaceQueryKeys.providerStatus),
+    onSuccess: (answer, routeId, requestStart) => {
+      let verified = answer
+      const cached = queryClient.getQueryData<ProviderStatusResponse>(workspaceQueryKeys.providerStatus)
+      if (routeId === `default:${answer.status.provider}` && cached) {
+        const response = { providers: cached.providers.map((row) => row.provider === answer.status.provider
+          ? { ...answer.status, enabled: answer.status.enabled ?? row.enabled }
+          : row) }
+        const merged = mergeProviderStatusResponse(requestStart, cached, response)
+        queryClient.setQueryData(workspaceQueryKeys.providerStatus, merged)
+        const status = merged.providers.find((row) => row.provider === answer.status.provider)
+        if (status) verified = { status }
+      }
+      queryClient.setQueryData(workspaceQueryKeys.agentAccountStatus(routeId), verified)
+      void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.agentAccountDetails(routeId) })
+      if (answer.status.provider === 'cursor') {
+        void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.models('cursor') })
+      }
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.agentProfiles })
     },
   })
@@ -1130,6 +1264,7 @@ export function useHealthSubscription(): void {
       const local = health?.capabilities?.localHandoff === true
       if (local && releaseTopic === undefined) {
         releaseTopic = subscribeTopic('health', (data) => {
+          noteHealthBuild((data as HealthResponse).build)
           queryClient.setQueryData(queryKeys.health, data as HealthResponse)
         })
       } else if (!local && releaseTopic !== undefined) {
@@ -1201,10 +1336,13 @@ export function healthRecheckInterval(health: HealthResponse | undefined): numbe
  * over. Health stays the fallback, and stays boot-only, so an unregistered boot folder (or a
  * registry that has not loaded yet) keeps answering exactly as before.
  */
-export function useProjectRepoBase(): string | undefined {
+export function useProjectRepoBase(activeProjectId?: string | null): string | undefined {
   const health = useHealth().data
   const projects = useProjects().data?.projects
-  const { projectId } = useProjectScope()
+  const scope = useProjectScope()
+  // The shell chrome renders outside `ProjectScopeProvider`, so the sidebar passes the project it
+  // lists (`useActiveProjectId`) — the scope alone is always null there and named the boot repo.
+  const projectId = activeProjectId === undefined ? scope.projectId : activeProjectId
   const scopedId = projectId ?? health?.bootProject
   const registered = scopedId === undefined ? undefined : projects?.find((project) => project.id === scopedId)
   if (registered?.repoUrl) return registered.repoUrl
@@ -1299,12 +1437,20 @@ export function useProjectRuns<TData = ApiRun[]>(
   boot = false,
   select?: (runs: ApiRun[]) => TData,
 ) {
-  return useQuery({
+  return useQuery({ ...projectRunsQueryOptions(projectId, boot), enabled, select })
+}
+
+function projectRunsQueryOptions(projectId: string, boot: boolean) {
+  return {
     queryKey: [boot ? 'default' : projectId, 'runs', 'list'] as const,
-    queryFn: ({ signal }) => getProjectRuns(projectId, { signal }),
-    enabled,
-    select,
-  })
+    queryFn: ({ signal }: { signal: AbortSignal }) => getProjectRuns(projectId, { signal }),
+  }
+}
+
+export function runsForProjectQueryOptions(projectId: string | null, bootProjectId: string | null | undefined) {
+  const selected = projectId === 'default' ? null : projectId
+  const boot = selected === null || (bootProjectId != null && selected === bootProjectId)
+  return projectRunsQueryOptions(boot ? 'default' : selected ?? 'default', boot)
 }
 
 /**
@@ -1317,10 +1463,9 @@ export function useRunsForProject<TData = ApiRun[]>(
   projectId: string | null,
   bootProjectId: string | null | undefined,
   select?: (runs: ApiRun[]) => TData,
+  enabled = true,
 ) {
-  const selected = projectId === 'default' ? null : projectId
-  const boot = selected === null || (bootProjectId != null && selected === bootProjectId)
-  return useProjectRuns(boot ? 'default' : selected ?? 'default', true, boot, select)
+  return useQuery({ ...runsForProjectQueryOptions(projectId, bootProjectId), enabled, select })
 }
 
 /**
@@ -1341,6 +1486,8 @@ export function useRun(id: string | undefined) {
   return useQuery({
     ...runQueryOptions(id ?? ''),
     enabled: Boolean(id),
+    refetchInterval: (query) => query.state.data?.asks?.some((ask) =>
+      !ask.closed && isReviewPreview(ask.preview)) ? REVIEW_PROPOSAL_REFRESH_MS : false,
   })
 }
 
@@ -1605,10 +1752,32 @@ export function useSkills(enabled = true) {
   useEffect(() => {
     // Treat the follow-up as best-effort. The fast catalog remains authoritative
     // if an older server/proxy answers this additive request unexpectedly.
-    if (Array.isArray(ready.data)) queryClient.setQueryData([skillsScope, 'skills'], ready.data)
-  }, [queryClient, ready.data, skillsScope])
+    if (!Array.isArray(ready.data)) return
+    // Never let a cached snapshot replace a newer catalog (a later mount after Refresh, #1904).
+    const catalogUpdatedAt = queryClient.getQueryState([skillsScope, 'skills'])?.dataUpdatedAt ?? 0
+    if (ready.dataUpdatedAt < catalogUpdatedAt) return
+    queryClient.setQueryData([skillsScope, 'skills'], ready.data)
+  }, [queryClient, ready.data, ready.dataUpdatedAt, skillsScope])
 
   return skills
+}
+
+export function useRefreshSkillCatalog() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async () => {
+      // Capture the requested project's keys before navigation can change the scope.
+      const { skills, skillsReady } = queryKeys
+      const catalog = await refreshSkills()
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: skills, exact: true }),
+        queryClient.cancelQueries({ queryKey: skillsReady, exact: true }),
+      ])
+      queryClient.setQueryData(skills, catalog)
+      queryClient.setQueryData(skillsReady, catalog)
+      return catalog
+    },
+  })
 }
 
 /** The opt-in catalog for the "Import skills" panel — the default (vendor) repo's full skill
@@ -1852,26 +2021,37 @@ export function useSaveAgentFallbackPolicy(projectId: string | null) {
   })
 }
 
-/** The chip's refresh cadence — matches the server's `STAR_CACHE_TTL_MS`, which also paces
- *  itself to GitHub's rate limit, so a poll never costs more than one cached read. */
-export const STAR_COUNT_REFRESH_MS = 10_000
+/** How old the count may get before the next re-read — matches the server's `STAR_CACHE_TTL_MS`. */
+export const STAR_COUNT_REFRESH_MS = 15 * 60_000
 
 /**
- * cezar's own star count, for the sidebar's ⭐ ask — refreshed every ten seconds while the tab is
- * visible (TanStack pauses `refetchInterval` in the background). No retry: the server answers
- * `{ available: false }` for every failure, and the next tick is the retry.
+ * cezar's own star count, for the sidebar's ⭐ ask. No timer of its own: once the count is
+ * fifteen minutes old, it is re-read only when some other query finishes a fetch, so a cockpit
+ * making no requests asks for nothing. No retry: the server answers `{ available: false }` for
+ * every failure, and the next piggybacked read is the retry.
  */
 export function useStarCount(enabled = true) {
-  return useQuery({
-    queryKey: workspaceQueryKeys.starCount,
-    queryFn: ({ signal }) => getStarCount({ signal }),
-    enabled,
-    staleTime: STAR_COUNT_REFRESH_MS,
-    refetchInterval: STAR_COUNT_REFRESH_MS,
-    retry: false,
-    refetchOnMount: false,
-  })
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    if (!enabled) return
+    return queryClient.getQueryCache().subscribe((event) => {
+      // A real fetch only — `setQueryData` (SSE patches) is `manual` and is not a request.
+      if (event.type !== 'updated' || event.action.type !== 'success' || event.action.manual) return
+      if (event.query.queryHash === starCountQueryHash) return
+      // Skips the request while the cached count is younger than `staleTime`.
+      void queryClient.prefetchQuery(starCountQueryOptions)
+    })
+  }, [enabled, queryClient])
+  return useQuery({ ...starCountQueryOptions, enabled, refetchOnMount: false })
 }
+
+const starCountQueryOptions = {
+  queryKey: workspaceQueryKeys.starCount,
+  queryFn: ({ signal }: { signal: AbortSignal }) => getStarCount({ signal }),
+  staleTime: STAR_COUNT_REFRESH_MS,
+  retry: false,
+} as const
+const starCountQueryHash = hashKey(workspaceQueryKeys.starCount)
 
 /** The opt-in telemetry answer. Read by the consent bar and Settings → Privacy; both write
  *  through `putTelemetryConsent` and set this cache from the answer. */
@@ -1987,6 +2167,14 @@ export function useScheduleSelfUpdate() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (version: string) => scheduleSelfUpdate(version),
+    onSuccess: (state) => queryClient.setQueryData(workspaceQueryKeys.selfUpdate, state),
+  })
+}
+
+export function useRestartCezar() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (opts?: { whenIdle?: boolean }) => restartCezar(opts),
     onSuccess: (state) => queryClient.setQueryData(workspaceQueryKeys.selfUpdate, state),
   })
 }
@@ -2328,6 +2516,17 @@ export function useGithubChecks(prNumbers: number[], enabled = true) {
   })
 }
 
+/** Live PR head for a review card's stale-commit line. Lookup failure is silent. */
+export function useGithubPrMergeState(number: number | undefined, enabled = true) {
+  return useQuery({
+    queryKey: number !== undefined ? queryKeys.githubMergeState(number) : ['github-merge-state-idle'],
+    queryFn: ({ signal }) => getGithubPrMergeState(number!, {}, { signal }),
+    enabled: enabled && number !== undefined,
+    staleTime: 60_000,
+    retry: false,
+  })
+}
+
 /** Cross-state search (`/api/github/search`, #730). The list only ever holds OPEN items, so this
  *  is the only way the tab can surface a closed or merged issue/PR. `enabled` is what keeps it
  *  cheap: the caller turns it on only for a non-empty query that the in-memory filter could not
@@ -2407,6 +2606,11 @@ export interface ReferenceStatusEntry {
    * `true` may paint anything.
    */
   conflicting?: boolean
+  /** Current positive forge evidence for the exact PR. Never restored from chip memory. */
+  mergeReadyUrl?: string
+  /** What the forge says this number IS, when it is not what the chip asked for: `#2104` asked as
+   *  an issue that is really a pull request. Absent = the asked kind, or nothing known. */
+  kind?: 'PR' | 'Issue'
 }
 
 export type ReferenceStatusLookup = (ref: ReferenceStatusRequest) => ReferenceStatusEntry
@@ -2461,6 +2665,22 @@ function rememberStatus(key: string, status: ReferenceStatus): void {
  */
 const rememberedConflicts = new Set<string>(restoreRememberedConflicts())
 
+/** References whose real kind differs from the asked one (an issue ref naming a PR), so the chip
+ *  keeps the PR's treatment between answers — and across a reload, beside the status it explains. */
+const rememberedKinds = new Map<string, 'PR' | 'Issue'>(restoreRememberedKinds())
+
+function rememberKind(key: string, kind: 'PR' | 'Issue' | undefined): void {
+  if (rememberedKinds.get(key) === kind) return
+  if (kind) rememberedKinds.set(key, kind)
+  else rememberedKinds.delete(key)
+  while (rememberedKinds.size > REMEMBERED_MAX) {
+    const oldest = rememberedKinds.keys().next().value
+    if (oldest === undefined) break
+    rememberedKinds.delete(oldest)
+  }
+  scheduleRememberedSave()
+}
+
 function rememberConflict(key: string, conflicting: boolean): void {
   if (rememberedConflicts.has(key) === conflicting) return
   if (conflicting) {
@@ -2499,6 +2719,8 @@ const REMEMBERED_STORAGE_KEY = 'cez.reference-statuses.v1'
  *  make an older one discard every status it found there. A key it has never heard of it simply
  *  never reads. */
 const REMEMBERED_CONFLICTS_STORAGE_KEY = 'cez.reference-conflicts.v1'
+/** The real-kind overrides, under their own key for the same reason. */
+const REMEMBERED_KINDS_STORAGE_KEY = 'cez.reference-kinds.v1'
 
 /** Exported for tests: it runs once at module load, which is not a moment a test can observe. */
 export function restoreRememberedStatuses(): [string, ReferenceStatus][] {
@@ -2523,6 +2745,21 @@ export function restoreRememberedStatuses(): [string, ReferenceStatus][] {
 
 /** Exported for tests, like its sibling. A key list, and anything else in the slot is ignored —
  *  the file is best-effort in every direction. */
+export function restoreRememberedKinds(): [string, 'PR' | 'Issue'][] {
+  try {
+    const raw = globalThis.sessionStorage?.getItem(REMEMBERED_KINDS_STORAGE_KEY)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (entry): entry is [string, 'PR' | 'Issue'] =>
+        Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && (entry[1] === 'PR' || entry[1] === 'Issue'),
+    )
+  } catch {
+    return []
+  }
+}
+
 export function restoreRememberedConflicts(): string[] {
   try {
     const raw = globalThis.sessionStorage?.getItem(REMEMBERED_CONFLICTS_STORAGE_KEY)
@@ -2550,6 +2787,7 @@ function scheduleRememberedSave(): void {
         REMEMBERED_CONFLICTS_STORAGE_KEY,
         JSON.stringify([...rememberedConflicts]),
       )
+      globalThis.sessionStorage?.setItem(REMEMBERED_KINDS_STORAGE_KEY, JSON.stringify([...rememberedKinds]))
     } catch {
       // Quota, private mode, storage disabled — the in-memory map still works.
     }
@@ -2568,10 +2806,12 @@ function scheduleRememberedSave(): void {
  * Health knows which project `default` actually is. Undefined until it answers, which leaves
  * chips neutral for that moment rather than writing an entry under a name nothing else uses.
  */
-export function useReferenceProjectId(): string | undefined {
+export function useReferenceProjectId(activeProjectId?: string | null): string | undefined {
   const scope = useProjectScope()
   const health = useHealth()
-  return scope.projectId ?? health.data?.bootProject
+  // Same override as `useProjectRepoBase`: the sidebar's chips belong to the project it lists.
+  const projectId = activeProjectId === undefined ? scope.projectId : activeProjectId
+  return projectId ?? health.data?.bootProject
 }
 
 /**
@@ -2606,11 +2846,13 @@ export function rememberReferenceStatuses(
 export function __clearRememberedStatusesForTests(): void {
   rememberedStatuses.clear()
   rememberedConflicts.clear()
+  rememberedKinds.clear()
   clearTimeout(rememberedSave)
   rememberedSave = undefined
   try {
     globalThis.sessionStorage?.removeItem(REMEMBERED_STORAGE_KEY)
     globalThis.sessionStorage?.removeItem(REMEMBERED_CONFLICTS_STORAGE_KEY)
+    globalThis.sessionStorage?.removeItem(REMEMBERED_KINDS_STORAGE_KEY)
   } catch {
     // Nothing to clear.
   }
@@ -2701,7 +2943,7 @@ export function useReferenceStatuses(
 
   const { byRef, learned } = useMemo(() => {
     const map = new Map<string, ReferenceStatusEntry>()
-    const learned: Array<{ key: string; status: ReferenceStatus; conflicting: boolean | undefined }> = []
+    const learned: Array<{ key: string; status: ReferenceStatus; conflicting: boolean | undefined; kind: 'PR' | 'Issue' | undefined }> = []
     results.forEach((result, index) => {
       const group = groups[index]
       if (!group) return
@@ -2720,6 +2962,8 @@ export function useReferenceStatuses(
         // Same rule as the status, one axis over: the last thing we were told stands until a
         // newer answer replaces it, and `undefined` stays available to mean "never told".
         const rememberedConflict = rememberedConflicts.has(key) ? true : undefined
+        const rememberedKind = rememberedKinds.get(key)
+        const kindOf = rememberedKind ? { kind: rememberedKind } : {}
         if (data?.available) {
           // Either bucket. A repository numbers its issues and pull requests from one sequence, so
           // #774 is exactly one of the two — and which one the cockpit GUESSED (`taskReferences`
@@ -2731,14 +2975,19 @@ export function useReferenceStatuses(
             // A server from before the field omits `conflicts` entirely, and that absence is not
             // an answer: leave the memory alone rather than clearing it to "merges cleanly".
             const conflicting = data.conflicts ? data.conflicts.includes(ref.number) : undefined
-            learned.push({ key, status, conflicting })
+            // The bucket it came back in is the forge's word on what it is.
+            const real = data.prs[ref.number] ? 'PR' : 'Issue'
+            const kind = real === ref.kind ? undefined : real
+            learned.push({ key, status, conflicting, kind })
             map.set(key, {
               state: 'ready',
               status,
               ...((conflicting ?? rememberedConflict) ? { conflicting: true } : {}),
+              ...(!result.isError && data.mergeReady?.[ref.number] ? { mergeReadyUrl: data.mergeReady[ref.number] } : {}),
+              ...(kind ? { kind } : {}),
             })
           } else {
-            map.set(key, { state: 'unknown', ...(remembered ? { status: remembered } : {}) })
+            map.set(key, { state: 'unknown', ...(remembered ? { status: remembered } : {}), ...kindOf })
           }
         } else if (data) {
           map.set(key, {
@@ -2746,6 +2995,7 @@ export function useReferenceStatuses(
             reason: data.reason,
             ...(remembered ? { status: remembered } : {}),
             ...(rememberedConflict ? { conflicting: true } : {}),
+            ...kindOf,
           })
         } else if (result.isError) {
           // A transport failure, as opposed to the server's own "I could not reach gh" payload.
@@ -2754,12 +3004,14 @@ export function useReferenceStatuses(
             reason: result.error instanceof Error ? result.error.message : undefined,
             ...(remembered ? { status: remembered } : {}),
             ...(rememberedConflict ? { conflicting: true } : {}),
+            ...kindOf,
           })
         } else {
           map.set(key, {
             state: 'loading',
             ...(remembered ? { status: remembered } : {}),
             ...(rememberedConflict ? { conflicting: true } : {}),
+            ...kindOf,
           })
         }
       }
@@ -2770,8 +3022,9 @@ export function useReferenceStatuses(
 
   // Committed answers only: a render React throws away must not teach the shared memory.
   useEffect(() => {
-    for (const { key, status, conflicting } of learned) {
+    for (const { key, status, conflicting, kind } of learned) {
       rememberStatus(key, status)
+      rememberKind(key, kind)
       if (conflicting !== undefined) rememberConflict(key, conflicting)
     }
   }, [learned])
@@ -2784,10 +3037,12 @@ export function useReferenceStatuses(
       // Not in any batch on this surface — past the cap, or asked about by a different surface
       // that has since unmounted. Whatever was learned then is still the best answer there is.
       const remembered = rememberedStatuses.get(key)
+      const kind = rememberedKinds.get(key)
       return {
         state: 'idle',
         ...(remembered ? { status: remembered } : {}),
         ...(rememberedConflicts.has(key) ? { conflicting: true } : {}),
+        ...(kind ? { kind } : {}),
       }
     },
     [byRef],
@@ -2803,6 +3058,46 @@ export function useGithubComments(kind: 'issue' | 'pr', number: number, enabled 
     queryFn: ({ signal }) => getGithubComments(kind, number, {}, { signal }),
     enabled,
     staleTime: 60_000,
+  })
+}
+
+/** Before the first answer, the server's 60 s cache is the only cadence known. */
+const REVIEW_COMMENTS_FALLBACK_MS = 60_000
+
+/** When to ask again: the server's `recheckAfterMs` (`null` = never), the fallback before an answer. */
+export function reviewCommentsRefetchAfter(data: GithubReviewCommentsData | undefined): number | null {
+  return data ? data.recheckAfterMs : REVIEW_COMMENTS_FALLBACK_MS
+}
+
+/** A PR's inline review comments for the task Changes tab; idle without a PR. */
+export function useGithubReviewComments(number: number | undefined, requireHead?: string) {
+  // A PR whose head is not the task's branch (one it reviewed) is asked once, never polled.
+  const recheck = (data: GithubReviewCommentsData | undefined) =>
+    requireHead !== undefined && data && data.headRef !== requireHead ? null : reviewCommentsRefetchAfter(data)
+  return useQuery({
+    queryKey: queryKeys.githubReviewComments(number ?? 0),
+    queryFn: ({ signal }) => getGithubReviewComments(number as number, { signal }),
+    enabled: number !== undefined,
+    // GitHub pushes the cockpit nothing, so like `useReferenceStatuses` this polls — on the
+    // server's `recheckAfterMs`, never a constant here; `null` (merged PR, no gh) stops it.
+    staleTime: (query) => recheck(query.state.data) ?? Infinity,
+    refetchInterval: (query) => recheck(query.state.data) ?? false,
+    refetchOnWindowFocus: true,
+    retry: false,
+  })
+}
+
+/** Reply in a review thread; the reply joins the cached list at once, ahead of the next recheck. */
+export function useReplyToGithubReviewComment(number: number | undefined) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ commentId, body }: { commentId: number; body: string }) =>
+      replyToGithubReviewComment(number as number, commentId, body),
+    onSuccess: ({ comment }) => {
+      queryClient.setQueryData<GithubReviewCommentsData>(queryKeys.githubReviewComments(number ?? 0), (data) =>
+        data && !data.comments.some((c) => c.id === comment.id) ? { ...data, comments: [...data.comments, comment] } : data,
+      )
+    },
   })
 }
 

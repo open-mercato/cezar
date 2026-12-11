@@ -1,5 +1,5 @@
 import { CheckIcon, ChevronRightIcon, CopyIcon } from 'lucide-react'
-import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Virtualizer, type VirtualizerHandle } from 'virtua'
 
 import type { DiffStat } from '@open-mercato/cezar-api-client'
@@ -7,7 +7,8 @@ import { CommentCount } from '@/components/comment-count'
 import { DiffStatLabel } from '@/components/diff-stat'
 import { toast } from '@/components/ui/toaster'
 import { writeClipboard } from '@/lib/clipboard'
-import { ensureLang, highlightSync, langForPath, type SynToken } from '@/lib/highlighter'
+import { ensureLang, langForPath, lineHighlighter, type SynToken } from '@/lib/highlighter'
+import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { cn } from '@/lib/utils'
 
 import {
@@ -19,10 +20,18 @@ import {
   isLargeDiff,
   widestLineChars,
 } from './diff-scroll'
-import { cachedDiffTokens, diffTokensKey, scheduleTokenize, storeDiffTokens, tokenizeDiffLines } from './diff-tokens'
+import {
+  cachedDiffTokens,
+  diffTokenizeJob,
+  diffTokensKey,
+  runDiffTokenize,
+  scheduleTokenize,
+  storeDiffTokens,
+} from './diff-tokens'
 import { ImagePreview, shouldPreviewImage } from './image-preview'
 import { canPreviewMarkdown } from './markdown'
 import { MarkdownPreview } from './markdown-preview'
+import { useDiffReady } from './use-diff-ready'
 import {
   AddCommentButton,
   anchorForLine,
@@ -36,6 +45,7 @@ import {
   useLineComments,
   type FileLines,
   type LineCommentsApi,
+  type LineMark,
   type LineSelection,
 } from './line-comments'
 
@@ -54,6 +64,7 @@ import {
   type UnifiedRow,
 } from './parse-patch'
 import type {
+  DiffExternalThread,
   DiffFileChange,
   DiffLineAnchor,
   DiffLineComment,
@@ -77,9 +88,17 @@ import { overlaySegments } from './word-diff'
 
 /** Past this many patch lines a file skips syntax highlighting — plaintext beats jank. */
 const HIGHLIGHT_MAX_LINES = 1500
+/** Past this many lines or characters a changed, already-highlighted file re-highlights through
+ *  the queue rather than in render, where it cannot yield. */
+const SYNC_HIGHLIGHT_MAX_LINES = 200
+const SYNC_HIGHLIGHT_MAX_CHARS = 20_000
 
 /** Stable empty map, so a file with no expanded gaps keeps prop identity across renders. */
 const NO_GAPS: ExpandedGaps = new Map()
+const NO_EXTERNAL: readonly DiffExternalThread[] = []
+const NO_EXTERNAL_COUNTS: ReadonlyMap<string, number> = new Map()
+/** Context rather than a prop through the virtualized list — only the file headers read it. */
+const ExternalCountsContext = createContext<ReadonlyMap<string, number>>(NO_EXTERNAL_COUNTS)
 
 /**
  * The card element for a path, matched on `dataset` rather than an attribute selector: a
@@ -130,12 +149,18 @@ export function DiffView({
   onOpenInApp,
   oldImageSrc,
   viewRef,
+  onReady,
   comments,
+  renderComment,
   onAddComment,
   onEditComment,
   onRemoveComment,
+  externalThreads: externalThreadsProp,
+  renderExternalThread,
+  externalCounts = NO_EXTERNAL_COUNTS,
   className,
 }: DiffProps) {
+  const externalThreads = renderExternalThread ? (externalThreadsProp ?? NO_EXTERNAL) : NO_EXTERNAL
   const stat: DiffStat = useMemo(
     () => ({
       adds: files.reduce((sum, file) => sum + file.adds, 0),
@@ -155,7 +180,10 @@ export function DiffView({
 
   // A large file opens collapsed (`isLargeDiff`) — unless it carries comments, which the reader
   // must see.
-  const commentedPaths = useMemo(() => new Set((comments ?? []).map((comment) => comment.path)), [comments])
+  const commentedPaths = useMemo(
+    () => new Set([...(comments ?? []), ...externalThreads].map((comment) => comment.path)),
+    [comments, externalThreads],
+  )
   const opensByDefault = useCallback(
     (file: DiffFileChange) => !isLargeDiff(file) || commentedPaths.has(file.path),
     [commentedPaths],
@@ -283,15 +311,24 @@ export function DiffView({
     return () => window.removeEventListener('mouseup', finish)
   }, [openEditor, selecting])
   const commentsApi = useMemo((): LineCommentsApi | null => {
-    if (!onAddComment && (comments?.length ?? 0) === 0) return null
+    if (!onAddComment && (comments?.length ?? 0) === 0 && externalThreads.length === 0) return null
     const byKey = new Map<string, DiffLineComment[]>()
     for (const comment of comments ?? []) {
       const key = anchorKey(comment)
       byKey.set(key, [...(byKey.get(key) ?? []), comment])
     }
+    const externalByKey = new Map<string, DiffExternalThread[]>()
+    for (const thread of externalThreads) {
+      const key = anchorKey(thread)
+      externalByKey.set(key, [...(externalByKey.get(key) ?? []), thread])
+    }
     return {
       comments: comments ?? [],
+      renderComment,
       byKey,
+      external: externalThreads,
+      externalByKey,
+      renderExternal: renderExternalThread,
       editing,
       selection,
       canAdd: onAddComment !== undefined,
@@ -343,7 +380,7 @@ export function DiffView({
       pendingText,
       focusRequest,
     }
-  }, [comments, editing, onAddComment, onEditComment, onRemoveComment, openEditor, pendingText, selection])
+  }, [comments, renderComment, editing, externalThreads, onAddComment, onEditComment, onRemoveComment, openEditor, pendingText, renderExternalThread, selection])
 
   // Over EVERY file, open or not: opening one must never swap the flat list for the virtualized one
   // (or back), which remounts the list and moves the reader away from the file they just loaded.
@@ -356,6 +393,7 @@ export function DiffView({
   const scrollElRef = useRef<HTMLElement | null>(null)
   const virtualizerRef = useRef<VirtualizerHandle | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
+  useDiffReady(onReady)
   const endRoom = useEndRoom(viewRef !== undefined, rootRef, scrollElRef, scrollerEpoch)
 
   useImperativeHandle(
@@ -442,6 +480,7 @@ export function DiffView({
   }
 
   return (
+    <ExternalCountsContext.Provider value={externalCounts}>
     <LineCommentsContext.Provider value={commentsApi}>
     <div
       ref={(el) => {
@@ -495,6 +534,7 @@ export function DiffView({
       )}
     </div>
     </LineCommentsContext.Provider>
+    </ExternalCountsContext.Provider>
   )
 }
 
@@ -653,6 +693,7 @@ function DiffFileCard({
 }) {
   const badge = STATUS_BADGE[file.status]
   const commentCount = useLineComments()?.comments.filter((comment) => comment.path === file.path).length ?? 0
+  const externalCount = useContext(ExternalCountsContext).get(file.path) ?? 0
   return (
     <section
       data-slot="diff-file"
@@ -715,6 +756,7 @@ function DiffFileCard({
           ) : null}
           <span className="ml-auto flex shrink-0 items-center gap-2">
             <CommentCount count={commentCount} />
+            <CommentCount count={externalCount} variant="github" />
             <DiffStatLabel stat={{ adds: file.adds, dels: file.dels, files: 1 }} className="text-meta" />
           </span>
         </button>
@@ -735,7 +777,7 @@ function DiffFileCard({
           oldImageSrc={oldImageSrc}
         />
       ) : held ? (
-        <div data-slot="diff-file-held" className="flex items-center gap-3 px-4 py-2.5 text-xs text-soft-foreground">
+        <div data-slot="diff-file-held" className="flex items-center gap-3 px-4 py-2.5 text-label text-muted-foreground">
           <span>
             Large diff — {(file.adds + file.dels).toLocaleString()} changed lines not rendered.
           </span>
@@ -757,23 +799,24 @@ function DiffFileCard({
 function CopyPathButton({ path }: { path: string }) {
   const [copied, setCopied] = useState(false)
   return (
-    <button
-      type="button"
-      data-action="copy-path"
-      aria-label={copied ? 'Copied' : 'Copy file path'}
-      title="Copy file path"
-      onClick={() => {
-        void writeClipboard(path)
-          .then(() => {
-            setCopied(true)
-            setTimeout(() => setCopied(false), 1500)
-          })
-          .catch(() => toast(`Copy failed — the path is ${path}`, { tone: 'danger' }))
-      }}
-      className="mr-2 shrink-0 rounded p-1 text-soft-foreground hover:bg-muted hover:text-foreground"
-    >
-      {copied ? <CheckIcon aria-hidden className="size-3.5" /> : <CopyIcon aria-hidden className="size-3.5" />}
-    </button>
+    <IconTooltip label={copied ? 'Copied' : 'Copy file path'}>
+      <button
+        type="button"
+        data-action="copy-path"
+        aria-label={copied ? 'Copied' : 'Copy file path'}
+        onClick={() => {
+          void writeClipboard(path)
+            .then(() => {
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1500)
+            })
+            .catch(() => toast(`Copy failed — the path is ${path}`, { tone: 'danger' }))
+        }}
+        className="mr-2 shrink-0 rounded p-1 text-soft-foreground hover:bg-muted hover:text-foreground"
+      >
+        {copied ? <CheckIcon aria-hidden className="size-3.5" /> : <CopyIcon aria-hidden className="size-3.5" />}
+      </button>
+    </IconTooltip>
   )
 }
 
@@ -831,19 +874,22 @@ function DiffFileBody({
       if (at) orderByKey.set(anchorKey(at), order)
     })
     const orderOf = (end: DiffLineEnd) => orderByKey.get(anchorKey({ path: file.path, side: end.side, line: end.line }))
-    const marks = new Map<number, 'selected' | 'commented'>()
-    const mark = (a: number, b: number, kind: 'selected' | 'commented') => {
+    const marks = new Map<number, LineMark>()
+    const mark = (a: number, b: number, kind: LineMark) => {
       for (let order = Math.min(a, b); order <= Math.max(a, b); order++) {
         if (kind === 'selected' || !marks.has(order)) marks.set(order, kind)
       }
     }
-    const markEnds = (end: DiffLineEnd, start: DiffLineEnd | undefined, kind: 'selected' | 'commented') => {
+    const markEnds = (end: DiffLineEnd, start: DiffLineEnd | undefined, kind: LineMark) => {
       const to = orderOf(end)
       if (to === undefined) return
       mark(start ? (orderOf(start) ?? to) : to, to, kind)
     }
     for (const comment of commentsApi.comments) {
       if (comment.path === file.path) markEnds(comment, comment.start, 'commented')
+    }
+    for (const thread of commentsApi.external) {
+      if (thread.path === file.path) markEnds(thread, thread.start, 'external')
     }
     const { editing, selection } = commentsApi
     if (editing && editing.anchor.path === file.path) markEnds(editing.anchor, editing.start, 'selected')
@@ -946,11 +992,13 @@ function useFileTokens(path: string, lineList: HunkLine[]): SynToken[][] | null 
     let cancelJob: (() => void) | undefined
     void ensureLang(lang).then(() => {
       if (cancelled) return
-      cancelJob = scheduleTokenize(() => {
-        const tokens = tokenizeDiffLines(lines, (text) => highlightSync(text, lang))
-        if (!tokens) return
-        storeDiffTokens(key, tokens)
-        setOwn({ key, tokens })
+      const job = diffTokenizeJob(lines, () => lineHighlighter(lang))
+      if (!job) return
+      cancelJob = scheduleTokenize((deadline) => {
+        if (!job.step(deadline)) return false
+        if (!job.cut) storeDiffTokens(key, job.tokens)
+        setOwn({ key, tokens: job.tokens })
+        return true
       })
     })
     return () => {
@@ -960,20 +1008,33 @@ function useFileTokens(path: string, lineList: HunkLine[]): SynToken[][] | null 
   }, [key, lines, lang])
   // Whether this mounted file has shown tokens before — from the queue or straight from the cache.
   const highlighted = useRef(false)
+  const inRender = useRef<{ key: string; tokens: SynToken[][] } | null>(null)
   let tokens: SynToken[][] | null = null
   if (key !== null && lines !== null && lang !== null) {
     tokens = cachedDiffTokens(key) ?? (own?.key === key ? own.tokens : null)
-    if (tokens === null && highlighted.current) {
-      // Already highlighted, now changed (expanded context, a polled patch): one file, so highlight
-      // it here rather than flash it plain until the queue runs. Null while the grammar is not loaded.
-      tokens = tokenizeDiffLines(lines, (text) => highlightSync(text, lang))
-      if (tokens) storeDiffTokens(key, tokens)
+    if (tokens === null && highlighted.current && smallEnoughToHighlightInRender(lines)) {
+      // Already highlighted, now changed (expanded context, a polled patch): one SMALL file, so
+      // highlight it here rather than flash it plain until the queue runs; a bigger one queues.
+      // Kept by key: a cut result is not cached, and must not be re-highlighted on every render.
+      if (inRender.current?.key !== key) {
+        const job = runDiffTokenize(lines, () => lineHighlighter(lang))
+        if (job && !job.cut) storeDiffTokens(key, job.tokens)
+        inRender.current = job ? { key, tokens: job.tokens } : null
+      }
+      tokens = inRender.current?.tokens ?? null
     }
   }
   useEffect(() => {
     if (tokens !== null) highlighted.current = true
   })
   return tokens
+}
+
+function smallEnoughToHighlightInRender(lines: readonly HunkLine[]): boolean {
+  if (lines.length > SYNC_HIGHLIGHT_MAX_LINES) return false
+  let chars = 0
+  for (const line of lines) chars += line.text.length
+  return chars <= SYNC_HIGHLIGHT_MAX_CHARS
 }
 
 /** Rows per `content-visibility` block. */
@@ -998,7 +1059,7 @@ function RowChunk({ count, children }: { count: number; children: React.ReactNod
 }
 
 function Note({ children }: { children: React.ReactNode }) {
-  return <p className="px-4 py-2.5 text-xs text-soft-foreground">{children}</p>
+  return <p className="px-4 py-2.5 text-label text-muted-foreground">{children}</p>
 }
 
 // ---- rows ---------------------------------------------------------------------------------

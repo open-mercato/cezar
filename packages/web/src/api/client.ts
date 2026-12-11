@@ -1,10 +1,14 @@
+import { apiKeyProblemResponseSchema, type ApiKeyConnectionInput, type ApiKeyRecheckInput, type CreateApiKeyAccountInput, type SignOutApiKeyAccountResponse } from '@open-mercato/cezar-api-client'
+import type { GithubAssetResponse, GithubMergeInput } from '@open-mercato/cezar-api-client'
+import { desktopForgeOptions, desktopReviewReceiptOptions } from './review-receipts'
+import type { GoalReviewReceiptInput, TaskReviewReceiptResponse } from '@open-mercato/cezar-api-client'
 import type { z } from 'zod'
 import type {
   lifecycleListResponseSchema, lifecycleDetailResponseSchema, lifecycleOperationResponseSchema,
   lifecyclePreviewInputSchema, lifecycleListQuerySchema, LifecycleOutputResponse,
   LifecyclePreviewResponse, LifecycleActionInput, StartLifecycleRemovalInput,
 } from '@open-mercato/cezar-api-client'
-import { deferredAlreadyStartedSchema, trackerReadScope, resolveApiUrl, workspaceBrandingLogoResponseSchema } from '@open-mercato/cezar-api-client'
+import { AGENT_SETUP_FORCE_HEADER, AGENT_SETUP_JOINED_HEADER, AGENT_SETUP_LATEST_HEADER, cancelResponseSchema, deferredAlreadyStartedSchema, trackerReadScope, resolveApiUrl, workspaceBrandingLogoResponseSchema } from '@open-mercato/cezar-api-client'
 import type {
   DetectedUrlsResponse,
   DiscoveredCommandsResponse,
@@ -18,6 +22,7 @@ import type {
   WorkspaceLayoutsResponse,
 } from '@open-mercato/cezar-api-client'
 import type { TaskActionSurface, TrackerAutomationOptions } from '@open-mercato/cezar-api-client'
+import type { LoginSession, LoginSessionInput, LoginSessionStartInput } from '@open-mercato/cezar-api-client'
 import { trackerWatchHandleSchema, trackerWatchSnapshotSchema, type TrackerWatchInput } from "@open-mercato/cezar-api-client"
 import type {
   AgentConfigFileContent,
@@ -42,12 +47,21 @@ import type {
   AutomationResponse,
   AutomationRetryResponse,
   AutomationRunResponse,
+  AutomationWork,
+  AutomationCancelQueuedResponse,
   AutomationTemplatesResponse,
+  AutomationsFile,
+  AutomationImportInput,
+  AutomationImportPreview,
+  AutomationImportPreviewInput,
+  AutomationImportResult,
   CreateAutomationInput,
   UpdateAutomationInput,
+  SetAutomationReportInput,
   AgentConfigListing,
   ApiRun,
   ArchiveFinishedResponse,
+  BulkRunsResponse,
   MarkAllReadResponse,
   CancelAutoResumeResponse,
   CancelResponse,
@@ -95,11 +109,13 @@ import type {
   GithubSearchData,
   GithubRefStatusData,
   GithubCommentsData,
+  GithubReviewCommentsData,
+  GithubReviewReplyResponse,
   GithubData,
-  GithubMergeMethod,
   GithubMergeResponse,
   GithubPrMergeStateResponse,
   GithubPrChangesData,
+  GithubReviewThreads,
   GroupResponse,
   HealthResponse,
   HostUsage,
@@ -150,6 +166,8 @@ import type {
   StarCountPayload,
   DesignProxyRequest,
   DesignProxyResponse,
+  PreviewHeartbeatRequest,
+  PreviewHeartbeatResponse,
   SetTelemetryConsentInput,
   TelemetryConsentPayload,
   WorktreeEntry,
@@ -185,9 +203,10 @@ import type {
   TrackerClearedResponse,
   TrackerItemResponse,
   TrackerItemsResponse,
-  TrackerKind, TrackerCredentials, TrackerConnectionResponse,
+  TrackerKind, TrackerConnectionInput, TrackerConnectionResponse, TrackerSharedConnectionsResponse,
   SecretsList, SecretValueInput,
   E2eStatus, E2eSetupInput, E2eSetupResponse,
+  ManagerJobRunResponse,
 } from '@open-mercato/cezar-api-client'
 import { parseProviderStatusResponse } from '@/lib/provider-status'
 import {
@@ -198,17 +217,23 @@ import {
   getApiScope,
   queryScope,
   runHistoryContextSchema,
+  managerJobRunResponseSchema,
   runHistoryPageSchema,
+  runUserMessagesSchema,
   artifactsBySubjectResponseSchema,
   githubOwnersResponseSchema,
+  githubReviewThreadsSchema,
   projectAssetsResponseSchema,
 } from '@open-mercato/cezar-api-client'
-import type { Ok, OkJson } from '@open-mercato/cezar-api-client'
+import type { Ok, OkJson, RunUserMessages } from '@open-mercato/cezar-api-client'
 import type { ClientResponse } from 'hono/client'
 import type { ResponseFormat } from 'hono/types'
 import type { AppType } from '@open-mercato/cezar/app-type'
+import type { CreateTaskTagInput, PatchTaskTagInput, RunTagsDeltaInput, RunTagsResponse, TaskTag, TaskTagsList } from '@open-mercato/cezar-api-client'
 import { SID_HEADER, sid, uuidv7 } from '@/lib/sid'
 import { noteFailedRequest } from '@/lib/failed-request'
+import { BUILD_HEADER, diskBuildFromHeaders, noteServerBuild } from '@/lib/build-identity'
+import { answeredByCezar, connectionStatus, nativeConnectionStatus } from './connection-status'
 
 /**
  * The cockpit's client for its own HTTP API.
@@ -477,10 +502,14 @@ async function fetchOrThrow(url: string, init?: RequestInit): Promise<Response> 
     const headers = new Headers(init?.headers)
     headers.set(SID_HEADER, sid())
     const res = await fetch(url, { ...init, headers, credentials: 'include' })
+    noteServerBuild(res.headers?.get(BUILD_HEADER) ?? null, diskBuildFromHeaders(res.headers))
+    nativeConnectionStatus.fromResponse(res)
+    connectionStatus.requestSettled(answeredByCezar(res.status))
     if (!res.ok) noteFailedRequest(url, init?.method, res.status, init?.body)
     return res
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') throw cause
+    connectionStatus.requestSettled(false)
     noteFailedRequest(url, init?.method, 0, init?.body, cause)
     throw new ApiError(0, `cannot reach the cezar server (${url})`, { cause })
   }
@@ -535,6 +564,12 @@ export async function openDesignProxy(input: DesignProxyRequest): Promise<Design
   return unwrap(await cez.api.v1.preview['design-proxy'].$post({ json: input }), '/preview/design-proxy')
 }
 
+/** The Preview tab still shows this loopback address (`POST /api/v1/preview/heartbeat`), so the
+ *  idle process stop spares its dev server. Workspace-level, like the design proxy. */
+export async function sendPreviewHeartbeat(input: PreviewHeartbeatRequest): Promise<PreviewHeartbeatResponse> {
+  return unwrap(await cez.api.v1.preview.heartbeat.$post({ json: input }), '/preview/heartbeat')
+}
+
 /** The opt-in telemetry answer (`~/.cezar/config.json`), behind the consent bar and
  *  Settings → Privacy. */
 export async function getTelemetryConsent(opts?: ReadOptions): Promise<TelemetryConsentPayload> {
@@ -549,9 +584,11 @@ export async function putTelemetryConsent(input: SetTelemetryConsentInput): Prom
  *  Workspace-level: one CLI/account serves every project. */
 export async function getRunnerModels(
   runner: ModelDiscoveryRunner,
-  opts?: ReadOptions,
+  opts?: ReadOptions & { refresh?: boolean },
 ): Promise<RunnerModelCatalogResponse> {
-  return unwrap(await cez.api.v1.models.$get({ query: { runner } }, init(opts)), '/models')
+  const query: { runner: ModelDiscoveryRunner; refresh?: string } = { runner }
+  if (opts?.refresh) query.refresh = '1'
+  return unwrap(await cez.api.v1.models.$get({ query }, init(opts)), '/models')
 }
 
 /** Host-local authentication state shared by every project. */
@@ -656,12 +693,19 @@ export async function cancelGithubLogin(): Promise<GithubLoginState> {
 }
 
 /** Installing and signing in to an agent on the first-run page: the state, and one setup terminal. */
-export async function getAgentSetup(opts?: ReadOptions): Promise<AgentSetupState> {
-  return unwrap(await cez.api.v1.providers.setup.$get({}, init(opts)), '/providers/setup')
+export async function getAgentSetup(opts?: ReadOptions & { latest?: boolean }): Promise<AgentSetupState> {
+  return unwrap(
+    await cez.api.v1.providers.setup.$get({}, { ...init(opts), ...(opts?.latest ? { headers: { [AGENT_SETUP_LATEST_HEADER]: '1' } } : {}) }),
+    '/providers/setup',
+  )
 }
 
-export async function startAgentSetup(provider: AgentSetupProvider, action: AgentSetupAction): Promise<AgentSetupSession> {
-  return unwrap(await cez.api.v1.providers.setup.sessions.$post({ json: { provider, action } }), '/providers/setup/sessions')
+/** `joined` (client-side only, from a response header) marks a session someone else started. */
+export async function startAgentSetup(provider: AgentSetupProvider, action: AgentSetupAction, force?: boolean): Promise<AgentSetupSession & { joined?: true }> {
+  const res = await cez.api.v1.providers.setup.sessions.$post({ json: { provider, action } }, force ? { headers: { [AGENT_SETUP_FORCE_HEADER]: '1' } } : undefined)
+  const joined = res.headers.get(AGENT_SETUP_JOINED_HEADER) === '1'
+  const session = await unwrap(res, '/providers/setup/sessions')
+  return joined ? { ...session, joined: true } : session
 }
 
 export async function readAgentSetup(sessionId: string, cursor: number): Promise<TerminalOutput> {
@@ -743,6 +787,17 @@ export async function getProjectRun(projectId: string, id: string, opts?: ReadOp
   )
 }
 
+export async function getReviewThreads(projectId: string, runId: string, prUrl?: string, opts?: ReadOptions): Promise<GithubReviewThreads> {
+  return unwrapValidated(
+    await cez.api.v1.p[':projectId'].runs[':id']['review-threads'].$get({
+      param: { projectId, id: encodeURIComponent(runId) },
+      query: { prUrl },
+    }, init(opts)),
+    '/runs/:id/review-threads',
+    githubReviewThreadsSchema,
+  )
+}
+
 /** One reverse-paged history page. Validated (not merely cast) because `useRunHistory` iterates
  *  `events`: see `unwrapValidated`. */
 export async function getRunHistory(
@@ -760,6 +815,18 @@ export async function getRunHistory(
     ),
     `${runPath(id)}/history`,
     runHistoryPageSchema,
+  )
+}
+
+/** The user's own messages in a run, for the "your messages" list (spec 2026-11-17-my-message-navigation). */
+export async function getRunUserMessages(id: string, opts?: ReadOptions): Promise<RunUserMessages> {
+  return unwrapValidated(
+    await cez.api.v1.p[':projectId'].runs[':id']['user-messages'].$get(
+      { param: { projectId: queryScope(), id: encodeURIComponent(id) } },
+      init(opts),
+    ),
+    `${runPath(id)}/user-messages`,
+    runUserMessagesSchema,
   )
 }
 
@@ -786,9 +853,13 @@ export async function getUiState(opts?: ReadOptions): Promise<UiState> {
 }
 
 export async function getWorkflows(opts?: ReadOptions): Promise<WorkflowsResponse> {
+  return getWorkflowsForProject(queryScope(), opts)
+}
+
+export async function getWorkflowsForProject(projectId: string, opts?: ReadOptions): Promise<WorkflowsResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].workflows.$get(
-      { param: { projectId: queryScope() } },
+      { param: { projectId } },
       init(opts),
     ),
     '/workflows',
@@ -796,11 +867,15 @@ export async function getWorkflows(opts?: ReadOptions): Promise<WorkflowsRespons
 }
 
 export async function getSkills(opts?: ReadOptions): Promise<Skill[]> {
+  return getSkillsForProject(queryScope(), opts)
+}
+
+export async function getSkillsForProject(projectId: string, opts?: ReadOptions): Promise<Skill[]> {
   return unwrap(
     await cez.api.v1.p[':projectId'].skills.$get(
       // `query` is required once the route declares one, even when every key in it is optional
       // — `hc` drops the empty search string, so the URL is the one this call always sent.
-      { param: { projectId: queryScope() }, query: {} },
+      { param: { projectId }, query: {} },
       init(opts),
     ),
     '/skills',
@@ -1049,9 +1124,22 @@ export async function getTrackerConnection(opts?: ReadOptions): Promise<TrackerC
   return unwrap(await cez.api.v1.p[':projectId'].tracker.connection.$get(
     { param: { projectId: queryScope() } }, init(opts)), '/tracker/connection')
 }
-export async function saveTrackerConnection(input: TrackerCredentials): Promise<TrackerConnectionResponse> {
+export async function saveTrackerConnection(input: TrackerConnectionInput): Promise<TrackerConnectionResponse> {
   return unwrap(await cez.api.v1.p[':projectId'].tracker.connection.$put(
     { param: { projectId: queryScope() }, json: input }), '/tracker/connection')
+}
+/** Shared connections (spec 2026-11-18-shared-tracker-connections): metadata only. */
+export async function getTrackerSharedConnections(opts?: ReadOptions): Promise<TrackerSharedConnectionsResponse> {
+  return unwrap(await cez.api.v1.p[':projectId'].tracker.connection.shared.$get(
+    { param: { projectId: queryScope() } }, init(opts)), '/tracker/connection/shared')
+}
+export async function linkTrackerSharedConnection(id: string): Promise<TrackerConnectionResponse> {
+  return unwrap(await cez.api.v1.p[':projectId'].tracker.connection.shared.$put(
+    { param: { projectId: queryScope() }, json: { id } }), '/tracker/connection/shared')
+}
+export async function promoteTrackerConnection(): Promise<TrackerConnectionResponse> {
+  return unwrap(await cez.api.v1.p[':projectId'].tracker.connection.promote.$post(
+    { param: { projectId: queryScope() } }), '/tracker/connection/promote')
 }
 export async function removeTrackerConnection(): Promise<TrackerClearedResponse> {
   return unwrap(await cez.api.v1.p[':projectId'].tracker.connection.$delete(
@@ -1271,6 +1359,23 @@ export async function getGithubRefStatus(
   )
 }
 
+/** A PR's inline review comments for the task Changes tab; re-asked on the server's `recheckAfterMs`. */
+export async function getGithubReviewComments(
+  number: number,
+  opts?: ReadOptions,
+): Promise<GithubReviewCommentsData> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].github.prs[':number']['review-comments'].$get(
+      {
+        param: { projectId: queryScope(), number: String(number) },
+        query: {},
+      },
+      init(opts),
+    ),
+    `/github/prs/${number}/review-comments`,
+  )
+}
+
 /** The full comment thread for one issue/PR (#499). Degrades to `{ available: false, reason }`
  *  server-side — an unreachable thread is a one-line hint in the detail view, not an ApiError. */
 export async function getGithubComments(
@@ -1313,26 +1418,41 @@ export async function getGithubPrMergeState(
 
 export async function mergeGithubPr(
   number: number,
-  input: { method: GithubMergeMethod; expectedHeadSha: string; overrideRules?: boolean },
+  input: GithubMergeInput,
 ): Promise<GithubMergeResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].github.prs[':number'].merge.$post({
       param: { projectId: queryScope(), number: String(number) },
       json: input,
-    }),
+    }, desktopForgeOptions()),
     '/github/prs/:number/merge',
+  )
+}
+
+/** Reply in a PR review thread with the user's own `gh` login. `commentId` is the thread's root. */
+export async function replyToGithubReviewComment(
+  number: number,
+  commentId: number,
+  body: string,
+): Promise<GithubReviewReplyResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].github.prs[':number']['review-comments'][':commentId'].replies.$post({
+      param: { projectId: queryScope(), number: String(number), commentId: String(commentId) },
+      json: { body },
+    }),
+    '/github/prs/:number/review-comments/:commentId/replies',
   )
 }
 
 export async function getGithubPrChanges(
   number: number,
-  params: { refresh?: boolean } = {},
+  params: { refresh?: boolean; projectId?: string } = {},
   opts?: ReadOptions,
 ): Promise<GithubPrChangesData> {
   return unwrap(
     await cez.api.v1.p[':projectId'].github.prs[':number'].changes.$get(
       {
-        param: { projectId: queryScope(), number: String(number) },
+        param: { projectId: params.projectId ?? queryScope(), number: String(number) },
         query: { refresh: params.refresh ? '1' : undefined },
       },
       init(opts),
@@ -1478,12 +1598,34 @@ export async function getGroup(groupId: string, opts?: ReadOptions): Promise<Gro
 export async function connectProvider(
   provider: ProviderId,
   profileId?: string,
+  reconnect?: boolean,
 ): Promise<ProviderConnectResponse> {
   return unwrap(
     await cez.api.v1.providers.connect.$post({
-      json: { provider, ...(profileId ? { profileId } : {}) },
+      json: { provider, ...(profileId ? { profileId } : {}), ...(reconnect ? { reconnect } : {}) },
     }),
     '/providers/connect',
+  )
+}
+
+/** Start an inline sign-in (spec 2026-11-18-inline-account-reconnect). A 4xx carries `command`
+ *  for the terminal fallback (hosted cockpit without `CEZ_REMOTE_AGENT_ACCOUNTS=1`). */
+export async function startLoginSession(input: LoginSessionStartInput): Promise<LoginSession> {
+  return unwrap(await cez.api.v1.providers.login.$post({ json: input }), '/providers/login')
+}
+
+/** A pasted code or API key, straight to the CLI. The caller must not keep `input` anywhere. */
+export async function sendLoginSessionInput(sessionId: string, input: LoginSessionInput): Promise<LoginSession> {
+  return unwrap(
+    await cez.api.v1.providers.login[':sessionId'].input.$post({ param: { sessionId }, json: input }),
+    '/providers/login/:sessionId/input',
+  )
+}
+
+export async function cancelLoginSession(sessionId: string): Promise<LoginSession> {
+  return unwrap(
+    await cez.api.v1.providers.login[':sessionId'].$delete({ param: { sessionId } }),
+    '/providers/login/:sessionId',
   )
 }
 
@@ -1640,12 +1782,13 @@ export async function createRun(input: CreateRunInput): Promise<CreateRunRespons
 }
 
 export async function cancelRun(id: string): Promise<CancelResponse> {
-  return unwrap(
+  return cancelResponseSchema.parse(await unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].cancel.$post({
       param: { projectId: queryScope(), id: encodeURIComponent(id) },
+      json: {},
     }),
     runPath(id, '/cancel'),
-  )
+  ))
 }
 
 /**
@@ -1772,14 +1915,26 @@ export async function cancelAutoResume(id: string): Promise<CancelAutoResumeResp
 }
 
 /** Sweep every finished (done/failed/cancelled) active run into the archive in one call —
- *  the Tasks header's "Archive finished" button. */
-export async function archiveFinished(): Promise<ArchiveFinishedResponse> {
+ *  the Tasks header's "Archive finished" button. `projectId` pins it from outside a scope (the bottom bar). */
+export async function archiveFinished(projectId: string = queryScope()): Promise<ArchiveFinishedResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].runs['archive-finished'].$post({
-      param: { projectId: queryScope() },
+      param: { projectId },
     }),
     '/runs/archive-finished',
   )
+}
+
+export type BulkRunAction = 'cancel' | 'archive' | 'delete'
+
+/** The Tasks list's bulk Stop / Archive / Delete: one result per id (`ok`/`skipped`/`error`). */
+export async function bulkRunAction(action: BulkRunAction, ids: string[], projectId: string = queryScope()): Promise<BulkRunsResponse> {
+  const runs = cez.api.v1.p[':projectId'].runs
+  const args = { param: { projectId }, json: { ids } }
+  const res = action === 'cancel' ? await runs['bulk-cancel'].$post(args)
+    : action === 'archive' ? await runs['bulk-archive'].$post(args)
+    : await runs['bulk-delete'].$post(args)
+  return unwrap(res, `/runs/bulk-${action}`)
 }
 
 /** Read receipt (#unread-done-items): opening a task's thread marks it read. Bodyless —
@@ -1850,6 +2005,8 @@ export interface ContinueOptions {
   agentProfile?: string
   /** One per Continue, reused by its retries: a key that already landed is not continued again. */
   idempotencyKey?: string
+  /** Sent from an ask card: the reopened session answers that card (Questions inbox spec). */
+  askRequestId?: string
 }
 
 /** Reopen a finished run's session. 409 (with the reason) when it cannot be resumed. An optional
@@ -1863,6 +2020,7 @@ export async function continueRun(id: string, opts: ContinueOptions = {}): Promi
     ...(opts.reasoningEffort !== undefined ? { reasoningEffort: opts.reasoningEffort } : {}),
     ...(opts.agentProfile !== undefined ? { agentProfile: opts.agentProfile } : {}),
     ...(opts.idempotencyKey !== undefined ? { idempotencyKey: opts.idempotencyKey } : {}),
+    ...(opts.askRequestId !== undefined ? { askRequestId: opts.askRequestId } : {}),
   }
   return unwrap(
     await cez.api.v1.p[':projectId'].runs[':id'].continue.$post({
@@ -1889,6 +2047,7 @@ export async function continueProjectRun(
         ...(opts.model !== undefined ? { model: opts.model } : {}),
         ...(opts.agentProfile !== undefined ? { agentProfile: opts.agentProfile } : {}),
         ...(opts.idempotencyKey !== undefined ? { idempotencyKey: opts.idempotencyKey } : {}),
+        ...(opts.askRequestId !== undefined ? { askRequestId: opts.askRequestId } : {}),
       },
     }),
     runPath(id, '/continue'),
@@ -2134,7 +2293,13 @@ export async function postMessageWithRetry(
   message: MessageInput,
   wait: (delayMs: number) => Promise<void> = delayMessageRetry,
 ): Promise<MessageResponse> {
-  const json = { text: message.text ?? '', images: message.images ?? [], idempotencyKey: message.idempotencyKey ?? uuidv7() }
+  const json = {
+    text: message.text ?? '',
+    images: message.images ?? [],
+    idempotencyKey: message.idempotencyKey ?? uuidv7(),
+    // An answer from an ask card names its card (Questions inbox); a composer reply does not.
+    ...(message.askRequestId ? { askRequestId: message.askRequestId } : {}),
+  }
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await post(json)
@@ -2410,6 +2575,17 @@ export async function createAutomation(input: CreateAutomationInput): Promise<Au
   )
 }
 
+/** Link to a manager, change the mode, or `null` to unlink. Bumps no revision. */
+export async function setAutomationReport(id: string, report: SetAutomationReportInput['report']): Promise<AutomationResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].report.$put({
+      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+      json: { report },
+    }),
+    `/automations/${encodeURIComponent(id)}/report`,
+  )
+}
+
 /** Edit a definition. `expectedRevision` is the one the editor read — a stale one answers 409
  *  rather than overwriting an edit made elsewhere. */
 export async function updateAutomation(
@@ -2435,6 +2611,24 @@ export async function setAutomationEnabled(id: string, enabled: boolean): Promis
     enabled
       ? await cez.api.v1.p[':projectId'].automations[':id'].enable.$post({ param })
       : await cez.api.v1.p[':projectId'].automations[':id'].pause.$post({ param }),
+    label,
+  )
+}
+
+/** What a pause leaves running (#1980): the queued and active tasks of the automation's trees. */
+export async function getAutomationWork(id: string): Promise<AutomationWork> {
+  const label = `/automations/${encodeURIComponent(id)}/work`
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id'].work.$get({ param: { projectId: queryScope(), id: encodeURIComponent(id) } }),
+    label,
+  )
+}
+
+/** Cancel the automation's queued tasks; a queued parent with running children is kept. */
+export async function cancelAutomationQueued(id: string): Promise<AutomationCancelQueuedResponse> {
+  const label = `/automations/${encodeURIComponent(id)}/cancel-queued`
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations[':id']['cancel-queued'].$post({ param: { projectId: queryScope(), id: encodeURIComponent(id) } }),
     label,
   )
 }
@@ -2513,6 +2707,40 @@ export async function deleteAutomation(id: string, expectedRevision?: number): P
   if (!res.ok) throw errorFor(res.status, res.statusText, await readBody(res))
 }
 
+/** An automations file (spec 2026-11-04-automations-and-config-export-import); all when `ids`
+ *  is absent. Read as JSON so the cockpit names the download itself. */
+export async function exportAutomations(ids?: string[]): Promise<AutomationsFile> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations.export.$get({
+      param: { projectId: queryScope() },
+      query: ids?.length ? { ids: ids.join(',') } : {},
+    }),
+    '/automations/export',
+  )
+}
+
+/** Plan an import — writes nothing. 400 carries the server's reason for an invalid/newer file. */
+export async function previewAutomationImport(input: AutomationImportPreviewInput): Promise<AutomationImportPreview> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations.import.preview.$post({
+      param: { projectId: queryScope() },
+      json: input,
+    }),
+    '/automations/import/preview',
+  )
+}
+
+/** Apply the previewed plan. 409 when `planDigest` is stale or a row still has issues. */
+export async function importAutomations(input: AutomationImportInput): Promise<AutomationImportResult> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].automations.import.$post({
+      param: { projectId: queryScope() },
+      json: input,
+    }),
+    '/automations/import',
+  )
+}
+
 /** The other registered projects' automations, as the editor's template palette lists them
  *  (spec 2026-09-14 Q7). Workspace-level; `exclude` keeps the calling project out. */
 export async function getAutomationTemplates(exclude: string | null, opts?: ReadOptions): Promise<AutomationTemplatesResponse> {
@@ -2528,9 +2756,13 @@ export async function getAutomationTemplates(exclude: string | null, opts?: Read
 /** Save an approved plan as a reusable chain. A 409 carries `exists: true` on the ApiError —
  *  ask the user, then retry with `overwrite: true`. */
 export async function createWorkflow(input: SaveWorkflowInput): Promise<SaveWorkflowResponse> {
+  return createWorkflowForProject(queryScope(), input)
+}
+
+export async function createWorkflowForProject(projectId: string, input: SaveWorkflowInput): Promise<SaveWorkflowResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].workflows.$post({
-      param: { projectId: queryScope() },
+      param: { projectId },
       json: input,
     }),
     '/workflows',
@@ -2582,9 +2814,13 @@ export async function parseWorkflow(yaml: string): Promise<ParsedWorkflow> {
 /** Delete a saved workflow file (spec 012 follow-up). Built-ins answer 400 — they have no
  *  file and always come back. */
 export async function deleteWorkflow(name: string): Promise<DeleteWorkflowResponse> {
+  return deleteWorkflowForProject(queryScope(), name)
+}
+
+export async function deleteWorkflowForProject(projectId: string, name: string): Promise<DeleteWorkflowResponse> {
   return unwrap(
     await cez.api.v1.p[':projectId'].workflows[':name'].$delete({
-      param: { projectId: queryScope(), name: encodeURIComponent(name) },
+      param: { projectId, name: encodeURIComponent(name) },
     }),
     `/workflows/${encodeURIComponent(name)}`,
   )
@@ -2656,6 +2892,9 @@ export async function getWorkspaceConfig(opts?: ReadOptions): Promise<WorkspaceC
       idleTimeoutMinutes: answer.resources.idleTimeoutMinutes === undefined
         ? 15
         : answer.resources.idleTimeoutMinutes,
+      stallTimeoutMinutes: answer.resources.stallTimeoutMinutes === undefined
+        ? 10
+        : answer.resources.stallTimeoutMinutes,
     },
   }
 }
@@ -2671,6 +2910,22 @@ export async function uploadWorkspaceBrandingLogo(file: File): Promise<string | 
   const result = workspaceBrandingLogoResponseSchema.safeParse(parsed)
   if (!result.success) throw new ApiError(response.status, 'the cezar server answered /workspace/branding-logo with an unexpected body')
   return result.data.logoUrl ? resolveApiUrl(result.data.logoUrl) : null
+}
+
+/**
+ * Run a manager job now, as its scheduler would (`POST /workspace/managers/:id/jobs/:jobId/run`).
+ * 404 is an unknown job; 409 carries the server's reason (already running, manager inactive).
+ * `queued`: it waits behind another turn.
+ */
+export async function runManagerJobNow(managerId: string, jobId: string): Promise<ManagerJobRunResponse> {
+  return unwrapValidated(
+    await cez.api.v1.workspace.managers[':id'].jobs[':jobId'].run.$post(
+      { param: { id: encodeURIComponent(managerId), jobId: encodeURIComponent(jobId) } },
+      init(),
+    ),
+    '/workspace/managers/:id/jobs/:jobId/run',
+    managerJobRunResponseSchema,
+  )
 }
 
 /** Remove the workspace logo through the shared API boundary. */
@@ -2745,6 +3000,35 @@ export async function createAgentProfile(
     await cez.api.v1.workspace['agent-profiles'].$post({ json: input }),
     '/workspace/agent-profiles',
   )
+}
+
+export async function connectApiKeyAccount(input: CreateApiKeyAccountInput | { id: string; connection: ApiKeyConnectionInput }) {
+  const routes = cez.api.v1.workspace['agent-profiles']
+  const response = 'id' in input
+    ? await routes[':id']['api-key'].$put({ param: { id: encodeURIComponent(input.id) }, json: input.connection })
+    : await routes['api-key'].$post({ json: input })
+  if (response.status === 422) {
+    const problem = apiKeyProblemResponseSchema.safeParse(await response.clone().json().catch(() => undefined))
+    if (problem.success) return problem.data
+  }
+  return unwrap(response, '/workspace/agent-profiles/api-key')
+}
+
+export async function recheckApiKeyAccount(id: string, input: ApiKeyRecheckInput) {
+  const response = await cez.api.v1.workspace['agent-profiles'][':id']['api-key'].recheck.$post({
+    param: { id: encodeURIComponent(id) },
+    json: input,
+  })
+  if (response.status === 422) {
+    const problem = apiKeyProblemResponseSchema.safeParse(await response.clone().json().catch(() => undefined))
+    if (problem.success) return problem.data
+  }
+  return unwrap(response, '/workspace/agent-profiles/:id/api-key/recheck')
+}
+
+export async function signOutApiKeyAccount(id: string): Promise<SignOutApiKeyAccountResponse> {
+  const response = await cez.api.v1.workspace['agent-profiles'][':id']['api-key'].$delete({ param: { id: encodeURIComponent(id) } })
+  return unwrap(response, '/workspace/agent-profiles/:id/api-key')
 }
 
 /** One account's auth state, probed for real (spec 2026-07-29-agent-profiles). Off the listing on
@@ -2905,6 +3189,14 @@ export async function scheduleSelfUpdate(version: string): Promise<SelfUpdateSta
   return unwrap(
     await cez.api.v1.workspace['self-update'].apply.$post({ json: { version, whenIdle: true } }),
     '/workspace/self-update/apply',
+  )
+}
+
+/** Restart into the already-active managed install (works over the relay and in hosted mode too). */
+export async function restartCezar(opts?: { whenIdle?: boolean }): Promise<SelfUpdateStatus> {
+  return unwrap(
+    await cez.api.v1.workspace['self-update'].restart.$post({ json: opts?.whenIdle ? { whenIdle: true } : {} }),
+    '/workspace/self-update/restart',
   )
 }
 
@@ -3122,6 +3414,64 @@ export async function getRunTerminalCommands(id: string): Promise<DiscoveredComm
   )
 }
 
+/* ── The project terminal (#1526): the same shells, opened in the project root ──────────────── */
+
+export async function getProjectTerminal(): Promise<TerminalState> {
+  return unwrap(await cez.api.v1.p[':projectId'].terminal.$get({ param: { projectId: queryScope() } }), '/terminal')
+}
+
+export async function createProjectTerminal(body: TerminalCreateInput): Promise<TerminalSession> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].terminal.$post({ param: { projectId: queryScope() }, json: body }),
+    '/terminal',
+  )
+}
+
+export async function readProjectTerminal(sessionId: string, cursor: number): Promise<TerminalOutput> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].terminal[':sessionId'].output.$get({
+      param: { projectId: queryScope(), sessionId },
+      query: { cursor: String(cursor) },
+    }),
+    `/terminal/${sessionId}/output`,
+  )
+}
+
+export async function writeProjectTerminal(sessionId: string, data: string): Promise<void> {
+  await unwrap(
+    await cez.api.v1.p[':projectId'].terminal[':sessionId'].input.$post({
+      param: { projectId: queryScope(), sessionId },
+      json: { data },
+    }),
+    `/terminal/${sessionId}/input`,
+  )
+}
+
+export async function resizeProjectTerminal(sessionId: string, cols: number, rows: number): Promise<void> {
+  await unwrap(
+    await cez.api.v1.p[':projectId'].terminal[':sessionId'].resize.$post({
+      param: { projectId: queryScope(), sessionId },
+      json: { cols, rows },
+    }),
+    `/terminal/${sessionId}/resize`,
+  )
+}
+
+export async function stopProjectTerminal(sessionId: string): Promise<void> {
+  await unwrap(
+    await cez.api.v1.p[':projectId'].terminal[':sessionId'].$delete({ param: { projectId: queryScope(), sessionId } }),
+    `/terminal/${sessionId}`,
+  )
+}
+
+/** Commands the project root defines, each with the file it came from. */
+export async function getProjectTerminalCommands(): Promise<DiscoveredCommandsResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].terminal.commands.$get({ param: { projectId: queryScope() } }),
+    '/terminal/commands',
+  )
+}
+
 /** The project's start recipes, the team's and this user's (spec `2026-10-09-design-mode` §7c). */
 export async function getStartApp(): Promise<StartAppState> {
   return unwrap(
@@ -3182,4 +3532,55 @@ export async function createDeferredStart(body: import('@open-mercato/cezar-api-
 
 export async function getDeferredStartOptions(body: import('@open-mercato/cezar-api-client').DeferredOptionsInput) {
   return unwrap(await cez.api.v1.p[':projectId']['deferred-start'].options.$post({ param: { projectId: queryScope() }, json: body }), '/deferred-start/options')
+}
+
+/** Image data goes through the same credentials, API base and project scope as the thread. */
+export async function getGithubAsset(url: string, opts?: ReadOptions, projectScope = queryScope()): Promise<GithubAssetResponse> {
+  return unwrap(await cez.api.v1.p[':projectId'].github.asset.$post({
+    param: { projectId: projectScope }, json: { url },
+  }, init(opts)), '/github/asset')
+}
+
+export async function updateTaskReviewReceipt(
+  id: string, requestId: string, input: GoalReviewReceiptInput, projectId = queryScope(),
+): Promise<TaskReviewReceiptResponse> {
+  return unwrap(await cez.api.v1.p[':projectId'].runs[':id']['review-receipts'][':requestId'].$post({
+    param: { projectId, id, requestId }, json: input,
+  }, desktopReviewReceiptOptions(input)), `/runs/${id}/review-receipts/${requestId}`)
+}
+
+// ---- task tags (spec 2026-11-23-task-tags) ------------------------------------------------
+
+/** The personal task-tag registry. Workspace-level: one list, whichever project is on screen. */
+export async function getTaskTags(opts?: ReadOptions): Promise<TaskTagsList> {
+  return unwrap(await cez.api.v1.workspace['task-tags'].$get({}, init(opts)), '/workspace/task-tags')
+}
+
+export async function createTaskTag(input: CreateTaskTagInput): Promise<{ tag: TaskTag }> {
+  return unwrap(await cez.api.v1.workspace['task-tags'].$post({ json: input }), '/workspace/task-tags')
+}
+
+export async function updateTaskTag(tagId: string, patch: PatchTaskTagInput): Promise<{ tag: TaskTag }> {
+  return unwrap(
+    await cez.api.v1.workspace['task-tags'][':tagId'].$patch({ param: { tagId }, json: patch }),
+    `/workspace/task-tags/${tagId}`,
+  )
+}
+
+export async function deleteTaskTag(tagId: string): Promise<{ deleted: true }> {
+  return unwrap(
+    await cez.api.v1.workspace['task-tags'][':tagId'].$delete({ param: { tagId } }),
+    `/workspace/task-tags/${tagId}`,
+  )
+}
+
+/** A delta on one run's tags — never a whole-list replacement (D8). */
+export async function editRunTags(id: string, delta: RunTagsDeltaInput): Promise<RunTagsResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].runs[':id'].tags.$post({
+      param: { projectId: queryScope(), id: encodeURIComponent(id) },
+      json: delta,
+    }),
+    `${runPath(id)}/tags`,
+  )
 }

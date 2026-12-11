@@ -1,3 +1,355 @@
+# Unreleased
+
+## ⚠️ Breaking
+- ⚠️ Archiving now deletes, later: an archived task is deleted 90 days after archiving, with its files, worktree and branch. A branch with an open PR or with commits that are neither merged nor pushed is kept. Set `archivedTaskDeleteDays` (per repo) or `resources.archivedTaskDeleteDaysDefault` to 0 to keep archived tasks forever. (#2329) *(@patzick)*
+
+## ✨ Features
+- ✨ Task worktrees no longer fill the disk. The worktree of any task that is not running (review, waiting, done, failed or cancelled) is reclaimed after 7 idle days, and Archive reclaims it at once. The branch is kept: Continue restores the tree, and Changes, Commits and the PR route restore it on demand. A disk guard reclaims the oldest idle trees when free space runs low and otherwise warns "Disk almost full". `cez worktrees list|reclaim|prune|remove` and `cez versions prune` do it by hand, old cezar versions are pruned to the running one plus two, and Settings → Resources → Worktrees sets every limit (0 turns each off). (#2329, #2338) *(@patzick)*
+- ✨ Plan-limit usage by task and manager: Dashboard → Usage & cost → Plan limits shows how much of each account's 5-hour and weekly limit each task and manager used (`≈` marks estimates), with a chip on the task page, an optional Plan limit column in Tasks, a chip in manager chats and `cezar usage [--json]`. The history is a local, metadata-only ledger in `~/.cezar/usage-ledger/` kept 90 days; `CEZ_USAGE_LOG=0` or a per-account switch turns it off. (#2337) *(@patzick)*
+- ✨ Reconnect an expired agent account inline: the manager chat or task that hit the expired login shows a reconnect card that signs the account back in without a terminal (Claude Code, Codex, Cursor, Copilot and OpenCode in the card, the others through the watched terminal hand-off). Once signed in, every task and manager chat blocked on that account resumes. (#2314) *(@patzick)*
+- ✨ The cockpit stores and shows the model that actually ran. On "auto" or an alias, the agent badge reads `auto → claude-opus-…`, its menu lists the other models used and each step's model, and the dashboard groups by the model that ran. Claude and Codex report it. (#2317) *(@patzick)*
+- ✨ A Questions page next to Approvals lists every open question from managers and tasks, with a live count. Answer inline, dismiss with undo, or open the question in context. Questions close themselves when they are replaced, withdrawn (`CEZ:ASK-CLOSE`), expired or their task ends, and an answered or dismissed card stays in place for 30 s, as approval cards do, without moving what you are reading. A typed manager reply no longer answers every open card. (#2310, #2335, #2351, #2353) *(@patzick)*
+- ✨ PR, issue and task chips inside manager decision cards, approval reasons and the Questions page, including `project/N` and `project#N` references. An answered decision reads back as chips, and a card that came from a task links to that task. (#2306, #2313, #2315, #2253, #2269) *(@patzick)*
+- ✨ Approval cards: a Merge pull request card lists the tasks behind its PR, every approval card can be dismissed without deciding, and Workspace → Approvals gathers the pending cards of every manager. (#2241, #2267) *(@patzick)*
+- ✨ A manager's Watching panel shows each started task's pull request, opens as a sheet on phones, and links **View all (N)** to the Tasks table filtered by a new **Started by** facet. (#2178, #2171, #2224) *(@patzick)*
+- ✨ Pick a manager's account and the agent for the tasks it starts from its agent menu; the server enforces the chosen task agent. (#2245) *(@patzick)*
+- ✨ The Manager composer is the shared rounded composer, and agent, account, model, effort and task-agent choices move into the gear's **Manager agent…** dialog. (#2266) *(@patzick)*
+- ✨ Prompt buttons replace the manager composer's fixed `status` / `attention` / `prs` chips: up to six of your own, edited from the gear. (#2104) *(@patzick)*
+- ✨ Jump between your own messages in task and manager chats: once you scroll up, ▲ / ▼ move to your previous or next message and 💬 lists them all. (#2290) *(@patzick)*
+- ✨ Connect a phone: Settings → Connect a phone pairs the cezar phone app by QR code or typed code through a built-in relay, with an end-to-end encrypted tunnel and push notifications. A custom relay address sits under Advanced. Nothing connects before you click, and `CEZ_RELAY=0` blocks all of it. (#1900, #1906) *(@patzick)*
+- ✨ The Android and iOS apps connect to a paired cezar through the relay, with an optional app lock and notifications, and their Devices screen becomes **Your cezars**: a card per cezar with live status and a one-tap fix when it cannot open. (#1901, #2340) *(@patzick)*
+- ✨ Phones and the apps get a Now, Tasks, Manager and More bar, kept inside task threads with Manager current for a task opened from a manager; Tasks opened from a manager is a dismissible sheet. The desktop Managers sidebar gains a Now row. (#2272, #2220, #2348) *(@patzick)*
+- ✨ macOS desktop: a Manager notch around the camera housing shows active managers and opens their chat; a Settings toggle turns it off. (#1899) *(@patzick)*
+- ✨ Install the desktop app with Homebrew (`brew install --cask open-mercato/tap/cezar`); the app ships the `cez` command and can install it in your PATH. (#2350) *(@patzick)*
+- ✨ Per-project **Skip all permission prompts (Claude Code)** in Settings → Agents → Permissions, off by default: the project's Claude tasks run with `bypassPermissions`. Read-only tasks and manager turns are never affected, and a hosted cockpit refuses it. (#2259) *(@martaradziszewska)*
+- ✨ Deactivate a manager without deleting it: it keeps its chat, memory, jobs and automation links, but runs no checks, jobs or follow-ups and makes no model calls until you reactivate it. Its tasks and automations keep running and posting to its chat, approvals stay answerable, its questions can be dismissed, and its avatar turns grey. Toggle it from the gear, the sidebar's right-click menu or Settings → Manager, or **Deactivate all…** at once; reactivating is quiet unless you tick **Catch me up**. (#2339) *(@patzick)*
+- ✨ Assess Impact reports are easier to read: the verdict, what changes for the user and whether the public API breaks come first, each Public API change says what to do (the condition to settle before merge, the consumers' migration, *Copy as review comment*), labels and grey text meet WCAG AA in light and dark, `code` in the report renders as code, evidence chips preview their source on hover, and the report reads well on a phone and in print. (#2242) *(@patzick)*
+- ✨ A Claude manager's shell matches what its prompt says: it can also run `gh pr status` and `gh release view|list`, pipe into `tail`, `sort`, `uniq` and `cut`, use `--jq` filters with `//`, and pass a long multi-line objective to `cez-manager` on the first try. Its prompt lists exactly what is allowed and refused, and Settings → **Shell access** shows the commands it was refused with a one-click *Allow (read-only)* for read-only `gh` ones. `gh pr merge|review|comment`, `gh issue comment`, `gh api` writes and `git push` stay refused. (#2222) *(@patzick)*
+- ✨ A first Android and iOS shell in `packages/mobile`: connect to a hosted cezar, keep the login in the OS keychain, and open on Manager. Debug builds only for now. (#1883) *(@patzick)*
+- ✨ A Claude manager can read more of GitHub without asking: `gh search`, `gh api` GET requests, and pipes from read-only `gh` commands into `jq`, `grep`, `head` and `wc`. A hook checks every shell command and still refuses `gh pr merge`, every `gh api` write, chained or compound commands, redirects and pipes into anything else. (#2111) *(@patzick)*
+- ✨ New built-in `review-pr` workflow: give it a pull request URL and correctness, security and tests reviewers plus a judge write a verdict (approve, changes or reject), findings with `path:line` and draft review comments, without pushing, opening a PR or posting to GitHub. It runs on Claude Code, Pi and Codex, which enforce its read-only tools; other agents refuse it. (#2113, #2330) *(@patzick)*
+- ✨ The workflow list reports what each workflow can do outside the machine (`capabilities`: push, open a PR, post to GitHub), so a manager can pick a safe one. (#2113) *(@patzick)*
+- ✨ A manager can stop and steer the tasks it starts: `cez-manager task cancel <run> --reason "…"` cancels a task and everything it dispatched, keeps the worktree and branch, and the task shows who cancelled it and why. It cancels only its own tasks unless you turn on **Cancel any task** in its settings. `task create --model opus --effort max` (and `task say` on a finished task) picks the model and effort, refusing an unknown one with the valid choices; `task retry` restarts a failed task. Its task list now marks tasks you started yourself and the pull request each task opened, `workflows` marks what each workflow can do, and every `cez-manager` command takes `--help` and names the valid subcommands on a typo. (#2112) *(@patzick)*
+- ✨ Backup agents for a manager: its agent, account, model and effort are row #1 of a chain, with up to three backups. A turn that runs out of usage limits or credits, loses its login or cannot start its CLI goes to the next row, and the manager returns to #1 after its reset. Chat, follow-ups, watch checks and jobs all use the chain. (#2481, #2492, #2496, #2497) *(@patzick)*
+- ✨ A manager's new tasks follow its allowed accounts: without `--account`, `task create` and `task retry` pick the first account with capacity, Main accounts share new tasks and Backup accounts are used top to bottom. An unusable model is refused, and `--runner` warns when it leaves only exhausted accounts. (#2463, #2464, #2465, #2485) *(@patzick)*
+- ✨ `cez-manager task switch` changes a task's agent, account, model or effort in place, keeping its id, history, branch, worktree and remaining workflow steps; `task retry` with agent flags reopens a failed or cancelled task the same way. (#2462, #2466) *(@patzick)*
+- ✨ A manager keeps one review task and one fix task per PR instead of a new task for each re-review, and `cez-manager task say <run> --fresh "…"` continues a finished task in a new session with no earlier conversation. A secret in a fresh Continue's instruction is redacted before it is saved. (#2513, #2518, #2526) *(@patzick)*
+- ✨ Managers spend less of your plan: chats resume only short, recent sessions and start new ones from a cezar-owned memory, connectors the manager may not use are no longer loaded, and `cez-manager` output is more compact. (#2385, #2386, #2387, #2401) *(@patzick)*
+- ✨ The manager chat has a plan-limit popover showing the account's 5-hour and weekly use, what the manager and the tasks it started used, and why its largest turns cost what they did. Each reply again shows its share of the 5-hour limit. (#2363, #2388, #2406) *(@patzick)*
+- ✨ Install, update and sign in to agent CLIs from the cockpit: every agent you cannot pick yet offers **Install**, **How to install**, **Sign in** or **Update**, and Settings → Agents shows when a newer release is out (`CEZ_AGENT_VERSION_CHECK=0` turns that lookup off). (#2474) *(@patzick)*
+- ✨ Add an agent account from Settings → Agents → Accounts with a sign-in wizard, on desktop and phone, with no terminal. cezar keeps the account's login in its own folder, apart from the CLI's default login. (#2461) *(@patzick)*
+- ✨ Settings → Global instructions reach every agent: tasks, managers, jobs, workflow steps and subagents. A vitest, jest or pytest check step follows them too and, when the instructions ask for it, runs only the tests that cover the change (`CEZ_CHECK_INSTRUCTIONS=0` turns that off). (#2519, #2523) *(@patzick)*
+- ✨ Now is the one list behind every count: the phone badge, the Now tab, Questions and Approvals count the same items. Each phone picks which kinds push and count, with quiet hours. In Needs you, rows can be dismissed or snoozed, and rows that are probably finished fold into a collapsed **Probably done** group. Now opened from Manager mode shows every manager's items, with a filter for one. (#2367, #2440, #2443, #2444) *(@patzick)*
+- ✨ The task thread folds setup notes and runs of tool calls into summary rows such as "Read 3 files, ran 4 commands", and expands them on click. (#2504) *(@martaradziszewska)*
+- ✨ Comment on elements of an HTML asset and send those comments to the agent in the same review as diff line comments. (#2446) *(@martaradziszewska)*
+- ✨ Long-press (or right-click) a phone bottom-bar tab for quick actions instead of the browser's link menu. (#2459) *(@patzick)*
+- ✨ **Refresh models…** in the model picker reads the agent's model list again without restarting. (#2490) *(@patzick)*
+- ✨ Antigravity enforces a step's read-only tool limits, so `review-pr` runs on it, can be the default model in Settings and for managers, and maps `--effort` to the model's variant instead of dropping it. (#2501, #2527) *(@patzick)*
+- ✨ The Graph tab appears only for real workflow runs, not for quick tasks and skill runs. (#2277) *(@pat-lewczuk)*
+- ✨ A hosted cockpit started with `CEZ_REMOTE_AGENT_ACCOUNTS=1` can set the agent fallback policy (fixes #2332). (#2452) *(@pat-lewczuk)*
+- ✨ With telemetry consent, the next launch reports a cockpit that was killed without shutting down. A desktop quit does not count. (#2493, #2498) *(@patzick)*
+- ✨ cezar cleans up after its own tasks and limits their load on the machine. A sweep at boot and every 15 minutes removes the worktrees of finished tasks and orphans 24 hours after their last activity. It never removes uncommitted, unpushed or stashed work or gitignored files it cannot regenerate, and it always keeps the branch. Leftover dev servers, watchers and test runners are stopped once a task settles or has waited a while, but never a server shown in Preview. Settings → Resources caps active worktrees (6) and heavy runs (2). Agents' installs, builds and tests wait briefly for a heavy slot through `PATH` shims (`CEZ_HEAVY_SHIMS=0` turns them off). New worktrees get a copy-on-write `node_modules` from a cache that cezar fills in the background from the base branch's lockfile (`CEZ_WORKTREE_DEPS=0` turns it off). On macOS, Spotlight skips worktrees. **Reclaim now** previews exactly what the real pass removes. (#2657, #2666) *(@patzick)*
+- ✨ Task tags: tag a task when you create it or at any time, and filter the Tasks list by tag. Tags come from a personal registry, and a new tag gets a random colour. Dispatching agents add tags only when you ask for them. (#2434, #2630) *(@kmrosiek)*
+- ✨ Quote a passage of an agent's reply, in a task thread or a manager chat: select it, then **Add to chat** (⌘L / Ctrl+L) or **Reply** with a note. The quotes go out with your next message as one review block. (#2554, #2590) *(@martaradziszewska)*
+- ✨ Bulk **Stop**, **Archive** and **Delete** on a project's Tasks list, each confirmed first. Stop also cancels the tasks a parent dispatched. (#2594) *(@patzick)*
+- ✨ Connect Claude Code and Codex accounts with an API key as well as with browser sign-in. cezar checks the key against the endpoint before saving it and keeps it encrypted per account. Pay-per-token accounts show their status, a manager can use an endpoint's model, and a rejected key or exhausted credit moves the task to your configured backups. (#2642, #2647) *(@patzick)*
+- ✨ On desktop, agent sign-in offers **Sign in with a code instead** for Claude Code and Codex, the same code flow a phone uses. (#2637) *(@patzick)*
+- ✨ Question cards, in the task chat and the Questions inbox, keep the line breaks a workflow or agent wrote. Text after a line that is exactly `---` folds under a collapsed **Details**, so a gate with long context shows its question first. One-line views (closed rows, Now, Slack and Discord) show only the part above `---`. The `review-council` gate now asks first and folds the judge's summary (fixes #2477). (#2502) *(@msuchy96)*
+- ✨ `cezar-run --repo X --preview-url http://127.0.0.1:3000` opens a project's Preview beside its terminal before any task exists. (#2539) *(@pat-lewczuk)*
+- ✨ Automations can start on `pull_request.labeled` and `pull_request.unlabeled`, with the same filters as the issue label events (fixes #2475). (#2508) *(@pat-lewczuk)*
+- ✨ Design Mode on a hosted cockpit, opt-in with both `CEZ_REMOTE=1` and `CEZ_DESIGN_MODE=hosted`. The host injects the picker, and the toggle starts off. (#2555) *(@dominikpalatynski)*
+- ✨ Jira and Linear credentials can be reused across projects: untick **Visible only for this project** when saving them, then pick the shared connection under **Use a shared connection** in another project's Settings; **Share with other projects** promotes an existing project connection, and `cez tracker-connections list|remove` covers shared records. A project only uses a shared connection after you pick it. (#2311) *(@pelkamarcin)*
+- ✨ Tasks started by automations keep their own history: the newest 300 settled hand-started tasks and the newest 300 automation tasks are kept separately, so a busy automation no longer deletes the tasks you started. Settings → Behaviour → Task history sets both sizes (`CEZ_RUNS_KEEP` / `CEZ_AUTOMATION_RUNS_KEEP`). (#2479) *(@pat-lewczuk)*
+- ✨ `CEZ:ASK` option labels can be up to 120 characters instead of 60. (#2691) *(@pat-lewczuk)*
+
+## ⚡ Performance
+- ⚡ Large graph workflows load and start in milliseconds instead of minutes. A ~600-node workflow took about 50 s on every workflow-catalog load and over a minute to start a run, because each edge lookup rescanned every edge and node. (#2445) *(@msuchy96)*
+- ⚡ The Changes tab stays responsive on large tasks: syntax highlighting now runs line by line in short slices. Before, a single file could block the page for up to 12 s. (#2631) *(@patzick)*
+- ⚡ The cockpit opens about 0.6–0.9 s sooner on a warm start, and the desktop start screen no longer shows the entry path. (#2635) *(@patzick)*
+
+## 🔒 Security
+- 🔒 Codex enforces per-step read-only capabilities: a restricted step runs in an isolated profile with an empty environment, native approvals denied, and every read checked by a cezar broker, so writes, pushes, PR changes, unrestricted shell and private MCP calls stay blocked. Unknown versions or grants fail closed before a model turn. (#2330) *(@patzick)*
+- 🔒 The desktop app's Rustls is patched to 0.23.46 (fixes #2393). (#2394)
+- 🔒 The desktop release fails closed on signing: an unsigned, test-signed or ad-hoc-signed build can no longer be published as a release, `desktop-latest` or the Homebrew cask. (#2547) *(@pat-lewczuk)*
+- 🔒 Leftover-process notes mask secret-looking arguments (`API_KEY=…`, `--token …`) before showing an agent's command. (#2638) *(@patzick)*
+- 🔒 Checks on a fork's pull request no longer get your host credentials or login-shell startup files: they run with a minimal environment, vault values withheld, under non-login Bash. (#2109)
+- 🔒 An automation launched with Dispatch off cannot dispatch child tasks, on any path: the engine and `POST …/runs/:id/dispatch` refuse before anything is created, and its sessions get no dispatch instructions (fixes #2382). (#2675) *(@pat-lewczuk)*
+- 🔒 A run's event history reads its size from the file it opened, so a file swapped in between cannot be read with another file's size (fixes #2005). (#2673) *(@pat-lewczuk)*
+- 🔒 `ws` is upgraded to 8.23.0 (fixes #2693) and `@hono/node-server` to 2.1.6, which rejects raw backslash paths before routing. (#2699, #2204)
+
+## 🐛 Fixes
+- 🐛 Read-only Codex steps run again on Codex 0.170 and newer: `review-pr` and other restricted steps were refused with "the installed Codex protocol has not been verified" because cezar accepted only Codex 0.169.0. A newer Codex now has every native feature turned off for the step, and checked, before the model starts. ChatGPT workspace accounts that set a model policy work too. A refusal that every step repeats is shown once. (#2458) *(@patzick)*
+- 🐛 A manager whose agent is Codex works again: instead of refusing every message, it runs in Codex's isolated read-only mode, and cezar runs each of its shell commands only after the same check a Claude manager's commands get (`cez-manager` and read-only `gh`, nothing else). Codex is offered again in the manager agent picker. (#2458, #2460) *(@patzick)*
+- 🐛 A manager's scheduled checks follow its instructions: a manager set up for something other than watching repositories, such as a self-assessment, no longer raises open pull requests or offers to merge them, and stays silent when nothing serves its goal. A manager with no instructions, or one created from the watch presets, checks as before. (#2360) *(@martaradziszewska)*
+- 🐛 Managers, and task sessions that continue after you edit them, get the current global instructions, and those instructions never override cezar's safety rules. (#2488, #2495) *(@patzick)*
+- 🐛 "You're out of usage credits" counts as a usage limit, so a manager's backup takes over and the task resumes at the reset, monthly resets included. Credits running out, per-minute rate limits, a temporarily unavailable model and Codex's cybersecurity flag each get their own message instead of a generic failure. (#2507, #2517, #2521) *(@patzick, @pat-lewczuk)*
+- 🐛 A task resumed after a usage limit stops holding its account once it sees the window open, so queued tasks on that account start again (fixes #2525). (#2537) *(@pat-lewczuk)*
+- 🐛 `review-pr` checks the pull request out before any reviewer runs, and checks it out again on Continue and follow-ups. (#2491, #2522) *(@patzick)*
+- 🐛 A check step whose command fails to start no longer kills the desktop app and every agent with it. (#2489) *(@martaradziszewska)*
+- 🐛 **Restart when idle** waits for monitoring tasks, manager turns and setup terminals instead of cutting them off. (#2478) *(@patzick)*
+- 🐛 A cancelled task is released once its agent process exits, so Continue works again on Windows Codex tasks (fixes #1929). (#2471) *(@HusnainMaroof, via @pat-lewczuk)*
+- 🐛 Stopping an OpenCode 2.x task aborts its subagent sessions too, so OpenCode does not resume them later. (#2509) *(@pat-lewczuk)*
+- 🐛 A Continue waiting for another task to release the repository's working tree shows your message and which task holds the tree (fixes #2396). (#2403) *(@pat-lewczuk)*
+- 🐛 Finish on a task that is already done succeeds, and jumping to one of your messages that has no row of its own lands on the nearest one instead of an error. (#2511) *(@pat-lewczuk)*
+- 🐛 Claude reports each resumed turn's own cost instead of the whole session's running total, which had inflated manager replies and continued tasks. (#2384) *(@patzick)*
+- 🐛 In a trunk-based project, a manager's `--dispatch` keeps the task in the checkout and says it was ignored, and a task that already has its own worktree can commit to main. (#2426, #2428) *(@patzick)*
+- 🐛 A start no longer wedges on a lock left by a dead process after the hostname changed (fixes #2398). (#2402) *(@pat-lewczuk)*
+- 🐛 Nested artifacts such as `shots/a.png` load on Windows (fixes #2359). (#2375) *(@pat-lewczuk)*
+- 🐛 Large Open Mercato skill updates apply in chunks with their own timeout instead of failing as a timed-out check (fixes #2369). (#2376) *(@pat-lewczuk)*
+- 🐛 API requests no longer scan `PATH` for `notify-send` each time, which cost about 350 ms per request on WSL (fixes #2413). (#2415) *(@pat-lewczuk)*
+- 🐛 The desktop shell's New task hotkey no longer takes AltGr+N on Windows and Linux; it is now Super+Shift+N there and stays Cmd+Alt+N on macOS (fixes #2409). (#2416) *(@pat-lewczuk)*
+- 🐛 macOS desktop: the app icon is rounded on macOS 15 and older and an Icon Composer icon on macOS 26, the notch shows each manager's mascot, and on a display without a notch the Manager pill stays inside the menu bar. (#2437, #2429, #2425) *(@patzick)*
+- 🐛 The phone app's icon badge can drop to 0 and clears handled notifications, and the app never stays on a black screen after an app or server update. (#2361, #2362) *(@patzick)*
+- 🐛 Phone layout: approvals, chat and Now no longer scroll sideways, popovers open below their trigger while the keyboard is up, and the task thread fits a 320px screen. (#2407, #2456, #2534) *(@patzick, @pat-lewczuk)*
+- 🐛 Mermaid diagrams no longer race when several render at once. (#2500) *(@patzick)*
+- 🐛 Pausing a webhook receiver with many queued deliveries syncs to disk once per batch instead of once per delivery. (#2194) *(@pat-lewczuk)*
+- 🐛 A session closed for inactivity no longer changes the task: it keeps its state (usually **needs you**), its thread ends on the agent's last message, and writing to it reopens the session. No failure, no "closed · idle" mark, no notification, and managers are not woken or told about it. Dispatched child tasks still settle so their parent gets a report. (#2286) *(@patzick)*
+- 🐛 `review-council` asks you before opening a draft PR, also when the judge says ship, and a Draft PR node on a branch with no new commits opens nothing and ends the run as a success instead of failing. A saved copy of `review-council` keeps its old graph; the Draft PR change protects it too. (#2113) *(@patzick)*
+- 🐛 A typed reply or `cez-manager task say` at a workflow's review gate answers that gate: free text approves with instructions the agent applies before the graph moves on, instead of being read as a rejection. (#2318) *(@patzick)*
+- 🐛 Retention never reclaims a worktree that holds uncommitted edits or untracked files, or whose git state it cannot read. (#2229) *(@pat-lewczuk)*
+- 🐛 An interrupted worktree setup always offers Cancel task, even when its leftover processes cannot be verified. (#2231) *(@pat-lewczuk)*
+- 🐛 Open Mercato skills a repository extends locally reach the task together with the shared skill, and a missing one offers **Install skills**. (#2319) *(@patzick)*
+- 🐛 Manager-created and dispatched tasks keep your global and project instructions instead of replacing them with an internal prompt. (#2257) *(@patzick)*
+- 🐛 With Claude Code's Bash sandbox on, a Claude manager's `cez-manager` calls reach the cockpit instead of failing with `fetch failed`. (#2258) *(@martaradziszewska)*
+- 🐛 A dispatched task told to maintain a PR no longer stops to ask before an ordinary push to it (fixes #2320). (#2322) *(@pat-lewczuk)*
+- 🐛 Codex keeps the final answer last when it abandoned earlier commentary, so a trailing `CEZ:MONITORING` is read (fixes #2197). (#2232) *(@pat-lewczuk)*
+- 🐛 OpenCode tasks may read the dispatch tree, the artifacts folder and linked skills outside the worktree (fixes #2115, #2103). (#2118) *(@pat-lewczuk)*
+- 🐛 Manager cards: answered and superseded question cards lock (supersedes #2293) (#2307) *(@wppoland, via @patzick)*; a card still answers a server older than its `askId` (#2205); a merge card names the task that opened its PR, keeps one waiting card per PR and closes as soon as the PR is merged or closed (#2316, #2292); its PR chip opens the PR (#2212) and offers Resolve conflicts (#2199) *(@patzick)*; an outdated Enable automation card closes when the automation changes (#2284) *(@martaradziszewska)*.
+- 🐛 A followed task's follow-ups are no longer lost when it waits twice, and each followed task triggers at most 5 follow-up turns an hour. (#2176) *(@patzick)*
+- 🐛 A failed manager watch check shows the agent's real reason (expired login, usage limit, prompt too long) instead of "claude CLI exited with code 1", and an oversized watch transcript starts fresh. (#2104) *(@patzick)*
+- 🐛 The cockpit flags a server and cockpit from different builds and offers a restart. (#2208) *(@patzick)*
+- 🐛 A dropped relay connection recovers: the macOS app is no longer put to sleep by App Nap, the manager composer never stays stuck on a lost send, and a resend never posts twice. When requests still get through, the banner says only "Live updates paused" and the page refreshes every 30 s. (#2219, #2236) *(@patzick)*
+- 🐛 The desktop app attaches to an already running cockpit instead of showing "cezar stopped". (#2344) *(@pat-lewczuk)*
+- 🐛 The cockpit no longer crashes on Windows when a process probe fails to start (fixes #2312). (#2323) *(@pat-lewczuk)*
+- 🐛 Ctrl/Cmd+K opens the command palette from the composer and other text fields (fixes #2321). (#2324) *(@pat-lewczuk)*
+- 🐛 The task header's Answer focuses the open question card instead of the composer (fixes #2297). (#2299) *(@pat-lewczuk)*
+- 🐛 The workflow editor turns a node id like "Run tests" into a valid one and says why a rename is refused. (#2343) *(@pat-lewczuk)*
+- 🐛 A truncated run replay refills the part it left out (#882). (#1909) *(@patzick)*
+- 🐛 A private repo on a plan without branch protection reads as having no merge policy instead of "rules unknown" (refs #2173). (#2175) *(@patzick)*
+- 🐛 A self-update to a version npm cannot see yet retries with backoff and then says to try again in a few minutes. (#2249) *(@patzick)*
+- 🐛 Settings → Agents keeps Cursor's sign-in, verify and model refresh reachable, with a reason when one is unavailable. (#2251) *(@patzick)*
+- 🐛 Reference chips give each status its own colour: merged purple, ready green, closed dark grey. (#2235) *(@patzick)*
+- 🐛 The Projects tab drops its constant waiting dot. (#2334) *(@patzick)*
+- 🐛 Phone and tablet: Tasks table titles no longer vanish on iPads and narrow windows, the manager chat no longer scrolls past its composer, the apps open on Manager after setup, a paired app's Reload shows the updated cockpit, and the More menu links Global Settings. (#2274, #2252, #2268, #2271, #2263, #2267) *(@patzick)*
+- 🐛 After a restart, cezar stops the previous process's agent before it resumes the task, so two sessions no longer edit one worktree. Desktop relaunches and every project get the same cleanup, and leftover processes whose owner cannot be verified are left running. (#2634, #2636, #2641) *(@patzick)*
+- 🐛 Global instructions come first in every agent's system prompt, including dispatched children, workflow steps and resumed sessions. The built-in dispatch, review and automation prompts ask agents to run the tests related to the change instead of the whole suite. (#2617) *(@patzick)*
+- 🐛 A long `CEZ:ASK` question (up to 2000 characters) shows as a card instead of raw JSON. Only a real trailing `CEZ:ASK` line counts as a card attempt, and a refused card's JSON never reaches the chat. (#2586, #2589) *(@patzick)*
+- 🐛 A project whose folder was deleted while a task waited can be removed, and that task can be ended. Removing the project no longer recreates its `.ai/cezar` folder (fixes #2531). (#2524, #2552) *(@kmrosiek, @pat-lewczuk)*
+- 🐛 OpenCode 2.x tasks reopen their session on Continue, resume and a graph's `session.continue` instead of starting a fresh one (fixes #2543). (#2544) *(@glothriel)*
+- 🐛 pi tasks start and resume on both older and newer pi versions; cezar picks the session flag from `pi --help`. (#2506) *(@pat-lewczuk)*
+- 🐛 A stop that cezar sent no longer fails a pi or Antigravity task with a fatal error. (#2651) *(@pat-lewczuk)*
+- 🐛 Claude Code and Antigravity dispatch children no longer fail at spawn because the dispatch tree folder does not exist yet (fixes #1485). (#2566) *(@pat-lewczuk)*
+- 🐛 Windows task cleanup detaches skill links before removing a worktree, so skill files in the main checkout and in other worktrees are never deleted (fixes #2476). (#2480)
+- 🐛 One unreadable automation log or attachment (macOS `EPERM`) no longer fails every request for its project, and Windows retries creating a config temp file. (#2654) *(@pat-lewczuk)*
+- 🐛 Desktop: a cockpit that exits at start says why, and Windows retries the managed Node install when antivirus holds its files. (#2652) *(@pat-lewczuk)*
+- 🐛 The phone app restarts cezar reliably from its stale-page banner, and Android reloads fetch the new cockpit instead of a cached one. (#2618) *(@patzick)*
+- 🐛 On a phone, tapping a question card's text no longer picks the option one row lower (fixes #2561). (#2562) *(@pat-lewczuk)*
+- 🐛 On a phone, a project's Now page shows the **New task** button again when Manager is on. (#2595) *(@patzick)*
+- 🐛 With a second project open, sidebar PR and issue chips link to that project's repository instead of the boot project's. (#2530) *(@pat-lewczuk)*
+- 🐛 Settings → Agents no longer offers to open an account config file that does not exist yet; it shows "(not created yet)". (#2650) *(@pat-lewczuk)*
+- 🐛 The task chip in a manager chat no longer causes a React nesting warning while the task list loads. (#2610) *(@patzick)*
+- 🐛 Error reports leave out superseded request aborts, unreachable-server toasts and errors from scripts injected by Safari extensions. (#2653, #2655) *(@pat-lewczuk)*
+- 🐛 Worktree lifecycle scripts run under Git Bash on Windows instead of booting WSL: a bare `bash` resolved to `System32\bash.exe`, the WSL launcher, so every setup and teardown command started a Linux distro. cezar now skips that launcher, falls back to Git for Windows when it is installed but off `PATH`, and reports a visible failure when no real Bash exists (fixes #2680). (#2682) *(@anismagdouli19)*
+- 🐛 A task stuck at running with no agent output recovers: after `resources.stallTimeoutMinutes` (default 10, Settings → Resources → Stalled-task timeout, 0 turns it off) cezar restarts the agent once, and a second stall parks the task as needing you and tells its parent. A silent Cursor turn is ended, and a message sent to a busy Cursor turn waits for the turn to end instead of being refused. (#2670) *(@patzick)*
+- 🐛 Continue no longer answers "run is still active" forever after a session hung on teardown; it stops the stale session and takes over (fixes #798). (#2676) *(@lbajsarowicz, @wojciechszyjka, via @pat-lewczuk)*
+- 🐛 Background processes a check step leaves behind are cleaned up with the task, like an agent's (fixes #2467). (#2674) *(@pat-lewczuk)*
+- 🐛 A verdict agent after a graph `fork` or `dispatch` node routes its verdict instead of parking as a monitor (fixes #2289). (#2298) *(@pat-lewczuk)*
+- 🐛 Tools that open a Unix socket in `$TMPDIR`, such as `tsx` and Claude Code's Linux sandbox, no longer fail with `listen EINVAL`: a task's temp folder path is now short enough (fixes #1936). (#1955) *(@pat-lewczuk)*
+- 🐛 Automatic Open Mercato skill updates run again: an update check that reports outdated skills was read as a failure. (#2106) *(@fuleinist)*
+- 🐛 When the cockpit port is taken, cezar exits with one line naming the port and `--port <n>` instead of crashing. (#2342) *(@pat-lewczuk)*
+- 🐛 A dry-run test cockpit started in a project's main checkout no longer takes over that project's live tasks: a second cockpit on the same project refuses to start, or answers 409 for that project. (#2430) *(@kmrosiek)*
+- 🐛 While selecting tasks on the Tasks page, a click on a row toggles it instead of opening the task and losing the selection. (#2646) *(@kmrosiek)*
+- 🐛 PR and issue chips known only by number link to GitHub on the Tasks page instead of opening the task (fixes #2678). (#2690) *(@pat-lewczuk)*
+- 🐛 The automations stats strip counts time from a run's start, not its queue wait, keeps the runs of removed automations, and says "elapsed" (fixes #1957, #1988). (#2714) *(@HusnainMaroof, via @pat-lewczuk)*
+- 🐛 A reply that withdraws a question with `CEZ:ASK-CLOSE` renders once, without the protocol line. (#2648) *(@kmrosiek)*
+
+## 👥 Contributors
+
+- @anismagdouli19
+- @dominikpalatynski
+- @fuleinist
+- @glothriel
+- @HusnainMaroof
+- @kmrosiek
+- @lbajsarowicz
+- @martaradziszewska
+- @msuchy96
+- @pat-lewczuk
+- @patzick
+- @pelkamarcin
+- @wojciechszyjka
+- @wppoland
+
+# 0.19.0 (2026-11-08)
+
+## Highlights
+Four new agent runners (Gemini CLI, Kimi Code, Antigravity and omp) and HTML artifacts, with Assess Impact for PRs and specs as the first feature built on them. Onboarding installs an agent and signs you in without leaving cezar, a task that runs out of usage can fall back to another provider or account, and the task header shows live Claude usage. Jira and Linear tokens are now encrypted and tracker automation agents no longer receive them, so read **Breaking** before upgrading. The sidebar groups projects into folders and folds into an icon rail.
+
+## ⚠️ Breaking
+- ⚠️ Jira and Linear tokens move from plaintext files to encrypted vault records, migrated on first read. Older binaries cannot read migrated records, so stop older processes before upgrading and use a separate home to downgrade. (#1720) *(@matwiatrzyk)*
+- ⚠️ Tracker automation agents no longer receive Jira/Linear tokens. They get server-fetched issue context and `cez tracker read|comment|transition`, bound to their task's project and issue. Comments and status changes need an explicit grant in the automation. (#1721) *(@matwiatrzyk)*
+
+## ✨ Features
+- ✨ HTML artifacts: agents publish pages that show live inside the task. Assess Impact, the first feature built on them, covers PRs and specs. (#1624) *(@pat-lewczuk)*
+- ✨ New agent runners: Gemini CLI over ACP (fixes #581) (supersedes #1049) (#1917) *(@aleksanderw1992, via @pat-lewczuk)*, Kimi Code over ACP (supersedes #1686) (#1916) *(@wppoland, via @pat-lewczuk)*, Antigravity CLI (`agy`) (#1506) *(@Exsilium122)* and omp, pi's successor (#1139) *(@aleksanderw1992)*.
+- ✨ Onboarding installs an agent and signs you in inside cezar, in a terminal on the page. (#1890) *(@pat-lewczuk)*
+- ✨ `cezar serve` joins a verified running cockpit and opens the current project there, instead of starting a second server (fixes #1732). (#1739) *(@pkarw)*
+- ✨ Opt-in automatic fallback when a task's agent runs out of usage: an ordered provider/account list in Settings → Agents continues the same task. (#1603) *(@matwiatrzyk)*
+- ✨ Live Claude usage gauges in the task header: 5-hour and 7-day windows plus context fill, toggled in Settings → Appearance. (#1625) *(@wppoland)*
+- ✨ Pick the reasoning effort per task from an Effort pill next to Model: Codex (supersedes #815) (#1888) *(@vloneskorpion, via @pat-lewczuk)* and Claude, with the levels discovered per model (part of #808) (#1968) *(@pat-lewczuk)*.
+- ✨ Run First: a queued task moves to the front of its project's queue and takes the next free slot. (#1065) *(@wojciechszyjka)*
+- ✨ Idle-closed tasks show as "closed · idle" instead of a red "failed", with no failure notification. (#1935) *(@kmrosiek)*
+- ✨ Export and import automations per project, and the cezar configuration as a whole, from Global Settings → Transfer. Files carry no secret values or credentials, imported automations arrive paused, and a failed import restores every file it touched (fixes #1942). (#1953) *(@pat-lewczuk)*
+- ✨ One scheduled automation can hold up to 16 times (fixes #1818). (#1864) *(@haxiorz)*
+- ✨ Automation details list the five most recent launched tasks (fixes #1623). (#1834) *(@haxiorz)*
+- ✨ The automation list keeps a manual order or sorts by Name or Next run, saved per project (fixes #1819). (#1836) *(@haxiorz)*
+- ✨ Archive, restore and mark read/unread from the Tasks list, for one task or a selection (fixes #1599). (#1843) *(@haxiorz)*
+- ✨ Remove a finished task's worktree from its menu. The branch, task and transcript stay (fixes #1600). (#1857) *(@haxiorz)*
+- ✨ GitHub issue rows show assignees and linked PRs with their status (fixes #1620). (#1845) *(@haxiorz)*
+- ✨ At the browse root, the folder picker explains why Up is unavailable and links to the setting (fixes #1688). (#1832) *(@haxiorz)*
+- ✨ Group sidebar projects into folders. (#1685) *(@wppoland)*
+- ✨ Fold the desktop sidebar into a rail with the Hide sidebar button or Mod+B. (#1626) *(@wppoland)*
+- ✨ The folded sidebar is a full icon rail (new task plus every project area, with badge dots), and the main column shows the selected project in a header. Mod+B also leaves Focus on the task assets view. (#1967, #2010) *(@pat-lewczuk)*
+- ✨ Keyboard task switching: ⌥↑/⌥↓ in the cockpit (with ⇧ for tasks that need you), and ⌃⌥-arrows from any app in the desktop shell. (#1591) *(@matgren)*
+- ✨ Cmd/Ctrl+Alt+N opens New task from any app in the desktop shell. (#1250) *(@matgren)*
+- ✨ `cez handoff log|resume` lets agents update the handoff file without writing their own scripts. (#1251) *(@matgren)*
+- ✨ Copy a diff file's path from its header. (#1915) *(@pat-lewczuk)*
+- ✨ Every agent command card has a copy button, short commands such as `git status` included (fixes #1931). (#1932) *(@kmrosiek)*
+- ✨ The one-click e2e setup uses e2e 0.21's non-interactive host flags. (#1868) *(@pat-lewczuk)*
+- ✨ The sidebar ⭐ count has no timer of its own. It refreshes with other requests, at most every 15 minutes. (#1944) *(@pat-lewczuk)*
+
+## 🔒 Security
+- 🔒 The desktop shell opens external links without `cmd /C start` on Windows, and opens only `http`, `https` and `mailto` links on every platform. *(@pat-lewczuk)*
+- 🔒 Webhook outbox reads and torn-tail repair act on the file that was checked, through one no-follow descriptor (fixes #1981). (#1982)
+- 🔒 API base URLs and attachment names are normalized in linear time, closing two CodeQL polynomial-regex findings. (#1978)
+- 🔒 Images in private GitHub issues and PRs load through the authenticated project API, which allows only GitHub attachment hosts, checks every redirect and sends the `gh` token only to github.com (fixes #1902). (#1979)
+- 🔒 A task's handoff file is created exclusively, so a concurrent writer's journal is never overwritten and an existing or dangling symlink is refused. (#1999)
+- 🔒 The repo's GitHub tracker descriptor is re-synced with upstream. (#1188) *(@lbajsarowicz)*
+
+## 🐛 Fixes
+- 🐛 OpenCode 2.x works: the runner probes the server API and picks the matching protocol (fixes #1513) (supersedes #1275). (#1826) *(@righttime, via @pat-lewczuk)*
+- 🐛 Continue starts a fresh session with the task's context when Claude, Codex or OpenCode reports that the session is gone (fixes #1193). (#1281) *(@pat-lewczuk)*
+- 🐛 An autonomous run that keeps ending empty turns parks after five instead of spinning, and supervision turns no longer use up the nudge budget. (#1198) *(@piotrchabros)*
+- 🐛 Codex, Copilot, Cursor, OpenCode and Pi sessions are marked closed when the agent exits by itself, so messages are no longer reported as delivered to a dead process. (#1396) *(@lbajsarowicz)*
+- 🐛 A task's `TMPDIR`/`TMP`/`TEMP` point outside the checkout (fixes #999) (supersedes #1129). (#1825) *(@pat-lewczuk)*
+- 🐛 A run event stream without a cursor reads only the tail of the file and sends a gap frame, instead of replaying the whole transcript (fixes #882) (supersedes #888). (#1821) *(@blabbler78, via @pat-lewczuk)*
+- 🐛 Pasted screenshots with an empty MIME type are accepted, and later workflow steps still see the attachment paths (supersedes #915). (#1392) *(@wojciechszyjka, via @lbajsarowicz)*
+- 🐛 `cez task create` refuses an explicit `--model` that the child's runner cannot run (fixes #1578). (#1815) *(@pat-lewczuk)*
+- 🐛 A closed run's Continue and question answers no longer stay disabled while provider status loads (fixes #719). (#1850) *(@pat-lewczuk)*
+- 🐛 A task linked to several PRs shows one chip plus `+N` in the sidebar and palette, so its title stays visible. (#1748) *(@martaradziszewska)*
+- 🐛 Nested task titles get their indent back in the Task column (fixes #979). (#1849) *(@pat-lewczuk)*
+- 🐛 Up, Page Up and Home release the thread's stick-to-bottom after you click its text (fixes #1800). (#1810) *(@pat-lewczuk)*
+- 🐛 When Codex hits its usage limit, the task shows the provider's message and continues automatically at the stated reset, instead of waiting for you with no explanation. (#1081) *(@amtmich)*
+- 🐛 Pausing an automation stops the tasks it launched from dispatching subtasks, and Pause first lists its queued and running tasks, with an option to cancel the queued ones (fixes #1980). (#1986) *(@pat-lewczuk)*
+- 🐛 A Continue or message sent while a run is settling is taken instead of failing with a 409. (#1971) *(@pat-lewczuk)*
+- 🐛 A 143 exit caused by the shutdown signal cezar itself received (Ctrl-C, `systemctl stop`, logout) is no longer reported as an agent crash. (#1972) *(@pat-lewczuk)*
+- 🐛 The Settings → Webhooks event stream closes when you leave the page, so repeated visits no longer use up the browser's connections and stall navigation. (#1998) *(@matwiatrzyk, via @pat-lewczuk)*
+- 🐛 A sidebar row's status dot opens the task, so a row whose PR chips fill the column can still be opened (fixes #1975). (#1976) *(@sapersky)*
+- 🐛 Usage limits that name no reset, and models a ChatGPT login cannot use, are no longer reported as agent errors. (#1970) *(@pat-lewczuk)*
+- 🐛 Aborts and errors injected by browser extensions are no longer reported as cockpit crashes. (#1973) *(@pat-lewczuk)*
+
+## 🧪 Testing
+- 🧪 Windows home-safety fixtures pin `USERPROFILE` as well as `HOME`, so a test run cannot replace the real project registry (fixes #1853). (#1876) *(@haxiorz)*
+- 🧪 The test environment proves its identity before it is reused or torn down (fixes #898) (supersedes #900). (#1389) *(@sapersky, via @lbajsarowicz)*
+- 🧪 The Mermaid previews test survives a loaded runner. (#1874) *(@pat-lewczuk)*
+- 🧪 The served-project health fixture includes the webhook capability. (#1723) *(@matwiatrzyk)*
+- 🧪 The browse-root hint and issue ownership row use the type scale, so the design-guardian check passes. (#1873) *(@pat-lewczuk)*
+
+## 🚀 CI/CD & Infrastructure
+- 🚀 The desktop release can sign the Windows installer through SignPath Foundation. It stays off until the SignPath secrets exist. (#1141) *(@patzick)*
+
+## 📝 Specs & Documentation
+- 📝 Specs for the safe singleton cockpit handoff (#1738) *(@pkarw)*, task preview apps (#1878) *(@pkarw)*, a Kiro CLI agent (#1724) *(@dominikpalatynski)* and repository Systems (#1476) *(@dmarczydlo)*.
+- 📝 Specs for the browse-root hint (#1831), automation recent runs (#1833) and list ordering (#1835), Tasks quick and bulk actions (#1842), GitHub issue ownership (#1844) and worktree removal (#1854). *(@haxiorz)*
+- 📝 Specs for the "closed · idle" task state (#1934) *(@kmrosiek)* and project slash commands in `/` autocomplete and the Skills list (#1951) *(@adam-the-hero)*.
+- 📝 ADR 0002: sanitizing first-turn task input and guarding outbound PII (fixes #1156). (#1160) *(@marcinorocz)*
+
+## 👥 Contributors
+
+- @pat-lewczuk
+- @haxiorz
+- @matwiatrzyk
+- @wppoland
+- @matgren
+- @lbajsarowicz
+- @pkarw
+- @aleksanderw1992
+- @Exsilium122
+- @vloneskorpion
+- @righttime
+- @blabbler78
+- @sapersky
+- @wojciechszyjka
+- @kmrosiek
+- @piotrchabros
+- @martaradziszewska
+- @patzick
+- @dominikpalatynski
+- @dmarczydlo
+- @marcinorocz
+- @amtmich
+- @adam-the-hero
+
+# 0.18.0 (2026-10-31)
+
+## Highlights
+New users get a guided start: first-run onboarding signs you in to an agent, helps you pick or create a project, and connects GitHub without a terminal. Agents stall less: OpenCode's native questions now reach an ask card, and a parked parent no longer takes the parallel slot its queued reviewer needs. Windows skill runs no longer fail on long system prompts, and large or slow filesystems list faster.
+
+## ✨ Features
+- ✨ First-run and returning-user onboarding: sign in to an agent, pick or create a project, connect GitHub without a terminal, and start from a welcome page. (#1725) *(@zielivia)*
+
+## ⚡ Performance
+- ⚡ Folder-picker and Files-tab listings read entry metadata through a bounded pool, so large or slow filesystems answer faster (fixes #1217). (#1369) *(@pat-lewczuk)*
+- ⚡ Skill catalogs over 6,000 characters no longer inflate every planner request: mentioned skills come first, other descriptions are ranked and capped (fixes #1213). (#1345) *(@pat-lewczuk)*
+- ⚡ Repeated authentication failures no longer re-read the whole transcript (fixes #1223). (#1344) *(@pat-lewczuk)*
+- ⚡ Reference tracking stops rebuilding its search text once both candidate sets are full (fixes #540). (#1388) *(@pat-lewczuk)*
+
+## 🔒 Security
+- 🔒 The vault keeps its keys across initialization, reset and restore, and never overwrites the shared legacy keychain entry. New keychain keys use one account per home, which older binaries cannot read. (#1719) *(@matwiatrzyk)*
+
+## 🐛 Fixes
+- 🐛 OpenCode's native question tool shows an ask card and sends your answer back to it, so the session no longer stays blocked (fixes #1652). (#1777) *(@pat-lewczuk)*
+- 🐛 Skill runs no longer fail on Windows with `spawn ENAMETOOLONG`: long system prompts go through a temporary file (fixes #1584). (#1768) *(@pat-lewczuk)*
+- 🐛 A usage-limit hold lands on the account the run really used, including a run that picked no account (fixes #1722). (#1775) *(@pat-lewczuk)*
+- 🐛 Runs that lose Claude's OAuth refresh race retry at spread-out times, up to three times, instead of colliding again in lockstep (fixes #1480). (#1799) *(@pat-lewczuk)*
+- 🐛 A parked parent stays out of the parallel slots while its children run, so it no longer starves its queued reviewer (fixes #1697). (#1767) *(@pat-lewczuk)*
+- 🐛 An autonomous run overrides at most two consecutive questions, then waits for your answer (fixes #1221). (#1227) *(@pat-lewczuk)*
+- 🐛 Graph workflow `git.commit` nodes leave unchanged check-owned files out of the commit, and check state is released when a run ends (fixes #1359). (#1367) *(@pat-lewczuk)*
+- 🐛 An over-limit upload gets a 413 that names the limit, a proxy's 413 gets an actionable message, and the cockpit no longer retries it inline (#1735). (#1781) *(@pat-lewczuk)*
+- 🐛 A hidden tab releases its event streams after 30 seconds, including one opened or restored in the background, unless run notifications need them (fixes #1753, #1782). (#1769, #1792) *(@pat-lewczuk)*
+- 🐛 Paging the GitHub tab no longer lists PRs or issues again once that side has run out (fixes #1750). (#1778) *(@pat-lewczuk)*
+- 🐛 Numeric GitHub issue and PR search keeps discussion comment counts (fixes #889). (#1354) *(@pat-lewczuk)*
+- 🐛 An automation edited during a check stops polling with its old definition, and a shorter interval applies right away (fixes #1736). (#1755) *(@pat-lewczuk)*
+- 🐛 An automation's Review child stays off whenever Dispatch is off (fixes #1742). (#1743) *(@pat-lewczuk)*
+- 🐛 The automation editor warns about review-request logins named only in the prompt and offers to add them to Reviewers (fixes #1737). (#1795) *(@pat-lewczuk)*
+- 🐛 Design Mode shows apps that forbid embedding instead of a blank frame. (#1751) *(@pat-lewczuk)*
+- 🐛 The remove-project dialog stays inside its box on long paths and shows the full path. (#1746) *(@pat-lewczuk)*
+- 🐛 Pi's non-secret settings and instructions appear in Settings → Agent config (#894). (#1296) *(@pat-lewczuk)*
+- 🐛 The skills check no longer reports updates when every skill is current, ending needless `npx skills update` runs (fixes #1740). (#1790) *(@pat-lewczuk)*
+- 🐛 The skills-update coordinator checks a root shared by several project ids once and keeps its cache until the last id is removed (fixes #875). (#1259) *(@pat-lewczuk)*
+- 🐛 A `copilot` binary that isn't GitHub's CLI reads as not installed instead of sending a crash report on every boot (fixes #1580). (#1791) *(@pat-lewczuk)*
+- 🐛 A tab still running a pre-0.17 bundle no longer blanks the task view: slim workspace run frames go only to clients that ask for them (fixes #1848). (#1851) *(@pat-lewczuk)*
+- 🐛 The `github.wait-ci` workflow node judges the commit the worktree is on and stops at once on a merge conflict (fixes #1533). (#1808) *(@pat-lewczuk)*
+- 🐛 macOS privacy grants survive an agent update in the desktop app, because the agent clone keeps a stable path (fixes #1696). (#1822) *(@pat-lewczuk)*
+- 🐛 A turn OpenCode rejects for a usage limit no longer adds its estimated cost to Reported USD (fixes #1756). (#1828) *(@pat-lewczuk)*
+- 🐛 Provider 402 credit errors and Claude's `N-hour limit` count as account state instead of agent errors, and that limit's reset time now schedules auto-resume (fixes #1581). (#1827) *(@pat-lewczuk)*
+- 🐛 Panel drag highlights no longer flicker as the pointer crosses child elements (fixes #1556). (#1830) *(@pat-lewczuk)*
+
+## 🧪 Testing
+- 🧪 Queued screenshots are covered at the HTTP boundary (#926). (#1386) *(@pat-lewczuk)*
+- 🧪 Issue-701 fixtures drain their stores and managers before teardown (fixes #701). (#1295) *(@pat-lewczuk)*
+- 🧪 The workspace config parity check now catches a missing optional key; the two mismatches it surfaced are fixed at the source, with no wire change (fixes #1234). (#1860) *(@pat-lewczuk)*
+
+## 📝 Specs & Documentation
+- 📝 Spec for up to 16 schedules on one automation (#1818). (#1863) *(@haxiorz)*
+
+## 👥 Contributors
+
+- @zielivia
+- @pat-lewczuk
+- @matwiatrzyk
+- @haxiorz
+
 # 0.17.0 (2026-10-29)
 
 ## Highlights

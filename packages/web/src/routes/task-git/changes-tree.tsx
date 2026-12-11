@@ -1,10 +1,12 @@
-import { ChevronRightIcon, FileIcon, FolderIcon } from 'lucide-react'
-import { createContext, useContext, useState } from 'react'
+import { ChevronRightIcon, FileIcon, FolderIcon, ImageIcon } from 'lucide-react'
+import { createContext, useContext, useMemo, useState } from 'react'
 
 import { CommentCount } from '@/components/comment-count'
 import { cn } from '@/lib/utils'
 
-import type { TreeDir, TreeFile } from './file-tree'
+import { isJunkPath, partitionJunk, type TreeDir, type TreeFile } from './file-tree'
+import { JunkFold } from './junk-fold'
+import { isImagePath } from './worktree-files'
 
 /**
  * The Changes tab's file tree (spec #390: "file tree (left, folders collapsible, per-file ±)").
@@ -16,6 +18,7 @@ export function ChangesTree({
   selected,
   onSelect,
   commentCounts = NO_COMMENTS,
+  githubCounts = NO_COMMENTS,
 }: {
   root: TreeDir
   selected: string | null
@@ -23,17 +26,18 @@ export function ChangesTree({
   /** Drafted line comments per file path (the self-review flow) — shown on the file's row, and
    *  summed on a COLLAPSED folder, whose files' own counts are hidden. */
   commentCounts?: ReadonlyMap<string, number>
+  /** The task PR's GitHub review comments per file path, counted and summed the same way. */
+  githubCounts?: ReadonlyMap<string, number>
 }) {
+  const counts = useMemo(() => ({ own: commentCounts, github: githubCounts }), [commentCounts, githubCounts])
   return (
-    <CommentCountsContext.Provider value={commentCounts}>
+    <CommentCountsContext.Provider value={counts}>
     <nav data-slot="changes-tree" aria-label="Changed files" className="min-w-0 text-ui">
       <ul className="flex flex-col gap-px">
         {root.dirs.map((dir) => (
           <DirNode key={dir.path} dir={dir} depth={0} selected={selected} onSelect={onSelect} />
         ))}
-        {root.files.map((file) => (
-          <FileNode key={file.path} file={file} depth={0} selected={selected} onSelect={onSelect} />
-        ))}
+        <FileRows files={root.files} depth={0} selected={selected} onSelect={onSelect} />
       </ul>
     </nav>
     </CommentCountsContext.Provider>
@@ -42,7 +46,10 @@ export function ChangesTree({
 
 const NO_COMMENTS: ReadonlyMap<string, number> = new Map()
 /** Context rather than one more prop down the recursion — only the leaf badges read it. */
-const CommentCountsContext = createContext<ReadonlyMap<string, number>>(NO_COMMENTS)
+const CommentCountsContext = createContext<{ own: ReadonlyMap<string, number>; github: ReadonlyMap<string, number> }>({
+  own: NO_COMMENTS,
+  github: NO_COMMENTS,
+})
 
 function dirCommentCount(dir: TreeDir, counts: ReadonlyMap<string, number>): number {
   let total = 0
@@ -77,7 +84,8 @@ function DirNode({
   // Only while collapsed: an open folder's files show their own counts, so a total here would
   // just repeat them. Collapsed, it is the one place that says the folder holds comments.
   const counts = useContext(CommentCountsContext)
-  const comments = open ? 0 : dirCommentCount(dir, counts)
+  const comments = open ? 0 : dirCommentCount(dir, counts.own)
+  const githubComments = open ? 0 : dirCommentCount(dir, counts.github)
   return (
     <li>
       <button
@@ -98,6 +106,7 @@ function DirNode({
         <span className="min-w-0 truncate font-medium">{dir.name}</span>
         <span className="ml-auto flex shrink-0 items-center gap-2 pl-2">
           <CommentCount count={comments} />
+          <CommentCount count={githubComments} variant="github" />
           <Counts adds={dir.adds} dels={dir.dels} />
         </span>
       </button>
@@ -106,12 +115,38 @@ function DirNode({
           {dir.dirs.map((child) => (
             <DirNode key={child.path} dir={child} depth={depth + 1} selected={selected} onSelect={onSelect} />
           ))}
-          {dir.files.map((file) => (
-            <FileNode key={file.path} file={file} depth={depth + 1} selected={selected} onSelect={onSelect} />
-          ))}
+          <FileRows files={dir.files} depth={depth + 1} selected={selected} onSelect={onSelect} />
         </ul>
       ) : null}
     </li>
+  )
+}
+
+/** One folder's files: source rows first, then the junk (images, binaries, OS cruft) muted and,
+ *  when there are many, folded — see `JunkFold`. Both lists keep the tree's alphabetical order. */
+function FileRows({
+  files,
+  depth,
+  selected,
+  onSelect,
+}: {
+  files: TreeFile[]
+  depth: number
+  selected: string | null
+  onSelect: (path: string) => void
+}) {
+  const { source, junk } = partitionJunk(files, (file) => isJunkPath(file.path, file.binary))
+  return (
+    <>
+      {source.map((file) => (
+        <FileNode key={file.path} file={file} depth={depth} selected={selected} onSelect={onSelect} />
+      ))}
+      <JunkFold count={junk.length} depth={depth} forceOpen={junk.some((file) => file.path === selected)}>
+        {junk.map((file) => (
+          <FileNode key={file.path} file={file} depth={depth} junk selected={selected} onSelect={onSelect} />
+        ))}
+      </JunkFold>
+    </>
   )
 }
 
@@ -124,34 +159,46 @@ const statusTone: Partial<Record<TreeFile['status'], string>> = {
 function FileNode({
   file,
   depth,
+  junk = false,
   selected,
   onSelect,
 }: {
   file: TreeFile
   depth: number
+  /** De-emphasised: an image, a binary, OS cruft — listed, but in the tertiary ink. */
+  junk?: boolean
   selected: string | null
   onSelect: (path: string) => void
 }) {
   const active = selected === file.path
-  const comments = useContext(CommentCountsContext).get(file.path) ?? 0
+  const counts = useContext(CommentCountsContext)
+  const comments = counts.own.get(file.path) ?? 0
+  const githubComments = counts.github.get(file.path) ?? 0
+  const Icon = isImagePath(file.path) ? ImageIcon : FileIcon
   return (
     <li>
       <button
         type="button"
         data-slot="tree-file"
         data-path={file.path}
+        data-junk={junk ? 'true' : undefined}
         aria-current={active ? 'true' : undefined}
         onClick={() => onSelect(file.path)}
         className={cn(
           'flex w-full min-w-0 items-center gap-1.5 rounded-sm px-1.5 py-1 text-left hover:bg-muted',
-          active ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
+          active
+            ? 'bg-muted font-medium text-foreground'
+            : junk
+              ? 'text-soft-foreground hover:text-muted-foreground'
+              : 'text-muted-foreground hover:text-foreground',
         )}
         style={{ paddingLeft: `${24 + depth * 14}px` }}
       >
-        <FileIcon aria-hidden="true" className={cn('size-3.5 shrink-0', statusTone[file.status])} />
+        <Icon aria-hidden="true" className={cn('size-3.5 shrink-0', !junk && statusTone[file.status])} />
         <span className="min-w-0 truncate">{file.name}</span>
         <span className="ml-auto flex shrink-0 items-center gap-2 pl-2">
           <CommentCount count={comments} />
+          <CommentCount count={githubComments} variant="github" />
           <Counts adds={file.adds} dels={file.dels} />
         </span>
       </button>

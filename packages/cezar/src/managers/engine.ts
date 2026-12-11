@@ -1,0 +1,6185 @@
+import type { GithubMergeInput, GithubMergeMethod, GithubMergeOutcome, GithubPrMergeStateResponse } from '@open-mercato/cezar-contract';
+import type { ForgeMergeResult } from '../server/forge/types.ts';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
+import { delimiter, join, resolve } from 'node:path';
+import lockfile from 'proper-lockfile';
+import {
+  isImageMediaType,
+  managerAccessOf,
+  isReviewPreview,
+  managerConnectorToolMode,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_ATTACHMENTS_TOTAL_BASE64,
+  runnerSupportsReasoningEffort,
+  MANAGER_DEFAULT_CRON_MINUTES,
+  MODEL_DISCOVERY_RUNNERS,
+  PREVIEW_KEPT_PREFIX,
+  QUESTIONS_OLDER_DEFAULT_DAYS,
+  type CreateManagerInput,
+  type Manager,
+  type AttachmentInput,
+  type ManagerActionRequest,
+  type ManagerAsk,
+  type ManagerActionStatus,
+  type ManagerActivityNotice,
+  type ManagerCancelTaskInput,
+  type ManagerFailureCallInput,
+  type ManagerCancelTaskResponse,
+  type ManagerCommand,
+  type ManagerConnectorsResponse,
+  type ManagerCreateTaskInput,
+  type SayTaskDefaults,
+  type ManagerFollowTaskInput,
+  type ManagerFollowTaskResponse,
+  type ManagerGoalTaskInput,
+  type ManagerGoalTaskResponse,
+  type ManagerCreateTaskResponse,
+  type ManagerForwarded,
+  type ManagerJob,
+  type ManagerMessage,
+  type ManagerTaskSource,
+  type ManagerMessagesResponse,
+  type ManagerProposeActionInput,
+  type ManagerRetryTaskInput,
+  type ManagerSwitchTaskInput,
+  type ManagerSnapshot,
+  type ManagerSummary,
+  type ManagerTaskDetail,
+  type ManagerTaskAgent,
+  type ManagerAgentRef,
+  type ManagerAgentSwitchReason,
+  type ManagerBackupAgent,
+  type ManagerAccountState,
+  type ManagerTaskMessageInput,
+  type ManagerTaskMessageResponse,
+  type ManagerTurnKind,
+  type ManagerJobRunResponse,
+  type CancelResponse,
+  type SwitchRunAgentResponse,
+  type QuestionClosed,
+  type QuestionStale,
+  type UpdateManagerInput,
+  type ManagerMemoryResponse,
+  type PutManagerMemoryInput,
+  type ManagerMemoryCompaction,
+  supersededAskIds,
+  questionCardPartlyReasked,
+  questionCardSharedHeaders,
+  MERGE_PROPOSALS_OFF_RESULT,
+  supersedingPrEnd,
+  controlFreePreview,
+  isQuickTasksGoal,
+  type ManagerMessageLanding,
+} from '@open-mercato/cezar-contract';
+import type { AttentionKind, AutomationDefinition, AutomationReportMode, Goal, GoalChecklistPriorityItem, GoalMessageResponse, GoalTaskRef, ManagerBashDenial, ManagerGoalProposalChoice, ManagerSplitChoice, SayDecide } from '@open-mercato/cezar-contract';
+import { DEFAULT_AGENT_ACCOUNT_ID } from '../workspace/agent-accounts.ts';
+import { taskAgentSelection } from '../runs/agent-selection.ts';
+import { loadConfig } from '../config.ts';
+import { loadWorkspaceConfig } from '../workspace/config.ts';
+import { agentModelsLocked } from '../core/agent-model-policy.ts';
+import { shownAskIds, withStackedAsks, withStackedAsksAll } from './stacked-asks.ts';
+import { askVisibleText, describeAskIssues, parseAskCloseMarkers, splitAskMarkers, stripAskCloseMarkers, type AskCloseMarker } from '../core/ask.ts';
+import type { RunRecord } from '../runs/store.ts';
+import { isIdleParked } from '../runs/store.ts';
+import type { ManagerAccountLimit } from './account-limit.ts';
+import { inheritedEndpointEnvFilter } from '../core/agent-env.ts';
+import { ENDPOINT_KEY } from '../core/api-key-endpoint.ts';
+import { managedApiKeyFromEnv, type ApiKeySessionOptions } from '../core/api-key-session.ts';
+import type { CredentialPublication } from '../core/secret-redaction.ts';
+import { chooseTaskAgent, type AccountOption, type RoleRouting, type TaskAgentChoice } from './task-agent-choice.ts';
+import { fiveHourUsedPercent } from '../workspace/usage-windows.ts';
+import {
+  chainChanged,
+  chainOf,
+  cutOffNote,
+  earliestRelease,
+  failoverReason,
+  hasChain,
+  holdFor,
+  nextRow,
+  pickRow,
+  refName,
+  rowKey,
+  switchNoticeText,
+  withRow,
+  type ChainHold,
+  type ChainRow,
+} from './agent-chain.ts';
+import { isRunnerId, type AgentEvent, type AgentRunner, type AgentRunSpec, type AgentSession, type ContentBlock, type RunnerId } from '../core/agent-runner.ts';
+import { supportsProfiles } from '../core/agent-profiles.ts';
+import { readOnlyEnv } from '../core/read-only-env.ts';
+import { canEnforceReadOnly, createRunner, trialRealAiRunner } from '../core/runner-factory.ts';
+import { trialMode } from '../trial.ts';
+import { noCompatibleRunnerRefusal, readOnlyWorkflowRefusal, workflowSupportsBackend } from '../workflows/capabilities.ts';
+import { loadWorkflows } from '../workflows/load.ts';
+import { parseUsageLimit } from '../core/usage-limit.ts';
+import type { UiEvent } from '../core/ui-events.ts';
+import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
+import { resolveProfileEnvForRoot } from '../workspace/agent-profiles.ts';
+import {
+  changedSettingFields,
+  managerActionLabel,
+  managerAgeLabel,
+  managerCreatedLabel,
+  MANAGER_TURN_TRIGGER,
+  managerWorkflowLabel,
+  type ManagerTelemetry,
+  type ManagerTelemetryContext,
+} from './telemetry.ts';
+import {
+  isManagerBashAllowed,
+  MANAGER_BASH_ALLOW_ENV,
+  MANAGER_BASH_ALLOWLIST,
+  managerBashHookCommand,
+  managerBashPatternIssue,
+  managerBashSuggestion,
+  managerShellPlan,
+  MANAGER_SHELL_DESCRIPTION,
+  MANAGER_BASH_FILTERS,
+} from './bash-policy.ts';
+import { classifyManagerFailure, failureCause, managerFailureMessage, retryPlan, type ManagerFailureKind } from './failure.ts';
+import { placeholderIn, placeholderRefusal, withForwarded, withRecoveredDraftMapping } from './forward.ts';
+import {
+  canonicalJson,
+  CONNECTOR_UNAVAILABLE,
+  connectorAllowRules,
+  connectorCallFence,
+  connectorCallPrompt,
+  connectorDisplayName,
+  connectorInfos,
+  connectorPromptSection,
+  connectorToolName,
+  hasConnectorGrant,
+  observeConnectors,
+  type ObservedConnectors,
+} from './connectors.ts';
+import { taskModelIssue, type TaskModelCatalog } from './task-model.ts';
+import { applyTaskDefaults, cleanTaskDefaults, messagesTaskDefaults, taskDefaultsNote } from './task-defaults.ts';
+import { closestAntigravityEffort, isAntigravityModel, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
+import { readAgentModelSettings } from '../agent-config/models.ts';
+import { TurnStatsCollector } from './turn-stats.ts';
+import { readRoutineFollowUps, routineFollowUpInstructions } from './routine-follow-up.ts';
+import { chatPrompt, followupPrompt, goalChatPrompt, goalFollowupText, goalItemRemovalInstruction, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, memoryInstructionSources, sessionPreamble, watchPrompt, type SplitNudge } from './prompts.ts';
+import { byLastActivityDesc } from '../runs/run-index.ts';
+import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
+import type { GoalsStore } from './goals-store.ts';
+import { numberWord, planWorkspaceChat, proposalTitle, ROUTING_KINDS, routingChoices, sureRouting, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
+import { parsePrReview, prOwnerGoal, prReviewHome, prReviewProject, REVIEW_WORKFLOW, reviewGoal } from './pr-review.ts';
+import { isReviewRun, type WorkPr } from './existing-work.ts';
+import { ExistingWorkChat } from './existing-work-chat.ts';
+import { forwardGoalItemCancellation, GoalItemRemovals } from './goal-item-removal.ts';
+import { goalChecklistPriorities } from './goal-priorities.ts';
+import { cachedGoalPrContext, loadGoalPrContext } from './goal-prs.ts';
+import { effectiveMergeProposals, goalRunRefs, withLandedChecklist } from './routines.ts';
+import { claudeAutoMemory, memoryCompaction, memoryResponse, persistMemoryResult, readMemory, removeMemoryEntry, renderMemory, setMemoryEntry, writeMemory, type MemoryFile } from './memory.ts';
+import { buildSnapshot, findRun, gateAttention, settledKey, openTaskAskId, prTie, runPrNumber, taskDetailRows, taskEventOf, type ManagerGithubFacts, type ManagerProjectSource, type TaskEvent } from './snapshot.ts';
+import { askWithTaskDrafts, isReviewQuestion, taskDraftReference, type DraftsSource } from '../runs/task-drafts.ts';
+import {
+  ageLabel,
+  cardHeaders,
+  closeMarkerMatches,
+  isOlder,
+  namedWork,
+  namesWork,
+  openAsk,
+  openCardsBlock,
+  openCardsDigest,
+  openCardsUnchanged,
+  aboutPrProjects,
+  prRefs,
+  replaces,
+  taskSources,
+  type AskMessage,
+  type AssistantMessage,
+  type ManagerAskCard,
+  type ManagerAskChange,
+  type ManagerAskResult,
+  type PrRef,
+} from './questions.ts';
+import { condenseRunText, finalAssistantText, resumeLabel, runAsksForAction } from './automation-reports.ts';
+import type { ManagerState, ManagerStore } from './store.ts';
+import { outsideRelayScope } from '../relay/scope.ts';
+import { PlanUsageTracker, recordUsageObservation, type LedgerAccountRef } from '../usage-ledger/recorder.ts';
+import { ledgerAccountRef } from '../usage-ledger/identity.ts';
+import { managerConsumerId } from '../usage-ledger/report.ts';
+import type { RestartGate } from '../workspace/restart-gate.ts';
+
+/**
+ * The manager turn engine (spec 2026-10-31-managers § Turns, § Watching, § Safety). One turn per
+ * manager at a time, each a single resumed agent session, so a manager costs nothing while idle.
+ */
+
+export type ManagerRefusal = { error: string; status: 400 | 403 | 404 | 409 | 502 };
+
+type LoopbackRequest = (path: string, init?: RequestInit) => Response | Promise<Response>;
+
+export interface ManagerEngineDeps {
+  store: ManagerStore;
+  goalsStore?: GoalsStore;
+  emit: (event: 'manager-change' | 'manager-message' | 'manager-delta', data: unknown) => void;
+  /** Every project this cockpit can see, read without building contexts. */
+  projects: () => Promise<ManagerProjectSource[]>;
+  github: ManagerGithubFacts;
+  workPullRequest?: (root: string, number: number) => Promise<WorkPr | undefined>;
+  defaultRunner: () => Promise<RunnerId>;
+  /** Why this account cannot be picked, as `POST /runs` would say it. */
+  accountError: (runner: RunnerId, agentProfile: string) => Promise<string | null>;
+  /** An account's resolved id, label and usage-limit reset (epoch ms) from the workspace holds.
+   *  Absent: every account has capacity. */
+  accountLimit?: (runner: RunnerId, agentProfile: string | undefined, repoRoot?: string) => Promise<ManagerAccountLimit>;
+  /** Running tasks per `runner:account` across the workspace (spec 2026-11-25-manager-task-routing). Absent: none. */
+  accountLoad?: () => ReadonlyMap<string, number>;
+  /** The cockpit's own routes, in process. */
+  request: LoopbackRequest;
+  merge?: (projectId: string, number: number, input: GithubMergeInput, stillApproved: () => boolean) => Promise<ForgeMergeResult>;
+  costVisible: () => boolean;
+  /** Settings → Resources' auto-resume switch; off keeps a usage limit a plain failure. Absent = on. */
+  autoResume?: () => boolean;
+  /** Raises the OS notification; absent where there is nobody at the machine. */
+  notifySystem?: (title: string, body: string) => void;
+  /** Wakes a sleeping phone (spec relay R5). The manager's id and the kind, which each phone's
+   *  settings filter on (spec 2026-11-20-phone-notifications-inbox); no text reaches a push. */
+  pushSignal?: (managerId: string, kind: AttentionKind) => void;
+  runnerFor?: (runner: RunnerId) => AgentRunner;
+  /** Usage telemetry (docs/telemetry.md); absent sends nothing. Consent is the sender's to check. */
+  telemetry?: ManagerTelemetry;
+  now?: () => number;
+  /** Workspace ui-state `questions.olderAfterDays`: an open card older than this stops counting
+   *  (Questions inbox spec). Absent, or `undefined` from it, is `QUESTIONS_OLDER_DEFAULT_DAYS`; 0 is off. */
+  olderAfterDays?: () => number | undefined | Promise<number | undefined>;
+  /** Test seam for `TURN_LIMIT_MS`. */
+  turnLimitMs?: number;
+  /** Test seam for `RETRY_BACKOFF_MS`. */
+  retryDelayMs?: number;
+  /** A manager was deactivated or reactivated: the Questions count leaves its cards out while inactive. */
+  onActivityChange?: (managerId: string) => void;
+  /** "Restart when idle": a turn in flight blocks it, and while it is pending only the user's own
+   *  chat starts a turn — watches, jobs and follow-ups wait (the restart re-arms them). */
+  restartGate?: RestartGate;
+  /** A chain row's usage limit was recorded or released: the task queues re-read `accountHolds()`. */
+  onAccountHoldsChanged?: () => void;
+  /** True when the cockpit is in the new view: workspaces wake on events only, never on `cronMinutes`. */
+  isNewView?: () => boolean;
+}
+
+/** What `driveChain` ran and how it ended (spec 2026-11-25-manager-agent-chain). */
+interface ChainOutcome {
+  result: DriveResult;
+  /** The manager as the last row ran it: its account names a rejected login. */
+  ran: Manager;
+  /** Absent for a manager with no backups: its messages stay as they always were. */
+  ref?: ManagerAgentRef;
+  /** Every row is out of usage limits: the turn waits until the first of them resets. */
+  exhaustedUntil?: Date;
+}
+
+/** A row's identity for holds and the chat; resolved once per turn. */
+interface RowInfo {
+  row: ChainRow;
+  ref: ManagerAgentRef;
+  /** `runner|account`: the hold key. */
+  key: string;
+  /** `runner:account`: the queue's key, for the workspace hold. */
+  accountKey: string;
+  /** A workspace hold on this account (a task hit its limit), epoch ms. */
+  workspaceUntil?: number;
+  endpointState?: ManagerAccountLimit['endpointState'];
+}
+
+interface ChainPlan {
+  rows: ChainRow[];
+  infos: RowInfo[];
+  row: ChainRow;
+}
+
+/** What `check`, a connector probe and the chat routes answer for a deactivated manager (spec 2026-11-19-manager-deactivate). */
+export const MANAGER_INACTIVE = 'manager inactive';
+
+/** One finished run of an automation linked to a manager (`reportAutomationRun`). */
+export interface AutomationRunReport {
+  managerId: string;
+  mode: AutomationReportMode;
+  projectId: string;
+  automationId: string;
+  automationName: string;
+  runId: string;
+  outcome: 'success' | 'failure';
+  /** The run's last assistant message, posted verbatim on success. */
+  text?: string;
+  /** Why it failed: the run's own error. */
+  reason?: string;
+  /** A usage limit's automatic resume, already formatted for the user. */
+  resumesAt?: string;
+  /** The watch's keys for this run, marked reported. */
+  attentionKeys: string[];
+}
+
+/** One finished run of a routine that serves a goal (`reportGoalRoutineRun`, #uc=goal-routines). */
+export interface GoalRoutineRunReport extends Omit<AutomationRunReport, 'outcome'> {
+  goalId: string;
+  outcome: AutomationRunReport['outcome'] | 'cancelled';
+}
+
+const REPORT_REASON_LIMIT = 300;
+/** A task's final message rides its card whole up to this; `cez-manager task` reads the rest. */
+const TASK_REPORT_TEXT_LIMIT = 8_000;
+/** Events closer than this share one follow-up turn: a tree settling, a burst of finishes. */
+const FOLLOWUP_COALESCE_MS = 2_000;
+/** The oldest follow goes first past this; a manager rarely follows more than a handful. */
+const FOLLOW_LIMIT = 200;
+/** Its history of created tasks; only the oldest goes past this. */
+const CREATED_LIMIT = 2_000;
+const PENDING_FOLLOWUP_LIMIT = 20;
+/** Enough for a task's questions and its summary; the card keeps the whole message. */
+const FOLLOWUP_EXCERPT_LIMIT = 4_000;
+const FINAL_MESSAGE_MARK = '\nIts final message:\n';
+const followupHeadline = (entry: string): string => entry.split(FINAL_MESSAGE_MARK)[0] ?? entry;
+/** At most this many events owed a follow-up turn per followed task per window; past it, cards and notes only. */
+const FOLLOWUP_TURNS_PER_TASK = 5;
+const FOLLOWUP_TURN_WINDOW_MS = 60 * 60_000;
+/** A follow-up another cockpit's long turn kept waiting tries again this much later. */
+const FOLLOWUP_LEASE_RETRY_MS = 60_000;
+
+/** A message straight from the server, no model turn: automation reports and task cards. */
+interface DirectPost {
+  messageId: string;
+  turn: ManagerTurnKind;
+  text: string;
+  /** Set = important: the unread badge, and the OS notification unless `notify` is off. */
+  headline?: string;
+  fields: Partial<Extract<ManagerMessage, { kind: 'assistant' }>>;
+  /** The watch's keys for what this message reports, marked reported. */
+  attentionKeys: string[];
+}
+
+const TASK_STATE_LINE: Record<TaskEvent['state'], string> = {
+  done: 'Finished',
+  review: 'Finished, ready for review',
+  failed: 'Failed',
+  'needs-you': 'Needs you',
+  cancelled: 'Cancelled',
+};
+
+const firstLine = (text: string | undefined, limit: number): string | undefined =>
+  text?.split('\n').find((line) => line.trim())?.trim().slice(0, limit);
+
+type PendingFollowup = ManagerState['followups'][number];
+
+/** By event identity, never text: the same task waiting again mid-turn reads the same and is still news. */
+const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): PendingFollowup[] => {
+  const ledgers = new Set(heard.map((entry) => entry.ledger));
+  return pending.filter((entry) => !ledgers.has(entry.ledger));
+};
+
+const followKey = (projectId: string, runId: string): string => `${projectId}/${runId}`;
+
+function withCreated(created: ManagerState['created'], key: string, at: string): ManagerState['created'] {
+  const kept = Object.entries(created).filter(([other]) => other !== key)
+    .sort(([, a], [, b]) => msOf(a) - msOf(b)).slice(-(CREATED_LIMIT - 1));
+  return Object.fromEntries([...kept, [key, created[key] ?? at]]);
+}
+
+/**
+ * The accounts a workspace's tasks may use: its own task list, else its agent chain (#1, then the
+ * backups), so a goal's task runs on the workspace's account, not the runner's default. An explicit
+ * `taskRunner` without a list keeps its meaning: that runner, on its default account.
+ */
+export function taskAgentsOf(manager: Pick<Manager, 'taskAgents' | 'taskRunner' | 'runner' | 'agentProfile' | 'backups'>): ManagerTaskAgent[] | undefined {
+  if (manager.taskAgents) return manager.taskAgents;
+  if (manager.taskRunner !== undefined || manager.runner === undefined || !isRunnerId(manager.runner)) return undefined;
+  const chain: ManagerTaskAgent[] = [{ runner: manager.runner, ...(manager.agentProfile ? { agentProfile: manager.agentProfile } : {}) }];
+  for (const backup of manager.backups ?? []) {
+    if (!chain.some((agent) => agent.runner === backup.runner && agent.agentProfile === backup.agentProfile)) {
+      chain.push({ runner: backup.runner, ...(backup.agentProfile ? { agentProfile: backup.agentProfile } : {}) });
+    }
+  }
+  return chain;
+}
+
+/** Every task it created (followed or not) or follows, newest first. */
+function followedTasks(state: ManagerState): string[] {
+  const at = new Map(Object.entries(state.created));
+  for (const [key, follow] of Object.entries(state.follows)) if (!at.has(key)) at.set(key, follow.at);
+  return [...at].sort(([, a], [, b]) => msOf(b) - msOf(a)).map(([key]) => key);
+}
+
+/** Any role on the list turns routing on; a list without roles keeps the original order. */
+export const routedByRoles = (manager: Pick<Manager, 'taskAgents'>): boolean => manager.taskAgents?.some((agent) => agent.role !== undefined) === true;
+
+export const roleRouting = (manager: Pick<Manager, 'taskBusyAt'>): RoleRouting =>
+  manager.taskBusyAt !== undefined ? { maxRunning: manager.taskBusyAt } : {};
+
+const connectedTo = (manager: Manager, projectId: string): boolean =>
+  manager.projects === 'all' || manager.projects.includes(projectId);
+
+/** Due times count from the last reactivation at the earliest, so nothing overdue fires at once. */
+const floorAt = (manager: Manager, iso: string | undefined): number =>
+  Math.max(msOf(iso ?? manager.createdAt), manager.activeSince ? msOf(manager.activeSince) : 0);
+
+/** A job that never ran is due at once, but a reactivation still holds it back one interval (spec 2026-11-19). */
+const jobDueAt = (manager: Manager, job: ManagerJob): number => {
+  const every = job.everyMinutes * 60_000;
+  if (job.lastRunAt !== undefined) return floorAt(manager, job.lastRunAt) + every;
+  return Math.max(msOf(manager.createdAt), manager.activeSince ? msOf(manager.activeSince) + every : 0);
+};
+
+const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
+
+type QueueItem =
+  | { kind: 'chat'; goalId?: string; text: string; images: ContentBlock[]; paths: string[]; messageIds: string[]; removalRequestId?: string; held?: true }
+  | { kind: 'watch'; forced: boolean }
+  /** `manual`: queued by Run now, so its reply reads as a by-hand run. */
+  | { kind: 'job'; jobId: string; manual?: boolean }
+  /** Acts on followed-task events; reads them from state under the lease, so they coalesce. `goalId`: that goal's thread. */
+  | { kind: 'followup'; goalId?: string }
+  /** The chat a usage limit cut off; read from state under the lease, so only one cockpit replays it. */
+  | { kind: 'resume' };
+
+interface ActiveTurn {
+  sourceTasks?: ReturnType<typeof taskSources>;
+  jobStartedTasks?: ReturnType<typeof taskSources>;
+  kind: ManagerTurnKind;
+  publication: CredentialPublication;
+  /** This turn's `CEZ_MANAGER_TURN_TOKEN`: the server tells its `cez-manager` calls from the cockpit's by it (#2616). */
+  token: string;
+  /** When set, this chat turn belongs to a goal thread and never writes to the Classic manager chat. */
+  goalId?: string;
+  /** The saved job this turn runs: a Run now for it is refused meanwhile. */
+  jobId?: string;
+  /** This job turn was queued by Run now. */
+  manual?: boolean;
+  /** Screenshots the user sent with this message, for the model to see. */
+  images?: ContentBlock[];
+  /** The user messages this chat turn answers, oldest first: `fromMessage: 'last'` is the newest. */
+  messageIds?: string[];
+  removalRequestId?: string;
+  /** False while a watch check is still deciding whether a model call is needed at all. */
+  started: boolean;
+  stopped: boolean;
+  session?: AgentSession;
+  stopTimer?: NodeJS.Timeout;
+  limit?: NodeJS.Timeout;
+  /** Interrupted by `TURN_LIMIT_MS`, not by the user. */
+  timedOut?: boolean;
+  /** The whole turn, gate and setup included: a delete waits for it before removing the files. */
+  settled?: Promise<unknown>;
+  /** Plan-usage ledger: the reply this turn writes and the account it runs on (design rev 3). */
+  ledgerMessageId?: string;
+  planAccount?: LedgerAccountRef & { provider: 'claude' | 'codex' };
+  /** The open cards this chat turn shows (`openCards`): `ids` stands in for `full` only in a resumed session. */
+  cards?: { digest: string; full: string; ids?: string };
+}
+
+interface Runtime {
+  queue: QueueItem[];
+  active?: ActiveTurn;
+  retry?: NodeJS.Timeout;
+  retries: number;
+  deleted?: boolean;
+}
+
+type Progress = () => { text: string; commands: ManagerCommand[] };
+
+interface DriveResult {
+  text: string;
+  commands: ManagerCommand[];
+  costUsd: number;
+  error?: string;
+  /** Absent when the turn failed before a runner was picked. */
+  runner?: RunnerId;
+}
+
+const STREAM_THROTTLE_MS = 100;
+/** A full frame whenever the reply doubles past this, so the wire stays linear and a lost delta heals. */
+const KEYFRAME_FLOOR = 4_096;
+const STOP_GRACE_MS = 5_000;
+/** A hung agent must not hold a manager forever: watch and job turns have nobody to press Stop. */
+const TURN_LIMIT_MS = 30 * 60_000;
+const TURN_LIMIT_ERROR = 'Stopped: this turn ran for 30 minutes without finishing.';
+const LEASE_STALE_MS = 30_000;
+const LEASE_RETRY_MS = 5_000;
+const LEASE_RETRY_LIMIT = 24;
+const TICK_FLOOR_MS = 5_000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
+const MAX_WATCH_BACKOFF = 4;
+/** The pause before the one retry a passing failure (network, busy servers) earns. */
+const RETRY_BACKOFF_MS = 5_000;
+/** A chat resumes its transcript only while the prompt cache is warm (1 h), the context is small and
+ *  the session young; otherwise it starts over from memory and live state (spec 2026-11-21 § 2.2). */
+export const SESSION_IDLE_MS = 55 * 60_000;
+export const SESSION_CONTEXT_MAX = 100_000;
+export const SESSION_AGE_MS = 12 * 60 * 60_000;
+/** Followed tasks a new session is told about. */
+const PREAMBLE_TASKS = 15;
+/** Failed watch checks in a row before the chat hears about them; fewer are logged quietly. */
+const WATCH_NOTICE_AFTER = 3;
+const OUTPUT_LIMIT = 4_000;
+const DENIAL_COMMAND_LIMIT = 300;
+const DENIALS_KEPT = 20;
+/** The hook's deny, and Claude's own `dontAsk` refusal of a command no rule allows. */
+const BASH_DENIED = /cezar manager policy:|Permission to use Bash has been denied/;
+
+/** Denials a pattern the user since allowed now covers are gone; each carries its suggestion. */
+function denialsOf(manager: Manager, denials: ManagerState['bashDenials']): { bashDenials?: ManagerBashDenial[] } {
+  const shown = denials.flatMap((denial): ManagerBashDenial[] => {
+    const suggestion = managerBashSuggestion(denial.command);
+    if (suggestion && manager.bashAllow?.includes(suggestion)) return [];
+    return [{ ...denial, ...(suggestion ? { suggestion } : {}) }];
+  });
+  return shown.length > 0 ? { bashDenials: shown } : {};
+}
+const TAIL_BYTES = 256 * 1024;
+const PREVIEW_LIMIT = 120;
+
+export const MANAGER_ALLOWED_TOOLS = ['Read', 'Grep', 'Glob', 'Bash'];
+/** Claude's wildcard spelling: `cez-manager` alone or with arguments, nothing else. */
+export const MANAGER_SANDBOX_EXCLUDED = ['cez-manager *'] as const;
+/** Claude's absolute-path rule spelling: `//abs/path`, a Windows drive as `//c/…`. */
+const claudeAbsolutePath = (path: string): string =>
+  `/${path.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`)}`;
+
+/** Write and Edit inside `files/` only: the workdir itself holds `.claude/`, which would widen the fence. */
+export function managerWriteRules(filesDir: string): string[] {
+  const scope = `${claudeAbsolutePath(filesDir)}/**`;
+  return [`Write(${scope})`, `Edit(${scope})`];
+}
+
+export { MANAGER_BASH_ALLOWLIST } from './bash-policy.ts';
+
+/** Backends that keep the manager to `MANAGER_BASH_ALLOWLIST` (Pi drops `Bash` instead). */
+// Claude fences Bash with its hook, Codex through cezar's broker
+// running `managerShellPlan` in an isolated session (#2330).
+const ALLOWLIST_FENCED: ReadonlySet<RunnerId> = new Set<RunnerId>(['claude', 'pi']).add('codex');
+
+/** `attachmentInputSchema`'s per-file bound, and the task text bound of `POST /runs`. */
+const ATTACHMENT_BASE64_LIMIT = 7_000_000;
+const FORWARD_TEXT_LIMIT = 100_000;
+
+interface Forward {
+  text: string;
+  images: AttachmentInput[];
+  forwarded: ManagerForwarded;
+}
+
+/** Where a user turn starts, shared by its retries (spec 2026-11-21 § 2.3). */
+interface TurnOrigin {
+  startedAt: number;
+  /** The session record before this turn, when it resumes one. */
+  prior?: NonNullable<ManagerState['sessions']['chat']>;
+}
+
+const SESSION_FIELD = { chat: 'sessionId', watch: 'watchSessionId', job: 'jobSessionId' } as const;
+
+const CONNECTORS_CLAUDE_ONLY = 'Only a Claude Code manager can use connectors: Codex, OpenCode and the others keep their own MCP configuration.';
+/** A probe needs only Claude's `system/init`; an approved call gets one tool call's worth of time. */
+const CONNECTOR_PROBE_LIMIT_MS = 60_000;
+const CONNECTOR_CALL_LIMIT_MS = 5 * 60_000;
+
+type ConnectorCall = Extract<ManagerActionRequest, { type: 'connector-call' }>;
+type SplitAction = Extract<ManagerActionRequest, { type: 'split' }>;
+type GoalProposalAction = Extract<ManagerActionRequest, { type: 'goal-proposal' }>;
+type HandoffAction = Extract<ManagerActionRequest, { type: 'handoff' }>;
+
+/** A linked task is checked for a split only while it is new to the goal, and only the newest few. */
+const SPLIT_TASK_WINDOW_MS = 7 * 24 * 60 * 60_000;
+const SPLIT_TASKS_CHECKED = 5;
+const JOB_RUN_FROM_TURN = 'a job or watch turn cannot run a job: jobs triggering jobs would spend tokens with nobody watching. Say it is worth running and let the user click Run now.';
+const TURN_ENDED = 'this manager turn has ended: a call from it no longer acts.';
+const WATCH_IN_PROGRESS = 'a watch check is running: try again in a moment';
+const RUN_DURING_JOB = 'another job is running: try again in a moment';
+const WATCH_REFUSAL = 'A watch check is read-only: it may ask the user to act, it may not act. Say what you would do and let the user ask for it.';
+
+const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * A Codex manager's Bash: the policy Claude's hook applies, run by cezar's broker. Unlike a Claude
+ * manager's `gh`, which stays inside the user's Claude Bash sandbox (only `cez-manager` is excluded),
+ * these commands run directly on the host with the engine's environment, so a sandbox network
+ * allowlist does not apply to them. They are still only the vetted read-only set.
+ */
+function codexManagerShell(bashAllow: readonly string[] | undefined, env: Record<string, string | undefined>): NonNullable<AgentRunSpec['brokeredShell']> {
+  return {
+    verify: (command) => managerShellPlan(command, bashAllow ?? []), env, describe: MANAGER_SHELL_DESCRIPTION,
+    // The cockpit is loopback and the filters read only their pipe; every `gh`, user patterns included, is network.
+    offlinePrograms: ['cez-manager', ...MANAGER_BASH_FILTERS],
+  };
+}
+
+/** `cez-manager` on the turn's PATH, so `bashAllowlist` can name one word. */
+export function ensureManagerShim(): string {
+  const dir = join(managersDir(), 'bin');
+  assertCezarHomeWriteIsSandboxed(dir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // A dev cockpit runs under tsx: the shim needs the same loader flags to run a .ts entrypoint.
+  const flags = process.execArgv.filter((arg) => !arg.startsWith('--inspect'));
+  const write = (name: string, body: string) => {
+    const path = join(dir, name);
+    let current = '';
+    try {
+      current = readFileSync(path, 'utf8');
+    } catch {
+      // first turn
+    }
+    if (current !== body) writeFileSync(path, body, { mode: 0o755 });
+    chmodSync(path, 0o755);
+  };
+  write('cez-manager', `#!/bin/sh\nexec ${[process.execPath, ...flags].map(shellQuote).join(' ')} "$CEZ_BIN" manager "$@"\n`);
+  if (process.platform === 'win32') write('cez-manager.cmd', `@"${process.execPath}" "%CEZ_BIN%" manager %*\r\n`);
+  return dir;
+}
+
+function commandSummary(input: unknown, publication: CredentialPublication): string {
+  if (typeof input === 'object' && input !== null) {
+    for (const key of ['command', 'pattern', 'file_path', 'path', 'query']) {
+      const value = (input as Record<string, unknown>)[key];
+      if (typeof value === 'string' && value) return publication.redactText(value).slice(0, 300);
+    }
+  }
+  return '';
+}
+
+const onePlainLine = (text: string): string =>
+  text.replace(/\[\[task:[^\]]*\]\]/g, 'a task').replace(/\[\[pr:[^\]]*\/(\d+)\]\]/g, 'PR $1')
+    .replace(/[`*_#>]/g, '').replace(/\s+/g, ' ').trim().slice(0, PREVIEW_LIMIT);
+
+const QUIET_LINE = new RegExp(`(^|\\n)\\s*${MANAGER_QUIET}\\s*$`);
+const IMPORTANT_LINE = new RegExp(`^\\s*${MANAGER_IMPORTANT}\\b[ \\t:]*(.*)(?:\\n|$)`, 'm');
+const HEADLINE_LIMIT = 140;
+/** Long enough for an open tab to mark the message read, so nobody is told what they are reading. */
+const SYSTEM_NOTIFY_DELAY_MS = 3_000;
+const READ_STREAMING_LIMIT = 20;
+
+/** Not opened yet. A reply read mid-stream keeps its seq (its place) and stays new until read settled. */
+const unseen = (state: ManagerState, message: { id: string; seq: number }): boolean =>
+  message.seq > state.readSeq || state.readStreaming.includes(message.id);
+
+/** A hand-edited date reads as long past: one early check, then a real stamp. Never `NaN`. */
+const msOf = (iso: string): number => Date.parse(iso) || 0;
+
+/** One chat's cards, open or closed since `closedSince`; a card a newer one re-asked reads as replaced (#2307). */
+function chatAskCards(messages: readonly ManagerMessage[], base: Omit<ManagerAskCard, 'message' | 'answeredAt'>, closedSince: number): ManagerAskCard[] {
+  const cards = messages.filter((message): message is AskMessage => message.kind === 'assistant' && message.ask !== undefined)
+    .sort((a, b) => a.seq - b.seq);
+  const superseded = supersededAskIds(cards);
+  // Indexed by text once: a per-card scan of the whole chat is O(cards × messages).
+  const replies = new Map<string, ManagerMessage[]>();
+  for (const other of messages) {
+    if (other.kind !== 'user') continue;
+    const text = other.text || 'Sent attachments';
+    replies.set(text, [...(replies.get(text) ?? []), other]);
+  }
+  return cards.flatMap((message, index): ManagerAskCard[] => {
+    if (message.askClosed) return msOf(message.askClosed.at) >= closedSince ? [{ ...base, message }] : [];
+    if (message.askAnswer !== undefined) {
+      const reply = replies.get(message.askAnswer)?.find((other) => other.seq > message.seq);
+      return msOf(reply?.at ?? message.at) >= closedSince ? [{ ...base, message, ...(reply ? { answeredAt: reply.at } : {}) }] : [];
+    }
+    if (superseded.has(message.id)) {
+      const newer = cards.slice(index + 1).find((other) => replaces(other.ask, message.ask))!;
+      if (msOf(newer.at) < closedSince) return [];
+      return [{ ...base, message: { ...message, askClosed: { reason: 'replaced', at: newer.at, replacedBy: newer.id } } }];
+    }
+    return [{ ...base, message }];
+  });
+}
+
+/** Claude prints its limit as the reply and exits 1: only a short, tool-free reply is read as one. */
+const LIMIT_REPLY_MAX = 500;
+
+type TurnOutcome = 'heard' | 'failed' | 'limited';
+
+const turnFailure = (cause: unknown): DriveResult => ({ text: '', commands: [], costUsd: 0, error: cause instanceof Error ? cause.message : String(cause) });
+
+/** A half-streamed `CEZ:ASK` line is not text yet: parsing it waits for the final frame. */
+const STREAMING_ASK = /^[ \t]*CEZ:ASK\b[\s\S]*$/m;
+
+interface Judged {
+  text: string;
+  important: boolean;
+  headline?: string;
+  ask?: ManagerAsk;
+  /** Further cards the same reply stacked after `ask`: each is published as its own message. */
+  moreAsks: ManagerAsk[];
+  /** `CEZ:ASK-CLOSE` lines, stripped from `text` (Questions inbox spec). */
+  closes: AskCloseMarker[];
+  /** Why a `CEZ:ASK` line became no card: the agent hears it on its next turn. */
+  askRefused?: string;
+}
+
+function judged(raw: string): Judged {
+  const closes = parseAskCloseMarkers(raw);
+  // Before the ask parse: a close line after `CEZ:ASK` would end up in its JSON.
+  const plain = closes.length > 0 ? stripAskCloseMarkers(raw) : raw;
+  // Every stacked card, not just the last (PR 4242); a refused card reads as prose, never as its JSON.
+  const { text: body, results } = splitAskMarkers(plain);
+  const asks = results.flatMap((result) => (result.kind === 'valid' ? [result.request] : []));
+  const refused = results.flatMap((result) => {
+    const issues = describeAskIssues(result);
+    return issues ? [issues] : [];
+  });
+  const askRefused = refused.length > 0 ? refused.join(' | ') : undefined;
+  const match = IMPORTANT_LINE.exec(body);
+  const headline = (match?.[1] ?? '').trim().slice(0, HEADLINE_LIMIT);
+  return {
+    text: (match ? body.replace(IMPORTANT_LINE, '') : body).trim(),
+    important: match !== null,
+    ...(headline ? { headline } : {}),
+    ...(asks[0] ? { ask: asks[0] } : {}),
+    moreAsks: asks.slice(1),
+    closes,
+    ...(askRefused ? { askRefused } : {}),
+  };
+}
+
+/** What the agent hears next turn about a card that rendered as text instead. */
+const askRefusedNote = (issues: string): string =>
+  `Your last CEZ:ASK line was refused, so the user saw it as text with no card: ${issues}. Ask again with a corrected CEZ:ASK line (same id) if you still need the answer.`.slice(0, 2_000);
+
+const judgedFields = ({ important, headline, ask }: Judged) => ({
+  ...(important ? { important } : {}),
+  ...(headline ? { headline } : {}),
+  ...(ask ? { ask } : {}),
+});
+
+/** A task report's push kind; any other headline is an important message. */
+const reportKind = (fields: unknown): AttentionKind => {
+  const state = (fields as { taskReport?: { state?: string } } | undefined)?.taskReport?.state;
+  return state === 'failed' ? 'failed' : state === 'needs-you' ? 'task' : 'message';
+};
+
+/** A question always waits on the user, so it interrupts like an approval does. */
+/** An OS notification cannot paint chips: its `[[pr:…]]` markers read as the chip's words (`#12`). */
+export const alertBody = ({ important, headline, ask, text }: Pick<Judged, 'important' | 'headline' | 'ask' | 'text'>): string | undefined => {
+  const body = important ? headline ?? onePlainLine(text) : ask ? 'Has a question for you' : undefined;
+  return body === undefined ? undefined : askVisibleText(body);
+};
+
+/** Connected projects as the drafts extraction reads them. */
+const draftsSources = (sources: readonly ManagerProjectSource[]): DraftsSource[] =>
+  sources.filter((source) => source.available).map((source) => {
+    let runs: ReturnType<ManagerProjectSource['runs']> | undefined;
+    return { projectId: source.id, dataDir: source.dataDir ?? join(source.root, '.ai', 'cezar'), runs: () => runs ??= source.runs() };
+  });
+
+/** The end of a task's assistant text, off its event file. Best effort: a task may have none. */
+function lastAssistantText(root: string, runId: string): string | undefined {
+  let fd: number;
+  try {
+    fd = openSync(join(root, '.ai', 'cezar', 'runs', `${runId}.ndjson`), 'r');
+  } catch {
+    return undefined;
+  }
+  try {
+    const { size } = fstatSync(fd);
+    const length = Math.min(size, TAIL_BYTES);
+    const buffer = Buffer.alloc(length);
+    readSync(fd, buffer, 0, length, size - length);
+    const lines = buffer.toString('utf8').split('\n');
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index];
+      if (!line?.includes('"type":"text"')) continue;
+      try {
+        const event = JSON.parse(line) as { type?: unknown; text?: unknown };
+        if (event.type === 'text' && typeof event.text === 'string') return event.text.slice(-2_000);
+      } catch {
+        // a torn first line of the window
+      }
+    }
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export class ManagerEngine {
+  private readonly runtimes = new Map<string, Runtime>();
+  private readonly leases = new Map<string, () => void>();
+  private readonly settling = new Set<Promise<unknown>>();
+  private timer?: NodeJS.Timeout;
+  private recoveryTimer?: NodeJS.Timeout;
+  /** Managers `recover` could not lease: swept by whichever lease this process takes first. */
+  private readonly unrecovered = new Set<string>();
+  private started = false;
+  private disposed = false;
+
+  private readonly alerts = new Set<NodeJS.Timeout>();
+  /** Per manager, the pending follow-up's coalescing window. */
+  private readonly followupTimers = new Map<string, NodeJS.Timeout>();
+  private readonly goalRoutineTurns = new Map<string, number[]>();
+  /** Per manager, the newest `manager-change` asked for: summaries resolve out of order. */
+  private readonly changes = new Map<string, number>();
+  /** Attention keys already pushed, so a watch that keeps failing does not push the same task again. */
+  private readonly pushedAttention = new Map<string, Set<string>>();
+  /** The Questions inbox provider's listeners: every card opened, closed or flagged. */
+  private readonly askListeners = new Set<(change: ManagerAskChange) => void>();
+  private readonly workChat: ExistingWorkChat;
+  private readonly itemRemovals?: GoalItemRemovals;
+
+  private readonly offRestartGate: Array<() => void> = [];
+
+  constructor(private readonly deps: ManagerEngineDeps) {
+    if (deps.goalsStore) this.itemRemovals = new GoalItemRemovals(deps.goalsStore);
+    this.workChat = new ExistingWorkChat({
+      store: deps.store,
+      goalsStore: deps.goalsStore,
+      sources: (manager) => this.sources(manager),
+      workPullRequest: deps.workPullRequest,
+      now: () => this.iso(),
+      inactiveError: MANAGER_INACTIVE,
+      publish: ({ workspaceId, goalId }, message) => {
+        if (goalId) return this.publishGoal(workspaceId, goalId, message, true);
+        const written = this.publish(workspaceId, message, true);
+        if (written.kind === 'assistant') {
+          if (written.ask) this.askChanged(workspaceId, written, written.askAnswer !== undefined);
+          this.emitChange(workspaceId);
+        }
+        return written;
+      },
+      deliver: (id, input, attachments) => this.taskMessage(id, input, { attachments }),
+      deliverGoal: ({ workspaceId, goalId }, text, attachments) => this.sendGoalMessage(workspaceId, goalId, text, undefined, attachments),
+      start: (id, input, attachments) => this.createTask(id, input, undefined, false, { attachments }),
+      readAttachments: (id, source) => {
+        const { images, forwarded } = this.forwardedUserMessage(id, source);
+        return { images, missing: Boolean(forwarded.skipped?.length) };
+      },
+    });
+    const gate = deps.restartGate;
+    if (gate) {
+      this.offRestartGate.push(
+        gate.addSource(() => [{ kind: 'manager', names: this.turnsInFlight() }]),
+        gate.onRelease(() => {
+          for (const id of this.runtimes.keys()) this.pump(id);
+        }),
+      );
+    }
+  }
+
+  /** Names of the managers mid-turn, for the restart gate. */
+  private turnsInFlight(): string[] {
+    const names: string[] = [];
+    for (const [id, runtime] of this.runtimes) {
+      if (runtime.active) names.push(this.deps.store.get(id)?.name ?? id);
+    }
+    return names;
+  }
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now();
+  }
+
+  private iso(): string {
+    return new Date(this.now()).toISOString();
+  }
+
+  private runtime(id: string): Runtime {
+    let runtime = this.runtimes.get(id);
+    if (!runtime) {
+      runtime = { queue: [], retries: 0 };
+      this.runtimes.set(id, runtime);
+    }
+    return runtime;
+  }
+
+  // ---- lifecycle ---------------------------------------------------------------------------
+
+  /** Arms nothing when no manager exists. Recovery first: a turn cannot survive its process. */
+  start(): void {
+    if (this.started || this.disposed) return;
+    this.started = true;
+    // A SIGKILL leaves the lease until it goes stale, so a quick restart has to look again.
+    if (!this.recover()) {
+      this.recoveryTimer = setTimeout(() => this.recover(), LEASE_STALE_MS + 5_000);
+      this.recoveryTimer.unref?.();
+    }
+    // A trial copy never arms timers or replays follow-ups left over from the real cockpit (TRY-ON-MY-DATA.md).
+    if (trialMode()) return;
+    this.reschedule();
+    // Events that happened while cezar was down: their cards, then the turns still owed.
+    void this.reconcileFollows().catch((error) => console.warn(`[cezar] manager follows: ${error instanceof Error ? error.message : String(error)}`));
+    for (const manager of this.deps.store.list()) {
+      if (!manager.inactive && this.deps.store.state(manager.id).followups.length > 0) this.scheduleFollowup(manager.id);
+    }
+  }
+
+  private inactive(id: string): boolean {
+    return this.deps.store.get(id)?.inactive !== undefined;
+  }
+
+  /** A `streaming` message at boot is a turn that died with its process — unless a second cockpit
+   *  still holds that manager's lease, in which case the turn is alive over there. False when a
+   *  lease kept it from looking at every manager. */
+  recover(): boolean {
+    let complete = true;
+    for (const manager of this.deps.store.list()) {
+      // Our own lease is a turn alive in this process, not one to recover.
+      if (this.leases.has(manager.id)) continue;
+      // Swept by the first turn after it is reactivated.
+      if (manager.inactive) {
+        this.unrecovered.add(manager.id);
+        continue;
+      }
+      const release = this.tryLease(manager.id);
+      if (!release) {
+        this.unrecovered.add(manager.id);
+        complete = false;
+        continue;
+      }
+      try {
+        this.sweep(manager.id, false);
+      } finally {
+        release();
+      }
+    }
+    return complete;
+  }
+
+  /** Under the lease. `answering`: the last user message is the one this turn takes up. */
+  private sweep(id: string, answering: boolean): void {
+    this.unrecovered.delete(id);
+    const messages = this.deps.store.messages(id);
+    for (const message of messages) {
+      if (message.kind === 'assistant' && message.streaming) {
+        this.publish(id, { ...message, streaming: false, stopped: true }, true);
+        this.addNotice(id, 'cezar restarted during this reply.');
+      } else if (message.kind === 'action' && message.status === 'running') {
+        this.publish(id, { ...message, status: 'failed', result: 'cezar restarted before this finished. Check it before trying again.' }, true);
+      }
+    }
+    if (!answering && messages.at(-1)?.kind === 'user') this.addNotice(id, 'cezar restarted before answering this. Send it again if you still need it.');
+    this.sweepGoals(id);
+    this.collapseDuplicateCards(id);
+  }
+
+  /** Goal threads persist their streaming placeholder too: settle what a dead process left. */
+  private sweepGoals(id: string): void {
+    const { goalsStore } = this.deps;
+    if (!goalsStore) return;
+    for (const goal of goalsStore.list(id)) {
+      for (const message of goalsStore.allMessages(id, goal.id)) {
+        if (message.kind !== 'assistant' || !message.streaming) continue;
+        this.publishGoal(id, goal.id, { ...message, streaming: false, stopped: true }, true);
+        this.publishGoal(id, goal.id, { id: randomUUID(), seq: goalsStore.nextSeq(id, goal.id), at: this.iso(), kind: 'notice', text: 'cezar restarted during this reply.' }, true);
+      }
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const off of this.offRestartGate.splice(0)) off();
+    if (this.timer) clearTimeout(this.timer);
+    if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
+    for (const timer of this.alerts) clearTimeout(timer);
+    this.alerts.clear();
+    for (const timer of this.followupTimers.values()) clearTimeout(timer);
+    this.followupTimers.clear();
+    for (const timer of this.chainHoldTimers.values()) clearTimeout(timer);
+    this.chainHoldTimers.clear();
+    this.timer = undefined;
+    for (const [id, runtime] of this.runtimes) {
+      if (runtime.retry) clearTimeout(runtime.retry);
+      this.failQueuedRemovals(id, runtime);
+      runtime.queue = [];
+      this.interrupt(runtime);
+    }
+  }
+
+  /** `dispose`, then wait for the in-flight turns to write their final message. */
+  async shutdown(): Promise<void> {
+    this.dispose();
+    await Promise.allSettled([...this.settling]);
+  }
+
+  /** Turns and checks in flight, the silent gate phase included. */
+  inFlight(): number {
+    return this.settling.size;
+  }
+
+  private interrupt(runtime: Runtime): void {
+    const turn = runtime.active;
+    if (!turn || turn.stopped) return;
+    turn.stopped = true;
+    if (!turn.session) return;
+    try {
+      turn.session.interrupt();
+    } catch {
+      // already tearing down
+    }
+    const session = turn.session;
+    turn.stopTimer = setTimeout(() => (session.hardStop ? session.hardStop() : session.end()), STOP_GRACE_MS);
+    turn.stopTimer.unref?.();
+  }
+
+  // ---- lease -------------------------------------------------------------------------------
+
+  /** Two cockpits on one home must not both run a manager (spec § Watching). */
+  private tryLease(id: string): (() => void) | undefined {
+    const held = this.leases.get(id);
+    if (held) return undefined;
+    const dir = this.deps.store.dir(id);
+    assertCezarHomeWriteIsSandboxed(dir);
+    try {
+      // Inside the try: a timer and the boot path call this, and a read-only home must not throw.
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const release = lockfile.lockSync(join(dir, 'lease'), {
+        realpath: false,
+        stale: LEASE_STALE_MS,
+        update: 10_000,
+        // A compromised lease only risks a duplicate reply; it must not throw from a timer.
+        onCompromised: () => this.leases.delete(id),
+      });
+      const free = () => {
+        if (this.leases.get(id) !== free) return;
+        this.leases.delete(id);
+        try {
+          release();
+        } catch {
+          // already gone with the directory
+        }
+      };
+      this.leases.set(id, free);
+      return free;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // ---- reads -------------------------------------------------------------------------------
+
+  private async sources(manager: Manager, known?: ManagerProjectSource[]): Promise<ManagerProjectSource[]> {
+    const all = known ?? await this.deps.projects();
+    return manager.projects === 'all' ? all : all.filter((source) => (manager.projects as string[]).includes(source.id));
+  }
+
+  /**
+   * Workspaces in the new view (or any manager that already has goals) never wake on the 15-minute
+   * `cronMinutes` timer — they wake only on a user message, a followed task changing state, or a
+   * goal routine firing (Decided: "Do managers wake on a timer?").
+   */
+  private watchTimerEnabled(manager: Manager): boolean {
+    if (manager.cronMinutes <= 0) return false;
+    if (this.deps.isNewView?.()) return false;
+    if ((this.deps.goalsStore?.list(manager.id).length ?? 0) > 0) return false;
+    return true;
+  }
+
+  private checkDueAt(manager: Manager, state: { lastCheckAt?: string; watchFailures: number }): number {
+    return floorAt(manager, state.lastCheckAt) + manager.cronMinutes * 60_000 * 2 ** Math.min(state.watchFailures, MAX_WATCH_BACKOFF);
+  }
+
+  private async summarize(manager: Manager, projects?: ManagerProjectSource[]): Promise<ManagerSummary> {
+    const runtime = this.runtimes.get(manager.id);
+    const state = this.deps.store.state(manager.id);
+    const messages = this.deps.store.messages(manager.id);
+    const last = messages.at(-1);
+    const newestFirst = [...messages].reverse();
+    const lastTalk = newestFirst.find((message) => message.kind !== 'action' && (message.kind !== 'assistant' || message.text));
+    const lastAssistant = newestFirst.find((message) => message.kind === 'assistant');
+    const working = runtime?.active?.started === true || (runtime?.queue.length ?? 0) > 0;
+    const preview = lastTalk && 'text' in lastTalk
+      ? onePlainLine(lastTalk.text) || (lastTalk.kind === 'user' ? 'Sent attachments' : '')
+      : '';
+    const dueAt = this.checkDueAt(manager, state);
+    const olderDays = await this.olderAfterDays();
+    const important = messages.flatMap((message) =>
+      message.kind === 'assistant' && message.important && !message.streaming && unseen(state, message) ? [message] : []);
+    const superseded = supersededAskIds(messages);
+    return {
+      ...manager,
+      status: working ? 'working' : lastAssistant?.kind === 'assistant' && lastAssistant.error ? 'error' : 'idle',
+      connectedProjectIds: (await this.sources(manager, projects)).map((source) => source.id),
+      ...(last ? { lastActivityAt: last.at } : {}),
+      ...(preview ? { preview } : {}),
+      unread: messages.filter((message) => unseen(state, message) && message.kind !== 'user' && !(message.kind === 'assistant' && message.streaming)).length,
+      important: important.length,
+      ...(important.at(-1)?.headline ? { headline: important.at(-1)!.headline } : {}),
+      pendingActions: messages.filter(pendingAction).length,
+      pendingQuestions: messages.filter((message) => openAsk(message) && !superseded.has(message.id) && !isOlder(message.at, this.now(), olderDays)).length,
+      ...(state.lastCheckAt ? { lastCheckAt: state.lastCheckAt } : {}),
+      ...(this.watchTimerEnabled(manager) && !manager.inactive ? { nextCheckAt: new Date(Math.max(dueAt, this.now())).toISOString() } : {}),
+      costUsd: this.deps.costVisible() ? state.costUsd : 0,
+      followedTasks: followedTasks(state),
+      ...denialsOf(manager, state.bashDenials),
+      ...await this.activeAgentOf(manager, state).then((activeAgent) => (activeAgent ? { activeAgent } : {}), () => ({})),
+    };
+  }
+
+  private async olderAfterDays(): Promise<number> {
+    try {
+      return (await this.deps.olderAfterDays?.()) ?? QUESTIONS_OLDER_DEFAULT_DAYS;
+    } catch {
+      return QUESTIONS_OLDER_DEFAULT_DAYS;
+    }
+  }
+
+  async list(): Promise<ManagerSummary[]> {
+    const managers = this.deps.store.list();
+    // One registry read for the whole list, not one per manager.
+    const projects = managers.length > 0 ? await this.deps.projects() : [];
+    const summaries = await Promise.all(managers.map((manager) => this.summarize(manager, projects)));
+    // A delete that finished while this read was in flight already told the client: don't undo it.
+    const alive = new Set(this.deps.store.list().map((manager) => manager.id));
+    return summaries.filter((summary) => alive.has(summary.id)).sort((a, b) => (b.lastActivityAt ?? b.createdAt).localeCompare(a.lastActivityAt ?? a.createdAt));
+  }
+
+  async summary(id: string): Promise<ManagerSummary | undefined> {
+    const manager = this.deps.store.get(id);
+    return manager ? this.summarize(manager) : undefined;
+  }
+
+  messages(id: string, query: { before?: number; limit?: number; pending?: '1'; kind?: 'user' }): ManagerMessagesResponse {
+    const limit = query.limit ?? 100;
+    const all = withStackedAsksAll(this.deps.store.messages(id)).filter((message) =>
+      (query.before === undefined || message.seq < query.before) && (query.pending === undefined || pendingAction(message))
+      && (query.kind === undefined || message.kind === query.kind));
+    return { messages: all.slice(-limit), hasMore: all.length > limit };
+  }
+
+  async snapshot(id: string): Promise<ManagerSnapshot | undefined> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return undefined;
+    const sources = await this.sources(manager);
+    const snapshot = await buildSnapshot(sources, this.deps.github, this.now());
+    return { ...snapshot, accounts: await this.accountStates(manager, sources) };
+  }
+
+  private nextChange(id: string): number {
+    const generation = (this.changes.get(id) ?? 0) + 1;
+    this.changes.set(id, generation);
+    return generation;
+  }
+
+  /** Only the newest summary is sent: an older one landing last would undo it (a row stuck working). */
+  private emitSummary(id: string, generation: number, manager: ManagerSummary | undefined): void {
+    if (manager && this.changes.get(id) === generation) this.deps.emit('manager-change', { id, manager });
+  }
+
+  private emitChange(id: string): void {
+    const generation = this.nextChange(id);
+    void this.summary(id).then((manager) => this.emitSummary(id, generation, manager), () => undefined);
+  }
+
+  private publish(id: string, message: ManagerMessage, persist: boolean): ManagerMessage {
+    const publication = this.runtimes.get(id)?.active?.publication;
+    const written = persist
+      ? this.deps.store.persistMessage(id, message, publication)
+      : this.deps.store.setLiveMessage(id, message, publication);
+    this.deps.emit('manager-message', { managerId: id, message: this.forDisplay(id, written) });
+    return written;
+  }
+
+  /** An old reply re-published (a stale mark, a close) keeps the cards the chat read recovered from it. */
+  private forDisplay(id: string, message: ManagerMessage): ManagerMessage {
+    if (message.kind !== 'assistant' || !message.text.includes('CEZ:ASK')) return message;
+    return withStackedAsksAll(this.deps.store.messages(id)).find((read) => read.id === message.id)
+      ?? withStackedAsks(message, shownAskIds(this.deps.store.messages(id)));
+  }
+
+  private publishGoal(id: string, goalId: string, message: ManagerMessage, persist: boolean): ManagerMessage {
+    const goalsStore = this.deps.goalsStore;
+    if (!goalsStore) return message;
+    const safe = this.deps.store.publishableMessage(message, this.runtimes.get(id)?.active?.publication);
+    const written = persist
+      ? goalsStore.persistMessage(id, goalId, safe)
+      : goalsStore.setLiveMessage(id, goalId, safe);
+    this.deps.emit('manager-message', { managerId: id, goalId, message: written });
+    // The Questions inbox and For you hear goal cards too (item-cfec0d).
+    if (persist && written.kind === 'assistant' && written.ask && !written.streaming) {
+      this.askChanged(id, written, written.askAnswer !== undefined || written.askClosed !== undefined, goalId);
+    }
+    return written;
+  }
+
+  private addNotice(id: string, text: string): void {
+    this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text }, true);
+    this.emitChange(id);
+  }
+
+  // ---- definitions -------------------------------------------------------------------------
+
+  private async accountIssue(runner: string | undefined, agentProfile: string | undefined): Promise<ManagerRefusal | undefined> {
+    if (runner !== undefined && !isRunnerId(runner)) return { error: `unknown runner: ${runner}`, status: 400 };
+    if (agentProfile === undefined) return undefined;
+    const provider = runner !== undefined && isRunnerId(runner) ? runner : await this.deps.defaultRunner();
+    const error = await this.deps.accountError(provider, agentProfile);
+    return error ? { error, status: 400 } : undefined;
+  }
+
+  /** Each backup's account must exist, and no two rows of the chain may share a runner and account. */
+  private async backupsIssue(
+    primaryRunner: string | undefined,
+    primaryProfile: string | undefined,
+    backups: ManagerBackupAgent[] | null | undefined,
+  ): Promise<ManagerRefusal | undefined> {
+    if (!backups?.length) return undefined;
+    const first = primaryRunner !== undefined && isRunnerId(primaryRunner) ? primaryRunner : await this.deps.defaultRunner();
+    const seen = new Set([rowKey(first, primaryProfile ?? DEFAULT_AGENT_ACCOUNT_ID)]);
+    for (const backup of backups) {
+      const issue = await this.accountIssue(backup.runner, backup.agentProfile);
+      if (issue) return issue;
+      const key = rowKey(backup.runner, backup.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID);
+      if (seen.has(key)) return { error: 'Each agent and account can appear only once in the chain', status: 400 };
+      seen.add(key);
+    }
+    return undefined;
+  }
+
+  private async taskAccountsIssue(agents: ManagerTaskAgent[] | null | undefined): Promise<ManagerRefusal | undefined> {
+    for (const agent of agents ?? []) {
+      const issue = await this.accountIssue(agent.runner, agent.agentProfile);
+      if (issue) return issue;
+    }
+    return undefined;
+  }
+
+  async create(input: CreateManagerInput, ctx: ManagerTelemetryContext = {}): Promise<ManagerSummary | ManagerRefusal> {
+    const issue = await this.accountIssue(input.runner, input.agentProfile) ?? await this.taskAccountsIssue(input.taskAgents)
+      ?? await this.backupsIssue(input.runner, input.agentProfile, input.backups);
+    if (issue) return issue;
+    const first = this.deps.store.list().length === 0;
+    const id = randomUUID();
+    const at = this.iso();
+    const manager: Manager = {
+      id,
+      name: input.name ?? 'Manager',
+      instructions: input.instructions,
+      // The first character nobody wears: two managers must never look alike by accident.
+      avatar: input.avatar ?? firstFreeAvatar(this.deps.store.list()),
+      mascot: input.mascot ?? 'base',
+      projects: input.projects,
+      ...(input.access !== undefined ? { access: input.access } : {}),
+      ...(input.projectAccess !== undefined ? { projectAccess: input.projectAccess } : {}),
+      ...(input.runner !== undefined ? { runner: input.runner } : {}),
+      ...(input.taskRunner !== undefined ? { taskRunner: input.taskRunner } : {}),
+      ...(input.taskAgents !== undefined ? { taskAgents: input.taskAgents } : {}),
+      ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.effort !== undefined ? { effort: input.effort } : {}),
+      ...(input.agentProfile !== undefined ? { agentProfile: input.agentProfile } : {}),
+      ...(input.backups?.length ? { backups: input.backups } : {}),
+      ...(input.failback !== undefined ? { failback: input.failback } : {}),
+      ...(input.taskBusyAt !== undefined ? { taskBusyAt: input.taskBusyAt } : {}),
+      ...(input.taskLimitSwitch !== undefined ? { taskLimitSwitch: input.taskLimitSwitch } : {}),
+      ...(input.connectors !== undefined ? { connectors: input.connectors } : {}),
+      ...(input.mergeProposals !== undefined ? { mergeProposals: input.mergeProposals } : {}),
+      ...(input.projectBranches !== undefined ? { projectBranches: input.projectBranches } : {}),
+      ...(input.autonomy !== undefined ? { autonomy: input.autonomy } : {}),
+      ...(input.notifyMode !== undefined ? { notifyMode: input.notifyMode, notify: input.notifyMode !== 'off' } : {}),
+      cronMinutes: input.cronMinutes ?? MANAGER_DEFAULT_CRON_MINUTES,
+      jobs: [],
+      createdAt: at,
+      updatedAt: at,
+    };
+    this.deps.store.mutate((managers) => [...managers, manager]);
+    this.deps.goalsStore?.ensureQuickTasks(id, at);
+    this.deps.telemetry?.track('manager_created', managerCreatedLabel(manager, first), ctx);
+    this.reschedule();
+    const generation = this.nextChange(id);
+    const summary = await this.summarize(manager);
+    this.emitSummary(id, generation, summary);
+    return summary;
+  }
+
+  async update(id: string, input: UpdateManagerInput, ctx: ManagerTelemetryContext = {}): Promise<ManagerSummary | ManagerRefusal> {
+    const current = this.deps.store.get(id);
+    if (!current) return { error: 'manager not found', status: 404 };
+    // A toggle alone writes nothing else, and one already in that state is a no-op.
+    if (Object.keys(input).every((key) => key === 'active' || key === 'catchUp')) {
+      if (input.active !== undefined) this.applyActivity(id, input.active, input.catchUp === true);
+      const generation = this.nextChange(id);
+      const summary = await this.summarize(this.deps.store.get(id) ?? current);
+      this.emitSummary(id, generation, summary);
+      return summary;
+    }
+    const issue = await this.accountIssue(
+      input.runner === null ? undefined : (input.runner ?? current.runner),
+      input.agentProfile === null ? undefined : input.agentProfile,
+    ) ?? await this.taskAccountsIssue(input.taskAgents) ?? (input.backups !== undefined || input.runner !== undefined || input.agentProfile !== undefined
+      ? await this.backupsIssue(
+          input.runner === null ? undefined : (input.runner ?? current.runner),
+          input.agentProfile === null ? undefined : (input.agentProfile ?? current.agentProfile),
+          input.backups === undefined ? current.backups : input.backups,
+        )
+      : undefined);
+    if (issue) return issue;
+    const badPattern = input.bashAllow?.map(managerBashPatternIssue).find(Boolean);
+    if (badPattern) return { error: badPattern, status: 400 };
+    const optional = <K extends 'runner' | 'taskRunner' | 'taskAgents' | 'model' | 'effort' | 'agentProfile' | 'failback' | 'taskBusyAt' | 'taskLimitSwitch'>(key: K): Partial<Pick<Manager, K>> => {
+      const value = input[key];
+      if (value === null) return {};
+      const kept = value ?? current[key];
+      return kept === undefined ? {} : ({ [key]: kept } as Partial<Pick<Manager, K>>);
+    };
+    const { runner: _runner, taskRunner: _taskRunner, taskAgents: _taskAgents, model: _model, effort: _effort, agentProfile: _agentProfile, quickPrompts: _quickPrompts, bashAllow: _bashAllow, backups: _backups, failback: _failback, taskBusyAt: _taskBusyAt, taskLimitSwitch: _taskLimitSwitch, ...base } = current;
+    // An emptied chain is stored as no chain: that manager is today's manager again.
+    const backups = input.backups === undefined ? current.backups : input.backups ?? undefined;
+    const bashAllow = input.bashAllow ? [...new Set(input.bashAllow)] : current.bashAllow;
+    // An emptied list is stored as no list.
+    const quickPrompts = input.quickPrompts ?? current.quickPrompts;
+    const previousJobs = new Map(current.jobs.map((job) => [job.id, job]));
+    const next: Manager = {
+      ...base,
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
+      ...(input.projects !== undefined ? { projects: input.projects } : {}),
+      ...(input.access !== undefined ? { access: input.access } : {}),
+      ...(input.projectAccess !== undefined ? { projectAccess: input.projectAccess } : {}),
+      ...(input.cronMinutes !== undefined ? { cronMinutes: input.cronMinutes } : {}),
+      ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
+      ...(input.mascot !== undefined ? { mascot: input.mascot } : {}),
+      ...(input.notify !== undefined ? { notify: input.notify } : {}),
+      ...(input.followUp !== undefined ? { followUp: input.followUp } : {}),
+      ...(input.mergeProposals !== undefined ? { mergeProposals: input.mergeProposals } : {}),
+      ...(input.projectBranches !== undefined ? { projectBranches: input.projectBranches } : {}),
+      ...(input.autonomy !== undefined ? { autonomy: input.autonomy } : {}),
+      ...(input.notifyMode !== undefined ? { notifyMode: input.notifyMode } : {}),
+      ...(input.connectors !== undefined ? { connectors: input.connectors } : {}),
+      ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
+      ...(quickPrompts?.length ? { quickPrompts } : {}),
+      ...(input.cancelAnyTask !== undefined ? { cancelAnyTask: input.cancelAnyTask } : {}),
+      ...(input.hints !== undefined ? { hints: input.hints } : {}),
+      ...(input.closed === null ? { closed: undefined } : input.closed !== undefined ? { closed: input.closed } : {}),
+      ...(bashAllow?.length ? { bashAllow } : {}),
+      ...(input.jobs
+        ? {
+            jobs: input.jobs.map((job): ManagerJob => {
+              const jobId = job.id ?? randomUUID();
+              // `lastRunAt` is the engine's, never the form's: a saved job keeps it, a new one has none and runs on the next tick.
+              const { lastRunAt: _lastRunAt, ...input } = job as ManagerJob;
+              const lastRunAt = previousJobs.get(jobId)?.lastRunAt;
+              return { ...input, id: jobId, ...(lastRunAt !== undefined ? { lastRunAt } : {}) };
+            }),
+          }
+        : {}),
+      ...optional('runner'),
+      ...optional('taskRunner'),
+      ...optional('taskAgents'),
+      ...optional('model'),
+      ...optional('effort'),
+      ...optional('agentProfile'),
+      ...(backups?.length ? { backups } : {}),
+      ...optional('failback'),
+      ...optional('taskBusyAt'),
+      ...optional('taskLimitSwitch'),
+      updatedAt: this.iso(),
+    };
+    let updated = this.deps.store.update(id, () => next);
+    if (!updated) return { error: 'manager not found', status: 404 };
+    if (input.clearBashDenials) this.deps.store.updateState(id, (state) => ({ ...state, bashDenials: [] }));
+    // Editing the chain, or "Switch back now", answers with #1 from the next turn.
+    if (input.switchToPrimary || chainChanged(current, updated)) this.resetChain(id, updated, input.switchToPrimary === true);
+    if (input.active !== undefined && this.applyActivity(id, input.active, input.catchUp === true)) updated = this.deps.store.get(id) ?? updated;
+    // "Use another account" (spec 2026-11-18-inline-account-reconnect): the chat turn the old login
+    // failed re-runs on the new one, in a fresh session (the session key follows the account).
+    if ((current.agentProfile !== updated.agentProfile || current.runner !== updated.runner) && !updated.inactive) this.retryAuthFailedChat(id);
+    for (const field of changedSettingFields(current, updated)) this.deps.telemetry?.track('manager_settings_changed', field, ctx);
+    if (current.mergeProposals !== updated.mergeProposals && updated.mergeProposals === 'off') this.withdrawMergeProposals(id);
+    if (JSON.stringify(current.projects) !== JSON.stringify(updated.projects)) {
+      const names = (await this.sources(updated)).map((source) => source.name);
+      this.addNotice(id, names.length > 0 ? `Connected to ${names.join(', ')}` : 'No projects connected');
+    }
+    this.reschedule();
+    const generation = this.nextChange(id);
+    const summary = await this.summarize(updated);
+    this.emitSummary(id, generation, summary);
+    return summary;
+  }
+
+  /** The bulk action: every manager not already in that state. Returns the ids that changed. */
+  async setActivity(active: boolean): Promise<string[]> {
+    const changed: string[] = [];
+    for (const manager of this.deps.store.list()) {
+      if ((manager.inactive === undefined) === active) continue;
+      const updated = await this.update(manager.id, { active });
+      if (!('error' in updated)) changed.push(manager.id);
+    }
+    return changed;
+  }
+
+  /**
+   * Deactivate or reactivate (spec 2026-11-19-manager-deactivate); false when already in that state.
+   * Deactivating stops the turn in flight and drops everything owed a turn; reactivating floors every
+   * due time at now and posts what happened meanwhile. Only `catchUp` buys a model call.
+   */
+  private applyActivity(id: string, active: boolean, catchUp = false): boolean {
+    const { store } = this.deps;
+    const current = store.get(id);
+    if (!current || (current.inactive === undefined) === active) return false;
+    const at = this.iso();
+    if (!active) {
+      store.update(id, (manager) => ({ ...manager, inactive: { since: at }, updatedAt: at }));
+      const runtime = this.runtime(id);
+      this.failQueuedRemovals(id, runtime);
+      runtime.queue = [];
+      if (runtime.retry) clearTimeout(runtime.retry);
+      runtime.retry = undefined;
+      runtime.retries = 0;
+      const followup = this.followupTimers.get(id);
+      if (followup) clearTimeout(followup);
+      this.followupTimers.delete(id);
+      this.interrupt(runtime);
+      this.clearResume(id, false);
+      // Not queued: a queue would burst into N turns on reactivation. The next chat hears them as notes.
+      store.updateState(id, (state) => (state.followups.length === 0 ? state : {
+        ...state,
+        notes: [...state.notes, ...state.followups.map((entry) => followupHeadline(entry.line))].slice(-20),
+        followups: [],
+      }));
+      this.pushedAttention.delete(id);
+      this.addActivityNotice(id, 'Deactivated by you', { change: 'deactivated' });
+    } else {
+      const since = current.inactive!.since;
+      store.update(id, ({ inactive: _inactive, ...manager }) => ({ ...manager, activeSince: at, updatedAt: at }));
+      const after = msOf(since);
+      const missed = store.messages(id).filter((message) => message.kind === 'assistant' && msOf(message.at) >= after);
+      const taskUpdates = missed.filter((message) => message.kind === 'assistant' && message.taskReport).length;
+      const automationReports = missed.filter((message) => message.kind === 'assistant' && message.automationReport).length;
+      const span = Math.max(0, this.now() - after);
+      const checksSkipped = current.cronMinutes > 0 ? Math.floor(span / (current.cronMinutes * 60_000)) : 0;
+      const jobRunsSkipped = current.jobs.filter((job) => job.enabled).reduce((sum, job) => sum + Math.floor(span / (job.everyMinutes * 60_000)), 0);
+      const heard = [taskUpdates > 0 ? plural(taskUpdates, 'task update') : '', automationReports > 0 ? plural(automationReports, 'automation report') : ''].filter(Boolean);
+      const skipped = [checksSkipped > 0 ? plural(checksSkipped, 'check') : '', jobRunsSkipped > 0 ? plural(jobRunsSkipped, 'job run') : ''].filter(Boolean);
+      const meanwhile = [heard.join(', '), skipped.length > 0 ? `${skipped.join(' and ')} skipped` : ''].filter(Boolean).join('; ');
+      this.addActivityNotice(id, `Reactivated by you.${meanwhile ? ` While inactive: ${meanwhile}.` : ''}${catchUp ? ' Catching up now.' : ''}`, {
+        change: 'reactivated', since, taskUpdates, automationReports, checksSkipped, jobRunsSkipped, catchUp,
+      });
+      if (catchUp) this.enqueue(id, { kind: 'watch', forced: true });
+      this.releaseHeld(id);
+    }
+    this.reschedule();
+    this.deps.onActivityChange?.(id);
+    return true;
+  }
+
+  private addActivityNotice(id: string, text: string, activity: ManagerActivityNotice): void {
+    this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text, activity }, true);
+    this.emitChange(id);
+  }
+
+  async remove(id: string, ctx: ManagerTelemetryContext = {}): Promise<boolean> {
+    const existing = this.deps.store.get(id);
+    if (!existing) return false;
+    const runtime = this.runtime(id);
+    runtime.deleted = true;
+    runtime.queue = [];
+    if (runtime.retry) clearTimeout(runtime.retry);
+    const followup = this.followupTimers.get(id);
+    if (followup) clearTimeout(followup);
+    this.followupTimers.delete(id);
+    this.interrupt(runtime);
+    this.deps.store.mutate((managers) => managers.filter((manager) => manager.id !== id));
+    this.unrecovered.delete(id);
+    // The whole turn, not just its session: one still in its watch gate or setup writes state after.
+    const pending = runtime.active?.settled;
+    if (pending) await Promise.race([pending, new Promise((resolve) => setTimeout(resolve, STOP_GRACE_MS * 2).unref?.())]);
+    this.leases.get(id)?.();
+    this.deps.store.removeFiles(id);
+    this.runtimes.delete(id);
+    // A summary still in flight must not bring the row back.
+    this.changes.delete(id);
+    this.pushedAttention.delete(id);
+    this.deps.emit('manager-change', { id, deleted: true });
+    this.deps.telemetry?.track('manager_deleted', managerAgeLabel(existing.createdAt, this.now()), ctx);
+    this.reschedule();
+    return true;
+  }
+
+  // ---- chat --------------------------------------------------------------------------------
+
+  /** HTTP user intake. Internal goal forwards and agent tools do not enter the instruction router. */
+  async sendUserMessage(
+    id: string, text: string, attachments: AttachmentInput[] = [], askId?: string,
+    opts: { propose?: boolean; routeOnly?: boolean; fromAgent?: boolean; hold?: boolean; taskDefaults?: SayTaskDefaults; decide?: SayDecide; onSent?: (messageId: string) => void } = {},
+  ): Promise<AssistantMessage | null | undefined | ManagerRefusal> {
+    if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
+    const card = opts.fromAgent && askId ? this.deps.store.message(id, askId) : undefined;
+    if (card?.kind === 'assistant' && card.workRouting) return { error: 'Only the user can choose where to send this work.', status: 403 };
+    // A PR review is filed by its own rule before the existing-work router (item-7fb3fc).
+    const decide = opts.fromAgent || opts.hold || askId !== undefined || attachments.length > 0 || opts.routeOnly ? undefined : opts.decide;
+    const review = decide ? await this.prReviewPlan(id, text) : undefined;
+    // A message typed in the chat is conversation for the manager (item-61b916): only Do something's
+    // `decide`, the Brief's `routeOnly` and an answer to a routing card go through the work router.
+    const routes = decide !== undefined || opts.routeOnly || askId !== undefined;
+    const routed = opts.fromAgent || review || !routes ? undefined : await this.workChat.route({ workspaceId: id }, text, attachments, askId);
+    if (routed) {
+      if ('error' in routed) return routed;
+      if (opts.propose && askId === undefined) this.dismissWorkspaceProposals(id, this.deps.store.messages(id));
+      return routed.routing;
+    }
+    if (opts.routeOnly) return null;
+    // Proposals come only from an entry point that asked for a decision, never from a chat message.
+    const propose = (opts.propose === true && decide !== undefined) || review !== undefined;
+    const goals = propose ? await this.workspaceChatGoals(id) : undefined;
+    const taskDefaults = opts.fromAgent ? undefined : cleanTaskDefaults(opts.taskDefaults);
+    const decided: Array<{ actionId: string; choice: ManagerGoalProposalChoice }> = [];
+    const sent = this.send(id, text.trim(), attachments, askId, {
+      propose, ...(goals ? { goals } : {}), ...(opts.hold ? { hold: true } : {}), ...(taskDefaults ? { taskDefaults } : {}), ...(opts.onSent ? { onSent: opts.onSent } : {}),
+      ...(decide ? { decide, decided } : {}), ...(review ? { plans: [{ text: text.trim(), plan: review }] } : {}),
+    });
+    if (!sent) return { error: 'manager not found', status: 404 };
+    // Filed before the answer returns, so Do something's line already says where it went.
+    for (const { actionId, choice } of decided) await this.decide(id, actionId, 'approve', {}, false, undefined, choice);
+    return undefined;
+  }
+
+  /**
+   * "review #484" / "review <PR url>" (item-7fb3fc): the goal owning that PR, else a review goal,
+   * else Quick tasks, in the project whose remote owns the PR, with the review workflow.
+   */
+  private async prReviewPlan(id: string, text: string): Promise<Extract<WorkspaceChatPlan, { kind: 'propose' }> | undefined> {
+    const pr = parsePrReview(text);
+    const manager = this.deps.store.get(id);
+    const goals = this.deps.goalsStore;
+    if (!pr || !manager || !goals) return undefined;
+    const sources = (await this.sources(manager)).filter((source) => source.available && managerAccessOf(manager, source.id) === 'write');
+    const list = goals.list(id);
+    // A bare number: the project where a goal owns that PR, when only one does.
+    const owning = pr.repo ? [] : sources.filter((source) => prOwnerGoal(list, pr, source.id, source.runs()));
+    const where = await prReviewProject(pr, owning.length === 1 ? owning : sources);
+    if (!where) return undefined;
+    const runs = sources.find((source) => source.id === where.projectId)?.runs() ?? [];
+    const owner = prOwnerGoal(list, pr, where.projectId, runs);
+    const reviews = owner ? undefined : reviewGoal(list);
+    const goal = owner ?? reviews;
+    const run = { projectId: where.projectId, ...(where.url ? { workflow: REVIEW_WORKFLOW, prUrl: where.url } : {}) };
+    const title = proposalTitle(`Review PR #${pr.number}`);
+    return goal
+      ? { kind: 'propose', proposalKind: 'add-to-goal', goalId: goal.id, goalTitle: goal.title, title, ...run,
+        reason: owner ? `“${goal.title}” owns PR #${pr.number}.` : `“${goal.title}” is where reviews go.` }
+      : { kind: 'propose', proposalKind: 'quick-task', title, ...run, reason: `No goal here owns PR #${pr.number}: a quick task reviews it.` };
+  }
+
+  /**
+   * Do something asks in its modal only when it is truly unclear where the work goes (item-7fb3fc):
+   * one request whose proposal is not sure. Reads only.
+   */
+  async sayAsk(id: string, text: string): Promise<{ question: string; choices: Array<{ label: string; choice: ManagerGoalProposalChoice }> } | undefined> {
+    const manager = this.deps.store.get(id);
+    if (!manager || !this.deps.goalsStore || !text.trim() || parsePrReview(text)) return undefined;
+    const plans = planWorkspaceChat(await this.workspaceChatGoals(id), text, this.otherWorkspaces(id));
+    const [only] = plans;
+    if (plans.length !== 1 || only?.plan.kind !== 'propose' || sureRouting(only.plan) || only.plan.sure !== false) return undefined;
+    return { question: `Where should “${only.plan.title.slice(0, 120)}” go?`, choices: routingChoices(only.plan) };
+  }
+
+  async sendGoalUserMessage(
+    id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], fromAgent = false, hold = false, taskDefaults?: SayTaskDefaults,
+  ): Promise<GoalMessageResponse | ManagerRefusal> {
+    if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
+    if (!this.deps.goalsStore?.get(id, goalId)) return { error: 'goal not found', status: 404 };
+    if (this.inactive(id) && !hold) return { error: MANAGER_INACTIVE, status: 409 };
+    const card = fromAgent && askId ? this.deps.goalsStore.message(id, goalId, askId) : undefined;
+    if (card?.kind === 'assistant' && card.workRouting) return { error: 'Only the user can choose where to send this work.', status: 403 };
+    // A goal chat message goes to its manager as conversation (item-61b916); only a routing card's answer routes.
+    const routed = fromAgent || askId === undefined ? undefined : await this.workChat.route({ workspaceId: id, goalId }, text, attachments, askId);
+    if (routed) return routed;
+    const sent = this.sendGoalMessage(id, goalId, text, askId, attachments, undefined, hold, fromAgent ? undefined : cleanTaskDefaults(taskDefaults));
+    return 'kind' in sent ? { message: sent } : sent;
+  }
+
+  private dismissWorkspaceProposals(id: string, messages: readonly ManagerMessage[]): void {
+    for (const message of messages) {
+      if (message.kind === 'action' && message.status === 'pending' && message.action.type === 'goal-proposal') {
+        this.settleAction(id, message, 'dismissed', 'Left it: you said something else');
+      }
+    }
+  }
+
+  /**
+   * `propose`: the new view's workspace chat. `goals` are the workspace's goals with their tasks
+   * resolved (`workspaceChatGoals`); absent, the goals alone.
+   */
+  send(id: string, text: string, attachments: AttachmentInput[] = [], askId?: string, opts: {
+    propose?: boolean; goals?: readonly WorkspaceChatGoal[]; reviewResultInstruction?: string; hold?: boolean; taskDefaults?: SayTaskDefaults; onSent?: (messageId: string) => void;
+    /** item-7fb3fc: sure routing proposals are approved at once; `decided` collects them for the caller to run. */
+    decide?: SayDecide; decided?: Array<{ actionId: string; choice: ManagerGoalProposalChoice }>;
+    plans?: Array<{ text: string; plan: WorkspaceChatPlan }>;
+  } = {}): boolean {
+    if (!this.deps.store.get(id)) return false;
+    const messages = this.deps.store.messages(id);
+    // The new view's workspace chat (WORKSPACE-CHAT.md): work-like words get a proposal, not a model turn.
+    // One plan per request: two requests in one message get a proposal each (#uc=wcj-multi).
+    const plans = opts.plans ?? (opts.propose && askId === undefined && attachments.length === 0 && this.deps.goalsStore
+      ? planWorkspaceChat(opts.goals ?? this.deps.goalsStore.list(id), text, this.otherWorkspaces(id))
+      : []);
+    const proposals = plans.flatMap((entry) => (entry.plan.kind === 'propose' ? [{ text: entry.text, plan: entry.plan }] : []));
+    const asked = plans.flatMap((entry) => (entry.plan.kind === 'answer' ? [{ text: entry.text, plan: entry.plan }] : []));
+    const finds = plans.flatMap((entry) => (entry.plan.kind === 'find' ? [entry.plan] : []));
+    const aboutGoalId = asked.find((entry) => entry.plan.goalId)?.plan.goalId;
+    // Free words while a proposal is open leave it (prototype `wcRespondFree`).
+    if (opts.propose) this.dismissWorkspaceProposals(id, messages);
+    // A second answer to one card is a double submit: the first already woke the manager (#2293).
+    const target = askId === undefined ? undefined : messages.find((message) => message.id === askId);
+    if (target?.kind === 'assistant' && target.ask && target.askAnswer !== undefined) return true;
+    // A card answers itself alone, superseded or not. A composer reply answers nothing cezar can
+    // name, so it only flags the open cards no newer card re-asked (Questions inbox spec § Relevance).
+    const superseded = supersededAskIds(messages);
+    const open = messages.filter(openAsk);
+    const answered = askId === undefined ? [] : open.filter((message) => message.id === askId);
+    for (const message of answered) {
+      const written = this.publish(id, { ...message, askAnswer: text || 'Sent attachments' }, true);
+      // Asked from a session the chat never saw: `Header: choice` alone answers nothing.
+      if (message.turn !== 'chat') this.addNote(id, askNote(message));
+      // The inbox hands this answer to the task question it copies (`about.ask`); a relay would send it twice.
+      const relayed = (message.ask.about ?? []).flatMap((ref) => ('task' in ref && ref.ask ? [`[[task:${ref.task}]]`] : []));
+      if (relayed.length > 0) this.addNote(id, `cezar already delivers the user's answer to «${cardHeaders(message.ask)}» to ${relayed.join(', ')}: do not pass it on with \`cez-manager task say\`.`.slice(0, 2_000));
+      if (written.kind === 'assistant') this.askChanged(id, written, true);
+    }
+    const replied = askId === undefined ? open.filter((message) => !message.workRouting && !superseded.has(message.id)) : [];
+    for (const message of replied) {
+      this.flagAsk(id, message, { why: 'replied-in-chat', detail: `you replied in the chat ${ageLabel(this.now() - msOf(message.at))} after it was asked`, since: this.iso() });
+    }
+    const seq = this.deps.store.nextSeq(id);
+    const files = attachments.map((attachment) => this.deps.store.saveAttachment(id, attachment, seq));
+    const messageId = randomUUID();
+    this.publish(id, {
+      id: messageId,
+      seq,
+      at: this.iso(),
+      kind: 'user',
+      sourceTasks: [...answered, ...replied].flatMap((message) => message.sourceTasks ?? taskSources(message.text)),
+      text,
+      ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
+      ...(aboutGoalId ? { aboutGoalId } : {}),
+      ...(opts.taskDefaults ? { taskDefaults: opts.taskDefaults } : {}),
+    }, true);
+    opts.onSent?.(messageId);
+    for (const find of finds) this.replyFound(id, find);
+    for (const proposal of proposals) {
+      const actionId = this.proposeGoalMove(id, messageId, proposal.text, proposal.plan);
+      const { decide } = opts;
+      if (!decide) continue;
+      // The user's pick from Do something's modal answers a one-request message; else sure moves go at once.
+      const picked = proposals.length === 1 ? decide.choice : undefined;
+      if (picked) opts.decided?.push({ actionId, choice: picked });
+      else if (sureRouting(proposal.plan) || (decide.always && ROUTING_KINDS.has(proposal.plan.proposalKind))) opts.decided?.push({ actionId, choice: proposal.plan.proposalKind });
+    }
+    const handled = proposals.length + finds.length;
+    if (handled > 0 && asked.length === 0) return true;
+    // Beside proposals and finds, the manager answers only the requests that were questions.
+    const said = handled > 0 ? asked.map((entry) => entry.text).join('\n\n') : text;
+    const turnText = [said, taskDefaultsNote(opts.taskDefaults)].filter(Boolean).join('\n\n');
+    const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
+      ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
+      : []));
+    const item: QueueItem = { kind: 'chat', text: opts.reviewResultInstruction ? `${opts.reviewResultInstruction}\n\n${turnText}` : turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(opts.hold ? { held: true as const } : {}) };
+    // A message typed while a limit holds carries the one waiting for it, and runs now.
+    const pending = this.deps.store.state(id).resume?.chat;
+    if (pending) {
+      this.clearResume(id, true);
+      item.text = [pending.text, opts.reviewResultInstruction ? item.text : turnText].filter(Boolean).join('\n\n');
+      item.paths = [...pending.paths, ...item.paths];
+      item.messageIds = [...pending.messageIds, ...item.messageIds];
+    }
+    this.enqueue(id, item);
+    return true;
+  }
+
+  /**
+   * Sends a user message inside a goal's own chat thread and wakes the workspace manager with the
+   * goal as context. Neither the user message nor the manager's reply is written to the Classic
+   * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
+   */
+  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults): ManagerMessage | ManagerRefusal {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    const goalsStore = this.deps.goalsStore;
+    const goal = goalsStore?.get(id, goalId);
+    if (!goalsStore || !goal) return { error: 'goal not found', status: 404 };
+    if (manager.inactive && !hold) return { error: MANAGER_INACTIVE, status: 409 };
+    // A goal card answers itself alone; an unknown id is a plain message, as on the workspace route.
+    const card = askId === undefined ? undefined : goalsStore.message(id, goalId, askId);
+    if (card && card.kind === 'assistant' && card.ask) {
+      if (!openAsk(card)) return { error: 'question already closed', status: 409 };
+      this.publishGoal(id, goalId, { ...card, askAnswer: text || 'Sent attachments' }, true);
+    }
+    const seq = goalsStore.nextSeq(id, goalId);
+    // Stored beside the workspace chat's files: one attachments route serves both, and a delegation copies them.
+    const files = attachments.map((attachment) => this.deps.store.saveAttachment(id, attachment, seq));
+    const messageId = randomUUID();
+    const written = this.publishGoal(
+      id,
+      goalId,
+      {
+        id: messageId,
+        seq,
+        at: this.iso(),
+        kind: 'user',
+        sourceTasks: taskSources(text),
+        text,
+        ...(reviewResultInstruction ? { reviewReceiptAnswer: true as const } : {}),
+        ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
+        ...(taskDefaults ? { taskDefaults } : {}),
+      },
+      true,
+    );
+    const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
+      ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
+      : []));
+    const turnText = [reviewResultInstruction, text, taskDefaultsNote(taskDefaults)].filter(Boolean).join('\n\n');
+    this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}) });
+    return written;
+  }
+
+  async requestGoalItemRemoval(id: string, goalId: string, itemId: string, retry?: string) {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 } as const;
+    if (!this.itemRemovals) return { error: 'goal not found', status: 404 } as const;
+    if (manager.inactive || this.disposed) return { error: MANAGER_INACTIVE, status: 409 } as const;
+    const sources = (await this.sources(manager)).filter((source) => source.available);
+    return this.itemRemovals.request({
+      manager, goalId, itemId, retry, sources, managerDir: this.deps.store.dir(id), at: this.iso(),
+      workspaceMessages: () => this.deps.store.messages(id),
+      wake: (message) => {
+        if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
+        if (this.inactive(id) || this.disposed) return { error: MANAGER_INACTIVE, status: 409 };
+        try {
+          this.publishGoal(id, goalId, message, true);
+          this.enqueue(id, {
+            kind: 'chat', goalId, text: message.text, images: [], paths: [], messageIds: [message.id], removalRequestId: message.id,
+          });
+          return undefined;
+        } catch {
+          this.setItemRemovalFailed(id, goalId, message.id);
+          return { error: 'The manager could not be woken for this removal.', status: 409 };
+        }
+      },
+    });
+  }
+
+  async completeGoalItemRemoval(id: string, goalId: string, requestId: string, token: string | undefined) {
+    const authorized = () => {
+      const turn = this.runtimes.get(id)?.active;
+      return Boolean(turn && !turn.stopped && turn.token === token && turn.goalId === goalId &&
+        turn.removalRequestId === requestId && !this.inactive(id));
+    };
+    const manager = this.deps.store.get(id);
+    if (!manager || !this.itemRemovals) return { error: 'goal not found', status: 404 } as const;
+    if (!authorized()) return { error: 'Only this goal manager’s current removal turn can handle the request.', status: 403 } as const;
+    const sources = (await this.sources(manager)).filter((source) => source.available);
+    return this.itemRemovals.complete({
+      manager, goalId, requestId, authorized, sources, at: () => this.iso(),
+      workspaceMessages: () => this.deps.store.messages(id),
+      otherGoals: () => this.deps.store.list().flatMap((owner) =>
+        (this.deps.goalsStore?.list(owner.id) ?? []).filter((goal) => owner.id !== id || goal.id !== goalId)),
+      permission: (task, run) => this.cancellationRefusal(manager, task.projectId, run),
+      cancel: async (task, stillAuthorized) => {
+        const result = await this.cancelScopedTask(id, { ...task, reason: 'The user asked to remove its goal checklist item.' }, stillAuthorized);
+        if ('error' in result) return result;
+        // A forwarded cancellation can open a cold project. Read its in-memory run store now.
+        sources.splice(0, sources.length, ...(await this.sources(manager)).filter((source) => source.available));
+        return undefined;
+      },
+      publish: (message) => { this.publishGoal(id, goalId, message, true); },
+    });
+  }
+
+  private failQueuedRemovals(id: string, runtime: Runtime): void {
+    for (const item of runtime.queue) this.failItemRemoval(id, item);
+  }
+
+  private failItemRemoval(id: string, item: QueueItem): void {
+    if (item.kind === 'chat' && item.goalId && item.removalRequestId) {
+      this.setItemRemovalFailed(id, item.goalId, item.removalRequestId);
+    }
+  }
+
+  private setItemRemovalFailed(id: string, goalId: string, requestId: string): void {
+    try {
+      this.itemRemovals?.fail(id, goalId, requestId, (message) => { this.publishGoal(id, goalId, message, true); });
+    } catch (error) {
+      console.warn(`[cezar] manager ${id}: could not update a checklist removal receipt: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** The other active workspaces and their goals: work one of them tracks is passed there (#uc=route). */
+  private otherWorkspaces(id: string): WorkspaceChatOther[] {
+    const goals = this.deps.goalsStore;
+    if (!goals) return [];
+    return this.deps.store.list()
+      .filter((manager) => manager.id !== id && !manager.inactive)
+      .map((manager) => ({ workspaceId: manager.id, workspaceName: manager.name, goals: goals.list(manager.id) }))
+      .filter((other) => other.goals.length > 0);
+  }
+
+  /** Include the settled checklist and the user's priority order for goal turns. */
+  private async goalChecklistContext(manager: Manager, goal: Goal, localOnly = false): Promise<{ goal: Goal; priorities?: GoalChecklistPriorityItem[] }> {
+    const refs = goalRunRefs(goal);
+    if (!refs.length) return { goal };
+    const sources = await this.sources(manager).catch(() => []);
+    const runs = new Map(sources.map((source) => [source.id, new Map(source.runs().map((run) => [run.id, run]))] as const));
+    const roots = new Map(sources.map((source) => [source.id, source.root]));
+    const refresh = goal.checklistOrder || goal.checklist?.mine?.some((item) => item.task && !item.done && !item.reopened);
+    const prContext = refresh && !localOnly ? await loadGoalPrContext(roots, runs, refs) : cachedGoalPrContext(roots);
+    const shown = withLandedChecklist(goal, runs, prContext);
+    const priorities = goalChecklistPriorities(shown, runs, { prContext });
+    return { goal: shown, priorities };
+  }
+
+  /** The workspace's goals with their tasks' titles and whether they still run, for the chat's proposals. */
+  async workspaceChatGoals(id: string): Promise<WorkspaceChatGoal[]> {
+    const manager = this.deps.store.get(id);
+    const goals = manager ? this.deps.goalsStore?.list(id) ?? [] : [];
+    if (!manager || goals.length === 0) return goals;
+    const runs = new Map((await this.sources(manager)).map((source) => [source.id, source.runs()] as const));
+    return goals.map((goal) => ({
+      ...goal,
+      tasks: goal.taskRefs.flatMap((ref) => {
+        const run = runs.get(ref.projectId)?.find((candidate) => candidate.id === ref.runId);
+        return run ? [{ projectId: ref.projectId, runId: ref.runId, title: (run.titleSummary ?? run.title).slice(0, 200), live: LIVE_RUN_STATUSES.has(run.status) }] : [];
+      }),
+    }));
+  }
+
+  /** Interrupts the running turn. A message queued behind it still runs: it was never stopped. */
+  stop(id: string): boolean {
+    if (!this.deps.store.get(id)) return false;
+    const runtime = this.runtime(id);
+    this.interrupt(runtime);
+    // Also "Don't resume": the limit still holds, but nothing replays when it lifts.
+    this.clearResume(id, true);
+    return true;
+  }
+
+  /**
+   * An agent account is signed in again (spec 2026-11-18-inline-account-reconnect): every manager
+   * whose latest chat turn failed on that login re-runs it, once. Watch and job turns wait for
+   * their next tick.
+   */
+  /** Does any manager's latest chat turn wait on this login? */
+  hasAuthFailed(provider: string, profileId: string): boolean {
+    return this.deps.store.list().some((manager) => {
+      if (manager.inactive) return false;
+      const failure = this.latestAuthFailedChat(manager.id)?.authFailure;
+      return failure?.provider === provider && failure.profileId === profileId;
+    });
+  }
+
+  resumeAuthFailed(provider: string, profileId: string): Array<{ managerId: string; title: string }> {
+    const resumed: Array<{ managerId: string; title: string }> = [];
+    // A chain row waiting on this login is open again.
+    this.releaseAuthHolds(provider, profileId);
+    for (const manager of this.deps.store.list()) {
+      // A replay is a model call: an inactive manager keeps its reconnect card instead.
+      if (manager.inactive) continue;
+      const failed = this.latestAuthFailedChat(manager.id);
+      if (!failed?.authFailure || failed.authFailure.provider !== provider || failed.authFailure.profileId !== profileId) continue;
+      if (this.retryAuthFailedChat(manager.id)) resumed.push({ managerId: manager.id, title: manager.name });
+    }
+    return resumed;
+  }
+
+  private latestAuthFailedChat(id: string): Extract<ManagerMessage, { kind: 'assistant' }> | undefined {
+    const latest = [...this.deps.store.messages(id)].reverse().find((message) => message.kind === 'assistant' && message.turn === 'chat');
+    return latest?.kind === 'assistant' && latest.authFailure && !latest.streaming ? latest : undefined;
+  }
+
+  /** Drops the card and replays the cut-off chat. Cleared before the enqueue, so a repeat finds nothing. */
+  private retryAuthFailedChat(id: string): boolean {
+    const { store } = this.deps;
+    const failed = this.latestAuthFailedChat(id);
+    if (!failed || this.runtime(id).deleted) return false;
+    const { authFailure, ...rest } = failed;
+    this.publish(id, { ...rest, reconnectedAt: this.iso(), ...(authFailure ? { reconnectedFrom: authFailure } : {}) }, true);
+    const retry = store.state(id).authRetry;
+    store.updateState(id, (state) => ({ ...state, authRetry: undefined }));
+    // A follow-up's events already moved to the notes: the next chat hears them.
+    if (retry?.messageId !== failed.id) return true;
+    this.enqueue(id, { kind: 'chat', ...retry.chat, images: [] });
+    return true;
+  }
+
+  /** Drops the hints; `keepWindow` keeps watches and jobs waiting out the limit. */
+  private clearResume(id: string, keepWindow: boolean): void {
+    const { store } = this.deps;
+    const resume = store.state(id).resume;
+    if (!resume) return;
+    store.updateState(id, (state) => ({ ...state, resume: keepWindow ? { at: resume.at, messageIds: [] } : undefined }));
+    for (const message of store.messages(id)) {
+      if (message.kind !== 'assistant' || !resume.messageIds.includes(message.id) || !message.resumeAt) continue;
+      const { resumeAt: _resumeAt, ...rest } = message;
+      this.publish(id, rest, true);
+    }
+  }
+
+  /** The reset of a usage limit that ended this turn, when the provider named one (spec 2026-08-03-auto-resume-after-usage-limit). */
+  private usageLimit(result: DriveResult, turn: ActiveTurn): Date | undefined {
+    if (!result.error || turn.stopped || turn.timedOut || this.deps.autoResume?.() === false) return undefined;
+    const now = this.now();
+    const quiet = result.commands.length === 0 && result.text.length <= LIMIT_REPLY_MAX;
+    return (parseUsageLimit(result.error, now) ?? (quiet ? parseUsageLimit(result.text, now) : null))?.resetAt;
+  }
+
+  /** Holds every turn until `resetAt`, then replays the chat the limit cut off. */
+  private armResume(id: string, resetAt: Date, messageId: string, chat?: Extract<QueueItem, { kind: 'chat' }>): void {
+    this.deps.store.updateState(id, (state) => {
+      const prior = state.resume;
+      const at = prior && msOf(prior.at) > resetAt.getTime() ? prior.at : resetAt.toISOString();
+      const merged = chat
+        ? {
+            text: [prior?.chat?.text, chat.text].filter(Boolean).join('\n\n'),
+            paths: [...(prior?.chat?.paths ?? []), ...chat.paths],
+            messageIds: [...(prior?.chat?.messageIds ?? []), ...chat.messageIds],
+          }
+        : prior?.chat;
+      return { ...state, resume: { at, messageIds: [...new Set([...(prior?.messageIds ?? []), messageId])], ...(merged ? { chat: merged } : {}) } };
+    });
+  }
+
+  read(id: string): boolean {
+    if (!this.deps.store.get(id)) return false;
+    const messages = this.deps.store.messages(id);
+    const top = messages.at(-1)?.seq ?? -1;
+    const streaming = messages.flatMap((message) => (message.kind === 'assistant' && message.streaming ? [message.id] : [])).slice(-READ_STREAMING_LIMIT);
+    const state = this.deps.store.state(id);
+    if (state.readSeq !== top || state.readStreaming.join() !== streaming.join()) {
+      this.deps.store.updateState(id, (current) => ({ ...current, readSeq: top, readStreaming: streaming }));
+    }
+    this.emitChange(id);
+    return true;
+  }
+
+  /** `Check now`: ignores the key gate, and queues behind a running turn rather than being lost. */
+  check(id: string): { ok: true } | ManagerRefusal {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    if (manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
+    const runtime = this.runtime(id);
+    if (!runtime.queue.some((item) => item.kind === 'watch' && item.forced)) this.enqueue(id, { kind: 'watch', forced: true });
+    return { ok: true };
+  }
+
+  /**
+   * A turn outlives the request that asked for it, so it reads the unscoped value. THE gate of
+   * spec 2026-11-19-manager-deactivate: an inactive manager takes no turn, so it makes no model call.
+   */
+  private enqueue(id: string, item: QueueItem): void {
+    if (this.inactive(id)) {
+      // A chat the user sent while paused is held, not dropped: Resume runs it (item-7d3375).
+      if (item.kind === 'chat' && item.held) this.hold(id, item);
+      return;
+    }
+    const runtime = this.runtime(id);
+    runtime.queue.push(item);
+    this.emitChange(id);
+    outsideRelayScope(() => this.pump(id));
+  }
+
+  private hold(id: string, item: Extract<QueueItem, { kind: 'chat' }>): void {
+    const entry = { ...(item.goalId ? { goalId: item.goalId } : {}), text: item.text, paths: item.paths, messageIds: item.messageIds };
+    this.deps.store.updateState(id, (state) => ({ ...state, held: [...(state.held ?? []), entry].slice(-20) }));
+  }
+
+  /** On Resume: one turn per thread for everything sent while paused, so a pause never bursts into N turns. */
+  private releaseHeld(id: string): void {
+    const held = this.deps.store.state(id).held ?? [];
+    if (held.length === 0) return;
+    this.deps.store.updateState(id, (state) => ({ ...state, held: [] }));
+    const threads = new Map<string, typeof held>();
+    for (const entry of held) threads.set(entry.goalId ?? '', [...(threads.get(entry.goalId ?? '') ?? []), entry]);
+    for (const [goalId, entries] of threads) {
+      if (goalId && !this.deps.goalsStore?.get(id, goalId)) continue;
+      this.enqueue(id, {
+        kind: 'chat',
+        ...(goalId ? { goalId } : {}),
+        text: entries.map((entry) => entry.text).filter(Boolean).join('\n\n'),
+        images: [],
+        paths: entries.flatMap((entry) => entry.paths),
+        messageIds: entries.flatMap((entry) => entry.messageIds),
+      });
+    }
+  }
+
+  /** Chat outranks timers, and everything the user typed in the same thread meanwhile folds into one turn. */
+  private takeNext(runtime: Runtime): QueueItem | undefined {
+    const firstChat = runtime.queue.find((item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat');
+    if (firstChat?.removalRequestId) {
+      runtime.queue.splice(runtime.queue.indexOf(firstChat), 1);
+      return firstChat;
+    }
+    if (firstChat) {
+      const targetGoalId = firstChat.goalId;
+      const chats = runtime.queue.filter(
+        (item): item is Extract<QueueItem, { kind: 'chat' }> => item.kind === 'chat' && !item.removalRequestId && item.goalId === targetGoalId,
+      );
+      runtime.queue = runtime.queue.filter(
+        (item) => !(item.kind === 'chat' && !item.removalRequestId && item.goalId === targetGoalId),
+      );
+      return {
+        kind: 'chat',
+        ...(targetGoalId !== undefined ? { goalId: targetGoalId } : {}),
+        text: chats.map((item) => item.text).filter(Boolean).join('\n\n'),
+        images: chats.flatMap((item) => item.images),
+        paths: chats.flatMap((item) => item.paths),
+        messageIds: chats.flatMap((item) => item.messageIds),
+      };
+    }
+    return runtime.queue.shift();
+  }
+
+  private pump(id: string): void {
+    const runtime = this.runtime(id);
+    if (this.disposed || runtime.deleted || runtime.active || runtime.queue.length === 0) return;
+    // A pending restart: only what the user just typed starts a turn (and the restart waits for it).
+    if (this.deps.restartGate?.holding && !runtime.queue.some((item) => item.kind === 'chat')) return;
+    // Queued before it was deactivated, by a path that skipped the gate's sweep (a lease retry).
+    if (this.inactive(id)) {
+      this.failQueuedRemovals(id, runtime);
+      runtime.queue = [];
+      return;
+    }
+    const release = this.tryLease(id);
+    if (!release) {
+      // A timed watch is the other cockpit's to fire; a message or a Check now the user asked for here waits.
+      // So does a follow-up: its events wait in state, and only a process holding the lease takes them.
+      // A Run now waits too: its route already said it was queued (#2616).
+      runtime.queue = runtime.queue.filter((item) => item.kind === 'chat' || item.kind === 'followup' || (item.kind === 'watch' && item.forced) || (item.kind === 'job' && item.manual));
+      if (runtime.retry || runtime.queue.length === 0) return;
+      if (runtime.retries >= LEASE_RETRY_LIMIT) {
+        const sent = runtime.queue.some((item) => item.kind === 'chat');
+        const checked = runtime.queue.some((item) => item.kind === 'watch');
+        const ran = runtime.queue.some((item) => item.kind === 'job');
+        const followup = runtime.queue.some((item) => item.kind === 'followup');
+        this.failQueuedRemovals(id, runtime);
+        runtime.queue = [];
+        runtime.retries = 0;
+        // The user asked for nothing here: its events wait in state, and it tries again later.
+        if (followup) this.scheduleFollowup(id, FOLLOWUP_LEASE_RETRY_MS);
+        if (sent || checked || ran) {
+          const again = sent ? 'Send that again.' : checked ? 'Check again later.' : 'Run the job again later.';
+          this.addNotice(id, `Another cezar on this machine kept this manager busy. ${again}`);
+        }
+        return;
+      }
+      runtime.retries += 1;
+      runtime.retry = setTimeout(() => {
+        runtime.retry = undefined;
+        this.pump(id);
+      }, LEASE_RETRY_MS);
+      runtime.retry.unref?.();
+      return;
+    }
+    runtime.retries = 0;
+    const item = this.takeNext(runtime);
+    if (!item) {
+      release();
+      return;
+    }
+    // A turn that died with its process holds no lease: a fresh one here finds its reply still streaming.
+    if (this.unrecovered.has(id)) this.sweep(id, item.kind === 'chat' || item.kind === 'resume');
+    const turn: ActiveTurn = {
+      // A follow-up acts like a chat turn, in the chat's session: it may start and steer tasks.
+      kind: item.kind === 'resume' || item.kind === 'followup' ? 'chat' : item.kind,
+      ...((item.kind === 'chat' || item.kind === 'followup') && item.goalId ? { goalId: item.goalId } : {}),
+      ...(item.kind === 'job' ? { jobId: item.jobId, ...(item.manual ? { manual: true } : {}) } : {}),
+      token: randomUUID(),
+      publication: this.deps.store.createPublication(),
+      started: false,
+      stopped: false,
+      ...(item.kind === 'chat' && item.images.length > 0 ? { images: item.images } : {}),
+      ...(item.kind === 'chat' ? { messageIds: item.messageIds, removalRequestId: item.removalRequestId } : {}),
+    };
+    runtime.active = turn;
+    turn.limit = setTimeout(() => {
+      turn.timedOut = true;
+      if (runtime.active === turn) this.interrupt(runtime);
+    }, this.deps.turnLimitMs ?? TURN_LIMIT_MS);
+    turn.limit.unref?.();
+    const running = this.runTurn(id, item, turn)
+      .finally(() => this.failItemRemoval(id, item))
+      .catch((error) => console.warn(`[cezar] manager ${id}: ${error instanceof Error ? error.message : String(error)}`))
+      .finally(() => {
+        if (turn.stopTimer) clearTimeout(turn.stopTimer);
+        clearTimeout(turn.limit);
+        release();
+        if (runtime.active === turn) runtime.active = undefined;
+        this.settling.delete(running);
+        if (runtime.deleted) return;
+        this.emitChange(id);
+        this.pump(id);
+        this.reschedule();
+      });
+    turn.settled = running;
+    this.settling.add(running);
+  }
+
+  // ---- one turn ----------------------------------------------------------------------------
+
+  private async runTurn(id: string, item: QueueItem, turn: ActiveTurn): Promise<void> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return;
+    const { store } = this.deps;
+    if (item.kind === 'resume') {
+      const resume = store.state(id).resume;
+      if (!resume || msOf(resume.at) > this.now()) return;
+      this.clearResume(id, false);
+      if (!resume.chat) return;
+      // Pasted images are not kept as blocks; their saved paths still reach the prompt.
+      item = { kind: 'chat', ...resume.chat, images: [] };
+      turn.messageIds = item.messageIds;
+    }
+    if (item.kind === 'watch') {
+      // Stamped first: a snapshot that throws must wait for the next tick, not retry in a loop.
+      store.updateState(id, (state) => ({ ...state, lastCheckAt: this.iso() }));
+      const snapshot = await this.snapshot(id);
+      // Deleted meanwhile: writing the gate's state would bring the directory back.
+      if (!snapshot || !store.get(id)) return;
+      this.collapseDuplicateCards(id);
+      await this.dismissStaleMerges(id, snapshot);
+      await this.dismissStaleEnables(id, snapshot);
+      const { fresh, kept } = gateAttention(snapshot, store.state(id).reported);
+      this.pushWaitingTasks(id, fresh);
+      // Keys a failed turn could not report stay fresh, so none left means the failure is over.
+      store.updateState(id, (state) => ({ ...state, reported: kept, ...(fresh.length === 0 ? { watchFailures: 0 } : {}) }));
+      // The brake that makes a 15-minute default affordable: a quiet repository costs nothing.
+      if (fresh.length === 0 && !item.forced) {
+        this.emitChange(id);
+        return;
+      }
+      await this.watchTurn(id, manager, snapshot, fresh, item.forced, turn);
+      return;
+    }
+    if (item.kind === 'chat') {
+      if (item.goalId) {
+        const goal = this.deps.goalsStore?.get(id, item.goalId);
+        if (!goal) return;
+        turn.goalId = item.goalId;
+        const removal = item.removalRequestId && this.deps.goalsStore?.message(id, item.goalId, item.removalRequestId);
+        if (item.removalRequestId && (!removal || removal.kind !== 'user' || removal.checklistRemoval?.status !== 'pending')) return;
+        const text = item.removalRequestId ? `${goalItemRemovalInstruction(item.removalRequestId)}\n\n${item.text}` : item.text;
+        turn.sourceTasks = removal ? removal.sourceTasks : taskSources(item.text);
+        const split = item.removalRequestId ? undefined : await this.splitNudge(id, manager, goal, item.text);
+        const shown = await this.goalChecklistContext(manager, goal, Boolean(item.removalRequestId));
+        await this.visibleTurn(id, manager, goalChatPrompt(shown.goal, text, item.messageIds, split, item.paths, shown.priorities), 'chat', turn, undefined, item);
+        return;
+      }
+      // Only the session the user talks to needs them, and only a turn that landed has heard them.
+      // Task events still owed a follow-up ride along: the user asking first answers them too. A goal's stay for its thread.
+      const notes = store.state(id).notes;
+      const followups = this.followupsFor(id, undefined);
+      turn.sourceTasks = [...item.messageIds.flatMap((messageId) => store.message(id, messageId)?.sourceTasks ?? []), ...taskSources([item.text, ...notes, ...followups.map((entry) => entry.line)].join('\n'))];
+      const heard = (await this.visibleTurn(id, manager, chatPrompt(item.text, notes, item.paths, item.messageIds, followups.map((entry) => entry.line), this.openCards(id, turn)), 'chat', turn, undefined, item)) === 'heard';
+      if (heard) this.consumeNotes(id, notes, followups);
+      return;
+    }
+    if (item.kind === 'followup') {
+      const { resume } = store.state(id);
+      const goal = item.goalId ? this.deps.goalsStore?.get(id, item.goalId) : undefined;
+      // Its goal went away meanwhile: those events now belong to the main chat's follow-up.
+      if (item.goalId && !goal) {
+        this.enqueueFollowups(id);
+        return;
+      }
+      const notes = goal ? [] : store.state(id).notes;
+      const followups = this.followupsFor(id, item.goalId);
+      // Nothing left (a chat took them up), or a usage limit holds: `tick` brings it back after.
+      if (followups.length === 0 || (resume && msOf(resume.at) > this.now())) return;
+      const lines = followups.map((entry) => entry.line);
+      turn.sourceTasks = taskSources(lines.join('\n'));
+      // A goal's task answers in that goal's thread, where the manager said what it would do next (#2616).
+      const shown = goal ? await this.goalChecklistContext(manager, goal) : undefined;
+      const prompt = shown
+        ? goalChatPrompt(shown.goal, goalFollowupText(lines), [], undefined, [], shown.priorities)
+        : followupPrompt(lines, notes, this.openCards(id, turn));
+      if (goal) turn.goalId = goal.id;
+      const outcome = await this.visibleTurn(id, manager, prompt, 'chat', turn);
+      if (outcome === 'heard') this.consumeNotes(id, notes, followups);
+      // Failed: no retry that could bill in a loop; the next chat hears them instead.
+      else if (outcome === 'failed' && store.get(id)) {
+        store.updateState(id, (state) => ({
+          ...state,
+          // Only the status line: notes reach every later prompt unfenced, the task's words must not.
+          notes: [...state.notes, ...followups.map((entry) => followupHeadline(entry.line))].slice(-20),
+          followups: withoutHeard(state.followups, followups),
+        }));
+      }
+      return;
+    }
+    const job = manager.jobs.find((candidate) => candidate.id === item.jobId);
+    if (!job) return;
+    // Stamped here, under the lease: a cockpit that lost the race must not eat the interval.
+    const lastRunAt = this.iso();
+    store.update(id, (current) => ({
+      ...current,
+      jobs: current.jobs.map((candidate) => (candidate.id === job.id ? { ...candidate, lastRunAt } : candidate)),
+    }));
+    turn.sourceTasks = taskSources(job.prompt);
+    // A goal's routine runs in that goal's thread: its tasks file under the goal, and their follow-ups come back there.
+    const goal = this.goalOfJob(id, job.id);
+    if (goal) turn.goalId = goal;
+    const outcome = await this.visibleTurn(id, manager, jobPrompt(job.name, turn.goalId ? `${job.prompt}\n\n${routineFollowUpInstructions}` : job.prompt, this.openCards(id)), 'job', turn, job.name);
+    // Due again, so it runs as soon as the limit lifts.
+    if (outcome === 'limited') {
+      store.update(id, (current) => ({
+        ...current,
+        jobs: current.jobs.map((candidate) => {
+          if (candidate.id !== job.id) return candidate;
+          const { lastRunAt: _ran, ...rest } = candidate;
+          return job.lastRunAt !== undefined ? { ...rest, lastRunAt: job.lastRunAt } : rest;
+        }),
+      }));
+    }
+  }
+
+  /** Drops exactly what a turn heard: anything that arrived during it stays for the next. */
+  private consumeNotes(id: string, notes: string[], followups: PendingFollowup[]): void {
+    if (notes.length === 0 && followups.length === 0) return;
+    this.deps.store.updateState(id, (state) => ({
+      ...state,
+      notes: state.notes.slice(notes.length),
+      followups: withoutHeard(state.followups, followups),
+    }));
+  }
+
+  private addNote(id: string, note: string): void {
+    this.deps.store.updateState(id, (state) => ({ ...state, notes: [...state.notes, note].slice(-20) }));
+  }
+
+  /** `heard` when the agent really took the turn. */
+  private async visibleTurn(
+    id: string,
+    manager: Manager,
+    prompt: string,
+    kind: ManagerTurnKind,
+    turn: ActiveTurn,
+    jobName?: string,
+    chat?: Extract<QueueItem, { kind: 'chat' }>,
+  ): Promise<TurnOutcome> {
+    const { store, goalsStore } = this.deps;
+    const goalId = turn.goalId;
+    const nextSeq = () => (goalId && goalsStore ? goalsStore.nextSeq(id, goalId) : store.nextSeq(id));
+    const publishTurnMessage = (message: ManagerMessage, persist: boolean) =>
+      goalId ? this.publishGoal(id, goalId, message, persist) : this.publish(id, message, persist);
+    const setLiveTurnMessage = (message: ManagerMessage) => goalId && goalsStore
+      ? goalsStore.setLiveMessage(id, goalId, store.publishableMessage(message, turn.publication))
+      : store.setLiveMessage(id, message, turn.publication);
+    // Before the reply's slot: a switch notice reads above the answer it explains.
+    const plan = await this.chainPlan(id, manager);
+    let base = {
+      sourceTasks: turn.sourceTasks ?? [], id: randomUUID(), seq: nextSeq(), at: this.iso(), kind: 'assistant' as const, turn: kind,
+      ...(jobName ? { jobName } : {}),
+      ...(turn.jobId ? { jobId: turn.jobId } : {}),
+      ...(turn.manual ? { manual: true } : {}),
+      ...(plan ? { agent: plan.infos[plan.row.slot]!.ref } : {}),
+    };
+    let sent = publishTurnMessage({ ...base, text: '', streaming: true, commands: [] }, true);
+    let keyframe = 0;
+    let throttle: NodeJS.Timeout | undefined;
+    let read: Progress = () => ({ text: '', commands: [] });
+    const flush = () => {
+      throttle = undefined;
+      const latest = read();
+      // Output stays for the final frame: every open tab parses these ten times a second. A task
+      // start keeps its line, so the card appears while the turn is still running.
+      const commands = latest.commands.map((command) => {
+        if (/\btask create\b/.test(command.summary)) return command;
+        const { output: _output, ...rest } = command;
+        return rest;
+      });
+      const text = judged(turn.publication.redactText(latest.text)).text.replace(STREAMING_ASK, '').trim();
+      // Diffed after redaction: a secret completing mid-stream rewrites the prefix, a full frame.
+      const live = setLiveTurnMessage({ ...base, text, commands, streaming: true });
+      if (live.kind !== 'assistant' || sent.kind !== 'assistant') return;
+      const before = sent;
+      sent = live;
+      if (!live.text.startsWith(before.text) || live.text.length >= Math.max(keyframe * 2, KEYFRAME_FLOOR)) {
+        keyframe = live.text.length;
+        this.deps.emit('manager-message', { managerId: id, ...(goalId ? { goalId } : {}), message: live });
+        return;
+      }
+      const sameCommands = JSON.stringify(before.commands) === JSON.stringify(live.commands);
+      if (sameCommands && live.text.length === before.text.length) return;
+      this.deps.emit('manager-delta', {
+        managerId: id,
+        ...(goalId ? { goalId } : {}),
+        messageId: base.id,
+        offset: before.text.length,
+        append: live.text.slice(before.text.length),
+        ...(sameCommands ? {} : { commands: live.commands }),
+      });
+    };
+    const startedAt = this.now();
+    turn.ledgerMessageId = base.id;
+    const chain = await this.driveChain(id, manager, plan, prompt, turn, (progress) => {
+      read = progress;
+      if (!throttle) {
+        throttle = setTimeout(flush, STREAM_THROTTLE_MS);
+        throttle.unref?.();
+      }
+    }, {
+      // The reply a limit cut off stays, marked; the backup answers in a new one below the notice.
+      cutOff: (partial, ref) => {
+        if (throttle) clearTimeout(throttle);
+        throttle = undefined;
+        read = () => ({ text: '', commands: [] });
+        const text = judged(partial.text.replace(QUIET_LINE, '').trim()).text;
+        // The CLI's own limit or login line, echoed as the reply, is what the notice already says.
+        const echo = partial.commands.length === 0 && classifyManagerFailure(text) !== 'unknown';
+        if ((!text || echo) && partial.commands.length === 0) return;
+        publishTurnMessage({ ...base, agent: ref, text, streaming: false, commands: partial.commands, cutOff: true }, true);
+        base = { ...base, id: randomUUID() };
+      },
+      resumed: () => {
+        base = { ...base, seq: nextSeq(), at: this.iso() };
+        keyframe = 0;
+        turn.ledgerMessageId = base.id;
+        sent = publishTurnMessage({ ...base, text: '', streaming: true, commands: [] }, true);
+      },
+    }).catch((error: unknown) => ({ result: turnFailure(error), ran: manager } as ChainOutcome));
+    const result = chain.result;
+    if (chain.ref) base = { ...base, agent: chain.ref };
+    this.reportTurn(chain.ran, turn, startedAt, result);
+    if (throttle) clearTimeout(throttle);
+    if (!store.get(id)) return 'failed';
+    this.addCost(id, result.costUsd);
+    const resetAt = chain.exhaustedUntil ?? this.usageLimit(result, turn);
+    const cause = result.error ? failureCause(result.error, result.text) : undefined;
+    const failed = cause && !turn.stopped && !resetAt ? this.recordFailure(id, kind, cause, result.runner) : undefined;
+    // A rejected login renders the reconnect card, and a reconnect of that account re-runs the chat.
+    const authFailure = failed && !turn.timedOut && classifyManagerFailure(cause!) === 'auth'
+      ? { provider: result.runner ?? await this.runnerOf(chain.ran), profileId: chain.ran.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID }
+      : undefined;
+    if (!goalId && kind === 'chat' && chat) {
+      store.updateState(id, (state) => ({
+        ...state,
+        authRetry: authFailure ? { messageId: base.id, chat: { text: chat.text, paths: chat.paths, messageIds: chat.messageIds } } : undefined,
+      }));
+    }
+    // The CLI's own error line, echoed as the reply, is the cause the human line replaces.
+    const reply = failed && result.text.trim() === cause?.trim() ? '' : result.text;
+    const routine = kind === 'job' && goalId ? readRoutineFollowUps(reply) : undefined;
+    const judgement = await this.withRelayedPreview(id, judged((routine?.text ?? reply).replace(QUIET_LINE, '').trim()));
+    const final = publishTurnMessage({
+      ...base,
+      text: judgement.text,
+      sourceTasks: taskSources(judgement.text).length ? taskSources(judgement.text) : turn.sourceTasks,
+      ...judgedFields(judgement),
+      streaming: false,
+      commands: result.commands,
+      ...(turn.jobStartedTasks?.length ? { jobStartedTasks: turn.jobStartedTasks } : {}),
+      ...(routine?.followUps.length && !result.error && !turn.stopped ? { routineFollowUps: routine.followUps } : {}),
+      ...(turn.timedOut ? { error: TURN_LIMIT_ERROR } : turn.stopped ? { stopped: true } : {}),
+      ...(resetAt ? { resumeAt: resetAt.toISOString() } : failed ? { error: failed } : {}),
+      ...(authFailure ? { authFailure } : {}),
+      ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
+    }, true);
+    // Each further card the reply stacked is its own message, right below it (PR 4242).
+    const extras = judgement.moreAsks.map((ask) => publishTurnMessage({
+      ...base, id: randomUUID(), seq: nextSeq(), at: this.iso(), text: '', ask, streaming: false, commands: [],
+    }, true));
+    if (!goalId) {
+      this.settleAsks(id, final, judgement.closes);
+      for (const extra of extras) this.settleAsks(id, extra, []);
+      if (judgement.askRefused && !turn.stopped) this.addNote(id, askRefusedNote(judgement.askRefused));
+      if (resetAt) {
+        this.armResume(id, resetAt, base.id, chat);
+        return 'limited';
+      }
+    } else {
+      this.closeMarked(id, judgement.closes, final.id, goalId);
+      if (resetAt) return 'limited';
+    }
+    const body = alertBody(judgement);
+    // `alert` gates on the Classic chat's read state; a goal thread's seq is its own counter.
+    if (body && !goalId) this.alert(id, base, body, judgement.important ? 'message' : 'question');
+    const heard = !result.error && !turn.stopped;
+    // A turn that got through proves the limit lifted (or the account changed).
+    if (!goalId && heard && kind === 'chat') this.clearResume(id, false);
+    return heard ? 'heard' : 'failed';
+  }
+
+  /**
+   * A linked automation's finished run, posted straight into the chat with no model turn (spec
+   * § Automation reports). The message id is derived from the run, and the chat file is the
+   * ledger: a restart, a second cockpit or a repeated terminal event finds it and posts nothing.
+   */
+  reportAutomationRun(input: AutomationRunReport): 'posted' | 'duplicate' | 'skipped' | 'gone' {
+    const { store } = this.deps;
+    const manager = store.get(input.managerId);
+    if (!manager) return 'gone';
+    if (input.mode === 'none' || (input.mode === 'notify-on-failure' && input.outcome === 'success')) return 'skipped';
+    const id = manager.id;
+    const messageId = `automation-report:${input.projectId}/${input.runId}:${input.outcome}`;
+    if (store.message(id, messageId)) return 'duplicate';
+    const card = `[[task:${input.projectId}/${input.runId}]]`;
+    const reason = input.reason?.split('\n').find((line) => line.trim())?.trim().slice(0, REPORT_REASON_LIMIT);
+    const failure = `**${input.automationName}** failed${reason ? `: ${reason}` : '.'}${input.resumesAt ? `\nIt resumes on its own at ${input.resumesAt}.` : ''}`;
+    const text = input.outcome === 'success'
+      ? `${input.text?.trim() || `**${input.automationName}** finished without a final message.`}\n\n${card}`
+      : `${failure}\n\n${card}`;
+    const headline = input.outcome === 'failure' ? `${input.automationName} failed${reason ? `: ${reason}` : ''}`.slice(0, HEADLINE_LIMIT) : undefined;
+    this.postDirect(id, {
+      messageId,
+      turn: 'job',
+      text,
+      ...(headline ? { headline } : {}),
+      fields: { jobName: input.automationName, automationReport: { projectId: input.projectId, automationId: input.automationId, runId: input.runId, outcome: input.outcome } },
+      attentionKeys: input.attentionKeys,
+    });
+    this.addNote(id, `Automation "${input.automationName}" ${input.outcome === 'success' ? 'finished' : 'failed'}; cezar posted it to the chat for you: ${card}${input.outcome === 'failure' && reason ? ` (${reason})` : ''}`);
+    return 'posted';
+  }
+
+  /** The goal an automation serves: the first active-or-not goal of any workspace that links it. */
+  goalServing(projectId: string, automationId: string): { managerId: string; goalId: string } | undefined {
+    const goals = this.deps.goalsStore;
+    if (!goals) return undefined;
+    for (const manager of this.deps.store.list()) {
+      const goal = goals.list(manager.id).find((candidate) => candidate.routineRefs.some((ref) =>
+        ref.kind === 'automation' && ref.projectId === projectId && ref.automationId === automationId));
+      if (goal) return { managerId: manager.id, goalId: goal.id };
+    }
+    return undefined;
+  }
+
+  /**
+   * A goal routine's finished run, as a few lines in THAT goal's chat with its task chip (#uc=goal-routines).
+   * A failure or cancel is important. Only something to act on (a failure, a question, an ask) buys a goal
+   * turn; a plain summary makes no model call. The message id is the ledger, as for workspace reports.
+   */
+  reportGoalRoutineRun(input: GoalRoutineRunReport): 'posted' | 'duplicate' | 'skipped' | 'gone' {
+    const { store, goalsStore } = this.deps;
+    const manager = store.get(input.managerId);
+    const goal = manager ? goalsStore?.get(manager.id, input.goalId) : undefined;
+    if (!manager || !goalsStore || !goal) return 'gone';
+    if (input.mode === 'none' || (input.mode === 'notify-on-failure' && input.outcome === 'success')) return 'skipped';
+    const id = manager.id;
+    const messageId = `automation-report:${input.projectId}/${input.runId}:${input.outcome}`;
+    if (goalsStore.message(id, goal.id, messageId)) return 'duplicate';
+    const card = `[[task:${input.projectId}/${input.runId}]]`;
+    const name = `**${input.automationName}**`;
+    const reason = input.reason?.split('\n').find((line) => line.trim())?.trim().slice(0, REPORT_REASON_LIMIT);
+    const summary = condenseRunText(input.text);
+    const body = input.outcome === 'success'
+      ? (summary ? `${name}\n${summary}` : `${name} finished without a final message.`)
+      : input.outcome === 'cancelled'
+        ? `${name} was cancelled.`
+        : `${name} failed${reason ? `: ${reason}` : '.'}${input.resumesAt ? `\nIt resumes on its own at ${input.resumesAt}.` : ''}`;
+    const headline = input.outcome === 'success' ? undefined
+      : `${input.automationName} ${input.outcome === 'cancelled' ? 'was cancelled' : `failed${reason ? `: ${reason}` : ''}`}`.slice(0, HEADLINE_LIMIT);
+    this.publishGoal(id, goal.id, {
+      id: messageId,
+      seq: goalsStore.nextSeq(id, goal.id),
+      at: this.iso(),
+      kind: 'assistant',
+      turn: 'job',
+      jobName: input.automationName,
+      automationReport: { projectId: input.projectId, automationId: input.automationId, runId: input.runId, outcome: input.outcome === 'success' ? 'success' : 'failure' },
+      text: `${body}\n\n${card}`,
+      streaming: false,
+      commands: [],
+      ...(headline ? { important: true, headline } : {}),
+    }, true);
+    this.markReported(id, input.attentionKeys);
+    this.emitChange(id);
+    // The task follow-up's brakes (#2616 review): a cancel is the user's doing, an auto-resume reports again,
+    // followUp off or an inactive manager buys no turn, and one routine gets at most FOLLOWUP_TURNS_PER_TASK an hour.
+    const wantsTurn = input.outcome === 'failure' ? !input.resumesAt : input.outcome === 'success' && runAsksForAction(input.text);
+    if (wantsTurn && manager.followUp !== false && !this.inactive(id) && this.takeGoalRoutineTurn(`${id}/${goal.id}/${input.projectId}/${input.automationId}`)) {
+      const what = input.outcome === 'success' ? 'finished and asks for something' : input.outcome === 'cancelled' ? 'was cancelled' : 'failed';
+      const detail = input.outcome === 'failure' && reason ? `\nReason: ${reason}` : '';
+      const last = input.text ? `\nIts final message:\n${input.text.slice(0, FOLLOWUP_EXCERPT_LIMIT)}` : '';
+      // No message ids: the user typed nothing, cezar posted the summary above already.
+      this.enqueue(id, {
+        kind: 'chat',
+        goalId: goal.id,
+        text: `[cezar] This goal's routine "${input.automationName}" ${what}: ${card}${detail}${last}\n\nAct on it if something needs doing here (retry, answer, follow up), or tell the user in a line what it needs from them.`,
+        images: [],
+        paths: [],
+        messageIds: [],
+      });
+    }
+    return 'posted';
+  }
+
+  /** A sliding one-hour budget per goal routine, in memory: a restart forgives, a failing loop does not spend all day. */
+  private takeGoalRoutineTurn(key: string): boolean {
+    const now = this.now();
+    const recent = (this.goalRoutineTurns.get(key) ?? []).filter((at) => now - at < FOLLOWUP_TURN_WINDOW_MS);
+    if (recent.length >= FOLLOWUP_TURNS_PER_TASK) {
+      this.goalRoutineTurns.set(key, recent);
+      return false;
+    }
+    this.goalRoutineTurns.set(key, [...recent, now]);
+    return true;
+  }
+
+  private markReported(id: string, keys: string[]): void {
+    if (keys.length === 0) return;
+    const reportedAt = this.iso();
+    // The watch already has its answer for this: its keys must not buy a second turn.
+    this.deps.store.updateState(id, (state) => ({
+      ...state,
+      reported: { ...state.reported, ...Object.fromEntries(keys.map((key) => [key, reportedAt])) },
+    }));
+  }
+
+  /**
+   * The one path a server-side message takes into a chat (automation reports, task cards): no
+   * model turn, the watch's keys marked reported, the unread dot, and for an important one the
+   * OS notification. The caller's derived id makes the chat file its ledger.
+   */
+  private postDirect(id: string, post: DirectPost): ManagerMessage {
+    const { store } = this.deps;
+    const written = this.publish(id, {
+      ...post.fields,
+      id: post.messageId,
+      seq: store.nextSeq(id),
+      at: this.iso(),
+      kind: 'assistant',
+      turn: post.turn,
+      text: post.text,
+      streaming: false,
+      commands: [],
+      ...(post.headline ? { important: true, headline: post.headline } : {}),
+    }, true);
+    this.markReported(id, post.attentionKeys);
+    this.emitChange(id);
+    if (post.headline) this.alert(id, written, askVisibleText(post.headline), reportKind(post.fields));
+    return written;
+  }
+
+  // ---- questions (spec 2026-11-17-questions-inbox) -----------------------------------------
+
+  clock(): number {
+    return this.now();
+  }
+
+  /** The Questions inbox provider's subscription: every card opened, closed or flagged. */
+  onAskChange(listener: (change: ManagerAskChange) => void): () => void {
+    this.askListeners.add(listener);
+    return () => this.askListeners.delete(listener);
+  }
+
+  private askChanged(id: string, message: AssistantMessage, closed: boolean, goalId?: string): void {
+    if (!message.ask || this.askListeners.size === 0) return;
+    const manager = this.deps.store.get(id);
+    if (!manager) return;
+    const goal = goalId ? this.deps.goalsStore?.get(id, goalId) : undefined;
+    if (goalId && !goal) return;
+    const card: ManagerAskCard = {
+      managerId: id,
+      managerName: manager.name,
+      ...(goal ? { goalId: goal.id, goalTitle: goal.title } : {}),
+      message: message as AskMessage,
+      ...(message.askAnswer !== undefined ? { answeredAt: this.iso() } : {}),
+    };
+    for (const listener of this.askListeners) {
+      try {
+        listener({ card, closed });
+      } catch (error) {
+        console.warn(`[cezar] manager questions: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  /**
+   * Every manager's cards, open or closed since `closedSince` (ms); a card answered on itself carries the
+   * reply's time. A card a newer one re-asked before `askClosed: replaced` was persisted reads as replaced (#2307).
+   */
+  askCards(closedSince = 0): ManagerAskCard[] {
+    return this.deps.store.list().flatMap((manager) => {
+      const base = { managerId: manager.id, managerName: manager.name };
+      // Goal chats too (item-cfec0d): Quick tasks included; a done goal's leftovers wait on nobody.
+      const goals = (this.deps.goalsStore?.list(manager.id) ?? []).filter((goal) => goal.status !== 'done');
+      return [
+        ...chatAskCards(this.deps.store.messages(manager.id), base, closedSince),
+        ...goals.flatMap((goal) => chatAskCards(this.deps.goalsStore!.allMessages(manager.id, goal.id), { ...base, goalId: goal.id, goalTitle: goal.title }, closedSince)),
+      ];
+    });
+  }
+
+  /** A goal chat's card, addressed like a workspace card plus its goal. */
+  private goalAskCard(id: string, goalId: string, messageId: string): { card: ManagerAskCard } | ManagerAskResult {
+    const manager = this.deps.store.get(id);
+    const goal = manager ? this.deps.goalsStore?.get(id, goalId) : undefined;
+    const message = goal ? this.deps.goalsStore!.message(id, goalId, messageId) : undefined;
+    if (!manager || !goal || message?.kind !== 'assistant' || !message.ask) return { ok: false, status: 404, error: 'question not found' };
+    return { card: { managerId: id, managerName: manager.name, goalId, goalTitle: goal.title, message: message as AskMessage } };
+  }
+
+  private goalRefreshed(id: string, goalId: string, messageId: string): ManagerAskResult {
+    const found = this.goalAskCard(id, goalId, messageId);
+    return 'card' in found ? { ok: true, card: found.card } : found;
+  }
+
+  /** The inbox's Answer on a goal card: the goal chat's own send, as the reply box would. */
+  async answerGoalAsk(id: string, goalId: string, messageId: string, text: string, reactivate = false): Promise<ManagerAskResult> {
+    const found = this.goalAskCard(id, goalId, messageId);
+    if (!('card' in found)) return found;
+    if (!openAsk(found.card.message)) return { ok: false, status: 409, error: 'question already closed' };
+    if (this.inactive(id)) {
+      if (!reactivate) return { ok: false, status: 409, error: MANAGER_INACTIVE };
+      this.applyActivity(id, true);
+    }
+    const sent = await this.sendGoalUserMessage(id, goalId, text, messageId);
+    if ('error' in sent) return { ok: false, status: sent.status === 404 ? 404 : 409, error: sent.error };
+    return this.goalRefreshed(id, goalId, messageId);
+  }
+
+  dismissGoalAsk(id: string, goalId: string, messageId: string): ManagerAskResult {
+    const found = this.goalAskCard(id, goalId, messageId);
+    if (!('card' in found)) return found;
+    const { message } = found.card;
+    if (!openAsk(message)) return { ok: false, status: 409, error: 'question already closed' };
+    if (this.workChat.isAnswering(messageId)) return { ok: false, status: 409, error: 'question is being answered' };
+    const headers = cardHeaders(message.ask);
+    this.publishGoal(id, goalId, { ...message, askClosed: { reason: 'dismissed', at: this.iso(), detail: `You skipped «${headers}»`.slice(0, 300) } }, true);
+    if (!message.workRouting) this.addNote(id, `The user skipped your question «${headers}» in the goal «${found.card.goalTitle}». Don't wait for an answer; decide yourself, or ask again later only if it still blocks you.`.slice(0, 2_000));
+    return this.goalRefreshed(id, goalId, messageId);
+  }
+
+  closeGoalAsk(id: string, goalId: string, messageId: string, closed: QuestionClosed): ManagerAskResult {
+    const found = this.goalAskCard(id, goalId, messageId);
+    if (!('card' in found)) return found;
+    if (!openAsk(found.card.message)) return { ok: true, card: found.card };
+    this.publishGoal(id, goalId, { ...found.card.message, askClosed: closed.detail === undefined ? closed : { ...closed, detail: closed.detail.slice(0, 300) } }, true);
+    return this.goalRefreshed(id, goalId, messageId);
+  }
+
+  private askCard(id: string, messageId: string): { card: ManagerAskCard } | ManagerAskResult {
+    const manager = this.deps.store.get(id);
+    const message = manager ? this.deps.store.message(id, messageId) : undefined;
+    if (!manager || message?.kind !== 'assistant' || !message.ask) return { ok: false, status: 404, error: 'question not found' };
+    return { card: { managerId: id, managerName: manager.name, message: message as AskMessage } };
+  }
+
+  private refreshed(id: string, messageId: string): ManagerAskResult {
+    const found = this.askCard(id, messageId);
+    return 'card' in found ? { ok: true, card: found.card } : found;
+  }
+
+  /** The inbox's Answer: the same as answering on the card. A card closed meanwhile is a 409. */
+  answerAsk(id: string, messageId: string, text: string, reactivate = false): ManagerAskResult {
+    const found = this.askCard(id, messageId);
+    if (!('card' in found)) return found;
+    if (!openAsk(found.card.message)) return { ok: false, status: 409, error: 'question already closed' };
+    // An answer is a chat turn: an inactive manager takes one only when the user confirmed reactivating it.
+    if (this.inactive(id)) {
+      if (!reactivate) return { ok: false, status: 409, error: MANAGER_INACTIVE };
+      this.applyActivity(id, true);
+    }
+    this.send(id, text, [], messageId);
+    return this.refreshed(id, messageId);
+  }
+
+  /** Server routing questions act locally, whether answered in chat or in the Questions inbox. */
+  async answerUserAsk(id: string, messageId: string, text: string, reactivate = false): Promise<ManagerAskResult> {
+    const found = this.askCard(id, messageId);
+    if (!('card' in found) || !found.card.message.workRouting) return this.answerAsk(id, messageId, text, reactivate);
+    if (this.inactive(id)) {
+      if (!reactivate) return { ok: false, status: 409, error: MANAGER_INACTIVE };
+      this.applyActivity(id, true);
+    }
+    const answered = await this.workChat.answer({ workspaceId: id }, found.card.message, text, []);
+    return 'error' in answered
+      ? { ok: false, status: answered.status === 404 ? 404 : 409, error: answered.error }
+      : this.refreshed(id, messageId);
+  }
+
+  /** Dismissed: the agent hears it on its next turn, which this starts no sooner. */
+  dismissAsk(id: string, messageId: string): ManagerAskResult {
+    const found = this.askCard(id, messageId);
+    if (!('card' in found)) return found;
+    const { message } = found.card;
+    if (!openAsk(message)) return { ok: false, status: 409, error: 'question already closed' };
+    if (this.workChat.isAnswering(messageId)) return { ok: false, status: 409, error: 'question is being answered' };
+    const headers = cardHeaders(message.ask);
+    this.closeCard(id, message, { reason: 'dismissed', at: this.iso(), detail: `You skipped «${headers}»`.slice(0, 300) });
+    if (!message.workRouting) this.addNote(id, `The user skipped your question «${headers}». Don't wait for an answer; decide yourself, or ask again later only if it still blocks you.`);
+    return this.refreshed(id, messageId);
+  }
+
+  /** Closed from outside (its linked task copy closed). No-op on a card already closed. */
+  closeAsk(id: string, messageId: string, closed: QuestionClosed): ManagerAskResult {
+    const found = this.askCard(id, messageId);
+    if (!('card' in found)) return found;
+    const { message } = found.card;
+    if (!openAsk(message)) return { ok: true, card: found.card };
+    this.closeCard(id, message, closed);
+    if (closed.reason === 'answered' && closed.answeredIn) {
+      const where = closed.answeredIn.replace(/^task:/, '');
+      this.addNote(id, `The user answered your question «${cardHeaders(message.ask)}» in the task ${closed.answeredIn.startsWith('task:') ? `[[task:${where}]]` : where}: ${closed.answer ?? ''}`.slice(0, 2_000));
+    }
+    return this.refreshed(id, messageId);
+  }
+
+  closeGoalReviewAsk(id: string, goalId: string, messageId: string, closed: QuestionClosed): ManagerMessage | undefined {
+    const message = this.deps.goalsStore?.message(id, goalId, messageId);
+    if (!message || !openAsk(message) || message.reviewPublishReceipt) return undefined;
+    return this.publishGoal(id, goalId, { ...message, askClosed: closed }, true);
+  }
+
+  private closeCard(id: string, message: AskMessage, closed: QuestionClosed): void {
+    const current = this.deps.store.message(id, message.id);
+    if (!current || !openAsk(current)) return;
+    // The schema caps `detail` at 300: a longer one fails it, and the store drops the whole message on reload.
+    const written = this.publish(id, { ...current, askClosed: closed.detail === undefined ? closed : { ...closed, detail: closed.detail.slice(0, 300) } }, true);
+    this.emitChange(id);
+    if (written.kind === 'assistant') this.askChanged(id, written, true);
+  }
+
+  /** Suspected out of date: the card stays open and counted; the first reason stays. */
+  private flagAsk(id: string, message: AskMessage, stale: QuestionStale): void {
+    const current = this.deps.store.message(id, message.id);
+    // The first flag stays, except that a partial re-ask names what changed more precisely than any other.
+    if (!current || !openAsk(current) || (current.askStale && stale.why !== 'partly-reasked')) return;
+    const written = this.publish(id, { ...current, askStale: { ...stale, detail: stale.detail.slice(0, 300) } }, true);
+    if (written.kind === 'assistant') this.askChanged(id, written, false);
+  }
+
+  /** A chat resuming a session that already saw these cards gets their ids; `drive` restores the list for a fresh one. */
+  private openCards(id: string, turn?: ActiveTurn): string {
+    const { store } = this.deps;
+    const cards = store.messages(id).filter(openAsk).filter((card) => !card.workRouting);
+    const full = openCardsBlock(cards, this.now());
+    if (turn?.kind !== 'chat') return full;
+    const meta = store.state(id).sessions.chat;
+    const digest = openCardsDigest(cards);
+    const ids = this.resumes('chat', meta) && meta?.cardsDigest === digest ? openCardsUnchanged(cards) : '';
+    turn.cards = { digest, full, ...(ids ? { ids } : {}) };
+    return ids || full;
+  }
+
+  /** Waiting tasks' open questions, so a relayed card can name the one it copies (`about.ask`). */
+  private async taskQuestions(manager: Manager): Promise<Array<{ task: string; ask: string }>> {
+    return (await this.sources(manager)).filter((source) => source.available).flatMap((source) => source.runs()
+      .filter((run) => !run.archived && (run.status === 'waiting' || run.awaitingAnswerSince !== undefined))
+      .flatMap((run) => {
+        const ask = openTaskAskId(run);
+        return ask ? [{ task: `${source.id}/${run.id}`, ask }] : [];
+      }));
+  }
+
+  /**
+   * A card relaying a task's question ("about":[{"task","ask"}]) shows what that task would publish:
+   * the task's preview rides along unless the manager wrote its own.
+   */
+  private async withRelayedPreview(id: string, judgement: Judged): Promise<Judged> {
+    if (!judgement.ask) return judgement;
+    return {
+      ...judgement,
+      ask: await this.relayedPreview(id, judgement.ask),
+      moreAsks: await Promise.all(judgement.moreAsks.map((ask) => this.relayedPreview(id, ask))),
+    };
+  }
+
+  private async relayedPreview(id: string, ask: ManagerAsk): Promise<ManagerAsk> {
+    const manager = this.deps.store.get(id);
+    if (!manager || (!isReviewPreview(ask.preview) && !taskDraftReference(ask))) return ask;
+    try {
+      return await askWithTaskDrafts(ask, draftsSources(await this.sources(manager)));
+    } catch {
+      return ask;
+    }
+  }
+
+  /** Decorate open cards on read, including approvals whose stored review task finished. */
+  async withStoredDrafts<T extends ManagerMessage>(id: string, messages: readonly T[]): Promise<T[]> {
+    const manager = this.deps.store.get(id);
+    const expiredReport = (message: ManagerMessage): message is AskMessage =>
+      message.kind === 'assistant' && !!message.ask && !message.streaming && message.askAnswer === undefined
+      && message.askClosed?.reason === 'expired' && /^Task finished(?:, ready for review)?$/.test(message.askClosed.detail ?? '')
+      && !message.ask.about?.some((ref) => 'task' in ref && ref.ask);
+    const needsDrafts = (message: ManagerMessage): message is AskMessage =>
+      (openAsk(message) && !message.streaming && !message.reviewPublishReceipt && (taskDraftReference(message.ask) !== undefined
+        || isReviewPreview(message.ask.preview))) || expiredReport(message);
+    if (!manager || !messages.some(needsDrafts)) return [...messages];
+    try {
+      const sources = draftsSources(await this.sources(manager));
+      const read: T[] = [];
+      for (const message of messages) {
+        if (!needsDrafts(message)) {
+          read.push(message);
+          continue;
+        }
+        const ask = await askWithTaskDrafts(message.ask, sources, message.at).catch(() => message.ask);
+        if (expiredReport(message) && ask.preview?.kind === 'review' && ask.preview.report) {
+          const { askClosed: _closed, ...reopened } = message;
+          read.push({ ...reopened, ask } as T);
+        } else {
+          read.push(ask === message.ask ? message : { ...message, ask });
+        }
+      }
+      return read;
+    } catch {
+      return [...messages];
+    }
+  }
+
+  /** A turn's reply: its `CEZ:ASK-CLOSE` lines first, then a new card replaces the ones it re-asks. */
+  private settleAsks(id: string, written: ManagerMessage, closes: AskCloseMarker[]): void {
+    this.closeMarked(id, closes, written.id);
+    if (written.kind !== 'assistant' || !written.ask) return;
+    const ask = written.ask;
+    for (const older of this.deps.store.messages(id).filter(openAsk)) {
+      if (older.id === written.id || older.seq > written.seq) continue;
+      if (replaces(ask, older.ask)) {
+        this.closeCard(id, older, { reason: 'replaced', at: this.iso(), replacedBy: written.id });
+      } else if (questionCardPartlyReasked(ask, older.ask)) {
+        // Partly re-asked: its other questions still need an answer, so it stays open, flagged.
+        const headers = questionCardSharedHeaders(ask, older.ask).map((header) => `«${header}»`).join(', ');
+        this.flagAsk(id, older, { why: 'partly-reasked', detail: `a newer question asked ${headers} again`.slice(0, 300), since: this.iso() });
+      }
+    }
+    this.askChanged(id, written, false);
+  }
+
+  private closeMarked(id: string, closes: AskCloseMarker[], except?: string, goalId?: string): void {
+    for (const marker of closes) {
+      const messages = goalId ? this.deps.goalsStore?.allMessages(id, goalId) ?? [] : this.deps.store.messages(id);
+      const matches = messages.filter(openAsk)
+        .filter((message) => message.id !== except && !message.workRouting && closeMarkerMatches(message.ask, marker.id));
+      if (matches.length === 0) {
+        this.addNote(id, `CEZ:ASK-CLOSE ${marker.id}: none of your open questions has that id, so nothing closed.`);
+        continue;
+      }
+      for (const message of matches) {
+        const closed: QuestionClosed = { reason: 'retracted', at: this.iso(), ...(marker.reason ? { detail: marker.reason.slice(0, 300) } : {}) };
+        if (goalId) this.publishGoal(id, goalId, { ...message, askClosed: closed }, true);
+        else this.closeCard(id, message, closed);
+      }
+    }
+  }
+
+  /** The manager acted on a task or PR an open card names, since asking: the card may be moot. */
+  private managerActed(id: string, work: { tasks?: string[]; prs?: PrRef[] }, detail: string): void {
+    if ((work.tasks?.length ?? 0) === 0 && (work.prs?.length ?? 0) === 0) return;
+    for (const message of this.deps.store.messages(id).filter(openAsk)) {
+      if (namesWork(message, work)) this.flagAsk(id, message, { why: 'manager-acted', detail, since: this.iso() });
+    }
+  }
+
+  /**
+   * A run reached an end the inbox counts (done, review, cancelled, archived, deleted; never
+   * `failed`, #2286): a card declaring it in `about` expires, one only mentioning it is flagged.
+   */
+  taskEnded(projectId: string, runId: string, run: RunRecord | undefined): void {
+    this.endAsks(projectId, runId, run, false);
+  }
+
+  /** `replayed`: read from the run list, not seen live; a card asked after that end is about the ended run. */
+  private endAsks(projectId: string, runId: string, run: RunRecord | undefined, replayed: boolean): void {
+    if (this.disposed) return;
+    const prEnd = run ? supersedingPrEnd(run) : undefined;
+    const end = !run ? 'was deleted' : run.archived ? 'was archived'
+      : prEnd ? `has its PR #${prEnd.number} ${prEnd.state}`
+        : run.status === 'done' ? 'finished' : run.status === 'review' ? 'finished, ready for review'
+          : run.status === 'cancelled' ? 'was cancelled' : undefined;
+    if (!end) return;
+    // Deleted, or an end without a stamp: unknown, so it counts as after the card.
+    const endedAt = run?.archived ? run.archivedAt : prEnd ? run?.prEnded?.at : run?.finishedAt;
+    const key = `${projectId}/${runId}`;
+    for (const manager of this.deps.store.list()) {
+      if (!connectedTo(manager, projectId)) continue;
+      for (const message of this.deps.store.messages(manager.id).filter(openAsk)) {
+        if (prEnd && isReviewQuestion(message.ask)) continue;
+        if (replayed && endedAt !== undefined && msOf(endedAt) <= msOf(message.at)) continue;
+        const named = namedWork(message);
+        // The completed report is still the draft source. A relayed task question, a cancelled
+        // or archived run, and a closed PR keep their normal expiry rules.
+        const reportApproval = run && !run.archived && !prEnd && (run.status === 'done' || run.status === 'review')
+          && !message.ask.about?.some((ref) => 'task' in ref && ref.ask)
+          && (message.ask.preview?.kind === 'review' && message.ask.preview.report === key
+            || (run.workflow === 'review-pr' && named.aboutTasks.has(key) && taskDraftReference(message.ask) !== undefined));
+        if (reportApproval) continue;
+        if (named.aboutTasks.has(key)) this.closeCard(manager.id, message, { reason: 'expired', at: this.iso(), detail: `Task ${end}` });
+        else if (named.mentionedTasks.has(key)) this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `a task it mentions ${end}`, since: this.iso() });
+      }
+    }
+  }
+
+  /** A project's whole list: a card naming a run that ended (or is gone) while nobody listened. */
+  private reconcileAsks(projectId: string, runs: RunRecord[]): void {
+    const byId = new Map(runs.map((run) => [run.id, run]));
+    const named = new Set<string>();
+    for (const manager of this.deps.store.list()) {
+      if (!connectedTo(manager, projectId)) continue;
+      for (const message of this.deps.store.messages(manager.id).filter(openAsk)) {
+        const work = namedWork(message);
+        for (const key of [...work.aboutTasks, ...work.mentionedTasks]) if (key.startsWith(`${projectId}/`)) named.add(key.slice(projectId.length + 1));
+      }
+    }
+    for (const runId of named) this.endAsks(projectId, runId, byId.get(runId), true);
+  }
+
+  /** `pullRequestClosed`'s half for cards: `about: [{pr}]` expires, a `[[pr:…]]` mention is flagged. */
+  private async expireAsksForPr(root: string, number: number, state: 'merged' | 'closed', verify: boolean): Promise<void> {
+    const candidates = this.deps.store.list().flatMap((manager) => this.deps.store.messages(manager.id).filter(openAsk)
+      .filter((message) => !isReviewQuestion(message.ask))
+      .filter((message) => namesWork(message, { prs: [{ number }] }))
+      .map((message) => ({ manager, message })));
+    if (candidates.length === 0) return;
+    const target = resolve(root);
+    const all = await this.deps.projects();
+    const projects = all.filter((project) => resolve(project.root) === target).map((project) => project.id);
+    const confirmed = new Map<string, boolean>();
+    // An automation poll reads `origin`: in a fork clone that is another repo's number, so ask the card's own route.
+    const closedIn = async (projectId: string): Promise<boolean> => {
+      if (!verify) return true;
+      if (!confirmed.has(projectId)) confirmed.set(projectId, (await this.prStateOf(projectId, number)) !== undefined);
+      return confirmed.get(projectId)!;
+    };
+    for (const { manager, message } of candidates) {
+      const reached = projects.filter((projectId) => connectedTo(manager, projectId));
+      if (reached.length === 0) continue;
+      const named = namedWork(message);
+      if (named.aboutPrs.has(number)) {
+        // `{pr}` names no project: pin it from the card's own [[pr:…]] or its tasks, else a reach of one.
+        const pinned = aboutPrProjects(message, number);
+        if (!await someAsync(pinned.size > 0 ? reached.filter((projectId) => pinned.has(projectId)) : reached, closedIn)) continue;
+        if (pinned.size > 0 || all.filter((project) => connectedTo(manager, project.id)).length <= 1) {
+          this.closeCard(manager.id, message, { reason: 'expired', at: this.iso(), detail: `PR #${number} ${state}` });
+        } else {
+          this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `a PR #${number} was ${state} in ${reached.join(', ')}`, since: this.iso() });
+        }
+        continue;
+      }
+      const mentioned = named.mentionedPrs.filter((ref) => ref.number === number && ref.projectId !== undefined && reached.includes(ref.projectId));
+      if (mentioned.length > 0 && await someAsync(mentioned.map((ref) => ref.projectId!), closedIn)) {
+        this.flagAsk(manager.id, message, { why: 'mentioned-work-ended', detail: `PR #${number} it mentions was ${state}`, since: this.iso() });
+      }
+    }
+  }
+
+  // ---- followed tasks (spec § Followed tasks) --------------------------------------------
+
+  /** The goal a task the manager starts joins: `goalId`, else the goal chat this turn replies in; `noGoal` none. */
+  private taskGoal(id: string, input: { goalId?: string; noGoal?: boolean; approved?: string } = {}): Goal | undefined | ManagerRefusal {
+    const kept = this.keepsUserWorkInGoal(id, input);
+    if (kept) return kept;
+    const goal = this.goalFor(id, input);
+    if (goal || input.noGoal || input.goalId !== undefined) return goal;
+    // The user's work from the workspace chat always lands somewhere: unfiled, it is a quick task (item-a7bf0f).
+    const active = this.runtimes.get(id)?.active;
+    return active?.kind === 'chat' && !active.goalId && active.messageIds?.length ? this.deps.goalsStore?.ensureQuickTasks(id, this.iso()) : undefined;
+  }
+
+  /** `taskGoal` without the guard. An unknown goal is a 404, as on `goal link` (#2616). */
+  private goalFor(id: string, input: { goalId?: string; noGoal?: boolean }): Goal | undefined | ManagerRefusal {
+    if (input.noGoal) return undefined;
+    const goalsStore = this.deps.goalsStore;
+    if (input.goalId !== undefined) {
+      const goal = goalsStore?.get(id, input.goalId);
+      return goal ?? this.unknownGoal(id, input.goalId);
+    }
+    const goalId = this.runtimes.get(id)?.active?.goalId;
+    return goalId ? goalsStore?.get(id, goalId) : undefined;
+  }
+
+  private unknownGoal(id: string, goalId: string): ManagerRefusal {
+    const known = (this.deps.goalsStore?.list(id) ?? []).map((other) => `${other.id} (${other.title})`).slice(0, 20);
+    return { error: `no goal ${goalId} in this workspace. Its goals: ${known.join(', ') || 'none'}`, status: 404 };
+  }
+
+  /**
+   * Work from the user's own message in a goal chat stays in that goal: `--goal <other>`/`--no-goal` need
+   * `approved`, the id of a split card the user approved for this move or a question they answered in this turn.
+   * Routine, follow-up and watch turns carry no user message and may file anywhere.
+   */
+  private keepsUserWorkInGoal(
+    id: string,
+    input: { goalId?: string; noGoal?: boolean; approved?: string; task?: { projectId: string; runId: string } },
+  ): ManagerRefusal | undefined {
+    const active = this.runtimes.get(id)?.active;
+    const here = active?.kind === 'chat' ? active.goalId : undefined;
+    if (!here || !active?.messageIds?.length) return undefined;
+    if (!input.noGoal && (input.goalId === undefined || input.goalId === here)) return undefined;
+    if (input.approved !== undefined) {
+      if (this.approvesMove(id, here, active.messageIds, { ...input, approved: input.approved })) return undefined;
+      return { error: `--approved ${input.approved} is not a split card the user approved for this move, or a question they answered in this turn`, status: 403 };
+    }
+    return {
+      error: 'this work came from the user\'s message in this goal, so it stays here: drop --goal/--no-goal. '
+        + 'Only when it truly belongs to another goal, ask with `cez-manager propose-split`; once the user approves, pass --approved <that card\'s id>.',
+      status: 403,
+    };
+  }
+
+  /**
+   * An approval names this move (#2616): a done split card about this task (or about no task) whose target is
+   * `goalId`, or a question card the user answered with one of this turn's own messages.
+   */
+  private approvesMove(
+    id: string,
+    here: string,
+    turnMessageIds: string[],
+    input: { goalId?: string; noGoal?: boolean; approved: string; task?: { projectId: string; runId: string } },
+  ): boolean {
+    const goals = this.deps.goalsStore;
+    const card = goals?.message(id, here, input.approved);
+    if (!goals || !card) return false;
+    if (card.kind === 'action' && card.action.type === 'split') {
+      const { action } = card;
+      if (card.status !== 'done' || input.noGoal || input.goalId === undefined) return false;
+      if (action.runId !== undefined && (action.projectId !== input.task?.projectId || action.runId !== input.task?.runId)) return false;
+      if (action.targetGoalId !== undefined) return action.targetGoalId === input.goalId;
+      // Made its own goal: the approval created it, under the card's title.
+      return goals.get(id, input.goalId)?.title === action.title;
+    }
+    if (card.kind !== 'assistant' || card.askAnswer === undefined) return false;
+    return turnMessageIds.some((messageId) => {
+      const answer = goals.message(id, here, messageId);
+      return answer?.kind === 'user' && answer.seq > card.seq && (answer.text || 'Sent attachments') === card.askAnswer;
+    });
+  }
+
+  /** Files the task under `goal`; a line for the agent when it could not. */
+  private fileUnderGoal(id: string, goal: Goal | undefined, projectId: string, runId: string, job?: GoalTaskRef['job']): string | undefined {
+    if (!goal || !this.deps.goalsStore) return undefined;
+    const linked = this.deps.goalsStore.linkTask(id, goal.id, { projectId, runId }, this.iso(), job);
+    if (!linked) return `not filed under goal ${goal.id}: it is gone`;
+    if ('error' in linked) return `not filed under goal “${goal.title}”: ${linked.error}`;
+    return undefined;
+  }
+
+  /**
+   * `cez-manager goal link|unlink`. The cockpit's own goal routes stay unguarded; this one keeps a task
+   * of the user's goal chat in that goal, as `task create` does, unless `approved` names the card.
+   */
+  async goalTask(id: string, input: ManagerGoalTaskInput, token?: string): Promise<ManagerGoalTaskResponse | ManagerRefusal> {
+    const scope = await this.toolScope(id, input.projectId, true);
+    if ('error' in scope) return scope;
+    const goals = this.deps.goalsStore;
+    const goal = goals?.get(id, input.goalId);
+    if (!goals || !goal) return this.unknownGoal(id, input.goalId);
+    const active = this.runtimes.get(id)?.active;
+    const here = active?.kind === 'chat' ? active.goalId : undefined;
+    const inHere = here !== undefined && Boolean(goals.get(id, here)?.taskRefs.some((ref) => ref.projectId === input.projectId && ref.runId === input.runId));
+    if (inHere) {
+      const task = { projectId: input.projectId, runId: input.runId };
+      const kept = this.keepsUserWorkInGoal(id, input.unlink ? { noGoal: input.goalId === here, approved: input.approved, task } : { goalId: input.goalId, approved: input.approved, task });
+      if (kept) return kept;
+    }
+    const at = this.iso();
+    if (input.unlink) {
+      goals.unlinkTask(id, goal.id, input.projectId, input.runId, at);
+      return { goal: { id: goal.id, title: goal.title }, linked: false };
+    }
+    if (!scope.source?.runs().some((run) => run.id === input.runId)) return { error: `no task ${input.runId} in ${input.projectId}`, status: 404 };
+    const linked = goals.linkTask(id, goal.id, { projectId: input.projectId, runId: input.runId }, at);
+    if (!linked) return { error: `no goal ${input.goalId} in this workspace`, status: 404 };
+    if ('error' in linked) return { error: linked.error, status: linked.status };
+    this.landTurnWork(id, token, goal, { task: { projectId: input.projectId, runId: input.runId } });
+    return { goal: { id: goal.id, title: goal.title }, linked: true };
+  }
+
+  /**
+   * `cez-manager goal create` from a turn (item-a7bf0f): the new goal says where it came from, and the
+   * user's message in this chat links to it. Only the running chat or job turn's own token counts.
+   */
+  goalCreatedByTurn(id: string, goal: Goal, token: string, fromMessage?: string): void {
+    const goals = this.deps.goalsStore;
+    const active = this.runtimes.get(id)?.active;
+    if (!goals || !active || active.token !== token) return;
+    const from = active.goalId ? goals.get(id, active.goalId) : undefined;
+    const origin = from ? `“${from.title}”` : active.kind === 'job' ? 'a saved job' : 'the workspace chat';
+    this.publishGoal(id, goal.id, { id: randomUUID(), seq: goals.nextSeq(id, goal.id), at: this.iso(), kind: 'notice', text: `Started from ${origin}.`.slice(0, 2_000) }, true);
+    // A goal chat shows where its work went in the chat itself, linked.
+    if (from) this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at: this.iso(), kind: 'notice', text: `New goal “${goal.title}”.`, goalLink: { workspaceId: id, goalId: goal.id } }, true);
+    this.landTurnWork(id, token, goal, { created: true, ...(fromMessage ? { fromMessage } : {}) });
+  }
+
+  /**
+   * Where a user's chat turn filed its work (item-a7bf0f), stamped on their message so its outcome line
+   * and Do something's answer link there. Work that stays in the goal chat it was said in is no news.
+   */
+  private landTurnWork(
+    id: string,
+    token: string | undefined,
+    goal: { id: string; title: string },
+    how: { created?: boolean; fromMessage?: string; task?: { projectId: string; runId: string } } = {},
+  ): void {
+    const active = this.runtimes.get(id)?.active;
+    if (!token || !active || active.token !== token || active.kind !== 'chat' || !active.messageIds?.length) return;
+    const here = active.goalId;
+    if (here === goal.id) return;
+    const wanted = how.fromMessage && how.fromMessage !== 'last' ? how.fromMessage : active.messageIds.at(-1)!;
+    const message = here ? this.deps.goalsStore?.message(id, here, wanted) : this.deps.store.message(id, wanted);
+    if (message?.kind !== 'user') return;
+    const prior = message.landed?.goalId === goal.id ? message.landed : undefined;
+    const kind = how.created || prior?.kind === 'new-goal' ? 'new-goal' : isQuickTasksGoal(goal) ? 'quick-task' : 'goal';
+    const task = how.task ?? prior?.task;
+    const landed: ManagerMessageLanding = { kind, goalId: goal.id, goalTitle: goal.title.slice(0, 160), ...(task ? { task } : {}) };
+    if (here) this.publishGoal(id, here, { ...message, landed }, true);
+    else this.publish(id, { ...message, landed }, true);
+  }
+
+  /** `cez-manager task follow|unfollow`; `task create` follows on its own. */
+  async followTask(id: string, input: ManagerFollowTaskInput): Promise<ManagerFollowTaskResponse | ManagerRefusal> {
+    const scope = await this.toolScope(id, input.projectId, true);
+    if ('error' in scope) return scope;
+    const following = input.follow !== false;
+    if (following && !scope.source?.runs().some((run) => run.id === input.runId)) return { error: 'task not found', status: 404 };
+    if (following) {
+      const task = { projectId: input.projectId, runId: input.runId };
+      const filedIn = this.deps.goalsStore?.list(id).find((goal) => goal.taskRefs.some((ref) => ref.projectId === task.projectId && ref.runId === task.runId));
+      const active = this.runtimes.get(id)?.active;
+      // Only a task already in this goal chat's goal is the user's work here; `--no-goal` on a follow moves nothing.
+      if (filedIn && active?.kind === 'chat' && filedIn.id === active.goalId) {
+        const kept = this.keepsUserWorkInGoal(id, { goalId: input.goalId, approved: input.approved, task });
+        if (kept) return kept;
+      }
+      // A task already in a goal stays there unless `--goal` names another (#2616).
+      const goal = filedIn && input.goalId === undefined ? undefined : this.goalFor(id, input);
+      if (goal && 'error' in goal) return goal;
+      this.recordFollow(id, input.projectId, input.runId, this.iso(), false);
+      const notice = this.fileUnderGoal(id, goal, input.projectId, input.runId);
+      const shown = goal ?? (input.noGoal ? undefined : filedIn);
+      return { projectId: input.projectId, runId: input.runId, following, ...(shown && !notice ? { goal: { id: shown.id, title: shown.title } } : {}), ...(notice ? { notice } : {}) };
+    } else {
+      this.deps.store.updateState(id, (state) => {
+        const key = followKey(input.projectId, input.runId);
+        const { [key]: gone, ...follows } = state.follows;
+        // Unfollowing stops the cards, not the authorship: a follow written before `created` existed moves there.
+        return { ...state, follows, ...(gone?.created ? { created: withCreated(state.created, key, gone.at) } : {}) };
+      });
+    }
+    return { projectId: input.projectId, runId: input.runId, following };
+  }
+
+  /** `at` bounds what it hears: a follow reports what happens after it, never history. */
+  private recordFollow(id: string, projectId: string, runId: string, at: string, created: boolean): void {
+    if (!this.deps.store.get(id)) return;
+    this.deps.store.updateState(id, (state) => {
+      const key = followKey(projectId, runId);
+      const kept = Object.entries(state.follows).filter(([other]) => other !== key)
+        .sort(([, a], [, b]) => msOf(a.at) - msOf(b.at)).slice(-(FOLLOW_LIMIT - 1));
+      // Re-following keeps the entry whole: its `turns` bound must not reset.
+      return {
+        ...state,
+        follows: Object.fromEntries([...kept, [key, { ...state.follows[key], at: state.follows[key]?.at ?? at, ...(created ? { created } : {}) }]]),
+        ...(created ? { created: withCreated(state.created, key, at) } : {}),
+      };
+    });
+    // A task that settled before the follow was written passed the live listener unheard.
+    void this.catchUp(id, projectId, runId).catch(() => undefined);
+  }
+
+  private async catchUp(id: string, projectId: string, runId: string): Promise<void> {
+    const manager = this.deps.store.get(id);
+    const source = manager ? (await this.sources(manager)).find((candidate) => candidate.id === projectId) : undefined;
+    if (!manager || !source?.available) return;
+    const runs = source.runs().filter((run) => run.id === runId || run.dispatch?.rootRunId === runId);
+    this.deliverFollowed(projectId, join(source.root, '.ai', 'cezar'), runs, (other) => source.runs().find((run) => run.id === other), manager.id);
+  }
+
+  /** A run in a project's store changed (the live listener): within seconds, no model call. */
+  taskChanged(projectId: string, dataDir: string, run: RunRecord, getRun: (runId: string) => RunRecord | undefined): void {
+    this.deliverFollowed(projectId, dataDir, [run], getRun);
+  }
+
+  /** A project's whole run list, at attach and at boot: what happened while nobody listened. */
+  reconcileProject(projectId: string, dataDir: string, runs: RunRecord[]): void {
+    const byId = new Map(runs.map((run) => [run.id, run]));
+    this.deliverFollowed(projectId, dataDir, runs, (runId) => byId.get(runId));
+    this.reconcileAsks(projectId, runs);
+  }
+
+  private async reconcileFollows(): Promise<void> {
+    const prefixes = new Set(this.deps.store.list().flatMap((manager) => [
+      ...Object.keys(this.deps.store.state(manager.id).follows),
+      // Cards naming a task: one that ended while cezar was down expires or is flagged now.
+      ...this.deps.store.messages(manager.id).filter(openAsk).flatMap((message) => { const work = namedWork(message); return [...work.aboutTasks, ...work.mentionedTasks]; }),
+    ].map((key) => key.split('/')[0])));
+    if (prefixes.size === 0) return;
+    for (const source of await this.deps.projects()) {
+      if (this.disposed) return;
+      if (source.available && prefixes.has(source.id)) this.reconcileProject(source.id, join(source.root, '.ai', 'cezar'), source.runs());
+    }
+  }
+
+  /** A dispatched child reaches its root's followers only when it needs the user; a follow of the child itself hears all of it. */
+  private deliverFollowed(projectId: string, dataDir: string, runs: RunRecord[], getRun: (runId: string) => RunRecord | undefined, only?: string): void {
+    // A trial's tasks are mock runs: their events must not wake a manager (TRY-ON-MY-DATA.md).
+    if (this.disposed || trialMode()) return;
+    const followers = this.deps.store.list().flatMap((manager) => {
+      if ((only !== undefined && manager.id !== only) || !connectedTo(manager, projectId)) return [];
+      const { follows } = this.deps.store.state(manager.id);
+      const linked = this.itemLinkedRuns(manager.id, projectId);
+      return linked.size > 0 || Object.keys(follows).some((key) => key.startsWith(`${projectId}/`)) ? [{ manager, follows, linked }] : [];
+    });
+    if (followers.length === 0) return;
+    for (const run of runs) {
+      const event = taskEventOf(projectId, run);
+      // A checklist item's task nobody followed is followed from its next change on: its history stays unreported.
+      for (const entry of followers) {
+        if (!entry.linked.has(run.id) || entry.follows[followKey(projectId, run.id)] || event) continue;
+        this.recordFollow(entry.manager.id, projectId, run.id, this.iso(), false);
+        entry.follows = this.deps.store.state(entry.manager.id).follows;
+      }
+      if (!event) continue;
+      const rootId = run.dispatch?.parentRunId ? run.dispatch.rootRunId : run.id;
+      for (const { manager, follows } of followers) {
+        const key = follows[followKey(projectId, run.id)]
+          ? followKey(projectId, run.id)
+          : rootId !== run.id && event.state === 'needs-you' ? followKey(projectId, rootId) : undefined;
+        const follow = key ? follows[key] : undefined;
+        if (!key || !follow || msOf(event.at) < msOf(follow.at)) continue;
+        try {
+          this.postTaskEvent(manager, projectId, dataDir, run, event, key, rootId !== run.id ? getRun(rootId) ?? { id: rootId } : undefined);
+        } catch (error) {
+          console.warn(`[cezar] manager ${manager.id} task card: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+  }
+
+  /** The card at once; then one follow-up turn per burst of events, unless the manager turned them off. */
+  private postTaskEvent(manager: Manager, projectId: string, dataDir: string, run: RunRecord, event: TaskEvent, follow: string, root?: Pick<RunRecord, 'id'> & Partial<RunRecord>): boolean {
+    const { store } = this.deps;
+    const id = manager.id;
+    const messageId = `task-report:${event.ledger}`;
+    const goalId = this.goalOfTask(id, projectId, [run.id, run.dispatch?.parentRunId, root?.id].filter((runId): runId is string => runId !== undefined));
+    const goal = goalId ? this.deps.goalsStore?.get(id, goalId) : undefined;
+    if (store.message(id, messageId) || (goal && this.deps.goalsStore?.message(id, goal.id, messageId))) return false;
+    const title = run.titleSummary ?? run.title;
+    const card = `[[task:${projectId}/${run.id}]]`;
+    const detail = firstLine(event.detail, REPORT_REASON_LIMIT);
+    const resumes = event.state === 'failed' && run.autoResumeAt ? resumeLabel(run.autoResumeAt, undefined) : undefined;
+    const under = root ? ` (dispatched under "${root.titleSummary ?? root.title ?? root.id}")` : '';
+    // A wait with no question is a turn that ended: its last message is what the user answers.
+    const why = detail ?? (event.state === 'needs-you' ? 'waiting for your reply' : undefined);
+    const state = `${TASK_STATE_LINE[event.state]}${under}${why ? `: ${why}` : '.'}${resumes ? ` It resumes on its own at ${resumes}.` : ''}`;
+    const final = event.state === 'done' || event.state === 'review' || event.state === 'needs-you' ? finalAssistantText(dataDir, run.id) : undefined;
+    const clipped = final && final.length > TASK_REPORT_TEXT_LIMIT ? `${final.slice(0, TASK_REPORT_TEXT_LIMIT)}…` : final;
+    const important = event.state === 'failed' || event.state === 'needs-you';
+    const switched = run.agentSwitch?.summary;
+    const text = `${card}\n\n**${state}**${switched ? `\n\n${switched}` : ''}${clipped ? `\n\n${clipped}` : ''}`;
+    const headline = important ? `${title}: ${TASK_STATE_LINE[event.state].toLowerCase()}${detail ? ` (${detail})` : ''}`.slice(0, HEADLINE_LIMIT) : undefined;
+    const taskReport = { projectId, runId: run.id, state: event.state, ...(root ? { rootRunId: root.id } : {}), ...(goal && title ? { title: title.slice(0, 200) } : {}) };
+    if (goal && this.deps.goalsStore) {
+      // A goal's task reports in that goal's chat; the main chat gets a pointer only when it needs the user (item-f3b833).
+      this.publishGoal(id, goal.id, {
+        id: messageId, seq: this.deps.goalsStore.nextSeq(id, goal.id), at: this.iso(), kind: 'assistant', turn: 'watch', text,
+        streaming: false, commands: [], taskReport, ...(headline ? { important: true, headline } : {}),
+      }, true);
+      if (headline) {
+        this.postDirect(id, {
+          messageId,
+          turn: 'watch',
+          text: `"${title}" ${TASK_STATE_LINE[event.state].toLowerCase()}: the update is in the goal chat "${goal.title}".`,
+          headline,
+          fields: { taskReport: { ...taskReport, goal: { id: goal.id, title: goal.title } } },
+          attentionKeys: event.attentionKeys,
+        });
+      } else {
+        this.markReported(id, event.attentionKeys);
+        this.emitChange(id);
+      }
+    } else {
+      this.postDirect(id, { messageId, turn: 'watch', text, ...(headline ? { headline } : {}), fields: { taskReport }, attentionKeys: event.attentionKeys });
+    }
+    const askId = event.state === 'needs-you' ? openTaskAskId(run) : undefined;
+    // The id a relayed card names, so the inbox shows one question, not two (Questions inbox spec).
+    const relay = askId ? ` Its open question's id is "${askId}": a card that asks it for the task declares "about":[{"task":"${projectId}/${run.id}","ask":"${askId}"}].` : '';
+    const line = `${card} "${title}": ${state}${clipped ? ' Its final message is on the card; `cez-manager task` reads the rest.' : ''}${relay}`;
+    // The follow-up acts on what the task said, so it gets the words, not just the state.
+    const excerpt = final ? (final.length > FOLLOWUP_EXCERPT_LIMIT ? `${final.slice(0, FOLLOWUP_EXCERPT_LIMIT)}…` : final) : undefined;
+    const followup = excerpt ? `${line}${FINAL_MESSAGE_MARK}${excerpt}` : line;
+    // A cancel is the user's own doing, and an auto-resume will report again: neither needs a turn.
+    // Nor does an inactive manager take one: it hears the note on its next chat (spec 2026-11-19-manager-deactivate).
+    if (manager.followUp === false || event.state === 'cancelled' || resumes || this.inactive(id)) {
+      this.addNote(id, `Task update, posted to the chat by cezar: ${line}`);
+      return true;
+    }
+    // A manager and a task answering each other is one turn per round: past the bound, the user decides.
+    const now = this.now();
+    const recent = (store.state(id).follows[follow]?.turns ?? []).filter((at) => now - msOf(at) < FOLLOWUP_TURN_WINDOW_MS);
+    if (recent.length >= FOLLOWUP_TURNS_PER_TASK) {
+      this.addNote(id, `Task update, posted to the chat by cezar (no follow-up turn: this task already had ${FOLLOWUP_TURNS_PER_TASK} follow-ups within the hour): ${line}`);
+      return true;
+    }
+    store.updateState(id, (current) => ({
+      ...current,
+      follows: current.follows[follow] ? { ...current.follows, [follow]: { ...current.follows[follow], turns: [...recent, this.iso()] } } : current.follows,
+      followups: [...current.followups.filter((entry) => entry.ledger !== event.ledger), { ledger: event.ledger, line: followup, ...(goal ? { goalId: goal.id } : {}) }].slice(-PENDING_FOLLOWUP_LIMIT),
+    }));
+    this.scheduleFollowup(id);
+    return true;
+  }
+
+  /** Coalesced: a burst of events, or a tree settling, is one turn. The queue keeps it behind a chat. */
+  private scheduleFollowup(id: string, delay = FOLLOWUP_COALESCE_MS): void {
+    if (this.disposed || this.followupTimers.has(id)) return;
+    const timer = setTimeout(() => {
+      this.followupTimers.delete(id);
+      const runtime = this.runtime(id);
+      if (runtime.deleted || !this.deps.store.get(id)) return;
+      this.enqueueFollowups(id);
+    }, delay);
+    timer.unref?.();
+    this.followupTimers.set(id, timer);
+  }
+
+  /** One follow-up turn per thread owed one: the main chat, and each goal whose tasks reported. */
+  private enqueueFollowups(id: string): void {
+    const runtime = this.runtime(id);
+    const threads = new Set(this.deps.store.state(id).followups.map((entry) => this.followupGoal(id, entry)));
+    for (const goalId of threads) {
+      if (runtime.queue.some((item) => item.kind === 'followup' && item.goalId === goalId)) continue;
+      this.enqueue(id, goalId ? { kind: 'followup', goalId } : { kind: 'followup' });
+    }
+  }
+
+  /** The goal thread an event is owed to; a goal deleted since leaves it to the main chat. */
+  private followupGoal(id: string, entry: PendingFollowup): string | undefined {
+    return entry.goalId && this.deps.goalsStore?.get(id, entry.goalId) ? entry.goalId : undefined;
+  }
+
+  private followupsFor(id: string, goalId: string | undefined): PendingFollowup[] {
+    return this.deps.store.state(id).followups.filter((entry) => this.followupGoal(id, entry) === goalId);
+  }
+
+  /** The open goal a saved job is a routine of, if any. */
+  private goalOfJob(id: string, jobId: string): string | undefined {
+    return this.deps.goalsStore?.list(id).find((goal) => goal.status !== 'done'
+      && goal.routineRefs.some((ref) => ref.kind === 'manager-job' && ref.jobId === jobId))?.id;
+  }
+
+  /** The open goal that tracks this task, its dispatch parent or root, or links one of them from a checklist item. */
+  private goalOfTask(id: string, projectId: string, runIds: string[]): string | undefined {
+    const named = (ref: { projectId: string; runId: string } | undefined) => ref?.projectId === projectId && runIds.includes(ref.runId);
+    const open = this.deps.goalsStore?.list(id).filter((goal) => goal.status !== 'done') ?? [];
+    return (open.find((goal) => goal.taskRefs.some(named)) ?? open.find((goal) => goal.checklist?.mine?.some((item) => named(item.task))))?.id;
+  }
+
+  /** Runs a checklist item of an open goal links, in this project: they report like followed tasks. */
+  private itemLinkedRuns(id: string, projectId: string): Set<string> {
+    return new Set((this.deps.goalsStore?.list(id) ?? []).filter((goal) => goal.status !== 'done')
+      .flatMap((goal) => goal.checklist?.mine ?? []).flatMap((item) => item.task?.projectId === projectId ? [item.task.runId] : []));
+  }
+
+  /** Delayed, then skipped if the chat was read meanwhile: an open tab needs no interruption. */
+  private alert(id: string, message: { id: string; seq: number }, body: string, kind: AttentionKind): void {
+    const { notifySystem, pushSignal, store } = this.deps;
+    // An inactive manager raises nothing: its tasks' own surfaces (Questions, Now) still show them.
+    if ((!notifySystem && !pushSignal) || this.inactive(id)) return;
+    const timer = outsideRelayScope(() => setTimeout(() => {
+      this.alerts.delete(timer);
+      const manager = store.get(id);
+      if (!manager || manager.notify === false || manager.inactive || !unseen(store.state(id), message)) return;
+      // The OS shows this verbatim: no control line, ever (item-c466d0).
+      notifySystem?.(manager.name, controlFreePreview(body) || 'New message');
+      pushSignal?.(id, kind);
+    }, SYSTEM_NOTIFY_DELAY_MS));
+    timer.unref?.();
+    this.alerts.add(timer);
+  }
+
+  /** A task newly waiting on the user wakes the phone before the model is asked, whatever it says. */
+  private pushWaitingTasks(id: string, fresh: ManagerSnapshot['attention']): void {
+    const { pushSignal, store } = this.deps;
+    if (!pushSignal || this.inactive(id)) return;
+    const waiting = fresh.filter((item) => item.kind === 'task-needs-you').map((item) => item.key);
+    const pushed = this.pushedAttention.get(id) ?? new Set<string>();
+    const newKeys = waiting.filter((key) => !pushed.has(key));
+    // Only keys still fresh are worth remembering; the rest were reported and will not come back.
+    this.pushedAttention.set(id, new Set(waiting));
+    if (newKeys.length === 0 || store.get(id)?.notify === false) return;
+    pushSignal(id, 'task');
+  }
+
+  private async watchTurn(
+    id: string,
+    manager: Manager,
+    snapshot: ManagerSnapshot,
+    fresh: ManagerSnapshot['attention'],
+    forced: boolean,
+    turn: ActiveTurn,
+  ): Promise<void> {
+    const { store } = this.deps;
+    turn.sourceTasks = fresh.flatMap((item) => item.runId ? [{ projectId: item.projectId, runId: item.runId }] : []);
+    const startedAt = this.now();
+    const plan = await this.chainPlan(id, manager);
+    const chain = await this.driveChain(id, manager, plan, watchPrompt(snapshot, fresh, this.openCards(id), await this.taskQuestions(manager), manager.instructions), turn, () => undefined)
+      .catch((error: unknown) => ({ result: turnFailure(error), ran: manager } as ChainOutcome));
+    const result = chain.result;
+    const agent = chain.ref ? { agent: chain.ref } : {};
+    this.reportTurn(chain.ran, turn, startedAt, result);
+    if (!store.get(id)) return;
+    this.addCost(id, result.costUsd);
+    // A user's Stop leaves the keys fresh for the next check; a hung backend is a failure the chat shows.
+    if (turn.stopped && !turn.timedOut) return;
+    const error = turn.timedOut ? TURN_LIMIT_ERROR : result.error;
+    const lastMessage = store.messages(id).at(-1);
+    const resetAt = chain.exhaustedUntil ?? this.usageLimit(result, turn);
+    if (resetAt) {
+      // Not a failure: no backoff, and its keys stay fresh for the check after the reset.
+      const repeat = lastMessage?.kind === 'assistant' && lastMessage.turn === 'watch' && lastMessage.resumeAt ? lastMessage : undefined;
+      const messageId = repeat?.id ?? randomUUID();
+      this.publish(id, {
+        id: messageId,
+        seq: repeat?.seq ?? store.nextSeq(id),
+        at: this.iso(),
+        kind: 'assistant',
+        turn: 'watch',
+        text: result.commands.length === 0 ? result.text.trim() : '',
+        streaming: false,
+        commands: [],
+        ...agent,
+        resumeAt: resetAt.toISOString(),
+      }, true);
+      this.armResume(id, resetAt, messageId);
+      return;
+    }
+    if (error) {
+      // Nobody asked for this turn: the cause goes to diagnostics, and the chat hears only of a streak.
+      const advice = turn.timedOut ? TURN_LIMIT_ERROR : this.recordFailure(id, 'watch', failureCause(error, result.text), result.runner);
+      const failures = store.updateState(id, (state) => ({ ...state, watchFailures: state.watchFailures + 1 })).watchFailures;
+      if (failures < WATCH_NOTICE_AFTER) return;
+      const text = `Background checks keep failing. ${advice}`;
+      // One line for the whole streak: a dead login must not add a message every check.
+      const noticeId = store.state(id).watchNoticeId;
+      const repeat = lastMessage?.kind === 'notice' && lastMessage.id === noticeId ? lastMessage : undefined;
+      if (repeat?.text === text) return;
+      const notice = { id: repeat?.id ?? randomUUID(), seq: repeat?.seq ?? store.nextSeq(id), at: this.iso(), kind: 'notice' as const, text };
+      this.publish(id, notice, true);
+      store.updateState(id, (state) => ({ ...state, watchNoticeId: notice.id }));
+      return;
+    }
+    const reportedAt = this.iso();
+    store.updateState(id, (state) => ({
+      ...state,
+      watchFailures: 0,
+      watchNoticeId: undefined,
+      reported: { ...state.reported, ...Object.fromEntries(snapshot.attention.map((item) => [item.key, reportedAt])) },
+    }));
+    // A quiet check may still withdraw its own cards.
+    const closes = parseAskCloseMarkers(result.text);
+    const raw = stripAskCloseMarkers(result.text).trim();
+    if (!raw || QUIET_LINE.test(raw)) {
+      this.closeMarked(id, closes);
+      if (forced) this.addNotice(id, 'Checked: nothing needs you right now.');
+      return;
+    }
+    const judgement = await this.withRelayedPreview(id, judged(raw));
+    const written = this.publish(id, {
+      id: randomUUID(),
+      seq: store.nextSeq(id),
+      at: this.iso(),
+      kind: 'assistant',
+      turn: 'watch',
+      text: judgement.text,
+      sourceTasks: taskSources(judgement.text).length ? taskSources(judgement.text) : turn.sourceTasks,
+      ...judgedFields(judgement),
+      streaming: false,
+      commands: result.commands,
+      ...agent,
+      ...(this.deps.costVisible() && result.costUsd > 0 ? { costUsd: result.costUsd } : {}),
+    }, true);
+    this.settleAsks(id, written, closes);
+    for (const ask of judgement.moreAsks) {
+      const extra = this.publish(id, {
+        id: randomUUID(), seq: store.nextSeq(id), at: this.iso(), kind: 'assistant', turn: 'watch', text: '', ask,
+        streaming: false, commands: [], ...agent,
+        ...(turn.sourceTasks ? { sourceTasks: turn.sourceTasks } : {}),
+      }, true);
+      this.settleAsks(id, extra, []);
+    }
+    if (judgement.askRefused) this.addNote(id, askRefusedNote(judgement.askRefused));
+    const body = alertBody(judgement);
+    if (body) this.alert(id, written, body, judgement.important ? 'message' : 'question');
+  }
+
+  /** `manager_turn_completed`, and the turn's duration as a timing (stopped turns time nothing). */
+  private reportTurn(manager: Manager, turn: ActiveTurn, startedAt: number, result: DriveResult): void {
+    const { telemetry } = this.deps;
+    if (!telemetry) return;
+    const trigger = MANAGER_TURN_TRIGGER[turn.kind];
+    const outcome = turn.timedOut || (result.error && !turn.stopped) ? 'error' : turn.stopped ? 'stopped' : 'ok';
+    telemetry.track('manager_turn_completed', `${trigger}:${outcome}`);
+    if (outcome === 'stopped') return;
+    telemetry.timing('manager_turn', this.now() - startedAt, {
+      operation: trigger,
+      target: manager.runner !== undefined && isRunnerId(manager.runner) ? manager.runner : 'default',
+      outcome: turn.timedOut ? 'timeout' : outcome === 'error' ? 'error' : 'ok',
+    });
+  }
+
+  /** Keeps a failed turn's real cause in the cockpit log and the manager's state; returns the line a user may see. */
+  private recordFailure(id: string, turn: ManagerTurnKind, cause: string, runner: RunnerId | undefined): string {
+    const kind: ManagerFailureKind = classifyManagerFailure(cause);
+    const safeCause = this.runtimes.get(id)?.active?.publication.redactText(cause) ?? cause;
+    console.warn(`[cezar] manager ${id}: ${turn} turn failed (${kind}): ${safeCause}`);
+    this.deps.store.updateState(id, (state) => ({ ...state, lastFailure: { at: this.iso(), turn, kind, cause: safeCause.slice(0, OUTPUT_LIMIT) } }));
+    return managerFailureMessage(kind, safeCause, runner, kind === 'usage-limit' ? parseUsageLimit(cause, this.now())?.resetAt : undefined);
+  }
+
+  /** Logged for the settings menu, where the user can allow the pattern when it is read-only. */
+  private recordBashDenial(id: string, command: string): void {
+    const manager = this.deps.store.get(id);
+    if (!manager) return;
+    const verdict = isManagerBashAllowed(command, manager.bashAllow);
+    const reason = verdict.ok ? 'Claude Code refused it' : verdict.reason;
+    const publication = this.runtimes.get(id)?.active?.publication;
+    const text = (publication?.redactText(command) ?? command).trim().slice(0, DENIAL_COMMAND_LIMIT);
+    const safeReason = publication?.redactText(reason) ?? reason;
+    this.deps.store.updateState(id, (state) => {
+      const previous = state.bashDenials.find((denial) => denial.command === text);
+      const rest = state.bashDenials.filter((denial) => denial.command !== text);
+      return { ...state, bashDenials: [{ command: text, reason: safeReason, at: this.iso(), count: (previous?.count ?? 0) + 1 }, ...rest].slice(0, DENIALS_KEPT) };
+    });
+  }
+
+  private addCost(id: string, usd: number): void {
+    if (usd > 0) this.deps.store.updateState(id, (state) => ({ ...state, costUsd: state.costUsd + usd }));
+  }
+
+  /**
+   * Parks the current transcripts under their key and brings back `sessionKey`'s, if any. A parked
+   * transcript that missed replies another row wrote since starts over: only the preamble carries them.
+   */
+  private swapSessions(id: string, sessionKey: string): void {
+    const { store } = this.deps;
+    const state = store.state(id);
+    if (state.sessionKey === sessionKey) return;
+    const messages = store.messages(id);
+    // The turn's own streaming placeholder keeps its seq for the reply, so it does not count as seen.
+    const lastSeq = messages.filter((message) => !(message.kind === 'assistant' && message.streaming)).at(-1)?.seq ?? 0;
+    store.updateState(id, (current) => {
+      const parked = { ...current.parkedSessions };
+      if (current.sessionKey) {
+        parked[current.sessionKey] = {
+          ...(current.sessionId ? { sessionId: current.sessionId } : {}),
+          ...(current.watchSessionId ? { watchSessionId: current.watchSessionId } : {}),
+          ...(current.jobSessionId ? { jobSessionId: current.jobSessionId } : {}),
+          sessions: current.sessions,
+          parkedSeq: lastSeq,
+        };
+      }
+      const candidate = parked[sessionKey];
+      const missed = candidate && messages.some((message) => message.kind === 'assistant' && !message.streaming && message.seq > (candidate.parkedSeq ?? 0));
+      const restored = missed ? undefined : candidate;
+      delete parked[sessionKey];
+      // One per chain row at most.
+      const kept = Object.fromEntries(Object.entries(parked).slice(-4));
+      return {
+        ...current,
+        sessionId: restored?.sessionId,
+        watchSessionId: restored?.watchSessionId,
+        jobSessionId: restored?.jobSessionId,
+        sessions: restored?.sessions ?? {},
+        sessionKey,
+        parkedSessions: kept,
+      };
+    });
+  }
+
+  /** One agent session, resumed when there is one; a failed resume restarts from a recap once. */
+  private async drive(
+    id: string,
+    manager: Manager,
+    prompt: string,
+    turn: ActiveTurn,
+    onProgress: (progress: Progress) => void,
+  ): Promise<DriveResult> {
+    const { store, goalsStore } = this.deps;
+    const goalId = turn.goalId;
+    const runner = await this.runnerOf(manager);
+    const sessionKey = `${runner}|${manager.agentProfile ?? ''}`;
+    // A chain keeps each row's transcript, so going back to #1 resumes it while it is still young.
+    if (!goalId && hasChain(manager)) this.swapSessions(id, sessionKey);
+    const state = store.state(id);
+    const field = SESSION_FIELD[turn.kind];
+    const goalSession = goalId && goalsStore ? goalsStore.session(id, goalId) : undefined;
+    const storedId = goalId
+      ? (goalSession?.sessionKey === sessionKey ? goalSession.sessionId : undefined)
+      : (state.sessionKey === sessionKey && this.resumes(turn.kind, state.sessions[turn.kind]) ? state[field] : undefined);
+    // A trial copy carries the real cockpit's session ids: resuming one would write into the real transcript.
+    const resumeId = storedId !== undefined && trialMode() && !this.trialSessions.has(storedId) ? undefined : storedId;
+    const resumable = resumeId !== undefined;
+    const sources = await this.sources(manager);
+    const profile = supportsProfiles(runner) ? await resolveProfileEnvForRoot(undefined, runner, manager.agentProfile) : { env: {} };
+    const planProvider = runner === 'claude' || runner === 'codex' ? runner : undefined;
+    const planProfile = 'profile' in profile ? profile.profile : undefined;
+    turn.planAccount = planProvider && planProfile && !planProfile.apiKeyAccount
+      ? await ledgerAccountRef(planProvider, planProfile).catch(() => undefined)
+      : undefined;
+    const planAccount = turn.planAccount;
+    // Stopped or deleted during setup: building the spec would recreate the workdir.
+    if (turn.stopped) return { text: '', commands: [], costUsd: 0 };
+    const managedKey = managedApiKeyFromEnv(profile.env);
+    if (managedKey) turn.publication.register([managedKey.key]);
+    const apiUrl = process.env.CEZ_API_URL;
+    let shimDir: string | undefined;
+    try {
+      shimDir = ensureManagerShim();
+    } catch (error) {
+      console.warn(`[cezar] manager shim: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const locked = agentModelsLocked();
+    let writable: string | undefined;
+    if (runner === 'claude' && turn.kind !== 'watch') {
+      try {
+        // Real path: Claude matches the resolved one, and a symlinked home would never match.
+        writable = realpathSync(store.filesDir(id));
+      } catch {
+        // a read-only home: the turn still runs, it just cannot Write
+      }
+    }
+    // An unattended watch reads untrusted PR text; where `bashAllowlist` is no fence, the backend's
+    // own read-only mode is. The snapshot is already in the prompt.
+    const readOnlyWatch = turn.kind === 'watch' && !ALLOWLIST_FENCED.has(runner) && canEnforceReadOnly(runner);
+    const bashHook = runner === 'claude' ? managerBashHookCommand() : undefined;
+    // Read per turn, so a revoke applies from the next one; a watch reads untrusted text and gets none.
+    // A trial copy never reaches a connector: its writes would land in the user's real services.
+    const connectorTurn = runner === 'claude' && turn.kind !== 'watch' && !trialMode();
+    // A new chat session hears what it would otherwise have remembered; a watch or job is self-contained.
+    // A fresh session never saw the cards a resumed one would get by id.
+    const unseen = turn.cards?.ids ? prompt.replace(turn.cards.ids, () => turn.cards!.full) : prompt;
+    const goal = goalId && goalsStore ? goalsStore.get(id, goalId) : undefined;
+    const goalPreamble = goalId && goalsStore
+      ? sessionPreamble(
+          goalsStore.allMessages(id, goalId).filter((message) => !(message.kind === 'assistant' && message.streaming)),
+          (goal?.taskRefs ?? []).map((ref) => `[[task:${ref.projectId}/${ref.runId}]]`),
+        )
+      : undefined;
+    const freshPrompt = turn.kind === 'chat' ? `${goalPreamble ?? this.preamble(id, sources)}${unseen}` : prompt;
+    const connectorRules = connectorTurn ? connectorAllowRules(manager.connectors, state.connectors) : [];
+    // A manager with nothing granted loads no connector; a watch never calls one (spec 2026-11-21 § 2.4).
+    const noMcpServers = runner === 'claude' && (!connectorTurn || !hasConnectorGrant(manager.connectors));
+    // Read per turn, so an edit in Settings reaches a resumed session too.
+    const globalInstructions = (await loadWorkspaceConfig().catch(() => null))?.systemPrompt;
+    const workspaceMemory = renderMemory(
+      this.memoryFor(id, (profile.env as Record<string, string | undefined>).CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR).entries,
+    );
+    const goalMemory = goalId ? goalsStore?.renderActiveMemory(id, goalId) : undefined;
+    const combinedMemory = [workspaceMemory, goalMemory].filter(Boolean).join('\n\n');
+    const promptManager = this.watchTimerEnabled(manager) ? manager : { ...manager, cronMinutes: 0 as const };
+    const base: AgentRunSpec = {
+      publication: turn.publication,
+      systemPrompt: managerSystemPrompt(
+        promptManager,
+        sources.map((source) => ({ id: source.id, name: source.name, access: managerAccessOf(manager, source.id) })),
+        connectorTurn ? connectorPromptSection(manager.connectors, state.connectors) : '',
+        // Only where the turn can Write the file it would pass.
+        {
+          textInFiles: runner === 'claude' && writable !== undefined,
+          memory: combinedMemory,
+          globalInstructions,
+        },
+      ),
+      // A session restored from another row may not have seen the cards an ids-only prompt names.
+      userPrompt: resumeId ? (turn.cards?.ids && state.sessions.chat?.cardsDigest !== turn.cards.digest ? unseen : prompt) : freshPrompt,
+      cwd: store.workdir(id),
+      allowedTools: [...MANAGER_ALLOWED_TOOLS, ...(writable ? managerWriteRules(writable) : []), ...connectorRules],
+      bashAllowlist: [...MANAGER_BASH_ALLOWLIST, ...(manager.bashAllow ?? [])],
+      ...(bashHook ? { bashHookCommand: bashHook } : {}),
+      // The user's Bash sandbox blocks the loopback cockpit `cez-manager` talks to; the hook still vets it.
+      ...(runner === 'claude' ? { sandboxExcludedCommands: [...MANAGER_SANDBOX_EXCLUDED] } : {}),
+      // Attachments stay readable: "that screenshot" can come a few turns later.
+      additionalDirectories: [
+        ...sources.filter((source) => source.available).map((source) => source.root),
+        ...(existsSync(store.attachmentsDir(id)) ? [store.attachmentsDir(id)] : []),
+      ],
+      ...(turn.images ? { images: turn.images } : {}),
+      env: {
+        ...profile.env,
+        CEZ_MANAGER_ID: id,
+        CEZ_MANAGER_TURN: turn.kind,
+        CEZ_MANAGER_TURN_TOKEN: turn.token,
+        ...(goalId ? { CEZ_GOAL_ID: goalId } : {}),
+        // A chat turn with no user message is a follow-up (a task or routine event): it may file work anywhere.
+        CEZ_TURN_TRIGGER: turn.kind === 'chat' ? (turn.messageIds?.length ? 'user' : 'followup') : turn.kind,
+        // One memory, cezar's: Claude's own would split it per runner and grow unseen.
+        ...(runner === 'claude' ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
+        ...(manager.bashAllow?.length ? { [MANAGER_BASH_ALLOW_ENV]: JSON.stringify(manager.bashAllow) } : {}),
+        ...(apiUrl ? { CEZ_API_URL: apiUrl } : {}),
+        ...(process.env.CEZ_BIN ? { CEZ_BIN: process.env.CEZ_BIN } : {}),
+        ...(shimDir ? { PATH: `${shimDir}${delimiter}${process.env.PATH ?? ''}` } : {}),
+        ...(readOnlyWatch ? readOnlyEnv() : {}),
+      },
+      ...(readOnlyWatch ? { enforceReadOnly: true } : {}),
+      ...(noMcpServers ? { noMcpServers: true } : {}),
+      ...(planAccount ? { onUsageWindows: (observation) => recordUsageObservation(planAccount, observation) } : {}),
+      ...(manager.model && !locked ? { model: manager.model } : {}),
+      // Another backend refuses an explicit effort, so a manager moved off one drops it.
+      ...(manager.effort && runnerSupportsReasoningEffort(runner) ? { reasoningEffort: manager.effort } : {}),
+    };
+    // The broker inherits the host environment, with turn vars taking precedence.
+    if (runner === 'codex') {
+      const accountOnly = inheritedEndpointEnvFilter(process.env);
+      const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !accountOnly(name)));
+      const { [ENDPOINT_KEY]: _endpointKey, ...turnEnv } = base.env ?? {};
+      base.brokeredShell = codexManagerShell(manager.bashAllow, { ...hostEnv, ...turnEnv });
+    }
+    // A retry is the same user turn: it counts once, measured from the session as it stood before.
+    const origin: TurnOrigin = { startedAt: this.now(), ...(resumeId && state.sessions[turn.kind] ? { prior: state.sessions[turn.kind]! } : {}) };
+    const first = await this.session(id, base, sessionKey, runner, resumeId, turn, onProgress, origin);
+    // A turn that ran a command may have acted: running it twice could act twice.
+    if (!first.error || turn.stopped || turn.timedOut || first.commands.length > 0) return { ...first, runner };
+    const plan = retryPlan(classifyManagerFailure(failureCause(first.error, first.text)), resumable);
+    if (plan === 'none') return { ...first, runner };
+    if (plan === 'again') {
+      await new Promise((resolve) => setTimeout(resolve, this.deps.retryDelayMs ?? RETRY_BACKOFF_MS).unref?.());
+      if (turn.stopped || !store.get(id)) return { ...first, runner };
+      const again = await this.session(id, base, sessionKey, runner, resumeId, turn, onProgress, origin);
+      return { ...again, costUsd: again.costUsd + first.costUsd, runner };
+    }
+    const fresh = await this.session(id, { ...base, userPrompt: freshPrompt }, sessionKey, runner, undefined, turn, onProgress, { startedAt: origin.startedAt });
+    return { ...fresh, costUsd: fresh.costUsd + first.costUsd, runner };
+  }
+
+  private async session(
+    id: string,
+    base: AgentRunSpec,
+    sessionKey: string,
+    runnerId: RunnerId,
+    resumeId: string | undefined,
+    turn: ActiveTurn,
+    onProgress: (progress: Progress) => void,
+    origin: TurnOrigin = { startedAt: this.now() },
+  ): Promise<DriveResult> {
+    const { store } = this.deps;
+    // Claude takes an id we mint; every other backend mints its own and reports it (`session`).
+    const sessionId = resumeId ?? (runnerId === 'claude' ? randomUUID() : undefined);
+    if (sessionId && trialMode()) this.trialSessions.add(sessionId);
+    const spec: AgentRunSpec = { ...base, ...(sessionId ? { sessionId } : {}), ...(resumeId ? { resume: true } : {}) };
+    let committed = '';
+    let draft = '';
+    let costUsd = 0;
+    let error: string | undefined;
+    let saved = false;
+    let resumeHandle: string | undefined;
+    const commands: ManagerCommand[] = [];
+    const bashCommands = new Map<string, string>();
+    const text = () => [committed, draft].filter(Boolean).join('\n\n');
+    const turnStats = new TurnStatsCollector();
+    const turnStartedAt = origin.startedAt;
+    const priorSession = origin.prior;
+    // Read when the throttle flushes, not per token: re-joining a long reply per delta is quadratic.
+    const snapshot: Progress = () => ({ text: text(), commands: [...commands] });
+    const progress = () => onProgress(snapshot);
+    const saveSession = (value: string) => {
+      if (saved || !store.get(id)) return;
+      saved = true;
+      if (turn.goalId && this.deps.goalsStore) {
+        this.deps.goalsStore.saveSession(id, turn.goalId, value, sessionKey);
+        return;
+      }
+      const field = SESSION_FIELD[turn.kind];
+      store.updateState(id, (state) => ({
+        ...state,
+        // A transcript does not follow a runner or account change: drop its siblings with it.
+        ...(state.sessionKey === sessionKey ? {} : { sessionId: undefined, watchSessionId: undefined, jobSessionId: undefined }),
+        [field]: value,
+        sessionKey,
+      }));
+    };
+    const onEvent = (event: AgentEvent) => {
+      turnStats.event(event);
+      // An error first means no transcript exists; resuming it would only fail again.
+      if (sessionId && event.type !== 'error') saveSession(sessionId);
+      switch (event.type) {
+        case 'session':
+          saved = false;
+          saveSession(resumeHandle ?? event.sessionId);
+          resumeHandle = undefined;
+          break;
+        case 'text':
+          committed = [committed, turn.publication.redactText(event.text)].filter(Boolean).join('\n\n');
+          draft = '';
+          progress();
+          break;
+        case 'tool-call':
+          if (event.tool === 'Bash' && typeof (event.input as { command?: unknown } | undefined)?.command === 'string') {
+            bashCommands.set(event.id, (event.input as { command: string }).command);
+          }
+          commands.push({ id: event.id, tool: event.tool, summary: commandSummary(event.input, turn.publication) || event.tool });
+          progress();
+          break;
+        case 'tool-result': {
+          const bash = bashCommands.get(event.toolCallId);
+          if (bash !== undefined && event.isError && BASH_DENIED.test(event.result)) this.recordBashDenial(id, bash);
+          const index = commands.findIndex((command) => command.id === event.toolCallId);
+          const command = commands[index];
+          if (command) {
+            const output = turn.publication.redactText(event.result).slice(0, OUTPUT_LIMIT);
+            commands[index] = { ...command, output, ...(event.isError ? { isError: true } : {}) };
+            progress();
+          }
+          break;
+        }
+        case 'cost':
+          costUsd += event.usd;
+          break;
+        // The first is the cause; the CLI's "exited with code 1" that follows it is only the effect.
+        case 'error':
+          error ??= event.message;
+          break;
+        case 'mcp-servers':
+          // A turn that loaded none would report every server gone; the probe still sees them.
+          if (!base.noMcpServers) this.observeConnectors(id, event);
+          break;
+        default:
+          break;
+      }
+    };
+    const onUiEvent = (event: UiEvent) => {
+      if (event.type === 'item.delta' && event.field === 'text') {
+        draft += event.delta;
+        progress();
+      }
+    };
+    if (turn.stopped) return { text: '', commands, costUsd };
+    turn.started = true;
+    this.emitChange(id);
+    // Its own consumer: tasks this manager starts count on those tasks, never here.
+    const planUsage = turn.planAccount ? new PlanUsageTracker(turn.planAccount.provider, turn.planAccount, {
+      id: managerConsumerId(id), kind: 'manager', title: store.get(id)?.name ?? id, managerId: id,
+    }, { part: turn.kind, ...(turn.ledgerMessageId ? { messageId: turn.ledgerMessageId } : {}), endOnClose: true }) : undefined;
+    try {
+      // In a trial only what the user typed reaches the real model; follow-ups, watches and jobs stay mocked.
+      const typed = turn.kind === 'chat' && (turn.messageIds?.length ?? 0) > 0;
+      const runner = this.deps.runnerFor?.(runnerId) ?? (typed ? trialRealAiRunner(runnerId) : undefined) ?? createRunner(runnerId);
+      const options: ApiKeySessionOptions = {
+        autoEndAfterFirstTurn: true,
+        joinTextDeltas: true,
+        onResumeSession: ({ sessionId }) => { resumeHandle = sessionId; },
+        onUiEvent: (event) => { planUsage?.ui(event); onUiEvent(event); },
+      };
+      const session = runner.startSession(spec, (event) => { planUsage?.event(event); onEvent(event); }, options);
+      turn.session = session;
+      if (turn.stopped) session.interrupt();
+      await session.result;
+    } catch (cause) {
+      error ??= cause instanceof Error ? cause.message : String(cause);
+    }
+    const sessionTurn = (priorSession?.turns ?? 0) + 1;
+    const stats = turnStats.stats({
+      fresh: !resumeId,
+      sessionTurn,
+      ...(sessionId ? { session: sessionId.slice(0, 8) } : {}),
+      ...(priorSession ? { idleMs: turnStartedAt - msOf(priorSession.lastAt) } : {}),
+    });
+    // A watch that reported nothing new is "quiet": the hint weighs its cadence against that.
+    planUsage?.close({ ...(turn.kind === 'watch' ? { quiet: !judged(text().replace(QUIET_LINE, '').trim()).text } : {}), turn: stats });
+    if (saved && store.get(id) && !turn.goalId) {
+      const at = this.iso();
+      store.updateState(id, (state) => {
+        const cardsDigest = !error && turn.cards ? turn.cards.digest : resumeId ? state.sessions[turn.kind]?.cardsDigest : undefined;
+        return {
+          ...state,
+          sessions: {
+            ...state.sessions,
+            [turn.kind]: {
+              // Seen only once the turn ran; a failed one keeps what the resumed transcript had.
+              ...(cardsDigest !== undefined ? { cardsDigest } : {}),
+              startedAt: priorSession?.startedAt ?? new Date(turnStartedAt).toISOString(),
+              lastAt: at,
+              turns: sessionTurn,
+              ...(turnStats.context > 0 ? { contextTokens: turnStats.context } : priorSession?.contextTokens !== undefined ? { contextTokens: priorSession.contextTokens } : {}),
+            },
+          },
+        };
+      });
+    }
+    return { text: turn.publication.redactText(committed || draft), commands, costUsd, ...(error ? { error } : {}) };
+  }
+
+  // ---- the timer ---------------------------------------------------------------------------
+
+  private nextDue(manager: Manager, now: number): number | undefined {
+    if (manager.inactive) return undefined;
+    const resume = this.deps.store.state(manager.id).resume;
+    if (resume) return Math.max(msOf(resume.at), now);
+    const dues = manager.jobs.filter((job) => job.enabled).map((job) => jobDueAt(manager, job));
+    if (this.watchTimerEnabled(manager)) dues.push(this.checkDueAt(manager, this.deps.store.state(manager.id)));
+    return dues.length > 0 ? Math.max(Math.min(...dues), now) : undefined;
+  }
+
+  /** Armed for the earliest due manager, never for none. Missed ticks collapse into one. */
+  private reschedule(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    if (!this.started || this.disposed) return;
+    const now = this.now();
+    const dues = this.deps.store.list().flatMap((manager) => this.nextDue(manager, now) ?? []);
+    if (dues.length === 0) return;
+    const delay = Math.min(Math.max(Math.min(...dues) - now, TICK_FLOOR_MS), MAX_TIMER_MS);
+    this.timer = outsideRelayScope(() => setTimeout(() => {
+      this.tick();
+      this.reschedule();
+    }, delay));
+    this.timer.unref?.();
+  }
+
+  /** Public for tests; the timer is its only production caller. */
+  tick(): void {
+    // A trial copy runs no watch, job or held replay: only what the user does there.
+    if (trialMode()) return;
+    const now = this.now();
+    for (const manager of this.deps.store.list()) {
+      if (manager.inactive) continue;
+      const runtime = this.runtime(manager.id);
+      if (runtime.active || runtime.queue.length > 0) continue;
+      const resume = this.deps.store.state(manager.id).resume;
+      if (resume) {
+        if (msOf(resume.at) > now) continue;
+        // Claimed in `runTurn`: a cockpit that loses the lease drops it, as it does a timed watch.
+        this.enqueue(manager.id, { kind: 'resume' });
+      }
+      const state = this.deps.store.state(manager.id);
+      // Held by a usage limit until now: the turn they were owed.
+      if (resume && state.followups.length > 0) this.enqueueFollowups(manager.id);
+      if (this.watchTimerEnabled(manager) && this.checkDueAt(manager, state) <= now) {
+        this.enqueue(manager.id, { kind: 'watch', forced: false });
+      }
+      for (const job of manager.jobs) {
+        if (!job.enabled || jobDueAt(manager, job) > now) continue;
+        this.enqueue(manager.id, { kind: 'job', jobId: job.id });
+      }
+    }
+  }
+
+  // ---- agent chain (spec 2026-11-25-manager-agent-chain) -------------------------------------
+
+  /** Usage-limit holds this process recorded, per manager: `accountHolds()` is asked on every pump. */
+  private readonly chainHolds = new Map<string, Map<string, number>>();
+  /** Sessions this trial process started; every other id came with the copy (`trialMode`). */
+  private readonly trialSessions = new Set<string>();
+  private chainHoldsLoaded = false;
+
+  /** Rows a manager's chain has exhausted, as the queue keys them, so tasks avoid them too. */
+  accountHolds(): { deadlines: ReadonlyMap<string, number>; deadline: ReadonlySet<string>; inFlight: ReadonlySet<string> } {
+    if (!this.chainHoldsLoaded) {
+      this.chainHoldsLoaded = true;
+      // Inside a pump: loading must not re-enter the semaphore.
+      for (const manager of this.deps.store.list()) if (hasChain(manager)) this.syncChainHolds(manager.id, false);
+    }
+    const now = this.now();
+    const deadlines = new Map<string, number>();
+    for (const holds of this.chainHolds.values()) {
+      for (const [key, until] of holds) if (until > now) deadlines.set(key, Math.min(until, deadlines.get(key) ?? Infinity));
+    }
+    return { deadlines, deadline: new Set(deadlines.keys()), inFlight: new Set() };
+  }
+
+  private readonly chainHoldTimers = new Map<string, NodeJS.Timeout>();
+
+  private syncChainHolds(id: string, notify = true): void {
+    const manager = this.deps.store.get(id);
+    const now = this.now();
+    const holds = new Map<string, number>();
+    // Only a manager with a chain shares its limits: one without backups behaves as it always did.
+    if (manager && hasChain(manager)) {
+      for (const hold of Object.values(this.deps.store.state(id).chain?.holds ?? {})) {
+        const until = msOf(hold.until);
+        if (hold.accountKey && hold.reason === 'usage-limit' && until > now) holds.set(hold.accountKey, Math.max(until, holds.get(hold.accountKey) ?? 0));
+      }
+    }
+    const before = JSON.stringify([...(this.chainHolds.get(id) ?? [])]);
+    if (holds.size > 0) this.chainHolds.set(id, holds);
+    else this.chainHolds.delete(id);
+    // A queue waiting on one of these must hear when it ends: nothing else wakes it.
+    clearTimeout(this.chainHoldTimers.get(id));
+    this.chainHoldTimers.delete(id);
+    if (holds.size > 0) {
+      const timer = setTimeout(() => this.syncChainHolds(id), Math.min(Math.min(...holds.values()) - now + 1_000, MAX_TIMER_MS));
+      timer.unref?.();
+      this.chainHoldTimers.set(id, timer);
+    }
+    if (notify && before !== JSON.stringify([...holds])) this.deps.onAccountHoldsChanged?.();
+  }
+
+  private async rowInfo(row: ChainRow): Promise<RowInfo> {
+    const runner = row.runner !== undefined && isRunnerId(row.runner) ? row.runner : await this.deps.defaultRunner();
+    const limit = await this.deps.accountLimit?.(runner, row.agentProfile).catch(() => undefined);
+    const account = limit?.account ?? row.agentProfile ?? DEFAULT_AGENT_ACCOUNT_ID;
+    const label = limit?.label ?? (row.agentProfile ?? 'default account');
+    return {
+      row,
+      ref: { slot: row.slot, runner, profileId: account, label, ...(row.model ? { model: row.model } : {}) },
+      key: rowKey(runner, account),
+      accountKey: `${runner}:${account}`,
+      ...(limit?.until !== undefined ? { workspaceUntil: limit.until } : {}),
+      ...(limit?.endpointState ? { endpointState: limit.endpointState } : {}),
+    };
+  }
+
+  /** Why this row cannot answer now: its own hold, or a workspace hold on its account. */
+  private rowHold(id: string, info: RowInfo, now: number): ChainHold | undefined {
+    if (info.endpointState && info.endpointState !== 'connected') {
+      return { reason: info.endpointState === 'no-credit' ? 'billing' : 'auth', until: '' };
+    }
+    const own = this.deps.store.state(id).chain?.holds[info.key];
+    if (own && msOf(own.until) > now && !(info.endpointState === 'connected' && (own.reason === 'auth' || own.reason === 'billing'))) return own;
+    if (info.workspaceUntil !== undefined && info.workspaceUntil > now) return { until: new Date(info.workspaceUntil).toISOString(), reason: 'held' };
+    return undefined;
+  }
+
+  private updateChain(id: string, change: (chain: NonNullable<ManagerState['chain']>) => NonNullable<ManagerState['chain']>): void {
+    this.deps.store.updateState(id, (state) => ({ ...state, chain: change(state.chain ?? { holds: {} }) }));
+    this.syncChainHolds(id);
+  }
+
+  private setActive(id: string, slot: number, reason: ManagerAgentSwitchReason): void {
+    this.updateChain(id, (chain) => {
+      if (slot === 0) {
+        const { active: _active, ...rest } = chain;
+        return rest;
+      }
+      return { ...chain, active: { slot, reason, since: chain.active?.slot === slot ? chain.active.since : this.iso() } };
+    });
+  }
+
+  private chainNotice(id: string, manager: Manager, from: RowInfo, to: RowInfo, reason: ManagerAgentSwitchReason, until?: string): void {
+    const lost: Array<'connectors' | 'write'> = to.ref.runner !== 'claude' && hasConnectorGrant(manager.connectors) ? ['connectors'] : [];
+    const reconnect = reason === 'auth' && isRunnerId(from.ref.runner) ? { provider: from.ref.runner, profileId: from.ref.profileId } : undefined;
+    const activeGoalId = this.runtime(id).active?.goalId;
+    const notice: ManagerMessage = {
+      id: randomUUID(),
+      seq: activeGoalId && this.deps.goalsStore ? this.deps.goalsStore.nextSeq(id, activeGoalId) : this.deps.store.nextSeq(id),
+      at: this.iso(),
+      kind: 'notice',
+      text: switchNoticeText(from.ref, to.ref, reason, until, lost),
+      agentSwitch: {
+        from: from.ref,
+        to: to.ref,
+        reason,
+        ...(until ? { until } : {}),
+        ...(lost.length ? { lost } : {}),
+        ...(reconnect ? { reconnect } : {}),
+      },
+    };
+    if (activeGoalId) this.publishGoal(id, activeGoalId, notice, true);
+    else this.publish(id, notice, true);
+    this.emitChange(id);
+  }
+
+  /** Back to #1. A settings edit also forgets login, billing and CLI retries, which it may have fixed. */
+  private resetChain(id: string, manager: Manager, switchBack: boolean): void {
+    const chain = this.deps.store.state(id).chain;
+    if (!chain) return;
+    const was = chain.active?.slot ?? 0;
+    this.updateChain(id, (current) => ({
+      holds: Object.fromEntries(Object.entries(current.holds).filter(([, hold]) => !switchBack && (hold.reason === 'usage-limit' || hold.reason === 'held'))),
+    }));
+    if (!switchBack || was === 0 || !hasChain(manager)) return;
+    void Promise.all([this.rowInfo(chainOf(manager)[Math.min(was, chainOf(manager).length - 1)]!), this.rowInfo(chainOf(manager)[0]!)])
+      .then(([from, to]) => this.chainNotice(id, manager, from, to, 'manual'), () => undefined);
+  }
+
+  /** A login is back: no row waits on it any longer (spec 2026-11-18-inline-account-reconnect). */
+  private releaseAuthHolds(provider: string, profileId: string): void {
+    const key = rowKey(provider, profileId);
+    for (const manager of this.deps.store.list()) {
+      const hold = this.deps.store.state(manager.id).chain?.holds[key];
+      if (hold?.reason !== 'auth') continue;
+      this.updateChain(manager.id, (chain) => ({ ...chain, holds: Object.fromEntries(Object.entries(chain.holds).filter(([other]) => other !== key)) }));
+    }
+  }
+
+  /** The row a turn starts on, with the notice when that is not the row that answered last. */
+  private async chainPlan(id: string, manager: Manager): Promise<ChainPlan | undefined> {
+    if (!hasChain(manager)) return undefined;
+    const rows = chainOf(manager);
+    const infos = await Promise.all(rows.map((row) => this.rowInfo(row)));
+    const now = this.now();
+    const state = this.deps.store.state(id);
+    const active = Math.min(state.chain?.active?.slot ?? 0, rows.length - 1);
+    const preferred = manager.failback === 'manual' ? active : 0;
+    const { row, skipped } = pickRow(rows, preferred, (candidate) => this.rowHold(id, infos[candidate.slot]!, now));
+    // Every row held: the preferred row is tried as today, but nothing switched, so no notice.
+    if (row.slot !== active && skipped.length < rows.length) {
+      if (row.slot === 0) {
+        this.chainNotice(id, manager, infos[active]!, infos[0]!, 'back');
+        this.setActive(id, 0, 'back');
+      } else {
+        const blocked = skipped.find((entry) => entry.row.slot === active) ?? skipped[0];
+        const cause = blocked?.hold;
+        const reason = cause?.reason ?? 'held';
+        this.chainNotice(id, manager, infos[blocked?.row.slot ?? active]!, infos[row.slot]!, reason, reason === 'usage-limit' || reason === 'held' ? cause?.until : undefined);
+        this.setActive(id, row.slot, reason);
+      }
+    }
+    return { rows, infos, row };
+  }
+
+  /**
+   * One turn across the chain: a row that runs out of limits, loses its login, its credits or its CLI
+   * hands the same turn to the next open row. A manager without backups runs exactly `drive`.
+   */
+  private async driveChain(
+    id: string,
+    manager: Manager,
+    plan: ChainPlan | undefined,
+    prompt: string,
+    turn: ActiveTurn,
+    onProgress: (progress: Progress) => void,
+    hooks: { cutOff?: (partial: DriveResult, ref: ManagerAgentRef) => void; resumed?: () => void } = {},
+  ): Promise<ChainOutcome> {
+    if (!plan) return { result: await this.drive(id, manager, prompt, turn, onProgress), ran: manager };
+    const { rows, infos } = plan;
+    const attempted = new Set<number>();
+    let row = plan.row;
+    let current = prompt;
+    let spent = 0;
+    for (;;) {
+      attempted.add(row.slot);
+      const info = infos[row.slot]!;
+      const ran = withRow(manager, row);
+      const attempt = await this.drive(id, ran, current, turn, onProgress);
+      spent += attempt.costUsd;
+      const result = { ...attempt, costUsd: spent };
+      if (!this.deps.store.get(id)) return { result, ran, ref: info.ref };
+      const now = this.now();
+      const resetAt = this.usageLimit(result, turn);
+      const cause = result.error ? failureCause(result.error, result.text) : undefined;
+      const reason = cause && !turn.stopped && !turn.timedOut ? failoverReason(classifyManagerFailure(cause), resetAt !== undefined) : undefined;
+      if (!reason) {
+        // A turn that got through proves the row works again.
+        if (!result.error && !turn.stopped && this.deps.store.state(id).chain?.holds[info.key]) {
+          this.updateChain(id, (chain) => ({ ...chain, holds: Object.fromEntries(Object.entries(chain.holds).filter(([key]) => key !== info.key)) }));
+        }
+        // Every row was held and the preferred one got through anyway: it is the one answering now.
+        if (!result.error && !turn.stopped && (this.deps.store.state(id).chain?.active?.slot ?? 0) !== row.slot) {
+          this.setActive(id, row.slot, row.slot === 0 ? 'back' : 'held');
+        }
+        return { result, ran, ref: info.ref };
+      }
+      const reset = resetAt?.getTime() ?? (reason === 'usage-limit' ? parseUsageLimit(cause!, now)?.resetAt.getTime() : undefined);
+      const hold = holdFor(reason, this.deps.store.state(id).chain?.holds[info.key], now, reset);
+      this.updateChain(id, (chain) => ({ ...chain, holds: { ...chain.holds, [info.key]: { ...hold, ...(reason === 'usage-limit' ? { accountKey: info.accountKey } : {}) } } }));
+      const next = nextRow(rows, row.slot, attempted, (candidate) => this.rowHold(id, infos[candidate.slot]!, now));
+      if (!next) {
+        // Every row is out: wait for the first reset, as a manager without backups waits for its own.
+        const release = reason === 'usage-limit' && this.deps.autoResume?.() !== false
+          ? earliestRelease(infos.map((candidate) => this.rowHold(id, candidate, now)))
+          : undefined;
+        return { result, ran, ref: info.ref, ...(release !== undefined ? { exhaustedUntil: new Date(release) } : {}) };
+      }
+      hooks.cutOff?.(result, info.ref);
+      this.chainNotice(id, manager, info, infos[next.slot]!, reason, reason === 'usage-limit' ? hold.until : undefined);
+      this.setActive(id, next.slot, reason);
+      hooks.resumed?.();
+      current = `${cutOffNote(refName(info.ref), result.commands)}${prompt}`;
+      row = next;
+    }
+  }
+
+  /** `activeAgent` for the summary: only while a backup answers. */
+  private async activeAgentOf(manager: Manager, state: ManagerState): Promise<ManagerSummary['activeAgent'] | undefined> {
+    const active = state.chain?.active;
+    if (!hasChain(manager) || !active || active.slot === 0) return undefined;
+    const rows = chainOf(manager);
+    const row = rows[active.slot];
+    if (!row) return undefined;
+    const [info, primary] = await Promise.all([this.rowInfo(row), this.rowInfo(rows[0]!)]);
+    const hold = this.rowHold(manager.id, primary, this.now());
+    return {
+      agent: info.ref,
+      reason: active.reason,
+      since: active.since,
+      ...(hold?.until ? { primaryBackAt: hold.until } : {}),
+    };
+  }
+
+  // ---- sessions and memory (spec 2026-11-21-manager-short-sessions-and-memory) ---------------
+
+  /** Watches and jobs always start over; a chat resumes only a warm, small, young transcript. */
+  private resumes(kind: ActiveTurn['kind'], meta: ManagerState['sessions']['chat']): boolean {
+    if (kind !== 'chat' || !meta) return false;
+    const now = this.now();
+    return now - msOf(meta.lastAt) < SESSION_IDLE_MS
+      && now - msOf(meta.startedAt) < SESSION_AGE_MS
+      && (meta.contextTokens ?? 0) < SESSION_CONTEXT_MAX;
+  }
+
+  /** What a new chat session starts from besides memory: recent exchanges and followed tasks. */
+  private preamble(id: string, sources: ManagerProjectSource[]): string {
+    const { store } = this.deps;
+    const messages = store.messages(id).filter((message) => !(message.kind === 'assistant' && message.streaming));
+    const tasks = Object.entries(store.state(id).follows)
+      .sort(([, a], [, b]) => msOf(b.at) - msOf(a.at))
+      .slice(0, PREAMBLE_TASKS)
+      .flatMap(([key]) => {
+        const [projectId, runId] = key.split('/');
+        const run = projectId && runId ? findRun(sources.find((source) => source.id === projectId)?.runs() ?? [], runId) : undefined;
+        return run ? [`- [[task:${projectId}/${run.id}]] ${run.status}${run.prNumber !== undefined ? `, PR #${run.prNumber}` : ''}: ${run.title ?? run.task.slice(0, 80)}`] : [];
+      });
+    return sessionPreamble(messages, tasks);
+  }
+
+  /** The manager's memory, importing Claude Code's auto-memory for its workdir once. */
+  private memoryFor(id: string, claudeConfigDir?: string): MemoryFile {
+    const { store } = this.deps;
+    const dir = store.dir(id);
+    const current = readMemory(dir, (message) => console.warn(`[cezar] ${message}`)) ?? { entries: [] };
+    if (current.imported) return current;
+    const at = this.iso();
+    const imported = claudeAutoMemory(store.workdir(id), claudeConfigDir, at).filter((entry) => !current.entries.some((other) => other.key === entry.key));
+    let entries = current.entries;
+    for (const entry of imported) {
+      const next = setMemoryEntry({ entries }, entry.key, { kind: entry.kind, text: entry.text, ...(entry.why ? { why: entry.why } : {}) }, at, 'import');
+      if ('error' in next) continue;
+      entries = next.entries;
+    }
+    const file: MemoryFile = { ...current, entries, imported: { at, count: entries.length - current.entries.length } };
+    try {
+      writeMemory(dir, file);
+    } catch (error) {
+      console.warn(`[cezar] manager ${id} memory: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return file;
+  }
+
+  async memoryInstructions(manager: Manager, goal?: Goal) {
+    const [config, context] = await Promise.all([
+      loadWorkspaceConfig(),
+      goal ? this.goalChecklistContext(manager, goal, true) : undefined,
+    ]);
+    return memoryInstructionSources(manager, config.systemPrompt, context?.goal, context?.priorities);
+  }
+
+  /** Memory reaches every later system prompt unfenced, and a watch reads untrusted text: no write
+   *  lands while one runs. The route cannot tell the cockpit from the agent, so the user's waits too. */
+  watching(id: string): boolean {
+    return this.runtimes.get(id)?.active?.kind === 'watch';
+  }
+
+  /**
+   * Resolve the caller from the token `cez-manager` sends (`MANAGER_TURN_TOKEN_HEADER`). A missing token
+   * leaves the caller unattributed, and a token that doesn't match the running turn is treated as ended (#2616).
+   */
+  callerTurn(id: string, token: string | undefined): ManagerTurnKind | 'ended' | undefined {
+    if (token === undefined) return undefined;
+    const active = this.runtimes.get(id)?.active;
+    return active && active.token === token ? active.kind : 'ended';
+  }
+
+  /** Goal writes accept chat and job turns. During a watch, an unattributed caller also has to wait. */
+  goalWriteRefusal(id: string, token: string | undefined): { error: string; status: 403 | 409 } | undefined {
+    const caller = this.callerTurn(id, token);
+    if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
+    if (token && this.runtimes.get(id)?.active?.removalRequestId) {
+      return { error: 'Use the scoped checklist removal tool during this turn.', status: 403 };
+    }
+    if (caller === 'watch') return { error: WATCH_REFUSAL, status: 409 };
+    if (caller === undefined && this.watching(id)) return { error: WATCH_IN_PROGRESS, status: 409 };
+    return undefined;
+  }
+
+  /** The tool can only propose for the goal this turn is actually answering. */
+  proposeGoalCompletion(id: string, goalId: string, evidence: string, token: string | undefined): { actionId: string } | ManagerRefusal {
+    const active = this.runtimes.get(id)?.active;
+    if (this.callerTurn(id, token) !== 'chat' || active?.goalId !== goalId) {
+      return { error: 'Completion can only be proposed from this goal’s current chat turn.', status: 403 };
+    }
+    const goals = this.deps.goalsStore;
+    const goal = goals?.get(id, goalId);
+    if (!goals || !goal) return { error: 'goal not found', status: 404 };
+    if (goal.status !== 'active') return { error: 'Only an active goal can be proposed for completion.', status: 409 };
+    const pending = goals.pendingCompletion(id, goalId);
+    if (pending) return { actionId: pending.id };
+    const message = this.publishGoal(id, goalId, {
+      id: randomUUID(),
+      seq: goals.nextSeq(id, goalId),
+      at: this.iso(),
+      kind: 'action',
+      action: { type: 'complete-goal', goalTitle: goal.title.slice(0, 160), evidence },
+      sourceTasks: taskSources(evidence),
+      status: 'pending',
+    }, true);
+    return { actionId: message.id };
+  }
+
+  settleGoalCompletion(id: string, goalId: string, message: Extract<ManagerMessage, { kind: 'action' }>, status: 'done' | 'rejected' | 'dismissed', result: string): void {
+    const current = this.deps.goalsStore?.message(id, goalId, message.id);
+    if (current?.kind !== 'action' || current.action.type !== 'complete-goal' || current.status !== 'pending') return;
+    this.publishGoal(id, goalId, { ...current, status, result }, true);
+  }
+
+  /** The Claude config dir a turn would import from: the manager's account, not the server's own. */
+  private async claudeConfigDir(manager: Manager): Promise<string | undefined> {
+    const runner = await this.runnerOf(manager);
+    const profile = supportsProfiles(runner) ? await resolveProfileEnvForRoot(undefined, runner, manager.agentProfile) : { env: {} };
+    return (profile.env as Record<string, string | undefined>).CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR;
+  }
+
+  async memory(id: string): Promise<ManagerMemoryResponse | undefined> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return undefined;
+    return memoryResponse(this.memoryFor(id, await this.claudeConfigDir(manager)));
+  }
+
+  async compactMemory(id: string): Promise<ManagerMemoryCompaction | undefined> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return undefined;
+    const sources = await this.memoryInstructions(manager);
+    return memoryCompaction(readMemory(this.deps.store.dir(id)) ?? { entries: [] }, sources);
+  }
+
+  async setMemory(id: string, key: string, input: PutManagerMemoryInput, token?: string): Promise<ManagerMemoryResponse | ManagerRefusal | undefined> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return undefined;
+    const blocked = this.goalWriteRefusal(id, token);
+    if (blocked) return blocked;
+    const [configDir, sources] = await Promise.all([
+      this.claudeConfigDir(manager),
+      input.source === 'manager' ? this.memoryInstructions(manager) : [],
+    ]);
+    if (!this.deps.store.get(id)) return undefined;
+    const refusal = this.goalWriteRefusal(id, token);
+    if (refusal) return refusal;
+    const dir = this.deps.store.dir(id);
+    const next = setMemoryEntry(this.memoryFor(id, configDir), key, input, this.iso(), input.source, sources);
+    return persistMemoryResult(dir, next);
+  }
+
+  async removeMemory(id: string, key: string, token?: string): Promise<ManagerMemoryResponse | ManagerRefusal | undefined> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return undefined;
+    const blocked = this.goalWriteRefusal(id, token);
+    if (blocked) return blocked;
+    const configDir = await this.claudeConfigDir(manager);
+    if (!this.deps.store.get(id)) return undefined;
+    const refusal = this.goalWriteRefusal(id, token);
+    if (refusal) return refusal;
+    const next = removeMemoryEntry(this.memoryFor(id, configDir), key);
+    return persistMemoryResult(this.deps.store.dir(id), next);
+  }
+
+  // ---- connectors (spec 2026-11-12-manager-connectors) --------------------------------------
+
+  private async runnerOf(manager: Manager): Promise<RunnerId> {
+    return manager.runner !== undefined && isRunnerId(manager.runner) ? manager.runner : this.deps.defaultRunner();
+  }
+
+  /** Every Claude session's init, chat, watch, job, probe and call alike: the status churns. */
+  private observeConnectors(id: string, event: Extract<AgentEvent, { type: 'mcp-servers' }>): ObservedConnectors | undefined {
+    if (!this.deps.store.get(id)) return undefined;
+    return this.deps.store.updateState(id, (state) => ({ ...state, connectors: observeConnectors(event, state.connectors, this.iso()) })).connectors;
+  }
+
+  private connectorsOf(manager: Manager, runner: RunnerId): ManagerConnectorsResponse {
+    if (runner !== 'claude') return { available: false, reason: CONNECTORS_CLAUDE_ONLY, servers: [] };
+    const observed = this.deps.store.state(manager.id).connectors;
+    return { available: true, ...(observed ? { observedAt: observed.observedAt } : {}), servers: connectorInfos(manager.connectors, observed) };
+  }
+
+  async connectors(id: string): Promise<ManagerConnectorsResponse | undefined> {
+    const manager = this.deps.store.get(id);
+    return manager ? this.connectorsOf(manager, await this.runnerOf(manager)) : undefined;
+  }
+
+  /** A Claude session with no tools, ended as soon as its init reports the servers: no model turn is needed. */
+  async refreshConnectors(id: string): Promise<ManagerConnectorsResponse | ManagerRefusal | undefined> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return undefined;
+    if (manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
+    const runner = await this.runnerOf(manager);
+    if (runner !== 'claude') return this.connectorsOf(manager, runner);
+    const profile = await resolveProfileEnvForRoot(undefined, runner, manager.agentProfile);
+    let session: AgentSession | undefined;
+    let seen = false;
+    const stop = () => {
+      if (!session) return;
+      if (session.hardStop) session.hardStop();
+      else session.interrupt();
+    };
+    try {
+      session = (this.deps.runnerFor ?? createRunner)(runner).startSession({
+        userPrompt: 'Reply with OK.',
+        // A connector probe: it answers nothing the user reads, so nothing can steer it.
+        globalInstructions: false,
+        cwd: this.deps.store.workdir(id),
+        allowedTools: [],
+        env: { ...profile.env, CEZ_MANAGER_ID: id },
+      }, (event) => {
+        if (event.type !== 'mcp-servers') return;
+        this.observeConnectors(id, event);
+        seen = true;
+        stop();
+      }, { autoEndAfterFirstTurn: true });
+      // An init that arrived before `session` was assigned could not stop it.
+      if (seen) stop();
+      const limit = setTimeout(stop, CONNECTOR_PROBE_LIMIT_MS);
+      limit.unref?.();
+      await session.result.catch(() => undefined).finally(() => clearTimeout(limit));
+    } catch (error) {
+      console.warn(`[cezar] manager ${id} connector probe: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const current = this.deps.store.get(id);
+    return current ? this.connectorsOf(current, runner) : undefined;
+  }
+
+  /**
+   * One approved call, and nothing else: a one-shot session whose only allowed tool is that one,
+   * fenced by a `PreToolUse` hook that denies any input but the approved one.
+   */
+  private async callConnector(id: string, action: ConnectorCall): Promise<{ ok: boolean; result: string }> {
+    const { store } = this.deps;
+    const manager = store.get(id);
+    if (!manager) return { ok: false, result: 'manager not found' };
+    if (manager.inactive) return { ok: false, result: 'This manager is inactive: reactivate it to run the call.' };
+    const runner = await this.runnerOf(manager);
+    if (runner !== 'claude') return { ok: false, result: CONNECTORS_CLAUDE_ONLY };
+    const name = action.connectorName ?? connectorDisplayName(action.connector, store.state(id).connectors);
+    const unavailable = { ok: false, result: `${name} is temporarily unavailable. Try again when it reconnects.` };
+    const tool = connectorToolName(action.connector, action.tool);
+    const approved = canonicalJson(action.args);
+    const profile = await resolveProfileEnvForRoot(undefined, runner, manager.agentProfile);
+    const fence = connectorCallFence(tool, action.args);
+    const inputs = new Map<string, unknown>();
+    const results: Array<{ input: unknown; result: string; isError: boolean }> = [];
+    let gone = false;
+    let text = '';
+    let error: string | undefined;
+    let session: AgentSession | undefined;
+    const stop = () => {
+      if (!session) return;
+      if (session.hardStop) session.hardStop();
+      else session.interrupt();
+    };
+    try {
+      session = (this.deps.runnerFor ?? createRunner)(runner).startSession({
+        systemPrompt: 'You run one tool call the user approved in cezar, exactly as approved, and nothing else.',
+        userPrompt: connectorCallPrompt(tool, action.args),
+        // The user approved this exact call; instructions must not rewrite it after the fact.
+        globalInstructions: false,
+        cwd: store.workdir(id),
+        allowedTools: [tool],
+        env: { ...profile.env, CEZ_MANAGER_ID: id },
+        claudeSettings: fence.settings,
+        ...(manager.model && !agentModelsLocked() ? { model: manager.model } : {}),
+      }, (event) => {
+        switch (event.type) {
+          case 'mcp-servers': {
+            const server = this.observeConnectors(id, event)?.servers.find((candidate) => candidate.key === action.connector);
+            // `pending` may still connect within the session; anything else will not.
+            if (!server || (server.status !== 'pending' && (server.status !== 'connected' || !event.tools.includes(tool)))) {
+              gone = true;
+              stop();
+            }
+            break;
+          }
+          case 'tool-call':
+            if (event.tool === tool) inputs.set(event.id, event.input);
+            break;
+          case 'tool-result':
+            if (inputs.has(event.toolCallId)) results.push({ input: inputs.get(event.toolCallId), result: event.result, isError: event.isError });
+            break;
+          case 'text':
+            text += event.text;
+            break;
+          case 'error':
+            error = event.message;
+            break;
+          default:
+            break;
+        }
+      }, { autoEndAfterFirstTurn: true });
+      if (gone) stop();
+      const limit = setTimeout(stop, CONNECTOR_CALL_LIMIT_MS);
+      limit.unref?.();
+      await session.result.catch((cause) => {
+        error ??= cause instanceof Error ? cause.message : String(cause);
+      }).finally(() => clearTimeout(limit));
+    } finally {
+      fence.cleanup();
+    }
+    const done = results.find((call) => !call.isError);
+    if (done) {
+      // The hook is the fence; this only says so loudly if it ever failed open.
+      if (canonicalJson(done.input ?? {}) !== approved) return { ok: false, result: `The call ran with input other than the approved one. Check ${name} now.` };
+      // The summary leads so the card reads as a sentence; the raw reply stays for the manager.
+      const summary = text.split('\n').map((line) => line.trim()).find(Boolean)?.slice(0, 300);
+      const raw = clipResult(done.result);
+      return { ok: true, result: [summary, raw].filter(Boolean).join('\n') || `Called ${action.tool}.` };
+    }
+    if (gone || text.includes(CONNECTOR_UNAVAILABLE)) return unavailable;
+    const failed = results.at(-1);
+    if (failed) return { ok: false, result: clipResult(`The call failed: ${failed.result}`) };
+    return { ok: false, result: error ? clipResult(`The call did not run: ${error}`) : 'The call did not run.' };
+  }
+
+  // ---- the agent's tools -------------------------------------------------------------------
+
+  private async toolScope(id: string, projectId: string | undefined, write: boolean): Promise<{ manager: Manager; source?: ManagerProjectSource } | ManagerRefusal> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    if (write && this.runtimes.get(id)?.active?.kind === 'watch') return { error: WATCH_REFUSAL, status: 409 };
+    if (projectId === undefined) return { manager };
+    const source = (await this.sources(manager)).find((candidate) => candidate.id === projectId);
+    if (!source) return { error: `this manager is not connected to project ${projectId}`, status: 403 };
+    return { manager, source };
+  }
+
+  private async forward(path: string, init?: { method: string; body?: unknown }): Promise<Response> {
+    return this.deps.request(`/api/v1${path}`, {
+      method: init?.method ?? 'GET',
+      headers: { host: '127.0.0.1', ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+  }
+
+  /** Whether the project runs tasks in its checkout by default (spec 2026-10-20-trunk-based-projects).
+   *  An unreadable config answers no: the request then goes out as asked. */
+  private async inPlaceProject(prefix: string): Promise<boolean> {
+    const response = await this.forward(`${prefix}/config`).catch(() => undefined);
+    if (!response?.ok) return false;
+    const config = (await response.json().catch(() => ({}))) as { taskWorkspace?: unknown };
+    return config.taskWorkspace === 'in-place';
+  }
+
+  private static async refusalOf(response: Response): Promise<ManagerRefusal> {
+    const body = (await response.json().catch(() => ({}))) as { error?: unknown };
+    const status = response.status;
+    return {
+      error: typeof body.error === 'string' ? body.error : `${status} ${response.statusText}`,
+      status: status === 400 || status === 403 || status === 404 || status === 409 ? status : 502,
+    };
+  }
+
+  /** Tool reads and writes can discover a source after the turn started. */
+  private rememberTaskSource(id: string, projectId: string, runId: string): void {
+    const active = this.runtimes.get(id)?.active;
+    if (active && !active.sourceTasks?.some((entry) => entry.projectId === projectId && entry.runId === runId)) {
+      active.sourceTasks = [...(active.sourceTasks ?? []), { projectId, runId }];
+    }
+  }
+
+  async taskDetail(id: string, projectId: string, runId: string): Promise<ManagerTaskDetail | ManagerRefusal> {
+    const scope = await this.toolScope(id, projectId, false);
+    if ('error' in scope) return scope;
+    const source = scope.source;
+    const rows = source ? taskDetailRows(source.runs(), runId) : undefined;
+    if (!source || !rows) return { error: 'task not found', status: 404 };
+    this.rememberTaskSource(id, projectId, rows.task.runId);
+    const lastMessage = lastAssistantText(source.root, rows.task.runId);
+    return { ...rows, ...(lastMessage ? { lastMessage } : {}) };
+  }
+
+  /** The user's own chat message, read off the log: `fromMessage` copies it verbatim, attachments too. */
+  private forwardOf(id: string, ref: string): Forward | ManagerRefusal {
+    const { store } = this.deps;
+    // A goal turn answers the goal's own chat: its messages come first, then the workspace's.
+    const goalId = this.runtimes.get(id)?.active?.goalId;
+    const goalMessages = goalId ? this.deps.goalsStore?.allMessages(id, goalId) ?? [] : [];
+    const newestFirst = [...goalMessages.slice().reverse(), ...[...store.messages(id)].reverse()];
+    const wanted = ref === 'last' ? this.runtimes.get(id)?.active?.messageIds?.at(-1) : ref;
+    const message = wanted ? newestFirst.find((candidate) => candidate.id === wanted) : newestFirst.find((candidate) => candidate.kind === 'user');
+    if (message?.kind !== 'user') return { error: ref === 'last' ? 'there is no user message to forward' : `no user message ${ref} in this chat`, status: 404 };
+    return this.forwardedUserMessage(id, message);
+  }
+
+  private forwardedUserMessage(id: string, message: Extract<ManagerMessage, { kind: 'user' }>): Forward {
+    const images: AttachmentInput[] = [];
+    const skipped: string[] = [];
+    let total = 0;
+    for (const attachment of message.attachments ?? []) {
+      const label = attachment.name ?? attachment.file;
+      let data: string;
+      try {
+        data = readFileSync(join(this.deps.store.attachmentsDir(id), attachment.file)).toString('base64');
+      } catch {
+        skipped.push(label);
+        continue;
+      }
+      // The bounds `POST /runs` and `/messages` hold an attachment list to (`attachmentInputSchema`).
+      if (data.length > ATTACHMENT_BASE64_LIMIT || total + data.length > MAX_ATTACHMENTS_TOTAL_BASE64 || images.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+        skipped.push(label);
+        continue;
+      }
+      total += data.length;
+      images.push({ mediaType: attachment.mediaType, data, ...(attachment.name ? { name: attachment.name } : {}) });
+    }
+    return {
+      text: message.text,
+      images,
+      forwarded: { messageId: message.id, chars: message.text.length, attachments: images.length, ...(skipped.length > 0 ? { skipped } : {}) },
+    };
+  }
+
+  /** The text a task receives: the model's words, then the forwarded message. Placeholders refused. */
+  private composed(id: string, written: string | undefined, input: { fromMessage?: string; allowPlaceholder?: boolean }, postingTask?: string): { text: string; forward?: Forward } | ManagerRefusal {
+    const forward = input.fromMessage !== undefined ? this.forwardOf(id, input.fromMessage) : undefined;
+    if (forward && 'error' in forward) return forward;
+    // A forward brings the content itself, so only bare text can have lost it to a placeholder.
+    const marker = forward || input.allowPlaceholder ? undefined : placeholderIn(written);
+    if (marker) return { error: placeholderRefusal(marker), status: 400 };
+    const combined = forward ? withForwarded(written, forward.text, forward.images.length) : written ?? '';
+    const text = postingTask && !forward ? this.restoreDraftMapping(id, combined, postingTask) : combined;
+    if (typeof text !== 'string') return text;
+    if (text.length > FORWARD_TEXT_LIMIT) {
+      return { error: `the text and the forwarded message come to ${text.length} characters; a task takes at most ${FORWARD_TEXT_LIMIT}. Shorten your part, or forward without one.`, status: 400 };
+    }
+    return { text, ...(forward ? { forward } : {}) };
+  }
+
+  private restoreDraftMapping(id: string, text: string, postingTask: string) {
+    const turn = this.runtimes.get(id)?.active;
+    if (!turn?.messageIds?.length || !text.includes(`${PREVIEW_KEPT_PREFIX} `)) return text;
+    const answers = turn.messageIds.flatMap((messageId) => {
+      const message = turn.goalId
+        ? this.deps.goalsStore?.message(id, turn.goalId, messageId)
+        : this.deps.store.message(id, messageId);
+      return message?.kind === 'user' ? [message.text] : [];
+    });
+    return withRecoveredDraftMapping(text, answers, postingTask);
+  }
+
+  /** `retry` prefers its old account while allowed and uses the selected account's configured model.
+   *  `fileInGoal: false` lets callers file their task themselves. `explicit` is a cockpit launch that
+   *  uses only the goal the user named. Both still use an explicitly named goal for the brief. */
+  /**
+   * Starts a task. `defaults` (or, from a chat turn, the Options on the messages it answers) fill what
+   * the input left out; when they make the task fail, it starts without them and says so (item-7d3375).
+   */
+  async createTask(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; model?: string; allowed: boolean }, fileInGoal: boolean | 'explicit' = true, user?: { attachments: AttachmentInput[] }, turnToken?: string, defaults?: SayTaskDefaults): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+    const manager = this.deps.store.get(id);
+    if (manager) {
+      // A PR review runs in the project whose remote holds the PR's repo, whichever path named another (item-2d27cf).
+      const writable = (await this.sources(manager)).filter((source) => source.available && managerAccessOf(manager, source.id) === 'write');
+      const home = await prReviewHome(input, writable);
+      if (home !== input.projectId) input = { ...input, projectId: home };
+    }
+    const chosen = defaults ?? (retry ? undefined : this.turnTaskDefaults(id, turnToken));
+    const { input: filled, applied } = manager ? applyTaskDefaults(input, chosen, manager, managerAccessOf(manager, input.projectId) === 'read') : { input, applied: [] };
+    const landed = (created: ManagerCreateTaskResponse): ManagerCreateTaskResponse => {
+      if (created.goal) this.landTurnWork(id, turnToken, created.goal, { task: { projectId: created.projectId, runId: created.runId } });
+      return created;
+    };
+    if (!applied.length) {
+      const once = await this.createTaskOnce(id, input, retry, fileInGoal, user, turnToken);
+      return 'error' in once ? once : landed(once);
+    }
+    const first = await this.createTaskOnce(id, filled, retry, fileInGoal, user, turnToken);
+    if (!('error' in first)) return landed(first);
+    const plain = await this.createTaskOnce(id, input, retry, fileInGoal, user, turnToken);
+    if ('error' in plain) return plain;
+    const left = `started without the user's Options (${applied.join(', ')}): ${first.error}`.slice(0, 500);
+    return landed({ ...plain, notice: [plain.notice, left].filter(Boolean).join('; ') });
+  }
+
+  /** The Options on the user messages the running chat turn answers, when `token` is that turn's. */
+  private turnTaskDefaults(id: string, token: string | undefined): SayTaskDefaults | undefined {
+    const active = this.runtimes.get(id)?.active;
+    if (!token || !active || active.token !== token || active.kind !== 'chat' || !active.messageIds?.length) return undefined;
+    const goalId = active.goalId;
+    return messagesTaskDefaults(active.messageIds.map((messageId) => (goalId ? this.deps.goalsStore?.message(id, goalId, messageId) : undefined) ?? this.deps.store.message(id, messageId)));
+  }
+
+  private async createTaskOnce(id: string, input: ManagerCreateTaskInput, retry?: { runner?: string; agentProfile?: string; model?: string; allowed: boolean }, fileInGoal: boolean | 'explicit' = true, user?: { attachments: AttachmentInput[] }, turnToken?: string): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+    const caller = this.callerTurn(id, turnToken);
+    if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
+    const jobTurn = caller === 'job' ? this.runtimes.get(id)?.active : undefined;
+    const scope = await this.toolScope(id, input.projectId, true);
+    if ('error' in scope) return scope;
+    const goal = fileInGoal === true ? this.taskGoal(id, input) : input.goalId === undefined ? undefined : this.goalFor(id, input);
+    if (goal && 'error' in goal) return goal;
+    /** Files the task under the turn's goal; the response names the goal, or why it was not filed. */
+    const filed = (runId: string, notice?: string, requestedAt?: string): Pick<ManagerCreateTaskResponse, 'goal' | 'notice'> => {
+      const job = jobTurn?.jobId && jobTurn.goalId === goal?.id && requestedAt ? { id: jobTurn.jobId, requestedAt } : undefined;
+      const missed = fileInGoal ? this.fileUnderGoal(id, goal, input.projectId, runId, job) : undefined;
+      const said = [notice, missed].filter(Boolean).join('; ');
+      return { ...(fileInGoal && goal && !missed ? { goal: { id: goal.id, title: goal.title } } : {}), ...(said ? { notice: said } : {}) };
+    };
+    const readOnly = managerAccessOf(scope.manager, input.projectId) === 'read';
+    if (readOnly) {
+      if (input.dispatch || (input.workflow && input.workflow !== 'quick-task')) {
+        return { error: `${input.projectId} is read-only for this manager: only a plain read-only task can start there`, status: 403 };
+      }
+    }
+    const composed = this.composed(id, input.task, input);
+    if ('error' in composed) return composed;
+    const { forward } = composed;
+    const images = user?.attachments ?? forward?.images ?? [];
+    const workflowName = input.workflow ?? 'quick-task';
+    const root = scope.source?.root;
+    const workflowCatalog = root ? (await loadWorkflows(root)).workflows : [];
+    const workflowDef = workflowCatalog.find((w) => w.name === workflowName);
+    const workflowCompatible = (candidateRunner: RunnerId) =>
+      readOnly || workflowSupportsBackend(workflowDef, candidateRunner, workflowCatalog);
+    // A task nobody pointed at an account runs on the workspace's (`taskAgentsOf`); under Automatic
+    // (no task list) a runner or account the manager names on purpose still goes through.
+    const pointed = input.runner !== undefined || input.agentProfile !== undefined;
+    const agents = (scope.manager.taskAgents || !pointed ? taskAgentsOf(scope.manager) : undefined)
+      ?.filter((agent): agent is ManagerTaskAgent & { runner: RunnerId } => isRunnerId(agent.runner));
+    const preferred = await this.runnerOf(scope.manager);
+    const matching = agents?.filter((agent) => (!input.runner || agent.runner === input.runner)
+      && (input.agentProfile === undefined || agent.agentProfile === input.agentProfile));
+    if (matching?.length === 0) {
+      return { error: 'Choose an agent account from the manager’s selected accounts for new tasks', status: 403 };
+    }
+    const compatibleAgents = agents?.filter((agent) => workflowCompatible(agent.runner));
+    const candidates = matching?.filter((agent) => workflowCompatible(agent.runner));
+    if (matching && candidates?.length === 0) {
+      const refusal = noCompatibleRunnerRefusal(workflowDef, matching.map((agent) => agent.runner), workflowCatalog);
+      return { error: refusal ?? `No allowed agent supports workflow "${workflowName}"`, status: 400 };
+    }
+    const now = this.now();
+    let choice: TaskAgentChoice | undefined;
+    let fallbackOptions: AccountOption[] | undefined;
+    /** The runner picked when every listed account has capacity: --model/--effort are refused, not dropped, there. */
+    let firstRunner: string | undefined;
+    // Roles on the list switch on routing (spec 2026-11-25-manager-task-routing); none keeps the original order.
+    const roles = agents && routedByRoles(scope.manager) ? roleRouting(scope.manager) : undefined;
+    if (compatibleAgents && candidates) {
+      // The manager's settings are the default: a retried task's own account, then its own runner, then list order.
+      // With roles, list order is the order (Backup rows are used top to bottom).
+      const rank = (agent: ManagerTaskAgent) => (roles ? 0 : retry?.allowed && agent.runner === retry.runner && agent.agentProfile === retry.agentProfile ? 0 : agent.runner === preferred ? 1 : 2);
+      const ordered = [...candidates].sort((a, b) => rank(a) - rank(b));
+      const load = roles ? this.deps.accountLoad?.() : undefined;
+      const allowed = await Promise.all([...compatibleAgents].sort((a, b) => rank(a) - rank(b)).map(async (agent) => {
+        const option = await this.accountOption(agent.runner, agent.agentProfile, root);
+        if (!roles) return option;
+        const usage = option.endpointState ? undefined : fiveHourUsedPercent(option.runner, option.account, now);
+        return { ...option, role: agent.role ?? 'main', load: load?.get(`${option.runner}:${option.account}`) ?? 0, ...(usage !== undefined ? { usage } : {}) };
+      }));
+      const options = ordered.map((agent) => allowed.find((option) => option.runner === agent.runner && option.agentProfile === agent.agentProfile)!)
+        .filter((option) => !option.endpointState || option.endpointState === 'connected');
+      if (options.length === 0) return { error: 'The selected API-key accounts need a valid key or credit. Check them in Settings → Agents → Accounts.', status: 409 };
+      const own = roles && retry?.allowed && input.agentProfile === undefined
+        ? options.find((option) => option.runner === retry.runner && option.agentProfile === retry.agentProfile && option.role === 'main')
+        : undefined;
+      // A retry keeps its own Main account while it is open: its cache is warm.
+      const ownOpen = own && (own.until === undefined || own.until <= now) && (roles?.maxRunning === undefined || (own.load ?? 0) < roles.maxRunning);
+      choice = ownOpen ? { chosen: own, reason: `retry: its own account ${own.runner} · ${own.label}` } : chooseTaskAgent(options, {
+        explicitAccount: input.agentProfile !== undefined, fromSettings: true, allowed, now,
+        ...(roles ? { roles } : {}),
+        ...(input.runner && candidates.length < compatibleAgents.length ? { narrowedBy: `--runner ${input.runner}` } : {}),
+      });
+      firstRunner = options[0]?.runner;
+      const picked = choice.chosen;
+      // An explicit --runner or --account keeps a usage-limit fallback on that runner, as does "same agent only".
+      const sameRunner = input.runner !== undefined || input.agentProfile !== undefined || scope.manager.taskLimitSwitch === 'same-agent';
+      // The whole list, the task's own account included: admission skips whichever account just ran
+      // out, so a dispatched child on another listed account still falls back to this one.
+      // "Wait for the reset" records an empty list: the task keeps the reset-time auto-resume.
+      fallbackOptions = scope.manager.taskLimitSwitch === 'wait' ? [] : allowed.filter((option, index) => (!sameRunner || option.runner === picked.runner)
+        && allowed.findIndex((other) => other.runner === option.runner && other.account === option.account) === index);
+    }
+    const runner = choice?.chosen.runner ?? scope.manager.taskRunner ?? input.runner ?? preferred;
+    const agentProfile = choice ? choice.chosen.agentProfile : input.agentProfile;
+    if (!isRunnerId(runner)) return { error: `unknown runner: ${runner}`, status: 400 };
+    if (!readOnly) {
+      const workflowRefusal = readOnlyWorkflowRefusal(workflowDef, runner, workflowCatalog);
+      if (workflowRefusal) return { error: workflowRefusal, status: 400 };
+    }
+    const accountIssue = await this.accountIssue(runner, agentProfile);
+    if (accountIssue) return accountIssue;
+    if (!choice) {
+      const option = await this.accountOption(runner, agentProfile, root);
+      if (option.endpointState && option.endpointState !== 'connected') return { error: 'This API-key account needs a valid key or credit. Check it in Settings → Agents → Accounts.', status: 409 };
+      choice = chooseTaskAgent([option], { explicitAccount: agentProfile !== undefined, fromSettings: false, now });
+    }
+    // --model/--effort are checked on the runner the task really landed on. A runner the flags did not
+    // pin (a limit skip off the first listed runner, a retry on another runner) drops only what fails
+    // there; anywhere else a bad flag is refused with the valid choices, as before.
+    const unpinned = (firstRunner !== undefined && !input.runner && firstRunner !== runner)
+      || (retry?.runner !== undefined && retry.runner !== runner);
+    // Default models from Settings → Agents (when not locked) and per-row pins on `taskAgents`.
+    const modelsLocked = agentModelsLocked(root);
+    const projectConfig = !modelsLocked && root ? await loadConfig(root).catch(() => undefined) : undefined;
+    const configuredModelFor = (candidateRunner: RunnerId, candidateProfile?: string) => modelsLocked ? undefined
+      : agents?.find((agent) => agent.runner === candidateRunner && agent.agentProfile === candidateProfile)?.model;
+    const defaultModelFor = (candidateRunner: RunnerId, candidateProfile?: string): string | undefined => {
+      const projectModel = projectConfig?.defaultModelsAuto?.[candidateRunner] ? undefined : projectConfig?.defaultModels?.[candidateRunner];
+      return configuredModelFor(candidateRunner, candidateProfile) ?? projectModel;
+    };
+    const requestedModel = input.model;
+    const retryAccount = !modelsLocked && retry?.model && retry.runner && isRunnerId(retry.runner)
+      ? await this.accountOption(retry.runner, retry.agentProfile, root)
+      : undefined;
+    const inheritedModelFor = (option: AccountOption) => {
+      if (!retryAccount || configuredModelFor(option.runner, option.agentProfile)) return undefined;
+      if ((retryAccount.endpointState || option.endpointState)
+        && (retryAccount.runner !== option.runner || retryAccount.account !== option.account)) return undefined;
+      return retry?.model;
+    };
+    const inheritedModel = inheritedModelFor(choice.chosen);
+    if (!requestedModel && inheritedModel) input = { ...input, model: inheritedModel };
+    // Antigravity's effort is a model variant: --effort becomes the matching model id. Asked for
+    // explicitly (--runner antigravity, an antigravity --model, the first listed agent) a missing
+    // variant is refused; reached by a limit fallback it takes the closest variant, or is dropped.
+    let effortNote: string | undefined;
+    if (runner === 'antigravity' && input.effort) {
+      const models = await this.antigravityModels();
+      const viaFallback = unpinned && input.runner !== 'antigravity' && !(input.model && isAntigravityModel(input.model, models ?? []));
+      if (viaFallback) {
+        const mapped = closestAntigravityEffort({ effort: input.effort, model: await this.antigravityDefault(defaultModelFor(runner, agentProfile), root), models });
+        effortNote = mapped.note;
+        input = { ...input, ...(mapped.model ? { model: mapped.model } : {}), effort: undefined };
+      } else {
+        const mapped = await this.antigravityEffort(input.model, input.effort, defaultModelFor(runner, agentProfile), root, models);
+        if ('error' in mapped && !retry) return mapped;
+        // A retry's flags are the old run's, so one that cannot apply here is dropped, as below.
+        effortNote = 'error' in mapped ? `--effort ${input.effort} dropped: ${mapped.error}` : mapped.note;
+        input = { ...input, ...('error' in mapped ? {} : { model: mapped.model }), effort: undefined };
+      }
+      choice = { ...choice, reason: `${choice.reason}; ${effortNote}` };
+    }
+    let carried = input;
+    if (input.model || input.effort) {
+      const issue = await this.modelIssue(runner, input.model, input.effort, choice.chosen.endpointState !== undefined);
+      if (issue && !unpinned) return issue;
+      if (issue) {
+        // Dropped only when another allowed runner can use it: a flag the manager typed that no listed
+        // runner accepts (a typo) is refused with the valid choices, as when nothing moved. A retry's
+        // flags are the old run's, so they are only ever dropped.
+        const runners = retry ? [] as RunnerId[] : [...new Set((compatibleAgents ?? []).map((agent) => agent.runner))].filter((other) => other !== runner);
+        const usable = async (check: (other: RunnerId) => Promise<ManagerRefusal | undefined>) => {
+          for (const other of runners) if (!(await check(other))) return true;
+          return false;
+        };
+        const refusedHere = (model?: string, effort?: string) => this.modelIssue(runner, model, effort, choice!.chosen.endpointState !== undefined);
+        // Refused as if nothing had moved: the valid choices of the first listed runner, not the landed one.
+        const asFirst = (firstRunner ?? runner) as RunnerId;
+        if (!retry && input.model && (await refusedHere(input.model)) && !(await usable((other) => this.modelIssue(other, input.model, undefined)))) {
+          return (await this.modelIssue(asFirst, input.model, undefined)) ?? issue;
+        }
+        if (!retry && input.effort && (await refusedHere(undefined, input.effort)) && !(await usable((other) => this.modelIssue(other, undefined, input.effort)))) {
+          return (await this.modelIssue(asFirst, undefined, input.effort)) ?? issue;
+        }
+        const model = input.model && !(await refusedHere(input.model)) ? input.model : undefined;
+        const effort = input.effort && !(await refusedHere(model, input.effort)) ? input.effort : undefined;
+        carried = { ...input, model, effort };
+        const dropped = [input.model && !model && `--model ${input.model}`, input.effort && !effort && `--effort ${input.effort}`].filter(Boolean).join(' and ');
+        choice = { ...choice, reason: `${choice.reason}; ${dropped} dropped: not valid on ${runner}` };
+      }
+    }
+    const effectiveModel = carried.model ?? defaultModelFor(runner, agentProfile);
+    // Resolve each fallback's model before any Antigravity effort mapping changes the selected model.
+    const modelValidOn = new Map<string, boolean>();
+    const fallback: Array<{ provider: RunnerId; profileId: string; model?: string }> | undefined = fallbackOptions && [];
+    for (const option of fallbackOptions ?? []) {
+      const model = requestedModel || inheritedModelFor(option);
+      if (model && !option.endpointState && !modelValidOn.has(option.runner)) {
+        modelValidOn.set(option.runner, !(await this.modelIssue(option.runner, model, undefined)));
+      }
+      const entryModel = model
+        ? (option.endpointState || modelValidOn.get(option.runner) ? model : undefined)
+        : defaultModelFor(option.runner, option.agentProfile);
+      fallback!.push({ provider: option.runner, profileId: option.account, ...(entryModel ? { model: entryModel } : {}) });
+    }
+    const agentNote = `Agent chosen by manager ${scope.manager.name}: ${choice.chosen.runner} · ${choice.chosen.label} — ${choice.reason}`;
+    const prefix = `/p/${encodeURIComponent(input.projectId)}`;
+    // Keep one review task and one fix task per pull request: if this request starts a review or
+    // fix for a PR that already has a matching non-archived/non-failed/non-cancelled task, continue
+    // that existing task instead of creating a duplicate.
+    if (!retry && !input.dispatch && !user) {
+      const prTask = classifyPrTaskKind(workflowName, input.title, input.task ?? composed.text);
+      const existing = prTask
+        ? findExistingPrTask(scope.source?.runs() ?? [], prTask.prNumber, prTask.kind, readOnly)
+        : undefined;
+      if (prTask && existing) {
+        const requestedAt = this.iso();
+        const msgBody = { text: composed.text, ...(forward && forward.images.length > 0 ? { images: forward.images } : {}) };
+        const runPath = `${prefix}/runs/${encodeURIComponent(existing.id)}`;
+        const delivered = await this.forward(`${runPath}/messages`, { method: 'POST', body: msgBody });
+        const resumed = delivered.ok
+          ? delivered
+          : delivered.status === 409
+            ? await this.forward(`${runPath}/continue`, { method: 'POST', body: msgBody })
+            : delivered;
+        if (resumed.ok) {
+          this.recordFollow(id, input.projectId, existing.id, this.iso(), true);
+          this.rememberTaskSource(id, input.projectId, existing.id);
+          const named = `${input.title ?? ''}\n${input.task ?? ''}`;
+          this.managerActed(
+            id,
+            {
+              tasks: [followKey(input.projectId, existing.id), ...taskSources(named).map((task) => followKey(task.projectId, task.runId))],
+              prs: [{ projectId: input.projectId, number: prTask.prNumber }, ...prRefs(named)],
+            },
+            'you continued that task since',
+          );
+          return {
+            projectId: input.projectId,
+            runId: existing.id,
+            ...(forward ? { forwarded: forward.forwarded } : {}),
+            ...filed(existing.id, `Continued existing ${prTask.kind} task for PR #${prTask.prNumber} (${existing.id})`, requestedAt),
+          };
+        }
+      }
+    }
+    // A dispatch root always gets its own worktree, which overrides a trunk-based project's in-place
+    // workspace: no Commit to the base branch, no auto-land. The project's model wins over the flag.
+    const dispatchIgnored = input.dispatch === true && (await this.inPlaceProject(prefix));
+    const dispatch = input.dispatch === true && !dispatchIgnored;
+    // Before the request: anything the run does after it starts is news to this manager.
+    const followedAt = this.iso();
+    const response = await this.forward(`${prefix}/runs`, {
+      method: 'POST',
+      body: {
+        workflow: input.workflow ?? 'quick-task',
+        task: composed.text,
+        ...(images.length > 0 ? { images } : {}),
+        ...(readOnly ? { readOnly: true, enforceReadOnly: true } : {}),
+        runner,
+        ...(agentProfile !== undefined ? { agentProfile } : {}),
+        ...(effectiveModel ? { model: effectiveModel } : {}),
+        ...(carried.effort ? { reasoningEffort: carried.effort } : {}),
+        ...(dispatch ? { dispatch: {} } : {}),
+        startedByManager: {
+          id: scope.manager.id,
+          name: scope.manager.name,
+          ...(goal ? { goal: { id: goal.id, createdAt: goal.createdAt } } : {}),
+        },
+        managerAgent: {
+          note: agentNote.slice(0, 500),
+          ...(fallback ? { fallback: fallback.slice(0, 10) } : {}),
+          // The queue may move a routed task to an account that frees up; an explicit --account or
+          // --runner stays, since the queue's targets span every agent on the list.
+          ...(roles && input.agentProfile === undefined && input.runner === undefined
+            ? { routed: true, modelExplicit: Boolean(requestedModel && carried.model) }
+            : {}),
+        },
+      },
+    });
+    if (!response.ok) return ManagerEngine.refusalOf(response);
+    const run = (await response.json()) as { id: string };
+    if (jobTurn) (jobTurn.jobStartedTasks ??= []).push({ projectId: input.projectId, runId: run.id });
+    this.recordFollow(id, input.projectId, run.id, followedAt, true);
+    this.deps.telemetry?.track('manager_task_started', managerWorkflowLabel(input.workflow));
+    if (input.title) {
+      await this.forward(`${prefix}/runs/${encodeURIComponent(run.id)}`, { method: 'PATCH', body: { title: input.title } }).catch(() => undefined);
+    }
+    this.rememberTaskSource(id, input.projectId, run.id);
+    const named = `${input.title ?? ''}\n${input.task ?? ''}`;
+    this.managerActed(id, { tasks: taskSources(named).map((task) => followKey(task.projectId, task.runId)), prs: prRefs(named) }, 'you started a task on it since');
+    return {
+      projectId: input.projectId,
+      runId: run.id,
+      ...(forward ? { forwarded: forward.forwarded } : {}),
+      ...filed(run.id, [dispatchIgnored && `dispatch ignored: ${input.projectId} runs tasks in place`, effortNote].filter(Boolean).join('; ') || undefined, followedAt),
+      agent: {
+        runner: choice.chosen.runner,
+        ...(choice.chosen.agentProfile !== undefined ? { agentProfile: choice.chosen.agentProfile } : {}),
+        account: choice.chosen.account,
+        label: choice.chosen.label,
+        reason: choice.reason,
+        ...(choice.queuedUntil !== undefined ? { queuedUntil: new Date(choice.queuedUntil).toISOString() } : {}),
+      },
+      ...(choice.warning ? { warning: choice.warning } : {}),
+    };
+  }
+
+  /** One account's usage-limit state, from the workspace holds; unknown = capacity. */
+  private async accountOption(runner: RunnerId, agentProfile: string | undefined, repoRoot?: string): Promise<AccountOption> {
+    const state = await this.deps.accountLimit?.(runner, agentProfile, repoRoot).catch(() => undefined);
+    return {
+      runner,
+      ...(agentProfile !== undefined ? { agentProfile } : {}),
+      account: state?.account ?? agentProfile ?? 'default',
+      label: state?.label ?? agentProfile ?? 'automatic account',
+      ...(state?.until !== undefined ? { until: state.until } : {}),
+      ...(state?.endpointState ? { endpointState: state.endpointState } : {}),
+    };
+  }
+
+  /** The accounts new tasks may use and their limit state, for `cez-manager status`. */
+  private async accountStates(manager: Manager, sources: ManagerProjectSource[]): Promise<ManagerAccountState[]> {
+    const root = sources.find((source) => source.available)?.root;
+    const agents = taskAgentsOf(manager)?.filter((agent): agent is ManagerTaskAgent & { runner: RunnerId } => isRunnerId(agent.runner))
+      ?? [{ runner: manager.taskRunner && isRunnerId(manager.taskRunner) ? manager.taskRunner : await this.runnerOf(manager) }];
+    const now = this.now();
+    return Promise.all(agents.map(async (agent) => {
+      const option = await this.accountOption(agent.runner, agent.agentProfile, root);
+      return {
+        runner: option.runner,
+        ...(option.agentProfile !== undefined ? { agentProfile: option.agentProfile } : {}),
+        account: option.account,
+        label: option.label,
+        ...(option.until !== undefined && option.until > now ? { outOfLimitsUntil: new Date(option.until).toISOString() } : {}),
+      };
+    }));
+  }
+
+  /** A live task takes the message; a finished one is continued with it. */
+  async taskMessage(id: string, input: ManagerTaskMessageInput, user?: { attachments: AttachmentInput[] }): Promise<ManagerTaskMessageResponse | ManagerRefusal> {
+    const scope = await this.toolScope(id, input.projectId, true);
+    if ('error' in scope) return scope;
+    // A write task told what to do next would be write access by proxy; so would an Ask task,
+    // whose read-only tools some backends ignore.
+    if (managerAccessOf(scope.manager, input.projectId) === 'read' && !scope.source?.runs().find((run) => run.id === input.runId)?.enforceReadOnly) {
+      return { error: `${input.projectId} is read-only for this manager: it can only message read-only tasks`, status: 403 };
+    }
+    const composed = this.composed(id, input.text, input, user ? undefined : followKey(input.projectId, input.runId));
+    if ('error' in composed) return composed;
+    const { forward } = composed;
+    const images = user?.attachments ?? forward?.images ?? [];
+    const body = { text: composed.text, ...(images.length > 0 ? { images } : {}) };
+    if (!user) this.rememberTaskSource(id, input.projectId, input.runId);
+    // Recorded only once the task took the message: a refusal changed nothing to report.
+    const sent = () => {
+      this.managerActed(id, { tasks: [followKey(input.projectId, input.runId)] }, 'you messaged that task since');
+      return { ok: true as const, ...(forward ? { forwarded: forward.forwarded } : {}) };
+    };
+    const path = `/p/${encodeURIComponent(input.projectId)}/runs/${encodeURIComponent(input.runId)}`;
+    if (input.model || input.effort || input.freshContext) {
+      // A live session cannot change engine or drop its conversation mid-turn: only a Continue can.
+      const run = scope.source?.runs().find((candidate) => candidate.id === input.runId);
+      if (!run) return { error: 'task not found', status: 404 };
+      // An idle park has no live session, so a Continue may change its engine like a finished task's.
+      if (LIVE_STATUSES.has(run.status) && !isIdleParked(run)) {
+        const flags = [input.model || input.effort ? '--model and --effort' : '', input.freshContext ? '--fresh' : ''].filter(Boolean).join(' and ');
+        return { error: `task ${input.runId} is ${run.status}: ${flags} apply only when continuing a finished task. Send the message without them, or wait for it to finish`, status: 409 };
+      }
+      let { model, effort } = input;
+      let notice: string | undefined;
+      if (effort && run.runner === 'antigravity') {
+        const mapped = await this.antigravityEffort(model, effort, model ? undefined : run.model, scope.source?.root);
+        if ('error' in mapped) return mapped;
+        ({ model, note: notice } = mapped);
+        effort = undefined;
+      }
+      const issue = model || effort ? await this.modelIssue(run.runner ?? 'claude', model, effort) : undefined;
+      if (issue) return issue;
+      const continued = await this.forward(`${path}/continue`, {
+        method: 'POST',
+        body: {
+          ...body,
+          ...(model ? { model } : {}),
+          ...(effort ? { reasoningEffort: effort } : {}),
+          ...(input.freshContext ? { freshContext: true } : {}),
+        },
+      });
+      return continued.ok ? { ...sent(), ...(notice ? { notice } : {}) } : ManagerEngine.refusalOf(continued);
+    }
+    const delivered = await this.forward(`${path}/messages`, { method: 'POST', body });
+    if (delivered.ok) return sent();
+    if (delivered.status !== 409) return ManagerEngine.refusalOf(delivered);
+    const continued = await this.forward(`${path}/continue`, { method: 'POST', body });
+    return continued.ok ? sent() : ManagerEngine.refusalOf(continued);
+  }
+
+  /** `--effort` on antigravity as the model variant that carries it (core/antigravity-effort.ts); a 400 naming the valid ones. */
+  private async antigravityEffort(model: string | undefined, effort: string, defaultModel: string | undefined, root: string | undefined, models?: string[]): Promise<{ model: string; note: string } | ManagerRefusal> {
+    models ??= await this.antigravityModels();
+    const resolved = resolveAntigravityEffort({ effort, model, defaultModel: model ? undefined : await this.antigravityDefault(defaultModel, root), models });
+    return 'error' in resolved ? { error: resolved.error, status: 400 } : resolved;
+  }
+
+  private async antigravityModels(): Promise<string[] | undefined> {
+    const response = await this.forward(`/models?${new URLSearchParams({ runner: 'antigravity' })}`).catch(() => undefined);
+    const catalog = response?.ok ? (await response.json().catch(() => undefined)) as TaskModelCatalog | undefined : undefined;
+    return catalog?.models.map((entry) => entry.id);
+  }
+
+  /** With no Settings default, the family is the one agy itself would run. */
+  private async antigravityDefault(defaultModel: string | undefined, root: string | undefined): Promise<string | undefined> {
+    return defaultModel ?? (root ? (await readAgentModelSettings('antigravity', root).catch(() => undefined))?.model : undefined);
+  }
+
+  /** `--model`/`--effort` against the runner and the host's model catalog; a 400 naming the valid ones. */
+  private async modelIssue(runner: string, model: string | undefined, effort: string | undefined, apiKeyAccount = false): Promise<ManagerRefusal | undefined> {
+    if (!isRunnerId(runner)) return undefined;
+    let catalog: TaskModelCatalog | undefined;
+    if (!apiKeyAccount && (MODEL_DISCOVERY_RUNNERS as readonly string[]).includes(runner)) {
+      const response = await this.forward(`/models?${new URLSearchParams({ runner })}`).catch(() => undefined);
+      if (response?.ok) catalog = (await response.json().catch(() => undefined)) as TaskModelCatalog | undefined;
+    }
+    const issue = taskModelIssue({ runner, model: apiKeyAccount ? undefined : model, effort, catalog });
+    return issue ? { error: issue, status: 400 } : undefined;
+  }
+
+  /**
+   * Stops a task and every task it dispatched through the cockpit's own cancel route. By default
+   * only a task this manager started; `cancelAnyTask` widens that to its write projects.
+   */
+  /** `cez manager task needs-you|retrying|clear-call` (spec 2026-12-10-for-you): the failed run and the
+   *  attention key the call sits on. The server stores it; a watch check makes no call. */
+  async failureCallTarget(id: string, input: ManagerFailureCallInput): Promise<{ projectId: string; runId: string; key: string } | ManagerRefusal> {
+    const scope = await this.toolScope(id, input.projectId, true);
+    if ('error' in scope) return scope;
+    const run = findRun(scope.source?.runs() ?? [], input.runId);
+    if (!run) return { error: 'task not found', status: 404 };
+    if (input.call !== null && run.status !== 'failed') {
+      return { error: `task ${run.id} is ${run.status}, not failed: only a failed task takes needs-you or retrying`, status: 409 };
+    }
+    return { projectId: input.projectId, runId: run.id, key: settledKey('task-failed', input.projectId, run) };
+  }
+
+  async cancelTask(id: string, input: ManagerCancelTaskInput, token?: string): Promise<ManagerCancelTaskResponse | ManagerRefusal> {
+    const turn = this.runtimes.get(id)?.active;
+    if (turn?.removalRequestId && turn.token === token) {
+      return { error: 'Use the scoped checklist removal tool during this turn.', status: 403 };
+    }
+    return this.cancelScopedTask(id, input);
+  }
+
+  private async cancelScopedTask(
+    id: string, input: ManagerCancelTaskInput, stillAuthorized?: () => boolean,
+  ): Promise<ManagerCancelTaskResponse | ManagerRefusal> {
+    const scope = await this.toolScope(id, input.projectId, true);
+    if ('error' in scope) return scope;
+    const { manager, source } = scope;
+    const runs = source?.runs() ?? [];
+    const run = stillAuthorized ? runs.find((entry) => entry.id === input.runId) : findRun(runs, input.runId);
+    const refused = this.cancellationRefusal(manager, input.projectId, run, input.runId);
+    if (refused || !run) return refused ?? { error: 'task not found', status: 404 };
+    if (stillAuthorized && !stillAuthorized()) return { error: 'The checklist item or its authorization changed.', status: 409 };
+    const liveDescendants = stillAuthorized ? [] : descendantsOf(runs, run.id).filter((child) => LIVE_STATUSES.has(child.status)).map((child) => child.id);
+    const forward = () => this.forward(`/p/${encodeURIComponent(input.projectId)}/runs/${encodeURIComponent(run.id)}/cancel`, {
+      method: 'POST',
+      body: { ...(input.reason ? { reason: input.reason } : {}), cancelledBy: manager.name, ...(stillAuthorized ? { onlyRun: true } : {}) },
+    });
+    const canCancelNow = (current: RunRecord): boolean => {
+      const currentManager = this.deps.store.get(id);
+      return Boolean(stillAuthorized?.() && currentManager &&
+        (currentManager.projects === 'all' || currentManager.projects.includes(input.projectId)) &&
+        !this.cancellationRefusal(currentManager, input.projectId, current));
+    };
+    const response = await (stillAuthorized ? forwardGoalItemCancellation(input, canCancelNow, forward) : forward());
+    if (!response.ok) return ManagerEngine.refusalOf(response);
+    const { cancelled } = (await response.json()) as CancelResponse;
+    if (cancelled === true) {
+      this.managerActed(id, { tasks: [followKey(input.projectId, run.id)] }, 'you cancelled that task since');
+    }
+    const after = new Map((source?.runs() ?? []).map((candidate) => [candidate.id, candidate.status]));
+    return {
+      runId: run.id,
+      cancelled,
+      status: after.get(run.id) ?? run.status,
+      children: liveDescendants.filter((childId) => after.get(childId) === 'cancelled'),
+    };
+  }
+
+  private cancellationRefusal(manager: Manager, projectId: string, run: RunRecord | undefined, label = run?.id): ManagerRefusal | undefined {
+    if (managerAccessOf(manager, projectId) === 'read') {
+      return { error: `${projectId} is read-only for this manager: it cannot cancel tasks there`, status: 403 };
+    }
+    if (run && run.startedByManager?.id !== manager.id && manager.cancelAnyTask !== true) {
+      return {
+        error: `task ${label} was not started by this manager, so it cannot cancel it. Ask the user to cancel it, or to allow "Cancel or switch any task" in your settings`,
+        status: 403,
+      };
+    }
+    return undefined;
+  }
+
+  async switchTask(id: string, input: ManagerSwitchTaskInput): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+    const scope = await this.toolScope(id, input.projectId, true);
+    if ('error' in scope) return scope;
+    const run = findRun(scope.source?.runs() ?? [], input.runId);
+    if (!scope.source || !run) return { error: 'task not found', status: 404 };
+    return this.changeTaskAgent(scope.manager, scope.source.root, run, input);
+  }
+
+  private async changeTaskAgent(manager: Manager, repoRoot: string, run: RunRecord, input: ManagerSwitchTaskInput): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+    const { projectId } = input;
+    if (managerAccessOf(manager, projectId) === 'read') {
+      return { error: `${projectId} is read-only for this manager: it cannot switch task agents there`, status: 403 };
+    }
+    if (run.startedByManager?.id !== manager.id && manager.cancelAnyTask !== true) {
+      return { error: `task ${run.id} was not started by this manager. Ask the user to switch it, or to allow "Cancel or switch any task" in your settings`, status: 403 };
+    }
+    const current = taskAgentSelection(run, run.runner ?? (await loadConfig(repoRoot)).defaultRunner);
+    const runner = input.runner ?? current.runner;
+    if (!isRunnerId(runner)) return { error: `unknown runner: ${runner}`, status: 400 };
+    const currentAccount = runner === current.runner ? current.agentProfile : undefined;
+    const candidates = manager.taskAgents?.filter((agent) => agent.runner === runner);
+    // An account-less entry allows the project's resolved account, just as in fallback admission.
+    const automatic = candidates?.some((agent) => agent.agentProfile === undefined)
+      ? (await this.accountOption(runner, undefined, repoRoot)).account
+      : undefined;
+    const allowed = candidates?.map((agent) => agent.agentProfile ?? automatic ?? DEFAULT_AGENT_ACCOUNT_ID);
+    const preferredAccount = runner === current.runner ? currentAccount ?? automatic : undefined;
+    const agentProfile = input.agentProfile ?? (allowed
+      ? allowed.find((account) => account === preferredAccount) ?? allowed[0]
+      : currentAccount);
+    if ((allowed && (agentProfile === undefined || !allowed.includes(agentProfile)))
+      || (!allowed && manager.taskRunner && manager.taskRunner !== runner)) {
+      return { error: 'Choose an agent account from the manager’s selected accounts for new tasks', status: 403 };
+    }
+    const accountIssue = await this.accountIssue(runner, agentProfile);
+    if (accountIssue) return accountIssue;
+    const row = candidates?.find((agent) => agent.agentProfile === agentProfile)
+      ?? candidates?.find((agent) => agent.agentProfile === undefined && automatic === agentProfile);
+    const configuredModel = agentModelsLocked(repoRoot) ? undefined : row?.model;
+    let { model, effort } = input;
+    let effortNote: string | undefined;
+    if (effort && runner === 'antigravity') {
+      const defaultModel = configuredModel ?? (run.runner === 'antigravity' ? run.model : undefined);
+      const mapped = await this.antigravityEffort(model, effort, defaultModel, repoRoot);
+      if ('error' in mapped) return mapped;
+      ({ model, note: effortNote } = mapped);
+      effort = undefined;
+    }
+    const changedAccount = runner === current.runner && agentProfile !== undefined && agentProfile !== currentAccount;
+    const account = model || effort || (changedAccount && !configuredModel)
+      ? await this.accountOption(runner, agentProfile, repoRoot)
+      : undefined;
+    if (model || effort) {
+      const issue = await this.modelIssue(runner, model, effort, account?.endpointState !== undefined);
+      if (issue) return issue;
+    }
+    // An unpinned endpoint uses its own default when the same CLI switches accounts.
+    const previous = changedAccount && !model && !configuredModel && account
+      ? await this.accountOption(runner, currentAccount, repoRoot)
+      : undefined;
+    const clearModel = previous && account && previous.account !== account.account
+      && (previous.endpointState || account.endpointState);
+    const response = await this.forward(`/p/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(run.id)}/switch-agent`, {
+      method: 'POST',
+      body: {
+        runner, agentProfile, model: model ?? configuredModel ?? (clearModel ? '' : undefined),
+        reasoningEffort: effort,
+        changedBy: manager.name,
+      },
+    });
+    if (!response.ok) return ManagerEngine.refusalOf(response);
+    const { summary } = (await response.json()) as SwitchRunAgentResponse;
+    this.rememberTaskSource(manager.id, projectId, run.id);
+    this.managerActed(manager.id, { tasks: [followKey(projectId, run.id)] }, 'you switched that task’s agent since');
+    return { projectId, runId: run.id, notice: effortNote ? `${summary} (${effortNote})` : summary };
+  }
+
+  /** With agent flags, reopen the same failed task. A plain retry repeats the workflow from scratch. */
+  async retryTask(id: string, input: ManagerRetryTaskInput): Promise<ManagerCreateTaskResponse | ManagerRefusal> {
+    const scope = await this.toolScope(id, input.projectId, true);
+    if ('error' in scope) return scope;
+    const run = findRun(scope.source?.runs() ?? [], input.runId);
+    if (!scope.source || !run) return { error: 'task not found', status: 404 };
+    if (run.status !== 'failed' && run.status !== 'cancelled') {
+      return { error: `task ${input.runId} is ${run.status}: only a failed or cancelled task can be retried. Use \`task say\` to continue it`, status: 409 };
+    }
+    if (input.runner || input.agentProfile || input.model || input.effort) {
+      return this.changeTaskAgent(scope.manager, scope.source.root, run, input);
+    }
+    if (run.workflow === '(planned)') return { error: 'an inline plan cannot be retried: start a new task with its objective instead', status: 409 };
+    const effort = run.reasoningEffort && (['low', 'medium', 'high', 'max'] as const).find((level) => level === run.reasoningEffort);
+    const allowed = scope.manager.taskAgents
+      ? scope.manager.taskAgents.some((agent) => agent.runner === run.runner && agent.agentProfile === run.agentProfile)
+      : !scope.manager.taskRunner || scope.manager.taskRunner === run.runner;
+    // With an allowed-accounts list the retry takes the manager's default (limit-aware), its old account first.
+    const pinned = allowed && !scope.manager.taskAgents;
+    const created = await this.createTask(id, {
+      projectId: input.projectId,
+      task: run.task,
+      // The task text was checked when it first started; a placeholder there is the user's own.
+      allowPlaceholder: true,
+      workflow: run.workflow,
+      ...(run.titleOrigin === 'user' ? { title: run.title } : {}),
+      ...(pinned && run.runner ? { runner: run.runner } : {}),
+      ...(pinned && run.agentProfile ? { agentProfile: run.agentProfile } : {}),
+      ...(effort ? { effort } : {}),
+    }, { runner: run.runner, agentProfile: run.agentProfile, model: run.model, allowed });
+    if (!('error' in created)) this.managerActed(id, { tasks: [followKey(input.projectId, run.id)] }, 'you retried that task since');
+    return created;
+  }
+
+  /** Checked against the forge now, so a card never offers a merge that was already impossible. */
+  private async stampAction(id: string, action: ManagerActionRequest): Promise<ManagerActionRequest | ManagerRefusal> {
+    if (action.type === 'add-job' || action.type === 'goal-proposal' || action.type === 'complete-goal') return action;
+    if (action.type === 'split') return this.stampSplit(id, action);
+    if (action.type === 'handoff') {
+      const manager = this.deps.store.get(id);
+      return manager ? this.stampHandoff(id, manager, action) : { error: 'manager not found', status: 404 };
+    }
+    // Claude's server name, never the agent's: the card is what the user decides on.
+    if (action.type === 'connector-call') return { ...action, connectorName: connectorDisplayName(action.connector, this.deps.store.state(id).connectors).slice(0, 200) };
+    const prefix = `/p/${encodeURIComponent(action.projectId)}`;
+    if (action.type === 'merge-pr') {
+      const response = await this.forward(`${prefix}/github/prs/${action.number}/merge-state`);
+      if (!response.ok) return ManagerEngine.refusalOf(response);
+      const body = (await response.json()) as { available: boolean; reason?: string; mergeState?: { title: string; state: string; headSha: string; url?: string } };
+      if (!body.available || !body.mergeState) return { error: body.reason ?? 'GitHub merge is unavailable', status: 409 };
+      if (body.mergeState.state !== 'open') return { error: `#${action.number} is already ${body.mergeState.state}`, status: 409 };
+      // The forge's title, never the agent's: the card is what the user decides on.
+      const { prUrl: _untrustedUrl, ...proposed } = action;
+      return { ...proposed, title: body.mergeState.title.slice(0, 1000), headSha: body.mergeState.headSha,
+        ...(body.mergeState.url ? { prUrl: body.mergeState.url } : {}) };
+    }
+    const response = await this.forward(`${prefix}/automations/${encodeURIComponent(action.automationId)}`);
+    if (!response.ok) return ManagerEngine.refusalOf(response);
+    const { automation } = (await response.json()) as { automation?: AutomationDefinition };
+    if (!automation) return { error: 'automation not found', status: 404 };
+    if (automation.enabled) return { error: 'that automation is already enabled', status: 409 };
+    const { id: _id, revision: _revision, enabled: _enabled, createdAt: _createdAt, updatedAt: _updatedAt, ...definition } = automation;
+    return { ...action, name: automation.name.slice(0, 1000), revision: automation.revision, summary: clipSummary(JSON.stringify(definition)) };
+  }
+
+  /** The goal's open split card, if any: one at a time per goal, like any question in the reply line. */
+  private openSplit(id: string, goalId: string): Extract<ManagerMessage, { kind: 'action' }> | undefined {
+    return this.deps.store.messages(id).find(
+      (message): message is Extract<ManagerMessage, { kind: 'action' }> =>
+        message.kind === 'action' && message.status === 'pending' && message.action.type === 'split' && message.action.goalId === goalId,
+    );
+  }
+
+  /**
+   * The topic-word pre-check (AI-SORTING.md §3) before a goal turn: the user's message, else the newest
+   * linked task never asked about. No model call; nothing while the goal already has an open split.
+   */
+  private async splitNudge(id: string, manager: Manager, goal: Goal, text: string): Promise<SplitNudge | undefined> {
+    const goals = this.deps.goalsStore;
+    if (!goals || goal.status !== 'active' || this.openSplit(id, goal.id)) return undefined;
+    const others = goals.list(id).filter((other) => other.id !== goal.id && other.status === 'active');
+    const target = (candidate: SplitCandidate) => (candidate.target ? { id: candidate.target.id, title: candidate.target.title } : undefined);
+    const fromText = splitCandidate(goal, others, text);
+    if (fromText) {
+      const to = target(fromText);
+      return { ...(to ? { target: to } : {}), shared: fromText.shared };
+    }
+    if (others.length === 0) return undefined;
+    const asked = new Set(
+      this.deps.store.messages(id).flatMap((message) =>
+        message.kind === 'action' && message.action.type === 'split' && message.action.runId !== undefined ? [`${message.action.projectId}/${message.action.runId}`] : [],
+      ),
+    );
+    const since = this.now() - SPLIT_TASK_WINDOW_MS;
+    const recent = goal.taskRefs
+      .filter((ref) => !asked.has(`${ref.projectId}/${ref.runId}`) && Date.parse(ref.linkedAt) >= since)
+      .sort((a, b) => b.linkedAt.localeCompare(a.linkedAt))
+      .slice(0, SPLIT_TASKS_CHECKED);
+    if (recent.length === 0) return undefined;
+    const sources = await this.sources(manager).catch(() => []);
+    for (const ref of recent) {
+      const run = sources.find((source) => source.id === ref.projectId)?.runs().find((candidate) => candidate.id === ref.runId);
+      if (!run) continue;
+      const title = (run.titleSummary ?? run.title).slice(0, 200);
+      const prNumber = runPrNumber(run) ?? extractPrNumber(title);
+      // PR-tied tasks stay with the goal that owns their PR — never propose splitting them away.
+      if (prNumber !== undefined || hasPrReference(title)) continue;
+      const candidate = splitCandidate(goal, others, title, { prNumber });
+      // A task has no lead word: only another goal's topic counts.
+      if (candidate?.reason !== 'other-goal') continue;
+      return { task: { projectId: ref.projectId, runId: ref.runId, title }, target: target(candidate)!, shared: candidate.shared };
+    }
+    return undefined;
+  }
+
+  /** The goals a split names must exist now; the card shows their titles as they are. */
+  private stampSplit(id: string, action: SplitAction): SplitAction | ManagerRefusal {
+    const goals = this.deps.goalsStore;
+    const from = goals?.get(id, action.goalId);
+    if (!goals || !from) return { error: 'goal not found', status: 404 };
+    const target = action.targetGoalId === undefined ? undefined : goals.get(id, action.targetGoalId);
+    if (action.targetGoalId !== undefined && (!target || target.id === from.id || target.status === 'done')) return { error: 'the target goal is not an active goal', status: 409 };
+    if ((action.projectId === undefined) !== (action.runId === undefined)) return { error: 'a task is named by both projectId and runId', status: 400 };
+    if (action.projectId === undefined && !action.text?.trim()) return { error: 'a split names a task or the text it is about', status: 400 };
+    return { ...action, goalTitle: from.title, ...(target ? { targetTitle: target.title } : {}) };
+  }
+
+  /** An approved split: a new goal, or the target goal, takes the task (or the message) over. */
+  private performSplit(id: string, action: SplitAction, choice: ManagerSplitChoice | undefined): { ok: boolean; result: string } {
+    const goals = this.deps.goalsStore;
+    const from = goals?.get(id, action.goalId);
+    if (!goals || !from) return { ok: false, result: 'That goal is gone.' };
+    const how = choice ?? (action.targetGoalId !== undefined ? 'move' : 'own-goal');
+    const at = this.iso();
+    let to: Goal | undefined;
+    if (how === 'own-goal') {
+      to = goals.create(id, { title: action.title, kind: 'once', purpose: `Split out of “${from.title}”.`, ...(from.projects?.length ? { projects: from.projects } : {}) }, at);
+    } else {
+      to = action.targetGoalId === undefined ? undefined : goals.get(id, action.targetGoalId);
+      if (!to || to.status === 'done') return { ok: false, result: 'The goal to move it to is no longer active.' };
+    }
+    if (action.projectId !== undefined && action.runId !== undefined) {
+      // One goal per task: linking it to the new goal unlinks it here.
+      const linked = goals.linkTask(id, to.id, { projectId: action.projectId, runId: action.runId }, at);
+      if (!linked || 'error' in linked) return { ok: false, result: linked ? linked.error : 'That goal is gone.' };
+    } else if (action.text?.trim()) {
+      const sent = this.sendGoalMessage(id, to.id, action.text);
+      if (!('kind' in sent)) return { ok: false, result: sent.error };
+    }
+    const done = how === 'own-goal' ? `Made it its own goal: “${to.title}”.` : `Moved it to “${to.title}”.`;
+    this.publishGoal(id, from.id, { id: randomUUID(), seq: goals.nextSeq(id, from.id), at, kind: 'notice', text: done, goalLink: { workspaceId: id, goalId: to.id } }, true);
+    return { ok: true, result: done };
+  }
+
+  /** Whether a workspace can start write work in a project: connected to it, and not read-only there. */
+  private async canWrite(manager: Manager, projectId: string): Promise<boolean> {
+    if (managerAccessOf(manager, projectId) !== 'write') return false;
+    return (await this.sources(manager)).some((source) => source.id === projectId && source.available);
+  }
+
+  /** The other open workspaces that can write to `projectId`: the only ones a handoff may offer. */
+  private async handoffTargets(id: string, projectId: string): Promise<Manager[]> {
+    const others = this.deps.store.list().filter((manager) => manager.id !== id && !manager.inactive && !manager.closed);
+    const writable = await Promise.all(others.map((manager) => this.canWrite(manager, projectId)));
+    return others.filter((_, index) => writable[index]);
+  }
+
+  /**
+   * A handoff names an active goal here, a project this workspace cannot write to, and a workspace that
+   * can (#uc=handoff). Each refusal is a plain sentence the goal manager relays in its chat.
+   */
+  private async stampHandoff(id: string, manager: Manager, action: HandoffAction): Promise<HandoffAction | ManagerRefusal> {
+    const goal = this.deps.goalsStore?.get(id, action.goalId);
+    if (!goal) return { error: 'goal not found', status: 404 };
+    if (goal.status === 'done') return { error: `“${goal.title}” is done: reopen it before handing work on from it`, status: 409 };
+    if (await this.canWrite(manager, action.projectId)) {
+      return { error: `this workspace can write to ${action.projectId}: do the fix yourself with cez-manager task create --project ${action.projectId}, no handoff is needed`, status: 409 };
+    }
+    const targets = await this.handoffTargets(id, action.projectId);
+    if (targets.length === 0) {
+      return { error: `no other workspace can write to ${action.projectId}, so there is nobody to hand the fix to and no card was raised. Tell the user so in this goal chat`, status: 409 };
+    }
+    const list = targets.map((target) => `${target.name} (--to ${target.id})`).join(', ');
+    const target = action.workspaceId === undefined
+      ? (targets.length === 1 ? targets[0] : undefined)
+      : targets.find((candidate) => candidate.id === action.workspaceId);
+    if (!target) {
+      return {
+        error: action.workspaceId === undefined
+          ? `more than one workspace can write to ${action.projectId}: name one with --to. Those that can: ${list}`
+          : `${this.deps.store.get(action.workspaceId)?.name ?? action.workspaceId} cannot take it: it cannot write to ${action.projectId}. Those that can: ${list}`,
+        status: 409,
+      };
+    }
+    // What approval stamps is never the agent's to write.
+    const { runId: _runId, resultGoalId: _resultGoalId, ...asked } = action;
+    return { ...asked, workspaceId: target.id, workspaceName: target.name.slice(0, 200), goalTitle: goal.title };
+  }
+
+  /** The waiting handoff card for this goal and workspace: a repeat request updates it (one per pair). */
+  private openHandoff(id: string, goalId: string, workspaceId: string | undefined): Extract<ManagerMessage, { kind: 'action' }> | undefined {
+    return this.deps.store.messages(id).find(
+      (message): message is Extract<ManagerMessage, { kind: 'action' }> =>
+        message.kind === 'action' && message.status === 'pending' && message.action.type === 'handoff' && message.action.goalId === goalId && message.action.workspaceId === workspaceId,
+    );
+  }
+
+  /**
+   * An approved handoff (prototype `H.handoff`): the task starts in the target workspace, filed under a
+   * new goal there that says where it came from; the asking goal records it as handed off.
+   */
+  private async performHandoff(id: string, action: HandoffAction): Promise<{ ok: boolean; result: string; action?: HandoffAction }> {
+    const goals = this.deps.goalsStore;
+    const manager = this.deps.store.get(id);
+    const asking = goals?.get(id, action.goalId);
+    if (!goals || !manager || !asking) return { ok: false, result: 'The goal that asked is gone.' };
+    const target = action.workspaceId === undefined ? undefined : this.deps.store.get(action.workspaceId);
+    if (!target) return { ok: false, result: 'That workspace is gone.' };
+    if (target.inactive || target.closed) return { ok: false, result: `${target.name} is switched off; switch it on to hand work there.` };
+    // Read fresh: its access may have been lowered while the card waited.
+    if (!(await this.canWrite(target, action.projectId))) return { ok: false, result: `${target.name} can no longer write to ${action.projectId}.` };
+    const at = this.iso();
+    const found = action.evidence ? `\n\nWhat found it: [[task:${action.evidence.projectId}/${action.evidence.runId}]]` : '';
+    const created = await this.createTask(target.id, {
+      projectId: action.projectId,
+      task: `${action.text}\n\nHanded over by ${manager.name}’s goal “${asking.title}”.${found}`,
+      title: action.title,
+      // The words were the asking manager's and the user approved them on the card.
+      allowPlaceholder: true,
+    }, undefined, false);
+    if ('error' in created) return { ok: false, result: created.error };
+    const made = goals.create(target.id, { title: action.title, kind: 'once', purpose: action.text.slice(0, 2000), projects: [action.projectId] }, at);
+    goals.linkHandoff(target.id, made.id, { handedFrom: { workspaceId: id, workspaceName: manager.name.slice(0, 200), goalId: asking.id, goalTitle: asking.title } }, at);
+    goals.linkTask(target.id, made.id, { projectId: action.projectId, runId: created.runId }, at);
+    goals.linkHandoff(id, asking.id, { handoff: { workspaceId: target.id, workspaceName: target.name.slice(0, 200), goalId: made.id, goalTitle: made.title, projectId: action.projectId, runId: created.runId, at } }, at);
+    this.publishGoal(target.id, made.id, { id: randomUUID(), seq: goals.nextSeq(target.id, made.id), at, kind: 'notice', text: `Handed over by ${manager.name}: ${action.text.split('\n')[0]!.slice(0, 300)}` }, true);
+    this.publishGoal(id, asking.id, { id: randomUUID(), seq: goals.nextSeq(id, asking.id), at, kind: 'notice', text: `Handed the fix to ${target.name}: “${made.title}” is working on it there.` }, true);
+    this.emitChange(target.id);
+    return { ok: true, result: `Handed to ${target.name}: “${made.title}”, a task started`, action: { ...action, runId: created.runId, resultGoalId: made.id } };
+  }
+
+  /** "Not now": nothing starts there, and the asking goal says it carries on without the fix. */
+  private handoffDeclined(id: string, action: HandoffAction): void {
+    const goals = this.deps.goalsStore;
+    if (!goals?.get(id, action.goalId)) return;
+    const text = `Not handed to ${action.workspaceName ?? 'the other workspace'}. The goal carries on without the fix.`;
+    this.publishGoal(id, action.goalId, { id: randomUUID(), seq: goals.nextSeq(id, action.goalId), at: this.iso(), kind: 'notice', text }, true);
+  }
+
+  /** "Where is…" answered from the goals alone, linked, with no model turn (prototype `wcFindReply`). */
+  private replyFound(id: string, plan: Extract<WorkspaceChatPlan, { kind: 'find' }>): void {
+    const found = {
+      goals: plan.goals.map((goal) => ({ ...goal, title: goal.title.slice(0, 160) })),
+      tasks: plan.tasks.map((task) => ({ projectId: task.projectId, runId: task.runId, title: task.title.slice(0, 200), goalId: task.fromGoalId, goalTitle: task.fromGoalTitle.slice(0, 160) })),
+    };
+    // The text alone still reads for a cockpit that does not know `found`.
+    const lines = [plan.text, ...found.goals.map((goal) => `- ${goal.title}${goal.done ? ' (done)' : ''}`), ...found.tasks.map((task) => `[[task:${task.projectId}/${task.runId}]]`)];
+    this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'assistant', turn: 'chat', streaming: false, commands: [], text: lines.join('\n'), found }, true);
+    this.emitChange(id);
+  }
+
+  /** The reply line's question under a workspace chat message; nothing happens until the user picks. */
+  private proposeGoalMove(id: string, sourceMessageId: string, text: string, plan: Extract<WorkspaceChatPlan, { kind: 'propose' }>): string {
+    const action: GoalProposalAction = {
+      type: 'goal-proposal',
+      proposalKind: plan.proposalKind,
+      sourceMessageId,
+      ...(plan.goalId ? { goalId: plan.goalId, ...(plan.goalTitle ? { goalTitle: plan.goalTitle.slice(0, 160) } : {}) } : {}),
+      title: plan.title.slice(0, 160),
+      text: text.slice(0, 20_000),
+      ...(plan.liveTasks !== undefined ? { liveTasks: plan.liveTasks } : {}),
+      ...(plan.failure ? { failure: plan.failure.slice(0, 200) } : {}),
+      ...(plan.segment !== undefined ? { segment: plan.segment } : {}),
+      ...(plan.workspaceId ? { workspaceId: plan.workspaceId, ...(plan.workspaceName ? { workspaceName: plan.workspaceName.slice(0, 200) } : {}) } : {}),
+      ...(plan.tasks ? { tasks: plan.tasks.map((task) => ({ ...task, title: task.title.slice(0, 200), fromGoalTitle: task.fromGoalTitle.slice(0, 160) })) } : {}),
+      ...(plan.projectId ? { projectId: plan.projectId } : {}),
+      ...(plan.workflow ? { workflow: plan.workflow } : {}),
+      ...(plan.prUrl ? { prUrl: plan.prUrl.slice(0, 512) } : {}),
+    };
+    const actionId = randomUUID();
+    this.publish(id, { id: actionId, seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'action', action, reason: plan.reason, status: 'pending' }, true);
+    this.emitChange(id);
+    return actionId;
+  }
+
+  /** Cancels a goal's queued, running and waiting tasks; answers how many stopped. */
+  private async cancelGoalTasks(id: string, manager: Manager, goal: Goal): Promise<number> {
+    const live = (await this.workspaceChatGoals(id)).find((candidate) => candidate.id === goal.id)?.tasks?.filter((task) => task.live) ?? [];
+    let cancelled = 0;
+    for (const task of live) {
+      const response = await this.forward(`/p/${encodeURIComponent(task.projectId)}/runs/${encodeURIComponent(task.runId)}/cancel`, {
+        method: 'POST',
+        body: { reason: `Its goal “${goal.title}” was closed from the workspace chat.`.slice(0, 2000), cancelledBy: manager.name.slice(0, 200) },
+      });
+      if (response.ok && ((await response.json().catch(() => ({}))) as { cancelled?: boolean }).cancelled === true) cancelled += 1;
+    }
+    return cancelled;
+  }
+
+  /** An approved goal proposal: the picked move, done the way the goal routes do it. */
+  private async performGoalProposal(id: string, action: GoalProposalAction, choice: ManagerGoalProposalChoice | undefined): Promise<{ ok: boolean; result: string; action?: GoalProposalAction }> {
+    const goals = this.deps.goalsStore;
+    const manager = this.deps.store.get(id);
+    if (!goals || !manager) return { ok: false, result: 'Goals are not available here.' };
+    const pick = choice ?? action.proposalKind;
+    const at = this.iso();
+    const said = action.text?.trim() || action.title;
+    // The Options the user sent the words with go with the work wherever it lands (item-7d3375).
+    const source = action.sourceMessageId === undefined ? undefined : this.deps.store.message(id, action.sourceMessageId);
+    const options = source?.kind === 'user' ? source.taskDefaults : undefined;
+    const goal = action.goalId === undefined ? undefined : goals.get(id, action.goalId);
+    const note = (goalId: string, text: string) => this.publishGoal(id, goalId, { id: randomUUID(), seq: goals.nextSeq(id, goalId), at, kind: 'notice', text }, true);
+    const startIn = async (target: Goal, result: string): Promise<{ ok: boolean; result: string; action?: GoalProposalAction }> => {
+      const named = action.projectId ?? target.projects?.[0] ?? (await this.sources(manager))[0]?.id;
+      if (!named) return { ok: false, result: 'This workspace has no project to run a task in.' };
+      // A pasted failure is the task's evidence, not its instruction; a PR review's workflow takes the PR's URL.
+      const task = action.failure ? `Investigate this failure and fix it:\n\n${said}` : action.workflow === REVIEW_WORKFLOW && action.prUrl ? action.prUrl : said;
+      const created = await this.createTask(id, { projectId: named, task, title: action.title, goalId: target.id, ...(action.workflow ? { workflow: action.workflow } : {}) }, undefined, false, undefined, undefined, options);
+      if ('error' in created) return { ok: false, result: created.error };
+      // A review may run in another project than the one named: the one holding its PR's repo.
+      const { projectId } = created;
+      const started = { ...action, projectId, runId: created.runId };
+      const linked = goals.linkTask(id, target.id, { projectId, runId: created.runId }, at);
+      if (!linked || 'error' in linked) return { ok: false, result: `Started the task, but it could not be filed under “${target.title}”.`, action: started };
+      note(target.id, 'Started from the workspace chat.');
+      return { ok: true, result, action: { ...started, resultGoalId: target.id } };
+    };
+    if (pick === 'add-to-goal') {
+      if (!goal || goal.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
+      return startIn(goal, `Added to “${goal.title}”, a task started`);
+    }
+    if (pick === 'quick-task') {
+      return startIn(goals.ensureQuickTasks(id, at), 'Started as a quick task');
+    }
+    if (pick === 'new-goal') {
+      const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);
+      // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`).
+      if (!manager.inactive) this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options);
+      return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
+    }
+    if (pick === 'pass-to-workspace') {
+      // Into the other workspace's goal chat, where its manager picks it up (prototype `wcDo` `other`).
+      const other = action.workspaceId === undefined ? undefined : this.deps.store.get(action.workspaceId);
+      const target = other && action.goalId !== undefined ? goals.get(other.id, action.goalId) : undefined;
+      if (!other || !target || target.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
+      if (other.inactive) return { ok: false, result: `${other.name} is switched off; switch it on to pass work there.` };
+      this.publishGoal(other.id, target.id, { id: randomUUID(), seq: goals.nextSeq(other.id, target.id), at, kind: 'notice', text: `Passed on from ${manager.name}’s workspace chat.` }, true);
+      const sent = this.sendGoalMessage(other.id, target.id, said, undefined, [], undefined, false, options);
+      if (!('kind' in sent)) return { ok: false, result: sent.error };
+      return { ok: true, result: `Passed to “${target.title}” in ${other.name}`, action: { ...action, resultGoalId: target.id, resultWorkspaceId: other.id } };
+    }
+    if (!goal) return { ok: false, result: 'That goal is gone.' };
+    if (pick === 'move-tasks') {
+      // The goal page's Move to…: one goal per task, so linking it here unlinks it there (prototype `H.wcMove`).
+      if (goal.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
+      const from = new Map<string, number>();
+      for (const task of action.tasks ?? []) {
+        const linked = goals.linkTask(id, goal.id, { projectId: task.projectId, runId: task.runId }, at);
+        if (!linked || 'error' in linked) return { ok: false, result: linked ? linked.error : 'That goal is gone.' };
+        from.set(task.fromGoalId, (from.get(task.fromGoalId) ?? 0) + 1);
+      }
+      const moved = action.tasks?.length ?? 0;
+      const tasks = (n: number) => `${numberWord(n)} ${n === 1 ? 'task' : 'tasks'}`;
+      for (const [fromId, count] of from) if (goals.get(id, fromId)) note(fromId, `${tasks(count).replace(/^./, (c) => c.toUpperCase())} moved to “${goal.title}”.`);
+      note(goal.id, `${tasks(moved).replace(/^./, (c) => c.toUpperCase())} moved here from the workspace chat.`);
+      return { ok: true, result: `Moved ${tasks(moved)} to “${goal.title}”`, action: { ...action, resultGoalId: goal.id } };
+    }
+    if (pick === 'pass-to-goal') {
+      // Into the goal's chat: its manager reads it with the goal's context and passes it to its running task (prototype `wcDo` `follow`).
+      if (goal.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
+      const sent = this.sendGoalMessage(id, goal.id, said, undefined, [], undefined, false, options);
+      if (!('kind' in sent)) return { ok: false, result: sent.error };
+      return { ok: true, result: `Passed to “${goal.title}”`, action: { ...action, resultGoalId: goal.id } };
+    }
+    // Closing stops its work: its running tasks are cancelled through the run cancel route (prototype `wcDo` `close`).
+    const cancelled = pick === 'close-goal' ? await this.cancelGoalTasks(id, manager, goal) : 0;
+    // The goal routes pause its routines with it.
+    const response = await this.forward(`/workspace/managers/${encodeURIComponent(id)}/goals/${encodeURIComponent(goal.id)}/${pick === 'pause-goal' ? 'pause' : 'done'}`, { method: 'POST', body: {} });
+    if (!response.ok) return { ok: false, result: (await ManagerEngine.refusalOf(response)).error };
+    const [text, result] = pick === 'pause-goal'
+      ? ['Paused from the workspace chat.', `Paused “${goal.title}”`]
+      : pick === 'close-goal'
+        ? [`Closed from the workspace chat: no longer wanted.${cancelled > 0 ? ` Cancelled ${cancelled === 1 ? 'its running task' : `its ${cancelled} running tasks`}.` : ''}`, `Closed “${goal.title}”`]
+        : ['Marked done from the workspace chat.', `Marked “${goal.title}” done`];
+    note(goal.id, text);
+    return { ok: true, result, action: { ...action, resultGoalId: goal.id } };
+  }
+
+  async propose(id: string, input: ManagerProposeActionInput): Promise<{ actionId: string; status: ManagerActionStatus; replaced?: string[]; alsoWaitingIn?: string[]; updated?: true } | ManagerRefusal> {
+    const scope = await this.toolScope(id, actionProject(input.action), true);
+    if ('error' in scope) return scope;
+    const refused = accessRefusal(scope.manager, input.action);
+    if (refused) return { error: refused, status: 403 };
+    if (input.action.type === 'goal-proposal') return { error: 'goal proposals come from the workspace chat itself, not from a tool call', status: 400 };
+    if (input.action.type === 'complete-goal') return { error: 'Propose completion from the goal’s chat.', status: 400 };
+    if (input.action.type === 'connector-call') {
+      if (managerConnectorToolMode(scope.manager.connectors?.[input.action.connector], input.action.tool) === 'allow') {
+        return { error: `${connectorToolName(input.action.connector, input.action.tool)} is granted without asking: call it directly instead of proposing it`, status: 400 };
+      }
+      if ((await this.runnerOf(scope.manager)) !== 'claude') return { error: CONNECTORS_CLAUDE_ONLY, status: 409 };
+    }
+    const action = await this.stampAction(id, input.action);
+    if ('error' in action) return action;
+    if (action.type === 'merge-pr' && this.mergeProposalsOff(scope.manager, this.actionSources(action, input.reason ?? '', scope.source?.runs() ?? []))) {
+      return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
+    }
+    // From here to `publish` nothing awaits, so two racing proposals see each other's card.
+    const openHandoff = action.type === 'handoff' ? this.openHandoff(id, action.goalId, action.workspaceId) : undefined;
+    if (openHandoff) {
+      // One open card per goal and workspace: a repeat request takes the new words, it adds no card.
+      this.publish(id, { ...openHandoff, action, ...(input.reason ? { reason: input.reason } : {}) }, true);
+      this.emitChange(id);
+      return { actionId: openHandoff.id, status: 'pending', updated: true };
+    }
+    const same = (other: ManagerActionRequest) => actionKey(other) === actionKey(action) && sameMethod(other, action);
+    const pending = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending' && same(message.action));
+    if (pending) return { actionId: pending.id, status: 'pending' };
+    const openSplit = action.type === 'split' ? this.openSplit(id, action.goalId) : undefined;
+    if (openSplit) return { error: `this goal already waits on the user's answer to split card ${openSplit.id}: one open split per goal`, status: 409 };
+    // One waiting card per PR or automation: a new head, method or revision replaces the older card.
+    const replaced: string[] = [];
+    for (const older of this.deps.store.messages(id)) {
+      if (older.kind !== 'action' || older.status !== 'pending' || cardSubject(older.action) === undefined || cardSubject(older.action) !== cardSubject(action)) continue;
+      this.settleAction(id, older, 'dismissed', replacedBy(action));
+      replaced.push(older.id);
+    }
+    const alsoWaitingIn = this.alsoWaitingIn(id, action);
+    const message: ManagerMessage = {
+      id: randomUUID(),
+      seq: this.deps.store.nextSeq(id),
+      at: this.iso(),
+      kind: 'action',
+      sourceTasks: this.actionSources(action, input.reason ?? '', scope.source?.runs() ?? []),
+      action,
+      ...(input.reason ? { reason: input.reason } : {}),
+      status: 'pending',
+    };
+    this.publish(id, message, true);
+    if (action.type === 'merge-pr') this.managerActed(id, { prs: [{ projectId: action.projectId, number: action.number }] }, `you proposed merging #${action.number} since`);
+    const proposedLabel = managerActionLabel(action);
+    if (proposedLabel) this.deps.telemetry?.track('manager_action_proposed', proposedLabel);
+    this.emitChange(id);
+    // An approval always waits on the user, so it never needs the agent's judgement.
+    this.alert(id, message, askVisibleText(`Needs your approval: ${describeAction(action)}`), 'approval');
+    return { actionId: message.id, status: 'pending', ...(replaced.length ? { replaced } : {}), ...(alsoWaitingIn.length ? { alsoWaitingIn } : {}) };
+  }
+
+  /**
+   * A card's Source task, never the turn's context (a task read or followed earlier names an
+   * unrelated card): a merge card takes the task that opened or declared its PR, plus any task the
+   * reason names that carries the same PR; other cards only what their reason names.
+   */
+  private actionSources(action: ManagerActionRequest, reason: string, runs: RunRecord[]): ManagerTaskSource[] {
+    const named = taskSources(reason);
+    if (action.type !== 'merge-pr') return named;
+    const tied = runs
+      .map((run) => ({ run, tie: prTie(run, action.number) }))
+      .filter((entry): entry is { run: RunRecord; tie: 0 | 1 | 2 } => entry.tie !== undefined);
+    const owner = tied
+      .filter((entry) => entry.tie < 2)
+      .sort((a, b) => a.tie - b.tie || Number(Boolean(a.run.archived)) - Number(Boolean(b.run.archived)) || (a.run.createdAt < b.run.createdAt ? 1 : a.run.createdAt > b.run.createdAt ? -1 : 0))[0]?.run;
+    const sources = owner ? [{ projectId: action.projectId, runId: owner.id }] : [];
+    for (const source of named) {
+      if (source.projectId !== action.projectId || sources.some((entry) => entry.runId === source.runId)) continue;
+      if (tied.some((entry) => entry.run.id === source.runId)) sources.push(source);
+    }
+    return sources;
+  }
+
+  /** Other managers' chats with a card waiting on the same PR or automation: allowed, but said. */
+  private alsoWaitingIn(id: string, action: ManagerActionRequest): string[] {
+    const subject = cardSubject(action);
+    if (subject === undefined) return [];
+    return this.deps.store.list()
+      .filter((manager) => manager.id !== id && this.deps.store.messages(manager.id).some((message) => message.kind === 'action' && message.status === 'pending' && cardSubject(message.action) === subject))
+      .map((manager) => manager.name);
+  }
+
+  /** Whether merge proposals are off for a card: its goal's setting, or the workspace's when no goal holds its task. */
+  private mergeProposalsOff(manager: Manager, sources: readonly ManagerTaskSource[]): boolean {
+    const goals = this.deps.goalsStore?.list(manager.id) ?? [];
+    const goal = goals.find((candidate) => candidate.taskRefs.some((ref) => sources.some((source) => source.projectId === ref.projectId && source.runId === ref.runId)));
+    return (goal ? effectiveMergeProposals(manager, goal) : (manager.mergeProposals ?? 'card')) === 'off';
+  }
+
+  /**
+   * Turning merge proposals off withdraws every open merge question it now covers. Withdrawn cards
+   * stay dismissed: turning it back on lets the manager propose again, it brings none back.
+   */
+  withdrawMergeProposals(id: string): string[] {
+    const manager = this.deps.store.get(id);
+    if (!manager) return [];
+    const withdrawn: string[] = [];
+    for (const message of this.deps.store.messages(id)) {
+      if (message.kind !== 'action' || message.status !== 'pending' || message.action.type !== 'merge-pr') continue;
+      if (!this.mergeProposalsOff(manager, message.sourceTasks ?? [])) continue;
+      this.settleAction(id, message, 'dismissed', MERGE_PROPOSALS_OFF_RESULT);
+      withdrawn.push(message.id);
+    }
+    return withdrawn;
+  }
+
+  /** Cards stored before one-per-PR (or written by two cockpits at once): the newest stays waiting. */
+  private collapseDuplicateCards(id: string): void {
+    const newest = new Map<string, Extract<ManagerMessage, { kind: 'action' }>>();
+    const cards = this.deps.store.messages(id).filter((message): message is Extract<ManagerMessage, { kind: 'action' }> => message.kind === 'action' && message.status === 'pending');
+    for (const card of cards) {
+      const subject = cardSubject(card.action);
+      if (subject === undefined) continue;
+      const kept = newest.get(subject);
+      if (!kept || card.seq > kept.seq) newest.set(subject, card);
+    }
+    for (const card of cards) {
+      const subject = cardSubject(card.action);
+      const kept = subject === undefined ? undefined : newest.get(subject);
+      if (kept && kept.id !== card.id) this.settleAction(id, card, 'dismissed', replacedBy(kept.action));
+    }
+  }
+
+  /** The only path to a merge or an enabled automation; the agent's tools cannot reach it. */
+  async decide(
+    id: string,
+    actionId: string,
+    decision: 'approve' | 'reject' | 'dismiss',
+    ctx: ManagerTelemetryContext = {},
+    onlyIfStale = false,
+    choice?: ManagerSplitChoice,
+    proposalChoice?: ManagerGoalProposalChoice,
+    mergeMethod?: GithubMergeMethod,
+  ): Promise<{ ok: true } | ManagerRefusal> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    let message = this.deps.store.message(id, actionId);
+    if (message?.kind !== 'action') return { error: 'action not found', status: 404 };
+    if (message.action.type === 'complete-goal') return { error: 'Decide completion in the goal’s chat.', status: 409 };
+    if (message.status !== 'pending') return { error: `this action is already ${message.status}`, status: 409 };
+    if (decision === 'dismiss') {
+      const stale = message.action.type === 'merge-pr'
+        ? await this.closedPr(message.action)
+        : message.action.type === 'enable-automation' ? await this.outdatedEnable(message.action) : undefined;
+      if (onlyIfStale && !stale) return { error: 'this proposal is still current', status: 409 };
+      // Re-read after the forge call: another tab may have decided meanwhile.
+      const current = this.deps.store.message(id, actionId);
+      // That read itself may have closed the card (`pullRequestClosed`): the dismissal asked for is done.
+      if (stale && current?.kind === 'action' && current.status === 'dismissed') return { ok: true as const };
+      if (current?.kind !== 'action' || current.status !== 'pending') return { error: 'this action was already decided', status: 409 };
+      message = current;
+      const label = managerActionLabel(message.action);
+      if (!onlyIfStale && label) this.deps.telemetry?.track('manager_action_decided', `${label}:dismiss`, ctx);
+      this.settleAction(id, message, 'dismissed', stale ?? 'Dismissed');
+      return { ok: true as const };
+    }
+    // A connector call is a model session: it waits on the card until the manager is reactivated.
+    if (decision === 'approve' && message.action.type === 'connector-call' && manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
+    const type = managerActionLabel(message.action);
+    if (type) this.deps.telemetry?.track('manager_action_decided', `${type}:${decision}`, ctx);
+    const proposedAt = Date.parse(message.at);
+    if (type && Number.isFinite(proposedAt)) this.deps.telemetry?.timing('manager_action_decision', Math.max(0, this.now() - proposedAt), { operation: type, target: decision, outcome: 'ok' });
+    const settle = (status: ManagerActionStatus, result: string, mergeOutcome?: GithubMergeOutcome) =>
+      this.settleAction(id, { ...message, ...(mergeOutcome ? { mergeOutcome } : {}) }, status, result);
+    if (decision === 'reject') {
+      // A split's reject is its "Keep it here".
+      settle('rejected', message.action.type === 'split' ? 'Kept it here' : message.action.type === 'goal-proposal' ? goalProposalKept(message.action) : message.action.type === 'handoff' ? 'Not now: kept it here' : 'Rejected');
+      if (message.action.type === 'handoff') this.handoffDeclined(id, message.action);
+      return { ok: true as const };
+    }
+    this.publish(id, { ...message, status: 'running' }, true);
+    const projectId = actionProject(message.action);
+    let outcome: { ok: boolean; result: string; dismissed?: boolean; action?: GoalProposalAction | HandoffAction; mergeOutcome?: GithubMergeOutcome };
+    try {
+      const connected = projectId === undefined || (await this.sources(manager)).some((source) => source.id === projectId);
+      // Read fresh: access may have been lowered while the card waited.
+      const refused = accessRefusal(this.deps.store.get(id) ?? manager, message.action);
+      outcome = !connected
+        ? { ok: false, result: `This manager is no longer connected to ${projectId}.` }
+        : refused
+          ? { ok: false, result: refused }
+          : message.action.type === 'split' ? this.performSplit(id, message.action, choice)
+            : message.action.type === 'goal-proposal' ? await this.performGoalProposal(id, message.action, proposalChoice)
+              : message.action.type === 'handoff' ? await this.performHandoff(id, message.action)
+              : await this.perform(id, message.action, mergeMethod);
+    } catch (cause) {
+      // `running` has no other exit but a restart.
+      outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
+    }
+    const stamped = outcome.action;
+    if (stamped) this.settleAction(id, { ...message, action: stamped }, outcome.ok ? 'done' : 'failed', outcome.result);
+    else settle(outcome.dismissed ? 'dismissed' : outcome.ok ? 'done' : 'failed', outcome.result, outcome.mergeOutcome);
+    return { ok: true as const };
+  }
+
+  private settleAction(id: string, message: Extract<ManagerMessage, { kind: 'action' }>, status: ManagerActionStatus, result: string): void {
+    // Deleted while the action ran: writing the result would recreate its directory.
+    if (!this.deps.store.get(id)) return;
+    this.publish(id, { ...message, status, result }, true);
+    this.addNote(id, `${describeAction(message.action)}: ${result}`);
+    this.emitChange(id);
+  }
+
+  /** Why a merge card is moot ("#12 was already merged"), or `undefined` while its PR is open or unknown. */
+  private async closedPr(action: Extract<ManagerActionRequest, { type: 'merge-pr' }>): Promise<string | undefined> {
+    const state = await this.prStateOf(action.projectId, action.number);
+    return state ? `#${action.number} was already ${state}` : undefined;
+  }
+
+  /** `merged`/`closed` as the forge says now, or `undefined` while open or unknown. */
+  private async prStateOf(projectId: string, number: number): Promise<'merged' | 'closed' | undefined> {
+    try {
+      const response = await this.forward(`/p/${encodeURIComponent(projectId)}/github/prs/${number}/merge-state?refresh=1`);
+      if (!response.ok) return undefined;
+      const body = (await response.json()) as { available?: boolean; mergeState?: { state?: string } };
+      const state = body.available ? body.mergeState?.state : undefined;
+      return state === 'merged' || state === 'closed' ? state : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Watch checks close merge cards whose PR left the open list, confirmed one by one: the list is capped. */
+  private async dismissStaleMerges(id: string, snapshot: ManagerSnapshot): Promise<void> {
+    const open = new Map(snapshot.projects.filter((project) => project.available && !project.prsUnavailable).map((project) => [project.projectId, new Set(project.prs.map((pr) => pr.number))]));
+    const suspects = this.deps.store.messages(id).filter((message): message is Extract<ManagerMessage, { kind: 'action' }> =>
+      message.kind === 'action' && message.status === 'pending' && message.action.type === 'merge-pr' &&
+      open.get(message.action.projectId)?.has(message.action.number) === false);
+    for (const message of suspects) {
+      if (message.action.type !== 'merge-pr') continue;
+      const stale = await this.closedPr(message.action);
+      const current = this.deps.store.message(id, message.id);
+      if (stale && current?.kind === 'action' && current.status === 'pending') this.settleAction(id, current, 'dismissed', stale);
+    }
+  }
+
+  /**
+   * cezar just read from GitHub that a PR left the open state (a chip's status, a merge-state read,
+   * a poll): close every pending merge card for it, without asking GitHub again. Only a pending
+   * card settles, so a second signal for the same PR changes nothing and tells the manager nothing.
+   * `verify`: an automation poll reads `origin`, which in a fork clone is not the repo the card's
+   * number belongs to, so its signal only triggers the card's own stale check.
+   */
+  async pullRequestClosed(root: string, number: number, state: 'merged' | 'closed', verify = false): Promise<void> {
+    await this.expireAsksForPr(root, number, state, verify);
+    const pending = this.deps.store.list().flatMap((manager) => this.deps.store.messages(manager.id)
+      .filter((message) => message.kind === 'action' && message.status === 'pending' && message.action.type === 'merge-pr' && message.action.number === number)
+      .map((message) => ({ id: manager.id, message })));
+    if (pending.length === 0) return;
+    const target = resolve(root);
+    const projects = new Set((await this.deps.projects()).filter((project) => resolve(project.root) === target).map((project) => project.id));
+    for (const { id, message } of pending) {
+      if (message.kind !== 'action' || message.action.type !== 'merge-pr' || !projects.has(message.action.projectId)) continue;
+      const current = this.deps.store.message(id, message.id);
+      if (current?.kind !== 'action' || current.status !== 'pending') continue;
+      if (verify) await this.decide(id, current.id, 'dismiss', {}, true);
+      else this.settleAction(id, current, 'dismissed', `#${number} was already ${state}`);
+    }
+  }
+
+  /** Why an enable card is moot (edited, deleted, already on), or `undefined` while current or unknown. */
+  private async outdatedEnable(action: Extract<ManagerActionRequest, { type: 'enable-automation' }>): Promise<string | undefined> {
+    try {
+      const response = await this.forward(`/p/${encodeURIComponent(action.projectId)}/automations/${encodeURIComponent(action.automationId)}`);
+      if (response.status === 404) return 'Automation was deleted since the proposal';
+      if (!response.ok) return undefined;
+      const { automation } = (await response.json()) as { automation?: { revision?: number; enabled?: boolean } };
+      if (!automation) return undefined;
+      if (automation.enabled) return 'Automation is already enabled';
+      return automation.revision !== action.revision ? `Automation changed since the proposal (rev ${action.revision} -> ${automation.revision})` : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Watch checks close enable cards whose automation was edited, deleted or enabled meanwhile. */
+  private async dismissStaleEnables(id: string, snapshot: ManagerSnapshot): Promise<void> {
+    const available = new Set(snapshot.projects.filter((project) => project.available).map((project) => project.projectId));
+    const suspects = this.deps.store.messages(id).filter((message): message is Extract<ManagerMessage, { kind: 'action' }> =>
+      message.kind === 'action' && message.status === 'pending' && message.action.type === 'enable-automation' && available.has(message.action.projectId));
+    for (const message of suspects) {
+      if (message.action.type !== 'enable-automation') continue;
+      const stale = await this.outdatedEnable(message.action);
+      const current = this.deps.store.message(id, message.id);
+      if (stale && current?.kind === 'action' && current.status === 'pending') this.settleAction(id, current, 'dismissed', stale);
+    }
+  }
+
+  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' }>, mergeMethod?: GithubMergeMethod): Promise<{ ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome }> {
+    if (action.type === 'connector-call') return this.callConnector(id, action);
+    if (action.type === 'add-job') {
+      // Counted from now: an approved job must not fire seconds after the click.
+      const added = this.addJob(id, { name: action.name, prompt: action.prompt, everyMinutes: action.everyMinutes, enabled: true, lastRunAt: this.iso() });
+      return 'error' in added ? { ok: false, result: added.error } : { ok: true, result: `Added job ${action.name}` };
+    }
+    const prefix = `/p/${encodeURIComponent(action.projectId)}`;
+    if (action.type === 'enable-automation') {
+      const current = await this.forward(`${prefix}/automations/${encodeURIComponent(action.automationId)}`);
+      if (!current.ok) return { ok: false, result: (await ManagerEngine.refusalOf(current)).error };
+      const { automation } = (await current.json()) as { automation?: { revision?: number } };
+      if (automation?.revision !== action.revision) return { ok: false, result: 'This automation changed after the proposal. Ask for a new one.' };
+      const response = await this.forward(`${prefix}/automations/${encodeURIComponent(action.automationId)}/enable`, { method: 'POST' });
+      if (response.ok) return { ok: true, result: `Enabled ${action.name ?? action.automationId}` };
+      return { ok: false, result: (await ManagerEngine.refusalOf(response)).error };
+    }
+    const state = await this.forward(`${prefix}/github/prs/${action.number}/merge-state?refresh=1`);
+    const body = (await state.json().catch(() => ({}))) as Partial<GithubPrMergeStateResponse>;
+    if (!body.available || !body.mergeState) {
+      return { ok: false, result: ('reason' in body ? body.reason : undefined) ?? 'GitHub merge is unavailable' };
+    }
+    const settled = (mergeOutcome: GithubMergeOutcome) => {
+      if (mergeOutcome === 'queued') return { ok: true, mergeOutcome, result: `#${action.number} is in GitHub’s merge queue` };
+      if (mergeOutcome === 'already-merged') return { ok: true, dismissed: true, mergeOutcome, result: `#${action.number} was already merged` };
+      return { ok: true, mergeOutcome, result: `Merged #${action.number}` };
+    };
+    const prState = body.mergeState.state;
+    if (prState === 'merged') return settled('already-merged');
+    if (prState === 'closed') return { ok: false, dismissed: true, result: `#${action.number} was already closed` };
+    if (body.mergeState.eligibility === 'queued') return settled('queued');
+    const method = mergeMethod ?? action.method ?? body.mergeState.defaultMethod ?? body.mergeState.methods[0];
+    if (!method) return { ok: false, result: 'This repository allows no merge method.' };
+    // The head the user was shown: a push after the proposal refuses instead of merging unseen code.
+    const input = {
+      method, expectedHeadSha: action.headSha ?? body.mergeState.headSha,
+      ...(action.prUrl ? { url: action.prUrl } : {}),
+    };
+    if (this.deps.merge) {
+      const merged = await this.deps.merge(action.projectId, action.number, input, () => {
+        const owner = this.deps.store.get(id);
+        return !!owner && (owner.projects === 'all' || owner.projects.includes(action.projectId)) && !accessRefusal(owner, action);
+      });
+      return 'outcome' in merged ? settled(merged.outcome) : { ok: false, result: merged.error };
+    }
+    // Standalone engine consumers can supply the cockpit's project route as their executor.
+    const merged = await this.forward(`${prefix}/github/prs/${action.number}/merge`, {
+      method: 'POST',
+      body: input,
+    });
+    if (merged.ok) {
+      const { outcome, merged: wasMerged } = await merged.json().catch(() => ({})) as { outcome?: GithubMergeOutcome; merged?: boolean };
+      if (outcome === 'queued' || outcome === 'already-merged' || outcome === 'merged') return settled(outcome);
+      if (wasMerged === true) return settled('merged');
+      return { ok: false, result: 'GitHub did not confirm the merge.' };
+    }
+    return { ok: false, result: (await ManagerEngine.refusalOf(merged)).error };
+  }
+
+  /** Reached only from an approved `add-job`; the cockpit edits jobs through `update`. */
+  private addJob(id: string, input: Omit<ManagerJob, 'id'>): ManagerJob | ManagerRefusal {
+    const manager = this.deps.store.get(id);
+    if (!manager) return { error: 'manager not found', status: 404 };
+    if (manager.jobs.length >= 32) return { error: 'a manager holds at most 32 jobs', status: 409 };
+    const job: ManagerJob = { ...input, id: randomUUID() };
+    this.deps.store.update(id, (manager) => ({ ...manager, jobs: [...manager.jobs.filter((other) => other.id !== job.id), job], updatedAt: this.iso() }));
+    this.reschedule();
+    this.emitChange(id);
+    return job;
+  }
+
+  /** A caller outside the engine (goal pause/resume) toggled jobs in the store: re-arm the timer and tell the cockpit. */
+  jobsChanged(id: string): void {
+    this.reschedule();
+    this.emitChange(id);
+  }
+
+  /**
+   * Run now, from the cockpit (no turn token) or a chat turn's `cez-manager job run`: the scheduler's own queue
+   * item, so the same prompt, goal thread, report and `lastRunAt` stamp. The server decides which turn asks,
+   * from the token (#2616): a job or watch turn may not, jobs triggering jobs would spend tokens unattended. A
+   * paused job runs once on the user's own click and stays paused; the agent is refused, the pause being the
+   * user's. Behind a chat turn it queues and says so. While a job or watch turn runs, a tokenless call is
+   * refused too: an agent that drops its token must not pass for the user (#2616).
+   */
+  async runJob(id: string, jobId: string, from: { token?: string } = {}): Promise<ManagerJobRunResponse | ManagerRefusal> {
+    const caller = this.callerTurn(id, from.token);
+    if (caller === 'ended') return { error: TURN_ENDED, status: 403 };
+    if (caller === 'job') return { error: JOB_RUN_FROM_TURN, status: 403 };
+    // The agent's call is a write, refused during a watch with the agent's wording; the user's below.
+    const scope = await this.toolScope(id, undefined, caller !== undefined);
+    if ('error' in scope) return scope;
+    if (scope.manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
+    const job = scope.manager.jobs.find((candidate) => candidate.id === jobId);
+    if (!job) return { error: 'job not found', status: 404 };
+    if (!job.enabled && caller !== undefined) {
+      return { error: `job “${job.name}” is paused: the user paused it, so only they run it now. Ask them to, or to resume it`, status: 409 };
+    }
+    const runtime = this.runtime(id);
+    if (runtime.active?.jobId === jobId) return { error: 'this job is already running', status: 409 };
+    if (caller === undefined && runtime.active?.kind === 'watch') return { error: WATCH_IN_PROGRESS, status: 409 };
+    if (caller === undefined && runtime.active?.kind === 'job') return { error: RUN_DURING_JOB, status: 409 };
+    const queued = runtime.queue.find((item): item is Extract<QueueItem, { kind: 'job' }> => item.kind === 'job' && item.jobId === jobId);
+    // Already due on its cadence: that run now reads as the by-hand one.
+    if (queued) queued.manual = true;
+    else this.enqueue(id, { kind: 'job', jobId, manual: true });
+    return { ok: true as const, queued: runtime.active?.jobId !== jobId };
+  }
+
+  async removeJob(id: string, jobId: string): Promise<{ ok: true } | ManagerRefusal> {
+    const scope = await this.toolScope(id, undefined, true);
+    if ('error' in scope) return scope;
+    if (!scope.manager.jobs.some((job) => job.id === jobId)) return { error: 'job not found', status: 404 };
+    this.deps.store.update(id, (manager) => ({ ...manager, jobs: manager.jobs.filter((job) => job.id !== jobId), updatedAt: this.iso() }));
+    this.reschedule();
+    this.emitChange(id);
+    return { ok: true as const };
+  }
+}
+
+const firstFreeAvatar = (managers: readonly Manager[]): number => {
+  const taken = new Set(managers.map((manager) => manager.avatar));
+  const free = Array.from({ length: 64 }, (_, index) => index).find((index) => !taken.has(index));
+  return free ?? managers.length % 64;
+};
+
+const SUMMARY_LIMIT = 8_000;
+
+/** Long on purpose: the end of a definition is its prompt, and a card must not hide that. */
+const clipSummary = (text: string): string =>
+  text.length > SUMMARY_LIMIT ? `${text.slice(0, SUMMARY_LIMIT)}… (cut, open the automation to read it all)` : text;
+
+const pendingAction = (message: ManagerMessage): boolean => message.kind === 'action' && message.status === 'pending';
+
+const LIVE_STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'waiting']);
+
+/** Every task a run dispatched, recursively (`dispatch.parentRunId`). */
+function descendantsOf(runs: RunRecord[], rootId: string): RunRecord[] {
+  const found: RunRecord[] = [];
+  const seen = new Set([rootId]);
+  for (let frontier = [rootId]; frontier.length > 0;) {
+    const children = runs.filter((run) => run.dispatch?.parentRunId !== undefined && frontier.includes(run.dispatch.parentRunId) && !seen.has(run.id));
+    for (const child of children) seen.add(child.id);
+    found.push(...children);
+    frontier = children.map((child) => child.id);
+  }
+  return found;
+}
+
+/** The question alone: the rest of a watch or job reply stays out of the session that can act. */
+const askNote = (message: Extract<ManagerMessage, { kind: 'assistant' }>): string =>
+  `Your ${message.turn} turn asked the user, who answers in their next message: ${(message.ask?.questions ?? []).map((question) => `${question.header}: ${question.question}`).join(' / ')}`.slice(0, 2_000);
+
+const actionProject = (action: ManagerActionRequest): string | undefined =>
+  // A split moves a task between goals: it reads the task's project, it never writes there.
+  // A goal proposal's projectId is the task it started, stamped after the pick.
+  // A handoff's project is the one its workspace cannot write to: it is checked in `stampHandoff`.
+  action.type === 'merge-pr' || action.type === 'enable-automation' ? action.projectId : undefined;
+
+/** A goal proposal's "Keep it" / "Not now" line under the message it answered. */
+/** What closing a goal cancels (prototype `LIVE`). */
+const LIVE_RUN_STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'waiting']);
+
+const goalProposalKept = (action: GoalProposalAction): string =>
+  action.proposalKind === 'move-tasks' ? 'Left them where they are' : (action.proposalKind === 'complete-goal' || action.proposalKind === 'close-goal') && action.goalTitle ? `Kept “${action.goalTitle}” as it is` : 'Left it';
+
+/** Also read at the decision: a grant revoked while the card waited fails it. */
+const accessRefusal = (manager: Manager, action: ManagerActionRequest): string | undefined => {
+  if (action.type === 'connector-call') {
+    return managerConnectorToolMode(manager.connectors?.[action.connector], action.tool) === 'deny'
+      ? `${action.tool} on ${action.connectorName ?? action.connector} is not granted to this manager: the user can grant it in its settings under Connectors.`
+      : undefined;
+  }
+  const projectId = actionProject(action);
+  return projectId !== undefined && managerAccessOf(manager, projectId) === 'read'
+    ? `${projectId} is read-only for this manager: it cannot merge or enable anything there.`
+    : undefined;
+};
+
+const actionKey = (action: ManagerActionRequest): string => {
+  // The stamped facts count: a stale card must not stand in for what changed since.
+  if (action.type === 'merge-pr') return `merge:${action.projectId}:${action.number}:${action.headSha}`;
+  if (action.type === 'enable-automation') return `enable:${action.projectId}:${action.automationId}:${action.revision}`;
+  if (action.type === 'connector-call') return `connector:${action.connector}:${action.tool}:${canonicalJson(action.args)}`;
+  if (action.type === 'split') return `split:${action.goalId}:${action.projectId ?? ''}/${action.runId ?? ''}:${action.targetGoalId ?? ''}:${action.text ?? ''}`;
+  if (action.type === 'goal-proposal') return `goal-proposal:${action.sourceMessageId ?? ''}:${action.segment ?? 0}:${action.proposalKind}:${action.goalId ?? ''}`;
+  if (action.type === 'handoff') return `handoff:${action.goalId}:${action.workspaceId ?? ''}`;
+  if (action.type === 'complete-goal') return `complete-goal:${action.goalTitle}`;
+  return `job:${action.name}:${action.everyMinutes}:${action.prompt}`;
+};
+
+/** What one waiting card may exist for: a PR or an automation. Other kinds may repeat. */
+const cardSubject = (action: ManagerActionRequest): string | undefined => {
+  if (action.type === 'merge-pr') return `merge:${action.projectId}:${action.number}`;
+  if (action.type === 'enable-automation') return `enable:${action.projectId}:${action.automationId}`;
+  if (action.type === 'split' && action.runId !== undefined) return `split:${action.projectId}/${action.runId}`;
+  return undefined;
+};
+
+const sameMethod = (a: ManagerActionRequest, b: ManagerActionRequest): boolean =>
+  a.type !== 'merge-pr' || b.type !== 'merge-pr' || a.method === b.method;
+
+/** The closed card's line, in the dismissed wording of #2241/#2292. */
+const replacedBy = (action: ManagerActionRequest): string => {
+  if (action.type === 'merge-pr') return `Replaced by a newer proposal${action.headSha ? ` for head ${action.headSha.slice(0, 12)}` : ''}${action.method ? ` (${action.method})` : ''}`;
+  if (action.type === 'enable-automation') return `Replaced by a newer proposal (revision ${action.revision})`;
+  return 'Replaced by a newer proposal';
+};
+
+export const describeAction = (action: ManagerActionRequest): string => {
+  if (action.type === 'merge-pr') return `Merge of ${action.projectId}#${action.number}`;
+  if (action.type === 'enable-automation') return `Enabling automation ${action.name ?? action.automationId}`;
+  if (action.type === 'connector-call') return `Calling ${action.tool} on ${action.connectorName ?? action.connector}`;
+  if (action.type === 'split') return `Moving “${action.title}” out of ${action.goalTitle ? `“${action.goalTitle}”` : action.goalId}`;
+  if (action.type === 'goal-proposal') return `Workspace chat proposal for “${action.title}”`;
+  if (action.type === 'handoff') return `Handing “${action.title}” to ${action.workspaceName ?? action.workspaceId ?? 'another workspace'}`;
+  if (action.type === 'complete-goal') return `Marking “${action.goalTitle}” done`;
+  return `Adding job ${action.name}`;
+};
+
+const RESULT_LIMIT = 4_000;
+
+const clipResult = (text: string): string =>
+  text.length > RESULT_LIMIT ? `${text.slice(0, RESULT_LIMIT)}… (cut)` : text.trim();
+
+/** True when `test` holds for any item, asked one at a time. */
+async function someAsync<T>(items: T[], test: (item: T) => Promise<boolean>): Promise<boolean> {
+  for (const item of items) if (await test(item)) return true;
+  return false;
+}
+
+const PR_FIX_HEAD_RE = /\b(?:fix(?:es|ed|ing)?|address(?:es|ed|ing)?\s+(?:review|findings|comments)|follow-?up|rebase(?:d|s|ing)?|resolve\s+conflicts?|autofix)\b/i;
+const PR_REVIEW_HEAD_RE = /\b(?:re-?)?review(?:s|ed|ing)?\b/i;
+
+/** Detect whether a task request is a PR review or PR fix tied to a single PR number. */
+export function classifyPrTaskKind(
+  workflowName: string,
+  title: string | undefined,
+  task: string,
+): { kind: 'review' | 'fix'; prNumber: number } | undefined {
+  const firstLine = task.split(/\r?\n/, 1)[0] ?? '';
+  const head = `${title ?? ''}\n${firstLine}`;
+  const prNumber = extractPrNumber(head) ?? extractPrNumber(task);
+  if (prNumber === undefined) return undefined;
+  if (/review/i.test(workflowName)) return { kind: 'review', prNumber };
+  if (PR_FIX_HEAD_RE.test(head)) return { kind: 'fix', prNumber };
+  if (PR_REVIEW_HEAD_RE.test(head)) return { kind: 'review', prNumber };
+  return undefined;
+}
+
+/** Find the newest reusable review or fix task for a PR in this project. */
+function findExistingPrTask(
+  runs: readonly RunRecord[],
+  prNumber: number,
+  kind: 'review' | 'fix',
+  readOnly: boolean,
+): RunRecord | undefined {
+  const matches = runs.filter((run) => {
+    if (run.archived || run.status === 'failed' || run.status === 'cancelled') return false;
+    if (readOnly && !run.enforceReadOnly) return false;
+    const tied = prTie(run, prNumber) !== undefined
+      || runPrNumber(run) === prNumber
+      || extractPrNumber(run.titleSummary ?? run.title) === prNumber;
+    if (!tied) return false;
+    const review = isReviewRun(run);
+    return kind === 'review' ? review : !review;
+  });
+  matches.sort(byLastActivityDesc);
+  return matches[0];
+}
