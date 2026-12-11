@@ -78,6 +78,7 @@ import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
 import { deriveWhatsLeftItems, GoalWhatsLeftControl, isRoutineGoal } from './goal-whats-left'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
 import { isWorkspaceReadOnly, missingProjectsForGoal } from '../workspace-merge-menu'
+import { TaskHandOffButton } from '../task-hand-off'
 import { GoalMemoryDialog } from '@/routes/manager/manager-memory'
 
 const safeDecode = (value: string) => {
@@ -1255,6 +1256,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 otherGoals={otherActiveGoals}
                 onMoveToGoal={doMoveTask}
                 moving={moveTask.isPending}
+                headerActions={<TaskHandOffButton projectId={openTask.projectId} runId={taskRun!} />}
               />
             ) : null}
             {/* The chat keeps a readable strip under any card: a sliver would show half a line of the card above. */}

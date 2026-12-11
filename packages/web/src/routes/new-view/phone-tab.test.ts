@@ -4,7 +4,6 @@ import {
   currentTab,
   emptyPhoneTabs,
   loadPhoneTabs,
-  NEW_VIEW_PHONE_TASKS,
   NEW_VIEW_WORKSPACES,
   newViewHomeTarget,
   phoneGoalContext,
@@ -63,8 +62,8 @@ describe('currentTab', () => {
     expect(currentTab(pathname)).toBe(tab)
   })
 
-  it('points the Tasks tab at the Running / Queued page', () => {
-    expect(NEW_VIEW_PHONE_TASKS).toBe('/w/running')
+  it('points the Tasks tab at the All tasks page', () => {
+    expect(phoneTabHref('tasks', emptyPhoneTabs(), '/w/for-you')).toBe('/w/tasks')
   })
 })
 

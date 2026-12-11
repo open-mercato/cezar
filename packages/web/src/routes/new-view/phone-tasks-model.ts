@@ -11,16 +11,8 @@ import { goalPath, NEW_VIEW_TASKS } from './paths'
 import { checklistTasksOf, goalTodoItems, todoHref, todoNeedsYou, type TodoRow } from './todos-model'
 import { placeOf, placeTasks, type TaskPlace, type WorkspaceIndex } from './workspace-index'
 
-/** The Tasks tab's URL. `/w/tasks` stays the full list the page links to ("All tasks"). */
-export const NEW_VIEW_PHONE_TASKS = '/w/running'
-/** `?show=queued` keeps the Queued switch across a reload and a back. */
-export const PHONE_TASKS_SHOW_PARAM = 'show'
-export type PhoneTasksShow = 'running' | 'queued'
-
 /** A goal's Checklist page, the middle tab while that goal is the bar's context. */
 export const goalTodoPath = (workspaceId: string, goalId: string) => `${goalPath(workspaceId, goalId)}/todo`
-export const phoneTasksPath = (show: PhoneTasksShow = 'running') =>
-  show === 'queued' ? `${NEW_VIEW_PHONE_TASKS}?${PHONE_TASKS_SHOW_PARAM}=queued` : NEW_VIEW_PHONE_TASKS
 
 export interface LiveTaskRow {
   run: RunIndexEntry

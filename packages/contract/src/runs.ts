@@ -883,6 +883,8 @@ export const runsIndexQuerySchema = z.object({
   q: z.string().max(500).optional(),
   /** Include archived runs (`1`) or exclude them (`0`, default in paged mode). */
   archived: z.enum(['0', '1']).optional(),
+  /** `counts`: tab counts only, no rows and no per-row labels (the sidebar's All tasks row). */
+  view: z.enum(['counts']).optional(),
 });
 export type RunsIndexQuery = z.infer<typeof runsIndexQuerySchema>;
 
@@ -910,7 +912,8 @@ export const runsIndexResponseSchema = z.object({
   /** Workspace-wide task slots: held now and the `maxParallel` cap, so a queued row can say
    *  "(4 of 4 busy)". Absent when the server has no shared semaphore. */
   slots: z.object({ busy: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).optional(),
-  /** Per-tab counts across the full matching set (before paging). Present in paged/filtered mode. */
+  /** Per-tab counts across the full matching set (before paging). `all` counts rows (dispatch
+   *  trees); the state tabs count tasks, dispatched children included. Present in paged mode. */
   counts: runsIndexCountsSchema.optional(),
   /** Cursor to pass as `before` for the next page of older rows, or `null` when exhausted. */
   nextCursor: z.string().nullable().optional(),

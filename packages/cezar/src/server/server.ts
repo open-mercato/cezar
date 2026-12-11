@@ -9869,8 +9869,6 @@ export function createAppParts(deps: ServerDeps) {
     ...(run.costUsd !== undefined ? { costUsd: run.costUsd } : {}),
     ...(run.model !== undefined ? { model: run.model } : {}),
     ...(run.actualModel !== undefined ? { actualModel: run.actualModel } : {}),
-    ...(run.runner !== undefined ? { runner: run.runner } : {}),
-    ...(run.agentProfile !== undefined ? { agentProfile: run.agentProfile } : {}),
     ...(run.peakRssBytes !== undefined ? { peakRssBytes: run.peakRssBytes } : {}),
     ...(run.peakProcCount !== undefined ? { peakProcCount: run.peakProcCount } : {}),
     // The live sample, on the same terms as `GET /runs`: process-wide sampler, so a
@@ -9891,8 +9889,16 @@ export function createAppParts(deps: ServerDeps) {
    * which would build a context, prune worktrees and `recover()` running agents. Typing in a
    * search box must not resume work; see `runs/run-index.ts`.
    */
-  /** Goal and workspace labels for index rows, from goals' `taskRefs` (All tasks view, spec all-tasks Variant A). */
-  const runsIndexPlaces = (): TaskPlaceLookup => {
+  /**
+   * Goal and workspace labels for index rows, from goals' `taskRefs` (All tasks view, design
+   * all-tasks Variant A). Managers off (`CEZ_MANAGERS=0`) means no manager or goal reads at all.
+   * Memoised briefly: a burst of run events refetches the page more than once.
+   */
+  const RUNS_INDEX_LABELS_TTL_MS = 3_000;
+  let placesMemo: { at: number; lookup: TaskPlaceLookup } | undefined;
+  const runsIndexPlaces = (): TaskPlaceLookup | undefined => {
+    if (!capabilities().managers) return undefined;
+    if (placesMemo && Date.now() - placesMemo.at < RUNS_INDEX_LABELS_TTL_MS) return placesMemo.lookup;
     const managers = managerStore.list().map((manager) => {
       const state = managerStore.state(manager.id);
       return {
@@ -9904,20 +9910,29 @@ export function createAppParts(deps: ServerDeps) {
       };
     });
     const goals = new Map<string, GoalPlaceSource[]>(managers.map((manager) => [manager.id, goalsStore.list(manager.id)]));
-    return buildTaskPlaceLookup(managers, goals);
+    const lookup = buildTaskPlaceLookup(managers, goals);
+    placesMemo = { at: Date.now(), lookup };
+    return lookup;
   };
 
   /** `<runner>:<account id>` → the account's label, for the row's agent line. Never throws. */
+  let accountNamesMemo: { at: number; names: Map<string, string> } | undefined;
   const agentAccountNames = async (): Promise<Map<string, string>> => {
     if (!accountsEnabled()) return new Map();
+    if (accountNamesMemo && Date.now() - accountNamesMemo.at < RUNS_INDEX_LABELS_TTL_MS) return accountNamesMemo.names;
     const store = await loadAgentAccounts().catch(() => defaultAgentAccountStore());
-    return new Map(listAgentProfiles(store, PROVIDER_IDS).map((profile) => [`${profile.provider}:${profile.id}`, profile.label] as const));
+    const names = new Map(listAgentProfiles(store, PROVIDER_IDS).map((profile) => [`${profile.provider}:${profile.id}`, profile.label] as const));
+    accountNamesMemo = { at: Date.now(), names };
+    return names;
   };
+  /** Runs recorded under the legacy `claude-cli` id share Claude's accounts. */
+  const accountRunner = (runner: string | undefined) => (runner === undefined || runner === 'claude-cli' ? 'claude' : runner);
 
   const runsIndexRoutes = new Hono()
     .get('/workspace/runs-index', queryZodValidator(runsIndexQuerySchema), async (c) => {
       const query = c.req.valid('query');
       const paged = isPagedRunsIndexQuery(query);
+      const countsOnly = query.view === 'counts';
       let projects: ProjectListEntry[] = [];
       try {
         const selector = capabilities().singleProject
@@ -9929,13 +9944,18 @@ export function createAppParts(deps: ServerDeps) {
         // active project's own run list, which it holds either way.
       }
       const bootId = await resolveBootProject(projects);
+      // The unfiltered ⌘K index stays exactly as it was: no labels, no lookups. Counts alone read
+      // places only when a goal or workspace filter needs them, and never the accounts.
+      const needsPlaces = paged && (!countsOnly || query.goal !== undefined || query.workspace !== undefined || query.q !== undefined);
       let places: TaskPlaceLookup | undefined;
-      try {
-        places = runsIndexPlaces();
-      } catch {
-        // Unreadable manager state: rows go out without goal labels rather than not at all.
+      if (needsPlaces) {
+        try {
+          places = runsIndexPlaces();
+        } catch {
+          // Unreadable manager state: rows go out without goal labels rather than not at all.
+        }
       }
-      const accountNames = await agentAccountNames();
+      const accountNames = paged && !countsOnly ? await agentAccountNames() : undefined;
       let runs: RunIndexEntry[] = [];
       const truncated: string[] = [];
       const roots = new Map<string, string>();
@@ -9954,14 +9974,20 @@ export function createAppParts(deps: ServerDeps) {
         const recent = (
           owned ? owned.store.listRuns() : readRunIndexFromDisk(join(project.root, '.ai/cezar'))
         ).sort(byLastActivityDesc);
+        if (!paged) {
+          if (recent.length > RUNS_INDEX_PER_PROJECT) truncated.push(project.id);
+          for (const run of recent.slice(0, RUNS_INDEX_PER_PROJECT)) runs.push(runIndexEntry(project.id, run));
+          continue;
+        }
         // Paged mode pages server-side, so it reads every run: no silent cap.
-        if (!paged && recent.length > RUNS_INDEX_PER_PROJECT) truncated.push(project.id);
-        for (const run of paged ? recent : recent.slice(0, RUNS_INDEX_PER_PROJECT)) {
+        for (const run of recent) {
           const entry = runIndexEntry(project.id, run);
           const place = places?.resolve(project.id, run.id, run.dispatch?.rootRunId);
-          const accountName = run.agentProfile ? accountNames.get(`${run.runner ?? 'claude'}:${run.agentProfile}`) : undefined;
+          const accountName = run.agentProfile ? accountNames?.get(`${accountRunner(run.runner)}:${run.agentProfile}`) : undefined;
           runs.push({
             ...entry,
+            ...(!countsOnly && run.runner !== undefined ? { runner: run.runner } : {}),
+            ...(!countsOnly && run.agentProfile !== undefined ? { agentProfile: run.agentProfile } : {}),
             ...(place?.goal ? { goal: place.goal } : {}),
             ...(place?.workspace ? { workspace: place.workspace } : {}),
             ...(accountName !== undefined ? { agentProfileName: accountName } : {}),
@@ -9971,7 +9997,12 @@ export function createAppParts(deps: ServerDeps) {
       // The slim rows carry no steps — sort on the value computed from them, never re-derive it.
       runs.sort((a, b) => compareIsoDesc(a.lastActivityAt, b.lastActivityAt));
       const page = paged
-        ? queryRunsIndex(runs, query, new Map(projects.map((project) => [project.id, project.name] as const)))
+        ? queryRunsIndex(
+            runs,
+            query,
+            new Map(projects.map((project) => [project.id, project.name] as const)),
+            new Map(projects.flatMap((project) => (project.repoUrl ? [[project.id, project.repoUrl] as const] : []))),
+          )
         : undefined;
       if (page) runs = page.runs;
       // Statuses the server already holds, shipped WITH the rows that carry the references. The
@@ -9991,12 +10022,13 @@ export function createAppParts(deps: ServerDeps) {
       for (const [projectId, mentioned] of mentionedByProject) {
         const root = roots.get(projectId);
         if (!root) continue;
-        const cached = readCachedRefStatuses(root, mentioned);
-        // Only when something was actually warm. A project key holding two empty maps is noise
-        // that every consumer would have to look past, and it would blur the one rule this
-        // payload has: absent means nothing is known.
-        if (Object.keys(cached.prs).length > 0 || Object.keys(cached.issues).length > 0 || cached.prChecks) {
-          referenceStatuses[projectId] = cached;
+        const { prs, issues, prChecks } = readCachedRefStatuses(root, mentioned);
+        // A project key appears only when something about it is warm: a status, or (paged mode
+        // only) a CI rollup. Absent still means nothing is known; `prs`/`issues` may then be
+        // empty beside a `prChecks` that is not. The unfiltered ⌘K answer never carries `prChecks`.
+        const checks = paged && prChecks ? prChecks : undefined;
+        if (Object.keys(prs).length > 0 || Object.keys(issues).length > 0 || checks) {
+          referenceStatuses[projectId] = { prs, issues, ...(checks ? { prChecks: checks } : {}) };
         }
       }
       const body: RunsIndexResponse = {

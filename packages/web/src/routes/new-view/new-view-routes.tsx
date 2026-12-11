@@ -17,7 +17,8 @@ import { PhoneMore } from './phone-more'
 import { PhoneWorkspaces } from './phone-workspaces'
 import { activePhoneWorkspace, newViewHomeTarget, phoneNowDestination } from './phone-navigation'
 import { SayFirstRun } from './say-first-run'
-import { DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_SETUP, NEW_VIEW_TASKS, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspaceSettingsPath } from './paths'
+import { RunningRedirect } from './running-redirect'
+import { DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspaceSettingsPath } from './paths'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 
 const DoneGoalsPage = lazyRoute('new-view/goal/done-goals', () => import('./goal/done-goals').then((module) => ({ default: module.DoneGoalsPage })))
@@ -88,12 +89,6 @@ function StandaloneWorkflowRoute() {
       <WorkflowDetailPage workspace={workspace} mode="view" workflowName={workflowName} />
     </>
   )
-}
-
-/** The old phone Running / Queued page is the All tasks view's tab now. */
-function RunningRedirect() {
-  const [search] = useSearchParams()
-  return <Navigate to={`${NEW_VIEW_TASKS}?tab=${search.get('show') === 'queued' ? 'queued' : 'running'}`} replace />
 }
 
 /** The phone's More tab (F8 `PhoneMore`). Desktop has no More tab, so `/w/more` goes to the overview (F6). */

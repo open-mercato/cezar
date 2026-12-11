@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { RunIndexEntry } from '@open-mercato/cezar-api-client'
 
-import { agentLine, buildTaskNodes, codeChangeOf, dayLabel, groupByDay, mergeStatuses, prStateOf } from './all-tasks-model'
+import { agentLine, buildTaskNodes, codeChangeOf, dayLabel, groupByDay, mergeStatuses, prStateOf, treeNeedsYou } from './all-tasks-model'
 
 const run = (id: string, extra: Partial<RunIndexEntry> = {}): RunIndexEntry => ({
   projectId: 'shop', id, title: `Synthetic ${id}`, status: 'done', taskState: 'done', archived: false, workflow: 'quick-task',
@@ -65,3 +65,33 @@ describe('labels', () => {
     expect(agentLine({})).toBeUndefined()
   })
 })
+
+describe('review fixes', () => {
+  it('orders by instant, not by ISO text (offsets and precision)', () => {
+    const nodes = buildTaskNodes([
+      // 10:30 at +02:00 is 08:30Z: older than 09:00Z, though its text sorts higher.
+      run('offset', { lastActivityAt: '2026-12-11T10:30:00+02:00' }),
+      run('zulu', { lastActivityAt: '2026-12-11T09:00:00Z' }),
+    ], { tab: 'all', q: '', projectNames: names })
+    expect(nodes.map((node) => node.run.id)).toEqual(['zulu', 'offset'])
+  })
+
+  it('lifts a tree whose child waits on the user', () => {
+    const [node] = buildTaskNodes([
+      run('lead', { status: 'running', taskState: 'in_progress' }),
+      run('kid', { status: 'waiting', taskState: 'waiting_on_you', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }),
+    ], { tab: 'needs', q: '', projectNames: names })
+    expect(treeNeedsYou(node!)).toBe(true)
+    expect(node!.childHits.map((child) => child.run.id)).toEqual(['kid'])
+  })
+
+  it('keeps a PR on another repository away from this project\'s status', () => {
+    const statuses = { shop: { prs: { 9: 'merged' as const }, issues: {} } }
+    const own = codeChangeOf(run('own', { prNumber: 9 }), statuses, 'https://github.com/acme/shop')
+    expect(own).toMatchObject({ number: 9, pr: 'merged', url: 'https://github.com/acme/shop/pull/9' })
+    const other = codeChangeOf(run('other', { prRefs: [{ number: 9, url: 'https://github.com/other/lib/pull/9', origin: 'created', at: '2026-12-11T09:00:00Z' }] }), statuses, 'https://github.com/acme/shop')
+    expect(other.number).toBe(9)
+    expect(other.pr).toBe('open')
+  })
+})
+
