@@ -73,7 +73,7 @@ Five moves that make the cockpit worth the browser tab:
   cockpit would otherwise grow without limit. cezar keeps only the last
   `worktreeRetention` **finished** worktrees on disk (default **10**; `0` =
   unlimited and never auto-reclaims: no landed reclaim, no slimming), reclaims any non-running task's tree after `worktreeIdleDays`
-  days without activity (default **7**, review and waiting included), frees a
+  days without activity (default **7**, review included; a `waiting` task is never touched), frees a
   task's tree when you archive it, and runs a disk guard when free space or the
   worktrees' total crosses a threshold. Reclaiming removes the directory only:
   the branch is always kept and Continue restores the tree. Project settings →
@@ -381,6 +381,9 @@ steps:
   - id: verify
     name: Verify
     command: "npm test"          # a check step: exit 0 passes
+    # timeoutMs: 600000          # optional; default 30 min, then the check is killed and fails
+                                 # (a background process still holding the check's output is
+                                 # killed 5 s after bash exits: no daemon left for a later step)
     onFail:
       retry: implement           # loop back to an earlier step…
       max: 2                     # …at most twice
@@ -388,13 +391,27 @@ steps:
 ```
 
 `{{task}}` is replaced with the task text you typed. When a check fails and loops
-back, its failing output — with host secrets, the run's registered secrets and
-known token shapes redacted — is appended to the retried agent's prompt so the
-next attempt can see what broke.
+back, the command, its exit code and its output — with host secrets, the run's
+registered secrets and known token shapes redacted — are appended to the retried
+agent's prompt so the next attempt can see what broke. That output is capped at
+20,000 characters — the first quarter and the last three quarters, so the final
+assertion survives — with ANSI colour codes stripped.
 
 A check step runs `bash -lc <command>` in the task's worktree with the server's
-environment plus the **secrets** it may read, which no agent step ever
-receives. A secret has a scope — the project (Settings → *Secrets*,
+environment minus its credential-shaped variables — the names transcript
+redaction treats as secrets (`*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_API_KEY`,
+…), except `CEZ_*` and `gh` auth; `DATABASE_URL`-style connection settings and
+the profile's PATH stay. `CEZ_ENV_PASSTHROUGH` forwards a credential a check
+needs (`NPM_TOKEN`), or store it as a `checks` secret. On top of that come the
+**secrets** it may read, which no agent step ever receives. A check's process
+group is killed after `timeoutMs` (default 30 minutes) and the step fails; the
+group is also killed on cancel and when cezar exits. When `bash` exits while a
+process it backgrounded still holds the check's output, the whole group is
+killed 5 seconds later (SIGTERM, then SIGKILL after 2 s), so a daemon a check
+starts for a later step (`npm run dev &`) does not survive it — start it in the
+step that uses it. A process that escapes the group into its own session is
+beyond every signal, but the step still fails at the bound. Every non-zero
+exit's failure text names `CEZ_ENV_PASSTHROUGH` (fork-head checks excepted, which it cannot widen); exit 127 points at PATH. A secret has a scope — the project (Settings → *Secrets*,
 `cezar secrets …`) or the whole workspace (Settings → Global → *Secrets*,
 `cezar secrets … --workspace`) — and audiences: `checks` (check steps) and/or
 `cezar` (cezar's own features). By default a check step gets every
@@ -440,9 +457,12 @@ and a value inherited from the server's own environment is replaced:
 | `CEZ_WORKTREE` | absolute path of the task's worktree (the check's cwd) |
 | `CEZ_BRANCH` | the run's branch |
 | `CEZ_BASE` | the recorded fork point |
+| `CEZ_DIFF_BASE` | the commit the task's diff is measured from (the Changes tab's anchor); only for a check whose command names it |
+| `CEZ_TEST_RUNNER` | `vitest` or `jest` when `npm test` is one such command; only for a check whose command names it |
 | `CEZ_STEP_ID` | this check step's id |
 | `CEZ_ATTEMPT` | 1-based attempt number of this check within the run |
-| `CEZ_TEST_COMMAND_FILE` | the file an agent records its related-tests command in (`.ai/cezar/artifacts/<runId>/.test-command`, set for agents too); the built-in Run tests check runs it, else `npm test` |
+| `CEZ_TEST_COMMAND_FILE` | the file an agent records its related-tests command in (`.ai/cezar/artifacts/<runId>/.test-command`, set for agents too); the built-in Run tests check runs it, else the vitest/jest tests related to the diff since `CEZ_DIFF_BASE`, else (also when none relate) `npm test` through `cez heavy` |
+| `CEZ_BIN` | this cezar's own entrypoint, so a check can run `node "$CEZ_BIN" heavy test -- …` |
 | `CEZ_SHARED_CACHE_DIR` | `~/.cezar/cache/<projectId>` (`0700`), shared by the project's tasks — e.g. an e2e replay cache |
 | `CEZ_GITHUB_REPO`, `CEZ_GITHUB_NUMBER`, `CEZ_GITHUB_EVENT` | runs a GitHub automation launched only |
 | `CEZ_PR_HEAD_SHA`, `CEZ_PR_HEAD_REF`, `CEZ_PR_BASE_REF` | runs a `checkout: "pr-head"` automation launched on a pull request's head only |
@@ -462,7 +482,9 @@ distinguishes the two: an `e2e` browser run exits 1 on a failed test, but 2 on a
 config or credential error and 3 on an engine failure, none of which the agent
 can fix and each of which would otherwise cost a full agent attempt per retry.
 `retryOn: [1]` loops on the verdict and fails the run on the infrastructure,
-naming the code. See [browser and mobile e2e as a verification
+naming the code. A check killed at its `timeoutMs` counts as exit -1, which no
+list names: with `retryOn` a timeout fails the run, without it a timeout loops
+back like any other failure. See [browser and mobile e2e as a verification
 step](e2e-verification.md) for the worked chains, including an independent QA
 exploration as the gate.
 
@@ -519,7 +541,7 @@ whose counter never resets within a run, so every run is finite.
 | `start` / `end` | `next` / — (`status: success\|failed`) | — |
 | `loop` (`max`) | `repeat`, `exhausted` | `iteration`, `max` |
 | `agent` (`prompt`, `skill`, `runner`, `model`, `session.continue`, `verdicts`; after a fork also `review`, `budgetUsd`) | `done`, `failed` — or one port per verdict | `summary`, `verdict`, `costUsd` (a fork branch: `runId`, `status`, `summary`) |
-| `check` (`command`) | `pass`, `fail` | `exitCode`, `output` |
+| `check` (`command`, optional `timeoutMs` — default 30 min, then the check and its process group are killed; a background process still holding the output 5 s after bash exits gets the group killed, so no such daemon outlives the node — and `retryOn`, the exit codes a loop retries) | `pass`, `fail` | `exitCode`, `output` |
 | `gate.human` (`message`, `timeoutMs?`) | `approve`, `reject` (+`timeout`) | `comment` (the reply text) |
 | `ask-user` (`question`, `options?`, `timeoutMs?`) | `answered` (+`timeout`) | `answer` |
 | `dispatch` (`prompt`, `runner?`, `budgetUsd?`) | `done`, `failed` | `runId`, `status`, `summary` |
@@ -584,7 +606,9 @@ whose counter never resets within a run, so every run is finite.
   next to `quick-task` (still the default). Open one in the editor; it saves as your copy.
   The Run tests check of the two implement templates runs only the tests related to the
   change: the implement agent records the command it ran in `$CEZ_TEST_COMMAND_FILE`, and
-  the check re-runs it, or `npm test` when nothing was recorded.
+  the check re-runs it. With nothing recorded it runs the tests related to the diff (vitest
+  `--changed`, jest `--changedSince`), and the whole `npm test` only when there is no such
+  mapping, one at a time per repository (`cez heavy`).
 - **Human gates.** Choose **Approve** or **Reject**, or reply in the task composer or
   through `cez-manager task say`. Plain replies such as “approve” and “reject” take the
   corresponding path. “Request changes”, “stop here”, “not yet” and “don’t push” take the reject path. Other text, such as
@@ -635,6 +659,7 @@ Useful environment variables:
 | Var | Effect |
 |---|---|
 | `CEZ_DRY_RUN=1` | Run every agent's tasks on its bundled mock instead of the real CLI (`claude`, `codex`, `opencode` and the rest); the Codex and OpenCode health checks and model catalogs use the mock too — the entire cockpit works offline, for demos and development. |
+| `CEZ_TRIAL=1` | Trial-copy mode (used by `npm run new-view:try-my-data`). Off by default. Combined with `CEZ_DRY_RUN=1`, shows a quiet trial banner, stops background watch/job/automation/follow-up/recovery/reap loops, never resumes pre-copy manager sessions or connectors, and lets only the first-visit AI sort and user-typed manager/goal chat messages reach the real Claude CLI. The trial launcher’s `--publish-reviews` option lets an explicit click on a review card publish to GitHub from the local preview. The `--forge-actions` option adds explicitly chosen merges. |
 | `CEZ_REMOTE_AGENT_ACCOUNTS=1` | Allow **Settings → Agent accounts** and **Automatic fallback** (#2332) in a remote/self-hosted cockpit. Enable this only behind an authenticated perimeter: account folders expose absolute host paths and the details view can expose account identity. Remotely added folders are confined to `CEZ_BROWSE_ROOT`, including symlink ancestry. Local desktop actions stay disabled; **Connect** returns the exact login command to run on the host. |
 | `CEZ_USAGE_LOG=0` | Stop recording plan-limit usage. On by default and local only: Claude (Pro/Max) and Codex (ChatGPT) limit readings plus per-turn activity go to `~/.cezar/usage-ledger/` (kept 90 days, no prompts or code) and feed Dashboard → Usage & cost → Plan limits and `cezar usage`. One account can also be opted out in Settings → Agent accounts. |
 | `CEZ_TELEMETRY=0` | Block usage telemetry even after you opted in. Telemetry is opt-in — nothing is sent until you answer yes in the cockpit, Settings → Privacy or `cezar telemetry enable` ([docs/telemetry.md](telemetry.md)). `DO_NOT_TRACK=1` works too. `CEZ_TELEMETRY=1` only lifts the CI / test-runner / `CEZ_DRY_RUN=1` block; it never grants consent. |
@@ -646,17 +671,17 @@ Useful environment variables:
 | `CEZ_RELAY=0` | Blocks everything relay-related: hides the section, refuses its routes, and leaves no socket for phones already paired. |
 | `CEZ_RELAY_KEEP_AWAKE=0` | Never keeps the computer awake for a paired phone. By default, on macOS with the relay on and a phone paired, cezar runs `caffeinate -i -w <pid>`: idle system sleep is held off so the phone can still reach a screen-locked computer, display sleep is not. **Settings → Connect a phone → Keep this computer awake for your phone** turns it off for one computer; it costs battery on a laptop. Never runs under `CEZ_DRY_RUN=1`. |
 | `CEZ_PUSH=0` | Turns phone push off. Unset, nothing is sent until a paired phone switches notifications on for this computer in its own app; then a manager's approval, question or important reply, or a task newly waiting on you, sends one text-free signal through the relay (at most one a minute, none while the app is open), and the phone shows "Cezar needs you". With `CEZ_PUSH=0` cezar takes no grant and sends nothing. |
-| `CEZ_DESIGN_MODE=0` | Turn off Design Mode in a task's **Preview** tab (spec `.ai/specs/2026-10-09-design-mode.md`). Unset, it is on for a local cockpit: switching it on makes cezar re-serve the previewed local `http://` dev server on a second `127.0.0.1` port with an element picker injected, so you can click an element and send the agent a note about it. The port opens only on that click and closes when idle. Off on a hosted cockpit, where a loopback port reaches nobody — there is no `=1`. `CEZ_DESIGN_MODE=hosted` (with `CEZ_REMOTE=1`) opts a hosted cockpit in (spec `.ai/specs/2026-11-28-hosted-design-mode.md`): nothing is mirrored; the host's ingress injects the picker. See *Hosting Design Mode* below. |
+| `CEZ_DESIGN_MODE=0` | Turn off Design Mode in a task's **Preview** tab (spec `.ai/specs/2026-10-09-design-mode.md`). Unset, it is on for a local cockpit: switching it on makes cezar re-serve the previewed local `http://` dev server on a second `127.0.0.1` port with an element picker injected, so you can click an element and send the agent a note about it. The port opens only on that click and closes when idle. Off on a hosted cockpit, where a loopback port reaches nobody — there is no `=1`. `CEZ_DESIGN_MODE=hosted` (with `CEZ_REMOTE=1`) opts a hosted cockpit in (spec `.ai/specs/implemented/2026-11-28-hosted-design-mode.md`): nothing is mirrored; the host's ingress injects the picker. See *Hosting Design Mode* below. |
 | `CEZ_FOLLOWUPS=1` | Turn on the global follow-up **Inbox**: agents are asked to leave follow-ups in `todos.json` when they finish, and the Inbox view appears. Off by default — each task's own **Notes** handoff journal runs either way. |
-| `CEZ_MANAGERS=0` | Turn **managers** off (spec `.ai/specs/2026-10-31-managers.md`). On by default, and nothing runs until you create one: a manager is a global, long-lived agent you chat with, connected to one or more projects. It watches them on its cadence (a check with no new attention item makes no model call), starts and steers tasks, and proposes merges and automation enables that only happen when you approve them in the chat. Tool limits (`Read`, `Grep`, `Glob`, a `Bash` allowlist of `cez-manager` plus read-only `gh`/`git`, and Write only under the manager's own `files/` folder) are enforced on Claude only. Codex refuses these restricted manager sessions before launch; other backends do not honor `allowedTools`, so there the system prompt is the only fence. Only the exact value `0` opts out; opted out, the Manager mode is absent, the endpoints answer `409` and no timer starts. Read at boot; definitions and chats in `~/.cezar/` are kept either way. |
+| `CEZ_MANAGERS=0` | Turn **managers** off (spec `.ai/specs/implemented/2026-10-31-managers.md`). On by default, and nothing runs until you create one: a manager is a global, long-lived agent you chat with, connected to one or more projects. It watches them on its cadence (a check with no new attention item makes no model call), starts and steers tasks, and proposes merges and automation enables that only happen when you approve them in the chat. Tool limits (`Read`, `Grep`, `Glob`, a `Bash` allowlist of `cez-manager` plus read-only `gh` — no `git` — and Write only under the manager's own `files/` folder) are enforced on Claude, Pi and Codex: Claude through its hook, Pi by dropping `Bash`, Codex through cezar's shell broker (see the Codex manager notes above). Other backends do not honor `allowedTools`, so there the system prompt is the only fence. Only the exact value `0` opts out; opted out, the Manager mode is absent, the endpoints answer `409` and no timer starts. Read at boot; definitions and chats in `~/.cezar/` are kept either way. |
 | `CEZ_AUTOMATIONS=0` | Turn **automations** off. On by default since the automations redesign (spec `.ai/specs/2026-09-14-automations-redesign.md`): the Automations view lists GitHub-triggered and scheduled automations, and cezar polls GitHub or fires schedules on each enabled one while it is running — nothing runs until you enable an automation yourself. An agent can also **create an automation from a prompt**: type "whenever a PR is opened, review it" into New task — pick the built-in `create-cezar-automation` skill, or just ask; every task's system prompt teaches it to recognise the intent — and the agent writes the definition and creates it through `cez automation create` (paused, with a `cez automation check` preview of what it would match), then links the Automations page. Only the exact value `0` opts out (`CEZ_AUTOMATIONS=1`, the old opt-in, is accepted and changes nothing); opted out, the nav item is absent, the endpoints answer `409`, and the workspace scheduler never starts. Read at boot, so restart after changing it; definitions, receipts and high-watermarks are kept either way. |
 | `CEZ_WEBHOOKS=1` | Enable project lifecycle notifications in Settings → Webhooks. Off by default; independent of graph workflow notifications. See the [receiver guide](../packages/cezar/docs/webhooks.md). |
 | `CEZ_WORKFLOW_WEBHOOKS=1` | Let a workflow graph's **`notify.webhook`** node POST to the URL it names (JSON: `text`, `run`, `node`). Off by default: a workflow file — which can be imported from anywhere — calling out to an arbitrary URL widens exposure, so it is opt-in. Off, the node leaves by `failed` with a note; under `CEZ_DRY_RUN=1` nothing is sent either way. |
-| `CEZ_TERMINAL=1` / `=0` | The task view's interactive **terminal** (spec `.ai/specs/2026-10-07-task-workspace.md` §6). Unset it is on for a local cockpit and off on a hosted one (`CEZ_REMOTE=1` or a non-loopback bind). `1` allows it there too — without a sign-in in front of cezar this hands a shell on the server to anyone your reverse proxy admits. `0` turns it off everywhere. A platform with no prebuilt PTY binary reports the terminal unavailable with a reason instead of failing. |
+| `CEZ_TERMINAL=1` / `=0` | The task view's interactive **terminal** (spec `.ai/specs/2026-10-07-task-workspace.md` §6). Unset it is on for a local cockpit and off on a hosted one (`CEZ_REMOTE=1` or a non-loopback bind). `1` allows it there too — without a sign-in in front of cezar this hands a shell on the server to anyone your reverse proxy admits. `0` turns it off everywhere. The same policy gates every other host terminal: Settings → Agents install, update and sign-in sessions, and the project workspace terminal opened by `--preview-url`. A platform with no prebuilt PTY binary reports the terminal unavailable with a reason instead of failing. |
 | `CEZ_DISPATCH=0` | Turn OFF **task dispatch**, which is on by default: a running task may start other cezar tasks with `cez task create` — each in its OWN worktree forked off the parent's branch, with a budget carved out of the parent's — and they report back into the parent's session when they settle (`cez task report`). Children appear nested under their parent in the task lists. Tasks talk through a tree directory (`.ai/cezar/dispatch/<root>/`: the brief, each task's order/notes/report, an inbox per task) and cezar wakes a parked recipient when a file lands. A `--kind review` child judges another task's branch and answers with a verdict. ON by default (the owner-approved exception to "cost-widening features are opt-in" — see `AGENTS.md`), and only the exact value `0` turns it off; with it off the `/runs/:id/dispatch` and `/runs/:id/report` routes answer `409`, no task is told about the CLI, and the cockpit hides the "Review open PRs" template. A headless `cezar run` never dispatches either way — there is no cockpit for the CLI to reach, so no task is told about it. Read at boot, so restart after changing it. This is the widest cost-widening flag here — one task can start four more agents — so give dispatching tasks a budget. |
 | `CEZ_MONITORING_PR_WATCH=0` | Spend a model turn on every automatic monitoring wake-up again. On by default (#2040): when a task parked on `CEZ:MONITORING` has a PR, each wake-up first reads that PR with one `gh pr view`, and if its head, checks, review state, reviews and comments are the same as when the task parked, the tick is noted in the timeline and spent without waking the agent. A change wakes it at once; after five quiet ticks in a row it wakes anyway. Quiet ticks count toward the 40 automatic wake-ups, so a parked task hands off to you no later than before. When `gh` cannot answer (not installed, logged out, offline, `CEZ_DRY_RUN=1`) every tick wakes the agent as before. Only the exact value `0` turns it off. |
 | `CEZ_TASK_PROCESS_REAP=0` | Turn OFF **leftover-process reaping**, which is on by default (#1411). When a task settles, cezar sends its owned processes still carrying `CEZ_TASK_ID` (or, for a `command:` check step, the ownership tag that carries no task authority, #2467) SIGTERM after five seconds and SIGKILL three seconds later. A task you Continue within the grace is left alone. On boot and on a project's first open, cezar also stops owned leftovers from tasks that were running or already inactive, and waits before resuming. The timeline records command arguments and PIDs. As a best-effort safety net, common secret-looking forms in those arguments are masked (`NAME=value`, `--name value`, `Authorization`/`Cookie` and other secret-named headers, a URL's `user:password@`, `-u user:password`); other spellings can still pass, so keep secrets out of a command line. Ownership uses `CEZ_HOME_ID` and `CEZ_INSTANCE_PID` plus `CEZ_INSTANCE_START` to identify processes started by this cezar, its verified self-update predecessor, or a cezar that has exited. Older, untagged processes are eligible only after a verified self-update handoff (an in-cockpit restart or the desktop app's relaunch), in any project, for a task being resumed whose whole tree is orphaned. Its roots must be children of PID 1 or the exiting predecessor. Orphans adopted by a different Linux subreaper are left running. Linux and macOS only. Only the exact value `0` turns it off. |
-| `CEZ_HEAVY_SHIMS=0` | Turn OFF the **heavy-run shims**, which are on by default. Every agent gets `~/.cezar/heavy-shims/bin` first on its PATH; its `npm`, `npx`, `pnpm`, `yarn`, `bun`, `tsc`, `vitest`, `jest` and `playwright` shims run light commands directly and installs, builds, tests and type checks through `cez heavy`, which waits for one of `resources.maxHeavyRuns` machine-wide slots and runs anyway after 90 seconds, below agents' default command timeouts (an explicit `cez heavy -- <cmd>` waits up to 30 minutes). A nested heavy command reuses its parent's slot, even when its script scrubbed `CEZ_*` variables. Watch modes, dev servers and UIs never take one. Linux and macOS only. Only the exact value `0` turns it off. |
+| `CEZ_HEAVY_SHIMS=0` | Turn OFF the **heavy-run shims**, which are on by default. Every task agent gets `~/.cezar/heavy-shims/bin` first on its PATH (manager turns do not); its `npm`, `npx`, `pnpm`, `yarn`, `bun`, `tsc`, `vitest`, `jest` and `playwright` shims run light commands directly and installs, builds, tests and type checks through `cez heavy`, which waits for one of `resources.maxHeavyRuns` machine-wide slots and runs anyway after 90 seconds, below agents' default command timeouts (an explicit `cez heavy -- <cmd>` waits up to 30 minutes). A nested heavy command reuses its parent's slot, even when its script scrubbed `CEZ_*` variables. Watch modes, dev servers and UIs never take one. Linux and macOS only. Only the exact value `0` turns it off. |
 | `CEZ_AUTOSAVE=1` | Re-enable the periodic (90 s) autosave commit in task worktrees. Off by default (#471) — turn-end and pre-PR flushes always run, so branches still end complete. Every autosave names its trigger in the commit subject (`cezar autosave (periodic)` vs `(turn end)` / `(run finalize)` / `(pre-PR)`), so the flushes you keep are distinguishable from the timer you disabled. |
 | `CEZ_CLAUDE_BIN=/path/to/claude` | Override which `claude` binary is used. Rarely needed: when it is unset, cezar takes `claude` from PATH, and failing that looks where Claude Code's own installers put it — `~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin` — so an install the launching shell never added to PATH is still found. |
 | `CEZ_CODEX_BIN=/path/to/codex` | Override which `codex` binary is used. |
@@ -678,30 +703,31 @@ Useful environment variables:
 | `CEZ_SUPERVISED=1` | A supervisor relaunches cezar (the desktop shell sets `CEZ_DESKTOP=1`, which implies it): after an update the process exits with status 75 instead of re-exec'ing itself, so the supervisor starts the new version. Off by default. |
 | `CEZ_AUTONOMOUS_DEFAULT=0` | Seed the New Task Autonomous default (`0` or `1`). Without a seed, skills default on and workflows off; a saved global Resources setting overrides it. |
 | `CEZ_WORKTREE_DEFAULT=1` | Seed the New Task Worktree default (`0` or `1`). Without a seed, eligible runs default on; a saved global Resources setting overrides it. |
-| `CEZ_WORKTREE_DEPS=0` | Turn OFF **dependency cloning** for task worktrees, which is on by default. cezar copy-on-write clones `node_modules` (root and workspace packages) into a new, resumed or rematerialized worktree that lacks it — APFS clonefile on macOS, `cp --reflink=always` on Linux, never a symlink, hardlink or full copy — from its own cache (`~/.cezar/cache/node-modules`) only, never from the main checkout or another task's worktree. A cache miss makes cezar run a clean `npm ci` or `pnpm install --frozen-lockfile` in the background, under a heavy-run slot, from the lockfile and manifests committed at the worktree's commit, with root and workspace lifecycle scripts removed; the next worktree with the same inputs (lockfile, every `package.json`, `pnpm-workspace.yaml`, `.npmrc`, platform, arch, Node major) hits it. The 3 most recently used entries per project are kept; yarn and bun lockfiles are not cached. Cloning is skipped when `node_modules` is not gitignored, disk space is low or the 2-minute budget runs out, and never fails or delays worktree creation. The task timeline notes the clone. Only the exact value `0` turns it off. |
+| `CEZ_WORKTREE_DEPS=0` | Turn OFF **dependency cloning** for task worktrees, which is on by default. cezar copy-on-write clones `node_modules` (root and workspace packages) into a new, resumed or rematerialized worktree that lacks it — APFS clonefile on macOS, `cp --reflink=always` on Linux, never a symlink, hardlink or full copy — from its own cache (`~/.cezar/cache/node-modules`) only, never from the main checkout or another task's worktree. A cache miss makes cezar run a clean `npm ci` or `pnpm install --frozen-lockfile` in the background, under a heavy-run slot, only when the worktree's lockfile and manifests match a commit on the project's base branch (the configured `baseBranch`, else the base remote's default branch, read from the remote-tracking ref; never a fork point, a sha or a `cez/*` branch), never for a pull-request-head run and never under `CEZ_DRY_RUN=1`, with root and workspace lifecycle scripts removed; the next worktree with the same inputs (lockfile, every `package.json`, `pnpm-workspace.yaml`, `.npmrc`, platform, arch, Node major) hits it. The 3 most recently used entries per project are kept; yarn and bun lockfiles are not cached. Cloning is skipped when `node_modules` is not gitignored, disk space is low or the 2-minute budget runs out, and never fails or delays worktree creation. The task timeline notes the clone. Only the exact value `0` turns it off. |
 | `CEZ_DISABLE_REPO_LOCK=1` | **Dangerous escape hatch:** allow any run executing in the repository root — an explicit `worktree=false` run, non-Git degradation, or a continuation whose worktree cannot be restored — to proceed without Cezar’s repository-root lease. Agents can overwrite each other’s files or Git state; isolated worktree runs are unaffected. Off by default; only the exact value `1` enables it. |
 | `CEZ_SINGLE_PROJECT=1` | Opt into a launch-project-only cockpit: only the exact value `1` enables it. Project add, edit, checkout, folder browsing, and removal are refused and only the launch project is shown. Off by default; stored registry rows are retained, so unsetting it and restarting restores the full multi-project workspace without migration or data loss. |
 | `CEZ_HIDE_TOKEN_USAGE=1` | Hide raw input/output token counts throughout the browser cockpit while leaving backend-reported cost visible. Only the exact value `1` enables it; telemetry and API payloads are unchanged, and a restart is required after changing it. |
 | `CEZ_HIDE_COST=1` | Hide backend-reported monetary cost throughout the browser cockpit while leaving raw input/output token counts visible. Only the exact value `1` enables it; telemetry and API payloads are unchanged, and a restart is required after changing it. |
 | `CEZ_HIDE_TOKEN_METRICS=1` | Legacy master switch that hides both token usage and cost. It takes precedence over the two independent flags; only the exact value `1` enables it, payloads are unchanged, and a restart is required. |
 | `GITHUB_TOKEN` | Fallback for GitHub reads/PRs when `gh` isn't authenticated. |
-| `CEZ_ENV_PASSTHROUGH=A,B` | Forward these extra host env vars to spawned agents. By default agents get a least-privilege env (safe shell/toolchain vars + the backend's own auth + `GITHUB_TOKEN` + `CEZ_*`), not your full environment — use this to add a var an agent needs. Does not widen untrusted fork check environments. |
-| `CEZ_AGENT_ENV_FULL=1` | Escape hatch: give spawned agents the full host environment except inherited `CEZ_TRACKER_CAPABILITY` (any casing); explicit per-launch task grants still apply. Off by default; only set it if you understand that this hands other host secrets to the agent process. Does not widen untrusted fork check environments. |
+| `CEZ_ENV_PASSTHROUGH=A,B` | Forward these extra host env vars to spawned agents and to trusted workflow check commands. By default agents get a least-privilege env (safe shell/toolchain vars + the backend's own auth + `GITHUB_TOKEN` + `CEZ_*`), not your full environment, and trusted checks get the full host env minus credential-shaped names (`*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_API_KEY`, …; `gh` auth stays) — use this to add a var an agent needs or a credential a check needs. Does not widen untrusted fork check environments. |
+| `CEZ_AGENT_ENV_FULL=1` | Escape hatch: give spawned agents the full host environment except inherited `CEZ_TRACKER_CAPABILITY` (any casing; explicit per-launch task grants still apply), and trusted workflow check commands their credentials back (pre-hardening behavior). Off by default; only set it if you understand that this hands other host secrets to the agent process. Does not widen untrusted fork check environments. |
 | `CEZ_REMOTE=1` | Hosted/server-install mode. The configured port is authoritative so an occupied port fails the real bind with `EADDRINUSE` instead of drifting away from the reverse-proxy upstream; interactive local launches keep bounded auto-increment. Read at startup. |
 | `CEZ_AGENT_TMPDIR=0` | Stop giving each task its own temp directory and hand agents the host `TMPDIR` again (pre-#785 behavior). On by default: every run gets `TMPDIR`/`TEMP`/`TMP` pointing at `~/.cezar/tmp/agent/<project>/<task-id>` (or a shorter system temp root when `CEZ_HOME` is inside the checkout or the path would leave no room for a Unix socket), created and write-probed before the agent spawns and reaped when the run ends, so concurrent tasks stop sharing one directory and a task refuses to start rather than run against a temp directory that silently swallows its shell output (see Troubleshooting below). Only an exact `0` disables it, and it disables the whole thing — the pre-spawn check included, so this stays an escape hatch you can actually take. |
 | `CEZ_SECRETS_KEYCHAIN=0` | Keep the secret store's data key out of the OS keychain and use the `0600` key file `~/.cezar/secrets/.key` only. By default the key goes to the keychain (macOS Keychain, Linux Secret Service, Windows Credential Manager, via the optional `@napi-rs/keyring`) when one is usable, and to the file otherwise; Settings → Secrets and `cezar secrets list` say which. Only the exact value `0`. |
 | `CEZ_REDACT_SECRETS=0` | Disable ambient redaction of recognized token shapes and values from secret-named environment variables in run events and state. Ambient redaction is on by default. Managed agent API keys remain protected. |
 | `CEZ_TITLE_UPDATES=0` | Turn off the live task-title refresh (the namer renames a task once, at its first turn end, then the title stays put). The Settings → Tasks toggle overrides this default. |
-| `CEZ_CHECK_INSTRUCTIONS=0` | Run every workflow check step as written. By default, when Settings → Global instructions is set, one cheap namer-model call before each check adjusts its command to them (e.g. only the related tests). Without instructions there is no call. Off under `CEZ_DRY_RUN=1` unless set to `1`. |
+| `CEZ_CHECK_INSTRUCTIONS=0` | Run every workflow check step as written. By default, when Settings → Global instructions mention checks or tests, a vitest, jest or pytest check (direct, or a single-command npm script without `passWithNoTests`) costs one cheap, read-only namer-model call, memoised per command, instructions and changed files; the answer may only append existing test files or folders of that runner. Other runners, compound commands, a fork head's checks and landing gates run as written, and so does everything when the instructions never mention checks. Off under `CEZ_DRY_RUN=1` unless set to `1`. |
 | `CEZ_AUTONAME=0` | Disable ALL LLM task naming (creation + live) — titles stay heuristic (`437: /om-auto-review-pr`). Under `CEZ_DRY_RUN=1` naming is already off unless forced with `CEZ_AUTONAME=1`. |
 | `CEZ_REVIEW_GATE=1` | Turn ON the optional diff-first review gate (#489): a successful, non-autonomous run with changes parks at `review` (Accept / Send back / Draft PR) instead of finishing. Off by default — changed runs settle to `done` with the diff left in the worktree. Only `1` enables. The Settings → Tasks toggle overrides this; autonomous runs always skip it. |
 | `CEZ_NO_BANNER=1` | Silence every promo: the `open-mercato/skills` banner and the star-ask line on `cezar serve` startup, the sidebar's ⭐ chip, and the star-ask dialog (shown at most three times per browser, only after a task ends well once three have, and only while you are at the screen). It is also the star count's off switch — with it set, `GET /api/v1/star-count` answers `available: false` and cezar makes no request to github.com for it. Unset, the count refreshes at most every 15 minutes, and only alongside the cockpit's other requests — further paced to GitHub's rate limit (`GITHUB_TOKEN`/`GH_TOKEN`, when set, is sent with the request). Dismissing the banner in the cockpit (back when it had one) still silences the terminal half on its own. |
-| `CEZ_ARTIFACTS_CDN=0` | Close the CDN allowlist of **HTML artifacts** (spec `.ai/specs/2026-10-22-html-artifacts-and-impact.md`). Agents publish pages into `.ai/cezar/artifacts/<runId>/` (cezar hands each agent the path as `CEZ_ARTIFACTS_DIR`), and the cockpit serves them sandboxed: an opaque origin, `connect-src 'none'`, images only from `data:`/`blob:`. On by default, an artifact may load scripts from cdnjs, jsDelivr and unpkg, styles from those and Google Fonts — the CDN sees the request. `0` drops every `https:` source from the artifact CSP and tells agents to inline everything instead. |
+| `CEZAR_NO_OPEN=1` | `cezar serve` never opens the browser. It already skips opening without a TTY and inside a cezar task (`CEZ_TASK_ID`/`CEZ_TREE_DIR` set), so an agent's QA server never opens a tab. |
+| `CEZ_ARTIFACTS_CDN=0` | Close the CDN allowlist of **HTML artifacts** (spec `.ai/specs/implemented/2026-10-22-html-artifacts-and-impact.md`). Agents publish pages into `.ai/cezar/artifacts/<runId>/` (cezar hands each agent the path as `CEZ_ARTIFACTS_DIR`), and the cockpit serves them sandboxed: an opaque origin, `connect-src 'none'`, images only from `data:`/`blob:`. On by default, an artifact may load scripts from cdnjs, jsDelivr and unpkg, styles from those and Google Fonts — the CDN sees the request. `0` drops every `https:` source from the artifact CSP and tells agents to inline everything instead. |
 | `VITE_CEZ_API_BASE=http://localhost:4321` | **Build time only**, and only when the cockpit bundle is deployed apart from the service it talks to. Empty (the default) means "the origin that served this page", which is right for both normal cases: the CLI serves the bundle itself, and `npm run dev` proxies `/api` to the local service. A deployment that must be configured without a rebuild can put `<meta name="cez-api-base" content="…">` in the served HTML instead, which wins over this. |
 
 ### Hosting Design Mode (`CEZ_DESIGN_MODE=hosted`)
 
-For an operator whose ingress already authenticates and rewrites the task's app (spec `.ai/specs/2026-11-28-hosted-design-mode.md`). With `CEZ_REMOTE=1`, `GET /api/v1/health` reports `capabilities.designPicker: "host"` and the Preview frames the app's public address as typed. The host must:
+For an operator whose ingress already authenticates and rewrites the task's app (spec `.ai/specs/implemented/2026-11-28-hosted-design-mode.md`). With `CEZ_REMOTE=1`, `GET /api/v1/health` reports `capabilities.designPicker: "host"` and the Preview frames the app's public address as typed. The host must:
 
 - inject `<script src="/__cezar_design__/picker.js" data-cezar-design></script>` into **owner-authenticated** HTML of the app, and nothing for share links;
 - answer that path on the **app's own origin** (so a `script-src 'self'` allows it) with the body of `GET /api/v1/preview/picker.js?upstream=<app origin>&parent=<cockpit origin>[&parent=…]`, fetched server-side. `parent` repeats 1–4 times, and must name every hostname the cockpit answers on; derive it from the host's own routing configuration, never from client-supplied headers. The route answers `400` for an invalid origin, a loopback or link-local `upstream`, or an `upstream` that is a `parent` or this cockpit, and `409` unless this mode is on;
@@ -746,7 +772,7 @@ platform.
 
 `cez impact` validates and renders a change-impact report: an architect's and product
 owner's view of a pull request or a spec (spec
-[`2026-10-22-html-artifacts-and-impact`](../.ai/specs/2026-10-22-html-artifacts-and-impact.md)).
+[`2026-10-22-html-artifacts-and-impact`](../.ai/specs/implemented/2026-10-22-html-artifacts-and-impact.md)).
 It is local. It needs no running cockpit and no `CEZ_API_URL`, never fetches and never
 checks anything out. Paths default to `$CEZ_ARTIFACTS_DIR` when it is set, otherwise the
 current directory.
@@ -784,7 +810,8 @@ new-server path; it does not request a second interactive cockpit.
 `--preview-url <http(s) address>` (#1608) opens the project's **workspace** instead,
 `/p/<project>/workspace?preview=<address>`: that app in the Preview beside a terminal in the
 project checkout, before any task exists. Nothing is started — no task, worktree, prompt or app
-command — and the address keeps its port, path and query exactly. Only `http:`/`https:` without
+command — and the address keeps its path and query; it is normalized as a WHATWG URL, so a default
+port (`:80`/`:443`) is dropped, an empty path becomes `/` and the host is lower-cased. Only `http:`/`https:` without
 credentials is accepted (anything else exits 1), the terminal keeps its own policy (`CEZ_TERMINAL`,
 hosted mode), and an app that is not up yet stays retryable in the Preview. A loopback address
 loads at once; any other host waits for an **Open** click, so a crafted link cannot frame a remote page. A launcher can detect
@@ -1099,9 +1126,18 @@ Settings that belong to *you* rather than to a repo — the parallel cap
 (`maxParallel`, default **2**), the per-task memory ceiling and the checkout
 root — live once in `~/.cezar/config.json`, alongside the
 [project registry](#multiple-projects-one-cockpit), and are edited from
-**Settings → Resources** and **Settings → Projects**. A `maxParallel` left over
+**Settings → Behaviour** (its Resources card) and **Settings → Projects**. A `maxParallel` left over
 in a repo's `.ai/cezar/config.json` is imported into the workspace file the
 first time cezar boots there, and ignored afterwards.
+
+Two more machine-wide caps live in the same `resources` block (spec
+`.ai/specs/implemented/2026-12-04-machine-resource-caps.md`), shared by every cezar process using
+that `~/.cezar`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `resources.maxActiveWorktrees` | `6` | Task worktrees with a live agent session across every project (1–64). A fresh start beyond it queues with `queueWaitReason` `{ kind: 'worktree-slot' }`. |
+| `resources.maxHeavyRuns` | `2` | Heavy runs at once on this machine (1–16): workflow check steps, agent commands routed through the heavy-run shims and dependency-cache installs. A check step waiting for one shows `queueWaitReason` `{ kind: 'heavy-slot' }`. |
 
 ### Worktree disk usage
 
@@ -1112,8 +1148,8 @@ restores it, a tree with uncommitted changes is skipped):
 
 | Key | File | Default | Meaning |
 | --- | --- | --- | --- |
-| `worktreeRetention` | repo `.ai/cezar/config.json` | `10` | Keep the last N done/failed/cancelled worktrees; `0` = unlimited — a settled tree is then never reclaimed when its work lands or slimmed (age reclaim follows `worktreeIdleDays`; archive still frees it). |
-| `worktreeIdleDays` | repo `.ai/cezar/config.json` | inherits | Reclaim a review/waiting/done/failed/cancelled task's tree after N days without activity; `0` = off. Absent (or `null` through the API) inherits the workspace default. |
+| `worktreeRetention` | repo `.ai/cezar/config.json` | `10` | Keep the last N done/failed/cancelled worktrees; `0` = unlimited and never reclaims automatically: no landed, count, age, archive or disk-guard removal and no slimming. Only an explicit **Reclaim** / delete and deleting the task still free a tree. |
+| `worktreeIdleDays` | repo `.ai/cezar/config.json` | inherits | Reclaim a review/done/failed/cancelled task's tree after N days without activity (a `waiting` task is never touched); `0` = off. Absent (or `null` through the API) inherits the workspace default. |
 | `resources.worktreeIdleDaysDefault` | `~/.cezar/config.json` | `7` | The age limit for every repo that sets none. |
 | `resources.worktreeRemoveGraceHours` | `~/.cezar/config.json` | `24` | Hours after a task last did anything before any automatic pass may remove its worktree; 0 = as soon as it is safe. |
 | `resources.diskGuard.minFreePercent` | `~/.cezar/config.json` | `10` | Guard triggers when free space on the worktrees' volume is below the smaller of this percentage and `minFreeGb`; `0` = off. |
@@ -1169,7 +1205,7 @@ sweep removes leftovers whose run no longer exists. The attachment library
 details and a manual SSH cleanup walkthrough are on the docs site's **Disk usage
 and worktrees** page.
 
-**Settings → Resources** opens on a live **Machine** card, and the sidebar carries
+**Settings → Behaviour** opens on a live **Machine** card, and the sidebar carries
 the same numbers as a one-row **glance** (CPU, its 60 s sparkline, compact RAM)
 that links here. Samples arrive every ~2 s: a local cockpit gets them pushed over
 the `host` WebSocket topic, a remote one reads `GET /api/v1/workspace/host-usage`

@@ -1,10 +1,14 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, GitBranchIcon, GitPullRequestIcon, PlusIcon } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 
 import { createRepoBranch, putConfig } from '@/api/client'
 import { queryKeys, useGithub, useRepoSync } from '@/api/queries'
 import { BranchTrackingBadge } from './repo-sync-bar'
+import {
+  branchLocationOptions, branchSortOptions, branchStatus, branchTrackingOptions, filterBranches,
+  type BranchLocation, type BranchSort, type BranchStatus,
+} from './branch-filters'
 import type { GithubItem, HealthResponse, RepoInfo, RepoResponse } from '@open-mercato/cezar-api-client'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
@@ -74,10 +78,21 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
 
   const [newName, setNewName] = useState('')
   const [branchQuery, setBranchQuery] = useState('')
-  const normalizedBranchQuery = branchQuery.trim().toLowerCase()
-  const filteredBranches = normalizedBranchQuery
-    ? repo.branches.filter((name) => name.toLowerCase().includes(normalizedBranchQuery))
-    : repo.branches
+  const [sort, setSort] = useState<BranchSort>('name')
+  const [location, setLocation] = useState<BranchLocation>('all')
+  const [status, setStatus] = useState<BranchStatus>('all')
+  const tracking = useMemo(() => new Map(sync.data?.branches.map((branch) => [branch.name, branch])), [sync.data?.branches])
+  const details = repo.info ? repo.branchDetails : undefined
+  const filteredBranches = useMemo(
+    () => filterBranches(repo.branches, details, tracking, branchQuery, location, status, sort),
+    [repo.branches, details, tracking, branchQuery, location, status, sort],
+  )
+  const resetFilters = () => {
+    setBranchQuery('')
+    setLocation('all')
+    setStatus('all')
+    setSort('name')
+  }
   const submitCreate = (event: FormEvent) => {
     event.preventDefault()
     const name = newName.trim()
@@ -96,6 +111,17 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
           onChange={(event) => setBranchQuery(event.target.value)}
           className="mt-2 max-w-xl"
         />
+        <div className="mt-2 flex max-w-xl flex-wrap items-end gap-2">
+          <BranchFilter label="Sort branches" value={sort} options={branchSortOptions} onChange={setSort} />
+          <BranchFilter label="Branch location" value={location} options={branchLocationOptions} onChange={setLocation} />
+          <BranchFilter label="Tracking status" value={status} options={branchTrackingOptions} onChange={setStatus} />
+          <Button variant="ghost" size="sm" onClick={resetFilters} disabled={!branchQuery && location === 'all' && status === 'all' && sort === 'name'}>
+            Reset filters
+          </Button>
+        </div>
+        <p role="status" className="mt-2 text-label text-muted-foreground">
+          {filteredBranches.length} of {repo.branches.length} branches
+        </p>
         <ul data-slot="repo-branch-list" className="mt-2 flex max-w-xl flex-col divide-y divide-border">
           {filteredBranches.map((name) => {
             const current = name === info.branch
@@ -105,7 +131,7 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
               <li key={name} data-slot="branch-row" data-branch={name} className="flex min-h-9 items-center gap-2 py-1">
                 <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className={cn('min-w-0 truncate font-mono text-xs', current && 'font-semibold')}>{name}</span>
-                <BranchTrackingBadge name={name} sync={sync.data} />
+                <BranchTrackingBadge local={tracking.get(name)} status={branchStatus(tracking.get(name), details?.[name])} />
                 {current ? (
                   <span
                     data-slot="branch-current"
@@ -142,7 +168,11 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
           })}
           {filteredBranches.length === 0 ? (
             <li data-slot="branch-empty" className="py-3 text-label text-muted-foreground">
-              No branches match “{branchQuery.trim()}”.
+              {repo.branches.length === 0
+                ? 'No branches available.'
+                : branchQuery.trim()
+                  ? `No branches match “${branchQuery.trim()}”.`
+                  : 'No branches match the selected filters.'}
             </li>
           ) : null}
         </ul>
@@ -202,6 +232,25 @@ export function RepoBranchesSection({ repo, info }: { repo: RepoResponse; info: 
 
       {forge?.available ? <ForgePullRequests /> : null}
     </section>
+  )
+}
+
+function BranchFilter<T extends string>({ label, value, options, onChange }: {
+  label: string
+  value: T
+  options: Record<T, string>
+  onChange: (value: T) => void
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="text-label text-muted-foreground">{label}</span>
+      <Select value={value} onValueChange={(next) => { if (Object.hasOwn(options, next)) onChange(next as T) }}>
+        <SelectTrigger aria-label={label} size="sm"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {(Object.keys(options) as T[]).map((key) => <SelectItem key={key} value={key}>{options[key]}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>
   )
 }
 

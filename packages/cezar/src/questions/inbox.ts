@@ -27,7 +27,7 @@ export interface QuestionInboxDeps {
 }
 
 export interface QuestionInbox {
-  list(): Promise<QuestionsResponse>;
+  list(options?: { reconcileReviews?: boolean }): Promise<QuestionsResponse>;
   counts(): Promise<QuestionCounts>;
   answer(key: string, text: string, options?: AnswerOptions): Promise<QuestionResult>;
   dismiss(key: string): Promise<QuestionResult>;
@@ -87,14 +87,14 @@ export function createQuestionInbox(deps: QuestionInboxDeps): QuestionInbox {
     }
   };
 
-  const providerList = async (provider: QuestionProvider | undefined): Promise<QuestionItem[]> =>
-    provider ? provider.list().catch(() => []) : [];
+  const providerList = async (provider: QuestionProvider | undefined, options?: { reconcileReviews?: boolean }): Promise<QuestionItem[]> =>
+    provider ? provider.list(options).catch(() => []) : [];
 
   const olderDays = async (): Promise<number> => resolveOlderAfterDays(await deps.olderAfterDays?.().catch(() => undefined));
 
   /** Both lists, with each manager copy paired to the task item it relays (if that item is listed). */
-  const load = async () => {
-    const [tasks, managers] = await Promise.all([providerList(deps.task), providerList(managerOn())]);
+  const load = async (options?: { reconcileReviews?: boolean }) => {
+    const [tasks, managers] = await Promise.all([providerList(deps.task, options), providerList(managerOn(), options)]);
     const pairOf = new Map<string, QuestionItem>(); // manager key → task item
     for (const m of managers) {
       if (m.source.kind !== 'manager') continue;
@@ -104,8 +104,8 @@ export function createQuestionInbox(deps: QuestionInboxDeps): QuestionInbox {
     return { tasks, managers, pairOf };
   };
 
-  const build = async (): Promise<QuestionsResponse> => {
-    const [{ tasks, managers, pairOf }, olderAfterDays] = await Promise.all([load(), olderDays()]);
+  const build = async (options?: { reconcileReviews?: boolean }): Promise<QuestionsResponse> => {
+    const [{ tasks, managers, pairOf }, olderAfterDays] = await Promise.all([load(options), olderDays()]);
     const t0 = now();
     const olderCut = olderAfterDays > 0 ? t0 - olderAfterDays * DAY_MS : undefined;
     const closedCut = t0 - QUESTIONS_CLOSED_WINDOW_DAYS * DAY_MS;
@@ -170,6 +170,8 @@ export function createQuestionInbox(deps: QuestionInboxDeps): QuestionInbox {
   const propagate = async (item: QuestionItem): Promise<void> => {
     const closed = item.closed;
     if (!closed) return;
+    // Review cards can name different repositories even when linked; each checks its own PR.
+    if (closed.reason === 'pr-ended') return;
     const manager = managerOn();
     if (!manager) return;
     if (item.source.kind === 'task') {

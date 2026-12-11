@@ -1,10 +1,12 @@
 import { execFile } from './core/process-launch.ts';
 import { existsSync, realpathSync, type Dirent } from 'node:fs';
-import { lstat, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
+import { lstat, open, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { stripInheritedEndpointEnv } from './core/agent-env.ts';
 import { diskFloorRefusal } from './disk-space.ts';
 import { resolveTaskDiffBase } from './git-diff-base.ts';
+import { gitSingleFlight } from './git-single-flight.ts';
+import { PROVISION_SKILL_DIRS } from './skill-dirs.ts';
 import { isSafeGitRef } from './git-refs.ts';
 import { resolveTaskRemotes, splitRemoteRef, type TaskRemotes } from './git-remotes.ts';
 import { excludeWorktreeFromSpotlight } from './spotlight-exclusion.ts';
@@ -45,14 +47,16 @@ function git(
   args: string[],
   opts: { timeout?: number; env?: NodeJS.ProcessEnv } = {},
 ): Promise<GitResult> {
-  return new Promise((resolve) => {
-    execFile(
-      'git',
-      args,
-      { cwd, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', ...opts, env: stripInheritedEndpointEnv(process.env, opts.env) },
-      (err, stdout, stderr) => resolve({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
-    );
-  });
+  // A timeout changes what the call can answer, so it is part of the identity like an env is.
+  return gitSingleFlight(cwd, args, opts.env !== undefined || opts.timeout !== undefined, () =>
+    new Promise<GitResult>((resolve) => {
+      execFile(
+        'git',
+        args,
+        { cwd, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', ...opts, env: stripInheritedEndpointEnv(process.env, opts.env) },
+        (err, stdout, stderr) => resolve({ ok: !err, stdout: stdout ?? '', stderr: stderr ?? '' }),
+      );
+    }));
 }
 
 /** Upper bound on the pre-fork fetch; a slow or unreachable remote must not stall task start. */
@@ -246,11 +250,11 @@ export interface WorktreeInfo {
 
 /** Parse `git worktree list --porcelain` without assuming paths contain no spaces. */
 async function registeredWorktrees(repoRoot: string): Promise<RegisteredWorktree[]> {
-  const res = await git(repoRoot, ['worktree', 'list', '--porcelain']);
+  const res = await git(repoRoot, ['worktree', 'list', '--porcelain', '-z'], { timeout: 5_000 });
   if (!res.ok) return [];
   const worktrees: RegisteredWorktree[] = [];
   let current: RegisteredWorktree | undefined;
-  for (const line of res.stdout.split('\n')) {
+  for (const line of res.stdout.split('\0')) {
     if (line.startsWith('worktree ')) {
       if (current) worktrees.push(current);
       current = { path: line.slice('worktree '.length) };
@@ -265,6 +269,22 @@ async function registeredWorktrees(repoRoot: string): Promise<RegisteredWorktree
   }
   if (current) worktrees.push(current);
   return worktrees;
+}
+
+/** Branches as checked out now, including when a task switched away from its original branch. */
+export async function checkedOutWorktreeBranches(repoRoot: string, paths: Iterable<string>): Promise<Map<string, string>> {
+  const branches = new Map<string, string>();
+  for (const wt of await registeredWorktrees(repoRoot)) {
+    if (!wt.prunable && wt.branch?.startsWith('refs/heads/')) {
+      branches.set(canonicalPath(wt.path), wt.branch.slice('refs/heads/'.length));
+    }
+  }
+  const found = new Map<string, string>();
+  for (const path of paths) {
+    const branch = branches.get(canonicalPath(path));
+    if (branch) found.set(path, branch);
+  }
+  return found;
 }
 
 /**
@@ -464,14 +484,20 @@ async function detachDirectoryLink(path: string): Promise<boolean> {
   return entry?.isDirectory() ?? false;
 }
 
-async function detachWindowsSkillLinks(worktreePath: string): Promise<void> {
+export async function detachWindowsSkillLinks(worktreePath: string): Promise<void> {
   if (!await detachDirectoryLink(worktreePath)) return;
-  for (const agentDir of ['.claude', '.agents']) {
-    const parent = join(worktreePath, agentDir);
-    if (!await detachDirectoryLink(parent)) continue;
-    const skills = join(parent, 'skills');
-    if (!await detachDirectoryLink(skills)) continue;
-    for (const name of await readdir(skills)) await detachDirectoryLink(join(skills, name));
+  for (const skillDir of PROVISION_SKILL_DIRS) {
+    let current = worktreePath;
+    let ordinary = true;
+    for (const segment of skillDir.split('/')) {
+      current = join(current, segment);
+      if (!await detachDirectoryLink(current)) {
+        ordinary = false;
+        break;
+      }
+    }
+    if (!ordinary) continue;
+    for (const name of await readdir(current)) await detachDirectoryLink(join(current, name));
   }
 }
 
@@ -720,9 +746,14 @@ export async function unresolvedConflicts(dir: string, porcelain: string): Promi
     // pattern; unreadable paths (races, symlinks) are skipped, not fatal.
     let text: string;
     try {
-      const full = join(dir, path);
-      if ((await stat(full)).size > MARKER_SCAN_MAX_BYTES) continue;
-      text = await readFile(full, 'utf8');
+      // One handle for the size check and the read, so the file checked is the file read.
+      const handle = await open(join(dir, path), 'r');
+      try {
+        if ((await handle.stat()).size > MARKER_SCAN_MAX_BYTES) continue;
+        text = await handle.readFile('utf8');
+      } finally {
+        await handle.close();
+      }
     } catch {
       continue;
     }
@@ -929,6 +960,20 @@ export async function syncWithBase(
   if (files.length) return { result: 'conflict', files };
   await git(dir, ['merge', '--abort']);
   return { result: 'failed', error: (merge.stderr || merge.stdout).trim().split('\n')[0] || 'git merge failed' };
+}
+
+/** The commit this task's diff is measured from (`resolveTaskDiffBase`), so the Run tests check
+ *  relates tests to the same diff the Changes tab shows. Null when unsafe, unresolved, or only `HEAD`. */
+export async function worktreeDiffBase(
+  worktreePath: string,
+  baseBranch: string,
+  opts: { taskBranch?: string; runStartedAt?: string } = {},
+): Promise<string | null> {
+  if (!isSafeGitRef(baseBranch)) return null;
+  const { base } = await resolveTaskDiffBase((args) => git(worktreePath, args), baseBranch, opts);
+  if (base === 'HEAD') return null;
+  const sha = await git(worktreePath, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]);
+  return sha.ok && sha.stdout.trim() ? sha.stdout.trim() : null;
 }
 
 /** Paths this task changed vs its base — the SAME anchor `worktreeShortstat` uses (#751), so an

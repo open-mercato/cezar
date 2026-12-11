@@ -1,4 +1,4 @@
-import type { RunRecord, StepState } from '@open-mercato/cezar-api-client'
+import { supersedingPrEnd, type RunRecord, type StepState } from '@open-mercato/cezar-api-client'
 
 /**
  * The one canonical attention function (spec, "Design system" → status grammar).
@@ -89,7 +89,13 @@ export type AttentionInput = Pick<
   | 'costUsd'
   | 'worktreeLifecycle'
   | 'parked'
+  | 'prEnded'
+  | 'waitingSince'
+  | 'finishedAt'
 >
+
+/** What {@link supersedingPrEnd} reads: the task's own ended PR and when its wait began. */
+type PrEndInput = Partial<Pick<RunRecord, 'prEnded' | 'waitingSince' | 'finishedAt'>>
 
 export type BudgetStop = {
   spent: number
@@ -109,8 +115,8 @@ export function budgetStop(run: Pick<RunRecord, 'status' | 'dispatch' | 'costUsd
  * A `failed` run whose session closed on an unanswered `CEZ:ASK`: no process is left, but the
  * question is still the user's. Every surface that asks "does this need you?" reads it the same way.
  */
-export function isAwaitingAnswer(run: Pick<RunRecord, 'status' | 'awaitingAnswerSince'>): boolean {
-  return run.status === 'failed' && run.awaitingAnswerSince !== undefined
+export function isAwaitingAnswer(run: Pick<RunRecord, 'status' | 'awaitingAnswerSince'> & PrEndInput): boolean {
+  return run.status === 'failed' && run.awaitingAnswerSince !== undefined && !supersedingPrEnd(run)
 }
 
 /**
@@ -158,8 +164,10 @@ export function signInAccountKey(run: Pick<RunRecord, 'status' | 'parked'>): str
 }
 
 /** The runs a "needs you" list keeps: waiting, in review, or awaiting an answer. */
-export function isNeedsYouStatus(run: Pick<RunRecord, 'status' | 'awaitingAnswerSince' | 'worktreeLifecycle'>): boolean {
-  return !!run.worktreeLifecycle?.needsAttention || run.status === 'waiting' || run.status === 'review' || isAwaitingAnswer(run)
+export function isNeedsYouStatus(run: Pick<RunRecord, 'status' | 'awaitingAnswerSince' | 'worktreeLifecycle'> & PrEndInput): boolean {
+  if (run.worktreeLifecycle?.needsAttention) return true
+  if (supersedingPrEnd(run)) return false
+  return run.status === 'waiting' || run.status === 'review' || isAwaitingAnswer(run)
 }
 
 /**
@@ -179,6 +187,10 @@ export function deriveAttention(run: AttentionInput): Attention {
   const lifecycle = run.worktreeLifecycle
   if (lifecycle?.needsAttention) return {bucket: 'waiting', tone: 'pending', pulse: false, label: lifecycle.phase === 'setup' ? 'setup needs attention' : 'cleanup needs attention'}
   if (lifecycle?.activeOperationId) return {bucket: 'running', tone: 'pending', pulse: true, label: lifecycle.phase === 'setup' ? 'preparing worktree' : 'cleaning up worktree'}
+  // Its own PR merged or closed after the wait began: the work landed (or was dropped), so a stale
+  // question or review asks nothing — done, as `deriveTaskState` says.
+  const prEnd = supersedingPrEnd(run)
+  if (prEnd) return { bucket: 'none', tone: 'success', pulse: false, label: prEnd.state === 'merged' ? 'PR merged' : 'PR closed' }
   if (hasPendingPermission(run)) {
     return { bucket: 'permission', tone: 'info', pulse: true, label: 'needs permission' }
   }

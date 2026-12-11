@@ -25,6 +25,14 @@ export const logEntrySchema = z.object({
 });
 export type LogEntry = z.infer<typeof logEntrySchema>;
 
+export const repoBranchDetailsSchema = z.object({
+  local: z.boolean(),
+  remote: z.boolean(),
+  /** Tip committer time in Unix seconds; the local tip wins for a combined local/origin row. */
+  updatedAt: z.number().int().nullable(),
+});
+export type RepoBranchDetails = z.infer<typeof repoBranchDetailsSchema>;
+
 /**
  * `GET /api/v1/repo` — the Repo view's one read.
  *
@@ -50,6 +58,8 @@ export const repoResponseSchema = z.union([
     status: z.array(statusEntrySchema),
     log: z.array(logEntrySchema),
     branches: z.array(z.string()),
+    /** Optional for older servers; keys use the same deduplicated names as `branches`. */
+    branchDetails: z.record(z.string(), repoBranchDetailsSchema).optional(),
     /** Branch → path of the OTHER worktree that has it checked out; git refuses to switch to these. */
     checkedOutElsewhere: z.record(z.string(), z.string()),
     baseBranch: z.string().nullable(),
@@ -144,6 +154,8 @@ export const changesPayloadSchema = z.object({
   repointedHead: z.object({ headBranch: z.string(), taskBranch: z.string() }).optional(),
   /** The diff's anchor commit as a full sha — the `rev` an image's old side is fetched at. */
   baseSha: z.string().optional(),
+  /** The task's worktree was reclaimed: these are its kept branch's committed changes. */
+  fromBranch: z.string().optional(),
 });
 export type ChangesPayload = z.infer<typeof changesPayloadSchema>;
 

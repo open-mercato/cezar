@@ -7,6 +7,7 @@ import {
   budgetStop,
   closingStepId,
   deriveAttention,
+  isAwaitingAnswer,
   isIdleClosed,
   isNeedsYouStatus,
   signInAccountKey,
@@ -43,6 +44,28 @@ const ALL_STATUSES: readonly RunStatus[] = [
   'failed',
   'cancelled',
 ]
+
+describe('a task whose own PR merged or closed after its wait began', () => {
+  const prEnded = { number: 17, state: 'merged' as const, at: '2026-12-02T09:00:00.000Z' }
+
+  it('is done, not "needs you", whatever the stale wait said', () => {
+    for (const stale of [
+      run({ status: 'waiting', waitingSince: '2026-10-14T10:00:00.000Z', prEnded }),
+      run({ status: 'failed', awaitingAnswerSince: '2026-10-14T10:00:00.000Z', prEnded }),
+      run({ status: 'review', finishedAt: '2026-10-14T10:00:00.000Z', prEnded }),
+    ]) {
+      expect(deriveAttention(stale)).toEqual({ bucket: 'none', tone: 'success', pulse: false, label: 'PR merged' })
+      expect(isNeedsYouStatus(stale)).toBe(false)
+      expect(isAwaitingAnswer(stale)).toBe(false)
+      expect(wantsAttention(stale)).toBe(false)
+    }
+  })
+
+  it('a wait that began after the end still needs you', () => {
+    const fresh = run({ status: 'waiting', waitingSince: '2026-12-02T10:00:00.000Z', prEnded })
+    expect(deriveAttention(fresh)).toMatchObject({ bucket: 'waiting', label: 'needs you' })
+  })
+})
 
 describe('deriveAttention', () => {
   const cases: ReadonlyArray<[RunStatus, Attention]> = [

@@ -172,15 +172,24 @@ export async function prRemoteMatch(cwd: string, pr: PrRef, run: Exec = exec): P
   let alias: string | undefined;
   for (const line of res.ok ? res.stdout.split('\n') : []) {
     const m = /^remote\.(.+)\.url (.*)$/.exec(line.trim());
-    const url = m?.[2] ?? '';
-    const parsed = m ? parseRemote(url) : null;
-    const host = parsed?.host.toLowerCase();
-    if (!m || !parsed || !host || !isSafeGitRef(m[1]!)) continue;
-    if (parsed.owner.toLowerCase() !== pr.owner.toLowerCase() || parsed.repo.toLowerCase() !== pr.repo.toLowerCase()) continue;
-    if (host === pr.host) return { name: m[1]!, viaAlias: false };
-    if (!alias && isSshUrl(url.trim()) && !isGithubHost(host) && !OTHER_FORGE.test(host)) alias = m[1]!;
+    if (!m || !isSafeGitRef(m[1]!)) continue;
+    const held = remoteHoldsRepo(m[2] ?? '', pr);
+    if (held === 'exact') return { name: m[1]!, viaAlias: false };
+    if (held === 'alias' && !alias) alias = m[1]!;
   }
   return alias ? { name: alias, viaAlias: true } : undefined;
+}
+
+/**
+ * Whether one remote URL is the repository `repo` (https, ssh://, scp-like, any case, `.git` or not):
+ * `exact` on its own host, `alias` through an SSH host alias (`git@github-work:o/r`).
+ */
+export function remoteHoldsRepo(url: string, repo: { host: string; owner: string; repo: string }): 'exact' | 'alias' | undefined {
+  const parsed = parseRemote(url);
+  const host = parsed?.host.toLowerCase();
+  if (!parsed || !host || parsed.owner.toLowerCase() !== repo.owner.toLowerCase() || parsed.repo.toLowerCase() !== repo.repo.toLowerCase()) return undefined;
+  if (host === repo.host.toLowerCase()) return 'exact';
+  return isSshUrl(url.trim()) && !isGithubHost(host) && !OTHER_FORGE.test(host) ? 'alias' : undefined;
 }
 
 /** The name of `prRemoteMatch`'s remote. */

@@ -34,7 +34,8 @@
  * says a new check must never become the only way to run.
  */
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { cezarHomeDir } from '../paths.ts';
@@ -319,23 +320,47 @@ export function agentTmpEnv(
   throw firstError;
 }
 
+/** Prefix of a directory that has been detached from its run and is waiting for the
+ *  background delete. A run leaf is hex/uuid, so it never starts with a dot. */
+const TRASH_PREFIX = '.trash-';
+
+/** Distinguishes trash names from one process, so two reaps of the same run id
+ *  (a Continue that ended twice) never rename onto each other. */
+let trashSeq = 0;
+
+/**
+ * Delete a tree without blocking the event loop (#1702). A recursive `rmSync` is a
+ * main-thread rimraf, and an agent temp dir routinely holds thousands of files; on a
+ * slow volume that froze the cockpit for minutes. The rename frees the run's path at
+ * once, so a Continue re-creating it never races the delete; leftover trash is
+ * finished by the next startup sweep.
+ */
+function detachAndDelete(root: string, name: string): boolean {
+  const trash = join(root, `${TRASH_PREFIX}${name}-${process.pid}-${(trashSeq += 1)}`);
+  try {
+    renameSync(join(root, name), trash);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return true; // already gone
+    return false;
+  }
+  void rm(trash, { recursive: true, force: true }).catch(() => {
+    // best-effort; the startup sweep picks up whatever survives.
+  });
+  return true;
+}
+
 /**
  * Reap one run's directory. Scratch, not an artifact: nothing reads it once the
  * agent is gone, and a Continue re-creates it through `agentTmpEnv`. Never
- * throws — reaping must not break a terminal transition.
+ * throws — reaping must not break a terminal transition — and never blocks:
+ * the tree is deleted in the background (see `detachAndDelete`).
  */
 export function removeAgentTmpDir(dataDir: string, runId: string): void {
   if (!safeRunId(runId)) return;
   // The full id too: a run live across the upgrade still has its pre-#1936 directory.
   const names = new Set([runLeaf(runId), runId]);
   for (const root of agentTmpRoots(dataDir)) {
-    for (const name of names) {
-      try {
-        rmSync(join(root, name), { recursive: true, force: true });
-      } catch {
-        // best-effort; the startup sweep picks up whatever survives.
-      }
-    }
+    for (const name of names) detachAndDelete(root, name);
   }
 }
 
@@ -344,7 +369,8 @@ export function removeAgentTmpDir(dataDir: string, runId: string): void {
  * sweep, so a crash (which never reaches the terminal-transition reap) cannot
  * accumulate them forever. Confined to this project's hashed namespace under each
  * candidate root; project run state is never enumerated, let alone touched.
- * Returns the directory names reaped.
+ * Also finishes trash an interrupted background delete left behind. Returns the
+ * directory names reaped; the deletes run in the background, so boot never waits.
  */
 export function sweepAgentTmpDirs(dataDir: string, keepRunIds: Iterable<string>, env: NodeJS.ProcessEnv = process.env): string[] {
   // A live run keeps its leaf and, if it predates #1936, its full-id directory.
@@ -362,13 +388,12 @@ export function sweepAgentTmpDirs(dataDir: string, keepRunIds: Iterable<string>,
       continue;
     }
     for (const name of entries) {
-      if (keep.has(name) || !safeRunId(name)) continue;
-      try {
-        rmSync(join(root, name), { recursive: true, force: true });
-        reaped.push(name);
-      } catch {
-        // best-effort: a locked directory is retried on the next boot.
+      if (name.startsWith(TRASH_PREFIX)) {
+        void rm(join(root, name), { recursive: true, force: true }).catch(() => {});
+        continue;
       }
+      if (keep.has(name) || !safeRunId(name)) continue;
+      if (detachAndDelete(root, name)) reaped.push(name);
     }
   }
   return reaped;

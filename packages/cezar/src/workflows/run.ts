@@ -13,22 +13,21 @@ import { probeCodexIdentity, probeCodexUsageWindows } from '../core/codex-usage-
 import { TrackerAgentBindingError } from '../server/tracker/agent-credentials.ts';
 import { trackerBindingComplete, trackerContextPath, trackerPrompt, trackerTaskContext } from '../server/tracker/task-access.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { signalCheck, spawnCheck } from './check-process.ts';
 import { existsSync, renameSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, realpath, access, writeFile } from 'node:fs/promises';
 import { assertCezarHomeWriteIsSandboxed, cezarHomeDir, cezBinPath } from '../paths.ts';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 import {
   parseAskCloseMarkers,
-  parseAskMarker,
   parseAskMarkerResult,
-  askMarkerAttempted,
+  mergeAskRequests,
+  splitAskMarkers,
   stripAskCloseMarkers,
-  stripAskMarker,
   type AskMarkerParseResult,
   type AskRequest,
+  ASK_OPTION_LABEL_MAX,
 } from '../core/ask.ts';
-import { askSkippedMessage, asksNamedBy, QUESTION_ALREADY_CLOSED, hasCommitsSince, openAsksBlock, openTaskAsks } from '../runs/task-asks.ts';
+import { askSkippedMessage, asksNamedBy, QUESTION_ALREADY_CLOSED, hasCommitsSince, isRereviewContinue, openAsksBlock, openTaskAsks, rereviewCardIdFromText } from '../runs/task-asks.ts';
 import { AUTO_END_DELAY_MS, type AgentSession } from '../core/claude-cli-runner.ts';
 import { interruptAfterGrace, MISSING_SESSION_NOTE, ResumeFallback, trackFallbackOutcome } from './resume-fallback.ts';
 import {
@@ -39,6 +38,7 @@ import {
   type PrivateMcpServer,
 } from '../core/private-mcp.ts';
 import { onUsage, registerRunProcess, unregisterRunProcess, type ProcessUsage } from '../core/process-usage.ts';
+import { trialMode } from '../trial.ts';
 import {
   describeReaped,
   mergeStoppedProcesses,
@@ -61,6 +61,7 @@ import { cloneWorktreeDeps, depsCloneNote } from '../worktree-deps.ts';
 import { accountStateHint, classifyAgentFailure, isOauthRefreshRace, transientRetryCap, transientRetryDelayMs } from '../core/agent-failure-class.ts';
 import { reportAgentError } from '../runs/agent-error-telemetry.ts';
 import { createRunner } from '../core/runner-factory.ts';
+import { GoalsStore } from '../managers/goals-store.ts';
 import { isRunnerId, REASONING_EFFORT_UNSUPPORTED_ERROR, runnerSupportsReasoningEffort, type RunnerId } from '../core/agent-runner.ts';
 import { modelConflictsWithRunner, pinSurvivesRunnerSwitch } from '../core/model-presets.ts';
 import { AGENT_MODELS_LOCKED_ERROR, agentModelsLocked } from '../core/agent-model-policy.ts';
@@ -89,8 +90,10 @@ import {
   isImageAttachmentName,
   isImageMediaType,
   PENDING_ASK_MAX_QUESTIONS,
+  reviewRunPrPin,
   sanitizeAttachmentName,
   storedAttachmentExtension,
+  stripControlLines,
 } from '@open-mercato/cezar-contract';
 import type { AgentEvent, AgentRunResult, AgentRunSpec, ContentBlock } from '../core/agent-runner.ts';
 import { discoverSkills, parseFrontmatter, type Skill } from '../skills.ts';
@@ -120,6 +123,7 @@ import {
   worktreeChangedFiles,
   worktreeChangedPaths,
   worktreeDiff,
+  worktreeDiffBase,
   worktreeShortstat,
 } from '../git-worktree.ts';
 import { commentOnIssue, commentOnPr, fetchPrHeadChecks, fetchPrWatchFingerprint, findBranchPr, resolvePrTarget, updatePr } from '../server/forge/github.ts';
@@ -131,9 +135,9 @@ import { loadWorkflows, newerCatalogWorkflow } from './load.ts';
 import type { QueuedMessage, RunRecord, RunStatus, RunStore, StepState } from '../runs/store.ts';
 import { matchesRunAccountBinding, runAccountBinding, selectedApiKeyBinding, switchedWorkflowAgent, taskAgentSelection, workflowAgentSwitch, type RunAccountBinding } from '../runs/agent-selection.ts';
 import { GLOBAL_INSTRUCTIONS_HEADING, LEGACY_GLOBAL_HEADINGS, readGlobalInstructions } from '../core/global-instructions.ts';
-import { instructionsConcernChecks, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
+import { instructionsConcernChecks, npmTestRunner, packageScriptReader, resolveCheckCommand, rewritableCheck, type CheckCommandResolution } from './check-instructions.ts';
 import { artifactsDir, authParkForAccount, FRESH_PROMPT_MAX, isIdleParked, prCheckoutDir, testCommandFile } from '../runs/store.ts';
-import { checkoutPr, existingPrCheckout, parsePrUrls, pickPr, prCheckoutPromptNote, remotePrHead } from './pr-checkout.ts';
+import { checkoutPr, existingPrCheckout, parsePrUrls, pickPr, prCheckoutPromptNote, remotePrHead, type PrCheckoutResult, type PrRef } from './pr-checkout.ts';
 import { artifactsPromptPart, scanArtifacts, watchArtifacts } from '../runs/artifacts.ts';
 import { backstopRender } from '../impact/publish.ts';
 // Task dispatch (spec 2026-09-10-dispatch). Every import below is inert unless the feature is
@@ -168,6 +172,7 @@ import {
   handoffSectionExcerpt,
   inFlightChildren,
   isTerminalStatus,
+  nonImplementingOrder,
   pendingReportsBlock,
   progressingChildren,
   remainingBudgetUsd,
@@ -184,6 +189,7 @@ import {
 } from '../runs/agent-tmpdir.ts';
 import { extractTaskRefs, refineTaskRefs, titleRefNumber } from '../runs/task-refs.ts';
 import { parseTaskMarkers, stripTaskMarkers } from '../runs/task-markers.ts';
+import { mergeRoutineFollowUps, readRoutineFollowUps, routineFollowUpInstructions } from '../managers/routine-follow-up.ts';
 import { autoNamingActive, generateRunName, liveTitleUpdatesEnabled, NAMER_TIMEOUT_MS, postValidateTitle } from '../runs/auto-name.ts';
 import { assessedWithoutChanges, diffHasChanges, reviewGateEnabled } from '../runs/review-gate.ts';
 import { resolveAccountId, resolveProfileEnvForRoot, selectProfile } from '../workspace/agent-profiles.ts';
@@ -314,6 +320,8 @@ const IDLE_CLOSED_LIFECYCLE = 'run closed after inactivity — nobody replied; C
 /** Tail of an agent node's last turn kept as `{{nodes.<id>.summary}}`. */
 const NODE_SUMMARY_CAP = 4_000;
 import { freshContinuationContext } from './continuation-context.ts';
+import { DEFAULT_CHECK_TIMEOUT_MS, checkExitHint, formatCheckFailure, formatDuration, runCheckCommand } from './check-step.ts';
+import { buildCheckEnv } from '../core/agent-env.ts';
 import { laterInstructions, resumeWithContext } from './resume-prompt.ts';
 import {
   isStalled,
@@ -325,8 +333,6 @@ import {
   type AgentOutputTracker,
 } from './stall-watchdog.ts';
 import { heavySlotWaiterTaskIds } from '../workspace/heavy-slots.ts';
-
-const CHECK_OUTPUT_CAP = 20_000;
 
 async function configuredModelProvider(
   backend: RunnerId,
@@ -444,7 +450,7 @@ const TRAILING_TASK_MARKER_LINES_RE = /(?:(?:^|\n)[ \t]*CEZ:(?:PR|ISSUE|TITLE)=[
  * rather than only through a parked run.
  */
 export function turnEndMarkerText(turnText: string): string {
-  return turnText.trimEnd().replace(TRAILING_TASK_MARKER_LINES_RE, '').trimEnd();
+  return readRoutineFollowUps(turnText).text.trimEnd().replace(TRAILING_TASK_MARKER_LINES_RE, '').trimEnd();
 }
 /**
  * Did this turn end on the still-working marker? Strictly a SUPERSET of the old
@@ -527,7 +533,7 @@ function withoutAskCloseMarkers(text: string): string {
  *  it as an ask card, #473). Returns the minted request id. */
 function emitAskRequested(sink: UiEventSink, ask: AskRequest): string {
   const requestId = randomUUID();
-  sink.handle({ type: 'ask.requested', requestId, questions: ask.questions });
+  sink.handle({ type: 'ask.requested', requestId, questions: ask.questions, ...(ask.preview ? { preview: ask.preview } : {}) });
   return requestId;
 }
 /** A persisted, non-fatal explanation for protocol-shaped text that could not
@@ -572,15 +578,27 @@ type AskTurnOutcome = {
  * is interactive); when false there is no marker to look for. */
 function resolveAskTurn(turnText: string, enabled: boolean): AskTurnOutcome {
   if (!enabled) return { ask: null, notes: [] };
-  const markerText = turnEndMarkerText(turnText);
-  const result = parseAskMarkerResult(markerText);
+  // Every stacked card, not just the last: a run raises one card, so their questions merge.
+  // `splitAskMarkers` reports a refusal only for a card the turn ended on (#2586).
+  const { results } = splitAskMarkers(turnEndMarkerText(turnText));
   const notes: AskTurnOutcome['notes'] = [];
-  // Only a card the turn ended on was refused; `CEZ:ASK` mentioned in prose is not one (#2586).
-  const rejection = askMarkerAttempted(markerText) ? askMarkerRejection(result) : undefined;
-  if (rejection) notes.push({ message: rejection, tone: 'danger' });
-  const recovery = askMarkerRecovery(result);
-  if (recovery) notes.push({ message: recovery, tone: 'danger' });
-  return { ask: result.kind === 'valid' ? result.request : null, notes };
+  for (const result of results) {
+    const rejection = askMarkerRejection(result);
+    if (rejection) notes.push({ message: rejection, tone: 'danger' });
+    const recovery = askMarkerRecovery(result);
+    if (recovery) notes.push({ message: recovery, tone: 'danger' });
+  }
+  return { ask: mergeAskRequests(validAsks(results)), notes };
+}
+const validAsks = (results: readonly AskMarkerParseResult[]): AskRequest[] =>
+  results.flatMap((result) => (result.kind === 'valid' ? [result.request] : []));
+/** The one card a turn's stacked `CEZ:ASK` lines raise, or `null` when none is valid. */
+function turnAskCard(markerText: string): AskRequest | null {
+  return mergeAskRequests(validAsks(splitAskMarkers(markerText).results));
+}
+/** A text event without its `CEZ:ASK` lines, every stacked one (review of #2616). */
+function stripAskMarkers(text: string): string {
+  return splitAskMarkers(text).text;
 }
 /**
  * Did this turn end WITHOUT any explicit cezar marker (#955)? The precondition for the
@@ -603,8 +621,8 @@ function markerlessTurn(turnText: string): boolean {
   // `parseAskMarkerResult`, not `ASK_MARKER_RE`: the strict regex only matches a marker whose
   // payload is a complete `{…}`, so `CEZ:ASK not-json` — a question the user still needs to
   // see — would read as ordinary prose and authorize a continuation. The parser's looser
-  // `none` test is the right question here, and its known over-reach (an earlier PROSE mention
-  // of the keyword also counts as spoken) errs towards parking, which is today's behavior.
+  // `none` test is the right question here, and its known over-reach (an earlier prose line
+  // that OPENS with the keyword also counts as spoken) errs towards parking.
   return parseAskMarkerResult(markerText).kind === 'none';
 }
 /** Periodic "cezar autosave" commit in the task worktree (spec 006). */
@@ -1358,6 +1376,11 @@ export interface StartRunInput {
    * forces a worktree — testing a PR in the user's own checkout would test the wrong tree.
    */
   forkRef?: { sha: string; label: string; pr: RunRecord['prHead'] & object; prUrl: string; untrusted: boolean };
+  /**
+   * Internal (#2660): the ref `POST /runs` resolved from the caller's `baseBranch`. Recorded as
+   * the run's `baseBranch` before queueing, so a queued or revived run never re-reads the config.
+   */
+  forkBase?: string;
   /** What an impact run assesses, pinned by `POST /impact` (spec 2026-10-22-html-artifacts-and-
    *  impact Q10). Internal like `forkRef`: `POST /runs` has no such field. */
   subject?: RunSubject;
@@ -1867,6 +1890,7 @@ export class RunManager {
    */
   private readonly unitParents = new Set<string>();
   private readonly pendingJobs = new Map<string, { workflow: WorkflowDef; input: StartRunInput; admission?: Promise<void> }>();
+  private goalMemoryStore?: GoalsStore;
   /** The creation-time namer's branch answer per queued run (spec
    *  2026-10-11-branch-naming-instructions) — `execute` awaits it, bounded, before the fork. */
   private readonly pendingBranchNames = new Map<string, Promise<string | undefined>>();
@@ -2617,6 +2641,8 @@ export class RunManager {
         ...(input.forkRef.untrusted ? { untrustedHead: true } : {}),
       });
       this.store.recordPrRef(run.id, { number: input.forkRef.pr.number, url: input.forkRef.prUrl, origin: 'marker' });
+    } else if (input.forkBase && run.worktree !== false) {
+      this.store.updateRun(run.id, { baseBranch: input.forkBase });
     }
     // The run's place in a dispatch tree (spec 2026-09-10-dispatch), written the way
     // automation provenance is (`automations/task-template.ts`): an update straight after create,
@@ -3194,7 +3220,12 @@ export class RunManager {
    * Call once, before the server starts taking requests.
    */
   async recover(restartPredecessor?: RestartPredecessor): Promise<void> {
+    // Recovery can also run outside the CLI, which primes this tag at startup.
+    await primeInstanceTag();
     await this.lifecycle.reconcile();
+    // A trial copy shows the real cockpit's live tasks as they were: resuming them would replay the
+    // user's work on the mock agent and wake their managers (TRY-ON-MY-DATA.md).
+    if (trialMode()) return;
     this.noteDeferredLostInRestart();
     const live = this.store
       .listRuns()
@@ -4027,7 +4058,7 @@ export class RunManager {
    */
   private deliverOwnInbox(runId: string, state: ActiveRun, stepId: string, turnText: string): boolean {
     if (!state.autonomous || state.cancelled || !state.session?.open) return false;
-    if (parseAskMarker(turnEndMarkerText(turnText)) !== null) return false;
+    if (turnAskCard(turnEndMarkerText(turnText)) !== null) return false;
     // Same budget split as `tryAutonomousNudge` (spec 2026-09-10-dispatch, A15): while the run
     // supervises progressing children a re-prompt spends the supervised ceiling, not the
     // unattended one.
@@ -4103,6 +4134,7 @@ export class RunManager {
       askedAt: attention.askedAt,
       ...(ask.id ? { cardId: ask.id } : {}),
       ...(ask.about ? { about: ask.about } : {}),
+      ...(ask.preview ? { preview: ask.preview } : {}),
       questions: ask.questions.map((question) => ({
         ...(question.id ? { id: question.id } : {}),
         header: question.header,
@@ -4177,6 +4209,12 @@ export class RunManager {
    */
   noteAskReply(runId: string, text: string, askRequestId?: string): void {
     const at = new Date().toISOString();
+    if (isRereviewContinue(text)) {
+      const cardId = rereviewCardIdFromText(text);
+      this.store.parkTaskAsks(runId, (ask) =>
+        cardId !== undefined && (ask.cardId === cardId || ask.requestId === cardId));
+      return;
+    }
     if (askRequestId) {
       const answer = text.trim();
       this.store.closeTaskAsks(runId, (ask) => ask.requestId === askRequestId, { reason: 'answered', at, ...(answer ? { answer } : {}) });
@@ -4218,7 +4256,7 @@ export class RunManager {
       requestId, askedAt: new Date().toISOString(),
       questions: input.slice(0, 20).map(q => ({
         question: q.question.slice(0, 2000),
-        ...(q.options ? { options: q.options.slice(0, 10).map(o => ({ label: o.label.slice(0, 120), ...(o.description ? { description: o.description.slice(0, 500) } : {}) })) } : {}),
+        ...(q.options ? { options: q.options.slice(0, 10).map(o => ({ label: o.label.slice(0, ASK_OPTION_LABEL_MAX), ...(o.description ? { description: o.description.slice(0, 500) } : {}) })) } : {}),
       })),
     };
     return attention;
@@ -4387,7 +4425,7 @@ export class RunManager {
       // The tree directory lines are composed against the id the run is ABOUT to get: `startRun`
       // mints it, so the envelope is finished below once it exists.
       task: childTaskEnvelope(order, { id: parentId, branch: parent.branch }, ['{{TREE_PATHS}}']),
-      ...(parent.startedByManager ? { startedByManager: parent.startedByManager } : {}),
+      ...(parent.startedByManager ? { startedByManager: { id: parent.startedByManager.id, name: parent.startedByManager.name } } : {}),
       // Never the project's policy: that could move the child to an account outside the manager's list.
       ...(parent.startedByManager && parent.fallbackPolicy?.source === 'manager'
         ? { inheritedFallbackPolicy: childFallbackPolicy(parent.fallbackPolicy, childRunner ?? 'claude', childModel) } : {}),
@@ -4403,6 +4441,7 @@ export class RunManager {
         parentRunId: parentId,
         ...(input.kind && input.kind !== 'implement' ? { kind: input.kind } : {}),
         ...(order.review_of?.length ? { reviewOf: order.review_of } : {}),
+        ...(input.kind !== 'review' && nonImplementingOrder(input) ? { verification: true as const } : {}),
         ...(budget.budgetUsd !== undefined ? { budgetUsd: budget.budgetUsd } : {}),
       },
     });
@@ -6086,9 +6125,9 @@ export class RunManager {
    * would be a cost brake that stops the one run that was only supervising. The answer is still
    * this run's own — a cascade that cancelled nothing must not make `cancel` claim it did.
    */
-  cancel(runId: string): boolean {
+  cancel(runId: string, { onlyRun = false } = {}): boolean {
     if (!this.active.get(runId)?.switchingAgent && this.lifecycle.isBlocked(runId)) return false;
-    this.cancelDescendants(runId, new Set([runId]));
+    if (!onlyRun) this.cancelDescendants(runId, new Set([runId]));
     return this.cancelOne(runId);
   }
 
@@ -7351,6 +7390,37 @@ export class RunManager {
     });
   }
 
+  /** Stamp new review drafts with the PR export their continuation actually reads. */
+  private recordReviewCheckout(runId: string, pr: PrRef, checkout: PrCheckoutResult): void {
+    const current = this.store.getRun(runId);
+    if (current?.workflow !== 'review-pr' || !checkout.checkedOut || !/^[a-f0-9]{40}$/i.test(checkout.head)) return;
+    const pin = reviewRunPrPin(current);
+    if (pin && (pin.number !== pr.number || pin.headSha === checkout.head)) return;
+    const originals = parsePrUrls(current.referencedPullRequestUrl ?? current.task)
+      .filter((original) => original.number === pr.number);
+    const matches = originals.length > 0 && originals.every((original) =>
+      original.host === pr.host && original.owner.toLowerCase() === pr.owner.toLowerCase()
+      && original.repo.toLowerCase() === pr.repo.toLowerCase());
+    if (!matches) return;
+    const graph = current.graphState ?? { loops: {}, taken: [] };
+    this.store.updateRun(runId, { graphState: {
+      ...graph,
+      outputs: {
+        ...graph.outputs,
+        checkout: {
+          ...graph.outputs?.checkout,
+          number: pr.number,
+          head: checkout.head,
+          tree: checkout.tree,
+          diff: checkout.diffPath,
+          meta: checkout.metaPath,
+          checkedOut: 'yes',
+          reviewedPrUrl: pr.url,
+        },
+      },
+    } });
+  }
+
   /**
    * Re-export the PR head for a continuation or live follow-up of a PR-checkout workflow.
    * Switches to a PR URL in `followUpText` only when it names exactly one PR, else uses `record.task`.
@@ -7384,6 +7454,7 @@ export class RunManager {
     if (existing) {
       const remoteHead = await remotePrHead(state.cwd, pr);
       if (!remoteHead || remoteHead === existing.head) {
+        if (!state.cancelled) this.recordReviewCheckout(runId, pr, existing);
         if (live) return undefined;
         note(remoteHead
           ? `PR #${pr.number} is still at ${existing.head.slice(0, 12)}; kept its checkout`
@@ -7401,7 +7472,10 @@ export class RunManager {
       refPrefix: `refs/cezar/pr-checkouts/${runId}`,
     });
     for (const problem of res.problems) note(problem, 'danger');
-    if (res.checkedOut) note(`checked out PR #${pr.number} at ${res.head.slice(0, 12)} into ${res.tree}`);
+    if (res.checkedOut) {
+      note(`checked out PR #${pr.number} at ${res.head.slice(0, 12)} into ${res.tree}`);
+      if (!state.cancelled) this.recordReviewCheckout(runId, pr, res);
+    }
     return prCheckoutPromptNote(pr, res);
   }
 
@@ -7666,7 +7740,7 @@ export class RunManager {
         // `CEZ:TITLE=` lines, so running it first lets the two trailing-marker strippers see a
         // `CEZ:MONITORING` / `CEZ:DONE` that an agent put ABOVE its task references. Outside-in
         // they saw those references and left the protocol marker in the transcript.
-        const text = stripAskMarker(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(event.text)))));
+        const text = stripControlLines(stripAskMarkers(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(readRoutineFollowUps(event.text).text))))));
         if (text) this.store.appendEvent(runId, { type: 'text', text, stepId });
         return;
       }
@@ -9130,7 +9204,7 @@ export class RunManager {
         state.autosaveCheckpointBlocked = !checkpointSafe;
         if (checkpointSafe) this.autosaveCheckpointBlockedRuns.delete(runId);
         else this.autosaveCheckpointBlockedRuns.add(runId);
-        let checkResult: { ok: boolean; output: string; exitCode: number; recordedTests: string };
+        let checkResult: Awaited<ReturnType<RunManager['runCheckStep']>>;
         state.checkInProgress = true;
         try {
           checkResult = await this.runCheckStep(runId, state, rendered, emit);
@@ -9142,7 +9216,7 @@ export class RunManager {
           // captureCheckArtifacts yields while reading git status.
           state.checkInProgress = false;
         }
-        const { ok, output, exitCode, recordedTests } = checkResult;
+        const { ok, output, failure, exitCode, timedOut, recordedTests } = checkResult;
         if (state.cancelled) return null;
         outputs.set(node.id, { exitCode, output, recordedTests });
         if (ok) {
@@ -9152,20 +9226,21 @@ export class RunManager {
           // The output goes into the next agent prompt — to the agent's model provider — so it is
           // scrubbed like an event is: host secrets, this run's registered secrets (project
           // secrets included) and token patterns. Strictly narrowing, for every workflow.
-          checkFailure = this.store.redactRunText(runId, output);
+          checkFailure = this.store.redactRunText(runId, failure);
           this.recordFailedPlanAttempt(runId);
+          const timeoutReason = `\`${rendered.command}\` timed out after ${formatDuration(rendered.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS)} and was killed`;
           if (node.retryOn?.length && !node.retryOn.includes(exitCode)) {
             const codes = node.retryOn.join(', ');
-            const error = `check "${node.id}" exited ${exitCode}, which onFail.retryOn (${codes}) does not retry`;
+            const verdict = timedOut ? 'timed out' : `exited ${exitCode}`;
             emit({
               type: 'note',
               stepId: node.id,
-              message: `check exited ${exitCode} — not retried (onFail.retryOn: ${codes})`,
+              message: `check ${verdict} — not retried (onFail.retryOn: ${codes})`,
             });
-            this.finishStep(runId, node.id, 'failed', `\`${rendered.command}\` exited ${exitCode}`, emit);
-            return error;
+            this.finishStep(runId, node.id, 'failed', timedOut ? timeoutReason : `\`${rendered.command}\` exited ${exitCode}`, emit);
+            return `check "${node.id}" ${verdict}, which onFail.retryOn (${codes}) does not retry`;
           }
-          this.finishStep(runId, node.id, 'failed', `\`${rendered.command}\` exited non-zero`, emit);
+          this.finishStep(runId, node.id, 'failed', timedOut ? timeoutReason : `\`${rendered.command}\` exited non-zero`, emit);
           port = 'fail';
         }
       }
@@ -10314,7 +10389,7 @@ export class RunManager {
     const treeBlocks = [treeReports, treeInbox, ...askNotes, asksBlock, stoppedNote].filter((block): block is string => Boolean(block));
     if (treeBlocks.length) userPrompt = `${treeBlocks.join('\n\n')}\n\n---\n\n${userPrompt}`;
     if (checkFailure) {
-      userPrompt += `\n\nA verification command failed after the previous attempt. Fix the cause. Failing output:\n\n${checkFailure}`;
+      userPrompt += `\n\nA verification command failed after the previous attempt. Fix the cause.\n\n${checkFailure}`;
     }
     if (images?.length) {
       emit({
@@ -10394,7 +10469,7 @@ export class RunManager {
         // `CEZ:MONITORING` / `CEZ:DONE` that an agent put ABOVE its task references. Outside-in
         // they saw those references and left the protocol marker in the transcript.
         const text = stripVerdictMarker(
-          stripAskMarker(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(event.text))))),
+          stripControlLines(stripAskMarkers(stripMonitoringMarker(stripDoneMarker(stripTaskMarkers(withoutAskCloseMarkers(readRoutineFollowUps(event.text).text)))))),
         );
         if (text) emit({ type: 'text', text, stepId: step.id });
         return;
@@ -10728,8 +10803,18 @@ export class RunManager {
     this.beginUsageInvocation(runId, state, step.id);
     if (state.cancelled) return 'cancelled';
     const planUsage = this.planUsageTracker(runId, stepProfile.planUsageAccount);
-    const launch = (launchSessionId: string, resume: boolean, prompt: string): AgentSession =>
-      runner.startSession(
+    const launch = (launchSessionId: string, resume: boolean, prompt: string): AgentSession => {
+      // Resolve the launch goal here so a queued task sees the current rules and lifecycle.
+      const routineRun = this.store.getRun(runId);
+      const owner = routineRun?.startedByManager;
+      const goals = owner?.goal ? (this.goalMemoryStore ??= new GoalsStore()) : undefined;
+      const routineInstructions = routineRun?.automation || routineRun?.automationTracker || routineRun?.automationTrigger ||
+        (owner?.goal && goals?.get(owner.id, owner.goal.id)?.taskRefs.some((ref) => ref.runId === runId && ref.projectId === this.projectId && ref.job))
+        ? routineFollowUpInstructions : undefined;
+      const goalMemory = owner?.goal
+        ? (this.goalMemoryStore ??= new GoalsStore()).renderActiveMemory(owner.id, owner.goal.id, owner.goal.createdAt)
+        : '';
+      return runner.startSession(
         {
           // User's global rules FIRST at the top of the system prompt, then the skill body,
           // then the dispatch prompt (spec 2026-09-10-dispatch — how a task dispatches,
@@ -10743,12 +10828,13 @@ export class RunManager {
             dispatchPromptPart(state.dispatchPrompt, stepExtraPrompt.combined),
             state.automationsPrompt,
             stepExtraPrompt.rest,
+            routineInstructions,
             artifactsPromptPart(artifactsDir(this.dataDir, runId)),
             followupsEnabled() && input.generateFollowups !== false
               ? HANDOFF_INSTRUCTIONS
               : HANDOFF_ONLY_INSTRUCTIONS,
           ),
-          userPrompt: [stepProfile.trackerContext, prompt].filter(Boolean).join('\n\n'),
+          userPrompt: [stepProfile.trackerContext, prompt, goalMemory].filter(Boolean).join('\n\n'),
           images,
           cwd: state.cwd,
           ...stepTools,
@@ -10802,6 +10888,7 @@ export class RunManager {
           canAskPermission: () => this.canAskPermission(state),
         },
       );
+    };
     const attach = (started: AgentSession, resume: boolean): AgentSession => {
       state.session = resume ? resumeGuard.track(started) : started;
       state.sessionEverOpened = true;
@@ -11120,6 +11207,10 @@ export class RunManager {
       // A completed turn is activity, and the proof a watchdog restart worked.
       this.store.updateRun(runId, { lastTurnAt: new Date().toISOString(), stalledAt: undefined });
       this.applyTurnMarkers(runId, run, turnText);
+      const { followUps } = readRoutineFollowUps(turnText);
+      if (followUps.length) {
+        this.store.updateRun(runId, { routineFollowUps: mergeRoutineFollowUps(run.routineFollowUps, followUps) });
+      }
       // Titles are the namer's job (task auto-naming spec) — turn text is
       // deliberately NEVER a title source; see maybeRefreshTitle below. The
       // one exception is an explicit CEZ:TITLE declaration (applied above).
@@ -12039,7 +12130,7 @@ export class RunManager {
       message: `autonomous — continuing without pausing (${this.spendContinue(state, supervising)})`,
     });
     // The nudge deliberately outranks a valid `CEZ:ASK` while budget remains — but
-    // `stripAskMarker` has already removed the question from the turn's visible text, and
+    // `stripAskMarkers` has already removed the question from the turn's visible text, and
     // `resolveAskTurn` only produces notes for a MALFORMED marker. Without this the question
     // an agent actually asked leaves no trace anywhere in the transcript, so whoever opens the
     // run after it parks at the cap cannot see that one was ever asked.
@@ -12542,7 +12633,7 @@ export class RunManager {
   }
 
   /**
-   * The environment a check step runs with: the server's own, plus the secrets the step may
+   * The environment a check step runs with: the server's own minus its credentials, plus the secrets the step may
    * read (spec 2026-10-10-project-secrets-vault-options) — the project's and the workspace's
    * with the `checks` audience, or exactly the step's `secrets:` bindings. Read fresh for every
    * check execution, so an edit applies to the next check, never one mid-command. The values
@@ -12577,14 +12668,15 @@ export class RunManager {
     // The run context wins last (Phase 2). Its names are first removed from what the server
     // inherited — a cezar started inside another cezar task carries that task's `CEZ_*` — so a
     // variable this run does not set is absent, never a stale value from somewhere else. The
-    // trusted check's login shell can source the user's profile after this, so the guarantee is
-    // about the server's environment. Untrusted checks instead get essential variables only and
-    // skip startup profiles (GHSA-rwmp-5wfq-rhxw).
-    const base: NodeJS.ProcessEnv = untrusted ? untrustedCheckEnv(process.env) : { ...process.env };
+    // trusted check's login shell can source the user's profile after this, so the guarantee — and
+    // the credential scrub (#1182) — is about the server's environment. Untrusted checks instead get
+    // essential variables only and skip startup profiles (GHSA-rwmp-5wfq-rhxw).
+    const base: NodeJS.ProcessEnv = untrusted ? untrustedCheckEnv(process.env) : buildCheckEnv(process.env);
     delete base.CEZ_HANDOFF_SOCKET;
     // Parent task authority and managed account credentials never belong to a check.
     // Match case-insensitively as agent env filtering does (and Windows requires).
-    const accountOnly = inheritedEndpointEnvFilter(base);
+    // The managed-key marker is credential-shaped, so the scrub already dropped it from `base`; read it from the source.
+    const accountOnly = inheritedEndpointEnvFilter(process.env, base);
     for (const name of Object.keys(base)) {
       const upper = name.toUpperCase();
       // An inherited task id would make the reaper attribute this check to the parent task (#2467).
@@ -12602,7 +12694,7 @@ export class RunManager {
     // The survivor tag (no CEZ_TASK_ID, so no CLI task authority) lets the settled-run reaper find
     // a check's setsid'ed descendants like an agent's (#2467).
     await primeInstanceTag();
-    return { ...base, ...resolved.values, ...taskProcessTags(process.env, runId), ...(await this.checkContextEnv(runId, state, step.id)) };
+    return { ...base, ...resolved.values, ...taskProcessTags(process.env, runId), ...(await this.checkContextEnv(runId, state, step.id, step.command)) };
   }
 
   /**
@@ -12612,7 +12704,7 @@ export class RunManager {
    * says. `CEZ_SHARED_CACHE_DIR` is one directory per project, shared by its tasks, so a
    * replay cache recorded in one worktree is warm in the next.
    */
-  private async checkContextEnv(runId: string, state: ActiveRun, stepId: string): Promise<Record<string, string>> {
+  private async checkContextEnv(runId: string, state: ActiveRun, stepId: string, command?: string): Promise<Record<string, string>> {
     const run = this.store.getRun(runId);
     const context: Record<string, string> = {
       CEZ_RUN_ID: runId,
@@ -12620,6 +12712,8 @@ export class RunManager {
       CEZ_STEP_ID: stepId,
       CEZ_ATTEMPT: String(run?.steps.find((step) => step.id === stepId)?.iterations ?? 1),
       CEZ_TEST_COMMAND_FILE: testCommandFile(this.dataDir, runId),
+      // So the built-in Run tests check can queue a full suite behind `cez heavy` (templates.ts).
+      CEZ_BIN: cezBinPath(),
     };
     if (this.projectId) {
       context.CEZ_PROJECT_ID = this.projectId;
@@ -12628,6 +12722,16 @@ export class RunManager {
     }
     if (run?.branch) context.CEZ_BRANCH = run.branch;
     if (run?.baseBranch) context.CEZ_BASE = run.baseBranch;
+    // The built-in Run tests check (templates.ts): the task's own diff anchor and `npm test`'s runner,
+    // by the same rules as the Changes tab and check rewrites. Only for a check that reads them.
+    if (command?.includes('CEZ_DIFF_BASE') && run?.baseBranch) {
+      const diffBase = await worktreeDiffBase(state.cwd, run.baseBranch, { taskBranch: run.branch, runStartedAt: run.startedAt }).catch(() => null);
+      if (diffBase) context.CEZ_DIFF_BASE = diffBase;
+    }
+    if (command?.includes('CEZ_TEST_RUNNER')) {
+      const runner = npmTestRunner(packageScriptReader(state.cwd));
+      if (runner) context.CEZ_TEST_RUNNER = runner;
+    }
     const github = run?.automation ? parseGithubItemUrl(run.automation.githubUrl) : undefined;
     if (github && run?.automation) {
       context.CEZ_GITHUB_REPO = github.repo;
@@ -12659,7 +12763,8 @@ export class RunManager {
     state: ActiveRun,
     step: WorkflowStepDef,
     emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
-  ): Promise<{ ok: boolean; output: string; exitCode: number; recordedTests: string }> {
+  ): Promise<{ ok: boolean; output: string; failure: string; exitCode: number; timedOut: boolean; recordedTests: string }> {
+    const timeoutMs = step.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
     const env = await this.checkStepEnv(runId, state, step, emit);
     // Global instructions reach a shell check through `resolveCheckCommand` (no-op without any).
     const resolved = await this.instructedCheckCommand(runId, state, step.command as string);
@@ -12673,48 +12778,48 @@ export class RunManager {
     if (preface) emit({ type: 'note', stepId: step.id, message: preface.trim() });
     emit({ type: 'note', stepId: step.id, message: `$ ${command}` });
     // A cancel that landed during the read had no child to interrupt; do not spawn one now.
-    if (state.cancelled) return { ok: false, output: 'cancelled', exitCode: -1, recordedTests };
+    if (state.cancelled) return { ok: false, output: 'cancelled', failure: 'cancelled', exitCode: -1, timedOut: false, recordedTests };
     const slot = await this.takeHeavySlot(runId, state, step.id, emit);
     if (slot.outcome === 'aborted' || state.cancelled) {
       slot.release();
-      return { ok: false, output: 'cancelled', exitCode: -1, recordedTests };
+      return { ok: false, output: 'cancelled', failure: 'cancelled', exitCode: -1, timedOut: false, recordedTests };
     }
     try {
-      return await new Promise<{ ok: boolean; output: string; exitCode: number; recordedTests: string }>((resolve) => {
-        // Check steps run in the same cwd as the agent steps — the worktree.
-        // The step already holds (or gave up on) a slot: its own npm/vitest must not wait again.
-        const untrusted = this.store.getRun(runId)?.untrustedHead === true;
-        const child = spawnCheck(command, state.cwd, { ...env, CEZ_HEAVY_HELD: '1', CEZAR_HEAVY_HELD: '1' }, !untrusted);
+      // Check steps run in the same cwd as the agent steps — the worktree.
+      // The step already holds (or gave up on) a slot: its own npm/vitest must not wait again.
+      const untrusted = this.store.getRun(runId)?.untrustedHead === true;
+      const check = runCheckCommand({
+        command,
+        cwd: state.cwd,
+        env: { ...env, CEZ_HEAVY_HELD: '1', CEZAR_HEAVY_HELD: '1' },
+        timeoutMs,
+        loginShell: !untrusted,
         // Also for a script that clears its env: only this child's subtree shares the slot, never an agent.
-        if (child.pid) void slot.markInheritable(child.pid);
-        state.interrupt = () => signalCheck(child, 'SIGTERM');
-
-        let output = '';
-        const collect = (chunk: Buffer) => {
-          if (output.length < CHECK_OUTPUT_CAP) {
-            output += chunk.toString('utf8');
-            if (output.length >= CHECK_OUTPUT_CAP) output += '\n… (output truncated)';
-          }
-        };
-        child.stdout.on('data', collect);
-        child.stderr.on('data', collect);
-        child.on('error', (err) => {
-          state.interrupt = () => undefined;
-          const message = `failed to spawn: ${err.message}`;
-          emit({ type: 'check-output', stepId: step.id, command, text: message, exitCode: -1 });
-          resolve({ ok: false, output: message, exitCode: -1, recordedTests });
-        });
-        child.on('close', (code) => {
-          state.interrupt = () => undefined;
-          const trimmed = preface + (output.trim() || '(no output)');
-          // `code` is null when a signal killed the child; -1 then, the same value an
-          // unspawnable command reports, and one no `retryOn` list can name — neither
-          // is a verdict on the diff, so neither buys the agent another attempt.
-          const exitCode = code ?? -1;
-          emit({ type: 'check-output', stepId: step.id, command, text: trimmed, exitCode });
-          resolve({ ok: code === 0, output: trimmed, exitCode, recordedTests });
-        });
+        onSpawn: (pid) => void slot.markInheritable(pid),
       });
+      state.interrupt = check.kill;
+      const result = await check.result;
+      state.interrupt = () => undefined;
+      const hint = checkExitHint(result, untrusted);
+      const shown = preface + result.output;
+      const text = result.timedOut
+        ? `${shown}\n(timed out after ${formatDuration(timeoutMs)} and was killed)`
+        : hint
+          ? `${shown}\n(${hint})`
+          : shown;
+      // A timeout is cezar's kill, not a verdict on the diff: report -1, the code no `retryOn`
+      // list can name, whatever status the killed shell managed to exit with. A signal-killed
+      // or unspawnable check reports -1 too.
+      const exitCode = result.timedOut ? -1 : result.exitCode;
+      emit({ type: 'check-output', stepId: step.id, command, text, exitCode });
+      return {
+        ok: result.ok,
+        output: shown,
+        failure: preface + formatCheckFailure(command, result, timeoutMs, untrusted),
+        exitCode,
+        timedOut: result.timedOut,
+        recordedTests,
+      };
     } finally {
       slot.release();
     }
@@ -12821,9 +12926,12 @@ export const CHECK_CONTEXT_VARS = [
   'CEZ_WORKTREE',
   'CEZ_BRANCH',
   'CEZ_BASE',
+  'CEZ_DIFF_BASE',
+  'CEZ_TEST_RUNNER',
   'CEZ_STEP_ID',
   'CEZ_ATTEMPT',
   'CEZ_TEST_COMMAND_FILE',
+  'CEZ_BIN',
   'CEZ_SHARED_CACHE_DIR',
   'CEZ_GITHUB_REPO',
   'CEZ_GITHUB_NUMBER',

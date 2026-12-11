@@ -7,6 +7,9 @@
 > workspace renders as its **Preview** view (`task-workspace/task-workspace.tsx`), the notes (`design-notes.ts`, `design-note-popup.tsx`) and
 > the pick format (`design-picks.ts`).
 > Prior art: Orca's Design Mode (`onorca.dev/docs/browser/design-mode`).
+> Since #2555 (2026-12-02) a hosted cockpit has Design Mode too when `CEZ_REMOTE=1` and
+> `CEZ_DESIGN_MODE=hosted` are both set: the host's ingress injects the picker. See `.ai/specs/implemented/2026-11-28-hosted-design-mode.md`.
+> The "off on a hosted cockpit" statements below describe every other hosted setup.
 >
 > **What the port to `main` changed (§9).** As on brutus, it lives in the task workspace's Browser
 > view (spec `2026-10-07-task-workspace`), labelled **Preview** on `main`: a fixed card on the strip
@@ -91,9 +94,9 @@ The proxy is the new exposure, so each property below is load-bearing and has a 
 | Defeating the app's CORS/CSRF | `Origin`/`Referer` are rewritten to the app's only when they are the mirror's own. A foreign origin is forwarded untouched. |
 | Weakening the app's framing policy | An app that forbids embedding (`X-Frame-Options`, `frame-ancestors 'self'` — Next.js sends both) would render blank in the cockpit. The mirror drops `X-Frame-Options` and adds only the cockpit origin to `frame-ancestors` (`allowFramingBy`) — an app that sent only `X-Frame-Options` gets a `frame-ancestors` equivalent to it plus the cockpit, so no other page can frame the mirror; every other CSP directive passes through as sent, and the app's own origin is untouched. |
 | Mirroring cezar itself | Refused: the cockpit origin from the body and the request's own `Host`, under every loopback spelling. A mirrored cockpit would be the API with `Origin` rewritten to look same-origin. |
-| A page driving or reading the picker | The picker posts to, and obeys, one window (its parent) at one origin (the cockpit's, baked in when the mirror was opened). The cockpit accepts messages only from the mirror's origin AND its own frame's window. |
+| A page driving or reading the picker | The picker posts to, and obeys, one window (its parent) at one origin (the cockpit's, baked in when the mirror was opened); the hosted picker accepts the 1–4 parent origins the host supplies (`.ai/specs/implemented/2026-11-28-hosted-design-mode.md`). The cockpit accepts messages only from the mirror's origin AND its own frame's window. |
 | Hostile element data in a prompt | Every field is length-capped twice — in the picker and again in `parseDesignPick` — and the markup is fenced with a fence longer than any backtick run inside it. It is still text from an untrusted page; it is presented to the agent as data about an element, the same trust level as the diff the agent already reads. |
-| Network exposure | `127.0.0.1` only, opened only after a user switches Design Mode on. Off on a hosted cockpit, where a loopback mirror reaches nobody. |
+| Network exposure | `127.0.0.1` only, opened only after a user switches Design Mode on. Off on a hosted cockpit, where a loopback mirror reaches nobody, unless `CEZ_DESIGN_MODE=hosted` hands the picker to the host (`.ai/specs/implemented/2026-11-28-hosted-design-mode.md`). |
 
 `CEZ_DESIGN_MODE=0` turns the feature off: the toggle disappears and the route answers 409.
 
@@ -124,7 +127,7 @@ listener is loopback-only, mirrors only what was already listening on loopback, 
   re-rendering the DOM to a canvas, which is slow and wrong often enough to mislead. The textual
   description is what locates the element in source; an image can follow if use shows a need.
 - **Local `http://` only.** No `https://` loopback (certificate trust) and no external sites.
-- **No hosted mode.** On a hosted cockpit a loopback address is refused, not framed (brutus's
+- **No hosted mode** (until #2555: `CEZ_DESIGN_MODE=hosted`, `.ai/specs/implemented/2026-11-28-hosted-design-mode.md`). On a hosted cockpit a loopback address is refused, not framed (brutus's
   preview gateway, `2026-10-10-preview-gateway`, is not ported).
   Since 2026-10-22 the refusal shows the `ssh -N -L <port>:localhost:<port> <cockpit host>`
   command and frames the address once the user says the tunnel is open (session-only), with an
@@ -271,7 +274,7 @@ that needs no reporter. Back to a `pushState` entry on another path is still a l
 - `packages/cezar/src/server/design-proxy-api.test.ts` — route policy: 200 shape, 400, 409 for
   `CEZ_DESIGN_MODE=0` and hosted mode.
 - `packages/cezar/src/server/capabilities.test.ts` — `designMode`: on locally, off with
-  `CEZ_DESIGN_MODE=0`, off on a hosted cockpit even with `=1`.
+  `CEZ_DESIGN_MODE=0`, off on a hosted cockpit even with `=1` (only `=hosted` turns the host picker on).
 - `packages/web/src/routes/task-preview/design-picks.test.ts` — parsing hostile input, the message
   format, the size refusals.
 - `packages/web/src/routes/task-preview/browser-view-design.test.tsx` — the toggle, the mirror

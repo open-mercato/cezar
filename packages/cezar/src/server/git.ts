@@ -1,7 +1,10 @@
 import { execFile } from '../core/process-launch.ts';
+import type { RepoBranchDetails, RepoResponse } from '@open-mercato/cezar-contract';
 import { promisify } from 'node:util';
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
+
+import { gitSingleFlight } from '../git-single-flight.ts';
 
 const exec = promisify(execFile);
 
@@ -28,11 +31,12 @@ async function git(
   args: string[],
   options: { env?: NodeJS.ProcessEnv } = {},
 ): Promise<string> {
-  const { stdout } = await exec('git', args, {
-    cwd: root,
-    maxBuffer: 10 * 1024 * 1024,
-    env: options.env,
-  });
+  const { stdout } = await gitSingleFlight(root, args, options.env !== undefined, () =>
+    exec('git', args, {
+      cwd: root,
+      maxBuffer: 10 * 1024 * 1024,
+      env: options.env,
+    }));
   return stdout;
 }
 
@@ -135,38 +139,46 @@ export async function getStatus(root: string): Promise<StatusEntry[]> {
     .map((line) => ({ status: line.slice(0, 2).trim() || '??', path: line.slice(3) }));
 }
 
-/** Working-tree diff vs HEAD (staged + unstaged), capped for the GUI. */
+/** Working-tree diff vs HEAD (staged + unstaged), capped for the GUI.
+ *  Before the first commit HEAD does not exist: the worktree-vs-index answer (empty on a
+ *  fresh init) stands in, so the legacy text route degrades instead of failing. */
 export async function getDiff(root: string, cap = 400_000): Promise<string> {
-  const diff = await git(root, ['diff', 'HEAD']);
+  const diff = await git(root, ['diff', 'HEAD']).catch(() => git(root, ['diff']));
   if (diff.length > cap) return `${diff.slice(0, cap)}\n… (diff truncated)`;
   return diff;
 }
 
-/** Local + origin branch names, deduped (origin/x counts as x), sorted.
- *  Feeds the Repo tab's base-branch picker. `hide` is the set of branches run records own —
- *  a named task branch (spec 2026-10-11-branch-naming-instructions) has no `cez/` prefix. */
-export async function getBranches(root: string, hide: ReadonlySet<string> = new Set()): Promise<string[]> {
-  const names = new Set<string>();
+/** Keep the existing local/origin deduplication and task-branch hiding for both pickers. */
+export async function getBranches(
+  root: string,
+  hide: ReadonlySet<string> = new Set(),
+): Promise<Pick<Extract<RepoResponse, { info: RepoInfo }>, 'branches' | 'branchDetails'>> {
+  const details = new Map<string, RepoBranchDetails>();
   try {
-    const local = await git(root, ['branch', '--list', '--format=%(refname:short)']);
-    for (const line of local.split('\n')) {
-      const name = line.trim();
-      if (name) names.add(name);
+    const refs = await git(root, [
+      'for-each-ref', '--format=%(refname)%00%(refname:short)%00%(committerdate:unix)', 'refs/heads', 'refs/remotes',
+    ]);
+    for (const line of refs.split('\n')) {
+      const [ref = '', short = '', timestamp = ''] = line.split('\0');
+      const local = ref.startsWith('refs/heads/');
+      if (!short || (!local && (short.includes('HEAD') || ref.endsWith('/HEAD')))) continue;
+      const name = local ? short : short.replace(/^origin\//, '');
+      if (name.startsWith('cez/') || hide.has(name)) continue;
+      const previous = details.get(name);
+      const updatedAt = /^-?\d+$/.test(timestamp) && Number.isSafeInteger(Number(timestamp)) ? Number(timestamp) : null;
+      details.set(name, {
+        local: local || Boolean(previous?.local),
+        remote: !local || Boolean(previous?.remote),
+        updatedAt: previous?.local && !local ? previous.updatedAt : updatedAt,
+      });
     }
   } catch {
-    // no branches — empty list
+    // Missing/unreadable refs degrade to the same empty list as before.
   }
-  try {
-    const remote = await git(root, ['branch', '-r', '--list', '--format=%(refname:short)']);
-    for (const line of remote.split('\n')) {
-      const name = line.trim();
-      if (!name || name.includes('HEAD')) continue;
-      names.add(name.replace(/^origin\//, ''));
-    }
-  } catch {
-    // no remotes — local only
-  }
-  return [...names].filter((n) => !n.startsWith('cez/') && !hide.has(n)).sort((a, b) => a.localeCompare(b));
+  return {
+    branches: [...details.keys()].sort((a, b) => a.localeCompare(b)),
+    branchDetails: Object.fromEntries(details),
+  };
 }
 
 /** One commit — message + stat + patch — for the Repo view's expandable rows. */
@@ -178,11 +190,13 @@ export async function getCommit(root: string, sha: string, cap = 200_000): Promi
 }
 
 export async function getLog(root: string, count = 20): Promise<LogEntry[]> {
+  // Before the first commit `git log` exits 128 ("does not have any commits yet") — an empty
+  // history is the honest answer, not a failed route.
   const out = await git(root, [
     'log',
     `-${count}`,
     '--pretty=format:%h%x1f%s%x1f%an%x1f%cr',
-  ]);
+  ]).catch(() => '');
   return out
     .split('\n')
     .filter(Boolean)

@@ -6,6 +6,7 @@ import { GlobalEventsProvider } from './api/global-events'
 import { AddAccountProvider } from './components/add-account/add-account-host'
 import { HostUsageProvider } from './api/host-usage'
 import { createQueryClient } from './api/query-client'
+import { resumeQueuedForgeActions } from './api/queued-forge-actions'
 import { keepFirstScreenPersisted, restoreFirstScreen } from './api/query-persist'
 import { AppShellContainer } from './components/app-shell-container'
 import { AppearanceProvider } from './components/appearance-provider'
@@ -14,7 +15,7 @@ import { ReferenceStatusRegistry } from './components/reference-status'
 import { RunNotifications } from './components/run-notifications'
 import { StarPromo } from './components/star-promo'
 import { ThemeProvider } from './components/theme-provider'
-import { Toaster } from './components/ui/toaster'
+import { toast, Toaster } from './components/ui/toaster'
 import { Telemetry } from './lib/telemetry'
 import { AppRoutes } from './routes'
 
@@ -38,6 +39,10 @@ export function App() {
   const [persisted] = useState(() => restoreFirstScreen(createQueryClient()))
   const queryClient = persisted.queryClient
   useEffect(() => keepFirstScreenPersisted(persisted), [persisted])
+  useEffect(() => resumeQueuedForgeActions((message) => {
+    if (message) toast(message)
+    void queryClient.invalidateQueries({ predicate: ({ queryKey }) => queryKey[0] === 'workspace' || queryKey.some((part) => typeof part === 'string' && part.startsWith('github')) })
+  }), [queryClient])
 
   return (
     <QueryClientProvider client={queryClient}>

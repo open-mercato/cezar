@@ -120,8 +120,8 @@ export interface PendingAttachment extends AttachmentInput {
   isImage: boolean
 }
 
-/** Distinguishes a user's removal from the composer's optimistic clear before submit. */
-export type AttachmentsChangeReason = 'edit' | 'submit'
+/** Distinguishes editing attachments from clearing them for a send or restoring them on failure. */
+export type AttachmentsChangeReason = 'edit' | 'submit' | 'restore'
 
 /**
  * The chip label for an upload that carried no name of its own — `pasted image`, `pasted.md`.

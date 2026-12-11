@@ -1,4 +1,5 @@
 import { copyFile, cp, lstat, mkdir, readFile, realpath, symlink, unlink, writeFile } from 'node:fs/promises';
+import { PROVISION_SKILL_DIRS } from './skill-dirs.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Skill } from './skills.ts';
 import { excludeFromGit, materializeSkillDir, skillPathIsUntracked, TASK_SKILL_IGNORE_MARK } from './skills-remote.ts';
@@ -14,8 +15,7 @@ import { reportError } from './telemetry.ts';
  * verbatim (`om-auto-review-pr` → `om-code-review`) was found nowhere.
  */
 
-/** Claude Code (and OpenCode) read `.claude/skills`; Codex, Cursor and OpenCode read `.agents/skills`. */
-export const PROVISION_SKILL_DIRS = ['.claude/skills', '.agents/skills'] as const;
+export { PROVISION_SKILL_DIRS };
 
 /** Canonical targets of the skill links cezar itself made (or found already made from the same
  *  catalog skill) per worktree — the only links OpenCode's permission reply may follow (#2103). */
