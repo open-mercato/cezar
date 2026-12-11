@@ -150,9 +150,9 @@ describe('ci scope', () => {
     expect(load('.github/workflows/ci.yml').on.pull_request.types).toContain('ready_for_review');
   });
 
-  it('sums the run up in one always-running check', () => {
+  it('sums the run up in one check that a superseded, cancelled run skips', () => {
     const { jobs } = load('.github/workflows/ci.yml');
-    expect(jobs['ci-ok'].if).toBe('always()');
+    expect(jobs['ci-ok'].if).toBe('${{ !cancelled() }}');
     expect(jobs['ci-ok'].needs).toEqual(expect.arrayContaining(['scope', 'vitest', 'verify', 'webhooks-cross-platform']));
     expect(jobs['publish-snapshot'].if).toContain('!cancelled()');
   });

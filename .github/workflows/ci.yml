@@ -325,12 +325,13 @@ jobs:
               await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
             }
 
-  # One check that sums the run up, whatever scope skipped: skipped is fine, a failure or a
-  # cancellation is not. Branch protection can require this one name instead of each job's.
+  # One check that sums the run up, whatever scope skipped: skipped is fine, a failure is not.
+  # `!cancelled()`: a run a newer push superseded skips this job instead of marking its commit
+  # red. Branch protection can require this one name instead of each job's.
   ci-ok:
     name: CI ok
     needs: [scope, vitest, verify, webhooks-cross-platform]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
