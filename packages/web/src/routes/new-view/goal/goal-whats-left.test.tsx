@@ -238,6 +238,11 @@ describe('GoalWhatsLeftControl', () => {
     expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toMatch(/^Next run .*at /)
   })
 
+  it('keeps "All caught up" on a recurring goal no routine serves: no runs will fill its checklist', () => {
+    renderControl({ goal: baseGoal({ kind: 'ongoing' }), tasks: [] })
+    expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toBe('All caught up')
+  })
+
   it.each([
     ['pending', 'Routine waiting for approval'],
     ['paused', 'Routine paused'],

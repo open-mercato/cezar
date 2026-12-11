@@ -250,6 +250,13 @@ describe('GoalChecklistSection', () => {
     expect(within(section).queryByText(/All caught up/)).toBeNull()
   })
 
+  it('a recurring goal no routine serves keeps the plain empty checklist', () => {
+    renderSection({ goal: baseGoal({ kind: 'ongoing' }), onShowDone: vi.fn() })
+    const section = screen.getByRole('region', { name: 'Checklist' })
+    expect(within(section).getByText('Nothing on the checklist yet.')).toBeTruthy()
+    expect(within(section).queryByText(/Runs add their follow-ups/)).toBeNull()
+  })
+
   it('keeps a completed item and its read-only status while removal is pending in Done', async () => {
     const goal = baseGoal({ checklist: { mine: [mine('a', 'Phone rows too small', true), mine('b', 'Drafts card blocks the view', false)] } })
     const rerender = renderSection({

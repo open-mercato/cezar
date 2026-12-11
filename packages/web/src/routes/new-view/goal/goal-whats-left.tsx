@@ -345,7 +345,6 @@ export function emptyChecklist(current?: GoalChecklist): GoalChecklist {
   }
 }
 
-/** A recurring or routine goal: it keeps running, so its Mark done lives in the ⋯ menu (item-e188be). */
 const ROUTINE_TONE = { good: 'text-success-strong', ask: 'text-pending-strong', bad: 'text-danger-strong', idle: 'text-muted-foreground' } as const
 
 /**
@@ -363,8 +362,14 @@ export function routineHeaderLine(status: GoalRoutineState | null, nextRunAt: st
 /** A routine goal's empty checklist: its runs fill it, so "All caught up" would claim too much. */
 export const ROUTINE_EMPTY_CHECKLIST = 'Runs add their follow-ups here'
 
+/** A goal one or more routines serve; a recurring goal without one has no runs to fill its checklist. */
+export function hasRoutines(goal: Pick<GoalSummary, 'routineCount' | 'routineItems'>): boolean {
+  return goal.routineCount > 0 || !!goal.routineItems?.length
+}
+
+/** A recurring or routine goal: it keeps running, so its Mark done lives in the ⋯ menu (item-e188be). */
 export function isRoutineGoal(goal: Pick<GoalSummary, 'kind' | 'routineCount' | 'routineItems'>): boolean {
-  return goal.kind === 'ongoing' || goal.routineCount > 0 || !!goal.routineItems?.length
+  return goal.kind === 'ongoing' || hasRoutines(goal)
 }
 
 /**
@@ -402,7 +407,7 @@ export function GoalWhatsLeftControl({
   const openItems = useMemo(() => allItems.filter((item) => !item.done), [allItems])
   const openCount = openItems.length
   const routine = isRoutineGoal(goal)
-  const routineLine = routine ? routineHeaderLine(routineStatus, goal.nextRoutineRunAt, allItems.length === 0) : undefined
+  const routineLine = routine ? routineHeaderLine(routineStatus, goal.nextRoutineRunAt, allItems.length === 0 && hasRoutines(goal)) : undefined
 
   if (phone) {
     return (
