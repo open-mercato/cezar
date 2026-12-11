@@ -106,6 +106,19 @@ describe('goal priority context', () => {
     expect(reorderableGoalChecklistIds(goal, runsByProject)).toEqual(new Set(['item-linked', 'pr:p#52']));
   });
 
+  it('does not produce an open goal-titled pr: row for a merged PR whose only linked goal task is a review run', () => {
+    const goal: Goal = {
+      id: 'g', managerId: 'm', title: 'Ship quarterly reports', kind: 'once', status: 'active', createdAt: at, updatedAt: at,
+      taskRefs: [ref('rev-64')], routineRefs: [],
+    };
+    const runsByProject = new Map([['p', new Map([
+      ['rev-64', run('rev-64', 'Review PR #64', { status: 'done', workflow: 'review-pr', readOnly: true, markerRefs: { pr: 64 } })],
+      ['impl-64', run('impl-64', 'Generate CSV export', { status: 'done', pullRequestUrl: 'https://github.com/o/r/pull/64', prEnded: { number: 64, state: 'merged', at } })],
+    ])]]);
+    expect(goalChecklistPriorities(goal, runsByProject)).toEqual([]);
+    expect(reorderableGoalChecklistIds(goal, runsByProject)).toEqual(new Set());
+  });
+
   it('does not turn finished routine runs into generic open rows', () => {
     const goal: Goal = {
       id: 'g', managerId: 'm', title: 'Track personal tasks with daily briefs', kind: 'ongoing',

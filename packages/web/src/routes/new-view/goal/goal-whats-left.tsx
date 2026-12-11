@@ -191,6 +191,7 @@ export function deriveWhatsLeftItems(
   const allMineTasks = new Set<string>()
   const allEligibleMineTasks = new Set<string>()
   const allEligibleMinePrs = new Set<string>()
+  const landedMinePrs = new Set<string>()
   const addId = (map: Map<string, string[]>, key: string, id: string) => {
     const list = map.get(key)
     if (list) list.push(id)
@@ -216,6 +217,7 @@ export function deriveWhatsLeftItems(
     for (const pr of minePrKeys) {
       allEligibleMinePrs.add(pr)
       if (!mine.done) addId(openMineByPr, pr, mine.id)
+      if (mine.done && mine.doneBy === 'landed') landedMinePrs.add(pr)
     }
   }
   const openRoutineTasks = new Set<string>()
@@ -243,14 +245,21 @@ export function deriveWhatsLeftItems(
   // 1. Pull requests (grouped by project#prNumber). A task reached only through an item is that item's line.
   // When an open item already links the task or carries the PR chip, attach the PR & merge-gate info
   // to that item instead of adding a duplicate `pr:<project>#<n>` row.
+  const mergedPrs = new Set<string>(landedMinePrs)
+  for (const task of tasks) {
+    if (task.prNumber !== undefined && task.prStatus === 'merged') mergedPrs.add(`${task.projectId}#${task.prNumber}`)
+  }
   const attachedPr = new Map<string, { pr: ItemPr; mergeLink?: string; sub?: string; linkedTaskState?: TaskState }>()
   const groups = groupCodeChanges(tasks.filter((task) => !task.viaItem && !task.viaRoutine), mergeLinks, prStatuses)
   for (const group of groups) {
     const id = `pr:${group.key}`
     if (dismissed[id]) continue
-    const forgeStatus = group.prStatus
+    const forgeStatus = group.prStatus ?? (mergedPrs.has(group.key) ? 'merged' : undefined)
     const ended = forgeStatus === 'merged' || forgeStatus === 'closed'
-    const endedAt = ended ? group.tasks.find((task) => task.prStatus === forgeStatus && task.prEndedAt)?.prEndedAt : undefined
+    const endedAt = ended
+      ? (group.tasks.find((task) => task.prStatus === forgeStatus && task.prEndedAt)?.prEndedAt
+        ?? tasks.find((task) => task.projectId === group.projectId && task.prNumber === group.prNumber && task.prStatus === forgeStatus && task.prEndedAt)?.prEndedAt)
+      : undefined
     // Closed PRs are history when verified. They never add an open checklist item.
     if (forgeStatus === 'closed' && (ticked[id] === false || (!endedAt && ticked[id] !== true))) continue
     const done = ticked[id] ?? ended

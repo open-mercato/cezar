@@ -56,6 +56,7 @@ function checklistRows(
   const allMineTasks = new Set<string>();
   const allEligibleMineTasks = new Set<string>();
   const allEligibleMinePrs = new Set<string>();
+  const landedMinePrs = new Set<string>();
   for (const item of mine) {
     if (dismissed[item.id]) continue;
     if (item.task) allMineTasks.add(taskKey(item.task));
@@ -76,6 +77,7 @@ function checklistRows(
     for (const prKey of prs) {
       allEligibleMinePrs.add(prKey);
       if (!item.done) addId(openMineByPr, prKey, item.id);
+      if (item.done && item.doneBy === 'landed') landedMinePrs.add(prKey);
     }
   }
   const openRoutineTasks = new Set<string>();
@@ -109,6 +111,10 @@ function checklistRows(
     groups.set(id, group);
   }
 
+  const mergedPrs = new Set<string>(landedMinePrs);
+  for (const task of tasks) {
+    if (task.prNumber !== undefined && task.prStatus === 'merged') mergedPrs.add(`${task.projectId}#${task.prNumber}`);
+  }
   const mergeGateTakeovers = new Set<string>();
   const rows: GoalChecklistPriorityItem[] = [];
   for (const [id, group] of groups) {
@@ -116,9 +122,11 @@ function checklistRows(
       ?? group.find((task) => !isReview(task))
       ?? group.find((task) => task.taskState === 'waiting_on_you')
       ?? group[0]!;
-    const status = group.some((task) => task.prStatus === 'merged') ? 'merged' : group.find((task) => task.prStatus)?.prStatus;
-    if (status === 'closed') continue;
     const prKey = `${main.projectId}#${main.prNumber}`;
+    const status = group.some((task) => task.prStatus === 'merged') || mergedPrs.has(prKey)
+      ? 'merged'
+      : group.find((task) => task.prStatus)?.prStatus;
+    if (status === 'closed') continue;
     const derivedDone = status === 'merged';
     const done = ticked[id] ?? derivedDone;
     const matchedOpenMine = new Set<string>([

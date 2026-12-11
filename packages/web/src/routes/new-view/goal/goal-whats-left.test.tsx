@@ -288,6 +288,27 @@ describe('deriveWhatsLeftItems: item-linked children', () => {
     ])
   })
 
+  it('does not produce an open goal-titled pr: row when a review run lacks prStatus for a PR that already merged', () => {
+    const goal = baseGoal({
+      title: 'Ship quarterly reports',
+      checklist: {
+        mine: [{ id: 'item-landed', title: 'Generate CSV export', done: true, doneBy: 'landed', task: { projectId: 'shop', runId: 'r-impl' } }],
+      },
+      itemWork: {
+        'item-landed': { state: 'done', prs: [{ projectId: 'shop', number: 311, url: 'https://github.com/acme/shop/pull/311' }] },
+      },
+    })
+    const reviewWithoutStatus = task({
+      runId: 'r-rev',
+      title: 'Review PR #311',
+      workflow: 'review-pr',
+      prNumber: 311,
+      taskState: 'done',
+    })
+    const open = deriveWhatsLeftItems(goal, [reviewWithoutStatus]).filter((item) => !item.done)
+    expect(open).toEqual([])
+  })
+
   it('does not add a duplicate pr: item when an open item already shows that PR chip via itemWork', () => {
     const goal = baseGoal({
       checklist: {
