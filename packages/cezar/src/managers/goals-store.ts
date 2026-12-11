@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -81,6 +81,24 @@ function mergeGoalRow(row: GoalRow): Record<string, unknown> {
 }
 
 /** The schema caps (`goalSchema`): a write past them would make the goal unreadable. */
+const INTERNAL_GOAL_FILES = new Set([
+  'chat.ndjson',
+  'session.json',
+  'memory.json',
+  'notified-steps.json',
+  'tick-history.json',
+  'routine-checklist-seen.json',
+]);
+
+function extraGoalFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  try {
+    return readdirSync(dir).filter((entry) => !INTERNAL_GOAL_FILES.has(entry));
+  } catch {
+    return [];
+  }
+}
+
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
 export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
@@ -537,12 +555,38 @@ export class GoalsStore {
   }
 
   /** Merge `fromGoalId` into `targetGoalId`: move all tasks and routines, mark `fromGoalId` done, and note both chats. */
+  /** Reasons a goal is not empty (cannot be directly deleted without merging first). */
+  nonEmptyReasons(managerId: string, goalId: string): string[] {
+    const goal = this.get(managerId, goalId);
+    if (!goal) return [];
+    const reasons: string[] = [];
+    if (goal.taskRefs.length > 0) reasons.push('tasks');
+    if (goal.routineRefs.length > 0) reasons.push('routines');
+    if ((goal.checklist?.mine ?? []).some((item) => !item.doneAt)) reasons.push('open checklist items');
+    if (this.memory(managerId, goalId).entries.length > 0) reasons.push('memory');
+    if (extraGoalFiles(this.goalDir(managerId, goalId)).length > 0) reasons.push('files');
+    const messages = this.allMessages(managerId, goalId);
+    const userCount = messages.filter((message) => message.kind === 'user').length;
+    const assistantCount = messages.filter((message) => message.kind === 'assistant').length;
+    if (userCount > 1 || assistantCount > 0) reasons.push('chat history');
+    return reasons;
+  }
+
   merge(
     managerId: string,
     fromGoalId: string,
     targetGoalId: string,
     at: string,
-  ): { merged: Goal; target: Goal; movedTasks: number; movedRoutines: number; movedChecklistItems: number } | undefined {
+  ): {
+    merged: Goal;
+    target: Goal;
+    movedTasks: number;
+    movedRoutines: number;
+    movedChecklistItems: number;
+    movedMemory: number;
+    movedMessages: number;
+    movedFiles: number;
+  } | undefined {
     if (fromGoalId === targetGoalId) return undefined;
     let merged: Goal | undefined;
     let target: Goal | undefined;
@@ -584,10 +628,11 @@ export class GoalsStore {
       const nextChecklist = [...intoItems];
       const leftChecklist: GoalChecklistUserItem[] = [];
       for (const item of fromItems) {
-        if (existingChecklist.has(item.id)) continue;
         if (nextChecklist.length < GOAL_CHECKLIST_ITEMS_MAX) {
-          existingChecklist.add(item.id);
-          nextChecklist.push(item);
+          let nextId = item.id;
+          while (existingChecklist.has(nextId)) nextId = `item-${randomUUID().slice(0, 6)}`;
+          existingChecklist.add(nextId);
+          nextChecklist.push(nextId === item.id ? item : { ...item, id: nextId });
           movedChecklistItems += 1;
         } else leftChecklist.push(item);
       }
@@ -600,24 +645,110 @@ export class GoalsStore {
         routineRefs: nextRoutines,
         updatedAt: at,
       };
-      const { pausedAt: _pausedAt, checklist: _fromChecklist, ...fromBase } = from;
+      const { pausedAt: _pausedAt, ...fromBase } = from;
+      let nextFromChecklist: GoalChecklist | undefined;
+      if (from.checklist) {
+        const { mine: _oldMine, ...restChecklist } = from.checklist;
+        const rebuilt: GoalChecklist = {
+          ...restChecklist,
+          ...(leftChecklist.length > 0 ? { mine: leftChecklist } : {}),
+        };
+        if (Object.keys(rebuilt).length > 0) nextFromChecklist = rebuilt;
+      }
+      const { checklist: _discardChecklist, ...fromWithoutChecklist } = fromBase;
       merged = {
-        ...fromBase,
+        ...fromWithoutChecklist,
         status: 'done',
         doneAt: at,
         taskRefs: leftTasks,
         routineRefs: leftRoutines,
-        ...(leftChecklist.length > 0 ? { checklist: { ...from.checklist, mine: leftChecklist } } : {}),
+        ...(nextFromChecklist ? { checklist: nextFromChecklist } : {}),
         updatedAt: at,
       };
       return goals.map((g) => (g.id === fromGoalId ? merged! : g.id === targetGoalId ? target! : g));
     });
     if (!merged || !target) return undefined;
+
+    // Carry memory entries into target so deleting a merged goal never loses goal memory.
+    let movedMemory = 0;
+    const fromMem = this.memory(managerId, fromGoalId).entries;
+    if (fromMem.length > 0) {
+      const targetMem = this.memory(managerId, targetGoalId).entries;
+      const existingKeys = new Set(targetMem.map((entry) => entry.key));
+      const suffix = fromGoalId.replace(/[^a-z0-9-]/gi, '').slice(0, 12) || 'merged';
+      for (const entry of fromMem) {
+        const exactMatch = targetMem.find((existing) => existing.key === entry.key && existing.text === entry.text);
+        if (exactMatch) continue;
+        let key = entry.key;
+        if (existingKeys.has(key)) {
+          key = `${entry.key.slice(0, 44)}-from-${suffix}`.slice(0, 64);
+          let n = 2;
+          while (existingKeys.has(key)) {
+            key = `${entry.key.slice(0, 40)}-m${n}`.slice(0, 64);
+            n += 1;
+          }
+        }
+        const saved = this.setMemory(managerId, targetGoalId, key, {
+          kind: entry.kind,
+          text: entry.text,
+          source: entry.source === 'user' ? 'user' : 'manager',
+          ...(entry.why ? { why: entry.why } : {}),
+        }, at);
+        if (!('error' in saved)) {
+          existingKeys.add(key);
+          movedMemory += 1;
+        }
+      }
+    }
+
+    // Carry any non-internal files from the source goal directory into the target goal directory.
+    let movedFiles = 0;
+    const fromDir = this.goalDir(managerId, fromGoalId);
+    const toDir = this.goalDir(managerId, targetGoalId);
+    const extras = extraGoalFiles(fromDir);
+    if (extras.length > 0) {
+      this.ensureDir(toDir);
+      for (const name of extras) {
+        let dest = join(toDir, name);
+        let n = 2;
+        while (existsSync(dest)) {
+          dest = join(toDir, `${name}-${n}`);
+          n += 1;
+        }
+        cpSync(join(fromDir, name), dest, { recursive: true });
+        movedFiles += 1;
+      }
+    }
+
+    // Carry user/assistant chat history into the target goal under an explicit marker.
+    let movedMessages = 0;
+    const carried = this.allMessages(managerId, fromGoalId).filter((message) => {
+      if (message.kind === 'user') return Boolean(message.text.trim() || message.attachments?.length);
+      if (message.kind === 'assistant') return Boolean(!message.streaming && (message.text.trim() || message.error));
+      return false;
+    });
+    if (carried.length > 0) {
+      this.appendQuietNote(managerId, target.id, `Archived chat merged from “${merged.title}”:`, at);
+      for (const message of carried) {
+        const seq = this.nextSeq(managerId, target.id);
+        this.persistMessage(managerId, target.id, {
+          ...message,
+          id: randomUUID(),
+          seq,
+          ...(message.kind === 'assistant' ? { streaming: false } : {}),
+        });
+        movedMessages += 1;
+      }
+    }
+
     this.appendQuietNote(managerId, merged.id, `Merged into “${target.title}”.`, at);
     const movedParts = [
       `${movedTasks} ${movedTasks === 1 ? 'task' : 'tasks'}`,
       ...(movedRoutines ? [`${movedRoutines} ${movedRoutines === 1 ? 'routine' : 'routines'}`] : []),
       ...(movedChecklistItems ? [`${movedChecklistItems} checklist ${movedChecklistItems === 1 ? 'item' : 'items'}`] : []),
+      ...(movedMemory ? [`${movedMemory} memory ${movedMemory === 1 ? 'entry' : 'entries'}`] : []),
+      ...(movedMessages ? [`${movedMessages} chat ${movedMessages === 1 ? 'message' : 'messages'}`] : []),
+      ...(movedFiles ? [`${movedFiles} ${movedFiles === 1 ? 'file' : 'files'}`] : []),
     ];
     this.appendQuietNote(
       managerId,
@@ -625,7 +756,7 @@ export class GoalsStore {
       `“${merged.title}” merged in: ${movedParts.join(', ')} moved here.`,
       at,
     );
-    return { merged, target, movedTasks, movedRoutines, movedChecklistItems };
+    return { merged, target, movedTasks, movedRoutines, movedChecklistItems, movedMemory, movedMessages, movedFiles };
   }
 
   remove(managerId: string, goalId: string): boolean {

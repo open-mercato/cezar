@@ -828,8 +828,6 @@ export class ManagerEngine {
   private readonly askListeners = new Set<(change: ManagerAskChange) => void>();
   private readonly workChat: ExistingWorkChat;
   private readonly itemRemovals?: GoalItemRemovals;
-  /** In-flight guard so concurrent approvals for one source message never create two goals. */
-  private readonly creatingGoalForMessage = new Set<string>();
 
   private readonly offRestartGate: Array<() => void> = [];
 
@@ -5358,9 +5356,9 @@ export class ManagerEngine {
       if (!goal) return { error: `Goal ${gid} not found.`, status: 404 };
       if (isQuickTasksGoal(goal)) return { error: 'Quick tasks cannot be merged or deleted.', status: 409 };
       if (action.mode === 'delete') {
-        const hasOpenItems = (goal.checklist?.mine ?? []).some((item) => !item.doneAt);
-        if (goal.taskRefs.length > 0 || goal.routineRefs.length > 0 || hasOpenItems) {
-          return { error: `Goal “${goal.title}” is not empty: use merge-and-delete to move its work into another goal first.`, status: 409 };
+        const reasons = goals.nonEmptyReasons(id, gid);
+        if (reasons.length > 0) {
+          return { error: `Goal “${goal.title}” is not empty (has ${reasons.join(', ')}): use merge-and-delete to move its data into another goal first.`, status: 409 };
         }
       }
       titles.push(goal.title.slice(0, 160));
@@ -5406,11 +5404,17 @@ export class ManagerEngine {
         movedRoutines += merged.movedRoutines;
         movedItems += merged.movedChecklistItems;
       }
-      if (action.mode === 'delete' || action.mode === 'merge-and-delete') {
+      if (action.mode === 'delete') {
+        if (goals.nonEmptyReasons(id, fromId).length > 0) {
+          skippedNonEmpty += 1;
+          continue;
+        }
+        if (goals.remove(id, fromId)) deletedCount += 1;
+      } else if (action.mode === 'merge-and-delete') {
         const current = goals.get(id, fromId);
         if (!current) continue;
-        const hasOpenItems = (current.checklist?.mine ?? []).some((item) => !item.doneAt);
-        if (current.taskRefs.length > 0 || current.routineRefs.length > 0 || hasOpenItems) {
+        // Chat, memory and files were carried into target by merge(); keep the source if any item hit a cap.
+        if (current.taskRefs.length > 0 || current.routineRefs.length > 0 || (current.checklist?.mine ?? []).length > 0) {
           skippedNonEmpty += 1;
           continue;
         }
@@ -5699,7 +5703,6 @@ export class ManagerEngine {
     }
     if (pick === 'new-goal') {
       if (action.sourceMessageId) {
-        const key = `${id}:${action.sourceMessageId}`;
         const prior = this.deps.store.messages(id).find(
           (message): message is Extract<ManagerMessage, { kind: 'action' }> =>
             message.kind === 'action'
@@ -5713,19 +5716,11 @@ export class ManagerEngine {
         if (priorGoal) {
           return { ok: false, result: `Already created goal “${priorGoal.title}” for this message.`, action: { ...action, resultGoalId: priorGoal.id } };
         }
-        if (this.creatingGoalForMessage.has(key)) {
-          return { ok: false, result: 'A goal is already being created for this message.' };
-        }
-        this.creatingGoalForMessage.add(key);
       }
-      try {
-        const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);
-        // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`).
-        if (!manager.inactive) this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options, true);
-        return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
-      } finally {
-        if (action.sourceMessageId) this.creatingGoalForMessage.delete(`${id}:${action.sourceMessageId}`);
-      }
+      const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);
+      // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`).
+      if (!manager.inactive) this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options, true);
+      return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
     }
     if (pick === 'pass-to-workspace') {
       // Into the other workspace's goal chat, where its manager picks it up (prototype `wcDo` `other`).

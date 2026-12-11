@@ -4412,6 +4412,43 @@ describe('ManagerEngine', () => {
           status: 'done',
           result: expect.stringContaining('Merged 2 goals into “Example goal A”'),
         });
+
+        // Direct delete also refuses a goal that has chat conversation or memory.
+        const withChat = goals.create(id, { title: 'Example goal D' }, at);
+        goals.persistMessage(id, withChat.id, { id: 'u-1', seq: 0, at, kind: 'user', sourceTasks: [], text: 'First' });
+        goals.persistMessage(id, withChat.id, { id: 'a-1', seq: 1, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Reply', streaming: false, commands: [] });
+        expect(await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'delete', goalIds: [withChat.id], goalId: keep.id },
+        })).toMatchObject({ status: 409, error: expect.stringContaining('chat history') });
+      });
+
+      it('approving a new-goal proposal enqueues its kickoff as seeded so direct workspace chat runs ahead of it', async () => {
+        const { engine, id } = await setup();
+        backend.scripts.push({ hold: true }, say('Direct workspace reply'), say('Seeded goal reply'));
+        engine.send(id, 'First active turn');
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+
+        // Approve a new-goal proposal while a turn is active: its kickoff must be queued as seeded.
+        const proposalCard = {
+          id: 'prop-seeded-1',
+          seq: store.nextSeq(id),
+          at: '2026-12-11T09:00:00.000Z',
+          kind: 'action' as const,
+          action: { type: 'goal-proposal' as const, proposalKind: 'new-goal' as const, sourceMessageId: 'src-seeded-1', title: 'Example seeded goal', text: 'Seeded goal kickoff text' },
+          reason: 'test',
+          status: 'pending' as const,
+        };
+        store.persistMessage(id, proposalCard);
+        await engine.decide(id, proposalCard.id, 'approve', {}, false, undefined, 'new-goal');
+
+        // User sends a direct message in workspace chat after the proposal was approved.
+        engine.send(id, 'Direct workspace follow-up');
+        backend.open[0]?.finish();
+        await settled(engine);
+
+        expect(backend.specs).toHaveLength(3);
+        expect(backend.specs[1]?.userPrompt).toContain('Direct workspace follow-up');
+        expect(backend.specs[2]?.userPrompt).toContain('Seeded goal kickoff text');
       });
     });
 
