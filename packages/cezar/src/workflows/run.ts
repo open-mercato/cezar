@@ -203,6 +203,7 @@ import {
   managerFallbackPolicy,
   getAgentFallbackPolicySync,
   loadFallbackAccounts,
+  type AgentFallbackCandidate,
   type AgentFallbackPolicy,
 } from '../workspace/agent-fallback.ts';
 import { DEFAULT_IDLE_TIMEOUT_MINUTES } from '../workspace/config.ts';
@@ -5548,15 +5549,36 @@ export class RunManager {
   private applyQueueReasons(defaultRunner: RunnerId): void {
     const holds = this.semaphore.accountHolds();
     for (const run of this.store.listRuns()) this.applyQueueReason(run, holds, defaultRunner);
+    // An account just ran out, or another reopened: a queued task on a closed account may move now.
+    if (this.accountStore && holds.deadline.size > 0 && this.queue.some((id) => {
+      const run = this.store.getRun(id);
+      const plan = run && this.limitReroutePlan(run, this.accountStore!, holds.deadline, defaultRunner);
+      return plan !== undefined && holds.deadline.has(plan.own)
+        && plan.candidates.some((candidate) => !holds.inFlight.has(candidateKey(candidate)));
+    })) void this.pump();
   }
 
   private applyQueueReason(run: RunRecord, holds: AccountHolds, defaultRunner: RunnerId): void {
     const key = runAccountKey(run, defaultRunner, this.askingAccounts());
-    const until = holds.deadlines?.get(key);
+    let until = holds.deadlines?.get(key);
+    // Allowed accounts it may move to: the task resumes on whichever reopens first.
+    const plan = until !== undefined && this.accountStore
+      ? this.limitReroutePlan(run, this.accountStore, new Set(), defaultRunner) : undefined;
+    if (plan && until !== undefined) {
+      for (const candidate of plan.candidates) {
+        const at = holds.deadlines?.get(candidateKey(candidate));
+        if (at !== undefined && at < until) until = at;
+      }
+      // That reset may not be this project's own hold: wake the queue for it.
+      this.armHoldExpiry(until);
+    }
     const reason: RunRecord['queueWaitReason'] = run.status !== 'queued'
       // A running check waiting on a heavy-run slot owns its reason (`runCheckStep`).
       ? (run.queueWaitReason?.kind === 'heavy-slot' && this.heavyWaits.has(run.id) ? run.queueWaitReason : undefined)
-      : until !== undefined ? { kind: 'usage-reset', until: new Date(until).toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+      : until !== undefined ? {
+        kind: 'usage-reset', until: new Date(until).toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        ...(plan ? { anyAccount: true as const } : {}),
+      }
       : (holds.inFlight.has(key) && !resumeInFlight(run)) || waitingForManagerResume(this.queueAccountWaits.get(run.id), holds)
         ? { kind: 'account-resume' }
       // The pump owns endpoint, capacity and worktree-slot waits; it knows which accounts are available.
@@ -5626,6 +5648,85 @@ export class RunManager {
     return { kind: 'wait', reason };
   }
 
+  /**
+   * Where a queued task on an out-of-limits account may move: its manager's allowed accounts or the
+   * project's automatic fallback list, under that list's own rules (`limitSwitch`, read-only
+   * workflows, removed accounts), same runner first. Undefined when the task must stay: nothing
+   * allowed, consent withdrawn, an admission in progress, or the user chose the account by hand.
+   */
+  private limitReroutePlan(
+    run: RunRecord, accounts: AgentAccountStore, held: ReadonlySet<string>, defaultRunner: RunnerId,
+    load?: ReadonlyMap<string, number>,
+  ): { own: string; candidates: AgentFallbackCandidate[] } | undefined {
+    if (run.status !== 'queued' || run.accountPinnedByUser || run.fallbackEpisode?.pending || run.archived) return undefined;
+    const policy = run.fallbackPolicy as AgentFallbackPolicy | undefined;
+    if (!policy?.enabled) return undefined;
+    if (!fallbackConsentCurrent(policy, policy.source === 'manager' ? policy : getAgentFallbackPolicySync(this.repoRoot))) return undefined;
+    const workflow = this.pendingJobs.get(run.id)?.workflow;
+    if (workflow && !workflow.steps.some((step) => stepKind(step) === 'agent')) return undefined;
+    const own = runAccountKey(run, defaultRunner, { store: accounts, repoRoot: this.repoRoot });
+    const ownRunner = own.slice(0, own.indexOf(':'));
+    const workflowDef = run.enforceReadOnly ? undefined : run.workflowDef;
+    const { eligible } = eligibleFallbackCandidates(policy, new Set([own]), held, accounts, this.repoRoot, ownRunner, load, workflowDef);
+    const candidates = [...eligible.filter((c) => c.provider === ownRunner), ...eligible.filter((c) => c.provider !== ownRunner)];
+    return candidates.length > 0 ? { own, candidates } : undefined;
+  }
+
+  /**
+   * A queued task whose account is out of usage limits moves at once to an allowed account with
+   * capacity, like a task that hits the limit mid-run, and is recorded as an agent switch.
+   */
+  private async rerouteOffLimit(
+    id: string, holds: AccountHolds, accounts: AgentAccountStore, load: Map<string, number>,
+    endpointHolds: ReadonlyMap<string, ApiKeyHold>, projectConfig: Awaited<ReturnType<typeof loadConfig>> | undefined,
+    modelsLocked: boolean,
+  ): Promise<boolean> {
+    const run = this.store.getRun(id);
+    if (!run || this.starting.has(id) || this.active.has(id)) return false;
+    const defaultRunner = projectConfig?.defaultRunner ?? 'claude';
+    const plan = this.limitReroutePlan(run, accounts, holds.deadline, defaultRunner, load);
+    if (!plan || !holds.deadline.has(plan.own)) return false;
+    const policy = run.fallbackPolicy as AgentFallbackPolicy;
+    const routing = policy.source === 'manager' ? currentManagerRouting(policy) : undefined;
+    const ownRunner = plan.own.slice(0, plan.own.indexOf(':'));
+    const until = holds.deadlines?.get(plan.own);
+    for (const candidate of plan.candidates) {
+      const key = candidateKey(candidate);
+      if (holds.inFlight.has(key) || endpointHolds.has(key)) continue;
+      if (routing?.maxRunning !== undefined && (load.get(key) ?? 0) >= routing.maxRunning) continue;
+      const refusal = await this.fallbackProviderRefusal(candidate.provider as RunnerId, candidate.profileId);
+      if (this.disposed) return false;
+      const current = this.store.getRun(id);
+      if (!current || current.status !== 'queued' || !this.queue.includes(id) || this.starting.has(id) || this.active.has(id)) return false;
+      if (runAccountKey(current, defaultRunner, { store: accounts, repoRoot: this.repoRoot }) !== plan.own) return false;
+      if (refusal) continue;
+      const runner = candidate.provider as RunnerId;
+      // The model configured for that account in the manager's settings, else the project default.
+      const rowModel = routing?.agents.find((agent) => agent.runner === runner
+        && selectProfile(accounts, { provider: runner, repoRoot: this.repoRoot, profileId: agent.agentProfile }).id === candidate.profileId)?.model;
+      const projectModel = projectConfig?.defaultModelsAuto?.[runner] ? undefined : projectConfig?.defaultModels?.[runner];
+      const listed = policy.modelExplicit ? candidate.model ?? rowModel : rowModel ?? candidate.model;
+      const sameRunner = runner === ownRunner;
+      const moved = this.switchAgent(id, {
+        runner,
+        agentProfile: candidate.profileId,
+        ...runAccountBinding(accounts.accounts.find((entry) => entry.provider === runner && entry.id === candidate.profileId)),
+        model: modelsLocked ? undefined : listed ?? projectModel ?? '',
+        reasoningEffort: modelsLocked || !sameRunner ? undefined : current.reasoningEffort as SwitchRunAgentInput['reasoningEffort'],
+        changedBy: 'cezar: the account is out of usage limits',
+      });
+      if ('error' in moved) {
+        this.store.appendEvent(id, { type: 'note', message: `could not move to ${key.replace(':', ' · ')} — ${moved.error}` });
+        continue;
+      }
+      load.set(key, (load.get(key) ?? 0) + 1);
+      const resets = until !== undefined ? ` until ${formatWakeInstant(new Date(until))}` : '';
+      this.store.appendEvent(id, { type: 'note', message: `Rerouted to ${key.replace(':', ' · ')}: ${plan.own.replace(':', ' · ')} is out of usage limits${resets}` });
+      return true;
+    }
+    return false;
+  }
+
   /** Shared by the queue and Start now. The latter can bypass only capacity waits. */
   private queueAccountWait(
     run: RunRecord, holds: AccountHolds, accounts: AgentAccountStore, defaultRunner: RunnerId,
@@ -5664,8 +5765,10 @@ export class RunManager {
     }
     const accounts = this.accountStore ?? defaultAgentAccountStore();
     const routed = !forced && this.queue.some((id) => this.store.getRun(id)?.fallbackPolicy?.routed);
+    // A closed account somewhere: a queued task on it may move to an open allowed account.
+    const limited = !forced && holds.deadline.size > 0;
     const hasEndpointAccounts = accounts.accounts.some((account) => account.apiKeyAccount);
-    const modelsLocked = routed && agentModelsLocked(this.repoRoot);
+    const modelsLocked = (routed || limited) && agentModelsLocked(this.repoRoot);
     const [endpointHolds, projectConfig] = await Promise.all([
       loadApiKeyHolds(accounts),
       (routed && !modelsLocked) || hasEndpointAccounts || holds.deadline.size > 0 || holds.inFlight.size > 0
@@ -5675,13 +5778,18 @@ export class RunManager {
     const previousWaits = this.queueAccountWaits;
     this.queueAccountWaits = waiting;
     const defaultRunner = projectConfig?.defaultRunner ?? 'claude';
-    const load = routed ? this.semaphore.accountLoad() : new Map<string, number>();
+    const load = routed || limited ? this.semaphore.accountLoad() : new Map<string, number>();
     for (const id of [...this.queue]) {
-      const run = this.store.getRun(id);
+      let run = this.store.getRun(id);
       if (!run) {
         waiting.set(id, undefined);
         continue;
       }
+      if (limited && await this.rerouteOffLimit(id, holds, accounts, load, endpointHolds, projectConfig, modelsLocked)) {
+        if (this.disposed) return waiting;
+        run = this.store.getRun(id) ?? run;
+      }
+      if (!this.queue.includes(id)) continue;
       const route: ManagerQueueRoute = routed ? this.managerRoute(run, holds, accounts, load, endpointHolds) : { kind: 'stay' };
       let routeWait = route.kind === 'stay' ? undefined : route.reason;
       if (route.kind === 'move') {
@@ -7057,6 +7165,8 @@ export class RunManager {
       if (state) this.stopForAgentSwitch(runId, state);
       else if (this.starting.has(runId)) this.cancelledStarting.add(runId);
     }
+    // A later switch replaces a hand-picked account, so limits may move the task again.
+    if (this.store.getRun(runId)?.accountPinnedByUser) this.store.updateRun(runId, { accountPinnedByUser: undefined });
     this.store.appendEvent(runId, { type: 'lifecycle', tone: 'info', message: summary });
     this.store.flush();
     void this.pump();

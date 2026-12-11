@@ -17,5 +17,5 @@ export function queueWaitLabel(reason: QueueWaitReason | undefined, timeZone?: s
   const time = timeZone
     ? `${until.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone })} · ${timeZone}`
     : until.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZoneName: 'short' })
-  return `Waiting for usage limit reset · ${time}`
+  return reason.anyAccount ? `Waiting for limits on every allowed account · resumes ${time}` : `Waiting for usage limit reset · ${time}`
 }

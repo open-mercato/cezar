@@ -1477,6 +1477,65 @@ describe('automatic agent fallback', () => {
     }, 40_000);
   });
 
+  describe('a queued task on an out-of-limits account', () => {
+    const startedByManager = { id: 'm1', name: 'Coding Manager' };
+    const both = [{ provider: 'claude' as const, profileId: 'default' }, { provider: 'claude' as const, profileId: 'second' }];
+    /** A manager task pinned to `default` (not role-routed), queued behind a one-slot workspace. */
+    const pinnedTask = () => manager!.startRun(workflow, {
+      task: 'quick one mock:done', worktree: false, agentProfile: 'default', startedByManager,
+      managerAgent: { note: 'chosen', fallback: both },
+    });
+    const limited = (agentProfile: string, resetSeconds: string) => {
+      process.env.CEZ_MOCK_LIMIT_RESET_SECONDS = resetSeconds;
+      return manager!.startRun(workflow, { task: 'hold it mock:limit', worktree: false, agentProfile });
+    };
+
+    it('moves to an allowed account with capacity the moment its own runs out', async () => {
+      registerAccounts(['second']);
+      manager = new RunManager(store, repoRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 1 } }) });
+      const first = limited('default', '3600');
+      const queued = pinnedTask();
+      expect(store.getRun(queued.id)?.status).toBe('queued');
+      await until(() => store.getRun(first.id)?.autoResumeAt !== undefined, 'the default account to run out');
+      await until(() => store.getRun(queued.id)?.agentProfile === 'second', 'the queued task to move');
+      expect(messages(queued.id).some((m) => m.startsWith('Rerouted to claude · second: claude · default is out of usage limits until'))).toBe(true);
+      expect(messages(queued.id).some((m) => m.startsWith('Switched from claude') && m.endsWith('by cezar: the account is out of usage limits'))).toBe(true);
+      await until(() => store.getRun(queued.id)?.status !== 'queued', 'the moved task to start');
+    }, 40_000);
+
+    it('waits with the first reset across its allowed accounts, and starts when another account frees up', async () => {
+      registerAccounts(['second']);
+      manager = new RunManager(store, repoRoot);
+      const onSecond = limited('second', '600');
+      await until(() => store.getRun(onSecond.id)?.autoResumeAt !== undefined, 'the second account to run out');
+      const onDefault = limited('default', '3600');
+      await until(() => store.getRun(onDefault.id)?.autoResumeAt !== undefined, 'the default account to run out');
+      const queued = pinnedTask();
+      await until(() => store.getRun(queued.id)?.queueWaitReason?.kind === 'usage-reset', 'the task to wait');
+      const reason = store.getRun(queued.id)?.queueWaitReason;
+      expect(reason).toMatchObject({ kind: 'usage-reset', anyAccount: true, until: store.getRun(onSecond.id)?.autoResumeAt });
+      expect(store.getRun(queued.id)?.agentProfile).toBe('default');
+      // `second` reopens; `default` is still out.
+      manager.cancelAutoResume(onSecond.id);
+      await until(() => store.getRun(queued.id)?.agentProfile === 'second', 'the task to move to the reopened account');
+      await until(() => store.getRun(queued.id)?.status !== 'queued', 'the task to start');
+    }, 40_000);
+
+    it('stays on an account the user picked by hand', async () => {
+      registerAccounts(['second']);
+      manager = new RunManager(store, repoRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 1 } }) });
+      const first = limited('default', '3600');
+      const queued = pinnedTask();
+      store.updateRun(queued.id, { accountPinnedByUser: true });
+      await until(() => store.getRun(first.id)?.autoResumeAt !== undefined, 'the default account to run out');
+      await until(() => store.getRun(queued.id)?.queueWaitReason?.kind === 'usage-reset', 'the task to wait');
+      const record = store.getRun(queued.id);
+      expect(record?.agentProfile).toBe('default');
+      expect(record?.queueWaitReason).not.toHaveProperty('anyAccount');
+      expect(messages(queued.id).some((m) => m.startsWith('Rerouted to'))).toBe(false);
+    }, 40_000);
+  });
+
   describe('read-only workflow mid-run fallback', () => {
     const startedByManager = { id: 'm1', name: 'Coding Manager' };
     const readOnlyWorkflow: WorkflowDef = {
