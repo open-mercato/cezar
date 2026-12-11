@@ -6139,7 +6139,7 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/runs/:id/archive', jsonZodValidator(archiveSchema, { absent: ({}) }), async (c) => {
-      const { store } = c.get('project');
+      const { store, manager } = c.get('project');
       const id = c.req.param('id');
       // An empty/absent body archives (the common case); a malformed body degrades
       // to `{}` just as before, but a wrong-typed `archived` is now a 400 (#429).
@@ -6147,10 +6147,21 @@ export function createAppParts(deps: ServerDeps) {
       // `setArchived` itself — the bulk sweep must obey it too (spec
       // 2026-08-03-auto-resume-after-usage-limit).
       const parsed = { data: c.req.valid('json') };
-      const run = parsed.data.archived !== false ? archiveRun(c.get('project'), id) : store.setArchived(id, false);
-      // Labelled with the button that did it.
-      if (run) track(parsed.data.archived !== false ? 'task_archived' : 'task_unarchived', { label: parsed.data.surface ?? 'api' }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
-      return run ? c.json(publicRunRecord(run)) : c.json({ error: 'not found' }, 404);
+      const archiving = parsed.data.archived !== false;
+      const retiresQuestion = archiving && store.getRun(id)?.awaitingAnswerSince !== undefined;
+      // Finished subtasks go with their parent and come back with it (#1752); the cascade never
+      // takes an awaiting run, so only the parent can retire a question.
+      const result = store.setArchivedWithSubtasks(id, archiving);
+      if (!result) return c.json({ error: 'not found' }, 404);
+      if (archiving) {
+        const archivedIds = [result.run, ...result.cascaded].map((r) => r.id);
+        for (const archivedId of archivedIds) stopTaskProcesses(archivedId);
+        manager.reclaimWorktreesOf(archivedIds);
+      }
+      if (retiresQuestion) manager.notifyQuestionRetired?.(id);
+      // Labelled with the button that did it; `value` counts the subtasks too, like the bulk sweep.
+      track(archiving ? 'task_archived' : 'task_unarchived', { label: parsed.data.surface ?? 'api', value: 1 + result.cascaded.length }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
+      return c.json(publicRunRecord(result.run));
     })
 
     // Pin one task to the top of this project's list, or unpin it (#935). The archive route's
