@@ -98,7 +98,9 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   const statusId = useId()
   const status = checklistStatus(item)
   const working = Boolean(running && !item.done)
-  const awaitingDuringWork = working && status.state === 'waiting_on_you'
+  // With no status circle, the visible "Awaiting you" line is the only mark of a row that needs the user.
+  const awaiting = !item.done && status.state === 'waiting_on_you'
+  const awaitingDuringWork = working && awaiting
   const statusLabel = awaitingDuringWork ? 'Awaiting you · work is running' : working ? 'Working' : status.label
   const due = !item.done ? item.routine?.due : undefined
   const sourceHref = !item.done ? item.sourceHref : undefined
@@ -108,7 +110,8 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   const plainTitle = inlineReferenceText(item.title)
   const press = useLongPress({ onLongPress: () => onToggleReordering?.(), onClick: onExpand, touchOnly: true, holdOnly: true, haptic: true })
   // Phone reorder mode (after a long press) keeps the handle in its own slot; elsewhere it
-  // overlays the left gutter on hover, focus or drag and takes no space.
+  // overlays the left gutter on hover, focus or drag and takes no space. The row's hover zone
+  // reaches over that gutter, so a pointer arriving from the left reveals the grip it is over.
   const inlineControl = Boolean(orderControl && reordering)
   const gripVisibility = [
     '[--checklist-grip-opacity:0] [--checklist-grip-events:none]',
@@ -121,15 +124,15 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   const titleClass = cn(expanded ? 'block wrap-anywhere' : 'block truncate', working && 'checklist-shimmer')
   return (
     <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} data-checklist-working={working || undefined} className={cn(
-      'group/checklist-row rounded-lg transition-colors duration-500 motion-reduce:transition-none',
+      'group/checklist-row relative rounded-lg transition-colors duration-500 motion-reduce:transition-none',
       inlineControl ? '[--checklist-title-indent:--spacing(10.5)]' : '[--checklist-title-indent:0px]',
-      orderControl && !inlineControl && gripVisibility,
+      orderControl && !inlineControl && [...gripVisibility, "before:absolute before:inset-y-0 before:-left-3 before:w-3 before:content-['']"],
       highlighted ? 'bg-primary/10 ring-1 ring-primary/25' : expanded && 'bg-muted/50',
     )}>
       <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg py-1.5 pr-2 pl-2 hover:bg-muted/50">
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
           {orderControl ? (
-            <span data-slot="checklist-item-reorder" className={inlineControl ? 'relative z-10 flex size-9 shrink-0 items-center justify-center' : 'absolute top-1.5 -left-3 z-10 flex size-5 items-center justify-center'}>
+            <span data-slot="checklist-item-reorder" className={inlineControl ? 'relative z-10 flex size-9 shrink-0 items-center justify-center' : 'absolute top-1 -left-3 z-10 flex size-6 items-center justify-center'}>
               {orderControl}
             </span>
           ) : null}
@@ -177,11 +180,11 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} actions={actions} {...(reordering ? { reordering } : {})} onToggleReordering={onToggleReordering} />
           </div>
         </div>
-        {routineLabel || awaitingDuringWork || due || sourceHref ? (
+        {routineLabel || awaiting || due || sourceHref ? (
           <div className="relative z-10 ml-(--checklist-title-indent) flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot={routineLabel || due || sourceHref ? 'goal-routine-item-state' : 'checklist-item-attention'}>
-            {awaitingDuringWork ? <span className="font-medium text-pending-strong">Awaiting you</span> : null}
+            {awaiting ? <span className="font-medium text-pending-strong">Awaiting you</span> : null}
             {due ? <ChecklistDueChip due={due} /> : null}
-            {routineLabel && (!awaitingDuringWork || routineLabel !== status.label) ? <span>{routineLabel}</span> : null}
+            {routineLabel && (!awaiting || routineLabel !== status.label) ? <span>{routineLabel}</span> : null}
             {item.decisionHref && !expanded ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}
             {sourceHref ? (
               <Link to={sourceHref} data-slot="goal-checklist-source" title={item.routine?.source ?? 'The report that listed it'} className="underline underline-offset-2 hover:text-foreground">Source</Link>

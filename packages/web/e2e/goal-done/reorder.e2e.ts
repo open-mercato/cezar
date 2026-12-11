@@ -44,7 +44,10 @@ test('the checklist grip appears on hover, the working title shimmers, and rows 
   expect(await appearance('open')).toMatchObject({ opacity: phone ? null : '0', animation: 'none', description: 'Open', marks: 0 })
   // Live work shimmers the title; the grip stays hidden and gray.
   expect(await appearance('copy')).toMatchObject({ opacity: phone ? null : '0', animation: 'shimmer', indicators: 0, description: 'Awaiting you · work is running', marks: 0 })
-  await expect(browser.locator('[data-slot="checklist-item-attention"]').getByText('Awaiting you', { exact: true })).toBeVisible()
+  // Every row waiting on the user says so, with or without running work.
+  for (const id of ['copy', 'empty']) {
+    await expect(browser.locator(`[data-slot="whats-left-item-${id}"] [data-slot="checklist-item-attention"]`).getByText('Awaiting you', { exact: true })).toBeVisible()
+  }
   await expect(checklist.getByRole('checkbox')).toHaveCount(0)
 
   if (phone) {
@@ -58,6 +61,14 @@ test('the checklist grip appears on hover, the working title shimmers, and rows 
     await expect.poll(async () => (await appearance('open')).opacity).toBe('1')
     await browser.mouse.move(1, 1)
     await expect.poll(async () => (await appearance('open')).opacity).toBe('0')
+    // The row's hover zone covers the gutter, so a pointer arriving from the left reveals the grip.
+    const gutter = await browser.evaluate(() => {
+      const row = document.querySelector('[data-slot="whats-left-item-open"]')!.getBoundingClientRect()
+      return { x: row.left - 10, y: row.top + 10 }
+    })
+    await browser.mouse.move(gutter.x, gutter.y)
+    await expect.poll(async () => (await appearance('open')).opacity).toBe('1')
+    await browser.mouse.move(1, 1)
     await title.focus()
   }
   await expect.poll(async () => (await appearance('open')).opacity).toBe('1')
@@ -68,6 +79,7 @@ test('the checklist grip appears on hover, the working title shimmers, and rows 
     const row = document.querySelector('[data-slot="whats-left-item-open"]')!
     const handle = row.querySelector('[data-slot="goal-checklist-order-handle"]')!
     const grip = handle.getBoundingClientRect()
+    const glyph = handle.querySelector('svg')!.getBoundingClientRect()
     const heading = document.getElementById('goal-checklist-heading')!
     const headingText = heading.getBoundingClientRect().left + parseFloat(getComputedStyle(heading).paddingLeft)
     const title = row.querySelector('[data-slot="checklist-item-expand"]')!.getBoundingClientRect()
@@ -78,7 +90,8 @@ test('the checklist grip appears on hover, the working title shimmers, and rows 
     return {
       x, y, destinationY: next.y + next.height / 2,
       width: grip.width, height: grip.height,
-      beforeTitle: grip.right <= title.left + 0.5 && title.left - grip.right < 8,
+      // The 24px hit target may overlap the title's edge; the visible glyph stays before it.
+      beforeTitle: glyph.right <= title.left + 0.5 && title.left - glyph.right < 20 && grip.left < title.left,
       headingAligned: Math.abs(title.left - headingText) < 1,
       chipsAligned: Math.abs(chips.left - title.left) < 1,
       hittable: document.elementFromPoint(x, y) === handle,
@@ -89,8 +102,20 @@ test('the checklist grip appears on hover, the working title shimmers, and rows 
   expect(geometry.headingAligned).toBe(!phone)
   expect(geometry.chipsAligned).toBe(true)
   expect(geometry.hittable).toBe(true)
-  expect(geometry.width).toBe(phone ? 36 : 20)
+  expect(geometry.width).toBe(phone ? 36 : 24)
   expect(geometry.height).toBe(geometry.width)
+
+  // A release away from the list and its gutter cancels the drag.
+  await browser.mouse.move(geometry.x, geometry.y)
+  await browser.mouse.down()
+  await browser.mouse.move(geometry.x, geometry.y + 8)
+  await expect(handle).toHaveAttribute('aria-pressed', 'true')
+  await browser.mouse.move(geometry.x, geometry.y + 300)
+  await browser.mouse.move(geometry.x, geometry.y + 600)
+  await browser.mouse.up()
+  await expect(handle).not.toHaveAttribute('aria-pressed', 'true')
+  await expect(screen.getByText(/moved to position/)).toHaveCount(0)
+  expect(await order()).toEqual([first, second, third])
 
   await browser.mouse.move(geometry.x, geometry.y)
   await browser.mouse.down()

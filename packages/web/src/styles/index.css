@@ -589,6 +589,10 @@
   color: transparent;
   animation: shimmer 2.4s linear infinite;
 }
+/* A reference chip is its own positioned layer the text-clipped fill does not reach: keep its text opaque. */
+.checklist-shimmer [data-slot='manager-inline-reference'] {
+  color: var(--foreground);
+}
 @media (prefers-reduced-motion: reduce) {
   .checklist-shimmer {
     animation: none;

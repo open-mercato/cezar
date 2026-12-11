@@ -112,7 +112,29 @@ describe('ChecklistSidebarItem', () => {
     const title = screen.getByRole('button', { name: item.title, description: 'Open' })
     expect(handle.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.queryByRole('img', { name: 'Open' })).toBeNull()
-    expect(handle.closest('[data-slot="checklist-item-reorder"]')!.className).toContain('absolute')
+    const slot = handle.closest('[data-slot="checklist-item-reorder"]')!
+    expect(slot.className).toContain('absolute')
+    // WCAG 2.5.8: a 24px hit target, overlaid so the title never moves.
+    expect(slot.className).toContain('size-6')
+    // The row's hover zone covers the grip gutter, so a pointer arriving from the left reveals it.
+    const row = handle.closest(`[data-slot="whats-left-item-${item.id}"]`)!
+    expect(row.className).toContain('before:-left-3')
+    expect(row.className).toContain('before:w-3')
+  })
+
+  it('shows "Awaiting you" on a row waiting on the user, with or without running work', () => {
+    const waiting = { ...item, linkedTaskState: 'waiting_on_you' as const }
+    const props = { item: waiting, expanded: false, onExpand: vi.fn(), onRequestRemoval: vi.fn(), detail: null, startingGap: false }
+    const { container, rerender } = render(<ChecklistSidebarItem {...props} />, { wrapper: MemoryRouter })
+    expect(container.querySelector('[data-slot="checklist-item-attention"]')!.textContent).toBe('Awaiting you')
+    expect(screen.getByRole('button', { name: item.title, description: 'Awaiting you' })).toBeTruthy()
+
+    rerender(<ChecklistSidebarItem {...props} running />)
+    expect(container.querySelector('[data-slot="checklist-item-attention"]')!.textContent).toBe('Awaiting you')
+    expect(screen.getByRole('button', { name: item.title, description: 'Awaiting you · work is running' })).toBeTruthy()
+
+    rerender(<ChecklistSidebarItem {...props} item={{ ...waiting, done: true }} />)
+    expect(container.querySelector('[data-slot="checklist-item-attention"]')).toBeNull()
   })
 
   it('shimmers the title of a working item and keeps phone reorder mode handles in their own slot', () => {

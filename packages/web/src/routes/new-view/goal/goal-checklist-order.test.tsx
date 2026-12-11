@@ -1,9 +1,10 @@
 import { StrictMode } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
+import type { ClientRect, CollisionDetection } from '@dnd-kit/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { GoalChecklistOrderList } from './goal-checklist-order'
+import { checklistCollision, GoalChecklistOrderList } from './goal-checklist-order'
 import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
 import { ChecklistQuickChips } from './goal-checklist-quick-chips'
 import type { WhatsLeftItem } from './goal-whats-left'
@@ -139,5 +140,37 @@ describe('goal checklist reorder controls', () => {
     expect([...container.querySelectorAll('[data-slot="checklist-item-title"]')].map((node) => node.textContent)).toEqual([
       'plugin debug mode', 'Document the risks',
     ])
+  })
+})
+
+describe('checklist drop collision', () => {
+  const rect = (top: number): ClientRect => ({ top, bottom: top + 30, left: 100, right: 400, width: 300, height: 30 })
+  const rows = new Map([['one', rect(0)], ['two', rect(30)]])
+  const list: ClientRect = { top: 0, bottom: 60, left: 100, right: 400, width: 300, height: 60 }
+  const collide = checklistCollision(() => list)
+  const at = (x: number, y: number | null) => collide({
+    active: { id: 'one' },
+    collisionRect: rect(y ?? 40),
+    droppableRects: rows,
+    droppableContainers: [...rows.keys()].map((id) => ({ id })),
+    pointerCoordinates: y === null ? null : { x, y },
+  } as unknown as Parameters<CollisionDetection>[0]).map((hit) => hit.id)
+
+  it('takes the row under the pointer', () => {
+    expect(at(200, 45)).toEqual(['two'])
+  })
+
+  it('falls back to the nearest row while the pointer is in the grip gutter left of the rows', () => {
+    expect(at(92, 50)).toEqual(['two', 'one'])
+  })
+
+  it('hits nothing outside the list and its gutter, so the release cancels', () => {
+    expect(at(80, 50)).toEqual([])
+    expect(at(200, 200)).toEqual([])
+    expect(at(500, 10)).toEqual([])
+  })
+
+  it('keeps the nearest row for a keyboard drag, which has no pointer', () => {
+    expect(at(0, null)[0]).toBe('two')
   })
 })
