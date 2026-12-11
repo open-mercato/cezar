@@ -291,6 +291,17 @@ function makeGoalId(title: string, existingIds: ReadonlySet<string>): string {
 const goalSessionSchema = z.object({
   sessionId: z.string().optional(),
   sessionKey: z.string().optional(),
+  /** The workspace chat's resume rule applies to a goal thread too (spec 2026-11-21 § 2.2). Absent: an older file, never resumed. */
+  meta: z.object({
+    startedAt: z.string(),
+    lastAt: z.string(),
+    turns: z.number().int().min(0),
+    contextTokens: z.number().int().min(0).optional(),
+    /** The goal context this transcript was last shown in full (`goalContextBlock`). */
+    contextDigest: z.string().optional(),
+    /** A goal chat or follow-up turn showed the goal guidance; a routine's turn never does. */
+    guidanceShown: z.boolean().optional(),
+  }).optional().catch(undefined),
 });
 export type GoalSessionState = z.infer<typeof goalSessionSchema>;
 
@@ -1311,7 +1322,18 @@ export class GoalsStore {
     if (!this.get(managerId, goalId)) return;
     const dir = this.goalDir(managerId, goalId);
     this.ensureDir(dir);
-    atomicWriteJsonSync(this.sessionPath(managerId, goalId), { sessionId, sessionKey });
+    const prior = this.session(managerId, goalId);
+    // The same transcript keeps its meta; a new one starts without it until its turn settles.
+    const meta = prior.sessionId === sessionId && prior.sessionKey === sessionKey ? prior.meta : undefined;
+    atomicWriteJsonSync(this.sessionPath(managerId, goalId), { sessionId, sessionKey, ...(meta ? { meta } : {}) });
+  }
+
+  /** After a turn settles: what decides whether the next one resumes this transcript. */
+  saveSessionMeta(managerId: string, goalId: string, sessionId: string, meta: NonNullable<GoalSessionState['meta']>): void {
+    if (!this.get(managerId, goalId)) return;
+    const prior = this.session(managerId, goalId);
+    if (prior.sessionId !== sessionId) return;
+    atomicWriteJsonSync(this.sessionPath(managerId, goalId), { ...prior, meta });
   }
 
   // ---- goal chat (append-only NDJSON of ManagerMessage + in-memory live overlay) ------------

@@ -307,6 +307,8 @@ export const runRecordSchema = z.object({
   agentProfileIncarnation: z.uuid().optional(),
   /** Older startup fallback records only bound the account ID. */
   requireAgentProfile: z.literal(true).optional(),
+  /** The user chose this task's account by hand: the queue never moves it off a limited account. */
+  accountPinnedByUser: z.literal(true).optional(),
   /** Task tags: id plus a display snapshot (spec 2026-11-23-task-tags D4). Omitted, never `[]`,
    *  when the run has none. */
   tags: z.array(runTagSchema).max(RUN_TAGS_MAX).optional(),
