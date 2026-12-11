@@ -31,6 +31,7 @@ import {
   type ManagerConnectorsResponse,
   type ManagerCreateTaskInput,
   type SayTaskDefaults,
+  type GoalMessageAboutItem,
   type ManagerFollowTaskInput,
   type ManagerFollowTaskResponse,
   type ManagerGoalTaskInput,
@@ -1577,6 +1578,7 @@ export class ManagerEngine {
 
   async sendGoalUserMessage(
     id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], fromAgent = false, hold = false, taskDefaults?: SayTaskDefaults,
+    aboutItem?: GoalMessageAboutItem,
   ): Promise<GoalMessageResponse | ManagerRefusal> {
     if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
     if (!this.deps.goalsStore?.get(id, goalId)) return { error: 'goal not found', status: 404 };
@@ -1586,7 +1588,7 @@ export class ManagerEngine {
     // A goal chat message goes to its manager as conversation (item-61b916); only a routing card's answer routes.
     const routed = fromAgent || askId === undefined ? undefined : await this.workChat.route({ workspaceId: id, goalId }, text, attachments, askId);
     if (routed) return routed;
-    const sent = this.sendGoalMessage(id, goalId, text, askId, attachments, undefined, hold, fromAgent ? undefined : cleanTaskDefaults(taskDefaults));
+    const sent = this.sendGoalMessage(id, goalId, text, askId, attachments, undefined, hold, fromAgent ? undefined : cleanTaskDefaults(taskDefaults), fromAgent ? undefined : aboutItem);
     return 'kind' in sent ? { message: sent } : sent;
   }
 
@@ -1693,7 +1695,7 @@ export class ManagerEngine {
    * goal as context. Neither the user message nor the manager's reply is written to the Classic
    * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
    */
-  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults, seeded = false): ManagerMessage | ManagerRefusal {
+  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults, aboutItem?: GoalMessageAboutItem, seeded = false): ManagerMessage | ManagerRefusal {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     const goalsStore = this.deps.goalsStore;
@@ -1723,13 +1725,16 @@ export class ManagerEngine {
         ...(reviewResultInstruction ? { reviewReceiptAnswer: true as const } : {}),
         ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
         ...(taskDefaults ? { taskDefaults } : {}),
+        ...(aboutItem ? { aboutItem } : {}),
       },
       true,
     );
     const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
-    const turnText = [reviewResultInstruction, text, taskDefaultsNote(taskDefaults)].filter(Boolean).join('\n\n');
+    // The user sees the item's title; the turn also gets its id (`cez-manager goal item …`).
+    const itemNote = aboutItem && `(Checklist item ${aboutItem.id}.)`;
+    const turnText = [reviewResultInstruction, text, itemNote, taskDefaultsNote(taskDefaults)].filter(Boolean).join('\n\n');
     this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}), ...(seeded ? { seeded: true as const } : {}) });
     return written;
   }
@@ -5795,7 +5800,7 @@ export class ManagerEngine {
       }
       const made = goals.create(id, { title: action.title, kind: 'once', purpose: said }, at);
       // Its manager plans the first step from what the user said (prototype `wcDo` `newgoal`).
-      if (!manager.inactive) this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options, true);
+      if (!manager.inactive) this.sendGoalMessage(id, made.id, said, undefined, [], undefined, false, options, undefined, true);
       return { ok: true, result: `New goal “${made.title}”, tracking it`, action: { ...action, resultGoalId: made.id } };
     }
     if (pick === 'pass-to-workspace') {
@@ -5805,7 +5810,7 @@ export class ManagerEngine {
       if (!other || !target || target.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
       if (other.inactive) return { ok: false, result: `${other.name} is switched off; switch it on to pass work there.` };
       this.publishGoal(other.id, target.id, { id: randomUUID(), seq: goals.nextSeq(other.id, target.id), at, kind: 'notice', text: `Passed on from ${manager.name}’s workspace chat.` }, true);
-      const sent = this.sendGoalMessage(other.id, target.id, said, undefined, [], undefined, false, options, true);
+      const sent = this.sendGoalMessage(other.id, target.id, said, undefined, [], undefined, false, options, undefined, true);
       if (!('kind' in sent)) return { ok: false, result: sent.error };
       return { ok: true, result: `Passed to “${target.title}” in ${other.name}`, action: { ...action, resultGoalId: target.id, resultWorkspaceId: other.id } };
     }
@@ -5828,7 +5833,7 @@ export class ManagerEngine {
     if (pick === 'pass-to-goal') {
       // Into the goal's chat: its manager reads it with the goal's context and passes it to its running task (prototype `wcDo` `follow`).
       if (goal.status === 'done') return { ok: false, result: 'That goal is no longer open.' };
-      const sent = this.sendGoalMessage(id, goal.id, said, undefined, [], undefined, false, options, true);
+      const sent = this.sendGoalMessage(id, goal.id, said, undefined, [], undefined, false, options, undefined, true);
       if (!('kind' in sent)) return { ok: false, result: sent.error };
       return { ok: true, result: `Passed to “${goal.title}”`, action: { ...action, resultGoalId: goal.id } };
     }

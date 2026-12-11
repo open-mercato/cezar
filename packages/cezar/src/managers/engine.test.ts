@@ -3659,6 +3659,26 @@ describe('ManagerEngine', () => {
     });
   });
 
+  describe('a goal message about a checklist item', () => {
+    it('stores the item on the message and gives the turn its id, never from the manager itself', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Docs' }, '2026-12-01T10:00:00.000Z');
+      backend.scripts.push({ hold: true });
+      const aboutItem = { id: 'item-abc123', title: 'Write the guide' };
+      expect(await engine.sendGoalUserMessage(id, goal.id, 'What’s the status of “Write the guide”?', undefined, [], false, false, undefined, aboutItem)).toHaveProperty('message');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'user')).toMatchObject({ text: 'What’s the status of “Write the guide”?', aboutItem });
+      expect(backend.specs[0]?.userPrompt).toContain('(Checklist item item-abc123.)');
+      backend.open[0]?.finish();
+      await settled(engine);
+      await engine.sendGoalUserMessage(id, goal.id, 'Own note', undefined, [], true, false, undefined, aboutItem);
+      expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'user' && message.text === 'Own note')).not.toHaveProperty('aboutItem');
+      await settled(engine);
+    });
+  });
+
   describe('jobs', () => {
     it('runs a due job through the queue and never repeats it within its interval', async () => {
       let now = Date.parse('2026-10-31T12:00:00.000Z');
@@ -4347,10 +4367,10 @@ describe('ManagerEngine', () => {
         const g2 = goals.create(id, { title: 'Goal two' }, '2026-12-11T08:34:02.820Z');
         const g3 = goals.create(id, { title: 'Goal three' }, '2026-12-11T08:34:02.830Z');
         backend.scripts.push({ hold: true }, say('Workspace reply'), say('Goal two reply'), say('Goal three reply'));
-        engine.sendGoalMessage(id, g1.id, 'Seeded goal 1', undefined, [], undefined, false, undefined, true);
+        engine.sendGoalMessage(id, g1.id, 'Seeded goal 1', undefined, [], undefined, false, undefined, undefined, true);
         await vi.waitFor(() => expect(backend.open).toHaveLength(1));
-        engine.sendGoalMessage(id, g2.id, 'Seeded goal 2', undefined, [], undefined, false, undefined, true);
-        engine.sendGoalMessage(id, g3.id, 'Seeded goal 3', undefined, [], undefined, false, undefined, true);
+        engine.sendGoalMessage(id, g2.id, 'Seeded goal 2', undefined, [], undefined, false, undefined, undefined, true);
+        engine.sendGoalMessage(id, g3.id, 'Seeded goal 3', undefined, [], undefined, false, undefined, undefined, true);
         // User writes directly in workspace chat while seeded goal kickoffs are queued.
         engine.send(id, 'Clean up those goals');
         backend.open[0]?.finish();
@@ -4541,7 +4561,7 @@ describe('ManagerEngine', () => {
         backend.scripts.push({ hold: true }, say('Should never run for deleted goal'));
         engine.send(id, 'Unrelated active workspace turn');
         await vi.waitFor(() => expect(backend.open).toHaveLength(openBefore + 1));
-        engine.sendGoalMessage(id, queuedSource.id, 'Queued kickoff for deleted goal', undefined, [], undefined, false, undefined, true);
+        engine.sendGoalMessage(id, queuedSource.id, 'Queued kickoff for deleted goal', undefined, [], undefined, false, undefined, undefined, true);
         const dropQueued = await engine.propose(id, {
           action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [queuedSource.id], targetGoalId: keep.id, goalId: keep.id },
         });
