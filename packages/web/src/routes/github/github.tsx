@@ -1170,7 +1170,7 @@ function PrImpactControl({ number }: { number: number }) {
   )
 }
 
-function GithubMergeBox({ item, retainSelection }: { item: GithubItem; retainSelection: (item: GithubItem) => void }) {
+export function GithubMergeBox({ item, retainSelection }: { item: GithubItem; retainSelection: (item: GithubItem) => void }) {
   const { number } = item
   const queryClient = useQueryClient()
   const mergeKey = queryKeys.githubMergeState(number)

@@ -243,6 +243,20 @@ checkout's live task data (PR #2430). Task data the test env created itself ther
 
 `CEZ_DRY_RUN=1 npm run dev` still exercises the whole cockpit offline for manual verification.
 
+## Design mode
+
+For isolated component work in `packages/web`, colocate a `*.scenarios.tsx` file beside the component using `defineScenarios` (`packages/web/design/types.ts`) and run one component at a time:
+
+```bash
+npm run design -- GithubMergeBox --no-open
+npm run design -- GithubMergeBox --widths 375,768,1280 --themes dark,light --sheet merge-box-sheet.png
+npm run design -- GithubMergeBox --shot-dir merge-box-cells
+```
+
+- **One component per run, own port**: `packages/web/design/cli.mjs` filters Vite to the requested component, binds an OS-assigned free loopback port (`127.0.0.1`, `strictPort: true`, `server.open: false`), and uses a per-process `cacheDir` in `os.tmpdir()` so parallel worktree agents never collide.
+- **Headless screenshots & PR descriptions**: `--sheet <png>` and `--shot-dir <dir>` capture every `scenario × theme × width` cell on one headless `playwright-core` page, stitch contact sheets via `sharp`, and resolve relative paths under `$CEZ_ARTIFACTS_DIR` when set (visible in the cockpit's Assets view). When changing UI components, capture a contact sheet and attach or describe it in the PR body.
+- **Synthetic data only**: keep scenario fixtures synthetic and never include real workspace names, task titles, or messages. Production `vite build` excludes `packages/web/design/` and `*.scenarios.tsx` (`packages/web/src/design-mode-exclusion.test.ts`).
+
 ## Related documents
 
 - `AGENT_PROTOCOL.md` — the agent protocol: the runner seam, the v1 `AgentEvent` + v2 `UiEvent` streams, per-backend mapping, the golden-fixture testing contract, and the checklist for adding a new runner.
