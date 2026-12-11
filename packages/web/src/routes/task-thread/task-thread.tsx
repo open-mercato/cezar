@@ -421,8 +421,8 @@ export function ThreadView({
                 onContinue={hasContinuation ? () => deliverPrompt('', []) : undefined}
                 blockedReason={continueBlockedReason}
               />
-              {isHttpUrl(taskPrUrl(run)) ? (
-                <a data-slot="pr-link" href={taskPrUrl(run)} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline-offset-2 hover:underline">
+              {isHttpUrl(taskPrUrl(run, repoUrl)) ? (
+                <a data-slot="pr-link" href={taskPrUrl(run, repoUrl)} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline-offset-2 hover:underline">
                   PR ↗
                 </a>
               ) : null}
