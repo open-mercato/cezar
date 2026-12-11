@@ -218,7 +218,7 @@ export type ManagerRefusal = { error: string; status: 400 | 403 | 404 | 409 | 50
 
 type LoopbackRequest = (path: string, init?: RequestInit) => Response | Promise<Response>;
 
-type MergePrRef = { projectId: string; number: number };
+type MergePrRef = { projectId: string; number: number; goalId?: string };
 
 /** `POST /workspace/managers/:id/actions`'s answer (`managerProposeActionResponseSchema`). */
 type ProposeResult = {
@@ -6217,8 +6217,9 @@ export class ManagerEngine {
   }
 
   /**
-   * The goal whose merge settings govern a PR, from server-side facts only: the goal holding its task,
-   * else the one goal whose checklist names it as fixed. A card's `goalId` only homes it (#2780).
+   * The goal whose merge settings govern a PR. The goal holding its task wins, else the one
+   * goal whose checklist names it as fixed. A card's `goalId` only chooses where the card shows,
+   * and supplies the setting only when no goal holds the PR (#2780).
    */
   private mergeSettingsGoal(managerId: string, sources: readonly ManagerTaskSource[], pr?: MergePrRef): Goal | undefined {
     const goals = this.deps.goalsStore?.list(managerId) ?? [];
@@ -6226,7 +6227,9 @@ export class ManagerEngine {
     if (owner || !pr) return owner;
     const listed = goals.filter((candidate) => candidate.checklist?.mine?.some((item) =>
       item.fixedIn?.goalPr?.projectId === pr.projectId && item.fixedIn.goalPr.number === pr.number));
-    return listed.length === 1 ? listed[0] : undefined;
+    // Several goals name it: none of them is the caller, so the caller's thread cannot pick.
+    if (listed.length > 0) return listed.length === 1 ? listed[0] : undefined;
+    return pr.goalId ? goals.find((candidate) => candidate.id === pr.goalId) : undefined;
   }
 
   /**

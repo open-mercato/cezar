@@ -273,6 +273,47 @@ describe('merge proposal re-homing and re-surfacing', () => {
     await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
   });
 
+  it('a routine follow-up turn does not un-skip a merge card', async () => {
+    const { engine, store, clearedSkips, id, goalA } = await setup();
+    const first = await engine.propose(id, {
+      action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalA.id },
+      reason: 'Asked earlier',
+    });
+    if ('error' in first) throw new Error(first.error);
+    const before = store.message(id, first.actionId)!;
+    clock += 60_000;
+    clearedSkips.length = 0;
+
+    const turn = await openTurn(() => {
+      engine.reportGoalRoutineRun({
+        managerId: id,
+        goalId: goalA.id,
+        mode: 'post-result',
+        projectId: 'demo',
+        automationId: 'sweep',
+        automationName: 'Nightly sweep',
+        runId: 'run-routine',
+        outcome: 'failure',
+        reason: 'checks failed',
+        attentionKeys: [],
+      });
+    });
+    expect(turn.env?.CEZ_TURN_TRIGGER).toBe('followup');
+    const again = await engine.propose(id, {
+      action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalA.id },
+      reason: 'The routine looked again',
+    }, turn.env?.CEZ_MANAGER_TURN_TOKEN);
+    if ('error' in again) throw new Error(again.error);
+    expect(again).toEqual({ actionId: first.actionId, status: 'pending' });
+    const stayed = store.message(id, first.actionId)!;
+    expect(stayed.seq).toBe(before.seq);
+    expect(stayed.at).toBe(before.at);
+    expect(stayed).toMatchObject({ reason: 'Asked earlier' });
+    expect(clearedSkips).toHaveLength(0);
+    heldTurns.at(-1)?.finish();
+    await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
+  });
+
   it('re-homes a pending merge card from one goal thread to another when requested there', async () => {
     const { engine, store, id, goalA, goalB } = await setup();
 
@@ -308,17 +349,17 @@ describe('merge proposal re-homing and re-surfacing', () => {
     expect(store.messages(id).filter((m) => m.kind === 'action')).toHaveLength(0);
   });
 
-  it("never takes merge policy from a card's goalId: a goal-less PR homed in an automatic goal still waits on its card", async () => {
-    const { engine, store, goalsStore, mergeCalls, id, goalB } = await setup();
+  it("uses the calling goal's merge settings only when no goal holds the PR", async () => {
+    const { engine, goalsStore, mergeCalls, mergeAdmins, id, goalB } = await setup();
     goalsStore.update(id, goalB.id, { settings: { mergeProposals: 'auto', mergeWithoutReview: true } }, new Date(clock).toISOString());
 
     const proposed = await engine.propose(id, {
       action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalB.id },
     });
     if ('error' in proposed) throw new Error(proposed.error);
-    expect(proposed).toEqual({ actionId: proposed.actionId, status: 'pending' });
-    expect(mergeCalls).toEqual([]);
-    expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending', action: { goalId: goalB.id } });
+    expect(proposed).toMatchObject({ status: 'done' });
+    expect(mergeCalls).toEqual([42]);
+    expect(mergeAdmins).toEqual([true]);
   });
 
   it("keeps an owning goal's card mode when the PR is homed in an automatic goal's thread", async () => {
@@ -354,6 +395,35 @@ describe('merge proposal re-homing and re-surfacing', () => {
     goalsStore.update(id, goalA.id, { settings: { mergeProposals: 'off' } }, at);
     expect(engine.withdrawMergeProposals(id)).toEqual([proposed.actionId]);
     expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'dismissed', result: MERGE_PROPOSALS_OFF_RESULT });
+  });
+
+  it('withdraws a card with no owning goal when the goal it is homed in turns proposals off', async () => {
+    const { engine, store, goalsStore, id, goalB } = await setup();
+    const at = new Date(clock).toISOString();
+    const proposed = await engine.propose(id, {
+      action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalB.id },
+    });
+    if ('error' in proposed) throw new Error(proposed.error);
+    expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending' });
+
+    goalsStore.update(id, goalB.id, { settings: { mergeProposals: 'off' } }, at);
+    expect(engine.withdrawMergeProposals(id)).toEqual([proposed.actionId]);
+    expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'dismissed', result: MERGE_PROPOSALS_OFF_RESULT });
+  });
+
+  it('does not withdraw an owned card when only the thread it was moved to turns proposals off', async () => {
+    const at = new Date(clock).toISOString();
+    const { engine, store, goalsStore, id, goalA, goalB } = await setup([ownedRun(at)]);
+    goalsStore.linkTask(id, goalA.id, { projectId: 'demo', runId: 'run-a' }, at);
+    goalsStore.update(id, goalB.id, { settings: { mergeProposals: 'off' } }, at);
+
+    const proposed = await engine.propose(id, {
+      action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalB.id },
+    });
+    if ('error' in proposed) throw new Error(proposed.error);
+    expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending', action: { goalId: goalB.id } });
+    expect(engine.withdrawMergeProposals(id)).toEqual([]);
+    expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending' });
   });
 
   it('does not bypass a review for the thread that shows the card when the owning goal does not allow it', async () => {
