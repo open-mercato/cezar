@@ -61,9 +61,9 @@ When a user sends a follow-up message to a settled task (`done`, `review`, `fail
 
 ### Phase 1: Contract, store, and workflow engine (`starting` state)
 
-- [ ] 1.1 Extend `runActivitySchema` and store schema with `'starting'`
-- [ ] 1.2 Mark accepted direct Continue `running`/`starting` synchronously in `RunManager` with rollback and recovery
-- [ ] 1.3 Add regression tests and update affected continuation tests
+- [x] 1.1 Extend `runActivitySchema` and store schema with `'starting'` — 331cf20f0
+- [x] 1.2 Mark accepted direct Continue `running`/`starting` synchronously in `RunManager` with rollback and recovery — 331cf20f0
+- [x] 1.3 Add regression tests and update affected continuation tests — 331cf20f0
 
 ### Phase 2: Web UI (`sending…` before 200 → `starting` after 200 → `running`)
 
