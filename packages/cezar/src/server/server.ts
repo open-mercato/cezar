@@ -6748,6 +6748,8 @@ export function createAppParts(deps: ServerDeps) {
         if (admitted && 'error' in admitted) return c.json({ error: admitted.error }, 400);
         const images = resolveAttachments(parsed.data.images);
         if (typeof images === 'string') return c.json({ error: images }, 400);
+        // Read before the Continue: it writes the new runner onto the record.
+        const runnerBefore = run.runner ?? 'claude';
         const result = manager.continueRun(id, {
           text: parsed.data.text,
           images,
@@ -6761,6 +6763,11 @@ export function createAppParts(deps: ServerDeps) {
           reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
         });
         if (!result.ok) return c.json({ error: result.error }, 409);
+        // The user picked the agent by hand: the queue keeps it there through a usage limit.
+        if ((parsed.data.agentProfile !== undefined || (parsed.data.runner !== undefined && parsed.data.runner !== runnerBefore))
+          && !managerAgentTokenMatches(c.req.header(MANAGER_AGENT_HEADER)) && store.getRun(id)) {
+          store.updateRun(id, { accountPinnedByUser: true });
+        }
         return c.json((answered = { continued: true as const }));
       } finally {
         if (receipt && 'settle' in receipt) receipt.settle(answered);
