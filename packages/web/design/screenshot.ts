@@ -4,6 +4,8 @@ import sharp, { type OverlayOptions } from 'sharp'
 
 import type { ResolvedTheme } from '@/lib/theme'
 
+import type { MergePatch } from './patch'
+
 export interface CapturedCell {
   scenarioId: string
   scenarioLabel: string
@@ -232,49 +234,6 @@ export async function composeContactSheet(opts: {
     .toBuffer()
 }
 
-function normalizeCatalogName(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]/g, '')
-}
-
-export function selectCatalogTarget<T extends { component: string }>(
-  catalog: readonly T[],
-  requested: string | undefined,
-): T | undefined {
-  if (!requested) return catalog[0]
-  const lower = requested.toLowerCase()
-  const exact = catalog.find((entry) => entry.component.toLowerCase() === lower)
-  if (exact) return exact
-  const needle = normalizeCatalogName(requested)
-  if (needle) {
-    const partial = catalog.find((entry) => normalizeCatalogName(entry.component).includes(needle))
-    if (partial) return partial
-  }
-  return catalog.length === 1 ? catalog[0] : undefined
-}
-
-export async function settleViewportHeight(opts: {
-  initialViewportHeight: number
-  maxViewportHeight?: number
-  maxIterations?: number
-  measure: () => Promise<number>
-  resize: (height: number) => Promise<void>
-}): Promise<{ viewportHeight: number; clipHeight: number }> {
-  const maxViewportHeight = opts.maxViewportHeight ?? 4000
-  const maxIterations = opts.maxIterations ?? 4
-  let viewportHeight = opts.initialViewportHeight
-  let measuredHeight = await opts.measure()
-
-  for (let i = 0; i < maxIterations && measuredHeight > viewportHeight && viewportHeight < maxViewportHeight; i++) {
-    const nextHeight = Math.min(maxViewportHeight, measuredHeight + 40)
-    await opts.resize(nextHeight)
-    viewportHeight = nextHeight
-    measuredHeight = await opts.measure()
-  }
-
-  const clipHeight = Math.max(80, Math.min(viewportHeight, measuredHeight || 200))
-  return { viewportHeight, clipHeight }
-}
-
 export interface CaptureTimings {
   browserLaunchMs: number
   pageLoadMs: number
@@ -289,6 +248,8 @@ export async function captureDesignScreenshots(opts: {
   scenarios?: readonly string[]
   widths?: readonly number[]
   themes?: readonly ResolvedTheme[]
+  /** Merge patch over each captured scenario's `data` (`--patch`). */
+  patch?: MergePatch
   shotDir?: string
   sheetPath?: string
 }): Promise<{ component: string; files: string[]; sheetFile?: string; count: number; timings: CaptureTimings }> {
@@ -311,7 +272,10 @@ export async function captureDesignScreenshots(opts: {
     }
 
     const catalog = await page.evaluate(() => window.__cezDesign!.list())
-    const target = selectCatalogTarget(catalog, opts.component)
+    const target =
+      (opts.component
+        ? catalog.find((entry) => entry.component.toLowerCase() === opts.component!.toLowerCase())
+        : undefined) ?? catalog[0]
     if (!target) {
       throw new Error(`No matching *.scenarios.tsx module found${opts.component ? ` for "${opts.component}"` : ''}.`)
     }
@@ -334,15 +298,16 @@ export async function captureDesignScreenshots(opts: {
 
     for (const scenario of selectedScenarios) {
       for (const theme of themes) {
+        await page.evaluate(
+          // The patch crosses as a string: playwright's serializable type cannot recurse through JsonValue.
+          async ({ component, scenarioId, nextTheme, patchJson }) => {
+            await window.__cezDesign!.set({ component, scenario: scenarioId, theme: nextTheme, ...(patchJson ? { patch: JSON.parse(patchJson) } : {}) })
+          },
+          { component: target.component, scenarioId: scenario.id, nextTheme: theme, patchJson: opts.patch ? JSON.stringify(opts.patch) : '' },
+        )
         for (const width of widths) {
           const tOne = performance.now()
           await page.setViewportSize({ width, height: 900 })
-          await page.evaluate(
-            ({ component, scenarioId, nextTheme }) => {
-              window.__cezDesign!.set({ component, scenario: scenarioId, theme: nextTheme })
-            },
-            { component: target.component, scenarioId: scenario.id, nextTheme: theme },
-          )
           await page.evaluate(
             () =>
               new Promise<void>((done) => {
@@ -351,23 +316,8 @@ export async function captureDesignScreenshots(opts: {
                 })
               }),
           )
-          const { clipHeight } = await settleViewportHeight({
-            initialViewportHeight: 900,
-            measure: () => page.evaluate(() => window.__cezDesign?.measureHeight() ?? 0),
-            resize: async (nextHeight) => {
-              await page.setViewportSize({ width, height: nextHeight })
-              await page.evaluate(
-                () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
-              )
-            },
-          })
-          const png = Buffer.from(
-            await page.screenshot({
-              type: 'png',
-              animations: 'disabled',
-              clip: { x: 0, y: 0, width, height: clipHeight },
-            }),
-          )
+          const canvas = page.locator('[data-cez-design-canvas="true"]')
+          const png = Buffer.from(await canvas.screenshot({ type: 'png' }))
           const meta = await sharp(png).metadata()
           cells.push({
             scenarioId: scenario.id,

@@ -1,6 +1,9 @@
-import type { GithubItem, GithubPrMergeState, GithubPrMergeStateResponse } from '@open-mercato/cezar-api-client'
-import type { QueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, type ReactNode } from 'react'
+import {
+  githubPrMergeStateResponseSchema,
+  type GithubItem,
+  type GithubPrMergeState,
+  type GithubPrMergeStateResponse,
+} from '@open-mercato/cezar-api-client'
 
 import { queryKeys } from '@/api/queries'
 
@@ -43,93 +46,64 @@ const baseMergeState: GithubPrMergeState = {
   canOverride: false,
 }
 
-function seedState(response: GithubPrMergeStateResponse) {
-  return (queryClient: QueryClient) => {
-    queryClient.setQueryData(queryKeys.githubMergeState(basePr.number), response)
-  }
-}
-
 const noop = () => {}
-const renderBox = () => <GithubMergeBox item={basePr} retainSelection={noop} />
 
-function OpenMethodMenuOnMount({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const raf = requestAnimationFrame(() => {
-      const trigger = ref.current?.querySelector<HTMLButtonElement>('[data-slot="gh-merge-method"]')
-      if (!trigger || trigger.getAttribute('data-state') === 'open') return
-      trigger.dispatchEvent(
-        new PointerEvent('pointerdown', { button: 0, ctrlKey: false, pointerType: 'mouse', bubbles: true, cancelable: true }),
-      )
-    })
-    return () => cancelAnimationFrame(raf)
-  }, [])
-  return <div ref={ref}>{children}</div>
-}
-
-const blockedMergeState: GithubPrMergeState = {
-  ...baseMergeState,
-  reviewDecision: 'changes-requested',
-  eligibility: 'blocked',
-  canMerge: false,
-  checks: [
-    { name: 'unit-tests', state: 'failing', required: true, url: 'https://github.com/acme/widget/actions/runs/102' },
-    { name: 'lint', state: 'pending', required: false },
-  ],
-  blockers: [{ code: 'review', message: 'Changes requested by a reviewer must be addressed.' }],
-}
-
-export default defineScenarios({
+// `data` is the seeded merge-state response; `null` leaves the query pending (the loading state).
+export default defineScenarios<GithubPrMergeStateResponse | null>({
   component: 'GithubMergeBox',
   widths: [375, 768, 1280],
   themes: ['dark', 'light'],
+  controls: {
+    schema: githubPrMergeStateResponseSchema.nullable(),
+    seed: (queryClient, data) => {
+      if (data) queryClient.setQueryData(queryKeys.githubMergeState(basePr.number), data)
+    },
+    render: () => <GithubMergeBox item={basePr} retainSelection={noop} />,
+  },
   scenarios: [
     {
       id: 'loading',
       label: 'Loading',
-      render: renderBox,
+      data: null,
     },
     {
       id: 'unavailable',
       label: 'Merge status unavailable',
-      seed: seedState({
+      data: {
         available: false,
         reason: 'GitHub CLI is not authenticated for this repository.',
-      }),
-      render: renderBox,
+      },
     },
     {
       id: 'ready',
       label: 'Ready to merge',
-      seed: seedState({
+      data: {
         available: true,
         mergeState: baseMergeState,
-      }),
-      render: renderBox,
+      },
     },
     {
       id: 'blocked',
       label: 'Blocked (changes requested + failing CI)',
-      seed: seedState({
+      data: {
         available: true,
-        mergeState: blockedMergeState,
-      }),
-      render: renderBox,
-    },
-    {
-      id: 'blocked-method-menu-open',
-      label: 'Blocked · merge method menu open',
-      seed: seedState({
-        available: true,
-        mergeState: blockedMergeState,
-      }),
-      wrap: (children) => <OpenMethodMenuOnMount>{children}</OpenMethodMenuOnMount>,
-      render: renderBox,
+        mergeState: {
+          ...baseMergeState,
+          reviewDecision: 'changes-requested',
+          eligibility: 'blocked',
+          canMerge: false,
+          checks: [
+            { name: 'unit-tests', state: 'failing', required: true, url: 'https://github.com/acme/widget/actions/runs/102' },
+            { name: 'lint', state: 'pending', required: false },
+          ],
+          blockers: [{ code: 'review', message: 'Changes requested by a reviewer must be addressed.' }],
+        },
+      },
     },
     {
       id: 'conflicts',
       label: 'Conflicts must be resolved',
-      seed: seedState({
+      data: {
         available: true,
         mergeState: {
           ...baseMergeState,
@@ -138,13 +112,12 @@ export default defineScenarios({
           canMerge: false,
           blockers: [{ code: 'conflicts', message: 'Rebase or merge main to resolve conflicts.' }],
         },
-      }),
-      render: renderBox,
+      },
     },
     {
       id: 'draft',
       label: 'Draft pull request',
-      seed: seedState({
+      data: {
         available: true,
         mergeState: {
           ...baseMergeState,
@@ -154,26 +127,24 @@ export default defineScenarios({
           canMerge: false,
           blockers: [{ code: 'draft', message: 'Mark this pull request ready for review before merging.' }],
         },
-      }),
-      render: renderBox,
+      },
     },
     {
       id: 'queued',
       label: 'Queued to merge',
-      seed: seedState({
+      data: {
         available: true,
         mergeState: {
           ...baseMergeState,
           eligibility: 'queued',
           canMerge: false,
         },
-      }),
-      render: renderBox,
+      },
     },
     {
       id: 'merged',
       label: 'Merged',
-      seed: seedState({
+      data: {
         available: true,
         mergeState: {
           ...baseMergeState,
@@ -181,13 +152,12 @@ export default defineScenarios({
           eligibility: 'terminal',
           canMerge: false,
         },
-      }),
-      render: renderBox,
+      },
     },
     {
       id: 'closed',
       label: 'Closed',
-      seed: seedState({
+      data: {
         available: true,
         mergeState: {
           ...baseMergeState,
@@ -195,13 +165,12 @@ export default defineScenarios({
           eligibility: 'terminal',
           canMerge: false,
         },
-      }),
-      render: renderBox,
+      },
     },
     {
       id: 'degraded-aggregate',
       label: 'Degraded checks (aggregate tier)',
-      seed: seedState({
+      data: {
         available: true,
         mergeState: {
           ...baseMergeState,
@@ -209,13 +178,12 @@ export default defineScenarios({
           checksTier: 'aggregate',
           checksReason: 'Fine-grained token lacks checks:read.',
         },
-      }),
-      render: renderBox,
+      },
     },
     {
       id: 'degraded-none',
       label: 'Degraded checks (no access)',
-      seed: seedState({
+      data: {
         available: true,
         mergeState: {
           ...baseMergeState,
@@ -226,26 +194,24 @@ export default defineScenarios({
           canMerge: false,
           blockers: [{ code: 'checks-unknown', message: 'Required check status could not be verified.' }],
         },
-      }),
-      render: renderBox,
+      },
     },
     {
       id: 'no-checks',
       label: 'No checks configured',
-      seed: seedState({
+      data: {
         available: true,
         mergeState: {
           ...baseMergeState,
           checks: [],
           checksTier: 'detailed',
         },
-      }),
-      render: renderBox,
+      },
     },
     {
       id: 'no-methods',
       label: 'No merge methods allowed',
-      seed: seedState({
+      data: {
         available: true,
         mergeState: {
           ...baseMergeState,
@@ -255,8 +221,7 @@ export default defineScenarios({
           canMerge: false,
           blockers: [{ code: 'methods', message: 'Repository settings disallow all merge methods.' }],
         },
-      }),
-      render: renderBox,
+      },
     },
   ],
 })

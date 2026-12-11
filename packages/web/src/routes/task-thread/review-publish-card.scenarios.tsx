@@ -1,6 +1,12 @@
-import type { GithubPrMergeStateResponse, GithubReviewThreads, QuestionPreview } from '@open-mercato/cezar-api-client'
+import {
+  questionPreviewSchema,
+  type GithubPrMergeStateResponse,
+  type GithubReviewThreads,
+  type QuestionPreview,
+} from '@open-mercato/cezar-api-client'
 import type { QueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, type ReactNode } from 'react'
+import { z } from 'zod'
 
 import { queryKeys } from '@/api/queries'
 import { Button } from '@/components/ui/button'
@@ -232,286 +238,168 @@ const multiVersionPreview: QuestionPreview = {
   links: defaultLinks,
 }
 
-export default defineScenarios({
+/** What a scenario controls: the preview plus the card's surroundings (threads, head, delivery). */
+const reviewCardDataSchema = z.object({
+  preview: questionPreviewSchema,
+  /** Earlier review threads on the PR: none, or two synthetic ones. */
+  threads: z.enum(['none', 'sample']),
+  /** The PR head moved after the review was drafted (stale-review warning). */
+  headMoved: z.boolean(),
+  delivery: z.object({ isPending: z.boolean(), error: z.string().optional() }),
+  /** A previous answer to restore, e.g. a partial selection. */
+  initialReviewAnswer: z.string().optional(),
+  /** Versions key; the scenario seeds the versions it shows. */
+  versionKey: z.string().optional(),
+  /** Open every `<details>` (earlier threads, diff hunks) on mount. */
+  expandDetails: z.boolean(),
+  skipAction: z.boolean(),
+})
+type ReviewCardData = z.infer<typeof reviewCardDataSchema>
+
+const singlePreview: QuestionPreview = {
+  kind: 'review',
+  summary: '1 inline nit in parser.ts.',
+  recommendation: { state: 'comment', reason: 'One minor naming suggestion.' },
+  body: 'Clean change overall — left one small naming suggestion inline.',
+  items: singleItem,
+  prUrl: PR_URL,
+  reviewHeadSha: HEAD_SHA,
+  report: REPORT_KEY,
+  links: defaultLinks,
+}
+
+const baseCard: ReviewCardData = {
+  preview: multiVersionPreview,
+  threads: 'none',
+  headMoved: false,
+  delivery: { isPending: false },
+  expandDetails: false,
+  skipAction: false,
+}
+
+export default defineScenarios<ReviewCardData>({
   component: 'ReviewPublishCard',
   widths: [375, 768, 1280],
   themes: ['dark', 'light'],
+  controls: {
+    schema: reviewCardDataSchema,
+    seed: (qc, data) => {
+      const head = data.headMoved ? MOVED_SHA : HEAD_SHA
+      seedMergeHead(qc, head)
+      seedReviewThreads(qc, data.threads === 'sample' ? sampleThreads : { available: true, prUrl: PR_URL, headSha: head, threads: [] })
+    },
+    render: (data, { scenarioId }) => {
+      const form = (
+        <AskForm
+          ownerId={`design-review-${scenarioId}`}
+          {...(data.versionKey ? { versionKey: data.versionKey } : {})}
+          asker="The agent is asking"
+          delivery={{ ...noopDelivery, isPending: data.delivery.isPending, ...(data.delivery.error ? { error: data.delivery.error } : {}) }}
+          revise={noopRevise}
+          {...(data.skipAction ? { extraActions: skipButton } : {})}
+          {...(data.initialReviewAnswer ? { initialReviewAnswer: data.initialReviewAnswer } : {})}
+          ask={{ id: `ask-${scenarioId}`, questions: baseQuestion, preview: data.preview }}
+        />
+      )
+      return data.expandDetails ? <ExpandDetailsOnMount>{form}</ExpandDetailsOnMount> : form
+    },
+  },
   scenarios: [
     {
       id: 'single-version-comment',
       label: 'Single version · 1 nit · Comment',
-      seed: (qc) => {
-        seedMergeHead(qc, HEAD_SHA)
-        seedReviewThreads(qc, { available: true, prUrl: PR_URL, headSha: HEAD_SHA, threads: [] })
+      data: {
+        ...baseCard,
+        skipAction: true,
+        preview: {
+          ...singlePreview,
+          summary: 'Looks clean; one small naming nit in parser.ts.',
+          recommendation: { state: 'comment', reason: 'Only a minor naming nit.' },
+        },
       },
-      render: () => (
-        <AskForm
-          ownerId="design-review-single"
-          asker="The agent is asking"
-          delivery={noopDelivery}
-          revise={noopRevise}
-          extraActions={skipButton}
-          ask={{
-            id: 'ask-single',
-            questions: baseQuestion,
-            preview: {
-              kind: 'review',
-              summary: 'Looks clean; one small naming nit in parser.ts.',
-              recommendation: { state: 'comment', reason: 'Only a minor naming nit.' },
-              body: 'Clean change overall — left one small naming suggestion inline.',
-              items: singleItem,
-              prUrl: PR_URL,
-              reviewHeadSha: HEAD_SHA,
-              report: REPORT_KEY,
-              links: defaultLinks,
-            },
-          }}
-        />
-      ),
     },
     {
       id: 'multi-version-mixed',
       label: 'Multi-version (v1–v3) · mixed severities · collapsed threads',
-      seed: (qc) => {
-        seedMergeHead(qc, HEAD_SHA)
-        seedReviewThreads(qc, sampleThreads)
+      seed: () =>
         seedVersions('design-review:multi-v3', [
           { ...multiVersionPreview, body: 'Initial draft review body (v1).', items: mixedItems.slice(0, 1) },
           { ...multiVersionPreview, body: 'Revised draft review body (v2).', items: mixedItems.slice(0, 2) },
           multiVersionPreview,
-        ])
-      },
-      render: () => (
-        <AskForm
-          ownerId="design-review-multi"
-          versionKey="design-review:multi-v3"
-          asker="The agent is asking"
-          delivery={noopDelivery}
-          revise={noopRevise}
-          extraActions={skipButton}
-          ask={{
-            id: 'ask-multi',
-            questions: baseQuestion,
-            preview: multiVersionPreview,
-          }}
-        />
-      ),
+        ]),
+      data: { ...baseCard, threads: 'sample', versionKey: 'design-review:multi-v3', skipAction: true },
     },
     {
       id: 'earlier-threads-expanded',
       label: 'Earlier review threads expanded',
-      seed: (qc) => {
-        seedMergeHead(qc, HEAD_SHA)
-        seedReviewThreads(qc, sampleThreads)
-      },
-      wrap: (children) => <ExpandDetailsOnMount>{children}</ExpandDetailsOnMount>,
-      render: () => (
-        <AskForm
-          ownerId="design-review-threads-open"
-          asker="The agent is asking"
-          delivery={noopDelivery}
-          revise={noopRevise}
-          ask={{
-            id: 'ask-threads-open',
-            questions: baseQuestion,
-            preview: multiVersionPreview,
-          }}
-        />
-      ),
+      data: { ...baseCard, threads: 'sample', expandDetails: true },
     },
     {
       id: 'partial-selection-state-override',
       label: 'Partial selection (1 of 3) · user picked Approve over Comment',
-      seed: (qc) => {
-        seedMergeHead(qc, HEAD_SHA)
-        seedReviewThreads(qc, { available: true, prUrl: PR_URL, headSha: HEAD_SHA, threads: [] })
-      },
-      render: () => (
-        <AskForm
-          ownerId="design-review-partial"
-          asker="The agent is asking"
-          delivery={noopDelivery}
-          revise={noopRevise}
-          initialReviewAnswer={'Post selected\nPost items: p1 · skip: p2, p3 · state: approve · body: keep'}
-          ask={{
-            id: 'ask-partial',
-            questions: baseQuestion,
-            preview: multiVersionPreview,
-          }}
-        />
-      ),
+      data: { ...baseCard, initialReviewAnswer: 'Post selected\nPost items: p1 · skip: p2, p3 · state: approve · body: keep' },
     },
     {
       id: 'none-selected-approve',
       label: 'None selected · body skipped · bodyless Approve',
-      seed: (qc) => {
-        seedMergeHead(qc, HEAD_SHA)
-        seedReviewThreads(qc, { available: true, prUrl: PR_URL, headSha: HEAD_SHA, threads: [] })
-      },
-      render: () => (
-        <AskForm
-          ownerId="design-review-none"
-          asker="The agent is asking"
-          delivery={noopDelivery}
-          revise={noopRevise}
-          initialReviewAnswer={'Post selected\nPost items: none · skip: p1, p2, p3 · state: approve · body: skip'}
-          ask={{
-            id: 'ask-none',
-            questions: baseQuestion,
-            preview: multiVersionPreview,
-          }}
-        />
-      ),
+      data: { ...baseCard, initialReviewAnswer: 'Post selected\nPost items: none · skip: p1, p2, p3 · state: approve · body: skip' },
     },
     {
       id: 'zero-items-approve',
       label: '0 inline items · Approve recommendation',
-      seed: (qc) => {
-        seedMergeHead(qc, HEAD_SHA)
-        seedReviewThreads(qc, { available: true, prUrl: PR_URL, headSha: HEAD_SHA, threads: [] })
+      data: {
+        ...baseCard,
+        preview: {
+          kind: 'review',
+          summary: 'No issues found; parser tests cover edge cases.',
+          recommendation: { state: 'approve', reason: 'All edge cases and tests look solid.' },
+          body: 'Reviewed the parser changes and unit tests — everything looks clean and ready to merge.',
+          items: [],
+          prUrl: PR_URL,
+          reviewHeadSha: HEAD_SHA,
+          report: REPORT_KEY,
+          links: defaultLinks,
+        },
       },
-      render: () => (
-        <AskForm
-          ownerId="design-review-zero"
-          asker="The agent is asking"
-          delivery={noopDelivery}
-          revise={noopRevise}
-          ask={{
-            id: 'ask-zero',
-            questions: baseQuestion,
-            preview: {
-              kind: 'review',
-              summary: 'No issues found; parser tests cover edge cases.',
-              recommendation: { state: 'approve', reason: 'All edge cases and tests look solid.' },
-              body: 'Reviewed the parser changes and unit tests — everything looks clean and ready to merge.',
-              items: [],
-              prUrl: PR_URL,
-              reviewHeadSha: HEAD_SHA,
-              report: REPORT_KEY,
-              links: defaultLinks,
-            },
-          }}
-        />
-      ),
     },
     {
       id: 'empty-body-request-changes-long-paths',
       label: 'Empty body · Request changes · long truncating paths',
-      seed: (qc) => {
-        seedMergeHead(qc, HEAD_SHA)
-        seedReviewThreads(qc, { available: true, prUrl: PR_URL, headSha: HEAD_SHA, threads: [] })
+      data: {
+        ...baseCard,
+        preview: {
+          kind: 'review',
+          summary: 'Two blocking issues in the streaming tokenizer adapter.',
+          recommendation: {
+            state: 'request-changes',
+            reason: 'Partial UTF-8 bytes are dropped at stream end and lack a regression test.',
+          },
+          items: longPathItems,
+          prUrl: PR_URL,
+          reviewHeadSha: HEAD_SHA,
+          report: REPORT_KEY,
+          links: defaultLinks,
+        },
       },
-      render: () => (
-        <AskForm
-          ownerId="design-review-empty-body"
-          asker="The agent is asking"
-          delivery={noopDelivery}
-          revise={noopRevise}
-          ask={{
-            id: 'ask-empty-body',
-            questions: baseQuestion,
-            preview: {
-              kind: 'review',
-              summary: 'Two blocking issues in the streaming tokenizer adapter.',
-              recommendation: {
-                state: 'request-changes',
-                reason: 'Partial UTF-8 bytes are dropped at stream end and lack a regression test.',
-              },
-              items: longPathItems,
-              prUrl: PR_URL,
-              reviewHeadSha: HEAD_SHA,
-              report: REPORT_KEY,
-              links: defaultLinks,
-            },
-          }}
-        />
-      ),
     },
     {
       id: 'head-moved-stale',
       label: 'Head commit moved (stale review warning)',
-      seed: (qc) => {
-        seedMergeHead(qc, MOVED_SHA)
-        seedReviewThreads(qc, { available: true, prUrl: PR_URL, headSha: MOVED_SHA, threads: [] })
-      },
-      render: () => (
-        <AskForm
-          ownerId="design-review-stale-head"
-          asker="The agent is asking"
-          delivery={noopDelivery}
-          revise={noopRevise}
-          ask={{
-            id: 'ask-stale-head',
-            questions: baseQuestion,
-            preview: multiVersionPreview,
-          }}
-        />
-      ),
+      data: { ...baseCard, headMoved: true },
     },
     {
       id: 'posting-pending',
       label: 'Posting / pending state',
-      seed: (qc) => {
-        seedMergeHead(qc, HEAD_SHA)
-        seedReviewThreads(qc, { available: true, prUrl: PR_URL, headSha: HEAD_SHA, threads: [] })
-      },
-      render: () => (
-        <AskForm
-          ownerId="design-review-pending"
-          asker="The agent is asking"
-          delivery={{ ...noopDelivery, isPending: true }}
-          revise={noopRevise}
-          ask={{
-            id: 'ask-pending',
-            questions: baseQuestion,
-            preview: {
-              kind: 'review',
-              summary: '1 inline nit in parser.ts.',
-              recommendation: { state: 'comment', reason: 'One minor naming suggestion.' },
-              body: 'Clean change overall — left one small naming suggestion inline.',
-              items: singleItem,
-              prUrl: PR_URL,
-              reviewHeadSha: HEAD_SHA,
-              report: REPORT_KEY,
-              links: defaultLinks,
-            },
-          }}
-        />
-      ),
+      data: { ...baseCard, preview: singlePreview, delivery: { isPending: true } },
     },
     {
       id: 'publish-error',
       label: 'Publish error / refusal',
-      seed: (qc) => {
-        seedMergeHead(qc, HEAD_SHA)
-        seedReviewThreads(qc, { available: true, prUrl: PR_URL, headSha: HEAD_SHA, threads: [] })
+      data: {
+        ...baseCard,
+        preview: singlePreview,
+        delivery: { isPending: false, error: 'GitHub rejected the review: line 84 is no longer part of the pull request diff.' },
       },
-      render: () => (
-        <AskForm
-          ownerId="design-review-error"
-          asker="The agent is asking"
-          delivery={{
-            ...noopDelivery,
-            error: 'GitHub rejected the review: line 84 is no longer part of the pull request diff.',
-          }}
-          revise={noopRevise}
-          ask={{
-            id: 'ask-error',
-            questions: baseQuestion,
-            preview: {
-              kind: 'review',
-              summary: '1 inline nit in parser.ts.',
-              recommendation: { state: 'comment', reason: 'One minor naming suggestion.' },
-              body: 'Clean change overall — left one small naming suggestion inline.',
-              items: singleItem,
-              prUrl: PR_URL,
-              reviewHeadSha: HEAD_SHA,
-              report: REPORT_KEY,
-              links: defaultLinks,
-            },
-          }}
-        />
-      ),
     },
   ],
 })
