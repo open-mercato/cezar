@@ -243,6 +243,7 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
         await ensureLoaded(e)
         go({ ...addressRef.current, component: e.component, scenario: id, themes: [theme], ...(patch ? { patch } : { patch: undefined }) })
       },
+      measureHeight: () => document.documentElement.scrollHeight,
     }
     return () => {
       delete window.__cezDesign

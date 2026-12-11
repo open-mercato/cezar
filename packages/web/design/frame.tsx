@@ -29,8 +29,61 @@ declare global {
       entries?: () => Array<{ component: string; file?: string; scenarioCount?: number }>
       /** Show a component/scenario/theme (+ patch); resolves once it has rendered. */
       set: (next: { component: string; scenario: string; theme: ResolvedTheme; patch?: MergePatch }) => Promise<void> | void
+      /** Painted height of the shown scenario, portalled overlays included (screenshot clipping). */
+      measureHeight: () => number
     }
   }
+}
+
+export const FRAME_BREATHING_PX = 12
+export const OVERLAY_BREATHING_PX = 20
+
+const OVERLAY_SELECTOR = [
+  '[data-radix-popper-content-wrapper]',
+  '[data-radix-select-viewport]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[role="tooltip"]',
+  '[role="dialog"]',
+  '[data-slot="select-content"]',
+  '[data-slot="popover-content"]',
+  '[data-slot="tooltip-content"]',
+  '[data-slot="dialog-content"]',
+].join(', ')
+
+/**
+ * The painted height of a frame, including portalled overlays (menus, tooltips, dialogs) outside
+ * the canvas. `rect.top + scrollHeight` counts an overlay already capped to the old frame height.
+ */
+export function measureFrameExtent(canvasEl: HTMLElement, doc: Document = canvasEl.ownerDocument): { height: number; hasOverlay: boolean } {
+  const scrollY = doc.defaultView?.scrollY ?? 0
+  const baseRect = canvasEl.getBoundingClientRect()
+  const baseBottom = Math.ceil(Math.max(baseRect.bottom + scrollY, canvasEl.scrollHeight))
+
+  let overlayBottom = 0
+  let hasOverlay = false
+  for (const el of doc.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR)) {
+    const style = doc.defaultView?.getComputedStyle(el)
+    if (style && (style.display === 'none' || style.visibility === 'hidden')) continue
+    const rect = el.getBoundingClientRect()
+    if (rect.width === 0 && rect.height === 0 && el.scrollHeight === 0) continue
+    hasOverlay = true
+    const neededBottom = Math.ceil(Math.max(rect.bottom, rect.top + el.scrollHeight) + scrollY)
+    if (neededBottom > overlayBottom) overlayBottom = neededBottom
+  }
+
+  if (!hasOverlay) return { height: baseBottom + FRAME_BREATHING_PX, hasOverlay }
+  // An overlay that already fits keeps the current height: a bottom-anchored menu (Radix Select,
+  // item-aligned) moves down with every growth, so adding breathing room again would never settle.
+  const viewportBottom = (doc.defaultView?.innerHeight ?? Number.POSITIVE_INFINITY) + scrollY
+  const overlayNeeded = overlayBottom <= viewportBottom ? Math.min(overlayBottom + OVERLAY_BREATHING_PX, viewportBottom) : overlayBottom + OVERLAY_BREATHING_PX
+  return { height: Math.max(baseBottom + FRAME_BREATHING_PX, overlayNeeded), hasOverlay }
+}
+
+/** Height of the scenario this document shows, or the document's own when nothing is mounted. */
+export function measureShownHeight(doc: Document = document): number {
+  const canvas = doc.querySelector<HTMLElement>('[data-cez-design-canvas="true"]')
+  return canvas ? measureFrameExtent(canvas, doc).height : doc.documentElement.scrollHeight
 }
 
 export function catalogItem(mod: DesignScenarioModule): DesignCatalogItem {
@@ -113,18 +166,49 @@ function FrameCanvas({ mod, scenario, patch, theme }: { mod: DesignScenarioModul
     applyResolvedTheme(document.documentElement, theme)
   }, [theme])
 
+  // Report the painted height, overlays included, so the parent grows the iframe while a menu or
+  // tooltip is open and shrinks it back once it closes (same mechanism as #2793's a9016724a).
   useEffect(() => {
     const el = mainRef.current
     if (!el) return
+    let raf = 0
+    let lastPosted = 0
     const postHeight = () => {
-      const h = Math.ceil(el.getBoundingClientRect().height)
-      if (h > 0) window.parent?.postMessage({ type: 'cez-design-height', id: window.name, height: h }, window.location.origin)
+      raf = 0
+      const { height } = measureFrameExtent(el, document)
+      if (height > 0 && height !== lastPosted) {
+        lastPosted = height
+        window.parent?.postMessage({ type: 'cez-design-height', id: window.name, height }, window.location.origin)
+      }
+    }
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(postHeight)
     }
     postHeight()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(postHeight)
-    observer.observe(el)
-    return () => observer.disconnect()
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(schedule)
+    resizeObserver?.observe(el)
+    resizeObserver?.observe(document.body)
+    const mutationObserver = new MutationObserver(schedule)
+    mutationObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-state', 'style', 'class', 'hidden', 'open'],
+    })
+    // Radix Select closes on window `resize`; growing the iframe for its menu must not close it.
+    let lastWidth = window.innerWidth
+    const onResizeCapture = (event: Event) => {
+      const nextWidth = window.innerWidth
+      if (nextWidth === lastWidth && measureFrameExtent(el, document).hasOverlay) event.stopImmediatePropagation()
+      lastWidth = nextWidth
+    }
+    window.addEventListener('resize', onResizeCapture, true)
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      resizeObserver?.disconnect()
+      mutationObserver.disconnect()
+      window.removeEventListener('resize', onResizeCapture, true)
+    }
   }, [])
 
   const content = resolved.render()
@@ -135,7 +219,7 @@ function FrameCanvas({ mod, scenario, patch, theme }: { mod: DesignScenarioModul
           ref={mainRef}
           data-cez-design-canvas="true"
           data-cez-design-shown={`${mod.component}:${scenario.id}`}
-          className="bg-background p-4 text-foreground"
+          className="bg-background p-4 pb-6 text-foreground"
         >
           {resolved.wrap ? resolved.wrap(content) : content}
         </main>
@@ -165,6 +249,8 @@ export function findEntry(entries: readonly DesignScenarioEntry[], component: st
 }
 
 interface FrameState {
+  /** Bumped by every set(), so each one remounts the canvas and an overlay scenario reopens cleanly. */
+  nonce?: number
   mod: DesignScenarioModule
   scenario: DesignScenario
   theme: ResolvedTheme
@@ -203,9 +289,10 @@ export function FrameHost({ entries, initial }: { entries: readonly DesignScenar
         if (!scenario) return
         await new Promise<void>((resolve) => {
           waiters.current.push(resolve)
-          setState({ mod: mod!, scenario, theme, ...(patch ? { patch } : {}) })
+          setState((prev) => ({ mod: mod!, scenario, theme, nonce: (prev.nonce ?? 0) + 1, ...(patch ? { patch } : {}) }))
         })
       },
+      measureHeight: () => measureShownHeight(document),
     }
     return () => {
       // Supersede any set() still loading its module, so it never sets state after unmount.
@@ -216,7 +303,7 @@ export function FrameHost({ entries, initial }: { entries: readonly DesignScenar
 
   return (
     <FrameCanvas
-      key={`${state.mod.component}:${state.scenario.id}:${JSON.stringify(state.patch ?? {})}`}
+      key={`${state.mod.component}:${state.scenario.id}:${state.nonce ?? 0}`}
       mod={state.mod}
       scenario={state.scenario}
       patch={state.patch}

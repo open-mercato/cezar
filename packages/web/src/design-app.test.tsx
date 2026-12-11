@@ -1,7 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { DesignApp, enqueueIframeBoot, isTrustedDesignMessage, resetIframeBootQueue } from '../design/app'
+import {
+  DesignApp,
+  enqueueIframeBoot,
+  FRAME_BREATHING_PX,
+  isTrustedDesignMessage,
+  measureFrameExtent,
+  OVERLAY_BREATHING_PX,
+  resetIframeBootQueue,
+} from '../design/app'
 import mergeBoxScenarios from './routes/github/github-merge-box.scenarios'
 
 describe('design frame height messages', () => {
@@ -255,5 +263,82 @@ describe('DesignApp', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'mergeState.isDraft' }))
     await waitFor(() => expect(screen.getByRole('switch', { name: 'mergeState.isDraft' }).getAttribute('aria-checked')).toBe('true'))
     expect((document.querySelector('details[data-path="mergeState.checks"]') as HTMLDetailsElement).open).toBe(false)
+  })
+
+  it('measures portalled overlays (listbox, tooltip) beyond the canvas root and shrinks back when removed', () => {
+    const rect = (top: number, bottom: number, left = 0, right = 768) => () =>
+      ({ top, bottom, left, right, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+    const canvas = document.createElement('main')
+    canvas.getBoundingClientRect = rect(0, 260)
+    document.body.appendChild(canvas)
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false })
+
+    // A portalled menu capped at the old frame bottom still reports its full scroll height.
+    const listbox = document.createElement('div')
+    listbox.setAttribute('role', 'listbox')
+    listbox.getBoundingClientRect = rect(200, 260, 16, 300)
+    Object.defineProperty(listbox, 'scrollHeight', { value: 140, configurable: true })
+    document.body.appendChild(listbox)
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 340 + OVERLAY_BREATHING_PX, hasOverlay: true })
+
+    const tooltip = document.createElement('div')
+    tooltip.setAttribute('role', 'tooltip')
+    tooltip.getBoundingClientRect = rect(350, 382, 20, 180)
+    document.body.appendChild(tooltip)
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 382 + OVERLAY_BREATHING_PX, hasOverlay: true })
+
+    listbox.remove()
+    tooltip.remove()
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false })
+
+    // A menu anchored to the frame bottom (it moves down as the frame grows) keeps the current
+    // height instead of asking for breathing room again on every measurement.
+    const anchored = document.createElement('div')
+    anchored.setAttribute('role', 'listbox')
+    anchored.getBoundingClientRect = () => rect(window.innerHeight - 110, window.innerHeight - 8, 16, 300)()
+    document.body.appendChild(anchored)
+    expect(measureFrameExtent(canvas, document)).toEqual({ height: window.innerHeight, hasOverlay: true })
+    anchored.remove()
+    canvas.remove()
+  })
+
+  it('posts an overlay-aware height from the frame canvas and exposes measureHeight', async () => {
+    delete (window as { __cezDesign?: unknown }).__cezDesign
+    const posted: number[] = []
+    const spy = vi.spyOn(window, 'postMessage').mockImplementation((message: unknown) => {
+      const m = message as { type?: string; height?: number }
+      if (m?.type === 'cez-design-height' && typeof m.height === 'number') posted.push(m.height)
+    })
+    const menuBox = {
+      component: 'MenuBox',
+      scenarios: [
+        { id: 'closed', label: 'Closed', render: () => <div>menu closed</div> },
+        {
+          id: 'open',
+          label: 'Open',
+          render: () => (
+            <div role="menu" ref={(el) => {
+                if (el) el.getBoundingClientRect = () => ({ top: 40, bottom: 640, left: 0, right: 200, width: 200, height: 600, x: 0, y: 40, toJSON: () => ({}) }) as DOMRect
+              }}>
+              synthetic option
+            </div>
+          ),
+        },
+      ],
+    }
+    window.history.replaceState({}, '', '/design/index.html?mode=frame&component=MenuBox&scenario=closed')
+    render(<DesignApp modules={[menuBox]} />)
+    await screen.findByText('menu closed')
+    await waitFor(() => expect(posted.length).toBeGreaterThan(0))
+    const closedHeight = posted.at(-1)!
+    expect(closedHeight).toBeLessThan(640)
+
+    await window.__cezDesign!.set({ component: 'MenuBox', scenario: 'open', theme: 'dark' })
+    await waitFor(() => expect(posted.at(-1)).toBe(640 + OVERLAY_BREATHING_PX))
+    expect(window.__cezDesign!.measureHeight()).toBe(640 + OVERLAY_BREATHING_PX)
+
+    await window.__cezDesign!.set({ component: 'MenuBox', scenario: 'closed', theme: 'dark' })
+    await waitFor(() => expect(posted.at(-1)).toBe(closedHeight))
+    spy.mockRestore()
   })
 })

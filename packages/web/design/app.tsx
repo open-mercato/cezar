@@ -7,11 +7,12 @@ import { parsePatch } from './patch'
 import type { DesignScenarioEntry, DesignScenarioModule } from './types'
 import { Workbench } from './workbench'
 
+export { FRAME_BREATHING_PX, measureFrameExtent, OVERLAY_BREATHING_PX } from './frame'
 export { enqueueIframeBoot, isTrustedDesignMessage, resetIframeBootQueue } from './frames'
 
 function EmptyDesignHost({ message = 'No matching *.scenarios.tsx module found.' }: { message?: string }) {
   useEffect(() => {
-    window.__cezDesign = { list: () => [], set: () => {} }
+    window.__cezDesign = { list: () => [], set: () => {}, measureHeight: () => 0 }
     return () => {
       delete window.__cezDesign
     }

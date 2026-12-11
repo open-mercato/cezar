@@ -298,16 +298,17 @@ export async function captureDesignScreenshots(opts: {
 
     for (const scenario of selectedScenarios) {
       for (const theme of themes) {
-        await page.evaluate(
-          // The patch crosses as a string: playwright's serializable type cannot recurse through JsonValue.
-          async ({ component, scenarioId, nextTheme, patchJson }) => {
-            await window.__cezDesign!.set({ component, scenario: scenarioId, theme: nextTheme, ...(patchJson ? { patch: JSON.parse(patchJson) } : {}) })
-          },
-          { component: target.component, scenarioId: scenario.id, nextTheme: theme, patchJson: opts.patch ? JSON.stringify(opts.patch) : '' },
-        )
         for (const width of widths) {
           const tOne = performance.now()
           await page.setViewportSize({ width, height: 900 })
+          // set() per width remounts the canvas, so overlay scenarios reopen at this width.
+          await page.evaluate(
+            // The patch crosses as a string: playwright's serializable type cannot recurse through JsonValue.
+            async ({ component, scenarioId, nextTheme, patchJson }) => {
+              await window.__cezDesign!.set({ component, scenario: scenarioId, theme: nextTheme, ...(patchJson ? { patch: JSON.parse(patchJson) } : {}) })
+            },
+            { component: target.component, scenarioId: scenario.id, nextTheme: theme, patchJson: opts.patch ? JSON.stringify(opts.patch) : '' },
+          )
           await page.evaluate(
             () =>
               new Promise<void>((done) => {
@@ -316,8 +317,15 @@ export async function captureDesignScreenshots(opts: {
                 })
               }),
           )
-          const canvas = page.locator('[data-cez-design-canvas="true"]')
-          const png = Buffer.from(await canvas.screenshot({ type: 'png' }))
+          let measuredHeight = await page.evaluate(() => window.__cezDesign?.measureHeight() ?? 0)
+          if (measuredHeight > 900) {
+            await page.setViewportSize({ width, height: Math.min(4000, measuredHeight + 40) })
+            await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+            measuredHeight = await page.evaluate(() => window.__cezDesign?.measureHeight() ?? 0)
+          }
+          // Clip to the measured extent so portalled menus and tooltips are in the shot.
+          const clipHeight = Math.max(80, Math.min(4000, measuredHeight || 200))
+          const png = Buffer.from(await page.screenshot({ type: 'png', animations: 'disabled', clip: { x: 0, y: 0, width, height: clipHeight } }))
           const meta = await sharp(png).metadata()
           cells.push({
             scenarioId: scenario.id,
