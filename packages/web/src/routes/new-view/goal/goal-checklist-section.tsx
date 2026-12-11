@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { inlineReferenceText } from '@/lib/managers'
 import { scopeTo } from '@/lib/project-router'
+import { scrollIntoOwnContainer } from '@/lib/scroll-within'
 import { taskState } from '@/lib/task-state'
 import { runTitle } from '@/lib/task-groups'
 import { useMediaQuery } from '@/lib/use-media-query'
@@ -345,7 +346,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 
   useEffect(() => {
     if (!focusNonce || !heading.current) return
-    heading.current.scrollIntoView({ block: 'start' })
+    scrollIntoOwnContainer(heading.current, 'start')
     heading.current.focus({ preventScroll: true })
   }, [focusNonce])
 
@@ -366,7 +367,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
       const slot = `whats-left-item-${focusItem.id}`
       const target = [...root.current?.querySelectorAll<HTMLElement>('[data-slot^="whats-left-item-"]') ?? []].find((node) => node.dataset.slot === slot)
       if (!target) return
-      target.scrollIntoView?.({ block: 'center' })
+      scrollIntoOwnContainer(target)
     })
     return () => window.cancelAnimationFrame(frame)
   }, [focusItem, focusOpen, focusDone, checklistKey])

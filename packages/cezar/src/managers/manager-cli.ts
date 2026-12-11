@@ -786,7 +786,7 @@ export async function runManagerCommand(
         if (command === 'status' || command === 'prs') {
           for (const project of projects) {
             if (project.prsUnavailable) lines.push(`${project.projectId}: pull requests unavailable — ${project.prsUnavailable}`);
-            for (const pr of project.prs) lines.push(`${project.projectId}  #${pr.number}  ${pr.draft ? 'draft' : (pr.status ?? 'open')}  ${pr.title}`);
+            for (const pr of project.prs) lines.push(`${project.projectId}  #${pr.number}  ${pr.draft ? 'draft' : (pr.status ?? 'open')}${pr.mergeable === false ? '  conflicts' : ''}${pr.pushable === false ? '  no-push' : ''}  ${pr.title}`);
           }
         }
         for (const line of capped(lines, values.all ? undefined : OUTPUT_CHARS)) io.log(line);

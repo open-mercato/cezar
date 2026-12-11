@@ -229,6 +229,27 @@ describe('GoalRoutines (variant C)', () => {
     expect(items.map((item) => item.textContent)).toEqual(['Edit schedule', 'Open in Routines', 'Remove…'])
   })
 
+  it('Resume on a job paused by hand in an inactive workspace says it runs once the workspace is active again', async () => {
+    workspace = { ...workspace, inactive: { since: '2026-12-10T08:00:00.000Z' } } as ManagerSummary
+    state.routines = [routine({ on: false, runs: [run('done', 'Opened 1 PR')], source: { kind: 'job', managerId: 'm1', job: { id: 'j1', name: 'Dependency updates', prompt: 'p', everyMinutes: 60, enabled: false } } })]
+    renderSection()
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
+    await waitFor(() => expect(state.toast).toHaveBeenCalledWith('“Dependency updates” is on. It runs once the workspace is active again.'))
+  })
+
+  it('a queued run reads Queued, not Running now', () => {
+    state.routines = [routine({ runs: [run('queued', 'Queued'), run('done', 'Opened 1 PR')] })]
+    renderSection()
+    expect(document.querySelector('[data-slot="goal-routine-state"]')?.textContent).toBe('Queued')
+  })
+
+  it('offers no Edit schedule on an event automation', async () => {
+    state.routines = [routine({ source: { kind: 'automation', projectId: 'p', automationId: 'a1', automationKind: 'github' } as unknown as Routine['source'], triggerKind: 'github-event', whenValue: null, when: 'When a pull request opens' })]
+    renderSection()
+    const items = await openMenu()
+    expect(items.map((item) => item.textContent)).not.toContain('Edit schedule')
+  })
+
   it('never renders a non-web run destination as a link', () => {
     state.routines = [routine({ runs: [{ ...run('done', 'Report'), dest: { label: 'x', href: 'javascript:void 0' } }] })]
     renderSection()

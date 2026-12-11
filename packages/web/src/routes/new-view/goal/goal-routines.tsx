@@ -16,7 +16,7 @@ import { PickSelect } from '../routines-page'
 import { RowMenu, type RowMenuItem } from '../row-menu'
 import { RunNowButton } from '../run-now-button'
 import { everyChoices } from '../routine-detail'
-import { everyText, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineRun } from '../routines-source'
+import { editableWhen, everyText, useRoutineActions, useWorkspaceRoutines, type Routine, type RoutineActions, type RoutineRun } from '../routines-source'
 import { goalJobProposals, goalRoutinePrimary, goalRoutineState, lastFinishedRun, liveRun, scheduleLine, shortTime, STATE_WORDS, type GoalRoutineState, type JobProposal } from './goal-routine-model'
 
 /** The section's anchor: the header's loop icon scrolls here. */
@@ -25,6 +25,7 @@ export const GOAL_ROUTINES_ID = 'goal-routines'
 const DOT: Record<GoalRoutineState, string> = {
   pending: 'bg-pending',
   running: 'bg-violet animate-pulse',
+  queued: 'bg-violet',
   paused: 'bg-soft-foreground/60',
   inactive: 'bg-soft-foreground/60',
   failed: 'bg-danger',
@@ -193,14 +194,18 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
     work().then(() => toast(done), (error: unknown) => toast(error instanceof Error ? error.message : failed, { tone: 'danger' }))
   }
   const every = routine.whenValue?.k === 'every' ? routine.whenValue.minutes : null
+  // A user-paused job in an inactive workspace stays off after Resume until the workspace is on again.
+  const onText = inactive && routine.source.kind === 'job'
+    ? `“${routine.title}” is on. It runs once the workspace is active again.`
+    : `“${routine.title}” is on.`
   const items: RowMenuItem[] = []
   if (!routine.pending && !routine.pausedWithGoal && state !== 'inactive') {
     items.push(routine.on
       ? { key: 'pause', label: 'Pause', icon: PauseIcon, slot: 'goal-routine-menu-pause', disabled: actions.busy, onSelect: () => run(() => actions.setOn(routine, false), `“${routine.title}” is paused.`, 'Could not pause it') }
-      : { key: 'resume', label: 'Resume', icon: PlayIcon, slot: 'goal-routine-menu-resume', disabled: actions.busy, onSelect: () => run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on') })
+      : { key: 'resume', label: 'Resume', icon: PlayIcon, slot: 'goal-routine-menu-resume', disabled: actions.busy, onSelect: () => run(() => actions.setOn(routine, true), onText, 'Could not turn it on') })
   }
   // Any other schedule kind (daily, weekly) has its picker in the routine sheet.
-  items.push({ key: 'edit', label: 'Edit schedule', icon: CalendarClockIcon, slot: 'goal-routine-menu-edit', onSelect: () => (every === null ? void navigate(open) : setMode('edit')) })
+  if (editableWhen(routine)) items.push({ key: 'edit', label: 'Edit schedule', icon: CalendarClockIcon, slot: 'goal-routine-menu-edit', onSelect: () => (every === null ? void navigate(open) : setMode('edit')) })
   items.push({ key: 'open', label: 'Open in Routines', icon: PanelRightOpenIcon, slot: 'goal-routine-menu-open', onSelect: () => void navigate(open) })
   items.push({ key: 'remove', label: 'Remove…', icon: Trash2Icon, slot: 'goal-routine-menu-remove', destructive: true, separated: true, onSelect: () => setMode('remove') })
   return (
@@ -229,7 +234,7 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
           {primary === 'approve' ? (
             <Button size="sm" disabled={actions.busy} onClick={() => run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on')}>Approve</Button>
           ) : primary === 'resume' ? (
-            <button type="button" className={BUTTON} disabled={actions.busy} onClick={() => run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on')}>
+            <button type="button" className={BUTTON} disabled={actions.busy} onClick={() => run(() => actions.setOn(routine, true), onText, 'Could not turn it on')}>
               <PlayIcon className="size-3" aria-hidden="true" />Resume
             </button>
           ) : primary === 'run-again' ? (

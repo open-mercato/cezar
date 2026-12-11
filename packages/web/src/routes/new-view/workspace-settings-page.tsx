@@ -93,7 +93,7 @@ export const MERGE_MODE_OPTIONS: ReadonlyArray<{ value: Exclude<MergeProposalsMo
   {
     value: 'auto',
     label: 'Merge automatically',
-    hint: 'Merges any pull request in your projects the manager is asked to merge, as you through GitHub. A missing review is bypassed only when your account may and every other branch rule is met. If GitHub blocks it, you get the merge card with the reason.',
+    hint: 'Merges any pull request in your projects the manager is asked to merge, as you through GitHub. If GitHub blocks it, you get the merge card with the reason.',
   },
 ]
 /** The goal override's compact segments. */
@@ -565,6 +565,23 @@ export function WorkspaceSettingsPage({ workspace }: { workspace: ManagerSummary
               )
             })}
           </div>
+          {mergeModeOf(mergeProposals) === 'auto' && (
+            <label className="mt-2.5 flex cursor-pointer gap-2.5 text-ui" data-slot="merge-without-review">
+              <input
+                type="checkbox"
+                checked={workspace.mergeWithoutReview === true}
+                disabled={update.isPending}
+                className="mt-0.5 size-4 shrink-0 accent-primary"
+                onChange={(event) => patchWorkspace({ mergeWithoutReview: event.target.checked })}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium text-foreground">Merge without a review approval</span>
+                <span className="block text-meta text-muted-foreground">
+                  Bypasses a missing review when your account may and every other branch rule is met. Off: a pull request waiting on a review keeps its merge card.
+                </span>
+              </span>
+            </label>
+          )}
         </SettingsBlock>
 
         {/* Workflows */}

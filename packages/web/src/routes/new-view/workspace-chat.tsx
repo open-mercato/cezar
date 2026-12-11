@@ -274,7 +274,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   // Follow the tail only from the tail: a reader scrolled up stays put and the control counts what arrived.
   const scroll = useChatAway(box, workspace.id)
   const tail = useMemo(() => stream.map((message) => ({ id: message.id, mine: message.kind === 'user' })), [stream])
-  const { settle, atTail } = scroll
+  const { settle, atTail, sync } = scroll
   useLayoutEffect(() => {
     const node = box.current
     if (!node) return
@@ -285,13 +285,14 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
         : document.getElementById(target)
       if (card && node.contains(card)) {
         card.scrollIntoView({ block: 'start' })
+        sync()
         jumped.current = navigationKey
         return
       }
     }
     // The reply line changing height keeps a pinned reader at the tail too.
     if (atTail()) node.scrollTop = node.scrollHeight
-  }, [linkedProposal, navigationKey, tail, settle, atTail, open?.id, target])
+  }, [linkedProposal, navigationKey, tail, settle, atTail, sync, open?.id, target])
 
   // The task page's "your messages" control (item-131d7d): your messages and the questions asked you.
   const navItems = useMemo(() => chatNavItems(stream), [stream])
