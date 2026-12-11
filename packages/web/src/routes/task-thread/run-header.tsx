@@ -126,6 +126,9 @@ interface RunHeaderProps {
   headerActions?: ReactNode
   /** Span the whole window, like the workspace columns under it, instead of the reading measure. */
   wide?: boolean
+  /** The new view's chat-first task page (spec 2026-12-11-chat-first-task-view): the title row
+   *  alone, with the branch — no status word, meta line, tags, Subtasks or tab row. */
+  simple?: boolean
 }
 
 // Every prop must participate: adding one without a comparator is a compile error.
@@ -136,6 +139,7 @@ const headerPropComparators = {
   tabs: (before, after) => before.tabs === after.tabs,
   headerActions: (before, after) => before.headerActions === after.headerActions,
   wide: (before, after) => before.wide === after.wide,
+  simple: (before, after) => before.simple === after.simple,
   planTally: (before, after) => before.planTally?.done === after.planTally?.done &&
     before.planTally?.total === after.planTally?.total,
 } satisfies Record<keyof RunHeaderProps, (before: RunHeaderProps, after: RunHeaderProps) => boolean>
@@ -153,6 +157,7 @@ function RunHeaderView({
   tabs,
   headerActions,
   wide = false,
+  simple = false,
 }: RunHeaderProps) {
   const attention = headerAttention(run)
   const budget = budgetStop(run)
@@ -193,7 +198,9 @@ function RunHeaderView({
     <ReferenceStatusProvider projectId={refs.projectId} requests={refs.requests}>
       <header
         data-slot="run-header"
-        className="relative z-20 border-b border-border bg-background/95 px-3 pt-2 backdrop-blur md:sticky md:top-0 md:px-6 md:pt-3"
+        className={simple
+          ? 'relative z-20 border-b border-border bg-background/95 px-3 py-2 backdrop-blur md:sticky md:top-0 md:px-6 md:py-2.5'
+          : 'relative z-20 border-b border-border bg-background/95 px-3 pt-2 backdrop-blur md:sticky md:top-0 md:px-6 md:pt-3'}
       >
         <div className={cn('mx-auto w-full', !wide && 'max-w-[var(--measure)]')}>
           <ManagerBackLink runId={run.id} />
@@ -210,9 +217,12 @@ function RunHeaderView({
             <span data-slot="run-identity" className="flex min-w-0 flex-1 items-center gap-2.5">
               <EditableTitle run={run} beginRename={beginRename} />
               {/* The status word, open states only (Proposal 7). On phones it leads line 2. */}
-              {statusLabel ? <StatusChip label={statusLabel} className="max-md:hidden" /> : null}
+              {statusLabel && !simple ? <StatusChip label={statusLabel} className="max-md:hidden" /> : null}
               {/* A closed task keeps a word too — quiet text, not a pill (calm when done). */}
-              {quietWord ? <QuietStatusWord word={quietWord} title={idleClosedDetail(run)} className="max-md:hidden" /> : null}
+              {quietWord && !simple ? <QuietStatusWord word={quietWord} title={idleClosedDetail(run)} className="max-md:hidden" /> : null}
+              {simple && run.branch ? <span className="min-w-0 shrink text-xs text-muted-foreground"><CopyBranchChip branch={run.branch} /></span> : null}
+              {/* No "+ Tag" in the simple header: the ⋯ menu's Tags… mounts the picker for as long as it is open. */}
+              {simple && tagsOpen ? <span className="text-xs text-muted-foreground"><RunTagsEditor run={run} open onOpenChange={setTagsOpen} /></span> : null}
               {/* In the title row so a folded header still shows it (main had it here). */}
               <ImpactChip run={run} />
               {/* A folded desktop header hides the meta line that holds the tag editor: keep the tags in sight. */}
@@ -261,7 +271,7 @@ function RunHeaderView({
 
           {/* `md:hidden` rather than unmounting: the phone line is unaffected, and the folded rows
               leave the desktop accessibility tree instead of lingering as invisible chips. */}
-          <div id={detailsId} data-slot="run-header-details" className={collapsed ? 'md:hidden' : undefined}>
+          {simple ? null : <div id={detailsId} data-slot="run-header-details" className={collapsed ? 'md:hidden' : undefined}>
             <MetaRow
               run={run}
               references={refs.references}
@@ -277,16 +287,16 @@ function RunHeaderView({
               automationsAvailable={health.data?.capabilities?.automations === true}
               tags={<RunTagsEditor run={run} open={tagsOpen} onOpenChange={setTagsOpen} />}
             />
-          </div>
+          </div>}
           {/* Status, not metadata: "this run wakes itself up at 14:20" belongs with the chip. */}
           <MonitoringSchedule run={run} />
           {/* Who ordered this task, and what it dispatched, are what the run IS doing right now. */}
           <DispatchParentLine run={run} />
-          <DispatchChildrenLine run={run} />
+          {simple ? null : <DispatchChildrenLine run={run} />}
 
-          <div data-slot="run-tabs" className="mt-1.5 flex items-end gap-1 md:mt-2.5">
+          {simple ? null : <div data-slot="run-tabs" className="mt-1.5 flex items-end gap-1 md:mt-2.5">
             {tabs ?? <FallbackTabs run={run} tab={tab} notesTab={!newView} terminalAvailable={health.data?.capabilities?.terminal === true} />}
-          </div>
+          </div>}
 
           {/* The rail earns its row only when it has more to say than "k of n done" (line 2). */}
           {!newView && railWanted(run.steps) ? (

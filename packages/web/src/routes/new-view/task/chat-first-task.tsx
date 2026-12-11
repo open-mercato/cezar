@@ -28,6 +28,7 @@ import { DesignNotePopup, DesignNotesTray } from '@/routes/task-preview/design-n
 import { useDesignNotes } from '@/routes/task-preview/design-notes'
 import { RunAppPanel } from '@/routes/task-preview/run-app'
 import { latestOpenAskCard, revealAskCard } from '@/routes/task-thread/ask-card'
+import { ThreadChatStyleContext } from '@/routes/task-thread/chat-style'
 import { RunHeader } from '@/routes/task-thread/run-header'
 import { NotesBody } from '@/routes/task-thread/task-notes'
 import { readDrawerState, writeDrawerState, type DrawerState } from '@/routes/task-workspace/drawer-state'
@@ -275,7 +276,7 @@ export function ChatFirstTask({
 
   return (
     <div data-route="task-workspace" data-arrangement="chat-first" data-run-id={run.id} className="flex h-full min-h-0 min-w-0 flex-col">
-      <RunHeader run={run} tab={isGitPane(pane) ? 'changes' : 'session'} onMarkedUnread={markedUnread} tabs={EMPTY_TABS} wide />
+      <RunHeader run={run} tab={isGitPane(pane) ? 'changes' : 'session'} onMarkedUnread={markedUnread} tabs={EMPTY_TABS} wide simple />
       {phone && !pane ? (
         // A phone has no room for a panel: its cards ride on one scrolling row above the chat.
         <WorkCards run={run} app={app} onOpenChanges={changesCard} onOpenApp={openApp} className="shrink-0 flex-row overflow-x-auto border-b border-border p-2 [&>*]:min-w-[220px]" />
@@ -292,7 +293,10 @@ export function ChatFirstTask({
           {/* The scroller a workspace column gives its view (`workspace-columns.tsx`): the chat's
               composer docks to it. */}
           <div data-slot="main" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
-            <ConversationColumn run={run} onMarkedUnread={onMarkedUnread} onOpenReference={openReference} />
+            {/* The goal and workspace chats' column, bubbles and composer width. */}
+            <ThreadChatStyleContext.Provider value={true}>
+              <ConversationColumn run={run} onMarkedUnread={onMarkedUnread} onOpenReference={openReference} />
+            </ThreadChatStyleContext.Provider>
           </div>
         </div>
         {pane ? (

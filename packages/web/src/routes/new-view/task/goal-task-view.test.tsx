@@ -60,11 +60,13 @@ const CHANGES = {
 
 let gitStatus: GitStatusResponse = { uncommitted: 0, unpushed: 2, behind: 0, ahead: 2 }
 let run: ApiRun = RUN
+let historyEvents: unknown[] = []
 
 beforeEach(() => {
   localStorage.clear()
   gitStatus = { uncommitted: 0, unpushed: 2, behind: 0, ahead: 2 }
   run = RUN
+  historyEvents = []
   vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(2000)
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const path = String(input)
@@ -77,7 +79,10 @@ beforeEach(() => {
     if (path === '/api/v1/projects') return json({ projects: [], bootProject: 'demo', projectsDir: '/p' })
     if (path === '/api/v1/providers/status') return json({ providers: [{ provider: 'claude', status: 'connected', enabled: true }] })
     if (path === `/api/v1/runs/${RUN.id}/git/status`) return json(gitStatus)
-    if (path.startsWith(`/api/v1/runs/${RUN.id}/history`)) return json({ events: [], olderCursor: null, newerCursor: null })
+    if (path.startsWith(`/api/v1/runs/${RUN.id}/history-context`)) return json({ contextEvents: [], asOfSeq: historyEvents.length })
+    if (path.startsWith(`/api/v1/runs/${RUN.id}/history`)) {
+      return json({ events: historyEvents, itemCount: historyEvents.length, liveCursor: 'live-0', asOfSeq: historyEvents.length, hasOlder: false })
+    }
     if (path.startsWith(`/api/v1/runs/${RUN.id}/events`)) return json([])
     if (path.startsWith(`/api/v1/runs/${RUN.id}/drafts`)) return json({ surfaces: {} })
     if (path.startsWith(`/api/v1/runs/${RUN.id}/changes`)) return json(CHANGES)
@@ -152,7 +157,80 @@ describe('the new view’s header git button (spec 2026-12-11-chat-first-task-vi
   })
 })
 
+const CHAT: unknown[] = [
+  { seq: 1, ts: '2026-12-11T08:00:00.000Z', type: 'turn.started', turnId: 'turn_1' },
+  { seq: 2, ts: '2026-12-11T08:00:01.000Z', type: 'item.completed', item: { kind: 'message', id: 'item_1', role: 'assistant', text: 'The send button is unified.' } },
+  { seq: 3, ts: '2026-12-11T08:00:02.000Z', type: 'user-message', text: 'Thanks!', imageCount: 0 },
+]
+
+const ASKED: ApiRun = { ...RUN, status: 'waiting', diffStat: { adds: 42, dels: 8, files: 2 }, steps: [
+  { id: 'task', name: 'Do the task', kind: 'agent', status: 'done', iterations: 1, tokensUsed: 0, sessionId: 's-1' },
+  { id: 'gate', name: 'Review', kind: 'agent', status: 'running', iterations: 1, tokensUsed: 0 },
+] }
+
+describe('the new view’s simple task header', () => {
+  it('keeps the title, the dot, the branch, Stop, Open in… and ⋯; drops workflow, step count, ±, + Tag, the state pill and the tab row', async () => {
+    run = ASKED
+    renderNewView()
+    const bar = await header()
+    await waitFor(() => expect(bar.getByRole('button', { name: 'More actions' })).toBeTruthy())
+    expect(bar.getByText('Unified send button')).toBeTruthy()
+    expect(document.querySelector('[data-slot="run-status-dot"]')).not.toBeNull()
+    expect(bar.getByRole('button', { name: 'Copy branch name cez/abc12345' })).toBeTruthy()
+    expect(bar.getByRole('button', { name: /^Stop/ })).toBeTruthy()
+    const root = document.querySelector<HTMLElement>('[data-slot="run-header"]')!
+    expect(root.querySelector('[data-slot="run-meta"]')).toBeNull()
+    expect(root.querySelector('[data-slot="step-tally"]')).toBeNull()
+    expect(root.querySelector('[data-slot="run-tags"]')).toBeNull()
+    expect(root.querySelector('[data-slot="run-tabs"]')).toBeNull()
+    expect(root.querySelector('[data-status]')).toBeNull()
+    expect(root.textContent).not.toMatch(/quick-task|of 2 done|\+42|Asked/)
+  })
+
+  it('draws the thread in the goal chat’s column and bubbles', async () => {
+    historyEvents = CHAT
+    renderNewView()
+    const bubble = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-slot="user-bubble"]')
+      if (!node) throw new Error('no bubble yet')
+      return node
+    })
+    expect(bubble.className).toContain('rounded-xl')
+    expect(bubble.className).not.toContain('rounded-br-md')
+    expect(document.querySelector('[data-route="task-thread"] .max-w-\\[860px\\]')).not.toBeNull()
+    expect(document.querySelector<HTMLElement>('[data-slot="assistant-message"]')?.className).toContain('text-sm')
+    expect(document.querySelector<HTMLElement>('[data-slot="thread-dock"]')?.style.getPropertyValue('--measure')).toBe('calc(860px - 12 * var(--spacing))')
+  })
+})
+
 describe('Classic /tasks/:id is unchanged', () => {
+  it('keeps its full header: workflow, step count, ±, + Tag, the state pill and the tab row', async () => {
+    run = ASKED
+    renderClassic()
+    const bar = await header()
+    await waitFor(() => expect(document.querySelector('[data-slot="run-meta"]')).not.toBeNull())
+    const meta = document.querySelector<HTMLElement>('[data-slot="run-meta"]')!
+    expect(meta.textContent).toMatch(/quick-task/)
+    expect(meta.querySelector('[data-slot="step-tally"]')?.textContent).toBe('1 of 2 done')
+    expect(meta.textContent).toMatch(/\+42/)
+    expect(meta.querySelector('[data-slot="run-tags"]')).not.toBeNull()
+    expect(bar.getAllByText('Asked').length).toBeGreaterThan(0)
+    expect(document.querySelector('[data-slot="run-tabs"]')).not.toBeNull()
+  })
+
+  it('keeps Classic’s thread bubbles and reading measure', async () => {
+    historyEvents = CHAT
+    renderClassic()
+    const bubble = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-slot="user-bubble"]')
+      if (!node) throw new Error('no bubble yet')
+      return node
+    })
+    expect(bubble.className).toBe('group max-w-[78%] min-w-0 self-end rounded-2xl rounded-br-md bg-muted px-[15px] py-2.5 text-ui leading-[1.55] wrap-anywhere md:max-w-[70%]')
+    expect(document.querySelector('[data-route="task-thread"] .max-w-\\[var\\(--measure\\)\\]')).not.toBeNull()
+    expect(document.querySelector<HTMLElement>('[data-slot="thread-dock"]')?.getAttribute('style')).toBeNull()
+  })
+
   it('keeps the stock header git button and today’s tab strip', async () => {
     renderClassic()
     const bar = await header()
