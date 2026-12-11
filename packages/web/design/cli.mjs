@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util'
 import { createServer as createViteServer } from 'vite'
 
 import { captureDesignScreenshots, resolveOptionalThemes, resolveOptionalWidths } from './screenshot.ts'
-import { createDesignViteConfig, findScenarioFiles, matchScenarioFiles } from './vite.design.config.ts'
+import { createDesignViteConfig, findScenarioFiles, matchScenarioFiles, parsePort } from './vite.design.config.ts'
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -44,7 +44,7 @@ Options:
   --shot-dir <dir>   Capture per-cell PNGs headlessly and exit (resolves under $CEZ_ARTIFACTS_DIR when set)
   --sheet <png>      Capture a stitched contact sheet PNG headlessly and exit (resolves under $CEZ_ARTIFACTS_DIR when set)
   --port <number>    Specific loopback port (default: OS-assigned free port)
-  --no-open          Never open a browser (always enforced)
+  --no-open          Accepted for compatibility; the browser never opens
   -h, --help         Show this help`)
   process.exit(0)
 }
@@ -57,7 +57,12 @@ if (matched.length === 0) {
 }
 
 const t0 = performance.now()
-const port = values.port ? Number(values.port) : await getFreePort()
+const requestedPort = values.port === undefined ? undefined : parsePort(values.port)
+if (requestedPort === null) {
+  console.error(`Invalid --port "${values.port}": expected an integer between 1 and 65535.`)
+  process.exit(1)
+}
+const port = requestedPort ?? (await getFreePort())
 const cacheDir = mkdtempSync(join(tmpdir(), 'cezar-design-vite-'))
 
 const server = await createViteServer(

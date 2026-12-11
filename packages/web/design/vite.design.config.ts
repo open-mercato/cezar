@@ -20,6 +20,13 @@ export function findScenarioFiles(dir: string = srcDir): string[] {
   return out.sort()
 }
 
+/** A `--port` value as a TCP port, or `null` when it is not an integer in 1–65535. */
+export function parsePort(raw: string): number | null {
+  if (!/^\d+$/.test(raw.trim())) return null
+  const port = Number(raw)
+  return port >= 1 && port <= 65535 ? port : null
+}
+
 function normalizeName(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]/g, '')
 }

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { describe, expect, it } from 'vitest'
 
-import { createDesignViteConfig, matchScenarioFiles } from '../design/vite.design.config'
+import { createDesignViteConfig, matchScenarioFiles, parsePort } from '../design/vite.design.config'
 import prodConfig from '../vite.config'
 
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -23,6 +23,12 @@ describe('design mode config and production exclusion', () => {
     expect(cfg.server?.strictPort).toBe(true)
     expect(cfg.server?.open).toBe(false)
     expect(cfg.cacheDir).toBe('/tmp/cezar-design-test-cache')
+  })
+
+  it('accepts only integer --port values in 1–65535', () => {
+    expect(parsePort('45123')).toBe(45123)
+    expect(parsePort(' 8080 ')).toBe(8080)
+    for (const bad of ['abc', '0', '65536', '-1', '80.5', '']) expect(parsePort(bad)).toBeNull()
   })
 
   it('matches scenario files by path and by readFileSync component: fallback', () => {

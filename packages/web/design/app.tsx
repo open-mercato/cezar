@@ -45,7 +45,7 @@ function FrameCanvas({
     if (!el) return
     const postHeight = () => {
       const h = Math.ceil(el.getBoundingClientRect().height)
-      if (h > 0) window.parent?.postMessage({ type: 'cez-design-height', id: window.name, height: h }, '*')
+      if (h > 0) window.parent?.postMessage({ type: 'cez-design-height', id: window.name, height: h }, window.location.origin)
     }
     postHeight()
     const observer = new ResizeObserver(postHeight)
@@ -121,6 +121,11 @@ function FrameHost({
   )
 }
 
+// Frames are served by this same design server; anything else is not a height report (CodeQL #163).
+export function isTrustedDesignMessage(e: Pick<MessageEvent, 'origin'>, ownOrigin: string): boolean {
+  return e.origin === ownOrigin
+}
+
 function AutoIframe({
   src,
   width,
@@ -137,6 +142,7 @@ function AutoIframe({
 
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
+      if (!isTrustedDesignMessage(e, window.location.origin)) return
       if (e.data?.type === 'cez-design-height' && e.data?.id === frameId && typeof e.data.height === 'number') {
         setHeight(Math.max(80, Math.ceil(e.data.height) + 2))
         setSized(true)

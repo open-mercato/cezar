@@ -1,7 +1,15 @@
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { DesignApp } from '../design/app'
+import { DesignApp, isTrustedDesignMessage } from '../design/app'
+
+describe('design frame height messages', () => {
+  it('trusts only messages from the design server origin', () => {
+    expect(isTrustedDesignMessage({ origin: 'http://127.0.0.1:4100' }, 'http://127.0.0.1:4100')).toBe(true)
+    expect(isTrustedDesignMessage({ origin: 'https://evil.example' }, 'http://127.0.0.1:4100')).toBe(false)
+    expect(isTrustedDesignMessage({ origin: 'null' }, 'http://127.0.0.1:4100')).toBe(false)
+  })
+})
 
 describe('DesignApp empty scenario handling', () => {
   afterEach(() => {
