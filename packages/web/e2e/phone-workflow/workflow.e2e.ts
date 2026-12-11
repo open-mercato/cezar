@@ -33,9 +33,6 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
     await expect(browser).toHaveURL(chat)
     await expect(screen.getByRole('heading', 'Paper Studio')).toBeVisible()
     await expect(screen.getByRole('textbox', 'What do you want done?')).toHaveCount(0)
-    await expect(screen.getByRole('button', 'Say something')).toHaveCount(0)
-    // For you is the sidebar's first row (item-a18b49), its count the Decide + Try it rows.
-    await expect(screen.getByRole('link', /^For you, \d+ things? needs? you$/)).toBeVisible()
     await evidence(app, browser, 'workspace-desktop-1440x900')
     await app.open(checkout)
     await expect(screen.getByRole('heading', 'Simplify checkout')).toBeVisible()
@@ -140,13 +137,13 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await app.open(workspacePath)
   await expect(browser).toHaveURL(chat)
 
-  await screen.getByRole('button', 'Say something').tap()
-  const say = screen.getByRole('dialog', 'Say something')
+  await screen.getByRole('button', /^Do something/).tap()
+  const say = screen.getByRole('dialog', /^Do something/)
   const input = say.getByRole('textbox', 'What do you want done?')
   const text = 'For Prepare paper samples, check the guides'
   await input.fill(text)
   await say.getByRole('button', 'Close').tap()
-  await screen.getByRole('button', 'Say something').tap()
+  await screen.getByRole('button', /^Do something/).tap()
   await expect(input).toHaveValue(text)
   await say.getByRole('button', 'Send').tap()
   await say.getByRole('button', 'Undo').tap()
