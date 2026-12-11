@@ -114,6 +114,23 @@ export function useChatAway(ref: RefObject<HTMLElement | null>, scope?: string) 
     box.addEventListener('scroll', read, { passive: true })
     return () => box.removeEventListener('scroll', read)
   }, [ref, mark])
+  // A row that grows in place (streamed text, a late card, a working line) adds no row for
+  // `settle`: while pinned, follow the growth to the end (item-fd376e).
+  useEffect(() => {
+    const box = ref.current
+    if (!box || typeof ResizeObserver === 'undefined') return undefined
+    const follow = () => { if (pinned.current) box.scrollTop = box.scrollHeight }
+    const sizes = new ResizeObserver(follow)
+    const watch = () => {
+      sizes.disconnect()
+      sizes.observe(box)
+      for (const child of box.children) sizes.observe(child)
+    }
+    watch()
+    const rows = typeof MutationObserver === 'undefined' ? null : new MutationObserver(watch)
+    rows?.observe(box, { childList: true })
+    return () => { sizes.disconnect(); rows?.disconnect() }
+  }, [ref])
   const jump = useCallback(() => {
     const box = ref.current
     if (!box) return
@@ -153,5 +170,7 @@ export function useChatAway(ref: RefObject<HTMLElement | null>, scope?: string) 
   }, [scope])
   /** Whether the reader was at the tail when last measured. */
   const atTail = useCallback(() => pinned.current, [])
-  return { away, fresh, jump, revealAt, settle, atTail }
+  /** Re-measure after a programmatic scroll (an anchor), so growth does not pull it back to the tail. */
+  const sync = useCallback(() => { if (ref.current) mark(ref.current) }, [ref, mark])
+  return { away, fresh, jump, revealAt, settle, atTail, sync }
 }

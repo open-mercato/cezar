@@ -36,7 +36,7 @@ export function createChecklistItemActions({ client, managerId, goalId, paused, 
   goalId: string
   /** A paused workspace holds the message for Resume instead of refusing it. */
   paused: boolean
-  navigate: (to: string) => void
+  navigate: (to: string, options?: { state?: { toChatEnd: true } }) => void
 }): ChecklistItemActions {
   const refresh = () => Promise.all([
     client.invalidateQueries({ queryKey: goalQueryKeys.detail(managerId, goalId), exact: true }),
@@ -66,7 +66,8 @@ export function createChecklistItemActions({ client, managerId, goalId, paused, 
         client.setQueryData<ManagerMessagesResponse>(goalQueryKeys.messages(managerId, goalId), (response) =>
           response ? { ...response, messages: [...response.messages.filter((m) => m.id !== message.id), message] } : response)
         void client.invalidateQueries({ queryKey: goalQueryKeys.messages(managerId, goalId), exact: true })
-        navigate(`${goalPath(managerId, goalId)}#message-${encodeURIComponent(message.id)}`)
+        // Back to the chat, once, at its end. A state flag, not a `#message-` anchor that re-centred on every reply (item-fd376e).
+        navigate(goalPath(managerId, goalId), { state: { toChatEnd: true } })
       } catch (cause) {
         failed('Could not ask for status')(cause)
       }

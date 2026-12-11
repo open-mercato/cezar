@@ -18,6 +18,12 @@ const mocks = vi.hoisted(() => ({
   requestRemoval: vi.fn(),
   runs: [] as unknown[],
   prStatus: {} as Record<string, ReferenceStatus>,
+  scrollInto: vi.fn(),
+}))
+
+vi.mock('@/lib/scroll-within', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  scrollIntoOwnContainer: (...args: unknown[]) => mocks.scrollInto(...args),
 }))
 
 vi.mock('./goal-data', async (importOriginal) => ({
@@ -158,9 +164,11 @@ describe('GoalChecklistSection', () => {
 
   it('selects and scrolls to the item a chat TODO chip opened, open or done', async () => {
     const scrolled: string[] = []
-    const scroll = vi.fn(function (this: HTMLElement) { scrolled.push(this.getAttribute('data-slot')!) })
+    mocks.scrollInto.mockImplementation((target: HTMLElement) => { scrolled.push(target.getAttribute('data-slot')!) })
+    // Only the panel's own scroller moves: scrollIntoView would also shift the page (item-fd376e).
+    const native = vi.fn()
     const original = Element.prototype.scrollIntoView
-    Element.prototype.scrollIntoView = scroll
+    Element.prototype.scrollIntoView = native
     onTestFinished(() => { Element.prototype.scrollIntoView = original })
     const goal = baseGoal({ checklist: { mine: [
       mine('a', 'Titles overlap', false, { fromMessageId: 'm1' }),
@@ -177,6 +185,7 @@ describe('GoalChecklistSection', () => {
 
     renderSection({ goal, mode: 'done', focusItem: { id: 'c', key: 'k2' } })
     await waitFor(() => expect(scrolled).toEqual(['whats-left-item-a', 'whats-left-item-c']))
+    expect(native).not.toHaveBeenCalled()
     expect(document.querySelector('[data-slot="whats-left-item-c"]')!.className).toContain('ring-2')
   })
 

@@ -62,7 +62,7 @@ describe('createChecklistItemActions', () => {
       aboutItem: { id: 'item-1', title: 'Write the release notes' },
     })
     expect(client.getQueryData<{ messages: { id: string }[] }>(goalQueryKeys.messages('ws', 'g1'))!.messages.map((m) => m.id)).toEqual(['msg-1'])
-    expect(navigate).toHaveBeenCalledWith('/ws/ws/goals/g1#message-msg-1')
+    expect(navigate).toHaveBeenCalledWith('/ws/ws/goals/g1', { state: { toChatEnd: true } })
   })
 
   it('holds the status question for Resume in a paused workspace', async () => {

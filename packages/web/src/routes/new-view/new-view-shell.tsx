@@ -116,6 +116,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
     <PhoneHistory>
     <PhoneNamesContext.Provider value={phoneChrome ? names : null}>
     <PhoneWorkspacesContext.Provider value={phoneChrome ? { active, all: workspaces } : null}>
+      {/* overflow-clip, not hidden: a hidden box is still a scroll container that script can move (item-fd376e). */}
       <div
         ref={shellRef}
         data-slot="new-view-shell"
@@ -123,7 +124,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
         data-chromeless={chromeless ? '' : undefined}
         data-sidebar-mode={mode}
         style={phoneChrome ? ({ '--phone-bar': '3.5rem' } as CSSProperties) : undefined}
-        className="flex h-dvh overflow-hidden bg-background text-foreground pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
+        className="flex h-dvh overflow-clip bg-background text-foreground pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
       >
         {desktop === 'macos' ? <div data-tauri-drag-region="" className="fixed inset-x-0 top-0 z-[60] h-[28px] select-none" /> : null}
         {phone || mode !== 'full' ? null : (
@@ -131,7 +132,7 @@ export function NewViewShell({ children, banner, footerBanner }: { children: Rea
             <NewViewSidebar />
           </SidebarFrame>
         )}
-        <div className={cn('relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] overflow-hidden', desktop === 'macos' ? 'pt-[28px]' : 'pt-[env(safe-area-inset-top)]')}>
+        <div className={cn('relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] overflow-clip', desktop === 'macos' ? 'pt-[28px]' : 'pt-[env(safe-area-inset-top)]')}>
           <div data-slot="banner-slot" className="row-start-1">
             {banner}
             {bare && !phone ? <BareTop /> : null}
