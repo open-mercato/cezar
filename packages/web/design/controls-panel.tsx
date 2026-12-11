@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { type MouseEvent, useEffect, useState } from 'react'
 
 import { cn } from '@/lib/utils'
 
@@ -46,6 +46,15 @@ interface FieldProps {
   onChange: (path: Path, next: unknown) => void
 }
 
+/** Buttons inside a `<summary>` must not also toggle the section open or closed. */
+function inSummary(action: () => void) {
+  return (e: MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    action()
+  }
+}
+
 function ChangedDot({ changed, onReset, path }: { changed: boolean; onReset: () => void; path: string }) {
   if (!changed) return <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full shadow-[inset_0_0_0_1px_var(--border)]" />
   return (
@@ -53,7 +62,7 @@ function ChangedDot({ changed, onReset, path }: { changed: boolean; onReset: () 
       type="button"
       title={`Changed — reset ${path}`}
       aria-label={`Reset ${path}`}
-      onClick={onReset}
+      onClick={inSummary(onReset)}
       className="size-1.5 shrink-0 rounded-full bg-primary"
     />
   )
@@ -72,6 +81,35 @@ function TextInput({ value, long, onCommit, ariaLabel }: { value: string; long: 
     className: cn(INPUT, long && 'min-h-14 resize-y leading-snug'),
   }
   return long ? <textarea rows={2} {...props} /> : <input {...props} />
+}
+
+/** Keeps the typed text locally so clearing or typing "-" doesn't snap back; commits only valid numbers. */
+function NumberInput({ value, integer, onCommit, ariaLabel }: { value: number | undefined; integer: boolean; onCommit: (v: number) => void; ariaLabel: string }) {
+  const text = value === undefined ? '' : String(value)
+  const [draft, setDraft] = useState(text)
+  useEffect(() => setDraft((d) => (Number(d) === value && d.trim() !== '' ? d : text)), [text, value])
+  const parse = (raw: string) => {
+    if (raw.trim() === '') return undefined
+    const n = Number(raw)
+    return Number.isFinite(n) && (!integer || Number.isInteger(n)) ? n : undefined
+  }
+  return (
+    <input
+      aria-label={ariaLabel}
+      type="number"
+      step={integer ? 1 : 'any'}
+      value={draft}
+      onChange={(e) => {
+        setDraft(e.target.value)
+        const n = parse(e.target.value)
+        if (n !== undefined && n !== value) onCommit(n)
+      }}
+      onBlur={() => {
+        if (parse(draft) === undefined) setDraft(text)
+      }}
+      className={cn(INPUT, 'font-mono')}
+    />
+  )
 }
 
 function JsonInput({ value, onCommit, ariaLabel }: { value: unknown; onCommit: (v: unknown) => void; ariaLabel: string }) {
@@ -150,14 +188,7 @@ function Control({ node, value, base, path, name, depth, onChange }: Omit<FieldP
       return <TextInput ariaLabel={id} value={typeof value === 'string' ? value : ''} long={node.long} onCommit={(v) => onChange(path, v)} />
     case 'number':
       return (
-        <input
-          aria-label={id}
-          type="number"
-          step={node.integer ? 1 : 'any'}
-          value={typeof value === 'number' ? value : ''}
-          onChange={(e) => e.target.value !== '' && onChange(path, Number(e.target.value))}
-          className={cn(INPUT, 'font-mono')}
-        />
+        <NumberInput ariaLabel={id} integer={node.integer} value={typeof value === 'number' ? value : undefined} onCommit={(v) => onChange(path, v)} />
       )
     case 'union': {
       const i = activeOption(node, value)
@@ -261,6 +292,7 @@ function itemHint(item: unknown): string {
 function Field(props: FieldProps) {
   const { node, value, base, path, name, required, depth, onChange } = props
   const id = path.join('.')
+  const [open, setOpen] = useState(true)
   const changed = !same(value, base)
   const reset = () => onChange(path, cloneJson(base))
   const block = node.kind === 'object' || node.kind === 'array' || node.kind === 'union' || node.kind === 'json'
@@ -269,7 +301,7 @@ function Field(props: FieldProps) {
       <ChangedDot changed={changed} onReset={reset} path={id} />
       <span className="truncate">{name}</span>
       {!required && value !== undefined ? (
-        <button type="button" aria-label={`Unset ${id}`} title="Optional — remove" onClick={() => onChange(path, undefined)} className={SMALL_BTN}>
+        <button type="button" aria-label={`Unset ${id}`} title="Optional — remove" onClick={inSummary(() => onChange(path, undefined))} className={SMALL_BTN}>
           ×
         </button>
       ) : null}
@@ -285,7 +317,7 @@ function Field(props: FieldProps) {
     )
   if (block && depth <= 2) {
     return (
-      <details open={depth <= 2 || changed} data-path={id} className="group min-w-0">
+      <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)} data-path={id} className="group min-w-0">
         <summary className="flex cursor-pointer list-none items-center gap-1.5 py-0.5 [&::-webkit-details-marker]:hidden">
           {head}
           <span className="text-[10px] text-muted-foreground group-open:rotate-90">›</span>

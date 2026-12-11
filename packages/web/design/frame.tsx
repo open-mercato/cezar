@@ -121,6 +121,7 @@ function FrameCanvas({ mod, scenario, patch, theme }: { mod: DesignScenarioModul
       if (h > 0) window.parent?.postMessage({ type: 'cez-design-height', id: window.name, height: h }, window.location.origin)
     }
     postHeight()
+    if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(postHeight)
     observer.observe(el)
     return () => observer.disconnect()
@@ -175,6 +176,8 @@ export function FrameHost({ entries, initial }: { entries: readonly DesignScenar
   const [state, setState] = useState<FrameState>(initial)
   const loaded = useRef(new Map<string, DesignScenarioModule>([[initial.mod.component.toLowerCase(), initial.mod]]))
   const waiters = useRef<Array<() => void>>([])
+  // Only the newest set() may land: an older one still loading its module must not overwrite it.
+  const seq = useRef(0)
 
   useEffect(() => {
     const done = waiters.current.splice(0)
@@ -187,12 +190,14 @@ export function FrameHost({ entries, initial }: { entries: readonly DesignScenar
       list: () => [...loaded.current.values()].map(catalogItem),
       entries: () => entries.map(({ component, file, scenarioCount }) => ({ component, file, scenarioCount })),
       set: async ({ component, scenario: scenarioId, theme, patch }: FrameTarget) => {
+        const request = ++seq.current
         let mod = loaded.current.get(component.toLowerCase())
         if (!mod) {
           const entry = findEntry(entries, component)
           if (!entry) return
           mod = await loadEntry(entry)
           loaded.current.set(component.toLowerCase(), mod)
+          if (request !== seq.current) return
         }
         const scenario = mod.scenarios.find((s) => s.id === scenarioId) ?? mod.scenarios[0]
         if (!scenario) return

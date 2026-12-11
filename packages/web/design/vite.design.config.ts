@@ -243,11 +243,13 @@ export function readScenarioMeta(file: string): ScenarioFileMeta {
   } catch {
     return { component: file }
   }
-  const compMatch = src.match(/component:\s*['"]([^'"]+)['"]/)
+  // `defineScenarios(` or `defineScenarios<Data>(`; read everything after it so a decoy earlier in
+  // the file (a helper's `scenarios: [`) is not mistaken for the module's list.
+  const defMatch = /\bdefineScenarios\s*(?:<[\s\S]*?>)?\s*\(/.exec(src)
+  const searchFrom = defMatch ? defMatch.index + defMatch[0].length : 0
+  const compMatch = /component:\s*['"]([^'"]+)['"]/.exec(src.slice(searchFrom)) ?? /component:\s*['"]([^'"]+)['"]/.exec(src)
   const component = compMatch?.[1] ?? file
 
-  const defIdx = src.indexOf('defineScenarios(')
-  const searchFrom = defIdx >= 0 ? defIdx : 0
   const scenariosMatch = /scenarios\s*:\s*\[/.exec(src.slice(searchFrom))
   if (!scenariosMatch) return { component }
 

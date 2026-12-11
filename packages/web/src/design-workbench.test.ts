@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
-import { addressCommand, addressQuery, isNavigation, parseAddress } from '../design/address'
+import { addressCommand, addressQuery, isNavigation, parseAddress, shellQuote } from '../design/address'
 import { cloneItem, getAt, setAt } from '../design/controls-panel'
 import { applyDataPatch, applyMergePatch, diffDataPatch, diffMergePatch, parsePatch, patchPaths } from '../design/patch'
-import { activeOption, formFromZod, schemaIssue } from '../design/schema-form'
+import { activeOption, formFromJsonSchema, formFromZod, schemaIssue } from '../design/schema-form'
 import { scenarioSnippet, tsLiteral } from '../design/snippet'
 import { fuzzyMatch } from '../design/switcher'
 
@@ -68,6 +68,16 @@ describe('design address', () => {
     )
     expect(addressCommand({ component: 'X', scenario: 'all' })).toBe('npm run design -- X')
   })
+
+  it('shell-quotes every value it interpolates', () => {
+    expect(shellQuote('GithubMergeBox')).toBe('GithubMergeBox')
+    expect(shellQuote('shots/a-1.png')).toBe('shots/a-1.png')
+    expect(shellQuote('a b')).toBe("'a b'")
+    expect(shellQuote("x; rm -rf ~ 'y'")).toBe(`'x; rm -rf ~ '\\''y'\\'''`)
+    expect(addressCommand({ component: 'Box$(id)', scenario: 'has space' }, { sheet: 'my sheet.png' })).toBe(
+      "npm run design -- 'Box$(id)' --scenario 'has space' --sheet 'my sheet.png'",
+    )
+  })
 })
 
 describe('design controls from a zod schema', () => {
@@ -93,6 +103,20 @@ describe('design controls from a zod schema', () => {
     expect(kinds.body).toEqual({ kind: 'string', long: true })
     expect(kinds.count).toEqual({ kind: 'number', integer: true })
     expect(kinds.tags?.kind).toBe('array')
+  })
+
+  it('handles multi-type and null-only JSON Schema types without recursing forever', () => {
+    expect(formFromJsonSchema({ type: ['null'] })).toEqual({ kind: 'enum', values: [null] })
+    const multi = formFromJsonSchema({ type: ['string', 'number'] })
+    expect(multi.kind).toBe('union')
+    if (multi.kind === 'union') expect(multi.options.map((o) => o.node.kind)).toEqual(['string', 'number'])
+    const nullable = formFromJsonSchema({ type: ['string', 'number', 'null'] })
+    expect(nullable.kind).toBe('union')
+    if (nullable.kind === 'union') {
+      expect(nullable.options).toHaveLength(3)
+      expect(activeOption(nullable, null)).toBe(2)
+      expect(activeOption(nullable, 3)).toBe(1)
+    }
   })
 
   it('reports the first schema issue as a path and message', () => {

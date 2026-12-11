@@ -67,14 +67,19 @@ export function isNavigation(from: DesignAddress, to: DesignAddress): boolean {
   return (from.component ?? '').toLowerCase() !== (to.component ?? '').toLowerCase() || (from.scenario ?? '') !== (to.scenario ?? '')
 }
 
+/** POSIX-shell quote: safe words stay bare, anything else is single-quoted. */
+export function shellQuote(value: string): string {
+  return /^[A-Za-z0-9._:/-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`
+}
+
 /** The headless/agent command that reproduces an address. */
 export function addressCommand(address: DesignAddress, opts: { sheet?: string } = {}): string {
   const parts = ['npm run design --']
-  if (address.component) parts.push(address.component)
-  if (address.scenario && address.scenario !== ALL_SCENARIOS) parts.push(`--scenario ${address.scenario}`)
-  if (address.patch && Object.keys(address.patch).length > 0) parts.push(`--patch '${JSON.stringify(address.patch).replaceAll("'", "'\\''")}'`)
-  if (address.themes?.length) parts.push(`--themes ${address.themes.join(',')}`)
-  if (address.widths?.length) parts.push(`--widths ${address.widths.join(',')}`)
-  if (opts.sheet) parts.push(`--sheet ${opts.sheet}`)
+  if (address.component) parts.push(shellQuote(address.component))
+  if (address.scenario && address.scenario !== ALL_SCENARIOS) parts.push('--scenario', shellQuote(address.scenario))
+  if (address.patch && Object.keys(address.patch).length > 0) parts.push('--patch', shellQuote(JSON.stringify(address.patch)))
+  if (address.themes?.length) parts.push('--themes', shellQuote(address.themes.join(',')))
+  if (address.widths?.length) parts.push('--widths', shellQuote(address.widths.join(',')))
+  if (opts.sheet) parts.push('--sheet', shellQuote(opts.sheet))
   return parts.join(' ')
 }

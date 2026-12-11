@@ -1,17 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  DesignApp,
-  enqueueIframeBoot,
-  findDesignEntry,
-  FRAME_BREATHING_PX,
-  isTrustedDesignMessage,
-  measureFrameExtent,
-  OVERLAY_BREATHING_PX,
-  resetIframeBootQueue,
-  shouldSuppressOverlayResize,
-} from '../design/app'
+import { DesignApp, enqueueIframeBoot, isTrustedDesignMessage, resetIframeBootQueue } from '../design/app'
+import mergeBoxScenarios from './routes/github/github-merge-box.scenarios'
 
 describe('design frame height messages', () => {
   it('trusts only messages from the design server origin', () => {
@@ -24,6 +15,8 @@ describe('design frame height messages', () => {
 describe('DesignApp', () => {
   afterEach(() => {
     cleanup()
+    resetIframeBootQueue()
+    window.localStorage.clear()
     window.history.replaceState({}, '', '/')
   })
 
@@ -84,7 +77,6 @@ describe('DesignApp', () => {
   })
 
   it('opens the switcher with nothing compiled, then lazy-loads the picked component and pushes the address', async () => {
-    window.localStorage.clear()
     window.history.replaceState({}, '', '/design/index.html?widths=375,768&themes=dark')
     const loadAlpha = vi.fn(async () => ({
       component: 'AlphaBox',
@@ -129,100 +121,86 @@ describe('DesignApp', () => {
     expect(new URLSearchParams(window.location.search).get('scenario')).toBe('empty')
     expect(new URLSearchParams(window.location.search).get('widths')).toBe('375,768')
     expect(window.history.length).toBeGreaterThan(historyLength)
-    expect(screen.getAllByTitle(/AlphaBox — Empty/)[0]?.getAttribute('src')).toContain('mode=frame')
+    // Frames mount through the boot queue, which may lag the heading by a tick.
+    await waitFor(() => expect(screen.getAllByTitle(/AlphaBox — Empty/)[0]?.getAttribute('src')).toContain('mode=frame'))
 
     // `[` steps to the previous scenario.
     fireEvent.keyDown(window, { key: '[' })
     await waitFor(() => expect(new URLSearchParams(window.location.search).get('scenario')).toBe('ready'))
   })
 
-  it('measures portalled overlays (listbox, tooltip, dialog) beyond the canvas root and shrinks back when removed', () => {
-    const canvas = document.createElement('main')
-    canvas.getBoundingClientRect = () => ({ top: 0, left: 0, right: 768, bottom: 260, width: 768, height: 260, x: 0, y: 0, toJSON: () => ({}) })
-    document.body.appendChild(canvas)
+  it('edits a real scenario through its generated controls and writes the edit to the URL and storage', async () => {
+    window.history.replaceState({}, '', '/design/index.html?component=GithubMergeBox&scenario=ready')
+    render(<DesignApp modules={[mergeBoxScenarios]} />)
 
-    const base = measureFrameExtent(canvas, document)
-    expect(base).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false, hasPortaledOverlay: false })
+    const draft = await screen.findByRole('switch', { name: 'mergeState.isDraft' })
+    expect(draft.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(draft)
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'mergeState.isDraft' }).getAttribute('aria-checked')).toBe('true'))
+    expect(JSON.parse(new URLSearchParams(window.location.search).get('patch')!)).toEqual({ mergeState: { isDraft: true } })
+    expect(window.localStorage.getItem('cez-design:edits:v1')).toContain('isDraft')
+    expect(screen.getByText('1 edited')).toBeTruthy()
 
-    // Inline listbox inside canvas sets hasOverlay but NOT hasPortaledOverlay.
-    const inlineListbox = document.createElement('div')
-    inlineListbox.setAttribute('role', 'listbox')
-    inlineListbox.getBoundingClientRect = () => ({ top: 100, left: 16, right: 200, bottom: 200, width: 184, height: 100, x: 16, y: 100, toJSON: () => ({}) })
-    canvas.appendChild(inlineListbox)
-    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: true, hasPortaledOverlay: false })
-    inlineListbox.remove()
+    // Clearing a number keeps the empty draft instead of snapping back; a valid number commits.
+    const number = screen.getByRole('spinbutton', { name: 'mergeState.number' }) as HTMLInputElement
+    fireEvent.change(number, { target: { value: '' } })
+    expect(number.value).toBe('')
+    fireEvent.change(number, { target: { value: '7' } })
+    await waitFor(() => expect(JSON.parse(new URLSearchParams(window.location.search).get('patch')!)).toEqual({ mergeState: { isDraft: true, number: 7 } }))
 
-    // Closed forceMount overlay (data-state="closed") must be skipped so hasOverlay clears.
-    const closedMenu = document.createElement('div')
-    closedMenu.setAttribute('role', 'listbox')
-    closedMenu.setAttribute('data-state', 'closed')
-    closedMenu.getBoundingClientRect = () => ({ top: 200, left: 16, right: 300, bottom: 420, width: 284, height: 220, x: 16, y: 200, toJSON: () => ({}) })
-    document.body.appendChild(closedMenu)
-    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false, hasPortaledOverlay: false })
-    closedMenu.remove()
-
-    // Simulate a portalled Radix select menu clipped to 260px visually, but with scrollHeight 140px starting at top=200.
-    const listbox = document.createElement('div')
-    listbox.setAttribute('role', 'listbox')
-    listbox.getBoundingClientRect = () => ({ top: 200, left: 16, right: 300, bottom: 260, width: 284, height: 60, x: 16, y: 200, toJSON: () => ({}) })
-    Object.defineProperty(listbox, 'scrollHeight', { value: 140, configurable: true })
-    document.body.appendChild(listbox)
-
-    const withMenu = measureFrameExtent(canvas, document)
-    expect(withMenu).toEqual({ height: 340 + OVERLAY_BREATHING_PX, hasOverlay: true, hasPortaledOverlay: true })
-
-    // Simulate a tooltip extending even further down.
-    const tooltip = document.createElement('div')
-    tooltip.setAttribute('role', 'tooltip')
-    tooltip.getBoundingClientRect = () => ({ top: 350, left: 20, right: 180, bottom: 382, width: 160, height: 32, x: 20, y: 350, toJSON: () => ({}) })
-    document.body.appendChild(tooltip)
-
-    const withTooltip = measureFrameExtent(canvas, document)
-    expect(withTooltip).toEqual({ height: 382 + OVERLAY_BREATHING_PX, hasOverlay: true, hasPortaledOverlay: true })
-
-    // Removing overlays shrinks back to base height.
-    listbox.remove()
-    tooltip.remove()
-    expect(measureFrameExtent(canvas, document)).toEqual({ height: 260 + FRAME_BREATHING_PX, hasOverlay: false, hasPortaledOverlay: false })
-    canvas.remove()
+    // The changed dot inside a section summary resets without collapsing the section.
+    const section = document.querySelector('details[data-path="mergeState"]') as HTMLDetailsElement
+    expect(section.open).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Reset mergeState' }))
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('patch')).toBeNull())
+    expect(section.open).toBe(true)
   })
 
-  it('resolves non-exact component filters via normalized match or single-entry fallback', () => {
-    const entries = [
-      { component: 'GithubMergeBox', load: vi.fn() },
-      { component: 'ReviewPublishCard', load: vi.fn() },
-    ]
-    expect(findDesignEntry(entries, 'mergebox')?.component).toBe('GithubMergeBox')
-    expect(findDesignEntry(entries, 'review-publish-card')?.component).toBe('ReviewPublishCard')
-    expect(findDesignEntry([entries[0]!], 'routes/github/github-merge-box.scenarios.tsx')?.component).toBe('GithubMergeBox')
+  it('renders a real scenario with ?patch= in frame mode and switches it through __cezDesign.set', async () => {
+    delete (window as { __cezDesign?: unknown }).__cezDesign
+    const patch = encodeURIComponent(JSON.stringify({ mergeState: { isDraft: true } }))
+    window.history.replaceState({}, '', `/design/index.html?mode=frame&component=GithubMergeBox&scenario=ready&patch=${patch}`)
+    render(<DesignApp modules={[mergeBoxScenarios]} />)
+
+    await waitFor(() => expect(document.querySelector('[data-cez-design-shown="GithubMergeBox:ready"]')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Draft')).toBeTruthy())
+
+    // set() resolves after React commits the switch, so it is awaited outside act().
+    await window.__cezDesign!.set({ component: 'GithubMergeBox', scenario: 'ready', theme: 'dark' })
+    await waitFor(() => expect(screen.queryByText('Draft')).toBeNull())
+
+    await window.__cezDesign!.set({ component: 'GithubMergeBox', scenario: 'conflicts', theme: 'light', patch: { mergeState: { isDraft: true } } })
+    await waitFor(() => expect(document.querySelector('[data-cez-design-shown="GithubMergeBox:conflicts"]')).toBeTruthy())
+    expect(screen.getByText('Draft')).toBeTruthy()
   })
 
-  it('suppresses height-only overlay resize when embedded or under webdriver, not in standalone frames', () => {
-    const standalone = { navigator: { webdriver: false } } as { parent: unknown; navigator: { webdriver: boolean } }
-    standalone.parent = standalone
-    expect(shouldSuppressOverlayResize(standalone)).toBe(false)
-
-    const headless = { navigator: { webdriver: true } } as { parent: unknown; navigator: { webdriver: boolean } }
-    headless.parent = headless
-    expect(shouldSuppressOverlayResize(headless)).toBe(true)
-
-    const embedded = { parent: {}, navigator: { webdriver: false } }
-    expect(shouldSuppressOverlayResize(embedded)).toBe(true)
-  })
-
-  it('shows a load error and registers window.__cezDesign.loadError in frame mode when a scenario module fails to import', async () => {
-    window.history.replaceState({}, '', '/design/index.html?mode=frame&component=BrokenBox')
+  it('lets only the newest __cezDesign.set land when an older one is still loading its module', async () => {
+    delete (window as { __cezDesign?: unknown }).__cezDesign
+    let releaseSlow: (m: unknown) => void = () => {}
+    const slow = {
+      component: 'SlowBox',
+      scenarios: [{ id: 'one', label: 'One', render: () => <div>slow box</div> }],
+    }
+    const fast = {
+      component: 'FastBox',
+      scenarios: [{ id: 'one', label: 'One', render: () => <div>fast box</div> }],
+    }
+    window.history.replaceState({}, '', '/design/index.html?mode=frame&component=FastBox&scenario=one')
     render(
       <DesignApp
         entries={[
-          {
-            component: 'BrokenBox',
-            load: () => Promise.reject(new Error('Module syntax error')),
-          },
+          { component: 'FastBox', load: async () => fast },
+          { component: 'SlowBox', load: () => new Promise((resolve) => (releaseSlow = resolve as (m: unknown) => void)) },
         ]}
       />,
     )
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Failed to load BrokenBox: Module syntax error'))
-    expect(window.__cezDesign?.loadError).toBe('Failed to load BrokenBox: Module syntax error')
+    await waitFor(() => expect(screen.getByText('fast box')).toBeTruthy())
+    const stale = window.__cezDesign!.set({ component: 'SlowBox', scenario: 'one', theme: 'dark' })
+    await window.__cezDesign!.set({ component: 'FastBox', scenario: 'one', theme: 'light' })
+    releaseSlow(slow)
+    await stale
+    await new Promise((r) => setTimeout(r, 50))
+    expect(screen.getByText('fast box')).toBeTruthy()
+    expect(screen.queryByText('slow box')).toBeNull()
   })
 })

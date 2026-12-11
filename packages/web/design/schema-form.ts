@@ -47,7 +47,8 @@ export function formFromJsonSchema(s: JsonSchema, key = ''): FormNode {
   const types = Array.isArray(s.type) ? s.type : s.type ? [s.type] : []
   if (types.length > 1) {
     const rest = types.filter((t) => t !== 'null')
-    const inner = formFromJsonSchema({ ...s, type: rest.length === 1 ? rest[0] : rest }, key)
+    if (rest.length === 0) return { kind: 'enum', values: [null] }
+    const inner = rest.length === 1 ? formFromJsonSchema({ ...s, type: rest[0] }, key) : unionNode(rest.map((t) => ({ ...s, type: t })), key)
     return types.includes('null') ? withNull(inner) : inner
   }
   switch (types[0]) {

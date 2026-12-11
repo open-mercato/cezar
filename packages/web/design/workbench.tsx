@@ -118,9 +118,16 @@ export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[]
   }, [])
 
   useEffect(() => {
-    if (!entry || mod) return
     setLoadError(undefined)
-    ensureLoaded(entry).catch((error: unknown) => setLoadError(error instanceof Error ? error.message : String(error)))
+    if (!entry || mod) return
+    // A late rejection for a component the user already left must not paint over the current view.
+    let cancelled = false
+    ensureLoaded(entry).catch((error: unknown) => {
+      if (!cancelled) setLoadError(error instanceof Error ? error.message : String(error))
+    })
+    return () => {
+      cancelled = true
+    }
   }, [entry, mod, ensureLoaded])
 
   // Fill in the scenario once the module is known, without adding a history entry.

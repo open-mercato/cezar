@@ -177,6 +177,36 @@ describe('design mode config and production exclusion', () => {
     expect(badJson.status).toBe(1)
   })
 
+  it('reads a generic defineScenarios<T>( call and skips a decoy scenarios: [ before it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cezar-design-meta-generic-'))
+    try {
+      const file = join(dir, 'generic.scenarios.tsx')
+      writeFileSync(
+        file,
+        [
+          "const helper = { component: 'Decoy', scenarios: [{ id: 'decoy', label: 'Decoy' }] }",
+          'export default defineScenarios<Map<string, Array<{ id: string }>> | null>({',
+          "  component: 'GenericWidget',",
+          '  scenarios: [',
+          "    { id: 'first', label: 'First' },",
+          "    { id: 'second', label: 'Second' },",
+          '  ],',
+          '})',
+        ].join('\n'),
+      )
+      expect(readScenarioMeta(file)).toEqual({
+        component: 'GenericWidget',
+        scenarioCount: 2,
+        scenarios: [
+          { id: 'first', label: 'First' },
+          { id: 'second', label: 'Second' },
+        ],
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('reads scenario ids and labels from a scenarios file without importing it', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cezar-design-meta-'))
     try {
