@@ -35,18 +35,21 @@ function stub(options: {
   rulesUnreadable?: boolean; policyUnreadable?: boolean; mergeStateStatus?: string;
   timeout?: 'before-request' | 'unknown' | 'after-merge'; moved?: boolean; freshHeadMoved?: boolean;
   closed?: boolean; merged?: boolean; readback?: 'unavailable' | 'different-url';
-  beforeWrite?: () => Promise<void>;
+  beforeWrite?: () => Promise<void>; review?: string; admin?: boolean; checks?: string;
 } = {}) {
   let merged = options.merged ?? false;
   let queued = options.queued ?? false;
   const headRefOid = options.moved ? nextHead : head;
   const url = options.host ? target.replace('github.com', options.host) : target;
-  const pr = { ...core, url, mergeStateStatus: options.mergeStateStatus ?? core.mergeStateStatus };
+  const pr = { ...core, url, mergeStateStatus: options.mergeStateStatus ?? core.mergeStateStatus, reviewDecision: options.review ?? core.reviewDecision };
   const forgeState = () => merged ? 'MERGED' : options.closed ? 'CLOSED' : 'OPEN';
   command.mockImplementation(async (args: string[]) => {
     const [mode, verb, subject] = args;
     if (mode === 'api') {
       if (verb === 'graphql') {
+        if (args.some((arg) => arg.includes('viewerCanMergeAsAdmin'))) {
+          return { data: { repository: { pullRequest: { viewerCanMergeAsAdmin: options.admin === true } } } };
+        }
         if (options.queueRead === 'unavailable') throw new Error('Cannot query field isInMergeQueue');
         return { data: { resource: {
           ...pr, state: forgeState(), isInMergeQueue: queued,
@@ -83,7 +86,7 @@ function stub(options: {
         headRefOid, state: forgeState(), mergeCommit: merged ? { oid: mergeCommit } : null,
       };
     }
-    if (args.at(-1) === 'statusCheckRollup') return { statusCheckRollup: [] };
+    if (args.at(-1) === 'statusCheckRollup') return { statusCheckRollup: options.checks ? [{ name: 'build', status: options.checks }] : [] };
     return { ...pr, headRefOid: options.freshHeadMoved ? nextHead : headRefOid, state: forgeState() };
   });
 }
@@ -122,6 +125,46 @@ describe('human GitHub merge executor', () => {
     stub(options);
     await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 409, code });
     expect(writes()).toEqual([]);
+  });
+
+  describe('admin bypass (automatic merges)', () => {
+    const adminReads = () => command.mock.calls.map(([args]) => args).filter((args) => args.some((arg: string) => arg.includes('viewerCanMergeAsAdmin')));
+
+    it('merges with --admin when a missing review is the only blocker and GitHub says the user may bypass it', async () => {
+      stub({ review: 'REVIEW_REQUIRED', admin: true });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ outcome: 'merged', bypassed: true });
+      expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', head, '--admin']]);
+    });
+
+    it('refuses without a write when the user cannot bypass the review', async () => {
+      stub({ review: 'REVIEW_REQUIRED', admin: false });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({
+        status: 409, error: 'A required review is missing and your GitHub account cannot bypass it.',
+      });
+      expect(adminReads()).toHaveLength(1);
+      expect(writes()).toEqual([]);
+    });
+
+    it('never bypasses running checks, and does not ask about admin rights then', async () => {
+      stub({ review: 'REVIEW_REQUIRED', admin: true, checks: 'IN_PROGRESS' });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ status: 409, error: 'Checks are still running.' });
+      expect(adminReads()).toEqual([]);
+      expect(writes()).toEqual([]);
+    });
+
+    it('a card’s merge never asks for the bypass', async () => {
+      stub({ review: 'REVIEW_REQUIRED', admin: true });
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 409, error: 'A required review is missing.' });
+      expect(adminReads()).toEqual([]);
+      expect(writes()).toEqual([]);
+    });
+
+    it('merges a ready pull request without --admin', async () => {
+      stub({ admin: true });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ outcome: 'merged' });
+      expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', head]]);
+      expect(adminReads()).toEqual([]);
+    });
   });
 
   it.each([

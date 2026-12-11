@@ -4338,6 +4338,37 @@ function mergeCliRefusal(error: unknown): ForgeMergeRefusal | undefined {
   return undefined;
 }
 
+/**
+ * Why a review-blocked PR must still not be merged with `--admin`. The eligibility ladder stops at
+ * the review blocker, so the checks are read again here: `--admin` would bypass them too.
+ */
+function bypassHold(state: ForgePrMergeState): string | undefined {
+  if (state.mergeable !== 'mergeable') return 'GitHub has not confirmed the branch merges cleanly yet.';
+  if (state.checksTier !== 'detailed') return 'GitHub could not read every check on this pull request.';
+  if (state.checks.some((check) => check.state === 'pending')) return 'Checks are still running.';
+  if (state.checks.some((check) => check.state !== 'passing')) return 'One or more checks are failing.';
+  return undefined;
+}
+
+const adminMergeSchema = z.object({
+  data: z.object({ repository: z.object({ pullRequest: z.object({ viewerCanMergeAsAdmin: z.boolean() }).nullable() }).nullable() }),
+});
+
+/** GitHub's own answer to "may this user bypass branch protection here" (admin or a bypass allowance). False on any doubt. */
+async function viewerCanMergeAsAdmin(repoRoot: string, repoRef: GithubRepoRef | null, number: number): Promise<boolean> {
+  if (!repoRef) return false;
+  try {
+    const out = await gh(repoRoot, [
+      'api', 'graphql', '--hostname', repoRef.host ?? GITHUB_COM,
+      '-f', 'query=query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){viewerCanMergeAsAdmin}}}',
+      '-f', `owner=${repoRef.owner}`, '-f', `repo=${repoRef.repo}`, '-F', `number=${number}`,
+    ], 10_000);
+    return adminMergeSchema.parse(JSON.parse(out)).data.repository?.pullRequest?.viewerCanMergeAsAdmin === true;
+  } catch {
+    return false;
+  }
+}
+
 async function mergePullRequest(
   repoRoot: string,
   repoRef: GithubRepoRef | null,
@@ -4442,8 +4473,16 @@ async function mergePullRequest(
       if (!current.methods.includes(input.method)) {
         return { merged: false, status: 409, error: 'That merge method is no longer enabled.', code: 'disabled-method', current };
       }
-      if (!current.canMerge) {
-        return { merged: false, status: 409, error: current.blockers[0]?.message ?? 'The pull request is not eligible to merge.', code: current.blockers.find(({ code }) => code === 'merge-queue')?.code ?? current.eligibility, current };
+      // Only a missing required review is bypassed, and only when GitHub says this user may.
+      const reviewBlocked = !current.canMerge && input.admin === true && current.reviewDecision === 'review-required'
+        && current.blockers.length === 1 && current.blockers[0]?.code === 'reviews';
+      const held = reviewBlocked ? bypassHold(current) : undefined;
+      const bypass = reviewBlocked && !held && await viewerCanMergeAsAdmin(repoRoot, repoRef, number);
+      if (!current.canMerge && !bypass) {
+        const error = reviewBlocked
+          ? held ?? 'A required review is missing and your GitHub account cannot bypass it.'
+          : current.blockers[0]?.message ?? 'The pull request is not eligible to merge.';
+        return { merged: false, status: 409, error, code: current.blockers.find(({ code }) => code === 'merge-queue')?.code ?? current.eligibility, current };
       }
       if (dryRun) {
         evictGithubProjectCaches(repoRoot);
@@ -4461,7 +4500,7 @@ async function mergePullRequest(
       }
       let dispatchedMethod: ForgeMergeMethod | undefined;
       try {
-        const { stderr } = await runGh(repoRoot, ['pr', 'merge', target.url, `--${input.method}`, '--match-head-commit', input.expectedHeadSha], 15_000, stillApproved);
+        const { stderr } = await runGh(repoRoot, ['pr', 'merge', target.url, `--${input.method}`, '--match-head-commit', input.expectedHeadSha, ...(bypass ? ['--admin'] : [])], 15_000, stillApproved);
         // gh can exit zero without sending the selected merge (an already merged PR or a queue race).
         if (!/was already merged|merge strategy for .* is set by the merge queue/i.test(stderr)) dispatchedMethod = input.method;
       } catch (error) {
@@ -4492,7 +4531,8 @@ async function mergePullRequest(
         }
         return ambiguous(ghStderr(error) && ghMergeFailure(error).error);
       }
-      return await observed(await readback(), dispatchedMethod) ?? ambiguous();
+      const result = await observed(await readback(), dispatchedMethod) ?? ambiguous();
+      return bypass && result.merged && result.outcome === 'merged' ? { ...result, bypassed: true } : result;
     };
     return dryRun ? await perform() : await withLifecycleFileLock(`${path}.lock`, perform, { wait: false });
   } catch (error) {

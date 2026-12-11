@@ -264,8 +264,11 @@ export const managerBashDenialSchema = z.object({
 });
 export type ManagerBashDenial = z.infer<typeof managerBashDenialSchema>;
 
-/** How a workspace proposes pull request merges in the manager view. Absent defaults to `card`. */
-export const mergeProposalsModeSchema = z.enum(['card', 'chip', 'off']);
+/**
+ * How a workspace handles pull request merges in the manager view. Absent defaults to `card`.
+ * `auto` merges as the user through gh, and falls back to a card when GitHub blocks it.
+ */
+export const mergeProposalsModeSchema = z.enum(['card', 'chip', 'off', 'auto']);
 export type MergeProposalsMode = z.infer<typeof mergeProposalsModeSchema>;
 /** A merge card's result when switching merge proposals off withdrew it: the cockpit shows nothing for it. */
 export const MERGE_PROPOSALS_OFF_RESULT = 'Withdrawn: merge proposals were turned off';
@@ -1288,6 +1291,11 @@ export const managerProposeActionResponseSchema = z.object({
   alsoWaitingIn: z.array(z.string()).optional(),
   /** A repeat handoff for the same goal and workspace: the waiting card took the new words, no new card. */
   updated: z.literal(true).optional(),
+  /** Merges set to `auto`: what the automatic merge did. `fallback` means it left the card above for the user. */
+  autoMerge: z.object({
+    outcome: z.enum(['merged', 'queued', 'already-merged', 'fallback']),
+    result: z.string(),
+  }).optional(),
 });
 
 export const managerTaskDetailQuerySchema = z.object({

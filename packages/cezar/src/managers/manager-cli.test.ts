@@ -11,6 +11,9 @@ const snapshot = {
 
 let workflows: unknown = { workflows: [] };
 
+/** What `POST /actions` answers; the default is a new pending card. */
+let actionsReply: unknown;
+
 function harness(env: Record<string, string> = {}, manager: Record<string, unknown> = {}, pending: Array<{ id: string; at: string }> = [], extra: Partial<ManagerCliIo> = {}) {
   const calls: Array<{ url: string; method: string; body?: unknown }> = [];
   const logs: string[] = [];
@@ -25,7 +28,7 @@ function harness(env: Record<string, string> = {}, manager: Record<string, unkno
       if (String(url).endsWith('/snapshot')) return Response.json(snapshot);
       if (String(url).endsWith('/managers/m1')) return Response.json({ id: 'm1', ...manager });
       if (String(url).includes('/messages?pending=1')) return Response.json({ messages: pending, hasMore: false });
-      if (String(url).endsWith('/actions')) return Response.json({ actionId: 'a1', status: 'pending' }, { status: 201 });
+      if (String(url).endsWith('/actions')) return Response.json(actionsReply ?? { actionId: 'a1', status: 'pending' }, { status: 201 });
       if (String(url).endsWith('/tasks')) return Response.json({ projectId: 'alpha', runId: 'new', ...(body?.fromMessage ? { forwarded: { messageId: 'u1', chars: 20_000, attachments: 1, skipped: ['huge.mov'] } } : {}), ...(body?.dispatch ? { notice: 'dispatch ignored: alpha runs tasks in place' } : {}) }, { status: 201 });
       if (String(url).endsWith('/task-message')) return Response.json({ ok: true, ...(body?.fromMessage ? { forwarded: { messageId: 'u1', chars: 20_000, attachments: 0 } } : {}) });
       if (String(url).endsWith('/task-cancel')) return Response.json({ runId: body?.runId, cancelled: true, status: 'cancelled', children: ['c1', 'c2'] });
@@ -535,6 +538,21 @@ describe('cez manager', () => {
     expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { action: { type: 'merge-pr', projectId: 'alpha', number: 4 }, reason: 'green' } });
     expect(calls.at(-1)?.url).toMatch(/\/workspace\/managers\/m1\/actions$/);
     expect(logs.join()).toContain('approval');
+  });
+
+  it.each([
+    [{ outcome: 'merged', result: 'Merged #4 automatically' }, /^Merged #4 automatically: merges are automatic/],
+    [{ outcome: 'fallback', result: 'Checks are still running' }, /^not merged automatically: Checks are still running\./],
+  ])('reports an automatic merge %j', async (autoMerge, said) => {
+    actionsReply = { actionId: 'a1', status: autoMerge.outcome === 'fallback' ? 'pending' : 'done', autoMerge };
+    const { run, logs } = harness();
+    try {
+      expect(await run('merge', '--project', 'alpha', '4')).toBe(0);
+    } finally {
+      actionsReply = undefined;
+    }
+    expect(logs[0]).toMatch(said);
+    expect(logs).toHaveLength(autoMerge.outcome === 'fallback' ? 2 : 1);
   });
 
   it('says so when the proposal is already waiting, instead of claiming a new card', async () => {

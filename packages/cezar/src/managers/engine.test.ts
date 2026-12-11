@@ -4600,6 +4600,62 @@ describe('ManagerEngine', () => {
       expect(store.state(id).notes[0]).toContain('Merged #7');
     });
 
+    describe('automatic merges', () => {
+      const pr = 'https://github.com/fixture-owner/fixture-repo/pull/7';
+      const notices = (id: string) => store.messages(id).filter((message) => message.kind === 'notice').map((message) => message.kind === 'notice' ? message.text : '');
+
+      it('merges at once as the user, with the admin bypass allowed, and posts the result', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => ({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash', bypassed: true }));
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        const proposed = await engine.propose(id, { action: merge, reason: 'green' });
+        expect(proposed).toMatchObject({ status: 'done', autoMerge: { outcome: 'merged', result: 'Merged #7 automatically as admin (required review bypassed)' } });
+        expect(executor).toHaveBeenCalledTimes(1);
+        expect(executor.mock.calls[0]?.[2]).toMatchObject({ method: 'squash', admin: true });
+        expect(actions(id)).toHaveLength(1);
+        expect(actions(id)[0]).toMatchObject({ status: 'done', mergeOutcome: 'merged', reason: 'green', result: 'Merged #7 automatically as admin (required review bypassed)' });
+        expect((await engine.summary(id))?.pendingActions).toBe(0);
+      });
+
+      it('falls back to the merge card with GitHub’s reason when it cannot merge', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => ({ merged: false, status: 409, error: 'Checks are still running.', code: 'blocked' }));
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        const proposed = await engine.propose(id, { action: merge });
+        expect(proposed).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback', result: 'Checks are still running' } });
+        expect(actions(id)).toEqual([expect.objectContaining({ status: 'pending' })]);
+        expect(notices(id)).toContain('Couldn’t merge #7 automatically: Checks are still running. It waits for your approval on its merge card.');
+        // The card's own approval merges the ordinary way, with no bypass.
+        if ('error' in proposed) throw proposed;
+        executor.mockResolvedValueOnce({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash' });
+        await engine.decide(id, proposed.actionId, 'approve');
+        expect(executor.mock.calls[1]?.[2]).not.toHaveProperty('admin');
+      });
+
+      it('a gh failure or exception ends in a card, never a stuck merge', async () => {
+        const engine = makeEngine({ merge: async () => { throw new Error('gh timed out'); } });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        expect(await engine.propose(id, { action: merge })).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback', result: 'gh timed out' } });
+        expect(actions(id).map((card) => card.status)).toEqual(['pending']);
+      });
+
+      it('a goal that keeps cards overrides the workspace’s automatic merges', async () => {
+        const goals = new GoalsStore(() => {});
+        const run = { id: 'r1', title: 'r1', status: 'done', workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0, pullRequestUrl: pr } as unknown as RunRecord;
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>();
+        const engine = makeEngine({ merge: executor, goalsStore: goals, projects: async () => [{ ...connected, runs: () => [run] }] });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        const goal = goals.create(id, { title: 'Careful', settings: { mergeProposals: 'card' } }, '2026-12-01T10:00:00.000Z');
+        goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'r1' }, '2026-12-01T10:00:00.000Z');
+        expect(await engine.propose(id, { action: merge })).toMatchObject({ status: 'pending' });
+        expect(executor).not.toHaveBeenCalled();
+      });
+    });
+
     it('records an already queued PR without dispatching', async () => {
       const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>();
       const engine = makeEngine({

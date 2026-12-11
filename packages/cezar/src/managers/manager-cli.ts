@@ -241,7 +241,8 @@ For review-only work pick a read-only one (review-pr when it exists).
   --json           the raw list`,
   merge: `cez manager merge --project <id> <number> [flags]
 
-Proposes merging a pull request; the user approves it in the chat.
+Proposes merging a pull request; the user approves it in the chat. When the user set merges
+to automatic, it merges right away as the user, or leaves the card with GitHub's reason.
   --project <id>     the project
   --method <m>       merge | squash | rebase
   --title <t>        the merge commit title
@@ -690,7 +691,12 @@ export async function runManagerCommand(
    */
   const propose = async (body: { action: Record<string, unknown>; reason?: string }, what: string) => {
     const before = await call<{ messages: Array<{ id: string; at: string }> }>('/messages?pending=1&limit=500');
-    const proposed = await call<{ actionId: string; replaced?: string[]; alsoWaitingIn?: string[] }>('/actions', { method: 'POST', body });
+    const proposed = await call<{ actionId: string; replaced?: string[]; alsoWaitingIn?: string[]; autoMerge?: { outcome: string; result: string } }>('/actions', { method: 'POST', body });
+    if (proposed.autoMerge && proposed.autoMerge.outcome !== 'fallback') {
+      io.log(`${proposed.autoMerge.result}: merges are automatic in this workspace, so no card was needed. cezar already posted the result in the chat.`);
+      return;
+    }
+    if (proposed.autoMerge) io.log(`not merged automatically: ${proposed.autoMerge.result}. cezar posted why in the chat; it now waits on a merge card instead.`);
     const waiting = before.messages.find((message) => message.id === proposed.actionId);
     io.log(waiting
       ? `already pending ${proposed.actionId} (proposed ${waiting.at}): ${what} still waits for the user's approval on that card, earlier in the chat. No new card was added; point the user to it instead of asking again.`
