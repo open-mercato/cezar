@@ -13,11 +13,12 @@ import { reduceThread, threadFooter } from './thread-state'
 
 const PROVIDERS = { providers: [{ provider: 'claude', status: 'connected', enabled: true }] }
 
-function renderUi(ui: ReactElement) {
+function renderUi(ui: ReactElement, bodies: Record<string, unknown> = {}) {
   vi.stubGlobal(
     'fetch',
     vi.fn((input: RequestInfo | URL) => {
-      const body = String(input) === '/api/v1/providers/status' ? PROVIDERS : []
+      const url = String(input)
+      const body = bodies[url] ?? (url === '/api/v1/providers/status' ? PROVIDERS : [])
       return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }))
     }),
   )
@@ -224,5 +225,46 @@ describe('OutcomeCard — three states', () => {
     renderUi(<ThreadView run={run('review', { diffStat: { adds: 2, dels: 1, files: 1 } })} thread={reduceThread(EVENTS)} />)
     await waitFor(() => expect(document.querySelector('[data-slot="outcome-card"]')).not.toBeNull())
     expect(document.querySelectorAll('[data-slot="thread-footer"]')).toHaveLength(1)
+  })
+})
+
+describe('a PR known only by number (#2772)', () => {
+  const PROJECT = {
+    '/api/v1/health': { bootProject: 'cezar', capabilities: {}, checks: [] },
+    '/api/v1/projects': {
+      bootProject: 'cezar',
+      projectsDir: '',
+      projects: [{ id: 'cezar', name: 'cezar', repoUrl: 'https://github.com/o/r' }],
+    },
+  }
+  const numberOnly = (status: RunStatus, extra: Partial<ApiRun> = {}) =>
+    run(status, {
+      markerRefs: { pr: 12320 },
+      prRefs: [{ number: 12320, origin: 'marker', at: '2026-11-11T12:00:00.000Z' }],
+      ...extra,
+    })
+  const card = (fixture: ApiRun) => {
+    const footer = threadFooter(fixture.status, undefined, false, false, undefined)
+    if (!footer || footer.state !== 'closed') throw new Error('expected a closed footer')
+    return <OutcomeCard run={fixture} thread={reduceThread([])} footer={footer} />
+  }
+
+  it('links the PR on the project’s repo, Open PR primary', async () => {
+    renderUi(card(numberOnly('done', { diffStat: { adds: 1, dels: 0, files: 1 } })), PROJECT)
+    await waitFor(() => expect(document.querySelector('[data-action="open-pr"]')).not.toBeNull())
+    const actions = document.querySelector('[data-slot="outcome-actions"]') as HTMLElement
+    expect([...actions.querySelectorAll('[data-action]')].map((el) => el.getAttribute('data-action'))).toEqual(['open-pr', 'review', 'archive'])
+    expect(actions.querySelector('[data-action="open-pr"]')?.getAttribute('href')).toBe('https://github.com/o/r/pull/12320')
+    expect(document.querySelector('[data-slot="pr-link"]')?.getAttribute('href')).toBe('https://github.com/o/r/pull/12320')
+  })
+
+  it('links it from the open-question footer too', async () => {
+    const fixture = numberOnly('failed', { awaitingAnswerSince: '2026-11-11T12:06:23.000Z' })
+    renderUi(<ThreadView run={fixture} thread={reduceThread([])} />, PROJECT)
+    await waitFor(() =>
+      expect(document.querySelector('[data-slot="thread-footer"] [data-slot="pr-link"]')?.getAttribute('href')).toBe(
+        'https://github.com/o/r/pull/12320',
+      ),
+    )
   })
 })
