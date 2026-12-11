@@ -4,6 +4,7 @@ import {
   TASK_STATES,
   TASK_STATE_META,
   type AddGoalChecklistItemInput,
+  type ChatMessageLocation,
   type CreateGoalInput,
   type Goal,
   type GoalChecklist,
@@ -406,6 +407,35 @@ export async function deleteGoalMemory(
 }
 
 // ---- goal chat ------------------------------------------------------------------------------
+
+export function chatMessageLocationKey(managerId: string, messageId: string) {
+  return ['workspace', 'managers', managerId, 'chat-message', messageId] as const
+}
+
+/** Which thread holds this id: this goal, another goal, or the workspace chat. `404` when it is gone. */
+export async function locateChatMessage(
+  managerId: string,
+  messageId: string,
+  opts?: { signal?: AbortSignal },
+): Promise<ChatMessageLocation> {
+  return unwrap(
+    await managers()[':id']['chat-messages'][':messageId'].$get(
+      { param: { id: encodeURIComponent(managerId), messageId: encodeURIComponent(messageId) } },
+      { init: { signal: opts?.signal } },
+    ),
+    goalPath(managerId, `/chat-messages/${encodeURIComponent(messageId)}`),
+  )
+}
+
+export function useChatMessageLocation(managerId: string | undefined, messageId: string | undefined) {
+  return useQuery({
+    queryKey: managerId && messageId ? chatMessageLocationKey(managerId, messageId) : ['workspace', 'managers', 'none', 'chat-message'],
+    queryFn: ({ signal }) => locateChatMessage(managerId!, messageId!, { signal }),
+    enabled: Boolean(managerId && messageId),
+    retry: false,
+    staleTime: 30_000,
+  })
+}
 
 export async function getGoalMessages(
   managerId: string,

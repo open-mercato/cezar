@@ -16,6 +16,7 @@ import { useChatAway, useChatMyMessages } from '@/components/my-messages/use-cha
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { goalProposalLabel, goalProposalOptions, goalProposalQuestion, type GoalProposalPick } from '@/lib/managers'
+import { scrollWithin } from '@/lib/scroll-within'
 import { cn } from '@/lib/utils'
 import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manager-approval'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
@@ -25,6 +26,7 @@ import { ReplySelection, useReplyQuoteActions } from '@/routes/task-thread/reply
 import { supersededAskIds, type AttachmentEntry, type ManagerMessage, type ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { anchorTarget } from './anchor-seek'
+import { highlightChatMessage, SEEK_CHAT_MESSAGE } from './goal/chat-message-href'
 import { chatNavItems } from './chat-nav-items'
 import { QuestionNav, useQuestionCursor, useQuestionKeys, useQuestionSwipe } from './goal/question-nav'
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
@@ -199,7 +201,9 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   const location = useLocation()
   const phone = useNewViewPhone()
   const inQuestionStack = phone && Boolean(questionStackWorkspace(location.state))
-  const target = phone ? anchorTarget(location.hash) : null
+  const hashTarget = anchorTarget(location.hash)
+  const linkedMessageId = hashTarget?.startsWith('message-') ? hashTarget.slice('message-'.length) : null
+  const target = phone ? hashTarget : null
   const navigationKey = target ? location.key : undefined
   const decisionId = decisionIdOf(target)
   const prTitles = usePrTitles(messages)
@@ -270,6 +274,22 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
       void fetchNextPage()
     }
   }, [decisionId, fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, messages])
+  // A checklist item raised in this workspace chat may sit on an older page.
+  useEffect(() => {
+    if (linkedMessageId && hasNextPage && fetchNextPage && !isFetching && !isFetchNextPageError && !messages.some((message) => message.id === linkedMessageId)) {
+      void fetchNextPage()
+    }
+  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, linkedMessageId, messages])
+  const messageMark = useRef<string | null>(null)
+  const [messageSeek, setMessageSeek] = useState(0)
+  useEffect(() => {
+    const onSeek = (event: Event) => {
+      const id = (event as CustomEvent<unknown>).detail
+      if (id === linkedMessageId) setMessageSeek((tick) => tick + 1)
+    }
+    window.addEventListener(SEEK_CHAT_MESSAGE, onSeek)
+    return () => window.removeEventListener(SEEK_CHAT_MESSAGE, onSeek)
+  }, [linkedMessageId])
 
   // Follow the tail only from the tail: a reader scrolled up stays put and the control counts what arrived.
   const scroll = useChatAway(box, workspace.id)
@@ -279,6 +299,18 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
     const node = box.current
     if (!node) return
     settle(tail)
+    // Land once per link click; later messages follow the tail as usual.
+    const mark = linkedMessageId ? `${location.key}:${linkedMessageId}:${messageSeek}` : null
+    if (linkedMessageId && messageMark.current !== mark) {
+      const row = node.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(linkedMessageId)}"]`)
+      if (row) {
+        messageMark.current = mark
+        scrollWithin(node, row)
+        sync()
+        highlightChatMessage(row)
+        return
+      }
+    }
     if (target && navigationKey && jumped.current !== navigationKey) {
       const card = target === 'needs-you' && !linkedProposal
         ? node.querySelector('[data-slot="manager-ask"][data-resolved="false"], [data-slot="manager-action"][data-status="pending"]')
@@ -292,7 +324,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
     }
     // The reply line changing height keeps a pinned reader at the tail too.
     if (atTail()) node.scrollTop = node.scrollHeight
-  }, [linkedProposal, navigationKey, tail, settle, atTail, sync, open?.id, target])
+  }, [linkedMessageId, linkedProposal, location.key, messageSeek, navigationKey, tail, settle, atTail, sync, open?.id, target])
 
   // The task page's "your messages" control (item-131d7d): your messages and the questions asked you.
   const navItems = useMemo(() => chatNavItems(stream), [stream])

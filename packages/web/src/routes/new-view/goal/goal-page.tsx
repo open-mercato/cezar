@@ -73,7 +73,9 @@ import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } f
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
 import { AskedLine, GoalReplyLine, GoalReviewReceipt } from './goal-reply-line'
 import { useQuestionCursor } from './question-nav'
+import { highlightChatMessage, SEEK_CHAT_MESSAGE } from './chat-message-href'
 import { GoalChecklistSection } from './goal-checklist-section'
+import { useSeekGoalMessage } from './goal-message-seek'
 import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
 import { deriveWhatsLeftItems, GoalWhatsLeftControl, isRoutineGoal } from './goal-whats-left'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
@@ -250,8 +252,18 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   sending?: boolean
   onSendStarter?: (prompt: string) => void
 }) {
-  const { hash } = useLocation()
+  const { hash, key: locationKey } = useLocation()
   const jumped = useRef<string | undefined>(undefined)
+  const highlighted = useRef<string | null>(null)
+  const [seekTick, setSeekTick] = useState(0)
+  useEffect(() => {
+    const onSeek = (event: Event) => {
+      const id = (event as CustomEvent<unknown>).detail
+      if (typeof id === 'string' && id.length > 0) setSeekTick((tick) => tick + 1)
+    }
+    window.addEventListener(SEEK_CHAT_MESSAGE, onSeek)
+    return () => window.removeEventListener(SEEK_CHAT_MESSAGE, onSeek)
+  }, [])
   const origin = useMemo(() => ({ id: manager.id, name: manager.name }), [manager.id, manager.name])
   const open = useMemo(() => new Set(decisions.map((decision) => decision.id)), [decisions])
   // Keep the reply line and pending decisions responsive while React renders history.
@@ -294,17 +306,19 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
     const target = hash.startsWith(DECISION_HASH)
       ? node.querySelector<HTMLElement>(`[id="${CSS.escape(safeDecode(hash.slice(1)))}"]`)
       : messageId ? node.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`) : null
-    if (target && !target.hidden) {
+    // A message link lands once per click; after that new messages follow the tail as usual.
+    const mark = `${locationKey}:${messageId ?? ''}:${seekTick}`
+    const landed = messageId !== null && highlighted.current === mark
+    if (target && !target.hidden && !landed) {
       // Only the transcript scrolls: scrollIntoView would also move the page's clipped boxes (item-fd376e).
       scrollWithin(node, target)
       sync()
       if (messageId) {
-        const ring = ['rounded-xl', 'ring-2', 'ring-primary/50', 'ring-offset-4', 'ring-offset-background']
-        target.classList.add(...ring)
-        window.setTimeout(() => target.classList.remove(...ring), 2200)
+        highlighted.current = mark
+        highlightChatMessage(target)
       }
-    } else if (follow || returning) node.scrollTop = node.scrollHeight
-  }, [tail, settle, sync, hash, visible, scrollPosition, jumpToEnd])
+    } else if ((!messageId || landed) && (follow || returning)) node.scrollTop = node.scrollHeight
+  }, [tail, settle, sync, hash, visible, scrollPosition, jumpToEnd, locationKey, seekTick])
   // The task page's "your messages" control (item-131d7d): your messages and the questions asked you.
   const navItems = useMemo(() => {
     const skip = new Set<string>()
@@ -526,6 +540,14 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const { projectId: taskProject, id: taskRun, view: taskViewParam } = useParams()
   // Opened from another new-view page (Tasks, Now, Routines…): Back returns there, not to the chat.
   const location = useLocation()
+  const raisedMessageId = location.hash.startsWith('#message-') ? safeDecode(location.hash.slice('#message-'.length)) : null
+  useSeekGoalMessage({
+    managerId: manager.id,
+    goalId,
+    messageId: raisedMessageId,
+    present: raisedMessageId !== null && goalMessages.some((message) => message.id === raisedMessageId),
+    hasMore: messages.hasMore === true,
+  })
   // The old settings#memory link opened the editor. New editor links use the query string.
   const memoryOpen = settingsOpen && (new URLSearchParams(location.search).get('memory') === 'edit' || location.hash === '#memory')
   const moreButton = useRef<HTMLButtonElement>(null)
@@ -661,6 +683,14 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   useEffect(() => {
     if (chatAnchor || toChatEnd || taskRun) setList(null)
   }, [chatAnchor, toChatEnd, taskRun, location.key])
+  // The phone checklist is a sheet over the chat. A message link has to close it without dropping the hash.
+  useEffect(() => {
+    if (!phone || !location.hash.startsWith('#message-') || phoneList?.kind !== 'rail') return
+    void navigate(`${location.pathname}${location.search}${location.hash}`, {
+      replace: true,
+      state: { ...locationState, phoneGoalList: null, phoneChecklistFrom: false },
+    })
+  }, [phone, location.hash, location.pathname, location.search, phoneList, locationState, navigate])
 
   const goalLayout = useRef<HTMLDivElement>(null)
   const listScroll = useRef<{ key: string; top: number } | null>(null)

@@ -34,6 +34,10 @@ vi.mock('@/api/goals', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   updateGoalChecklistItem: mocks.updateItem,
   removeGoalChecklistItem: mocks.removeItem,
+  locateChatMessage: vi.fn(async (_managerId: string, messageId: string) => ({
+    message: { id: messageId, seq: 1, at: '2026-11-01T00:00:00.000Z', kind: 'user', text: 'Raised in the fixture chat' },
+    thread: { kind: 'goal', goalId: 'g1' },
+  })),
 }))
 vi.mock('./goal-checklist-removal', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -462,7 +466,8 @@ describe('GoalChecklistSection', () => {
     expect(screen.getByRole('button', { name: 'Badge overlaps', description: 'Open' })).toBeTruthy()
     expect(screen.queryByRole('img', { name: 'Open' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
-    expect(document.querySelector('[data-slot="goal-checklist-preview-prs"]')?.querySelectorAll(`a[href="${url}"]`)).toHaveLength(1)
+    expect(document.querySelector('[data-slot="goal-checklist-quick-chips"]')).toBeNull()
+    expect(document.querySelector('[data-slot="whats-left-item-status"]')?.querySelectorAll('[data-slot="pr-chip"]')).toHaveLength(1)
   })
 
   it('shows only the latest unmerged PR plus the other PRs, never the item\u2019s tasks', () => {
@@ -491,16 +496,19 @@ describe('GoalChecklistSection', () => {
     expect(button.closest('[data-slot="checklist-item-title-line"]')?.nextElementSibling?.contains(primary)).toBe(true)
 
     fireEvent.click(more)
-    const details = document.getElementById(more.getAttribute('aria-controls')!)!
+    const details = row.querySelector<HTMLElement>('[data-slot="checklist-item-detail"]')!
     expect(button.getAttribute('aria-controls')).toBe(details.id)
     expect(button.getAttribute('aria-expanded')).toBe('true')
+    // Expanded, the chip under the title is gone: the row lists each PR once, in the task block.
+    expect(row.querySelector('[data-slot="goal-checklist-quick-chips"]')).toBeNull()
     expect([...details.querySelectorAll('[data-slot="pr-chip"]')].map((link) => link.getAttribute('href'))).toEqual([url(73), url(72), url(71)])
     expect(within(details).getByRole('link', { name: 'Tasks in shop' }).getAttribute('href')).toBe('/p/shop/tasks')
     expect(within(details).queryByRole('link', { name: /Update checkout|Review checkout/ })).toBeNull()
     expect(within(details).queryByText('#70')).toBeNull()
     fireEvent.click(button)
-    expect(more.getAttribute('aria-expanded')).toBe('false')
-    expect(document.getElementById(details.id)).toBeNull()
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(row.querySelector('[data-slot="checklist-item-detail"]')).toBeNull()
+    expect(within(row).getByRole('button', { name: /2 more/ }).getAttribute('aria-expanded')).toBe('false')
   })
 
   it('shows the latest worked-on PR when every associated PR is merged or closed', () => {
@@ -581,7 +589,11 @@ describe('GoalChecklistSection', () => {
     expect(chip.getAttribute('href')).toBe(url)
     expect(chip.querySelector('.lucide-circle-minus')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
+    const status = document.querySelector('[data-slot="whats-left-item-status"]')!
+    expect(status.querySelectorAll('[data-slot="pr-chip"]')).toHaveLength(1)
+    expect(within(status as HTMLElement).getByRole('link', { name: 'Open PR' }).textContent).toBe('Open PR')
     expect(within(screen.getByRole('link', { name: 'Open the pull request for #42 (Badge overlaps) — Closed' })).getByText('#42')).toBeTruthy()
+    expect(document.querySelectorAll('[data-slot="pr-chip"]')).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Badge overlaps', description: 'Open' })).toBeTruthy()
   })
 

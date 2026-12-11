@@ -184,6 +184,7 @@ function ItemStatusDetail({ item, scope, tasks, prs, primary, statusOfPr }: {
             <Link to={next.action.href} state={taskOrigin && next.action.href.startsWith(`${taskOrigin.fromGoalList.goal}/tasks/`) ? taskOrigin : undefined} data-slot="checklist-item-action" className="font-medium text-foreground underline underline-offset-2">{next.action.label}</Link>
           )
         ) : null}
+        {prs.map((pr) => <ChecklistPrChip key={itemPrKey(pr)} pr={pr} status={statusOfPr(pr)} title={`#${pr.number} (${inlineReferenceText(item.title)})`} />)}
       </div>
       {item.routine?.evidence ? <p className="text-label text-muted-foreground">{item.routine.evidence}</p> : null}
       {item.routine?.owner || item.routine?.source ? (
@@ -201,11 +202,6 @@ function ItemStatusDetail({ item, scope, tasks, prs, primary, statusOfPr }: {
         >
           {projectName}
         </Link>
-      ) : null}
-      {prs.length ? (
-        <div data-slot="goal-checklist-preview-prs" className="flex flex-wrap gap-1">
-          {prs.map((pr) => <ChecklistPrChip key={itemPrKey(pr)} pr={pr} status={statusOfPr(pr)} title={`#${pr.number} (${inlineReferenceText(item.title)})`} />)}
-        </div>
       ) : null}
       <ItemRaisedInChat item={item} scope={scope} />
     </>
@@ -402,7 +398,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         onExpand={() => toggleExpand(item.id)}
         onRequestRemoval={checklist.requestRemoval}
         actions={checklist.itemActions}
-        chips={(detailId) => (
+        chips={open ? undefined : (detailId) => (
           <ChecklistQuickChips
             title={item.title}
             pr={pr}
