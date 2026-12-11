@@ -1770,7 +1770,7 @@ export class ManagerEngine {
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
     // The user sees the item's title; the turn also gets its id (`cez-manager goal item …`).
-    const itemNote = aboutItem && `(Checklist item ${aboutItem.id}.)`;
+    const itemNote = aboutItem && `(Checklist item ${aboutItem.id} of this goal. When its work has clearly landed, tick it: cez manager goal item done ${aboutItem.id})`;
     const turnText = [reviewResultInstruction, text, itemNote, taskDefaultsNote(taskDefaults)].filter(Boolean).join('\n\n');
     this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}), ...(seeded ? { seeded: true as const } : {}) });
     return written;

@@ -14,6 +14,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunner, AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
 import { GOAL_ITEM_DONE_NOTICE_MS, markedDoneNotice, reopenedNotice } from '../managers/goal-item-done.ts';
+import { runManagerCommand } from '../managers/manager-cli.ts';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
 import { createApp, WorkspaceEventBus } from './server.ts';
@@ -27,10 +28,15 @@ describe('goal item mark-done', () => {
   let workspace: string;
   let goal: string;
   let turns: AgentRunSpec[];
+  /** What the manager does inside its turn, with the turn's own env (`cez-manager` calls). */
+  let duringTurn: ((spec: AgentRunSpec) => Promise<void>) | undefined;
 
   const startSession: AgentRunner['startSession'] = (spec) => {
     turns.push(spec);
-    const result = Promise.resolve<AgentRunResult>({ text: 'Noted.', toolCalls: [], tokensUsed: 0 });
+    const result = (async (): Promise<AgentRunResult> => {
+      await duringTurn?.(spec);
+      return { text: 'Noted.', toolCalls: [], tokensUsed: 0 };
+    })();
     return { result, end: () => {}, interrupt: () => {}, sendMessage: () => false, open: false };
   };
   const request = (path: string, init: { method?: string; body?: unknown; token?: string } = {}) => app.request(`/api/v1${path}`, {
@@ -52,6 +58,7 @@ describe('goal item mark-done', () => {
     vi.stubEnv('CEZ_MANAGERS', undefined);
     vi.stubEnv('CEZ_SKILLS_AUTO_UPDATE', '0');
     turns = [];
+    duringTurn = undefined;
     dispose = [];
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: scratch, timeout: 5000 });
     store = RunStore.open(join(scratch, '.ai/cezar'));
@@ -189,5 +196,43 @@ describe('goal item mark-done', () => {
     expect((await request(`/workspace/managers/${workspace}/goals/nope/items/${itemId}/mark-done`, { body: { title } })).status).toBe(404);
     await vi.advanceTimersByTimeAsync(GOAL_ITEM_DONE_NOTICE_MS * 2);
     expect(await userTexts()).toEqual([]);
+  });
+
+  // Ask for status on a derived row (routine, PR, task, gap): the turn runs in the item's goal and can tick it.
+  it('an Ask for status turn lists the derived row as open and ticks it with goal item done', async () => {
+    vi.useRealTimers();
+    const gapTitle = 'Land the synthetic lint fix';
+    expect((await request(goalPath(), { method: 'PATCH', body: { checklist: { gaps: [{ id: 'g-1', title: gapTitle }] } } })).status).toBe(200);
+    const outputs: string[] = [];
+    duringTurn = async (spec) => {
+      for (const args of [['goal', 'item', 'list'], ['goal', 'item', 'done', 'gap:g-1']]) {
+        const log = (line: unknown) => outputs.push(String(line));
+        const code = await runManagerCommand(args, { ...spec.env, CEZ_API_URL: 'http://127.0.0.1' }, {
+          fetch: async (url, init) => {
+            const headers = new Headers(init?.headers);
+            headers.set('host', '127.0.0.1');
+            return app.request(String(url), { ...init, headers });
+          },
+          log, error: log,
+        });
+        outputs.push(`exit ${code}`);
+      }
+    };
+    const asked = await request(goalPath('/messages'), { body: { text: `What’s the status of “${gapTitle}”?`, aboutItem: { id: 'gap:g-1', title: gapTitle } } });
+    expect(asked.status).toBe(201);
+    await vi.waitFor(() => expect(outputs.filter((line) => line.startsWith('exit '))).toHaveLength(2));
+    expect(turns[0]?.env?.CEZ_GOAL_ID).toBe(goal);
+    expect(turns[0]?.userPrompt).toContain('cez manager goal item done gap:g-1');
+    expect(outputs).toContain(`gap:g-1  open  ${gapTitle}  (derived)`);
+    expect(outputs).toContain(`ticked gap:g-1 in goal “Faster search”: ${gapTitle}`);
+    expect(outputs.filter((line) => line.startsWith('exit '))).toEqual(['exit 0', 'exit 0']);
+    const detail = (await (await request(goalPath())).json()) as GoalDetailResponse;
+    expect(detail.goal.checklist?.ticked).toEqual({ 'gap:g-1': true });
+    expect(detail.checklistPriorities?.some((row) => row.id === 'gap:g-1' && !row.done)).toBe(false);
+  });
+
+  it('refuses the manager tick route without a turn and for an unknown row', async () => {
+    expect((await request(goalPath('/items/gap%3Ag-1/tick'), { body: {} })).status).toBe(403);
+    expect((await request(goalPath('/items/item-nope/tick'), { body: {}, token: 'stale-token' })).status).not.toBe(200);
   });
 });

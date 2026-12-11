@@ -160,6 +160,8 @@ export interface GoalsRoutesDeps {
 const MANAGER_NOT_FOUND = { error: 'manager not found' } as const;
 const GOAL_NOT_FOUND = { error: 'goal not found' } as const;
 const ITEM_NOT_FOUND = { error: 'checklist item not found' } as const;
+/** The checklist rows derived from routines, PRs, tasks and gaps (`goal-priorities.ts`), never a stored item. */
+const DERIVED_ROW_ID = /^(routine|pr|task|gap):./;
 
 function goalProjectIds(goals: readonly Goal[], includeRoutines = false): ReadonlySet<string> {
   const ids = new Set<string>();
@@ -1038,6 +1040,31 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (updated.changed && !undone) await sayAboutItem(manager, goalId, reopenedNotice(title), { id: itemId, title });
         const sources = await deps.projectSources(manager);
         const body: GoalItemReopenResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, sources), undone };
+        return c.json(body);
+      },
+    )
+    // `cez manager goal item done` on a derived row (routine, PR, task, gap): a manager turn's tick, no notice.
+    .post(
+      '/workspace/managers/:id/goals/:goalId/items/:itemId/tick',
+      paramZodValidator(goalItemDoneParamSchema),
+      async (c) => {
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) === undefined) {
+          return c.json({ error: 'Only a manager turn ticks here; the user uses Mark as done.' }, 403);
+        }
+        const { id, goalId, itemId } = c.req.valid('param');
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const stored = deps.goalsStore.get(id, goalId);
+        if (!stored) return c.json(GOAL_NOT_FOUND, 404);
+        if (!stored.checklist?.mine?.some((item) => item.id === itemId) && !DERIVED_ROW_ID.test(itemId)) return c.json(ITEM_NOT_FOUND, 404);
+        const updated = tickGoalItem(deps.goalsStore, id, goalId, itemId, true, iso(), 'manager');
+        if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
+        if (updated === 'too-long') return c.json({ error: 'this checklist row cannot be ticked' }, 400);
+        const sources = await deps.projectSources(manager);
+        const body: GoalResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, sources) };
         return c.json(body);
       },
     )
