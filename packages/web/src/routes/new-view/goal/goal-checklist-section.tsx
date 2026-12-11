@@ -22,6 +22,7 @@ import { useNewViewPhone } from '../new-view-shell'
 import { ChecklistPrChip, ChecklistQuickChips, itemPrKey, itemPullRequests } from './goal-checklist-quick-chips'
 import { GoalChecklistOrderList } from './goal-checklist-order'
 import { useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
+import { useChecklistItemActions } from './goal-checklist-item-actions'
 import { GoalChecklistRemovalControl, useRequestChecklistRemoval } from './goal-checklist-removal'
 import { ChecklistSidebarItem, routineChecklistStatusText } from './goal-checklist-sidebar-item'
 import { itemNextStep } from './goal-item-next-step'
@@ -50,6 +51,7 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
   const [startingGapId, setStartingGapId] = useState<string | null>(null)
   const updateGoal = useUpdateGoal(manager.id, goal.id)
   const requestRemoval = useRequestChecklistRemoval(manager.id, goal.id)
+  const itemActions = useChecklistItemActions(manager.id, goal.id, manager.inactive !== undefined)
   const queryClient = useQueryClient()
   const { tasks, prStatuses } = view
 
@@ -147,6 +149,7 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     links,
     statusOfPr,
     requestRemoval,
+    itemActions,
     startGapTask,
     startingGapId,
   }
@@ -251,7 +254,7 @@ function DoneChecklistList({ checklist, scope, focused }: { checklist: ReturnTyp
       actions: (
         <div className="flex items-center gap-1">
           {isHttpUrl(result) ? <a href={result} target="_blank" rel="noreferrer" className="text-meta text-muted-foreground underline">View result</a> : null}
-          <GoalChecklistRemovalControl item={item} onRequest={checklist.requestRemoval} />
+          <GoalChecklistRemovalControl item={item} onRequest={checklist.requestRemoval} actions={checklist.itemActions} />
         </div>
       ),
     }
@@ -395,6 +398,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         expanded={open}
         onExpand={() => toggleExpand(item.id)}
         onRequestRemoval={checklist.requestRemoval}
+        actions={checklist.itemActions}
         chips={(detailId) => (
           <ChecklistQuickChips
             title={item.title}

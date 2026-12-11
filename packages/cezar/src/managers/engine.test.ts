@@ -3659,6 +3659,26 @@ describe('ManagerEngine', () => {
     });
   });
 
+  describe('a goal message about a checklist item', () => {
+    it('stores the item on the message and gives the turn its id, never from the manager itself', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Docs' }, '2026-12-01T10:00:00.000Z');
+      backend.scripts.push({ hold: true });
+      const aboutItem = { id: 'item-abc123', title: 'Write the guide' };
+      expect(await engine.sendGoalUserMessage(id, goal.id, 'What’s the status of “Write the guide”?', undefined, [], false, false, undefined, aboutItem)).toHaveProperty('message');
+      await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+      expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'user')).toMatchObject({ text: 'What’s the status of “Write the guide”?', aboutItem });
+      expect(backend.specs[0]?.userPrompt).toContain('(Checklist item item-abc123.)');
+      backend.open[0]?.finish();
+      await settled(engine);
+      await engine.sendGoalUserMessage(id, goal.id, 'Own note', undefined, [], true, false, undefined, aboutItem);
+      expect(goals.allMessages(id, goal.id).find((message) => message.kind === 'user' && message.text === 'Own note')).not.toHaveProperty('aboutItem');
+      await settled(engine);
+    });
+  });
+
   describe('jobs', () => {
     it('runs a due job through the queue and never repeats it within its interval', async () => {
       let now = Date.parse('2026-10-31T12:00:00.000Z');
