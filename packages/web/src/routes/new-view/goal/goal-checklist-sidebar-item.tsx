@@ -101,7 +101,9 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   // With no status circle, the visible "Awaiting you" line is the only mark of a row that needs the user.
   const awaiting = !item.done && status.state === 'waiting_on_you'
   const awaitingDuringWork = working && awaiting
-  const statusLabel = awaitingDuringWork ? 'Awaiting you · work is running' : working ? 'Working' : status.label
+  // The description says only what the row does not show: the visible "Awaiting you" line is
+  // read in browse mode, where aria-describedby is skipped, so it is never announced twice.
+  const statusLabel = awaitingDuringWork ? 'Work is running' : awaiting ? undefined : working ? 'Working' : status.label
   const due = !item.done ? item.routine?.due : undefined
   const sourceHref = !item.done ? item.sourceHref : undefined
   // A brief's item says when it is due instead of a bare "Open".
@@ -126,17 +128,17 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
     <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} data-checklist-working={working || undefined} className={cn(
       'group/checklist-row relative rounded-lg transition-colors duration-500 motion-reduce:transition-none',
       inlineControl ? '[--checklist-title-indent:--spacing(10.5)]' : '[--checklist-title-indent:0px]',
-      orderControl && !inlineControl && [...gripVisibility, "before:absolute before:inset-y-0 before:-left-3 before:w-3 before:content-['']"],
+      orderControl && !inlineControl && [...gripVisibility, "before:absolute before:inset-y-0 before:-left-4 before:w-4 before:content-['']"],
       highlighted ? 'bg-primary/10 ring-1 ring-primary/25' : expanded && 'bg-muted/50',
     )}>
       <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg py-1.5 pr-2 pl-2 hover:bg-muted/50">
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
           {orderControl ? (
-            <span data-slot="checklist-item-reorder" className={inlineControl ? 'relative z-10 flex size-9 shrink-0 items-center justify-center' : 'absolute top-1 -left-3 z-10 flex size-6 items-center justify-center [&_svg]:-translate-x-0.5'}>
+            <span data-slot="checklist-item-reorder" className={inlineControl ? 'relative z-10 flex size-9 shrink-0 items-center justify-center' : 'absolute top-1 -left-4 z-10 flex size-6 items-center justify-center'}>
               {orderControl}
             </span>
           ) : null}
-          <span id={statusId} hidden>{statusLabel}</span>
+          {statusLabel ? <span id={statusId} hidden>{statusLabel}</span> : null}
           {marked ? (
             // A button can't hold the chips' own links: it stays the title's overlay, the chips sit above it.
             <div className={cn('relative min-w-0 flex-1 text-ui leading-5 text-foreground', item.done && 'text-muted-foreground line-through')}>
@@ -144,7 +146,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
                 type="button"
                 aria-expanded={expanded}
                 aria-controls={expanded ? detailId : undefined}
-                aria-describedby={statusId}
+                aria-describedby={statusLabel ? statusId : undefined}
                 aria-label={plainTitle}
                 data-slot="checklist-item-expand"
                 {...(onToggleReordering ? press : { onClick: onExpand })}
@@ -160,7 +162,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
               type="button"
               aria-expanded={expanded}
               aria-controls={expanded ? detailId : undefined}
-              aria-describedby={statusId}
+              aria-describedby={statusLabel ? statusId : undefined}
               data-slot="checklist-item-expand"
               {...(onToggleReordering ? press : { onClick: onExpand })}
               title={plainTitle}
@@ -182,8 +184,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
         </div>
         {routineLabel || awaiting || due || sourceHref ? (
           <div className="relative z-10 ml-(--checklist-title-indent) flex flex-wrap items-center gap-x-2 text-label text-muted-foreground" data-slot={routineLabel || due || sourceHref ? 'goal-routine-item-state' : 'checklist-item-attention'}>
-            {/* The title's description already says it: announce it once. */}
-            {awaiting ? <span aria-hidden="true" className="font-medium text-pending-strong">Awaiting you</span> : null}
+            {awaiting ? <span className="font-medium text-pending-strong">Awaiting you</span> : null}
             {due ? <ChecklistDueChip due={due} /> : null}
             {routineLabel && (!awaiting || routineLabel !== status.label) ? <span>{routineLabel}</span> : null}
             {item.decisionHref && !expanded ? <Link to={item.decisionHref} className="underline underline-offset-2 hover:text-foreground">Open decision</Link> : null}

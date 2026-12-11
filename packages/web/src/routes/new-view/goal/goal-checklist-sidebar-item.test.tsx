@@ -116,12 +116,12 @@ describe('ChecklistSidebarItem', () => {
     expect(slot.className).toContain('absolute')
     // WCAG 2.5.8: a 24px hit target, overlaid so the title never moves.
     expect(slot.className).toContain('size-6')
-    // The glyph sits 2px left of center, leaving a gap before the title text.
-    expect(slot.className).toContain('[&_svg]:-translate-x-0.5')
+    // The 24px hit target fills the 16px scroller gutter, clear of the title.
+    expect(slot.className).toContain('-left-4')
     // The row's hover zone covers the grip gutter, so a pointer arriving from the left reveals it.
     const row = handle.closest(`[data-slot="whats-left-item-${item.id}"]`)!
-    expect(row.className).toContain('before:-left-3')
-    expect(row.className).toContain('before:w-3')
+    expect(row.className).toContain('before:-left-4')
+    expect(row.className).toContain('before:w-4')
   })
 
   it('shows "Awaiting you" on a row waiting on the user, with or without running work', () => {
@@ -129,13 +129,14 @@ describe('ChecklistSidebarItem', () => {
     const props = { item: waiting, expanded: false, onExpand: vi.fn(), onRequestRemoval: vi.fn(), detail: null, startingGap: false }
     const { container, rerender } = render(<ChecklistSidebarItem {...props} />, { wrapper: MemoryRouter })
     expect(container.querySelector('[data-slot="checklist-item-attention"]')!.textContent).toBe('Awaiting you')
-    expect(screen.getByRole('button', { name: item.title, description: 'Awaiting you' })).toBeTruthy()
+    // The visible line is read in browse mode; the description repeats nothing it says.
+    const title = screen.getByRole('button', { name: item.title })
+    expect(title.hasAttribute('aria-describedby')).toBe(false)
 
     rerender(<ChecklistSidebarItem {...props} running />)
     expect(container.querySelector('[data-slot="checklist-item-attention"]')!.textContent).toBe('Awaiting you')
-    // The title's description carries it; the visible line is not announced a second time.
-    expect(screen.getByText('Awaiting you', { selector: '[data-slot="checklist-item-attention"] span' }).getAttribute('aria-hidden')).toBe('true')
-    expect(screen.getByRole('button', { name: item.title, description: 'Awaiting you · work is running' })).toBeTruthy()
+    expect(screen.getByText('Awaiting you', { selector: '[data-slot="checklist-item-attention"] span' }).hasAttribute('aria-hidden')).toBe(false)
+    expect(screen.getByRole('button', { name: item.title, description: 'Work is running' })).toBeTruthy()
 
     rerender(<ChecklistSidebarItem {...props} item={{ ...waiting, done: true }} />)
     expect(container.querySelector('[data-slot="checklist-item-attention"]')).toBeNull()

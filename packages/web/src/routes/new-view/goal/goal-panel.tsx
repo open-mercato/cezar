@@ -277,7 +277,7 @@ export function GoalPanel({ tasks, allOpen, onToggleAll, onHide, className, rout
 }) {
   return (
     <aside id="goal-panel" inert={inert} aria-label="Checklist and tasks of this goal" data-slot="goal-panel" className={cn('flex min-h-0 flex-col overflow-hidden', className)}>
-      <div data-slot="goal-panel-scroll" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-3 py-3">
+      <div data-slot="goal-panel-scroll" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain py-3 pr-3 pl-4">
         {checklist || onHide ? (
           <div className="relative">
             {checklist}

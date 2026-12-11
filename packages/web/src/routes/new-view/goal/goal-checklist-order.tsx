@@ -1,4 +1,4 @@
-import { closestCenter, DndContext, type ClientRect, type CollisionDetection, KeyboardSensor, PointerSensor, pointerWithin, useSensor, useSensors } from '@dnd-kit/core'
+import { closestCenter, DndContext, type CollisionDetection, KeyboardSensor, PointerSensor, pointerWithin, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { ArrowDownIcon, ArrowUpIcon, GripVerticalIcon } from 'lucide-react'
@@ -30,25 +30,28 @@ export function dueFirst<T extends OpenRow>(items: readonly T[], order: readonly
   return [...urgent, ...items.filter((item) => rank(item) === 2)]
 }
 
-/** The desktop grip overlays this much of the gutter left of the rows (`-left-3`). */
-export const CHECKLIST_GRIP_GUTTER = 12
+/** The desktop grip overlays this much of the gutter left of the rows (`-left-4`). */
+export const CHECKLIST_GRIP_GUTTER = 16
 
 /**
  * A straight drag on the overlaid grip leaves every row's box, so a pointer still over the
- * list or its grip gutter falls back to the nearest row. Anywhere else it hits nothing and
- * the release cancels, as before. A keyboard drag has no pointer and keeps the nearest row.
+ * rows or their grip gutter falls back to the nearest row. Anywhere else it hits nothing and
+ * the release cancels, as before. The bounds are the union of dnd-kit's droppable rects, which
+ * it re-measures on scroll, so an auto-scroll mid-drag never leaves them stale. A keyboard
+ * drag has no pointer and keeps the nearest row.
  */
-export function checklistCollision(listRect: () => ClientRect | null | undefined): CollisionDetection {
-  return (args) => {
-    const pointer = args.pointerCoordinates
-    if (!pointer) return closestCenter(args)
-    const within = pointerWithin(args)
-    if (within.length) return within
-    const list = listRect()
-    if (!list) return []
-    const inside = pointer.x >= list.left - CHECKLIST_GRIP_GUTTER && pointer.x <= list.right && pointer.y >= list.top && pointer.y <= list.bottom
-    return inside ? closestCenter(args) : []
-  }
+export const checklistCollision: CollisionDetection = (args) => {
+  const pointer = args.pointerCoordinates
+  if (!pointer) return closestCenter(args)
+  const within = pointerWithin(args)
+  if (within.length) return within
+  const rects = [...args.droppableRects.values()]
+  if (!rects.length) return []
+  const inside = pointer.x >= Math.min(...rects.map((rect) => rect.left)) - CHECKLIST_GRIP_GUTTER
+    && pointer.x <= Math.max(...rects.map((rect) => rect.right))
+    && pointer.y >= Math.min(...rects.map((rect) => rect.top))
+    && pointer.y <= Math.max(...rects.map((rect) => rect.bottom))
+  return inside ? closestCenter(args) : []
 }
 
 export function useGoalChecklistOrder<T extends OpenRow>(
@@ -101,10 +104,6 @@ export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, i
 }) {
   const order = useGoalChecklistOrder(managerId, goalId, items, savedOrder)
   const id = useId()
-  const listRef = useRef<HTMLDivElement>(null)
-  // Measured once when a drag starts, not on every pointer move.
-  const listRect = useRef<ClientRect | null>(null)
-  const [collision] = useState(() => checklistCollision(() => listRect.current))
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -115,16 +114,13 @@ export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, i
     <DndContext
       id={id}
       sensors={sensors}
-      collisionDetection={collision}
-      onDragStart={() => { listRect.current = listRef.current?.getBoundingClientRect() ?? null }}
-      onDragCancel={() => { listRect.current = null }}
+      collisionDetection={checklistCollision}
       onDragEnd={({ active, over }) => {
-        listRect.current = null
         if (over) void order.move(String(active.id), order.ids.indexOf(String(over.id)))
       }}
     >
       <SortableContext items={order.ids} strategy={verticalListSortingStrategy}>
-        <div ref={listRef} className={className} data-slot="whats-left-open">
+        <div className={className} data-slot="whats-left-open">
           {order.items.map((item, index) => (
             <SortableChecklistRow key={item.id} item={item} index={index} count={order.ids.length} pending={order.pending} touch={touch} canReorder={canReorder} running={isRunning(item)} move={order.move} renderRow={renderRow} />
           ))}

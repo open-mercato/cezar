@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import type { ClientRect, CollisionDetection } from '@dnd-kit/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { checklistCollision, GoalChecklistOrderList } from './goal-checklist-order'
+import { CHECKLIST_GRIP_GUTTER, checklistCollision, GoalChecklistOrderList } from './goal-checklist-order'
 import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
 import { ChecklistQuickChips } from './goal-checklist-quick-chips'
 import type { WhatsLeftItem } from './goal-whats-left'
@@ -145,55 +145,40 @@ describe('goal checklist reorder controls', () => {
 
 describe('checklist drop collision', () => {
   const rect = (top: number): ClientRect => ({ top, bottom: top + 30, left: 100, right: 400, width: 300, height: 30 })
-  const rows = new Map([['one', rect(0)], ['two', rect(30)]])
-  const list: ClientRect = { top: 0, bottom: 60, left: 100, right: 400, width: 300, height: 60 }
-  const collide = checklistCollision(() => list)
-  const at = (x: number, y: number | null) => collide({
-    active: { id: 'one' },
-    collisionRect: rect(y ?? 40),
-    droppableRects: rows,
-    droppableContainers: [...rows.keys()].map((id) => ({ id })),
-    pointerCoordinates: y === null ? null : { x, y },
-  } as unknown as Parameters<CollisionDetection>[0]).map((hit) => hit.id)
+  const collide = (x: number, y: number | null, scroll = 0) => {
+    // dnd-kit re-measures droppables on scroll: a scrolled list hands over shifted rects.
+    const rows = new Map([['one', rect(-scroll)], ['two', rect(30 - scroll)]])
+    return checklistCollision({
+      active: { id: 'one' },
+      collisionRect: rect(y ?? 40),
+      droppableRects: rows,
+      droppableContainers: [...rows.keys()].map((id) => ({ id })),
+      pointerCoordinates: y === null ? null : { x, y },
+    } as unknown as Parameters<CollisionDetection>[0]).map((hit) => hit.id)
+  }
 
   it('takes the row under the pointer', () => {
-    expect(at(200, 45)).toEqual(['two'])
+    expect(collide(200, 45)).toEqual(['two'])
   })
 
   it('falls back to the nearest row while the pointer is in the grip gutter left of the rows', () => {
-    expect(at(92, 50)).toEqual(['two', 'one'])
+    expect(collide(100 - CHECKLIST_GRIP_GUTTER + 2, 50)).toEqual(['two', 'one'])
   })
 
-  it('hits nothing outside the list and its gutter, so the release cancels', () => {
-    expect(at(80, 50)).toEqual([])
-    expect(at(200, 200)).toEqual([])
-    expect(at(500, 10)).toEqual([])
+  it('bounds the fallback by the rows themselves, so a release elsewhere cancels', () => {
+    expect(collide(100 - CHECKLIST_GRIP_GUTTER - 2, 50)).toEqual([])
+    expect(collide(92, 61)).toEqual([])
+    expect(collide(92, -1)).toEqual([])
+    expect(collide(500, 10)).toEqual([])
+  })
+
+  it('follows the rows after the panel scrolls mid-drag', () => {
+    // Scrolled 200px: where the rows were is now the Done list or the routines below them.
+    expect(collide(92, 50, 200)).toEqual([])
+    expect(collide(92, -150, 200)).toEqual(['two', 'one'])
   })
 
   it('keeps the nearest row for a keyboard drag, which has no pointer', () => {
-    expect(at(0, null)[0]).toBe('two')
-  })
-})
-
-describe('checklist drag list measurement', () => {
-  beforeEach(() => { mutateAsync.mockClear() })
-  afterEach(cleanup)
-
-  it('measures the list when a drag starts, not on every pointer move', async () => {
-    const { container } = renderOrder(false)
-    const list = container.querySelector<HTMLElement>('[data-slot="whats-left-open"]')!
-    const measure = vi.spyOn(list, 'getBoundingClientRect')
-    const [handle] = screen.getAllByRole('button', { name: /^Reorder/ })
-    fireEvent.pointerDown(handle!, { button: 0, isPrimary: true, clientX: 10, clientY: 10 })
-    fireEvent.pointerMove(document, { clientX: 10, clientY: 30 })
-    await waitFor(() => expect(handle!.getAttribute('aria-pressed')).toBe('true'))
-    const atStart = measure.mock.calls.length
-    expect(atStart).toBeGreaterThan(0)
-    // jsdom rects are empty, so every move misses every row and runs the list-bounds fallback.
-    for (let y = 40; y <= 140; y += 10) fireEvent.pointerMove(document, { clientX: 10, clientY: y })
-    expect(measure).toHaveBeenCalledTimes(atStart)
-    fireEvent.keyDown(document, { code: 'Escape', key: 'Escape' })
-    await waitFor(() => expect(handle!.getAttribute('aria-pressed')).not.toBe('true'))
-    expect(mutateAsync).not.toHaveBeenCalled()
+    expect(collide(0, null)[0]).toBe('two')
   })
 })

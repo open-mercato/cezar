@@ -208,7 +208,7 @@ describe('GoalChecklistSection', () => {
     expect(screen.getByRole('button', { name: 'Check the links' }).querySelector('[data-slot="checklist-item-title"]')!.classList.contains('checklist-shimmer')).toBe(true)
     const confirmation = within(document.querySelector('[data-slot="whats-left-item-confirm"]')!)
     expect(confirmation.getByText('Awaiting you').hidden).toBe(false)
-    expect(confirmation.getByRole('button', { name: 'Confirm the release', description: 'Awaiting you · work is running' })).toBeTruthy()
+    expect(confirmation.getByRole('button', { name: 'Confirm the release', description: 'Work is running' })).toBeTruthy()
     expect(confirmation.queryByRole('checkbox')).toBeNull()
   })
 
@@ -516,7 +516,7 @@ describe('GoalChecklistSection', () => {
     expect(screen.queryByRole('link', { name: 'Tasks in shop' })).toBeNull()
     expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
     if (mode === 'done') expect(screen.getByRole('img', { name: 'Done' })).toBeTruthy()
-    else expect(screen.getByRole('button', { name: title, description: 'Awaiting you' })).toBeTruthy()
+    else expect(screen.getByRole('button', { name: title }).closest('[data-slot^="whats-left-item-"]')!.textContent).toContain('Awaiting you')
     if (mode === 'done') {
       expect(primary.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
       // Done rows carry no task fold (item-416b02): the row links its lead task only.
@@ -594,7 +594,7 @@ describe('GoalChecklistSection', () => {
       tasks: [task({ taskState: 'waiting_on_you', title: 'Fix checkout crash' })],
     })
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
-    expect(screen.getByRole('button', { name: 'Fix checkout crash', description: 'Awaiting you' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Fix checkout crash' }).closest('[data-slot^="whats-left-item-"]')!.textContent).toContain('Awaiting you')
     expect(screen.queryByRole('img', { name: 'Awaiting you' })).toBeNull()
     expect(mocks.updateGoal).not.toHaveBeenCalled()
     fireEvent.click(removalAction('Drop old feature flag'))

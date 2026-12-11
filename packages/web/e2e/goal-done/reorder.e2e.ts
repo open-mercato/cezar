@@ -34,7 +34,7 @@ test('the checklist grip appears on hover, the working title shimmers, and rows 
       color: grip && getComputedStyle(grip).color,
       animation: getComputedStyle(row.querySelector('[data-slot="checklist-item-title"]')!).animationName,
       indicators: row.querySelectorAll('[data-slot="goal-checklist-working-indicator"]').length,
-      description: document.getElementById(titleButton.getAttribute('aria-describedby')!)!.textContent,
+      description: document.getElementById(titleButton.getAttribute('aria-describedby') ?? '')?.textContent ?? null,
       marks: row.querySelectorAll('[data-slot="task-state-dot"]').length,
     }
   }, id)
@@ -43,7 +43,7 @@ test('the checklist grip appears on hover, the working title shimmers, and rows 
   expect(await order()).toEqual([first, second, third])
   expect(await appearance('open')).toMatchObject({ opacity: phone ? null : '0', animation: 'none', description: 'Open', marks: 0 })
   // Live work shimmers the title; the grip stays hidden and gray.
-  expect(await appearance('copy')).toMatchObject({ opacity: phone ? null : '0', animation: 'shimmer', indicators: 0, description: 'Awaiting you · work is running', marks: 0 })
+  expect(await appearance('copy')).toMatchObject({ opacity: phone ? null : '0', animation: 'shimmer', indicators: 0, description: 'Work is running', marks: 0 })
   // Every row waiting on the user says so, with or without running work.
   for (const id of ['copy', 'empty']) {
     await expect(browser.locator(`[data-slot="whats-left-item-${id}"] [data-slot="checklist-item-attention"]`).getByText('Awaiting you', { exact: true })).toBeVisible()
@@ -90,8 +90,8 @@ test('the checklist grip appears on hover, the working title shimmers, and rows 
     return {
       x, y, destinationY: next.y + next.height / 2,
       width: grip.width, height: grip.height,
-      // The 24px hit target may overlap the title's edge; the visible glyph keeps a gap before it.
-      beforeTitle: glyph.right <= title.left - 1 && title.left - glyph.right < 20 && grip.left < title.left,
+      // The 24px hit target sits in the scroller's gutter, clear of the title (in-slot on phone reorder mode).
+      beforeTitle: grip.right <= title.left + 0.5 && glyph.right <= title.left - 1 && title.left - glyph.right < 20,
       headingAligned: Math.abs(title.left - headingText) < 1,
       chipsAligned: Math.abs(chips.left - title.left) < 1,
       hittable: document.elementFromPoint(x, y) === handle,
