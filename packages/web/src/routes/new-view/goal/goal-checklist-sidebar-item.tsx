@@ -1,7 +1,6 @@
 import { useId, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { TaskStateDot } from '@/components/task-state-dot'
 import { Button } from '@/components/ui/button'
 import { hasReferenceMarker, inlineReferenceText } from '@/lib/managers'
 import { PRESSABLE_CLASS, useLongPress } from '@/lib/use-long-press'
@@ -11,7 +10,7 @@ import { goalChecklistDueState, type GoalChecklistDueState, type GoalRoutineItem
 
 import type { ChecklistItemActions } from './goal-checklist-item-actions'
 import { GoalChecklistRemovalControl } from './goal-checklist-removal'
-import { ChecklistGripIcon, localDay } from './goal-checklist-order'
+import { localDay } from './goal-checklist-order'
 import { REVIEW_NOT_POSTED_TEXT } from './goal-item-next-step'
 import type { WhatsLeftItem } from './goal-whats-left'
 
@@ -108,40 +107,33 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   const marked = hasReferenceMarker(item.title)
   const plainTitle = inlineReferenceText(item.title)
   const press = useLongPress({ onLongPress: () => onToggleReordering?.(), onClick: onExpand, touchOnly: true, holdOnly: true, haptic: true })
-  const gripVisibility = working || reordering
-    ? '[--checklist-grip-opacity:1] [--checklist-grip-events:auto]'
-    : [
-      '[--checklist-grip-opacity:0] [--checklist-grip-events:none]',
-      'md:pointer-fine:hover:[--checklist-grip-opacity:1] md:pointer-fine:hover:[--checklist-grip-events:auto]',
-      'md:pointer-fine:focus-within:[--checklist-grip-opacity:1] md:pointer-fine:focus-within:[--checklist-grip-events:auto]',
-      'has-[[data-slot=goal-checklist-order-handle]:focus-visible]:[--checklist-grip-opacity:1]',
-      'has-[[data-slot=goal-checklist-order-handle]:focus-visible]:[--checklist-grip-events:auto]',
-    ]
+  // Phone reorder mode (after a long press) keeps the handle in its own slot; elsewhere it
+  // overlays the left gutter on hover, focus or drag and takes no space.
+  const inlineControl = Boolean(orderControl && reordering)
+  const gripVisibility = [
+    '[--checklist-grip-opacity:0] [--checklist-grip-events:none]',
+    'md:pointer-fine:hover:[--checklist-grip-opacity:1] md:pointer-fine:hover:[--checklist-grip-events:auto]',
+    'md:pointer-fine:focus-within:[--checklist-grip-opacity:1] md:pointer-fine:focus-within:[--checklist-grip-events:auto]',
+    'has-[[data-slot=goal-checklist-order-handle]:focus-visible]:[--checklist-grip-opacity:1]',
+    'has-[[data-slot=goal-checklist-order-handle]:focus-visible]:[--checklist-grip-events:auto]',
+    'in-[[data-checklist-dragging]]:[--checklist-grip-opacity:1] in-[[data-checklist-dragging]]:[--checklist-grip-events:auto]',
+  ]
+  const titleClass = cn(expanded ? 'block wrap-anywhere' : 'block truncate', working && 'checklist-shimmer')
   return (
     <div data-slot={`whats-left-item-${item.id}`} data-expanded={expanded || undefined} data-highlighted={highlighted || undefined} data-checklist-working={working || undefined} className={cn(
-      'group/checklist-row rounded-lg transition-colors duration-500 motion-reduce:transition-none [--checklist-title-indent:calc(var(--checklist-status-size)+--spacing(1.5))]',
-      orderControl || onToggleReordering
-        ? '[--checklist-status-size:30px] max-md:[--checklist-status-size:--spacing(9)] pointer-coarse:[--checklist-status-size:--spacing(9)]'
-        : '[--checklist-status-size:--spacing(6)]',
-      orderControl && gripVisibility,
+      'group/checklist-row rounded-lg transition-colors duration-500 motion-reduce:transition-none',
+      inlineControl ? '[--checklist-title-indent:--spacing(10.5)]' : '[--checklist-title-indent:0px]',
+      orderControl && !inlineControl && gripVisibility,
       highlighted ? 'bg-primary/10 ring-1 ring-primary/25' : expanded && 'bg-muted/50',
     )}>
-      <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg py-1.5 pr-2 hover:bg-muted/50">
+      <div className="relative flex min-w-0 flex-col gap-0.5 rounded-lg py-1.5 pr-2 pl-2 hover:bg-muted/50">
         <div className="flex min-w-0 items-center gap-1.5" data-slot="checklist-item-title-line">
-          <span data-slot="checklist-item-status" className="relative z-10 flex size-(--checklist-status-size) shrink-0 items-center justify-center">
-            {orderControl}
-            {working && !orderControl ? (
-              <span aria-hidden="true" title="Work is running" data-slot="goal-checklist-working-indicator" className="text-violet">
-                <ChecklistGripIcon />
-              </span>
-            ) : null}
-            {!working ? (
-              <span className={orderControl ? 'pointer-events-none absolute grid place-items-center opacity-[calc(1_-_var(--checklist-grip-opacity))]' : 'flex'}>
-                <TaskStateDot state={status.state} label={status.label} className="size-3 animate-none" />
-              </span>
-            ) : null}
-            <span id={statusId} hidden>{statusLabel}</span>
-          </span>
+          {orderControl ? (
+            <span data-slot="checklist-item-reorder" className={inlineControl ? 'relative z-10 flex size-9 shrink-0 items-center justify-center' : 'absolute top-1.5 -left-3 z-10 flex size-5 items-center justify-center'}>
+              {orderControl}
+            </span>
+          ) : null}
+          <span id={statusId} hidden>{statusLabel}</span>
           {marked ? (
             // A button can't hold the chips' own links: it stays the title's overlay, the chips sit above it.
             <div className={cn('relative min-w-0 flex-1 text-ui leading-5 text-foreground', item.done && 'text-muted-foreground line-through')}>
@@ -156,7 +148,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
                 title={plainTitle}
                 className={cn('absolute inset-0 rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', onToggleReordering && PRESSABLE_CLASS)}
               />
-              <span data-slot="checklist-item-title" className={expanded ? 'block wrap-anywhere' : 'block truncate'}>
+              <span data-slot="checklist-item-title" className={titleClass}>
                 <ManagerReferenceText text={item.title} />
               </span>
             </div>
@@ -178,7 +170,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
                 item.done && 'text-muted-foreground line-through',
               )}
             >
-              <span data-slot="checklist-item-title" className={expanded ? 'block wrap-anywhere' : 'block truncate'}>{plainTitle}</span>
+              <span data-slot="checklist-item-title" className={titleClass}>{plainTitle}</span>
             </button>
           )}
           <div className="relative z-10 flex shrink-0 items-center gap-0.5">
@@ -199,7 +191,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
         {chips?.(detailId)}
       </div>
       {expanded ? (
-        <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-(--checklist-title-indent) flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
+        <div id={detailId} data-slot="checklist-item-detail" className="mr-2 mb-1.5 ml-[calc(var(--checklist-title-indent)+--spacing(2))] flex min-w-0 flex-col gap-1.5 border-l border-border pt-0.5 pb-2 pl-2">
           {/* The detail carries the item's one action (item-57061c); no second Open or result link here. */}
           {detail}
           {onStartGap && !item.done ? (

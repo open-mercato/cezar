@@ -579,6 +579,24 @@
   }
 }
 
+/* A goal checklist row whose task is working (goal-checklist-sidebar-item): a subtle violet
+ * sweep across the title instead of a pulsing glyph; reduced motion gets a static tint. */
+.checklist-shimmer {
+  background: linear-gradient(90deg, var(--foreground) 35%, var(--violet) 50%, var(--foreground) 65%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2.4s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .checklist-shimmer {
+    animation: none;
+    background: none;
+    color: color-mix(in oklab, var(--foreground) 70%, var(--violet));
+  }
+}
+
 /* ---------- thread markdown (mockup `.msg-assist`) ----------
  * Chat-scale typography for assistant messages. Streamdown ships document-scale utility
  * classes on its elements (text-2xl headings, prose paddings); these rules are deliberately

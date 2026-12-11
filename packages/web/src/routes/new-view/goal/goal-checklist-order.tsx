@@ -66,11 +66,7 @@ export function useGoalChecklistOrder<T extends OpenRow>(
   return { items, ids, move, pending: write.isPending, announcement, error: write.error }
 }
 
-export function ChecklistGripIcon() {
-  return <GripVerticalIcon aria-hidden="true" className="size-4 [--animate-pulse:pulse_3s_ease-in-out_infinite] motion-safe:group-data-[checklist-working]/checklist-row:animate-pulse" />
-}
-
-/** The open list puts the reorder control in the row's status slot. */
+/** The open list hands each row its reorder control; the row decides where it sits. */
 export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, items, savedOrder, className, touch = false, reordering = false, isRunning, renderRow }: {
   managerId: string
   goalId: string
@@ -94,7 +90,11 @@ export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, i
     <DndContext
       id={id}
       sensors={sensors}
-      collisionDetection={(args) => args.pointerCoordinates ? pointerWithin(args) : closestCenter(args)}
+      // The desktop grip overlays the gutter left of the rows, so a straight drag can leave every row's box.
+      collisionDetection={(args) => {
+        const within = args.pointerCoordinates ? pointerWithin(args) : []
+        return within.length ? within : closestCenter(args)
+      }}
       onDragEnd={({ active, over }) => {
         if (over) void order.move(String(active.id), order.ids.indexOf(String(over.id)))
       }}
@@ -142,10 +142,10 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
       type="button"
       variant="ghost"
       size="icon-sm"
-      aria-label={`Reorder ${item.title}${running ? ', work is running' : ''}`}
+      aria-label={`Reorder ${item.title}`}
       aria-keyshortcuts={touch ? 'Space Enter' : 'Space ArrowUp ArrowDown'}
-      title={running ? `Work is running · ${reorderHint}` : reorderHint}
-      className="size-full cursor-grab touch-none text-muted-foreground opacity-[var(--checklist-grip-opacity,1)] [pointer-events:var(--checklist-grip-events,auto)] active:cursor-grabbing group-data-[checklist-working]/checklist-row:text-violet"
+      title={reorderHint}
+      className="size-full cursor-grab touch-none text-muted-foreground opacity-[var(--checklist-grip-opacity,1)] transition-opacity [pointer-events:var(--checklist-grip-events,auto)] active:cursor-grabbing"
       data-slot="goal-checklist-order-handle"
       onClick={touch ? () => setMenuOpen((open) => !open) : undefined}
       onKeyDown={(event) => {
@@ -165,7 +165,7 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
         void move(item.id, index + (event.key === 'ArrowUp' ? -1 : 1))
       }}
     >
-      <ChecklistGripIcon />
+      <GripVerticalIcon aria-hidden="true" className="size-4" />
     </Button>
   )
   const control = !canReorder ? undefined : touch ? (
@@ -192,6 +192,7 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
     <div
       ref={setNodeRef}
       data-slot="goal-checklist-sortable-row"
+      data-checklist-dragging={isDragging || undefined}
       // Idle rows must not keep a transform: identity translate3d still promotes a layer
       // that can retain the previous title after React updates the span.
       style={dragging ? { transform: CSS.Transform.toString(transform), transition } : undefined}

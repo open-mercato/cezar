@@ -97,7 +97,7 @@ describe('ChecklistSidebarItem', () => {
     expect(container.querySelector('[data-slot="goal-routine-item-state"]')?.textContent).toBe('Not posted, still needs a decision')
   })
 
-  it('places the reorder handle before the read-only status and its associated title', () => {
+  it('overlays the reorder handle before the title, with no status circle and no reserved gutter', () => {
     render(<ChecklistSidebarItem
       item={item}
       expanded={false}
@@ -109,10 +109,37 @@ describe('ChecklistSidebarItem', () => {
     />, { wrapper: MemoryRouter })
 
     const handle = screen.getByRole('button', { name: `Reorder ${item.title}` })
-    const status = screen.getByRole('img', { name: 'Open' })
     const title = screen.getByRole('button', { name: item.title, description: 'Open' })
-    expect(handle.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(status.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(handle.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByRole('img', { name: 'Open' })).toBeNull()
+    expect(handle.closest('[data-slot="checklist-item-reorder"]')!.className).toContain('absolute')
+  })
+
+  it('shimmers the title of a working item and keeps phone reorder mode handles in their own slot', () => {
+    const { container, rerender } = render(<ChecklistSidebarItem
+      item={item}
+      expanded={false}
+      onExpand={vi.fn()}
+      onRequestRemoval={vi.fn()}
+      detail={null}
+      startingGap={false}
+      running
+    />, { wrapper: MemoryRouter })
+    expect(container.querySelector('[data-slot="checklist-item-title"]')!.classList.contains('checklist-shimmer')).toBe(true)
+    expect(screen.getByRole('button', { name: item.title, description: 'Working' })).toBeTruthy()
+
+    rerender(<ChecklistSidebarItem
+      item={item}
+      expanded={false}
+      onExpand={vi.fn()}
+      onRequestRemoval={vi.fn()}
+      detail={null}
+      startingGap={false}
+      reordering
+      orderControl={<button type="button">Reorder {item.title}</button>}
+    />)
+    expect(container.querySelector('[data-slot="checklist-item-title"]')!.classList.contains('checklist-shimmer')).toBe(false)
+    expect(screen.getByRole('button', { name: `Reorder ${item.title}` }).closest('[data-slot="checklist-item-reorder"]')!.className).not.toContain('absolute')
   })
 
   it('uses a touch hold to enter reorder mode without expanding the item', () => {
@@ -158,7 +185,7 @@ describe('ChecklistSidebarItem', () => {
     }
   })
 
-  it('keeps confirmation and start-task actions separate around the read-only status', () => {
+  it('keeps confirmation and start-task actions separate', () => {
     const props = {
       item,
       expanded: true,
@@ -169,11 +196,7 @@ describe('ChecklistSidebarItem', () => {
     }
     const { rerender } = render(<ChecklistSidebarItem {...props} startingGap={false} />, { wrapper: MemoryRouter })
 
-    const status = screen.getByRole('img', { name: 'Open' })
-    fireEvent.touchStart(status)
-    fireEvent.touchEnd(status)
-    fireEvent.click(status)
-    expect(props.onExpand).not.toHaveBeenCalled()
+    expect(screen.queryByRole('img', { name: 'Open' })).toBeNull()
     fireEvent.keyDown(screen.getByRole('button', { name: `Actions for ${item.title}` }), { key: 'Enter' })
     fireEvent.click(screen.getByRole('menuitem', { name: 'Remove' }))
     expect(screen.getByRole('alertdialog', { name: 'Remove this item?' })).toBeTruthy()
@@ -188,7 +211,7 @@ describe('ChecklistSidebarItem', () => {
     expect(starting.disabled).toBe(true)
 
     rerender(<ChecklistSidebarItem {...props} item={{ ...item, done: true }} startingGap={false} />)
-    expect(screen.getByRole('img', { name: 'Done' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: item.title, description: 'Done' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Start task' })).toBeNull()
   })
 
