@@ -124,4 +124,19 @@ describe('row actions', () => {
       vi.useRealTimers()
     }
   })
+
+  it('sends a pending cancel when the page unmounts inside the Undo window', () => {
+    vi.useFakeTimers()
+    try {
+      const send = vi.fn(async () => ({ results: [] }))
+      const { result, unmount } = renderHook(() => useRowActions(() => {}, send as never, vi.fn() as never))
+      act(() => result.current.cancel(run('busy')))
+      unmount()
+      expect(send).toHaveBeenCalledWith('cancel', ['busy'], 'shop')
+      vi.advanceTimersByTime(5_000)
+      expect(send).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

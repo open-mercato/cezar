@@ -334,9 +334,15 @@ export interface RowActions {
 /** Cancel waits out its Undo before it reaches the server; Retry reopens the run's own session. */
 export function useRowActions(refresh: () => void, send = bulkRunAction, reopen = continueProjectRun): RowActions {
   const [cancelled, setCancelled] = React.useState<ReadonlySet<string>>(new Set())
-  const timers = React.useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const timers = React.useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; fire: () => void }>())
+  // Leaving the page must not drop a cancel the toast already announced: send it now.
   React.useEffect(() => () => {
-    for (const timer of timers.current.values()) clearTimeout(timer)
+    const pending = [...timers.current.values()]
+    timers.current.clear()
+    for (const { timer, fire } of pending) {
+      clearTimeout(timer)
+      fire()
+    }
   }, [])
   const drop = (key: string) => setCancelled((current) => {
     const next = new Set(current)
@@ -347,22 +353,25 @@ export function useRowActions(refresh: () => void, send = bulkRunAction, reopen 
     const key = runKey(run)
     const title = runTitle(run)
     setCancelled((current) => new Set(current).add(key))
-    const timer = setTimeout(() => {
-      timers.current.delete(key)
+    const fire = () => {
       void send('cancel', [run.id], run.projectId)
         .then(refresh)
         .catch((error: unknown) => {
           toast(`Could not cancel “${title}”: ${error instanceof Error ? error.message : String(error)}`, { tone: 'danger' })
         })
         .finally(() => drop(key))
+    }
+    const timer = setTimeout(() => {
+      timers.current.delete(key)
+      fire()
     }, CANCEL_UNDO_MS)
-    timers.current.set(key, timer)
+    timers.current.set(key, { timer, fire })
     toast(`Cancelled “${title}”`, {
       durationMs: CANCEL_UNDO_MS,
       action: {
         label: 'Undo',
         onClick: () => {
-          clearTimeout(timers.current.get(key))
+          clearTimeout(timers.current.get(key)?.timer)
           timers.current.delete(key)
           drop(key)
         },
