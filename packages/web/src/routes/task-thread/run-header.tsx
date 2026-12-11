@@ -251,6 +251,7 @@ function RunHeaderView({
           <div id={detailsId} data-slot="run-header-details" className={collapsed ? 'hidden' : undefined}>
             <MetaRow
               run={run}
+              newView={newView}
               references={refs.references}
               statusLabel={statusLabel}
               quietWord={quietWord}
@@ -858,6 +859,7 @@ function CopyBranchChip({ branch }: { branch: string }) {
  *  PR. The usage chip is not here: it sits under the composer (`RunUsage`). */
 function MetaRow({
   run,
+  newView,
   references,
   statusLabel,
   quietWord,
@@ -870,6 +872,7 @@ function MetaRow({
   tags,
 }: {
   run: ApiRun
+  newView: boolean
   /** The header's resolved references (`useRunReferences`) — its PR chips are painted here. */
   references: ReturnType<typeof taskReferences>
   statusLabel: string | null
@@ -1010,22 +1013,24 @@ function MetaRow({
     )
   }
 
-  // Phones only (#765): the parts above marked desktop-only open behind this.
-  parts.push(
-    <button
-      key="details"
-      type="button"
-      data-action="toggle-run-details"
-      className="inline-flex items-center gap-0.5 rounded-sm text-muted-foreground hover:text-foreground md:hidden"
-      aria-label={detailsOpen ? 'Hide run details' : 'Show run details'}
-      aria-controls={detailsId}
-      aria-expanded={detailsOpen}
-      onClick={onToggleDetails}
-    >
-      {detailsOpen ? 'Less' : 'More'}
-      <ChevronDownIcon aria-hidden="true" className={cn('size-3 transition-transform', detailsOpen && 'rotate-180')} />
-    </button>,
-  )
+  // Phones only (#765): the parts above marked desktop-only open behind this (Classic only).
+  if (!newView) {
+    parts.push(
+      <button
+        key="details"
+        type="button"
+        data-action="toggle-run-details"
+        className="inline-flex items-center gap-0.5 rounded-sm text-muted-foreground hover:text-foreground md:hidden"
+        aria-label={detailsOpen ? 'Hide run details' : 'Show run details'}
+        aria-controls={detailsId}
+        aria-expanded={detailsOpen}
+        onClick={onToggleDetails}
+      >
+        {detailsOpen ? 'Less' : 'More'}
+        <ChevronDownIcon aria-hidden="true" className={cn('size-3 transition-transform', detailsOpen && 'rotate-180')} />
+      </button>,
+    )
+  }
   parts.push(tags)
 
   return (
