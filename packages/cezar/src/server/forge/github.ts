@@ -4675,7 +4675,11 @@ async function mergePullRequest(
       if (autoBypass) bypassedRules = 'review required';
       else if (forcedOk && forced) {
         const skipped = await adminSkippedRules(repoRoot, repoRef, current.baseRef, input.method);
-        const names = [...new Set([...branchRuleParts(current), ...forced, ...(skipped ?? [])])];
+        const read = branchRuleParts(current);
+        // GitHub's generic words add nothing once the read names the same rule ("check failing: build").
+        const said = forced.filter((name) => !(name === 'required checks' && read.some((part) => /check/.test(part)))
+          && !(name === 'review required' && read.some((part) => /review|changes requested/.test(part))));
+        const names = [...new Set([...read, ...said, ...(skipped ?? [])])];
         bypassedRules = `${names.length > 0 ? names.join('; ') : 'branch rules GitHub did not name'}${skipped === undefined ? ' (GitHub could not list every other branch rule)' : ''}`;
       }
       const temp = `${path}.${randomUUID()}.tmp`;

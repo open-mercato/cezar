@@ -232,6 +232,11 @@ describe('human GitHub merge executor', () => {
       ]);
     });
 
+    it('does not repeat a rule GitHub named in its own words', async () => {
+      stub({ mergeStateStatus: 'BLOCKED', checks: 'FAILURE', admin: true, policyBlocks: true, policyMessage: 'Required status check "build" is failing.' });
+      await expect(createGithubDriver(root, ref).mergePR!(42, approved)).resolves.toMatchObject({ outcome: 'merged', bypassedRules: 'check failing: build' });
+    });
+
     it('names a failing check among the bypassed rules', async () => {
       stub({ ...blocked, checks: 'FAILURE', admin: true });
       await expect(createGithubDriver(root, ref).mergePR!(42, approved)).resolves.toMatchObject({ outcome: 'merged', bypassedRules: 'review required; check failing: build' });
