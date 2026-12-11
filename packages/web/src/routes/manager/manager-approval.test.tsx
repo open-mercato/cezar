@@ -20,8 +20,10 @@ function renderCard(
   onDecide: DecideAction = vi.fn(async () => ({ ok: true })),
   managerConfirm?: ManagerConfirm,
   own?: ManagerConfirm,
+  seed?: (client: QueryClient) => void,
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  seed?.(client)
   client.setQueryData(workspaceQueryKeys.projects, {
     projects: [{ id: 'alpha', name: 'Meblohand', repoUrl: 'https://github.com/o/alpha' }],
     bootProject: 'alpha',
@@ -65,6 +67,51 @@ afterEach(() => {
 })
 
 describe('ActionCard', () => {
+  describe('a head that moved since the proposal', () => {
+    const pinned = 'a'.repeat(40)
+    const live = 'b'.repeat(40)
+    const card = { ...merge, headSha: pinned, prUrl: 'https://github.com/fixture-owner/fixture-repo/pull/12' } as ManagerActionRequest
+    const seedHead = (headSha: string, newCommits?: number, rewritten?: true) => (client: QueryClient) => client.setQueryData(['merge-card-head', 'alpha', 12, pinned], {
+      available: true,
+      ...(newCommits !== undefined ? { newCommits } : {}),
+      ...(rewritten ? { rewritten } : {}),
+      mergeState: { number: 12, title: 'Fix the thing', url: 'https://github.com/fixture-owner/fixture-repo/pull/12', state: 'open', headSha },
+    })
+
+    it('warns before the click, with the count and a compare link, and still offers Merge', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(live, 3))
+      const warning = document.querySelector('[data-slot="manager-merge-moved-head"]')
+      expect(warning?.textContent).toContain('3 new commits since this was proposed')
+      expect(warning?.querySelector('a')?.getAttribute('href')).toBe(`https://github.com/fixture-owner/fixture-repo/compare/${pinned}...${live}`)
+      expect(screen.getByRole('button', { name: 'Merge' })).toBeTruthy()
+    })
+
+    it('says the branch was rewritten after a rebase or force-push, with no count', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(live, undefined, true))
+      const warning = document.querySelector('[data-slot="manager-merge-moved-head"]')
+      expect(warning?.textContent).toContain('The branch was rewritten since this was proposed')
+      expect(warning?.textContent).not.toMatch(/new commits?/)
+      expect(warning?.querySelector('a')?.getAttribute('href')).toBe(`https://github.com/fixture-owner/fixture-repo/compare/${pinned}...${live}`)
+    })
+
+    it('says the branch changed, with no compare link, when GitHub could not compare the heads', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(live))
+      const warning = document.querySelector('[data-slot="manager-merge-moved-head"]')
+      expect(warning?.textContent).toContain('The branch changed since this was proposed')
+      expect(warning?.querySelector('a')).toBeNull()
+    })
+
+    it('shows no warning when the merge state is unavailable', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, (client) => client.setQueryData(['merge-card-head', 'alpha', 12, pinned], { available: false, reason: 'GitHub is unavailable' }))
+      expect(document.querySelector('[data-slot="manager-merge-moved-head"]')).toBeNull()
+    })
+
+    it('says nothing while the head is the one proposed', () => {
+      renderCard(actionMessage(1, { action: card }), undefined, undefined, undefined, seedHead(pinned))
+      expect(document.querySelector('[data-slot="manager-merge-moved-head"]')).toBeNull()
+    })
+  })
+
   it('fills the column with two equal 40 px buttons on a phone, natural width on a desktop', () => {
     renderCard(actionMessage(1))
     const card = screen.getByRole('region', { name: 'Merge #12 — Fix the thing' })
@@ -85,7 +132,7 @@ describe('ActionCard', () => {
     const facts = [...card.querySelectorAll('dt')].map((term) => term.textContent)
     expect(facts).toEqual(['Project', 'Pull request', 'Method', 'Head'])
     expect(card.querySelector('[data-slot="pr-chip"]')?.textContent).toContain('#12')
-    expect(card.textContent).toContain('3fa9c1d2e4b5 · pinned, a new push refuses')
+    expect(card.textContent).toContain('3fa9c1d2e4b5 · as proposed')
     expect(card.querySelector('[data-slot="manager-card-actions"]')?.textContent).toBe('Squash and mergeMergeDon’t mergeDismiss')
     cleanup()
     renderCard(actionMessage(1, { status: 'done', result: 'Merged #12' }))

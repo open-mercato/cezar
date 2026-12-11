@@ -49,6 +49,8 @@ export type GoalColor = z.infer<typeof goalColorSchema>;
 
 export const goalSettingsSchema = z.object({
   mergeProposals: goalMergeProposalsSettingSchema.optional(),
+  /** Overrides the workspace's `mergeWithoutReview` for this goal's merges. Absent = inherit. */
+  mergeWithoutReview: z.boolean().optional(),
   autonomy: goalAutonomySettingSchema.optional(),
   notifyMode: goalNotifyModeSettingSchema.optional(),
 });

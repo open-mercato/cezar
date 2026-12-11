@@ -303,6 +303,8 @@ export interface ForgeDriver {
   prStatus(branch: string): Promise<ForgePrStatus | null>;
   prMergeState?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrMergeStateResult>;
   mergePR?(number: number, input: ForgeMergeInput, stillApproved?: () => boolean): Promise<ForgeMergeResult>;
+  /** How `to` relates to `from`: new commits on top, or a rewritten branch. Undefined when the forge cannot say. */
+  commitsSince?(from: string, to: string): Promise<{ newCommits: number } | { rewritten: true } | undefined>;
   /** Bounded, read-only file changes for a pull request. */
   prDiff?(number: number, opts?: { refresh?: boolean }): Promise<ForgePrDiffResult>;
   /** Web URL for a ref on the forge, or null when the remote isn't parseable. */

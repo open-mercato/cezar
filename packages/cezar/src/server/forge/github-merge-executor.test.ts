@@ -14,7 +14,7 @@ vi.mock('../../core/process-launch.ts', async (importOriginal) => ({
 }));
 vi.mock('../git.ts', () => ({ getRepoInfo: async () => null }));
 
-import { createGithubDriver, forgetGithubListCache, mergeBlockedReason, ruleRefusalNames } from './github.ts';
+import { __setMergeabilityRetryMsForTests, createGithubDriver, forgetGithubListCache, mergeBlockedReason, ruleRefusalNames } from './github.ts';
 
 const head = 'a'.repeat(40);
 const nextHead = 'c'.repeat(40);
@@ -45,7 +45,14 @@ function stub(options: {
   afterRefusal?: Record<string, unknown>;
   /** GitHub's words for the policy refusal, when not the generic "base branch policy prohibits the merge". */
   policyMessage?: string;
+  /** The raw `statusCheckRollup` rows, check runs and classic status contexts alike. */
+  rollup?: unknown[]; requiredContexts?: string[];
+  /** GitHub answers mergeability UNKNOWN on this many core reads before computing it. */
+  unknownReads?: number;
+  /** GitHub's compare between the card's head and the live one. */
+  compare?: { status: string; ahead_by: number };
 } = {}) {
+  let coreReads = 0;
   let merged = options.merged ?? false;
   let queued = options.queued ?? false;
   const headRefOid = options.moved ? nextHead : head;
@@ -71,6 +78,10 @@ function stub(options: {
           headRefOid: options.queueRead === 'different-head' ? nextHead : headRefOid,
         } } };
       }
+      if (verb?.includes('/compare/')) {
+        if (!options.compare) throw new Error('Synthetic compare unavailable');
+        return options.compare;
+      }
       if (verb?.includes('/rules/branches/')) {
         if (options.rulesUnreadable) throw new Error('Rules unavailable');
         return [
@@ -78,7 +89,7 @@ function stub(options: {
           ...(options.prRule ? [{ type: 'pull_request', parameters: options.prRule }] : []),
         ];
       }
-      if (verb?.endsWith('/required_status_checks')) return { contexts: options.required ? ['build'] : [] };
+      if (verb?.endsWith('/required_status_checks')) return { contexts: options.requiredContexts ?? (options.required ? ['build'] : []) };
       if (verb?.endsWith('/required_pull_request_reviews')) return { required_approving_review_count: 0 };
       if (verb?.endsWith('/protection')) return options.protection ?? {};
       if (options.policyUnreadable) throw new Error('Merge methods unavailable');
@@ -110,9 +121,11 @@ function stub(options: {
     }
     if (args.at(-1) === 'statusCheckRollup') {
       if (options.aggregate) throw Object.assign(new Error('Command failed: gh pr view'), { stderr: 'GraphQL: Resource not accessible by personal access token' });
-      return { statusCheckRollup: options.checks ? [{ name: 'build', state: options.checks }] : [] };
+      return { statusCheckRollup: options.rollup ?? (options.checks ? [{ name: 'build', state: options.checks }] : []) };
     }
-    return { ...pr, headRefOid: options.freshHeadMoved ? nextHead : headRefOid, state: forgeState() };
+    coreReads += 1;
+    const computing = coreReads <= (options.unknownReads ?? 0) ? { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' } : {};
+    return { ...pr, headRefOid: options.freshHeadMoved ? nextHead : headRefOid, state: forgeState(), ...computing };
   });
 }
 
@@ -122,6 +135,7 @@ describe('human GitHub merge executor', () => {
     root = await mkdtemp(join(tmpdir(), 'cez-merge-fixture-'));
     vi.stubEnv('CEZ_DRY_RUN', '0');
     command.mockReset();
+    __setMergeabilityRetryMsForTests(0);
   });
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
@@ -132,6 +146,81 @@ describe('human GitHub merge executor', () => {
   const writes = () => command.mock.calls.map(([args]) => args).filter((args) => args[0] === 'pr' && args[1] === 'merge');
   const ageClaim = () => utimes(claimPath(root), new Date(), new Date(Date.now() - 31_000));
   const queueReads = () => command.mock.calls.map(([args]) => args).filter((args) => args[0] === 'api' && args[1] === 'graphql');
+
+  describe('readiness as GitHub reports it', () => {
+    const coreReads = () => command.mock.calls.map(([args]) => args).filter((args) => args[0] === 'pr' && args[1] === 'view' && String(args.at(-1)).startsWith('number,title'));
+
+    it('counts a required classic status context, and required passing, skipped and neutral check runs, as passing', async () => {
+      // All four required: a skipped or neutral one passes on its own, not by being ignored as optional.
+      stub({
+        requiredContexts: ['license/agreement', 'build', 'lint', 'advisory'],
+        rollup: [
+          { __typename: 'StatusContext', context: 'license/agreement', state: 'SUCCESS', targetUrl: 'https://example.test/agreement' },
+          { __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://example.test/build' },
+          { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SKIPPED' },
+          { __typename: 'CheckRun', name: 'advisory', status: 'COMPLETED', conclusion: 'NEUTRAL' },
+        ],
+      });
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ outcome: 'merged' });
+      expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', head]]);
+    });
+
+    it.each([
+      ['still running', { status: 'IN_PROGRESS' }],
+      ['failing', { status: 'COMPLETED', conclusion: 'FAILURE' }],
+    ])('merges past a check GitHub does not require that is %s', async (_name, optional) => {
+      stub({
+        requiredContexts: ['build'], mergeStateStatus: 'UNSTABLE',
+        rollup: [{ name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'optional-extra', ...optional }],
+      });
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ outcome: 'merged' });
+    });
+
+    it.each([
+      ['failing', { status: 'COMPLETED', conclusion: 'FAILURE' }, 'UNSTABLE'],
+      ['still running', { status: 'IN_PROGRESS' }, 'UNSTABLE'],
+      ['failing under a clean merge state', { status: 'COMPLETED', conclusion: 'FAILURE' }, 'CLEAN'],
+    ])('with no required check named, a %s check still blocks', async (_name, run, mergeStateStatus) => {
+      stub({ requiredContexts: [], mergeStateStatus, rollup: [{ name: 'build', ...run }] });
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 409 });
+      expect(writes()).toEqual([]);
+    });
+
+    it('with no required check named, an unstable state blocks even when every reported check passed', async () => {
+      stub({ requiredContexts: [], mergeStateStatus: 'UNSTABLE', rollup: [{ name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 409 });
+      expect(writes()).toEqual([]);
+    });
+
+    // One ready, one conflicting and one CI-pending pull request, as "merge what's ready" meets them.
+    it.each([
+      ['ready', {}, { outcome: 'merged' }],
+      ['conflicting', { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }, { status: 409, code: 'blocked', error: 'Conflicts must be resolved before merging.' }],
+      ['waiting on required CI', { requiredContexts: ['build'], rollup: [{ name: 'build', status: 'IN_PROGRESS' }], mergeStateStatus: 'BLOCKED' }, { status: 409, code: 'pending' }],
+    ])('a %s pull request', async (_name, options, outcome) => {
+      stub(options as Parameters<typeof stub>[0]);
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject(outcome);
+    });
+
+    it('still waits on a required status context that has not reported', async () => {
+      stub({ requiredContexts: ['license/agreement'], rollup: [{ __typename: 'StatusContext', context: 'license/agreement', state: 'PENDING' }] });
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 409, code: 'pending' });
+      expect(writes()).toEqual([]);
+    });
+
+    it('asks again while GitHub is still computing mergeability, then merges', async () => {
+      stub({ unknownReads: 1 });
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ outcome: 'merged' });
+      expect(coreReads().length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('gives up after a bounded number of reads when mergeability never settles', async () => {
+      stub({ unknownReads: 99 });
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 409 });
+      expect(coreReads()).toHaveLength(3);
+      expect(writes()).toEqual([]);
+    });
+  });
 
   it('uses the exact URL, chosen method and head, and reads back before settling', async () => {
     stub();
@@ -152,6 +241,36 @@ describe('human GitHub merge executor', () => {
     expect(writes()).toEqual([]);
   });
 
+  describe('a head that moved after the proposal', () => {
+    it.each([
+      ['a fast-forward counts its new commits', { status: 'ahead', ahead_by: 2 }, { newCommits: 2 }],
+      ['a rebase reads as rewritten, never the base commits it picked up', { status: 'diverged', ahead_by: 40 }, { rewritten: true }],
+      ['a rewound branch reads as rewritten', { status: 'behind', ahead_by: 0 }, { rewritten: true }],
+      ['an unreadable compare says nothing', undefined, undefined],
+    ] as const)('%s', async (_name, compare, expected) => {
+      stub(compare ? { compare } : {});
+      await expect(createGithubDriver(root, ref).commitsSince!(head, nextHead)).resolves.toEqual(expected);
+    });
+
+    it('merges the current head when the user approved, pinning it with --match-head-commit', async () => {
+      stub({ moved: true });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, userApproved: true })).resolves.toMatchObject({ outcome: 'merged', mergeCommitSha: mergeCommit });
+      expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', nextHead]]);
+    });
+
+    it('still refuses an automatic merge, with no write', async () => {
+      stub({ moved: true });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ status: 409, code: 'stale-head' });
+      expect(writes()).toEqual([]);
+    });
+
+    it('keeps every other safeguard for an approved merge: a conflict still refuses', async () => {
+      stub({ moved: true, mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, userApproved: true })).resolves.toMatchObject({ status: 409 });
+      expect(writes()).toEqual([]);
+    });
+  });
+
   describe('admin bypass (automatic merges)', () => {
     const adminReads = () => command.mock.calls.map(([args]) => args).filter((args) => args.some((arg: string) => arg.includes('viewerCanMergeAsAdmin')));
 
@@ -162,6 +281,16 @@ describe('human GitHub merge executor', () => {
       stub({ ...blocked, admin: true, required: true, ruleTypes: ['deletion', 'non_fast_forward', 'required_linear_history'], prRule: { required_approving_review_count: 1, required_review_thread_resolution: false, allowed_merge_methods: ['squash'] } });
       await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ outcome: 'merged', bypassed: true });
       expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', head, '--admin']]);
+    });
+
+    it('never bypasses a review past a failing check GitHub does not require', async () => {
+      stub({
+        ...blocked, admin: true, requiredContexts: ['build'],
+        rollup: [{ name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'optional-extra', status: 'COMPLETED', conclusion: 'FAILURE' }],
+      });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ status: 409 });
+      expect(adminReads()).toEqual([]);
+      expect(writes()).toEqual([]);
     });
 
     it('refuses without a write when the user cannot bypass the review', async () => {
