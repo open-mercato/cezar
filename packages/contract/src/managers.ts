@@ -329,7 +329,7 @@ export const managerSchema = z.object({
   followUp: z.boolean().optional(),
   /** The branch the new view's first run picked per project. Recorded only; task launches do not read it yet. */
   projectBranches: managerProjectBranchesSchema.optional(),
-  /** How this workspace proposes merges (`card`, `chip`, `off`). Absent = `card`. */
+  /** How this workspace handles merges (`card`, `chip`, `off`, `auto`). Absent = `card`. */
   mergeProposals: mergeProposalsModeSchema.optional(),
   /** How much this workspace does alone (`ask`, `routine`, `all`). Absent = `routine`. */
   autonomy: workspaceAutonomySchema.optional(),
