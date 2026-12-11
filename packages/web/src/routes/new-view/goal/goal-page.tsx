@@ -336,7 +336,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
             <LinesSkeleton lines={3} /><LinesSkeleton lines={2} className="ml-auto w-2/3" /><LinesSkeleton lines={4} />
           </LoadingState>
         ) : null}
-        {showWaitingEmpty && goal.status === 'done' ? (
+        {!loading && goal.status === 'done' && stream.length === 0 && messages.length === 0 ? (
           <p className="py-8 text-center text-ui text-muted-foreground">No conversation recorded for this goal.</p>
         ) : null}
         {showWaitingEmpty && goal.status !== 'done' ? (

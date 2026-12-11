@@ -197,6 +197,10 @@ function planMemoryCarry(
 }
 
 /** The schema caps (`goalSchema`): a write past them would make the goal unreadable. */
+/** Id of a goal's server-seeded opening brief (Variant A, #2779). */
+export const openingBriefId = (): string => `opening-brief:${randomUUID()}`;
+export const isOpeningBriefId = (id: string): boolean => id.startsWith('opening-brief:');
+
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
 export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
@@ -666,7 +670,8 @@ export class GoalsStore {
     if ((goal.handoffs ?? []).length > 0 || goal.handedFrom) reasons.push('handoffs');
     const messages = this.allMessages(managerId, goalId);
     const userCount = messages.filter((message) => message.kind === 'user').length;
-    const assistantCount = messages.filter((message) => message.kind === 'assistant').length;
+    // A seeded opening brief is the server's, not a conversation (#2779).
+    const assistantCount = messages.filter((message) => message.kind === 'assistant' && !isOpeningBriefId(message.id)).length;
     if (userCount > 1 || assistantCount > 0) reasons.push('chat history');
     return reasons;
   }

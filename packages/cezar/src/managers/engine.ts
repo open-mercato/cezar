@@ -165,7 +165,7 @@ import { readRoutineFollowUps, routineFollowUpInstructions } from './routine-fol
 import { chatPrompt, followupPrompt, goalChatPrompt, goalFollowupText, goalItemRemovalInstruction, jobPrompt, MANAGER_IMPORTANT, managerSystemPrompt, MANAGER_QUIET, memoryInstructionSources, sessionPreamble, watchPrompt, type SplitNudge } from './prompts.ts';
 import { byLastActivityDesc } from '../runs/run-index.ts';
 import { extractPrNumber, hasPrReference, splitCandidate, type SplitCandidate } from './split-check.ts';
-import type { GoalsStore } from './goals-store.ts';
+import { openingBriefId, type GoalsStore } from './goals-store.ts';
 import { linkLooseJobsToRoutineGoals } from './routine-goal-attach.ts';
 import { numberWord, planWorkspaceChat, proposalTitle, ROUTING_KINDS, routingChoices, sureRouting, type WorkspaceChatGoal, type WorkspaceChatOther, type WorkspaceChatPlan } from './workspace-chat-proposal.ts';
 import { parsePrReview, prOwnerGoal, prReviewHome, prReviewProject, REVIEW_WORKFLOW, reviewGoal } from './pr-review.ts';
@@ -3212,7 +3212,7 @@ export class ManagerEngine {
     const origin = from ? `“${from.title}”` : active.kind === 'job' ? 'a saved job' : 'the workspace chat';
     const at = this.iso();
     this.publishGoal(id, goal.id, { id: randomUUID(), seq: goals.nextSeq(id, goal.id), at, kind: 'notice', text: `Started from ${origin}.`.slice(0, 2_000) }, true);
-    const briefId = randomUUID();
+    const briefId = openingBriefId();
     const briefSeq = goals.nextSeq(id, goal.id);
     const briefAt = this.iso();
     const brief = { messageId: briefId, seq: briefSeq, at: briefAt, goalTitle: goal.title, ...(goal.purpose ? { purpose: goal.purpose } : {}), tasks: [] };
@@ -5702,7 +5702,7 @@ export class ManagerEngine {
       if (how === 'own-goal') {
         const startedTasks = [{ projectId: action.projectId, runId: action.runId, ...(action.title ? { title: action.title.slice(0, 200) } : {}) }];
         this.publishGoal(id, to.id, {
-          id: randomUUID(),
+          id: openingBriefId(),
           seq: goals.nextSeq(id, to.id),
           at: this.iso(),
           kind: 'assistant',

@@ -151,6 +151,18 @@ describe('new goal start opening brief and workingGoalIds', () => {
     finish[0]?.('Created the goal and started the task.');
   });
 
+  it('keeps a turn-created goal with only its seeded opening brief directly deletable', async () => {
+    const { engine: eng, goals, manager, turns, finish } = await setup();
+    eng.send(manager.id, 'Create a goal for CSV export');
+    await vi.waitFor(() => expect(turns.length).toBe(1));
+    const token = turns[0]?.env?.CEZ_MANAGER_TURN_TOKEN;
+    const created = goals.create(manager.id, { title: 'Add CSV export', kind: 'once' }, at);
+    eng.goalCreatedByTurn(manager.id, created, token!);
+    expect(goals.allMessages(manager.id, created.id).some((m) => m.kind === 'assistant')).toBe(true);
+    expect(goals.nonEmptyReasons(manager.id, created.id)).toEqual([]);
+    finish[0]?.('Created the goal.');
+  });
+
   it('includes opening brief guidance in goalChatPrompt only when opening is true', () => {
     const goal = {
       id: 'g-1',
