@@ -860,6 +860,8 @@ export const managerMessageSchema = z.discriminatedUnion('kind', [
     result: z.string().optional(),
     /** GitHub's outcome for a merge approval, independently of the action's completion. */
     mergeOutcome: githubMergeOutcomeSchema.optional(),
+    /** GitHub's refusal of the user's last merge attempt: the card stays pending with a Retry. */
+    mergeError: z.object({ reason: z.string().max(1000), at: z.string() }).optional(),
   }),
   /** A quiet system line: "Connected to meblohand", "Merged #12". */
   z.object({

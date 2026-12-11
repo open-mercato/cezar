@@ -125,7 +125,7 @@ vi.mock('@/routes/manager/manager-activity', () => ({ useManagerActivityActions:
 
 import { HOLD_RELEASE_MS, type ChatComposerBinding } from '@/components/composer/held-draft'
 import { forgetWorkspaceDrafts } from '@/lib/chat-drafts'
-import { GoalPage, MergeWaitsNote, useAnswered } from './goal-page'
+import { GoalPage, MergeWaitsNote, mergeRunning, replyPager, useAnswered } from './goal-page'
 
 afterEach(() => {
   mocks.phone = true
@@ -143,6 +143,30 @@ afterEach(() => {
 })
 
 const decisions = (...ids: number[]): Decision[] => ids.map((id) => actionMessage(id))
+
+describe('replyPager (#2763)', () => {
+  const card = (id: string, status = 'pending') => ({ id, kind: 'action', status, action: { type: 'merge-pr', projectId: 'p', number: 1 } }) as never
+  const shown = [card('running', 'running'), card('a'), card('b')]
+
+  it('a running merge is not counted, says how many still wait, and can move on to them', () => {
+    expect(replyPager(shown, 0, 0)).toEqual({ position: 1, total: 2, waiting: 2, movable: true })
+  })
+
+  it('a waiting card counts only the waiting ones, and can move back to the running merge', () => {
+    expect(replyPager(shown, 2, 1)).toEqual({ position: 3, total: 3, waiting: undefined, movable: true })
+  })
+
+  it('only a merge being run is left out of the count, never another running action', () => {
+    const running = (type: string) => ({ id: type, kind: 'action', status: 'running', action: { type, projectId: 'p', number: 1 } }) as never
+    expect(mergeRunning(running('merge-pr'))).toBe(true)
+    expect(mergeRunning(running('enable-automation'))).toBe(false)
+    expect(replyPager([running('enable-automation'), card('a')], 0, 0)).toEqual({ position: 1, total: 2, waiting: undefined, movable: true })
+  })
+
+  it('a running merge alone has nothing to move to', () => {
+    expect(replyPager([card('running', 'running')], 0, 0)).toEqual({ position: 1, total: 0, waiting: 0, movable: false })
+  })
+})
 
 describe('useAnswered', () => {
   it('counts decisions settled while the page is open, so "2 of 2" survives the first answer', () => {

@@ -36,7 +36,9 @@ const heldReview = (message: Assistant, settling: ReadonlySet<string>): boolean 
   if (!receipt || message.reviewPublishAdvanced === true) return false
   return receipt.status === 'posting' || receipt.status === 'failed' || settling.has(message.id)
 }
-const pendingAction = (message: ManagerMessage): message is Action => message.kind === 'action' && message.status === 'pending'
+// A merge being run keeps its card in the reply line, so the click is never silent (#2760).
+const pendingAction = (message: ManagerMessage): message is Action => message.kind === 'action'
+  && (message.status === 'pending' || (message.status === 'running' && message.action.type === 'merge-pr'))
 
 /** A later card with a preview, about the same drafting task: the re-ask the blind card asked for. */
 function reasksWithDrafts(newer: Decision, older: Assistant): boolean {
@@ -184,7 +186,7 @@ export function selectGoalMerges(tasks: readonly GoalTask[], workspaceMessages: 
 type SplitAction = Action & { action: Extract<Action['action'], { type: 'split' }> }
 export const isSplitDecision = (message: ManagerMessage): message is SplitAction => message.kind === 'action' && message.action.type === 'split'
 
-const MERGE_OUTCOME: Partial<Record<Action['status'], string>> = { done: 'Merged', rejected: 'You chose not to merge', running: 'Merging' }
+const MERGE_OUTCOME: Partial<Record<Action['status'], string>> = { rejected: 'You chose not to merge', running: 'Merging' }
 
 /**
  * A merge card's quiet line in the stream: its outcome once settled, or, with merge proposals off,
@@ -195,8 +197,10 @@ export function MergeLine({ decision, task, settingsHref }: { decision: MergeAct
   const chip = <ReferenceChip reference={{ kind: 'PR', number, ...(task?.prUrl ? { url: task.prUrl } : {}) }} taskTitle={title ?? `#${number}`} projectId={projectId} />
   const pending = decision.status === 'pending'
   const queued = decision.mergeOutcome === 'queued'
+  // The chip already says "#7": a done line reads "Merged automatically", "Merged (bypassed …)" (#2763).
+  const merged = decision.status === 'done' ? `Merged${decision.result?.replace(/^Merged #\d+/, '') ?? ''}` : undefined
   const text = pending ? 'Ready to merge' : queued ? 'Queued to merge'
-    : decision.mergeOutcome === 'already-merged' ? 'Already merged' : MERGE_OUTCOME[decision.status] ?? decision.result ?? 'Closed'
+    : decision.mergeOutcome === 'already-merged' ? 'Already merged' : merged ?? MERGE_OUTCOME[decision.status] ?? decision.result ?? 'Closed'
   return (
     <p data-slot={pending ? 'goal-merge-ready' : 'goal-merge-outcome'} data-decision={decision.id} className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
       {pending || queued ? <GitMergeIcon aria-hidden="true" className="size-3.5" /> : decision.status === 'done' || decision.mergeOutcome === 'already-merged' ? <CheckCircle2Icon aria-hidden="true" className="size-3.5 text-success" /> : <XIcon aria-hidden="true" className="size-3.5" />}
@@ -204,6 +208,7 @@ export function MergeLine({ decision, task, settingsHref }: { decision: MergeAct
       <span className={pending ? 'text-foreground' : undefined}>{text}</span>
       {pending ? <span>· merge proposals are off in <Link to={settingsHref} className="underline underline-offset-2 hover:text-foreground">settings</Link></span> : null}
       {decision.status === 'failed' && decision.result ? <span>· {decision.result}</span> : null}
+      {pending && decision.mergeError ? <span data-slot="goal-merge-error-line" className="text-danger">· {decision.mergeError.reason}</span> : null}
     </p>
   )
 }
