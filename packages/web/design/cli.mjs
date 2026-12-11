@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-import { rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { createServer as createViteServer } from 'vite'
 
-import { captureDesignScreenshots, parseThemes, parseWidths } from './screenshot.ts'
-import { createDesignViteConfig } from './vite.design.config.ts'
+import { captureDesignScreenshots, resolveOptionalThemes, resolveOptionalWidths } from './screenshot.ts'
+import { createDesignViteConfig, findScenarioFiles, matchScenarioFiles } from './vite.design.config.ts'
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -25,8 +25,8 @@ function getFreePort() {
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
-    widths: { type: 'string', default: '375,768,1280' },
-    themes: { type: 'string', default: 'dark,light' },
+    widths: { type: 'string' },
+    themes: { type: 'string' },
     'shot-dir': { type: 'string' },
     sheet: { type: 'string' },
     'no-open': { type: 'boolean', default: true },
@@ -39,8 +39,8 @@ if (values.help) {
   console.log(`Usage: npm run design -- [Component] [options]
 
 Options:
-  --widths <list>    Comma-separated viewport widths (default: 375,768,1280)
-  --themes <list>    Comma-separated themes: dark,light (default: dark,light)
+  --widths <list>    Comma-separated viewport widths (default: module widths or 375,768,1280)
+  --themes <list>    Comma-separated themes: dark,light (default: module themes or dark,light)
   --shot-dir <dir>   Capture per-cell PNGs headlessly and exit (resolves under $CEZ_ARTIFACTS_DIR when set)
   --sheet <png>      Capture a stitched contact sheet PNG headlessly and exit (resolves under $CEZ_ARTIFACTS_DIR when set)
   --port <number>    Specific loopback port (default: OS-assigned free port)
@@ -50,9 +50,15 @@ Options:
 }
 
 const component = positionals[0]
+const matched = matchScenarioFiles(findScenarioFiles(), component)
+if (matched.length === 0) {
+  console.error(`No matching *.scenarios.tsx module found${component ? ` for "${component}"` : ''}.`)
+  process.exit(1)
+}
+
 const t0 = performance.now()
 const port = values.port ? Number(values.port) : await getFreePort()
-const cacheDir = join(tmpdir(), `cezar-design-vite-${process.pid}`)
+const cacheDir = mkdtempSync(join(tmpdir(), 'cezar-design-vite-'))
 
 const server = await createViteServer(
   createDesignViteConfig({ component, port, cacheDir }),
@@ -63,9 +69,10 @@ const readyMs = Math.round(performance.now() - t0)
 const baseUrl = `http://127.0.0.1:${port}`
 const qs = new URLSearchParams()
 if (component) qs.set('component', component)
-if (values.widths) qs.set('widths', values.widths)
-if (values.themes) qs.set('themes', values.themes)
-const url = `${baseUrl}/design/index.html?${qs.toString()}`
+if (values.widths !== undefined) qs.set('widths', values.widths)
+if (values.themes !== undefined) qs.set('themes', values.themes)
+const query = qs.toString()
+const url = `${baseUrl}/design/index.html${query ? `?${query}` : ''}`
 
 console.log(`design ready in ${readyMs}ms -> ${url}`)
 
@@ -75,8 +82,8 @@ if (values['shot-dir'] || values.sheet) {
     const result = await captureDesignScreenshots({
       baseUrl,
       component,
-      widths: parseWidths(values.widths),
-      themes: parseThemes(values.themes),
+      widths: resolveOptionalWidths(values.widths),
+      themes: resolveOptionalThemes(values.themes),
       shotDir: values['shot-dir'],
       sheetPath: values.sheet,
     })

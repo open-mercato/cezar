@@ -230,6 +230,24 @@ function MatrixView({
   )
 }
 
+function EmptyDesignHost() {
+  useEffect(() => {
+    window.__cezDesign = {
+      list: () => [],
+      set: () => {},
+    }
+    return () => {
+      delete window.__cezDesign
+    }
+  }, [])
+
+  return (
+    <div className="p-6 font-mono text-sm text-danger">
+      No matching *.scenarios.tsx module found.
+    </div>
+  )
+}
+
 function DesignApp() {
   const params = new URLSearchParams(window.location.search)
   const mode = params.get('mode') ?? 'matrix'
@@ -239,11 +257,7 @@ function DesignApp() {
     modules[0]
 
   if (!mod) {
-    return (
-      <div className="p-6 font-mono text-sm text-danger">
-        No matching *.scenarios.tsx module found.
-      </div>
-    )
+    return <EmptyDesignHost />
   }
 
   if (mode === 'frame') {

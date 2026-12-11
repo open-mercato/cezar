@@ -8,7 +8,10 @@ export interface CapturedCell {
   scenarioId: string
   scenarioLabel: string
   theme: ResolvedTheme
-  width: number
+  /** Requested viewport width used to key the column in the contact sheet. */
+  viewportWidth: number
+  /** Actual captured PNG pixel width (may differ from viewportWidth on overflow/scrollbars). */
+  pixelWidth: number
   height: number
   png: Buffer
 }
@@ -40,6 +43,24 @@ export function parseThemes(raw: string | undefined, fallback: readonly Resolved
     .map((t) => t.trim())
     .filter((t): t is ResolvedTheme => t === 'dark' || t === 'light')
   return parsed.length > 0 ? parsed : [...fallback]
+}
+
+export function resolveOptionalWidths(raw: string | undefined): number[] | undefined {
+  if (raw === undefined) return undefined
+  const parsed = raw
+    .split(',')
+    .map((n) => Number(n.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0)
+  return parsed.length > 0 ? parsed : undefined
+}
+
+export function resolveOptionalThemes(raw: string | undefined): ResolvedTheme[] | undefined {
+  if (raw === undefined) return undefined
+  const parsed = raw
+    .split(',')
+    .map((t) => t.trim())
+    .filter((t): t is ResolvedTheme => t === 'dark' || t === 'light')
+  return parsed.length > 0 ? parsed : undefined
 }
 
 function escapeXml(text: string): string {
@@ -87,17 +108,29 @@ export async function composeContactSheet(opts: {
 
   const cellMap = new Map<string, CapturedCell>()
   for (const cell of opts.cells) {
-    cellMap.set(`${cell.scenarioId}:${cell.theme}:${cell.width}`, cell)
+    cellMap.set(`${cell.scenarioId}:${cell.theme}:${cell.viewportWidth}`, cell)
   }
 
+  // Size each column from the widest actual PNG in that column (at least the requested viewport width)
+  // so sharp.composite never overflows the sheet canvas when a cell renders wider than its viewport.
+  const colWidths = opts.widths.map((viewportWidth) => {
+    let maxW = viewportWidth
+    for (const scenario of opts.scenarios) {
+      for (const theme of opts.themes) {
+        const cell = cellMap.get(`${scenario.id}:${theme}:${viewportWidth}`)
+        if (cell) maxW = Math.max(maxW, cell.pixelWidth)
+      }
+    }
+    return maxW
+  })
+
   const rowWidth =
-    opts.widths.reduce((sum, w) => sum + w, 0) + Math.max(0, opts.widths.length - 1) * colGap
+    colWidths.reduce((sum, w) => sum + w, 0) + Math.max(0, colWidths.length - 1) * colGap
   const sheetWidth = Math.max(800, pad * 2 + rowWidth)
 
   const composites: OverlayOptions[] = []
   let y = pad
 
-  // Title header
   const subtitle = `${opts.scenarios.length} scenarios · ${opts.themes.join(' / ')} · ${opts.widths.map((w) => `${w}px`).join(' · ')}`
   composites.push({
     input: textSvg({ width: sheetWidth - pad * 2, height: 30, text: opts.component, fontSize: 22, fill: '#f5f5f5', weight: 700 }),
@@ -129,17 +162,19 @@ export async function composeContactSheet(opts: {
     for (const theme of opts.themes) {
       let x = pad
       let maxCellHeight = 0
-      for (const width of opts.widths) {
-        const cell = cellMap.get(`${scenario.id}:${theme}:${width}`)
+      for (let i = 0; i < opts.widths.length; i++) {
+        const viewportWidth = opts.widths[i]!
+        const colWidth = colWidths[i]!
+        const cell = cellMap.get(`${scenario.id}:${theme}:${viewportWidth}`)
         if (!cell) {
-          x += width + colGap
+          x += colWidth + colGap
           continue
         }
         composites.push({
           input: textSvg({
-            width,
+            width: colWidth,
             height: cellLabelHeight,
-            text: `${theme} · ${width}px`,
+            text: `${theme} · ${viewportWidth}px`,
             fontSize: 12,
             fill: '#a3a3a3',
             mono: true,
@@ -153,12 +188,12 @@ export async function composeContactSheet(opts: {
           top: y + cellLabelHeight + 4,
         })
         composites.push({
-          input: borderSvg(cell.width, cell.height, theme === 'light' ? '#d4d4d4' : '#2a2a2a'),
+          input: borderSvg(cell.pixelWidth, cell.height, theme === 'light' ? '#d4d4d4' : '#2a2a2a'),
           left: x,
           top: y + cellLabelHeight + 4,
         })
         maxCellHeight = Math.max(maxCellHeight, cell.height)
-        x += width + colGap
+        x += colWidth + colGap
       }
       y += cellLabelHeight + 4 + maxCellHeight + themeGap
     }
@@ -239,7 +274,8 @@ export async function captureDesignScreenshots(opts: {
             scenarioId: scenario.id,
             scenarioLabel: scenario.label,
             theme,
-            width: meta.width ?? width,
+            viewportWidth: width,
+            pixelWidth: meta.width ?? width,
             height: meta.height ?? 100,
             png,
           })

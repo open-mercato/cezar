@@ -1,11 +1,15 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { describe, expect, it } from 'vitest'
 
 import { createDesignViteConfig, matchScenarioFiles } from '../design/vite.design.config'
 import prodConfig from '../vite.config'
+
+const webDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 describe('design mode config and production exclusion', () => {
   it('pins loopback host, strictPort, open: false, and isolated cacheDir', () => {
@@ -21,14 +25,34 @@ describe('design mode config and production exclusion', () => {
     expect(cfg.cacheDir).toBe('/tmp/cezar-design-test-cache')
   })
 
-  it('matches scenario files by path or component name', () => {
-    const files = [
-      '/repo/packages/web/src/routes/github/github-merge-box.scenarios.tsx',
-      '/repo/packages/web/src/components/chip.scenarios.tsx',
-    ]
-    expect(matchScenarioFiles(files, 'GithubMergeBox', '/repo/packages/web/src')).toEqual([files[0]])
-    expect(matchScenarioFiles(files, 'mergebox', '/repo/packages/web/src')).toEqual([files[0]])
-    expect(matchScenarioFiles(files, undefined, '/repo/packages/web/src')).toEqual(files)
+  it('matches scenario files by path and by readFileSync component: fallback', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cezar-design-match-'))
+    try {
+      const byPath = join(dir, 'github-merge-box.scenarios.tsx')
+      const byComponent = join(dir, 'widget.scenarios.tsx')
+      const unrelated = join(dir, 'other.scenarios.tsx')
+      writeFileSync(byPath, `export default { component: 'GithubMergeBox', scenarios: [] }\n`)
+      writeFileSync(byComponent, `export default { component: 'FancyMergePanel', scenarios: [] }\n`)
+      writeFileSync(unrelated, `export default { component: 'StatusBadge', scenarios: [] }\n`)
+
+      const files = [byPath, byComponent, unrelated]
+      expect(matchScenarioFiles(files, 'GithubMergeBox', dir)).toEqual([byPath])
+      expect(matchScenarioFiles(files, 'FancyMergePanel', dir)).toEqual([byComponent])
+      expect(matchScenarioFiles(files, 'DoesNotExist', dir)).toEqual([])
+      expect(matchScenarioFiles(files, undefined, dir)).toEqual(files)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails fast in the CLI when no scenario file matches the component filter', () => {
+    const res = spawnSync(
+      process.execPath,
+      ['--import', 'tsx', resolve(webDir, 'design/cli.mjs'), 'NoSuchComponentXYZ'],
+      { cwd: resolve(webDir, '../..'), encoding: 'utf8', timeout: 10_000 },
+    )
+    expect(res.status).toBe(1)
+    expect(res.stderr).toContain('No matching *.scenarios.tsx module found for "NoSuchComponentXYZ"')
   })
 
   it('excludes packages/web/design/ and *.scenarios.tsx from production vite build', async () => {
