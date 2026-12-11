@@ -259,6 +259,19 @@ describe('goal checklist removal intake and scoped manager turn', () => {
     expect(fixture.goals.get(fixture.id, fixture.goal.id)?.checklist?.dismissed).toBeUndefined();
   });
 
+  it('resolves a pull-request row whose only open item is a dispatched child inheriting the PR', async () => {
+    const fixture = await setup();
+    const owner = { id: fixture.id, name: 'Demo manager' };
+    const lead = target('lead', { title: 'Ship checkout', startedByManager: owner, pullRequestUrl: 'https://github.com/example/demo/pull/77' });
+    const child = target('child', { title: 'Fix checkout copy', dispatch: { parentRunId: lead.id, rootRunId: lead.id } as RunRecord['dispatch'] });
+    fixture.runs.push(lead, child);
+    fixture.goals.linkTask(fixture.id, fixture.goal.id, { projectId: 'demo', runId: lead.id }, at);
+    fixture.goals.addChecklistItem(fixture.id, fixture.goal.id, { title: 'Fix checkout copy', task: { projectId: 'demo', runId: child.id }, addedBy: 'user' }, at);
+    const sent = await fixture.request('pr:demo#77');
+    expect(sent.status).toBe(200);
+    expect(await sent.json()).toMatchObject({ request: { kind: 'pr', tasks: [{ projectId: 'demo', runId: lead.id }] } });
+  });
+
   it('marks a queued removal failed if the manager is deactivated before waking', async () => {
     const fixture = await setup();
     fixture.manager.sendGoalMessage(fixture.id, fixture.goal.id, 'Hold the current turn');

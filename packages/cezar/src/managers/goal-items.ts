@@ -590,7 +590,8 @@ export function dedupeGoalChecklist(
     if (!candidates.has(dup.id) || dismissed[dup.id]) continue;
     const dupPrs = candidatePrs.get(dup.id)!;
     // Never fold a `finalRole: 'merge'` gate for the goal PR.
-    if (dup.finalRole === 'merge' && goalPrKey && dupPrs.has(goalPrKey)) continue;
+    // Without runs (the load path) `fixedIn.goalPr` is the only goal-PR evidence.
+    if (dup.finalRole === 'merge' && (dup.fixedIn?.goalPr || (goalPrKey && dupPrs.has(goalPrKey)))) continue;
     const dupTaskKey = dup.task ? taskKey(dup.task) : undefined;
     let carrier: GoalChecklistUserItem | undefined;
     // Prefer a real (non-candidate) item; if only another candidate matches, keep the earlier one.

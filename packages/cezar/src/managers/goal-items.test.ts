@@ -642,6 +642,18 @@ describe('dedupeGoalChecklist', () => {
     ]);
   });
 
+  it('keeps a goal-PR merge gate on the load path, where no runs are known', () => {
+    const goal = baseGoal({
+      checklist: {
+        mine: [
+          { id: 'pr:p1#90', title: 'PR #90', done: false, task: { projectId: 'p1', runId: 'lead' }, addedBy: 'manager' },
+          { id: 'item-merge-gate', title: 'Merge goal PR', done: false, task: { projectId: 'p1', runId: 'child' }, finalRole: 'merge', addedBy: 'manager', fixedIn: { at, goalPr: { projectId: 'p1', number: 90 } } },
+        ],
+      },
+    });
+    expect(dedupeGoalChecklist(goal).checklist?.mine?.map((entry) => entry.id)).toEqual(['pr:p1#90', 'item-merge-gate']);
+  });
+
   it('never folds a manager merge gate for the goal PR into a child item or review gate', () => {
     const leadRun = run({ id: 'lead', pullRequestUrl: 'https://github.com/acme/repo/pull/90' });
     const childRun = run({

@@ -74,11 +74,14 @@ function readItem(goal: Goal, itemId: string, scope: Scope, store: GoalsStore, f
       const coveredByOpenMine = (shown.checklist?.mine ?? []).some((item) => {
         if (item.done || checklist?.dismissed?.[item.id] || !item.task) return false;
         const gate = goalChecklistFinalRole(item);
-        if (gate === 'review' || gate === 'verify' || item.doneBy === 'goal-pr' || item.fixedIn?.goalPr) return false;
+        // Same eligibility as goal-priorities.ts `checklistRows`, so a shown row is always resolvable.
+        if (gate === 'review' || gate === 'verify' || item.doneBy === 'goal-pr' || item.fixedIn) return false;
         const run = runs.get(item.task.projectId)?.get(item.task.runId);
         if (!run || !canFixChecklistItem(run)) return false;
+        // A dispatched child's PRs are inherited from its parent; it does not tick on their merge.
+        const prs = run.dispatch?.parentRunId ? [] : work?.[item.id]?.prs ?? [];
         return group.some((task) => taskKey(task) === taskKey(item.task!)) ||
-          (work?.[item.id]?.prs ?? []).some((pr) => `${pr.projectId}#${pr.number}` === prKey);
+          prs.some((pr) => `${pr.projectId}#${pr.number}` === prKey);
       });
       if (coveredByOpenMine) return undefined;
     }
