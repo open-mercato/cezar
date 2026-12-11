@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -681,6 +681,8 @@ describe('workspace runs index API', () => {
       const body = await query('?paged=1');
       const byId = new Map(body.runs.map((run) => [run.id, run]));
       expect(byId.get('lead')).toMatchObject({ goal: { id: goal.id, title: 'Faster checkout' }, workspace: { id: 'w1', name: 'Acme product' }, agentProfile: 'work', agentProfileName: 'Work' });
+      // The legacy `claude-cli` id goes out as `claude`, the only Claude id the contract knows.
+      expect(byId.get('lead')?.runner).toBe('claude');
       expect(byId.get('kid')).toMatchObject({ goal: { id: goal.id }, workspace: { id: 'w1' } });
       expect(byId.get('loose')?.goal).toBeUndefined();
       expect(byId.get('loose')?.workspace).toEqual({ id: 'w1', name: 'Acme product' });
@@ -696,6 +698,39 @@ describe('workspace runs index API', () => {
       const body = await query('?view=counts');
       expect(body.runs).toEqual([]);
       expect(body.counts).toMatchObject({ all: 2, needs: 2, code: 1 });
+    });
+
+    it('keeps each project\'s counts until that project\'s runs change', async () => {
+      await registerProject(repoRoot);
+      await registerProject(otherRoot);
+      // `done` plus two spaces of title is the same byte size as `failed`.
+      seedColdProject(otherRoot, [storedRun({ id: 'cold', title: 'Cold task  ', status: 'done' })]);
+      const app = makeApp();
+      const counts = async () => {
+        const res = await apiRequest(app, '/api/v1/workspace/runs-index?view=counts');
+        return ((await res.json()) as RunsIndexResponse).counts;
+      };
+      const file = join(otherRoot, '.ai/cezar/runs.json');
+      // Whole seconds, so restoring the stamp below is exact.
+      const stamp = new Date('2026-12-01T08:00:00Z');
+      utimesSync(file, stamp, stamp);
+      expect(await counts()).toMatchObject({ all: 1, failed: 0 });
+
+      // Same size, same mtime: the cold project's cached share answers, its file is not re-read.
+      const before = statSync(file);
+      seedColdProject(otherRoot, [storedRun({ id: 'cold', title: 'Cold task', status: 'failed' })]);
+      expect(statSync(file).size).toBe(before.size);
+      utimesSync(file, stamp, stamp);
+      expect(await counts()).toMatchObject({ all: 1, failed: 0 });
+      // A real write moves the mtime, and the count follows.
+      utimesSync(file, stamp, new Date(stamp.getTime() + 5_000));
+      expect(await counts()).toMatchObject({ all: 1, failed: 1 });
+
+      // A live store's run event invalidates its share at once.
+      const live = store.createRun({ title: 'Live task', workflow: 'build', task: 't', steps: [] });
+      expect((await counts())?.all).toBe(2);
+      store.updateRun(live.id, { status: 'failed' });
+      expect(await counts()).toMatchObject({ failed: 2 });
     });
 
     it('reads no manager state with managers off', async () => {

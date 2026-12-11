@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RunIndexEntry } from '@open-mercato/cezar-contract';
-import { buildTaskPlaceLookup, isPagedRunsIndexQuery, queryRunsIndex } from './runs-index-query.ts';
+import { buildTaskPlaceLookup, isPagedRunsIndexQuery, primaryPr, queryRunsIndex, runsIndexCountsShare, sumRunsIndexCounts } from './runs-index-query.ts';
 
 const row = (over: Partial<RunIndexEntry> & { id: string; lastActivityAt: string }): RunIndexEntry => ({
   projectId: 'shop',
@@ -96,3 +96,38 @@ describe('queryRunsIndex', () => {
     expect(isPagedRunsIndexQuery({ q: 'x' })).toBe(true);
   });
 });
+
+describe('primaryPr follows the cockpit\'s taskReference rule', () => {
+  const at = '2026-12-11T09:00:00Z';
+  const base = 'https://github.com/Acme/Shop';
+
+  it('puts an uncorroborated CEZ:PR declaration first', () => {
+    const run = row({ id: 'r', lastActivityAt: at, markerRefs: { pr: 12 }, prRefs: [{ number: 30, url: `${base}/pull/30`, origin: 'created', at }] });
+    expect(primaryPr(run, base)).toEqual({ number: 12, repo: base.toLowerCase() });
+  });
+
+  it('ranks prRefs by origin, not by position', () => {
+    const run = row({ id: 'r', lastActivityAt: at, prRefs: [
+      { number: 5, url: 'https://github.com/other/lib/pull/5', origin: 'derived', at },
+      { number: 30, url: `${base}/pull/30`, origin: 'created', at },
+    ] });
+    expect(primaryPr(run, base)).toEqual({ number: 30, repo: base.toLowerCase() });
+  });
+
+  it('reads the referenced PR URL when no PR was created, unless the subject is an issue', () => {
+    const about = row({ id: 'r', lastActivityAt: at, referencedPullRequestUrl: `${base}/pull/8` });
+    expect(primaryPr(about, base)?.number).toBe(8);
+    expect(primaryPr({ ...about, markerRefs: { issue: 3 } }, base)).toBeUndefined();
+  });
+});
+
+describe('cached counts shares', () => {
+  it('sum per project and count a PR two projects share once', () => {
+    const at = '2026-12-11T09:00:00Z';
+    const repo = 'https://github.com/acme/shop';
+    const shop = runsIndexCountsShare([row({ id: 'a', lastActivityAt: at, status: 'failed', taskState: 'failed', prNumber: 4 })], new Map([['shop', repo]]));
+    const api = runsIndexCountsShare([row({ id: 'b', projectId: 'api', lastActivityAt: at, prNumber: 4 })], new Map([['api', repo]]));
+    expect(sumRunsIndexCounts([shop, api])).toEqual({ all: 2, needs: 1, running: 0, queued: 0, failed: 1, code: 1 });
+  });
+});
+

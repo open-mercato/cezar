@@ -357,7 +357,7 @@ import {
 } from '../runs/event-history.ts';
 import { readRunUserMessages } from '../runs/user-messages.ts';
 import { byLastActivityDesc, compareIsoDesc, lastActivityAt, readRunIndexDiagnostic, readRunIndexFromDisk } from '../runs/run-index.ts';
-import { buildTaskPlaceLookup, isPagedRunsIndexQuery, queryRunsIndex, type GoalPlaceSource, type TaskPlaceLookup } from '../runs/runs-index-query.ts';
+import { buildTaskPlaceLookup, isPagedRunsIndexQuery, queryRunsIndex, runsIndexCountsShare, sumRunsIndexCounts, type GoalPlaceSource, type RunsIndexCountsShare, type TaskPlaceLookup } from '../runs/runs-index-query.ts';
 import { isV2WireEventType } from '../runs/ui-event-sink.ts';
 import { onRunDeleted, onRunEvent } from './sse-subscriptions.ts';
 import {
@@ -9928,11 +9928,33 @@ export function createAppParts(deps: ServerDeps) {
   /** Runs recorded under the legacy `claude-cli` id share Claude's accounts. */
   const accountRunner = (runner: string | undefined) => (runner === undefined || runner === 'claude-cli' ? 'claude' : runner);
 
+  // `view=counts` with no filter (the sidebar row, every few seconds) reads each project's share
+  // from here while its runs are unchanged: a live store's run events bump its version, a cold
+  // project's runs.json stat is its key, and the TTL lets time-based states move on their own.
+  const RUNS_INDEX_COUNTS_TTL_MS = 5 * 60_000;
+  const storeVersions = new WeakMap<object, { version: number }>();
+  const storeVersion = (store: { on(event: string, listener: () => void): unknown }): number => {
+    let entry = storeVersions.get(store);
+    if (!entry) {
+      const created = { version: 0 };
+      const bump = () => { created.version += 1; };
+      store.on('run', bump);
+      store.on('deleted', bump);
+      storeVersions.set(store, created);
+      entry = created;
+    }
+    return entry.version;
+  };
+  const countsShares = new Map<string, { key: string; at: number; share: RunsIndexCountsShare }>();
+
   const runsIndexRoutes = new Hono()
     .get('/workspace/runs-index', queryZodValidator(runsIndexQuerySchema), async (c) => {
       const query = c.req.valid('query');
       const paged = isPagedRunsIndexQuery(query);
       const countsOnly = query.view === 'counts';
+      const countsCached = countsOnly && query.goal === undefined && query.workspace === undefined && query.project === undefined
+        && query.q === undefined && query.archived === undefined;
+      const shares: RunsIndexCountsShare[] = [];
       let projects: ProjectListEntry[] = [];
       try {
         const selector = capabilities().singleProject
@@ -9964,6 +9986,33 @@ export function createAppParts(deps: ServerDeps) {
         if (project.status === 'missing') continue;
         roots.set(project.id, project.root);
         const owned = project.id === bootId ? bootContext : contexts.peek(project.id);
+        if (countsCached) {
+          const dataDir = join(project.root, '.ai/cezar');
+          let key: string;
+          if (owned) key = `live:${storeVersion(owned.store)}`;
+          else {
+            try {
+              const info = statSync(join(dataDir, 'runs.json'));
+              key = `disk:${info.mtimeMs}:${info.size}`;
+            } catch {
+              key = 'disk:none';
+            }
+          }
+          key += `:${project.repoUrl ?? ''}`;
+          const cached = countsShares.get(project.id);
+          if (cached && cached.key === key && Date.now() - cached.at < RUNS_INDEX_COUNTS_TTL_MS) {
+            shares.push(cached.share);
+            continue;
+          }
+          const records = owned ? owned.store.listRuns() : readRunIndexFromDisk(dataDir);
+          const share = runsIndexCountsShare(
+            records.map((run) => runIndexEntry(project.id, run)),
+            new Map(project.repoUrl ? [[project.id, project.repoUrl]] : []),
+          );
+          countsShares.set(project.id, { key, at: Date.now(), share });
+          shares.push(share);
+          continue;
+        }
         // Sorted by last activity, not creation: the cap must keep a weeks-old task finished
         // today, and the table shows this order as-is. Neither source's own order is trusted.
         //
@@ -9986,13 +10035,27 @@ export function createAppParts(deps: ServerDeps) {
           const accountName = run.agentProfile ? accountNames?.get(`${accountRunner(run.runner)}:${run.agentProfile}`) : undefined;
           runs.push({
             ...entry,
-            ...(!countsOnly && run.runner !== undefined ? { runner: run.runner } : {}),
+            // Legacy `claude-cli` records are Claude's (the contract has no such runner id).
+            ...(!countsOnly && run.runner !== undefined ? { runner: accountRunner(run.runner) as RunnerId } : {}),
             ...(!countsOnly && run.agentProfile !== undefined ? { agentProfile: run.agentProfile } : {}),
             ...(place?.goal ? { goal: place.goal } : {}),
             ...(place?.workspace ? { workspace: place.workspace } : {}),
             ...(accountName !== undefined ? { agentProfileName: accountName } : {}),
           });
         }
+      }
+      if (countsCached) {
+        const body: RunsIndexResponse = {
+          runs: [],
+          perProjectLimit: 0,
+          truncated: [],
+          referenceStatuses: {},
+          ...(deps.semaphore ? { slots: { busy: deps.semaphore.busy(), total: deps.semaphore.maxParallel() } } : {}),
+          counts: sumRunsIndexCounts(shares),
+          nextCursor: null,
+          hasMore: false,
+        };
+        return c.json(body);
       }
       // The slim rows carry no steps — sort on the value computed from them, never re-derive it.
       runs.sort((a, b) => compareIsoDesc(a.lastActivityAt, b.lastActivityAt));

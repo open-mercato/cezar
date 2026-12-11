@@ -140,26 +140,54 @@ function namesNumberElsewhere(candidates: readonly string[] | undefined, number:
 
 const PR_URL = /^(https?:\/\/[^?#]+?)\/pull\/(\d+)\/?$/i;
 
+const PR_ORIGIN_RANK = { created: 0, marker: 1, legacy: 2, derived: 3 } as const;
+
 /**
- * The task's own pull request and the repository it lives in, on the cockpit's `taskReference()`
- * evidence rule: a bare `prNumber` another repository's candidate names is not this task's PR.
- * `repo` keys de-duplication, so two projects on the same repository fold one PR into one row.
+ * The task's own pull request and the repository it lives in, on exactly the cockpit's
+ * `taskReference()` rule (`lib/tasks-table.ts`), so server and cockpit agree on a row's PR: an
+ * uncorroborated CEZ:PR declaration first, then `prRefs` by origin (created, marker, legacy,
+ * derived) or, without them, the created then the referenced PR URL, then a bare `prNumber` that
+ * no other repository's candidate names (#854, #819). `repo` keys de-duplication, lowercased, so
+ * two projects on the same repository fold one PR into one row.
  */
 export function primaryPr(run: RunIndexEntry, repoBase?: string): { number: number; repo: string } | undefined {
-  const fromUrl = (url: string | undefined) => {
+  const repoOf = (url: string | undefined) => {
     const match = url ? PR_URL.exec(url) : null;
-    return match ? { number: Number(match[2]), repo: match[1]!.toLowerCase() } : undefined;
+    return match ? match[1]!.toLowerCase() : undefined;
   };
   const fallbackRepo = (repoBase ?? `project:${run.projectId}`).toLowerCase();
-  const firstRef = run.prRefs?.[0];
-  if (firstRef) return fromUrl(firstRef.url) ?? { number: firstRef.number, repo: fallbackRepo };
-  const created = fromUrl(run.pullRequestUrl);
-  if (created) return created;
-  if (run.markerRefs?.pr !== undefined) return { number: run.markerRefs.pr, repo: fallbackRepo };
-  if (run.prNumber !== undefined && !(repoBase && namesNumberElsewhere(run.referencedPrCandidates, run.prNumber, repoBase))) {
+  const lastNumber = (url: string) => {
+    const last = url.split('/').pop() ?? '';
+    return /^\d+$/.test(last) ? Number(last) : undefined;
+  };
+  const prs: { number: number | undefined; url?: string }[] = run.prRefs?.length
+    ? [...run.prRefs].sort((a, b) => PR_ORIGIN_RANK[a.origin] - PR_ORIGIN_RANK[b.origin]).map((ref) => ({ number: ref.number, ...(ref.url ? { url: ref.url } : {}) }))
+    : prUrls(run).map((url) => ({ number: lastNumber(url), url }));
+  const declared = run.markerRefs?.pr;
+  if (declared !== undefined && declared > 0 && !prs.some((ref) => ref.number === declared)) return { number: declared, repo: fallbackRepo };
+  for (const ref of prs) {
+    const number = ref.url ? lastNumber(ref.url) : ref.number;
+    if (number && Number.isInteger(number)) return { number, repo: repoOf(ref.url) ?? fallbackRepo };
+  }
+  if (run.prNumber !== undefined && run.prNumber > 0 && !(repoBase && namesNumberElsewhere(run.referencedPrCandidates, run.prNumber, repoBase))) {
     return { number: run.prNumber, repo: fallbackRepo };
   }
   return undefined;
+}
+
+/** `prUrls()` in `lib/tasks-table.ts`: the created PR, then the one the task is about (#526). */
+function prUrls(run: RunIndexEntry): string[] {
+  const urls: string[] = [];
+  if (run.pullRequestUrl) urls.push(run.pullRequestUrl);
+  const suppressAboutPr = run.markerRefs?.issue !== undefined && run.markerRefs?.pr === undefined;
+  if (!suppressAboutPr && run.referencedPullRequestUrl) urls.push(run.referencedPullRequestUrl);
+  return urls;
+}
+
+/** What one Code changes row stands for: its PR (repository and number), else the task's branch. */
+export function codeChangeKey(run: RunIndexEntry, repoBase?: string): string {
+  const pr = primaryPr(run, repoBase);
+  return pr ? `${pr.repo}#${pr.number}` : `run:${taskKey(run.projectId, run.id)}`;
 }
 
 export function isCodeChangeEntry(run: RunIndexEntry, repoBase?: string): boolean {
@@ -332,15 +360,12 @@ export function queryRunsIndex(
   const codeCandidates = scoped
     .filter((run) => isCodeChangeEntry(run, repoBases.get(run.projectId)) && search(run))
     .sort((a, b) => compareItemDesc(a.lastActivityAt, taskKey(a.projectId, a.id), b.lastActivityAt, taskKey(b.projectId, b.id)));
-  const seenPrKeys = new Set<string>();
+  const seenCodeKeys = new Set<string>();
   const codeItems: RunIndexEntry[] = [];
   for (const run of codeCandidates) {
-    const pr = primaryPr(run, repoBases.get(run.projectId));
-    if (pr !== undefined) {
-      const prKey = `${pr.repo}#${pr.number}`;
-      if (seenPrKeys.has(prKey)) continue;
-      seenPrKeys.add(prKey);
-    }
+    const key = codeChangeKey(run, repoBases.get(run.projectId));
+    if (seenCodeKeys.has(key)) continue;
+    seenCodeKeys.add(key);
     codeItems.push(run);
   }
 
@@ -385,3 +410,37 @@ export function queryRunsIndex(
 
   return { runs, counts, nextCursor, hasMore };
 }
+
+/** One project's share of the unfiltered tab counts, cached by the route between run changes. */
+export interface RunsIndexCountsShare {
+  counts: RunsIndexCounts;
+  /** `codeChangeKey`s, so two projects on one repository count a shared PR once. */
+  codeKeys: readonly string[];
+}
+
+export function runsIndexCountsShare(runs: readonly RunIndexEntry[], repoBases: ReadonlyMap<string, string> = new Map()): RunsIndexCountsShare {
+  const { counts } = queryRunsIndex(runs, { view: 'counts' }, new Map(), repoBases);
+  const codeKeys = new Set<string>();
+  for (const run of runs) {
+    const repoBase = repoBases.get(run.projectId);
+    if (!run.archived && isCodeChangeEntry(run, repoBase)) codeKeys.add(codeChangeKey(run, repoBase));
+  }
+  return { counts, codeKeys: [...codeKeys] };
+}
+
+/** Every project's share summed: trees and tasks add up, Code changes is the union of keys. */
+export function sumRunsIndexCounts(shares: readonly RunsIndexCountsShare[]): RunsIndexCounts {
+  const total: RunsIndexCounts = { all: 0, needs: 0, running: 0, queued: 0, failed: 0, code: 0 };
+  const code = new Set<string>();
+  for (const share of shares) {
+    total.all += share.counts.all;
+    total.needs += share.counts.needs;
+    total.running += share.counts.running;
+    total.queued += share.counts.queued;
+    total.failed += share.counts.failed;
+    for (const key of share.codeKeys) code.add(key);
+  }
+  total.code = code.size;
+  return total;
+}
+
