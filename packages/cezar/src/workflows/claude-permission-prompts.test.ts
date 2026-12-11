@@ -79,6 +79,8 @@ const permissionCard = (requestId: string) => ({
 
 describe('Claude permission prompts answered from the cockpit', { timeout: 30_000 }, () => {
   let repoRoot: string;
+  let cezHome: string;
+  const savedCezHome = process.env.CEZ_HOME;
   let store: RunStore;
   let manager: RunManager;
   const QUICK: WorkflowDef = { name: 'quick-task', source: 'built-in', steps: [{ id: 'task', name: 'Task', prompt: '{{task}}' }] };
@@ -92,6 +94,9 @@ describe('Claude permission prompts answered from the cockpit', { timeout: 30_00
     ctl.pending = false;
     ctl.pendingIds = undefined;
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-claude-permission-'));
+    // The machine default (`agentDefaults`) lives in `~/.cezar`: a sandbox home per case, never the real one.
+    cezHome = mkdtempSync(join(tmpdir(), 'cez-claude-permission-home-'));
+    process.env.CEZ_HOME = cezHome;
     await run('git', ['init', '-q', '-b', 'main'], { cwd: repoRoot });
     writeFileSync(join(repoRoot, 'a.txt'), 'one\n');
     await run('git', ['add', '-A'], { cwd: repoRoot });
@@ -105,8 +110,13 @@ describe('Claude permission prompts answered from the cockpit', { timeout: 30_00
     manager?.dispose();
     store?.flush();
     rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(cezHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (savedCezHome === undefined) delete process.env.CEZ_HOME;
+    else process.env.CEZ_HOME = savedCezHome;
   });
 
+  const setMachineMode = (mode: unknown) =>
+    writeFileSync(join(cezHome, 'config.json'), JSON.stringify({ agentDefaults: { claudePermissionMode: mode } }));
   const setMode = (mode: unknown) => writeFileSync(join(repoRoot, '.ai/cezar/config.json'), JSON.stringify({ claudePermissionMode: mode }));
   const start = async (input: { readOnly?: true } = {}) => {
     const record = manager.startRun(QUICK, { task: 'do it', runner: 'claude', ...input });
@@ -144,6 +154,54 @@ describe('Claude permission prompts answered from the cockpit', { timeout: 30_00
       expect(ctl.specs[1]!.claudePermissionMode).toBe(mode);
     });
 
+    describe('with a machine-wide default (agentDefaults.claudePermissionMode)', () => {
+      it('a project with no config file runs the global manual mode, at execute and on Continue', async () => {
+        setMachineMode('manual');
+        const id = await start();
+        expect(ctl.specs[0]!.claudePermissionMode).toBe('manual');
+        await settled(id);
+        expect(manager.continueRun(id, { text: 'and then?' })).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(ctl.specs).toHaveLength(2), { timeout: 15_000 });
+        expect(ctl.specs[1]!.claudePermissionMode).toBe('manual');
+      });
+
+      it('a project that says off opts out: no mode at execute AND on Continue, never the literal "off"', async () => {
+        setMachineMode('manual');
+        setMode('off');
+        const id = await start();
+        expect(ctl.specs[0]!.claudePermissionMode).toBeUndefined();
+        await settled(id);
+        expect(manager.continueRun(id, { text: 'and then?' })).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(ctl.specs).toHaveLength(2), { timeout: 15_000 });
+        expect(ctl.specs[1]!.claudePermissionMode).toBeUndefined();
+        for (const spec of ctl.specs) expect(JSON.stringify(spec)).not.toContain('"off"');
+      });
+
+      it('the project\'s own mode beats the global one, on both paths', async () => {
+        setMachineMode('manual');
+        setMode('acceptEdits');
+        const id = await start();
+        expect(ctl.specs[0]!.claudePermissionMode).toBe('acceptEdits');
+        await settled(id);
+        expect(manager.continueRun(id, { text: 'next' })).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(ctl.specs).toHaveLength(2), { timeout: 15_000 });
+        expect(ctl.specs[1]!.claudePermissionMode).toBe('acceptEdits');
+      });
+
+      it('an invalid own value falls back to the global one', async () => {
+        setMachineMode('manual');
+        setMode('auto');
+        await start();
+        expect(ctl.specs[0]!.claudePermissionMode).toBe('manual');
+      });
+
+      it('is still never sent for a read-only task', async () => {
+        setMachineMode('manual');
+        await start({ readOnly: true });
+        expect(ctl.specs[0]!.claudePermissionMode).toBeUndefined();
+      });
+    });
+
     it('is never sent for a read-only task', async () => {
       setMode('manual');
       await start({ readOnly: true });
@@ -154,6 +212,18 @@ describe('Claude permission prompts answered from the cockpit', { timeout: 30_00
       setMode('auto');
       await start();
       expect(ctl.specs[0]!.claudePermissionMode).toBeUndefined();
+    });
+  });
+
+  describe('the stall watchdog', () => {
+    it('GUARD: a non-autonomous run parked on a permission card is waiting, never judged stalled or restarted', async () => {
+      const id = await parkedOnPrompt();
+      expect(store.getRun(id)?.status).toBe('waiting');
+      manager.checkStalls(Date.now() + 600 * 60_000);
+      expect(store.getRun(id)?.status).toBe('waiting');
+      expect(store.getRun(id)?.stalledAt).toBeUndefined();
+      expect(ctl.specs).toHaveLength(1);
+      expect(askOf(id)?.closed).toBeUndefined();
     });
   });
 

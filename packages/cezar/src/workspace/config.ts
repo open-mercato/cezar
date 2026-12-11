@@ -206,6 +206,10 @@ const agentDefaultsSchema = z
       .passthrough()
       .optional()
       .catch(undefined),
+    /** Claude Code asks the cockpit instead of denying a tool outside a step's allow list, for every
+     *  repo that has not said otherwise. Absent = today's `dontAsk`. A repo's own `claudePermissionMode`
+     *  wins (its `'off'` opts out); `'off'` is not a machine value — absence is the same answer. */
+    claudePermissionMode: z.enum(['manual', 'acceptEdits']).optional().catch(undefined),
   })
   .passthrough();
 

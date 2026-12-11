@@ -105,6 +105,9 @@ export const workspaceConfigResponseSchema = z.object({
   agentDefaults: z.object({
     runner: runnerSchema.optional(),
     models: perRunner(z.string().optional()).optional(),
+    /** Claude Code asks the cockpit before a tool outside a step's allow list, for every repo that has
+     *  not said otherwise. Absent = no machine default (denied without asking). */
+    claudePermissionMode: z.enum(['manual', 'acceptEdits']).optional(),
   }),
 });
 export type WorkspaceConfigResponse = z.infer<typeof workspaceConfigResponseSchema>;
@@ -146,6 +149,7 @@ export const setWorkspaceConfigInputSchema = z.object({
       runner: runnerSchema.nullable().optional(),
       models: perRunner(z.string().trim().min(1).max(200).nullable().optional())
         .optional(),
+      claudePermissionMode: z.enum(['manual', 'acceptEdits']).nullable().optional(),
     })
     .optional(),
   resources: z
@@ -524,8 +528,13 @@ export const configResponseSchema = z.object({
   bypassPermissions: z.boolean(),
   /** Why `bypassPermissions` is not honored here (a git-tracked config.json), or null. */
   bypassPermissionsBlocked: z.string().nullable(),
-  /** Claude Code asks the cockpit before a tool outside the step's allow list; null = the default (denied without asking). */
+  /** Claude Code asks the cockpit before a tool outside the step's allow list. The EFFECTIVE mode: the
+   *  repo's own value, else the machine default (`agentDefaults.claudePermissionMode`); null = denied
+   *  without asking (nothing set, or the repo's own `off`). */
   claudePermissionMode: z.enum(['manual', 'acceptEdits']).nullable(),
+  /** True when the repo's own config file holds a valid `claudePermissionMode` (an `off` included);
+   *  false = inherits the machine default. */
+  claudePermissionModeOwn: z.boolean(),
 });
 export type ConfigResponse = z.infer<typeof configResponseSchema>;
 
@@ -588,8 +597,9 @@ export const setConfigInputSchema = z.object({
   teamSkills: z.boolean().optional(),
   /** `true` turns permission prompts off for Claude Code tasks; `false`/`null` turns them back on. */
   bypassPermissions: z.boolean().nullable().optional(),
-  /** How Claude Code asks for a tool outside the step's allow list; `null` clears it back to the default (denied without asking). */
-  claudePermissionMode: z.enum(['manual', 'acceptEdits']).nullable().optional(),
+  /** How Claude Code asks for a tool outside the step's allow list. `off` is the explicit opt-out from the
+   *  machine default (denied without asking); `null` deletes the key, so the repo inherits the machine default. */
+  claudePermissionMode: z.enum(['manual', 'acceptEdits', 'off']).nullable().optional(),
 });
 export type SetConfigInput = z.infer<typeof setConfigInputSchema>;
 

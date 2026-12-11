@@ -106,6 +106,7 @@ describe('the config API', () => {
       bypassPermissions: false,
       bypassPermissionsBlocked: null,
       claudePermissionMode: null,
+      claudePermissionModeOwn: false,
     });
   });
 
@@ -315,6 +316,7 @@ describe('the config API', () => {
       bypassPermissions: false,
       bypassPermissionsBlocked: null,
       claudePermissionMode: null,
+      claudePermissionModeOwn: false,
     });
   });
 
@@ -450,11 +452,16 @@ describe('branchNaming round-trip (spec 2026-10-11-branch-naming-instructions)',
 
 describe('reviewGate round-trip (optional review gate, #489)', () => {
   let repoRoot: string;
+  let cezHome: string;
+  const savedCezHome = process.env.CEZ_HOME;
   let store: RunStore;
   let app: Hono;
 
   beforeEach(() => {
     repoRoot = mkdtempSync(join(tmpdir(), 'cez-configapi-gate-'));
+    // The machine default lives in `~/.cezar`: a sandbox home of its own for these cases.
+    cezHome = mkdtempSync(join(tmpdir(), 'cez-configapi-gate-home-'));
+    process.env.CEZ_HOME = cezHome;
     mkdirSync(join(repoRoot, '.ai/cezar'), { recursive: true });
     store = RunStore.open(join(repoRoot, '.ai/cezar'));
     app = createApp({ repoRoot, store, manager: {} as RunManager, version: '0.0.0-test' });
@@ -463,6 +470,9 @@ describe('reviewGate round-trip (optional review gate, #489)', () => {
   afterEach(() => {
     store.flush();
     rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(cezHome, { recursive: true, force: true });
+    if (savedCezHome === undefined) delete process.env.CEZ_HOME;
+    else process.env.CEZ_HOME = savedCezHome;
   });
 
   const put = (body: unknown) =>
@@ -525,20 +535,59 @@ describe('reviewGate round-trip (optional review gate, #489)', () => {
     expect('bypassPermissions' in rawFile()).toBe(false);
   });
 
-  it('claudePermissionMode round-trips: PUT sets it, null clears the raw key, an unknown value is a 400', async () => {
-    expect(((await (await apiRequest(app, '/api/v1/config')).json()) as Record<string, unknown>).claudePermissionMode).toBeNull();
+  const machineMode = (mode: unknown) =>
+    writeFileSync(join(cezHome, 'config.json'), JSON.stringify({ agentDefaults: { claudePermissionMode: mode } }));
+  const modeFields = async () => {
+    const body = (await (await apiRequest(app, '/api/v1/config')).json()) as Record<string, unknown>;
+    return { mode: body.claudePermissionMode, own: body.claudePermissionModeOwn };
+  };
+
+  it('claudePermissionMode round-trips: PUT sets it, null deletes the raw key, an unknown value is a 400', async () => {
+    expect(await modeFields()).toEqual({ mode: null, own: false });
     for (const mode of ['manual', 'acceptEdits'] as const) {
       const set = (await (await put({ claudePermissionMode: mode })).json()) as Record<string, unknown>;
-      expect(set.claudePermissionMode).toBe(mode);
+      expect(set).toMatchObject({ claudePermissionMode: mode, claudePermissionModeOwn: true });
       expect(rawFile().claudePermissionMode).toBe(mode);
-      expect(((await (await apiRequest(app, '/api/v1/config')).json()) as Record<string, unknown>).claudePermissionMode).toBe(mode);
+      expect(await modeFields()).toEqual({ mode, own: true });
     }
     const cleared = (await (await put({ claudePermissionMode: null })).json()) as Record<string, unknown>;
-    expect(cleared.claudePermissionMode).toBeNull();
+    expect(cleared).toMatchObject({ claudePermissionMode: null, claudePermissionModeOwn: false });
     expect('claudePermissionMode' in rawFile()).toBe(false);
     const bad = await put({ claudePermissionMode: 'auto' });
     expect(bad.status).toBe(400);
     expect('claudePermissionMode' in rawFile()).toBe(false);
+  });
+
+  it('PUT "off" is stored verbatim, reads as no prompts with an own key, and null deletes it', async () => {
+    const off = (await (await put({ claudePermissionMode: 'off' })).json()) as Record<string, unknown>;
+    expect(off).toMatchObject({ claudePermissionMode: null, claudePermissionModeOwn: true });
+    expect(rawFile().claudePermissionMode).toBe('off');
+    expect(await modeFields()).toEqual({ mode: null, own: true });
+    await put({ claudePermissionMode: null });
+    expect('claudePermissionMode' in rawFile()).toBe(false);
+    expect(await modeFields()).toEqual({ mode: null, own: false });
+  });
+
+  it('GET answers the machine default as the effective mode when the repo is silent (own = false)', async () => {
+    machineMode('manual');
+    expect(await modeFields()).toEqual({ mode: 'manual', own: false });
+    // The repo's own value wins, and its 'off' is the explicit opt-out.
+    await put({ claudePermissionMode: 'acceptEdits' });
+    expect(await modeFields()).toEqual({ mode: 'acceptEdits', own: true });
+    await put({ claudePermissionMode: 'off' });
+    expect(await modeFields()).toEqual({ mode: null, own: true });
+    // null deletes the key outright (no `{}`/placeholder left) and the machine answers again.
+    await put({ claudePermissionMode: null });
+    expect('claudePermissionMode' in rawFile()).toBe(false);
+    expect(await modeFields()).toEqual({ mode: 'manual', own: false });
+  });
+
+  it('a hand-edited invalid own value is no opinion: the machine default answers and own is false', async () => {
+    machineMode('manual');
+    writeFileSync(join(repoRoot, '.ai/cezar', 'config.json'), JSON.stringify({ claudePermissionMode: 'auto' }));
+    expect(await modeFields()).toEqual({ mode: 'manual', own: false });
+    writeFileSync(join(repoRoot, '.ai/cezar', 'config.json'), JSON.stringify({ claudePermissionMode: 'off' }));
+    expect(await modeFields()).toEqual({ mode: null, own: true });
   });
 
   it('an unrelated PUT leaves claudePermissionMode alone, and a hand-edited bad value reads as the default', async () => {
@@ -546,7 +595,7 @@ describe('reviewGate round-trip (optional review gate, #489)', () => {
     await put({ maxParallel: 3 });
     expect(rawFile().claudePermissionMode).toBe('manual');
     writeFileSync(join(repoRoot, '.ai/cezar', 'config.json'), JSON.stringify({ claudePermissionMode: 'auto' }));
-    expect(((await (await apiRequest(app, '/api/v1/config')).json()) as Record<string, unknown>).claudePermissionMode).toBeNull();
+    expect(await modeFields()).toEqual({ mode: null, own: false });
   });
 
   // #2259 review: a hosted operator may rely on Claude's own sandbox to contain agents.

@@ -158,11 +158,26 @@ export const configSchema = z.object({
   bypassPermissions: z.boolean().optional().catch(undefined),
   /** Claude Code asks instead of denying a tool outside the step's allow list, and the cockpit answers
    *  the prompt (`--permission-prompt-tool stdio`). Absent = today's `dontAsk`. Read-only tasks and
-   *  `bypassPermissions` win. `acceptEdits` is capped by the runner to steps that already allow edits. */
+   *  `bypassPermissions` win. `acceptEdits` is capped by the runner to steps that already allow edits.
+   *
+   *  The RAW key also accepts `'off'` (this repo opts out of the machine default) and falls back to
+   *  `~/.cezar/config.json` `agentDefaults.claudePermissionMode` when absent — both resolved by
+   *  `withMachineDefaults` BEFORE parsing, so the parsed value is only ever `manual | acceptEdits | undefined`
+   *  and `'off'` never reaches a run. An older cezar's enum refuses `'off'` and degrades to the default. */
   claudePermissionMode: z.enum(['manual', 'acceptEdits']).optional().catch(undefined),
 });
 
 export type CezConfig = z.infer<typeof configSchema>;
+
+/** What a repo's own `claudePermissionMode` may say; `'off'` = "no prompts here, whatever the machine default is". */
+const projectPermissionModeSchema = z.enum(['manual', 'acceptEdits', 'off']);
+export type ProjectClaudePermissionMode = z.infer<typeof projectPermissionModeSchema>;
+
+/** A repo's own raw value, or `undefined` for "no opinion" — absent and invalid look the same, like `ownWorktreeRetention`. */
+function ownPermissionMode(value: unknown): ProjectClaudePermissionMode | undefined {
+  const parsed = projectPermissionModeSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
 
 /**
  * Fold the machine-wide agent defaults under a repo's own config (spec 2026-07-29-agent-profiles).
@@ -175,6 +190,10 @@ export type CezConfig = z.infer<typeof configSchema>;
  *
  * A repo key always wins, and `models` merges per RUNNER rather than wholesale: pinning claude's
  * model in one repo must not silently discard the machine's codex preset.
+ *
+ * `claudePermissionMode` follows the same rule with one twist: the repo's `'off'` is an opinion that
+ * RESOLVES TO NO MODE, so it beats the machine default and then disappears here — nothing downstream
+ * (`ActiveRun`, `AgentRunSpec`, `buildClaudeArgs`) ever sees it. An invalid own value is no opinion.
  */
 function withMachineDefaults(raw: unknown, machine: WorkspaceConfig['agentDefaults']): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) raw = {};
@@ -183,8 +202,12 @@ function withMachineDefaults(raw: unknown, machine: WorkspaceConfig['agentDefaul
     ? own.defaultModels as Record<string, unknown>
     : undefined;
   const models = { ...machine.models, ...ownModels };
+  const rest = { ...own };
+  delete rest.claudePermissionMode;
+  const permissionMode = ownPermissionMode(own.claudePermissionMode) ?? machine.claudePermissionMode;
   return {
-    ...own,
+    ...rest,
+    ...(permissionMode === 'manual' || permissionMode === 'acceptEdits' ? { claudePermissionMode: permissionMode } : {}),
     ...(own.defaultRunner === undefined && machine.runner !== undefined
       ? { defaultRunner: machine.runner }
       : {}),
@@ -214,6 +237,21 @@ export async function loadConfig(repoRoot: string): Promise<CezConfig> {
     // fall through — malformed JSON degrades to the default
   }
   return configSchema.parse(withMachineDefaults({}, machine));
+}
+
+/**
+ * The repo's OWN `claudePermissionMode` (`'off'` included), or `undefined` when its file holds none
+ * (absent, invalid, no file, malformed JSON). `loadConfig` cannot answer this: it folds the machine
+ * default in, so a parsed config cannot tell "this repo chose manual" from "this repo said nothing".
+ */
+export async function readOwnClaudePermissionMode(repoRoot: string): Promise<ProjectClaudePermissionMode | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(join(repoRoot, '.ai/cezar', 'config.json'), 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    return ownPermissionMode((parsed as Record<string, unknown>).claudePermissionMode);
+  } catch {
+    return undefined;
+  }
 }
 
 /**

@@ -431,6 +431,31 @@ describe('the workspace settings API (step 2.7)', () => {
     });
   });
 
+  it('agentDefaults.claudePermissionMode: absent from GET until set, PUT sets it, null clears it, a bad value is a 400', async () => {
+    const agentDefaults = async () => ((await (await getConfig()).json()) as WorkspaceConfigResponse).agentDefaults as Record<string, unknown>;
+    expect('claudePermissionMode' in (await agentDefaults())).toBe(false);
+    for (const mode of ['manual', 'acceptEdits'] as const) {
+      const set = await putConfig({ agentDefaults: { claudePermissionMode: mode } });
+      expect(set.status).toBe(200);
+      expect(((await set.json()) as WorkspaceConfigResponse).agentDefaults).toMatchObject({ claudePermissionMode: mode });
+      expect((rawConfig().agentDefaults as Record<string, unknown>).claudePermissionMode).toBe(mode);
+      expect((await agentDefaults()).claudePermissionMode).toBe(mode);
+    }
+    // Other agentDefaults keys survive a PUT that only touches this one, and the reverse.
+    await putConfig({ agentDefaults: { runner: 'codex' } });
+    expect(await agentDefaults()).toMatchObject({ runner: 'codex', claudePermissionMode: 'acceptEdits' });
+    const cleared = await putConfig({ agentDefaults: { claudePermissionMode: null } });
+    expect(cleared.status).toBe(200);
+    expect('claudePermissionMode' in (await agentDefaults())).toBe(false);
+    expect('claudePermissionMode' in (rawConfig().agentDefaults as Record<string, unknown>)).toBe(false);
+    expect(await agentDefaults()).toMatchObject({ runner: 'codex' });
+    // 'off' is not a machine value (absence is the same answer), and nothing is written for a refusal.
+    for (const bad of ['off', 'auto']) {
+      expect((await putConfig({ agentDefaults: { claudePermissionMode: bad } })).status).toBe(400);
+    }
+    expect('claudePermissionMode' in (await agentDefaults())).toBe(false);
+  });
+
   it('PUT sets each task history pool and rejects a size below 1', async () => {
     const res = await putConfig({ resources: { runsKept: 1200, automationRunsKept: 150 } });
     expect(res.status).toBe(200);
