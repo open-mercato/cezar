@@ -14,6 +14,11 @@ on:
       - develop
       - 'release/v*'
   workflow_dispatch:
+    inputs:
+      changed-files:
+        description: 'Replay the scope a PR changing these paths (space or newline separated) would get; empty runs everything'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -49,9 +54,17 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+          REPLAY: ${{ inputs.changed-files }}
         run: |
           full() { printf 'code=true\ntests=full\nplatform=true\n' >> "$GITHUB_OUTPUT"; }
-          if [ "$EVENT" = "pull_request" ] && [ "$FULL_LABEL" != "true" ] && files=$(git diff --name-status --no-renames HEAD^1 HEAD); then
+          if [ "$EVENT" = "workflow_dispatch" ] && [ -n "$REPLAY" ]; then
+            files=$(printf '%s\n' "$REPLAY" | tr ' ' '\n' | sed '/^$/d')
+          elif [ "$EVENT" = "pull_request" ] && [ "$FULL_LABEL" != "true" ]; then
+            files=$(git diff --name-status --no-renames HEAD^1 HEAD) || files=''
+          else
+            files=''
+          fi
+          if [ -n "$files" ]; then
             printf '%s\n' "$files"
             # A crash must not fail `scope`: dependents skipped on a failed need pass required checks.
             if printf '%s\n' "$files" | node scripts/ci-scope.mjs > scope.out; then
@@ -64,50 +77,95 @@ jobs:
           fi
           cat "$GITHUB_OUTPUT"
 
-  # The vitest suites were ~8 of the job's ~9 minutes, so they run as parallel shards
-  # beside `verify` instead of inside it. A PR runs only the tests its diff reaches.
-  vitest:
-    name: Server and cockpit unit suites (${{ matrix.shard }}/3)
+  # Picks the test files the run owes (every one, or what `vitest related` reaches) and splits
+  # them into duration-balanced shards, sized by expected time: one runner for a small PR, up to
+  # eight for a full run (scripts/ci-plan-tests.mjs, durations in scripts/ci-test-durations.json).
+  plan:
+    name: Plan unit tests
     needs: scope
+    if: needs.scope.outputs.tests == 'full' || needs.scope.outputs.tests == 'related'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
+    timeout-minutes: 10
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      matrix: ${{ steps.plan.outputs.matrix }}
 
-    # The skip is per STEP, not per job: a matrix job skipped whole reports under its
-    # unexpanded name, and the three shard names are required checks on `main`.
     steps:
       - name: Check out repository
-        if: needs.scope.outputs.tests != 'none'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
-        if: needs.scope.outputs.tests != 'none'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: lts/*
           cache: npm
 
       - name: Install dependencies
-        if: needs.scope.outputs.tests != 'none'
         run: npm ci
 
-      - name: Run server and cockpit unit suites
-        if: needs.scope.outputs.tests == 'full'
-        run: npm test -- --shard=${{ matrix.shard }}/3
-
-      # `vitest related` walks the import graph from each changed source file to the tests that
-      # reach it; the list also carries the guard tests that read the tree as data.
-      - name: Run the unit tests the change reaches
-        if: needs.scope.outputs.tests == 'related'
+      - name: Plan the shards
+        id: plan
         env:
+          TESTS: ${{ needs.scope.outputs.tests }}
           RELATED: ${{ needs.scope.outputs.related }}
+        run: node scripts/ci-plan-tests.mjs plan >> "$GITHUB_OUTPUT"
+
+  unit:
+    name: Unit tests (${{ matrix.shard }}/${{ matrix.of }})
+    needs: plan
+    if: needs.plan.outputs.count > 0
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      # The fallback only keeps the expression valid when `plan` was skipped and `if` already said no.
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix || '{"include":[{"shard":0,"of":0,"files":""}]}') }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # One worker per vCPU: the root config's cap of 2 is for a busy development machine.
+      - name: Run the shard's test files
+        env:
+          FILES: ${{ matrix.files }}
         run: |
-          mapfile -t files < <(printf '%s\n' "$RELATED" | sed '/^$/d')
-          printf '%s\n' "${files[@]}"
-          npm run test:related -- --shard=${{ matrix.shard }}/3 "${files[@]}"
+          read -ra files <<< "$FILES"
+          npm test -- --maxWorkers="$(nproc)" "${files[@]}"
+
+  # The three names branch protection requires on `main` and release lines, kept as a summary of
+  # `plan` and `unit`: skipped (docs, prose) passes, a failed or missing plan or shard fails.
+  vitest:
+    name: Server and cockpit unit suites (${{ matrix.shard }}/3)
+    needs: [scope, plan, unit]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        shard: [1, 2, 3]
+
+    steps:
+      - name: Check the planned shards passed
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          PLAN: ${{ needs.plan.result }}
+          UNIT: ${{ needs.unit.result }}
+        run: |
+          echo "scope=$SCOPE plan=$PLAN unit=$UNIT"
+          case "$SCOPE" in success|skipped) ;; *) exit 1 ;; esac
+          for result in "$PLAN" "$UNIT"; do
+            case "$result" in success|skipped) ;; *) exit 1 ;; esac
+          done
 
   verify:
     name: Typecheck, build, E2E, and package
@@ -133,14 +191,20 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Build first, then typecheck without `typecheck:web`'s own server build: one tsc build.
+      - name: Build application
+        run: npm run build
+
       - name: Typecheck
-        run: npm run typecheck
+        run: |
+          npm run typecheck:contract
+          npm run typecheck:client
+          npm run typecheck:server
+          npm run typecheck -w @open-mercato/cezar-web
+          npm run typecheck:release
 
       - name: Run unit tests
         run: npm run test:unit
-
-      - name: Build application
-        run: npm run build
 
       - name: Run packaged CLI E2E tests
         run: npm run test:package
@@ -156,22 +220,27 @@ jobs:
           (cd alias-cezar && npm pack --dry-run --ignore-scripts)
           (cd alias-cezar-run && npm pack --dry-run --ignore-scripts)
 
-  # Exercise filesystem ownership/recovery on every supported OS. macOS and Windows also
-  # build and test the installed release package; Linux does that in `verify` above.
-  # Preview publication waits for every leg. Required merge checks are configured separately
-  # in branch protection; local test commands still run only on the developer's own OS.
+  # Exercise filesystem ownership/recovery on every supported OS, and build and test the
+  # installed release package on macOS and Windows (Linux does that in `verify`). A PR runs it
+  # only when webhook, worktree, handoff or packaging code changes (`platform`, ci-scope.mjs).
+  # The Windows webhook suite (serial, ~3 min) is split in two and runs beside the package legs.
   webhooks-cross-platform:
-    # Separate OS checks make platform failures visible in branch protection.
-    name: Webhook ownership on ${{ matrix.os }}
+    name: ${{ matrix.name }}
     needs: scope
-    # Not a required check, so the whole job may skip: a cockpit-only PR cannot change it.
+    # Not a required check, so the whole job may skip.
     if: needs.scope.outputs.platform == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - { name: Webhook ownership on ubuntu-latest, os: ubuntu-latest, part: suite }
+          - { name: Webhook ownership on macos-latest, os: macos-latest, part: suite }
+          - { name: Webhook ownership on windows-latest (1/2), os: windows-latest, part: suite, shard: 1 }
+          - { name: Webhook ownership on windows-latest (2/2), os: windows-latest, part: suite, shard: 2 }
+          - { name: Packaged CLI on macos-latest, os: macos-latest, part: package }
+          - { name: Packaged CLI on windows-latest, os: windows-latest, part: package }
 
     steps:
       - name: Check out repository
@@ -187,32 +256,33 @@ jobs:
         run: npm ci
 
       - name: Run the webhook suite
-        if: runner.os != 'Windows'
+        if: matrix.part == 'suite' && runner.os != 'Windows'
         run: npm test -- packages/cezar/src/webhooks
 
       - name: Run the worktree cleanup suite on Windows
-        if: runner.os == 'Windows'
+        if: matrix.part == 'suite' && runner.os == 'Windows' && matrix.shard == 1
         run: npm test -- packages/cezar/src/git-worktree-remove.test.ts
 
       - name: Test handoff over Windows named pipes
-        if: runner.os == 'Windows'
+        if: matrix.part == 'suite' && runner.os == 'Windows' && matrix.shard == 1
         run: npm test -- packages/cezar/src/handoff-cli.test.ts
 
       # A cold Windows PowerShell probe is intentionally fail-closed and expensive. Serial files
       # avoid a worker-start stampede while the first successful probe populates its process cache.
       - name: Run the webhook suite on Windows
-        if: runner.os == 'Windows'
-        run: npm test -- packages/cezar/src/webhooks --no-file-parallelism --testTimeout=180000 --hookTimeout=30000
+        if: matrix.part == 'suite' && runner.os == 'Windows'
+        run: npm test -- packages/cezar/src/webhooks --shard=${{ matrix.shard }}/2 --no-file-parallelism --testTimeout=180000 --hookTimeout=30000
 
       - name: Verify test home isolation
+        if: matrix.part == 'suite' && (runner.os != 'Windows' || matrix.shard == 2)
         run: npm test -- packages/cezar/src/workspace/home-safety --no-file-parallelism
 
-      - name: Build application on macOS and Windows
-        if: runner.os != 'Linux'
+      - name: Build application
+        if: matrix.part == 'package'
         run: npm run build
 
-      - name: Run packaged CLI E2E tests on macOS and Windows
-        if: runner.os != 'Linux'
+      - name: Run packaged CLI E2E tests
+        if: matrix.part == 'package'
         run: npm run test:package
 
   # npm preview publishing (spec .ai/specs/2026-07-18-npm-preview-publish.md, #482).
@@ -330,7 +400,7 @@ jobs:
   # red. Branch protection can require this one name instead of each job's.
   ci-ok:
     name: CI ok
-    needs: [scope, vitest, verify, webhooks-cross-platform]
+    needs: [scope, plan, unit, vitest, verify, webhooks-cross-platform]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

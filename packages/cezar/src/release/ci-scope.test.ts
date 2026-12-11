@@ -58,7 +58,7 @@ describe('ci scope', () => {
 
   it('runs only the tests a source change reaches, plus the tree guards that read it', () => {
     const scope = decideScope(['M\tpackages/cezar/src/managers/x.ts', 'A\tpackages/cezar/src/managers/x.test.ts', 'M\t.ai/specs/x.md']);
-    expect(scope).toMatchObject({ code: true, tests: 'related', platform: true });
+    expect(scope).toMatchObject({ code: true, tests: 'related', platform: false });
     const cezarGuards = Object.entries(TREE_GUARDS)
       .filter(([, reads]) => reads.includes('packages/cezar/src/'))
       .map(([test]) => test);
@@ -85,10 +85,20 @@ describe('ci scope', () => {
     }
   });
 
-  it('keeps a cockpit-only change off the cross-platform job', () => {
-    expect(decideScope(['packages/web/src/routes/x.tsx', 'packages/web/src/x.css'])).toMatchObject({ tests: 'related', platform: false });
-    for (const path of ['packages/api-client/src/x.ts', 'packages/contract/src/x.ts', 'alias-cezar/package.json'])
-      expect(decideScope([path]).platform, path).toBe(true);
+  it('runs the cross-platform job only for the code it tests', () => {
+    for (const path of ['packages/web/src/routes/x.tsx', 'packages/cezar/src/managers/x.ts', 'packages/contract/src/x.ts', 'packages/api-client/src/x.ts'])
+      expect(decideScope([path]).platform, path).toBe(false);
+    for (const path of [
+      'packages/cezar/src/webhooks/outbox.ts',
+      'packages/cezar/src/git-worktree-remove.ts',
+      'packages/cezar/src/handoff-cli.ts',
+      'packages/cezar/src/workspace/home-safety.test.ts',
+      'packages/cezar/src/paths.ts',
+      'packages/cezar/package.json',
+      'packages/cezar/test/e2e/x.test.ts',
+      'alias-cezar/package.json',
+    ]) expect(decideScope([path]).platform, path).toBe(true);
+    expect(decideScope(['package-lock.json']).platform).toBe(true);
   });
 
   it('maps data files to the tests that read them, and skips prose no test reads', () => {
@@ -135,16 +145,22 @@ describe('ci scope', () => {
     expect(ignored).toEqual(DOCS_ONLY.map((prefix) => `${prefix}**`));
   });
 
-  it('skips the required shards per step and verify as a whole job', () => {
+  it('plans the shards, keeps the required shard names, and skips verify as a whole job', () => {
     const { jobs } = load('.github/workflows/ci.yml');
     expect(jobs.scope.if).toContain('github.event.pull_request.draft == false');
     expect(jobs.scope.steps.some((s: any) => String(s.run).includes('node scripts/ci-scope.mjs'))).toBe(true);
     for (const key of ['code', 'tests', 'platform', 'related']) expect(jobs.scope.outputs[key], key).toContain(`steps.diff.outputs.${key}`);
-    // A matrix job skipped whole reports under its unexpanded name, which no required check matches.
-    expect(jobs.vitest.needs).toBe('scope');
-    expect(jobs.vitest.if).toBeUndefined();
-    for (const step of jobs.vitest.steps) expect(step.if, step.name).toMatch(/^needs\.scope\.outputs\.tests (!= 'none'|== 'full'|== 'related')$/);
-    expect(jobs.vitest.steps.some((s: any) => String(s.run).includes('npm run test:related'))).toBe(true);
+    expect(jobs.plan.needs).toBe('scope');
+    expect(jobs.plan.steps.some((s: any) => String(s.run).includes('node scripts/ci-plan-tests.mjs plan'))).toBe(true);
+    expect(jobs.unit.needs).toBe('plan');
+    expect(jobs.unit.strategy.matrix).toContain('needs.plan.outputs.matrix');
+    // The required names: a matrix job skipped whole reports under its unexpanded name, so the
+    // summary runs unless the run was cancelled and fails on a failed scope, plan or shard.
+    expect(jobs.vitest.name).toBe('Server and cockpit unit suites (${{ matrix.shard }}/3)');
+    expect(jobs.vitest.strategy.matrix.shard).toEqual([1, 2, 3]);
+    expect(jobs.vitest.needs).toEqual(['scope', 'plan', 'unit']);
+    expect(jobs.vitest.if).toBe('${{ !cancelled() }}');
+    expect(jobs.verify.name).toBe('Typecheck, build, E2E, and package');
     expect(jobs.verify.if).toBe("needs.scope.outputs.code == 'true'");
     expect(jobs['webhooks-cross-platform'].if).toBe("needs.scope.outputs.platform == 'true'");
     expect(load('.github/workflows/ci.yml').on.pull_request.types).toContain('ready_for_review');
@@ -153,7 +169,7 @@ describe('ci scope', () => {
   it('sums the run up in one check that a superseded, cancelled run skips', () => {
     const { jobs } = load('.github/workflows/ci.yml');
     expect(jobs['ci-ok'].if).toBe('${{ !cancelled() }}');
-    expect(jobs['ci-ok'].needs).toEqual(expect.arrayContaining(['scope', 'vitest', 'verify', 'webhooks-cross-platform']));
+    expect(jobs['ci-ok'].needs).toEqual(expect.arrayContaining(['scope', 'plan', 'unit', 'vitest', 'verify', 'webhooks-cross-platform']));
     expect(jobs['publish-snapshot'].if).toContain('!cancelled()');
   });
 });

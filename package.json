@@ -34,7 +34,6 @@
     "server-uninstall": "npm run server-uninstall -w @open-mercato/cezar --",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:related": "vitest related --run",
     "test:unit": "npm run test:unit -w @open-mercato/cezar",
     "test:package": "npm run test:package -w @open-mercato/cezar",
     "test:e2e": "sh .ai/scripts/e2e.sh",

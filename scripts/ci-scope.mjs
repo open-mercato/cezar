@@ -123,9 +123,18 @@ const NO_TESTS = [/^docs\/(?!site\/).+\.md$/, /^docs\/site\//, /^[^/]+\.md$/, /^
 // import edge leads to them, so they run the whole suite.
 const FIXTURES = [/(^|\/)(__fixtures__|fixtures|test-fixtures)\//, /\.testkit\.[^/]+$/];
 
-// Only the server side (and what it imports) runs on macOS and Windows; a cockpit-only change
-// cannot change filesystem ownership or worktree removal there.
-const PLATFORM = /^(packages\/(cezar|api-client|contract)\/|alias-cezar)/;
+// The cross-platform job tests webhook ownership, worktree removal, Windows handoff pipes, test
+// home isolation and the installed package: a PR runs it only when one of those changes.
+const PLATFORM = [
+  /^packages\/cezar\/src\/webhooks\//,
+  /^packages\/cezar\/src\/git-worktree/,
+  /^packages\/cezar\/src\/handoff/,
+  /^packages\/cezar\/src\/workspace\/home-safety/,
+  /^packages\/cezar\/src\/paths\.ts$/,
+  /^packages\/cezar\/(package\.json|bin\/|scripts\/|test\/)/,
+  /^packages\/(api-client|contract)\/package\.json$/,
+  /^alias-cezar/,
+];
 
 // Past this many source files a related run walks as much as the full suite does.
 export const RELATED_CAP = 300;
@@ -150,7 +159,7 @@ export function decideScope(lines) {
     // A quoted path (non-ASCII under core.quotePath) matches nothing below: it runs everything.
     if (DOCS_ONLY.some((prefix) => path.startsWith(prefix))) continue;
     code = true;
-    if (PLATFORM.test(path)) platform = true;
+    if (PLATFORM.some((re) => re.test(path))) platform = true;
     for (const [test, reads] of Object.entries(TREE_GUARDS)) {
       if (!reads.some((prefix) => path.startsWith(prefix))) continue;
       related.add(test);
