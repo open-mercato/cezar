@@ -21,6 +21,30 @@ describe('goal priority context', () => {
     expect(context).toContain('in-pr (done, in goal PR) Pushed; landed (done, work landed) Merged');
   });
 
+  it('lists every open item and collapses only older done items past the prompt budget', () => {
+    const goal = { id: 'g', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [], createdAt: 'x', updatedAt: 'x' } satisfies Goal;
+    const open = Array.from({ length: 150 }, (_, i) => ({ id: `open-${i}`, title: `Open ${i}`, done: false }));
+    const done = Array.from({ length: 30 }, (_, i) => ({ id: `done-${i}`, title: `Done ${i}`, done: true, doneAt: `2026-12-01T10:${String(i).padStart(2, '0')}:00Z` }));
+    const context = formatGoalChecklistContext(goal, [...open, ...done])!;
+    for (let i = 0; i < 150; i += 1) expect(context).toContain(`open-${i} (open) Open ${i};`);
+    expect(context).not.toContain('done-9 ');
+    expect(context).toContain('done-10 (done) Done 10');
+    expect(context).toContain('done-29 (done) Done 29');
+    expect(context).toContain('10 earlier-finished done items not shown');
+  });
+
+  it('hides the earliest-finished done items by tick time, not list position', () => {
+    const minute = (i: number) => `2026-12-01T10:${String(i).padStart(2, '0')}:00Z`;
+    // List order is the reverse of finish order: done-0 finished last.
+    const done = Array.from({ length: 25 }, (_, i) => ({ id: `done-${i}`, title: `Done ${i}`, done: true }));
+    const tickedAt = Object.fromEntries(done.map((item, i) => [item.id, minute(59 - i)]));
+    const goal = { id: 'g', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [], createdAt: 'x', updatedAt: 'x', checklist: { tickedAt } } satisfies Goal;
+    const context = formatGoalChecklistContext(goal, [{ id: 'open-0', title: 'Open 0', done: false }, ...done])!;
+    for (let i = 0; i < 20; i += 1) expect(context).toContain(`done-${i} (done) Done ${i}`);
+    for (let i = 20; i < 25; i += 1) expect(context).not.toContain(`done-${i} `);
+    expect(context).toContain('5 earlier-finished done items not shown');
+  });
+
   it('joins live rows by id and lists the open priorities in the order of the user’s checklist', () => {
     const runsByProject = new Map([['p', new Map([
       ['pr', run('pr', '#7: Implement checkout', { pullRequestUrl: 'https://github.com/o/r/pull/7' })],
