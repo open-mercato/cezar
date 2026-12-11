@@ -75,7 +75,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  what it creates posts each run's result to this chat
                                                  (--report-mode failure-only|none, --no-report; change
                                                  it later with: report <id> --mode m | --unlink)
-  cez manager job add --name <name> --every <minutes> "<prompt>"
+  cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"
                                                  proposes a job; the user approves it in the chat
   cez manager job list | job run <id> | job remove <id>
   cez manager propose-action --connector <key> --tool <tool> --args '<json>' [--reason "…"]
@@ -257,11 +257,14 @@ change it later with: report <id> --mode m | --unlink). See cez automation schem
   job: `cez manager job add|list|run|remove   (each takes --help)
 
 Saved prompts this manager runs on a cadence.`,
-  'job add': `cez manager job add --name <name> --every <minutes> "<prompt>"
+  'job add': `cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"
 
 Proposes a saved job; the user approves it in the chat.
   --name <name>        its name
-  --every <minutes>    how often it runs (5 to 10080)`,
+  --every <minutes>    how often it runs (5 to 10080)
+  --goal <goal id>     the goal it serves; approving links it there so the goal's page shows it
+                       (default: this goal chat's goal). From the workspace chat, always pass the
+                       goal you created or picked for it.`,
   'job list': 'cez manager job list\n\nThis manager\'s jobs, as JSON.',
   'job run': 'cez manager job run <id>\n\nRuns a saved job now, as soon as the current turn ends. Its interval restarts from this run.\nOnly from a chat turn, never a job or watch turn, and never a job the user paused.',
   'job remove': 'cez manager job remove <id>\n\nRemoves a job.',
@@ -1278,11 +1281,14 @@ export async function runManagerCommand(
           return 0;
         }
         if (sub === 'add') {
-          const { values, positionals } = parse('job add', jobArgs, { name: { type: 'string' }, every: { type: 'string' } }, true);
+          const { values, positionals } = parse('job add', jobArgs, { name: { type: 'string' }, every: { type: 'string' }, goal: { type: 'string' } }, true);
           const prompt = positionals.join(' ').trim();
           const everyMinutes = Number(values.every);
-          if (!values.name || !prompt || !Number.isInteger(everyMinutes)) fail('usage: cez manager job add --name <name> --every <minutes> "<prompt>"');
-          await propose({ action: { type: 'add-job', name: values.name, prompt, everyMinutes } }, `the job ${values.name}`);
+          if (!values.name || !prompt || !Number.isInteger(everyMinutes)) fail('usage: cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"');
+          // In a goal chat the job serves that goal; without one it stays a workspace job until linked.
+          const goalId = values.goal?.trim() || env.CEZ_GOAL_ID;
+          await propose({ action: { type: 'add-job', name: values.name, prompt, everyMinutes, ...(goalId ? { goalId } : {}) } }, `the job ${values.name}`);
+          if (!goalId) io.log('not linked to a goal: pass --goal <goal id> so the job shows on the goal it serves');
           return 0;
         }
         fail(sub === undefined

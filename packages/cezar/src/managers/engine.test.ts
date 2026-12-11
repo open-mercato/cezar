@@ -4691,6 +4691,34 @@ describe('ManagerEngine', () => {
       expect(backend.specs).toHaveLength(0);
     });
 
+    it('an approved job joins the goal it was proposed for, and a missing goal refuses the card', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Weekly digest', kind: 'ongoing' }, new Date().toISOString());
+      expect(await engine.propose(id, { action: { type: 'add-job', name: 'Digest', prompt: 'p', everyMinutes: 60, goalId: 'no-such-goal' } })).toMatchObject({ status: 404 });
+      const proposed = await engine.propose(id, { action: { type: 'add-job', name: 'Digest', prompt: 'p', everyMinutes: 60, goalId: goal.id } });
+      if ('error' in proposed) throw proposed;
+      await engine.decide(id, proposed.actionId, 'approve');
+      const job = store.get(id)?.jobs[0];
+      expect(goals.get(id, goal.id)?.routineRefs).toEqual([expect.objectContaining({ kind: 'manager-job', jobId: job?.id })]);
+    });
+
+    it('an approved job without a goal joins the empty recurring goal it clearly fits', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const at = new Date().toISOString();
+      const fits = goals.create(id, { title: 'Dependency updates', kind: 'ongoing' }, at);
+      const other = goals.create(id, { title: 'Checkout redesign', kind: 'once' }, at);
+      const proposed = await engine.propose(id, { action: { type: 'add-job', name: 'Dependency updates', prompt: 'Open a pull request per outdated package', everyMinutes: 60 } });
+      if ('error' in proposed) throw proposed;
+      await engine.decide(id, proposed.actionId, 'approve');
+      const job = store.get(id)?.jobs[0];
+      expect(goals.get(id, fits.id)?.routineRefs).toEqual([expect.objectContaining({ jobId: job?.id })]);
+      expect(goals.get(id, other.id)?.routineRefs).toEqual([]);
+    });
+
     it('answers a repeat proposal with the card already waiting, and adds none', async () => {
       const engine = makeEngine();
       const id = await create(engine);

@@ -85,7 +85,9 @@ The cez-manager commands:
       add --report-mode failure-only (or none, or --no-report) when the user only wants failures; change it with: automation report <id> --mode m | --unlink
   cez-manager merge --project <id> <number> [--method squash] [--reason "…"]    ${manager.mergeProposals === 'auto' ? 'MERGES it now (merges are automatic here), or proposes it when GitHub blocks that or a goal asks first' : 'PROPOSES a merge, or MERGES it now in a goal whose Merges is automatic: its output says which'}
   cez-manager automation --project <id> enable <automation id>                  PROPOSES enabling it
-  cez-manager job add --name <n> --every <minutes> "<prompt>"                    PROPOSES a saved job
+  cez-manager job add --name <n> --every <minutes> [--goal <goal id>] "<prompt>"   PROPOSES a saved job
+      a routine always serves a goal: in a goal chat it defaults to that goal; from the workspace chat,
+      create or pick the goal first and pass its id with --goal, or the goal's page never shows the job.
   cez-manager job list | job run <id> | job remove <id>
       job run: runs a saved job now, after this turn, exactly as its schedule would (same prompt, its goal's thread).
       When the user asks to run a routine or saved job, use job run; never copy its prompt into a task by hand.

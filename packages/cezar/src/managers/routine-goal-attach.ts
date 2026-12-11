@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Goal, Manager } from '@open-mercato/cezar-contract';
-import { routineIdOf } from '@open-mercato/cezar-contract';
+import { isQuickTasksGoal, routineIdOf } from '@open-mercato/cezar-contract';
 import type { GoalsStore } from './goals-store.ts';
 import type { ManagerStore } from './store.ts';
 
@@ -144,4 +144,38 @@ export function attachWorkspaceRoutinesToGoals(
   }
 
   return moved;
+}
+
+/**
+ * Repair for jobs approved without a goal (an `add-job` from the workspace chat before `--goal`): link each
+ * loose job to the one active recurring goal with no routines yet that clearly fits it. Never creates a goal,
+ * never moves a linked job, and links at most one job per goal. `onlyJobId` limits it to one new job.
+ */
+export function linkLooseJobsToRoutineGoals(
+  managerStore: Pick<ManagerStore, 'get'>,
+  goalsStore: GoalsStore,
+  managerId: string,
+  at: string,
+  onlyJobId?: string,
+): Array<{ jobId: string; goalId: string }> {
+  const manager = managerStore.get(managerId);
+  if (!manager || manager.jobs.length === 0) return [];
+  const goals = goalsStore.list(managerId);
+  const linked = new Set(goals.flatMap((goal) => goal.routineRefs.map((ref) => routineIdOf(ref))));
+  let candidates = goals.filter((goal) =>
+    goal.kind === 'ongoing' && goal.status !== 'done' && !goal.pausedAt && goal.routineRefs.length === 0 && !isQuickTasksGoal(goal));
+  const out: Array<{ jobId: string; goalId: string }> = [];
+  for (const job of manager.jobs) {
+    if (candidates.length === 0) break;
+    if (onlyJobId && job.id !== onlyJobId) continue;
+    if (linked.has(routineIdOf({ kind: 'manager-job', jobId: job.id }))) continue;
+    const fit = findFittingGoalForRoutine(candidates, job.name, job.prompt);
+    if (!fit) continue;
+    const updated = goalsStore.linkRoutine(managerId, fit.id, { kind: 'manager-job', jobId: job.id }, at);
+    if (!updated || 'error' in updated) continue;
+    goalsStore.appendQuietNote(managerId, fit.id, `“${job.name}” runs for this goal.`, at);
+    candidates = candidates.filter((goal) => goal.id !== fit.id);
+    out.push({ jobId: job.id, goalId: fit.id });
+  }
+  return out;
 }
