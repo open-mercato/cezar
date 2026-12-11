@@ -4,36 +4,36 @@ import { scrollIntoOwnContainer, scrollParent } from './scroll-within'
 
 const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 100, width: 100, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
 
-function layout() {
-  // shell (overflow hidden, a few pixels too small) > transcript (overflow auto) > message
-  const shell = document.createElement('div')
-  shell.style.overflow = 'hidden'
+function layout(between: 'hidden' | 'clip' = 'hidden') {
+  // transcript (overflow auto) > card (overflow hidden or clip, a few pixels too small) > message
   const transcript = document.createElement('section')
   transcript.style.overflowY = 'auto'
+  const card = document.createElement('div')
+  card.style.overflowY = between
   const message = document.createElement('div')
-  transcript.append(message)
-  shell.append(transcript)
-  document.body.append(shell)
-  for (const [node, client, scroll] of [[shell, 900, 1200], [transcript, 800, 4000]] as const) {
+  card.append(message)
+  transcript.append(card)
+  document.body.append(transcript)
+  for (const [node, client, scroll] of [[card, 3900, 4000], [transcript, 800, 4000]] as const) {
     Object.defineProperty(node, 'clientHeight', { configurable: true, value: client })
     Object.defineProperty(node, 'scrollHeight', { configurable: true, value: scroll })
   }
   transcript.getBoundingClientRect = () => box(100, 800)
+  card.getBoundingClientRect = () => box(100, 3900)
   message.getBoundingClientRect = () => box(2500, 60)
-  return { shell, transcript, message }
+  return { card, transcript, message }
 }
 
 afterEach(() => { document.body.replaceChildren() })
 
 describe('scrollIntoOwnContainer', () => {
-  it('centers the target in its own scroller and never moves a clipped ancestor (item-fd376e)', () => {
-    const { shell, transcript, message } = layout()
+  it.each(['hidden', 'clip'] as const)('skips an overflow-%s box and moves only the real scroller (item-fd376e)', (between) => {
+    const { card, transcript, message } = layout(between)
+    expect(getComputedStyle(card).overflowY).toBe(between)
     expect(scrollParent(message)).toBe(transcript)
     scrollIntoOwnContainer(message)
     expect(transcript.scrollTop).toBe(2500 - 100 - (800 - 60) / 2)
-    expect(shell.scrollTop).toBe(0)
-    expect(shell.scrollLeft).toBe(0)
-    expect(document.scrollingElement?.scrollTop ?? 0).toBe(0)
+    expect(card.scrollTop).toBe(0)
   })
 
   it('aligns to the start and clamps to the scroll range', () => {

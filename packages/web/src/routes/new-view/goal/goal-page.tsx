@@ -150,7 +150,7 @@ export const decisionHref = (workspaceId: string, goalId: string, decisionId: st
  * (prototype `responseArea`, F1 #2600); where it was asked the stream keeps a quiet "Asked you"
  * marker. A settled merge, or one with proposals off, is one quiet line.
  */
-function GoalChat({ box, manager, goal, messages, loading = false, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED }: {
+function GoalChat({ box, manager, goal, messages, loading = false, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED, jumpToEnd }: {
   box: RefObject<HTMLElement | null>
   manager: ManagerSummary
   goal: GoalSummary
@@ -171,8 +171,11 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   held?: boolean
   visible: boolean
   scrollPosition: RefObject<{ hash: string; top: number } | null>
+  /** A navigation that lands at the chat's end once (Ask for status), keyed by its location. */
+  jumpToEnd?: string | undefined
 }) {
   const { hash } = useLocation()
+  const jumped = useRef<string | undefined>(undefined)
   const origin = useMemo(() => ({ id: manager.id, name: manager.name }), [manager.id, manager.name])
   const open = useMemo(() => new Set(decisions.map((decision) => decision.id)), [decisions])
   // Keep the reply line and pending decisions responsive while React renders history.
@@ -199,6 +202,11 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
     if (!node) return
     const follow = settle(tail)
     if (!visible) return
+    if (jumpToEnd && jumped.current !== jumpToEnd) {
+      jumped.current = jumpToEnd
+      node.scrollTop = node.scrollHeight
+      return
+    }
     if (returning && scrollPosition.current?.hash === hash) {
       node.scrollTop = scrollPosition.current.top
       return
@@ -218,7 +226,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
         window.setTimeout(() => target.classList.remove(...ring), 2200)
       }
     } else if (follow || returning) node.scrollTop = node.scrollHeight
-  }, [tail, settle, hash, visible, scrollPosition])
+  }, [tail, settle, hash, visible, scrollPosition, jumpToEnd])
   // The task page's "your messages" control (item-131d7d): your messages and the questions asked you.
   const navItems = useMemo(() => {
     const skip = new Set<string>()
@@ -352,7 +360,7 @@ export function writeGoalPanelChoice(workspaceId: string, goalId: string, keepOp
 
 type GoalList = Extract<PhoneGoalList, { kind: 'tasks' }>
 const DONE_LIST = { kind: 'done' } as const
-type GoalLocationState = TaskFrom & Partial<GoalTaskListOrigin> & { phoneGoalList?: PhoneGoalList | null; phoneChecklistFrom?: boolean; settingsFromChecklist?: boolean; doneFromChat?: string }
+type GoalLocationState = TaskFrom & Partial<GoalTaskListOrigin> & { phoneGoalList?: PhoneGoalList | null; phoneChecklistFrom?: boolean; settingsFromChecklist?: boolean; doneFromChat?: string; toChatEnd?: boolean }
 const GOAL_LIST_SCROLLER = '[data-slot="goal-panel-scroll"], [data-slot="goal-list-scroll"]'
 
 /**
@@ -395,6 +403,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const inQuestionStack = phone && Boolean(questionStackWorkspace(location.state))
   const decisionId = location.hash.startsWith(DECISION_HASH) ? safeDecode(location.hash.slice(DECISION_HASH.length)) : undefined
   const chatAnchor = decisionId !== undefined || location.hash.startsWith('#message-')
+  // Ask for status: back to the chat at its end, once per navigation (item-fd376e).
+  const toChatEnd = locationState?.toChatEnd === true && !taskRun
   const openTask = taskProject && taskRun ? { projectId: taskProject, view: taskViewParam === 'changes' ? 'changes' as const : undefined } : null
   const doneHref = `${goalHref}?checklist=done`
   const showingDone = !openTask && !chatAnchor && !settingsOpen && new URLSearchParams(location.search).get('checklist') === 'done'
@@ -506,8 +516,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   }, [focusItem, showingDone, phone])
   // Links to a question or to a message that raised a checklist item bring the chat back into view.
   useEffect(() => {
-    if (chatAnchor || taskRun) setList(null)
-  }, [chatAnchor, taskRun, location.key])
+    if (chatAnchor || toChatEnd || taskRun) setList(null)
+  }, [chatAnchor, toChatEnd, taskRun, location.key])
 
   const goalLayout = useRef<HTMLDivElement>(null)
   const listScroll = useRef<{ key: string; top: number } | null>(null)
@@ -1057,7 +1067,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             <div hidden={!chatVisible} data-slot="goal-chat-column" className="flex min-h-28 min-w-0 flex-1 flex-col">
               {chatVisible && !done ? <ReplySelection key={chat.key} scope={{ within: transcript }} {...replyQuotes} /> : null}
               {chatVisible && !done && !inQuestionStack ? <GoalAttentionBar workspaceId={manager.id} goalId={goalId} openingId={openingId} /> : null}
-              <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} manager={manager} goal={goal} messages={goalMessages} loading={messages.isPending} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} />
+              <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} jumpToEnd={toChatEnd ? location.key : undefined} manager={manager} goal={goal} messages={goalMessages} loading={messages.isPending} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} />
             </div>
             {openMerge && compact ? (
               <div className="mx-auto w-full min-w-0 max-w-[860px] px-3 pt-2 md:px-6">

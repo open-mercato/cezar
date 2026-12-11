@@ -571,6 +571,54 @@ describe('GoalPage on a phone', () => {
     expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeNull()
   })
 
+  describe('Ask for status lands on the chat once (item-fd376e)', () => {
+    let go: ReturnType<typeof useNavigate>
+    function Navigator() {
+      go = useNavigate()
+      return null
+    }
+    const askStatus = () => act(() => { void go('/ws/ws/goals/g1', { state: { toChatEnd: true } }) })
+    const renderPage = () => {
+      const page = <GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+          <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+            <Navigator />
+            <Routes>
+              <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
+              <Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+    }
+    afterEach(() => vi.restoreAllMocks())
+
+    it('closes the open All tasks list so the chat shows', () => {
+      mocks.phone = false
+      renderPage()
+      fireEvent.click(document.querySelector('[data-slot="goal-panel-all"]')!)
+      expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeTruthy()
+      askStatus()
+      expect(document.querySelector('[data-slot="goal-all-tasks"]')).toBeNull()
+      expect(document.querySelector<HTMLElement>('[data-slot="goal-transcript"]')!.closest('[hidden]')).toBeNull()
+    })
+
+    it('from an open task, lands at the chat end instead of the remembered position', () => {
+      mocks.phone = false
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900)
+      renderPage()
+      const transcript = () => document.querySelector<HTMLElement>('[data-slot="goal-transcript"]')!
+      transcript().scrollTop = 137
+      fireEvent.scroll(transcript())
+      act(() => { void go('/ws/ws/goals/g1/tasks/alpha/r1') })
+      expect(screen.getByText('The task view')).toBeTruthy()
+      askStatus()
+      expect(screen.queryByText('The task view')).toBeNull()
+      expect(transcript().scrollTop).toBe(900)
+    })
+  })
+
   it('moves a goal to another workspace at once when projects match, and confirms when missing projects must be added', async () => {
     mocks.phone = false
     const current = managerFixture({ id: 'ws', name: 'Delivery', projects: ['alpha'], connectedProjectIds: ['alpha'] })
