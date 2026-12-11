@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -107,6 +107,27 @@ describe('design mode config and production exclusion', () => {
       expect(racing.ephemeral).toBe(true)
       expect(readFileSync(lockPath, 'utf8')).toBe('999999:deadbeef0123\n')
       racing.release()
+    } finally {
+      rmSync(warmDir, { recursive: true, force: true })
+    }
+  })
+
+  it('self-heals an orphaned .lock.reclaim older than 10s and reclaims the warm cache', () => {
+    const warmDir = mkdtempSync(join(tmpdir(), 'cezar-design-reclaim-orphan-'))
+    try {
+      const lockPath = join(warmDir, '.lock')
+      const reclaimPath = join(warmDir, '.lock.reclaim')
+      writeFileSync(lockPath, '999999:deadbeef0123\n')
+      writeFileSync(reclaimPath, '')
+      const old = new Date(Date.now() - 20_000)
+      utimesSync(reclaimPath, old, old)
+
+      const healed = acquireDesignCacheDir('GithubMergeBox', { warmDir, isPidAlive: () => false })
+      expect(healed.ephemeral).toBe(false)
+      expect(healed.cacheDir).toBe(warmDir)
+      expect(existsSync(reclaimPath)).toBe(false)
+      healed.release()
+      expect(existsSync(lockPath)).toBe(false)
     } finally {
       rmSync(warmDir, { recursive: true, force: true })
     }

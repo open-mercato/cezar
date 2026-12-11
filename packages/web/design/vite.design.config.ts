@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { closeSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -68,19 +68,23 @@ function parseLockContent(raw: string): ParsedLock | null {
   return { pid, token: match[2]! }
 }
 
+const RECLAIM_STALE_MS = 10_000
+
 /**
  * Acquire an exclusive non-blocking lock on the warm per-worktree cache dir.
  * Publishes `<pid>:<token>` atomically via temp file + `linkSync` so `.lock` is never empty;
  * treats empty/unparseable locks as held; serializes stale-lock reclaim behind `.lock.reclaim`
- * with re-verification; falls back to an ephemeral temp dir (removed on release) whenever the
- * warm cache cannot be safely claimed; and releases `.lock` only when it still matches our token.
+ * with re-verification (self-healing an orphaned `.lock.reclaim` older than 10s); falls back to
+ * an ephemeral temp dir (removed on release) whenever the warm cache cannot be safely claimed;
+ * and releases `.lock` only when it still matches our token.
  */
 export function acquireDesignCacheDir(
   component?: string,
-  opts?: { warmDir?: string; isPidAlive?: (pid: number) => boolean },
+  opts?: { warmDir?: string; isPidAlive?: (pid: number) => boolean; now?: () => number },
 ): AcquiredDesignCacheDir {
   const warmDir = opts?.warmDir ?? defaultDesignCacheDir(component)
   const isPidAlive = opts?.isPidAlive ?? defaultIsPidAlive
+  const now = opts?.now ?? Date.now
   mkdirSync(warmDir, { recursive: true })
   const lockPath = join(warmDir, '.lock')
   const reclaimPath = join(warmDir, '.lock.reclaim')
@@ -118,11 +122,32 @@ export function acquireDesignCacheDir(
     const existing = readLock()
     // Empty or unparseable lock is treated as HELD, never stale.
     if (existing !== null && !isPidAlive(existing.pid)) {
-      let reclaimFd: number | null = null
-      try {
-        reclaimFd = openSync(reclaimPath, 'wx')
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      const tryAcquireReclaim = (): number | null => {
+        try {
+          return openSync(reclaimPath, 'wx')
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null
+          throw error
+        }
+      }
+      let reclaimFd = tryAcquireReclaim()
+      if (reclaimFd === null) {
+        // Reclaim only wraps synchronous fs calls; an old .lock.reclaim is orphaned (e.g. SIGKILL).
+        let orphaned = false
+        try {
+          orphaned = now() - statSync(reclaimPath).mtimeMs > RECLAIM_STALE_MS
+        } catch {
+          // Disappeared concurrently; retry once below.
+          orphaned = true
+        }
+        if (orphaned) {
+          try {
+            unlinkSync(reclaimPath)
+          } catch {
+            // Another process may have already removed/replaced it.
+          }
+          reclaimFd = tryAcquireReclaim()
+        }
       }
       if (reclaimFd !== null) {
         try {
