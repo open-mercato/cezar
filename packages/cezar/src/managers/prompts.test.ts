@@ -59,7 +59,7 @@ describe('managerSystemPrompt and the manager goal', () => {
   it('tells the manager when merges are automatic, and that only its own tasks’ PRs merge on their own', () => {
     const auto = managerSystemPrompt({ ...manager(''), mergeProposals: 'auto' }, []);
     expect(auto).toContain('MERGES it now (merges are automatic here), or proposes it when GitHub blocks that or a goal asks first');
-    expect(auto).toContain('Only a pull request one of your tasks opened or declared merges on its own.');
+    expect(auto).toContain('Only a pull request one of your tasks opened merges on its own.');
     expect(auto).not.toContain('PROPOSES a merge');
   });
 

@@ -3874,6 +3874,7 @@ export function normalizeMergeState(
   } else if (
     mergeable !== 'mergeable' ||
     // A missing review reads BLOCKED: the one state `--admin` may pass, never BEHIND, DIRTY or UNSTABLE.
+    // BLOCKED can hide other branch rules too; `unmetBypassRules` reads those before any bypass.
     !['CLEAN', 'HAS_HOOKS', ...(skipReviews ? ['BLOCKED'] : [])].includes(pr.mergeStateStatus?.toUpperCase() ?? '') ||
     methods.length === 0
   ) {
@@ -4352,9 +4353,53 @@ function bypassHold(state: ForgePrMergeState): string | undefined {
   const rest = withoutReview.get(state);
   if (!rest) return 'GitHub could not confirm every other merge requirement.';
   if (!rest.canMerge) return rest.blockers[0]?.message ?? 'GitHub could not confirm every other merge requirement.';
+  // Only per-check rows prove every required check reported; a rolled-up summary does not.
+  if (rest.checksTier !== 'detailed') return 'GitHub could not read every check on this pull request.';
   // A repository with no CI has nothing proving the change works: never bypass a review there.
   if (!rest.checks.some((check) => check.state === 'passing')) return 'No check has passed on this pull request.';
   return undefined;
+}
+
+/** Ruleset rules an `--admin` merge past a missing review may pass: the review itself, and rules cezar already checked or that never concern a merge. */
+const BYPASS_SAFE_RULES = new Set(['pull_request', 'required_status_checks', 'deletion', 'non_fast_forward', 'creation']);
+
+const bypassProtectionSchema = z.object({
+  required_signatures: z.object({ enabled: z.boolean() }).nullish(),
+  required_conversation_resolution: z.object({ enabled: z.boolean() }).nullish(),
+  required_linear_history: z.object({ enabled: z.boolean() }).nullish(),
+  lock_branch: z.object({ enabled: z.boolean() }).nullish(),
+});
+
+/**
+ * `--admin` bypasses every branch rule, not just the review, and the eligibility ladder reads only
+ * reviews, checks and the merge queue. Any other rule on the base branch (signed commits, resolved
+ * conversations, deployments, a locked branch…) refuses the bypass, as does a read that fails.
+ */
+async function unmetBypassRules(repoRoot: string, repoRef: GithubRepoRef, base: string, method: ForgeMergeMethod): Promise<string | undefined> {
+  const repo = `repos/${repoRef.owner}/${repoRef.repo}`;
+  const pinnedHost = ['--hostname', repoRef.host ?? GITHUB_COM];
+  const refuse = (what: string) => `The base branch requires ${what}, which a review bypass would skip.`;
+  try {
+    const [protection, rules] = await Promise.all([
+      gh(repoRoot, ['api', `${repo}/branches/${encodeURIComponent(base)}/protection`, ...pinnedHost], 10_000)
+        .then((out) => bypassProtectionSchema.parse(JSON.parse(out)))
+        .catch((err: unknown) => {
+          if (protectionAbsent(err)) return {} as z.infer<typeof bypassProtectionSchema>;
+          throw err;
+        }),
+      gh(repoRoot, ['api', `${repo}/rules/branches/${encodeURIComponent(base)}?per_page=100`, ...pinnedHost], 10_000)
+        .then((out) => rulesetRulesSchema.parse(JSON.parse(out))),
+    ]);
+    if (protection.required_signatures?.enabled) return refuse('signed commits');
+    if (protection.required_conversation_resolution?.enabled) return refuse('resolved conversations');
+    if (protection.lock_branch?.enabled) return 'The base branch is locked.';
+    if (protection.required_linear_history?.enabled && method === 'merge') return refuse('linear history');
+    if (rules.length >= 100) return 'GitHub could not confirm every branch rule.';
+    const other = rules.find((rule) => !BYPASS_SAFE_RULES.has(rule.type) && !(rule.type === 'required_linear_history' && method !== 'merge'));
+    return other ? refuse(`the “${other.type.replaceAll('_', ' ')}” rule`) : undefined;
+  } catch {
+    return 'GitHub could not confirm every branch rule.';
+  }
 }
 
 const adminMergeSchema = z.object({
@@ -4483,7 +4528,7 @@ async function mergePullRequest(
       // Only a missing required review is bypassed, and only when GitHub says this user may.
       const reviewBlocked = !current.canMerge && input.admin === true && current.reviewDecision === 'review-required'
         && current.blockers.length === 1 && current.blockers[0]?.code === 'reviews';
-      const held = reviewBlocked ? bypassHold(current) : undefined;
+      const held = reviewBlocked ? bypassHold(current) ?? await unmetBypassRules(repoRoot, repoRef, current.baseRef, input.method) : undefined;
       const bypass = reviewBlocked && !held && await viewerCanMergeAsAdmin(repoRoot, repoRef, number);
       if (!current.canMerge && !bypass) {
         const error = reviewBlocked
