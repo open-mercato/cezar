@@ -93,7 +93,7 @@ interface AgentSession {
 }
 ```
 
-`respondPermission` / `hasPendingPermission` are optional. Claude implements them: a `can_use_tool` `control_request` (needs `--permission-prompt-tool stdio`, set by the project's `claudePermissionMode`) maps to `ask.requested` with id `claude-permission-<request_id>`, and the answer is written back as a `control_response` on stdin, never as a user turn. `respondPermission` is false when the prompt is no longer pending. `control_cancel_request` closes the card as `retracted`, and session end closes it as `expired` (`ask.closed`). `AskUserQuestion` / `ExitPlanMode` prompts are always denied. A backend without them (OpenCode) still answers a permission card through the next message.
+`respondPermission` / `hasPendingPermission` are optional. Claude implements them: a `can_use_tool` `control_request` (needs `--permission-prompt-tool stdio`, set by `claudePermissionMode`, the project's own or the machine-wide default) maps to `ask.requested` with id `claude-permission-<request_id>`, and the answer is written back as a `control_response` on stdin, never as a user turn. `respondPermission` is false when the prompt is no longer pending. `control_cancel_request` closes the card as `retracted`, and session end closes it as `expired` (`ask.closed`). `AskUserQuestion` / `ExitPlanMode` prompts are always denied. A backend without them (OpenCode) still answers a permission card through the next message.
 
 A termination the runner itself caused is **not** an agent failure (#703).
 `end()` arms a SIGTERM→SIGKILL watchdog for CLIs that ignore EOF, and
