@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver, InfiniteQueryObserver } from '@tanstack/react-query'
+import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/react-query'
 import type { RunsIndexResponse } from '@open-mercato/cezar-api-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -17,21 +17,44 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+/** A server with a newest-first list, paged by a `before` cursor like the real route. */
+function fakeServer(ids: string[]) {
+  return async (query: { limit?: string; before?: string }) => {
+    const limit = Number(query.limit ?? '2')
+    const start = query.before ? ids.indexOf(query.before) + 1 : 0
+    const slice = ids.slice(start, start + limit)
+    const hasMore = start + limit < ids.length
+    return { ...page(slice[0] ?? 'none'), runs: slice.map((id) => page(id).runs[0]!), nextCursor: hasMore ? slice.at(-1)! : null, hasMore }
+  }
+}
+
 describe('refreshAllTasks', () => {
-  it('refetches only the first page of an open list and leaves older pages alone', async () => {
+  it('loses and repeats no row when new tasks arrive at the top while two pages are loaded', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const key = [...workspaceQueryKeys.allTasks, 'pages', { state: 'all', limit: '40' }]
-    client.setQueryData(key, { pages: [page('old-first'), page('second')], pageParams: [undefined, 'c1'] })
-    const observer = new InfiniteQueryObserver(client, { queryKey: key, queryFn: () => page('never'), initialPageParam: undefined, getNextPageParam: () => undefined, staleTime: Infinity })
+    const ids = ['t6', 't5', 't4', 't3']
+    mocks.getRunsIndexPage.mockImplementation((query) => fakeServer(ids)(query))
+    const key = [...workspaceQueryKeys.allTasks, 'pages', { state: 'all', limit: '2' }]
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: key,
+      queryFn: ({ pageParam }: { pageParam: string | undefined }) => mocks.getRunsIndexPage({ state: 'all', limit: '2', ...(pageParam ? { before: pageParam } : {}) }),
+      initialPageParam: undefined as string | undefined,
+      getNextPageParam: (last: RunsIndexResponse) => (last.hasMore && last.nextCursor ? last.nextCursor : undefined),
+    })
     const stop = observer.subscribe(() => {})
-    mocks.getRunsIndexPage.mockResolvedValue(page('new-first'))
+    await vi.waitFor(() => expect(observer.getCurrentResult().data?.pages).toHaveLength(1))
+    await observer.fetchNextPage()
+    const shown = () => observer.getCurrentResult().data!.pages.flatMap((entry) => entry.runs.map((run) => run.id))
+    expect(shown()).toEqual(['t6', 't5', 't4', 't3'])
 
+    // Two new tasks land on top: t4 and t3 move to the second page's range.
+    ids.unshift('t8', 't7')
     await refreshAllTasks(client)
-
-    expect(mocks.getRunsIndexPage).toHaveBeenCalledTimes(1)
-    expect(mocks.getRunsIndexPage).toHaveBeenCalledWith({ state: 'all', limit: '40' })
-    const data = client.getQueryData<{ pages: RunsIndexResponse[] }>(key)!
-    expect(data.pages.map((entry) => entry.runs[0]!.id)).toEqual(['new-first', 'second'])
+    await vi.waitFor(() => expect(shown()[0]).toBe('t8'))
+    expect(shown()).toEqual(['t8', 't7', 't6', 't5'])
+    expect(new Set(shown()).size).toBe(shown().length)
+    // The next page continues from the fresh cursor: t4 and t3 come back, nothing lost.
+    await observer.fetchNextPage()
+    expect(shown()).toEqual(['t8', 't7', 't6', 't5', 't4', 't3'])
     stop()
   })
 

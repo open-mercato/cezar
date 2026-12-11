@@ -1395,7 +1395,7 @@ export const ALL_TASKS_REFRESH_MS = 10_000
 
 /**
  * The All tasks view's pages (spec all-tasks Variant A): newest activity first, filtered and
- * counted on the server. `refreshAllTasks` keeps it fresh without refetching older pages.
+ * counted on the server. `refreshAllTasks` keeps it fresh, throttled by `createAllTasksRefresher`.
  */
 export function useRunsIndexPages(query: Omit<RunsIndexQuery, 'before' | 'paged'>, enabled = true) {
   return useInfiniteQuery({
@@ -1420,20 +1420,17 @@ export function useRunsIndexCounts(enabled = true) {
 }
 
 /**
- * Refresh what All tasks shows now: the counts, and only the FIRST page of each open list (later
- * pages keep their rows; a row that moved up is drawn once, from the fresh page). Pages nobody
- * shows are only marked stale.
+ * Refresh what All tasks shows now: the counts, and every loaded page of each open list. An
+ * infinite query refetches its pages in order, each from the fresh previous page's cursor, so a
+ * task that arrived at the top pushes rows down instead of dropping them off a page boundary, and
+ * no row shows twice. The run stream calls this through `createAllTasksRefresher` (at most every
+ * 10 s); lists nobody shows are only marked stale.
  */
 export async function refreshAllTasks(queryClient: QueryClient): Promise<void> {
-  void queryClient.invalidateQueries({ queryKey: allTasksCountsKey })
-  void queryClient.invalidateQueries({ queryKey: allTasksPagesKey, refetchType: 'none' })
-  const active = queryClient.getQueryCache().findAll({ queryKey: allTasksPagesKey, type: 'active' })
-  await Promise.allSettled(active.map(async ({ queryKey }) => {
-    const query = queryKey[3] as Omit<RunsIndexQuery, 'before' | 'paged'>
-    const fresh = await getRunsIndexPage(query)
-    queryClient.setQueryData<InfiniteData<RunsIndexResponse, string | undefined>>(queryKey, (data) =>
-      data && data.pages.length > 0 ? { ...data, pages: [fresh, ...data.pages.slice(1)] } : data)
-  }))
+  await Promise.allSettled([
+    queryClient.invalidateQueries({ queryKey: allTasksCountsKey }),
+    queryClient.invalidateQueries({ queryKey: allTasksPagesKey }),
+  ])
 }
 
 /** `refreshAllTasks` at most once per `ALL_TASKS_REFRESH_MS`, the last call trailing. */
@@ -2305,6 +2302,7 @@ export function writePatchedRunToCaches(queryClient: QueryClient, updated: RunRe
  */
 function invalidateRunsIndex(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.runsIndex })
+  void refreshAllTasks(queryClient)
 }
 
 /**

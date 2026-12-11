@@ -993,7 +993,7 @@ describe('useGlobalEvents — run events', () => {
     const allTasks = invalidate.mock.calls.filter((call) => (call[0] as { queryKey: unknown[] }).queryKey?.[1] === 'all-tasks')
     expect(allTasks.map((call) => call[0])).toEqual([
       { queryKey: [...workspaceQueryKeys.allTasks, 'counts'] },
-      { queryKey: [...workspaceQueryKeys.allTasks, 'pages'], refetchType: 'none' },
+      { queryKey: [...workspaceQueryKeys.allTasks, 'pages'] },
     ])
   })
 

@@ -12,7 +12,7 @@ import { toast } from '@/components/ui/toaster'
 import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
 
 import { refreshManagerChats } from './managers'
-import { clearLoginSession, isActiveLoginSession, queryKeys, workspaceQueryKeys, writeLoginSession } from './queries'
+import { clearLoginSession, isActiveLoginSession, queryKeys, refreshAllTasks, workspaceQueryKeys, writeLoginSession } from './queries'
 
 
 /**
@@ -74,6 +74,7 @@ export function applyAccountReconnectedEvent(queryClient: QueryClient, payload: 
   void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.agentProfiles })
   void queryClient.invalidateQueries({ queryKey: queryKeys.runs.all })
   void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.runsIndex })
+  void refreshAllTasks(queryClient)
   void refreshManagerChats(queryClient)
   toast(reconnectedToast(event, label ?? accountLabel(queryClient, event.provider, event.profileId)), {
     ...(resumedCount(event.resumed) > 0 ? { action: { label: 'Review', href: reviewHref(event.resumed) } } : {}),

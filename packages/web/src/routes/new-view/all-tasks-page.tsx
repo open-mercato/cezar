@@ -130,8 +130,15 @@ export function AllTasksPage() {
     [strip.data, tab, q, projectNames],
   )
   const stripKeys = new Set(stripNodes.map((node) => node.key))
+  // The strip draws trees and `counts.needs` counts tasks: compare tasks with tasks.
+  const stripNeedTasks = stripNodes.reduce((sum, node) => sum + (needsYou(node.state) ? 1 : 0) + node.children.filter((child) => needsYou(child.state)).length, 0)
   const listNodes = tab === 'all' ? nodes.filter((node) => !stripKeys.has(node.key)) : nodes
-  const codeRows = React.useMemo(() => (tab === 'code' ? runs.map((run) => codeChangeOf(run, statuses, repoBases.get(run.projectId))) : []), [tab, runs, statuses, repoBases])
+  // One row per task even while a refresh moves a task across a page boundary.
+  const codeRows = React.useMemo(() => {
+    if (tab !== 'code') return []
+    const seen = new Set<string>()
+    return runs.filter((run) => !seen.has(runKey(run)) && Boolean(seen.add(runKey(run)))).map((run) => codeChangeOf(run, statuses, repoBases.get(run.projectId)))
+  }, [tab, runs, statuses, repoBases])
 
   const actions = useRowActions(() => void refreshAllTasks(queryClient))
   // A tree's open state the user chose; otherwise a tree opens when a search or tab matched a child.
@@ -274,7 +281,7 @@ export function AllTasksPage() {
                 {stripNodes.map((node) => (
                   <TaskTree key={node.key} node={node} open={isOpen(node)} onToggle={() => toggle(node)} phone={phone} goalById={goalById} projectNames={projectNames} actions={actions} onPeek={setPeek} hideGoal={false} />
                 ))}
-                {(counts?.needs ?? 0) > stripNodes.length ? (
+                {(counts?.needs ?? 0) > stripNeedTasks ? (
                   <button type="button" className="px-2 py-1 text-label text-muted-foreground hover:text-foreground" onClick={() => update({ tab: 'needs' })}>
                     All {counts!.needs} that need you ›
                   </button>

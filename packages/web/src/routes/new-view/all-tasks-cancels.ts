@@ -11,12 +11,12 @@ import { runTitle } from '@/lib/task-groups'
 
 export const CANCEL_UNDO_MS = 5_000
 
-type Send = (action: 'cancel', ids: string[], projectId: string) => Promise<BulkRunsResponse>
+type Send = (action: 'cancel', ids: string[], projectId: string, opts?: { keepalive?: boolean }) => Promise<BulkRunsResponse>
 export type CancelOutcome = { ok: true } | { ok: false; message: string }
 
 interface Pending {
   timer: ReturnType<typeof setTimeout>
-  fire: () => void
+  fire: (keepalive?: boolean) => void
 }
 
 const pending = new Map<string, Pending>()
@@ -48,14 +48,14 @@ export function scheduleCancel(
   const title = runTitle(run)
   const existing = pending.get(runKey)
   if (existing) clearTimeout(existing.timer)
-  const fire = () => {
+  const fire = (keepalive = false) => {
     const entry = pending.get(runKey)
     if (!entry) return
     clearTimeout(entry.timer)
     pending.delete(runKey)
     inFlight.add(runKey)
     emit()
-    void send('cancel', [run.id], run.projectId)
+    void (keepalive ? send('cancel', [run.id], run.projectId, { keepalive: true }) : send('cancel', [run.id], run.projectId))
       .then((response) => outcomeOf(response, run.id))
       .catch((error: unknown): CancelOutcome => ({ ok: false, message: error instanceof Error ? error.message : String(error) }))
       .then((outcome) => {
@@ -64,7 +64,7 @@ export function scheduleCancel(
         onSettled(outcome, title)
       })
   }
-  pending.set(runKey, { timer: setTimeout(fire, delayMs), fire })
+  pending.set(runKey, { timer: setTimeout(() => fire(), delayMs), fire })
   emit()
   return runKey
 }
@@ -78,9 +78,9 @@ export function undoCancel(runKey: string) {
   emit()
 }
 
-/** Send every Cancel still waiting for its Undo, now. */
+/** Send every Cancel still waiting for its Undo, now; `keepalive` so a closing tab still sends it. */
 export function flushCancels() {
-  for (const entry of [...pending.values()]) entry.fire()
+  for (const entry of [...pending.values()]) entry.fire(true)
 }
 
 export function subscribeCancels(listener: () => void) {

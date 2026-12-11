@@ -75,7 +75,7 @@ export function GoalTodoPage({ workspace, goalId }: { workspace: ManagerSummary;
         <p className="text-label text-muted-foreground">Tasks in this goal</p>
         <p className="mt-1 tabular-nums">{counts.running} running · {counts.queued} queued · {counts.finished} finished</p>
         <Link to={`${NEW_VIEW_TASKS}?tab=running`} data-slot="goal-todo-all-tasks" className="mt-2 inline-block text-primary hover:underline">
-          Running and queued everywhere ›
+          Running everywhere ›
         </Link>
       </div>
     </NewViewPage>

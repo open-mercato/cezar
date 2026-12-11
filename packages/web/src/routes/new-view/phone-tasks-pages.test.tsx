@@ -57,7 +57,7 @@ describe('GoalTodoPage', () => {
     fireEvent.click(fold)
     expect(screen.getByText('Shipped')).toBeTruthy()
     expect(screen.getByText('1 running · 1 queued · 0 finished')).toBeTruthy()
-    expect(screen.getByRole('link', { name: /Running and queued everywhere/ }).getAttribute('href')).toBe('/w/tasks?tab=running')
+    expect(screen.getByRole('link', { name: /Running everywhere/ }).getAttribute('href')).toBe('/w/tasks?tab=running')
   })
 
   it('lists the goal’s PR and running task like the goal page does', () => {

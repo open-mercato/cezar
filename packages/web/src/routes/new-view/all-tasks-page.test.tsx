@@ -283,4 +283,29 @@ describe('AllTasksPage states and actions', () => {
     const row = screen.getByText('Synthetic elsewhere').closest('[data-slot="all-tasks-code-row"]') as HTMLElement
     expect(within(row).queryByText(/Merged/)).toBeNull()
   })
+
+  it('shows a task once on Code changes even when two pages both carry it', () => {
+    mocks.pages.code = { ...page([run('moved', { prNumber: 7 })]), runs: [run('moved', { prNumber: 7 }), run('moved', { prNumber: 7 })] }
+    open('/w/tasks?tab=code')
+    expect(screen.getAllByText('Synthetic moved')).toHaveLength(1)
+  })
+
+  it('offers "All N that need you" only when the strip does not already show them all', () => {
+    const lead = run('lead', { status: 'running', taskState: 'in_progress' })
+    const kids = ['a', 'b', 'c'].map((id) => run(`kid-${id}`, { status: 'waiting', taskState: 'waiting_on_you', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }))
+    mocks.pages.all = page([lead, ...kids], { counts: counts({ needs: 3 }) })
+    mocks.pages.needs = page([lead, ...kids])
+    open()
+    expect(screen.queryByRole('button', { name: /that need you/ })).toBeNull()
+  })
+})
+
+describe('pending cancels', () => {
+  it('sends a waiting Cancel with keepalive when the page is hidden for good', async () => {
+    const send = vi.fn(async () => ({ results: [{ id: 'closing', status: 'ok' as const }] }))
+    const { result } = renderHook(() => useRowActions(() => {}, send as never, vi.fn() as never))
+    act(() => result.current.cancel(run('closing')))
+    await act(async () => { window.dispatchEvent(new Event('pagehide')) })
+    expect(send).toHaveBeenCalledWith('cancel', ['closing'], 'shop', { keepalive: true })
+  })
 })

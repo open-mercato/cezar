@@ -205,7 +205,8 @@ export function codeChangeOf(run: RunIndexEntry, statuses: Statuses, repoBase?: 
   const reference = taskReference(run, repoBase)
   const number = reference?.kind === 'PR' ? reference.number : undefined
   if (number === undefined) return { run }
-  const elsewhere = Boolean(repoBase && reference?.url && !reference.url.startsWith(`${repoBase.replace(/\/+$/, '')}/`))
+  // Lowercased, as the server and `namesNumberElsewhere` compare repositories.
+  const elsewhere = Boolean(repoBase && reference?.url && !reference.url.toLowerCase().startsWith(`${repoBase.replace(/\/+$/, '').toLowerCase()}/`))
   const known = elsewhere ? undefined : statuses[run.projectId]
   const status = known?.prs[number]
   const pr = prStateOf(status) ?? (run.prEnded ? undefined : 'open')
@@ -213,16 +214,17 @@ export function codeChangeOf(run: RunIndexEntry, statuses: Statuses, repoBase?: 
   return { run, number, ...(reference?.url ? { url: reference.url } : {}), ...(pr ? { pr } : {}), ...(ci ? { ci } : {}) }
 }
 
-/** Every page's statuses in one map (later pages only add). */
+/** Every page's statuses in one map. The first page is the freshest (`refreshAllTasks` refetches
+ *  it first), so a later page only adds what it does not know. */
 export function mergeStatuses(pages: readonly Pick<RunsIndexResponse, 'referenceStatuses'>[]): Statuses {
   const out: Statuses = {}
   for (const page of pages) {
     for (const [projectId, entry] of Object.entries(page.referenceStatuses)) {
       const into = out[projectId] ?? { prs: {}, issues: {} }
       out[projectId] = {
-        prs: { ...into.prs, ...entry.prs },
-        issues: { ...into.issues, ...entry.issues },
-        ...(into.prChecks || entry.prChecks ? { prChecks: { ...into.prChecks, ...entry.prChecks } } : {}),
+        prs: { ...entry.prs, ...into.prs },
+        issues: { ...entry.issues, ...into.issues },
+        ...(into.prChecks || entry.prChecks ? { prChecks: { ...entry.prChecks, ...into.prChecks } } : {}),
       }
     }
   }
@@ -231,7 +233,9 @@ export function mergeStatuses(pages: readonly Pick<RunsIndexResponse, 'reference
 
 /** Agent and model for a running row and the peek panel: the account's name, else the runner. */
 export function agentLine(run: Pick<RunIndexEntry, 'agentProfileName' | 'runner' | 'actualModel' | 'model'>): string | undefined {
-  const agent = run.agentProfileName ?? (run.runner ? run.runner[0]!.toUpperCase() + run.runner.slice(1) : undefined)
+  // A server older than this cockpit may still send the legacy `claude-cli` id.
+  const runner: string | undefined = (run.runner as string | undefined) === 'claude-cli' ? 'claude' : run.runner
+  const agent = run.agentProfileName ?? (runner ? runner[0]!.toUpperCase() + runner.slice(1) : undefined)
   const model = run.actualModel ?? run.model
   return [agent, model].filter(Boolean).join(' · ') || undefined
 }

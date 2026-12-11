@@ -93,5 +93,23 @@ describe('review fixes', () => {
     expect(other.number).toBe(9)
     expect(other.pr).toBe('open')
   })
-})
 
+  it('compares repositories case-insensitively, as the server does', () => {
+    const statuses = { shop: { prs: { 9: 'merged' as const }, issues: {} } }
+    const row = codeChangeOf(run('mixed', { prRefs: [{ number: 9, url: 'https://github.com/Acme/Shop/pull/9', origin: 'created', at: '2026-12-11T09:00:00Z' }] }), statuses, 'https://github.com/acme/shop')
+    expect(row.pr).toBe('merged')
+  })
+
+  it('lets the first, freshest page win when pages disagree about a status', () => {
+    const merged = mergeStatuses([
+      { referenceStatuses: { shop: { prs: { 9: 'merged' }, issues: {}, prChecks: { 9: 'passing' } } } },
+      { referenceStatuses: { shop: { prs: { 9: 'ready', 10: 'draft' }, issues: {}, prChecks: { 9: 'pending' } } } },
+    ])
+    expect(merged.shop!.prs).toEqual({ 9: 'merged', 10: 'draft' })
+    expect(merged.shop!.prChecks).toEqual({ 9: 'passing' })
+  })
+
+  it('names a legacy claude-cli runner Claude', () => {
+    expect(agentLine({ runner: 'claude-cli' as never, model: 'opus' })).toBe('Claude · opus')
+  })
+})
