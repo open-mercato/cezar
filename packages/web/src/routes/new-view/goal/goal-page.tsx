@@ -194,7 +194,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   // Follow the tail only from the tail: a reader scrolled up stays put and the control counts what arrived.
   const scroll = useChatAway(box, goal.id)
   const tail = useMemo(() => stream.map((message) => ({ id: message.id, mine: message.kind === 'user' })), [stream])
-  const { settle } = scroll
+  const { settle, sync } = scroll
   useLayoutEffect(() => {
     const node = box.current
     const returning = visible && !wasVisible.current
@@ -209,6 +209,7 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
     }
     if (returning && scrollPosition.current?.hash === hash) {
       node.scrollTop = scrollPosition.current.top
+      sync()
       return
     }
     // "Merge? In the chat" lands on its question, not at the bottom.
@@ -220,13 +221,14 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
     if (target && !target.hidden) {
       // Only the transcript scrolls: scrollIntoView would also move the page's clipped boxes (item-fd376e).
       scrollWithin(node, target)
+      sync()
       if (messageId) {
         const ring = ['rounded-xl', 'ring-2', 'ring-primary/50', 'ring-offset-4', 'ring-offset-background']
         target.classList.add(...ring)
         window.setTimeout(() => target.classList.remove(...ring), 2200)
       }
     } else if (follow || returning) node.scrollTop = node.scrollHeight
-  }, [tail, settle, hash, visible, scrollPosition, jumpToEnd])
+  }, [tail, settle, sync, hash, visible, scrollPosition, jumpToEnd])
   // The task page's "your messages" control (item-131d7d): your messages and the questions asked you.
   const navItems = useMemo(() => {
     const skip = new Set<string>()

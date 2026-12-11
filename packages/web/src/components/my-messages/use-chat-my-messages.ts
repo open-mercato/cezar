@@ -170,5 +170,7 @@ export function useChatAway(ref: RefObject<HTMLElement | null>, scope?: string) 
   }, [scope])
   /** Whether the reader was at the tail when last measured. */
   const atTail = useCallback(() => pinned.current, [])
-  return { away, fresh, jump, revealAt, settle, atTail }
+  /** Re-measure after a programmatic scroll (an anchor), so growth does not pull it back to the tail. */
+  const sync = useCallback(() => { if (ref.current) mark(ref.current) }, [ref, mark])
+  return { away, fresh, jump, revealAt, settle, atTail, sync }
 }

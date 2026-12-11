@@ -46,6 +46,17 @@ describe('useChatAway follows a growing last row (item-fd376e)', () => {
     expect(box.scrollTop).toBe(1126)
   })
 
+  it('leaves an anchor near the top in place once synced, even with no scroll event', () => {
+    const { box, setHeight } = transcript()
+    const { result } = renderHook(() => useChatAway({ current: box }, 'g1'))
+    // A #message- anchor in the first half-screen centres to scrollTop 0: nothing moves, no scroll event fires.
+    box.scrollTop = 0
+    result.current.sync()
+    setHeight(1126)
+    grow()
+    expect(box.scrollTop).toBe(0)
+  })
+
   it('stops following once the reader scrolls up', () => {
     const { box, setHeight } = transcript()
     renderHook(() => useChatAway({ current: box }, 'g1'))
