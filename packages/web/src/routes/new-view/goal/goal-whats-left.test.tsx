@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { applyGoalChange, goalQueryKeys } from '@/api/goals'
 
 import type { GoalSummary, GoalTask } from './goal-data'
-import { deriveItemLinks, deriveWhatsLeftItems, GoalWhatsLeftControl, itemStatusText } from './goal-whats-left'
+import { caughtUpLine, deriveItemLinks, deriveWhatsLeftItems, GoalWhatsLeftControl, itemStatusText } from './goal-whats-left'
 
 const mocks = vi.hoisted(() => ({
   updateGoal: vi.fn(),
@@ -241,6 +241,16 @@ describe('GoalWhatsLeftControl', () => {
   it('keeps "All caught up" on a recurring goal no routine serves: no runs will fill its checklist', () => {
     renderControl({ goal: baseGoal({ kind: 'ongoing' }), tasks: [] })
     expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toBe('All caught up')
+  })
+
+  it('formats "All caught up · next run …" for routine headers', () => {
+    const now = new Date(2026, 11, 10, 15, 0)
+    expect(caughtUpLine(undefined, now)).toBe('All caught up')
+    const time = (at: Date) => at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    const tonight = new Date(2026, 11, 10, 18, 30)
+    expect(caughtUpLine(tonight.toISOString(), now)).toBe(`All caught up · next run at ${time(tonight)}`)
+    const tomorrow = new Date(2026, 11, 11, 9, 0)
+    expect(caughtUpLine(tomorrow.toISOString(), now)).toBe(`All caught up · next run tomorrow at ${time(tomorrow)}`)
   })
 
   it.each([

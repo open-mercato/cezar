@@ -251,6 +251,35 @@ describe('GoalChecklistSection', () => {
     expect(within(section).queryByText(/All caught up/)).toBeNull()
   })
 
+  it('never renders a "things need you" summary line under the Checklist heading', () => {
+    renderSection({
+      goal: baseGoal({
+        kind: 'ongoing',
+        routineCount: 1,
+        nextRoutineRunAt: '2030-01-01T09:00:00.000Z',
+        checklist: { mine: [mine('a', 'Fix checkout retry', false, { task: { projectId: 'shop', runId: 'r1' } })] },
+        itemWork: { a: { state: 'waiting', worker: { projectId: 'shop', runId: 'r1', title: 'Fix checkout retry', taskState: 'waiting_on_you' }, prs: [{ projectId: 'shop', number: 101 }] } },
+        routineItems: [
+          {
+            id: 'r-await',
+            title: 'Follow up on PR 102',
+            state: 'awaiting-you',
+            task: { projectId: 'shop', runId: 'r2' },
+            subject: { kind: 'pr', number: 102 },
+            decision: { kind: 'goal-message', messageId: 'card-1' },
+          },
+        ],
+      }),
+      onShowDone: vi.fn(),
+    })
+    const section = screen.getByRole('region', { name: /^Checklist\b/ })
+    expect(section.querySelector('[data-slot="goal-needs-you"]')).toBeNull()
+    expect(within(section).queryByText(/things? needs? you/i)).toBeNull()
+    expect(within(section).queryByText(/act on #/i)).toBeNull()
+    expect(within(section).getByText('Fix checkout retry')).toBeTruthy()
+    expect(within(section).getByText('Follow up on PR 102')).toBeTruthy()
+  })
+
   it('a recurring goal no routine serves keeps the plain empty checklist', () => {
     renderSection({ goal: baseGoal({ kind: 'ongoing' }), onShowDone: vi.fn() })
     const section = screen.getByRole('region', { name: 'Checklist' })

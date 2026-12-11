@@ -9,7 +9,6 @@ import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, isQui
 
 import { goalDecisionPath, goalPath, goalTaskPath } from '../paths'
 import type { GoalSummary, GoalTask } from './goal-data'
-import { caughtUpLine, nextRunLine } from './goal-needs-you'
 import type { GoalRoutineState } from './goal-routine-model'
 import { groupCodeChanges, taskHref, type GoalScope } from './goal-panel'
 import type { GoalTasksView } from './goal-tasks'
@@ -346,6 +345,29 @@ export function emptyChecklist(current?: GoalChecklist): GoalChecklist {
 }
 
 const ROUTINE_TONE = { good: 'text-success-strong', ask: 'text-pending-strong', bad: 'text-danger-strong', idle: 'text-muted-foreground' } as const
+
+/** "at 14:00", "tomorrow at 14:00", "Fri at 14:00". */
+function nextRunWhen(nextRunAt: string | undefined, now: Date): string | undefined {
+  const at = nextRunAt ? new Date(nextRunAt) : undefined
+  if (!at || !Number.isFinite(at.getTime())) return undefined
+  const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const sameDay = at.toDateString() === now.toDateString()
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).toDateString() === at.toDateString()
+  const day = sameDay || at.getTime() < now.getTime() ? '' : tomorrow ? 'tomorrow ' : `${at.toLocaleDateString([], { weekday: 'short' })} `
+  return `${day}at ${time}`
+}
+
+/** "All caught up · next run at 09:00" (item-e188be): plain words for a routine goal with nothing left for the user. */
+export function caughtUpLine(nextRunAt: string | undefined, now: Date = new Date()): string {
+  const when = nextRunWhen(nextRunAt, now)
+  return when ? `All caught up · next run ${when}` : 'All caught up'
+}
+
+/** "Next run at 14:00" for a routine goal whose checklist is still empty: nothing to be caught up on yet. */
+export function nextRunLine(nextRunAt: string | undefined, now: Date = new Date()): string | undefined {
+  const when = nextRunWhen(nextRunAt, now)
+  return when ? `Next run ${when}` : undefined
+}
 
 /**
  * A routine goal's header when nothing is left: what its routine is doing, never "All caught up"
