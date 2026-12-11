@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { controlFreePreview, parseQuestionKey, stripControlLines, type ManagerGoalProposalChoice, type ManagerMessage, type ManagerSummary, type QuestionPreview, type SayRouteResponse } from '@open-mercato/cezar-api-client'
-import { PlusIcon, SendIcon } from 'lucide-react'
+import { PlusIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
@@ -12,6 +12,7 @@ import { reviewReceiptError } from '@/api/review-receipts'
 import { useProjects } from '@/api/queries'
 import { routeSay } from '@/api/say-route'
 import { useChatDraft } from '@/components/composer/held-draft'
+import { SendButton } from '@/components/send-button'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -378,9 +379,7 @@ function BriefComposer({ workspace, inPhoneSheet }: { workspace: ManagerSummary;
               className="block min-h-24 w-full resize-none bg-transparent px-4 pt-3.5 text-base leading-normal text-foreground outline-none placeholder:text-soft-foreground sm:min-h-28"
             />
             <div className="flex justify-end px-3 pb-3">
-              <Button type="submit" size="icon" aria-label="Send" disabled={!text.trim() || text.trim() === uncertainDraft || phase !== null || held || firstMessage.busy || unavailable}>
-                <SendIcon aria-hidden="true" />
-              </Button>
+              <SendButton type="submit" disabled={!text.trim() || text.trim() === uncertainDraft || phase !== null || held || firstMessage.busy || unavailable} />
             </div>
           </form>
         )}

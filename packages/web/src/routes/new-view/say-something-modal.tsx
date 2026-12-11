@@ -1,6 +1,6 @@
 import { useQueries } from '@tanstack/react-query'
 import type { ManagerGoalProposalChoice, ManagerSummary, SayRouteResponse, SayTarget } from '@open-mercato/cezar-api-client'
-import { ArrowRightIcon, ChevronDownIcon, FileIcon, PaperclipIcon, PlusIcon, XIcon } from 'lucide-react'
+import { ChevronDownIcon, FileIcon, PaperclipIcon, PlusIcon, XIcon } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router'
@@ -10,6 +10,7 @@ import { useSetManagerActive } from '@/api/managers'
 import { useProjects } from '@/api/queries'
 import { routeSay } from '@/api/say-route'
 import { releaseStaged, sendWithStaged, stageAttachment } from '@/components/composer/attachment-staging'
+import { SendButton } from '@/components/send-button'
 import { attachedImageBytes, fileToPendingAttachment, screenFiles, type PendingAttachment } from '@/components/composer/composer-attachments'
 import { Kbd } from '@/components/kbd'
 import { DialogOverlay } from '@/components/ui/dialog'
@@ -446,9 +447,7 @@ function SayModalBody() {
                 <span><Kbd>⇧↵</Kbd> new line</span>
               </span>
               <span className="flex-1" />
-              <button type="button" aria-label="Send" disabled={!has || busy} onClick={() => queueSend()} className="flex size-[30px] items-center justify-center rounded-[8px] bg-primary text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40">
-                <ArrowRightIcon className="size-3.5" aria-hidden="true" />
-              </button>
+              <SendButton disabled={!has || busy} onClick={() => queueSend()} />
             </div>
         </div>
         <div data-slot="say-below" className="min-h-0 overflow-y-auto empty:hidden">

@@ -1,9 +1,9 @@
-import { AtSignIcon, LoaderCircleIcon, SendIcon, XIcon } from 'lucide-react'
+import { AtSignIcon, XIcon } from 'lucide-react'
 import { useId, useState, type FormEvent, type KeyboardEvent } from 'react'
 
 import type { ApiRun } from '@open-mercato/cezar-api-client'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
-import { Button } from '@/components/ui/button'
+import { SendButton } from '@/components/send-button'
 
 import { useActiveProviderAvailability } from '../task-thread/active-provider'
 import { useDeliverPrompt } from '../task-thread/deliver-prompt'
@@ -130,14 +130,9 @@ export function AssetsAskComposer({
           }
           className="max-h-32 min-h-9 flex-1 resize-y rounded-md border border-border bg-card px-2.5 py-2 text-ui focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60"
         />
-        <Button type="submit" size="sm" data-action="assets-ask-send" disabled={!canSend} aria-busy={sending || undefined}>
-          {sending ? (
-            <LoaderCircleIcon aria-hidden="true" className="motion-safe:animate-spin" />
-          ) : (
-            <SendIcon aria-hidden="true" />
-          )}
+        <SendButton type="submit" data-action="assets-ask-send" disabled={!canSend} busy={sending}>
           {hasContinuation ? 'Continue' : 'Send'}
-        </Button>
+        </SendButton>
       </div>
       {blockedReason || error ? (
         <p id={reasonId} data-slot="assets-ask-reason" className="mt-1 text-label text-muted-foreground">

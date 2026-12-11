@@ -1,6 +1,7 @@
-import { MessageSquareIcon, SendIcon, Trash2Icon, XIcon } from 'lucide-react'
+import { MessageSquareIcon, Trash2Icon, XIcon } from 'lucide-react'
 
 import { StatusDot } from '@/components/status-dot'
+import { SendButton } from '@/components/send-button'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Textarea } from '@/components/ui/textarea'
@@ -185,10 +186,9 @@ export function DesignNotesTray({ notes }: { notes: Pick<DesignNotes, 'ready' | 
       <span className="text-foreground">
         {notes.ready} {notes.ready === 1 ? 'note' : 'notes'}
       </span>
-      <Button type="button" size="sm" disabled={busy} onClick={() => void send()}>
-        <SendIcon aria-hidden="true" />
+      <SendButton disabled={busy} busy={busy} onClick={() => void send()}>
         {busy ? 'Sending…' : 'Send to agent'}
-      </Button>
+      </SendButton>
     </div>
   )
 }
