@@ -1041,6 +1041,46 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         return c.json(body);
       },
     )
+    // `cez manager goal item done` on a derived row (routine, PR, task, gap): a manager turn's tick, no notice.
+    .post(
+      '/workspace/managers/:id/goals/:goalId/items/:itemId/tick',
+      paramZodValidator(goalItemDoneParamSchema),
+      async (c) => {
+        if (c.req.header(MANAGER_TURN_TOKEN_HEADER) === undefined) {
+          return c.json({ error: 'Only a manager turn ticks here; the user uses Mark as done.' }, 403);
+        }
+        const { id, goalId, itemId } = c.req.valid('param');
+        const refusal = refuseGoalWrite(c, id);
+        if (refusal) return refusal;
+        const manager = deps.managerStore.get(id);
+        if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
+        const stored = deps.goalsStore.get(id, goalId);
+        if (!stored) return c.json(GOAL_NOT_FOUND, 404);
+        // Only a row the goal shows now (or one already ticked, which the list drops): never a stray `ticked` key.
+        const routineReads = goalRoutineReads(manager, [stored], deps.goalsStore, () => deps.managerStore.messages(id));
+        const sources = await deps.projectSources(manager, new Set([...goalProjectIds([stored]), ...routineReads.projectIds]));
+        const runs = runsMapOf(sources);
+        const match = routineReads.match(sources, runs).get(goalId);
+        const prContext = await loadChecklistPrContext(stored, match, projectRootsOf(sources), runs);
+        const routine = match && projectRoutine(stored, match, runs, prContext);
+        const rows = goalChecklistPriorities(stored, runs, {
+          prContext,
+          ...(routine ? { routineItems: routine.items, tasks: resolveGoalTasks(stored, runs, prContext, routine.tasks) } : {}),
+        });
+        const known = stored.checklist?.ticked?.[itemId] === true || stored.checklist?.mine?.some((item) => item.id === itemId)
+          || rows.some((row) => row.id === itemId);
+        if (!known) return c.json(ITEM_NOT_FOUND, 404);
+        const currentRefusal = refuseGoalWrite(c, id);
+        if (currentRefusal) return currentRefusal;
+        const updated = tickGoalItem(deps.goalsStore, id, goalId, itemId, true, iso(), 'manager');
+        if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
+        if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
+        if (updated === 'too-long') return c.json({ error: 'this checklist row cannot be ticked' }, 400);
+        const body: GoalResponse = { goal: summarizeGoal(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, deps.goalsStore, runs, prContext, routine,
+          workspaceDecisions(id), skippedIn(id)) };
+        return c.json(body);
+      },
+    )
     .post(
       '/workspace/managers/:id/goals/:goalId/complete-item-removal',
       paramZodValidator(goalParamSchema),
