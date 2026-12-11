@@ -662,13 +662,16 @@ describe('UserBubble attachments', () => {
         />
       </MemoryRouter>,
     ))
-    const img = screen.getByAltText('attached') as HTMLImageElement
+    const img = screen.getByAltText('pasted-1.png') as HTMLImageElement
     expect(img.getAttribute('src')).toBe('/api/v1/runs/r1/images/pasted-1.png')
     const chip = screen.getByText('pasted-2.pdf').closest('a') as HTMLAnchorElement
     expect(chip.getAttribute('href')).toBe('/api/v1/runs/r1/images/pasted-2.pdf')
     expect(chip.hasAttribute('download')).toBe(true)
     // The file must not have been rendered as an image anywhere.
-    expect(screen.queryAllByAltText('attached')).toHaveLength(1)
+    expect(screen.queryAllByRole('img')).toHaveLength(1)
+    // The thumbnail opens the shared lightbox.
+    fireEvent.click(screen.getByRole('button', { name: 'Preview image #1' }))
+    expect(document.querySelector('[data-slot="image-lightbox"] img')?.getAttribute('src')).toBe('/api/v1/runs/r1/images/pasted-1.png')
   })
 
   it('renders a .md and a .txt as chips too', () => {

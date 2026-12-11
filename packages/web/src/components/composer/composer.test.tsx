@@ -447,6 +447,20 @@ describe('attachments — attach, paste, thumbnails, caps (legacy parity)', () =
     await waitFor(() => expect(screen.queryByLabelText('Remove pasted image')).toBeNull())
   })
 
+  it('a pasted image gets an `image #1` chip and a thumbnail that opens the lightbox', async () => {
+    const { textarea } = renderComposer()
+    paste(textarea, [pngFile('shot.png', [9, 9])])
+    const chip = await screen.findByLabelText('Remove pasted image')
+    expect(chip.textContent).toBe('image #1')
+    fireEvent.click(screen.getByRole('button', { name: 'Preview image #1' }))
+    const shown = document.querySelector('[data-slot="image-lightbox"] img')
+    expect(shown?.getAttribute('src')).toBe(`data:image/png;base64,${btoa(String.fromCharCode(9, 9))}`)
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    expect(document.querySelector('[data-slot="image-lightbox"]')).toBeNull()
+    // Previewing never removes it.
+    expect(screen.getByLabelText('Remove pasted image')).toBeTruthy()
+  })
+
   it('a single paste adds exactly ONE thumbnail under StrictMode (#double-paste regression)', async () => {
     // StrictMode double-invokes state updaters in dev; the earlier addFiles ran its async encode
     // inside the setImages updater, so one paste appended the image twice. Render under

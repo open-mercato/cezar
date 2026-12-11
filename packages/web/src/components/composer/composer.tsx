@@ -45,6 +45,7 @@ import {
   type AttachmentsChangeReason,
   type PendingAttachment,
 } from './composer-attachments'
+import { AttachmentPreview } from '@/components/chat/attachment-preview'
 import { releaseStaged, sendWithStaged, stageAttachment } from './attachment-staging'
 import { ComposerOptions, type ComposerOptionRow, type ComposerOptionSummary } from './composer-options'
 import { applyCompletion, detectTrigger, insertMarkdownQuote, type TriggerState } from './composer-text'
@@ -538,7 +539,7 @@ export function Composer({
     const at = pendingThumbFocus.current
     if (at === null) return
     pendingThumbFocus.current = null
-    const thumbs = rootRef.current?.querySelectorAll<HTMLElement>('[data-slot="composer-thumb"]')
+    const thumbs = rootRef.current?.querySelectorAll<HTMLElement>('[data-slot="attachment-remove"]')
     const target = (at >= 0 ? thumbs?.[at] : undefined) ?? textareaRef.current
     target?.focus({ preventScroll: true })
   }, [images])
@@ -978,45 +979,17 @@ export function Composer({
             {newlineOnEnter ? 'Return adds a new line. Use the Send button to send.' : 'Enter sends. Shift+Enter adds a new line.'}
           </span>
           {images.length > 0 || draftItems ? (
-            <div data-slot="composer-thumbs" className="flex flex-wrap items-center gap-2 px-4 pt-3">
-              {draftItems}
-              {images.map((attachment, index) => (
-                <button
-                  key={`${attachment.name}-${index}`}
-                  type="button"
-                  data-slot="composer-thumb"
-                  aria-label={`Remove ${attachment.name}`}
-                  title="Remove"
-                  className={cn(
-                    'group relative overflow-hidden rounded-md border border-border',
-                    attachment.isImage
-                      ? 'size-12'
-                      : 'flex h-12 max-w-[200px] items-center gap-1.5 bg-muted/40 px-2.5 text-xs text-muted-foreground no-hover:pr-6',
-                  )}
-                  onClick={(event) => removeAttachment(index, event.currentTarget)}
-                >
-                  {/* An image previews; a file (#950) has nothing to look at, so it gets its own
-                      name instead — the one place the user's filename is used at all. */}
-                  {attachment.isImage ? (
-                    <img src={attachment.preview} alt="" className="size-full object-cover" />
-                  ) : (
-                    <>
-                      <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                      <span className="truncate">{attachment.name}</span>
-                    </>
-                  )}
-                  <span className="absolute inset-0 hidden items-center justify-center bg-background/70 group-hover:flex group-focus-visible:flex no-hover:group-hover:hidden">
-                    <XIcon aria-hidden="true" className="size-4" />
-                  </span>
-                  {/* No hover to reveal the ✕ on a touch screen: a corner badge says a tap removes it. */}
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-0.5 right-0.5 hidden size-4 items-center justify-center rounded-full bg-foreground/75 text-background no-hover:flex"
-                  >
-                    <XIcon className="size-3" />
-                  </span>
-                </button>
-              ))}
+            <div data-slot="composer-thumbs" className="flex flex-col gap-2 px-4 pt-3">
+              {draftItems ? <div className="flex flex-wrap items-center gap-2">{draftItems}</div> : null}
+              <AttachmentPreview
+                items={images.map((attachment, index) => ({
+                  key: `${attachment.name}-${index}`,
+                  name: attachment.name,
+                  isImage: attachment.isImage,
+                  src: attachment.preview,
+                }))}
+                onRemove={removeAttachment}
+              />
             </div>
           ) : null}
 
