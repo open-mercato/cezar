@@ -5,6 +5,7 @@ import { entries } from 'virtual:cezar-design-entries'
 import '@/styles/index.css'
 
 import { DesignApp } from './app'
+import { installFrameStorage } from './frame'
 
 // Intercept unseeded `/api/` calls so loading-state scenarios stay pending without hitting
 // a nonexistent backend or producing network errors in headless Chromium.
@@ -16,6 +17,8 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
   }
   return nativeFetch(input, init)
 }
+
+if (new URLSearchParams(window.location.search).get('mode') === 'frame') installFrameStorage()
 
 const root = document.getElementById('root')
 if (root) {

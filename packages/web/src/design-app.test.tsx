@@ -27,14 +27,15 @@ describe('DesignApp', () => {
     window.history.replaceState({}, '', '/')
   })
 
-  it('registers an empty window.__cezDesign when a matched module has scenarios: [] in frame mode', () => {
+  it('registers an empty window.__cezDesign when a matched module has scenarios: [] in frame mode', async () => {
+    delete (window as { __cezDesign?: unknown }).__cezDesign
     window.history.replaceState({}, '', '/design/index.html?mode=frame&component=EmptyWidget')
     render(<DesignApp modules={[{ component: 'EmptyWidget', scenarios: [] }]} />)
-    expect(window.__cezDesign).toBeDefined()
+    await waitFor(() => expect(window.__cezDesign).toBeDefined())
     expect(window.__cezDesign?.list()).toEqual([])
   })
 
-  it('defaults gallery view to one width and switches to all widths on click', () => {
+  it('defaults gallery view to one width and switches to all widths on click', async () => {
     window.history.replaceState({}, '', '/design/index.html?component=SampleBox')
     render(
       <DesignApp
@@ -48,7 +49,8 @@ describe('DesignApp', () => {
         ]}
       />,
     )
-    expect(screen.getByRole('button', { name: '768px' }).getAttribute('aria-pressed')).toBe('true')
+    await waitFor(() => expect(screen.getByRole('button', { name: '768px' }).getAttribute('aria-pressed')).toBe('true'))
+    await waitFor(() => expect(window.location.search).toContain('scenario=ready'))
     expect(screen.getByRole('button', { name: 'All widths' }).getAttribute('aria-pressed')).toBe('false')
 
     fireEvent.click(screen.getByRole('button', { name: 'All widths' }))
@@ -81,7 +83,8 @@ describe('DesignApp', () => {
     resetIframeBootQueue()
   })
 
-  it('lists components on the index page without loading them, then lazy-loads on click while preserving params', async () => {
+  it('opens the switcher with nothing compiled, then lazy-loads the picked component and pushes the address', async () => {
+    window.localStorage.clear()
     window.history.replaceState({}, '', '/design/index.html?widths=375,768&themes=dark')
     const loadAlpha = vi.fn(async () => ({
       component: 'AlphaBox',
@@ -94,31 +97,43 @@ describe('DesignApp', () => {
       component: 'BetaCard',
       scenarios: [{ id: 'default', label: 'Default', render: () => <div>beta</div> }],
     }))
+    const historyLength = window.history.length
 
     render(
       <DesignApp
         entries={[
-          { component: 'AlphaBox', scenarioCount: 2, load: loadAlpha },
-          { component: 'BetaCard', scenarioCount: 1, load: loadBeta },
+          { component: 'AlphaBox', scenarioCount: 2, scenarios: [{ id: 'ready', label: 'Ready' }, { id: 'empty', label: 'Empty' }], load: loadAlpha },
+          { component: 'BetaCard', scenarioCount: 1, scenarios: [{ id: 'default', label: 'Default' }], load: loadBeta },
         ]}
       />,
     )
 
-    expect(screen.getByText('AlphaBox')).toBeTruthy()
-    expect(screen.getByText('2 scenarios')).toBeTruthy()
-    expect(screen.getByText('BetaCard')).toBeTruthy()
-    expect(screen.getByText('1 scenario')).toBeTruthy()
+    // No component in the URL: the switcher opens on its own and lists every component unloaded.
+    const listbox = await screen.findByRole('listbox')
+    expect(listbox.textContent).toContain('AlphaBox')
+    expect(listbox.textContent).toContain('BetaCard')
     expect(loadAlpha).not.toHaveBeenCalled()
     expect(loadBeta).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('link', { name: /AlphaBox/ }))
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'AlphaBox' })).toBeTruthy())
+    // Typing a scenario label finds it across components without importing anything.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search components' }), { target: { value: 'empty' } })
+    const hit = screen.getAllByRole('option').find((o) => o.textContent?.includes('Empty'))
+    expect(hit?.textContent).toContain('AlphaBox')
+    expect(loadAlpha).not.toHaveBeenCalled()
+
+    fireEvent.click(hit!)
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Empty' })).toBeTruthy())
     expect(loadAlpha).toHaveBeenCalledTimes(1)
     expect(loadBeta).not.toHaveBeenCalled()
-    expect(window.location.search).toBe('?component=AlphaBox&widths=375%2C768&themes=dark')
-    expect(screen.getByRole('combobox', { name: 'Switch component' })).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'ready' }).getAttribute('href')).toBe('#scenario-ready')
-    expect(screen.getAllByRole('link', { name: 'Open frame' })[0]?.getAttribute('href')).toContain('mode=frame')
+    expect(new URLSearchParams(window.location.search).get('component')).toBe('AlphaBox')
+    expect(new URLSearchParams(window.location.search).get('scenario')).toBe('empty')
+    expect(new URLSearchParams(window.location.search).get('widths')).toBe('375,768')
+    expect(window.history.length).toBeGreaterThan(historyLength)
+    expect(screen.getAllByTitle(/AlphaBox — Empty/)[0]?.getAttribute('src')).toContain('mode=frame')
+
+    // `[` steps to the previous scenario.
+    fireEvent.keyDown(window, { key: '[' })
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('scenario')).toBe('ready'))
   })
 
   it('measures portalled overlays (listbox, tooltip, dialog) beyond the canvas root and shrinks back when removed', () => {

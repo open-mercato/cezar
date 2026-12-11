@@ -1,0 +1,619 @@
+import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+
+import type { ResolvedTheme } from '@/lib/theme'
+import { cn } from '@/lib/utils'
+
+import { ALL_SCENARIOS, addressCommand, addressUrl, type DesignAddress, isNavigation, parseAddress } from './address'
+import { ControlsForm } from './controls-panel'
+import { catalogItem, findEntry, loadEntry } from './frame'
+import { AutoIframe, type FrameTarget } from './frames'
+import { cloneJson, diffDataPatch, patchPaths } from './patch'
+import { isEditable, scenarioData } from './resolve'
+import { formFromZod, schemaIssue } from './schema-form'
+import { scenarioSnippet } from './snippet'
+import { hasEdit, pushRecent, readEdit, readEdits, readLastScenario, readRecent, writeEdit, writeLastScenario } from './storage'
+import { DesignSwitcher, type SwitcherMode } from './switcher'
+import type { DesignScenario, DesignScenarioEntry, DesignScenarioModule } from './types'
+
+const DEFAULT_WIDTHS = [375, 768, 1280]
+
+export function defaultGalleryWidth(allWidths: readonly number[]): number {
+  if (allWidths.includes(768)) return 768
+  return allWidths[Math.floor(allWidths.length / 2)] ?? allWidths[0] ?? 768
+}
+
+const CHIP = 'rounded-md px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground aria-pressed:bg-muted aria-pressed:text-foreground aria-pressed:shadow-[inset_0_0_0_1px_var(--border)]'
+const GROUP = 'inline-flex items-center gap-0.5 rounded-lg border border-border bg-background p-0.5'
+const BTN = 'rounded-md border border-border bg-card px-2.5 py-1 text-xs hover:border-muted-foreground disabled:opacity-50'
+
+function useCanvasWidth(ref: React.RefObject<HTMLElement | null>): number {
+  const [width, setWidth] = useState(1000)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const update = () => setWidth(el.clientWidth)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [ref])
+  return width
+}
+
+function copyText(text: string): void {
+  void navigator.clipboard?.writeText(text).catch(() => {})
+}
+
+function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <div role="presentation" className="fixed inset-0 z-50 flex items-center justify-center bg-black/55" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div role="dialog" aria-label={title} className="max-h-[86vh] w-[min(760px,92vw)] overflow-auto rounded-xl border border-border bg-card p-4 shadow-2xl">
+        <div className="mb-2 flex items-center justify-between">
+          <h2 className="text-sm font-semibold">{title}</h2>
+          <button type="button" className={BTN} onClick={onClose}>
+            Close
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+function CodeBlock({ label, code }: { label: string; code: string }) {
+  return (
+    <div className="mt-3">
+      <div className="mb-1 flex items-center justify-between">
+        <span className="text-micro font-medium tracking-wide text-muted-foreground uppercase">{label}</span>
+        <button type="button" className={BTN} onClick={() => copyText(code)}>
+          Copy
+        </button>
+      </div>
+      <pre className="max-h-80 overflow-auto rounded-lg border border-border bg-background p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-all">{code}</pre>
+    </div>
+  )
+}
+
+export function Workbench({ entries }: { entries: readonly DesignScenarioEntry[] }) {
+  const [address, setAddressState] = useState<DesignAddress>(() => parseAddress(window.location.search))
+  const addressRef = useRef(address)
+  addressRef.current = address
+  const [loaded, setLoaded] = useState<ReadonlyMap<string, DesignScenarioModule>>(() => new Map())
+  const [loadError, setLoadError] = useState<string>()
+  const [recent, setRecent] = useState(readRecent)
+  const [edits, setEdits] = useState(readEdits)
+  const [switcher, setSwitcher] = useState<{ mode: SwitcherMode; query?: string } | null>(() =>
+    address.component && findEntry(entries, address.component) ? null : { mode: 'component', query: address.q ?? address.component },
+  )
+  const [tab, setTab] = useState<'controls' | 'json'>('controls')
+  const [dialog, setDialog] = useState<'save' | 'share' | null>(null)
+  const canvasRef = useRef<HTMLDivElement>(null)
+  const canvasWidth = useCanvasWidth(canvasRef)
+
+  const entry = findEntry(entries, address.component)
+  const mod = entry ? loaded.get(entry.component.toLowerCase()) : undefined
+
+  /** Write an address: component/scenario switches push history (Back returns); edits replace it. */
+  const go = useCallback((next: DesignAddress) => {
+    const url = addressUrl(next)
+    if (isNavigation(addressRef.current, next)) window.history.pushState({}, '', url)
+    else window.history.replaceState({}, '', url)
+    addressRef.current = next
+    setAddressState(next)
+  }, [])
+
+  useEffect(() => {
+    const onPop = () => setAddressState(parseAddress(window.location.search))
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
+  const ensureLoaded = useCallback((e: DesignScenarioEntry) => {
+    const key = e.component.toLowerCase()
+    return loadEntry(e).then((m) => {
+      setLoaded((prev) => (prev.get(key) === m ? prev : new Map(prev).set(key, m)))
+      return m
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!entry || mod) return
+    setLoadError(undefined)
+    ensureLoaded(entry).catch((error: unknown) => setLoadError(error instanceof Error ? error.message : String(error)))
+  }, [entry, mod, ensureLoaded])
+
+  // Fill in the scenario once the module is known, without adding a history entry.
+  useEffect(() => {
+    if (!mod) return
+    const current = addressRef.current
+    const valid = current.scenario === ALL_SCENARIOS || mod.scenarios.some((s) => s.id === current.scenario)
+    if (valid) return
+    const remembered = readLastScenario(mod.component)
+    const scenario = (mod.scenarios.find((s) => s.id === remembered) ?? mod.scenarios[0])?.id
+    if (!scenario) return
+    const patch = current.scenario ? current.patch : readEdit(mod.component, scenario)
+    const next = { ...current, component: mod.component, scenario, ...(patch ? { patch } : {}) }
+    if (!patch) delete next.patch
+    window.history.replaceState({}, '', addressUrl(next))
+    addressRef.current = next
+    setAddressState(next)
+  }, [mod, address.scenario])
+
+  useEffect(() => {
+    if (mod && address.scenario && address.scenario !== ALL_SCENARIOS) writeLastScenario(mod.component, address.scenario)
+  }, [mod, address.scenario])
+
+  const pickScenario = useCallback(
+    (scenario: string, component = addressRef.current.component) => {
+      if (!component) return
+      const patch = scenario === ALL_SCENARIOS ? undefined : readEdit(component, scenario)
+      const next: DesignAddress = { ...addressRef.current, component, scenario }
+      delete next.q
+      if (patch) next.patch = patch
+      else delete next.patch
+      go(next)
+      setSwitcher(null)
+    },
+    [go],
+  )
+
+  const pickComponent = useCallback(
+    (component: string, scenario?: string) => {
+      const e = findEntry(entries, component)
+      if (!e) return
+      setRecent(pushRecent(e.component))
+      setSwitcher(null)
+      const known = loaded.get(e.component.toLowerCase())
+      const target = scenario ?? readLastScenario(e.component) ?? known?.scenarios[0]?.id
+      const next: DesignAddress = { ...addressRef.current, component: e.component }
+      delete next.q
+      delete next.patch
+      if (target) {
+        next.scenario = target
+        const patch = readEdit(e.component, target)
+        if (patch) next.patch = patch
+      } else delete next.scenario
+      go(next)
+    },
+    [entries, go, loaded],
+  )
+
+  const scenarios: readonly DesignScenario[] = mod?.scenarios ?? []
+  const showAll = address.scenario === ALL_SCENARIOS
+  const scenario = showAll ? undefined : scenarios.find((s) => s.id === address.scenario)
+  const scenarioIndex = scenario ? scenarios.indexOf(scenario) : -1
+
+  const step = useCallback(
+    (delta: number) => {
+      if (!mod || mod.scenarios.length === 0) return
+      const ids = [ALL_SCENARIOS, ...mod.scenarios.map((s) => s.id)]
+      const i = Math.max(0, ids.indexOf(addressRef.current.scenario ?? ''))
+      pickScenario(ids[(i + delta + ids.length) % ids.length]!)
+    },
+    [mod, pickScenario],
+  )
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = document.activeElement
+      const typing = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable)
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setSwitcher({ mode: 'component' })
+        return
+      }
+      if (typing) return
+      if (e.key === '/' && addressRef.current.component) {
+        e.preventDefault()
+        setSwitcher({ mode: 'scenario' })
+      } else if (e.key === '[') step(-1)
+      else if (e.key === ']') step(1)
+      else if (e.key === 'Escape') {
+        setSwitcher(null)
+        setDialog(null)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [step])
+
+  const allWidths = mod?.widths?.length ? [...mod.widths] : DEFAULT_WIDTHS
+  const widths = address.widths ?? [defaultGalleryWidth(allWidths)]
+  const themes: ResolvedTheme[] = address.themes ?? (mod?.themes ? [...mod.themes] : ['dark', 'light'])
+
+  const setWidths = (next: number[]) => go({ ...addressRef.current, widths: next })
+  const setThemes = (next: ResolvedTheme[]) => go({ ...addressRef.current, themes: next })
+
+  // Gallery-level agent hook: same `set` as a frame, but it moves the whole gallery.
+  useEffect(() => {
+    window.__cezDesign = {
+      list: () => [...loaded.values()].map(catalogItem),
+      entries: () => entries.map(({ component, file, scenarioCount }) => ({ component, file, scenarioCount })),
+      set: async ({ component, scenario: id, theme, patch }) => {
+        const e = findEntry(entries, component)
+        if (!e) return
+        await ensureLoaded(e)
+        go({ ...addressRef.current, component: e.component, scenario: id, themes: [theme], ...(patch ? { patch } : { patch: undefined }) })
+      },
+    }
+    return () => {
+      delete window.__cezDesign
+    }
+  }, [entries, loaded, ensureLoaded, go])
+
+  const editable = Boolean(mod && scenario && isEditable(mod, scenario))
+  const baseData = mod && scenario ? scenarioData(mod, scenario) : undefined
+  const data = mod && scenario ? scenarioData(mod, scenario, address.patch) : undefined
+  const form = useMemo(() => (mod?.controls ? formFromZod(mod.controls.schema) : undefined), [mod])
+  const issue = editable && mod?.controls ? schemaIssue(mod.controls.schema, data) : undefined
+  const changed = address.patch ? patchPaths(address.patch) : []
+
+  const setData = (next: unknown) => {
+    if (!mod || !scenario) return
+    const patch = diffDataPatch(baseData, next)
+    const usable = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : undefined
+    writeEdit(mod.component, scenario.id, usable)
+    setEdits(readEdits())
+    const nextAddress = { ...addressRef.current }
+    if (usable) nextAddress.patch = usable
+    else delete nextAddress.patch
+    go(nextAddress)
+  }
+  const reset = () => setData(cloneJson(baseData))
+
+  const zoomFor = (w: number) => Math.min(1, Math.max(0.3, (canvasWidth - 48) / (w + 2)))
+  const frameCell = (slotKey: string, target: FrameTarget, w: number, title: string) => {
+    const z = zoomFor(w)
+    return (
+      <div key={slotKey} className="flex flex-col gap-1">
+        <div className="flex gap-2 font-mono text-[11px] text-muted-foreground">
+          <span>
+            {target.theme} · {w}px
+          </span>
+          {z < 1 ? <span>{Math.round(z * 100)}%</span> : null}
+        </div>
+        <AutoIframe target={target} width={w} zoom={z} frameId={`slot:${slotKey}`} title={title} />
+      </div>
+    )
+  }
+
+  const shareUrl = `${window.location.origin}${addressUrl({ ...address, themes, widths })}`
+
+  return (
+    <div className="grid h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[48px_minmax(0,1fr)] bg-background text-foreground">
+      <header className="relative flex min-w-0 items-center gap-3 border-b border-border bg-card px-3">
+        <nav aria-label="Component and scenario" className="flex min-w-0 items-center gap-0.5">
+          <button
+            type="button"
+            data-slot="design-component-switcher"
+            aria-haspopup="dialog"
+            aria-expanded={switcher?.mode === 'component'}
+            onClick={() => setSwitcher((s) => (s?.mode === 'component' ? null : { mode: 'component' }))}
+            className="flex max-w-[280px] items-center gap-1.5 rounded-md px-2 py-1 text-sm font-semibold hover:bg-muted aria-expanded:bg-muted"
+          >
+            <span className="truncate">{entry?.component ?? 'Pick a component'}</span>
+            <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            <kbd className="rounded border border-border px-1 font-mono text-[10px] font-normal text-muted-foreground">⌘K</kbd>
+          </button>
+          {entry ? (
+            <>
+              <span aria-hidden="true" className="text-muted-foreground">
+                /
+              </span>
+              <button
+                type="button"
+                data-slot="design-scenario-switcher"
+                aria-haspopup="dialog"
+                aria-expanded={switcher?.mode === 'scenario'}
+                disabled={!mod}
+                onClick={() => setSwitcher((s) => (s?.mode === 'scenario' ? null : { mode: 'scenario' }))}
+                className="flex max-w-[320px] items-center gap-1.5 rounded-md px-2 py-1 text-sm hover:bg-muted aria-expanded:bg-muted"
+              >
+                <span className="truncate">{showAll ? 'All scenarios' : (scenario?.label ?? '…')}</span>
+                {mod && scenario ? (
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {scenarioIndex + 1}/{scenarios.length}
+                  </span>
+                ) : null}
+                <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+              </button>
+              <button type="button" aria-label="Previous scenario ([)" title="Previous scenario ([)" disabled={!mod} onClick={() => step(-1)} className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+                <ChevronLeftIcon className="size-3.5" />
+              </button>
+              <button type="button" aria-label="Next scenario (])" title="Next scenario (])" disabled={!mod} onClick={() => step(1)} className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+                <ChevronRightIcon className="size-3.5" />
+              </button>
+            </>
+          ) : null}
+        </nav>
+        {switcher ? (
+          <DesignSwitcher
+            key={`${switcher.mode}:${switcher.query ?? ''}`}
+            mode={switcher.mode}
+            entries={entries}
+            loaded={loaded}
+            recent={recent}
+            component={entry?.component}
+            scenario={address.scenario}
+            edited={(c, s) => hasEdit(edits, c, s)}
+            initialQuery={switcher.query}
+            onPickComponent={pickComponent}
+            onPickScenario={(s) => pickScenario(s)}
+            onPrefetch={(e) => void ensureLoaded(e).catch(() => {})}
+            onClose={() => setSwitcher(null)}
+            onTabToScenarios={(c) => {
+              pickComponent(c)
+              setSwitcher({ mode: 'scenario' })
+            }}
+          />
+        ) : null}
+        <span className="flex-1" />
+        <button
+          type="button"
+          data-slot="design-address"
+          title="This exact state as a URL — click for URL, CLI and agent command"
+          onClick={() => setDialog('share')}
+          className="min-w-[60px] shrink truncate rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:text-foreground"
+          style={{ maxWidth: 360 }}
+        >
+          {addressUrl({ ...address, themes, widths }).replace('/design/index.html', '/design/')}
+        </button>
+        <div role="group" aria-label="Themes" className={GROUP}>
+          {(
+            [
+              ['Dark + Light', ['dark', 'light']],
+              ['Dark', ['dark']],
+              ['Light', ['light']],
+            ] as const
+          ).map(([name, value]) => (
+            <button key={name} type="button" aria-pressed={themes.join() === value.join()} onClick={() => setThemes([...value])} className={CHIP}>
+              {name}
+            </button>
+          ))}
+        </div>
+        <div role="group" aria-label="Viewport widths" className={GROUP}>
+          {allWidths.map((w) => (
+            <button
+              key={w}
+              type="button"
+              title="Shift-click to add or remove"
+              aria-pressed={widths.length === 1 && widths[0] === w ? true : widths.includes(w) && widths.length < allWidths.length}
+              onClick={(e) => {
+                if (e.shiftKey) {
+                  const next = widths.includes(w) ? widths.filter((x) => x !== w) : [...widths, w].sort((a, b) => a - b)
+                  if (next.length) setWidths(next)
+                } else setWidths([w])
+              }}
+              className={CHIP}
+            >
+              {w}px
+            </button>
+          ))}
+          <button type="button" aria-pressed={widths.length === allWidths.length && allWidths.every((w) => widths.includes(w))} onClick={() => setWidths([...allWidths])} className={CHIP}>
+            All widths
+          </button>
+        </div>
+      </header>
+
+      <div className="grid min-h-0 grid-cols-[220px_minmax(0,1fr)_340px]">
+        <aside aria-label="Scenarios" className="flex min-h-0 flex-col border-r border-border bg-card">
+          <div className="flex items-center justify-between px-3 pt-3 pb-1.5 text-micro font-medium tracking-wide text-muted-foreground uppercase">
+            <span>Scenarios</span>
+            <span className="font-mono">{mod ? scenarios.length : (entry?.scenarioCount ?? '')}</span>
+          </div>
+          <ul data-slot="design-scenario-list" className="min-h-0 overflow-auto px-1.5 pb-3">
+            {mod ? (
+              <li>
+                <button type="button" aria-current={showAll} onClick={() => pickScenario(ALL_SCENARIOS)} className="flex w-full rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-muted hover:text-foreground aria-[current=true]:bg-muted aria-[current=true]:text-foreground">
+                  All scenarios
+                </button>
+              </li>
+            ) : null}
+            {scenarios.map((s) => (
+              <li key={s.id}>
+                <button
+                  type="button"
+                  aria-current={s.id === address.scenario}
+                  onClick={() => pickScenario(s.id)}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-muted-foreground hover:bg-muted hover:text-foreground aria-[current=true]:bg-muted aria-[current=true]:text-foreground aria-[current=true]:shadow-[inset_2px_0_0_var(--primary)]"
+                >
+                  <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', mod && hasEdit(edits, mod.component, s.id) ? 'bg-primary' : 'shadow-[inset_0_0_0_1px_var(--border)]')} />
+                  <span className="flex min-w-0 flex-col">
+                    <span className="text-sm leading-snug">{s.label}</span>
+                    <span className="truncate font-mono text-[10.5px] text-muted-foreground">{s.id}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </aside>
+
+        <main ref={canvasRef} data-slot="design-canvas" className="min-h-0 overflow-auto p-5">
+          {!entry ? (
+            <div className="max-w-md rounded-xl border border-dashed border-border p-5 text-sm text-muted-foreground">
+              {entries.length === 0 ? (
+                'No *.scenarios.tsx module found under packages/web/src.'
+              ) : (
+                <>
+                  Pick a component with <kbd className="font-mono">⌘K</kbd> — {entries.length} discovered, none compiled until picked.
+                </>
+              )}
+            </div>
+          ) : loadError ? (
+            <p className="font-mono text-xs text-danger">Could not load {entry.component}: {loadError}</p>
+          ) : !mod ? (
+            <p className="font-mono text-xs text-muted-foreground">Loading {entry.component}…</p>
+          ) : showAll ? (
+            <div className="space-y-8">
+              {scenarios.map((s) => (
+                <section key={s.id} className="space-y-2">
+                  <button type="button" onClick={() => pickScenario(s.id)} className="text-left text-sm font-medium hover:underline">
+                    {s.label} <span className="font-mono text-xs text-muted-foreground">({s.id})</span>
+                  </button>
+                  <div className="flex flex-wrap items-start gap-4">
+                    {themes.flatMap((t) =>
+                      widths.map((w) =>
+                        frameCell(
+                          `${s.id}:${t}:${w}`,
+                          { component: mod.component, scenario: s.id, theme: t, ...(readEdit(mod.component, s.id) ? { patch: readEdit(mod.component, s.id)! } : {}) },
+                          w,
+                          `${mod.component} — ${s.label} (${t}, ${w}px)`,
+                        ),
+                      ),
+                    )}
+                  </div>
+                </section>
+              ))}
+            </div>
+          ) : scenario ? (
+            <>
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <h1 className="text-sm font-semibold">{scenario.label}</h1>
+                <span className="font-mono text-xs text-muted-foreground">{scenario.id}</span>
+                {changed.length ? (
+                  <span title={changed.join('\n')} className="rounded bg-primary/15 px-1.5 font-mono text-[11px] text-primary">
+                    {changed.length} edited
+                  </span>
+                ) : null}
+              </div>
+              {issue ? (
+                <p role="status" className="mb-3 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
+                  Doesn’t match the schema — {issue}
+                </p>
+              ) : null}
+              <div className="flex flex-wrap items-start gap-4">
+                {themes.flatMap((t) =>
+                  widths.map((w) =>
+                    // Slots are keyed by theme × width only, so switching component or scenario reuses the frame.
+                    frameCell(
+                      `${t}:${w}`,
+                      { component: mod.component, scenario: scenario.id, theme: t, ...(address.patch ? { patch: address.patch } : {}) },
+                      w,
+                      `${mod.component} — ${scenario.label} (${t}, ${w}px)`,
+                    ),
+                  ),
+                )}
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">This component has no scenarios.</p>
+          )}
+        </main>
+
+        <aside aria-label="Controls" className="flex min-h-0 flex-col border-l border-border bg-card">
+          <div className="flex items-center gap-2 border-b border-border px-2.5 py-2">
+            <div role="tablist" className={GROUP}>
+              {(['controls', 'json'] as const).map((t) => (
+                <button key={t} type="button" role="tab" aria-selected={tab === t} aria-pressed={tab === t} onClick={() => setTab(t)} className={CHIP}>
+                  {t === 'controls' ? 'Controls' : 'JSON'}
+                </button>
+              ))}
+            </div>
+            <span className="flex-1" />
+            <button type="button" disabled={!editable || changed.length === 0} onClick={reset} className={cn(BTN, 'border-transparent bg-transparent')}>
+              Reset
+            </button>
+            <button type="button" disabled={!editable} onClick={() => setDialog('save')} className={cn(BTN, 'border-primary bg-primary whitespace-nowrap text-primary-foreground')}>
+              Save as scenario…
+            </button>
+          </div>
+          <div data-slot="design-controls" className="min-h-0 flex-1 overflow-auto p-3">
+            {!mod || showAll || !scenario ? (
+              <p className="text-xs text-muted-foreground">Pick a scenario to edit its data.</p>
+            ) : !editable || !form ? (
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                This scenario has no <code className="font-mono">data</code>, so there is nothing to edit live. Give the module a{' '}
+                <code className="font-mono">controls</code> schema and the scenario a <code className="font-mono">data</code> value (AGENTS.md § Design mode).
+              </p>
+            ) : tab === 'controls' ? (
+              <ControlsForm node={form} value={data} base={baseData} onChange={setData} />
+            ) : (
+              <JsonTab value={data} onApply={setData} />
+            )}
+          </div>
+        </aside>
+      </div>
+
+      {dialog === 'share' ? (
+        <Dialog title="Share this exact state" onClose={() => setDialog(null)}>
+          <p className="text-xs text-muted-foreground">
+            The address is component + scenario + themes + widths. Edits travel as a JSON merge patch (RFC 7396) over the committed scenario.
+          </p>
+          <CodeBlock label="URL" code={shareUrl} />
+          <CodeBlock label="Headless / agent" code={addressCommand({ ...address, themes, widths }, { sheet: 'design-sheet.png' })} />
+          {entry && address.scenario ? (
+            <CodeBlock
+              label="In a running gallery or frame"
+              code={`await window.__cezDesign.set(${JSON.stringify({ component: entry.component, scenario: address.scenario, theme: themes[0], ...(address.patch ? { patch: address.patch } : {}) })})`}
+            />
+          ) : null}
+        </Dialog>
+      ) : null}
+      {dialog === 'save' && mod && scenario && entry ? (
+        <SaveDialog entry={entry} scenario={scenario} data={data} address={{ ...address, themes, widths }} onClose={() => setDialog(null)} />
+      ) : null}
+    </div>
+  )
+}
+
+function JsonTab({ value, onApply }: { value: unknown; onApply: (v: unknown) => void }) {
+  const text = JSON.stringify(value, null, 2)
+  const [draft, setDraft] = useState(text)
+  const [error, setError] = useState<string>()
+  useEffect(() => setDraft(text), [text])
+  return (
+    <div className="flex h-full flex-col gap-2">
+      <textarea
+        aria-label="Scenario data JSON"
+        spellCheck={false}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        className="min-h-[420px] flex-1 rounded-md border border-border bg-background p-2 font-mono text-[11.5px] leading-relaxed outline-none focus:border-primary"
+      />
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className={cn(BTN, 'border-primary bg-primary text-primary-foreground')}
+          onClick={() => {
+            try {
+              onApply(JSON.parse(draft))
+              setError(undefined)
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err))
+            }
+          }}
+        >
+          Apply
+        </button>
+        {error ? <span className="text-xs text-danger">{error}</span> : null}
+      </div>
+    </div>
+  )
+}
+
+function SaveDialog({ entry, scenario, data, address, onClose }: { entry: DesignScenarioEntry; scenario: DesignScenario; data: unknown; address: DesignAddress; onClose: () => void }) {
+  const edited = Boolean(address.patch)
+  const [id, setId] = useState(edited ? `${scenario.id}-edited` : `${scenario.id}-copy`)
+  const [label, setLabel] = useState(edited ? `${scenario.label} (variant)` : scenario.label)
+  const snippet = scenarioSnippet({ id: id.trim() || scenario.id, label, data })
+  return (
+    <Dialog title="Save as new scenario" onClose={onClose}>
+      <p className="text-xs text-muted-foreground">
+        Nothing is written to disk. Paste this into <code className="font-mono">packages/web/src/{entry.file ?? `${entry.component}.scenarios.tsx`}</code> → <code className="font-mono">scenarios: [ … ]</code>, or hand the command to an agent.
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-3">
+        <label className="flex items-center gap-2 text-xs">
+          <span className="font-mono text-muted-foreground">id</span>
+          <input value={id} onChange={(e) => setId(e.target.value)} className="w-full rounded-md border border-border bg-background px-2 py-1 font-mono text-xs" />
+        </label>
+        <label className="flex items-center gap-2 text-xs">
+          <span className="font-mono text-muted-foreground">label</span>
+          <input value={label} onChange={(e) => setLabel(e.target.value)} className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs" />
+        </label>
+      </div>
+      <CodeBlock label="Scenario entry" code={snippet} />
+      <CodeBlock label="Reproduce headlessly" code={addressCommand(address, { sheet: `${id.trim() || scenario.id}.png` })} />
+    </Dialog>
+  )
+}

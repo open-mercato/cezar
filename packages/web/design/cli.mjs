@@ -3,6 +3,8 @@ import { createServer as createNetServer } from 'node:net'
 import { parseArgs } from 'node:util'
 import { createServer as createViteServer } from 'vite'
 
+import { addressQuery } from './address.ts'
+import { parsePatch } from './patch.ts'
 import { captureDesignScreenshots, resolveOptionalScenarios, resolveOptionalThemes, resolveOptionalWidths } from './screenshot.ts'
 import {
   acquireDesignCacheDir,
@@ -29,9 +31,13 @@ function getFreePort() {
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    scenario: { type: 'string' },
     scenarios: { type: 'string' },
+    patch: { type: 'string' },
     widths: { type: 'string' },
+    width: { type: 'string' },
     themes: { type: 'string' },
+    theme: { type: 'string' },
     'shot-dir': { type: 'string' },
     sheet: { type: 'string' },
     'no-open': { type: 'boolean', default: true },
@@ -43,10 +49,15 @@ const { values, positionals } = parseArgs({
 if (values.help) {
   console.log(`Usage: npm run design -- [Component] [options]
 
+Without a name the gallery opens on the component switcher (⌘K); a name only picks the starting
+component — every *.scenarios.tsx is discoverable and compiled on first pick.
+
 Options:
+  --scenario <id>    Start on (or capture only) this scenario
+  --patch <json>     JSON merge patch (RFC 7396) applied to the scenario's data, e.g. '{"mergeState":{"isDraft":true}}'
   --scenarios <list> Comma-separated scenario ids to capture (default: all scenarios)
-  --widths <list>    Comma-separated viewport widths (default: module widths or 375,768,1280)
-  --themes <list>    Comma-separated themes: dark,light (default: module themes or dark,light)
+  --widths <list>    Comma-separated viewport widths (default: module widths or 375,768,1280; alias --width)
+  --themes <list>    Comma-separated themes: dark,light (default: module themes or dark,light; alias --theme)
   --shot-dir <dir>   Capture per-cell PNGs headlessly and exit (resolves under $CEZ_ARTIFACTS_DIR when set)
   --sheet <png>      Capture a stitched contact sheet PNG headlessly and exit (resolves under $CEZ_ARTIFACTS_DIR when set)
   --port <number>    Specific loopback port (default: OS-assigned free port)
@@ -55,14 +66,30 @@ Options:
   process.exit(0)
 }
 
-const component = positionals[0]
-const matched = matchScenarioFiles(findScenarioFiles(), component)
-if (matched.length === 0) {
-  console.error(`No matching *.scenarios.tsx module found${component ? ` for "${component}"` : ''}.`)
+const requested = positionals[0]
+const capture = Boolean(values['shot-dir'] || values.sheet)
+const files = findScenarioFiles()
+const matched = matchScenarioFiles(files, requested)
+if (matched.length === 0 && (capture || files.length === 0)) {
+  console.error(`No matching *.scenarios.tsx module found${requested ? ` for "${requested}"` : ''}.`)
   process.exit(1)
 }
-const canonicalComponent =
-  component && matched.length === 1 ? readScenarioMeta(matched[0]).component : component
+if (matched.length === 0) {
+  console.warn(`No *.scenarios.tsx module matches "${requested}"; opening the switcher filtered by it.`)
+}
+// A name only picks the starting component; the switcher reaches every other one.
+const component = requested && matched[0] ? readScenarioMeta(matched[0]).component : undefined
+const widthsRaw = values.widths ?? values.width
+const themesRaw = values.themes ?? values.theme
+const { patch, error: patchError } = parsePatch(values.patch)
+if (patchError) {
+  console.error(`Invalid --patch: ${patchError}`)
+  process.exit(1)
+}
+if (patch && !values.scenario) {
+  console.error('--patch needs --scenario <id>: a patch applies to one scenario.')
+  process.exit(1)
+}
 
 const t0 = performance.now()
 const requestedPort = values.port === undefined ? undefined : parsePort(values.port)
@@ -71,13 +98,13 @@ if (requestedPort === null) {
   process.exit(1)
 }
 const port = requestedPort ?? (await getFreePort())
-const cache = acquireDesignCacheDir(canonicalComponent)
+const cache = acquireDesignCacheDir()
 process.on('exit', () => cache.release())
 
 let server
 try {
   server = await createViteServer(
-    createDesignViteConfig({ component, port, cacheDir: cache.cacheDir }),
+    createDesignViteConfig({ component, port, cacheDir: cache.cacheDir, scenarioFiles: files }),
   )
   await server.listen()
 } catch (error) {
@@ -87,11 +114,14 @@ try {
 const readyMs = Math.round(performance.now() - t0)
 
 const baseUrl = `http://127.0.0.1:${port}`
-const qs = new URLSearchParams()
-if (canonicalComponent) qs.set('component', canonicalComponent)
-if (values.widths !== undefined) qs.set('widths', values.widths)
-if (values.themes !== undefined) qs.set('themes', values.themes)
-const query = qs.toString()
+const query = addressQuery({
+  ...(component ? { component } : {}),
+  ...(component && values.scenario ? { scenario: values.scenario } : {}),
+  ...(resolveOptionalThemes(themesRaw) ? { themes: resolveOptionalThemes(themesRaw) } : {}),
+  ...(resolveOptionalWidths(widthsRaw) ? { widths: resolveOptionalWidths(widthsRaw) } : {}),
+  ...(patch ? { patch } : {}),
+  ...(requested && !component ? { q: requested } : {}),
+})
 const url = `${baseUrl}/design/index.html${query ? `?${query}` : ''}`
 
 console.log(`design ready in ${readyMs}ms -> ${url}`)
@@ -101,10 +131,11 @@ if (values['shot-dir'] || values.sheet) {
   try {
     const result = await captureDesignScreenshots({
       baseUrl,
-      component: canonicalComponent,
-      scenarios: resolveOptionalScenarios(values.scenarios),
-      widths: resolveOptionalWidths(values.widths),
-      themes: resolveOptionalThemes(values.themes),
+      component,
+      scenarios: resolveOptionalScenarios(values.scenarios ?? values.scenario),
+      widths: resolveOptionalWidths(widthsRaw),
+      themes: resolveOptionalThemes(themesRaw),
+      patch,
       shotDir: values['shot-dir'],
       sheetPath: values.sheet,
     })

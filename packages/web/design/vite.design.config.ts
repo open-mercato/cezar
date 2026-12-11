@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { closeSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
@@ -225,11 +225,18 @@ export function matchScenarioFiles(files: readonly string[], filter?: string, ba
   })
 }
 
+export interface ScenarioFileMeta {
+  component: string
+  scenarioCount?: number
+  /** Top-level scenario ids and labels, read without importing so the switcher can search them. */
+  scenarios?: Array<{ id: string; label: string }>
+}
+
 /**
- * Extract the component name and top-level scenario count from a `*.scenarios.tsx` file
- * without importing it, so the index page stays instant and lazy-loads modules on click.
+ * Extract the component name, scenario count and scenario ids/labels from a `*.scenarios.tsx`
+ * file without importing it, so discovery stays instant and modules compile only when picked.
  */
-export function readScenarioMeta(file: string): { component: string; scenarioCount?: number } {
+export function readScenarioMeta(file: string): ScenarioFileMeta {
   let src = ''
   try {
     src = readFileSync(file, 'utf8')
@@ -244,11 +251,13 @@ export function readScenarioMeta(file: string): { component: string; scenarioCou
   const scenariosMatch = /scenarios\s*:\s*\[/.exec(src.slice(searchFrom))
   if (!scenariosMatch) return { component }
 
-  // Count top-level `{ ... }` objects inside `scenarios: [ ... ]`.
+  // Walk top-level `{ ... }` objects inside `scenarios: [ ... ]`, skipping strings and comments.
   let i = searchFrom + scenariosMatch.index + scenariosMatch[0].length
   let arrayDepth = 1
   let braceDepth = 0
   let count = 0
+  let objectStart = -1
+  const scenarios: Array<{ id: string; label: string }> = []
   let quote: string | null = null
   while (i < src.length && arrayDepth > 0) {
     const ch = src[i]!
@@ -280,17 +289,32 @@ export function readScenarioMeta(file: string): { component: string; scenarioCou
     if (ch === '[' && braceDepth === 0) arrayDepth += 1
     else if (ch === ']' && braceDepth === 0) arrayDepth -= 1
     else if (ch === '{') {
-      if (arrayDepth === 1 && braceDepth === 0) count += 1
+      if (arrayDepth === 1 && braceDepth === 0) {
+        count += 1
+        objectStart = i
+      }
       braceDepth += 1
     } else if (ch === '}') {
       braceDepth = Math.max(0, braceDepth - 1)
+      if (arrayDepth === 1 && braceDepth === 0 && objectStart >= 0) {
+        // The scenario's own id/label come first in the object, before any nested data.
+        const body = src.slice(objectStart, i)
+        const id = /\bid:\s*(['"])([^'"]+)\1/.exec(body)?.[2]
+        const label = /\blabel:\s*(['"`])((?:(?!\1).)+)\1/.exec(body)?.[2]
+        if (id) scenarios.push({ id, label: label ?? id })
+        objectStart = -1
+      }
     }
     i += 1
   }
-  return { component, scenarioCount: count }
+  return { component, scenarioCount: count, ...(scenarios.length === count ? { scenarios } : {}) }
 }
 
-function designEntriesPlugin(filter?: string): Plugin {
+/**
+ * Every `*.scenarios.tsx` under `src/` as a lazy entry: discovery reads files as text, and
+ * Vite compiles a module only when the switcher (or a frame) imports it.
+ */
+function designEntriesPlugin(): Plugin {
   const virtualId = 'virtual:cezar-design-entries'
   const resolvedId = `\0${virtualId}`
   return {
@@ -301,11 +325,16 @@ function designEntriesPlugin(filter?: string): Plugin {
     },
     load(id) {
       if (id !== resolvedId) return null
-      const matched = matchScenarioFiles(findScenarioFiles(srcDir), filter, srcDir)
-      const items = matched.map((file) => {
+      const items = findScenarioFiles(srcDir).map((file) => {
         const meta = readScenarioMeta(file)
-        const countPart = meta.scenarioCount !== undefined ? `, scenarioCount: ${meta.scenarioCount}` : ''
-        return `  { component: ${JSON.stringify(meta.component)}${countPart}, load: () => import(${JSON.stringify(file)}).then((m) => m.default) }`
+        const parts = [
+          `component: ${JSON.stringify(meta.component)}`,
+          `file: ${JSON.stringify(relative(srcDir, file).split(sep).join('/'))}`,
+          ...(meta.scenarioCount !== undefined ? [`scenarioCount: ${meta.scenarioCount}`] : []),
+          ...(meta.scenarios ? [`scenarios: ${JSON.stringify(meta.scenarios)}`] : []),
+          `load: () => import(${JSON.stringify(file)}).then((m) => m.default)`,
+        ]
+        return `  { ${parts.join(', ')} }`
       })
       return `export const entries = [\n${items.join(',\n')}\n]\n`
     },
@@ -314,17 +343,21 @@ function designEntriesPlugin(filter?: string): Plugin {
 
 export const LOOPBACK_ORIGIN_RE = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/
 
-export function createDesignViteConfig(opts: { component?: string; port: number; cacheDir?: string }): InlineConfig {
+export function createDesignViteConfig(opts: { component?: string; port: number; cacheDir?: string; scenarioFiles?: readonly string[] }): InlineConfig {
+  const scenarioFiles = opts.scenarioFiles ?? findScenarioFiles(srcDir)
+  const initial = opts.component ? matchScenarioFiles(scenarioFiles, opts.component, srcDir) : []
   return {
     configFile: false,
     root: appDir,
     base: '/',
-    cacheDir: opts.cacheDir ?? defaultDesignCacheDir(opts.component),
-    // Crawl ONLY the design shell so Vite never pre-bundles unrelated cockpit routes or heavy deps.
+    // One warm cache for every component: switching must never trigger a dependency re-optimize.
+    cacheDir: opts.cacheDir ?? defaultDesignCacheDir(),
+    // Crawl the design shell plus every scenario module so deps are pre-bundled once, up front;
+    // the modules themselves are still compiled lazily, on first import.
     optimizeDeps: {
-      entries: [resolve(designDir, 'index.html')],
+      entries: [resolve(designDir, 'index.html'), ...scenarioFiles],
     },
-    plugins: [react(), tailwindcss(), designEntriesPlugin(opts.component)],
+    plugins: [react(), tailwindcss(), designEntriesPlugin()],
     resolve: {
       alias: {
         '@': srcDir,
@@ -338,6 +371,8 @@ export function createDesignViteConfig(opts: { component?: string; port: number;
       open: false,
       // Allow embedding & HMR from the cockpit on any loopback origin (never external origins).
       cors: { origin: LOOPBACK_ORIGIN_RE },
+      // Pre-transform the component the CLI named so its first frame does not wait on compilation.
+      warmup: { clientFiles: [resolve(designDir, 'main.tsx'), ...initial] },
     },
   }
 }
