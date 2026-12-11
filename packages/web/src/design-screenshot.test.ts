@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest'
 
 import {
   composeContactSheet,
+  filterScenarios,
   parseThemes,
   parseWidths,
   resolveArtifactPath,
+  resolveOptionalScenarios,
   resolveOptionalThemes,
   resolveOptionalWidths,
 } from '../design/screenshot'
@@ -29,6 +31,13 @@ describe('design mode headless screenshot helpers', () => {
     expect(resolveOptionalWidths('375,768')).toEqual([375, 768])
     expect(resolveOptionalThemes(undefined)).toBeUndefined()
     expect(resolveOptionalThemes('light')).toEqual(['light'])
+
+    expect(resolveOptionalScenarios(undefined)).toBeUndefined()
+    expect(resolveOptionalScenarios('ready, blocked')).toEqual(['ready', 'blocked'])
+    expect(
+      filterScenarios([{ id: 'loading' }, { id: 'ready' }, { id: 'blocked' }], ['ready', 'blocked']).map((s) => s.id),
+    ).toEqual(['ready', 'blocked'])
+    expect(filterScenarios([{ id: 'ready' }], undefined).map((s) => s.id)).toEqual(['ready'])
   })
 
   it('composes a labeled contact sheet PNG via sharp even when captured width exceeds viewport width', async () => {

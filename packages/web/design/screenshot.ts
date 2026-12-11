@@ -63,6 +63,24 @@ export function resolveOptionalThemes(raw: string | undefined): ResolvedTheme[] 
   return parsed.length > 0 ? parsed : undefined
 }
 
+export function resolveOptionalScenarios(raw: string | undefined): string[] | undefined {
+  if (raw === undefined) return undefined
+  const parsed = raw
+    .split(',')
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0)
+  return parsed.length > 0 ? parsed : undefined
+}
+
+export function filterScenarios<T extends { id: string }>(
+  all: readonly T[],
+  requested: readonly string[] | undefined,
+): T[] {
+  if (!requested || requested.length === 0) return [...all]
+  const wanted = new Set(requested.map((id) => id.toLowerCase()))
+  return all.filter((s) => wanted.has(s.id.toLowerCase()))
+}
+
 function escapeXml(text: string): string {
   return text
     .replaceAll('&', '&amp;')
@@ -214,22 +232,35 @@ export async function composeContactSheet(opts: {
     .toBuffer()
 }
 
+export interface CaptureTimings {
+  browserLaunchMs: number
+  pageLoadMs: number
+  captureMs: number
+  perShotMs: number[]
+  sheetComposeMs: number
+}
+
 export async function captureDesignScreenshots(opts: {
   baseUrl: string
   component?: string
+  scenarios?: readonly string[]
   widths?: readonly number[]
   themes?: readonly ResolvedTheme[]
   shotDir?: string
   sheetPath?: string
-}): Promise<{ component: string; files: string[]; sheetFile?: string; count: number }> {
+}): Promise<{ component: string; files: string[]; sheetFile?: string; count: number; timings: CaptureTimings }> {
   const { chromium } = await import('playwright-core')
+  const tLaunch = performance.now()
   const browser = await chromium.launch({ headless: true })
+  const browserLaunchMs = Math.round(performance.now() - tLaunch)
   try {
     const initialQs = new URLSearchParams({ mode: 'frame' })
     if (opts.component) initialQs.set('component', opts.component)
+    const tPage = performance.now()
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
     await page.goto(`${opts.baseUrl}/design/index.html?${initialQs.toString()}`, { waitUntil: 'networkidle' })
     await page.waitForFunction(() => Boolean(window.__cezDesign), { timeout: 15_000 })
+    const pageLoadMs = Math.round(performance.now() - tPage)
 
     const catalog = await page.evaluate(() => window.__cezDesign!.list())
     const target =
@@ -240,6 +271,11 @@ export async function captureDesignScreenshots(opts: {
       throw new Error(`No matching *.scenarios.tsx module found${opts.component ? ` for "${opts.component}"` : ''}.`)
     }
 
+    const selectedScenarios = filterScenarios(target.scenarios, opts.scenarios)
+    if (selectedScenarios.length === 0) {
+      throw new Error(`No matching scenarios found for "${opts.scenarios?.join(', ') ?? ''}" in ${target.component}.`)
+    }
+
     const widths = opts.widths && opts.widths.length > 0 ? [...opts.widths] : target.widths
     const themes = opts.themes && opts.themes.length > 0 ? [...opts.themes] : target.themes
 
@@ -248,8 +284,10 @@ export async function captureDesignScreenshots(opts: {
 
     const cells: CapturedCell[] = []
     const files: string[] = []
+    const perShotMs: number[] = []
+    const tCapture = performance.now()
 
-    for (const scenario of target.scenarios) {
+    for (const scenario of selectedScenarios) {
       for (const theme of themes) {
         await page.evaluate(
           ({ component, scenarioId, nextTheme }) => {
@@ -258,6 +296,7 @@ export async function captureDesignScreenshots(opts: {
           { component: target.component, scenarioId: scenario.id, nextTheme: theme },
         )
         for (const width of widths) {
+          const tOne = performance.now()
           await page.setViewportSize({ width, height: 900 })
           await page.evaluate(
             () =>
@@ -284,25 +323,36 @@ export async function captureDesignScreenshots(opts: {
             writeFileSync(outFile, png)
             files.push(outFile)
           }
+          perShotMs.push(Math.round(performance.now() - tOne))
         }
       }
     }
+    const captureMs = Math.round(performance.now() - tCapture)
 
     let sheetFile: string | undefined
+    let sheetComposeMs = 0
     if (opts.sheetPath) {
+      const tSheet = performance.now()
       sheetFile = resolveArtifactPath(opts.sheetPath)
       mkdirSync(dirname(sheetFile), { recursive: true })
       const sheetPng = await composeContactSheet({
         component: target.component,
-        scenarios: target.scenarios,
+        scenarios: selectedScenarios,
         themes,
         widths,
         cells,
       })
       writeFileSync(sheetFile, sheetPng)
+      sheetComposeMs = Math.round(performance.now() - tSheet)
     }
 
-    return { component: target.component, files, ...(sheetFile ? { sheetFile } : {}), count: cells.length }
+    return {
+      component: target.component,
+      files,
+      ...(sheetFile ? { sheetFile } : {}),
+      count: cells.length,
+      timings: { browserLaunchMs, pageLoadMs, captureMs, perShotMs, sheetComposeMs },
+    }
   } finally {
     await browser.close()
   }

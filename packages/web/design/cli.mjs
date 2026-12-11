@@ -3,7 +3,7 @@ import { createServer as createNetServer } from 'node:net'
 import { parseArgs } from 'node:util'
 import { createServer as createViteServer } from 'vite'
 
-import { captureDesignScreenshots, resolveOptionalThemes, resolveOptionalWidths } from './screenshot.ts'
+import { captureDesignScreenshots, resolveOptionalScenarios, resolveOptionalThemes, resolveOptionalWidths } from './screenshot.ts'
 import { createDesignViteConfig, defaultDesignCacheDir, findScenarioFiles, matchScenarioFiles, parsePort } from './vite.design.config.ts'
 
 function getFreePort() {
@@ -22,6 +22,7 @@ function getFreePort() {
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    scenarios: { type: 'string' },
     widths: { type: 'string' },
     themes: { type: 'string' },
     'shot-dir': { type: 'string' },
@@ -36,6 +37,7 @@ if (values.help) {
   console.log(`Usage: npm run design -- [Component] [options]
 
 Options:
+  --scenarios <list> Comma-separated scenario ids to capture (default: all scenarios)
   --widths <list>    Comma-separated viewport widths (default: module widths or 375,768,1280)
   --themes <list>    Comma-separated themes: dark,light (default: module themes or dark,light)
   --shot-dir <dir>   Capture per-cell PNGs headlessly and exit (resolves under $CEZ_ARTIFACTS_DIR when set)
@@ -84,18 +86,23 @@ if (values['shot-dir'] || values.sheet) {
     const result = await captureDesignScreenshots({
       baseUrl,
       component,
+      scenarios: resolveOptionalScenarios(values.scenarios),
       widths: resolveOptionalWidths(values.widths),
       themes: resolveOptionalThemes(values.themes),
       shotDir: values['shot-dir'],
       sheetPath: values.sheet,
     })
     const shotMs = Math.round(performance.now() - tShot)
+    const { browserLaunchMs, pageLoadMs, captureMs, perShotMs, sheetComposeMs } = result.timings
     if (result.files.length > 0) {
       console.log(`captured ${result.files.length} cell PNGs in ${shotMs}ms -> ${values['shot-dir']}`)
     }
     if (result.sheetFile) {
       console.log(`contact sheet (${result.count} cells) saved in ${shotMs}ms -> ${result.sheetFile}`)
     }
+    console.log(
+      `timings: server=${readyMs}ms browser=${browserLaunchMs}ms load=${pageLoadMs}ms capture=${captureMs}ms ([${perShotMs.join(', ')}]ms) sheet=${sheetComposeMs}ms`,
+    )
   } finally {
     await server.close().catch(() => {})
   }
