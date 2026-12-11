@@ -65,6 +65,9 @@ describe('publish card on the real stored cards', () => {
   };
 
   beforeEach(() => {
+    // The fixture's cards carry fixed dates, and the Questions inbox moves a card quiet for
+    // QUESTIONS_OLDER_DEFAULT_DAYS out of `open`: pin the clock just after the newest card.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-10T15:00:00.000Z') });
     dir = mkdtempSync(join(realpathSync(tmpdir()), 'cez-real-cards-'));
     home = join(dir, 'home');
     const root = join(dir, 'shopware');
@@ -132,6 +135,7 @@ describe('publish card on the real stored cards', () => {
     store.flush();
     rmSync(dir, { recursive: true, force: true });
     vi.unstubAllEnvs();
+    vi.useRealTimers();
   });
 
   const goalCards = async (goalId: string) => {
