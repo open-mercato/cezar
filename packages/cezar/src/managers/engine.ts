@@ -6022,13 +6022,10 @@ export class ManagerEngine {
     const pending = this.deps.store.messages(id).find((message) => message.kind === 'action' && message.status === 'pending' && same(message.action));
     if (pending) {
       if (pending.kind === 'action' && action.type === 'merge-pr' && pending.action.type === 'merge-pr') {
-        // `goalId` only chooses the thread that shows the card. Un-skip and move it to the bottom
-        // on the user's own turn, or when it actually changes threads. A job or routine reuses it
-        // in place: it must not undo a skip. The original proposal time stays either way.
-        const nextGoalId = action.goalId ?? pending.action.goalId;
-        const goalMoved = nextGoalId !== pending.action.goalId;
-        const resurface = goalMoved || this.userAskedToSurfaceMerge(id, turnToken);
-        if (!resurface) {
+        // A user turn re-homes the card and moves it to the bottom of the goal thread (`at`).
+        // A job or routine reuses it in place, even across goals. `proposedAt` is the first proposal time.
+        const userTurn = this.userAskedToSurfaceMerge(id, turnToken);
+        if (!userTurn) {
           // A repeat merge is still a judgement of the head, so a held card may merge on the next watch.
           if (pending.autoMergeHeld) {
             const { autoMergeHeld: _judged, ...released } = pending;
@@ -6038,6 +6035,7 @@ export class ManagerEngine {
           if (fallback) this.autoMergeBlocked.set(pending.id, fallback.result);
           return { actionId: pending.id, status: 'pending', ...(fallback ? { autoMerge: fallback } : {}) };
         }
+        const nextGoalId = action.goalId ?? pending.action.goalId;
         const { autoMergeHeld: _judged, ...base } = pending;
         const nextAction: Extract<ManagerActionRequest, { type: 'merge-pr' }> = {
           ...pending.action,
@@ -6046,6 +6044,8 @@ export class ManagerEngine {
         const surfacedMessage: Extract<ManagerMessage, { kind: 'action' }> = {
           ...base,
           seq: this.deps.store.nextSeq(id),
+          at: this.iso(),
+          proposedAt: pending.proposedAt ?? pending.at,
           action: nextAction,
           ...(input.reason ? { reason: input.reason } : {}),
         };
@@ -6385,7 +6385,7 @@ export class ManagerEngine {
     if (decision === 'approve' && message.action.type === 'connector-call' && manager.inactive) return { error: MANAGER_INACTIVE, status: 409 };
     const type = managerActionLabel(message.action);
     if (type) this.deps.telemetry?.track('manager_action_decided', `${type}:${decision}`, ctx);
-    const proposedAt = Date.parse(message.at);
+    const proposedAt = Date.parse(message.proposedAt ?? message.at);
     if (type && Number.isFinite(proposedAt)) this.deps.telemetry?.timing('manager_action_decision', Math.max(0, this.now() - proposedAt), { operation: type, target: decision, outcome: 'ok' });
     const settle = (status: ManagerActionStatus, result: string, mergeOutcome?: GithubMergeOutcome) =>
       this.settleAction(id, { ...message, ...(mergeOutcome ? { mergeOutcome } : {}) }, status, result);

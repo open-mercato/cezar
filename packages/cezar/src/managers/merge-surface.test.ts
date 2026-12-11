@@ -9,6 +9,9 @@ import { ManagerEngine } from './engine.ts';
 import { GoalsStore } from './goals-store.ts';
 import { ManagerStore } from './store.ts';
 
+/** The goal page orders its thread by `at` (goal-page.tsx `byTime`). */
+const byTime = (a: ManagerMessage, b: ManagerMessage) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
+
 describe('merge proposal re-homing and re-surfacing', () => {
   let home: string;
   let engine: ManagerEngine | undefined;
@@ -144,7 +147,7 @@ describe('merge proposal re-homing and re-surfacing', () => {
   }
 
   it('re-homes a workspace-chat pending merge card onto the requesting goal thread without duplicating approvals', async () => {
-    const { engine, store, events, clearedSkips, id, goalA } = await setup();
+    const { engine, store, goalsStore, events, clearedSkips, id, goalA } = await setup();
 
     const first = await engine.propose(id, {
       action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash' },
@@ -157,23 +160,20 @@ describe('merge proposal re-homing and re-surfacing', () => {
     if (initial?.kind !== 'action' || initial.action.type !== 'merge-pr') throw new Error('expected merge-pr');
     expect(initial.action.goalId).toBeUndefined();
 
-    // Advance time and add an unrelated message so seq moves forward.
+    // Advance time and add a later line in the goal thread.
     clock += 2 * 60 * 60_000;
-    store.persistMessage(id, {
-      id: 'later-msg',
-      seq: store.nextSeq(id),
-      at: new Date(clock - 1000).toISOString(),
-      kind: 'notice',
-      text: 'Hours later',
-    });
+    const later = goalsStore.appendUserMessage(id, goalA.id, 'Hours later', new Date(clock).toISOString());
     events.length = 0;
     clearedSkips.length = 0;
 
-    // Goal A calls cez-manager merge for the same PR.
+    // The user asks in Goal A; that turn calls cez-manager merge for the same PR.
+    const turn = await openTurn(() => { engine.sendGoalMessage(id, goalA.id, 'Merge the pull request'); });
+    expect(turn.env?.CEZ_TURN_TRIGGER).toBe('user');
+    clock += 1_000;
     const second = await engine.propose(id, {
       action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalA.id },
       reason: 'Ready in Goal A',
-    });
+    }, turn.env?.CEZ_MANAGER_TURN_TOKEN);
     if ('error' in second) throw new Error(second.error);
     expect(second).toEqual({ actionId: first.actionId, status: 'pending', surfaced: true });
 
@@ -186,12 +186,17 @@ describe('merge proposal re-homing and re-surfacing', () => {
     expect(surfaced.action.type === 'merge-pr' ? surfaced.action.goalId : undefined).toBe(goalA.id);
     expect(surfaced.reason).toBe('Ready in Goal A');
     expect(surfaced.seq).toBeGreaterThan(initial.seq);
-    expect(surfaced.at).toBe(initial.at);
+    expect(surfaced.proposedAt).toBe(initial.at);
+    expect(surfaced.at > later.at).toBe(true);
+    const thread = [...goalsStore.allMessages(id, goalA.id), surfaced].sort(byTime);
+    expect(thread.at(-1)?.id).toBe(surfaced.id);
 
     // Emitted live update and cleared any skip for this merge card.
     expect(events.some((e) => e.event === 'manager-message' && (e.data as { message?: { id?: string } }).message?.id === first.actionId)).toBe(true);
     const expectedSkip = messageSkipCard(id, surfaced);
     expect(clearedSkips).toContainEqual({ key: expectedSkip!.key, managerId: id });
+    heldTurns.at(-1)?.finish();
+    await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
   });
 
   it('re-surfaces a skipped or scrolled-up pending merge card on the user\'s turn and keeps the proposal time', async () => {
@@ -216,8 +221,11 @@ describe('merge proposal re-homing and re-surfacing', () => {
     expect(again).toEqual({ actionId: first.actionId, status: 'pending', surfaced: true });
 
     const after = store.message(id, first.actionId)!;
+    expect(after.kind).toBe('action');
+    if (after.kind !== 'action') throw new Error('expected action');
     expect(after.seq).toBeGreaterThan(before.seq);
-    expect(after.at).toBe(before.at);
+    expect(after.proposedAt).toBe(before.at);
+    expect(after.at > before.at).toBe(true);
     expect(after).toMatchObject({ reason: 'Ready now' });
     expect(clearedSkips).toHaveLength(1);
     heldTurns.at(-1)?.finish();
@@ -229,7 +237,38 @@ describe('merge proposal re-homing and re-surfacing', () => {
     expect(store.message(id, first.actionId)).toMatchObject({ status: 'done' });
   });
 
-  it('a routine or job turn does not un-skip or move a merge card, and a move to another goal still does', async () => {
+  it('a surfaced card lands last in the goal thread and keeps the original proposal time', async () => {
+    const { engine, store, goalsStore, id, goalA } = await setup();
+    const first = await engine.propose(id, {
+      action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalA.id },
+      reason: 'Asked earlier',
+    });
+    if ('error' in first) throw new Error(first.error);
+    const before = store.message(id, first.actionId)!;
+
+    clock += 2 * 60 * 60_000;
+    const later = goalsStore.appendUserMessage(id, goalA.id, 'Hours later', new Date(clock).toISOString());
+    const turn = await openTurn(() => { engine.sendGoalMessage(id, goalA.id, 'Merge it'); });
+    expect(turn.env?.CEZ_TURN_TRIGGER).toBe('user');
+    clock += 1_000;
+    const again = await engine.propose(id, {
+      action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalA.id },
+    }, turn.env?.CEZ_MANAGER_TURN_TOKEN);
+    if ('error' in again) throw new Error(again.error);
+    expect(again).toEqual({ actionId: first.actionId, status: 'pending', surfaced: true });
+
+    const card = store.message(id, first.actionId)!;
+    expect(card.kind).toBe('action');
+    if (card.kind !== 'action') throw new Error('expected action');
+    expect(card.proposedAt).toBe(before.at);
+    expect(card.at > later.at).toBe(true);
+    const thread = [...goalsStore.allMessages(id, goalA.id), card].sort(byTime);
+    expect(thread.at(-1)?.id).toBe(card.id);
+    heldTurns.at(-1)?.finish();
+    await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
+  });
+
+  it('a routine or job turn does not un-skip, move, or re-home a merge card', async () => {
     const { engine, store, clearedSkips, id, goalA, goalB } = await setup();
     const first = await engine.propose(id, {
       action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalA.id },
@@ -261,14 +300,16 @@ describe('merge proposal re-homing and re-surfacing', () => {
 
     const moved = await engine.propose(id, {
       action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalB.id },
+      reason: 'Other routine',
     }, token);
     if ('error' in moved) throw new Error(moved.error);
-    expect(moved).toEqual({ actionId: first.actionId, status: 'pending', surfaced: true });
+    expect(moved).toEqual({ actionId: first.actionId, status: 'pending' });
     const card = store.message(id, first.actionId)!;
-    expect(card.seq).toBeGreaterThan(before.seq);
+    expect(card.seq).toBe(before.seq);
     expect(card.at).toBe(before.at);
-    expect(card.kind === 'action' && card.action.type === 'merge-pr' ? card.action.goalId : undefined).toBe(goalB.id);
-    expect(clearedSkips).toHaveLength(1);
+    expect(card).toMatchObject({ reason: 'Asked earlier' });
+    expect(card.kind === 'action' && card.action.type === 'merge-pr' ? card.action.goalId : undefined).toBe(goalA.id);
+    expect(clearedSkips).toHaveLength(0);
     heldTurns.at(-1)?.finish();
     await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
   });
@@ -314,7 +355,43 @@ describe('merge proposal re-homing and re-surfacing', () => {
     await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
   });
 
-  it('re-homes a pending merge card from one goal thread to another when requested there', async () => {
+  it('a goal routine re-calling merge leaves seq, at, reason and the skip untouched', async () => {
+    const { engine, store, goalsStore, clearedSkips, id, goalA } = await setup();
+    const first = await engine.propose(id, {
+      action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalA.id },
+      reason: 'Asked earlier',
+    });
+    if ('error' in first) throw new Error(first.error);
+    const before = store.message(id, first.actionId)!;
+    clock += 60_000;
+    clearedSkips.length = 0;
+
+    await engine.update(id, { jobs: [{ name: 'Sweep', prompt: 'Check open pull requests', everyMinutes: 60, enabled: true }] });
+    const jobId = store.get(id)?.jobs[0]?.id;
+    if (!jobId) throw new Error('no job');
+    const linked = goalsStore.linkRoutine(id, goalA.id, { kind: 'manager-job', jobId }, new Date(clock).toISOString());
+    if (!linked || 'error' in linked) throw new Error('routine not linked');
+
+    const turn = await openTurn(() => engine.runJob(id, jobId));
+    expect(turn.env?.CEZ_GOAL_ID).toBe(goalA.id);
+    expect(turn.env?.CEZ_TURN_TRIGGER).toBe('job');
+    const again = await engine.propose(id, {
+      action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalA.id },
+      reason: 'Routine looked again',
+    }, turn.env?.CEZ_MANAGER_TURN_TOKEN);
+    if ('error' in again) throw new Error(again.error);
+    expect(again).toEqual({ actionId: first.actionId, status: 'pending' });
+    const stayed = store.message(id, first.actionId)!;
+    expect(stayed.seq).toBe(before.seq);
+    expect(stayed.at).toBe(before.at);
+    expect(stayed).toMatchObject({ reason: 'Asked earlier' });
+    expect(stayed).not.toHaveProperty('proposedAt');
+    expect(clearedSkips).toHaveLength(0);
+    heldTurns.at(-1)?.finish();
+    await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
+  });
+
+  it('re-homes a pending merge card from one goal thread to another when the user asks there', async () => {
     const { engine, store, id, goalA, goalB } = await setup();
 
     const first = await engine.propose(id, {
@@ -324,15 +401,23 @@ describe('merge proposal re-homing and re-surfacing', () => {
     const proposedAt = store.message(id, first.actionId)?.at;
 
     clock += 10_000;
+    const turn = await openTurn(() => { engine.sendGoalMessage(id, goalB.id, 'Merge it here'); });
+    expect(turn.env?.CEZ_TURN_TRIGGER).toBe('user');
+    clock += 1_000;
     const moved = await engine.propose(id, {
       action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalB.id },
-    });
+    }, turn.env?.CEZ_MANAGER_TURN_TOKEN);
     if ('error' in moved) throw new Error(moved.error);
     expect(moved).toEqual({ actionId: first.actionId, status: 'pending', surfaced: true });
 
     const card = store.message(id, first.actionId);
-    expect(card?.kind === 'action' && card.action.type === 'merge-pr' ? card.action.goalId : undefined).toBe(goalB.id);
-    expect(card?.at).toBe(proposedAt);
+    expect(card?.kind).toBe('action');
+    if (card?.kind !== 'action') throw new Error('expected action');
+    expect(card.action.type === 'merge-pr' ? card.action.goalId : undefined).toBe(goalB.id);
+    expect(card.proposedAt).toBe(proposedAt);
+    expect(card.at > (proposedAt ?? '')).toBe(true);
+    heldTurns.at(-1)?.finish();
+    await vi.waitFor(() => expect(engine.inFlight()).toBe(0));
   });
 
   it("keeps the merge settings of the goal holding the PR's task when another goal's thread asks", async () => {

@@ -574,7 +574,7 @@ export function projectGoalRoutineWork(
       : evidence && !review ? undefined : receiptOutcome;
 
     const chatDecision = goalAsks.filter(openAsk).at(-1) ?? approvals.filter((message) =>
-      message.kind === 'action' && after(message.at, requestedAt) &&
+      message.kind === 'action' && after(message.proposedAt ?? message.at, requestedAt) &&
       message.action.type === 'merge-pr' && message.action.projectId === ref.projectId &&
       subject?.kind === 'pr' && message.action.number === subject.number && legacyIds.get(legacy)?.size === 1).at(-1);
     const taskAsk = asks.filter((ask) => !ask.closed &&
