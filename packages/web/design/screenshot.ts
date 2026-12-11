@@ -1,0 +1,273 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import sharp, { type OverlayOptions } from 'sharp'
+
+import type { ResolvedTheme } from '@/lib/theme'
+
+export interface CapturedCell {
+  scenarioId: string
+  scenarioLabel: string
+  theme: ResolvedTheme
+  width: number
+  height: number
+  png: Buffer
+}
+
+export function resolveArtifactPath(
+  target: string,
+  artifactsDir: string | null | undefined = process.env.CEZ_ARTIFACTS_DIR,
+  cwd: string = process.cwd(),
+): string {
+  if (isAbsolute(target)) return target
+  const base = artifactsDir?.trim()
+  if (base) return resolve(base, target)
+  return resolve(cwd, target)
+}
+
+export function parseWidths(raw: string | undefined, fallback: readonly number[] = [375, 768, 1280]): number[] {
+  if (!raw) return [...fallback]
+  const parsed = raw
+    .split(',')
+    .map((n) => Number(n.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0)
+  return parsed.length > 0 ? parsed : [...fallback]
+}
+
+export function parseThemes(raw: string | undefined, fallback: readonly ResolvedTheme[] = ['dark', 'light']): ResolvedTheme[] {
+  if (!raw) return [...fallback]
+  const parsed = raw
+    .split(',')
+    .map((t) => t.trim())
+    .filter((t): t is ResolvedTheme => t === 'dark' || t === 'light')
+  return parsed.length > 0 ? parsed : [...fallback]
+}
+
+function escapeXml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;')
+}
+
+function textSvg(opts: { width: number; height: number; text: string; fontSize: number; fill: string; weight?: number; mono?: boolean }): Buffer {
+  const family = opts.mono
+    ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+    : 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif'
+  const weight = opts.weight ?? 500
+  const y = Math.round(opts.height * 0.72)
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${opts.width}" height="${opts.height}">
+    <text x="0" y="${y}" font-family="${family}" font-size="${opts.fontSize}" font-weight="${weight}" fill="${opts.fill}">${escapeXml(opts.text)}</text>
+  </svg>`
+  return Buffer.from(svg)
+}
+
+function borderSvg(width: number, height: number, stroke: string): Buffer {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+    <rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="6" ry="6" fill="none" stroke="${stroke}" stroke-width="1"/>
+  </svg>`
+  return Buffer.from(svg)
+}
+
+export async function composeContactSheet(opts: {
+  component: string
+  scenarios: ReadonlyArray<{ id: string; label: string }>
+  themes: readonly ResolvedTheme[]
+  widths: readonly number[]
+  cells: readonly CapturedCell[]
+}): Promise<Buffer> {
+  const pad = 28
+  const colGap = 20
+  const themeGap = 18
+  const scenarioGap = 32
+  const headerHeight = 56
+  const scenarioTitleHeight = 28
+  const cellLabelHeight = 20
+
+  const cellMap = new Map<string, CapturedCell>()
+  for (const cell of opts.cells) {
+    cellMap.set(`${cell.scenarioId}:${cell.theme}:${cell.width}`, cell)
+  }
+
+  const rowWidth =
+    opts.widths.reduce((sum, w) => sum + w, 0) + Math.max(0, opts.widths.length - 1) * colGap
+  const sheetWidth = Math.max(800, pad * 2 + rowWidth)
+
+  const composites: OverlayOptions[] = []
+  let y = pad
+
+  // Title header
+  const subtitle = `${opts.scenarios.length} scenarios · ${opts.themes.join(' / ')} · ${opts.widths.map((w) => `${w}px`).join(' · ')}`
+  composites.push({
+    input: textSvg({ width: sheetWidth - pad * 2, height: 30, text: opts.component, fontSize: 22, fill: '#f5f5f5', weight: 700 }),
+    left: pad,
+    top: y,
+  })
+  composites.push({
+    input: textSvg({ width: sheetWidth - pad * 2, height: 20, text: subtitle, fontSize: 13, fill: '#a3a3a3', mono: true }),
+    left: pad,
+    top: y + 32,
+  })
+  y += headerHeight + 12
+
+  for (const scenario of opts.scenarios) {
+    composites.push({
+      input: textSvg({
+        width: sheetWidth - pad * 2,
+        height: scenarioTitleHeight,
+        text: `${scenario.label} (${scenario.id})`,
+        fontSize: 16,
+        fill: '#e5e5e5',
+        weight: 600,
+      }),
+      left: pad,
+      top: y,
+    })
+    y += scenarioTitleHeight + 8
+
+    for (const theme of opts.themes) {
+      let x = pad
+      let maxCellHeight = 0
+      for (const width of opts.widths) {
+        const cell = cellMap.get(`${scenario.id}:${theme}:${width}`)
+        if (!cell) {
+          x += width + colGap
+          continue
+        }
+        composites.push({
+          input: textSvg({
+            width,
+            height: cellLabelHeight,
+            text: `${theme} · ${width}px`,
+            fontSize: 12,
+            fill: '#a3a3a3',
+            mono: true,
+          }),
+          left: x,
+          top: y,
+        })
+        composites.push({
+          input: cell.png,
+          left: x,
+          top: y + cellLabelHeight + 4,
+        })
+        composites.push({
+          input: borderSvg(cell.width, cell.height, theme === 'light' ? '#d4d4d4' : '#2a2a2a'),
+          left: x,
+          top: y + cellLabelHeight + 4,
+        })
+        maxCellHeight = Math.max(maxCellHeight, cell.height)
+        x += width + colGap
+      }
+      y += cellLabelHeight + 4 + maxCellHeight + themeGap
+    }
+    y += scenarioGap - themeGap
+  }
+
+  const sheetHeight = Math.max(200, y + pad - scenarioGap)
+  return sharp({
+    create: {
+      width: sheetWidth,
+      height: sheetHeight,
+      channels: 4,
+      background: { r: 10, g: 10, b: 12, alpha: 1 },
+    },
+  })
+    .composite(composites)
+    .png()
+    .toBuffer()
+}
+
+export async function captureDesignScreenshots(opts: {
+  baseUrl: string
+  component?: string
+  widths?: readonly number[]
+  themes?: readonly ResolvedTheme[]
+  shotDir?: string
+  sheetPath?: string
+}): Promise<{ component: string; files: string[]; sheetFile?: string; count: number }> {
+  const { chromium } = await import('playwright-core')
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const initialQs = new URLSearchParams({ mode: 'frame' })
+    if (opts.component) initialQs.set('component', opts.component)
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+    await page.goto(`${opts.baseUrl}/design/index.html?${initialQs.toString()}`, { waitUntil: 'networkidle' })
+    await page.waitForFunction(() => Boolean(window.__cezDesign), { timeout: 15_000 })
+
+    const catalog = await page.evaluate(() => window.__cezDesign!.list())
+    const target =
+      (opts.component
+        ? catalog.find((entry) => entry.component.toLowerCase() === opts.component!.toLowerCase())
+        : undefined) ?? catalog[0]
+    if (!target) {
+      throw new Error(`No matching *.scenarios.tsx module found${opts.component ? ` for "${opts.component}"` : ''}.`)
+    }
+
+    const widths = opts.widths && opts.widths.length > 0 ? [...opts.widths] : target.widths
+    const themes = opts.themes && opts.themes.length > 0 ? [...opts.themes] : target.themes
+
+    const resolvedShotDir = opts.shotDir ? resolveArtifactPath(opts.shotDir) : undefined
+    if (resolvedShotDir) mkdirSync(resolvedShotDir, { recursive: true })
+
+    const cells: CapturedCell[] = []
+    const files: string[] = []
+
+    for (const scenario of target.scenarios) {
+      for (const theme of themes) {
+        await page.evaluate(
+          ({ component, scenarioId, nextTheme }) => {
+            window.__cezDesign!.set({ component, scenario: scenarioId, theme: nextTheme })
+          },
+          { component: target.component, scenarioId: scenario.id, nextTheme: theme },
+        )
+        for (const width of widths) {
+          await page.setViewportSize({ width, height: 900 })
+          await page.evaluate(
+            () =>
+              new Promise<void>((done) => {
+                void document.fonts.ready.then(() => {
+                  requestAnimationFrame(() => requestAnimationFrame(() => done()))
+                })
+              }),
+          )
+          const canvas = page.locator('[data-cez-design-canvas="true"]')
+          const png = Buffer.from(await canvas.screenshot({ type: 'png' }))
+          const meta = await sharp(png).metadata()
+          cells.push({
+            scenarioId: scenario.id,
+            scenarioLabel: scenario.label,
+            theme,
+            width: meta.width ?? width,
+            height: meta.height ?? 100,
+            png,
+          })
+          if (resolvedShotDir) {
+            const outFile = join(resolvedShotDir, `${scenario.id}-${theme}-${width}.png`)
+            writeFileSync(outFile, png)
+            files.push(outFile)
+          }
+        }
+      }
+    }
+
+    let sheetFile: string | undefined
+    if (opts.sheetPath) {
+      sheetFile = resolveArtifactPath(opts.sheetPath)
+      mkdirSync(dirname(sheetFile), { recursive: true })
+      const sheetPng = await composeContactSheet({
+        component: target.component,
+        scenarios: target.scenarios,
+        themes,
+        widths,
+        cells,
+      })
+      writeFileSync(sheetFile, sheetPng)
+    }
+
+    return { component: target.component, files, ...(sheetFile ? { sheetFile } : {}), count: cells.length }
+  } finally {
+    await browser.close()
+  }
+}
