@@ -533,6 +533,8 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     /** Stamped by the server at proposal: a push after it makes the approval refuse, not merge. */
     headSha: z.string().max(200).optional(),
     prUrl: z.string().max(2048).optional(),
+    /** Goal thread this merge card is surfaced in (when proposed or re-homed from a goal chat or routine). */
+    goalId: splitGoalId.optional(),
   }),
   z.object({
     type: z.literal('enable-automation'),
@@ -1328,6 +1330,8 @@ export const managerProposeActionResponseSchema = z.object({
   alsoWaitingIn: z.array(z.string()).optional(),
   /** A repeat handoff for the same goal and workspace: the waiting card took the new words, no new card. */
   updated: z.literal(true).optional(),
+  /** A repeat merge proposal re-homed or re-surfaced an existing pending card into the requesting thread. */
+  surfaced: z.literal(true).optional(),
   /** Merges set to `auto`: what the automatic merge did. `fallback` means it left the card above for the user. */
   autoMerge: z.object({
     outcome: z.enum(['merged', 'queued', 'already-merged', 'fallback']),

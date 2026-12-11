@@ -108,6 +108,30 @@ describe('buildAttentionList', () => {
     expect(response.items[0]?.goalId).toBe('release');
   });
 
+  it('maps merge approvals to a goal via action.goalId or checklist fixedIn.goalPr', () => {
+    const goals: Goal[] = [
+      { id: 'goal-a', taskRefs: [], checklist: { mine: [{ id: 'i1', title: 'Checklist PR', done: false, fixedIn: { at: ago(5), goalPr: { projectId: 'app', number: 33 } } }] } } as unknown as Goal,
+      { id: 'goal-b', taskRefs: [] } as unknown as Goal,
+    ];
+    const byGoalId: ManagerMessage = {
+      id: 'a-homed', seq: 1, at: ago(1), kind: 'action', status: 'pending',
+      action: { type: 'merge-pr', projectId: 'app', number: 77, goalId: 'goal-b' },
+    };
+    const byChecklist: ManagerMessage = {
+      id: 'a-checklist', seq: 2, at: ago(2), kind: 'action', status: 'pending',
+      action: { type: 'merge-pr', projectId: 'app', number: 33 },
+    };
+    const response = buildAttentionList(sources({
+      goals: () => goals,
+      approvals: [
+        { managerId: 'mgr', message: byGoalId, title: 'Merge of app#77' },
+        { managerId: 'mgr', message: byChecklist, title: 'Merge of app#33' },
+      ],
+    }));
+    expect(response.items.find((item) => item.actionId === 'a-homed')?.goalId).toBe('goal-b');
+    expect(response.items.find((item) => item.actionId === 'a-checklist')?.goalId).toBe('goal-a');
+  });
+
   it('lists every kind, each with the manager or project it belongs to', () => {
     const list = buildAttentionList(sources({
       questions: [question('m:mgr:q1')],

@@ -4767,7 +4767,7 @@ describe('ManagerEngine', () => {
       const first = await engine.propose(id, { action: merge });
       const again = await engine.propose(id, { action: { ...merge, title: 'again' } });
       if ('error' in first || 'error' in again) throw first;
-      expect(again).toEqual({ actionId: first.actionId, status: 'pending' });
+      expect(again).toEqual({ actionId: first.actionId, status: 'pending', surfaced: true });
       expect(engine.messages(id, { pending: '1' }).messages.map((message) => message.id)).toEqual([first.actionId]);
     });
 
@@ -4786,8 +4786,9 @@ describe('ManagerEngine', () => {
         const first = await engine.propose(id, { action: merge, reason: 'Green.' });
         const again = await engine.propose(id, { action: merge, reason: 'Still green.' });
         if ('error' in first || 'error' in again) throw first;
-        expect(again).toEqual({ actionId: first.actionId, status: 'pending' });
-        expect(store.message(id, first.actionId)).toMatchObject({ reason: 'Green.' });
+        // A repeat re-surfaces the same card with the newer words (#2780).
+        expect(again).toEqual({ actionId: first.actionId, status: 'pending', surfaced: true });
+        expect(store.message(id, first.actionId)).toMatchObject({ reason: 'Still green.' });
         expect(actions(id)).toHaveLength(1);
       });
 
@@ -5718,7 +5719,7 @@ describe('ManagerEngine', () => {
       const id = await create(engine);
       const one = await engine.propose(id, { action: merge });
       const two = await engine.propose(id, { action: merge });
-      expect(two).toEqual(one);
+      expect(two).toEqual({ ...one, surfaced: true });
       expect(actions(id)).toHaveLength(1);
     });
 

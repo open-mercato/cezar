@@ -5,7 +5,7 @@ import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 import { actionMessage, assistantMessage } from '@/routes/manager/manager-fixtures'
 
 import type { GoalTask } from './goal-data'
-import { decisionSuccessor, selectGoalDecisions } from './goal-reply'
+import { decisionSuccessor, selectGoalDecisions, selectGoalMerges } from './goal-reply'
 
 const task = (overrides: Partial<GoalTask> = {}): GoalTask => ({
   projectId: 'alpha', runId: 'run1', linkedAt: 't', title: 'Fix it', status: 'running', taskState: 'in_progress', workflow: 'quick-task',
@@ -155,6 +155,17 @@ describe('selectGoalDecisions', () => {
   it('takes a pending handoff raised in this goal, and no other goal’s (#uc=handoff)', () => {
     const handoff = (seq: number, goalId: string) => actionMessage(seq, { at: `2026-11-30T10:0${seq}:00.000Z`, action: { type: 'handoff', goalId, projectId: 'storefront', workspaceId: 'delivery', workspaceName: 'Delivery', title: 'Retry 451s', text: 'A 451 drops the email.' } })
     expect(selectGoalDecisions(tasks, [], [handoff(1, 'login'), handoff(2, 'search')], 'card', 'login').map((m) => m.id)).toEqual(['a1'])
+  })
+
+  it('surfaces merge cards matched via action.goalId or checklist fixedIn.goalPr, and excludes ones homed to another goal', () => {
+    const homed = actionMessage(1, { at: '2026-11-30T10:01:00.000Z', action: { type: 'merge-pr', projectId: 'alpha', number: 88, goalId: 'goal-a' } })
+    const otherGoal = actionMessage(2, { at: '2026-11-30T10:02:00.000Z', action: { type: 'merge-pr', projectId: 'alpha', number: 12, goalId: 'goal-b' } })
+    const checklistMerge = actionMessage(3, { at: '2026-11-30T10:03:00.000Z', action: { type: 'merge-pr', projectId: 'alpha', number: 55 } })
+    const checklist = { mine: [{ id: 'i1', title: 'Checklist PR', done: false, fixedIn: { at: '2026-11-30T09:00:00.000Z', goalPr: { projectId: 'alpha', number: 55 } } }] }
+    expect(selectGoalDecisions(tasks, [], [homed, otherGoal, checklistMerge], 'card', 'goal-a', undefined, checklist).map((m) => m.id))
+      .toEqual(['a1', 'a3'])
+    expect(selectGoalMerges(tasks, [homed, otherGoal, checklistMerge], 'goal-a', checklist).map((m) => m.id))
+      .toEqual(['a1', 'a3'])
   })
 })
 

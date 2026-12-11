@@ -428,7 +428,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const taskListLinkState = phoneList ? { fromGoalList: { goal: goalHref, list: phoneList } } : undefined
   const doneTaskLinkState = useMemo(() => ({ fromGoalList: { goal: goalHref, list: DONE_LIST } }), [goalHref])
   const scope = useMemo(() => ({ workspaceId: manager.id, goalId }), [manager.id, goalId])
-  const { decisions, merges, withdrawn, successor = NO_SUCCESSOR, workspaceChat } = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card', goalId)
+  const { decisions, merges, withdrawn, successor = NO_SUCCESSOR, workspaceChat } = useGoalDecisions(manager, tasks, goalMessages, goal?.effectiveMergeProposals ?? 'card', goalId, goal?.checklist)
   const prTitles = usePrTitles([...goalMessages, ...merges])
   const todoBacklinks = useMemo(() => (goal ? todoBacklinkIndex(manager.id, [goal], { goalId, messages: goalMessages }) : null), [goal, manager.id, goalId, goalMessages])
   const answered = useAnswered(decisions, goalId, withdrawn, successor)
