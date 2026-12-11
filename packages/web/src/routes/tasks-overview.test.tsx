@@ -12,6 +12,7 @@ import type { ProcessUsage, RunRecord } from '@open-mercato/cezar-api-client'
 import { ListViewProvider } from '@/components/list-view'
 import { RepoBaseContext, TaskQuickListContainer } from '@/components/task-quick-list'
 import { TasksOverview, TasksOverviewRoute } from '@/routes/tasks-overview'
+import { resetPendingMessages, trackPendingSend } from '@/routes/task-thread/pending-messages'
 
 const NOW = Date.parse('2026-07-14T12:00:00.000Z')
 const ago = (ms: number) => new Date(NOW - ms).toISOString()
@@ -1883,5 +1884,108 @@ describe('TasksOverview — number-only reference chips (#2678)', () => {
       fireEvent.click(chip)
       expect(location()).toBe('/')
     }
+  })
+})
+
+describe('Sending… → Starting… → Running progression on Tasks list', () => {
+  afterEach(() => {
+    resetPendingMessages()
+    cleanup()
+  })
+
+  const renderOverview = (runs: RunRecord[]) =>
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <TasksOverview
+          runs={runs}
+          view="active"
+          now={NOW}
+          onViewChange={vi.fn()}
+          onArchiveFinished={vi.fn()}
+          onMarkAllRead={vi.fn()}
+          onRename={vi.fn()}
+        />
+      </MemoryRouter>,
+    )
+
+  it('shows sending… in the status cell while the request is in flight, then starting, then running', async () => {
+    const base = run({ id: 'send-1', status: 'done', title: 'Finished task' })
+    const view = renderOverview([base])
+
+    expect(tableRow('send-1')?.querySelector('[data-slot="status-quiet"]')).not.toBeNull()
+    expect(tableRow('send-1')?.querySelector('[data-slot="sending-pill"]')).toBeNull()
+
+    let resolve!: (value: unknown) => void
+    const promise = new Promise((r) => { resolve = r })
+    let tracked!: Promise<unknown>
+    act(() => {
+      tracked = trackPendingSend('send-1', 'follow up', 0, () => promise)
+    })
+
+    for (const host of [tableRow('send-1'), card('send-1')]) {
+      expect(host?.querySelector('[data-slot="sending-pill"]')?.textContent).toContain('sending…')
+      expect(host?.querySelector('[data-slot="status-quiet"]')).toBeNull()
+    }
+
+    // Server accepts (200) and writes status: 'running', activity: 'starting'.
+    await act(async () => {
+      resolve({ continued: true })
+      await tracked
+    })
+    view.rerender(
+      <MemoryRouter initialEntries={['/']}>
+        <TasksOverview
+          runs={[{ ...base, status: 'running', activity: 'starting' }]}
+          view="active"
+          now={NOW}
+          onViewChange={vi.fn()}
+          onArchiveFinished={vi.fn()}
+          onMarkAllRead={vi.fn()}
+          onRename={vi.fn()}
+        />
+      </MemoryRouter>,
+    )
+    for (const host of [tableRow('send-1'), card('send-1')]) {
+      expect(host?.querySelector('[data-slot="sending-pill"]')).toBeNull()
+      expect(host?.querySelector('[data-slot="pill"]')?.textContent).toBe('starting')
+    }
+
+    // Session opens: activity clears and pill reads running.
+    view.rerender(
+      <MemoryRouter initialEntries={['/']}>
+        <TasksOverview
+          runs={[{ ...base, status: 'running', activity: undefined }]}
+          view="active"
+          now={NOW}
+          onViewChange={vi.fn()}
+          onArchiveFinished={vi.fn()}
+          onMarkAllRead={vi.fn()}
+          onRename={vi.fn()}
+        />
+      </MemoryRouter>,
+    )
+    for (const host of [tableRow('send-1'), card('send-1')]) {
+      expect(host?.querySelector('[data-slot="pill"]')?.textContent).toBe('running')
+    }
+  })
+
+  it('reverts to done when the in-flight send fails', async () => {
+    const base = run({ id: 'send-2', status: 'done', title: 'Finished task' })
+    renderOverview([base])
+
+    let reject!: (err: Error) => void
+    const promise = new Promise((_r, j) => { reject = j })
+    let tracked!: Promise<unknown>
+    act(() => {
+      tracked = trackPendingSend('send-2', 'follow up', 0, () => promise).catch(() => undefined)
+    })
+    expect(tableRow('send-2')?.querySelector('[data-slot="sending-pill"]')?.textContent).toContain('sending…')
+
+    await act(async () => {
+      reject(new Error('network'))
+      await tracked
+    })
+    expect(tableRow('send-2')?.querySelector('[data-slot="sending-pill"]')).toBeNull()
+    expect(tableRow('send-2')?.querySelector('[data-slot="status-quiet"]')).not.toBeNull()
   })
 })

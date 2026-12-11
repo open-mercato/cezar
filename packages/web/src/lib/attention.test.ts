@@ -320,6 +320,22 @@ describe("running activity: 'monitoring' (#490)", () => {
   })
 })
 
+describe("running activity: 'starting' — an accepted Continue still preparing its session", () => {
+  it('reads as starting in the running bucket, never "needs you"', () => {
+    expect(deriveAttention(run({ status: 'running', activity: 'starting' }))).toEqual({
+      bucket: 'running',
+      tone: 'violet',
+      pulse: true,
+      label: 'starting',
+    })
+    expect(wantsAttention(run({ status: 'running', activity: 'starting' }))).toBe(false)
+  })
+
+  it('is inert on a settled record', () => {
+    expect(deriveAttention(run({ status: 'done', activity: 'starting' })).label).toBe('done')
+  })
+})
+
 describe('tone vocabulary', () => {
   it('is exactly the StatusDot tones', () => {
     // attention.ts names its tones itself to stay UI-free, so the two lists can drift. These
