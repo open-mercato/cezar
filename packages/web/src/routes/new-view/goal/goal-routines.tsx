@@ -4,10 +4,10 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 
 import { goalQueryKeys } from '@/api/goals'
-import { decideManagerAction, getPendingManagerActions, managerKeys } from '@/api/managers'
+import { decideManagerAction, getManagerActionResult, getPendingManagerActions, managerKeys } from '@/api/managers'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
-import { cn } from '@/lib/utils'
+import { cn, isHttpUrl } from '@/lib/utils'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { routinesPath, workspaceChatPath } from '../paths'
@@ -26,6 +26,7 @@ const DOT: Record<GoalRoutineState, string> = {
   pending: 'bg-pending',
   running: 'bg-violet animate-pulse',
   paused: 'bg-soft-foreground/60',
+  inactive: 'bg-soft-foreground/60',
   failed: 'bg-danger',
   active: 'bg-success',
 }
@@ -81,8 +82,15 @@ function StateLabel({ state }: { state: GoalRoutineState }) {
 function ProposalCard({ manager, proposal }: { manager: ManagerSummary; proposal: JobProposal }) {
   const client = useQueryClient()
   const decide = useMutation({
-    mutationFn: (decision: 'approve' | 'reject') => decideManagerAction(manager.id, proposal.id, decision),
-    onSuccess: (_result, decision) => toast(decision === 'approve' ? `“${proposal.action.name}” is on.` : 'Not now: nothing was created.'),
+    mutationFn: async (decision: 'approve' | 'reject') => {
+      await decideManagerAction(manager.id, proposal.id, decision)
+      // The route answers ok once the card settled; what happened is on the card (a job cap, a refusal, no link).
+      return decision === 'approve' ? approvalOutcome(await getManagerActionResult(manager.id, proposal)) : { ok: true as const }
+    },
+    onSuccess: (outcome, decision) => {
+      if (!outcome.ok) toast(outcome.reason, { tone: 'danger' })
+      else toast(decision === 'approve' ? `“${proposal.action.name}” is on.` : 'Not now: nothing was created.')
+    },
     onError: (error) => toast(error instanceof Error ? error.message : 'Could not answer the card', { tone: 'danger' }),
     onSettled: () => {
       void client.invalidateQueries({ queryKey: managerKeys.approvals(manager.id) })
@@ -111,9 +119,18 @@ function ProposalCard({ manager, proposal }: { manager: ManagerSummary; proposal
   )
 }
 
+/** An approved card's own outcome: done and linked, or why not. */
+export function approvalOutcome(settled: { status: string; result?: string | undefined }): { ok: true } | { ok: false; reason: string } {
+  if (settled.status !== 'done') return { ok: false, reason: settled.result ?? 'The routine was not added.' }
+  // engine.perform's wording when the job was added but its goal could not take it (#2761).
+  if (settled.result?.includes('not linked to its goal')) return { ok: false, reason: settled.result }
+  return { ok: true }
+}
+
 function RunLink({ run, label }: { run: RoutineRun; label: string }) {
   if (run.dest.to) return <Link data-slot="goal-routine-run-link" to={run.dest.to} className="shrink-0 text-primary hover:underline">{label} →</Link>
-  if (run.dest.href) return <a data-slot="goal-routine-run-link" href={run.dest.href} target="_blank" rel="noreferrer" className="shrink-0 text-primary hover:underline">{label} →</a>
+  // Only a web page: a `javascript:` or `data:` destination must never become a clickable link.
+  if (run.dest.href && isHttpUrl(run.dest.href)) return <a data-slot="goal-routine-run-link" href={run.dest.href} target="_blank" rel="noreferrer" className="shrink-0 text-primary hover:underline">{label} →</a>
   return null
 }
 
@@ -168,15 +185,16 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
   const [mode, setMode] = useState<'idle' | 'edit' | 'remove'>('idle')
-  const state = goalRoutineState(routine)
-  const primary = goalRoutinePrimary(routine)
+  const inactive = Boolean(manager.inactive)
+  const state = goalRoutineState(routine, inactive)
+  const primary = goalRoutinePrimary(routine, inactive)
   const open = `${routinesPath(manager.id)}?routine=${encodeURIComponent(routine.id)}`
   const run = (work: () => Promise<unknown>, done: string, failed: string) => {
     work().then(() => toast(done), (error: unknown) => toast(error instanceof Error ? error.message : failed, { tone: 'danger' }))
   }
   const every = routine.whenValue?.k === 'every' ? routine.whenValue.minutes : null
   const items: RowMenuItem[] = []
-  if (!routine.pending && !routine.pausedWithGoal) {
+  if (!routine.pending && !routine.pausedWithGoal && state !== 'inactive') {
     items.push(routine.on
       ? { key: 'pause', label: 'Pause', icon: PauseIcon, slot: 'goal-routine-menu-pause', disabled: actions.busy, onSelect: () => run(() => actions.setOn(routine, false), `“${routine.title}” is paused.`, 'Could not pause it') }
       : { key: 'resume', label: 'Resume', icon: PlayIcon, slot: 'goal-routine-menu-resume', disabled: actions.busy, onSelect: () => run(() => actions.setOn(routine, true), `“${routine.title}” is on.`, 'Could not turn it on') })
@@ -193,7 +211,8 @@ function RoutineCard({ manager, routine, actions }: { manager: ManagerSummary; r
         <RowMenu label={`More for “${routine.title}”`} title={routine.title} items={items} open={menuOpen} onOpenChange={setMenuOpen} reveal="opacity-100" triggerSlot="goal-routine-menu" className="-my-1 size-6 text-soft-foreground" />
       </div>
       <div className="mt-1"><StateLabel state={state} /></div>
-      <p data-slot="goal-routine-schedule" className="mt-1 text-meta text-muted-foreground">{scheduleLine(routine)}</p>
+      <p data-slot="goal-routine-schedule" className="mt-1 text-meta text-muted-foreground">{scheduleLine(routine, new Date(), inactive)}</p>
+      {state === 'inactive' ? <p data-slot="goal-routine-inactive" className="mt-1 text-xs text-muted-foreground">This workspace is inactive. Its routines run again once it is turned on.</p> : null}
       <LastRunLine routine={routine} />
       {mode === 'edit' && every !== null ? (
         <ScheduleEditor routine={routine} actions={actions} minutes={every} onDone={() => setMode('idle')} />

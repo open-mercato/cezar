@@ -26,6 +26,17 @@ describe('goal routine state and its one action', () => {
     expect(goalRoutinePrimary(input)).toBe(primary)
   })
 
+  it('an enabled job in an inactive workspace reads inactive, offers nothing and says why it does not run', () => {
+    const off = routine({ on: false, runs: [run('done')] })
+    expect(goalRoutineState(off, true)).toBe('inactive')
+    expect(goalRoutinePrimary(off, true)).toBeNull()
+    expect(scheduleLine(off, new Date('2026-12-11T10:00:00'), true)).toBe('Every hour · not while the workspace is inactive')
+    expect(goalRoutineStatus([off], [], true)).toBe('inactive')
+    // A job the user paused stays paused, inactive or not.
+    const paused = routine({ on: false, source: { kind: 'job', managerId: 'm1', job: { id: 'j1', name: 'Dependency updates', prompt: 'p', everyMinutes: 60, enabled: false } } })
+    expect(goalRoutineState(paused, true)).toBe('paused')
+  })
+
   it('a routine that cannot run now shows no run button', () => {
     expect(goalRoutinePrimary(routine({ canRunNow: false, runs: [run('failed')] }))).toBeNull()
   })

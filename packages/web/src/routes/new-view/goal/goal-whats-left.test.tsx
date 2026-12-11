@@ -61,7 +61,7 @@ const task = (over: Partial<GoalTask> = {}): GoalTask => ({
   ...over,
 })
 
-function renderControl(props: { goal: GoalSummary; tasks: GoalTask[]; phone?: boolean; routineStatus?: 'pending' | 'paused' | 'failed' | 'active' }) {
+function renderControl(props: { goal: GoalSummary; tasks: GoalTask[]; phone?: boolean; routineStatus?: 'pending' | 'paused' | 'failed' | 'inactive' | 'active' }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
   const onMarkDone = vi.fn<(openChecklistItems?: readonly string[]) => void>()
   const onShowChecklist = vi.fn()
@@ -242,6 +242,7 @@ describe('GoalWhatsLeftControl', () => {
     ['pending', 'Routine waiting for approval'],
     ['paused', 'Routine paused'],
     ['failed', 'Last run failed'],
+    ['inactive', 'Workspace inactive'],
   ] as const)('a %s routine names its state instead of "All caught up"', (routineStatus, text) => {
     renderControl({ goal: baseGoal({ kind: 'ongoing', routineCount: 1, nextRoutineRunAt: '2030-01-01T09:00:00.000Z' }), tasks: [], routineStatus })
     expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toBe(text)
