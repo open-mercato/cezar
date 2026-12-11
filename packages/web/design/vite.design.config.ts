@@ -72,6 +72,8 @@ function designEntriesPlugin(filter?: string): Plugin {
   }
 }
 
+export const LOOPBACK_ORIGIN_RE = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/
+
 export function createDesignViteConfig(opts: { component?: string; port: number; cacheDir?: string }): InlineConfig {
   return {
     configFile: false,
@@ -94,6 +96,8 @@ export function createDesignViteConfig(opts: { component?: string; port: number;
       port: opts.port,
       strictPort: true,
       open: false,
+      // Allow embedding & HMR from the cockpit on any loopback origin (never external origins).
+      cors: { origin: LOOPBACK_ORIGIN_RE },
     },
   }
 }

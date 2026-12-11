@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { describe, expect, it } from 'vitest'
 
-import { createDesignViteConfig, defaultDesignCacheDir, matchScenarioFiles, parsePort } from '../design/vite.design.config'
+import {
+  createDesignViteConfig,
+  defaultDesignCacheDir,
+  LOOPBACK_ORIGIN_RE,
+  matchScenarioFiles,
+  parsePort,
+} from '../design/vite.design.config'
 import prodConfig from '../vite.config'
 
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -24,6 +30,10 @@ describe('design mode config and production exclusion', () => {
     expect(cfg.cacheDir).toBe(defaultDesignCacheDir('GithubMergeBox'))
     expect(cfg.cacheDir).toContain('node_modules/.vite-design/githubmergebox')
     expect(cfg.optimizeDeps?.entries).toEqual([resolve(webDir, 'design/index.html')])
+    expect(cfg.server?.cors).toEqual({ origin: LOOPBACK_ORIGIN_RE })
+    expect(LOOPBACK_ORIGIN_RE.test('http://127.0.0.1:4321')).toBe(true)
+    expect(LOOPBACK_ORIGIN_RE.test('http://localhost:5173')).toBe(true)
+    expect(LOOPBACK_ORIGIN_RE.test('https://evil.example.com')).toBe(false)
   })
 
   it('accepts only integer --port values in 1–65535', () => {
