@@ -1,4 +1,4 @@
-import { fireEvent, renderHook } from '@testing-library/react'
+import { act, fireEvent, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useChatAway } from './use-chat-my-messages'
@@ -51,7 +51,7 @@ describe('useChatAway follows a growing last row (item-fd376e)', () => {
     const { result } = renderHook(() => useChatAway({ current: box }, 'g1'))
     // A #message- anchor in the first half-screen centres to scrollTop 0: nothing moves, no scroll event fires.
     box.scrollTop = 0
-    result.current.sync()
+    act(() => result.current.sync())
     setHeight(1126)
     grow()
     expect(box.scrollTop).toBe(0)
