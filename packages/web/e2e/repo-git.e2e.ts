@@ -159,6 +159,39 @@ describe('the repo view against the live dry-run server', () => {
     expect(browser.count('[data-slot="base-branch-picker"]')).toBe(1)
   })
 
+  it('combines branch controls, shows an empty state, and resets on a phone viewport', async () => {
+    const repo = await api<RepoPayload>('/api/v1/repo')
+    browser.goto(`${baseUrl}${scoped('/git/branches')}`)
+    browser.waitForFunction(`document.querySelector('[aria-label="Sort branches"]') !== null`)
+    browser.setViewport(IPHONE.width, IPHONE.height)
+    try {
+      browser.click('[aria-label="Sort branches"]')
+      browser.waitForFunction(`document.querySelector('[role="option"]') !== null`)
+      browser.evaluate(`[...document.querySelectorAll('[role="option"]')].find((option) => option.textContent === 'Recently updated').click()`)
+      expect(browser.text('[aria-label="Sort branches"]')).toBe('Recently updated')
+      browser.click('[aria-label="Branch location"]')
+      browser.press('ArrowDown')
+      browser.press('Enter')
+      browser.click('[aria-label="Tracking status"]')
+      browser.press('ArrowDown')
+      browser.press('Enter')
+      browser.fill('[aria-label="Filter branches"]', 'no-such-branch-cezar-e2e-767e1789')
+      browser.waitForFunction(`document.querySelector('[data-slot="branch-empty"]') !== null`)
+      expect(browser.count('[data-slot="branch-row"]')).toBe(0)
+      expect(browser.text('[data-slot="branch-empty"]')).toContain('No branches match')
+      expect(browser.evaluate('document.documentElement.scrollWidth <= window.innerWidth')).toBe(true)
+      browser.screenshot(`${artifactsDir}/repo-branch-filters-mobile.png`)
+      browser.evaluate(`[...document.querySelectorAll('button')].find((button) => button.textContent === 'Reset filters').click()`)
+      browser.waitForFunction(`document.querySelectorAll('[data-slot="branch-row"]').length === ${repo.branches.length}`)
+      expect(browser.text('[aria-label="Sort branches"]')).toBe('Branch name A–Z')
+      expect(browser.text('[aria-label="Branch location"]')).toBe('All')
+      expect(browser.text('[aria-label="Tracking status"]')).toBe('All statuses')
+      expect(browser.count('[data-slot="base-branch-picker"]')).toBe(1)
+    } finally {
+      browser.setViewport(DESKTOP.width, DESKTOP.height)
+    }
+  })
+
   it('below md the repo view forces unified+wrap, hides the toggles, and never overflows', async () => {
     browser.setViewport(IPHONE.width, IPHONE.height)
     try {

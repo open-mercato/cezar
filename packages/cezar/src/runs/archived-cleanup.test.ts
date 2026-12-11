@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorktree, localBranchExists } from '../git-worktree.ts';
 import { archivedSince, deleteExpiredArchivedTasks, selectExpiredArchived } from './archived-cleanup.ts';
 import { RunStore, type RunRecord } from './store.ts';
@@ -95,7 +95,8 @@ describe('deleteExpiredArchivedTasks against a real repo', () => {
     expect(result.keptBranches).toEqual([]);
     expect(store.getRun(run.id)).toBeUndefined();
     expect(existsSync(run.worktreePath!)).toBe(false);
-    expect(existsSync(join(dataDir, 'artifacts', run.id))).toBe(false);
+    // Artifacts are deleted in the background (#1702).
+    await vi.waitFor(() => expect(existsSync(join(dataDir, 'artifacts', run.id))).toBe(false));
     expect(await localBranchExists(repo, run.branch!)).toBe(false);
   });
 

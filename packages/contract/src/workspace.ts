@@ -4,6 +4,14 @@ import { type Runner, runnerSchema, perRunner } from './runners.ts';
 import { managerConfirmSchema } from './managers.ts';
 import { MAX_SAVED_WORKSPACE_LAYOUTS, savedWorkspaceLayoutSchema } from './workspace-layouts.ts';
 
+/** Settings → Global instructions → Response style: `short` (default) or the agent's `native` verbosity. */
+export const responseStyleSchema = z.enum(['short', 'native']);
+export type ResponseStyle = z.infer<typeof responseStyleSchema>;
+
+/** Settings → Global instructions → Work style: `lean` (default) asks agents to run only related checks; `native` adds nothing. */
+export const workStyleSchema = z.enum(['lean', 'native']);
+export type WorkStyle = z.infer<typeof workStyleSchema>;
+
 /**
  * The workspace + settings families: `~/.cezar/config.json`'s settings slice, both GUI-pref bags
  * (per-repo and workspace), the per-repo agent knobs, provider auth status, the host model
@@ -47,6 +55,10 @@ export const workspaceConfigResponseSchema = z.object({
   /** Global instructions for every task in every project; `null` = none. A project's own system
    *  prompt is appended after it and wins where they conflict. */
   systemPrompt: z.string().nullable(),
+  /** How verbose agents are: `short` (the default) adds a concise-response rule to every prompt. */
+  responseStyle: responseStyleSchema,
+  /** How much machine agents spend: `lean` (the default) adds a related-checks-only rule to every prompt. */
+  workStyle: workStyleSchema,
   composerDefaults: z.object({
     autonomous: z.boolean().nullable(),
     worktree: z.boolean().nullable(),
@@ -73,6 +85,10 @@ export const workspaceConfigResponseSchema = z.object({
     worktreeIdleDaysDefault: z.number(),
     /** Archived tasks are deleted after this many days; 0 = never. */
     archivedTaskDeleteDaysDefault: z.number(),
+    /** Effective settled-task history kept per project for hand-started tasks. */
+    runsKept: z.number(),
+    /** Effective settled-task history kept per project for automation-launched tasks. */
+    automationRunsKept: z.number(),
     /** Hours after a task ends before its worktree may be removed automatically; 0 = immediate. */
     worktreeRemoveGraceHours: z.number(),
     /** Disk guard thresholds; each 0 = that trigger off. */
@@ -115,6 +131,8 @@ export const setWorkspaceConfigInputSchema = z.object({
     .optional(),
   /** Clears on `null` or `''`, like the project `systemPrompt`. */
   systemPrompt: z.string().trim().max(20_000).nullable().optional(),
+  responseStyle: responseStyleSchema.optional(),
+  workStyle: workStyleSchema.optional(),
   composerDefaults: z
     .object({
       autonomous: z.boolean().nullable().optional(),
@@ -144,6 +162,8 @@ export const setWorkspaceConfigInputSchema = z.object({
       worktreeRetentionDefault: z.number().int().min(0).max(1000).optional(),
       worktreeIdleDaysDefault: z.number().int().min(0).max(365).optional(),
       archivedTaskDeleteDaysDefault: z.number().int().min(0).max(3650).optional(),
+      runsKept: z.number().int().min(1).max(100_000).optional(),
+      automationRunsKept: z.number().int().min(1).max(100_000).optional(),
       worktreeRemoveGraceHours: z.number().int().min(0).max(720).optional(),
       diskGuard: z
         .object({
@@ -348,6 +368,9 @@ export const workspaceUiStateSchema = z.looseObject({
   questions: z.looseObject({ olderAfterDays: z.number().int().min(0).max(365).optional() }).optional(),
   /** Which approval types ask for confirmation; one value per server (mobile spec, Q13). */
   managerConfirm: managerConfirmSchema.optional(),
+  /** Classic cockpit or the new workspaces-and-goals view (spec 2026-11-26-manager-workspace).
+   *  Absent = classic; an unknown value from a newer cockpit reads as absent. */
+  view: z.enum(['classic', 'new']).optional().catch(undefined),
   /** First-run onboarding (spec 2026-10-26-first-run-onboarding). Workspace-wide — the same
    *  person sets up every project. */
   onboarding: z

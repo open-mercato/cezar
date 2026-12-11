@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ManagerMessage, QuestionItem } from '@open-mercato/cezar-contract';
+import { attentionResponseSchema, type Goal, type ManagerMessage, type QuestionItem } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
 import { buildAttentionList, currentTaskPr, managerNeedsYou, phoneBadgeCount, type AttentionSources, type PrEnd } from './list.ts';
 
@@ -35,6 +35,79 @@ const sources = (patch: Partial<AttentionSources> = {}): AttentionSources => ({
 });
 
 describe('buildAttentionList', () => {
+  it('drops a parked task whose question was answered after the park began, before and after a restart (item-226b11)', () => {
+    const answeredAsk = { requestId: 'q1', askedAt: ago(60), questions: [{ header: 'Post', question: 'Post it?', options: [] }], closed: { reason: 'answered' as const, at: ago(30) } };
+    const list = buildAttentionList(sources({ projects: [{ id: 'app', runs: [
+      run('stale', { status: 'waiting', askParked: true, waitingSince: ago(60), asks: [answeredAsk] } as Partial<RunRecord>),
+      run('restarted', { status: 'failed', waitingSince: ago(60), awaitingAnswerSince: ago(1), finishedAt: ago(1), asks: [answeredAsk] } as Partial<RunRecord>),
+      run('parked', { status: 'waiting', askParked: true, waitingSince: ago(10), asks: [] } as Partial<RunRecord>),
+    ] }] }));
+    expect(list.items.filter((item) => item.kind === 'task').map((item) => item.runId)).toEqual(['parked']);
+  });
+
+  it('keeps goal locations on the wire for linked asks, merge and move approvals', () => {
+    const first = { id: 'release', taskRefs: [{ projectId: 'app', runId: 'ship', linkedAt: ago(60) }] };
+    const other = { id: 'docs', taskRefs: [{ projectId: 'docs', runId: 'edit', linkedAt: ago(60) }] };
+    const response = buildAttentionList(sources({
+      projects: [
+        { id: 'app', runs: [run('ship', { status: 'done', pullRequestUrl: 'https://github.com/x/app/pull/12' })] },
+        { id: 'docs', runs: [run('edit', { status: 'done', pullRequestUrl: 'https://github.com/x/docs/pull/12' })] },
+      ],
+      goals: (managerId) => managerId === 'mgr' ? [other, first] as Goal[] : [],
+      questions: [
+        question('m:mgr:run-ask', { cardId: 'replaceable', about: [{ task: 'app/ship' }] }),
+        question('m:mgr:workspace-ask'),
+        question('m:mgr:ambiguous-pr', { about: [{ pr: 12 }] }),
+        question('m:another:unowned', { source: { kind: 'manager', managerId: 'another', name: 'Another manager' }, about: [{ task: 'app/ship' }] }),
+      ],
+      approvals: [
+        { managerId: 'mgr', title: 'Merge app', message: action('merge-app') },
+        { managerId: 'mgr', title: 'Move a task', message: { ...action('move'), action: { type: 'split', goalId: 'docs', targetGoalId: 'release', title: 'Move', projectId: 'docs', runId: 'edit' } } },
+        { managerId: 'mgr', title: 'Add a job', message: { ...action('job'), action: { type: 'add-job', name: 'Brief', everyMinutes: 30, prompt: 'Summarize' } } },
+      ],
+    }));
+    const items = attentionResponseSchema.parse(response).items;
+    expect(Object.fromEntries(items.map((item) => [item.actionId ?? item.questionKey, item.goalId]))).toEqual({
+      'm:mgr:run-ask': 'release',
+      'm:mgr:workspace-ask': undefined,
+      'm:mgr:ambiguous-pr': undefined,
+      'm:another:unowned': undefined,
+      'merge-app': 'release',
+      move: 'docs',
+      job: undefined,
+    });
+    expect(response.counts).toMatchObject({ total: 7, question: 4, approval: 3 });
+  });
+
+  it('a goal-chat question carries its own goal and title, counts once, and a skip moves it to skipped (item-cfec0d)', () => {
+    const goalCard = question('m:mgr:g1:quick-tasks', { cardId: 'footer', goalId: 'quick-tasks', goalTitle: 'Quick tasks', about: [{ task: 'app/ship' }] });
+    const base = {
+      projects: [{ id: 'app', runs: [run('ship', { status: 'done' })] }],
+      // Another goal owns the task the card names: the chat the card lives in still wins.
+      goals: () => [{ id: 'release', taskRefs: [{ projectId: 'app', runId: 'ship', linkedAt: ago(60) }] }] as Goal[],
+      questions: [goalCard, question('m:mgr:w1')],
+    };
+    const response = attentionResponseSchema.parse(buildAttentionList(sources(base)));
+    expect(response.items.map((item) => [item.questionKey, item.goalId, item.goalTitle])).toEqual([
+      ['m:mgr:g1:quick-tasks', 'quick-tasks', 'Quick tasks'],
+      ['m:mgr:w1', undefined, undefined],
+    ]);
+    expect(response.counts).toMatchObject({ total: 2, question: 2 });
+    const skipped = buildAttentionList(sources({ ...base, skips: [{ key: 'ask:mgr:id:footer', at: ago(1) }] }));
+    expect(skipped.items.map((item) => item.questionKey)).toEqual(['m:mgr:w1']);
+    expect(skipped.skipped?.map((item) => [item.questionKey, item.goalTitle, item.skipKey])).toEqual([['m:mgr:g1:quick-tasks', 'Quick tasks', 'ask:mgr:id:footer']]);
+    expect(skipped.counts).toMatchObject({ total: 1, question: 1 });
+  });
+
+  it('uses a unique declared PR when no linked task is named', () => {
+    const response = buildAttentionList(sources({
+      projects: [{ id: 'app', runs: [run('ship', { status: 'done', markerRefs: { pr: 12 } })] }],
+      goals: () => [{ id: 'release', taskRefs: [{ projectId: 'app', runId: 'ship', linkedAt: ago(60) }] }] as Goal[],
+      questions: [question('m:mgr:pr-ask', { about: [{ pr: 12 }] })],
+    }));
+    expect(response.items[0]?.goalId).toBe('release');
+  });
+
   it('lists every kind, each with the manager or project it belongs to', () => {
     const list = buildAttentionList(sources({
       questions: [question('m:mgr:q1')],
@@ -64,6 +137,20 @@ describe('buildAttentionList', () => {
     expect(list.counts).toEqual({ total: 5, question: 1, approval: 1, task: 1, review: 1, failed: 1, message: 1 });
   });
 
+  it('drops a task whose own PR merged after its wait began from the list and every count', () => {
+    const merged = { number: 17, state: 'merged' as const, at: ago(1) };
+    const list = buildAttentionList(sources({
+      questions: [question('r:app:wait:req', { source: { kind: 'task', projectId: 'app', runId: 'wait', title: 'Task wait', status: 'waiting' }, askedAt: ago(70) })],
+      projects: [{ id: 'app', runs: [
+        run('wait', { status: 'waiting', waitingSince: ago(70), prEnded: merged }),
+        run('rev', { status: 'review', finishedAt: ago(70), prEnded: { ...merged, number: 16, state: 'closed' } }),
+      ] }],
+    }));
+    expect(list.items.filter((item) => item.kind === 'task' || item.kind === 'review')).toEqual([]);
+    expect(list.items.find((item) => item.kind === 'question')?.settled).toEqual({ why: 'pr-merged', detail: 'PR #17 merged' });
+    expect(list.counts.total).toBe(0);
+  });
+
   it('shows a task that asked a question once, as the question', () => {
     const list = buildAttentionList(sources({
       questions: [question('r:app:wait:req', { source: { kind: 'task', projectId: 'app', runId: 'wait', title: 'Task wait', status: 'waiting' } })],
@@ -71,6 +158,20 @@ describe('buildAttentionList', () => {
     }));
     expect(list.items.map((item) => item.kind)).toEqual(['question']);
     expect(list.items[0]).toMatchObject({ projectId: 'app', runId: 'wait' });
+  });
+
+  it('leaves out a wait its session closed on for inactivity: housekeeping, not news (user, 2026-12-02)', () => {
+    const list = buildAttentionList(sources({
+      projects: [{ id: 'app', runs: [
+        run('idle', { status: 'waiting', waitingSince: ago(8 * 24 * 60), idleClosedAt: ago(8 * 24 * 60 - 15) }),
+        // Reaped 15 minutes in, but not yet quiet for 7 days: still a wait.
+        run('reaped', { status: 'waiting', waitingSince: ago(30), idleClosedAt: ago(15) }),
+        run('asked', { status: 'waiting', waitingSince: ago(30), idleClosedAt: ago(15), awaitingAnswerSince: ago(30) }),
+        run('live', { status: 'waiting', waitingSince: ago(3) }),
+      ] }],
+    }));
+    expect(list.items.map((item) => item.runId).sort()).toEqual(['asked', 'live', 'reaped']);
+    expect(list.counts.task).toBe(3);
   });
 
   it('titles a question with its one-line summary, without the text below its --- line (#2477)', () => {
@@ -319,5 +420,22 @@ describe('phoneBadgeCount', () => {
     expect(phoneBadgeCount(items, ['question'])).toBe(1);
     expect(phoneBadgeCount(items, ['failed'])).toBe(1);
     expect(phoneBadgeCount(items, [])).toBe(0);
+  });
+
+  it('attaches a manager\'s failure call only to the failure it was made on (item-a18b49)', () => {
+    const failed = run('bad', { status: 'failed', finishedAt: ago(2) });
+    const key = `task-failed:app:bad:${failed.finishedAt}`;
+    const call = { projectId: 'app', runId: 'bad', managerId: 'mgr', call: 'needs-you' as const, why: 'Sign in to the registry', at: ago(1) };
+    const base = sources({ projects: [{ id: 'app', runs: [failed] }] });
+    const without = buildAttentionList(base);
+    const marked = buildAttentionList({ ...base, failureCalls: [{ ...call, key }] });
+    const item = attentionResponseSchema.parse(marked).items.find((entry) => entry.kind === 'failed');
+    expect(item?.key).toBe(key);
+    expect(item?.failureCall).toEqual({ call: 'needs-you', why: 'Sign in to the registry', at: call.at });
+    expect(marked.revision).not.toBe(without.revision);
+    // The same run failed again later: a new key, so the old call is stale and dropped.
+    const stale = buildAttentionList({ ...base, failureCalls: [{ ...call, key: `task-failed:app:bad:${ago(30)}` }] });
+    expect(stale.items.find((entry) => entry.kind === 'failed')?.failureCall).toBeUndefined();
+    expect(stale.revision).toBe(without.revision);
   });
 });

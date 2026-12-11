@@ -4,8 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { listTaskProcesses, ownHomeId, takeRestartPredecessor } from '../core/task-processes.ts';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { listTaskProcesses, ownHomeId, takeRestartPredecessor, taskProcessTags } from '../core/task-processes.ts';
 import { processStarts } from '../runtime/process-identity.ts';
 import { RunStore } from '../runs/store.ts';
 import { mirroredPorts } from '../server/preview/design-proxy.ts';
@@ -28,6 +28,7 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     store.flush();
     for (const p of await listTaskProcesses()) {
       if (!spawned.includes(p.taskId)) continue;
@@ -111,6 +112,23 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('r
     return id;
   };
   const manager = () => new RunManager(store, dataRoot, { semaphore: new WorkspaceSemaphore({ initial: { maxParallel: 0 } }) });
+
+  it('primes the process tag before reconciliation and leaves trial runs in place', async () => {
+    vi.stubEnv('CEZ_TRIAL', '1');
+    const interrupted = makeRun('running');
+    const runManager = manager();
+    const start = await startOf(process.pid);
+    expect(start).toBeTruthy();
+    const reconcile = vi.spyOn(runManager.lifecycle, 'reconcile').mockImplementation(async () => {
+      expect(taskProcessTags().CEZ_INSTANCE_START).toBe(start);
+    });
+
+    await runManager.recover();
+
+    expect(reconcile).toHaveBeenCalledOnce();
+    expect(store.getRun(interrupted)?.status).toBe('running');
+    expect(lifecycle(interrupted)).toEqual([]);
+  });
 
   it('stops a settled run’s leftover and notes it, leaving foreign tasks alone', async () => {
     const settled = makeRun('done');

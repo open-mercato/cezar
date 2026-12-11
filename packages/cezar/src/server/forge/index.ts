@@ -47,12 +47,12 @@ export function forgeWebRoot(remote: string | undefined): string | null {
 }
 
 /** Remote host → driver | null. GitLab lands here later as one more case. */
-export function resolveForge(repoInfo: RepoInfo | null): ForgeDriver | null {
+export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false): ForgeDriver | null {
   if (!repoInfo?.remote) return null;
   const parsed = parseRemote(repoInfo.remote);
   if (!parsed) return null;
   if (forgeKindOfHost(parsed.host) === 'github') {
-    return createGithubDriver(repoInfo.root, { host: parsed.host, owner: parsed.owner, repo: parsed.repo });
+    return createGithubDriver(repoInfo.root, { host: parsed.host, owner: parsed.owner, repo: parsed.repo }, mergeLiveInTrial);
   }
   return null;
 }

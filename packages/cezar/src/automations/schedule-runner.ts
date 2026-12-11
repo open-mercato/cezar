@@ -178,7 +178,7 @@ export class ScheduleRunner {
       const eventId = occurrence.trigger === 'manual' ? `manual:${occurrence.at}` : `schedule:${occurrence.at}`;
       const receipt = store.reserveReceipt({ automationId: definition.id, revision: definition.revision, eventId, occurrenceAt: occurrence.at });
       if (!receipt) {
-        store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'duplicate', reason: `A durable receipt already exists for the ${occurrence.at} occurrence.` });
+        store.appendLog({ automationId: definition.id, revision: definition.revision, result: 'duplicate', reason: `Already handled: the ${occurrence.at} occurrence already ran.` });
         if (options.advance) {
           this.advance(definition, Date.parse(occurrence.at), now);
           // The receipt already consumed this occurrence, so a `once` has nothing left to fire.

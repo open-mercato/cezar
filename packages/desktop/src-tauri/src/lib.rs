@@ -36,6 +36,7 @@ mod child_process;
 mod cli_command;
 mod disclaim;
 mod node_runtime;
+mod review_approval;
 #[cfg(target_os = "macos")]
 mod notch;
 #[cfg(any(target_os = "macos", test))]
@@ -89,6 +90,7 @@ fn is_altgr_chord(chord: &str) -> bool {
 /// Everything the supervisor thread and the menu handler share.
 struct Shell {
     child: Mutex<Option<Child>>,
+    review_session: Mutex<Option<review_approval::Session>>,
     port: AtomicU16,
     /// Set by the menu's update flow before it kills the sidecar: the supervisor loop treats the
     /// resulting exit as "relaunch" instead of "crashed".
@@ -126,6 +128,11 @@ const INIT_SCRIPT: &str = r#"
     // At document start the root element may not exist yet; the flag is a convenience, the
     // rest of this script is not.
     if (document.documentElement) document.documentElement.dataset.cezDesktop = platform;
+    if (window === window.top && location.protocol === "http:") {
+      window.__CEZ_DESKTOP__.reviewReceipt = function (path, body) {
+        return window.__TAURI_INTERNALS__.invoke("review_receipt", { path: path, body: body });
+      };
+    }
     if (platform !== "macos" || location.protocol !== "http:") return;
 
     // What the shell adds to the title strip of a cockpit that predates the desktop-aware build
@@ -739,6 +746,7 @@ pub fn run() {
     telemetry::install_panic_hook();
     let shell = Arc::new(Shell {
         child: Mutex::new(None),
+        review_session: Mutex::new(None),
         port: AtomicU16::new(0),
         restart_requested: AtomicBool::new(false),
         updating: AtomicBool::new(false),
@@ -778,6 +786,7 @@ pub fn run() {
             restart_app,
             show_versions_menu,
             send_error_report,
+            review_approval::review_receipt,
             #[cfg(target_os = "macos")]
             notch::notch_ready,
             #[cfg(target_os = "macos")]
@@ -1016,7 +1025,8 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
         // Spawn first: the splash's navigation beat then overlaps Node's own start instead of
         // delaying it. The entry path goes to the sidecar log only, never on screen.
         let log: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let spawned = spawn_sidecar(&entry, port, project.as_deref(), predecessor.take(), log.clone());
+        let review_session = review_approval::Session::new(port);
+        let spawned = spawn_sidecar(&entry, port, project.as_deref(), predecessor.take(), log.clone(), review_session.as_ref());
         splash_reset(&window, "Starting cezar…", STARTING_DETAIL);
         let mut child = match spawned {
             Ok(child) => child,
@@ -1029,6 +1039,7 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
 
         let url = format!("http://127.0.0.1:{port}");
         if let Some(version) = wait_for_health(port, &mut child, HEALTH_TIMEOUT) {
+            *shell.review_session.lock().unwrap() = review_session.filter(|session| session.verified_listener() && session.grant(&app).is_ok());
             *shell.running_version.lock().unwrap() = Some(version);
             *shell.update_available.lock().unwrap() = None;
             if let Ok(parsed) = url::Url::parse(&url) {
@@ -1093,6 +1104,7 @@ fn supervise(app: AppHandle, shell: Arc<Shell>) {
             std::thread::sleep(Duration::from_millis(250));
         };
         *shell.child.lock().unwrap() = None;
+        *shell.review_session.lock().unwrap() = None;
         if let Some(status) = status {
             persist_sidecar_line(&format!("--- cockpit process pid {pid} ended: {status}"));
         }
@@ -1489,6 +1501,7 @@ fn spawn_sidecar(
     project: Option<&Path>,
     predecessor: Option<u32>,
     log: Arc<Mutex<VecDeque<String>>>,
+    review_session: Option<&review_approval::Session>,
 ) -> Result<Child, String> {
     // The updater uses the lexical entry in argv to recognize managed installs, including links.
     let args = sidecar_args(entry, port, project);
@@ -1502,7 +1515,7 @@ fn spawn_sidecar(
         // cezar polls this pid and exits when it is gone — a force-quit of the shell never
         // leaves a headless cockpit behind (the Exit handler only runs on a clean quit).
         .env("CEZ_SUPERVISOR_PID", std::process::id().to_string())
-        .stdin(Stdio::null())
+        .stdin(if review_session.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     apply_restart_env(&mut command, predecessor);
@@ -1531,6 +1544,10 @@ fn spawn_sidecar(
     }
     persist_sidecar_line(&format!("--- starting the cockpit: {} (port {port})", entry.display()));
     let mut child = command.spawn().map_err(|error| format!("could not start node: {error}"))?;
+    if let (Some(mut pipe), Some(session)) = (child.stdin.take(), review_session) {
+        // This pipe belongs to the sidecar we spawned. No bearer enters a file, argv or agent env.
+        let _ = pipe.write_all(session.secret.as_bytes());
+    }
     persist_sidecar_line(&format!("--- cockpit process pid {}", child.id()));
     for reader in [
         child.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>),
@@ -3315,7 +3332,7 @@ require('node:http').createServer((req, res) => {
     fn assert_sidecar_health(entry: &Path, project: &Path, expected: &str) {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let log = Arc::new(Mutex::new(VecDeque::new()));
-        let mut child = spawn_sidecar(entry, port, Some(project), None, log.clone()).expect("node starts");
+        let mut child = spawn_sidecar(entry, port, Some(project), None, log.clone(), None).expect("node starts");
         let version = wait_for_health(port, &mut child, Duration::from_secs(20));
         let _ = child.kill();
         let _ = child.wait();
