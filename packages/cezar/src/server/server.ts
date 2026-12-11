@@ -37,7 +37,7 @@ import { TrackerWatches } from './tracker/watch.ts';
 import { readTrackerAssociation, writeTrackerAssociation, clearTrackerAssociation } from '../tracker-association.ts';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import {
-  detectedUrlsSchema, discoveredCommandsSchema, projectTerminalSessionParamsSchema,
+  detectedUrlsSchema, discoveredCommandsSchema, projectTerminalSessionParamsSchema, repoBranchRequestSchema,
   startAppSetSchema, startAppStateSchema, terminalCreateSchema, terminalInputSchema, terminalOutputQuerySchema, terminalOutputSchema,
   terminalResizeSchema, terminalSessionParamsSchema, terminalSessionSchema, terminalStateSchema,
 } from '@open-mercato/cezar-contract';
@@ -417,6 +417,7 @@ import {
   collectCommitChanges,
   collectRunCommits,
   commitAll,
+  checkoutTrackingBranch,
   createOrSwitchBranch,
   imageMimeType,
   isOsOpenableImage,
@@ -506,7 +507,7 @@ import { publishToGithub } from './publish-github.ts';
 import { GH_LOGIN_MISSING, createDryRunGithubLogin, createGithubLogin, type GithubLogin } from './github-login.ts';
 import { suggestRepositories } from './repo-suggestions.ts';
 import { ProjectContextError, ProjectContexts, type ProjectContext } from './project-context.ts';
-import { fetchRepo, pullRepo, pushRepo, repoSyncStatus, syncRepo, type SyncActionResult } from './repo-sync.ts';
+import { fetchRepo, listRemoteBranches, pullRepo, pushRepo, repoSyncStatus, syncRepo, type SyncActionResult } from './repo-sync.ts';
 import type { RepoSync } from '@open-mercato/cezar-contract';
 import { assessedWithoutChanges, reviewGateEnabled } from '../runs/review-gate.ts';
 import { readUiState, uiStatePath } from '../ui-state.ts';
@@ -9058,12 +9059,20 @@ export function createAppParts(deps: ServerDeps) {
       });
     })
 
-    .post('/repo/branch', jsonZodValidator(() => repoBranchSchema), async (c) => {
+    .post('/repo/branch', jsonZodValidator(() => repoBranchRequestSchema), async (c) => {
       const { root: repoRoot } = c.get('project');
       const info = await repoInfo(repoRoot);
       if (!info) return c.json({ error: 'not a git repository' }, 409);
-      const parsed = { data: c.req.valid('json') };
-      const result = await createOrSwitchBranch(info.root, parsed.data.name, parsed.data.from);
+      const { name, from, track, create } = c.req.valid('json');
+      if (create) {
+        const collision = (await listRemoteBranches(info.root)).find((branch) => branch.name === name);
+        if (collision) {
+          return c.json({ error: `${collision.remote}/${name} already exists. Use Check out and track to check it out.` }, 409);
+        }
+      }
+      const result = track
+        ? await checkoutTrackingBranch(info.root, name, track)
+        : await createOrSwitchBranch(info.root, name, from, create);
       if (!result.ok) return c.json({ error: result.error }, 409);
       return c.json({ branch: result.branch, created: result.created });
     })
@@ -9395,13 +9404,6 @@ export function createAppParts(deps: ServerDeps) {
       return c.json(out.read);
     });
 
-  // Repo view branch actions: switch to an existing branch, or create one
-  // (from `from` or HEAD) and switch. Predictable git failures — invalid
-  // name, unknown `from`, dirty-tree checkout conflict — are 409 + reason.
-  const repoBranchSchema = z.object({
-    name: z.string().trim().min(1).max(200),
-    from: z.string().trim().min(1).max(200).optional(),
-  });
   // ---- assemble the chained families --------------------------------------
   // Every chained family is registered ONCE and mounted into the versioned table. There is no
   // second, unversioned spelling: `/api/*` was removed once the whole API was reachable under

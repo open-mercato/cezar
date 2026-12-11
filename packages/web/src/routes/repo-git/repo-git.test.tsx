@@ -131,6 +131,7 @@ const SYNC: RepoSync = {
   incoming: [{ hash: '9990000', subject: 'feat: teammate work', author: 'Grace', when: '5 minutes ago' }],
   pushRemote: 'origin',
   lastFetchedAt: '2026-10-19T10:00:00.000Z',
+  remoteBranches: [],
   branches: [
     { name: 'feature', upstream: null, ahead: null, behind: null, gone: false },
     { name: 'main', upstream: 'origin/main', ahead: 1, behind: 1, gone: false },
@@ -422,7 +423,7 @@ describe('the repo view Branches segment', () => {
       'POST /api/v1/repo/branch': () => jsonResponse({ branch: 'feature', created: false }),
     })
     const client = renderAt('/git/branches')
-    await waitFor(() => expect(document.querySelector('[data-action="switch-branch"]')).not.toBeNull())
+    await waitFor(() => expect(document.querySelector('[data-action="switch-branch"]:enabled')).not.toBeNull())
 
     fireEvent.click(document.querySelector('[data-action="switch-branch"]')!)
     await waitFor(() => {
@@ -432,6 +433,51 @@ describe('the repo view Branches segment', () => {
     await waitFor(() => expect(document.body.textContent).toContain('Switched to feature'))
     await waitFor(() => expect(document.querySelector('[data-slot="branch-chip"]')?.textContent).toBe('feature'))
     await waitFor(() => expect(client.getQueryData<HealthResponse>(queryKeys.health)?.repo?.branch).toBe('feature'))
+  })
+
+  it('checks out a remote-only branch even when its name is in the base branch choices', async () => {
+    const track = 'refs/remotes/origin/remote-only'
+    const sent = stubFetch({
+      'GET /api/v1/repo': () => jsonResponse({ ...REPO, branches: [...REPO.branches, 'remote-only'] }),
+      'GET /api/v1/repo/sync': () => jsonResponse({
+        ...SYNC,
+        remoteBranches: [{ ref: track, remote: 'origin', name: 'remote-only', updatedAt: null }],
+      }),
+      'POST /api/v1/repo/branch': () => jsonResponse({ branch: 'remote-only', created: true }),
+    })
+    renderAt('/git/branches')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Check out and track' }))
+    expect(document.querySelector('[data-slot="branch-row"][data-branch="remote-only"]')).toBeNull()
+    await waitFor(() => {
+      const post = sent.find((request) => request.method === 'POST' && request.path === '/api/v1/repo/branch')
+      expect(post?.body).toEqual({ name: 'remote-only', track })
+    })
+  })
+
+  it('asks for a different local name when checking out a same-name remote branch', async () => {
+    const track = 'refs/remotes/origin/feature'
+    const sent = stubFetch({
+      'GET /api/v1/repo/sync': () => jsonResponse({
+        ...SYNC,
+        remoteBranches: [{ ref: track, remote: 'origin', name: 'feature', updatedAt: null }],
+      }),
+      'POST /api/v1/repo/branch': () => jsonResponse({ branch: 'feature-remote', created: true }),
+    })
+    renderAt('/git/branches')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Check out and track' }))
+    const field = screen.getByRole('textbox', { name: 'Local tracking branch name' })
+    fireEvent.change(field, { target: { value: 'feature' } })
+    const checkout = screen.getByRole<HTMLButtonElement>('button', { name: 'Check out and track' })
+    expect(checkout.disabled).toBe(true)
+    fireEvent.change(field, { target: { value: 'feature-remote' } })
+    fireEvent.click(checkout)
+
+    await waitFor(() => {
+      const post = sent.find((request) => request.method === 'POST' && request.path === '/api/v1/repo/branch')
+      expect(post?.body).toEqual({ name: 'feature-remote', track })
+    })
   })
 
   it('filters branch rows without narrowing the base-branch picker', async () => {
@@ -513,7 +559,7 @@ describe('the repo view Branches segment', () => {
         jsonResponse({ error: 'Your local changes to the following files would be overwritten by checkout' }, 409),
     })
     renderAt('/git/branches')
-    await waitFor(() => expect(document.querySelector('[data-action="switch-branch"]')).not.toBeNull())
+    await waitFor(() => expect(document.querySelector('[data-action="switch-branch"]:enabled')).not.toBeNull())
 
     fireEvent.click(document.querySelector('[data-action="switch-branch"]')!)
     await waitFor(() =>
@@ -532,10 +578,11 @@ describe('the repo view Branches segment', () => {
     expect((document.querySelector('[data-action="create-branch"]') as HTMLButtonElement).disabled).toBe(true)
 
     fireEvent.change(input, { target: { value: 'fresh-idea' } })
+    await waitFor(() => expect(document.querySelector('[data-action="create-branch"]:enabled')).not.toBeNull())
     fireEvent.click(document.querySelector('[data-action="create-branch"]')!)
     await waitFor(() => {
       const post = sent.find((r) => r.method === 'POST' && r.path === '/api/v1/repo/branch')
-      expect(post?.body).toEqual({ name: 'fresh-idea' })
+      expect(post?.body).toEqual({ name: 'fresh-idea', create: true })
     })
     await waitFor(() => expect(document.body.textContent).toContain('Created and switched to fresh-idea'))
     await waitFor(() => expect(input.value).toBe(''))
