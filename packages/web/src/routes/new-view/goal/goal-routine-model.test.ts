@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { ManagerMessage } from '@open-mercato/cezar-api-client'
 
 import type { Routine, RoutineRun } from '../routines-source'
-import { goalJobProposals, goalRoutinePrimary, goalRoutineState, scheduleLine } from './goal-routine-model'
+import { goalJobProposals, goalRoutinePrimary, goalRoutineState, goalRoutineStatus, scheduleLine } from './goal-routine-model'
 
 const run = (state: RoutineRun['state'], at = '2026-12-11T08:00:00.000Z'): RoutineRun => ({ id: `${state}-${at}`, at, state, text: state, dest: { label: 'task', to: '/w/tasks/shop/r1' } })
 const routine = (over: Partial<Routine> = {}): Routine => ({
@@ -49,5 +49,16 @@ describe('goalJobProposals', () => {
     const mine = card('a1', 'deps')
     const list = [mine, mine, card('a2', 'other'), card('a3', undefined), card('a4', 'deps', 'done')]
     expect(goalJobProposals(list, 'deps').map((message) => message.id)).toEqual(['a1'])
+  })
+})
+
+describe('goalRoutineStatus (the header word)', () => {
+  it('puts approval first, then a failure, then all paused', () => {
+    expect(goalRoutineStatus([], [{}])).toBe('pending')
+    expect(goalRoutineStatus([routine({ pending: true, on: false })], [])).toBe('pending')
+    expect(goalRoutineStatus([routine({ runs: [run('failed')] }), routine({ on: false })], [])).toBe('failed')
+    expect(goalRoutineStatus([routine({ on: false }), routine({ on: false })], [])).toBe('paused')
+    expect(goalRoutineStatus([routine({ on: false }), routine()], [])).toBe('active')
+    expect(goalRoutineStatus([], [])).toBeNull()
   })
 })

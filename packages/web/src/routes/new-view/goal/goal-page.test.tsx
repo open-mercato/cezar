@@ -250,7 +250,7 @@ describe('a caught-up routine goal (item-e188be)', () => {
     expect(document.querySelector('[data-slot="goal-mark-done"]')).toBeNull()
     expect(document.querySelector('[data-slot="whats-left-mark-done"]')).toBeNull()
     expect(screen.queryByRole('button', { name: /Mark goal as done/ })).toBeNull()
-    if (!phone) expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toMatch(/^All caught up · next run /)
+    if (!phone) expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toMatch(/^Next run /)
     fireEvent.pointerDown(document.querySelector('[data-slot="goal-more-menu"]')!)
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark goal as done' }))
     expect(mocks.markDone).toHaveBeenCalledWith(undefined, expect.anything())

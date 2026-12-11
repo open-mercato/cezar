@@ -65,7 +65,7 @@ import {
 } from './goal-data'
 import { AllTasksView, GoalPanel, GoalScopeContext, GoalTaskListOriginContext, type GoalTaskListOrigin, type PhoneGoalList } from './goal-panel'
 import { GOAL_ROUTINES_ID, GoalRoutines, useGoalRoutines } from './goal-routines'
-import { scheduleLine } from './goal-routine-model'
+import { goalRoutineStatus, scheduleLine } from './goal-routine-model'
 import { GoalReplyBox, isHandoffDecision, isMergeDecision, MergeLine, useGoalDecisions, type Decision } from './goal-reply'
 import { SkippedCardsLink, skippedRows, useSkippedDecisions, type SkippedRow } from './skipped-cards'
 import { GoalHandoffs, HandedFromLine } from './goal-handoff'
@@ -956,6 +956,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           markingDone={markDone.isPending}
           onMarkDone={doMarkDone}
           onShowChecklist={showChecklist}
+          routineStatus={goalRoutines.loading ? null : goalRoutineStatus(goalRoutines.routines, goalRoutines.proposals)}
         />
       )}
       <Button

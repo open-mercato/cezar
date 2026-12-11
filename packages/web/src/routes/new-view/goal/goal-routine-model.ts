@@ -75,3 +75,12 @@ export function goalJobProposals(messages: readonly ManagerMessage[], goalId: st
     return true
   })
 }
+
+/** One word for all of a goal's routines, for its header: what needs the user first. */
+export function goalRoutineStatus(routines: ReadonlyArray<Pick<Routine, 'pending' | 'on' | 'runs'>>, proposals: readonly unknown[]): GoalRoutineState | null {
+  if (proposals.length || routines.some((routine) => routine.pending)) return 'pending'
+  const states = routines.map(goalRoutineState)
+  if (states.includes('failed')) return 'failed'
+  if (states.length && states.every((state) => state === 'paused')) return 'paused'
+  return states.length ? 'active' : null
+}
