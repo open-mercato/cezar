@@ -6,7 +6,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { SkillPreviewDialog } from '@/components/skill-detail'
-import { isProjectSkill, partitionSkillsForDisplay, searchSkills, searchWorkflows, skillKeywords } from '@/lib/skills'
+import { isProjectSkill, orderSkills, partitionSkillsForDisplay, searchSkills, searchWorkflows, skillKeywords } from '@/lib/skills'
 import { cn } from '@/lib/utils'
 
 /**
@@ -119,9 +119,13 @@ export function SkillsPicker({
   const [search, setSearch] = useState('')
   const [preview, setPreview] = useState<Skill | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
-  // #484: rank matches in JS, then split into the #519 tiers (cmdk's own sort is unreliable here).
-  const matched = searchSkills(skills, search, skillUsage)
-  const { mostUsed, project, global } = partitionSkillsForDisplay(matched, skillUsage)
+  const isSearching = search.trim() !== ''
+  // Browse mode: grouped tiers with Most used at the top (#519). Search mode: one flat
+  // relevance-ordered list so "Most used" never crowds out better matches.
+  const searchResults = isSearching ? searchSkills(orderSkills(skills), search, skillUsage) : []
+  const { mostUsed, project, global } = isSearching
+    ? { mostUsed: [] as Skill[], project: [] as Skill[], global: [] as Skill[] }
+    : partitionSkillsForDisplay(skills, skillUsage)
 
   const skillItem = (skill: Skill, emphasized: boolean) => {
     const isSelected = selected.includes(skill.name)
@@ -194,20 +198,32 @@ export function SkillsPicker({
               onInput={() => listRef.current?.scrollTo(0, 0)}
             />
             <CommandList ref={listRef} data-slot={`${slotPrefix}-skill-menu`} className="max-h-[min(16rem,calc(var(--radix-popover-content-available-height)-3rem))]">
-              {mostUsed.length === 0 && project.length === 0 && global.length === 0 ? (
-                <CommandEmpty>Nothing matches.</CommandEmpty>
-              ) : null}
-              {mostUsed.length > 0 ? (
-                <CommandGroup heading="Most used">
-                  {mostUsed.map((skill) => skillItem(skill, isProjectSkill(skill)))}
-                </CommandGroup>
-              ) : null}
-              {project.length > 0 ? (
-                <CommandGroup heading="Project skills">{project.map((skill) => skillItem(skill, true))}</CommandGroup>
-              ) : null}
-              {global.length > 0 ? (
-                <CommandGroup heading="Global">{global.map((skill) => skillItem(skill, false))}</CommandGroup>
-              ) : null}
+              {isSearching ? (
+                searchResults.length === 0 ? (
+                  <CommandEmpty>Nothing matches.</CommandEmpty>
+                ) : (
+                  <CommandGroup>
+                    {searchResults.map((skill) => skillItem(skill, isProjectSkill(skill)))}
+                  </CommandGroup>
+                )
+              ) : (
+                <>
+                  {mostUsed.length === 0 && project.length === 0 && global.length === 0 ? (
+                    <CommandEmpty>Nothing matches.</CommandEmpty>
+                  ) : null}
+                  {mostUsed.length > 0 ? (
+                    <CommandGroup heading="Most used">
+                      {mostUsed.map((skill) => skillItem(skill, isProjectSkill(skill)))}
+                    </CommandGroup>
+                  ) : null}
+                  {project.length > 0 ? (
+                    <CommandGroup heading="Project skills">{project.map((skill) => skillItem(skill, true))}</CommandGroup>
+                  ) : null}
+                  {global.length > 0 ? (
+                    <CommandGroup heading="Global">{global.map((skill) => skillItem(skill, false))}</CommandGroup>
+                  ) : null}
+                </>
+              )}
             </CommandList>
           </Command>
         </PopoverContent>
