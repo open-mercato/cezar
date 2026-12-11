@@ -90,7 +90,7 @@ Use `CEZ_HOME` to select a directory other than `~/.cezar`. This does not move r
 
 ## Limits and default settings
 
-Global `maxParallel` defaults to 2 and accepts values from 1 to 16. `memoryLimitMb` limits the memory of the entire task process tree; null disables that limit. Both fields belong to resources in the global `config.json`. Change them in Settings → Resources without replacing the whole file, which also contains the project registry.
+Global `maxParallel` defaults to 2 and accepts values from 1 to 16. `memoryLimitMb` limits the memory of the entire task process tree; null disables that limit. Both fields belong to resources in the global `config.json`. Change them in Settings → Behaviour → Resources without replacing the whole file, which also contains the project registry.
 
 The example below is part of an optional project configuration. `reviewGate` is disabled by default. Setting it to true makes non-autonomous tasks wait for a review of their changes, but does not block Git commands run by the agent. Working in the current directory (in-place) with landing: auto is a separate mode.
 

@@ -1,0 +1,92 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { HttpBindings } from '@hono/node-server';
+import type { Context } from 'hono';
+import { reviewPublishChoice, type GoalReviewReceiptInput } from '@open-mercato/cezar-contract';
+import { relayApprovalCurrent, relayDeviceId } from '../relay/scope.ts';
+import { REVIEW_SESSION_UNAVAILABLE, type AuthorizeReview } from '../managers/review-publish-receipts.ts';
+import { isLoopbackHostHeader } from './capabilities.ts';
+
+const approved: AuthorizeReview = async () => undefined;
+const queuedApproval: AuthorizeReview = Object.assign(async () => undefined, { queued: true as const });
+const statusOnly: AuthorizeReview = async () => REVIEW_SESSION_UNAVAILABLE;
+export const REVIEW_COCKPIT_ERROR = 'Open this review in the cockpit to use its publish controls.';
+export const FORGE_QUEUED_AT_HEADER = 'x-cezar-forge-queued-at';
+
+function matchesSecret(received: string | undefined, expected: string | undefined) {
+  if (!received || !expected || !/^[a-f0-9]{64}$/.test(received) || !/^[a-f0-9]{64}$/.test(expected)) return false;
+  return timingSafeEqual(Buffer.from(received, 'hex'), Buffer.from(expected, 'hex'));
+}
+
+/** Authenticate the sidecar to the shell before granting a loopback origin native IPC. */
+export function proveDesktopReviewListener(challenge: string | undefined, secret: string | undefined) {
+  if (!secret || !challenge || !/^[a-f0-9]{64}$/.test(challenge)) return undefined;
+  return createHmac('sha256', secret).update(challenge).digest('hex');
+}
+
+function directLoopback(c: Context) {
+  const socket = (c.env as Partial<HttpBindings> | undefined)?.incoming?.socket;
+  if (!isLoopbackHostHeader(socket?.localAddress) || !isLoopbackHostHeader(socket?.remoteAddress)) return false;
+  return !Object.keys(c.req.header()).some((name) =>
+    name === 'forwarded' || name === 'via' || name === 'x-real-ip' || name.startsWith('x-forwarded-'));
+}
+
+/** A direct loopback browser uses the local user's GitHub CLI authority. Origin and Fetch
+ * Metadata defend against browser CSRF. Local processes under that user can set those headers
+ * and already have the same authority through `gh`. The trial uses its own launch proof. */
+export function createReviewApproval(
+  isManager: (c: Context) => boolean,
+  sameCockpitOrigin: (c: Context, url: string) => boolean,
+  sessions: {
+    desktopSecret?: string | undefined;
+    previewSecret?: string | undefined;
+    previewOnly?: () => boolean;
+    hosted?: () => boolean;
+  } = {},
+) {
+  const approval = {
+    async authority(c: Context): Promise<AuthorizeReview | undefined> {
+      if (isManager(c)) return undefined;
+      const previewOnly = sessions.previewOnly?.() === true;
+      const hosted = sessions.hosted?.() === true;
+      const queuedAt = c.req.header(FORGE_QUEUED_AT_HEADER);
+      if (relayDeviceId()) {
+        if (!relayApprovalCurrent()) return undefined;
+        if (hosted || previewOnly) return statusOnly;
+        if (queuedAt === undefined) return approved;
+        const age = Date.now() - Number(queuedAt);
+        return /^\d{13}$/.test(queuedAt) && age >= -60_000 && age <= 15 * 60_000 ? queuedApproval : undefined;
+      }
+      if (queuedAt !== undefined) return undefined;
+      const origin = c.req.header('origin');
+      if (!origin || !sameCockpitOrigin(c, origin)) return undefined;
+      const signature = c.req.header('x-cezar-desktop-review');
+      if (!hosted && c.req.header('sec-fetch-site') === undefined && sessions.desktopSecret && signature) {
+        const signed = createHmac('sha256', sessions.desktopSecret)
+          .update('review-receipt\n').update(c.req.path).update('\n').update(await c.req.text()).digest('hex');
+        if (matchesSecret(signature, signed)) return previewOnly ? statusOnly : approved;
+      }
+      if (c.req.header('sec-fetch-site') !== 'same-origin'
+        || !['cors', 'same-origin'].includes(c.req.header('sec-fetch-mode') ?? '')) return undefined;
+      // The ingress authenticates access to the hosted cockpit. It has no binding
+      // to the user's computer, so the hosted process cannot become the executor.
+      if (hosted || !directLoopback(c)) return statusOnly;
+      if (previewOnly && (sessions.desktopSecret || !matchesSecret(c.req.header('x-cezar-dev-review'), sessions.previewSecret))) return statusOnly;
+      return approved;
+    },
+  };
+  return { ...approval, canWrite: async (c: Context) => {
+    const lease = await approval.authority(c);
+    return lease === approved || lease === queuedApproval;
+  } };
+}
+
+/** Keep an unverified click on the original card, with its exact selection available to retry. */
+export function reviewApprovalError(authority: AuthorizeReview, input: GoalReviewReceiptInput): string | undefined {
+  if (authority !== statusOnly) return undefined;
+  if (input.operation === 'check' || input.operation === 'next') return undefined;
+  if (input.operation === 'submit') {
+    const choice = reviewPublishChoice(input.answer);
+    if (!choice || choice.action === 'discard') return undefined;
+  }
+  return REVIEW_SESSION_UNAVAILABLE;
+}

@@ -20,6 +20,33 @@ export const attentionSettledSchema = z.object({
 });
 export type AttentionSettled = z.infer<typeof attentionSettledSchema>;
 
+/** A manager's call on a failed task (item-a18b49): only `needs-you` puts it in For you › Decide. */
+export const attentionFailureCallSchema = z.object({
+  call: z.enum(['needs-you', 'retrying']),
+  /** One line, shown as the row's why. */
+  why: z.string().trim().min(1).max(300).optional(),
+  at: z.string(),
+});
+export type AttentionFailureCall = z.infer<typeof attentionFailureCallSchema>;
+
+/** `POST /workspace/managers/:id/failure-call` (`cez manager task needs-you|retrying|clear-call`): `call: null` clears it. */
+export const managerFailureCallInputSchema = z.object({
+  projectId: z.string().min(1).max(200),
+  runId: z.string().min(1).max(200),
+  call: attentionFailureCallSchema.shape.call.nullable(),
+  why: attentionFailureCallSchema.shape.why,
+});
+export type ManagerFailureCallInput = z.infer<typeof managerFailureCallInputSchema>;
+
+export const managerFailureCallResponseSchema = z.object({
+  projectId: z.string(),
+  runId: z.string(),
+  /** The failed attention item the call sits on; a newer failure of the run has a new key and drops it. */
+  key: z.string(),
+  failureCall: attentionFailureCallSchema.nullable(),
+});
+export type ManagerFailureCallResponse = z.infer<typeof managerFailureCallResponseSchema>;
+
 export const attentionItemSchema = z.object({
   /** Stable per item: a re-raised wait gets a new key. */
   key: z.string(),
@@ -33,6 +60,10 @@ export const attentionItemSchema = z.object({
   runId: z.string().optional(),
   managerId: z.string().optional(),
   managerName: z.string().optional(),
+  /** The manager goal whose reply box shows this decision. */
+  goalId: z.string().optional(),
+  /** That goal's title, for a question asked in its chat (item-cfec0d). */
+  goalTitle: z.string().optional(),
   /** `question`: the Questions inbox key, for answer and dismiss. */
   questionKey: z.string().optional(),
   /** `question`: one single-select question's choices, answerable in place. */
@@ -43,6 +74,10 @@ export const attentionItemSchema = z.object({
   actionId: z.string().optional(),
   /** Probably no longer needs the user (spec 2026-11-23-needs-you-triage): listed apart, never counted. */
   settled: attentionSettledSchema.optional(),
+  /** `failed`: the manager's call, when one was made. Absent means the manager has not escalated it. */
+  failureCall: attentionFailureCallSchema.optional(),
+  /** A skipped card (item-cfec0d): its skip key, for Reopen. Only on `skipped` rows. */
+  skipKey: z.string().optional(),
 });
 export type AttentionItem = z.infer<typeof attentionItemSchema>;
 
@@ -101,6 +136,8 @@ export const attentionResponseSchema = z.object({
   overrides: z.array(attentionOverrideSchema),
   /** The Questions page's Older days (`0` = off): past it an item is quiet, past half it sorts below fresh ones. */
   olderAfterDays: z.number().int().min(0),
+  /** Cards the user skipped ("not now", item-cfec0d): out of `items` and every count, listed for Reopen. */
+  skipped: z.array(attentionItemSchema).optional(),
 });
 export type AttentionResponse = z.infer<typeof attentionResponseSchema>;
 

@@ -90,13 +90,14 @@ export function prepareRestrictedCodexHome(
   spec: Pick<AgentRunSpec, 'cwd' | 'env'>,
   hostEnv: NodeJS.ProcessEnv = process.env,
   platform: RestrictedPlatform = currentRestrictedPlatform(),
+  opts?: { allowRealHome?: boolean },
 ): RestrictedCodexHome {
   if (!restrictedPlatformSupported(platform)) throw new CodexToolPolicyError('restricted execution is unavailable on this platform');
   const nullDevice = platform.os === 'win32' ? 'NUL' : '/dev/null';
   // Windows managed policy locations are unverifiable here; the requirements/system-layer protocol checks cover them.
   if (platform.os !== 'win32' && existsSync('/etc/codex') && readdirSync('/etc/codex').length) throw new CodexToolPolicyError('system Codex policies cannot be isolated');
   const inherited = stripInheritedEndpointEnv(hostEnv, spec.env);
-  const dry = hostEnv.CEZ_DRY_RUN === '1';
+  const dry = hostEnv.CEZ_DRY_RUN === '1' && !opts?.allowRealHome;
   const originalHome = inherited.HOME || homedir();
   const nativeHome = dry ? join(cezarHomeDir(hostEnv), 'codex-restricted-dry-source') : resolve(inherited.CODEX_HOME || join(originalHome, '.codex'));
   const cwd = realpathSync(spec.cwd);

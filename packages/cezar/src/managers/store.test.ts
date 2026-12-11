@@ -56,6 +56,14 @@ describe('ManagerStore', () => {
     expect(row.model).toBeUndefined();
   });
 
+  it('reads a malformed hints record as none and keeps the manager', () => {
+    writeFileSync(managersPath(), JSON.stringify({ managers: [{ ...manager('a'), hints: { dismissed: 'nope' } }, { ...manager('b'), hints: { dismissed: [['p/r']] } }] }));
+    const store = new ManagerStore(() => undefined);
+    expect(store.get('a')).toBeDefined();
+    expect(store.get('a')?.hints).toBeUndefined();
+    expect(store.get('b')?.hints).toEqual({ dismissed: [['p/r']] });
+  });
+
   it('replays chat.ndjson newest-write-wins and skips a bad line', () => {
     const warn = vi.fn();
     const store = new ManagerStore(warn);

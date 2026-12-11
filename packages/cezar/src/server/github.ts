@@ -10,6 +10,8 @@ export {
   fetchGithubChecks,
   fetchGithubComments,
   fetchGithubPrDiff,
+  fetchGithubReviewComments,
+  replyToReviewComment,
   fetchGithubRefStatus,
   forgetRefStatus,
   readCachedPrEnds,

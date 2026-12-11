@@ -591,6 +591,24 @@ describe('ActivityGroup + NoteGroup', () => {
     expect(document.querySelectorAll('[data-slot="note-line"]')).toHaveLength(3)
   })
 
+  it('a long lifecycle summary wraps instead of widening the pane', () => {
+    const notes = [
+      'goal achieved — session closed',
+      'worktree kept: it holds uncommitted work (changes, untracked or ignored user files, or a stash) — commit, push or discard it and it is removed automatically',
+    ].map((text, index) => ({ kind: 'note' as const, id: `n${index}`, text, tone: 'dim' as const }))
+    const group = groupThreadItems(notes)[0]!
+    if (group.kind !== 'note-group') throw new Error('expected a note group')
+    render(<NoteGroup group={group} />)
+    const summary = document.querySelector('[data-slot="note-group-summary"]')
+    expect(summary?.className).toContain('min-w-0')
+    expect(summary?.className).toContain('wrap-anywhere')
+    expect(summary?.className).not.toContain('truncate')
+    fireEvent.click(screen.getByRole('button', { name: /^goal achieved/ }))
+    const line = document.querySelector('[data-slot="note-line"]')
+    expect(line?.className).toContain('min-w-0')
+    expect(line?.className).toContain('wrap-anywhere')
+  })
+
   it('a tool card shows the shortened command, with the full one on hover', () => {
     const command = `cd ${worktree}; grep -rn foo ${worktree}/src`
     render(<ToolCard item={bash('c', command)} />)

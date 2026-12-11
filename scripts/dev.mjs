@@ -15,6 +15,7 @@
 // package that owns each process also owns how it starts.
 
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,9 +38,10 @@ if (apiPort !== 4321) console.log(`dev: port 4321 is taken (another cockpit?) â€
 // process.execPath works on every platform (no .cmd shim needed on Windows).
 const npmExecpath = process.env.npm_execpath;
 const npmCli = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+const devReviewSecret = randomBytes(32).toString('hex');
 const run = (script, extraArgs) => {
   const args = ['run', script, '--', ...extraArgs];
-  const env = { ...process.env, CEZ_API_PORT: String(apiPort) };
+  const env = { ...process.env, CEZ_API_PORT: String(apiPort), CEZ_DEV_REVIEW_SECRET: devReviewSecret };
   return npmExecpath
     ? spawn(process.execPath, [npmExecpath, ...args], { cwd: repoRoot, stdio: 'inherit', env })
     : spawn(npmCli, args, { cwd: repoRoot, stdio: 'inherit', env, shell: process.platform === 'win32' });

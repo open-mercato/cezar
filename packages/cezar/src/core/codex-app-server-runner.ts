@@ -59,6 +59,8 @@ export interface CodexRunnerOptions {
   resumeLockRetryMs?: readonly number[];
   /** Test seam: the platform restricted execution is verified for (defaults to this host). */
   restrictedPlatform?: RestrictedPlatform;
+  /** Trial real-AI turns (`trialRealAiRunner`): read auth/config from the real Codex home even under CEZ_DRY_RUN=1. */
+  allowRealHomeInDryRun?: boolean;
 }
 
 /** ~16s: outlasts a previous session's own EOF→TERM→KILL teardown (12s) before forking. */
@@ -137,6 +139,7 @@ export class CodexAppServerRunner implements AgentRunner {
   private readonly timeoutMs: number;
   private readonly resumeLockRetryMs: readonly number[];
   private readonly restrictedPlatform?: RestrictedPlatform;
+  private readonly allowRealHomeInDryRun: boolean;
   private lastSession: CodexSession | null = null;
 
   constructor(opts: CodexRunnerOptions = {}) {
@@ -144,6 +147,7 @@ export class CodexAppServerRunner implements AgentRunner {
     this.bin = resolveCodexExecutable(opts.bin);
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
     this.resumeLockRetryMs = opts.resumeLockRetryMs ?? RESUME_LOCK_RETRY_MS;
+    this.allowRealHomeInDryRun = opts.allowRealHomeInDryRun === true;
   }
 
   async run(spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void): Promise<AgentRunResult> {
@@ -160,7 +164,7 @@ export class CodexAppServerRunner implements AgentRunner {
     opts: SessionOptions = {},
   ): AgentSession {
     const policy = compileCodexRestrictedPolicy(spec);
-    const session = new CodexSession(this.bin, this.timeoutMs, this.resumeLockRetryMs, spec, onEvent, opts, policy, this.restrictedPlatform);
+    const session = new CodexSession(this.bin, this.timeoutMs, this.resumeLockRetryMs, spec, onEvent, opts, policy, this.restrictedPlatform, this.allowRealHomeInDryRun);
     this.lastSession = session;
     return session;
   }
@@ -250,11 +254,12 @@ class CodexSession implements AgentSession {
     private readonly opts: SessionOptions,
     private readonly policy?: CodexRestrictedPolicy,
     restrictedPlatform?: RestrictedPlatform,
+    allowRealHomeInDryRun = false,
   ) {
     if (policy) {
       this.platform = restrictedPlatform ?? currentRestrictedPlatform();
       if (!restrictedPlatformSupported(this.platform)) throw new CodexToolPolicyError('restricted execution is unavailable on this platform');
-      this.restrictedHome = prepareRestrictedCodexHome(spec, process.env, this.platform);
+      this.restrictedHome = prepareRestrictedCodexHome(spec, process.env, this.platform, { allowRealHome: allowRealHomeInDryRun });
       this.readBroker = new CodexReadBroker(policy, spec, this.restrictedHome.toolEnv, this.restrictedHome.githubReadsAllowed);
     }
     watchOwnSignals();

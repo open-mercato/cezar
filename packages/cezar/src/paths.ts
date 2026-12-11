@@ -161,6 +161,16 @@ export function attentionOverridesPath(): string {
   return join(cezarHomeDir(), 'attention-overrides.json');
 }
 
+/** Skipped decision cards (item-cfec0d): "not now", across devices and restarts. */
+export function attentionSkipsPath(): string {
+  return join(cezarHomeDir(), 'attention-skips.json');
+}
+
+/** A manager's needs-you / retrying calls on failed tasks (spec 2026-12-10-for-you, SIGNALS.md). */
+export function attentionFailureCallsPath(): string {
+  return join(cezarHomeDir(), 'attention-failure-calls.json');
+}
+
 /** Pull requests cezar has seen end, so a Probably done verdict outlives the forge cache. */
 export function attentionPrEndsPath(): string {
   return join(cezarHomeDir(), 'attention-pr-ends.json');
