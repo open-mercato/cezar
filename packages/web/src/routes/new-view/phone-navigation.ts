@@ -3,7 +3,7 @@ import { parseQuestionKey, type ManagerSummary } from '@open-mercato/cezar-api-c
 import { isCezarShell } from '@/lib/phone-app'
 import { DESKTOP_NAV_MIN_WIDTH } from '@/lib/use-compact-navigation'
 
-import { NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, goalDecisionPath, goalIdOf, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath, workspaceIdOf, workspacePath } from './paths'
+import { NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, goalDecisionPath, goalIdOf, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath, workspaceGoalsPath, workspaceIdOf, workspacePath } from './paths'
 import { NEW_VIEW_PHONE_TASKS, goalTodoPath } from './phone-tasks-model'
 import { NEW_VIEW_TODOS } from './todos-model'
 
@@ -81,12 +81,12 @@ export function workspacesAncestors(pathname: string): string[] {
   const workspaceId = workspaceIdOf(pathname)
   const goalId = goalIdOf(pathname)
   const chain = [NEW_VIEW_WORKSPACES]
-  if (workspaceId) chain.push(workspaceChatPath(workspaceId))
+  if (workspaceId) chain.push(workspaceGoalsPath(workspaceId))
   if (workspaceId && goalId) chain.push(goalPath(workspaceId, goalId))
   return chain.filter((url) => url !== pathname)
 }
 
-/** One level up in the Workspaces tab: anything under a goal → the goal → its workspace → the list. */
+/** One level up in the Workspaces tab: anything under a goal → the goal → its workspace's goals → the list. */
 export function workspacesUp(pathname: string): string {
   return workspacesAncestors(pathname).at(-1) ?? NEW_VIEW_WORKSPACES
 }
@@ -163,7 +163,7 @@ export function phonePlaceTab(
   const task = TASK_PAGE.exec(path)
   const place = task && taskPlace ? taskPlace(decodeURIComponent(task[1]!), decodeURIComponent(task[2]!)) : undefined
   const href = place
-    ? place.goalId ? goalPath(place.workspaceId, place.goalId) : workspaceChatPath(place.workspaceId)
+    ? place.goalId ? goalPath(place.workspaceId, place.goalId) : workspaceGoalsPath(place.workspaceId)
     : phoneTabHref('workspaces', state, currentUrl)
   return { href, label: placeLabel(href, names) }
 }
@@ -194,7 +194,7 @@ export function phoneStackLabel(url: string, names: { workspace: (id: string) =>
   const workspaceId = workspaceIdOf(path)
   const goalId = goalIdOf(path)
   if (workspaceId && goalId && path === goalPath(workspaceId, goalId)) return names.goal(workspaceId, goalId) ?? 'Goal'
-  if (workspaceId && (path === workspaceChatPath(workspaceId) || path === workspacePath(workspaceId))) return names.workspace(workspaceId) ?? 'Workspace'
+  if (workspaceId && (path === workspaceGoalsPath(workspaceId) || path === workspaceChatPath(workspaceId) || path === workspacePath(workspaceId))) return names.workspace(workspaceId) ?? 'Workspace'
   return 'Back'
 }
 

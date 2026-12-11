@@ -17,6 +17,9 @@ vi.mock('./workspace-chat', () => ({
   WorkspaceChatRoute: ({ workspace: page, back, actions }: { workspace: { name: string }; back: { to: string; label: string }; actions?: ReactNode }) =>
     createElement('section', { 'data-slot': 'chat-route', 'data-back': back.to }, page.name, actions),
 }))
+vi.mock('./phone-workspace-goals', () => ({
+  PhoneWorkspaceGoals: ({ workspace: page }: { workspace: { name: string } }) => createElement('section', { 'data-slot': 'goals-route' }, page.name),
+}))
 vi.mock('./workspace-merge-menu', () => ({ WorkspaceMoreMenu: () => createElement('span', { 'data-slot': 'more-menu' }) }))
 vi.mock('./cold-routes', () => ({ goalRoute: { Route: () => null }, nowRoute: { Route: () => null } }))
 vi.mock('@/api/goals', () => ({ useGoalDetail: () => undefined, useGoalMessages: () => undefined }))
@@ -70,9 +73,19 @@ describe('a workspace opens its manager chat', () => {
     const { container } = renderAt('/ws/ws-alpha/chat')
     await screen.findByText('Sample Workspace')
     const route = container.querySelector('[data-slot="chat-route"]')!
-    expect(route.getAttribute('data-back')).toBe('/w')
+    expect(route.getAttribute('data-back')).toBe('/ws/ws-alpha/goals')
     expect(route.querySelector('[data-slot="more-menu"]')).toBeNull()
     expect(screen.queryByRole('link', { name: 'Settings for Sample Workspace' })).toBeNull()
+  })
+
+  it('opens the goals list on a phone, the chat on desktop (the sidebar lists goals there)', async () => {
+    mocks.phone = true
+    renderAt('/ws/ws-alpha/goals')
+    expect((await screen.findByText('Sample Workspace')).closest('[data-slot="goals-route"]')).not.toBeNull()
+    cleanup()
+    mocks.phone = false
+    renderAt('/ws/ws-alpha/goals')
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/ws/ws-alpha/chat'))
   })
 
   it('shows a calm empty state with a way to open or create a manager when the workspace has none', async () => {
