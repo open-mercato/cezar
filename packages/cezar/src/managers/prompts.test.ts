@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Manager, ManagerAttentionItem, ManagerSnapshot } from '@open-mercato/cezar-contract';
-import { MANAGER_GLOBAL_INSTRUCTIONS_HEADING, MANAGER_QUIET, managerSystemPrompt, watchPrompt } from './prompts.ts';
+import { goalChatPrompt, MANAGER_GLOBAL_INSTRUCTIONS_HEADING, MANAGER_QUIET, managerSystemPrompt, watchPrompt } from './prompts.ts';
+import type { Goal } from '@open-mercato/cezar-contract';
 
 const manager = (instructions: string): Manager => ({
   id: 'm', name: 'Self-assessment Manager', instructions, avatar: 0, projects: 'all', cronMinutes: 15, jobs: [],
@@ -33,6 +34,26 @@ describe('watchPrompt and the manager goal', () => {
 });
 
 describe('managerSystemPrompt and the manager goal', () => {
+  it('guides manual memory compaction and a retry with the review token', () => {
+    const prompt = managerSystemPrompt(manager(''), []);
+    expect(prompt).toContain('cez-manager memory compact');
+    expect(prompt).toContain('Retry the refused key in that store with the --after-compact token shown by compact.');
+    expect(prompt).toContain('point the user to that store in Memory in manager settings.');
+  });
+
+  it('uses explicit workspace preferences and retains the approval rules', () => {
+    const ask = managerSystemPrompt({ ...manager(GOAL), autonomy: 'ask', notifyMode: 'off' }, []);
+    expect(ask).toContain('Ask and wait for the user’s approval before starting or continuing tasks.');
+    expect(ask).toContain('The user turned system notifications off for you.');
+    const all = managerSystemPrompt({ ...manager(GOAL), autonomy: 'all', notifyMode: 'everything' }, []);
+    expect(all).toContain('as far as the project access and approval rules below allow.');
+    expect(all).toContain('Mark each substantive update, including routine progress.');
+    expect(all).toContain('A merge, an enabled automation or a new job only happens when the user approves');
+    const legacy = managerSystemPrompt(manager(''), []);
+    expect(legacy).not.toContain('Autonomy:');
+    expect(legacy).toContain('Routine progress, and anything they can read later, stays unmarked.');
+  });
+
   it('routes agent changes and retries in place to the agent selection commands', () => {
     const prompt = managerSystemPrompt(manager(''), []);
     expect(prompt).toContain('use `cez-manager task switch`. Do not cancel and recreate it.');
@@ -71,5 +92,120 @@ describe('managerSystemPrompt and the manager goal', () => {
     expect(MANAGER_GLOBAL_INSTRUCTIONS_HEADING).toContain('approval card');
     expect(MANAGER_GLOBAL_INSTRUCTIONS_HEADING).toContain('read-only projects stay read-only');
     expect(MANAGER_GLOBAL_INSTRUCTIONS_HEADING).toContain('is still data');
+  });
+});
+
+describe('managerSystemPrompt and publishing questions', () => {
+  it('shows what would be posted, inherits a relayed preview and passes the kept subset on', () => {
+    const prompt = managerSystemPrompt(manager(''), []);
+    expect(prompt).toContain('plus an optional "about" and "preview"');
+    expect(prompt).toContain('cezar copies a relayed task card\'s "preview" onto yours');
+    expect(prompt).toContain('"Post items: 1, 3 · skip: 2": only the kept items are posted');
+    expect(prompt).toContain('give every item a short "id" or none of them, never only some');
+    expect(prompt).toContain('the field "· state: approve" (or comment, request-changes) is the review state the user picked');
+    expect(prompt).toContain('"· body: skip" omits all top-level text');
+    expect(prompt).toContain('`cez-manager task say --from-message <id>` to send the original answer verbatim, including its body choice, review state and any recovered-draft ID mapping');
+  });
+
+  it('answers a revise request with a new preview on the same card id, changing only what was asked', () => {
+    const prompt = managerSystemPrompt(manager(''), []);
+    expect(prompt).toContain('A message asking to revise the drafts of a card');
+    expect(prompt).toContain('"Review body (preview.body)" note. Forward the note verbatim to the drafting task');
+    expect(prompt).toContain('ask again with CEZ:ASK on the SAME card id with the new "preview"');
+    expect(prompt).toContain('change only what was asked');
+  });
+
+  it('distinguishes a discard from an empty approval and has the posting task honor the selection', () => {
+    const prompt = managerSystemPrompt(manager(''), []);
+    expect(prompt).toContain('including the original no-post option on an older card, authorizes no GitHub write');
+    expect(prompt).toContain('"Post items: none" with "· state: approve · body: skip" explicitly authorizes an empty APPROVE');
+    expect(prompt).toContain('The posting task sends only the selected content in the chosen state');
+    expect(prompt).toContain('uses a pending review submitted by its id with the chosen state');
+  });
+
+  it('keeps separate cards together at the end, each on its own line', () => {
+    expect(managerSystemPrompt(manager(''), [])).toContain('Separate cards (different ids or subjects) each take their own CEZ:ASK line, all together at the very end of the reply, with no text between or after them.');
+  });
+});
+
+describe('goal checklist items', () => {
+  it('lists the item commands and tells a goal chat to add an item per problem the user raises', () => {
+    const system = managerSystemPrompt(manager(''), []);
+    expect(system).toContain('cez-manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>] [--before <item> | --after <item> | --top | --position <n>]');
+    expect(system).toContain('cez-manager goal item move [--goal <id>] (--before <item> | --after <item> | --top | --position <n> | --bottom)');
+    const goal: Goal = {
+      id: 'g1', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      checklist: { mine: [{ id: 'item-a', title: 'Drafts card', done: false, task: { projectId: 'p1', runId: 'r1' } }] },
+    };
+    const prompt = goalChatPrompt(goal, 'The phone row is too small', ['msg-9']);
+    expect(prompt).toContain('When the user raises a new problem in this chat');
+    expect(prompt).toContain('cez-manager goal item add --from-message <message id>');
+    expect(prompt).toContain('above the final verify (including audit), review and merge gates');
+    expect(prompt).toContain('urgent or emphatic requests ("totally unacceptable", "now", "first") at or near the top');
+    expect(prompt).toContain('Put review follow-ups just before the final gates with --before <item>');
+    expect(prompt).toContain('Briefly say where you placed the item in your reply');
+    expect(prompt).toContain('dispatch each child with --goal-item <goalId>/<itemId>');
+    expect(prompt).toContain('Checklist: item-a (open) Drafts card [[task:p1/r1]]');
+    expect(prompt).toContain('(message id: msg-9)');
+    // The user's work stays here; a move is asked with propose-split first.
+    expect(prompt).toContain('stays in this goal');
+    expect(prompt).toContain('cez-manager propose-split');
+    expect(prompt).toContain('--approved <that card\'s id>');
+    expect(goalChatPrompt(goal, '[cezar] routine failed')).not.toContain('stays in this goal');
+    expect(managerSystemPrompt(manager(''), [])).toContain('ask with cez-manager propose-split first');
+  });
+
+  it('says an item ticked because its task landed is done', () => {
+    const goal: Goal = {
+      id: 'g1', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      checklist: { mine: [
+        { id: 'item-a', title: 'Drafts card', done: true, doneBy: 'landed', doneAt: '2026-12-01T01:00:00.000Z', task: { projectId: 'p1', runId: 'r1' } },
+        { id: 'item-b', title: 'Phone row', done: true, doneBy: 'user', doneAt: '2026-12-01T01:00:00.000Z' },
+      ] },
+    };
+    const prompt = goalChatPrompt(goal, 'How far along?');
+    expect(prompt).toContain('item-a (done, work landed) Drafts card [[task:p1/r1]]; item-b (done) Phone row');
+  });
+});
+
+describe('Quick tasks guidance (item-3ce5f2)', () => {
+  it('files a single small request in Quick tasks and keeps new goals for multi-part work', () => {
+    const prompt = managerSystemPrompt(manager(''), []);
+    expect(prompt).toContain('A single small, one-off request that is not part of a goal\'s work goes in Quick tasks (--goal quick-tasks)');
+    expect(prompt).toContain('a new goal is only for multi-part work');
+  });
+
+  it('never offers to complete the Quick tasks goal itself', () => {
+    const base: Goal = {
+      id: 'quick-tasks', managerId: 'm', title: 'Quick tasks', kind: 'ongoing', status: 'active', taskRefs: [], routineRefs: [],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    expect(goalChatPrompt(base, 'Fix the typo')).not.toContain('goal propose-completion');
+    expect(goalChatPrompt({ ...base, id: 'ship', title: 'Ship' }, 'Fix the typo')).toContain('goal propose-completion');
+  });
+});
+
+describe('managers create goals (item-a7bf0f)', () => {
+  const goal: Goal = {
+    id: 'g1', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+
+  it('teaches goal create and filing every request, never sending the user to the cockpit', () => {
+    const system = managerSystemPrompt(manager(''), []);
+    expect(system).toContain('cez-manager goal create --title "…"');
+    expect(system).toContain('You can create goals');
+    expect(system).toContain('When you did ask and the user picks a new goal, create it right then.');
+    // item-7fb3fc: it decides where work goes itself, and a PR review runs in the PR's project.
+    expect(system).toContain('Decide where it goes yourself and start it; do not ask the user where work belongs');
+    expect(system).toContain('runs in the project whose GitHub remote owns the PR\'s repository, with the review-pr workflow');
+    const chat = goalChatPrompt(goal, 'Make the dashboard faster', ['msg-1']);
+    expect(chat).toContain('create it with cez-manager goal create, then file the work with --goal <its id> --approved <that card\'s id>');
+    for (const prompt of [system, chat]) {
+      expect(prompt).not.toMatch(/(?:can['’]t|cannot|unable to) create (?:a |new )*goals?/i);
+      expect(prompt).not.toMatch(/create it in the cockpit/i);
+    }
   });
 });

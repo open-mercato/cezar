@@ -311,6 +311,7 @@ dependencies = [
  "objc2-foundation",
  "proc-macro2",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

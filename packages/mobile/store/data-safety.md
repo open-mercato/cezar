@@ -11,6 +11,9 @@ notification extension and `RELAY_PROTOCOL.md` §§ 7 and 18. The user approved 
 coverage for PR #2261. Validate the proposed store answers against the submitted build during Store QA,
 including the marked field questions and identifier/account linkage below.
 
+`0.1.2` adds no SDK, permission or network destination over `0.1.1` (checked 2026-12-07; see
+RELEASING-MOBILE.md, "Production 0.1.2"), so these answers stand.
+
 **What leaves the phone, and to whom:**
 
 | Data | Goes to | When | Protection |

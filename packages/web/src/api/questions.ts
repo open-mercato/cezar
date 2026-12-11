@@ -1,4 +1,5 @@
 import {
+  isReviewPreview,
   questionMutationResponseSchema,
   questionsResponseSchema,
   questionsTopicFrameSchema,
@@ -8,6 +9,7 @@ import {
   type QuestionItem,
   type QuestionsResponse,
 } from '@open-mercato/cezar-api-client'
+import { REVIEW_PROPOSAL_REFRESH_MS } from './review-proposal-refresh'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 
@@ -54,7 +56,11 @@ export async function dismissQuestion(key: string): Promise<QuestionItem> {
 
 /** Every reader shares one cache: the sidebar badge keeps it observed, the topic keeps it fresh. */
 export function useQuestions(enabled = true) {
-  return useQuery({ queryKey: questionKeys.all, queryFn: ({ signal }) => getQuestions({ signal }), enabled })
+  return useQuery({
+    queryKey: questionKeys.all, queryFn: ({ signal }) => getQuestions({ signal }), enabled,
+    refetchInterval: (query) => query.state.data?.open.some((item) =>
+      isReviewPreview(item.preview)) ? REVIEW_PROPOSAL_REFRESH_MS : false,
+  })
 }
 
 /** Move a closed item out of the open list now; the refetch that follows confirms it. */

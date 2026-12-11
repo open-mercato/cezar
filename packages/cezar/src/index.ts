@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { shouldOpenBrowser } from './browser-open.ts';
 import { initCommand } from './init.ts';
 import { installCrashLogging } from './crash-logging.ts';
 import { guardChildProcessKill } from './core/child-kill-guard.ts';
@@ -64,6 +65,7 @@ import { runManagerCommand } from './managers/manager-cli.ts';
 import { killLiveChecks } from './workflows/check-process.ts';
 import { installRunSignalHandlers } from './run-signals.ts';
 import { runHandoffCommand } from './handoff-cli.ts';
+import { runHeavyCommand } from './heavy-cli.ts';
 import { apiOrigin } from './api-origin.ts';
 import { handleListenError, pickStartupPort } from './startup-port.ts';
 import { runTelemetryCommand } from './telemetry-cli.ts';
@@ -104,6 +106,7 @@ Usage:
   cezar automation <add|create|check|run|list|…>  create and manage automations (GitHub polls, schedules) on a running cockpit
   cezar manager <status|tasks|merge|…>  the tools a manager's agent calls on a running cockpit (needs CEZ_MANAGER_ID)
   cezar handoff <log|resume>  update a running task's handoff file (CEZ_HANDOFF_FILE)
+  cezar heavy <test|typecheck> -- <cmd>  run a full test suite or type check one at a time per repository
   cezar runs list           list a running cockpit's tasks from a shell (CEZ_API_URL=http://127.0.0.1:4321)
   cezar worktrees <list|reclaim|prune|remove>  task worktrees on disk: sizes, reclaim idle ones
                             (reclaim [--older-than 7d] [--all-inactive] [--dry-run] · remove <runId> ·
@@ -141,7 +144,8 @@ Options:
       --workflow <name>       workflow for \`run\` (default: quick-task)
       --model <model>         model override for \`run\`
       --effort <value>        Codex/Claude reasoning-effort override for \`run\`
-      --no-open               don't open the browser
+      --no-open               don't open the browser (also off without a TTY,
+                              inside a cezar task, or with CEZAR_NO_OPEN=1)
       --preview-url <url>     serve: open the project's workspace — this app in the Preview and
                               a terminal in the project checkout — before any task exists
                               (http/https only; no task, worktree or agent is started)
@@ -168,6 +172,11 @@ Skills live in .ai/skills/, .ai/cezar/skills/ and your team skills repo
 workflows in .ai/cezar/workflows/.`;
 
 async function main(): Promise<void> {
+  const devReviewSecret = process.env.CEZ_DEV_REVIEW_SECRET;
+  const devMergeEnabled = process.env.CEZ_DEV_MERGE === '1';
+  delete process.env.CEZ_REVIEW_INGRESS_SECRET;
+  delete process.env.CEZ_DEV_REVIEW_SECRET;
+  delete process.env.CEZ_DEV_MERGE;
   // A cezar started from an agent process is a new cockpit or CLI client.
   // Provider runners receive their own selected account through the launch spec.
   const inheritedEndpointVar = inheritedEndpointEnvFilter(process.env);
@@ -208,6 +217,11 @@ async function main(): Promise<void> {
   // `cez handoff …`: an agent's own handoff file (CEZ_HANDOFF_FILE), no server involved.
   if (process.argv[2] === 'handoff') {
     process.exitCode = await runHandoffCommand(process.argv.slice(3));
+    return;
+  }
+  // `cez heavy …`: one full test run / type check per repository at a time, machine-wide. No server.
+  if (process.argv[2] === 'heavy') {
+    process.exitCode = await runHeavyCommand(process.argv.slice(3));
     return;
   }
   // `cez versions prune` has its own flags (--keep, --dry-run, --backups); no server, no repo.
@@ -317,7 +331,13 @@ async function main(): Promise<void> {
         }
         previewUrl = parsed.url;
       }
-      await serveCommand(repoRoot, Number(values.port), !values['no-open'], values['bind-host'], previewUrl, await restartPredecessor);
+      const openBrowser = shouldOpenBrowser({
+        noOpenFlag: values['no-open'] === true,
+        env: process.env,
+        interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
+      });
+      await serveCommand(repoRoot, Number(values.port), openBrowser, values['bind-host'], previewUrl, await restartPredecessor,
+        { devReviewSecret, devMergeEnabled });
       return;
     }
     case 'run':
@@ -387,6 +407,18 @@ async function main(): Promise<void> {
 
 // ---- serve -----------------------------------------------------------------
 
+/** The shell closes its private stdin pipe after sending this one per-process secret.
+ * Older shell versions send EOF. Leave stdin to CLI callers and headless workflows. */
+function readDesktopReviewSecret(): string | undefined {
+  if (process.env.CEZ_DESKTOP !== '1' || process.env.CEZ_SUPERVISED !== '1' || process.stdin.isTTY) return undefined;
+  try {
+    const secret = readFileSync(0, 'utf8');
+    return /^[a-f0-9]{64}$/.test(secret) ? secret : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function serveCommand(
   repoRoot: string,
   preferredPort: number,
@@ -394,8 +426,10 @@ async function serveCommand(
   bindHost?: string,
   previewUrl?: string,
   restartPredecessor?: RestartPredecessor,
+  { devReviewSecret, devMergeEnabled }: Pick<Parameters<typeof startServer>[0], 'devReviewSecret' | 'devMergeEnabled'> = {},
 ): Promise<void> {
   bootMark('modules');
+  const desktopReviewSecret = readDesktopReviewSecret();
   // A failing request or task must not take the whole cockpit down, and must leave a trace.
   installCrashLogging({ report: (reason) => reportError(reason, { source: 'process', handler: 'unhandledRejection' }) });
   const runtimeId = newRuntimeId();
@@ -630,7 +664,14 @@ async function serveCommand(
         // The old process stops here, so it reports its own stop before handing over (bounded).
         track('app_stop', { label: 'restart' });
         void flushTelemetry(1_000).finally(() => void releaseRuntime().finally(() =>
-          restartProcess({ server: httpServer, args: process.argv.slice(2), port, supervised: isSupervised() }),
+          restartProcess({
+            server: httpServer, args: process.argv.slice(2), port, supervised: isSupervised(),
+            ...(devReviewSecret ? { env: {
+              ...process.env,
+              CEZ_DEV_REVIEW_SECRET: devReviewSecret,
+              ...(devMergeEnabled ? { CEZ_DEV_MERGE: '1' } : {}),
+            } } : {}),
+          }),
         ));
       }).catch((error: unknown) => {
         console.error('cezar: lifecycle shutdown failed before restart', error);
@@ -691,6 +732,9 @@ async function serveCommand(
     version,
     runtimeId,
     runtimeHandoffToken: cockpitLease?.ownership.identity.token,
+    ...(desktopReviewSecret ? { desktopReviewSecret } : {}),
+    ...(devReviewSecret ? { devReviewSecret } : {}),
+    ...(devMergeEnabled ? { devMergeEnabled } : {}),
     update,
     bootProjectId,
     semaphore,
