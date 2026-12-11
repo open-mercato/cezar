@@ -14,8 +14,8 @@ vi.mock('./new-view-shell', () => ({
   useWorkspaceCrumb: () => ({ title: 'crumb', subtitle: null, leading: null }),
 }))
 vi.mock('./workspace-chat', () => ({
-  WorkspaceChatRoute: ({ workspace: page, back, actions }: { workspace: { name: string }; back: { to: string; label: string }; actions?: ReactNode }) =>
-    createElement('section', { 'data-slot': 'chat-route', 'data-back': back.to }, page.name, actions),
+  WorkspaceChatRoute: ({ workspace: page, actions }: { workspace: { name: string }; actions?: ReactNode }) =>
+    createElement('section', { 'data-slot': 'chat-route' }, page.name, actions),
 }))
 vi.mock('./phone-workspace-goals', () => ({
   PhoneWorkspaceGoals: ({ workspace: page }: { workspace: { name: string } }) => createElement('section', { 'data-slot': 'goals-route' }, page.name),
@@ -51,29 +51,31 @@ function renderAt(url: string) {
   )
 }
 
-describe('a workspace opens its manager chat', () => {
-  it.each([false, true])('redirects the old overview URL to the chat, search and hash kept (phone: %s)', async (phone) => {
+describe('a workspace opens its goals list on a phone, its chat on desktop', () => {
+  it.each([
+    [false, '/ws/ws-alpha/chat?goals=all#needs-you', 'chat-route'],
+    [true, '/ws/ws-alpha/goals?goals=all#needs-you', 'goals-route'],
+  ])('redirects the old overview URL, search and hash kept (phone: %s)', async (phone, target, slot) => {
     mocks.phone = phone
     renderAt('/ws/ws-alpha?goals=all#needs-you')
-    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/ws/ws-alpha/chat?goals=all#needs-you'))
-    expect((await screen.findByText('Sample Workspace')).closest('[data-slot="chat-route"]')).not.toBeNull()
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe(target))
+    expect((await screen.findByText('Sample Workspace')).closest(`[data-slot="${slot}"]`)).not.toBeNull()
   })
 
-  it('heads the desktop chat with the workspace menu and settings, back to Workspaces', async () => {
+  it('heads the desktop chat with the workspace menu and settings', async () => {
     const { container } = renderAt('/ws/ws-alpha/chat')
     await screen.findByText('Sample Workspace')
     const route = container.querySelector('[data-slot="chat-route"]')!
-    expect(route.getAttribute('data-back')).toBe('/w')
     expect(route.querySelector('[data-slot="more-menu"]')).not.toBeNull()
     expect(screen.getByRole('link', { name: 'Settings for Sample Workspace' }).getAttribute('href')).toBe('/ws/ws-alpha/settings')
   })
 
+  // The phone chat's way up is the Workspaces tab to the goals list (new-view-tab-bar.test.tsx).
   it('leaves the workspace menu and settings out of the phone chat header', async () => {
     mocks.phone = true
     const { container } = renderAt('/ws/ws-alpha/chat')
     await screen.findByText('Sample Workspace')
     const route = container.querySelector('[data-slot="chat-route"]')!
-    expect(route.getAttribute('data-back')).toBe('/ws/ws-alpha/goals')
     expect(route.querySelector('[data-slot="more-menu"]')).toBeNull()
     expect(screen.queryByRole('link', { name: 'Settings for Sample Workspace' })).toBeNull()
   })
@@ -84,8 +86,8 @@ describe('a workspace opens its manager chat', () => {
     expect((await screen.findByText('Sample Workspace')).closest('[data-slot="goals-route"]')).not.toBeNull()
     cleanup()
     mocks.phone = false
-    renderAt('/ws/ws-alpha/goals')
-    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/ws/ws-alpha/chat'))
+    renderAt('/ws/ws-alpha/goals?x=1#needs-you')
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/ws/ws-alpha/chat?x=1#needs-you'))
   })
 
   it('shows a calm empty state with a way to open or create a manager when the workspace has none', async () => {

@@ -9,6 +9,7 @@ import {
   newViewHomeTarget,
   phoneGoalContext,
   phoneGoalTodoPath,
+  phonePlaceTab,
   phoneStackBack,
   phoneStackLabel,
   phoneTabHref,
@@ -159,6 +160,7 @@ describe('phoneStackLabel', () => {
     ['/w/tasks', 'Tasks'],
     ['/ws/m1/goals/g1/todo', 'Checklist'],
     [NEW_VIEW_WORKSPACES, 'Workspaces'],
+    ['/ws/m1/goals', 'cezar'],
     ['/ws/m1/chat', 'cezar'],
     // A stack saved before the overview became the chat still names the workspace.
     ['/ws/m1', 'cezar'],
@@ -166,5 +168,13 @@ describe('phoneStackLabel', () => {
     ['/ws/m1/routines', 'Back'],
   ])('%s reads %s', (url, label) => {
     expect(phoneStackLabel(url, names)).toBe(label)
+  })
+})
+
+describe('phonePlaceTab', () => {
+  const names = { workspace: (id: string) => (id === 'm1' ? 'cezar' : undefined), goal: () => 'New view on phones' }
+  it('sends a task with no goal to its workspace goals list, a goal task to its goal', () => {
+    expect(phonePlaceTab(emptyPhoneTabs(), '/w/tasks/p1/r1', names, () => ({ workspaceId: 'm1' }))).toEqual({ href: '/ws/m1/goals', label: 'cezar' })
+    expect(phonePlaceTab(emptyPhoneTabs(), '/w/tasks/p1/r1', names, () => ({ workspaceId: 'm1', goalId: 'g1' }))).toEqual({ href: '/ws/m1/goals/g1', label: 'New view on phones' })
   })
 })

@@ -690,7 +690,7 @@ describe('GoalPage on a phone', () => {
     expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
   })
 
-  it.each([false, true])('a direct task entry goes back to the phone workspace or desktop goal chat (phone: %s)', (phone) => {
+  it.each([false, true])('a direct task entry goes back to the phone goals list or desktop goal chat (phone: %s)', (phone) => {
     mocks.phone = phone
     const manager = managerFixture({ id: 'ws' })
     const page = <GoalPage manager={manager} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />
@@ -698,7 +698,7 @@ describe('GoalPage on a phone', () => {
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
         <MemoryRouter initialEntries={['/ws/ws/goals/g1/tasks/alpha/r1']}>
           <Routes>
-            <Route path="/ws/:workspaceId/chat" element={<p>Workspace chat</p>} />
+            <Route path="/ws/:workspaceId/goals" element={<p>Workspace goals</p>} />
             <Route path="/ws/:workspaceId/goals/:goalId" element={page} />
             <Route path="/ws/:workspaceId/goals/:goalId/tasks/:projectId/:id/:view?" element={page} />
           </Routes>
@@ -708,10 +708,10 @@ describe('GoalPage on a phone', () => {
     expect(screen.getByText('The task view')).toBeTruthy()
     const title = phone ? screen.getByRole('link', { name: 'Back to the goal’s chat' }) : screen.getByRole('link', { name: 'Ship it' })
     expect(Boolean(title.closest('h1'))).toBe(!phone)
-    expect(title.getAttribute('href')).toBe(phone ? '/ws/ws/chat' : '/ws/ws/goals/g1')
+    expect(title.getAttribute('href')).toBe(phone ? '/ws/ws/goals' : '/ws/ws/goals/g1')
     fireEvent.click(title)
     expect(screen.queryByText('The task view')).toBeNull()
-    if (phone) expect(screen.getByText('Workspace chat')).toBeTruthy()
+    if (phone) expect(screen.getByText('Workspace goals')).toBeTruthy()
     else expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
   })
 

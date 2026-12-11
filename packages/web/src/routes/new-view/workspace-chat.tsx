@@ -395,7 +395,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
 }
 
 /** A workspace's page (the old overview redirects here): its manager chat under the workspace's name. */
-export function WorkspaceChatRoute({ workspace, back, actions }: { workspace: ManagerSummary; back: { to: string; label: string }; actions?: ReactNode }) {
+export function WorkspaceChatRoute({ workspace, actions }: { workspace: ManagerSummary; actions?: ReactNode }) {
   const phone = useNewViewPhone()
   const { hash, state } = useLocation()
   const decisionId = phone ? decisionIdOf(anchorTarget(hash)) : undefined
@@ -411,7 +411,6 @@ export function WorkspaceChatRoute({ workspace, back, actions }: { workspace: Ma
       title={workspace.name}
       leading={<ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className={phone ? 'size-6' : 'size-[30px]'} sizes={phone ? '24px' : '30px'} />}
       {...(actions ? { actions } : {})}
-      back={back}
       fill
       slot="new-view-workspace-chat-page"
     >

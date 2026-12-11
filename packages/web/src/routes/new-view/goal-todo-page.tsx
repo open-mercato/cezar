@@ -10,7 +10,7 @@ import { inlineReferenceText } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 
 import { NewViewPage } from './new-view-shell'
-import { workspaceChatPath } from './paths'
+import { workspaceGoalsPath } from './paths'
 import { goalTaskCounts, goalTodoRows, NEW_VIEW_PHONE_TASKS } from './phone-tasks-model'
 import { TodoRowLink } from './todos-page'
 import { checklistTasksOf } from './todos-model'
@@ -33,7 +33,7 @@ export function GoalTodoPage({ workspace, goalId }: { workspace: ManagerSummary;
   if (index.loading) return <ScreenLoading label="Loading the checklist…" />
   if (!goal) {
     return (
-      <NewViewPage title="Checklist" back={{ to: workspaceChatPath(workspace.id), label: workspace.name }} slot="new-view-goal-todo">
+      <NewViewPage title="Checklist" back={{ to: workspaceGoalsPath(workspace.id), label: workspace.name }} slot="new-view-goal-todo">
         <Empty title="This goal is gone" text="It was deleted, or the link is from another computer." slot="goal-todo-missing" />
       </NewViewPage>
     )

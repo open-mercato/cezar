@@ -18,7 +18,7 @@ import { PhoneWorkspaces } from './phone-workspaces'
 import { PhoneWorkspaceGoals } from './phone-workspace-goals'
 import { activePhoneWorkspace, newViewHomeTarget, phoneNowDestination } from './phone-navigation'
 import { SayFirstRun } from './say-first-run'
-import { DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspaceGoalsPath, workspaceSettingsPath } from './paths'
+import { DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspaceHomePath, workspaceSettingsPath } from './paths'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 
 const DoneGoalsPage = lazyRoute('new-view/goal/done-goals', () => import('./goal/done-goals').then((module) => ({ default: module.DoneGoalsPage })))
@@ -169,11 +169,12 @@ function NewViewHome() {
   return <Navigate to={newViewHomeTarget(phone, workspaces)} replace />
 }
 
-/** A workspace opens its manager chat: the old overview URL redirects there, search and hash kept. */
+/** The old overview URL opens the workspace's own page (goals list on a phone, chat on desktop), search and hash kept. */
 function WorkspaceHomeRedirect() {
+  const phone = useNewViewPhone()
   const { workspaceId = '' } = useParams()
   const { search, hash } = useLocation()
-  return <Navigate to={`${workspaceChatPath(workspaceId)}${search}${hash}`} replace />
+  return <Navigate to={`${workspaceHomePath(workspaceId, phone)}${search}${hash}`} replace />
 }
 
 type WorkspacePage = 'chat' | 'goals' | 'new-goal' | 'goal' | 'goal-settings' | 'goal-todo' | 'routines' | 'done' | 'settings' | 'workflow' | 'workflow-new'
@@ -209,8 +210,7 @@ function WorkspaceScope({ page }: { page: WorkspacePage }) {
 function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }: { workspace: ManagerSummary; workspaces: readonly ManagerSummary[]; page: WorkspacePage; goalId: string; workflowName: string }) {
   const phone = useNewViewPhone()
   const location = useLocation()
-  // On a phone a workspace is its goals list; desktop lists them in the sidebar and opens the chat.
-  const upToWorkspace = { to: phone ? workspaceGoalsPath(workspace.id) : workspaceChatPath(workspace.id), label: workspace.name }
+  const upToWorkspace = { to: workspaceHomePath(workspace.id, phone), label: workspace.name }
   const settings = (
     <Button asChild variant="ghost" size="icon-sm" aria-label={`Settings for ${workspace.name}`} title="Workspace settings">
       <Link to={workspaceSettingsPath(workspace.id)}><SettingsIcon aria-hidden="true" /></Link>
@@ -229,10 +229,12 @@ function WorkspacePageBody({ workspace, workspaces, page, goalId, workflowName }
   }
   // F5's goal settings popover opens over F1's goal page (preview integration, STACK.md).
   if (page === 'goal' || page === 'goal-settings') return <GoalPage key={goalId} manager={workspace} workspaces={workspaces} goalId={goalId} back={upToWorkspace} settingsOpen={page === 'goal-settings'} />
-  if (page === 'goals') return phone ? <PhoneWorkspaceGoals workspace={workspace} /> : <Navigate to={workspaceChatPath(workspace.id)} replace />
+  // Desktop lists a workspace's goals in the sidebar, so its goals URL opens the chat.
+  if (page === 'goals') return phone ? <PhoneWorkspaceGoals workspace={workspace} /> : <Navigate to={`${workspaceChatPath(workspace.id)}${location.search}${location.hash}`} replace />
   if (page === 'chat') {
+    // No back: the phone header has none on a workspace (item-a85792), its way up is the Workspaces tab.
     const actions = phone ? undefined : <><WorkspaceMoreMenu workspace={workspace} workspaces={workspaces} />{settings}</>
-    return <WorkspaceChatRoute workspace={workspace} back={phone ? upToWorkspace : { to: NEW_VIEW_HOME, label: 'Workspaces' }} actions={actions} />
+    return <WorkspaceChatRoute workspace={workspace} actions={actions} />
   }
   if (page === 'goal-todo') return <GoalTodoPage workspace={workspace} goalId={goalId} />
   if (page === 'done') return <DoneGoalsPage workspaceId={workspace.id} back={upToWorkspace} />

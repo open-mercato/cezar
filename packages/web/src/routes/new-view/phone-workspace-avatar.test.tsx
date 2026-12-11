@@ -59,7 +59,7 @@ describe('manager avatars on the phone (item-bc3e83)', () => {
     shell.phone = phone
     const workspace = { id: 'ws-sample', name: 'Sample Workspace', avatar: 5 } as Parameters<typeof WorkspaceChatRoute>[0]['workspace']
     const actions = phone ? undefined : createElement('button', { type: 'button' }, 'Sample action')
-    const { container } = inRouter(createElement(WorkspaceChatRoute, { workspace, back: { to: '/w', label: 'Workspaces' }, actions }))
+    const { container } = inRouter(createElement(WorkspaceChatRoute, { workspace, actions }))
     const header = container.querySelector('[data-page="new-view-workspace-chat-page"] header')!
     expect(header.firstElementChild?.getAttribute('data-avatar')).toBe('5')
     expect(header.querySelector('h1')?.textContent).toBe('Sample Workspace')
