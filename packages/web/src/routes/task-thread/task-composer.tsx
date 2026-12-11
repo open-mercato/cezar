@@ -226,7 +226,7 @@ export function TaskDock({
       data-floating={floating || undefined}
       style={style}
       className={cn(
-        'group/dock sticky bottom-[var(--kb,0px)] z-10 min-w-0 bg-background px-3 pt-1 pb-2 max-md:border-t max-md:border-border md:px-6 md:pt-1.5 md:pb-4',
+        'sticky bottom-[var(--kb,0px)] z-10 min-w-0 bg-background px-3 pt-1 pb-2 max-md:border-t max-md:border-border md:px-6 md:pt-1.5 md:pb-4 group/dock',
         floating && 'pointer-events-none bg-transparent max-md:border-t-0 [&_[data-slot=composer]]:shadow-lg',
         className,
       )}
