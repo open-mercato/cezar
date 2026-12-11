@@ -230,7 +230,7 @@ describe('GoalRoutines (variant C)', () => {
   })
 
   it('never renders a non-web run destination as a link', () => {
-    state.routines = [routine({ runs: [{ ...run('done', 'Report'), dest: { label: 'x', href: 'javascript:alert(1)' } }] })]
+    state.routines = [routine({ runs: [{ ...run('done', 'Report'), dest: { label: 'x', href: 'javascript:void 0' } }] })]
     renderSection()
     expect(document.querySelector('[data-slot="goal-routine-run-link"]')).toBeNull()
     expect(document.querySelector('a[href^="javascript:"]')).toBeNull()
