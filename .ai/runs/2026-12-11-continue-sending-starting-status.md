@@ -67,8 +67,8 @@ When a user sends a follow-up message to a settled task (`done`, `review`, `fail
 
 ### Phase 2: Web UI (`sending…` before 200 → `starting` after 200 → `running`)
 
-- [ ] 2.1 Add `useHasSendingMessage` selector and tests in `pending-messages`
-- [ ] 2.2 Render `sending…` and `starting` in `attention`, `run-header`, `tasks-overview`, `global-tasks`, and `current-tasks` with tests
+- [x] 2.1 Add `useHasSendingMessage` selector and tests in `pending-messages` — 8a9f9e513
+- [x] 2.2 Render `sending…` and `starting` in `attention`, `run-header`, `tasks-overview`, `global-tasks`, and `current-tasks` with tests — 8a9f9e513
 
 ### Phase 3: Validation, review, and PR finalization
 
