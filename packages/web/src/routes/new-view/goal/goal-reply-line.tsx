@@ -734,7 +734,7 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
         </div>
         {/* Top right, a quiet way to the switch, never a one-click off (user, 2 Dec); a phone shortens it. */}
         {scope && decision.kind === 'action' && decision.action.type === 'merge-pr' ? (
-          <Link to={`${workspaceSettingsPath(scope.workspaceId)}#merges`} aria-label="Stop proposing merges…" title="Stop proposing merges: workspace settings › Propose merges" data-slot="goal-reply-merge-settings" className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-label font-normal text-soft-foreground underline-offset-2 hover:text-foreground hover:underline">
+          <Link to={`${workspaceSettingsPath(scope.workspaceId)}#merges`} aria-label="Stop proposing merges…" title="Stop proposing merges: workspace settings › Merges" data-slot="goal-reply-merge-settings" className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-label font-normal text-soft-foreground underline-offset-2 hover:text-foreground hover:underline">
             <SettingsIcon aria-hidden="true" className="size-3" />
             <span>Stop proposing<span className="max-md:hidden"> merges…</span></span>
           </Link>
