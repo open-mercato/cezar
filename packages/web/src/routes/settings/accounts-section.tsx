@@ -3,7 +3,7 @@ import { ExternalLinkIcon, IdCardIcon } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
 
-import { ApiError, putWorkspaceConfig, recheckApiKeyAccount, signOutApiKeyAccount } from '@/api/client'
+import { ApiError, recheckApiKeyAccount, signOutApiKeyAccount } from '@/api/client'
 
 import {
   useAgentAccountDetails,
@@ -18,6 +18,7 @@ import {
   useProviderStatus,
   useRemoveAgentProfile,
   useRunnerModelCatalogs,
+  useSaveWorkspaceConfig,
   useSelectAgentProfile,
   useUpdateAgentProfile,
   useWorkspaceConfig,
@@ -30,7 +31,6 @@ import {
   type BackendCheck,
   type ProviderId,
   type Runner,
-  type SetWorkspaceConfigInput,
 } from '@open-mercato/cezar-api-client'
 import { useAgentSetupSheet } from '@/components/agent-setup-sheet'
 import { CenteredState } from '@/components/centered-state'
@@ -136,6 +136,18 @@ const STATUS_PRESENTATION = {
 const AUTO_MODEL = '__auto__'
 
 export function AccountsCards() {
+  return (
+    <div data-slot="accounts-cards" className="flex flex-col gap-5">
+      {/* Machine-wide, so it must not depend on the agent-profiles query below erroring or loading. */}
+      <SettingsCard id="claude-permissions" slot="accounts-claude-permissions" title="Claude permissions">
+        <GlobalClaudePermissionMode />
+      </SettingsCard>
+      <AgentAccounts />
+    </div>
+  )
+}
+
+function AgentAccounts() {
   const profiles = useAgentProfiles()
 
   if (profiles.isPending) {
@@ -431,17 +443,12 @@ function InstalledAgentRow({
  * a stale value would keep seeding every unconfigured project.
  */
 function DefaultModelSelect({ runner }: { runner: Runner }) {
-  const queryClient = useQueryClient()
   const config = useWorkspaceConfig()
   const catalogs = useRunnerModelCatalogs()
   const [saved, flash] = useSavedFlash()
-  const save = useMutation({
-    mutationFn: (patch: SetWorkspaceConfigInput) => putWorkspaceConfig(patch),
-    onSuccess: (result) => {
-      queryClient.setQueryData(workspaceQueryKeys.config, result)
-      flash()
-    },
-    onError: (error: Error) => toast(error.message, { tone: 'danger' }),
+  const save = useSaveWorkspaceConfig({
+    onSuccess: flash,
+    onError: (error) => toast(error.message, { tone: 'danger' }),
   })
   if (config.data === undefined) return null
   const models = config.data.agentDefaults.models ?? {}
@@ -486,6 +493,70 @@ function DefaultModelSelect({ runner }: { runner: Runner }) {
   )
 }
 
+const GLOBAL_MODE_LABEL = 'Claude permission prompts (all projects)'
+/** Radix Select refuses an empty item value; this stands in for "no default" (`null` on the wire). */
+const NO_GLOBAL_MODE = 'default'
+const GLOBAL_MODE_OPTIONS = [
+  { value: NO_GLOBAL_MODE, label: 'Deny anything not allowed (default)' },
+  { value: 'manual', label: 'Ask me in the cockpit' },
+  { value: 'acceptEdits', label: 'Ask me; accept file edits automatically' },
+] as const
+
+/**
+ * The machine-wide `claudePermissionMode`: what every project that does not set its own runs. Same
+ * store and the same "defaults, never overrides" rule as the default agent above — a repository's
+ * own `.ai/cezar/config.json` wins, `off` included. `null` clears back to "deny".
+ */
+function GlobalClaudePermissionMode() {
+  const config = useWorkspaceConfig()
+  const [saved, flash] = useSavedFlash()
+  const save = useSaveWorkspaceConfig({
+    onSuccess: flash,
+    onError: (error) => toast(error.message, { tone: 'danger' }),
+  })
+  if (config.data === undefined) return null
+  const current = config.data.agentDefaults.claudePermissionMode ?? NO_GLOBAL_MODE
+  return (
+    <FormRow
+      slot="accounts-claude-permission-mode-row"
+      htmlFor="accounts-claude-permission-mode"
+      saved={saved}
+      label={GLOBAL_MODE_LABEL}
+      description="Applies to every project that does not set its own; a repository's own config wins. With an Ask option, Claude pauses and a card in the task offers Allow once, Always allow or Reject instead of denying. Autonomous and headless runs still deny."
+    >
+      <Select
+        value={current}
+        disabled={save.isPending}
+        onValueChange={(value) =>
+          save.mutate({
+            agentDefaults: {
+              claudePermissionMode: value === NO_GLOBAL_MODE ? null : (value as 'manual' | 'acceptEdits'),
+            },
+          })
+        }
+      >
+        <SelectTrigger
+          id="accounts-claude-permission-mode"
+          size="sm"
+          aria-label={GLOBAL_MODE_LABEL}
+          data-slot="accounts-claude-permission-mode"
+          data-value={current}
+          className="min-w-44 max-w-72"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent position="popper">
+          {GLOBAL_MODE_OPTIONS.map((option) => (
+            <SelectItem key={option.value} value={option.value}>
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </FormRow>
+  )
+}
+
 /**
  * What a project that has chosen nothing runs (spec 2026-07-29-agent-profiles): the default
  * agent, and for an agent with several logins, which one.
@@ -496,7 +567,6 @@ function DefaultModelSelect({ runner }: { runner: Runner }) {
  * `~/.cezar/agent-accounts.json`. Neither is committable — that is the point of them being here.
  */
 function DefaultsForNewProjects({ profiles }: { profiles: AgentProfilesResponse }) {
-  const queryClient = useQueryClient()
   const config = useWorkspaceConfig()
   const providerStatus = useProviderStatus()
   const setup = useAgentSetup({ latest: true })
@@ -504,13 +574,9 @@ function DefaultsForNewProjects({ profiles }: { profiles: AgentProfilesResponse 
   const select = useSelectAgentProfile()
   const [saved, flash] = useSavedFlash()
 
-  const save = useMutation({
-    mutationFn: (patch: SetWorkspaceConfigInput) => putWorkspaceConfig(patch),
-    onSuccess: (result) => {
-      queryClient.setQueryData(workspaceQueryKeys.config, result)
-      flash()
-    },
-    onError: (error: Error) => toast(error.message, { tone: 'danger' }),
+  const save = useSaveWorkspaceConfig({
+    onSuccess: flash,
+    onError: (error) => toast(error.message, { tone: 'danger' }),
   })
 
   if (config.data === undefined) return null

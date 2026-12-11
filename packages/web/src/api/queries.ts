@@ -90,6 +90,7 @@ import {
   getWorkflows,
   getWorkflowNodes,
   getWorkspaceConfig,
+  putWorkspaceConfig,
   getWorkspaceUiState,
   getSkillsUpdate,
   getSelfUpdate,
@@ -167,6 +168,7 @@ import type {
   RunRecord,
   AgentFallbackCandidate,
   SelectAgentProfileInput,
+  SetWorkspaceConfigInput,
   SetAgentConfigInput,
   TaskActionSurface,
   UpdateAgentProfileInput,
@@ -1986,6 +1988,29 @@ export function useWorkspaceConfig() {
   return useQuery({
     queryKey: workspaceQueryKeys.config,
     queryFn: ({ signal }) => getWorkspaceConfig({ signal }),
+  })
+}
+
+/**
+ * `PUT /api/v1/workspace/config` — the one save every global-settings control that writes through
+ * `useWorkspaceConfig` shares. The answer lands straight in the workspace cache. `agentDefaults` is
+ * what a repo that has said nothing RESOLVES to, so the per-project `GET /config` (the effective
+ * value and the "Inherit global (…)" label) is stale the moment it lands: every project's config
+ * query is invalidated too. Caller-specific work (a "Saved" flash) goes in `onSuccess`.
+ */
+export function useSaveWorkspaceConfig(options: { onSuccess?: () => void; onError?: (error: Error) => void } = {}) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (patch: SetWorkspaceConfigInput) => putWorkspaceConfig(patch),
+    onSuccess: (result) => {
+      queryClient.setQueryData(workspaceQueryKeys.config, result)
+      // Keys are `[projectScope, 'config']`; the workspace one is `['workspace', 'config']`.
+      void queryClient.invalidateQueries({
+        predicate: ({ queryKey }) => queryKey[1] === 'config' && queryKey[0] !== 'workspace',
+      })
+      options.onSuccess?.()
+    },
+    onError: options.onError,
   })
 }
 
