@@ -749,12 +749,31 @@ export function resolveGoalTasks(
     ownByProject.set(ref.projectId, set);
   }
   const routineKeys = new Set(routineTasks.map((task) => `${task.projectId}/${task.runId}`));
+  // A review run for a PR may lack its own `prEnded` stamp even though another run in the same
+  // project already recorded the PR as merged. Reuse that verified merge state when unresolved.
+  const mergedPrByProject = new Map<string, Map<number, string>>();
+  const mergedEndOf = (projectId: string, prNumber: number): string | undefined => {
+    let byNumber = mergedPrByProject.get(projectId);
+    if (!byNumber) {
+      byNumber = new Map();
+      for (const candidate of runsByProject.get(projectId)?.values() ?? []) {
+        if (candidate.prEnded?.state === 'merged') {
+          const existing = byNumber.get(candidate.prEnded.number);
+          if (!existing || candidate.prEnded.at > existing) byNumber.set(candidate.prEnded.number, candidate.prEnded.at);
+        }
+      }
+      mergedPrByProject.set(projectId, byNumber);
+    }
+    return byNumber.get(prNumber);
+  };
   for (const ref of goalRunRefs(goal, routineTasks)) {
     const runs = runsByProject.get(ref.projectId);
     const run = runs?.get(ref.runId);
     if (!run) continue;
     const source = context?.get(ref.projectId);
-    const pr = goalTaskPr(run, source);
+    const rawPr = goalTaskPr(run, source);
+    const mergedAt = rawPr && !rawPr.status ? mergedEndOf(ref.projectId, rawPr.number) : undefined;
+    const pr = rawPr && mergedAt ? { ...rawPr, status: 'merged' as const, endedAt: rawPr.endedAt ?? mergedAt } : rawPr;
     const title = run.titleSummary ?? run.title;
     const taskOutcome = goalChecklistOutcome([title], pr?.number) ? undefined : taskChecklistOutcome(run, pr?.number);
     const branch = goalRunBranch(run, source);

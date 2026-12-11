@@ -491,16 +491,40 @@ function prKeyFromItemId(id: string): string | undefined {
 }
 
 function isPureDuplicatePrItem(item: GoalChecklistUserItem): boolean {
-  if (item.fromMessageId || item.tryIt || item.tryVerdict || item.doneBy === 'user' || item.doneBy === 'manager') return false;
+  if (
+    item.fromMessageId ||
+    item.tryIt ||
+    item.tryVerdict ||
+    item.reopened ||
+    item.doneBy === 'user' ||
+    item.doneBy === 'manager'
+  ) return false;
   if (item.id.startsWith('pr:')) return item.addedBy !== 'user';
   return item.addedBy === 'manager' && item.finalRole === 'merge' && Boolean(item.task || item.fixedIn?.goalPr);
 }
 
 /**
+ * Whether `item` can tick on its own PR's merge: not a review/verify gate, not already settled
+ * through `goal-pr`, and (when runs are known) its linked task can implement fixes.
+ */
+function canCarryPrMerge(
+  item: GoalChecklistUserItem,
+  runsByProject?: GoalRunsByProject,
+): boolean {
+  const gate = goalChecklistFinalRole(item);
+  if (gate === 'review' || gate === 'verify') return false;
+  if (item.doneBy === 'goal-pr' || item.fixedIn?.goalPr) return false;
+  if (!runsByProject) return true;
+  if (!item.task) return false;
+  const run = runsByProject.get(item.task.projectId)?.get(item.task.runId);
+  return run !== undefined && canFixChecklistItem(run);
+}
+
+/**
  * Removes pure duplicate PR checklist items (`pr:<project>#<n>` or automatic manager merge-gate
- * items) when another non-dismissed checklist item already carries that PR or task. Never removes
- * items added by the user by hand. When merging a duplicate into a carrier without a linked task,
- * carries the task across and preserves the checklist order slot.
+ * items) when another non-dismissed checklist item that can tick on that PR's merge already
+ * carries it. Never removes user-added items, reopened items, items with their own history, or
+ * `finalRole: 'merge'` gates for the goal PR.
  */
 export function dedupeGoalChecklist(
   goal: Goal,
@@ -512,35 +536,44 @@ export function dedupeGoalChecklist(
   if (!mine?.length && !history?.length) return goal;
   const dismissed = goal.checklist?.dismissed ?? {};
   const taskKey = (ref: { projectId: string; runId: string }) => `${ref.projectId}/${ref.runId}`;
+  const goalPr = runsByProject ? goalPrOf(goal, runsByProject, context) : undefined;
+  const goalPrKey = goalPr ? `${goalPr.projectId}#${goalPr.number}` : undefined;
 
   const carrierPrs = new Map<string, Set<string>>();
   const candidatePrs = new Map<string, Set<string>>();
   const candidates = new Set<string>();
+  const eligibleCarriers = new Set<string>();
 
   for (const item of mine ?? []) {
     const idPr = prKeyFromItemId(item.id);
-    const goalPr = item.fixedIn?.goalPr ? `${item.fixedIn.goalPr.projectId}#${item.fixedIn.goalPr.number}` : undefined;
+    const fixedGoalPr = item.fixedIn?.goalPr ? `${item.fixedIn.goalPr.projectId}#${item.fixedIn.goalPr.number}` : undefined;
     const isCandidate = isPureDuplicatePrItem(item);
     if (isCandidate) candidates.add(item.id);
+    const eligible = canCarryPrMerge(item, runsByProject);
+    if (eligible) eligibleCarriers.add(item.id);
     const carrierSet = new Set<string>();
     const candSet = new Set<string>();
     if (idPr) {
       carrierSet.add(idPr);
       candSet.add(idPr);
     }
-    if (goalPr) {
-      carrierSet.add(goalPr);
-      candSet.add(goalPr);
+    if (fixedGoalPr) {
+      candSet.add(fixedGoalPr);
     }
     if (runsByProject && item.task) {
       const runs = runsByProject.get(item.task.projectId);
       const run = runs?.get(item.task.runId);
       if (run) {
-        for (const pr of landingPrs(item.task.projectId, run, runs, context) ?? []) {
-          carrierSet.add(`${pr.projectId}#${pr.number}`);
-        }
-        for (const pr of ownedGoalPrs(run, context?.get(item.task.projectId), runs)) {
+        const owned = ownedGoalPrs(run, context?.get(item.task.projectId), runs);
+        for (const pr of owned) {
           if (pr.status !== 'closed') candSet.add(`${item.task.projectId}#${pr.number}`);
+        }
+        // Only PRs this task itself owns (or legacy top-level PRs it ticks on) count as carrier PRs;
+        // a child that merely inherits its parent's goal PR via `landingPrs` does not tick on merge.
+        if (eligible) {
+          for (const pr of goalItemRunPrs(run, context?.get(item.task.projectId), runs)) {
+            if (pr.status !== 'closed') carrierSet.add(`${item.task.projectId}#${pr.number}`);
+          }
         }
       }
     }
@@ -556,6 +589,9 @@ export function dedupeGoalChecklist(
     const dup = items[i]!;
     if (!candidates.has(dup.id) || dismissed[dup.id]) continue;
     const dupPrs = candidatePrs.get(dup.id)!;
+    // Never fold a `finalRole: 'merge'` gate for the goal PR.
+    // Without runs (the load path) `fixedIn.goalPr` is the only goal-PR evidence.
+    if (dup.finalRole === 'merge' && (dup.fixedIn?.goalPr || (goalPrKey && dupPrs.has(goalPrKey)))) continue;
     const dupTaskKey = dup.task ? taskKey(dup.task) : undefined;
     let carrier: GoalChecklistUserItem | undefined;
     // Prefer a real (non-candidate) item; if only another candidate matches, keep the earlier one.
@@ -563,7 +599,7 @@ export function dedupeGoalChecklist(
       for (let j = 0; j < items.length; j += 1) {
         if (i === j) continue;
         const other = items[j]!;
-        if (dismissed[other.id] || removedInto.has(other.id)) continue;
+        if (dismissed[other.id] || removedInto.has(other.id) || !eligibleCarriers.has(other.id)) continue;
         const otherIsCandidate = candidates.has(other.id);
         if (preferNonCandidate ? otherIsCandidate : (!otherIsCandidate || j > i)) continue;
         if (dup.done !== other.done) continue;

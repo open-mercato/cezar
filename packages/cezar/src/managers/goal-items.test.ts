@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { goalItemWorkSchema, type Goal, type GoalChecklistUserItem } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
 import { applyDetectedFixes, childLandedInParent, clearChildLandedCache, dedupeGoalChecklist, detectFixedItems, itemWorkOf } from './goal-items.ts';
+import { goalChecklistPriorities } from './goal-priorities.ts';
 import type { GoalPrContext } from './goal-prs.ts';
 import { withLandedChecklist } from './routines.ts';
 
@@ -593,7 +594,7 @@ describe('dedupeGoalChecklist', () => {
     expect(deduped.checklistOrder).toEqual(['item-work', 'item-other']);
   });
 
-  it('keeps any item the user added by hand and keeps standalone PR items with no matching item', () => {
+  it('keeps user-added pr: items, reopened pr: items, items with their own history, and standalone pr: items', () => {
     const task = { projectId: 'p1', runId: 'r1' };
     const runs = new Map([['p1', new Map([
       ['r1', run({ id: 'r1', pullRequestUrl: 'https://github.com/acme/repo/pull/88' })],
@@ -603,12 +604,129 @@ describe('dedupeGoalChecklist', () => {
       checklist: {
         mine: [
           { id: 'item-work', title: 'Refactor ledger', done: false, task, addedBy: 'user' },
-          { id: 'item-hand', title: 'Merge PR 88 after QA', done: false, task, addedBy: 'user' },
-          { id: 'pr:p1#89', title: 'Unrelated PR', done: false, finalRole: 'merge', task: { projectId: 'p1', runId: 'r2' }, addedBy: 'manager' },
+          { id: 'pr:p1#88', title: 'User-added PR row', done: false, task, addedBy: 'user' },
+          { id: 'pr:p1#89', title: 'Standalone PR', done: false, finalRole: 'merge', task: { projectId: 'p1', runId: 'r2' }, addedBy: 'manager' },
         ],
       },
     });
-    const deduped = dedupeGoalChecklist(goal, runs);
-    expect(deduped.checklist?.mine?.map((entry) => entry.id)).toEqual(['item-work', 'item-hand', 'pr:p1#89']);
+    expect(dedupeGoalChecklist(goal, runs).checklist?.mine?.map((entry) => entry.id)).toEqual([
+      'item-work', 'pr:p1#88', 'pr:p1#89',
+    ]);
+
+    const reopenedGoal = baseGoal({
+      checklist: {
+        mine: [
+          { id: 'item-work', title: 'Refactor ledger', done: false, task, addedBy: 'user' },
+          { id: 'pr:p1#88', title: 'Reopened PR row', done: false, task, reopened: true, addedBy: 'manager' },
+        ],
+      },
+    });
+    expect(dedupeGoalChecklist(reopenedGoal, runs).checklist?.mine?.map((entry) => entry.id)).toEqual([
+      'item-work', 'pr:p1#88',
+    ]);
+    // Also preserved on load without runsByProject.
+    expect(dedupeGoalChecklist(reopenedGoal).checklist?.mine?.map((entry) => entry.id)).toEqual([
+      'item-work', 'pr:p1#88',
+    ]);
+
+    const withHistoryGoal = baseGoal({
+      checklist: {
+        mine: [
+          { id: 'item-work', title: 'Refactor ledger', done: false, task, addedBy: 'user' },
+          { id: 'pr:p1#88', title: 'Raised in chat', done: false, task, fromMessageId: 'msg-1', addedBy: 'manager' },
+        ],
+      },
+    });
+    expect(dedupeGoalChecklist(withHistoryGoal, runs).checklist?.mine?.map((entry) => entry.id)).toEqual([
+      'item-work', 'pr:p1#88',
+    ]);
+  });
+
+  it('keeps a goal-PR merge gate on the load path, where no runs are known', () => {
+    const goal = baseGoal({
+      checklist: {
+        mine: [
+          { id: 'pr:p1#90', title: 'PR #90', done: false, task: { projectId: 'p1', runId: 'lead' }, addedBy: 'manager' },
+          { id: 'item-merge-gate', title: 'Merge goal PR', done: false, task: { projectId: 'p1', runId: 'child' }, finalRole: 'merge', addedBy: 'manager', fixedIn: { at, goalPr: { projectId: 'p1', number: 90 } } },
+        ],
+      },
+    });
+    expect(dedupeGoalChecklist(goal).checklist?.mine?.map((entry) => entry.id)).toEqual(['pr:p1#90', 'item-merge-gate']);
+  });
+
+  it('never folds a manager merge gate for the goal PR into a child item or review gate', () => {
+    const leadRun = run({ id: 'lead', pullRequestUrl: 'https://github.com/acme/repo/pull/90' });
+    const childRun = run({
+      id: 'child-1',
+      dispatch: { rootRunId: 'lead', parentRunId: 'lead' },
+    });
+    const reviewRun = run({ id: 'rev-1', workflow: 'review-pr', readOnly: true });
+    const runs = new Map([['p1', new Map([
+      ['lead', leadRun],
+      ['child-1', childRun],
+      ['rev-1', reviewRun],
+    ])]]);
+    const goal = baseGoal({
+      taskRefs: [{ projectId: 'p1', runId: 'lead', linkedAt: at }],
+      checklist: {
+        mine: [
+          { id: 'item-child', title: 'Fix billing retry', done: false, task: { projectId: 'p1', runId: 'child-1' }, fixedIn: { at, goalPr: { projectId: 'p1', number: 90 } }, addedBy: 'user' },
+          { id: 'item-review', title: 'Review PR #90', done: false, task: { projectId: 'p1', runId: 'rev-1' }, finalRole: 'review', addedBy: 'manager' },
+          { id: 'item-merge-gate', title: 'Merge goal PR', done: false, task: { projectId: 'p1', runId: 'lead' }, finalRole: 'merge', addedBy: 'manager' },
+        ],
+      },
+    });
+    const shown = withLandedChecklist(goal, runs);
+    expect(shown.checklist?.mine?.map((entry) => entry.id)).toEqual(['item-child', 'item-review', 'item-merge-gate']);
+    expect(shown.checklist?.mine?.find((entry) => entry.id === 'item-merge-gate')?.done).toBe(false);
+
+    // Once the goal PR merges, the manager merge gate ticks as landed.
+    const mergedRuns = new Map([['p1', new Map([
+      ['lead', run({ id: 'lead', pullRequestUrl: 'https://github.com/acme/repo/pull/90', prEnded: { number: 90, state: 'merged', at } })],
+      ['child-1', childRun],
+      ['rev-1', reviewRun],
+    ])]]);
+    const merged = withLandedChecklist(goal, mergedRuns);
+    expect(merged.checklist?.mine?.find((entry) => entry.id === 'item-merge-gate')).toMatchObject({ done: true, doneBy: 'landed' });
+  });
+
+  it('keeps the standalone pr: row for a review run linked to the PR, and lets an implementing item take over and tick on merge', () => {
+    const url = 'https://github.com/acme/repo/pull/95';
+    const reviewRun = run({ id: 'rev-95', title: 'Review PR #95', workflow: 'review-pr', readOnly: true, pullRequestUrl: url });
+    const implRun = run({ id: 'impl-95', title: 'Implement invoice export', workflow: 'quick-task', pullRequestUrl: url });
+    const reviewGoal = baseGoal({
+      taskRefs: [{ projectId: 'p1', runId: 'rev-95', linkedAt: at }],
+      checklist: {
+        mine: [{ id: 'item-rev', title: 'Check invoice export PR', done: false, task: { projectId: 'p1', runId: 'rev-95' }, addedBy: 'user' }],
+      },
+    });
+    const reviewRunsOpen = new Map([['p1', new Map([['rev-95', reviewRun]])]]);
+    expect(goalChecklistPriorities(reviewGoal, reviewRunsOpen).map(({ id, finalRole, done }) => [id, finalRole, done])).toEqual([
+      ['item-rev', undefined, false],
+      ['pr:p1#95', 'merge', false],
+    ]);
+    const reviewRunsMerged = new Map([['p1', new Map([['rev-95', { ...reviewRun, prEnded: { number: 95, state: 'merged' as const, at } }]])]]);
+    // Once PR #95 merges, pr:p1#95 settles out of open priorities while the review item stays open.
+    expect(goalChecklistPriorities(reviewGoal, reviewRunsMerged).map(({ id, done }) => [id, done])).toEqual([
+      ['item-rev', false],
+    ]);
+    expect(withLandedChecklist(reviewGoal, reviewRunsMerged).checklist?.mine?.[0]?.done).toBe(false);
+
+    // An implementing item takes over pr:p1#95, keeps finalRole: 'merge', and ticks when the PR merges.
+    const implGoal = baseGoal({
+      taskRefs: [{ projectId: 'p1', runId: 'impl-95', linkedAt: at }],
+      checklist: {
+        mine: [{ id: 'item-impl', title: 'Implement invoice export', done: false, task: { projectId: 'p1', runId: 'impl-95' }, addedBy: 'user' }],
+      },
+    });
+    const implRunsOpen = new Map([['p1', new Map([['impl-95', implRun]])]]);
+    expect(goalChecklistPriorities(implGoal, implRunsOpen).map(({ id, finalRole, done }) => [id, finalRole, done])).toEqual([
+      ['item-impl', 'merge', false],
+    ]);
+    const implRunsMerged = new Map([['p1', new Map([['impl-95', { ...implRun, prEnded: { number: 95, state: 'merged' as const, at } }]])]]);
+    expect(withLandedChecklist(implGoal, implRunsMerged).checklist?.mine?.[0]).toMatchObject({ id: 'item-impl', done: true, doneBy: 'landed' });
+    expect(goalChecklistPriorities(implGoal, implRunsMerged).map(({ id, done }) => [id, done])).toEqual([
+      ['item-impl', true],
+    ]);
   });
 });

@@ -2,13 +2,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import lockfile from 'proper-lockfile';
-import { goalChecklistTitle, goalPrChecklistTitle, type Goal, type GoalItemRemoval, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
+import { goalChecklistFinalRole, goalChecklistTitle, goalPrChecklistTitle, type Goal, type GoalItemRemoval, type Manager, type ManagerMessage } from '@open-mercato/cezar-contract';
 import { assertCezarHomeWriteIsSandboxed } from '../paths.ts';
 import type { RunRecord } from '../runs/store.ts';
 import type { ManagerRefusal } from './engine.ts';
 import { goalRoutineReads } from './goal-routine-reads.ts';
 import { projectGoalRoutineWork } from './goal-routine-checklist.ts';
-import { goalItemWork } from './goal-items.ts';
+import { canFixChecklistItem, goalItemWork } from './goal-items.ts';
 import { cachedGoalPrContext } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { goalRunRefs, resolveGoalTasks, withLandedChecklist } from './routines.ts';
@@ -71,11 +71,18 @@ function readItem(goal: Goal, itemId: string, scope: Scope, store: GoalsStore, f
     if (!finishing) {
       const work = goalItemWork(shown, runs, context);
       const prKey = `${first.projectId}#${first.prNumber}`;
-      const coveredByOpenMine = (shown.checklist?.mine ?? []).some((item) =>
-        !item.done && !checklist?.dismissed?.[item.id] && (
-          (item.task && group.some((task) => taskKey(task) === taskKey(item.task!))) ||
-          (work?.[item.id]?.prs ?? []).some((pr) => `${pr.projectId}#${pr.number}` === prKey)
-        ));
+      const coveredByOpenMine = (shown.checklist?.mine ?? []).some((item) => {
+        if (item.done || checklist?.dismissed?.[item.id] || !item.task) return false;
+        const gate = goalChecklistFinalRole(item);
+        // Same eligibility as goal-priorities.ts `checklistRows`, so a shown row is always resolvable.
+        if (gate === 'review' || gate === 'verify' || item.doneBy === 'goal-pr' || item.fixedIn) return false;
+        const run = runs.get(item.task.projectId)?.get(item.task.runId);
+        if (!run || !canFixChecklistItem(run)) return false;
+        // A dispatched child's PRs are inherited from its parent; it does not tick on their merge.
+        const prs = run.dispatch?.parentRunId ? [] : work?.[item.id]?.prs ?? [];
+        return group.some((task) => taskKey(task) === taskKey(item.task!)) ||
+          prs.some((pr) => `${pr.projectId}#${pr.number}` === prKey);
+      });
       if (coveredByOpenMine) return undefined;
     }
     const isReview = (task: typeof first) => /review/i.test(task.workflow) || /^(re-?)?review\b/i.test(task.title.trim());
