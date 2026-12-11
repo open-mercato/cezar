@@ -261,12 +261,26 @@ export function queryRunsIndex(
   const byKey = new Map<string, RunIndexEntry>();
   for (const run of scoped) byKey.set(taskKey(run.projectId, run.id), run);
 
+  // Every descendant hangs off its TOP-LEVEL ancestor, so grandchildren ride along with the tree.
+  const topAncestorKey = (run: RunIndexEntry): string | undefined => {
+    let current = run;
+    let found: string | undefined;
+    const seen = new Set<string>();
+    for (;;) {
+      const parentId = current.dispatch?.parentRunId;
+      const parentKey = parentId ? taskKey(current.projectId, parentId) : undefined;
+      const parent = parentKey ? byKey.get(parentKey) : undefined;
+      if (!parent || seen.has(parentKey!)) return found;
+      seen.add(parentKey!);
+      found = parentKey;
+      current = parent;
+    }
+  };
   const childrenByParent = new Map<string, RunIndexEntry[]>();
   const topLevel: RunIndexEntry[] = [];
   for (const run of scoped) {
-    const parentId = run.dispatch?.parentRunId;
-    const parentKey = parentId ? taskKey(run.projectId, parentId) : undefined;
-    if (parentKey && byKey.has(parentKey)) {
+    const parentKey = topAncestorKey(run);
+    if (parentKey) {
       let list = childrenByParent.get(parentKey);
       if (!list) {
         list = [];

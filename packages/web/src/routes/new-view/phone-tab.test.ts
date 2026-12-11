@@ -126,7 +126,7 @@ describe('tapping the current tab again', () => {
 
   it('returns the other tabs to their root', () => {
     const state = walk([['/w/tasks'], ['/w/tasks/p1/r1']])
-    expect(phoneTabHref('tasks', state, '/w/tasks/p1/r1')).toBe('/w/running')
+    expect(phoneTabHref('tasks', state, '/w/tasks/p1/r1')).toBe('/w/tasks')
   })
 })
 

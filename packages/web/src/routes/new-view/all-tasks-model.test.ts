@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest'
+import type { RunIndexEntry } from '@open-mercato/cezar-api-client'
+
+import { agentLine, buildTaskNodes, codeChangeOf, dayLabel, groupByDay, mergeStatuses, prStateOf } from './all-tasks-model'
+
+const run = (id: string, extra: Partial<RunIndexEntry> = {}): RunIndexEntry => ({
+  projectId: 'shop', id, title: `Synthetic ${id}`, status: 'done', taskState: 'done', archived: false, workflow: 'quick-task',
+  createdAt: '2026-12-11T09:00:00.000Z', lastActivityAt: '2026-12-11T09:00:00.000Z', ...extra,
+})
+const names = new Map<string, string>()
+
+describe('buildTaskNodes', () => {
+  const page = [
+    run('lead', { lastActivityAt: '2026-12-11T09:00:00.000Z' }),
+    run('kid-a', { lastActivityAt: '2026-12-11T09:03:00.000Z', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }),
+    run('kid-b', { status: 'failed', taskState: 'failed', title: 'Fix flaky coupon test', lastActivityAt: '2026-12-11T09:06:00.000Z', dispatch: { rootRunId: 'lead', parentRunId: 'kid-a' } }),
+    run('solo', { lastActivityAt: '2026-12-11T08:00:00.000Z' }),
+  ]
+
+  it('folds children under their top-level ancestor and orders by the tree\'s newest activity', () => {
+    const nodes = buildTaskNodes(page, { tab: 'all', q: '', projectNames: names })
+    expect(nodes.map((node) => node.run.id)).toEqual(['lead', 'solo'])
+    expect(nodes[0]!.children.map((child) => [child.run.id, child.depth])).toEqual([['kid-a', 1], ['kid-b', 2]])
+    expect(nodes[0]!.lastAt).toBe('2026-12-11T09:06:00.000Z')
+    expect(nodes[0]!.forcedOpen).toBe(false)
+  })
+
+  it('opens a tree on its own when a narrowing tab or a search matches a child', () => {
+    const failed = buildTaskNodes(page, { tab: 'failed', q: '', projectNames: names })
+    expect(failed[0]!.forcedOpen).toBe(true)
+    expect(failed[0]!.childHits.map((child) => child.run.id)).toEqual(['kid-b'])
+    const searched = buildTaskNodes(page, { tab: 'all', q: 'coupon', projectNames: names })
+    expect(searched[0]!.forcedOpen).toBe(true)
+  })
+})
+
+describe('code changes', () => {
+  it('maps forge statuses to the five PR states and reads CI from the index', () => {
+    expect(prStateOf('review-required')).toBe('review')
+    expect(prStateOf('changes-requested')).toBe('changes')
+    expect(prStateOf('checks-failing')).toBe('open')
+    expect(prStateOf('merged')).toBe('merged')
+    const statuses = mergeStatuses([
+      { referenceStatuses: { shop: { prs: { 12: 'checks-pending' }, issues: {} } } },
+      { referenceStatuses: { shop: { prs: { 13: 'merged' }, issues: {}, prChecks: { 12: 'failing' } } } },
+    ])
+    expect(codeChangeOf(run('a', { prNumber: 12 }), statuses)).toMatchObject({ number: 12, pr: 'open', ci: 'failing' })
+    expect(codeChangeOf(run('b', { prNumber: 13 }), statuses)).toMatchObject({ number: 13, pr: 'merged' })
+    expect(codeChangeOf(run('b', { prNumber: 13 }), statuses).ci).toBeUndefined()
+    expect(codeChangeOf(run('c', { branch: 'cez/abc' }), statuses).number).toBeUndefined()
+  })
+})
+
+describe('labels', () => {
+  it('groups by day with Today and Yesterday', () => {
+    const now = new Date('2026-12-11T15:00:00')
+    expect(dayLabel('2026-12-11T09:00:00', now)).toBe('Today')
+    expect(dayLabel('2026-12-10T09:00:00', now)).toBe('Yesterday')
+    expect(groupByDay(['2026-12-11T09:00:00', '2026-12-11T08:00:00', '2026-12-10T08:00:00'], (at) => at, now).map((group) => [group.day, group.items.length])).toEqual([['Today', 2], ['Yesterday', 1]])
+  })
+
+  it('names the agent account and model, falling back to the runner', () => {
+    expect(agentLine({ agentProfileName: 'Work', runner: 'claude', model: 'opus' })).toBe('Work · opus')
+    expect(agentLine({ runner: 'codex', actualModel: 'gpt-x' })).toBe('Codex · gpt-x')
+    expect(agentLine({})).toBeUndefined()
+  })
+})

@@ -40,7 +40,7 @@ import { isQuickTasksGoal, messageSkipCard, reviewCardMatchesGoal, type Attachme
 
 import { chatNavItems } from '../chat-nav-items'
 import { NewViewPage, useNewViewPhone } from '../new-view-shell'
-import { backLabel, goalMemoryPath, goalPath, goalTaskPath, workspaceMemoryPath, workspaceChatPath, type TaskFrom } from '../paths'
+import { allGoalsHref, backLabel, goalMemoryPath, goalPath, goalTaskPath, workspaceMemoryPath, workspaceChatPath, type TaskFrom } from '../paths'
 import { questionStackWorkspace } from '../phone-navigation'
 import { refreshPhoneQuestions } from '../phone-questions'
 import { GoalTaskView } from './goal-task-view'
@@ -624,7 +624,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     setPanelChoice(open)
     writeGoalPanelChoice(manager.id, goalId, open && tasks.length === 0)
   }
-  const [list, setList] = useState<GoalList | null>(null)
+  // Back from All tasks' This goal switch: its list opens again (design all-tasks Variant A).
+  const [list, setList] = useState<GoalList | null>(() => arrivedState?.phoneGoalList?.kind === 'tasks' ? arrivedState.phoneGoalList : null)
   const retainedList = doneList ?? (phoneList?.kind === 'rail' ? null : phone ? phoneList : openTask ? null : list)
   const activeList = openTask ? null : retainedList
   const keepPanel = phone ? phoneList?.kind === 'rail' && !showingDone : panel
@@ -1233,7 +1234,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             {retainedList ? (
               <div hidden={Boolean(openTask)} className="flex min-h-0 flex-1 flex-col">
                 {retainedList.kind === 'tasks' ? (
-                  <AllTasksView tasks={tasks} initialFilter={retainedList.filter} mergeLinks={mergeLinks} onClose={closeList} />
+                  <AllTasksView tasks={tasks} initialFilter={retainedList.filter} mergeLinks={mergeLinks} onClose={closeList} allGoalsTo={allGoalsHref(manager.id, goalId)} />
                 ) : (
                   <GoalTaskListOriginContext.Provider value={doneTaskLinkState}>
                     <GoalChecklistSection {...checklistProps} mode="done" onClose={closeDone} {...(phone ? { onShowDone: closeDone } : {})} {...(focusItem ? { focusItem } : {})} />

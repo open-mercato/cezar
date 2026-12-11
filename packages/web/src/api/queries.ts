@@ -76,6 +76,7 @@ import {
   getRunHandoff,
   getRuns,
   getRunsIndex,
+  getRunsIndexPage,
   getImportableSkills,
   getImportableSkillsWhenReady,
   getSkills,
@@ -137,6 +138,7 @@ import { githubRepoBase } from '@/lib/tasks-table'
 import { normalizeTagsForDisplay } from '@/lib/project-tags'
 import type { ContinueOptions, RepoSyncAction } from './client'
 import type {
+  RunsIndexQuery,
   RunsIndexResponse,
   CheckoutProjectInput,
   ImpactSubjectInput,
@@ -1383,6 +1385,32 @@ export function useRuns<TData = ApiRun[]>(select?: (runs: ApiRun[]) => TData) {
  * open, and re-opening it seconds later should not re-ask the whole workspace. The active
  * project's rows come from `useRuns()` anyway, so the live half of the list is never this stale.
  */
+/**
+ * The All tasks view's pages (spec all-tasks Variant A): newest activity first, filtered and
+ * counted on the server. Keyed under `runsIndex`, so the run stream's invalidation refreshes it.
+ */
+export function useRunsIndexPages(query: Omit<RunsIndexQuery, 'before' | 'paged'>, enabled = true) {
+  return useInfiniteQuery({
+    queryKey: [...workspaceQueryKeys.runsIndex, 'paged', query] as const,
+    queryFn: ({ pageParam, signal }) => getRunsIndexPage({ ...query, ...(pageParam ? { before: pageParam } : {}) }, { signal }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => (page.hasMore && page.nextCursor ? page.nextCursor : undefined),
+    enabled,
+    staleTime: 30_000,
+  })
+}
+
+/** Tab counts only (sidebar All tasks row): one row's page, the counts ride along. */
+export function useRunsIndexCounts(enabled = true) {
+  return useQuery({
+    queryKey: [...workspaceQueryKeys.runsIndex, 'counts'] as const,
+    queryFn: ({ signal }) => getRunsIndexPage({ limit: '1' }, { signal }),
+    select: (page) => page.counts,
+    enabled,
+    staleTime: 30_000,
+  })
+}
+
 export function useRunsIndex(
   enabled = true,
   refetchIntervalMs?: number | ((data: RunsIndexResponse | undefined) => number | false),

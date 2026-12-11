@@ -75,6 +75,17 @@ describe('queryRunsIndex', () => {
     expect(queryRunsIndex(runs, { q: '#2401' }, names).counts.code).toBe(1);
   });
 
+  it('keeps a grandchild with its top-level ancestor', () => {
+    const tree = [
+      row({ id: 'root', lastActivityAt: '2026-12-11T09:00:00Z' }),
+      row({ id: 'mid', lastActivityAt: '2026-12-11T09:05:00Z', dispatch: { rootRunId: 'root', parentRunId: 'root' } }),
+      row({ id: 'leaf', status: 'failed', taskState: 'failed', lastActivityAt: '2026-12-11T09:10:00Z', dispatch: { rootRunId: 'root', parentRunId: 'mid' } }),
+    ];
+    const page = queryRunsIndex(tree, { state: 'failed' }, names);
+    expect(page.runs.map((run) => run.id)).toEqual(['root', 'mid', 'leaf']);
+    expect(page.counts.all).toBe(1);
+  });
+
   it('lists one Code changes row per pull request, newest task first', () => {
     const page = queryRunsIndex(runs, { state: 'code' }, names);
     expect(page.runs.map((run) => run.id)).toEqual(['pr-a']);

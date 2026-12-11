@@ -7,7 +7,7 @@ import { sortGoalChecklistItems, type GoalSummary, type GoalTaskEntry, type Mana
 import { taskState, type TaskState } from '@/lib/task-state'
 
 import { dueFirst } from './goal/goal-checklist-order'
-import { goalPath } from './paths'
+import { goalPath, NEW_VIEW_TASKS } from './paths'
 import { checklistTasksOf, goalTodoItems, todoHref, todoNeedsYou, type TodoRow } from './todos-model'
 import { placeOf, placeTasks, type TaskPlace, type WorkspaceIndex } from './workspace-index'
 
@@ -119,5 +119,5 @@ export function phoneTasksTab(
   const workspace = goal ? index.workspaces.find((candidate) => candidate.id === goal.workspaceId) : undefined
   const summary = workspace && goal ? index.goals.get(workspace.id)?.find((candidate) => candidate.id === goal.goalId) : undefined
   if (workspace && summary) return { label: 'Checklist', count: goalOpenCount(workspace, summary, checklistTasksOf(index, workspace.id, summary.id)), to: goalTodoPath(workspace.id, summary.id) }
-  return { label: 'Tasks', count: liveTasks(runs, index).running.length, to: NEW_VIEW_PHONE_TASKS }
+  return { label: 'Tasks', count: liveTasks(runs, index).running.length, to: NEW_VIEW_TASKS }
 }

@@ -70,10 +70,10 @@ function stackKey(tab: PhoneTabId, state: PhoneTabState): PhoneStackKey {
 
 function rootOf(key: PhoneStackKey, state: PhoneTabState): string {
   if (key === 'todos') return NEW_VIEW_FOR_YOU
-  if (key === 'tasks') return NEW_VIEW_PHONE_TASKS
+  if (key === 'tasks') return NEW_VIEW_TASKS
   if (key === 'workspaces') return NEW_VIEW_WORKSPACES
   const goal = phoneGoalContext(state)
-  return goal ? phoneGoalTodoPath(goal.workspaceId, goal.goalId) : NEW_VIEW_PHONE_TASKS
+  return goal ? phoneGoalTodoPath(goal.workspaceId, goal.goalId) : NEW_VIEW_TASKS
 }
 
 /** The Workspaces pages above a URL: the list, its workspace, its goal. */
