@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { GoalDetailResponse } from '@open-mercato/cezar-api-client'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { goalQueryKeys } from '@/api/goals'
@@ -33,6 +33,10 @@ function seedGoal(
   })
 }
 
+function Where() {
+  return <output data-testid="where">{useLocation().pathname}</output>
+}
+
 function renderSettings(phone: boolean, extra: Array<{ id: string; title?: string; kind?: GoalDetailResponse['goal']['kind'] }> = []) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   for (const id of ['alpha', 'beta']) seedGoal(client, { id })
@@ -41,6 +45,7 @@ function renderSettings(phone: boolean, extra: Array<{ id: string; title?: strin
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <NewViewPhoneProvider value={phone}>
+          <Where />
           <GoalSettingsPopover
             workspace={workspace}
             goalId={goalId}
@@ -89,4 +94,13 @@ it('hides Mark done and Delete on Quick tasks, by pinned id or by title (item-3c
   showSettings(true)
   expect(screen.getByRole('button', { name: 'Mark done' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Delete…' })).toBeTruthy()
+})
+
+it.each([[false, '/ws/delivery/chat'], [true, '/ws/delivery/goals']])('lands on the workspace after deleting a goal (phone=%s)', async (phone, target) => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })))
+  const showSettings = renderSettings(phone)
+  showSettings(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Delete…' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(screen.getByTestId('where').textContent).toBe(target))
 })

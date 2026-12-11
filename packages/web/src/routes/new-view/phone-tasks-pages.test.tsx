@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   index: { workspaces: [] as ManagerSummary[], goals: new Map<string, GoalSummary[]>(), routines: new Map(), checklistTasks: undefined as Map<string, Record<string, GoalTaskEntry[]>> | undefined, loading: false, confirmedEmpty: false },
   runs: [] as RunIndexEntry[],
   slots: undefined as { busy: number; total: number } | undefined,
+  phone: true,
 }))
 
 vi.mock('./workspace-index', async (original) => ({ ...(await original<typeof import('./workspace-index')>()), useWorkspaceIndex: () => mocks.index }))
@@ -16,7 +17,8 @@ vi.mock('@/api/queries', () => ({
   useProjects: () => ({ data: { projects: [{ id: 'p', name: 'cezar-repo' }] } }),
 }))
 vi.mock('./new-view-shell', () => ({
-  NewViewPage: ({ title, children }: { title: ReactNode; children: ReactNode }) => <main><h1>{title}</h1>{children}</main>,
+  NewViewPage: ({ title, back, children }: { title: ReactNode; back?: { to: string }; children: ReactNode }) => <main data-back={back?.to}><h1>{title}</h1>{children}</main>,
+  useNewViewPhone: () => mocks.phone,
 }))
 
 import { GoalTodoPage } from './goal-todo-page'
@@ -134,5 +136,14 @@ describe('GoalTodoPage', () => {
     todo()
     expect(screen.getByText('Nothing in this checklist yet')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /^Done/ })).toBeNull()
+  })
+
+  it.each([[true, '/ws/cezar/goals'], [false, '/ws/cezar/chat']])('backs out of a gone goal to the workspace (phone: %s)', (phone, target) => {
+    mocks.phone = phone
+    mocks.index = { ...mocks.index, workspaces: [ws('cezar')], goals: new Map([['cezar', []]]) }
+    const { container } = todo()
+    expect(screen.getByText('This goal is gone')).toBeTruthy()
+    expect(container.querySelector('main')?.getAttribute('data-back')).toBe(target)
+    mocks.phone = true
   })
 })

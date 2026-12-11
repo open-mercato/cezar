@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { writeChatDraft } from '@/lib/chat-drafts'
 
 import { NewGoalPage } from './new-goal-page'
+import { NewViewPhoneProvider } from './new-view-shell'
 import type { NewGoalDraftState } from './paths'
 
 const api = vi.hoisted(() => ({
@@ -38,19 +39,31 @@ const workspace = { id: 'delivery', name: 'Delivery', jobs: [job], connectedProj
 const goal = { id: 'checkout', title: 'Improve checkout' }
 const recoveryKey = (workspaceId: string) => `goal-first-message:${workspaceId}:new-goal`
 
-function openPage(ws = workspace, search = '', state?: NewGoalDraftState) {
+function openPage(ws = workspace, search = '', state?: NewGoalDraftState, phone = false) {
   const queryClient = new QueryClient()
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[{ pathname: `/ws/${ws.id}/goals/new`, search, state }]}>
-        <Routes>
-          <Route path="/ws/:id/goals/new" element={<NewGoalPage workspace={ws} />} />
-          <Route path="/ws/:id/goals/checkout" element={<h2>Checkout chat</h2>} />
-        </Routes>
-      </MemoryRouter>
+      <NewViewPhoneProvider value={phone}>
+        <MemoryRouter initialEntries={[{ pathname: `/ws/${ws.id}/goals/new`, search, state }]}>
+          <Routes>
+            <Route path="/ws/:id/goals/new" element={<NewGoalPage workspace={ws} />} />
+            <Route path="/ws/:id/goals/checkout" element={<h2>Checkout chat</h2>} />
+            <Route path="/ws/:id/goals" element={<h2>Goals list</h2>} />
+            <Route path="/ws/:id/chat" element={<h2>Workspace chat</h2>} />
+          </Routes>
+        </MemoryRouter>
+      </NewViewPhoneProvider>
     </QueryClientProvider>,
   )
 }
+
+describe('Cancel', () => {
+  it.each([[false, 'Workspace chat'], [true, 'Goals list']])('returns to the workspace (phone=%s)', (phone, page) => {
+    openPage(workspace, '', undefined, phone)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('heading', { name: page })).toBeTruthy()
+  })
+})
 
 afterEach(() => {
   cleanup()
