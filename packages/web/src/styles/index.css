@@ -559,12 +559,17 @@
  * the theme; reduced-motion readers get a plain muted title instead of an animation. */
 
 .shimmer {
-  background: linear-gradient(90deg, var(--muted-foreground) 40%, var(--foreground) 50%, var(--muted-foreground) 60%);
+  background: linear-gradient(
+    90deg,
+    var(--muted-foreground) var(--shimmer-from, 40%),
+    var(--shimmer-highlight, var(--foreground)) 50%,
+    var(--muted-foreground) var(--shimmer-to, 60%)
+  );
   background-size: 200% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: shimmer 1.8s linear infinite;
+  animation: shimmer var(--shimmer-duration, 1.8s) linear infinite;
 }
 @keyframes shimmer {
   to {
@@ -577,6 +582,27 @@
     background: none;
     color: var(--muted-foreground);
   }
+}
+
+/* A working goal checklist title (goal-checklist-sidebar-item, with `.shimmer`): a slower, wider
+ * neutral "thinking" band, lighter than the gray text. */
+.checklist-shimmer {
+  --shimmer-from: 35%;
+  --shimmer-to: 65%;
+  --shimmer-duration: 2.4s;
+}
+/* On white a white band would erase the text: light mode peaks at a mid gray that stays readable. */
+.light .checklist-shimmer {
+  --shimmer-highlight: color-mix(in oklab, var(--muted-foreground) 70%, var(--background));
+}
+/* A reference chip is its own positioned layer the text-clipped fill does not reach: it takes the
+ * same muted gray as the title around it, so the title reads as one piece while work runs. */
+.checklist-shimmer [data-slot='manager-inline-reference'] {
+  filter: grayscale(1);
+}
+.checklist-shimmer [data-slot='manager-inline-reference'],
+.checklist-shimmer [data-slot='manager-inline-reference'] * {
+  color: var(--muted-foreground);
 }
 
 /* ---------- thread markdown (mockup `.msg-assist`) ----------

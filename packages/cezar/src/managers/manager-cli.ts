@@ -75,7 +75,7 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  what it creates posts each run's result to this chat
                                                  (--report-mode failure-only|none, --no-report; change
                                                  it later with: report <id> --mode m | --unlink)
-  cez manager job add --name <name> --every <minutes> "<prompt>"
+  cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"
                                                  proposes a job; the user approves it in the chat
   cez manager job list | job run <id> | job remove <id>
   cez manager propose-action --connector <key> --tool <tool> --args '<json>' [--reason "…"]
@@ -106,6 +106,8 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  tint the goal's icon: ${GOAL_COLORS.join(', ')}
   cez manager goal propose-completion (--evidence "…" | --file <path>)
                                                  show the evidence and ask the user to mark this goal done
+  cez manager goal propose-cleanup --mode merge|merge-and-delete|delete --goals <id1,id2,…> [--into <goal id>] [--reason "…"]
+                                                 ask the user to merge duplicate goals and/or delete empty ones
   cez manager rename "<role>"                    a short role the user recognizes it by
   cez manager memory list|show|compact|set|remove [--goal <id> | --workspace] …
                                                  read or edit the rules the manager remembers
@@ -241,7 +243,8 @@ For review-only work pick a read-only one (review-pr when it exists).
   --json           the raw list`,
   merge: `cez manager merge --project <id> <number> [flags]
 
-Proposes merging a pull request; the user approves it in the chat.
+Proposes merging a pull request; the user approves it in the chat. When the user set merges
+to automatic, it merges right away as the user, or leaves the card with GitHub's reason.
   --project <id>     the project
   --method <m>       merge | squash | rebase
   --title <t>        the merge commit title
@@ -254,11 +257,14 @@ change it later with: report <id> --mode m | --unlink). See cez automation schem
   job: `cez manager job add|list|run|remove   (each takes --help)
 
 Saved prompts this manager runs on a cadence.`,
-  'job add': `cez manager job add --name <name> --every <minutes> "<prompt>"
+  'job add': `cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"
 
 Proposes a saved job; the user approves it in the chat.
   --name <name>        its name
-  --every <minutes>    how often it runs (5 to 10080)`,
+  --every <minutes>    how often it runs (5 to 10080)
+  --goal <goal id>     the goal it serves; approving links it there so the goal's page shows it
+                       (default: this goal chat's goal). From the workspace chat, always pass the
+                       goal you created or picked for it.`,
   'job list': 'cez manager job list\n\nThis manager\'s jobs, as JSON.',
   'job run': 'cez manager job run <id>\n\nRuns a saved job now, as soon as the current turn ends. Its interval restarts from this run.\nOnly from a chat turn, never a job or watch turn, and never a job the user paused.',
   'job remove': 'cez manager job remove <id>\n\nRemoves a job.',
@@ -295,7 +301,7 @@ in the goal chat). A repeat for the same goal and workspace updates the waiting 
   --task <run>       the task that found it, shown as "See what I found" (--task-project when it is
                      not in --project)
   --reason "…"       why, in one line: shown on the card`,
-  goal: `cez manager goal create | list | link | unlink | item | color | propose-completion   (each takes --help)
+  goal: `cez manager goal create | list | link | unlink | item | color | propose-completion | propose-cleanup   (each takes --help)
 
 The workspace's goals, the tasks filed under them, and each goal's checklist.`,
   'goal item': `cez manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>|last] ${CHECKLIST_ADD_PLACEMENT} "<short title>"
@@ -341,6 +347,13 @@ The user's message shows a link to the new goal.
 
 From this goal's chat, show how its completion criteria were met (up to 2000 characters).
 Include the observed result and its source. Only the user can mark the goal done.`,
+  'goal propose-cleanup': `cez manager goal propose-cleanup --mode merge|merge-and-delete|delete --goals <id1,id2,…> [--into <goal id>] [--reason "…"]
+
+Asks the user on a confirmation card to consolidate duplicate goals and/or delete empty ones.
+  --mode <m>         merge (keep duplicates as done), merge-and-delete (merge then delete now-empty goals), or delete (already-empty goals only)
+  --goals <ids>      comma-separated goal ids to merge and/or delete
+  --into <goal id>   target goal that receives tasks, routines and checklist items (required for merge and merge-and-delete; defaults to this goal chat when omitted)
+  --reason "…"       short explanation shown on the card`,
   'goal link': `cez manager goal link --goal <id> [--project <id>] <run>
 
 Files an existing task under a goal, so it shows in that goal's Tasks. A task belongs to one goal:
@@ -690,7 +703,12 @@ export async function runManagerCommand(
    */
   const propose = async (body: { action: Record<string, unknown>; reason?: string }, what: string) => {
     const before = await call<{ messages: Array<{ id: string; at: string }> }>('/messages?pending=1&limit=500');
-    const proposed = await call<{ actionId: string; replaced?: string[]; alsoWaitingIn?: string[] }>('/actions', { method: 'POST', body });
+    const proposed = await call<{ actionId: string; replaced?: string[]; alsoWaitingIn?: string[]; autoMerge?: { outcome: string; result: string } }>('/actions', { method: 'POST', body });
+    if (proposed.autoMerge && proposed.autoMerge.outcome !== 'fallback') {
+      io.log(`${proposed.autoMerge.result}: merges are automatic in this workspace, so no card was needed. cezar already posted the result in the chat.`);
+      return;
+    }
+    if (proposed.autoMerge) io.log(`not merged automatically: ${proposed.autoMerge.result}. cezar posted why in the chat; it now waits on a merge card instead.`);
     const waiting = before.messages.find((message) => message.id === proposed.actionId);
     io.log(waiting
       ? `already pending ${proposed.actionId} (proposed ${waiting.at}): ${what} still waits for the user's approval on that card, earlier in the chat. No new card was added; point the user to it instead of asking again.`
@@ -768,7 +786,7 @@ export async function runManagerCommand(
         if (command === 'status' || command === 'prs') {
           for (const project of projects) {
             if (project.prsUnavailable) lines.push(`${project.projectId}: pull requests unavailable — ${project.prsUnavailable}`);
-            for (const pr of project.prs) lines.push(`${project.projectId}  #${pr.number}  ${pr.draft ? 'draft' : (pr.status ?? 'open')}  ${pr.title}`);
+            for (const pr of project.prs) lines.push(`${project.projectId}  #${pr.number}  ${pr.draft ? 'draft' : (pr.status ?? 'open')}${pr.mergeable === false ? '  conflicts' : ''}${pr.pushable === false ? '  no-push' : ''}  ${pr.title}`);
           }
         }
         for (const line of capped(lines, values.all ? undefined : OUTPUT_CHARS)) io.log(line);
@@ -925,6 +943,32 @@ export async function runManagerCommand(
             body: { evidence },
           });
           io.log(`Completion proposal ${actionId} waits for the user's decision in this goal's reply box.`);
+          return 0;
+        }
+        if (sub === 'propose-cleanup') {
+          const { values } = parse('goal propose-cleanup', goalArgs, {
+            mode: { type: 'string' },
+            goals: { type: 'string' },
+            into: { type: 'string' },
+            reason: { type: 'string' },
+          });
+          const usage = 'usage: cez manager goal propose-cleanup --mode merge|merge-and-delete|delete --goals <id1,id2,…> [--into <goal id>] [--reason "…"]';
+          const mode = values.mode;
+          if (mode !== 'merge' && mode !== 'merge-and-delete' && mode !== 'delete') fail(`--mode must be merge, merge-and-delete, or delete. ${usage}`);
+          const goalIds = (values.goals ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
+          if (goalIds.length === 0) fail(`name at least one goal id with --goals. ${usage}`);
+          const targetGoalId = mode === 'delete' ? undefined : (values.into?.trim() || env.CEZ_GOAL_ID);
+          if (mode !== 'delete' && !targetGoalId) fail(`name the target goal with --into <goal id>. ${usage}`);
+          await propose({
+            action: {
+              type: 'cleanup-goals',
+              mode,
+              goalIds,
+              ...(targetGoalId ? { targetGoalId } : {}),
+              ...(env.CEZ_GOAL_ID ? { goalId: env.CEZ_GOAL_ID } : {}),
+            },
+            ...(values.reason?.trim() ? { reason: values.reason.trim() } : {}),
+          }, `goal cleanup (${mode}, ${goalIds.length} ${goalIds.length === 1 ? 'goal' : 'goals'})`);
           return 0;
         }
         const goals = async () => (await call<GoalListResponse>('/goals')).goals;
@@ -1237,11 +1281,14 @@ export async function runManagerCommand(
           return 0;
         }
         if (sub === 'add') {
-          const { values, positionals } = parse('job add', jobArgs, { name: { type: 'string' }, every: { type: 'string' } }, true);
+          const { values, positionals } = parse('job add', jobArgs, { name: { type: 'string' }, every: { type: 'string' }, goal: { type: 'string' } }, true);
           const prompt = positionals.join(' ').trim();
           const everyMinutes = Number(values.every);
-          if (!values.name || !prompt || !Number.isInteger(everyMinutes)) fail('usage: cez manager job add --name <name> --every <minutes> "<prompt>"');
-          await propose({ action: { type: 'add-job', name: values.name, prompt, everyMinutes } }, `the job ${values.name}`);
+          if (!values.name || !prompt || !Number.isInteger(everyMinutes)) fail('usage: cez manager job add --name <name> --every <minutes> [--goal <goal id>] "<prompt>"');
+          // In a goal chat the job serves that goal; without one it stays a workspace job until linked.
+          const goalId = values.goal?.trim() || env.CEZ_GOAL_ID;
+          await propose({ action: { type: 'add-job', name: values.name, prompt, everyMinutes, ...(goalId ? { goalId } : {}) } }, `the job ${values.name}`);
+          if (!goalId) io.log('no goal named: approval links it only to a recurring goal with no routines that clearly fits it. Pass --goal <goal id> to choose the goal it serves');
           return 0;
         }
         fail(sub === undefined

@@ -1,8 +1,8 @@
-import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMergeIcon, ForwardIcon, PlugIcon, ZapIcon, type LucideIcon } from 'lucide-react'
+import { CircleAlertIcon, CircleCheckIcon, ClockIcon, ExternalLinkIcon, GitMergeIcon, ForwardIcon, PlugIcon, TriangleAlertIcon, ZapIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { useProjects, useWorkspaceUiState, type ReferenceStatusRequest } from '@/api/queries'
+import { useMergeCardHead, useProjects, useWorkspaceUiState, type ReferenceStatusRequest } from '@/api/queries'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
 import { ChatOriginContext } from '@/components/chat/chat-reference-scope'
 import { chipClass } from '@/components/chip'
@@ -67,17 +67,50 @@ const statusOf = (message: ActionMessage) => {
   const base = ACTION_STATUS[message.status]
   if (message.action.type === 'merge-pr' && message.mergeOutcome === 'queued') return { tone: 'pending' as const, label: 'Queued to merge' }
   if (message.action.type === 'merge-pr' && message.mergeOutcome === 'already-merged') return { ...base, label: 'Already merged' }
+  if (message.action.type === 'merge-pr' && message.status === 'pending' && message.mergeError) return { tone: 'danger' as const, label: 'Not merged' }
   const merge = message.action.type === 'merge-pr' ? MERGE_STATUS[message.status] : undefined
   return merge ? { ...base, label: merge } : base
 }
 
 /** Keyed by string: a type from a newer server must still get a sheet, never a crash. */
 const SHEET_COPY: Record<string, { title: string; confirm: string; effect: string } | undefined> = {
-  'merge-pr': { title: 'Merge this pull request?', confirm: 'Merge', effect: 'The merge is refused if the pull request changed after this proposal.' },
+  'merge-pr': { title: 'Merge this pull request?', confirm: 'Merge', effect: 'It merges the pull request as it is now; new commits since this proposal are flagged on the card.' },
   'enable-automation': { title: 'Enable this automation?', confirm: 'Enable', effect: 'It starts launching tasks on its own. It is refused if the automation was edited after this proposal.' },
   'add-job': { title: 'Add this job?', confirm: 'Add job', effect: 'It runs unattended on this interval until you remove it.' },
   'connector-call': { title: 'Make this call?', confirm: 'Make call', effect: 'cezar makes exactly this call with these arguments, and nothing else.' },
   handoff: { title: 'Hand this fix over?', confirm: 'Hand it over', effect: 'It starts there as a new goal with one task, linked back to this goal.' },
+}
+
+const CLEANUP_GOALS_COPY: Record<'merge' | 'merge-and-delete' | 'delete', { title: string; confirm: string; effect: string }> = {
+  merge: {
+    title: 'Merge these goals?',
+    confirm: 'Merge goals',
+    effect: 'Moves tasks, routines and checklist items into the target goal. The duplicate goals stay as Done with their chat, memory and files; nothing is deleted.',
+  },
+  'merge-and-delete': {
+    title: 'Merge and delete these goals?',
+    confirm: 'Merge and delete',
+    effect: 'Moves tasks, routines, checklist items, chat history, memory and files into the target goal, then permanently deletes the duplicate goal folders.',
+  },
+  delete: {
+    title: 'Delete empty goals?',
+    confirm: 'Delete empty goals',
+    effect: 'Permanently deletes these empty goals and their folders. Only goals with no tasks, routines, checklist items, memory, files or chat conversation can be deleted.',
+  },
+}
+
+function CleanupGoalFacts({ action }: { action: Extract<ManagerActionRequest, { type: 'cleanup-goals' }> }) {
+  return (
+    <>
+      {action.targetGoalTitle || action.targetGoalId ? <Fact label="Keep">{action.targetGoalTitle ?? action.targetGoalId}</Fact> : null}
+      <Fact label={action.mode === 'delete' ? 'Delete' : 'Goals'}>{(action.goalTitles ?? action.goalIds).slice(0, 5).join(', ')}{action.goalIds.length > 5 ? ` (+${action.goalIds.length - 5} more)` : ''}</Fact>
+    </>
+  )
+}
+
+function sheetCopyFor(action: ManagerActionRequest): { title: string; confirm: string; effect: string } {
+  if (action.type === 'cleanup-goals') return CLEANUP_GOALS_COPY[action.mode]
+  return SHEET_COPY[action.type] ?? UNKNOWN_ACTION_COPY
 }
 
 const UNKNOWN_ACTION_COPY = { title: 'Approve this action?', confirm: 'Approve', effect: 'This version of the cockpit cannot describe it.' }
@@ -151,7 +184,7 @@ function CardFacts({ action, projectName, origin, observedMerge }: { action: Man
           {action.headSha ? (
             <>
               <code title={action.headSha} className="font-mono text-xs">{action.headSha.slice(0, SHORT_SHA)}</code>
-              <span className="text-xs text-muted-foreground"> · pinned, a new push refuses</span>
+              <span className="text-xs text-muted-foreground"> · as proposed</span>
             </>
           ) : 'Latest at merge'}
         </Fact>
@@ -204,12 +237,56 @@ function CardFacts({ action, projectName, origin, observedMerge }: { action: Man
       </>
     )
   }
+  if (action.type === 'cleanup-goals') return <CleanupGoalFacts action={action} />
   return (
     <>
       <Fact label="Project">{projectName ?? action.projectId}</Fact>
       <Fact label="Name">{action.name ?? action.automationId}</Fact>
       {action.revision === undefined ? null : <Fact label="Revision">{action.revision}</Fact>}
     </>
+  )
+}
+
+/** The compare view between two heads, from the PR's own URL. */
+export function compareUrl(prUrl: string | undefined, from: string, to: string): string | undefined {
+  const repo = prUrl?.match(/^(https:\/\/[^/]+\/[^/]+\/[^/]+)\/pull\/\d+/)?.[1]
+  return repo ? `${repo}/compare/${from}...${to}` : undefined
+}
+
+/**
+ * New commits since the card pinned its head (#2769): a warning, never a block. Approving merges the
+ * current head; the read refreshes each time the card mounts.
+ */
+export function MovedHeadWarning({ action, className }: { action: Extract<ManagerActionRequest, { type: 'merge-pr' }>; className?: string }) {
+  const pinned = action.headSha && /^[0-9a-f]{40}$/i.test(action.headSha) ? action.headSha : undefined
+  const { data } = useMergeCardHead(action.projectId, action.number, pinned)
+  if (!pinned || data?.available !== true || data.mergeState.state !== 'open') return null
+  const live = data.mergeState.headSha
+  if (live.toLowerCase() === pinned.toLowerCase()) return null
+  const count = data.newCommits
+  const text = data.rewritten
+    ? 'The branch was rewritten since this was proposed'
+    : count === undefined || count === 0
+      ? 'The branch changed since this was proposed'
+      : `${count} new ${count === 1 ? 'commit' : 'commits'} since this was proposed`
+  // An unreadable compare usually means a force-push dropped the old head: the link would 404.
+  const href = count === undefined && !data.rewritten ? undefined : compareUrl(action.prUrl ?? data.mergeState.url, pinned, live)
+  return (
+    <p data-slot="manager-merge-moved-head" className={cn('flex items-start gap-1.5 text-sm text-warning', className)}>
+      <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+      <span className="min-w-0 break-words">
+        {text}. Merging takes the pull request as it is now.
+        {href ? (
+          <>
+            {' '}
+            <a href={href} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
+              Compare changes
+              <ExternalLinkIcon aria-hidden="true" className="ml-0.5 inline size-3 align-[-1px]" />
+            </a>
+          </>
+        ) : null}
+      </span>
+    </p>
   )
 }
 
@@ -306,6 +383,8 @@ function ActionFacts({ action }: { action: ManagerActionRequest }) {
           <Fact label="Tool"><code className="font-mono text-xs">{action.tool}</code></Fact>
         </>
       )
+    case 'cleanup-goals':
+      return <CleanupGoalFacts action={action} />
   }
 }
 
@@ -340,7 +419,7 @@ function ActionSheet({
   onCloseAutoFocus: (event: Event) => void
 }) {
   const { action, status } = message
-  const copy = SHEET_COPY[action.type] ?? UNKNOWN_ACTION_COPY
+  const copy = sheetCopyFor(action)
   const detail = actionDetail(action)
   // Decided elsewhere while this was open: the facts stay readable, but nothing is left to approve.
   const pending = status === 'pending'
@@ -462,7 +541,8 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
       focusCard()
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
-      setRefusal(reason)
+      // "Already running": another tab started it, which is no refusal (#2763).
+      if (!/already running/i.test(reason)) setRefusal(reason)
       toast(reason, { tone: 'danger' })
     } finally {
       inFlight.current = false
@@ -497,7 +577,7 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
               disabled={Boolean(deciding) || (isMerge && !selectedMethod)}
               onClick={() => (!isMerge && actionConfirms(setting, action.type) ? openSheet() : void decide('approve'))}
             >
-              {isMerge ? (deciding === 'approve' ? 'Merging…' : 'Merge') : 'Approve'}
+              {isMerge ? (deciding === 'approve' ? 'Merging…' : message.mergeError ? 'Retry merge' : 'Merge') : 'Approve'}
             </Button>
             <Button variant="outline" className="max-md:h-10 max-md:w-full max-md:justify-start" disabled={Boolean(deciding)} onClick={() => void decide('reject')}>{isMerge ? 'Don’t merge' : 'Reject'}</Button>
             {/* Neither yes nor no: the proposal is moot, e.g. its PR was merged elsewhere. */}
@@ -513,6 +593,7 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
         <dl className="flex flex-col gap-1.5">
           <CardFacts action={action} projectName={projectName} origin={origin} observedMerge={message.mergeOutcome === 'queued' || message.mergeOutcome === 'already-merged'} />
         </dl>
+        {action.type === 'merge-pr' && message.status === 'pending' ? <MovedHeadWarning action={action} /> : null}
       </ReferenceStatusProvider>
       {/* What will actually run. Three lines here: a prompt can be 20,000 characters, and a nested
           scroller inside the chat traps a thumb. The sheet has it all, with any setting. */}
@@ -544,10 +625,11 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
           </p>
         )}
       </div>
-      {refusal && message.status === 'pending' ? (
+      {/* GitHub's stored refusal wins over a local error (#2763). */}
+      {(message.mergeError?.reason ?? refusal) && message.status === 'pending' ? (
         <p role="alert" data-slot="manager-action-refusal" className="flex items-start gap-1.5 text-sm text-danger">
           <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-          {refusal}
+          {message.mergeError?.reason ?? refusal}
         </p>
       ) : null}
       <ActionSheet

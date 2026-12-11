@@ -27,7 +27,7 @@ import { supersededAskIds, type AttachmentEntry, type ManagerMessage, type Manag
 import { anchorTarget } from './anchor-seek'
 import { chatNavItems } from './chat-nav-items'
 import { QuestionNav, useQuestionCursor, useQuestionKeys, useQuestionSwipe } from './goal/question-nav'
-import { NewViewPage, useNewViewPhone, useWorkspaceCrumb } from './new-view-shell'
+import { NewViewPage, useNewViewPhone } from './new-view-shell'
 import { isGoalProposal, movedOutcome, outcomesOf, type GoalProposalCard, type Outcome } from './chat-outcome'
 import { MoveLanded } from './move-landed'
 import { goalDecisionPath, goalPath, newViewTaskPath } from './paths'
@@ -274,7 +274,7 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   // Follow the tail only from the tail: a reader scrolled up stays put and the control counts what arrived.
   const scroll = useChatAway(box, workspace.id)
   const tail = useMemo(() => stream.map((message) => ({ id: message.id, mine: message.kind === 'user' })), [stream])
-  const { settle, atTail } = scroll
+  const { settle, atTail, sync } = scroll
   useLayoutEffect(() => {
     const node = box.current
     if (!node) return
@@ -285,13 +285,14 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
         : document.getElementById(target)
       if (card && node.contains(card)) {
         card.scrollIntoView({ block: 'start' })
+        sync()
         jumped.current = navigationKey
         return
       }
     }
     // The reply line changing height keeps a pinned reader at the tail too.
     if (atTail()) node.scrollTop = node.scrollHeight
-  }, [linkedProposal, navigationKey, tail, settle, atTail, open?.id, target])
+  }, [linkedProposal, navigationKey, tail, settle, atTail, sync, open?.id, target])
 
   // The task page's "your messages" control (item-131d7d): your messages and the questions asked you.
   const navItems = useMemo(() => chatNavItems(stream), [stream])
@@ -361,8 +362,8 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
   )
 }
 
-export function WorkspaceChatRoute({ workspace, back }: { workspace: ManagerSummary; back: { to: string; label: string } }) {
-  const crumb = useWorkspaceCrumb(workspace.id, 'Workspace chat')
+/** A workspace's page (the old overview redirects here): its manager chat under the workspace's name. */
+export function WorkspaceChatRoute({ workspace, back, actions }: { workspace: ManagerSummary; back: { to: string; label: string }; actions?: ReactNode }) {
   const phone = useNewViewPhone()
   const { hash, state } = useLocation()
   const decisionId = phone ? decisionIdOf(anchorTarget(hash)) : undefined
@@ -374,7 +375,14 @@ export function WorkspaceChatRoute({ workspace, back }: { workspace: ManagerSumm
     return <Navigate to={goalDecisionPath(workspace.id, owners[0].id, decisionId)} state={state} replace />
   }
   return (
-    <NewViewPage {...crumb} title={phone ? workspace.name : crumb.title} {...(phone ? { leading: <ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className="size-6" sizes="24px" /> } : {})} back={back} fill slot="new-view-workspace-chat-page">
+    <NewViewPage
+      title={workspace.name}
+      leading={<ManagerAvatar avatar={workspace.avatar} mascot={workspace.mascot} className={phone ? 'size-6' : 'size-[30px]'} sizes={phone ? '24px' : '30px'} />}
+      {...(actions ? { actions } : {})}
+      back={back}
+      fill
+      slot="new-view-workspace-chat-page"
+    >
       <WorkspaceChat workspace={workspace} />
     </NewViewPage>
   )

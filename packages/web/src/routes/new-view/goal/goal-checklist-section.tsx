@@ -11,22 +11,23 @@ import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { inlineReferenceText } from '@/lib/managers'
 import { scopeTo } from '@/lib/project-router'
+import { scrollIntoOwnContainer } from '@/lib/scroll-within'
 import { taskState } from '@/lib/task-state'
 import { runTitle } from '@/lib/task-groups'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { cn, isHttpUrl } from '@/lib/utils'
-import type { ManagerSummary, ProjectsResponse, ReferenceStatus } from '@open-mercato/cezar-api-client'
+import { isQuickTasksGoal, type ManagerSummary, type ProjectsResponse, type ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
 import { useNewViewPhone } from '../new-view-shell'
 import { ChecklistPrChip, ChecklistQuickChips, itemPrKey, itemPullRequests } from './goal-checklist-quick-chips'
 import { GoalChecklistOrderList } from './goal-checklist-order'
 import { useUpdateGoal, type GoalSummary, type GoalTask } from './goal-data'
+import { useChecklistItemActions } from './goal-checklist-item-actions'
 import { GoalChecklistRemovalControl, useRequestChecklistRemoval } from './goal-checklist-removal'
 import { ChecklistSidebarItem, routineChecklistStatusText } from './goal-checklist-sidebar-item'
 import { itemNextStep } from './goal-item-next-step'
 import { ItemRaisedInChat, itemTasks } from './goal-item-tasks'
-import { GoalNeedsYouLine } from './goal-needs-you'
 import { goalPath } from '../paths'
 import { GoalDatedList, GoalListView, GoalScopeContext, GoalTaskListOriginContext, type GoalDatedListRow, type GoalScope } from './goal-panel'
 import { goalPrKey, type GoalTasksView } from './goal-tasks'
@@ -34,6 +35,8 @@ import {
   deriveWhatsLeftItems,
   emptyChecklist,
   fallbackWork,
+  hasRoutines,
+  ROUTINE_EMPTY_CHECKLIST,
   type ItemPr,
   type ItemWorker,
   type WhatsLeftItem,
@@ -50,6 +53,7 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
   const [startingGapId, setStartingGapId] = useState<string | null>(null)
   const updateGoal = useUpdateGoal(manager.id, goal.id)
   const requestRemoval = useRequestChecklistRemoval(manager.id, goal.id)
+  const itemActions = useChecklistItemActions(manager.id, goal.id, manager.inactive !== undefined)
   const queryClient = useQueryClient()
   const { tasks, prStatuses } = view
 
@@ -147,6 +151,7 @@ export function useGoalChecklist({ manager, goal, view, mergeLinks, scope }: {
     links,
     statusOfPr,
     requestRemoval,
+    itemActions,
     startGapTask,
     startingGapId,
   }
@@ -251,7 +256,7 @@ function DoneChecklistList({ checklist, scope, focused }: { checklist: ReturnTyp
       actions: (
         <div className="flex items-center gap-1">
           {isHttpUrl(result) ? <a href={result} target="_blank" rel="noreferrer" className="text-meta text-muted-foreground underline">View result</a> : null}
-          <GoalChecklistRemovalControl item={item} onRequest={checklist.requestRemoval} />
+          <GoalChecklistRemovalControl item={item} onRequest={checklist.requestRemoval} actions={checklist.itemActions} />
         </div>
       ),
     }
@@ -289,6 +294,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 }) {
   const checklist = useGoalChecklist({ manager, goal, view, mergeLinks, scope })
   const { openItems, doneItems } = checklist
+  const emptyRoutine = openItems.length === 0 && doneItems.length === 0 && hasRoutines(goal) && !isQuickTasksGoal(goal)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const phone = useNewViewPhone()
   const coarsePointer = useMediaQuery('(pointer: coarse)')
@@ -340,7 +346,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 
   useEffect(() => {
     if (!focusNonce || !heading.current) return
-    heading.current.scrollIntoView({ block: 'start' })
+    scrollIntoOwnContainer(heading.current, 'start')
     heading.current.focus({ preventScroll: true })
   }, [focusNonce])
 
@@ -361,7 +367,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
       const slot = `whats-left-item-${focusItem.id}`
       const target = [...root.current?.querySelectorAll<HTMLElement>('[data-slot^="whats-left-item-"]') ?? []].find((node) => node.dataset.slot === slot)
       if (!target) return
-      target.scrollIntoView?.({ block: 'center' })
+      scrollIntoOwnContainer(target)
     })
     return () => window.cancelAnimationFrame(frame)
   }, [focusItem, focusOpen, focusDone, checklistKey])
@@ -395,6 +401,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         expanded={open}
         onExpand={() => toggleExpand(item.id)}
         onRequestRemoval={checklist.requestRemoval}
+        actions={checklist.itemActions}
         chips={(detailId) => (
           <ChecklistQuickChips
             title={item.title}
@@ -458,10 +465,8 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
           </Button>
         ) : null}
       </div>
-      {/* A routine goal says what is left for the user, from the same rows (item-226b11). */}
-      {goal.routineCount > 0 || goal.routineItems?.length ? <GoalNeedsYouLine items={openItems} goal={goal} scope={scope} /> : null}
       {openItems.length === 0 && doneItems.length === 0 ? (
-        <p className="px-2 py-1 text-meta text-muted-foreground">Nothing on the checklist yet.</p>
+        <p data-slot="goal-checklist-empty" className="px-2 py-1 text-meta text-muted-foreground">{emptyRoutine ? `${ROUTINE_EMPTY_CHECKLIST}.` : 'Nothing on the checklist yet.'}</p>
       ) : null}
       {openItems.length ? (
         <GoalChecklistOrderList

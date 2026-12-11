@@ -82,6 +82,13 @@ describe('selectGoalDecisions', () => {
       .toEqual(['m1'])
   })
 
+  it('shows a goal cleanup card in the goal it was raised in and in its target, nowhere else', () => {
+    const cleanup = actionMessage(3, { action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalId: 'g-asked', goalIds: ['g-dup'], targetGoalId: 'g-keep' } })
+    expect(selectGoalDecisions([], [], [cleanup], 'card', 'g-asked').map((m) => m.id)).toEqual(['a3'])
+    expect(selectGoalDecisions([], [], [cleanup], 'card', 'g-keep').map((m) => m.id)).toEqual(['a3'])
+    expect(selectGoalDecisions([], [], [cleanup], 'card', 'g-dup')).toEqual([])
+  })
+
   it('keeps the goal’s own open decisions and orders everything oldest first', () => {
     const own = [ask(7, undefined), merge(2, 55)]
     const workspace = [merge(1, 12, '2026-11-30T10:05:00.000Z')]

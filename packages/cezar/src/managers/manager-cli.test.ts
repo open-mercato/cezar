@@ -11,6 +11,9 @@ const snapshot = {
 
 let workflows: unknown = { workflows: [] };
 
+/** What `POST /actions` answers; the default is a new pending card. */
+let actionsReply: unknown;
+
 function harness(env: Record<string, string> = {}, manager: Record<string, unknown> = {}, pending: Array<{ id: string; at: string }> = [], extra: Partial<ManagerCliIo> = {}) {
   const calls: Array<{ url: string; method: string; body?: unknown }> = [];
   const logs: string[] = [];
@@ -25,7 +28,7 @@ function harness(env: Record<string, string> = {}, manager: Record<string, unkno
       if (String(url).endsWith('/snapshot')) return Response.json(snapshot);
       if (String(url).endsWith('/managers/m1')) return Response.json({ id: 'm1', ...manager });
       if (String(url).includes('/messages?pending=1')) return Response.json({ messages: pending, hasMore: false });
-      if (String(url).endsWith('/actions')) return Response.json({ actionId: 'a1', status: 'pending' }, { status: 201 });
+      if (String(url).endsWith('/actions')) return Response.json(actionsReply ?? { actionId: 'a1', status: 'pending' }, { status: 201 });
       if (String(url).endsWith('/tasks')) return Response.json({ projectId: 'alpha', runId: 'new', ...(body?.fromMessage ? { forwarded: { messageId: 'u1', chars: 20_000, attachments: 1, skipped: ['huge.mov'] } } : {}), ...(body?.dispatch ? { notice: 'dispatch ignored: alpha runs tasks in place' } : {}) }, { status: 201 });
       if (String(url).endsWith('/task-message')) return Response.json({ ok: true, ...(body?.fromMessage ? { forwarded: { messageId: 'u1', chars: 20_000, attachments: 0 } } : {}) });
       if (String(url).endsWith('/task-cancel')) return Response.json({ runId: body?.runId, cancelled: true, status: 'cancelled', children: ['c1', 'c2'] });
@@ -228,6 +231,26 @@ describe('cez manager', () => {
     const watch = harness({ CEZ_MANAGER_TURN: 'watch' }, {}, [], { fetch: fetcher });
     expect(await watch.run('goal', 'create', '--title', 'X')).toBe(1);
     expect(watch.errors.at(-1)).toContain('read-only');
+  });
+
+  it('goal propose-cleanup posts a cleanup-goals confirmation card using CEZ_GOAL_ID as default target', async () => {
+    const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
+    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method, ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}) });
+      if (String(url).includes('/messages')) return Response.json({ messages: [] });
+      return Response.json({ actionId: 'act-clean', status: 'pending' }, { status: 201 });
+    }) as typeof fetch;
+    const { run, errors } = harness({ CEZ_GOAL_ID: 'example-goal-a' }, {}, [], { fetch: fetcher });
+    expect(await run('goal', 'propose-cleanup', '--mode', 'merge-and-delete', '--goals', 'example-goal-b,example-goal-c', '--reason', 'Consolidate duplicates')).toBe(0);
+    expect(calls.at(-1)).toMatchObject({
+      method: 'POST',
+      body: {
+        action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: ['example-goal-b', 'example-goal-c'], targetGoalId: 'example-goal-a', goalId: 'example-goal-a' },
+        reason: 'Consolidate duplicates',
+      },
+    });
+    expect(await run('goal', 'propose-cleanup', '--mode', 'invalid', '--goals', 'example-goal-b')).toBe(1);
+    expect(errors.at(-1)).toContain('--mode must be');
   });
 
   it('in a goal chat turn on the user\'s message, goal link|unlink keep that goal\'s task there without --approved', async () => {
@@ -537,6 +560,21 @@ describe('cez manager', () => {
     expect(logs.join()).toContain('approval');
   });
 
+  it.each([
+    [{ outcome: 'merged', result: 'Merged #4 automatically' }, /^Merged #4 automatically: merges are automatic/],
+    [{ outcome: 'fallback', result: 'Checks are still running' }, /^not merged automatically: Checks are still running\./],
+  ])('reports an automatic merge %j', async (autoMerge, said) => {
+    actionsReply = { actionId: 'a1', status: autoMerge.outcome === 'fallback' ? 'pending' : 'done', autoMerge };
+    const { run, logs } = harness();
+    try {
+      expect(await run('merge', '--project', 'alpha', '4')).toBe(0);
+    } finally {
+      actionsReply = undefined;
+    }
+    expect(logs[0]).toMatch(said);
+    expect(logs).toHaveLength(autoMerge.outcome === 'fallback' ? 2 : 1);
+  });
+
   it('says so when the proposal is already waiting, instead of claiming a new card', async () => {
     const { run, logs } = harness({}, {}, [{ id: 'a1', at: '2026-11-10T02:00:00.000Z' }]);
     expect(await run('merge', '--project', 'alpha', '4')).toBe(0);
@@ -633,6 +671,17 @@ describe('cez manager', () => {
     expect(await run('job', 'add', '--name', 'Digest', '--every', '60', 'Summarize')).toBe(0);
     expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { action: { type: 'add-job', name: 'Digest', everyMinutes: 60, prompt: 'Summarize' } } });
     expect(logs.join()).toContain('approval');
+    expect(logs.join()).toContain('Pass --goal <goal id>');
+  });
+
+  it('job add carries the goal it serves: --goal, else this goal chat', async () => {
+    const named = harness();
+    expect(await named.run('job', 'add', '--name', 'Digest', '--every', '60', '--goal', 'deps-goal', 'Summarize')).toBe(0);
+    expect(named.calls.at(-1)?.body).toMatchObject({ action: { type: 'add-job', goalId: 'deps-goal' } });
+    const inGoal = harness({ CEZ_GOAL_ID: 'g1' });
+    expect(await inGoal.run('job', 'add', '--name', 'Digest', '--every', '60', 'Summarize')).toBe(0);
+    expect(inGoal.calls.at(-1)?.body).toMatchObject({ action: { type: 'add-job', goalId: 'g1' } });
+    expect(inGoal.logs.join()).not.toContain('no goal named');
   });
 
   it('task create prints the card', async () => {

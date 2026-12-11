@@ -434,8 +434,18 @@ export class ManagerStore {
             tasks: action.tasks?.map((task) => ({ ...task, title: text(task.title).slice(0, 200), fromGoalTitle: text(task.fromGoalTitle).slice(0, 160) })),
           };
           break;
+        case 'cleanup-goals':
+          safeAction = {
+            ...action,
+            goalTitles: action.goalTitles?.map((title) => text(title).slice(0, 160)),
+            targetGoalTitle: optionalText(action.targetGoalTitle)?.slice(0, 160),
+          };
+          break;
       }
-      return { ...message, action: safeAction, reason: optionalText(message.reason), result: optionalText(message.result) };
+      return {
+        ...message, action: safeAction, reason: optionalText(message.reason), result: optionalText(message.result),
+        ...(message.mergeError ? { mergeError: { ...message.mergeError, reason: text(message.mergeError.reason).slice(0, 1000) } } : {}),
+      };
     }
     if (message.kind === 'assistant') {
       const redactAsk = (ask: ManagerAsk): ManagerAsk => ({

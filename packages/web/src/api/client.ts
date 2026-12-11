@@ -1416,6 +1416,22 @@ export async function getGithubPrMergeState(
   )
 }
 
+/** A merge card's live head in its own project, with the commits since the head it pinned. */
+export async function getMergeCardHead(
+  projectId: string,
+  number: number,
+  since: string,
+  opts?: ReadOptions,
+): Promise<GithubPrMergeStateResponse> {
+  return unwrap(
+    await cez.api.v1.p[':projectId'].github.prs[':number']['merge-state'].$get(
+      { param: { projectId, number: String(number) }, query: { since } },
+      init(opts),
+    ),
+    `/github/prs/${number}/merge-state`,
+  )
+}
+
 export async function mergeGithubPr(
   number: number,
   input: GithubMergeInput,

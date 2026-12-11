@@ -16,6 +16,19 @@ const note = () => document.querySelector('[data-slot="run-now-note"]')?.textCon
 describe('Run now button', () => {
   afterEach(() => { cleanup(); vi.useRealTimers() })
 
+  it('rests on its idleLabel, and still shows its progress words in between', async () => {
+    let finish!: () => void
+    vi.useFakeTimers()
+    render(<RunNowButton routine={job()} actions={{ runNow: vi.fn(() => new Promise<void>((resolve) => { finish = resolve })) }} idleLabel="Run again" />)
+    expect(button().textContent).toBe('Run again')
+    fireEvent.click(button())
+    expect(button().textContent).toBe('Running…')
+    await act(async () => { finish() })
+    expect(button().textContent).toBe('Started')
+    await act(async () => { vi.advanceTimersByTime(7000) })
+    expect(button().textContent).toBe('Run again')
+  })
+
   it('goes idle → running… → started → idle', async () => {
     let finish!: () => void
     const runNow = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))

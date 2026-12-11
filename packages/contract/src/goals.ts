@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { goalItemRemovalIdSchema, goalItemRemovalSchema } from './goal-item-removal.ts';
 import {
   goalCompletionEvidenceSchema,
+  goalMessageAboutItemSchema,
   managerMemoryKeySchema,
   managerMessageSchema,
   type ManagerMessage,
@@ -48,6 +49,8 @@ export type GoalColor = z.infer<typeof goalColorSchema>;
 
 export const goalSettingsSchema = z.object({
   mergeProposals: goalMergeProposalsSettingSchema.optional(),
+  /** Overrides the workspace's `mergeWithoutReview` for this goal's merges. Absent = inherit. */
+  mergeWithoutReview: z.boolean().optional(),
   autonomy: goalAutonomySettingSchema.optional(),
   notifyMode: goalNotifyModeSettingSchema.optional(),
 });
@@ -535,6 +538,19 @@ export const goalTryVerdictInputSchema = z.object({
 });
 export type GoalTryVerdictInput = z.infer<typeof goalTryVerdictInputSchema>;
 
+/** How long Mark as done's Undo is offered; the manager hears of the tick only after it (plus a grace). */
+export const GOAL_ITEM_DONE_UNDO_MS = 5_000;
+
+/**
+ * `POST …/items/:itemId/mark-done` and `…/reopen` (user only): `title` is the row as the user saw it,
+ * for the goal-chat notice. Mark as done ticks now and tells the manager after the Undo window;
+ * reopen unticks, and cancels that notice when it has not gone out yet.
+ */
+export const goalItemDoneInputSchema = z.object({
+  title: z.string().trim().min(1).max(500),
+});
+export type GoalItemDoneInput = z.infer<typeof goalItemDoneInputSchema>;
+
 
 /** `POST …/goals/:goalId/items`: `fromMessageId` is a user message of this goal's chat, or `last`. */
 export const addGoalChecklistItemInputSchema = z.object({
@@ -678,6 +694,8 @@ export const sendGoalMessageInputSchema = z.object({
   // Sent to a paused workspace: stored and held for Resume, never resuming it (item-7d3375).
   hold: z.literal(true).optional(),
   taskDefaults: sayTaskDefaultsSchema.optional(),
+  // A checklist row's Ask for status or Mark as done notice: the message links to that item.
+  aboutItem: goalMessageAboutItemSchema.optional(),
 }).refine((input) => input.text !== '' || (input.images?.length ?? 0) > 0, {
   message: 'write a message or attach a file',
   path: ['text'],
@@ -699,6 +717,13 @@ export const goalResponseSchema = z.object({
   goal: goalSummarySchema,
 });
 export type GoalResponse = z.infer<typeof goalResponseSchema>;
+
+/** `…/reopen`: `undone` when it cancelled a Mark as done notice still waiting, so the manager never heard of it. */
+export const goalItemReopenResponseSchema = z.object({
+  goal: goalSummarySchema,
+  undone: z.boolean(),
+});
+export type GoalItemReopenResponse = z.infer<typeof goalItemReopenResponseSchema>;
 
 export const goalChecklistItemResponseSchema = z.object({
   goal: goalSummarySchema,

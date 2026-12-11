@@ -13,9 +13,10 @@ vi.mock('@/api/goals', async (importOriginal) => ({
   useWorkspaceRoutines: () => ({ data: { routines: [] } }),
 }))
 
+const updateMutate = vi.hoisted(() => vi.fn())
 vi.mock('@/api/managers', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useUpdateManager: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
+  useUpdateManager: () => ({ mutate: updateMutate, mutateAsync: vi.fn(), isPending: false }),
   useDeleteManager: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 
@@ -77,5 +78,44 @@ describe('WorkspaceSettingsPage Add repo (item-5b4756)', () => {
     for (const slot of ['add-project-local', 'add-project-clone', 'add-project-create']) {
       expect(document.querySelector(`[data-slot="${slot}"]`)).not.toBeNull()
     }
+  })
+})
+
+describe('WorkspaceSettingsPage Merges', () => {
+  const renderWith = (mergeProposals?: 'card' | 'chip' | 'off' | 'auto', mergeWithoutReview?: boolean) => {
+    const workspace = managerFixture({ id: 'ws1', name: 'Delivery', ...(mergeProposals ? { mergeProposals } : {}), ...(mergeWithoutReview !== undefined ? { mergeWithoutReview } : {}) })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/ws/ws1/settings']}>
+          <WorkspaceSettingsPage workspace={workspace} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('offers the three modes, Ask first by default, and saves Merge automatically', () => {
+    renderWith()
+    const group = screen.getByRole('radiogroup', { name: 'Merges' })
+    const radios = Array.from(group.querySelectorAll<HTMLInputElement>('input[type="radio"]'))
+    expect(radios.map((radio) => radio.value)).toEqual(['off', 'card', 'auto'])
+    expect(radios.find((radio) => radio.checked)?.value).toBe('card')
+    fireEvent.click(screen.getByRole('radio', { name: /Merge automatically/ }))
+    expect(updateMutate).toHaveBeenCalledWith({ mergeProposals: 'auto' }, expect.anything())
+  })
+
+  it('offers merging without a review only under Merge automatically, off by default', () => {
+    renderWith('card')
+    expect(document.querySelector('[data-slot="merge-without-review"]')).toBeNull()
+    cleanup()
+    renderWith('auto')
+    const box = screen.getByRole('checkbox', { name: /Merge without a review approval/ }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    expect(updateMutate).toHaveBeenCalledWith({ mergeWithoutReview: true }, expect.anything())
+  })
+
+  it.each([['chip', 'card'], ['auto', 'auto'], ['off', 'off']] as const)('shows a stored %s as %s', (stored, shown) => {
+    renderWith(stored)
+    expect(document.querySelector<HTMLInputElement>('input[name="merge-mode"]:checked')?.value).toBe(shown)
   })
 })

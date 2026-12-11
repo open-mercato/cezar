@@ -56,7 +56,7 @@ The shell's own work happens on `cez/78b662fd` in a separate worktree; this bran
 - `goals-source.ts`: `useWorkspaceGoals` maps the data layer's `useGoals` for the sidebar; pages use `@/api/goals` directly.
 - `paths.ts`: every new-view URL builder.
 - Sub-page header (`new-view-shell.tsx`): `useWorkspaceCrumb(workspaceId, 'Routines')` returns `title`, `subtitle` and
-  `leading` for `NewViewPage`: the workspace's avatar and name, then "‹ Overview · Routines" (prototype `.whobtn`).
+  `leading` for `NewViewPage`: the workspace's avatar and name, then "‹ Chat · Routines" (prototype `.whobtn`). The workspace has no overview page: `/ws/:id` redirects to its manager chat `/ws/:id/chat` (Round 3 of `workspace-home/DECISIONS.md`).
 - Sidebar mode (`new-view-shell.tsx`): `useNewViewSidebarMode('full' | 'bare' | 'hidden')` while a page is mounted.
   `bare` (onboarding, prototype `.app.nosidebar`) drops the desktop sidebar and draws only the lockup top left and
   `NewViewSidebarFooter` bottom left (Classic stays in its ⚙ menu); `hidden` draws no chrome at all (prototype

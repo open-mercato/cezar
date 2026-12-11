@@ -5,11 +5,13 @@ import {
   sortGoalChecklistItems,
   type Goal,
   type GoalChecklistPriorityItem,
+  type GoalItemWork,
   type GoalRoutineItem,
   type GoalTaskEntry,
   type TaskState,
 } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
+import { goalItemWork } from './goal-items.ts';
 import { cachedGoalPrContext, type GoalPrContext } from './goal-prs.ts';
 import { resolveGoalTasks, withLandedChecklist } from './routines.ts';
 
@@ -31,12 +33,55 @@ function checklistRows(
   goal: Goal,
   tasks: readonly GoalTaskEntry[],
   routineItems: readonly GoalRoutineItem[] = [],
+  itemWork?: Readonly<Record<string, GoalItemWork>>,
 ): GoalChecklistPriorityItem[] {
   const ticked = goal.checklist?.ticked ?? {};
   const dismissed = goal.checklist?.dismissed ?? {};
   const mine = goal.checklist?.mine ?? [];
   const byRun = new Map(tasks.map((task) => [taskKey(task), task]));
-  const covered = new Set(mine.flatMap((item) => item.task ? [taskKey(item.task)] : []));
+  const openMineTasks = new Set<string>();
+  const openMinePrs = new Set<string>();
+  const allMineTasks = new Set<string>();
+  const allMinePrs = new Set<string>();
+  for (const item of mine) {
+    if (dismissed[item.id]) continue;
+    const prs = new Set<string>();
+    for (const pr of itemWork?.[item.id]?.prs ?? []) prs.add(`${pr.projectId}#${pr.number}`);
+    const linked = item.task ? byRun.get(taskKey(item.task)) : undefined;
+    if (linked?.prNumber !== undefined) prs.add(`${linked.projectId}#${linked.prNumber}`);
+    if (item.fixedIn?.goalPr) prs.add(`${item.fixedIn.goalPr.projectId}#${item.fixedIn.goalPr.number}`);
+    if (item.task) {
+      const key = taskKey(item.task);
+      allMineTasks.add(key);
+      if (!item.done) openMineTasks.add(key);
+    }
+    for (const key of prs) {
+      allMinePrs.add(key);
+      if (!item.done) openMinePrs.add(key);
+    }
+  }
+  const openRoutineTasks = new Set<string>();
+  const openRoutinePrs = new Set<string>();
+  const allRoutineTasks = new Set<string>();
+  const allRoutinePrs = new Set<string>();
+  for (const item of routineItems) {
+    if (dismissed[item.id]) continue;
+    const done = item.state === 'done' || ticked[item.id] === true;
+    if (item.task) {
+      const key = taskKey(item.task);
+      allRoutineTasks.add(key);
+      if (!done) openRoutineTasks.add(key);
+      if (item.subject?.kind === 'pr') {
+        const pr = `${item.task.projectId}#${item.subject.number}`;
+        allRoutinePrs.add(pr);
+        if (!done) openRoutinePrs.add(pr);
+      }
+    }
+  }
+  const gapTasks = new Set(
+    (goal.checklist?.gaps ?? []).flatMap((gap) => (!dismissed[`gap:${gap.id}`] && gap.taskRef ? [taskKey(gap.taskRef)] : [])),
+  );
+  const covered = new Set([...allMineTasks, ...gapTasks, ...allRoutineTasks]);
   const groups = new Map<string, GoalTaskEntry[]>();
   for (const task of tasks) {
     if (task.prNumber === undefined || task.viaItem || task.viaRoutine) continue;
@@ -54,8 +99,12 @@ function checklistRows(
       ?? group[0]!;
     const status = group.some((task) => task.prStatus === 'merged') ? 'merged' : group.find((task) => task.prStatus)?.prStatus;
     if (status === 'closed') continue;
+    const prKey = `${main.projectId}#${main.prNumber}`;
     const derivedDone = status === 'merged';
     const done = ticked[id] ?? derivedDone;
+    if (openMinePrs.has(prKey) || group.some((task) => openMineTasks.has(taskKey(task)))) continue;
+    if (openRoutinePrs.has(prKey) || group.some((task) => openRoutineTasks.has(taskKey(task)))) continue;
+    if (done && (allMinePrs.has(prKey) || group.some((task) => allMineTasks.has(taskKey(task))) || allRoutinePrs.has(prKey))) continue;
     const title = goalPrChecklistTitle(goal.title, main, group);
     rows.push({ id, title, done, kind: 'pr', finalRole: 'merge', task: { projectId: main.projectId, runId: main.runId } });
   }
@@ -75,8 +124,13 @@ function checklistRows(
   const routineRows: GoalChecklistPriorityItem[] = routineItems.map((item) => ({
     id: item.id, title: item.title, done: item.state === 'done' || ticked[item.id] === true, ...(item.task ? { task: item.task } : {}),
   }));
-  const allRows: GoalChecklistPriorityItem[] = [...rows, ...mine, ...routineRows];
-  return allRows.filter((row) => !dismissed[row.id]).map((row) => {
+  const seen = new Set<string>();
+  const allRows: GoalChecklistPriorityItem[] = [...rows, ...mine, ...routineRows].filter((row) => {
+    if (dismissed[row.id] || seen.has(row.id)) return false;
+    seen.add(row.id);
+    return true;
+  });
+  return allRows.map((row) => {
     if (row.kind === 'pr' || row.kind === 'task') return row;
     const finalRole = goalChecklistFinalRole(row);
     return finalRole ? { ...row, finalRole } : row;
@@ -95,7 +149,8 @@ export function goalChecklistPriorities(
 ): GoalChecklistPriorityItem[] {
   const context = source.prContext ?? (source.projectRoots && cachedGoalPrContext(source.projectRoots));
   const shown = withLandedChecklist(goal, runs, context);
-  const rows = checklistRows(shown, source.tasks ?? resolveGoalTasks(shown, runs, context), source.routineItems);
+  const itemWork = goalItemWork(shown, runs, context);
+  const rows = checklistRows(shown, source.tasks ?? resolveGoalTasks(shown, runs, context), source.routineItems, itemWork);
   return [
     ...sortGoalChecklistItems(rows.filter((item) => !item.done), goal.checklistOrder),
     ...rows.filter((item) => item.done && item.kind === undefined),

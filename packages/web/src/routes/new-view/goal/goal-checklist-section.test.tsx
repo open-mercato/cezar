@@ -18,6 +18,12 @@ const mocks = vi.hoisted(() => ({
   requestRemoval: vi.fn(),
   runs: [] as unknown[],
   prStatus: {} as Record<string, ReferenceStatus>,
+  scrollInto: vi.fn(),
+}))
+
+vi.mock('@/lib/scroll-within', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  scrollIntoOwnContainer: (...args: unknown[]) => mocks.scrollInto(...args),
 }))
 
 vi.mock('./goal-data', async (importOriginal) => ({
@@ -158,9 +164,11 @@ describe('GoalChecklistSection', () => {
 
   it('selects and scrolls to the item a chat TODO chip opened, open or done', async () => {
     const scrolled: string[] = []
-    const scroll = vi.fn(function (this: HTMLElement) { scrolled.push(this.getAttribute('data-slot')!) })
+    mocks.scrollInto.mockImplementation((target: HTMLElement) => { scrolled.push(target.getAttribute('data-slot')!) })
+    // Only the panel's own scroller moves: scrollIntoView would also shift the page (item-fd376e).
+    const native = vi.fn()
     const original = Element.prototype.scrollIntoView
-    Element.prototype.scrollIntoView = scroll
+    Element.prototype.scrollIntoView = native
     onTestFinished(() => { Element.prototype.scrollIntoView = original })
     const goal = baseGoal({ checklist: { mine: [
       mine('a', 'Titles overlap', false, { fromMessageId: 'm1' }),
@@ -177,6 +185,7 @@ describe('GoalChecklistSection', () => {
 
     renderSection({ goal, mode: 'done', focusItem: { id: 'c', key: 'k2' } })
     await waitFor(() => expect(scrolled).toEqual(['whats-left-item-a', 'whats-left-item-c']))
+    expect(native).not.toHaveBeenCalled()
     expect(document.querySelector('[data-slot="whats-left-item-c"]')!.className).toContain('ring-2')
   })
 
@@ -188,8 +197,8 @@ describe('GoalChecklistSection', () => {
     })
     expect(screen.getByRole('button', { name: 'Confirm the release', description: 'Working' })).toBeTruthy()
     expect(screen.queryByRole('img', { name: 'Working' })).toBeNull()
-    const glyph = document.querySelector('[data-slot="goal-checklist-working-indicator"] svg')
-    expect(glyph?.getAttribute('class')).toContain('motion-safe:')
+    expect(document.querySelector('[data-slot="goal-checklist-working-indicator"]')).toBeNull()
+    expect(document.querySelector('[data-slot="whats-left-item-confirm"] [data-slot="checklist-item-title"]')!.classList.contains('checklist-shimmer')).toBe(true)
     expect(screen.queryByRole('button', { name: /^Reorder/ })).toBeNull()
   })
 
@@ -204,7 +213,8 @@ describe('GoalChecklistSection', () => {
       }),
       tasks: [settled, worker],
     })
-    expect(screen.getByRole('button', { name: 'Reorder Check the links, work is running' }).getAttribute('title')).toContain('Work is running')
+    expect(screen.getByRole('button', { name: 'Reorder Check the links' }).getAttribute('title')).not.toContain('Work is running')
+    expect(screen.getByRole('button', { name: 'Check the links' }).querySelector('[data-slot="checklist-item-title"]')!.classList.contains('checklist-shimmer')).toBe(true)
     const confirmation = within(document.querySelector('[data-slot="whats-left-item-confirm"]')!)
     expect(confirmation.getByText('Awaiting you').hidden).toBe(false)
     expect(confirmation.getByRole('button', { name: 'Confirm the release', description: 'Awaiting you · work is running' })).toBeTruthy()
@@ -241,6 +251,49 @@ describe('GoalChecklistSection', () => {
     expect(within(section).queryByRole('textbox')).toBeNull()
     expect(within(section).queryByRole('button', { name: 'Add' })).toBeNull()
     expect(section.querySelector('form')).toBeNull()
+  })
+
+  it('a routine goal with an empty checklist says its runs fill it, not "All caught up"', () => {
+    renderSection({ goal: baseGoal({ kind: 'ongoing', routineCount: 1, nextRoutineRunAt: '2030-01-01T09:00:00.000Z' }), onShowDone: vi.fn() })
+    const section = screen.getByRole('region', { name: 'Checklist' })
+    expect(within(section).getByText('Runs add their follow-ups here.')).toBeTruthy()
+    expect(within(section).queryByText(/All caught up/)).toBeNull()
+  })
+
+  it('never renders a "things need you" summary line under the Checklist heading', () => {
+    renderSection({
+      goal: baseGoal({
+        kind: 'ongoing',
+        routineCount: 1,
+        nextRoutineRunAt: '2030-01-01T09:00:00.000Z',
+        checklist: { mine: [mine('a', 'Fix checkout retry', false, { task: { projectId: 'shop', runId: 'r1' } })] },
+        itemWork: { a: { state: 'waiting', worker: { projectId: 'shop', runId: 'r1', title: 'Fix checkout retry', taskState: 'waiting_on_you' }, prs: [{ projectId: 'shop', number: 101 }] } },
+        routineItems: [
+          {
+            id: 'r-await',
+            title: 'Follow up on PR 102',
+            state: 'awaiting-you',
+            task: { projectId: 'shop', runId: 'r2' },
+            subject: { kind: 'pr', number: 102 },
+            decision: { kind: 'goal-message', messageId: 'card-1' },
+          },
+        ],
+      }),
+      onShowDone: vi.fn(),
+    })
+    const section = screen.getByRole('region', { name: /^Checklist\b/ })
+    expect(section.querySelector('[data-slot="goal-needs-you"]')).toBeNull()
+    expect(within(section).queryByText(/things? needs? you/i)).toBeNull()
+    expect(within(section).queryByText(/act on #/i)).toBeNull()
+    expect(within(section).getByText('Fix checkout retry')).toBeTruthy()
+    expect(within(section).getByText('Follow up on PR 102')).toBeTruthy()
+  })
+
+  it('a recurring goal no routine serves keeps the plain empty checklist', () => {
+    renderSection({ goal: baseGoal({ kind: 'ongoing' }), onShowDone: vi.fn() })
+    const section = screen.getByRole('region', { name: 'Checklist' })
+    expect(within(section).getByText('Nothing on the checklist yet.')).toBeTruthy()
+    expect(within(section).queryByText(/Runs add their follow-ups/)).toBeNull()
   })
 
   it('keeps a completed item and its read-only status while removal is pending in Done', async () => {
@@ -347,8 +400,8 @@ describe('GoalChecklistSection', () => {
     expect(message.textContent).toBe('Raised in the chat')
 
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
-    fireEvent.click(row.querySelector('[data-slot="goal-checklist-working-indicator"]')!)
-    expect(expand.getAttribute('aria-expanded')).toBe('true')
+    expect(row.querySelector('[data-slot="goal-checklist-working-indicator"]')).toBeNull()
+    expect(row.querySelector('[data-slot="checklist-item-title"]')!.classList.contains('checklist-shimmer')).toBe(true)
     expect(mocks.updateItem).not.toHaveBeenCalled()
     fireEvent.click(removalAction('Drafts card blocks the view'))
     expect(screen.getByText('Work may already have started on it.')).toBeTruthy()
@@ -406,7 +459,8 @@ describe('GoalChecklistSection', () => {
       }),
     })
     expect(screen.getByRole('link', { name: 'Open the pull request for Badge overlaps — Merged' }).getAttribute('href')).toBe(url)
-    expect(screen.getByRole('img', { name: 'Open' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Badge overlaps', description: 'Open' })).toBeTruthy()
+    expect(screen.queryByRole('img', { name: 'Open' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
     expect(document.querySelector('[data-slot="goal-checklist-preview-prs"]')?.querySelectorAll(`a[href="${url}"]`)).toHaveLength(1)
   })
@@ -499,7 +553,8 @@ describe('GoalChecklistSection', () => {
     expect(pr.classList.contains(tone)).toBe(true)
     expect(screen.queryByRole('link', { name: 'Tasks in shop' })).toBeNull()
     expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
-    expect(screen.getByRole('img', { name: mode === 'done' ? 'Done' : 'Awaiting you' })).toBeTruthy()
+    if (mode === 'done') expect(screen.getByRole('img', { name: 'Done' })).toBeTruthy()
+    else expect(screen.getByRole('button', { name: title, description: 'Awaiting you' })).toBeTruthy()
     if (mode === 'done') {
       expect(primary.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
       // Done rows carry no task fold (item-416b02): the row links its lead task only.
@@ -527,7 +582,7 @@ describe('GoalChecklistSection', () => {
     expect(chip.querySelector('.lucide-circle-minus')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
     expect(within(screen.getByRole('link', { name: 'Open the pull request for #42 (Badge overlaps) — Closed' })).getByText('#42')).toBeTruthy()
-    expect(screen.getByRole('img', { name: 'Open' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Badge overlaps', description: 'Open' })).toBeTruthy()
   })
 
   it('keeps forge closure in Done history with a neutral status and the exact PR', () => {
@@ -577,7 +632,8 @@ describe('GoalChecklistSection', () => {
       tasks: [task({ taskState: 'waiting_on_you', title: 'Fix checkout crash' })],
     })
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
-    fireEvent.click(screen.getByRole('img', { name: 'Awaiting you' }))
+    expect(screen.getByRole('button', { name: 'Fix checkout crash', description: 'Awaiting you' })).toBeTruthy()
+    expect(screen.queryByRole('img', { name: 'Awaiting you' })).toBeNull()
     expect(mocks.updateGoal).not.toHaveBeenCalled()
     fireEvent.click(removalAction('Drop old feature flag'))
     expect(mocks.updateGoal).not.toHaveBeenCalled()

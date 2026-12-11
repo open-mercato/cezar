@@ -455,9 +455,11 @@ export function projectGoalRoutineWork(
       const fallbackId = pr ? `pr:${ref.projectId}#${pr.number}` : `task:${keyOf(ref)}`;
       if (!matchedBefore) {
         legacyItems.delete(legacy.id);
-        const shown = pr || ['queued', 'in_progress', 'waiting_on_you', 'failed'].includes(deriveTaskState(run)) ||
+        const carriedByOtherMine = input.goal.checklist?.mine?.some((item) =>
+          !item.done && item.id !== fallbackId && item.task && keyOf(item.task) === keyOf(ref));
+        const shown = !carriedByOtherMine && (pr || ['queued', 'in_progress', 'waiting_on_you', 'failed'].includes(deriveTaskState(run)) ||
           input.goal.checklist?.ticked?.[fallbackId] === true ||
-          input.goal.checklist?.mine?.some((item) => item.id === fallbackId && item.task && keyOf(item.task) === keyOf(ref));
+          input.goal.checklist?.mine?.some((item) => item.id === fallbackId && item.task && keyOf(item.task) === keyOf(ref)));
         if (shown && !legacyItems.has(fallbackId)) legacyItems.set(fallbackId, { ...legacy, id: fallbackId });
       }
     }
