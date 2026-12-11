@@ -1146,7 +1146,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         title={`${showPanel ? 'Hide' : 'Show'} this goal’s checklist and tasks`}
         onClick={() => setPanel(!showPanel)}
       >
-        {goalWorking ? <TaskStateDot state="in_progress" decorative data-slot="goal-header-working-dot" /> : <ListIcon aria-hidden="true" />}
+        {goalWorking ? <span data-slot="goal-header-working-dot" className="inline-flex"><TaskStateDot state="in_progress" decorative /></span> : <ListIcon aria-hidden="true" />}
         Tasks{tasks.length ? <span className="tabular-nums text-muted-foreground">{tasks.length}</span> : null}
       </Button>
       {goalActions}
