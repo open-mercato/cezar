@@ -4704,6 +4704,33 @@ describe('ManagerEngine', () => {
       expect(goals.get(id, goal.id)?.routineRefs).toEqual([expect.objectContaining({ kind: 'manager-job', jobId: job?.id })]);
     });
 
+    it('a repeat proposal that names a goal gets its own card, and approval links the job there', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Weekly digest', kind: 'once' }, new Date().toISOString());
+      const job = { type: 'add-job' as const, name: 'Digest', prompt: 'p', everyMinutes: 60 };
+      const loose = await engine.propose(id, { action: job });
+      const named = await engine.propose(id, { action: { ...job, goalId: goal.id } });
+      if ('error' in loose || 'error' in named) throw loose;
+      expect(named.actionId).not.toBe(loose.actionId);
+      await engine.decide(id, named.actionId, 'approve');
+      expect(goals.get(id, goal.id)?.routineRefs).toEqual([expect.objectContaining({ jobId: store.get(id)?.jobs[0]?.id })]);
+    });
+
+    it('says so when the approved job could not join its goal', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Weekly digest', kind: 'ongoing' }, new Date().toISOString());
+      const proposed = await engine.propose(id, { action: { type: 'add-job', name: 'Digest', prompt: 'p', everyMinutes: 60, goalId: goal.id } });
+      if ('error' in proposed) throw proposed;
+      goals.remove(id, goal.id);
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(store.get(id)?.jobs).toHaveLength(1);
+      expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'done', result: 'Added job Digest, not linked to its goal: that goal no longer exists' });
+    });
+
     it('an approved job without a goal joins the empty recurring goal it clearly fits', async () => {
       const goals = new GoalsStore(() => {});
       const engine = makeEngine({ goalsStore: goals });

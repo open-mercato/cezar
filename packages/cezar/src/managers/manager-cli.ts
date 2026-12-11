@@ -1288,7 +1288,7 @@ export async function runManagerCommand(
           // In a goal chat the job serves that goal; without one it stays a workspace job until linked.
           const goalId = values.goal?.trim() || env.CEZ_GOAL_ID;
           await propose({ action: { type: 'add-job', name: values.name, prompt, everyMinutes, ...(goalId ? { goalId } : {}) } }, `the job ${values.name}`);
-          if (!goalId) io.log('not linked to a goal: pass --goal <goal id> so the job shows on the goal it serves');
+          if (!goalId) io.log('no goal named: approval links it only to a recurring goal with no routines that clearly fits it. Pass --goal <goal id> to choose the goal it serves');
           return 0;
         }
         fail(sub === undefined

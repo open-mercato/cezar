@@ -110,7 +110,7 @@ import { fetchGithubReviewThreads } from './forge/github-review-threads.ts';
 import { createReviewQuestionLifecycle, overlayPrEnded } from './review-question-lifecycle.ts';
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
-import { attachWorkspaceRoutinesToGoals, linkLooseJobsToRoutineGoals } from '../managers/routine-goal-attach.ts';
+import { attachWorkspaceRoutinesToGoals, repairLooseJobsOnce, ROUTINE_JOB_REPAIR_KEY } from '../managers/routine-goal-attach.ts';
 import { goalsRoutinesRoutes } from './goals-routes.ts';
 import { mayCancelGoalItemRun } from '../managers/goal-item-removal.ts';
 import { readSetupRecord } from '../managers/new-view-setup.ts';
@@ -10193,14 +10193,14 @@ export function createAppParts(deps: ServerDeps) {
       }
     }
   };
-  // Once per boot: link jobs approved without a goal to the recurring goal made for them.
-  void readWorkspaceUiState()
-    .then((state) => {
-      if (state.view !== 'new') return;
-      const at = new Date().toISOString();
-      for (const m of managerStore.list()) linkLooseJobsToRoutineGoals(managerStore, goalsStore, m.id, at);
-    })
-    .catch(() => undefined);
+  // Once per home: link jobs approved without a goal to the recurring goal made for them (#2761).
+  void repairLooseJobsOnce({
+    readState: () => readWorkspaceUiState(),
+    markDone: (at) => mergeWriteWorkspaceUiState((state) => ({ ...state, [ROUTINE_JOB_REPAIR_KEY]: at })),
+    managerStore,
+    goalsStore,
+    at: new Date().toISOString(),
+  }).catch(() => undefined);
   deps.onManagerEngine?.(managerEngine);
   // A manager's agent chain shares the usage limits it hits with the task queues (spec 2026-11-25-manager-agent-chain).
   const unregisterManagerHolds = deps.semaphore?.register({

@@ -6235,7 +6235,11 @@ export class ManagerEngine {
       let goal: Goal | undefined;
       if (goals && action.goalId) {
         const linked = goals.linkRoutine(id, action.goalId, { kind: 'manager-job', jobId: added.id }, this.iso());
-        goal = linked && !('error' in linked) ? linked : undefined;
+        if (!linked || 'error' in linked) {
+          const why = linked ? 'that goal holds the most routines it can' : 'that goal no longer exists';
+          return { ok: true, result: `Added job ${action.name}, not linked to its goal: ${why}` };
+        }
+        goal = linked;
       } else if (goals) {
         // No --goal: the recurring goal made for it in the same request, when one clearly fits.
         const [repaired] = linkLooseJobsToRoutineGoals(this.deps.store, goals, id, this.iso(), added.id);
@@ -6425,7 +6429,7 @@ const actionKey = (action: ManagerActionRequest): string => {
   if (action.type === 'handoff') return `handoff:${action.goalId}:${action.workspaceId ?? ''}`;
   if (action.type === 'complete-goal') return `complete-goal:${action.goalTitle}`;
   if (action.type === 'cleanup-goals') return `cleanup-goals:${action.mode}:${action.targetGoalId ?? ''}:${[...action.goalIds].sort().join(',')}`;
-  return `job:${action.name}:${action.everyMinutes}:${action.prompt}`;
+  return `job:${action.goalId ?? ''}:${action.name}:${action.everyMinutes}:${action.prompt}`;
 };
 
 /** What one waiting card may exist for: a PR or an automation. Other kinds may repeat. */

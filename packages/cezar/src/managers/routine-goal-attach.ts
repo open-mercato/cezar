@@ -163,7 +163,7 @@ export function linkLooseJobsToRoutineGoals(
   const goals = goalsStore.list(managerId);
   const linked = new Set(goals.flatMap((goal) => goal.routineRefs.map((ref) => routineIdOf(ref))));
   let candidates = goals.filter((goal) =>
-    goal.kind === 'ongoing' && goal.status !== 'done' && !goal.pausedAt && goal.routineRefs.length === 0 && !isQuickTasksGoal(goal));
+    goal.kind === 'ongoing' && goal.status === 'active' && goal.routineRefs.length === 0 && !isQuickTasksGoal(goal));
   const out: Array<{ jobId: string; goalId: string }> = [];
   for (const job of manager.jobs) {
     if (candidates.length === 0) break;
@@ -178,4 +178,25 @@ export function linkLooseJobsToRoutineGoals(
     out.push({ jobId: job.id, goalId: fit.id });
   }
   return out;
+}
+
+/** Workspace UI state key: set once the boot repair below has run, so it never runs again (#2761). */
+export const ROUTINE_JOB_REPAIR_KEY = 'routineJobRepairAt';
+
+/**
+ * The one-time boot repair for jobs approved without a goal before add-job carried one. Runs in the
+ * new view only and records itself, so a routine the user later moved out of its goal stays moved.
+ */
+export async function repairLooseJobsOnce(deps: {
+  readState: () => Promise<Record<string, unknown>>;
+  markDone: (at: string) => Promise<unknown>;
+  managerStore: Pick<ManagerStore, 'get' | 'list'>;
+  goalsStore: GoalsStore;
+  at: string;
+}): Promise<Array<{ jobId: string; goalId: string }> | undefined> {
+  const state = await deps.readState();
+  if (state.view !== 'new' || state[ROUTINE_JOB_REPAIR_KEY]) return undefined;
+  const linked = deps.managerStore.list().flatMap((manager) => linkLooseJobsToRoutineGoals(deps.managerStore, deps.goalsStore, manager.id, deps.at));
+  await deps.markDone(deps.at);
+  return linked;
 }
