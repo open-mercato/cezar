@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { messageSkipCard, type ManagerMessage } from '@open-mercato/cezar-contract';
+import type { RunRecord } from '../runs/store.ts';
 import { ManagerEngine } from './engine.ts';
 import { GoalsStore } from './goals-store.ts';
 import { ManagerStore } from './store.ts';
@@ -25,7 +26,7 @@ describe('merge proposal re-homing and re-surfacing', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  async function setup() {
+  async function setup(runs: RunRecord[] = []) {
     const store = new ManagerStore(() => {});
     const goalsStore = new GoalsStore(() => {});
     const events: Array<{ event: string; data: unknown }> = [];
@@ -41,7 +42,7 @@ describe('merge proposal re-homing and re-surfacing', () => {
         name: 'Demo',
         root: home,
         available: true,
-        runs: () => [],
+        runs: () => runs,
         automationFailures: () => [],
       }],
       github: {
@@ -191,5 +192,19 @@ describe('merge proposal re-homing and re-surfacing', () => {
 
     const card = store.message(id, first.actionId);
     expect(card?.kind === 'action' && card.action.type === 'merge-pr' ? card.action.goalId : undefined).toBe(goalB.id);
+  });
+
+  it("keeps the merge settings of the goal holding the PR's task when another goal's thread asks", async () => {
+    const run = { id: 'run-a', task: 'Fix it', status: 'review', createdAt: new Date(clock).toISOString(), pullRequestUrl: 'https://github.com/example-org/demo/pull/42' } as unknown as RunRecord;
+    const { engine, store, goalsStore, id, goalA, goalB } = await setup([run]);
+    const at = new Date(clock).toISOString();
+    goalsStore.linkTask(id, goalA.id, { projectId: 'demo', runId: 'run-a' }, at);
+    goalsStore.update(id, goalA.id, { settings: { mergeProposals: 'off' } }, at);
+
+    const refused = await engine.propose(id, {
+      action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalB.id },
+    });
+    expect(refused).toMatchObject({ status: 409, error: expect.stringContaining('merge proposals are off') });
+    expect(store.messages(id).filter((m) => m.kind === 'action')).toHaveLength(0);
   });
 });

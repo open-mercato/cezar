@@ -6082,18 +6082,21 @@ export class ManagerEngine {
   /** Whether an automatic merge may go past a missing review: the goal's explicit setting, else the workspace's. */
   private mergeWithoutReviewFor(manager: Manager | undefined, sources: readonly ManagerTaskSource[], goalId?: string): boolean {
     if (!manager) return false;
-    const goals = this.deps.goalsStore?.list(manager.id) ?? [];
-    const goal = (goalId ? goals.find((candidate) => candidate.id === goalId) : undefined)
-      ?? goals.find((candidate) => candidate.taskRefs.some((ref) => sources.some((source) => source.projectId === ref.projectId && source.runId === ref.runId)));
+    const goal = this.mergeSettingsGoal(manager.id, sources, goalId);
     return goal?.settings?.mergeWithoutReview ?? manager.mergeWithoutReview ?? false;
   }
 
   /** A merge's mode: its goal's setting, or the workspace's when no goal holds its task. */
   private mergeModeFor(manager: Manager, sources: readonly ManagerTaskSource[], goalId?: string): MergeProposalsMode {
-    const goals = this.deps.goalsStore?.list(manager.id) ?? [];
-    const goal = (goalId ? goals.find((candidate) => candidate.id === goalId) : undefined)
-      ?? goals.find((candidate) => candidate.taskRefs.some((ref) => sources.some((source) => source.projectId === ref.projectId && source.runId === ref.runId)));
+    const goal = this.mergeSettingsGoal(manager.id, sources, goalId);
     return goal ? effectiveMergeProposals(manager, goal) : (manager.mergeProposals ?? 'card');
+  }
+
+  /** The goal whose merge settings govern a card: the one holding its task wins over the thread it is homed in (#2780). */
+  private mergeSettingsGoal(managerId: string, sources: readonly ManagerTaskSource[], goalId?: string): Goal | undefined {
+    const goals = this.deps.goalsStore?.list(managerId) ?? [];
+    return goals.find((candidate) => candidate.taskRefs.some((ref) => sources.some((source) => source.projectId === ref.projectId && source.runId === ref.runId)))
+      ?? (goalId ? goals.find((candidate) => candidate.id === goalId) : undefined);
   }
 
   /**
