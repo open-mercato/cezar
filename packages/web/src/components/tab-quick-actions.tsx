@@ -19,8 +19,8 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { toast } from '@/components/ui/toaster'
 import { statusTone } from '@/lib/automation-format'
+import { pressHaptic } from '@/lib/use-long-press'
 import { MANAGER_ATTENTION_DOT, managerAttention } from '@/lib/managers'
-import { isCezarShell, shellRequest } from '@/lib/phone-app'
 import { pathnameProjectId } from '@/lib/project-router'
 import { runTitle } from '@/lib/task-groups'
 import { filterRunsByOrigin } from '@/lib/task-filters'
@@ -37,10 +37,7 @@ const MOVE_SLOP_PX = 10
 const HINT_ID = 'bottom-bar-quick-actions-hint'
 
 /** A short tick the moment the menu opens: the native shells by `cezar://haptic`, Android Chrome by vibrate. */
-export function quickActionHaptic(): void {
-  if (isCezarShell()) shellRequest.open('cezar://haptic')
-  else if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(10)
-}
+export const quickActionHaptic = pressHaptic
 
 /**
  * Long-press (touch), right-click and Shift+F10 / the Menu key all open a tab's menu. The native

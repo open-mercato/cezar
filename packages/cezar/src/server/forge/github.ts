@@ -1,15 +1,32 @@
 import { execFile } from '../../core/process-launch.ts';
 import { ghEnv } from '../../core/gh-env.ts';
 import { promisify } from 'node:util';
+import { createHash, randomUUID } from 'node:crypto';
+import { link, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import { REFERENCE_STATUS_MAX } from '@open-mercato/cezar-contract';
+import { githubReviewPrRef, REFERENCE_STATUS_MAX, type GithubReviewComment, type GithubReviewCommentsData } from '@open-mercato/cezar-contract';
 import { autosaveCommit, taskRemotes } from '../../git-worktree.ts';
 import { parseRemote, splitRemoteRef } from '../../git-remotes.ts';
 import { GITHUB_COM, isGithubHost } from '../../github-hosts.ts';
+import { LifecycleConflictError, withLifecycleFileLock } from '../../worktree-lifecycle/store.ts';
 import { baseDivergence, rewriteLeaseArg } from '../git-changes.ts';
 import { getRepoInfo } from '../git.ts';
 import { fetchIssueMetadata } from './github-issue-metadata.ts';
-import { reportPrClosed } from './pr-closed.ts';
+import { reportPrClosed, reportPrObservation } from './pr-closed.ts';
+import {
+  applyResolved,
+  mockGithubReviewComments,
+  mockReviewReply,
+  normalizeReviewComments,
+  parseReviewThreads,
+  REVIEW_COMMENT_MAX_PAGES,
+  REVIEW_RECHECK_RETRY_MS,
+  reviewCommentsRecheckAfter,
+  reviewThreadsQuery,
+  type ReviewThreadsInfo,
+} from './github-review-comments.ts';
 import type {
   DraftPrInput,
   DraftPrOutcome,
@@ -20,6 +37,7 @@ import type {
   ForgeItem,
   ForgeMergeInput,
   ForgeMergeMethod,
+  ForgeMergeRefusal,
   ForgeMergeResult,
   ForgePrCheck,
   ForgePrMergeState,
@@ -243,6 +261,8 @@ const ghListNodeSchema = z.object({
   isDraft: z.boolean().default(false),
   additions: z.number().optional(),
   deletions: z.number().optional(),
+  isCrossRepository: z.boolean().optional(),
+  maintainerCanModify: z.boolean().optional(),
 });
 
 const ghListPageSchema = z.object({
@@ -268,13 +288,21 @@ const ghPrViewSchema = z.object({
   statusCheckRollup: ghStatusCheckRollup,
 });
 
+// A classic commit status (`StatusContext`) names itself `context` and links `targetUrl`, a check run
+// `name`/`detailsUrl`: read as one shape, a required status context was never found and read as pending.
 const mergeCheckSchema = z.object({
-  name: z.string().default('Check'),
+  name: z.string().nullish(),
+  context: z.string().nullish(),
   state: z.string().nullish(),
   status: z.string().nullish(),
   conclusion: z.string().nullish(),
   detailsUrl: z.string().nullish(),
-});
+  targetUrl: z.string().nullish(),
+}).transform(({ name, context, detailsUrl, targetUrl, ...rest }) => ({
+  ...rest,
+  name: name || context || 'Check',
+  ...(detailsUrl ?? targetUrl ? { detailsUrl: detailsUrl ?? targetUrl } : {}),
+}));
 const mergePrSchema = z.object({
   number: z.number(),
   title: z.string(),
@@ -301,10 +329,13 @@ const repoMergePolicySchema = z.object({
   merge_commit_title: z.string().nullish(),
   squash_merge_commit_title: z.string().nullish(),
 });
-const ghMergeResultSchema = z.object({
-  merged: z.boolean(),
-  message: z.string().nullish(),
-  sha: z.string().nullish(),
+const mergeReadbackSchema = mergePrSchema.pick({ number: true, url: true, state: true, headRefOid: true }).extend({
+  state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
+  mergeCommit: z.object({ oid: z.string().regex(/^[0-9a-f]{40}$/) }).nullable(),
+});
+const mergeClaimSchema = z.object({ head: mergePrSchema.shape.headRefOid, method: z.enum(['squash', 'merge', 'rebase']) });
+const mergeQueueStatusSchema = z.object({
+  data: z.object({ resource: mergeReadbackSchema.omit({ mergeCommit: true }).extend({ isInMergeQueue: z.boolean() }).nullable() }),
 });
 
 /** Exported for unit tests (#400) — collapses a zod-validated `statusCheckRollup` array down to
@@ -345,15 +376,20 @@ async function enterpriseHost(repoRoot: string): Promise<string | null> {
   return host;
 }
 
-async function gh(repoRoot: string, args: string[], timeout = 15_000): Promise<string> {
+async function runGh(repoRoot: string, args: string[], timeout = 15_000, stillApproved?: () => boolean) {
   const host = await enterpriseHost(repoRoot);
-  const { stdout } = await exec('gh', args, {
+  if (stillApproved && !stillApproved()) throw new Error('Merge approval expired.');
+  return exec('gh', args, {
     cwd: repoRoot,
+    encoding: 'utf8',
     timeout,
     maxBuffer: 50 * 1024 * 1024,
-    env: { ...ghEnv(), ...(host ? { GH_HOST: host } : {}) },
+    env: { ...ghEnv(), ...(host ? { GH_HOST: host } : {}), ...(stillApproved ? { GH_PROMPT_DISABLED: '1' } : {}) },
   });
-  return stdout;
+}
+
+async function gh(repoRoot: string, args: string[], timeout?: number): Promise<string> {
+  return (await runGh(repoRoot, args, timeout)).stdout;
 }
 
 // ---- comment counts (#499 Phase 1) -----------------------------------------
@@ -463,7 +499,12 @@ const CACHE_MS = 60_000;
  *  the login route the moment `gh` exits 0; the signed-in state is the only thing that moves. */
 export function forgetGithubListCache(): void {
   listCache.clear();
+  branchPrCache.clear();
   enterpriseHostByRoot.clear();
+  mergeStateCache.clear();
+  for (const [key, entry] of mergeQueueCache) {
+    if (entry.status !== 'queued') mergeQueueCache.delete(key);
+  }
 }
 export const GH_MAX_LIMIT = 1000;
 /** GitHub GraphQL rejects `first` above 100 (EXCESSIVE_PAGINATION); larger limits page. */
@@ -479,7 +520,7 @@ query ($owner: String!, $name: String!, $issuesLimit: Int!, $prsLimit: Int!, $is
     }
     pullRequests(first: $prsLimit, after: $prsCursor, states: OPEN, orderBy: {field: CREATED_AT, direction: DESC}) {
       totalCount
-      nodes { number title author { login } createdAt labels(first: 20) { nodes { name color } } url comments { totalCount } isDraft additions deletions }
+      nodes { number title author { login } createdAt labels(first: 20) { nodes { name color } } url comments { totalCount } isDraft additions deletions isCrossRepository maintainerCanModify }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -602,6 +643,8 @@ export async function fetchGithub(
           isDraft: p.isDraft,
           additions: p.additions,
           deletions: p.deletions,
+          // A fork's branch takes a push only when its author allows maintainer edits.
+          ...(p.isCrossRepository !== undefined ? { pushable: !p.isCrossRepository || p.maintainerCanModify === true } : {}),
           // Hydrated lazily by `fetchGithubChecks` for on-screen rows (#664) — the list no
           // longer pays for the CI rollup of every open PR.
           checks: null,
@@ -1699,6 +1742,7 @@ export type GithubRefStatusData =
        *  never folded into a status. Optional on the wire, and absent means "nothing is known"
        *  rather than "no conflicts"; see `conflicts` in the contract. */
       conflicts?: number[];
+      mergeReady?: Record<number, string>;
       /** When to ask again, or `null` when nothing here can change. See `recheckAfterMs` in the
        *  contract for why the SERVER answers this. */
       recheckAfterMs: number | null;
@@ -1731,6 +1775,8 @@ function reviewerKey(ref: z.infer<typeof reviewerRefSchema>): string | null {
 const ghRefStatusPrSchema = z
   .object({
     state: z.string(),
+    title: z.string().nullish(),
+    url: z.string().nullish(),
     /** When it merged or closed: Needs you settles an item only for a PR that ended after it began. */
     mergedAt: z.string().nullish(),
     closedAt: z.string().nullish(),
@@ -1739,6 +1785,7 @@ const ghRefStatusPrSchema = z
     /** `MERGEABLE` | `CONFLICTING` | `UNKNOWN` — GitHub computes it in the background, so
      *  `UNKNOWN` is normal on a PR that was just pushed and must never read as "clean". */
     mergeable: z.string().nullish(),
+    mergeStateStatus: z.string().nullish(),
     commits: z
       .object({
         nodes: z.array(
@@ -1768,6 +1815,11 @@ const ghRefStatusPrSchema = z
         nodes: z.array(z.object({ requestedReviewer: reviewerRefSchema }).nullish()).nullish(),
       })
       .nullish(),
+    duplicates: z.object({ nodes: z.array(z.object({
+      __typename: z.string(),
+      duplicate: z.object({ url: z.string() }).nullish(),
+      canonical: z.object({ url: z.string() }).nullish(),
+    }).nullable()) }).nullish().catch(undefined),
     timelineItems: z
       .object({
         nodes: z
@@ -1851,10 +1903,10 @@ function refStatusQuery(numbers: number[]): string {
   const aliases = numbers
     .map(
       (n, i) =>
-        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { state mergedAt closedAt isDraft reviewDecision mergeable commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
+        `    r${i}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { title url state mergedAt closedAt isDraft reviewDecision mergeable mergeStateStatus commits(last: 1) { nodes { commit { committedDate parents(first: 1) { totalCount nodes { committedDate } } statusCheckRollup { state } } } } reviews(last: 1, states: CHANGES_REQUESTED) { nodes { submittedAt } } reviewRequests(first: 20) { totalCount nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } duplicates: timelineItems(last: 1, itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT]) { nodes { __typename ... on MarkedAsDuplicateEvent { duplicate { ... on PullRequest { url } } canonical { ... on PullRequest { url } } } } } timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } } } } ... on Issue { state stateReason } }`,
     )
     .join('\n');
-  return `query ($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n${aliases}\n  }\n}`;
+  return `query ($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n    viewerPermission\n${aliases}\n  }\n}`;
 }
 
 /**
@@ -2035,14 +2087,30 @@ export function deriveIssueReferenceStatus(issue: {
 export interface ResolvedReference {
   kind: 'pr' | 'issue';
   status: ReferenceStatus;
+  title?: string;
+  url?: string;
   /** Where this pull request stands on the OTHER axis, or absent when the question does not
    *  apply (an issue, a merged or closed PR). Deliberately not folded into `status`; see
    *  `mergeabilityOf`, and `conflicts` in the contract. `unknown` is kept as a value rather than
    *  collapsed into "not conflicting", because it is the difference between an answer and a
    *  question GitHub has not finished answering. */
   mergeable?: Mergeability;
+  mergeReady?: true;
   /** A merged or closed PR: when it ended (`mergedAt`, else `closedAt`). */
   endedAt?: string;
+  approved?: true;
+  supersededBy?: string;
+}
+
+function exactSupersession(pr: GhRefStatusPr): string | undefined {
+  const event = pr.duplicates?.nodes.at(-1);
+  if (pr.state !== 'CLOSED' || event?.__typename !== 'MarkedAsDuplicateEvent') return undefined;
+  const source = githubReviewPrRef(pr.url ?? undefined);
+  const duplicate = githubReviewPrRef(event.duplicate?.url);
+  const canonical = githubReviewPrRef(event.canonical?.url);
+  if (!source || duplicate?.url.toLowerCase() !== source.url.toLowerCase() || !canonical) return undefined;
+  const repo = (ref: typeof source) => `${ref.host}/${ref.owner}/${ref.repo}`.toLowerCase();
+  return repo(source) === repo(canonical) && canonical.number !== source.number ? canonical.url : undefined;
 }
 
 /**
@@ -2086,6 +2154,7 @@ export async function fetchRefStatuses(
         data?: { repository?: unknown };
       };
       const repository = ghRefStatusSchema.parse(raw?.data?.repository ?? {});
+      const canWrite = repository.viewerPermission === 'ADMIN' || repository.viewerPermission === 'MAINTAIN' || repository.viewerPermission === 'WRITE';
       chunk.forEach((number, index) => {
         const node = repository[`r${index}`] as { __typename?: string } | null | undefined;
         // Absent alias → the number is not in this repository at all. Left out of the map, which
@@ -2096,16 +2165,26 @@ export async function fetchRefStatuses(
           if (!pr) return;
           const head = pr.commits?.nodes[0]?.commit;
           const rollup = head?.statusCheckRollup;
+          const checks = rollup ? rollupToChecks([{ state: rollup.state, status: null, conclusion: null }]) ?? null : null;
           const mergeability = mergeabilityOf(pr.state, pr.mergeable);
+          const mergeReady = canWrite && pr.state === 'OPEN' && pr.isDraft === false &&
+            mergeability === 'mergeable' && pr.mergeStateStatus === 'CLEAN' &&
+            checks !== 'pending' && checks !== 'failing' &&
+            pr.reviewDecision !== 'REVIEW_REQUIRED' && pr.reviewDecision !== 'CHANGES_REQUESTED';
+          const supersededBy = exactSupersession(pr);
           out.resolved[number] = {
             kind: 'pr',
+            ...(pr.title ? { title: pr.title } : {}),
+            ...(pr.url ? { url: pr.url } : {}),
+            ...(pr.reviewDecision === 'APPROVED' ? { approved: true } : {}),
+            ...(supersededBy ? { supersededBy } : {}),
             status: derivePrReferenceStatus({
               state: pr.state,
               isDraft: pr.isDraft,
               reviewDecision: pr.reviewDecision,
               // Adapt the single rollup state into the array shape `rollupToChecks` expects,
               // reusing the FAILURE/PENDING/SUCCESS vocabulary rather than duplicating it.
-              checks: rollup ? rollupToChecks([{ state: rollup.state, status: null, conclusion: null }]) ?? null : null,
+              checks,
               headCommittedAt: head?.committedDate,
               // Two parents = "Update branch", which is dated now and answers nothing on its own —
               // so the first parent's date, the work it sat on top of, is carried with it.
@@ -2123,6 +2202,7 @@ export async function fetchRefStatuses(
             // The tri-state, not a boolean: `unknown` has to survive as far as the cache, which
             // is what decides to ask again in seconds rather than in a minute.
             ...(mergeability ? { mergeable: mergeability } : {}),
+            ...(mergeReady ? { mergeReady: true } : {}),
             ...((pr.mergedAt ?? pr.closedAt) ? { endedAt: (pr.mergedAt ?? pr.closedAt)! } : {}),
           };
         } else if (node.__typename === 'Issue') {
@@ -2188,6 +2268,10 @@ export function __seedRefStatusCacheForTests(
  */
 export function forgetRefStatus(repoRoot: string, number: number): void {
   refStatusCache.delete(refStatusKey(repoRoot, number));
+  for (const key of refStatusCache.keys()) {
+    if (key.startsWith(`${repoRoot}\0`) && key.endsWith(`#${number}`)) refStatusCache.delete(key);
+  }
+  forgetBranchPrs(repoRoot);
 }
 
 /**
@@ -2233,6 +2317,21 @@ export function readCachedPrEnds(
     out[number] = { state: resolved.status, ...(resolved.endedAt ? { endedAt: resolved.endedAt } : {}) };
   }
   return out;
+}
+
+/** One already-read PR status and its observation time, for consumers with a second forge source. */
+export function readCachedPrStatus(repoRoot: string, number: number): {
+  status: ReferenceStatus; checkedAt: number; endedAt?: string; title?: string; url?: string;
+} | undefined {
+  const hit = refStatusCache.get(refStatusKey(repoRoot, number));
+  const resolved = hit?.resolved;
+  const now = Date.now();
+  if (!hit || resolved?.kind !== 'pr' || now - hit.at >= refStatusTtl(resolved, hit.unknownSince, now)) return undefined;
+  return {
+    status: resolved.status, checkedAt: hit.at,
+    ...(resolved.endedAt ? { endedAt: resolved.endedAt } : {}),
+    ...(resolved.title && resolved.url ? { title: resolved.title, url: resolved.url } : {}),
+  };
 }
 
 /** The `#N` in a forge URL — `…/pull/774` → 774. Null when the tail is not a number, so a URL
@@ -2345,9 +2444,9 @@ const REF_STATUS_RETRY_MS = 5 * 60_000;
  * means the repo handle itself did not resolve — rethrows, so a real failure still degrades to
  * `{available: false}` instead of masquerading as "none of these exist".
  */
-function refStatusGraphql(repoRoot: string): GraphqlRunner {
+function refStatusGraphql(repoRoot: string, host?: string): GraphqlRunner {
   return async (query, variables) => {
-    const args = ['api', 'graphql', '-f', `query=${query}`];
+    const args = ['api', 'graphql', ...(host ? ['--hostname', host] : []), '-f', `query=${query}`];
     for (const [key, value] of Object.entries(variables)) args.push('-f', `${key}=${value}`);
     try {
       return await gh(repoRoot, args);
@@ -2357,6 +2456,154 @@ function refStatusGraphql(repoRoot: string): GraphqlRunner {
       throw err;
     }
   };
+}
+
+const branchPrNodeSchema = z.object({
+  number: z.number().int().positive(),
+  url: z.string(),
+  title: z.string().optional(),
+  state: z.enum(['OPEN', 'MERGED', 'CLOSED']),
+  isDraft: z.boolean(),
+  headRefName: z.string(),
+  headRefOid: z.string().regex(/^[0-9a-f]{40}$/).nullish().catch(undefined),
+  headRepository: z.object({ nameWithOwner: z.string() }).nullable(),
+  updatedAt: z.string(),
+  mergedAt: z.string().nullable(),
+  closedAt: z.string().nullable(),
+  baseRef: z.object({
+    name: z.string(),
+    associatedPullRequests: z.object({
+      totalCount: z.number(),
+      nodes: z.array(z.object({ number: z.number().int().positive(), url: z.string() }).nullable()),
+    }),
+  }).nullish().catch(undefined),
+});
+const branchPrPageSchema = z.object({ nodes: z.array(branchPrNodeSchema) });
+
+export interface GithubBranchPr {
+  number: number;
+  url: string;
+  title?: string;
+  status: 'open' | 'draft' | 'merged' | 'closed';
+  updatedAt: string;
+  checkedAt: number;
+  endedAt?: string;
+  headSha?: string;
+  basePr?: { number: number; url: string };
+}
+
+function stackBasePr(pr: z.infer<typeof branchPrNodeSchema>, defaultBranch: string | undefined, repo: { owner: string; name: string }): GithubBranchPr['basePr'] {
+  const base = pr.baseRef;
+  if (!defaultBranch || !base || base.name === defaultBranch || pr.state !== 'OPEN') return;
+  const { totalCount, nodes: [parent] } = base.associatedPullRequests;
+  if (totalCount !== 1 || !parent || parent.number === pr.number) return;
+  // The ref is the parent's actual head. Check the URL namespace too: PR numbers belong to a repository.
+  const scope = /^https:\/\/[^/?#]+\/[^/?#]+\/[^/?#]+(?=\/pull\/\d+$)/i.exec(pr.url)?.[0];
+  if (!scope?.toLowerCase().endsWith(`/${repo.owner}/${repo.name}`.toLowerCase())) return;
+  if (parent.url.toLowerCase() === `${scope}/pull/${parent.number}`.toLowerCase()) return parent;
+}
+
+const branchPrCache = new Map<string, { at: number; prs?: GithubBranchPr[] }>();
+const branchPrKey = (repoRoot: string, branch: string) => `${repoRoot}\0${branch}`;
+
+function forgetBranchPrs(repoRoot: string): void {
+  for (const key of branchPrCache.keys()) {
+    if (key.startsWith(`${repoRoot}\0`)) branchPrCache.delete(key);
+  }
+}
+
+function cachedBranchPrs(repoRoot: string, branch: string) {
+  const hit = branchPrCache.get(branchPrKey(repoRoot, branch));
+  return hit && Date.now() - hit.at < CACHE_MS ? hit : undefined;
+}
+
+/** An empty list means the forge found no PR for this head. An absent entry means unknown. */
+export function readCachedGithubBranchPrs(repoRoot: string, branch: string): GithubBranchPr[] | undefined {
+  return cachedBranchPrs(repoRoot, branch)?.prs;
+}
+
+/** Branch ownership requires the head repository as well as the name. A fork can reuse a name. */
+export async function fetchBranchPrs(
+  runGraphql: GraphqlRunner,
+  repo: { owner: string; name: string },
+  headRepo: string,
+  branches: readonly string[],
+): Promise<Map<string, GithubBranchPr[]>> {
+  const out = new Map<string, GithubBranchPr[]>();
+  for (let start = 0; start < branches.length; start += GH_REF_STATUS_MAX) {
+    const chunk = branches.slice(start, start + GH_REF_STATUS_MAX);
+    const fields = 'number url title state isDraft headRefName headRefOid headRepository { nameWithOwner } updatedAt mergedAt closedAt';
+    // At most one extra node per open result, in the same query. The count detects ambiguity
+    // even when a branch is the head of several PRs, and no separate branch search is needed.
+    const stack = 'baseRef { name associatedPullRequests(first: 1, states: [OPEN]) { totalCount nodes { number url } } }';
+    const aliases = chunk.map((branch, i) => {
+      const args = `first: 8, headRefName: ${JSON.stringify(branch)}, orderBy: {field: UPDATED_AT, direction: DESC}`;
+      return `open${i}: pullRequests(${args}, states: [OPEN]) { nodes { ${fields} ${stack} } }
+        ended${i}: pullRequests(${args}, states: [MERGED, CLOSED]) { nodes { ${fields} } }`;
+    }).join('\n');
+    try {
+      const raw = JSON.parse(await runGraphql(
+        `query ($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name } ${aliases} } }`, repo,
+      )) as { data?: { repository?: unknown } };
+      const repository = ghRefStatusSchema.parse(raw?.data?.repository);
+      const defaultBranch = z.object({ name: z.string() }).safeParse(repository.defaultBranchRef).data?.name;
+      const checkedAt = Date.now();
+      chunk.forEach((branch, i) => {
+        const open = branchPrPageSchema.safeParse(repository[`open${i}`]);
+        const ended = branchPrPageSchema.safeParse(repository[`ended${i}`]);
+        if (!open.success || !ended.success) return;
+        const matches = [...open.data.nodes, ...ended.data.nodes].filter((pr) =>
+          pr.headRefName === branch && pr.headRepository?.nameWithOwner.toLowerCase() === headRepo.toLowerCase());
+        out.set(branch, matches.map((pr) => {
+          const endedAt = pr.mergedAt ?? pr.closedAt;
+          const basePr = stackBasePr(pr, defaultBranch, repo);
+          return {
+            number: pr.number, url: pr.url, updatedAt: pr.updatedAt, checkedAt,
+            ...(pr.title ? { title: pr.title } : {}),
+            status: pr.state === 'OPEN' ? (pr.isDraft ? 'draft' : 'open') : pr.state === 'MERGED' ? 'merged' : 'closed',
+            ...(endedAt ? { endedAt } : {}),
+            ...(pr.headRefOid ? { headSha: pr.headRefOid } : {}),
+            ...(basePr ? { basePr } : {}),
+          };
+        }));
+      });
+    } catch { /* Offline, a missing repo or an unavailable forge leaves these heads unknown. */ }
+  }
+  return out;
+}
+
+/** Fill the branch cache once for the goal's distinct heads, alongside the by-number status cache. */
+export async function fetchGithubBranchPrs(repoRoot: string, branches: readonly string[]): Promise<Map<string, GithubBranchPr[]>> {
+  const wanted = [...new Set(branches)];
+  const misses = wanted.filter((branch) => !cachedBranchPrs(repoRoot, branch));
+  if (misses.length && !githubReadsMocked()) {
+    let results: Map<string, GithubBranchPr[]> | undefined;
+    try {
+      const remotes = await taskRemotes(repoRoot);
+      if (remotes.base && remotes.push) {
+        // `get-url` without --push keeps read-only trial clones' intentionally blocked push URL out.
+        const remote = async (name: string) => {
+          const { stdout } = await exec('git', ['remote', 'get-url', name], { cwd: repoRoot, timeout: 5_000 });
+          return parseRemote(stdout);
+        };
+        const target = await remote(remotes.base);
+        const head = remotes.push === remotes.base ? target : await remote(remotes.push);
+        if (target && head?.host === target.host && isGithubHost(target.host)) {
+          const repo = { owner: target.owner, name: target.repo };
+          results = await fetchBranchPrs(refStatusGraphql(repoRoot, target.host), repo, `${head.owner}/${head.repo}`, misses);
+        }
+      }
+    } catch { /* Unknown heads retain the goal's stored PR links. */ }
+    for (const branch of misses) {
+      const prs = results?.get(branch);
+      branchPrCache.set(branchPrKey(repoRoot, branch), { at: Date.now(), ...(prs ? { prs } : {}) });
+    }
+    while (branchPrCache.size > REF_STATUS_CACHE_MAX) branchPrCache.delete(branchPrCache.keys().next().value!);
+  }
+  return new Map(wanted.flatMap((branch) => {
+    const prs = readCachedGithubBranchPrs(repoRoot, branch);
+    return prs ? [[branch, prs] as const] : [];
+  }));
 }
 
 /**
@@ -2393,6 +2640,14 @@ function hasResolvedRepository(stdout: string): boolean {
 }
 
 /**
+ * Dry runs mock GitHub. The try-my-data trial (`CEZ_TRIAL=1`, also a dry run) reads chip statuses for
+ * real with the user's own `gh`: read-only, and it is the user's own data (#2616).
+ */
+export function githubReadsMocked(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CEZ_DRY_RUN === '1' && env.CEZ_TRIAL !== '1';
+}
+
+/**
  * Route-facing reference status. Resolves the repo handle once, serves fresh cache entries,
  * queries only the misses, and degrades to `{ available: false, reason }` when `gh` or the handle
  * is unavailable — never a throw, never a 5xx.
@@ -2405,10 +2660,14 @@ function hasResolvedRepository(stdout: string): boolean {
 export async function fetchGithubRefStatus(
   repoRoot: string,
   input: { prs?: number[]; issues?: number[] },
+  exactRepo?: GithubRepoRef,
+  checkedAfter?: number,
 ): Promise<GithubRefStatusData> {
   const asPrs = sanitizeRefNumbers(input.prs);
   const asIssues = sanitizeRefNumbers(input.issues);
-  if (process.env.CEZ_DRY_RUN === '1') return mockGithubRefStatus(asPrs, asIssues);
+  if (githubReadsMocked()) return exactRepo
+    ? { available: false, reason: 'GitHub reads disabled', recheckAfterMs: REF_STATUS_RETRY_MS }
+    : mockGithubRefStatus(asPrs, asIssues);
   const wanted = [...new Set([...asPrs, ...asIssues])];
 
   const resolved = { prs: {} as Record<number, ReferenceStatus>, issues: {} as Record<number, ReferenceStatus> };
@@ -2419,17 +2678,20 @@ export async function fetchGithubRefStatus(
   // The second axis, and a list rather than a map because it is nearly always empty: only the
   // pull requests the forge actively called CONFLICTING are named (see `mergeabilityOf`).
   const conflicts: number[] = [];
+  const mergeReady: Record<number, string> = {};
   const file = (number: number, entry: ResolvedReference | null, unknownSince?: number) => {
     rechecks.push(refStatusRecheckAfter(entry, unknownSince));
     if (!entry) return;
     resolved[entry.kind === 'pr' ? 'prs' : 'issues'][number] = entry.status;
     if (entry.mergeable === 'conflicting') conflicts.push(number);
+    if (entry.mergeReady && entry.url) mergeReady[number] = entry.url;
   };
+  const key = (n: number) => exactRepo ? exactPrStatusKey(repoRoot, exactRepo, n) : refStatusKey(repoRoot, n);
   const misses: number[] = [];
   const now = Date.now();
   for (const n of wanted) {
-    const hit = refStatusCache.get(refStatusKey(repoRoot, n));
-    if (!hit || now - hit.at >= refStatusTtl(hit.resolved, hit.unknownSince, now)) misses.push(n);
+    const hit = refStatusCache.get(key(n));
+    if (!hit || (checkedAfter !== undefined && hit.at < checkedAfter) || now - hit.at >= refStatusTtl(hit.resolved, hit.unknownSince, now)) misses.push(n);
     else file(n, hit.resolved, hit.unknownSince);
   }
   if (misses.length === 0) {
@@ -2438,39 +2700,61 @@ export async function fetchGithubRefStatus(
       prs: resolved.prs,
       issues: resolved.issues,
       conflicts,
+      mergeReady,
       recheckAfterMs: batchRecheckAfter(rechecks),
     };
   }
   try {
-    const ownerName = await resolveRepoHandleStrict(repoRoot);
+    const ownerName = exactRepo ? { owner: exactRepo.owner, name: exactRepo.repo } : await resolveRepoHandleStrict(repoRoot);
     if (!ownerName) {
       return { available: false, reason: 'repository handle unavailable', recheckAfterMs: REF_STATUS_RETRY_MS };
     }
-    const batch = await fetchRefStatuses(refStatusGraphql(repoRoot), ownerName.owner, ownerName.name, misses);
+    const host = exactRepo?.host ?? (await enterpriseHost(repoRoot)) ?? GITHUB_COM;
+    const repo = { host, owner: ownerName.owner, repo: ownerName.name };
+    const uncached = exactRepo ? misses : misses.filter((n) => {
+      const known = refStatusCache.get(exactPrStatusKey(repoRoot, repo, n));
+      if (known?.resolved?.kind !== 'pr' || Date.now() - known.at >= refStatusTtl(known.resolved, known.unknownSince)) return true;
+      refStatusCache.set(key(n), known);
+      file(n, known.resolved, known.unknownSince);
+      if (known.resolved?.status === 'merged' || known.resolved?.status === 'closed') {
+        reportPrClosed(repoRoot, n, known.resolved.status);
+      }
+      return false;
+    });
+    const batch = await fetchSharedRefStatuses(repoRoot, repo, uncached);
     const failed = new Set(batch.failed);
     // Stamped when the answer ARRIVED, not when the request was assembled: `now` above predates
     // the round trip, and dating an entry by it would age a slow query's results by its own
     // duration — shortening the TTL of exactly the answers that cost the most to get.
     const storedAt = Date.now();
-    for (const n of misses) {
+    for (const n of uncached) {
       // A number we could not ask about is NOT cached: caching it would pin "this repository has
       // no such number" for a minute on the strength of a network blip.
       if (failed.has(n)) continue;
-      const entry = batch.resolved[n] ?? null;
+      const answer = batch.resolved[n];
+      const pr = githubReviewPrRef(answer?.url);
+      const entry = exactRepo && (!pr || exactPrStatusKey(repoRoot, pr, pr.number) !== key(n)) ? null : answer ?? null;
       // Kept from the previous answer, not restarted: the fast cadence is bounded from when this
       // reference FIRST came back still-computing, so a forge that never resolves it cannot hold
       // the batch on a five-second poll indefinitely.
       const unknownSince =
         entry?.mergeable === 'unknown'
-          ? (refStatusCache.get(refStatusKey(repoRoot, n))?.unknownSince ?? storedAt)
+          ? (refStatusCache.get(key(n))?.unknownSince ?? storedAt)
           : undefined;
       file(n, entry, unknownSince);
-      if (entry?.kind === 'pr' && (entry.status === 'merged' || entry.status === 'closed')) reportPrClosed(repoRoot, n, entry.status);
-      refStatusCache.set(refStatusKey(repoRoot, n), {
+      const cached = {
         at: storedAt,
         resolved: entry,
         ...(unknownSince === undefined ? {} : { unknownSince }),
-      });
+      };
+      refStatusCache.set(key(n), cached);
+      if (entry?.kind === 'pr' && pr) {
+        refStatusCache.set(exactPrStatusKey(repoRoot, pr, n), cached);
+        reportPrObservation(repoRoot, pr.url);
+      }
+      if (!exactRepo && entry?.kind === 'pr' && (entry.status === 'merged' || entry.status === 'closed')) {
+        reportPrClosed(repoRoot, n, entry.status);
+      }
     }
     while (refStatusCache.size > REF_STATUS_CACHE_MAX) {
       const oldest = refStatusCache.keys().next().value;
@@ -2494,6 +2778,7 @@ export async function fetchGithubRefStatus(
       prs: resolved.prs,
       issues: resolved.issues,
       conflicts,
+      mergeReady,
       recheckAfterMs: batchRecheckAfter(rechecks),
     };
   } catch (err) {
@@ -2511,6 +2796,58 @@ export async function fetchGithubRefStatus(
 /** NUL separator, as everywhere else here: two projects each having a #42 must not collide. */
 function refStatusKey(repoRoot: string, number: number): string {
   return `${repoRoot}\0#${number}`;
+}
+
+function exactPrStatusKey(root: string, repo: GithubRepoRef, number: number): string {
+  return `${root}\0${`${repo.host}/${repo.owner}/${repo.repo}`.toLowerCase()}#${number}`;
+}
+
+export function readExactPrStatus(root: string, pr: GithubRepoRef & { number: number }) {
+  const hit = refStatusCache.get(exactPrStatusKey(root, pr, pr.number));
+  if (hit?.resolved?.kind !== 'pr' || Date.now() - hit.at >= refStatusTtl(hit.resolved, hit.unknownSince)) return undefined;
+  return { ...hit.resolved, checkedAt: hit.at };
+}
+
+export function forgetExactPrStatus(root: string, pr: GithubRepoRef & { number: number }): void {
+  refStatusCache.delete(exactPrStatusKey(root, pr, pr.number));
+}
+
+export async function resolveGithubProjectRepo(root: string): Promise<GithubRepoRef | undefined> {
+  if (githubReadsMocked()) return undefined;
+  const remote = parseRemote((await getRepoInfo(root))?.remote ?? '');
+  if (!remote || !isGithubHost(remote.host)) return undefined;
+  const view = (await gh(root, ['repo', 'view', '--json', 'url', '--jq', '.url'])).trim();
+  const repo = githubReviewPrRef(`${view.replace(/\/$/, '')}/pull/1`);
+  return repo && isGithubHost(repo.host) ? { host: repo.host, owner: repo.owner, repo: repo.repo } : undefined;
+}
+
+// A chip and a background reconciliation can request overlapping aliases at the same time.
+type RefStatusResult = { entry?: ResolvedReference; failed?: string };
+const pendingRefStatuses = new Map<string, Promise<RefStatusResult>>();
+
+async function fetchSharedRefStatuses(root: string, repo: GithubRepoRef, numbers: number[]): Promise<RefStatusBatch> {
+  const missing = numbers.filter((number) => !pendingRefStatuses.has(exactPrStatusKey(root, repo, number)));
+  if (missing.length) {
+    const batch = fetchRefStatuses(refStatusGraphql(root, repo.host), repo.owner, repo.repo, missing);
+    for (const number of missing) {
+      const key = exactPrStatusKey(root, repo, number);
+      const pending = batch.then((result): RefStatusResult => result.failed.includes(number)
+        ? { failed: result.reason ?? 'GitHub could not be reached' }
+        : { ...(result.resolved[number] ? { entry: result.resolved[number] } : {}) });
+      pendingRefStatuses.set(key, pending);
+      void pending.then(() => pendingRefStatuses.delete(key));
+    }
+  }
+  const out: RefStatusBatch = { resolved: {}, failed: [] };
+  await Promise.all(numbers.map(async (number) => {
+    const result = await pendingRefStatuses.get(exactPrStatusKey(root, repo, number))!;
+    if (result.entry) out.resolved[number] = result.entry;
+    if (result.failed) {
+      out.failed.push(number);
+      out.reason ??= result.failed;
+    }
+  }));
+  return out;
 }
 
 function sanitizeRefNumbers(numbers: number[] | undefined): number[] {
@@ -2812,6 +3149,127 @@ function mockGithubComments(kind: 'issue' | 'pr'): ForgeCommentsData {
     events,
     detail: { body: kind === 'pr' ? 'Mock pull request body.' : 'Mock issue body.' },
   };
+}
+
+// ---- inline review comments (Changes tab) ----------------------------------
+// `pulls/{n}/comments` for the task Changes tab: the same bounded page walk, LRU and in-payload
+// degrade as the thread above. Pure half in `github-review-comments.ts`.
+
+const reviewCommentsCache = new Map<string, { at: number; data: GithubReviewCommentsData }>();
+
+/** Test-only: drop the review-comments cache. */
+export function __clearReviewCommentsCacheForTests(): void {
+  reviewCommentsCache.clear();
+}
+
+/**
+ * The PR's inline review comments, oldest first, replies threaded by `inReplyTo`. Resolved state
+ * is one best-effort GraphQL call; when it fails, `resolved` is simply absent. Never throws.
+ */
+export async function fetchGithubReviewComments(
+  repoRoot: string,
+  number: number,
+  refresh = false,
+): Promise<GithubReviewCommentsData> {
+  if (process.env.CEZ_DRY_RUN === '1') return mockGithubReviewComments();
+  const key = `${repoRoot}\0pr#${number}#review`;
+  const hit = reviewCommentsCache.get(key);
+  if (!refresh && hit && Date.now() - hit.at < CACHE_MS) return hit.data;
+  try {
+    const pages = await fetchTimelinePages((page, timeoutMs) =>
+      gh(
+        repoRoot,
+        ['api', '-H', 'Accept: application/vnd.github+json', `repos/{owner}/{repo}/pulls/${number}/comments?per_page=${TIMELINE_PER_PAGE}&page=${page}`],
+        timeoutMs,
+      ),
+      { maxPages: REVIEW_COMMENT_MAX_PAGES },
+    );
+    const { comments, truncated } = normalizeReviewComments(pages.rows);
+    // One GraphQL call for resolved state AND the PR's state, which sets the recheck cadence.
+    let info: ReviewThreadsInfo | undefined;
+    try {
+      const handle = await resolveRepoHandle(repoRoot);
+      if (handle) {
+        const out = await gh(repoRoot, [
+          'api', 'graphql',
+          '-f', `query=${reviewThreadsQuery(number)}`,
+          '-f', `owner=${handle.owner}`,
+          '-f', `name=${handle.name}`,
+        ]);
+        info = parseReviewThreads(out);
+        applyResolved(comments, info.resolved);
+      }
+    } catch {
+      // Optional: the comments render without resolved state, and the recheck falls back.
+    }
+    const data: GithubReviewCommentsData = {
+      available: true,
+      comments,
+      recheckAfterMs: reviewCommentsRecheckAfter(info, comments),
+    };
+    if (truncated || pages.stoppedShort) data.truncated = true;
+    if (info?.headRef) data.headRef = info.headRef;
+    reviewCommentsCache.delete(key);
+    reviewCommentsCache.set(key, { at: Date.now(), data });
+    while (reviewCommentsCache.size > COMMENTS_CACHE_MAX) {
+      const oldest = reviewCommentsCache.keys().next().value;
+      if (oldest === undefined) break;
+      reviewCommentsCache.delete(oldest);
+    }
+    return data;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    // Classify on gh's own stderr, never `message`: that starts with the command line, whose URL
+    // carries the PR number, so PR 404 or 1404 would read as "not found" (#969's `ghStderr`).
+    const stderr = ghStderr(err);
+    const missingGh = (err as { code?: unknown } | null)?.code === 'ENOENT' || /\bENOENT\b/.test(message);
+    const notFound = !missingGh && stderr !== undefined && /HTTP 404|\bNot Found\b/i.test(stderr);
+    const reason = missingGh
+      ? 'gh CLI not found — install it and run `gh auth login`'
+      : notFound
+        ? 'pull request not found on GitHub'
+        : whyLine(stderr ?? message);
+    // A missing `gh` or PR will not fix itself in minutes; a network blip may.
+    const permanent = missingGh || notFound;
+    return { available: false, reason, comments: [], recheckAfterMs: permanent ? null : REVIEW_RECHECK_RETRY_MS };
+  }
+}
+
+/**
+ * Reply in a PR review thread with the user's own `gh` login. GitHub threads replies under the
+ * ROOT comment only, so `commentId` is resolved to its thread's root by the caller. Forgets the
+ * cached list, so the next read shows the reply. Never throws.
+ */
+export async function replyToReviewComment(
+  repoRoot: string,
+  number: number,
+  commentId: number,
+  body: string,
+): Promise<{ ok: true; comment: GithubReviewComment } | { ok: false; status: 409 | 502; error: string }> {
+  if (process.env.CEZ_DRY_RUN === '1') {
+    const comment = mockReviewReply(commentId, body);
+    return comment ? { ok: true, comment } : { ok: false, status: 502, error: 'review comment not found on GitHub' };
+  }
+  try {
+    // `-f` (raw field), never `-F`: a body starting with `@` must not be read as a file path.
+    const out = await gh(
+      repoRoot,
+      ['api', '-X', 'POST', '-H', 'Accept: application/vnd.github+json',
+        `repos/{owner}/{repo}/pulls/${number}/comments/${commentId}/replies`, '-f', `body=${body}`],
+      30_000,
+    );
+    reviewCommentsCache.delete(`${repoRoot}\0pr#${number}#review`);
+    const [comment] = normalizeReviewComments([JSON.parse(out) as unknown]).comments;
+    if (!comment) return { ok: false, status: 502, error: 'GitHub answered with an unreadable comment' };
+    return { ok: true, comment };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    // The code, not `message`: that carries the command line, and so the reply's own text.
+    if ((err as { code?: unknown } | null)?.code === 'ENOENT') {
+      return { ok: false, status: 409, error: 'gh CLI not found — install it and run `gh auth login`' };
+    }
+    return { ok: false, status: 502, error: whyLine(ghStderr(err) ?? message) };
+  }
 }
 
 // ---- draft-PR creation (review gate, spec 009) ------------------------------
@@ -3260,6 +3718,51 @@ export function detectGithubCached(repoRoot: string): ForgeAvailability | null {
 const mergeStateCache = new Map<string, { at: number; value: ForgePrMergeStateResult }>();
 const mergeInflight = new Set<string>();
 const MERGE_CACHE_MS = 15_000;
+// Longer than the CLI's dispatch timeout. The claim's mtime also dates legacy claims and survives a crash.
+const MERGE_CLAIM_GRACE_MS = 30_000;
+
+type MergeQueueStatus = 'queued' | 'clear' | 'unavailable';
+const mergeQueueCache = new Map<string, { at: number; head: string; evidence?: string; status: MergeQueueStatus }>();
+const MERGE_QUEUE_CACHE_MAX = 200;
+const MERGE_QUEUE_RECHECK_MS = 60_000;
+
+const mergeTargetKey = (repoRoot: string, url: string) => `${repoRoot}\0${url.toLowerCase()}`;
+
+async function readMergeQueue(
+  repoRoot: string, url: string, number: number, head: string, evidence?: string,
+): Promise<MergeQueueStatus> {
+  const target = githubReviewPrRef(url);
+  if (!target || target.number !== number) return 'unavailable';
+  const key = mergeTargetKey(repoRoot, target.url);
+  const cached = mergeQueueCache.get(key);
+  if (evidence !== undefined && cached?.evidence === evidence && cached.head === head
+    && cached.status !== 'queued' && Date.now() - cached.at < MERGE_QUEUE_RECHECK_MS) {
+    return cached.status;
+  }
+
+  let status: MergeQueueStatus = 'unavailable';
+  const query = 'query($url: URI!) { resource(url: $url) { ... on PullRequest { number url state headRefOid isInMergeQueue } } }';
+  try {
+    const out = await gh(repoRoot, ['api', 'graphql', '--hostname', new URL(target.url).hostname, '-f', `query=${query}`, '-f', `url=${target.url}`], 5_000);
+    const pr = mergeQueueStatusSchema.parse(JSON.parse(out)).data.resource;
+    if (pr?.number === number && githubReviewPrRef(pr.url)?.url.toLowerCase() === target.url.toLowerCase()
+      && pr.state === 'OPEN' && pr.headRefOid === head) {
+      status = pr.isInMergeQueue ? 'queued' : 'clear';
+    }
+  } catch {
+    // Older enterprise schemas and some tokens cannot read queue membership.
+  }
+  // Keep the last confirmed queue entry as a hint to keep checking, even on a failed read.
+  if (status !== 'unavailable' || cached?.status !== 'queued') {
+    mergeQueueCache.delete(key);
+    mergeQueueCache.set(key, { at: Date.now(), head, evidence, status });
+    if (mergeQueueCache.size > MERGE_QUEUE_CACHE_MAX) {
+      const oldest = mergeQueueCache.keys().next().value;
+      if (oldest !== undefined) mergeQueueCache.delete(oldest);
+    }
+  }
+  return status;
+}
 
 function mergeCheckState(check: z.infer<typeof mergeCheckSchema>): ForgePrCheck['state'] {
   const value = (check.conclusion || check.state || check.status || '').toUpperCase();
@@ -3276,7 +3779,7 @@ export const AGGREGATE_CHECK_NAME = 'All checks';
  * The base branch's merge rules, from classic branch protection AND repository rulesets.
  * `reviewsRequired` is `false` only when both sources were read and neither asks for a review.
  */
-export type MergeRequirements = { readable: boolean; requiredChecks: string[]; reviewsRequired?: boolean };
+export type MergeRequirements = { readable: boolean; requiredChecks: string[]; reviewsRequired?: boolean; queueRequired?: boolean };
 
 export function normalizeMergeState(
   raw: unknown,
@@ -3286,6 +3789,9 @@ export function normalizeMergeState(
     requiredChecks: [],
   },
   checkTier: { tier: ForgePrMergeState['checksTier']; reason?: string } = { tier: 'detailed' },
+  queued = false,
+  /** The ladder with the review rung removed: what an `--admin` merge past a missing review would still face. */
+  skipReviews = false,
 ): ForgePrMergeState {
   const pr = mergePrSchema.parse(raw);
   const policy = repoMergePolicySchema.parse(policyRaw);
@@ -3335,19 +3841,30 @@ export function normalizeMergeState(
         : methods[0] ?? null;
   const blockers: ForgePrMergeState['blockers'] = [];
   let eligibility: ForgePrMergeState['eligibility'] = 'ready';
+  // GitHub lets a PR merge past a pending or failing check it does not require, so one is ignored
+  // only when readable rules name required checks; with none named, a review bypass, or an unknown
+  // requiredness (`null`), every reported check counts.
+  const optionalIgnored = !skipReviews && requirements.readable && requirements.requiredChecks.length > 0;
+  const counts = (check: ForgePrCheck) => !optionalIgnored || check.required !== false;
+  const status = pr.mergeStateStatus?.toUpperCase() ?? '';
   if (state !== 'open') {
     eligibility = 'terminal';
     blockers.push({ code: 'terminal', message: state === 'merged' ? 'This pull request is merged.' : 'This pull request is closed.' });
+  } else if (queued) {
+    eligibility = 'queued';
   } else if (pr.isDraft) {
     eligibility = 'blocked';
     blockers.push({ code: 'draft', message: 'Mark the pull request ready for review before merging.' });
   } else if (mergeable === 'conflicting') {
     eligibility = 'blocked';
     blockers.push({ code: 'conflicts', message: 'Conflicts must be resolved before merging.' });
-  } else if (checks.some((check) => check.state === 'failing')) {
+  } else if (requirements.queueRequired) {
+    eligibility = 'blocked';
+    blockers.push({ code: 'merge-queue', message: 'GitHub requires its merge queue for this branch.' });
+  } else if (checks.some((check) => check.state === 'failing' && counts(check))) {
     eligibility = 'blocked';
     blockers.push({ code: 'checks-failing', message: 'One or more checks are failing.' });
-  } else if (reviewDecision === 'changes-requested' || reviewDecision === 'review-required') {
+  } else if (!skipReviews && (reviewDecision === 'changes-requested' || reviewDecision === 'review-required')) {
     eligibility = 'blocked';
     blockers.push({ code: 'reviews', message: reviewDecision === 'changes-requested' ? 'Changes were requested.' : 'A required review is missing.' });
   } else if (checkTier.tier === 'none') {
@@ -3357,30 +3874,33 @@ export function normalizeMergeState(
       code: 'checks-unknown',
       message: 'This token cannot read the checks on this pull request.',
     });
-  } else if (reviewDecision === 'unknown' || !requirements.readable) {
+  } else if ((reviewDecision === 'unknown' && !skipReviews) || !requirements.readable) {
     eligibility = 'unknown';
     blockers.push({
       code: 'rules-unknown',
       message: 'GitHub could not confirm review and branch-protection requirements.',
     });
-  } else if (checks.some((check) => check.state === 'pending') || pr.mergeStateStatus?.toUpperCase() === 'UNSTABLE') {
+  } else if (checks.some((check) => check.state === 'pending' && counts(check))
+    || requirements.requiredChecks.some((name) => checkTier.tier === 'detailed' && !checks.some((check) => check.name === name && check.state === 'passing'))
+    || (checkTier.tier === 'aggregate' && requirements.requiredChecks.length > 0 && !checks.some((check) => check.state === 'passing'))
+    // UNSTABLE: some check is not passing. That blocks only when it is one that counts (always for a bypass).
+    || (status === 'UNSTABLE' && (skipReviews || checks.some((check) => counts(check) && check.state !== 'passing')))) {
     eligibility = 'pending';
     blockers.push({ code: 'pending', message: 'Checks or GitHub mergeability are still pending.' });
+  } else if (skipReviews && pr.mergeStateStatus?.toUpperCase() === 'BEHIND') {
+    eligibility = 'blocked';
+    blockers.push({ code: 'behind', message: 'The branch is behind its base and must be updated first.' });
   } else if (
     mergeable !== 'mergeable' ||
-    !['CLEAN', 'HAS_HOOKS'].includes(pr.mergeStateStatus?.toUpperCase() ?? '') ||
+    // A missing review reads BLOCKED: the one state `--admin` may pass, never BEHIND, DIRTY or UNSTABLE.
+    // BLOCKED can hide other branch rules too; `unmetBypassRules` reads those before any bypass.
+    !['CLEAN', 'HAS_HOOKS', ...(skipReviews ? ['BLOCKED'] : optionalIgnored ? ['UNSTABLE'] : [])].includes(status) ||
     methods.length === 0
   ) {
     eligibility = 'unknown';
     blockers.push({ code: 'unknown', message: 'GitHub could not confirm every merge requirement.' });
   }
   const canMerge = eligibility === 'ready';
-  const canOverride =
-    !canMerge &&
-    state === 'open' &&
-    !pr.isDraft &&
-    mergeable !== 'conflicting' &&
-    methods.length > 0;
   return {
     number: pr.number,
     title: pr.title,
@@ -3400,7 +3920,7 @@ export function normalizeMergeState(
     eligibility,
     blockers,
     canMerge,
-    canOverride,
+    canOverride: false,
   };
 }
 
@@ -3431,7 +3951,7 @@ async function fetchMergeChecks(
   number: number,
 ): Promise<MergeChecksTier> {
   try {
-    const out = await gh(repoRoot, ['pr', 'view', String(number), '--json', 'statusCheckRollup']);
+    const out = await gh(repoRoot, ['pr', 'view', String(number), '--repo', `${repoRef.host ?? GITHUB_COM}/${repoRef.owner}/${repoRef.repo}`, '--json', 'statusCheckRollup']);
     return { tier: 'detailed', rollup: mergeChecksSchema.parse(JSON.parse(out)).statusCheckRollup ?? [] };
   } catch (error) {
     const reason = whyLine(error instanceof Error ? error.message : String(error));
@@ -3506,8 +4026,9 @@ async function fetchMergeRequirements(
 ): Promise<MergeRequirements> {
   const repo = `repos/${repoRef.owner}/${repoRef.repo}`;
   const branch = encodeURIComponent(base);
+  const pinnedHost = ['--hostname', repoRef.host ?? GITHUB_COM];
   const classic = <T>(path: string, parse: (output: string) => T) =>
-    gh(repoRoot, ['api', `${repo}/branches/${branch}/protection/${path}`])
+    gh(repoRoot, ['api', `${repo}/branches/${branch}/protection/${path}`, ...pinnedHost])
       .then(parse)
       .catch((err: unknown) => (protectionAbsent(err) ? NOT_CONFIGURED : planGated(err) ? PLAN_GATED : null));
   const [checksRead, reviewsRead, rulesRead] = await Promise.all([
@@ -3523,12 +4044,14 @@ async function fetchMergeRequirements(
         .parse(JSON.parse(output));
       return (body.required_approving_review_count ?? 0) > 0 || body.require_code_owner_reviews === true;
     }),
-    gh(repoRoot, ['api', `${repo}/rules/branches/${branch}?per_page=100`])
+    gh(repoRoot, ['api', `${repo}/rules/branches/${branch}?per_page=100`, ...pinnedHost])
       .then((output) => rulesetRulesSchema.parse(JSON.parse(output)))
       .catch((err: unknown) => (planGated(err) ? PLAN_GATED : null)),
   ]);
+  const queueRequired = Array.isArray(rulesRead) && rulesRead.some((rule) => rule.type === 'merge_queue');
+  const unreadable: MergeRequirements = { readable: false, requiredChecks: [], ...(queueRequired ? { queueRequired } : {}) };
   if (checksRead === null || reviewsRead === null || rulesRead === null) {
-    return { readable: false, requiredChecks: [] };
+    return unreadable;
   }
   if (checksRead === PLAN_GATED || reviewsRead === PLAN_GATED || rulesRead === PLAN_GATED) {
     // The plan hides the rules, so only the branch's own `protected` flag (which covers classic
@@ -3537,12 +4060,13 @@ async function fetchMergeRequirements(
       (checksRead === PLAN_GATED || checksRead === NOT_CONFIGURED) &&
       (reviewsRead === PLAN_GATED || reviewsRead === NOT_CONFIGURED) &&
       (rulesRead === PLAN_GATED || rulesRead.length === 0);
-    if (!quiet || !(await branchUnprotected(repoRoot, repo, base))) return { readable: false, requiredChecks: [] };
+    if (!quiet || !(await branchUnprotected(repoRoot, repo, base, pinnedHost))) return unreadable;
     return { readable: true, requiredChecks: [], reviewsRequired: false };
   }
   const classicChecks = checksRead === NOT_CONFIGURED ? [] : checksRead;
   const classicReviews = reviewsRead === NOT_CONFIGURED ? false : reviewsRead;
   const rules = rulesRead;
+  if (rules.length >= 100) return unreadable;
   const requiredChecks = new Set(classicChecks);
   let reviewsRequired = classicReviews;
   for (const rule of rules) {
@@ -3551,7 +4075,7 @@ async function fetchMergeRequirements(
         .object({ required_status_checks: z.array(z.object({ context: z.string() })) })
         .safeParse(rule.parameters);
       // A rule we cannot read is a requirement we cannot honour — never drop it silently.
-      if (!parsed.success) return { readable: false, requiredChecks: [] };
+      if (!parsed.success) return unreadable;
       for (const check of parsed.data.required_status_checks) requiredChecks.add(check.context);
     } else if (rule.type === 'pull_request') {
       const params = rule.parameters ?? {};
@@ -3559,13 +4083,13 @@ async function fetchMergeRequirements(
       if (count > 0 || params.require_code_owner_review === true) reviewsRequired = true;
     }
   }
-  return { readable: true, requiredChecks: [...requiredChecks].sort(), reviewsRequired };
+  return { readable: true, requiredChecks: [...requiredChecks].sort(), reviewsRequired, queueRequired };
 }
 
 /** True only when GitHub's answer for exactly `base` parses and says `protected: false`. */
-async function branchUnprotected(repoRoot: string, repo: string, base: string): Promise<boolean> {
+async function branchUnprotected(repoRoot: string, repo: string, base: string, pinnedHost: string[]): Promise<boolean> {
   try {
-    const output = await gh(repoRoot, ['api', `${repo}/branches/${encodeURIComponent(base)}`]);
+    const output = await gh(repoRoot, ['api', `${repo}/branches/${encodeURIComponent(base)}`, ...pinnedHost]);
     const body = z.object({ name: z.string(), protected: z.boolean() }).parse(JSON.parse(output));
     return body.name === base && body.protected === false;
   } catch {
@@ -3576,7 +4100,17 @@ async function branchUnprotected(repoRoot: string, repo: string, base: string): 
 /** Test hook — the merge-state cache would otherwise leak state across cases in one process. */
 export function __clearMergeStateCacheForTests(): void {
   mergeStateCache.clear();
+  mergeQueueCache.clear();
 }
+
+const MERGEABILITY_RETRIES = 2;
+let mergeabilityRetryMs = 1_000;
+/** Test hook: the lazy-mergeability re-read waits this long between reads. */
+export function __setMergeabilityRetryMsForTests(ms: number): void {
+  mergeabilityRetryMs = ms;
+}
+const mergeabilityUnknown = (pr: { mergeable?: string | null; mergeStateStatus?: string | null }) =>
+  (pr.mergeable ?? 'UNKNOWN').toUpperCase() === 'UNKNOWN' || (pr.mergeStateStatus ?? 'UNKNOWN').toUpperCase() === 'UNKNOWN';
 
 /** Exported for unit tests (#969): the split-call behaviour is only observable end to end. */
 export async function fetchPrMergeState(
@@ -3584,8 +4118,9 @@ export async function fetchPrMergeState(
   repoRef: GithubRepoRef | null,
   number: number,
   refresh = false,
+  mergeLiveInTrial = false,
 ): Promise<ForgePrMergeStateResult> {
-  if (process.env.CEZ_DRY_RUN === '1') {
+  if (process.env.CEZ_DRY_RUN === '1' && !mergeLiveInTrial) {
     return {
       available: true,
       mergeState: normalizeMergeState(
@@ -3609,7 +4144,8 @@ export async function fetchPrMergeState(
     };
   }
   if (!repoRef) return { available: false, reason: 'GitHub remote could not be resolved' };
-  const key = `${repoRoot}:${number}`;
+  const target = `https://${repoRef.host ?? GITHUB_COM}/${repoRef.owner}/${repoRef.repo}/pull/${number}`;
+  const key = mergeTargetKey(repoRoot, target);
   const hit = mergeStateCache.get(key);
   if (!refresh && hit && Date.now() - hit.at < MERGE_CACHE_MS) return hit.value;
   try {
@@ -3617,28 +4153,66 @@ export async function fetchPrMergeState(
     // along here, and on a token that cannot read its contexts `gh` exits 1 with empty stdout,
     // taking `mergeable`, `mergeStateStatus` and `reviewDecision` down with it even though the same
     // token reads all three. The check detail now has its own call, and its own way to degrade.
-    const prOut = await gh(repoRoot, [
-      'pr', 'view', String(number), '--json',
+    const readPr = async () => mergePrSchema.parse(JSON.parse(await gh(repoRoot, [
+      'pr', 'view', String(number), '--repo', `${repoRef.host ?? GITHUB_COM}/${repoRef.owner}/${repoRef.repo}`, '--json',
       'number,title,url,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision',
-    ]);
-    const parsedPr = mergePrSchema.parse(JSON.parse(prOut));
+    ])));
+    let parsedPr = await readPr();
+    // GitHub computes mergeability lazily: the first read after a push often says UNKNOWN. A fresh
+    // read (a merge, a manager's check) asks again a bounded number of times instead of stalling.
+    for (let attempt = 0; refresh && parsedPr.state === 'OPEN' && mergeabilityUnknown(parsedPr) && attempt < MERGEABILITY_RETRIES; attempt += 1) {
+      await delay(mergeabilityRetryMs);
+      parsedPr = await readPr();
+    }
     const [policyOut, requirements, checks] = await Promise.all([
-      gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}`]),
+      gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}`, '--hostname', repoRef.host ?? GITHUB_COM])
+        .then((out) => ({ out })).catch((error: unknown) => ({ error })),
       fetchMergeRequirements(repoRoot, repoRef, parsedPr.baseRefName),
       fetchMergeChecks(repoRoot, repoRef, number),
     ]);
-    const value: ForgePrMergeStateResult = {
-      available: true,
-      mergeState: normalizeMergeState(
-        { ...parsedPr, statusCheckRollup: checks.rollup },
-        JSON.parse(policyOut),
-        requirements,
-        { tier: checks.tier, ...(checks.reason ? { reason: checks.reason } : {}) },
-      ),
-    };
-    mergeStateCache.set(key, { at: Date.now(), value });
+    const exact = parsedPr.number === number && githubReviewPrRef(parsedPr.url)?.url.toLowerCase() === target.toLowerCase();
+    const wasQueued = mergeQueueCache.get(key)?.status === 'queued';
+    const terminal = parsedPr.state === 'MERGED' || parsedPr.state === 'CLOSED';
+    if (wasQueued && !exact) {
+      return { available: false, reason: 'GitHub returned a different pull request.' };
+    }
+    let queued = false;
+    if (exact && parsedPr.state === 'OPEN') {
+      // Reuse a short-lived miss while GitHub's rule visibility and PR status agree. The
+      // periodic recheck also discovers queues configured through classic branch protection.
+      // Explicit refresh and checked merge execution always read queue membership live.
+      const evidence = refresh || requirements.queueRequired ? undefined : JSON.stringify([
+        parsedPr.baseRefName, parsedPr.mergeStateStatus, requirements.readable, requirements.queueRequired, 'out' in policyOut,
+      ]);
+      const status = await readMergeQueue(repoRoot, target, number, parsedPr.headRefOid, evidence);
+      if (wasQueued && status === 'unavailable') {
+        return { available: false, reason: 'GitHub could not confirm the pull request’s current merge queue status.' };
+      }
+      queued = status === 'queued';
+    }
+    // Queue membership and a terminal PR state are still readable if access to merge methods is
+    // lost. An ejected PR can show its new state with merging disabled until policy is readable.
+    if ('error' in policyOut && !queued && !wasQueued && !terminal) throw policyOut.error;
+    const ladder = (skipReviews: boolean) => normalizeMergeState(
+      { ...parsedPr, statusCheckRollup: checks.rollup },
+      'out' in policyOut ? JSON.parse(policyOut.out) : {},
+      requirements,
+      { tier: checks.tier, ...(checks.reason ? { reason: checks.reason } : {}) },
+      queued,
+      skipReviews,
+    );
+    const value: ForgePrMergeStateResult = { available: true, mergeState: ladder(false) };
+    if (value.mergeState.reviewDecision === 'review-required') withoutReview.set(value.mergeState, ladder(true));
     const closed = value.mergeState.state;
-    if (closed === 'merged' || closed === 'closed') reportPrClosed(repoRoot, number, closed);
+    if (exact && wasQueued && !queued) {
+      if (closed !== 'open') mergeQueueCache.delete(key);
+      evictGithubProjectCaches(repoRoot);
+    }
+    mergeStateCache.set(key, { at: Date.now(), value });
+    if (closed === 'merged' || closed === 'closed') {
+      reportPrClosed(repoRoot, number, closed);
+      reportPrObservation(repoRoot, parsedPr.url, { at: new Date().toISOString(), status: closed });
+    }
     return value;
   } catch (error) {
     // `whyLine`, not `firstLine`: a reason of "Command failed: gh pr view 353 --json …" is the
@@ -3650,6 +4224,35 @@ export async function fetchPrMergeState(
 
 const prHeadCache = new Map<string, { at: number; sha: string | null }>();
 const PR_HEAD_CACHE_MS = 30_000;
+
+const routingPrSchema = z.object({
+  headRefName: z.string().min(1),
+  state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
+});
+
+/** The chat's explicit PR lookup does not need the merge panel's checks or branch rules. */
+export async function fetchPrRoutingInfo(repoRoot: string, number: number): Promise<{
+  headRef?: string; state: 'open' | 'closed' | 'merged';
+} | undefined> {
+  if (process.env.CEZ_DRY_RUN === '1') {
+    return mockGithub().prs.some((pr) => pr.number === number) ? { state: 'open' } : undefined;
+  }
+  const cached = mergeStateCache.get(`${repoRoot}:${number}`);
+  if (cached?.value.available && Date.now() - cached.at < MERGE_CACHE_MS) {
+    const { headRef, state } = cached.value.mergeState;
+    return { headRef, state };
+  }
+  const remote = parseRemote((await getRepoInfo(repoRoot))?.remote ?? '');
+  if (!remote || !isGithubHost(remote.host)) return undefined;
+  try {
+    const repo = `${remote.host}/${remote.owner}/${remote.repo}`;
+    const result = await gh(repoRoot, ['pr', 'view', String(number), '--repo', repo, '--json', 'headRefName,state'], 5000);
+    const pr = routingPrSchema.parse(JSON.parse(result));
+    return { headRef: pr.headRefName, state: pr.state === 'OPEN' ? 'open' : pr.state === 'CLOSED' ? 'closed' : 'merged' };
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * A pull request's current head sha, for "is this impact report stale?" (spec
@@ -3685,26 +4288,23 @@ export function peekPrHeadSha(repoRoot: string, number: number): string | null |
 }
 
 export function evictGithubProjectCaches(repoRoot: string): void {
-  prHeadCache.forEach((_value, key) => {
-    if (key.startsWith(`${repoRoot}\0`)) prHeadCache.delete(key);
-  });
-  listCache.delete(repoRoot);
-  mergeStateCache.forEach((_value, key) => {
-    if (key.startsWith(`${repoRoot}:`)) mergeStateCache.delete(key);
-  });
-  commentsCache.forEach((_value, key) => {
-    if (key.startsWith(`${repoRoot}:`)) commentsCache.delete(key);
-  });
+  forgetBranchPrs(repoRoot);
+  const prefix = `${repoRoot}\0`;
+  for (const cache of [prHeadCache, listCache, mergeStateCache, commentsCache]) {
+    for (const key of cache.keys()) {
+      if (key.startsWith(prefix)) cache.delete(key);
+    }
+  }
 }
 
 const ghApiErrorBodySchema = z.object({ message: z.string(), status: z.union([z.string(), z.number()]).optional() });
 
 /**
- * A failed `PUT …/pulls/:n/merge`, as GitHub said it (telemetry a2c8474c). The old mapping read
+ * A failed GitHub merge, as the forge reported it (telemetry a2c8474c). The old mapping read
  * Node's `Command failed: gh api …` line — the argv — so every refusal (rules, reviews, method,
  * a moved head) came out as one 502. GitHub's body is on stdout, `gh: <why> (HTTP n)` on stderr.
  */
-export function ghMergeFailure(error: unknown): Extract<ForgeMergeResult, { merged: false }> {
+export function ghMergeFailure(error: unknown): ForgeMergeRefusal {
   const io = (error ?? {}) as { stdout?: unknown; stderr?: unknown; message?: unknown };
   const stdout = typeof io.stdout === 'string' ? io.stdout : '';
   const stderr = ghStderr(error) ?? '';
@@ -3735,50 +4335,439 @@ export function ghMergeFailure(error: unknown): Extract<ForgeMergeResult, { merg
   return { merged: false, status: 502, error: `GitHub could not complete the merge${reason}` };
 }
 
+const mergeConnectionFailure = /^(?:Get|Post) "https:\/\/[^"]+": dial tcp[ :].* (?:i\/o timeout|connection refused|network is unreachable|no such host)/im;
+const mergeRateLimited = /^HTTP 429(?:: | \()/m;
+const mergeAlreadyQueued = /^(?:GraphQL:\s*|[!⚠]\s+)?(?:(?:this )?pull request(?: (\S+#\d+))? is )?already (?:queued to merge|in (?:the )?merge queue)[.!]?(?: \([\w.]+\))?$/im;
+
+/** A definitive refusal from `gh pr merge`, which uses GraphQL and CLI preflight checks. */
+function mergeCliRefusal(error: unknown): ForgeMergeRefusal | undefined {
+  const stderr = ghStderr(error) ?? '';
+  const headMoved = /head (?:branch|commit) (?:was |has (?:been )?)?(?:modified|changed)|expected head (?:commit|oid|sha)|head commit does not match/i;
+  const http = /^HTTP (401|403|404|405|409|422|429)(?:: (.+?))? \(https:\/\/[^\s)]+\)/m.exec(stderr);
+  if (http) {
+    const status = Number(http[1]);
+    const detail = http[2]?.slice(0, 500);
+    if (status === 401 || status === 403) return { merged: false, status: 403, error: detail ?? 'GitHub refused access.' };
+    if (status === 404) return { merged: false, status: 404, error: detail ?? 'Pull request or repository not found.' };
+    if (status === 429) return { merged: false, status: 502, error: detail ?? 'GitHub is rate limiting requests. Try again shortly.' };
+    if (detail && headMoved.test(detail)) return { merged: false, status: 409, code: 'stale-head', error: detail };
+    return { merged: false, status: 409, code: 'github-blocked', error: detail ?? 'GitHub refused the merge.' };
+  }
+  const reason = stderr.split('\n').map((line) => line.trim()).find((line) =>
+    /(?:^GraphQL: )|(?: is not mergeable: )/i.test(line));
+  if (reason) {
+    const detail = reason.replace(/^GraphQL:\s*/i, '').replace(/\s*\([\w.]+\)$/, '').slice(0, 500);
+    // Transport and internal errors can't tell us whether the mutation ran.
+    if (/something went wrong|internal (?:server )?error|(?:temporarily |service )unavailable|timed? out|timeout|try again later|unable to process/i.test(detail)) return undefined;
+    if (headMoved.test(detail)) {
+      return { merged: false, status: 409, code: 'stale-head', error: detail };
+    }
+    if (/merge queue/i.test(detail)) {
+      return { merged: false, status: 409, code: 'merge-queue', error: detail };
+    }
+    if (/resource not accessible|permission|not authorized|forbidden/i.test(detail)) {
+      return { merged: false, status: 403, error: detail };
+    }
+    if (/could not resolve to|not found/i.test(detail)) return { merged: false, status: 404, error: detail };
+    return { merged: false, status: 409, code: 'github-blocked', error: detail };
+  }
+  if (mergeConnectionFailure.test(stderr)
+    || /^(?:To get started with GitHub CLI, please run:\s+gh auth login|gh: To use GitHub CLI in a GitHub Actions workflow)/m.test(stderr)
+    || ['ENOENT', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException | undefined)?.code ?? '')) {
+    return ghMergeFailure(error);
+  }
+  return undefined;
+}
+
+/** Blockers a user-approved `--admin` merge may pass: branch rules, never a conflict, a draft, a closed PR or the merge queue. */
+const BRANCH_RULE_BLOCKERS = new Set(['reviews', 'checks-failing', 'pending', 'behind', 'rules-unknown', 'checks-unknown', 'unknown']);
+
+const checkNames = (checks: readonly { name: string }[]) =>
+  `${checks.slice(0, 3).map((check) => check.name).join(', ')}${checks.length > 3 ? ` and ${checks.length - 3} more` : ''}`;
+
+/** The branch rules a merge is blocked on, in plain words: "review required; check failing: build". */
+export function branchRuleReasons(state: ForgePrMergeState): string {
+  const parts = branchRuleParts(state);
+  return parts.length > 0 ? parts.join('; ') : 'GitHub reports the merge as blocked';
+}
+
+function branchRuleParts(state: ForgePrMergeState): string[] {
+  const parts: string[] = [];
+  if (state.reviewDecision === 'review-required') parts.push('review required');
+  if (state.reviewDecision === 'changes-requested') parts.push('changes requested');
+  const failing = state.checks.filter((check) => check.state === 'failing');
+  if (failing.length > 0) parts.push(`${failing.some((check) => check.required === true) ? 'required check' : 'check'} failing: ${checkNames(failing)}`);
+  const pending = state.checks.filter((check) => check.state === 'pending');
+  if (pending.length > 0) parts.push(`${pending.some((check) => check.required === true) ? 'required check' : 'check'} pending: ${checkNames(pending)}`);
+  if (state.blockers.some((blocker) => blocker.code === 'behind')) parts.push('branch is behind its base');
+  return parts;
+}
+
+/** Every blocker GitHub reports, in plain words: "Blocked: review required.", "Merge conflict: …". */
+export function mergeBlockedReason(state: ForgePrMergeState): string {
+  const parts: string[] = [];
+  let rules = false;
+  for (const blocker of state.blockers) {
+    if (blocker.code === 'conflicts') parts.push('Merge conflict: resolve the conflicts before merging.');
+    else if (blocker.code === 'draft') parts.push('Draft: mark the pull request ready for review before merging.');
+    else if (BRANCH_RULE_BLOCKERS.has(blocker.code)) {
+      if (!rules) parts.push(`Blocked: ${branchRuleReasons(state)}.`);
+      rules = true;
+    } else parts.push(blocker.message);
+  }
+  return parts.join(' ') || 'The pull request is not eligible to merge.';
+}
+
+const NO_BYPASS = 'Your GitHub account cannot bypass branch rules here.';
+const PERMISSION_UNKNOWN = 'GitHub could not confirm whether your account may bypass branch rules. Try again.';
+
+/**
+ * `gh pr merge` refusals that are branch rules, and the rule each names (undefined: unnamed policy).
+ * Only these retry with `--admin`; anything else ("Base branch was modified", a conflict) is final (#2763).
+ */
+const RULE_REFUSALS: ReadonlyArray<readonly [RegExp, string | undefined]> = [
+  [/base branch policy prohibits the merge/i, undefined],
+  [/approving reviews?|reviews? (?:is |are )?required|review required|changes (?:were )?requested/i, 'review required'],
+  [/required status checks?|status checks? (?:is |are )?(?:expected|failing|pending|required)/i, 'required checks'],
+  [/verified signatures|signed commits|required signatures/i, 'signed commits'],
+  [/conversations? (?:must be |to be )?resolved|unresolved (?:review )?(?:conversations?|threads?)/i, 'resolved conversations'],
+  [/linear history/i, 'linear history'],
+  [/required deployments?|deployments? (?:must|to) succeed/i, 'required deployments'],
+  [/(?:must be|not) up[- ]to[- ]date|out[- ]of[- ]date with the base|branch is behind/i, 'branch is behind its base'],
+  [/repository rule violations?/i, 'repository rules'],
+  [/protected branch (?:rules?|hook)/i, undefined],
+];
+const NEVER_BYPASSED = /conflict|cannot be cleanly created|\bdraft\b|merge queue|is closed|was modified|head (?:branch|commit) (?:was |has (?:been )?)?(?:modified|changed)/i;
+
+/** The rules a refusal names, `[]` for an unnamed policy, or `undefined` when it is not a branch-rule refusal. */
+export function ruleRefusalNames(text: string): string[] | undefined {
+  if (NEVER_BYPASSED.test(text)) return undefined;
+  const hits = RULE_REFUSALS.filter(([pattern]) => pattern.test(text));
+  if (hits.length === 0) return undefined;
+  return [...new Set(hits.flatMap(([, name]) => (name ? [name] : [])))];
+}
+
+/** A review-blocked merge state's ladder without the review rung (`fetchPrMergeState`), for the `--admin` bypass. */
+const withoutReview = new WeakMap<ForgePrMergeState, ForgePrMergeState>();
+
+/** Why a review-blocked PR must still not be merged with `--admin`, which would bypass everything else too. */
+function bypassHold(state: ForgePrMergeState): string | undefined {
+  const rest = withoutReview.get(state);
+  if (!rest) return 'GitHub could not confirm every other merge requirement.';
+  if (!rest.canMerge) return rest.blockers[0]?.message ?? 'GitHub could not confirm every other merge requirement.';
+  // Only per-check rows prove every required check reported; a rolled-up summary does not.
+  if (rest.checksTier !== 'detailed') return 'GitHub could not read every check on this pull request.';
+  // A repository with no CI has nothing proving the change works: never bypass a review there.
+  if (!rest.checks.some((check) => check.state === 'passing')) return 'No check has passed on this pull request.';
+  return undefined;
+}
+
+/** Ruleset rules an `--admin` merge past a missing review may pass: the review itself, and rules cezar already checked or that never concern a merge. */
+const BYPASS_SAFE_RULES = new Set(['pull_request', 'required_status_checks', 'deletion', 'non_fast_forward', 'creation']);
+
+const bypassProtectionSchema = z.object({
+  required_signatures: z.object({ enabled: z.boolean() }).nullish(),
+  required_conversation_resolution: z.object({ enabled: z.boolean() }).nullish(),
+  required_linear_history: z.object({ enabled: z.boolean() }).nullish(),
+  lock_branch: z.object({ enabled: z.boolean() }).nullish(),
+});
+
+/**
+ * `--admin` bypasses every branch rule, not just the review, and the eligibility ladder reads only
+ * reviews, checks and the merge queue. Any other rule on the base branch (signed commits, resolved
+ * conversations, deployments, a locked branch…) refuses the bypass, as does a read that fails.
+ */
+async function readBranchRules(repoRoot: string, repoRef: GithubRepoRef, base: string) {
+  const repo = `repos/${repoRef.owner}/${repoRef.repo}`;
+  const pinnedHost = ['--hostname', repoRef.host ?? GITHUB_COM];
+  const [protection, rules] = await Promise.all([
+    gh(repoRoot, ['api', `${repo}/branches/${encodeURIComponent(base)}/protection`, ...pinnedHost], 10_000)
+      .then((out) => bypassProtectionSchema.parse(JSON.parse(out)))
+      .catch((err: unknown) => {
+        if (protectionAbsent(err)) return {} as z.infer<typeof bypassProtectionSchema>;
+        throw err;
+      }),
+    gh(repoRoot, ['api', `${repo}/rules/branches/${encodeURIComponent(base)}?per_page=100`, ...pinnedHost], 10_000)
+      .then((out) => rulesetRulesSchema.parse(JSON.parse(out))),
+  ]);
+  return { protection, rules };
+}
+
+async function unmetBypassRules(repoRoot: string, repoRef: GithubRepoRef, base: string, method: ForgeMergeMethod): Promise<string | undefined> {
+  const refuse = (what: string) => `The base branch requires ${what}, which a review bypass would skip.`;
+  try {
+    const { protection, rules } = await readBranchRules(repoRoot, repoRef, base);
+    if (protection.required_signatures?.enabled) return refuse('signed commits');
+    if (protection.required_conversation_resolution?.enabled) return refuse('resolved conversations');
+    if (protection.lock_branch?.enabled) return 'The base branch is locked.';
+    if (protection.required_linear_history?.enabled && method === 'merge') return refuse('linear history');
+    if (rules.length >= 100) return 'GitHub could not confirm every branch rule.';
+    for (const rule of rules.filter((candidate) => candidate.type === 'pull_request')) {
+      const params = rule.parameters ?? {};
+      if (params.required_review_thread_resolution === true) return refuse('resolved conversations');
+      const methods = params.allowed_merge_methods;
+      if (methods !== undefined && methods !== null && (!Array.isArray(methods) || !methods.includes(method))) return `The base branch’s rules do not allow a ${method} merge.`;
+    }
+    const other = rules.find((rule) => !BYPASS_SAFE_RULES.has(rule.type) && !(rule.type === 'required_linear_history' && method !== 'merge'));
+    return other ? refuse(`the “${other.type.replaceAll('_', ' ')}” rule`) : undefined;
+  } catch {
+    return 'GitHub could not confirm every branch rule.';
+  }
+}
+
+const adminMergeSchema = z.object({
+  data: z.object({ repository: z.object({ pullRequest: z.object({ viewerCanMergeAsAdmin: z.boolean() }).nullable() }).nullable() }),
+});
+
+/** GitHub's own answer to "may this user bypass branch protection here" (admin or a bypass allowance). False on any doubt. */
+async function viewerCanMergeAsAdmin(repoRoot: string, repoRef: GithubRepoRef | null, number: number): Promise<boolean> {
+  return (await adminPermission(repoRoot, repoRef, number)) === 'yes';
+}
+
+/** The same answer, telling "no" from a lookup that failed (network, GraphQL), which the user can retry. */
+async function adminPermission(repoRoot: string, repoRef: GithubRepoRef | null, number: number): Promise<'yes' | 'no' | 'unknown'> {
+  if (!repoRef) return 'no';
+  let out: string;
+  try {
+    out = await gh(repoRoot, [
+      'api', 'graphql', '--hostname', repoRef.host ?? GITHUB_COM,
+      '-f', 'query=query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){viewerCanMergeAsAdmin}}}',
+      '-f', `owner=${repoRef.owner}`, '-f', `repo=${repoRef.repo}`, '-F', `number=${number}`,
+    ], 10_000);
+  } catch {
+    return 'unknown';
+  }
+  const parsed = adminMergeSchema.safeParse((() => { try { return JSON.parse(out); } catch { return undefined; } })());
+  // A GraphQL error answers with no pull request: that is a failed lookup, not a "no".
+  const answer = parsed.success ? parsed.data.data.repository?.pullRequest?.viewerCanMergeAsAdmin : undefined;
+  return answer === undefined || answer === null ? 'unknown' : answer ? 'yes' : 'no';
+}
+
+const compareSchema = z.object({ status: z.string(), ahead_by: z.number().int().nonnegative() });
+
+/**
+ * A merge card's "new commits": a count only for a plain fast-forward. After a rebase `ahead_by` also
+ * counts the base's commits, so a diverged (or rewound) branch reads as rewritten instead.
+ */
+async function countCommitsSince(repoRoot: string, repoRef: GithubRepoRef, from: string, to: string): Promise<{ newCommits: number } | { rewritten: true } | undefined> {
+  try {
+    const out = await gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}/compare/${from}...${to}`, '--hostname', repoRef.host ?? GITHUB_COM]);
+    const compare = compareSchema.parse(JSON.parse(out));
+    if (compare.status === 'ahead') return { newCommits: compare.ahead_by };
+    return compare.status === 'diverged' || compare.status === 'behind' ? { rewritten: true } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function mergePullRequest(
   repoRoot: string,
   repoRef: GithubRepoRef | null,
   number: number,
   input: ForgeMergeInput,
+  stillApproved: () => boolean = () => true,
+  mergeLiveInTrial = false,
 ): Promise<ForgeMergeResult> {
   const key = `${repoRoot}:${number}`;
   if (mergeInflight.has(key)) return { merged: false, status: 409, error: 'A merge is already in progress.', code: 'concurrent' };
   mergeInflight.add(key);
   try {
-    const fresh = await fetchPrMergeState(repoRoot, repoRef, number, true);
-    if (!fresh.available) return { merged: false, status: 502, error: fresh.reason };
-    const current = fresh.mergeState;
-    if (current.headSha !== input.expectedHeadSha) {
-      return { merged: false, status: 409, error: 'The pull request head changed. Review the new commits before merging.', code: 'stale-head', current };
-    }
-    if (!current.methods.includes(input.method)) {
-      return { merged: false, status: 409, error: 'That merge method is no longer enabled.', code: 'disabled-method', current };
-    }
-    if (!mergePreflightAllowed(current, input.overrideRules)) {
-      return { merged: false, status: 409, error: current.blockers[0]?.message ?? 'The pull request is not eligible to merge.', code: current.eligibility, current };
-    }
-    if (process.env.CEZ_DRY_RUN === '1') {
-      evictGithubProjectCaches(repoRoot);
-      return { merged: true, number, url: current.url, method: input.method, mergeCommitSha: 'abcdef0123456789abcdef0123456789abcdef01' };
-    }
     if (!repoRef) return { merged: false, status: 404, error: 'GitHub repository not found.' };
-    const out = await gh(repoRoot, [
-      'api', '--method', 'PUT', `repos/${repoRef.owner}/${repoRef.repo}/pulls/${number}/merge`,
-      '-f', `merge_method=${input.method}`, '-f', `sha=${input.expectedHeadSha}`,
-    ]);
-    const result = ghMergeResultSchema.parse(JSON.parse(out));
-    if (!result.merged) return { merged: false, status: 409, error: result.message ?? 'GitHub refused the merge.', code: 'github-blocked', current };
-    evictGithubProjectCaches(repoRoot);
-    return { merged: true, number, url: current.url, method: input.method, ...(result.sha ? { mergeCommitSha: result.sha } : {}) };
+    const dryRun = process.env.CEZ_DRY_RUN === '1' && !mergeLiveInTrial;
+    const target = githubReviewPrRef(`https://${repoRef.host ?? GITHUB_COM}/${repoRef.owner}/${repoRef.repo}/pull/${number}`);
+    const matchesUrl = (url: string) => !!target && githubReviewPrRef(url)?.url.toLowerCase() === target.url.toLowerCase();
+    if (!target || (!dryRun && input.url !== undefined && !matchesUrl(input.url))) {
+      return { merged: false, status: 409, error: 'This approval is for a different pull request.' };
+    }
+
+    const directory = join(repoRoot, '.ai', 'cezar', 'runs', '.forge-merges');
+    const path = join(directory, createHash('sha256').update(target.url.toLowerCase()).digest('hex'));
+    const approval = { head: input.expectedHeadSha, method: input.method };
+    const readback = async () => {
+      try {
+        const out = await gh(repoRoot, ['pr', 'view', target.url, '--json', 'number,url,state,headRefOid,mergeCommit']);
+        const pr = mergeReadbackSchema.parse(JSON.parse(out));
+        if (pr.number === number && matchesUrl(pr.url)) return pr;
+      } catch {
+        // A failed readback cannot establish the result of a write.
+      }
+    };
+    const alreadyMerged = (mergeCommitSha?: string): ForgeMergeResult => {
+      evictGithubProjectCaches(repoRoot);
+      return { outcome: 'already-merged', merged: true, number, url: target.url, ...(mergeCommitSha ? { mergeCommitSha } : {}) };
+    };
+    const queued = (): ForgeMergeResult => {
+      evictGithubProjectCaches(repoRoot);
+      return { outcome: 'queued', merged: false, number, url: target.url };
+    };
+    const ambiguous = (detail?: string): ForgeMergeResult => ({
+      merged: false, status: 409, code: 'merge-unconfirmed',
+      error: ['GitHub has not confirmed the earlier merge. Check the pull request on GitHub and try again shortly if it is still open.', detail].filter(Boolean).join(' '),
+    });
+    const releaseClaim = () => rm(path, { force: true });
+    const closed = async (): Promise<ForgeMergeResult> => {
+      await releaseClaim();
+      return { merged: false, status: 409, error: 'The pull request is closed.' };
+    };
+    const observed = async (
+      pr: Awaited<ReturnType<typeof readback>>,
+      method?: ForgeMergeMethod,
+    ): Promise<ForgeMergeResult | undefined> => {
+      if (pr?.state === 'MERGED') {
+        // A read alone cannot attribute a merge to this attempt or prove its method.
+        if (!method || pr.headRefOid !== approval.head || !pr.mergeCommit) return alreadyMerged(pr.mergeCommit?.oid);
+        evictGithubProjectCaches(repoRoot);
+        return { outcome: 'merged', merged: true, number, url: target.url, method, mergeCommitSha: pr.mergeCommit.oid };
+      }
+      if (pr?.state === 'CLOSED') return closed();
+      if (pr && await readMergeQueue(repoRoot, target.url, number, pr.headRefOid) === 'queued') {
+        await releaseClaim();
+        return queued();
+      }
+    };
+
+    /** `forced`: GitHub refused on branch rules (the ones it named) and the user may bypass them: retry with `--admin`. */
+    const perform = async (retries = 0, forced?: string[]): Promise<ForgeMergeResult> => {
+      if (!dryRun) {
+        const claimed = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+          return undefined;
+        });
+        if (claimed !== undefined) {
+          let previous: z.infer<typeof mergeClaimSchema>;
+          try {
+            previous = mergeClaimSchema.parse(JSON.parse(claimed));
+          } catch {
+            return ambiguous();
+          }
+          const graceElapsed = Date.now() - (await stat(path)).mtimeMs >= MERGE_CLAIM_GRACE_MS;
+          const pr = await readback();
+          if (!pr) return ambiguous();
+          const settled = await observed(pr);
+          if (settled) return settled;
+          // Wait for a fresh read taken after the grace before reusing the same head.
+          // A different head immediately makes the earlier expected-head write obsolete.
+          if (pr.headRefOid === previous.head && !graceElapsed) return ambiguous();
+          await releaseClaim();
+        }
+      }
+      const fresh = await fetchPrMergeState(repoRoot, repoRef, number, true, mergeLiveInTrial);
+      if (!fresh.available) return { merged: false, status: 502, error: fresh.reason };
+      const current = fresh.mergeState;
+      if (!dryRun && (current.number !== number || !matchesUrl(current.url))) {
+        return { merged: false, status: 409, error: 'GitHub returned a different pull request.' };
+      }
+      if (current.state === 'merged') return alreadyMerged();
+      if (current.eligibility === 'queued') return queued();
+      if (current.headSha !== input.expectedHeadSha) {
+        // The user approved this merge: new commits are a warning on the card, never a block. The head
+        // just read is pinned instead, so nothing pushed after this read merges unseen.
+        if (input.userApproved !== true) {
+          return { merged: false, status: 409, error: 'The pull request head changed. Review the new commits before merging.', code: 'stale-head', current };
+        }
+        approval.head = current.headSha;
+      }
+      if (!current.methods.includes(input.method)) {
+        return { merged: false, status: 409, error: 'That merge method is no longer enabled.', code: 'disabled-method', current };
+      }
+      // Only a missing required review is bypassed, and only when GitHub says this user may.
+      const reviewBlocked = !current.canMerge && input.admin === true && current.reviewDecision === 'review-required'
+        && current.blockers.length === 1 && current.blockers[0]?.code === 'reviews';
+      const held = reviewBlocked ? bypassHold(current) ?? await unmetBypassRules(repoRoot, repoRef, current.baseRef, input.method) : undefined;
+      const autoBypass = reviewBlocked && !held && await viewerCanMergeAsAdmin(repoRoot, repoRef, number);
+      // The user approved this merge: branch rules alone never stop it, gh runs and GitHub decides (#2760).
+      const ruleBlocked = current.blockers.length > 0 && current.blockers.every(({ code }) => BRANCH_RULE_BLOCKERS.has(code));
+      const userMay = input.userApproved === true && !current.canMerge && ruleBlocked;
+      // A forced retry checks the fresh state again: a queue, a draft or a closed PR is never bypassed (#2763).
+      // A fresh read that says mergeable merges plainly: nothing is bypassed, nothing reported as such (#2763).
+      const forcedOk = forced !== undefined && input.userApproved === true && !current.canMerge && ruleBlocked;
+      const bypass = autoBypass || forcedOk;
+      if (!current.canMerge && !bypass && !userMay) {
+        const error = reviewBlocked
+          ? held ?? 'A required review is missing and your GitHub account cannot bypass it.'
+          : input.userApproved === true ? mergeBlockedReason(current) : current.blockers[0]?.message ?? 'The pull request is not eligible to merge.';
+        return { merged: false, status: 409, error, code: current.blockers.find(({ code }) => code === 'merge-queue')?.code ?? current.eligibility, current };
+      }
+      if (dryRun) {
+        // A dry run never asks GitHub: the mock user may bypass what the mock state blocks.
+        evictGithubProjectCaches(repoRoot);
+        const rules = autoBypass ? 'review required' : userMay || forcedOk ? branchRuleReasons(current) : undefined;
+        return { outcome: 'merged', merged: true, number, url: current.url, method: input.method, mergeCommitSha: 'abcdef0123456789abcdef0123456789abcdef01', ...(rules ? { bypassed: true as const, bypassedRules: rules } : {}) };
+      }
+      let bypassedRules: string | undefined;
+      if (autoBypass) bypassedRules = 'review required';
+      else if (forcedOk && forced) {
+        // Only rules GitHub reported unmet: the read state and the refusal's own words, never merely configured ones.
+        const read = branchRuleParts(current);
+        // GitHub's generic words add nothing once the read names the same rule ("check failing: build").
+        const said = forced.filter((name) => !(name === 'required checks' && read.some((part) => /check/.test(part)))
+          && !(name === 'review required' && read.some((part) => /review|changes requested/.test(part))));
+        const names = [...new Set([...read, ...said])];
+        bypassedRules = names.length > 0 ? names.join('; ') : 'branch rules GitHub did not name';
+      }
+      const temp = `${path}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(temp, JSON.stringify(approval), { flag: 'wx', mode: 0o600, flush: true });
+        await link(temp, path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') return ambiguous();
+        throw error;
+      } finally {
+        await rm(temp, { force: true }).catch(() => undefined);
+      }
+      let dispatchedMethod: ForgeMergeMethod | undefined;
+      try {
+        const { stderr } = await runGh(repoRoot, ['pr', 'merge', target.url, `--${input.method}`, '--match-head-commit', approval.head, ...(bypass ? ['--admin'] : [])], 15_000, stillApproved);
+        // gh can exit zero without sending the selected merge (an already merged PR or a queue race).
+        if (!/was already merged|merge strategy for .* is set by the merge queue/i.test(stderr)) dispatchedMethod = input.method;
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Merge approval expired.') {
+          await releaseClaim();
+          return { merged: false, status: 409, error: error.message };
+        }
+        const stderr = ghStderr(error) ?? '';
+        const queueNotice = mergeAlreadyQueued.exec(stderr);
+        const alreadyQueued = queueNotice && (!queueNotice[1]
+          || queueNotice[1].toLowerCase() === `${repoRef.owner}/${repoRef.repo}#${number}`.toLowerCase());
+        // Confirm the queue notice by readback like any dispatch with an uncertain result.
+        const refusal = alreadyQueued ? undefined : mergeCliRefusal(error);
+        if (refusal) {
+          await releaseClaim();
+          if (retries < 2 && (mergeConnectionFailure.test(stderr) || mergeRateLimited.test(stderr))) {
+            await delay(500 * 2 ** retries);
+            return perform(retries + 1, forced);
+          }
+          // Refused on a known branch rule: retry once as admin when GitHub says the user may bypass it.
+          const ruleNames = input.userApproved === true && !bypass && forced === undefined && refusal.code === 'github-blocked' ? ruleRefusalNames(refusal.error) : undefined;
+          if (ruleNames) {
+            const permission = await adminPermission(repoRoot, repoRef, number);
+            if (permission === 'yes') return perform(retries, ruleNames);
+            const said = userMay ? mergeBlockedReason(current) : `GitHub refused the merge: ${refusal.error.replace(/[.\s]+$/, '')}.`;
+            return permission === 'unknown'
+              ? { ...refusal, code: 'permission-unknown', error: `${said} ${PERMISSION_UNKNOWN}`, current }
+              : { ...refusal, error: `${said} ${NO_BYPASS}`, current };
+          }
+          return refusal;
+        }
+        const pr = await readback();
+        const settled = await observed(pr);
+        if (settled) return settled;
+        if (pr?.state === 'OPEN' && pr.headRefOid !== approval.head) {
+          await releaseClaim();
+          return { merged: false, status: 409, code: 'stale-head', error: 'The pull request head changed. Review the new commits before merging.' };
+        }
+        return ambiguous(ghStderr(error) && ghMergeFailure(error).error);
+      }
+      const result = await observed(await readback(), dispatchedMethod) ?? ambiguous();
+      return bypass && result.merged && result.outcome === 'merged' ? { ...result, bypassed: true, ...(bypassedRules ? { bypassedRules } : {}) } : result;
+    };
+    return dryRun ? await perform() : await withLifecycleFileLock(`${path}.lock`, perform, { wait: false });
   } catch (error) {
+    if (error instanceof LifecycleConflictError) return { merged: false, status: 409, error: 'A merge is already in progress.', code: 'concurrent' };
     return ghMergeFailure(error);
   } finally {
     mergeInflight.delete(key);
   }
-}
-
-export function mergePreflightAllowed(current: ForgePrMergeState, overrideRules = false): boolean {
-  return current.canMerge || (overrideRules && current.canOverride);
 }
 
 /** owner/repo parsed out of the origin remote — feeds `viewUrl`. */
@@ -3793,7 +4782,7 @@ const GH_PR_STATES: Record<string, ForgePrStatus['state']> = {
   CLOSED: 'closed',
 };
 
-export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | null): ForgeDriver {
+export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | null, mergeLiveInTrial = false): ForgeDriver {
   rememberHost(repoRoot, repoRef?.host && repoRef.host !== GITHUB_COM ? repoRef.host : null);
   return {
     kind: 'github',
@@ -3834,9 +4823,11 @@ export function createGithubDriver(repoRoot: string, repoRef: GithubRepoRef | nu
       }
     },
 
-    prMergeState: (number, opts) => fetchPrMergeState(repoRoot, repoRef, number, opts?.refresh),
+    prMergeState: (number, opts) => fetchPrMergeState(repoRoot, repoRef, number, opts?.refresh, mergeLiveInTrial),
 
-    mergePR: (number, input) => mergePullRequest(repoRoot, repoRef, number, input),
+    commitsSince: (from, to) => (repoRef ? countCommitsSince(repoRoot, repoRef, from, to) : Promise.resolve(undefined)),
+
+    mergePR: (number, input, stillApproved) => mergePullRequest(repoRoot, repoRef, number, input, stillApproved, mergeLiveInTrial),
 
     viewUrl: (kind: ForgeRefKind, ref: string | number): string | null => {
       if (!repoRef) return null;

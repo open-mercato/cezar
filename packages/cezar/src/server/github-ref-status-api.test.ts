@@ -105,3 +105,12 @@ describe('the github ref-status API', () => {
     expect((await apiRequest(app, `/api/v1/github/ref-status?issues=${many}`)).status).toBe(400);
   });
 });
+
+describe('githubReadsMocked', () => {
+  it('mocks under a plain dry run, reads for real in the trial copy, and never outside a dry run', async () => {
+    const { githubReadsMocked } = await import('./forge/github.ts');
+    expect(githubReadsMocked({ CEZ_DRY_RUN: '1' })).toBe(true);
+    expect(githubReadsMocked({ CEZ_DRY_RUN: '1', CEZ_TRIAL: '1' })).toBe(false);
+    expect(githubReadsMocked({})).toBe(false);
+  });
+});

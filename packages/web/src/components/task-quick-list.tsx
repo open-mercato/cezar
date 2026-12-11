@@ -15,9 +15,9 @@ import { PinToggle } from '@/components/pin-toggle'
 import { TaskReferenceChip } from '@/components/reference-conflict-action'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { StatusDot } from '@/components/status-dot'
+import { TaskStateDot } from '@/components/task-state-dot'
 import { toast } from '@/components/ui/toaster'
 import { UnreadMarker } from '@/components/unread-marker'
-import { deriveAttention } from '@/lib/attention'
 import { shortAge } from '@/lib/format'
 import { isReadDoneItem, isUnread } from '@/lib/read-state'
 import { activeArchiveStatus } from '@/lib/archive-copy'
@@ -445,7 +445,6 @@ const RunRow = React.memo(function RunRow({
   const canArchive = Boolean(onToggleArchive)
   const hasActions = Boolean(onTogglePin) || canArchive
   const activeStatus = activeArchiveStatus(run)
-  const attention = deriveAttention(run)
   const statusId = React.useId()
   const isActive = run.id === currentRunId
   // The strongest tracker reference the run knows about — the PR once one exists, else the issue
@@ -504,7 +503,7 @@ const RunRow = React.memo(function RunRow({
         data-slot="task-row-dot-link"
         className="-ml-2.5 flex shrink-0 items-center self-stretch pl-2.5"
       >
-        <StatusDot id={statusId} tone={attention.tone} pulse={attention.pulse} aria-label={attention.label} role="img" />
+        <TaskStateDot id={statusId} run={run} />
       </Link>
       {/* The reference, ONCE (#788, option C): the number that used to be both a `775: ` title
           prefix and a trailing `PR ↗` chip is now one leading chip that is itself the link. */}

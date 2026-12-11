@@ -187,6 +187,14 @@ function windowsCommandEnv(source: NodeJS.ProcessEnv, overrides: Record<string, 
   };
 }
 
+/** Run shell source explicitly supplied by the operator to `cez heavy`. */
+export function spawnOperatorScript(command: string, cwd: string, platform = process.platform): ChildProcess {
+  if (platform !== 'win32') return spawn('/bin/sh', ['-c', command], { cwd, stdio: 'inherit' });
+  return spawn(windowsCmdPath(), [...CMD_FLAGS, `"${command}"`], {
+    ...CMD_VERBATIM, cwd, stdio: 'inherit', env: windowsCommandEnv(process.env, CMD_PATH_LOOKUP),
+  });
+}
+
 /** Match Windows terminal lookup for npm, including npm's stock batch wrapper. */
 export function execNpmGlobalPrefix(platform: NodeJS.Platform, timeout: number, done: ExecCallback<string>): ChildProcess {
   if (platform !== 'win32') return execFile('npm', ['prefix', '-g'], { timeout }, done);

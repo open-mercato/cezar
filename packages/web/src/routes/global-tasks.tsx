@@ -17,8 +17,7 @@ import { groupTagsByName, NO_TASK_TAG, tagSwatchClass } from '@/lib/task-tags'
 import { Link, useLocation, useNavigationType, useSearchParams } from 'react-router'
 
 import { archiveProjectRun, setProjectRunRead } from '@/api/client'
-import { archiveToggleTooltip } from '@/lib/archive-copy'
-import { isRunActive } from '@/lib/run-status'
+import { activeArchiveStatus, archiveToggleTooltip } from '@/lib/archive-copy'
 import { useManagers } from '@/api/managers'
 import {
   queryKeys,
@@ -36,7 +35,7 @@ import { FacetFilter, SegmentedControl, ToggleChip } from '@/components/facet-fi
 import { Segmented } from '@/components/segmented'
 import { useListView } from '@/components/list-view'
 import { Pill } from '@/components/pill'
-import { StatusDescription, StatusMark } from '@/components/status-mark'
+import { TaskStateDescription, TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceOverflow } from '@/components/reference-overflow'
 import { ResolveConflictsForRun } from '@/components/reference-conflict-action'
@@ -46,7 +45,8 @@ import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { UnreadMarker } from '@/components/unread-marker'
-import { deriveAttention, isIdleClosed, type Attention } from '@/lib/attention'
+import { isIdleClosed } from '@/lib/attention'
+import { taskState, taskStateMeta } from '@/lib/task-state'
 import {
   formatCost,
   taskReferences,
@@ -511,7 +511,10 @@ export function GlobalTasksRoute() {
         data-slot="global-tasks-header"
         className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-3 border-b border-border bg-background px-3 md:h-14 md:px-5"
       >
-        <h1 className="hidden text-base font-semibold md:block">All tasks</h1>
+        <div className="flex items-center gap-1">
+          <h1 className="hidden text-base font-semibold md:block">All tasks</h1>
+          <TaskStateLegendButton />
+        </div>
         {/* These re-slice one list in place, they do not switch panels — the shared segmented
             control's `aria-pressed` is the honest reading, the same as the per-project table. */}
         <Segmented<ListView>
@@ -1008,12 +1011,12 @@ function isQuietStatus(run: RunIndexEntry): boolean {
   return run.archived || run.status === 'done' || run.status === 'cancelled' || isIdleClosed(run)
 }
 
-/** A shape per outcome, not a colour alone (WCAG 1.4.1); the Archived view also prints the word. */
-function QuietStatus({ attention, archived }: { attention: Attention; archived: boolean }) {
+/** One canonical dot rule across both views; the Archived view also prints the word. */
+function QuietStatus({ run, archived }: { run: RunIndexEntry; archived: boolean }) {
   return (
     // `px-2.5` is the pill's own padding, so the mark sits on one vertical line down the column.
     <span data-slot="status-quiet" className="inline-flex h-5 items-center px-2.5">
-      <StatusMark attention={attention} showLabel={archived} />
+      <TaskStateDot run={run} showLabel={archived} />
     </span>
   )
 }
@@ -1058,7 +1061,7 @@ const TaskRow = React.memo(function TaskRow({
   showCost,
 }: TaskRowProps) {
   const { run } = task
-  const attention = deriveAttention(run)
+  const state = taskState(run)
   const to = scopeTo(run.projectId, `/tasks/${run.id}`)
   const linkState = React.useContext(RowLinkStateContext)
   const unread = isUnread(run)
@@ -1091,10 +1094,10 @@ const TaskRow = React.memo(function TaskRow({
     >
       <td className={TD_BASE}>
         {quiet ? (
-          <QuietStatus attention={attention} archived={Boolean(run.archived)} />
+          <QuietStatus run={run} archived={Boolean(run.archived)} />
         ) : (
-          <Pill dot={attention.tone} pulse={attention.pulse}>
-            {attention.label}
+          <Pill leading={<TaskStateDot state={state} decorative />}>
+            {taskStateMeta(state).label}
           </Pill>
         )}
       </td>
@@ -1132,7 +1135,7 @@ const TaskRow = React.memo(function TaskRow({
             )}
           >
             {runTitle(run)}
-            {quiet ? <StatusDescription id={statusId} attention={attention} /> : null}
+            {quiet ? <TaskStateDescription id={statusId} state={state} /> : null}
             {unread ? <UnreadMarker /> : null}
           </Link>
           {/* What a DISPATCHED row is for — `review` or `implement`. Null on every root. */}
@@ -1209,7 +1212,7 @@ const TaskRow = React.memo(function TaskRow({
           <ReadToggle task={task} busy={busy} onSetRead={onSetRead} />
           <ArchiveToggle
             task={task}
-            activeStatus={isRunActive(task.run.status) ? attention.label : undefined}
+            activeStatus={activeArchiveStatus(run)}
             busy={busy}
             onArchive={onArchive}
           />

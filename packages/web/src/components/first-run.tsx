@@ -187,7 +187,7 @@ const GH_INSTALL_URL = 'https://cli.github.com'
  * a hosted cockpit, whose host is not the user's machine). GitHub Desktop and the device flow it mirrors: one action, no terminal. `onDone`
  * fires once GitHub approves, so the dialog that owns the sign-in can close itself or carry on.
  */
-function useGithubSignIn(enabled: boolean, onDone: (login: string | undefined) => void) {
+export function useGithubSignIn(enabled: boolean, onDone: (login: string | undefined) => void) {
   const login = useGithubLogin(onDone)
   const begin = login.start.mutate
   React.useEffect(() => {
@@ -196,9 +196,9 @@ function useGithubSignIn(enabled: boolean, onDone: (login: string | undefined) =
   return login
 }
 
-type GithubSignIn = ReturnType<typeof useGithubSignIn>
+export type GithubSignIn = ReturnType<typeof useGithubSignIn>
 
-function githubSignInLine(signIn: GithubSignIn): string {
+export function githubSignInLine(signIn: GithubSignIn): string {
   const state = signIn.state
   if (signIn.start.error) return signInErrorMissing(signIn.start.error) ? 'The GitHub CLI is not installed.' : 'Sign-in did not finish.'
   if (state?.status === 'pending') return 'Enter this code on GitHub. It opened in your browser.'
@@ -207,7 +207,7 @@ function githubSignInLine(signIn: GithubSignIn): string {
   return 'Signing in through your browser.'
 }
 
-function signInErrorMissing(error: Error): boolean {
+export function signInErrorMissing(error: Error): boolean {
   return error instanceof ApiError && error.status === 503
 }
 
@@ -233,7 +233,7 @@ function SignInProgress({ children }: { children: React.ReactNode }) {
   )
 }
 
-function GithubSignInBody({ signIn }: { signIn: GithubSignIn }) {
+export function GithubSignInBody({ signIn }: { signIn: GithubSignIn }) {
   const state = signIn.state
   if (signIn.start.error) {
     if (signInErrorMissing(signIn.start.error)) {
@@ -288,7 +288,7 @@ function GithubSignInBody({ signIn }: { signIn: GithubSignIn }) {
 
 /** Cancel while waiting (kills the login), Try again after a failure, and the GitHub page as the
  *  primary action while a code is showing — for when the browser did not open on its own. */
-function GithubSignInFooter({ signIn, onClose }: { signIn: GithubSignIn; onClose: () => void }) {
+export function GithubSignInFooter({ signIn, onClose }: { signIn: GithubSignIn; onClose: () => void }) {
   const state = signIn.state
   const failed = signIn.start.error !== null || state?.status === 'failed'
   if (failed) {
@@ -327,7 +327,7 @@ function GithubSignInFooter({ signIn, onClose }: { signIn: GithubSignIn; onClose
 }
 
 /** `$ command` with a copy button — the one shape every "run this in a terminal" step uses. */
-function CommandBox({ command }: { command: string }) {
+export function CommandBox({ command }: { command: string }) {
   return (
     <div className="flex items-center gap-3 rounded-lg border border-border bg-background px-3 py-2.5">
       <code className="min-w-0 flex-1 truncate font-mono text-ui text-foreground select-all">
