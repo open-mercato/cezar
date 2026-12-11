@@ -573,8 +573,10 @@ describe('GoalPage on a phone', () => {
 
   describe('Ask for status lands on the chat once (item-fd376e)', () => {
     let go: ReturnType<typeof useNavigate>
+    let state: unknown
     function Navigator() {
       go = useNavigate()
+      state = useLocation().state
       return null
     }
     const askStatus = () => act(() => { void go('/ws/ws/goals/g1', { state: { toChatEnd: true } }) })
@@ -616,6 +618,25 @@ describe('GoalPage on a phone', () => {
       askStatus()
       expect(screen.queryByText('The task view')).toBeNull()
       expect(transcript().scrollTop).toBe(900)
+    })
+
+    it('jumps once: no later history entry carries the flag forward', () => {
+      mocks.phone = false
+      mocks.doneChecklist = true
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900)
+      renderPage()
+      const transcript = () => document.querySelector<HTMLElement>('[data-slot="goal-transcript"]')!
+      askStatus()
+      expect(transcript().scrollTop).toBe(900)
+      expect(state).toEqual({ toChatEnd: true })
+      transcript().scrollTop = 137
+      fireEvent.scroll(transcript())
+      // Done is a new entry built from the current state: it must not jump the chat again.
+      fireEvent.click(screen.getByRole('button', { name: 'Done (1)' }))
+      expect(screen.getByRole('heading', { name: 'Done checklist items' })).toBeTruthy()
+      expect(state).toEqual({ doneFromChat: '/ws/ws/goals/g1' })
+      fireEvent.click(screen.getByRole('button', { name: 'Done (1)' }))
+      expect(transcript().scrollTop).toBe(137)
     })
   })
 

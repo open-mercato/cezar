@@ -397,14 +397,20 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const moreButton = useRef<HTMLButtonElement>(null)
   const checklistButton = useRef<HTMLButtonElement>(null)
   const checklistSheet = useRef<HTMLDivElement>(null)
-  const locationState = location.state as GoalLocationState | null
+  const arrivedState = location.state as GoalLocationState | null
+  // toChatEnd fires once: every state carried into a new history entry drops it (item-fd376e).
+  const locationState = useMemo(() => {
+    if (!arrivedState?.toChatEnd) return arrivedState
+    const { toChatEnd: _once, ...carried } = arrivedState
+    return carried
+  }, [arrivedState])
   const taskFrom = locationState?.from
   const goalHref = goalPath(manager.id, goalId)
   const inQuestionStack = phone && Boolean(questionStackWorkspace(location.state))
   const decisionId = location.hash.startsWith(DECISION_HASH) ? safeDecode(location.hash.slice(DECISION_HASH.length)) : undefined
   const chatAnchor = decisionId !== undefined || location.hash.startsWith('#message-')
   // Ask for status: back to the chat at its end, once per navigation (item-fd376e).
-  const toChatEnd = locationState?.toChatEnd === true && !taskRun
+  const toChatEnd = arrivedState?.toChatEnd === true && !taskRun
   const openTask = taskProject && taskRun ? { projectId: taskProject, view: taskViewParam === 'changes' ? 'changes' as const : undefined } : null
   const doneHref = `${goalHref}?checklist=done`
   const showingDone = !openTask && !chatAnchor && !settingsOpen && new URLSearchParams(location.search).get('checklist') === 'done'
