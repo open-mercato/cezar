@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   currentTab,
   emptyPhoneTabs,
+  loadPhoneTabs,
   NEW_VIEW_PHONE_TASKS,
   NEW_VIEW_WORKSPACES,
   newViewHomeTarget,
@@ -126,6 +127,27 @@ describe('tapping the current tab again', () => {
   it('returns the other tabs to their root', () => {
     const state = walk([['/w/tasks'], ['/w/tasks/p1/r1']])
     expect(phoneTabHref('tasks', state, '/w/tasks/p1/r1')).toBe('/w/running')
+  })
+})
+
+describe('a deep-linked question', () => {
+  const link = '/w/now?ws=m1#now-decision-approval%3Am1%3Anotes'
+
+  it('never becomes the For you tab home: Back, then one or two taps open the list', () => {
+    let state = walk([['/w/for-you'], ['/ws/m1', 'push'], [link, 'push'], ['/ws/m1/chat#decision-notes', 'replace'], ['/ws/m1', 'pop']])
+    expect(state.stacks.todos).toEqual(['/w/for-you'])
+    expect(phoneTabHref('todos', state, '/ws/m1')).toBe('/w/for-you')
+    state = visitPhoneTab(state, '/w/for-you', 'tab')
+    expect(phoneTabHref('todos', state, '/w/for-you')).toBe('/w/for-you')
+  })
+
+  it('drops a remembered question link from stored stacks', () => {
+    sessionStorage.setItem('cez-phone-tabs', JSON.stringify({ stacks: { todos: ['/w/for-you', link, '/w/todos'] } }))
+    try {
+      expect(loadPhoneTabs().stacks.todos).toEqual(['/w/for-you'])
+    } finally {
+      sessionStorage.removeItem('cez-phone-tabs')
+    }
   })
 })
 
