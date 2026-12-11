@@ -4691,6 +4691,61 @@ describe('ManagerEngine', () => {
       expect(backend.specs).toHaveLength(0);
     });
 
+    it('an approved job joins the goal it was proposed for, and a missing goal refuses the card', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Weekly digest', kind: 'ongoing' }, new Date().toISOString());
+      expect(await engine.propose(id, { action: { type: 'add-job', name: 'Digest', prompt: 'p', everyMinutes: 60, goalId: 'no-such-goal' } })).toMatchObject({ status: 404 });
+      const proposed = await engine.propose(id, { action: { type: 'add-job', name: 'Digest', prompt: 'p', everyMinutes: 60, goalId: goal.id } });
+      if ('error' in proposed) throw proposed;
+      await engine.decide(id, proposed.actionId, 'approve');
+      const job = store.get(id)?.jobs[0];
+      expect(goals.get(id, goal.id)?.routineRefs).toEqual([expect.objectContaining({ kind: 'manager-job', jobId: job?.id })]);
+    });
+
+    it('a repeat proposal that names a goal gets its own card, and approval links the job there', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Weekly digest', kind: 'once' }, new Date().toISOString());
+      const job = { type: 'add-job' as const, name: 'Digest', prompt: 'p', everyMinutes: 60 };
+      const loose = await engine.propose(id, { action: job });
+      const named = await engine.propose(id, { action: { ...job, goalId: goal.id } });
+      if ('error' in loose || 'error' in named) throw loose;
+      expect(named.actionId).not.toBe(loose.actionId);
+      await engine.decide(id, named.actionId, 'approve');
+      expect(goals.get(id, goal.id)?.routineRefs).toEqual([expect.objectContaining({ jobId: store.get(id)?.jobs[0]?.id })]);
+    });
+
+    it('says so when the approved job could not join its goal', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Weekly digest', kind: 'ongoing' }, new Date().toISOString());
+      const proposed = await engine.propose(id, { action: { type: 'add-job', name: 'Digest', prompt: 'p', everyMinutes: 60, goalId: goal.id } });
+      if ('error' in proposed) throw proposed;
+      goals.remove(id, goal.id);
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(store.get(id)?.jobs).toHaveLength(1);
+      expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'done', result: 'Added job Digest, not linked to its goal: that goal no longer exists' });
+    });
+
+    it('an approved job without a goal joins the empty recurring goal it clearly fits', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ goalsStore: goals });
+      const id = await create(engine, 0);
+      const at = new Date().toISOString();
+      const fits = goals.create(id, { title: 'Dependency updates', kind: 'ongoing' }, at);
+      const other = goals.create(id, { title: 'Checkout redesign', kind: 'once' }, at);
+      const proposed = await engine.propose(id, { action: { type: 'add-job', name: 'Dependency updates', prompt: 'Open a pull request per outdated package', everyMinutes: 60 } });
+      if ('error' in proposed) throw proposed;
+      await engine.decide(id, proposed.actionId, 'approve');
+      const job = store.get(id)?.jobs[0];
+      expect(goals.get(id, fits.id)?.routineRefs).toEqual([expect.objectContaining({ jobId: job?.id })]);
+      expect(goals.get(id, other.id)?.routineRefs).toEqual([]);
+    });
+
     it('answers a repeat proposal with the card already waiting, and adds none', async () => {
       const engine = makeEngine();
       const id = await create(engine);

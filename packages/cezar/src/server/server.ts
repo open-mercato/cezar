@@ -111,6 +111,7 @@ import { createReviewQuestionLifecycle, overlayPrEnded } from './review-question
 import { createGoalRunWatch } from '../managers/goal-run-watch.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import { attachWorkspaceRoutinesToGoals } from '../managers/routine-goal-attach.ts';
+import { bootRepairLooseJobs } from '../managers/routine-job-repair-boot.ts';
 import { goalsRoutinesRoutes } from './goals-routes.ts';
 import { mayCancelGoalItemRun } from '../managers/goal-item-removal.ts';
 import { readSetupRecord } from '../managers/new-view-setup.ts';
@@ -10193,6 +10194,8 @@ export function createAppParts(deps: ServerDeps) {
       }
     }
   };
+  // Once per home: link jobs approved without a goal to the recurring goal made for them (#2761).
+  void bootRepairLooseJobs(managerStore, goalsStore);
   deps.onManagerEngine?.(managerEngine);
   // A manager's agent chain shares the usage limits it hits with the task queues (spec 2026-11-25-manager-agent-chain).
   const unregisterManagerHolds = deps.semaphore?.register({

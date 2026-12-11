@@ -671,6 +671,17 @@ describe('cez manager', () => {
     expect(await run('job', 'add', '--name', 'Digest', '--every', '60', 'Summarize')).toBe(0);
     expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { action: { type: 'add-job', name: 'Digest', everyMinutes: 60, prompt: 'Summarize' } } });
     expect(logs.join()).toContain('approval');
+    expect(logs.join()).toContain('Pass --goal <goal id>');
+  });
+
+  it('job add carries the goal it serves: --goal, else this goal chat', async () => {
+    const named = harness();
+    expect(await named.run('job', 'add', '--name', 'Digest', '--every', '60', '--goal', 'deps-goal', 'Summarize')).toBe(0);
+    expect(named.calls.at(-1)?.body).toMatchObject({ action: { type: 'add-job', goalId: 'deps-goal' } });
+    const inGoal = harness({ CEZ_GOAL_ID: 'g1' });
+    expect(await inGoal.run('job', 'add', '--name', 'Digest', '--every', '60', 'Summarize')).toBe(0);
+    expect(inGoal.calls.at(-1)?.body).toMatchObject({ action: { type: 'add-job', goalId: 'g1' } });
+    expect(inGoal.logs.join()).not.toContain('no goal named');
   });
 
   it('task create prints the card', async () => {
