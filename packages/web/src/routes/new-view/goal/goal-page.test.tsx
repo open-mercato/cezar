@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => ({
   tasks: null as GoalTask[] | null,
   send: vi.fn(async (): Promise<unknown> => ({})),
   detailError: null as ApiError | null,
+  detailPending: false,
+  listGoals: undefined as GoalSummary[] | undefined,
   refetch: vi.fn(),
   skipped: [] as unknown[],
   messagesPending: false,
@@ -51,8 +53,8 @@ vi.mock('../new-view-shell', () => ({
 }))
 vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useGoalList: () => ({ goals: [goal, otherGoal], available: true, loading: false, error: null }),
-  useGoalDetail: () => ({
+  useGoalList: () => ({ goals: mocks.listGoals ?? [goal, otherGoal], available: true, loading: false, error: null }),
+  useGoalDetail: () => mocks.detailPending ? { isPending: true, isError: false, error: null, isFetching: true, refetch: mocks.refetch, data: undefined } : ({
     isPending: false,
     isError: Boolean(mocks.detailError),
     error: mocks.detailError,
@@ -152,6 +154,8 @@ afterEach(() => {
   mocks.decisions = []
   mocks.messages = []
   mocks.detailError = null
+  mocks.detailPending = false
+  mocks.listGoals = undefined
   mocks.skipped = []
   mocks.messagesPending = false
   mocks.goalRoutine = false
@@ -241,6 +245,99 @@ describe('GoalPage layout (item-937413)', () => {
     // Clipped, never a hidden scroll box that scrollIntoView could move (item-fd376e).
     expect(layout.className).toContain('overflow-clip')
     expect(layout.className).not.toContain('overflow-hidden')
+  })
+})
+
+describe('GoalPage while its detail still loads', () => {
+  afterEach(() => { mocks.tasks = null })
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+  const tree = () => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+        <Routes>
+          <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+  const page = () => render(tree())
+
+  it('draws the header and chat from the workspace list, with the checklist as a skeleton', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    page()
+    expect(screen.getByRole('heading', { name: 'Ship it' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-composer"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-checklist-loading"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-checklist"]')).toBeNull()
+    expect(screen.queryByRole('status', { name: 'Loading goal…' })).toBeNull()
+  })
+
+  it('offers no starter prompts and shows placeholders until it knows which tasks run, then offers them', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    mocks.tasks = []
+    const view = page()
+    expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-starter-chip"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-tasks-loading"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-tasks-count-loading"]')).toBeTruthy()
+    // The detail lands with nothing running: the same page now offers the starters.
+    mocks.detailPending = false
+    view.rerender(tree())
+    expect(document.querySelector('[data-slot="goal-tasks-loading"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeTruthy()
+    expect(document.querySelectorAll('[data-slot="goal-starter-chip"]').length).toBeGreaterThan(0)
+  })
+
+  it('does not save the panel choice as if the goal had no tasks', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    page()
+    const toggle = document.querySelector('[data-slot="goal-panel-toggle"]') as HTMLElement
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(sessionStorage.getItem('cez-goal-panel:ws:g1')).toBeNull()
+  })
+
+  it('holds the goal-completion answer until it knows which items are still open', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    mocks.decisions = [actionMessage(9, { action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'All shipped.' } })]
+    page()
+    expect((screen.getByRole('button', { name: 'Mark done' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Keep open' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('says the completion buttons wait on the goal, and drops the hint once it loads', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    mocks.decisions = [actionMessage(9, { action: { type: 'complete-goal', goalTitle: 'Ship it', evidence: 'All shipped.' } })]
+    // The list's copy still lists an open item the detail may settle: no warning from it.
+    mocks.listGoals = [{ ...goal, checklist: { mine: [{ id: 'todo-open', title: 'Write the synthetic note', done: false }] } } as unknown as GoalSummary]
+    const view = page()
+    const buttons = document.querySelector('[data-slot="goal-completion-buttons"]') as HTMLElement
+    expect(buttons.getAttribute('aria-busy')).toBe('true')
+    expect(within(buttons).getByText('Loading…')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-completion-warning"]')).toBeNull()
+    expect(within(buttons).getAllByRole('button').map((button) => button.textContent)).toEqual(['Mark done', 'Keep open'])
+    mocks.detailPending = false
+    view.rerender(tree())
+    const loaded = document.querySelector('[data-slot="goal-completion-buttons"]') as HTMLElement
+    expect(loaded.hasAttribute('aria-busy')).toBe(false)
+    expect(document.querySelector('[data-slot="goal-completion-loading"]')).toBeNull()
+    expect((screen.getByRole('button', { name: /Mark done/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('sketches the whole page, never a lone spinner, before the list knows the goal', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    mocks.listGoals = []
+    page()
+    expect(document.querySelector('[data-slot="goal-page-skeleton"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-checklist-loading"]')).toBeTruthy()
   })
 })
 

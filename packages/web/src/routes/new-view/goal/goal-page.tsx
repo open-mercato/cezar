@@ -17,8 +17,9 @@ import { insertMarkdownQuote } from '@/components/composer/composer-text'
 import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
-import { LinesSkeleton, LoadingState, ScreenLoading } from '@/components/loading-state'
+import { LinesSkeleton, LoadingState } from '@/components/loading-state'
 import { OpeningQuestion } from '@/components/open-feedback'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -76,6 +77,7 @@ import { useQuestionCursor } from './question-nav'
 import { highlightChatMessage, SEEK_CHAT_MESSAGE } from './chat-message-href'
 import { GoalChecklistSection } from './goal-checklist-section'
 import { useSeekGoalMessage } from './goal-message-seek'
+import { GoalChecklistSkeleton, GoalPageSkeleton } from './goal-page-skeleton'
 import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
 import { deriveWhatsLeftItems, GoalWhatsLeftControl, isRoutineGoal } from './goal-whats-left'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
@@ -221,7 +223,7 @@ function GoalWorkingFooter({
  * (prototype `responseArea`, F1 #2600); where it was asked the stream keeps a quiet "Asked you"
  * marker. A settled merge, or one with proposals off, is one quiet line.
  */
-function GoalChat({ box, manager, goal, messages, loading = false, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED, jumpToEnd, managerWorking = false, runningTaskCount = 0, paused = false, sending = false, onSendStarter }: {
+function GoalChat({ box, manager, goal, messages, loading = false, decisions, merges, decide, tasks, settingsHref, inReplyBox, held = false, visible, scrollPosition, skipped = NO_SKIPPED, jumpToEnd, managerWorking = false, runningTaskCount = 0, tasksLoading = false, paused = false, sending = false, onSendStarter }: {
   box: RefObject<HTMLElement | null>
   manager: ManagerSummary
   goal: GoalSummary
@@ -248,6 +250,8 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   managerWorking?: boolean
   /** Number of running or queued tasks linked to this goal. */
   runningTaskCount?: number
+  /** The goal detail is still out: `tasks` and the merges it selects are not known yet. */
+  tasksLoading?: boolean
   paused?: boolean
   sending?: boolean
   onSendStarter?: (prompt: string) => void
@@ -335,7 +339,8 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
   const hasAssistantReply = stream.some((message) => message.kind === 'assistant')
   const hasConversationMessages = stream.some((message) => message.kind === 'user' || message.kind === 'assistant' || message.kind === 'action')
   const showPlanning = !loading && goal.status !== 'done' && managerWorking && !hasStreamingAssistant && !hasAssistantReply
-  const showWaitingEmpty = !loading && !managerWorking && runningTaskCount === 0 && decisions.length === 0 && !hasConversationMessages
+  // Running tasks are unknown until the detail lands: never offer starters over them.
+  const showWaitingEmpty = !loading && !tasksLoading && !managerWorking && runningTaskCount === 0 && decisions.length === 0 && !hasConversationMessages
   const starters = useMemo(() => (showWaitingEmpty && goal.status !== 'done' ? goalStarterPrompts(goal) : []), [showWaitingEmpty, goal])
   return (
     <>
@@ -427,6 +432,12 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
           }
           return <ManagerMessageRow key={message.id} message={message} origin={origin} onDecide={decide} superseded={superseded} />
         })}
+        {tasksLoading && !loading ? (
+          // Task updates and merge cards arrive with the goal detail.
+          <LoadingState label="Loading this goal’s tasks…" data-slot="goal-tasks-loading" className="flex flex-col gap-2">
+            <LinesSkeleton lines={2} className="w-1/2" />
+          </LoadingState>
+        ) : null}
         {showPlanning ? (
           <article data-slot="goal-planning" className="min-w-0">
             <p className="mb-1 flex items-baseline gap-2 text-xs text-muted-foreground">
@@ -521,7 +532,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const projectsQuery = useProjects()
   const origin = useMemo(() => ({ id: manager.id, name: manager.name }), [manager.id, manager.name])
   const detail = useGoalDetail(manager.id, goalId)
-  const goal = detail.data?.goal
+  const { goals: workspaceGoals } = useGoalList(manager.id)
+  // Until the detail answers, the workspace list's copy draws the header and chat; the panel waits.
+  const detailLoading = detail.isPending
+  const goal = detail.data?.goal ?? (detailLoading ? workspaceGoals.find((listed) => listed.id === goalId) : undefined)
   const connected = useChatProjects(goal?.projects?.length ? goal.projects : manager.connectedProjectIds)
   const rawTasks = useMemo(() => detail.data?.tasks ?? [], [detail.data])
   // One source for the rail, the full list and the header's "N left" (`useGoalTasks`).
@@ -597,7 +611,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const mergeGoal = useMergeGoal(manager.id, goalId)
   const moveTask = useMoveGoalTask(manager.id)
   const moveToWorkspace = useMoveGoalToWorkspace(manager.id, goalId)
-  const { goals: workspaceGoals } = useGoalList(manager.id)
   const otherActiveGoals = useMemo(
     () => workspaceGoals.filter((g) => g.status !== 'done' && g.id !== goalId).map((g) => ({ id: g.id, title: g.title })),
     [workspaceGoals, goalId],
@@ -644,7 +657,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       return
     }
     setPanelChoice(open)
-    writeGoalPanelChoice(manager.id, goalId, open && tasks.length === 0)
+    // Whether it has tasks is unknown until the detail lands: keep the choice for this visit only.
+    if (!detailLoading) writeGoalPanelChoice(manager.id, goalId, open && tasks.length === 0)
   }
   const [list, setList] = useState<GoalList | null>(null)
   const retainedList = doneList ?? (phoneList?.kind === 'rail' ? null : phone ? phoneList : openTask ? null : list)
@@ -667,7 +681,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   }, [showingDone, closeDone])
   useEffect(() => { setList(null) }, [manager.id, goalId])
   // A chip's item finished or reopened since its link was drawn: show it where it is now.
-  const focusedItem = focusItemId ? goal?.checklist?.mine?.find((item) => item.id === focusItemId) : undefined
+  const focusedItem = focusItemId && !detailLoading ? goal?.checklist?.mine?.find((item) => item.id === focusItemId) : undefined
   useEffect(() => {
     if (!focusedItem || focusedItem.done === showingDone) return
     const item = `item=${encodeURIComponent(focusedItem.id)}`
@@ -796,7 +810,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     }
   }, [chat.key, held])
 
-  if (detail.isPending) return <ScreenLoading label="Loading goal…" />
+  if (detailLoading && !goal) return <GoalPageSkeleton back={back} panel={!phone} />
   const missingGoal = detail.isError && detail.error instanceof ApiError && detail.error.status === 404
   if (detail.isError && !missingGoal) {
     return (
@@ -971,7 +985,8 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const openMerge = decisions.find(isMergeDecision)
   const mergeLinks = new Map(decisions.filter(isMergeDecision).flatMap((merge) =>
     merge.action.type === 'merge-pr' ? [[`${merge.action.projectId}#${merge.action.number}`, decisionHref(manager.id, goalId, merge.id)] as const] : []))
-  const completionOpenItems = replying && isGoalCompletion(replying) && goal.kind !== 'ongoing'
+  // The list's copy has no tasks or PR states: no open-items warning until the detail lands.
+  const completionOpenItems = !detailLoading && replying && isGoalCompletion(replying) && goal.kind !== 'ongoing'
     ? deriveWhatsLeftItems(goal, tasks, mergeLinks, scope, taskView.prStatuses).filter((item) => !item.done).map((item) => item.title)
     : []
   const checklistProps = { manager, goal, view: taskView, mergeLinks, scope }
@@ -1155,7 +1170,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         <span data-slot="goal-done-pill" className="rounded-full bg-muted px-2.5 py-0.5 text-meta text-muted-foreground">
           Done{goal.doneAt ? ` ${new Date(goal.doneAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : ''}
         </span>
-      ) : (
+      ) : detailLoading ? null : (
         <GoalWhatsLeftControl
           goal={goal}
           view={taskView}
@@ -1177,7 +1192,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         onClick={() => setPanel(!showPanel)}
       >
         {goalWorking ? <span data-slot="goal-header-working-dot" className="inline-flex"><TaskStateDot state="in_progress" decorative /></span> : <ListIcon aria-hidden="true" />}
-        Tasks{tasks.length ? <span className="tabular-nums text-muted-foreground">{tasks.length}</span> : null}
+        Tasks{detailLoading ? <Skeleton data-slot="goal-tasks-count-loading" className="h-3 w-4" /> : tasks.length ? <span className="tabular-nums text-muted-foreground">{tasks.length}</span> : null}
       </Button>
       {goalActions}
       {goalSettings}
@@ -1190,7 +1205,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       onToggleAll={toggleAllTasks}
       onHide={phone ? undefined : () => setPanel(false)}
       routines={<GoalRoutines manager={manager} goalId={goalId} />}
-      checklist={
+      checklist={detailLoading ? <GoalChecklistSkeleton /> : (
         <GoalChecklistSection
           {...checklistProps}
           onShowDone={toggleDone}
@@ -1200,7 +1215,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           markingDone={markDone.isPending}
           {...(phone && !done && !routineGoal ? { onMarkDone: doMarkDone } : {})}
         />
-      }
+      )}
       className={phone ? 'min-h-0 min-w-0 flex-1' : 'w-80 shrink-0 border-l border-border'}
     />
   )
@@ -1266,7 +1281,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   <AllTasksView tasks={tasks} initialFilter={retainedList.filter} mergeLinks={mergeLinks} onClose={closeList} />
                 ) : (
                   <GoalTaskListOriginContext.Provider value={doneTaskLinkState}>
-                    <GoalChecklistSection {...checklistProps} mode="done" onClose={closeDone} {...(phone ? { onShowDone: closeDone } : {})} {...(focusItem ? { focusItem } : {})} />
+                    {detailLoading ? <GoalChecklistSkeleton /> : <GoalChecklistSection {...checklistProps} mode="done" onClose={closeDone} {...(phone ? { onShowDone: closeDone } : {})} {...(focusItem ? { focusItem } : {})} />}
                   </GoalTaskListOriginContext.Provider>
                 )}
               </div>
@@ -1290,7 +1305,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
             <div hidden={!chatVisible} data-slot="goal-chat-column" className="flex min-h-28 min-w-0 flex-1 flex-col">
               {chatVisible && !done ? <ReplySelection key={chat.key} scope={{ within: transcript }} {...replyQuotes} /> : null}
               {chatVisible && !done && !inQuestionStack ? <GoalAttentionBar workspaceId={manager.id} goalId={goalId} openingId={openingId} /> : null}
-              <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} jumpToEnd={toChatEnd ? location.key : undefined} manager={manager} goal={goal} messages={goalMessages} loading={messages.isPending} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} managerWorking={managerWorkingOnGoal} runningTaskCount={runningTaskCount} paused={paused} sending={send.isPending} onSendStarter={(prompt) => { void sendToGoal(prompt).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })) }} />
+              <GoalChat box={transcript} visible={chatVisible} scrollPosition={scrollPosition} jumpToEnd={toChatEnd ? location.key : undefined} manager={manager} goal={goal} messages={goalMessages} loading={messages.isPending} decisions={decisions} merges={merges} decide={decide} tasks={tasks} settingsHref={goalSettingsHref(manager.id, goalId, 'merges')} inReplyBox={!done && !held ? replying?.id : undefined} held={!done && held} skipped={skippedIds} managerWorking={managerWorkingOnGoal} runningTaskCount={runningTaskCount} tasksLoading={detailLoading} paused={paused} sending={send.isPending} onSendStarter={(prompt) => { void sendToGoal(prompt).catch((error: unknown) => toast(errorText(error), { tone: 'danger' })) }} />
             </div>
             {openMerge && compact ? (
               <div className="mx-auto w-full min-w-0 max-w-[860px] px-3 pt-2 md:px-6">
@@ -1336,7 +1351,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   {...(isGoalCompletion(replying) ? {
                     completion: {
                       openItems: completionOpenItems,
-                      busy: completion.isPending || markDone.isPending,
+                      // Open items come from the tasks and PRs the detail carries: no answer before it lands.
+                      busy: completion.isPending || markDone.isPending || detailLoading,
+                      loading: detailLoading,
                       decide: async (input: DecideGoalCompletionInput) => {
                         await completion.mutateAsync({ actionId: replying.id, input })
                         if (phone) refreshPhoneQuestions(queryClient, manager.id)
