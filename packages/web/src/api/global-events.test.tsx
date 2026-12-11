@@ -989,6 +989,12 @@ describe('useGlobalEvents — run events', () => {
       (call) => (call[0] as { queryKey: unknown[] }).queryKey?.[1] === 'runs-index',
     )
     expect(indexRefreshes).toHaveLength(1)
+    // All tasks refreshes its counts once too, and never refetches every loaded page.
+    const allTasks = invalidate.mock.calls.filter((call) => (call[0] as { queryKey: unknown[] }).queryKey?.[1] === 'all-tasks')
+    expect(allTasks.map((call) => call[0])).toEqual([
+      { queryKey: [...workspaceQueryKeys.allTasks, 'counts'] },
+      { queryKey: [...workspaceQueryKeys.allTasks, 'pages'] },
+    ])
   })
 
   it('invalidates dashboard summaries across scopes but never on usage frames', async () => {
@@ -1494,6 +1500,8 @@ describe('useGlobalEvents — reconcile doctrine', () => {
       // The cross-project index behind the global Tasks page. Nothing else here covers it: the
       // scoped caches hold one project, and this spans the workspace.
       workspaceQueryKeys.runsIndex,
+      // All tasks' pages and counts: their own prefix, off the ⌘K index.
+      workspaceQueryKeys.allTasks,
       queryKeys.todos,
       queryKeys.health, // the repo/branch chip — health is not on the stream (#369)
       queryKeys.worktrees, // the Resources panel's list/total (#483)

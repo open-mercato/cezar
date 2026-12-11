@@ -17,6 +17,7 @@ import { PhoneMore } from './phone-more'
 import { PhoneWorkspaces } from './phone-workspaces'
 import { activePhoneWorkspace, newViewHomeTarget, phoneNowDestination } from './phone-navigation'
 import { SayFirstRun } from './say-first-run'
+import { RunningRedirect } from './running-redirect'
 import { DESKTOP_FOR_YOU, NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_NOW, NEW_VIEW_SETUP, NEW_VIEW_WELCOME, NOW_SCOPE_PARAM, rememberedWorkspace, standaloneWorkflowWorkspace, workspaceChatPath, workspaceSettingsPath } from './paths'
 import { WorkspaceMoreMenu } from './workspace-merge-menu'
 
@@ -27,10 +28,9 @@ const GoalPage = goalRoute.Route
 const NewGoalPage = lazyRoute('new-view/new-goal-page', () => import('./new-goal-page').then((module) => ({ default: module.NewGoalPage })))
 const NowPage = nowRoute.Route
 const NewViewTaskRoute = lazyRoute('new-view/new-view-task-page', () => import('./new-view-task-page').then((module) => ({ default: module.NewViewTaskRoute })))
-const PhoneTasksPage = lazyRoute('new-view/phone-tasks-page', () => import('./phone-tasks-page').then((module) => ({ default: module.PhoneTasksPage })))
 const GoalTodoPage = lazyRoute('new-view/goal-todo-page', () => import('./goal-todo-page').then((module) => ({ default: module.GoalTodoPage })))
 const ForYouPage = lazyRoute('new-view/for-you-page', () => import('./for-you-page').then((module) => ({ default: module.ForYouPage })))
-const NewViewTasksTab = lazyRoute('new-view/new-view-tasks-tab', () => import('./new-view-tasks-tab').then((module) => ({ default: module.NewViewTasksTab })))
+const AllTasksPage = lazyRoute('new-view/all-tasks-page', () => import('./all-tasks-page').then((module) => ({ default: module.AllTasksPage })))
 const RoutinesPage = lazyRoute('new-view/routines-page', () => import('./routines-page').then((module) => ({ default: module.RoutinesPage })))
 const WorkflowDetailPage = lazyRoute('new-view/workflow-page', () => import('./workflow-page').then((module) => ({ default: module.WorkflowDetailPage })))
 const WorkspaceChatRoute = lazyRoute('new-view/workspace-chat', () => import('./workspace-chat').then((module) => ({ default: module.WorkspaceChatRoute })))
@@ -44,10 +44,10 @@ export function NewViewRoutes({ base }: { base: 'w' | 'ws' }) {
       <Route path="now" element={<NowEntry />} />
       <Route path="for-you" element={<ForYouEntry />} />
       <Route path="todos" element={<LegacyTodos />} />
-      <Route path="running" element={<PhoneTasksPage />} />
+      <Route path="running" element={<RunningRedirect />} />
       <Route path="workspaces" element={<WorkspacesTab />} />
       <Route path="chat" element={<ActiveWorkspaceChat />} />
-      <Route path="tasks" element={<NewViewTasksTab />} />
+      <Route path="tasks" element={<AllTasksPage />} />
       <Route path="tasks/:projectId/:id" element={<NewViewTaskRoute />} />
       <Route path="tasks/:projectId/:id/commits/:sha" element={<NewViewTaskRoute />} />
       <Route path="tasks/:projectId/:id/assets/:name" element={<NewViewTaskRoute />} />

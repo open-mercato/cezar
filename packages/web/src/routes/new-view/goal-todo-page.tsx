@@ -10,8 +10,8 @@ import { inlineReferenceText } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 
 import { NewViewPage } from './new-view-shell'
-import { workspaceChatPath } from './paths'
-import { goalTaskCounts, goalTodoRows, NEW_VIEW_PHONE_TASKS } from './phone-tasks-model'
+import { NEW_VIEW_TASKS, workspaceChatPath } from './paths'
+import { goalTaskCounts, goalTodoRows } from './phone-tasks-model'
 import { TodoRowLink } from './todos-page'
 import { checklistTasksOf } from './todos-model'
 import { useWorkspaceIndex } from './workspace-index'
@@ -74,8 +74,8 @@ export function GoalTodoPage({ workspace, goalId }: { workspace: ManagerSummary;
       <div data-slot="goal-todo-tasks" className="mt-5.5 rounded-xl border border-border bg-card px-4 py-3.5">
         <p className="text-label text-muted-foreground">Tasks in this goal</p>
         <p className="mt-1 tabular-nums">{counts.running} running · {counts.queued} queued · {counts.finished} finished</p>
-        <Link to={NEW_VIEW_PHONE_TASKS} data-slot="goal-todo-all-tasks" className="mt-2 inline-block text-primary hover:underline">
-          Running and queued everywhere ›
+        <Link to={`${NEW_VIEW_TASKS}?tab=running`} data-slot="goal-todo-all-tasks" className="mt-2 inline-block text-primary hover:underline">
+          Running everywhere ›
         </Link>
       </div>
     </NewViewPage>

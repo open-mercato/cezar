@@ -4,7 +4,6 @@ import {
   currentTab,
   emptyPhoneTabs,
   loadPhoneTabs,
-  NEW_VIEW_PHONE_TASKS,
   NEW_VIEW_WORKSPACES,
   newViewHomeTarget,
   phoneGoalContext,
@@ -63,8 +62,8 @@ describe('currentTab', () => {
     expect(currentTab(pathname)).toBe(tab)
   })
 
-  it('points the Tasks tab at the Running / Queued page', () => {
-    expect(NEW_VIEW_PHONE_TASKS).toBe('/w/running')
+  it('points the Tasks tab at the All tasks page', () => {
+    expect(phoneTabHref('tasks', emptyPhoneTabs(), '/w/for-you')).toBe('/w/tasks')
   })
 })
 
@@ -126,7 +125,7 @@ describe('tapping the current tab again', () => {
 
   it('returns the other tabs to their root', () => {
     const state = walk([['/w/tasks'], ['/w/tasks/p1/r1']])
-    expect(phoneTabHref('tasks', state, '/w/tasks/p1/r1')).toBe('/w/running')
+    expect(phoneTabHref('tasks', state, '/w/tasks/p1/r1')).toBe('/w/tasks')
   })
 })
 

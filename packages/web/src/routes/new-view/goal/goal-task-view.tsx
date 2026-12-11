@@ -1,5 +1,5 @@
 import { ArrowLeftIcon } from 'lucide-react'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { ProjectScopeProvider } from '@/api/project-scope-context'
@@ -39,6 +39,7 @@ export function GoalTaskView({
   onMoveToGoal,
   moving = false,
   workspace,
+  headerActions,
 }: {
   projectId: string
   view: TaskView | 'notes' | undefined
@@ -50,6 +51,8 @@ export function GoalTaskView({
   moving?: boolean
   /** The task's workspace: its avatar leads the phone header, as on every other phone page (item-61b560). */
   workspace?: Pick<ManagerSummary, 'avatar' | 'mascot'> | undefined
+  /** Extra header buttons beside "Move to…" (the task's Hand off). */
+  headerActions?: ReactNode
 }) {
   const projects = useProjects()
   const phone = useNewViewPhone()
@@ -73,6 +76,7 @@ export function GoalTaskView({
           </Link>
         )}
         <span className="flex-1" />
+        {headerActions}
         {otherGoals && otherGoals.length > 0 && onMoveToGoal ? (
           <Select value="" disabled={moving} onValueChange={onMoveToGoal}>
             <SelectTrigger size="sm" aria-label="Move to another goal" data-slot="goal-task-move" className="max-w-[200px] text-meta text-muted-foreground">

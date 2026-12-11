@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GoalChecklistUserItem, GoalSummary, ManagerSummary, RunIndexEntry } from '@open-mercato/cezar-api-client'
 
-import { goalOpenCount, goalTaskCounts, goalTodoPath, goalTodoRows, liveTaskNote, liveTasks, NEW_VIEW_PHONE_TASKS, phoneTasksTab } from './phone-tasks-model'
+import { goalOpenCount, goalTaskCounts, goalTodoPath, goalTodoRows, liveTaskNote, liveTasks, phoneTasksTab } from './phone-tasks-model'
 
 const ws = (id: string) => ({ id, name: id, projects: 'all', followedTasks: [] }) as unknown as ManagerSummary
 const mine = (id: string, extra: Partial<GoalChecklistUserItem> = {}): GoalChecklistUserItem => ({ id, title: id, done: false, ...extra })
@@ -79,7 +79,7 @@ describe('goal Checklist', () => {
   it('makes the bar tab "Checklist N" inside a goal and "Tasks" with the running count outside', () => {
     const runs = [run('r1', 'running'), run('r2', 'running'), run('q1', 'queued')]
     expect(phoneTasksTab(index, runs, { workspaceId: 'cezar', goalId: 'phones' })).toEqual({ label: 'Checklist', count: 2, to: goalTodoPath('cezar', 'phones') })
-    expect(phoneTasksTab(index, runs)).toEqual({ label: 'Tasks', count: 2, to: NEW_VIEW_PHONE_TASKS })
+    expect(phoneTasksTab(index, runs)).toEqual({ label: 'Tasks', count: 2, to: '/w/tasks' })
     // A goal that is gone falls back to Tasks rather than a dead Checklist.
     expect(phoneTasksTab(index, runs, { workspaceId: 'cezar', goalId: 'nope' }).label).toBe('Tasks')
     expect(goalTodoPath('cezar', 'phones')).toBe('/ws/cezar/goals/phones/todo')

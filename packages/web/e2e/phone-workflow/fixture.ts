@@ -52,6 +52,15 @@ const runsIndex = {
   ],
   slots: { busy: 4, total: 4 }, referenceStatuses: {}, perProjectLimit: 200, truncated: [],
 }
+/** The All tasks view's paged answer (`?paged=1`): the tab's rows and the tab counts. */
+const pagedRunsIndex = (state: string | null) => ({
+  ...runsIndex,
+  runs: runsIndex.runs.filter((entry) => !state || state === 'all' || (state === 'running' ? entry.status === 'running' : entry.status === state)),
+  perProjectLimit: 0,
+  counts: { all: 2, needs: 0, running: 1, queued: 1, failed: 0, code: 1 },
+  nextCursor: null,
+  hasMore: false,
+})
 const goal = (id: string, title: string) => ({
   id, managerId: workspace.id, title, kind: 'once', status: 'active', createdAt: at, updatedAt: at,
   taskCount: 0, activeTaskCount: 0, waitingTaskCount: 0, routineCount: 0, memoryCount: 0,
@@ -142,6 +151,7 @@ export async function installFixture(browser: Browser, baseUrl: string, count: n
         map.set(path, { goal, tasks: goal.id === 'checkout' ? [prTask, task] : [], routines: [] })
         map.set(`${path}/messages`, { messages, hasMore: false })
       }
+      if (path === '/workspace/runs-index' && url.searchParams.has('paged')) return respond(pagedRunsIndex(url.searchParams.get('state')))
       return map.has(path) ? respond(map.get(path)) : respond({ error: 'Unused fixture read' }, 404)
     }
     const body = JSON.parse(postData ?? '{}') as Record<string, unknown>

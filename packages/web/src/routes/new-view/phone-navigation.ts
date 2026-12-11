@@ -4,13 +4,12 @@ import { isCezarShell } from '@/lib/phone-app'
 import { DESKTOP_NAV_MIN_WIDTH } from '@/lib/use-compact-navigation'
 
 import { NEW_VIEW_FOR_YOU, NEW_VIEW_HOME, NEW_VIEW_MORE, NEW_VIEW_NOW, NEW_VIEW_TASKS, goalDecisionPath, goalIdOf, goalPath, goalTaskPath, newViewTaskPath, rememberedWorkspace, workspaceChatPath, workspaceDecisionPath, workspaceIdOf, workspacePath } from './paths'
-import { NEW_VIEW_PHONE_TASKS, goalTodoPath } from './phone-tasks-model'
+import { goalTodoPath } from './phone-tasks-model'
 import { NEW_VIEW_TODOS } from './todos-model'
 
 export type PhoneTabId = 'todos' | 'tasks' | 'workspaces'
 
 /** The Tasks tab's page: Running / Queued (item-4d525d). `/w/tasks` stays the full list. */
-export { NEW_VIEW_PHONE_TASKS }
 /** The Workspaces tab's root: every workspace, one row each (prototype B `scrWsList`). */
 export const NEW_VIEW_WORKSPACES = '/w/workspaces'
 /** Inside a goal the Tasks tab becomes that goal's "Checklist N" list (item-4d525d builds the page). */
@@ -29,7 +28,7 @@ function isTabRedirect(url: string): boolean {
 /** The bottom-bar tab a URL belongs to (spec 2026-12-04-phone-bottom-nav, Variant B); null for pages outside the tabs. */
 export function currentTab(pathname: string): PhoneTabId | null {
   if (pathname === NEW_VIEW_FOR_YOU || pathname === NEW_VIEW_TODOS || pathname === NEW_VIEW_NOW) return 'todos'
-  if (under(pathname, NEW_VIEW_PHONE_TASKS) || under(pathname, NEW_VIEW_TASKS) || GOAL_TODO.test(pathname)) return 'tasks'
+  if (under(pathname, NEW_VIEW_TASKS) || GOAL_TODO.test(pathname)) return 'tasks'
   // `/w` and legacy URLs (`/manager/…`) only redirect; a stack holding one would bounce its tab there.
   if (pathname === NEW_VIEW_MORE || pathname === NEW_VIEW_HOME || !/^\/ws?\//.test(pathname)) return null
   return 'workspaces'
@@ -70,10 +69,10 @@ function stackKey(tab: PhoneTabId, state: PhoneTabState): PhoneStackKey {
 
 function rootOf(key: PhoneStackKey, state: PhoneTabState): string {
   if (key === 'todos') return NEW_VIEW_FOR_YOU
-  if (key === 'tasks') return NEW_VIEW_PHONE_TASKS
+  if (key === 'tasks') return NEW_VIEW_TASKS
   if (key === 'workspaces') return NEW_VIEW_WORKSPACES
   const goal = phoneGoalContext(state)
-  return goal ? phoneGoalTodoPath(goal.workspaceId, goal.goalId) : NEW_VIEW_PHONE_TASKS
+  return goal ? phoneGoalTodoPath(goal.workspaceId, goal.goalId) : NEW_VIEW_TASKS
 }
 
 /** The Workspaces pages above a URL: the list, its workspace, its goal. */
@@ -189,7 +188,7 @@ export function phoneStackLabel(url: string, names: { workspace: (id: string) =>
   const path = pathOf(url)
   if (path === NEW_VIEW_FOR_YOU || path === NEW_VIEW_TODOS || path === NEW_VIEW_NOW) return 'For you'
   if (GOAL_TODO.test(path)) return 'Checklist'
-  if (path === NEW_VIEW_PHONE_TASKS || path === NEW_VIEW_TASKS) return 'Tasks'
+  if (path === NEW_VIEW_TASKS) return 'Tasks'
   if (path === NEW_VIEW_WORKSPACES) return 'Workspaces'
   const workspaceId = workspaceIdOf(path)
   const goalId = goalIdOf(path)

@@ -327,6 +327,8 @@ describe('SSE patching', () => {
     expect(keys).toContain(JSON.stringify(workspaceQueryKeys.providerStatus))
     expect(keys).toContain(JSON.stringify(workspaceQueryKeys.agentProfiles))
     expect(keys).toContain(JSON.stringify(queryKeys.runs.all))
+    // Resumed tasks change All tasks too.
+    expect(keys).toContain(JSON.stringify([...workspaceQueryKeys.allTasks, 'pages']))
     expect(toasts).toHaveBeenCalledWith('Claude Code · Work is back — resumed 1', { action: { label: 'Review', href: '/p/acme/tasks/r2' } })
   })
 })

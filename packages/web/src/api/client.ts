@@ -162,6 +162,7 @@ import type {
   ModelDiscoveryRunner,
   RunnerModelCatalogResponse,
   RunRecord,
+  RunsIndexQuery,
   RunsIndexResponse,
   StarCountPayload,
   DesignProxyRequest,
@@ -756,7 +757,12 @@ export async function getProjectRuns(projectId: string, opts?: ReadOptions): Pro
  *  without knowing which project it lives in. Workspace-level like the registry, so it has no
  *  project-scoped spelling and never takes `queryScope()`. */
 export async function getRunsIndex(opts?: ReadOptions): Promise<RunsIndexResponse> {
-  return unwrap(await cez.api.v1.workspace['runs-index'].$get({}, init(opts)), '/workspace/runs-index')
+  return unwrap(await cez.api.v1.workspace['runs-index'].$get({ query: {} }, init(opts)), '/workspace/runs-index')
+}
+
+/** The All tasks view's page: filtered, cursor-paged and counted server-side (spec all-tasks Variant A). */
+export async function getRunsIndexPage(query: RunsIndexQuery, opts?: ReadOptions): Promise<RunsIndexResponse> {
+  return unwrap(await cez.api.v1.workspace['runs-index'].$get({ query: { paged: '1', ...query } }, init(opts)), '/workspace/runs-index')
 }
 
 export async function getRun(id: string, opts?: ReadOptions): Promise<ApiRun> {
@@ -1944,12 +1950,19 @@ export async function archiveFinished(projectId: string = queryScope()): Promise
 export type BulkRunAction = 'cancel' | 'archive' | 'delete'
 
 /** The Tasks list's bulk Stop / Archive / Delete: one result per id (`ok`/`skipped`/`error`). */
-export async function bulkRunAction(action: BulkRunAction, ids: string[], projectId: string = queryScope()): Promise<BulkRunsResponse> {
+export async function bulkRunAction(
+  action: BulkRunAction,
+  ids: string[],
+  projectId: string = queryScope(),
+  // `keepalive` lets a tab-close flush (All tasks' pending Cancel) finish after the page is gone.
+  opts?: { keepalive?: boolean },
+): Promise<BulkRunsResponse> {
   const runs = cez.api.v1.p[':projectId'].runs
   const args = { param: { projectId }, json: { ids } }
-  const res = action === 'cancel' ? await runs['bulk-cancel'].$post(args)
-    : action === 'archive' ? await runs['bulk-archive'].$post(args)
-    : await runs['bulk-delete'].$post(args)
+  const init = opts?.keepalive ? { init: { keepalive: true } } : undefined
+  const res = action === 'cancel' ? await runs['bulk-cancel'].$post(args, init)
+    : action === 'archive' ? await runs['bulk-archive'].$post(args, init)
+    : await runs['bulk-delete'].$post(args, init)
   return unwrap(res, `/runs/bulk-${action}`)
 }
 

@@ -2584,8 +2584,8 @@ describe('fetchRefStatuses', () => {
     expect(runGraphql).toHaveBeenCalledTimes(1);
     expect(sent).toContain('issueOrPullRequest');
     expect(sent).toContain('... on PullRequest { title url state');
-    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'mergeable', title: 'Retry checkout after a timeout', url: 'https://github.com/o/n/pull/7' });
-    expect(out[12]).toEqual({ kind: 'pr', status: 'merged' });
+    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'mergeable', checks: 'passing', title: 'Retry checkout after a timeout', url: 'https://github.com/o/n/pull/7' });
+    expect(out[12]).toEqual({ kind: 'pr', status: 'merged', checks: 'passing' });
     expect(out[3]).toEqual({ kind: 'issue', status: 'not-planned' });
   });
 
@@ -2863,7 +2863,7 @@ describe('fetchRefStatuses', () => {
 
     expect(runGraphql).toHaveBeenCalledTimes(1);
     expect(sent).toContain('mergeable');
-    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'conflicting' });
+    expect(out[7]).toEqual({ kind: 'pr', status: 'ready', mergeable: 'conflicting', checks: 'passing' });
   });
 
   it('keeps "still computing" apart from "merges cleanly" instead of collapsing both to false', async () => {
@@ -2901,8 +2901,8 @@ describe('fetchRefStatuses', () => {
     const { resolved: out } = await fetchRefStatuses(runGraphql, 'o', 'n', [7, 8]);
 
     // No `mergeable` at all — the question does not apply, which is not the same as answering it.
-    expect(out[7]).toEqual({ kind: 'pr', status: 'merged' });
-    expect(out[8]).toEqual({ kind: 'pr', status: 'closed' });
+    expect(out[7]).toEqual({ kind: 'pr', status: 'merged', checks: 'passing' });
+    expect(out[8]).toEqual({ kind: 'pr', status: 'closed', checks: 'passing' });
   });
 });
 

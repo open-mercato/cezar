@@ -4,6 +4,7 @@ import * as React from 'react'
 import { useNavigate } from 'react-router'
 
 import { createGoal, deleteGoal, goalQueryKeys, linkTaskToGoal, unlinkTaskFromGoal } from '@/api/goals'
+import { refreshAllTasks } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -92,6 +93,8 @@ export function HandOffDialog({ task, workspaces, goals, onClose }: {
     onSettled: () => {
       if (task?.from) void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(task.from.id) })
       if (chosen) void queryClient.invalidateQueries({ queryKey: goalQueryKeys.list(chosen.id) })
+      // All tasks labels each row with its goal and workspace.
+      void refreshAllTasks(queryClient)
     },
   })
 

@@ -13,6 +13,10 @@ export const NEW_VIEW_FOR_YOU = '/w/for-you'
 export const DESKTOP_FOR_YOU = false
 export const NOW_SCOPE_PARAM = 'ws'
 export const NEW_VIEW_TASKS = '/w/tasks'
+/** All tasks' `?from=<workspaceId>~<goalId>`: the goal it was widened from (This goal / All goals switch). */
+export const ALL_TASKS_FROM_PARAM = 'from'
+export const allGoalsHref = (workspaceId: string, goalId: string) =>
+  `${NEW_VIEW_TASKS}?${ALL_TASKS_FROM_PARAM}=${encodeURIComponent(`${workspaceId}~${goalId}`)}&ws=${encodeURIComponent(workspaceId)}`
 export const NEW_VIEW_MORE = '/w/more'
 export const NEW_VIEW_CHAT = '/w/chat'
 /** F7: the first run and the first-visit review (and its undo). */

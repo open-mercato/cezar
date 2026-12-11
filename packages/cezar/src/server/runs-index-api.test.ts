@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunsIndexResponse } from '@open-mercato/cezar-contract';
 import { RunStore } from '../runs/store.ts';
 import type { RunManager } from '../workflows/run.ts';
@@ -10,7 +11,10 @@ import { ProjectContexts } from './project-context.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp, type ServerDeps } from './server.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
-import { __seedRefStatusCacheForTests } from './forge/github.ts';
+import { __clearChecksCacheForTests, __clearRefStatusCacheForTests, __seedChecksCacheForTests, __seedRefStatusCacheForTests } from './forge/github.ts';
+import { GoalsStore } from '../managers/goals-store.ts';
+import { ManagerStore } from '../managers/store.ts';
+import type { Manager } from '@open-mercato/cezar-contract';
 
 /**
  * `GET /api/v1/workspace/runs-index` — the ⌘K palette's cross-project task finder.
@@ -339,6 +343,41 @@ describe('workspace runs index API', () => {
     expect(body.runs.at(-1)?.id).toBe('r-010');
   });
 
+  it('pages past the cap with per-tab counts when asked (All tasks view)', async () => {
+    await registerProject(repoRoot);
+    await registerProject(otherRoot);
+    seedColdProject(
+      otherRoot,
+      Array.from({ length: 210 }, (_, i) => {
+        const n = String(i).padStart(3, '0');
+        const hour = String(10 + Math.floor(i / 60)).padStart(2, '0');
+        const minute = String(i % 60).padStart(2, '0');
+        return storedRun({ id: `r-${n}`, title: `Task ${n}`, createdAt: `2026-07-14T${hour}:${minute}:00Z`, ...(i === 3 ? { status: 'failed' } : {}) });
+      }),
+    );
+
+    const first = await apiRequest(makeApp(), '/api/v1/workspace/runs-index?limit=150');
+    expect(first.status).toBe(200);
+    const page1 = (await first.json()) as RunsIndexResponse;
+    expect(page1.runs).toHaveLength(150);
+    expect(page1.perProjectLimit).toBe(0);
+    expect(page1.truncated).toEqual([]);
+    expect(page1.counts).toMatchObject({ all: 210, failed: 1, needs: 1 });
+    expect(page1.hasMore).toBe(true);
+
+    const second = await apiRequest(makeApp(), `/api/v1/workspace/runs-index?limit=150&before=${encodeURIComponent(page1.nextCursor!)}`);
+    const page2 = (await second.json()) as RunsIndexResponse;
+    expect(page2.runs).toHaveLength(60);
+    expect(page2.runs.at(-1)?.id).toBe('r-000');
+    expect(page2.hasMore).toBe(false);
+
+    const failed = await apiRequest(makeApp(), '/api/v1/workspace/runs-index?state=failed');
+    expect(((await failed.json()) as RunsIndexResponse).runs.map((run) => run.id)).toEqual(['r-003']);
+
+    const bad = await apiRequest(makeApp(), '/api/v1/workspace/runs-index?state=bogus');
+    expect(bad.status).toBe(400);
+  });
+
   it('counts a Continue step as activity — a live run keeps its first startedAt and no finishedAt', async () => {
     await registerProject(repoRoot);
     await registerProject(otherRoot);
@@ -596,6 +635,214 @@ describe('workspace runs index API', () => {
         prs: { 40: 'ready', 42: 'merged' },
         issues: { 12: 'completed' },
       });
+    });
+  });
+
+  describe('paged mode (All tasks view)', () => {
+    const query = async (path: string): Promise<RunsIndexResponse> => {
+      const res = await apiRequest(makeApp(), `/api/v1/workspace/runs-index${path}`);
+      expect(res.status).toBe(200);
+      return (await res.json()) as RunsIndexResponse;
+    };
+    /** One synthetic workspace with one goal holding `lead`, and a Work account for Claude. */
+    const seedPlaces = (projectId: string) => {
+      const at = '2026-12-01T08:00:00.000Z';
+      const manager = { id: 'w1', name: 'Acme product', instructions: '', avatar: 0, projects: [projectId], cronMinutes: 0, mergeProposals: 'chip', jobs: [], createdAt: at, updatedAt: at } as unknown as Manager;
+      new ManagerStore(() => {}).mutate(() => [manager]);
+      const goals = new GoalsStore(() => {});
+      const goal = goals.create('w1', { title: 'Faster checkout' }, at);
+      goals.linkTask('w1', goal.id, { projectId, runId: 'lead' }, at);
+      writeFileSync(join(home, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [{ id: 'work', provider: 'claude', configDir: join(home, 'claude-work'), label: 'Work', addedAt: at }],
+      }));
+      return goal;
+    };
+    const seedTree = async () => {
+      await registerProject(repoRoot);
+      const other = await registerProject(otherRoot);
+      seedColdProject(otherRoot, [
+        storedRun({ id: 'lead', title: 'Lead task', createdAt: '2026-07-14T10:00:00Z', runner: 'claude-cli', agentProfile: 'work', prNumber: 41 }),
+        storedRun({ id: 'kid', title: 'Child task', createdAt: '2026-07-14T10:05:00Z', status: 'waiting', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }),
+        storedRun({ id: 'kid-2', title: 'Second child', createdAt: '2026-07-14T10:06:00Z', status: 'waiting', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }),
+        storedRun({ id: 'loose', title: 'Loose task', createdAt: '2026-07-14T09:00:00Z' }),
+      ]);
+      return other;
+    };
+
+    afterEach(() => {
+      __clearRefStatusCacheForTests();
+      __clearChecksCacheForTests();
+    });
+
+    it('labels rows with their goal, workspace and agent account, children inheriting the goal', async () => {
+      const other = await seedTree();
+      const goal = seedPlaces(other.id);
+      const body = await query('?paged=1');
+      const byId = new Map(body.runs.map((run) => [run.id, run]));
+      expect(byId.get('lead')).toMatchObject({ goal: { id: goal.id, title: 'Faster checkout' }, workspace: { id: 'w1', name: 'Acme product' }, agentProfile: 'work', agentProfileName: 'Work' });
+      // The legacy `claude-cli` id goes out as `claude`, the only Claude id the contract knows.
+      expect(byId.get('lead')?.runner).toBe('claude');
+      expect(byId.get('kid')).toMatchObject({ goal: { id: goal.id }, workspace: { id: 'w1' } });
+      expect(byId.get('loose')?.goal).toBeUndefined();
+      expect(byId.get('loose')?.workspace).toEqual({ id: 'w1', name: 'Acme product' });
+      // Tabs count tasks, children included: two waiting children read as two that need you.
+      expect(body.counts).toMatchObject({ all: 2, needs: 2 });
+      expect((await query(`?goal=${goal.id}`)).runs.map((run) => run.id)).toEqual(['lead', 'kid', 'kid-2']);
+      expect((await query('?workspace=w1')).counts?.all).toBe(2);
+    });
+
+    it('answers counts alone without rows or labels', async () => {
+      const other = await seedTree();
+      seedPlaces(other.id);
+      const body = await query('?view=counts');
+      expect(body.runs).toEqual([]);
+      expect(body.counts).toMatchObject({ all: 2, needs: 2, code: 1 });
+    });
+
+    it('keeps each project\'s counts until that project\'s runs change', async () => {
+      await registerProject(repoRoot);
+      await registerProject(otherRoot);
+      // `done` plus two spaces of title is the same byte size as `failed`.
+      seedColdProject(otherRoot, [storedRun({ id: 'cold', title: 'Cold task  ', status: 'done' })]);
+      const app = makeApp();
+      const counts = async () => {
+        const res = await apiRequest(app, '/api/v1/workspace/runs-index?view=counts');
+        return ((await res.json()) as RunsIndexResponse).counts;
+      };
+      const file = join(otherRoot, '.ai/cezar/runs.json');
+      // Whole seconds, so restoring the stamp below is exact.
+      const stamp = new Date('2026-12-01T08:00:00Z');
+      utimesSync(file, stamp, stamp);
+      expect(await counts()).toMatchObject({ all: 1, failed: 0 });
+
+      // Same size, same mtime: the cold project's cached share answers, its file is not re-read.
+      const before = statSync(file);
+      seedColdProject(otherRoot, [storedRun({ id: 'cold', title: 'Cold task', status: 'failed' })]);
+      expect(statSync(file).size).toBe(before.size);
+      utimesSync(file, stamp, stamp);
+      expect(await counts()).toMatchObject({ all: 1, failed: 0 });
+      // A real write moves the mtime, and the count follows.
+      utimesSync(file, stamp, new Date(stamp.getTime() + 5_000));
+      expect(await counts()).toMatchObject({ all: 1, failed: 1 });
+
+      // A live store's run event invalidates its share at once.
+      const live = store.createRun({ title: 'Live task', workflow: 'build', task: 't', steps: [] });
+      expect((await counts())?.all).toBe(2);
+      store.updateRun(live.id, { status: 'failed' });
+      expect(await counts()).toMatchObject({ failed: 2 });
+    });
+
+    it('cuts every page of one refresh from one scan', async () => {
+      await registerProject(otherRoot);
+      const cold = (titles: string[]) => seedColdProject(otherRoot, titles.map((title, index) =>
+        storedRun({ id: `t${index}`, title, createdAt: `2026-07-14T10:0${index}:00Z` })));
+      cold(['Task zero', 'Task one', 'Task two']);
+      const app = makeApp();
+      const page = async (path: string) => {
+        const res = await apiRequest(app, `/api/v1/workspace/runs-index?paged=1&limit=1${path}`);
+        expect(res.status).toBe(200);
+        return (await res.json()) as RunsIndexResponse;
+      };
+      const first = await page('&snapshot=refresh-1');
+      expect(first.runs.map((run) => run.title)).toEqual(['Task two']);
+
+      // The workspace changes between pages: one refresh's later pages still read its one scan.
+      cold(['Task zero', 'Task one', 'Task two', 'Task three']);
+      const second = await page(`&snapshot=refresh-1&before=${encodeURIComponent(first.nextCursor!)}`);
+      const third = await page(`&snapshot=refresh-1&before=${encodeURIComponent(second.nextCursor!)}`);
+      expect([second, third].map((answer) => answer.runs[0]?.title)).toEqual(['Task one', 'Task zero']);
+      expect(third.hasMore).toBe(false);
+      expect(third.counts?.all).toBe(3);
+
+      // A new refresh, or a plain page load, scans again.
+      expect((await page('&snapshot=refresh-2')).counts?.all).toBe(4);
+      expect((await page('')).counts?.all).toBe(4);
+    });
+
+    it('never answers a rebuilt store with the counts its predecessor cached', async () => {
+      await registerProject(repoRoot);
+      const other = await registerProject(otherRoot);
+      const dirA = mkdtempSync(join(realpathSync(tmpdir()), 'cez-runs-index-store-a-'));
+      const dirB = mkdtempSync(join(realpathSync(tmpdir()), 'cez-runs-index-store-b-'));
+      const before = RunStore.open(dirA);
+      const after = RunStore.open(dirB);
+      try {
+        before.createRun({ title: 'Before rebuild', workflow: 'build', task: 't', steps: [] });
+        // The rebuilt project's recovery left two failed tasks, before anything subscribed to it.
+        for (const title of ['Recovered one', 'Recovered two']) {
+          const run = after.createRun({ title, workflow: 'build', task: 't', steps: [] });
+          after.updateRun(run.id, { status: 'failed' });
+        }
+        const contexts = new ProjectContexts({ listProjects });
+        let current = before;
+        vi.spyOn(contexts, 'peek').mockImplementation((id) => (id === other.id ? ({ store: current } as unknown as ReturnType<ProjectContexts['peek']>) : undefined));
+        const app = makeApp({ contexts });
+        const counts = async () => ((await (await apiRequest(app, '/api/v1/workspace/runs-index?view=counts')).json()) as RunsIndexResponse).counts;
+        expect(await counts()).toMatchObject({ all: 1, failed: 0 });
+        current = after;
+        expect(await counts()).toMatchObject({ all: 2, failed: 2 });
+        contexts.disposeAll();
+      } finally {
+        before.flush();
+        after.flush();
+        rmSync(dirA, { recursive: true, force: true });
+        rmSync(dirB, { recursive: true, force: true });
+      }
+    });
+
+    it('reads no manager state with managers off', async () => {
+      const other = await seedTree();
+      seedPlaces(other.id);
+      const saved = process.env.CEZ_MANAGERS;
+      process.env.CEZ_MANAGERS = '0';
+      try {
+        const body = await query('?paged=1');
+        expect(body.runs.some((run) => run.goal || run.workspace)).toBe(false);
+      } finally {
+        if (saved === undefined) delete process.env.CEZ_MANAGERS;
+        else process.env.CEZ_MANAGERS = saved;
+      }
+    });
+
+    it('ships the CI rollup per PR, from the status cache or else the checks cache', async () => {
+      const other = await seedTree();
+      seedPlaces(other.id);
+      __seedRefStatusCacheForTests(realpathSync(otherRoot), [[41, { kind: 'pr', status: 'checks-failing', checks: 'failing' }]]);
+      let body = await query('?paged=1');
+      expect(body.referenceStatuses[other.id]).toEqual({ prs: { 41: 'checks-failing' }, issues: {}, prChecks: { 41: 'failing' } });
+
+      __clearRefStatusCacheForTests();
+      __seedChecksCacheForTests(realpathSync(otherRoot), 41, 'pending');
+      body = await query('?paged=1');
+      expect(body.referenceStatuses[other.id]).toEqual({ prs: {}, issues: {}, prChecks: { 41: 'pending' } });
+    });
+
+    it('keeps the unfiltered ⌘K answer exactly as before, managers and CI present', async () => {
+      const other = await seedTree();
+      seedPlaces(other.id);
+      __seedRefStatusCacheForTests(realpathSync(otherRoot), [[41, { kind: 'pr', status: 'merged', checks: 'passing' }]]);
+      const body = await getIndex();
+      expect(Object.keys(body).sort()).toEqual(['perProjectLimit', 'referenceStatuses', 'runs', 'truncated']);
+      for (const run of body.runs) {
+        for (const key of ['goal', 'workspace', 'runner', 'agentProfile', 'agentProfileName']) expect(Object.keys(run), key).not.toContain(key);
+      }
+      expect(body.referenceStatuses[other.id]).toEqual({ prs: { 41: 'merged' }, issues: {} });
+    });
+
+    it('folds one PR into one Code changes row and refuses a number another repository owns', async () => {
+      execFileSync('git', ['init', '-q', otherRoot]);
+      execFileSync('git', ['-C', otherRoot, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git']);
+      execFileSync('git', ['-C', otherRoot, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init']);
+      await registerProject(repoRoot);
+      await registerProject(otherRoot);
+      seedColdProject(otherRoot, [
+        storedRun({ id: 'a', title: 'Opened it', createdAt: '2026-07-14T10:00:00Z', pullRequestUrl: 'https://github.com/acme/shop/pull/7' }),
+        storedRun({ id: 'b', title: 'Reviewed it', createdAt: '2026-07-14T09:00:00Z', prRefs: [{ number: 7, url: 'https://github.com/acme/shop/pull/7', origin: 'derived' }] }),
+        storedRun({ id: 'c', title: 'Elsewhere', createdAt: '2026-07-14T08:00:00Z', prNumber: 9, referencedPrCandidates: ['https://github.com/other/repo/pull/9'] }),
+      ]);
+      const body = await query('?state=code');
+      expect(body.runs.map((run) => run.id)).toEqual(['a']);
     });
   });
 });
