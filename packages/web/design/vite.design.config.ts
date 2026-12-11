@@ -1,4 +1,5 @@
-import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { closeSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -54,10 +55,25 @@ export interface AcquiredDesignCacheDir {
   release: () => void
 }
 
+interface ParsedLock {
+  pid: number
+  token: string
+}
+
+function parseLockContent(raw: string): ParsedLock | null {
+  const match = /^(\d+):([a-f0-9]+)$/.exec(raw.trim())
+  if (!match) return null
+  const pid = Number(match[1])
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  return { pid, token: match[2]! }
+}
+
 /**
  * Acquire an exclusive non-blocking lock on the warm per-worktree cache dir.
- * Reclaims stale locks left by dead PIDs; falls back to an ephemeral temp dir
- * (removed on release) when another live process holds the warm cache.
+ * Publishes `<pid>:<token>` atomically via temp file + `linkSync` so `.lock` is never empty;
+ * treats empty/unparseable locks as held; serializes stale-lock reclaim behind `.lock.reclaim`
+ * with re-verification; falls back to an ephemeral temp dir (removed on release) whenever the
+ * warm cache cannot be safely claimed; and releases `.lock` only when it still matches our token.
  */
 export function acquireDesignCacheDir(
   component?: string,
@@ -67,37 +83,68 @@ export function acquireDesignCacheDir(
   const isPidAlive = opts?.isPidAlive ?? defaultIsPidAlive
   mkdirSync(warmDir, { recursive: true })
   const lockPath = join(warmDir, '.lock')
+  const reclaimPath = join(warmDir, '.lock.reclaim')
+  const token = randomBytes(12).toString('hex')
+  const payload = `${process.pid}:${token}`
 
-  const tryCreateLock = (): boolean => {
+  const tryPublishLock = (): boolean => {
+    const tmpPath = join(warmDir, `.lock.tmp-${process.pid}-${token}`)
+    writeFileSync(tmpPath, `${payload}\n`, { mode: 0o600 })
     try {
-      const fd = openSync(lockPath, 'wx')
-      try {
-        writeFileSync(fd, `${process.pid}\n`)
-      } finally {
-        closeSync(fd)
-      }
+      linkSync(tmpPath, lockPath)
       return true
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
       throw error
+    } finally {
+      try {
+        unlinkSync(tmpPath)
+      } catch {
+        // Best-effort cleanup of temp link source.
+      }
     }
   }
 
-  let locked = tryCreateLock()
-  if (!locked) {
-    let holderPid = Number.NaN
+  const readLock = (): ParsedLock | null => {
     try {
-      holderPid = Number(readFileSync(lockPath, 'utf8').trim())
+      return parseLockContent(readFileSync(lockPath, 'utf8'))
     } catch {
-      // Lock disappeared or unreadable; fall through to reclaim attempt.
+      return null
     }
-    if (!isPidAlive(holderPid)) {
+  }
+
+  let locked = tryPublishLock()
+  if (!locked) {
+    const existing = readLock()
+    // Empty or unparseable lock is treated as HELD, never stale.
+    if (existing !== null && !isPidAlive(existing.pid)) {
+      let reclaimFd: number | null = null
       try {
-        unlinkSync(lockPath)
-      } catch {
-        // Another process may have already removed/replaced it.
+        reclaimFd = openSync(reclaimPath, 'wx')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       }
-      locked = tryCreateLock()
+      if (reclaimFd !== null) {
+        try {
+          closeSync(reclaimFd)
+          // Re-verify inside the serialized reclaim gate so two reclaimers can never delete a fresh live lock.
+          const current = readLock()
+          if (current !== null && current.pid === existing.pid && current.token === existing.token && !isPidAlive(current.pid)) {
+            try {
+              unlinkSync(lockPath)
+            } catch {
+              // Ignore ENOENT if released concurrently.
+            }
+            locked = tryPublishLock()
+          }
+        } finally {
+          try {
+            rmSync(reclaimPath, { force: true })
+          } catch {
+            // Best-effort cleanup.
+          }
+        }
+      }
     }
   }
 
@@ -110,9 +157,11 @@ export function acquireDesignCacheDir(
         if (released) return
         released = true
         try {
-          rmSync(lockPath, { force: true })
+          if (readFileSync(lockPath, 'utf8').trim() === payload) {
+            rmSync(lockPath, { force: true })
+          }
         } catch {
-          // Best-effort cleanup.
+          // Lock already gone or unreadable.
         }
       },
     }

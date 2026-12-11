@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -63,9 +63,50 @@ describe('design mode config and production exclusion', () => {
       const third = acquireDesignCacheDir('GithubMergeBox', { warmDir, isPidAlive: () => false })
       expect(third.ephemeral).toBe(false)
       expect(third.cacheDir).toBe(warmDir)
+
+      // release() must not delete a lock now owned by another token
+      first.release()
+      expect(existsSync(join(warmDir, '.lock'))).toBe(true)
+
       third.release()
       expect(existsSync(join(warmDir, '.lock'))).toBe(false)
-      first.release()
+    } finally {
+      rmSync(warmDir, { recursive: true, force: true })
+    }
+  })
+
+  it('treats an empty or unparseable .lock as held and does not unlink it', () => {
+    const warmDir = mkdtempSync(join(tmpdir(), 'cezar-design-empty-lock-'))
+    try {
+      const lockPath = join(warmDir, '.lock')
+      writeFileSync(lockPath, '')
+      const emptyAttempt = acquireDesignCacheDir('GithubMergeBox', { warmDir, isPidAlive: () => false })
+      expect(emptyAttempt.ephemeral).toBe(true)
+      expect(existsSync(lockPath)).toBe(true)
+      emptyAttempt.release()
+
+      writeFileSync(lockPath, 'not-a-valid-lock\n')
+      const badAttempt = acquireDesignCacheDir('GithubMergeBox', { warmDir, isPidAlive: () => false })
+      expect(badAttempt.ephemeral).toBe(true)
+      expect(readFileSync(lockPath, 'utf8')).toBe('not-a-valid-lock\n')
+      badAttempt.release()
+    } finally {
+      rmSync(warmDir, { recursive: true, force: true })
+    }
+  })
+
+  it('falls back to ephemeral without unlinking .lock when another reclaimer holds .lock.reclaim', () => {
+    const warmDir = mkdtempSync(join(tmpdir(), 'cezar-design-reclaim-race-'))
+    try {
+      const lockPath = join(warmDir, '.lock')
+      const reclaimPath = join(warmDir, '.lock.reclaim')
+      writeFileSync(lockPath, '999999:deadbeef0123\n')
+      writeFileSync(reclaimPath, '')
+
+      const racing = acquireDesignCacheDir('GithubMergeBox', { warmDir, isPidAlive: () => false })
+      expect(racing.ephemeral).toBe(true)
+      expect(readFileSync(lockPath, 'utf8')).toBe('999999:deadbeef0123\n')
+      racing.release()
     } finally {
       rmSync(warmDir, { recursive: true, force: true })
     }
