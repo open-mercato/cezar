@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DesignApp, enqueueIframeBoot, isTrustedDesignMessage, resetIframeBootQueue } from '../design/app'
 
@@ -69,5 +69,45 @@ describe('DesignApp', () => {
     r4(true)
     r5(true)
     resetIframeBootQueue()
+  })
+
+  it('lists components on the index page without loading them, then lazy-loads on click while preserving params', async () => {
+    window.history.replaceState({}, '', '/design/index.html?widths=375,768&themes=dark')
+    const loadAlpha = vi.fn(async () => ({
+      component: 'AlphaBox',
+      scenarios: [
+        { id: 'ready', label: 'Ready', render: () => <div>alpha</div> },
+        { id: 'empty', label: 'Empty', render: () => <div>empty</div> },
+      ],
+    }))
+    const loadBeta = vi.fn(async () => ({
+      component: 'BetaCard',
+      scenarios: [{ id: 'default', label: 'Default', render: () => <div>beta</div> }],
+    }))
+
+    render(
+      <DesignApp
+        entries={[
+          { component: 'AlphaBox', scenarioCount: 2, load: loadAlpha },
+          { component: 'BetaCard', scenarioCount: 1, load: loadBeta },
+        ]}
+      />,
+    )
+
+    expect(screen.getByText('AlphaBox')).toBeTruthy()
+    expect(screen.getByText('2 scenarios')).toBeTruthy()
+    expect(screen.getByText('BetaCard')).toBeTruthy()
+    expect(screen.getByText('1 scenario')).toBeTruthy()
+    expect(loadAlpha).not.toHaveBeenCalled()
+    expect(loadBeta).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('link', { name: /AlphaBox/ }))
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'AlphaBox' })).toBeTruthy())
+    expect(loadAlpha).toHaveBeenCalledTimes(1)
+    expect(loadBeta).not.toHaveBeenCalled()
+    expect(window.location.search).toBe('?component=AlphaBox&widths=375%2C768&themes=dark')
+    expect(screen.getByRole('combobox', { name: 'Switch component' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'ready' }).getAttribute('href')).toBe('#scenario-ready')
+    expect(screen.getAllByRole('link', { name: 'Open frame' })[0]?.getAttribute('href')).toContain('mode=frame')
   })
 })

@@ -225,6 +225,71 @@ export function matchScenarioFiles(files: readonly string[], filter?: string, ba
   })
 }
 
+/**
+ * Extract the component name and top-level scenario count from a `*.scenarios.tsx` file
+ * without importing it, so the index page stays instant and lazy-loads modules on click.
+ */
+export function readScenarioMeta(file: string): { component: string; scenarioCount?: number } {
+  let src = ''
+  try {
+    src = readFileSync(file, 'utf8')
+  } catch {
+    return { component: file }
+  }
+  const compMatch = src.match(/component:\s*['"]([^'"]+)['"]/)
+  const component = compMatch?.[1] ?? file
+
+  const defIdx = src.indexOf('defineScenarios(')
+  const searchFrom = defIdx >= 0 ? defIdx : 0
+  const scenariosMatch = /scenarios\s*:\s*\[/.exec(src.slice(searchFrom))
+  if (!scenariosMatch) return { component }
+
+  // Count top-level `{ ... }` objects inside `scenarios: [ ... ]`.
+  let i = searchFrom + scenariosMatch.index + scenariosMatch[0].length
+  let arrayDepth = 1
+  let braceDepth = 0
+  let count = 0
+  let quote: string | null = null
+  while (i < src.length && arrayDepth > 0) {
+    const ch = src[i]!
+    const next = src[i + 1]
+    if (quote) {
+      if (ch === '\\') {
+        i += 2
+        continue
+      }
+      if (ch === quote) quote = null
+      i += 1
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      const nl = src.indexOf('\n', i + 2)
+      i = nl >= 0 ? nl + 1 : src.length
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      const end = src.indexOf('*/', i + 2)
+      i = end >= 0 ? end + 2 : src.length
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch
+      i += 1
+      continue
+    }
+    if (ch === '[' && braceDepth === 0) arrayDepth += 1
+    else if (ch === ']' && braceDepth === 0) arrayDepth -= 1
+    else if (ch === '{') {
+      if (arrayDepth === 1 && braceDepth === 0) count += 1
+      braceDepth += 1
+    } else if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1)
+    }
+    i += 1
+  }
+  return { component, scenarioCount: count }
+}
+
 function designEntriesPlugin(filter?: string): Plugin {
   const virtualId = 'virtual:cezar-design-entries'
   const resolvedId = `\0${virtualId}`
@@ -237,9 +302,12 @@ function designEntriesPlugin(filter?: string): Plugin {
     load(id) {
       if (id !== resolvedId) return null
       const matched = matchScenarioFiles(findScenarioFiles(srcDir), filter, srcDir)
-      const imports = matched.map((f, i) => `import m${i} from ${JSON.stringify(f)}`).join('\n')
-      const list = matched.map((_, i) => `m${i}`).join(', ')
-      return `${imports}\nexport const modules = [${list}]\n`
+      const items = matched.map((file) => {
+        const meta = readScenarioMeta(file)
+        const countPart = meta.scenarioCount !== undefined ? `, scenarioCount: ${meta.scenarioCount}` : ''
+        return `  { component: ${JSON.stringify(meta.component)}${countPart}, load: () => import(${JSON.stringify(file)}).then((m) => m.default) }`
+      })
+      return `export const entries = [\n${items.join(',\n')}\n]\n`
     },
   }
 }

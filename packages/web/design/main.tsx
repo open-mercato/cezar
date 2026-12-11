@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { modules } from 'virtual:cezar-design-entries'
+import { entries } from 'virtual:cezar-design-entries'
 
 import '@/styles/index.css'
 
@@ -21,7 +21,7 @@ const root = document.getElementById('root')
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <DesignApp modules={modules} />
+      <DesignApp entries={entries} />
     </StrictMode>,
   )
 }

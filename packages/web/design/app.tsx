@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MemoryRouter } from 'react-router'
 
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Toaster } from '@/components/ui/toaster'
 import { applyResolvedTheme, type ResolvedTheme } from '@/lib/theme'
 
-import type { DesignScenario, DesignScenarioModule } from './types'
+import type { DesignScenario, DesignScenarioEntry, DesignScenarioModule } from './types'
 
 function createDesignQueryClient(): QueryClient {
   return new QueryClient({
@@ -267,37 +268,158 @@ function defaultGalleryWidth(allWidths: readonly number[]): number {
   return allWidths[Math.floor(allWidths.length / 2)] ?? allWidths[0] ?? 768
 }
 
+function buildDesignUrl(opts: { component?: string; widths?: string | null; themes?: string | null }): string {
+  const qs = new URLSearchParams()
+  if (opts.component) qs.set('component', opts.component)
+  if (opts.widths) qs.set('widths', opts.widths)
+  if (opts.themes) qs.set('themes', opts.themes)
+  const query = qs.toString()
+  return `/design/index.html${query ? `?${query}` : ''}`
+}
+
+function ComponentIndexView({
+  entries,
+  widthsParam,
+  themesParam,
+  onNavigate,
+}: {
+  entries: readonly DesignScenarioEntry[]
+  widthsParam: string | null
+  themesParam: string | null
+  onNavigate: (url: string) => void
+}) {
+  return (
+    <div className="min-h-dvh bg-background p-6 text-foreground">
+      <div className="mx-auto max-w-2xl space-y-6">
+        <header className="border-b border-border pb-3">
+          <h1 className="text-lg font-semibold">Design mode</h1>
+          <p className="mt-1 font-mono text-xs text-muted-foreground">
+            {entries.length} {entries.length === 1 ? 'component' : 'components'} · pick one to inspect its scenarios
+          </p>
+        </header>
+        <ul data-slot="design-component-index" className="divide-y divide-border rounded-lg border border-border bg-card">
+          {entries.map((entry) => {
+            const href = buildDesignUrl({
+              component: entry.component,
+              widths: widthsParam,
+              themes: themesParam,
+            })
+            return (
+              <li key={entry.component}>
+                <a
+                  href={href}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+                    e.preventDefault()
+                    onNavigate(href)
+                  }}
+                  className="flex items-center justify-between gap-4 px-4 py-3 text-sm transition-colors hover:bg-muted/60"
+                >
+                  <span className="font-medium text-foreground">{entry.component}</span>
+                  {entry.scenarioCount !== undefined ? (
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {entry.scenarioCount} {entry.scenarioCount === 1 ? 'scenario' : 'scenarios'}
+                    </span>
+                  ) : null}
+                </a>
+              </li>
+            )
+          })}
+        </ul>
+      </div>
+    </div>
+  )
+}
+
 function MatrixView({
   mod,
+  entries,
   allWidths,
   initialWidths,
   initialThemes,
+  onNavigate,
+  onReplaceUrl,
 }: {
   mod: DesignScenarioModule
+  entries: readonly DesignScenarioEntry[]
   allWidths: readonly number[]
   initialWidths: readonly number[]
   initialThemes: readonly ResolvedTheme[]
+  onNavigate: (url: string) => void
+  onReplaceUrl: (url: string) => void
 }) {
   const [activeWidths, setActiveWidths] = useState<readonly number[]>(initialWidths)
   const [activeThemes, setActiveThemes] = useState<readonly ResolvedTheme[]>(initialThemes)
 
+  const widthsStr = activeWidths.join(',')
+  const themesStr = activeThemes.join(',')
   const isAllWidths = activeWidths.length === allWidths.length && allWidths.every((w) => activeWidths.includes(w))
   const themeMode: 'both' | 'dark' | 'light' =
     activeThemes.length === 2 ? 'both' : activeThemes[0] === 'light' ? 'light' : 'dark'
+
+  const setWidthsAndSync = (next: readonly number[]) => {
+    setActiveWidths(next)
+    onReplaceUrl(buildDesignUrl({ component: mod.component, widths: next.join(','), themes: themesStr }))
+  }
+
+  const setThemesAndSync = (next: readonly ResolvedTheme[]) => {
+    setActiveThemes(next)
+    onReplaceUrl(buildDesignUrl({ component: mod.component, widths: widthsStr, themes: next.join(',') }))
+  }
 
   const chipClass = (active: boolean) =>
     active
       ? 'rounded-md border border-primary bg-primary px-2.5 py-1 font-mono text-xs text-primary-foreground'
       : 'rounded-md border border-border bg-card px-2.5 py-1 font-mono text-xs text-muted-foreground hover:text-foreground'
 
+  const indexHref = buildDesignUrl({ widths: widthsStr, themes: themesStr })
+
   return (
     <div className="min-h-dvh bg-background p-6 text-foreground">
-      <header className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-        <div>
-          <h1 className="text-lg font-semibold">{mod.component}</h1>
-          <p className="font-mono text-xs text-muted-foreground">
-            {mod.scenarios.length} scenarios · {activeThemes.join(' / ')} · {activeWidths.map((w) => `${w}px`).join(' · ')}
-          </p>
+      <header className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              {entries.length > 1 ? (
+                <a
+                  href={indexHref}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+                    e.preventDefault()
+                    onNavigate(indexHref)
+                  }}
+                  className="font-mono text-xs text-muted-foreground hover:text-foreground"
+                >
+                  All
+                </a>
+              ) : null}
+              {entries.length > 1 ? <span aria-hidden="true" className="text-xs text-muted-foreground">/</span> : null}
+              <h1 className="text-lg font-semibold">{mod.component}</h1>
+            </div>
+            <p className="font-mono text-xs text-muted-foreground">
+              {mod.scenarios.length} scenarios · {activeThemes.join(' / ')} · {activeWidths.map((w) => `${w}px`).join(' · ')}
+            </p>
+          </div>
+          {entries.length > 1 ? (
+            <Select
+              value={mod.component}
+              onValueChange={(nextComponent) => {
+                if (nextComponent === mod.component) return
+                onNavigate(buildDesignUrl({ component: nextComponent, widths: widthsStr, themes: themesStr }))
+              }}
+            >
+              <SelectTrigger aria-label="Switch component" data-slot="design-component-picker" className="h-8 w-48 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {entries.map((entry) => (
+                  <SelectItem key={entry.component} value={entry.component}>
+                    {entry.component}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <div role="group" aria-label="Viewport widths" className="flex flex-wrap items-center gap-1.5">
@@ -309,7 +431,7 @@ function MatrixView({
                   type="button"
                   aria-pressed={selected}
                   className={chipClass(selected)}
-                  onClick={() => setActiveWidths([w])}
+                  onClick={() => setWidthsAndSync([w])}
                 >
                   {w}px
                 </button>
@@ -320,7 +442,7 @@ function MatrixView({
                 type="button"
                 aria-pressed={isAllWidths}
                 className={chipClass(isAllWidths)}
-                onClick={() => setActiveWidths([...allWidths])}
+                onClick={() => setWidthsAndSync([...allWidths])}
               >
                 All widths
               </button>
@@ -331,7 +453,7 @@ function MatrixView({
               type="button"
               aria-pressed={themeMode === 'both'}
               className={chipClass(themeMode === 'both')}
-              onClick={() => setActiveThemes(['dark', 'light'])}
+              onClick={() => setThemesAndSync(['dark', 'light'])}
             >
               Dark + Light
             </button>
@@ -339,7 +461,7 @@ function MatrixView({
               type="button"
               aria-pressed={themeMode === 'dark'}
               className={chipClass(themeMode === 'dark')}
-              onClick={() => setActiveThemes(['dark'])}
+              onClick={() => setThemesAndSync(['dark'])}
             >
               Dark
             </button>
@@ -347,50 +469,81 @@ function MatrixView({
               type="button"
               aria-pressed={themeMode === 'light'}
               className={chipClass(themeMode === 'light')}
-              onClick={() => setActiveThemes(['light'])}
+              onClick={() => setThemesAndSync(['light'])}
             >
               Light
             </button>
           </div>
         </div>
       </header>
+
+      {mod.scenarios.length > 1 ? (
+        <nav aria-label="Scenarios" data-slot="design-scenario-jump" className="mb-6 flex flex-wrap items-center gap-1.5">
+          {mod.scenarios.map((scenario) => (
+            <a
+              key={scenario.id}
+              href={`#scenario-${scenario.id}`}
+              className="rounded border border-border/70 bg-card/60 px-2 py-0.5 font-mono text-xs text-muted-foreground hover:text-foreground"
+            >
+              {scenario.id}
+            </a>
+          ))}
+        </nav>
+      ) : null}
+
       <div className="space-y-8">
-        {mod.scenarios.map((scenario) => (
-          <section key={scenario.id} className="space-y-3">
-            <h2 className="text-sm font-medium text-foreground">
-              {scenario.label}{' '}
-              <span className="font-mono text-xs text-muted-foreground">({scenario.id})</span>
-            </h2>
-            <div className="space-y-4">
-              {activeThemes.map((theme) => (
-                <div key={theme} className="flex flex-wrap items-start gap-4">
-                  {activeWidths.map((width) => {
-                    const frameId = `${mod.component}:${scenario.id}:${theme}:${width}`
-                    const qs = new URLSearchParams({
-                      mode: 'frame',
-                      component: mod.component,
-                      scenario: scenario.id,
-                      theme,
-                    })
-                    return (
-                      <div key={width} className="space-y-1">
-                        <div className="font-mono text-xs text-muted-foreground">
-                          {theme} · {width}px
+        {mod.scenarios.map((scenario) => {
+          const frameQs = new URLSearchParams({
+            mode: 'frame',
+            component: mod.component,
+            scenario: scenario.id,
+            theme: activeThemes[0] ?? 'dark',
+          })
+          return (
+            <section key={scenario.id} id={`scenario-${scenario.id}`} className="scroll-mt-4 space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="text-sm font-medium text-foreground">
+                  {scenario.label}{' '}
+                  <span className="font-mono text-xs text-muted-foreground">({scenario.id})</span>
+                </h2>
+                <a
+                  href={`/design/index.html?${frameQs.toString()}`}
+                  className="font-mono text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                >
+                  Open frame
+                </a>
+              </div>
+              <div className="space-y-4">
+                {activeThemes.map((theme) => (
+                  <div key={theme} className="flex flex-wrap items-start gap-4">
+                    {activeWidths.map((width) => {
+                      const frameId = `${mod.component}:${scenario.id}:${theme}:${width}`
+                      const qs = new URLSearchParams({
+                        mode: 'frame',
+                        component: mod.component,
+                        scenario: scenario.id,
+                        theme,
+                      })
+                      return (
+                        <div key={width} className="space-y-1">
+                          <div className="font-mono text-xs text-muted-foreground">
+                            {theme} · {width}px
+                          </div>
+                          <AutoIframe
+                            src={`/design/index.html?${qs.toString()}`}
+                            width={width}
+                            frameId={frameId}
+                            title={`${mod.component} — ${scenario.label} (${theme}, ${width}px)`}
+                          />
                         </div>
-                        <AutoIframe
-                          src={`/design/index.html?${qs.toString()}`}
-                          width={width}
-                          frameId={frameId}
-                          title={`${mod.component} — ${scenario.label} (${theme}, ${width}px)`}
-                        />
-                      </div>
-                    )
-                  })}
-                </div>
-              ))}
-            </div>
-          </section>
-        ))}
+                      )
+                    })}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )
+        })}
       </div>
     </div>
   )
@@ -414,27 +567,119 @@ function EmptyDesignHost() {
   )
 }
 
-export function DesignApp({ modules }: { modules: readonly DesignScenarioModule[] }) {
-  const params = new URLSearchParams(window.location.search)
+export function DesignApp({
+  entries: rawEntries,
+  modules: eagerModules,
+}: {
+  entries?: readonly DesignScenarioEntry[]
+  modules?: readonly DesignScenarioModule[]
+}) {
+  const entries = useMemo<readonly DesignScenarioEntry[]>(
+    () =>
+      rawEntries ??
+      (eagerModules ?? []).map((mod) => ({
+        component: mod.component,
+        scenarioCount: mod.scenarios.length,
+        load: () => Promise.resolve(mod),
+      })),
+    [rawEntries, eagerModules],
+  )
+
+  const [search, setSearch] = useState(() => window.location.search)
+  const [loadedMap, setLoadedMap] = useState<ReadonlyMap<string, DesignScenarioModule>>(() => {
+    const initial = new Map<string, DesignScenarioModule>()
+    for (const mod of eagerModules ?? []) initial.set(mod.component.toLowerCase(), mod)
+    return initial
+  })
+
+  useEffect(() => {
+    const onPopState = () => setSearch(window.location.search)
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  const navigate = (url: string) => {
+    window.history.pushState({}, '', url)
+    setSearch(window.location.search)
+  }
+
+  const replaceUrl = (url: string) => {
+    window.history.replaceState({}, '', url)
+    setSearch(window.location.search)
+  }
+
+  const params = new URLSearchParams(search)
   const mode = params.get('mode') ?? 'matrix'
   const requested = params.get('component')
-  const mod =
-    (requested ? modules.find((m) => m.component.toLowerCase() === requested.toLowerCase()) : undefined) ??
-    modules[0]
 
-  if (!mod) {
+  const matchedEntry = requested
+    ? entries.find((entry) => entry.component.toLowerCase() === requested.toLowerCase())
+    : mode === 'frame'
+      ? entries[0]
+      : undefined
+
+  const loadedMod = matchedEntry ? loadedMap.get(matchedEntry.component.toLowerCase()) : undefined
+
+  useEffect(() => {
+    if (!matchedEntry || loadedMod) return
+    let cancelled = false
+    void matchedEntry.load().then((mod) => {
+      if (cancelled) return
+      setLoadedMap((prev) => {
+        const next = new Map(prev)
+        next.set(matchedEntry.component.toLowerCase(), mod)
+        return next
+      })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [matchedEntry, loadedMod])
+
+  if (entries.length === 0) {
     return <EmptyDesignHost />
+  }
+
+  // Index page when no component is selected in gallery mode.
+  if (mode !== 'frame' && !requested) {
+    return (
+      <ComponentIndexView
+        entries={entries}
+        widthsParam={params.get('widths')}
+        themesParam={params.get('themes')}
+        onNavigate={navigate}
+      />
+    )
+  }
+
+  if (!matchedEntry) {
+    return <EmptyDesignHost />
+  }
+
+  if (!loadedMod) {
+    return (
+      <div className="min-h-dvh bg-background p-6 font-mono text-xs text-muted-foreground">
+        Loading {matchedEntry.component}…
+      </div>
+    )
   }
 
   if (mode === 'frame') {
     const scenarioId = params.get('scenario')
-    const scenario = mod.scenarios.find((s) => s.id === scenarioId) ?? mod.scenarios[0]
+    const scenario = loadedMod.scenarios.find((s) => s.id === scenarioId) ?? loadedMod.scenarios[0]
     const theme: ResolvedTheme = params.get('theme') === 'light' ? 'light' : 'dark'
     if (!scenario) return <EmptyDesignHost />
-    return <FrameHost modules={modules} initialModule={mod} initialScenario={scenario} initialTheme={theme} />
+    return (
+      <FrameHost
+        modules={[...loadedMap.values()]}
+        initialModule={loadedMod}
+        initialScenario={scenario}
+        initialTheme={theme}
+      />
+    )
   }
 
-  const allWidths = mod.widths && mod.widths.length > 0 ? [...mod.widths] : [375, 768, 1280]
+  const allWidths = loadedMod.widths && loadedMod.widths.length > 0 ? [...loadedMod.widths] : [375, 768, 1280]
   const widthsParam = params.get('widths')
   const explicitWidths = widthsParam
     ? widthsParam
@@ -442,22 +687,24 @@ export function DesignApp({ modules }: { modules: readonly DesignScenarioModule[
         .map((n) => Number(n.trim()))
         .filter((n) => Number.isFinite(n) && n > 0)
     : []
-  // Default gallery shows dark+light at one width for instant load; full matrix is one click away
-  // (or requested directly via `?widths=375,768,1280`).
   const initialWidths = explicitWidths.length > 0 ? explicitWidths : [defaultGalleryWidth(allWidths)]
 
   const themesParam = params.get('themes')
-  const parsedThemes = (themesParam ?? (mod.themes ?? ['dark', 'light']).join(','))
+  const parsedThemes = (themesParam ?? (loadedMod.themes ?? ['dark', 'light']).join(','))
     .split(',')
     .filter((t): t is ResolvedTheme => t === 'dark' || t === 'light')
   const initialThemes = parsedThemes.length > 0 ? parsedThemes : (['dark', 'light'] as ResolvedTheme[])
 
   return (
     <MatrixView
-      mod={mod}
+      key={loadedMod.component}
+      mod={loadedMod}
+      entries={entries}
       allWidths={allWidths}
       initialWidths={initialWidths}
       initialThemes={initialThemes}
+      onNavigate={navigate}
+      onReplaceUrl={replaceUrl}
     />
   )
 }

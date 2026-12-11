@@ -27,6 +27,15 @@ export interface DesignScenarioModule {
   scenarios: readonly DesignScenario[]
 }
 
+export interface DesignScenarioEntry {
+  /** Component name matched by `npm run design -- <Component>` and shown in the index. */
+  component: string
+  /** Number of scenarios when statically known (shown on the index before lazy-loading). */
+  scenarioCount?: number
+  /** Lazy loader for the scenario module. */
+  load: () => Promise<DesignScenarioModule>
+}
+
 export function defineScenarios(def: DesignScenarioModule): DesignScenarioModule {
   return def
 }
