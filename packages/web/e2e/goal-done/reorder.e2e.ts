@@ -1,0 +1,183 @@
+import { test } from '@e2e-dev/web'
+import { expect } from 'e2e'
+
+const first = 'Read the onboarding guide'
+const second = 'Check the confirmation copy'
+const third = 'Try the empty cart'
+const workingSelector = '[data-slot="goal-checklist-working-indicator"]'
+const handleSelector = '[data-slot="goal-checklist-order-handle"]'
+
+test('the checklist grip shows live work and reorders with pointer and keyboard', async ({ app, screen, browser }) => {
+  await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
+  await app.open('/ws/fixture/goals/checkout?reorder')
+  const phone = await browser.evaluate(() => innerWidth < 768)
+  if (phone) {
+    await screen.getByRole('navigation', 'App').getByRole('link', /^Checklist/).tap()
+    await browser.evaluate(async () => {
+      const sheet = document.querySelector('[data-slot="sheet-content"]')
+      await Promise.all(sheet?.getAnimations().map((animation) => animation.finished.catch(() => {})) ?? [])
+      return true
+    })
+  }
+  const checklist = screen.getByRole('region', /^Checklist/)
+  const handle = checklist.getByRole('button', `Reorder ${first}`)
+  const title = checklist.getByRole('button', first)
+  const actions = checklist.getByRole('button', `Actions for ${first}`)
+  const actionMenu = screen.getByRole('menu', `Actions for ${first}`)
+  const order = () => browser.evaluate(() => [...document.querySelectorAll('[data-slot="whats-left-open"] [data-slot="checklist-item-expand"]')].map((node) => node.textContent))
+  const appearance = (id: string) => browser.evaluate((rowId) => {
+    const row = document.querySelector(`[data-slot="whats-left-item-${rowId}"]`)!
+    const titleButton = row.querySelector('[data-slot="checklist-item-expand"]')!
+    const grip = row.querySelector('[data-slot="goal-checklist-order-handle"], [data-slot="goal-checklist-working-indicator"]')
+    return {
+      opacity: grip && getComputedStyle(grip).opacity,
+      color: grip && getComputedStyle(grip).color,
+      animation: grip && getComputedStyle(grip.querySelector('svg')!).animationName,
+      description: document.getElementById(titleButton.getAttribute('aria-describedby')!)!.textContent,
+      marks: row.querySelectorAll('[data-slot="task-state-dot"]').length,
+    }
+  }, id)
+
+  await expect(title).toBeVisible()
+  expect(await order()).toEqual([first, second, third])
+  expect(await appearance('open')).toMatchObject({ opacity: phone ? null : '0', description: 'Open' })
+  expect(await appearance('copy')).toMatchObject({ opacity: '1', animation: 'pulse', description: 'Awaiting you · work is running', marks: 0 })
+  await expect(browser.locator('[data-slot="checklist-item-attention"]').getByText('Awaiting you', { exact: true })).toBeVisible()
+  await expect(checklist.getByRole('image', 'Awaiting you')).toBeVisible()
+  await expect(checklist.getByRole('checkbox')).toHaveCount(0)
+
+  if (phone) {
+    await expect(browser.locator(handleSelector)).toHaveCount(0)
+    await expect(browser.locator(workingSelector)).toBeVisible()
+    await actions.tap()
+    await expect(actionMenu.getByRole('menuitem', 'Remove')).toBeVisible()
+    await actionMenu.getByRole('menuitem', 'Reorder checklist').tap()
+  } else {
+    await title.hover()
+    await expect.poll(async () => (await appearance('open')).opacity).toBe('1')
+    await browser.mouse.move(1, 1)
+    await expect.poll(async () => (await appearance('open')).opacity).toBe('0')
+    await title.focus()
+  }
+  await expect.poll(async () => (await appearance('open')).opacity).toBe('1')
+  expect((await appearance('copy')).opacity).toBe('1')
+  expect((await appearance('open')).animation).toBe('none')
+  expect((await appearance('copy')).color).not.toBe((await appearance('open')).color)
+  await expect(checklist.getByRole('button', `Reorder ${second}, work is running`)).toHaveAttribute('title', /Work is running/)
+  const geometry = await browser.evaluate(() => {
+    const row = document.querySelector('[data-slot="whats-left-item-open"]')!
+    const handle = row.querySelector('[data-slot="goal-checklist-order-handle"]')!
+    const grip = handle.getBoundingClientRect()
+    const slot = row.querySelector('[data-slot="checklist-item-status"]')!.getBoundingClientRect()
+    const title = row.querySelector('[data-slot="checklist-item-expand"]')!.getBoundingClientRect()
+    const chips = row.querySelector('[data-slot="goal-checklist-quick-chips"]')!.getBoundingClientRect()
+    const next = document.querySelector('[data-slot="whats-left-item-copy"]')!.getBoundingClientRect()
+    const x = grip.x + grip.width / 2
+    const y = grip.y + grip.height / 2
+    return {
+      x, y, destinationY: next.y + next.height / 2,
+      width: grip.width, height: grip.height,
+      sharedSlot: grip.left === slot.left && grip.right === slot.right && title.left - grip.right < 8,
+      chipsAligned: Math.abs(chips.left - title.left) < 1,
+      hittable: document.elementFromPoint(x, y) === handle,
+    }
+  })
+  expect(geometry.sharedSlot).toBe(true)
+  expect(geometry.chipsAligned).toBe(true)
+  expect(geometry.hittable).toBe(true)
+  expect(geometry.width).toBe(phone ? 36 : 30)
+  expect(geometry.height).toBe(geometry.width)
+
+  await browser.mouse.move(geometry.x, geometry.y)
+  await browser.mouse.down()
+  await browser.mouse.move(geometry.x, geometry.y + 8)
+  await expect(handle).toHaveAttribute('aria-pressed', 'true')
+  await browser.mouse.move(geometry.x, geometry.destinationY)
+  await browser.mouse.up()
+  await expect(screen.getByText(`${first} moved to position 2 of 3.`)).toBeVisible()
+  expect(await order()).toEqual([second, first, third])
+  await expect(handle).toBeFocused()
+
+  await browser.keyboard.press('Space')
+  await expect(handle).toHaveAttribute('aria-pressed', 'true')
+  await expect(screen.getByText('Draggable item open was moved over droppable area open.')).toBeVisible()
+  // dnd-kit installs the document key listener on the next timer turn.
+  await browser.evaluate(() => new Promise<boolean>((resolve) => setTimeout(() => resolve(true))))
+  await browser.keyboard.press('ArrowUp')
+  await expect(screen.getByText('Draggable item open was moved over droppable area copy.')).toBeVisible()
+  await browser.keyboard.press('Space')
+  await expect(screen.getByText(`${first} moved to position 1 of 3.`)).toBeVisible()
+  expect(await order()).toEqual([first, second, third])
+  await expect(handle).toBeFocused()
+
+  await browser.keyboard.press('Tab')
+  await expect(title).toBeFocused()
+  await browser.keyboard.press('Enter')
+  await expect(title).toHaveAttribute('aria-expanded', 'true')
+  const preview = browser.locator('[data-slot="whats-left-item-open"] [data-slot="checklist-item-detail"]')
+  // The item's next step (item-57061c): its task finished, the PR is the one place to act.
+  await expect(preview.getByRole('link', 'Open PR')).toBeVisible()
+  expect(await browser.evaluate(() => {
+    const title = document.querySelector('[data-slot="whats-left-item-open"] [data-slot="checklist-item-expand"]')!
+    const detail = document.querySelector('[data-slot="whats-left-item-open"] [data-slot="checklist-item-detail"]')!
+    return Math.abs(title.getBoundingClientRect().left - detail.getBoundingClientRect().left) < 1
+  })).toBe(true)
+
+  if (phone) {
+    await actions.tap()
+    await actionMenu.getByRole('menuitem', 'Finish reordering').tap()
+    await expect(browser.locator(handleSelector)).toHaveCount(0)
+    expect((await appearance('copy')).opacity).toBe('1')
+  }
+})
+
+test('a sole working item has a pulsing grip and no reorder control', async ({ app, screen, browser }) => {
+  await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
+  await app.open('/ws/fixture/goals/checkout?reorder&single')
+  if (await browser.evaluate(() => innerWidth < 768)) await screen.getByRole('navigation', 'App').getByRole('link', /^Checklist/).tap()
+  const checklist = screen.getByRole('region', /^Checklist/)
+  const status = browser.locator(workingSelector)
+  const title = checklist.getByRole('button', second)
+  await expect(status).toBeVisible()
+  await expect(status).toHaveAttribute('aria-hidden', 'true')
+  await expect(browser.locator(handleSelector)).toHaveCount(0)
+  expect(await browser.evaluate((selector) => {
+    const grip = document.querySelector(selector)!
+    const { animationName, animationDuration } = getComputedStyle(grip.querySelector('svg')!)
+    return { animationName, animationDuration, touchAction: getComputedStyle(grip).touchAction }
+  }, workingSelector)).toEqual({ animationName: 'pulse', animationDuration: '3s', touchAction: 'auto' })
+  await status.tap()
+  await expect(title).toHaveAttribute('aria-expanded', 'false')
+  expect(await browser.evaluate(() => document.documentElement.dataset.goalWrites ?? '0')).toBe('0')
+})
+
+test('narrow desktop can toggle reorder from the checklist with mouse and keyboard', async ({ app, screen, browser }) => {
+  await browser.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort())
+  await browser.setViewport({ width: 390, height: 844 })
+  await app.open('/ws/fixture/goals/checkout?reorder')
+  expect(await browser.evaluate(() => matchMedia('(pointer: fine)').matches)).toBe(true)
+  await screen.getByRole('navigation', 'App').getByRole('link', /^Checklist/).tap()
+  const checklist = screen.getByRole('region', /^Checklist/)
+  const toggle = checklist.getByRole('button', 'Reorder checklist')
+  const title = checklist.getByRole('button', first)
+  const handles = browser.locator(handleSelector)
+  await expect(toggle).toBeVisible()
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await toggle.tap()
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  await expect(handles).toHaveCount(3)
+
+  await toggle.focus()
+  await browser.keyboard.press('Space')
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await expect(handles).toHaveCount(0)
+  await title.focus()
+  await browser.keyboard.press('ArrowDown')
+  await browser.keyboard.press('Shift+Enter')
+  await browser.evaluate(() => {
+    document.activeElement?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))
+    return true
+  })
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await expect(handles).toHaveCount(0)
+})

@@ -8,7 +8,7 @@
  * fetched. Never throws — every failure comes back as `{ ok: false, error }`, and the error never
  * echoes raw stderr (it can carry remote URLs or auth hints).
  */
-import { execFile } from 'node:child_process';
+import { execFile } from '../core/process-launch.ts';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';

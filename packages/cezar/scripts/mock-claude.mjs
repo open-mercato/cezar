@@ -340,6 +340,9 @@ async function managerTurn(userText) {
     const card = /\[\[task:[^\]]+\]\]/.exec(filed ?? '')?.[0];
     return say(card ? `Filed it, word for word:\n\n${card}` : 'I could not file that. (dry run)');
   }
+  // item-a7bf0f: the user's work always lands — a new goal, an existing goal, a split, or Quick tasks.
+  const routed = projects[0] && routeWork(said, userText, projects[0].projectId, tool);
+  if (routed) return say(routed);
   let card = projects.flatMap((project) => project.tasks.map((task) => `[[task:${project.projectId}/${task.runId}]]`))[0];
   if (!card && projects[0]) {
     const created = tool(['task', 'create', '--project', projects[0].projectId, '--title', 'Dry-run task', 'Say hello from the manager']);
@@ -391,6 +394,48 @@ async function managerTurn(userText) {
     ] })}`);
   }
   return say(lines.join('\n\n'));
+}
+
+/**
+ * The routing rules the manager prompt teaches (item-a7bf0f), scripted on plain words: "new goal: …"
+ * creates a goal and files a task there, "quick task: …" files an unfiled task (cezar puts it in Quick
+ * tasks), "…, in goal "<title>"" files it under that goal, and "mock:split" in a goal chat proposes
+ * a split. Answers undefined for anything else.
+ */
+function routeWork(said, userText, projectId, tool) {
+  const words = said.replace(/^\[cez-manager:chat\]\n?/, '').split('\n').find((line) => line.trim()) ?? '';
+  const title = (text) => text.replace(/mock:\S+/g, '').replace(/^\s*(?:new goal|quick task)\s*:?\s*/i, '').replace(/,?\s*in goal "[^"]+"\s*$/i, '').trim().slice(0, 80) || 'New work';
+  const taskCard = (output) => /\[\[task:[^\]]+\]\]/.exec(output ?? '')?.[0];
+  const goalChat = /^Goal: .+ \(id: ([a-z0-9-]+),/m.exec(userText)?.[1];
+  if (goalChat && /mock:split/.test(said)) {
+    const text = title(words);
+    const proposed = tool(['propose-split', '--text', text, '--title', text, '--reason', 'It reads like its own piece of work (dry run).']);
+    return proposed ? 'This reads like its own piece of work, so I asked where it goes. Answer in the reply box. (dry run)' : 'I could not propose a split. (dry run)';
+  }
+  if (goalChat) return undefined;
+  if (/^\s*new goal\b/i.test(words)) {
+    const name = title(words);
+    const created = tool(['goal', 'create', '--title', name, '--from-message', 'last']);
+    const goalId = created?.split('\n')[0]?.trim();
+    if (!goalId) return 'I could not create the goal. (dry run)';
+    const card = taskCard(tool(['task', 'create', '--project', projectId, '--goal', goalId, '--title', name, '--attach-last-user-message', 'Plan the first step of this new goal']));
+    return `Started a new goal for it: “${name}”.${card ? `\n\n${card}` : ''} (dry run)`;
+  }
+  if (/^\s*quick task\b/i.test(words)) {
+    const name = title(words);
+    const card = taskCard(tool(['task', 'create', '--project', projectId, '--title', name, '--attach-last-user-message', 'Do this small task']));
+    return card ? `Started it as a quick task:\n\n${card} (dry run)` : 'I could not start that. (dry run)';
+  }
+  const named = /\bgoal "([^"]+)"/i.exec(words)?.[1];
+  if (named) {
+    let goals = [];
+    try { goals = JSON.parse(tool(['goal', 'list', '--json']) ?? '[]'); } catch { goals = []; }
+    const goal = goals.find((candidate) => candidate.title.toLowerCase() === named.toLowerCase());
+    if (!goal) return `There is no goal “${named}”. (dry run)`;
+    const card = taskCard(tool(['task', 'create', '--project', projectId, '--goal', goal.id, '--title', title(words), '--attach-last-user-message', 'Work on this for the goal']));
+    return `Added it to “${goal.title}”.${card ? `\n\n${card}` : ''} (dry run)`;
+  }
+  return undefined;
 }
 
 /** Runs the `--settings` PreToolUse hooks the way the real CLI does: exit 2 blocks, with stderr as the reason. */
@@ -536,7 +581,15 @@ async function respond(userText, imageCount) {
   // over the old 4/4 caps, which refused the whole payload and showed the user
   // raw JSON. It must now render as exactly one card, and a dispatched child
   // parking on it must still write a run record its index parser can read.
-  const askMarker = userText.includes('mock:ask-many')
+  // `mock:ask-prose` → `CEZ:ASK {…}` mentioned mid-sentence: prose, not a card, so no refusal note.
+  // `mock:ask-stack` → two valid cards with a broken line between them: one merged card, one note.
+  const stackCard = (id, question) =>
+    'CEZ:ASK ' + JSON.stringify({ id, questions: [{ header: id, question, options: [{ label: 'Yes' }, { label: 'No' }] }] });
+  const askMarker = userText.includes('mock:ask-prose')
+    ? '\n\nLast time I wrote CEZ:ASK {"questions":[]} by mistake; nothing to ask now.'
+    : userText.includes('mock:ask-stack')
+    ? `\n\n${stackCard('scope', 'Ship the scope fix? It says CEZ:ASK in passing.')}\nCEZ:ASK {broken\n${stackCard('docs', 'Update the docs too?')}`
+    : userText.includes('mock:ask-many')
     ? '\n\nCEZ:ASK ' +
       JSON.stringify({
         questions: Array.from({ length: 6 }, (_, index) => ({

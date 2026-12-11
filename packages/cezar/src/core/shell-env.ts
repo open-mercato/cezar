@@ -16,6 +16,8 @@
  * opening one, because the user cannot see which account a shell is pointed at.
  */
 
+import { inheritedEndpointEnvFilter } from './agent-env.ts';
+
 /** Values that cannot be embedded safely, per platform. Control characters are rejected
  *  everywhere (they would break the line-based launch script and are never a real path). */
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
@@ -89,7 +91,10 @@ export function renderEnvPrefix(
 ): string | null {
   const entries = Object.entries(env);
   if (entries.length === 0) return '';
+  const managed = inheritedEndpointEnvFilter(env, process.env);
   for (const [name, value] of entries) {
+    // Shell text can be copied to the user, written to disk or placed in argv.
+    if (managed(name)) return null;
     if (CONTROL_CHARS_RE.test(name) || CONTROL_CHARS_RE.test(value)) return null;
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return null;
     if (platform === 'win32' && (WIN32_UNSAFE_RE.test(name) || WIN32_UNSAFE_RE.test(value))) return null;

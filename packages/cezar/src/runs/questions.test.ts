@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -8,6 +8,7 @@ import { questionKey, type TaskAskRecord } from '@open-mercato/cezar-contract';
 import { reportPrClosed } from '../server/forge/pr-closed.ts';
 import { ProjectContextError, type ProjectContext, type ProjectContexts } from '../server/project-context.ts';
 import type { QuestionChange } from '../questions/types.ts';
+import { coldAskKey } from '../server/review-question-lifecycle.ts';
 import { createTaskQuestionProvider } from './questions.ts';
 import { RunStore } from './store.ts';
 
@@ -49,8 +50,8 @@ describe('createTaskQuestionProvider', () => {
     ctx.store.updateRun(id, { status });
     return id;
   };
-  const provider = () => {
-    const p = createTaskQuestionProvider({ contexts, listProjects: async () => registry });
+  const provider = (projectScope?: () => Promise<string | undefined>) => {
+    const p = createTaskQuestionProvider({ contexts, listProjects: async () => registry, projectScope });
     disposers.push(() => p.dispose());
     return p;
   };
@@ -108,6 +109,154 @@ describe('createTaskQuestionProvider', () => {
     expect(open.closed).toBeUndefined();
   });
 
+  it('acknowledges exact task ask closure only after a fresh store can see it', async () => {
+    const ctx = project('alpha');
+    build(ctx);
+    const runId = newRun(ctx);
+    ctx.store.recordTaskAsk(runId, ask('selected'));
+    ctx.store.recordTaskAsk(runId, ask('other', {
+      questions: [{ header: 'Other', question: 'Which option?', options: [{ label: 'A' }, { label: 'B' }] }],
+    }));
+    ctx.store.flush({ throwOnError: true });
+    const key = questionKey({ kind: 'task', projectId: 'alpha', runId, requestId: 'selected' });
+    const closed = { reason: 'answered' as const, at: new Date().toISOString() };
+    expect(await provider().close(key, closed, { durable: true })).toMatchObject({ ok: true, item: { key, closed } });
+    const durable = RunStore.open(ctx.dataDir).getRun(runId)?.asks;
+    expect(durable?.find(({ requestId }) => requestId === 'selected')?.closed).toEqual(closed);
+    expect(durable?.find(({ requestId }) => requestId === 'other')?.closed).toBeUndefined();
+  });
+
+  it('refuses durable closure when index rename fails and retries the in-memory close', async () => {
+    const ctx = project('alpha');
+    build(ctx);
+    const runId = newRun(ctx);
+    ctx.store.recordTaskAsk(runId, ask('selected'));
+    ctx.store.recordTaskAsk(runId, ask('other', {
+      questions: [{ header: 'Other', question: 'Which option?', options: [{ label: 'A' }, { label: 'B' }] }],
+    }));
+    ctx.store.flush({ throwOnError: true });
+    const key = questionKey({ kind: 'task', projectId: 'alpha', runId, requestId: 'selected' });
+    const closed = { reason: 'answered' as const, at: new Date().toISOString() };
+    const index = join(ctx.dataDir, 'runs.json');
+    const saved = `${index}.before-close`;
+    const questions = provider();
+    const flush = ctx.store.flush.bind(ctx.store);
+    vi.spyOn(ctx.store, 'flush').mockImplementationOnce((options) => {
+      renameSync(index, saved);
+      mkdirSync(index);
+      try {
+        flush(options);
+      } finally {
+        rmSync(index, { recursive: true, force: true });
+        renameSync(saved, index);
+      }
+    });
+    expect(await questions.close(key, closed, { durable: true })).toMatchObject({ ok: false, status: 409 });
+    expect(ctx.store.getRun(runId)?.asks?.find(({ requestId }) => requestId === 'selected')?.closed).toEqual(closed);
+    const reopen = () => RunStore.open(ctx.dataDir).getRun(runId)?.asks;
+    expect(reopen()?.find(({ requestId }) => requestId === 'selected')?.closed).toBeUndefined();
+    expect(await questions.close(key, closed, { durable: true })).toMatchObject({ ok: true, item: { key, closed } });
+    expect(reopen()?.find(({ requestId }) => requestId === 'selected')?.closed).toEqual(closed);
+    expect(reopen()?.find(({ requestId }) => requestId === 'other')?.closed).toBeUndefined();
+  });
+
+  it('settles an exact ask while preserving another store’s later open question', async () => {
+    const ctx = project('alpha');
+    build(ctx);
+    const runId = newRun(ctx);
+    ctx.store.recordTaskAsk(runId, ask('selected'));
+    ctx.store.flush({ throwOnError: true });
+    const peer = RunStore.open(ctx.dataDir, { keepLive: true });
+    peer.recordTaskAsk(runId, ask('other', {
+      questions: [{ header: 'New task question', question: 'Choose a result?', options: [{ label: 'A' }, { label: 'B' }] }],
+    }));
+    peer.flush({ throwOnError: true });
+    const key = questionKey({ kind: 'task', projectId: 'alpha', runId, requestId: 'selected' });
+    const closed = { reason: 'answered' as const, at: new Date().toISOString() };
+    expect(await provider().close(key, closed, { durable: true })).toMatchObject({ ok: true, item: { key, closed } });
+    const reopened = RunStore.open(ctx.dataDir).getRun(runId)?.asks;
+    expect(reopened).toMatchObject([{ requestId: 'selected', closed }, { requestId: 'other' }]);
+    expect(reopened?.[1]?.closed).toBeUndefined();
+  });
+
+  it('reads back the other store’s exact closure and leaves its successor open', async () => {
+    const ctx = project('alpha');
+    build(ctx);
+    const runId = newRun(ctx);
+    ctx.store.recordTaskAsk(runId, ask('selected', { cardId: 'draft' }));
+    ctx.store.flush({ throwOnError: true });
+    const peer = RunStore.open(ctx.dataDir, { keepLive: true });
+    peer.recordTaskAsk(runId, ask('successor', { cardId: 'draft' }));
+    peer.flush({ throwOnError: true });
+    expect(ctx.store.getRun(runId)?.asks?.[0]?.closed).toBeUndefined();
+    const key = questionKey({ kind: 'task', projectId: 'alpha', runId, requestId: 'selected' });
+    expect(await provider().close(key, { reason: 'answered', at: new Date().toISOString() }, { durable: true })).toMatchObject({
+      ok: true, item: { key, closed: { reason: 'replaced', replacedByRequestId: 'successor' } },
+    });
+    ctx.store.flush({ throwOnError: true });
+    const reopened = RunStore.open(ctx.dataDir).getRun(runId)?.asks;
+    expect(reopened).toMatchObject([{ requestId: 'selected', closed: { reason: 'replaced' } }, { requestId: 'successor' }]);
+    expect(reopened?.[1]?.closed).toBeUndefined();
+  });
+
+  it('lists a task card’s preview with its own report and PR filled in, and drops it once closed', async () => {
+    const ctx = project('alpha');
+    build(ctx);
+    const runId = newRun(ctx);
+    ctx.store.updateRun(runId, { referencedPullRequestUrl: 'https://github.com/o/r/pull/466' });
+    const preview = { kind: 'review' as const, summary: 'One bug.', items: [{ file: 'a.ts', line: 3, body: 'Off by one.', hunk: '@@ -1 +1 @@', severity: 'important' }] };
+    ctx.store.recordTaskAsk(runId, ask('open', { preview }));
+    const [open] = await provider().list();
+    expect(open?.preview).toEqual({ ...preview, report: `alpha/${runId}`, prUrl: 'https://github.com/o/r/pull/466' });
+    ctx.store.closeTaskAsks(runId, () => true, { reason: 'answered', at: new Date().toISOString(), answer: 'POST: Comment\nPost items: 1' });
+    expect(ctx.store.getRun(runId)?.asks?.[0]?.preview).toBeUndefined();
+    const [closed] = await provider().list();
+    expect(closed?.preview).toBeUndefined();
+    expect(closed?.closed?.answer).toContain('Post items: 1');
+  });
+
+  it('drafts-extract: a publish card asked without drafts lists with the ones the task stored, built or cold', async () => {
+    const ctx = project('alpha');
+    const runId = newRun(ctx);
+    ctx.store.updateRun(runId, { referencedPullRequestUrl: 'https://github.com/acme/widget/pull/12' });
+    const publish = ask('post', { questions: [{ header: 'Post', question: 'Post these review comments to the PR?', options: [{ label: 'Post them' }, { label: "Don't post" }] }] });
+    ctx.store.recordTaskAsk(runId, publish);
+    ctx.store.recordTaskAsk(runId, ask('scope'));
+    ctx.store.flush();
+    const judge = '## Draft comments\n- `src/cart/total.ts:42` — **important** Read the discount after restoration.';
+    writeFileSync(join(ctx.dataDir, 'runs', `${runId}.ndjson`), `${JSON.stringify({ type: 'text', text: judge, stepId: 'task', seq: 1, ts: new Date().toISOString() })}\n`);
+    // Cold: the project was never opened in this process.
+    registry = [{ id: 'alpha', root: ctx.root }];
+    const cold = await provider().list();
+    expect(cold.find((item) => item.key.endsWith(':post'))?.preview).toMatchObject({
+      report: `alpha/${runId}`, prUrl: 'https://github.com/acme/widget/pull/12', items: [{ file: 'src/cart/total.ts', line: 42, severity: 'important' }],
+    });
+    // Not a publish question: untouched.
+    expect(cold.find((item) => item.key.endsWith(':scope'))?.preview).toBeUndefined();
+    build(ctx);
+    const live = await provider().list();
+    expect(live.find((item) => item.key.endsWith(':post'))?.preview?.items).toHaveLength(1);
+  });
+
+  it('drafts-extract: a fixed workspace reads no blind questions or drafts from another cold project', async () => {
+    const current = project('alpha');
+    const other = project('elsewhere');
+    build(current);
+    const runId = newRun(other);
+    other.store.updateRun(runId, { referencedPullRequestUrl: 'https://github.com/acme/widget/pull/12' });
+    other.store.recordTaskAsk(runId, ask('post', {
+      about: [{ pr: 12 }],
+      questions: [{ header: 'Post', question: 'Post the review comments?', options: [{ label: 'Post' }, { label: 'Skip' }] }],
+    }));
+    other.store.flush();
+    writeFileSync(join(other.dataDir, 'runs', `${runId}.ndjson`), JSON.stringify({
+      type: 'text', text: '## Draft comments\n- `src/widget.ts:2` — Use the saved value.', stepId: 'task',
+    }));
+    registry = [{ id: other.id, root: other.root }];
+    expect((await provider().list())[0]?.preview?.items).toHaveLength(1);
+    expect(await provider(async () => 'alpha').list()).toEqual([]);
+  });
+
   it('a session closed on its question reads as waiting, not failed', async () => {
     const ctx = project('alpha');
     build(ctx);
@@ -133,6 +282,36 @@ describe('createTaskQuestionProvider', () => {
     expect(contextSpy).not.toHaveBeenCalled();
   });
 
+  it('keeps an unopened project’s ended review open with prEnded, without building its context; one failure isolates', async () => {
+    const cold = project('cold');
+    const broken = project('broken');
+    const runId = newRun(cold);
+    const brokenRun = newRun(broken);
+    const asked = ask('r1');
+    cold.store.recordTaskAsk(runId, asked);
+    broken.store.recordTaskAsk(brokenRun, ask('r1'));
+    cold.store.flush();
+    broken.store.flush();
+    registry = [{ id: 'broken', root: broken.root }, { id: 'cold', root: cold.root }];
+    const contextSpy = vi.spyOn(contexts, 'context');
+    const p = createTaskQuestionProvider({
+      contexts, listProjects: async () => registry,
+      reconcileColdReview: async (target) => {
+        if (target.id === 'broken') throw new Error('gh failed');
+        return new Map([[coldAskKey(runId, asked), { state: 'merged' as const }]]);
+      },
+    });
+    disposers.push(() => p.dispose());
+    const items = await p.list({ reconcileReviews: true });
+    expect(items.find((item) => item.key === questionKey({ kind: 'task', projectId: 'cold', runId, requestId: 'r1' })))
+      .toMatchObject({ prEnded: { state: 'merged' } });
+    expect(items.find((item) => item.source.kind === 'task' && item.source.projectId === 'broken')).not.toHaveProperty('prEnded');
+    expect(items.every((item) => !item.closed)).toBe(true);
+    expect(contextSpy).not.toHaveBeenCalled();
+    // A plain read (no reconcile) carries no note.
+    expect((await p.list()).some((item) => item.prEnded)).toBe(false);
+  });
+
   it('answer() delivers with askRequestId, falling back to Continue; a closed question is 409', async () => {
     const ctx = project('alpha');
     build(ctx);
@@ -151,6 +330,31 @@ describe('createTaskQuestionProvider', () => {
     expect(await provider().answer(key, 'B')).toMatchObject({ ok: false, status: 409 });
     expect(await provider().answer(questionKey({ kind: 'task', projectId: 'alpha', runId, requestId: 'nope' }), 'A')).toMatchObject({ ok: false, status: 404 });
     expect(await provider().answer('m:mgr:msg', 'A')).toMatchObject({ ok: false, status: 404 });
+  });
+
+  // PR #2430: the boot project never enters the lazy map, which now refuses it (its data-dir lock is
+  // this process's own). Answering its question must use the boot context, never build a second one.
+  it('answers a boot-project question through the boot context, never the lazy map', async () => {
+    const home = project('home');
+    const runId = newRun(home);
+    home.store.recordTaskAsk(runId, ask('r1'));
+    registry = [{ id: 'home', root: home.root }];
+    contexts.context = (async (id: string) => {
+      throw new ProjectContextError('in-use', id, 'another cezar (pid 1) already serves the tasks');
+    }) as ProjectContexts['context'];
+    const manager = home.manager as unknown as ReturnType<typeof fakeManager>;
+    manager.sendMessage.mockImplementation(() => {
+      home.store.closeTaskAsks(runId, () => true, { reason: 'answered', at: new Date().toISOString(), answer: 'A' });
+      return true;
+    });
+    const context = async (id: string) => (id === 'home' ? home : contexts.context(id));
+    const p = createTaskQuestionProvider({ contexts, context, listProjects: async () => registry });
+    disposers.push(() => p.dispose());
+
+    const result = await p.answer(questionKey({ kind: 'task', projectId: 'home', runId, requestId: 'r1' }), 'A');
+    expect(result).toMatchObject({ ok: true, item: { closed: { reason: 'answered', answer: 'A' } } });
+    expect(manager.sendMessage).toHaveBeenCalledWith(runId, [{ type: 'text', text: 'A' }], { askRequestId: 'r1' });
+    home.store.flush();
   });
 
   it('a project whose folder is gone answers 409, an unknown one 404', async () => {

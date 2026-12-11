@@ -1,0 +1,189 @@
+import { z } from 'zod';
+import { automationEventSchema, automationKindSchema } from './automations.ts';
+import { automationScheduleSchema } from './automation-schedule.ts';
+import { trackerAutomationEventSchema } from './tracker.ts';
+import { goalChecklistPriorityItemSchema, goalSummarySchema, goalTaskEntrySchema } from './goals.ts';
+
+/**
+ * Routine read model over existing manager jobs and project automations (no storage rewrite).
+ *
+ * One unified list per workspace (manager) or per goal, carrying:
+ * - source identity (`manager-job` or `automation`)
+ * - schedule or event trigger
+ * - what it runs (`ask-manager` or `run-task`)
+ * - recent runs with normalized outcome and destination (message, task, PR, issue, or none)
+ * - 7-day outcome tally
+ */
+
+export const routineOutcomeSchema = z.enum([
+  'done',
+  'nothing',
+  'cancelled',
+  'failed',
+  'running',
+  'queued',
+]);
+export type RoutineOutcome = z.infer<typeof routineOutcomeSchema>;
+
+export const routineReportModeSchema = z.enum(['every', 'failure', 'silent']);
+export type RoutineReportMode = z.infer<typeof routineReportModeSchema>;
+
+export const routineSourceSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('manager-job'),
+    managerId: z.string(),
+    jobId: z.string(),
+  }),
+  z.object({
+    kind: z.literal('automation'),
+    projectId: z.string(),
+    automationId: z.string(),
+    automationKind: automationKindSchema,
+  }),
+]);
+export type RoutineSource = z.infer<typeof routineSourceSchema>;
+
+export const routineTriggerSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('interval'),
+    everyMinutes: z.number().int().positive(),
+    label: z.string(),
+  }),
+  z.object({
+    kind: z.literal('schedule'),
+    schedules: z.array(automationScheduleSchema),
+    label: z.string(),
+  }),
+  z.object({
+    kind: z.literal('github-event'),
+    events: z.array(automationEventSchema),
+    intervalSeconds: z.number().optional(),
+    label: z.string(),
+  }),
+  z.object({
+    kind: z.literal('tracker-event'),
+    events: z.array(trackerAutomationEventSchema),
+    intervalSeconds: z.number().optional(),
+    label: z.string(),
+  }),
+]);
+export type RoutineTrigger = z.infer<typeof routineTriggerSchema>;
+
+export const routineTargetSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('ask-manager'),
+    prompt: z.string(),
+  }),
+  z.object({
+    kind: z.literal('run-task'),
+    projectId: z.string(),
+    workflow: z.string(),
+    prompt: z.string(),
+    runner: z.string().optional(),
+    model: z.string().optional(),
+  }),
+]);
+export type RoutineTarget = z.infer<typeof routineTargetSchema>;
+
+export const routineRunRefSchema = z.object({
+  kind: z.enum(['message', 'task', 'pr', 'issue']),
+  label: z.string(),
+  managerId: z.string().optional(),
+  goalId: z.string().optional(),
+  messageId: z.string().optional(),
+  projectId: z.string().optional(),
+  runId: z.string().optional(),
+  number: z.number().int().positive().optional(),
+  url: z.string().optional(),
+});
+export type RoutineRunRef = z.infer<typeof routineRunRefSchema>;
+
+export const routineRunDestinationSchema = z.object({
+  kind: z.enum(['message', 'task', 'pr', 'issue', 'none']),
+  label: z.string(),
+  managerId: z.string().optional(),
+  goalId: z.string().optional(),
+  messageId: z.string().optional(),
+  projectId: z.string().optional(),
+  runId: z.string().optional(),
+  number: z.number().int().positive().optional(),
+  url: z.string().optional(),
+  /** Additional artifacts produced or referenced by this run (e.g. a PR opened by a task, or a chat report). */
+  refs: z.array(routineRunRefSchema).optional(),
+});
+export type RoutineRunDestination = z.infer<typeof routineRunDestinationSchema>;
+
+export const routineRunSchema = z.object({
+  id: z.string(),
+  at: z.string(),
+  outcome: routineOutcomeSchema,
+  summary: z.string(),
+  destination: routineRunDestinationSchema,
+  /** Started by Run now rather than its schedule. */
+  manual: z.boolean().optional(),
+});
+export type RoutineRun = z.infer<typeof routineRunSchema>;
+
+/** A recorded result with the artifact it affected and the time it took effect. */
+const routineResultBase = {
+  at: z.iso.datetime({ offset: true }),
+  url: z.url({ protocol: /^https?$/ }).max(2048),
+};
+export const routineResultSchema = z.discriminatedUnion('kind', [
+  z.object({ ...routineResultBase, kind: z.enum(['pr-merged', 'issue-fixed', 'alert-handled']) }),
+  z.object({ ...routineResultBase, kind: z.literal('review-posted'), headSha: z.string().regex(/^[a-f0-9]{40}$/i) }),
+]);
+export type RoutineResult = z.infer<typeof routineResultSchema>;
+
+export const routineWeekStatsSchema = z.object({
+  runs: z.number().int().min(0),
+  done: z.number().int().min(0),
+  nothing: z.number().int().min(0),
+  cancelled: z.number().int().min(0),
+  failed: z.number().int().min(0),
+  running: z.number().int().min(0),
+  queued: z.number().int().min(0),
+  /** Unique results recorded during the week, including those outside the visible run list. */
+  results: z.array(routineResultSchema).optional(),
+});
+export type RoutineWeekStats = z.infer<typeof routineWeekStatsSchema>;
+
+export const routineSchema = z.object({
+  id: z.string(),
+  source: routineSourceSchema,
+  managerId: z.string(),
+  /** Goal this routine serves, or `null` when it serves the workspace itself. */
+  goalId: z.string().nullable(),
+  name: z.string(),
+  description: z.string().optional(),
+  enabled: z.boolean(),
+  pausedWithGoal: z.boolean(),
+  trigger: routineTriggerSchema,
+  target: routineTargetSchema,
+  reportMode: routineReportModeSchema,
+  nextRunAt: z.string().optional(),
+  lastRunAt: z.string().optional(),
+  runs: z.array(routineRunSchema),
+  week: routineWeekStatsSchema,
+});
+export type Routine = z.infer<typeof routineSchema>;
+
+export const routinesQuerySchema = z.object({
+  /** Filter by goal id; pass `__workspace` for routines not linked to any goal. */
+  goalId: z.string().min(1).max(64).optional(),
+});
+export type RoutinesQuery = z.infer<typeof routinesQuerySchema>;
+
+export const routinesResponseSchema = z.object({
+  routines: z.array(routineSchema),
+});
+export type RoutinesResponse = z.infer<typeof routinesResponseSchema>;
+
+/** `GET /workspace/managers/:id/goals/:goalId` — full goal detail with resolved tasks and routines. */
+export const goalDetailResponseSchema = z.object({
+  goal: goalSummarySchema,
+  tasks: z.array(goalTaskEntrySchema),
+  routines: z.array(routineSchema),
+  checklistPriorities: z.array(goalChecklistPriorityItemSchema),
+});
+export type GoalDetailResponse = z.infer<typeof goalDetailResponseSchema>;

@@ -1,46 +1,50 @@
-import { BellRingIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, ClockIcon, MessageCircleQuestionIcon, PaperclipIcon, PlayIcon, PowerIcon } from 'lucide-react'
-import { memo, useContext, createContext, useEffect, useRef, useState, useMemo, type ComponentProps, type ReactNode } from 'react'
+import { BellRingIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, ClockIcon, MessageCircleQuestionIcon, PlayIcon, PowerIcon } from 'lucide-react'
+import { reviewReceiptError } from '@/api/review-receipts'
+import { memo, useContext, createContext, useEffect, useRef, useState, useMemo, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { useQueryClient } from '@tanstack/react-query'
 
-import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager } from '@/api/managers'
+import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager, updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
 import { scheduleDismiss, undoDismiss, usePendingDismissals } from '@/api/questions'
+import { ChatMessageBody } from '@/components/chat/chat-message-body'
+import { ChatOriginContext, ManagerProjectsContext } from '@/components/chat/chat-reference-scope'
+import { ChatAttachments } from '@/components/chat/chat-attachments'
+import { CHAT_CHIP_CLASS } from '@/components/chat/chat-todo-backlinks'
+import { CollapsibleMessage } from '@/components/chat/collapsible-message'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
-import { ZoomableImage } from '@/components/zoomable-image'
 import { ReconnectCard, ReconnectedLine } from '@/components/reconnect/reconnect-card'
-import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { StaticChip } from '@/components/chip'
 import {
   checkFailureCause,
-  ISSUE_LINK_PREFIX,
   managerMessageTime,
-  managerReferences,
-  parseManagerText,
-  parseReferenceLink,
-  PR_LINK_PREFIX,
-  TASK_LINK_PREFIX,
   type ManagerOrigin,
   type ManagerReferenceProject,
 } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
-import { Markdown, TranscriptLink } from '@/routes/task-thread/markdown'
+import { ReviewPublishReceiptLine } from '@/routes/new-view/goal/review-publish-receipt'
+import { landingText } from '@/routes/new-view/landing'
+import { goalPath } from '@/routes/new-view/paths'
+import { continueFromReviewReport } from '@/routes/new-view/pr-task-reuse'
+import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
 import { AskForm } from '@/routes/task-thread/ask-card'
+import { isRereviewingAskId, useRereviewTick } from '@/routes/task-thread/publish-revise'
 import { forgetAskSelections } from '@/routes/task-thread/ask-selections'
 import { AskAnswerSummary, askAnswerLines } from '@/routes/task-thread/ask-answer-summary'
 import { DismissingNote, QuietClosedAsk, StaleNote } from '@/routes/questions/question-states'
 import {
-  isImageAttachmentName,
+  newerAskCardId,
   questionKey,
+  reviewPublishChoice,
+  type ReviewPublishReceipt,
   type QuestionClosed,
   type QuestionStale,
   type ManagerAsk,
   type ManagerActivityNotice,
-  type ManagerAttachment,
   type ManagerCommand,
   type ManagerMessage,
 } from '@open-mercato/cezar-api-client'
@@ -48,30 +52,12 @@ import {
 import { ActionCard, type DecideAction } from './manager-approval'
 import { DecisionSources } from './decision-sources'
 import { ManagerCard } from './manager-card'
-import { ForgeReference, ManagerAskText, ManagerProjectsContext, TaskReference } from './manager-reference'
-import { SessionCard, taskPath } from './manager-session-card'
+import { ManagerAskText } from './manager-reference'
+import { taskPath } from './manager-session-card'
 import { ReplyUsageNote, type ReplyUsage } from './manager-plan-usage'
 import { AgentSwitchNotice, ReplyAgentLabel } from './manager-agent-chain'
 
-const NO_PROJECTS: readonly ManagerReferenceProject[] = []
-
-const OriginContext = createContext<ManagerOrigin>({ id: '', name: '' })
-
 export { PrTitlesContext, usePrTitles } from './manager-reference'
-
-/** A reference inside a sentence: the markdown stays whole and only the link is swapped. */
-function ManagerLink({ href, children, ...props }: ComponentProps<'a'>) {
-  const origin = useContext(OriginContext)
-  const pr = parseReferenceLink(href, PR_LINK_PREFIX)
-  if (pr) return <ForgeReference kind="PR" projectId={pr.projectId} number={Number(pr.id)} />
-  const issue = parseReferenceLink(href, ISSUE_LINK_PREFIX)
-  if (issue) return <ForgeReference kind="Issue" projectId={issue.projectId} number={Number(issue.id)} />
-  const task = parseReferenceLink(href, TASK_LINK_PREFIX)
-  if (task) return <TaskReference projectId={task.projectId} runId={task.id} origin={origin} />
-  return <TranscriptLink href={href} {...props}>{children}</TranscriptLink>
-}
-
-const MARKDOWN_COMPONENTS = { a: ManagerLink }
 
 function CommandRow({ command }: { command: ManagerCommand }) {
   return (
@@ -103,30 +89,6 @@ export function CommandsRow({ commands }: { commands: readonly ManagerCommand[] 
   )
 }
 
-function UserAttachments({ managerId, attachments }: { managerId: string; attachments: readonly ManagerAttachment[] }) {
-  return (
-    <div data-slot="manager-attachments" className="flex max-w-[80%] flex-wrap items-center justify-end gap-1.5">
-      {attachments.map(({ file, name }) => {
-        const url = managerAttachmentUrl(managerId, file)
-        return isImageAttachmentName(file) ? (
-          <ZoomableImage key={file} src={url} alt={name ?? 'attached'} className="max-h-40 max-w-[220px] rounded-md border border-border object-contain" />
-        ) : (
-          <a
-            key={file}
-            href={url}
-            download={name ?? file}
-            data-slot="manager-file"
-            className="inline-flex max-w-[220px] items-center gap-1.5 rounded-md border border-border bg-muted px-2.5 py-1.5 text-xs no-underline hover:bg-muted/70"
-          >
-            <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
-            <span className="truncate">{name ?? file}</span>
-          </a>
-        )
-      })}
-    </div>
-  )
-}
-
 export { askAnswerLines }
 
 /** User messages an answered card above them already shows: drawn once, on the card. */
@@ -152,6 +114,8 @@ function ManagerQuestions({
   closed: closedOnServer,
   stale,
   superseded = false,
+  receipt,
+  advanced,
 }: {
   origin: ManagerOrigin
   messageId: string
@@ -166,27 +130,41 @@ function ManagerQuestions({
   answerOnCard: boolean
   /** Re-asked in full by a later card, in history written before the server closed it (#2307). */
   superseded?: boolean
+  receipt?: ReviewPublishReceipt | undefined
+  advanced?: boolean | undefined
 }) {
   const managerId = origin.id
   const chatActions = useContext(ManagerChatActionsContext)
+  // Read the chat the parent already loaded. Fetching here would fire a second /messages on every
+  // isolated card (and on every test that stubs fetch for Send).
+  const chat = useManagerChat(managerId, false)
+  const newerId = newerAskCardId(chat.messages, messageId)
+  const newerCardHref = newerId ? `#decision-${newerId}` : undefined
+  useRereviewTick()
   const closed = closedOnServer ?? (superseded ? { reason: 'replaced' as const, at: '' } : undefined)
   const [isPending, setPending] = useState(false)
   const [error, setError] = useState<string>()
+  const [editing, setEditing] = useState<string>()
   const [localAnswer, setLocalAnswer] = useState<string | undefined>()
   const effectiveAnswer = answer ?? localAnswer
   const effectiveAnswerOnCard = answerOnCard || localAnswer !== undefined
-  const card = useMemo(() => ({ id: messageId, questions: ask.questions }), [messageId, ask])
+  const card = useMemo(() => ({
+    id: messageId,
+    questions: ask.questions,
+    ...(ask.preview ? { preview: ask.preview } : {}),
+    ...(ask.prEnded ? { prEnded: ask.prEnded } : {}),
+  }), [messageId, ask])
   const answered = useRef<HTMLDivElement>(null)
   // Answered from this card: its chips unmount, so focus lands on what replaced them.
   const sentHere = useRef(false)
   useEffect(() => {
-    if (effectiveAnswer === undefined) return
+    if (effectiveAnswer === undefined || receipt) return
     forgetAskSelections(managerId, card)
     if (!sentHere.current) return
     sentHere.current = false
     const active = document.activeElement
     if (!active || active === document.body || !active.isConnected) answered.current?.focus({ preventScroll: true })
-  }, [effectiveAnswer, card, managerId])
+  }, [effectiveAnswer, card, managerId, receipt])
   const queryClient = useQueryClient()
   const key = questionKey({ kind: 'manager', managerId, messageId })
   const dismissing = usePendingDismissals().find((entry) => entry.key === key && !entry.error)
@@ -199,8 +177,9 @@ function ManagerQuestions({
         closed={closed}
         questions={ask.questions}
         asker="manager"
-        link={closed.reason === 'replaced' && closed.replacedBy ? (
-          <Link to={{ hash: `#decision-${encodeURIComponent(closed.replacedBy)}` }} data-slot="ask-closed-newer" className="font-medium text-foreground underline underline-offset-4">Go to the newer question ↓</Link>
+        // History closed before the server recorded `replacedBy` still links the card that replaced it.
+        link={closed.reason === 'replaced' && (closed.replacedBy ?? newerId) ? (
+          <Link to={{ hash: `#decision-${encodeURIComponent((closed.replacedBy ?? newerId)!)}` }} data-slot="ask-closed-newer" className="font-medium text-foreground underline underline-offset-4">Go to the newer question ↓</Link>
         ) : answeredIn?.length === 2 ? (
           <Link to={`${taskPath(answeredIn[0]!, answeredIn[1]!)}/chat`} className="font-medium text-foreground underline underline-offset-4">Open task</Link>
         ) : undefined}
@@ -208,7 +187,7 @@ function ManagerQuestions({
     )
   }
   if (effectiveAnswer === undefined && dismissing) return <DismissingNote label={dismissing.label} onUndo={() => undoDismiss(key)} />
-  if (lines) {
+  if (!receipt && lines) {
     return (
       <div
         ref={answered}
@@ -228,7 +207,7 @@ function ManagerQuestions({
       </div>
     )
   }
-  if (effectiveAnswer !== undefined) {
+  if (!receipt && effectiveAnswer !== undefined) {
     return (
       <div
         ref={answered}
@@ -248,6 +227,25 @@ function ManagerQuestions({
     )
   }
   const send = async (text: string) => {
+    // Post selected and Discard publish through the receipt on every drafts card, as the goal's
+    // reply line does; sent as a reply, the server refuses them as typed (#2616 walk).
+    if (hasPublishDrafts(ask.preview) && reviewPublishChoice(text)) {
+      setPending(true)
+      setError(undefined)
+      try {
+        const replaceAttemptId = receipt?.status === 'failed' && receipt.retryable ? receipt.attemptId : undefined
+        await updateManagerReviewReceipt(queryClient, managerId, messageId, {
+          operation: 'submit', answer: text, ...(ask.preview ? { preview: ask.preview } : {}), ...(replaceAttemptId ? { replaceAttemptId } : {}),
+        })
+        return undefined
+      } catch (failure) {
+        const message = reviewReceiptError(failure)
+        setError(message)
+        return message
+      } finally {
+        setPending(false)
+      }
+    }
     const reactivate = chatActions.confirmReactivate
     if (reactivate && !(await reactivate(text))) {
       const message = `Not sent: ${origin.name} is still inactive. Dismiss closes the question without waking it.`
@@ -272,6 +270,42 @@ function ManagerQuestions({
       setPending(false)
     }
   }
+  if (!receipt && effectiveAnswer === undefined && !closed && isRereviewingAskId(ask.id, ask.preview)) return null
+  // Revise notes go where the drafts came from: the review task that drafted them, else the manager.
+  const revise = !receipt && ask.id && hasPublishDrafts(ask.preview) ? {
+    askId: ask.id,
+    send: (text: string) => (ask.preview?.report ? continueFromReviewReport(ask.preview, text) : sendManagerMessage(managerId, text)),
+  } : undefined
+  if (newerCardHref && !receipt && hasPublishDrafts(ask.preview)) {
+    return (
+      <p data-slot="publish-replaced" className="min-w-0 wrap-anywhere text-ui text-muted-foreground">
+        Replaced, <a href={newerCardHref} className="font-medium text-foreground underline underline-offset-4">open the newer card</a>
+      </p>
+    )
+  }
+  if (receipt) {
+    const editActive = receipt.status === 'failed' && receipt.retryable && editing === receipt.attemptId
+    const next = () => {
+      const row = document.getElementById(`decision-${messageId}`)
+      const questions = [...(row?.closest('[data-slot="manager-transcript"]') ?? document).querySelectorAll<HTMLElement>('[data-slot="manager-ask"][data-resolved="false"]')]
+      const target = questions.find((card) => row && (row.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING))
+        ?? questions[0]
+      target?.scrollIntoView({ block: 'center' })
+      target?.focus({ preventScroll: true })
+    }
+    return (
+      <div className="flex flex-col gap-2">
+        <ReviewPublishReceiptLine id={messageId} managerId={managerId} receipt={receipt} showNext={!advanced} onNext={next}
+          onEdit={receipt.status === 'failed' ? () => setEditing(receipt.attemptId) : undefined} />
+        {editActive || (!advanced && receipt.status === 'posting') ? (
+          <fieldset disabled={!editActive} className="min-w-0">
+            <AskForm key={editActive ? 'edit' : 'posting'} ask={card} ownerId={managerId} delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }}
+              initialReviewAnswer={answer} asker="Review choices" framed={false} newerCardHref={newerCardHref} />
+          </fieldset>
+        ) : null}
+      </div>
+    )
+  }
   return (
     <ManagerCard
       id={`decision-${messageId}`}
@@ -293,6 +327,13 @@ function ManagerQuestions({
           delivery={{ mode: 'live', isPending, ...(error ? { error } : {}), send }}
           asker="Your decision"
           framed={false}
+          questionKey={key}
+          inboxKeys={[key]}
+          rereviewAskId={ask.id}
+          {...(revise ? { revise, reviseTarget: ask.preview?.report ? 'the review task' : 'the manager' } : {})}
+          // A re-ask is a new message on the same card id: key versions by the id, as the goal does.
+          {...(ask.id ? { versionKey: `${managerId}:${ask.id}` } : {})}
+          newerCardHref={newerCardHref}
         />
       </ManagerAskText>
     </ManagerCard>
@@ -319,7 +360,6 @@ function Thinking() {
 function AssistantMessage({
   message,
   origin,
-  projects,
   answerOnCard,
   superseded = false,
   authLive = true,
@@ -328,7 +368,6 @@ function AssistantMessage({
 }: {
   message: Extract<ManagerMessage, { kind: 'assistant' }>
   origin: ManagerOrigin
-  projects: readonly ManagerReferenceProject[]
   answerOnCard: boolean
   superseded?: boolean
   /** The newest failure on its account: the live card. Older ones collapse to a quiet line. */
@@ -337,11 +376,6 @@ function AssistantMessage({
   /** This reply's plan-limit estimate; absent when the ledger has none (never shown as 0). */
   planUsage?: ReplyUsage | undefined
 }) {
-  const segments = useMemo(
-    () => parseManagerText(message.text, message.commands, projects),
-    [message.text, message.commands, projects],
-  )
-  const references = useMemo(() => managerReferences(segments), [segments])
   return (
     <article data-slot="manager-assistant" data-message-id={message.id} className="min-w-0">
       <p data-slot="manager-message-meta" className="mb-1 flex items-baseline gap-2 text-xs text-muted-foreground">
@@ -358,22 +392,30 @@ function AssistantMessage({
       ) : null}
       <CommandsRow commands={message.commands} />
       {message.streaming && message.text.trim() === '' ? <Thinking /> : null}
-      <OriginContext.Provider value={origin}>
-        <ReferenceStatusProvider requests={references}>
-          <ClampedBody clamp={message.taskReport !== undefined && isLong(message.text)}>
-            {segments.map((segment, index) =>
-              segment.kind === 'markdown' ? (
-                <Markdown key={index} components={MARKDOWN_COMPONENTS}>{segment.text}</Markdown>
-              ) : (
-                <SessionCard key={index} projectId={segment.projectId} runId={segment.runId} origin={origin} />
-              ),
-            )}
-          </ClampedBody>
-        </ReferenceStatusProvider>
-      </OriginContext.Provider>
+      <ClampedBody clamp={message.taskReport !== undefined && isLong(message.text)}>
+        <ChatMessageBody text={message.text} commands={message.commands} streaming={message.streaming === true} />
+      </ClampedBody>
+      {message.taskReport?.goal ? (
+        // The card lives in the goal's chat (item-f3b833): this is only the way there.
+        <Link
+          to={`${goalPath(origin.id, message.taskReport.goal.id)}#message-${encodeURIComponent(message.id)}`}
+          data-slot="manager-task-report-goal"
+          aria-label={`Open the update in the goal chat ${message.taskReport.goal.title}`}
+          className={cn(CHAT_CHIP_CLASS, 'mt-1.5')}
+        >
+          <span className="shrink-0">→ Goal:</span>
+          <span className="min-w-0 truncate">{message.taskReport.goal.title}</span>
+        </Link>
+      ) : null}
+      {message.stackedAsks?.map((stacked, index) => (
+        // Recovered by the server from an old reply's text: read-only, never a live form.
+        <div key={`stacked-${index}`} data-slot="manager-stacked-ask" className="mt-3 min-w-0 w-full max-w-2xl">
+          <ManagerQuestions source={null} origin={origin} messageId={`${message.id}-stacked-${index}`} ask={stacked.ask} answer={undefined} answerOnCard={false} closed={stacked.closed} />
+        </div>
+      ))}
       {message.ask ? (
-        <div className="mt-3 max-w-2xl">
-          <ManagerQuestions source={<DecisionSources message={message} origin={origin} />} origin={origin} messageId={message.id} ask={message.ask} answer={message.askAnswer} answerOnCard={answerOnCard} closed={message.askClosed} stale={message.askStale} superseded={superseded} />
+        <div className="mt-3 min-w-0 w-full max-w-2xl">
+          <ManagerQuestions source={<DecisionSources message={message} origin={origin} />} origin={origin} messageId={message.id} ask={message.ask} answer={message.askAnswer} answerOnCard={answerOnCard} closed={message.askClosed} stale={message.askStale} superseded={superseded} receipt={message.reviewPublishReceipt} advanced={message.reviewPublishAdvanced} />
         </div>
       ) : null}
       {message.stopped ? <p className="mt-1 text-sm text-muted-foreground italic">Response stopped.</p> : null}
@@ -524,11 +566,22 @@ function ResumeHint({ managerId, at }: { managerId: string; at: string }) {
 }
 
 /** One chat row. Memoized: a streaming reply re-renders only the message that grew. */
+/** Classic chat's "where it went" under a message a manager turn filed (item-a7bf0f), linked to its goal. */
+export function ManagerLandedLine({ message, workspaceId }: { message: ManagerMessage; workspaceId: string }) {
+  if (message.kind !== 'user' || !message.landed) return null
+  return (
+    <p data-slot="manager-landed" className="-mt-2 flex items-center justify-end gap-1.5 text-xs text-muted-foreground">
+      <CheckIcon className="size-3" aria-hidden="true" />
+      <Link to={goalPath(workspaceId, message.landed.goalId)} className="underline decoration-foreground/30 underline-offset-2 hover:text-foreground">{landingText(message.landed)}</Link>
+    </p>
+  )
+}
+
 export const ManagerMessageRow = memo(function ManagerMessageRow({
   message,
   origin,
   onDecide,
-  projects = NO_PROJECTS,
+  projects,
   answerOnCard = false,
   superseded = false,
   authLive = true,
@@ -551,9 +604,12 @@ export const ManagerMessageRow = memo(function ManagerMessageRow({
   planUsage?: ReplyUsage | undefined
   onDecide: DecideAction
 }) {
+  const inheritedProjects = useContext(ManagerProjectsContext)
   return (
-    <ManagerProjectsContext.Provider value={projects}>
-      <MessageBody message={message} origin={origin} onDecide={onDecide} projects={projects} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} planUsage={planUsage} />
+    <ManagerProjectsContext.Provider value={projects ?? inheritedProjects}>
+      <ChatOriginContext.Provider value={origin}>
+        <MessageBody message={message} origin={origin} onDecide={onDecide} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} planUsage={planUsage} />
+      </ChatOriginContext.Provider>
     </ManagerProjectsContext.Provider>
   )
 })
@@ -562,7 +618,6 @@ function MessageBody({
   message,
   origin,
   onDecide,
-  projects,
   answerOnCard,
   superseded,
   authLive,
@@ -576,7 +631,6 @@ function MessageBody({
   answerOnCard: boolean
   superseded: boolean
   authLive: boolean
-  projects: readonly ManagerReferenceProject[]
   onDecide: DecideAction
 }) {
   switch (message.kind) {
@@ -584,18 +638,33 @@ function MessageBody({
       return (
         <div data-slot="manager-user" data-message-id={message.id} className="flex flex-col items-end gap-2">
           {message.text ? (
-            <p data-slot="manager-user-bubble" className="max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm break-words whitespace-pre-wrap">{message.text}</p>
+            <div data-slot="manager-user-bubble" className="min-w-0 max-w-[80%] rounded-xl bg-muted px-4 py-2.5 text-sm wrap-anywhere md:max-w-[75%]">
+              <CollapsibleMessage text={message.text}>
+                <ChatMessageBody text={message.text} user messageId={message.id} />
+              </CollapsibleMessage>
+            </div>
           ) : null}
-          {message.attachments ? <UserAttachments managerId={origin.id} attachments={message.attachments} /> : null}
+          {message.attachments ? (
+            <ChatAttachments surface="manager" attachments={message.attachments.map(({ file, name }) => ({
+              url: managerAttachmentUrl(origin.id, file), file, name,
+            }))} />
+          ) : null}
         </div>
       )
     case 'assistant':
-      return <AssistantMessage message={message} origin={origin} projects={projects} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} planUsage={planUsage} />
+      return <AssistantMessage message={message} origin={origin} answerOnCard={answerOnCard} superseded={superseded} authLive={authLive} onRetry={onRetry} planUsage={planUsage} />
     case 'action':
       return <ActionCard origin={origin} message={message} onDecide={onDecide} />
     case 'notice':
       if (message.activity) return <ActivityNotice at={message.at} activity={message.activity} />
       if (message.agentSwitch) return <AgentSwitchNotice message={message} managerId={origin.id} />
+      if (message.goalLink) {
+        return (
+          <p data-slot="manager-notice" className="text-center text-xs text-muted-foreground">
+            <Link to={goalPath(message.goalLink.workspaceId, message.goalLink.goalId)} data-slot="manager-notice-goal" className="underline decoration-foreground/30 underline-offset-2 hover:text-foreground">{message.text}</Link>
+          </p>
+        )
+      }
       return <p data-slot="manager-notice" className="text-center text-xs text-muted-foreground">{message.text}</p>
   }
 }

@@ -1,0 +1,81 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { managerFixture } from '@/routes/manager/manager-fixtures'
+
+import { NewViewPhoneProvider } from './new-view-shell'
+import { WorkspaceSettingsPage } from './workspace-settings-page'
+
+vi.mock('@/api/goals', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useWorkspaceRoutines: () => ({ data: { routines: [] } }),
+}))
+
+vi.mock('@/api/managers', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useUpdateManager: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
+  useDeleteManager: () => ({ mutate: vi.fn(), isPending: false }),
+}))
+
+vi.mock('@/api/queries', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useProjects: () => ({ data: { bootProject: 'cezar', projects: [] } }),
+}))
+
+vi.mock('@/routes/manager/manager-agent-dialog', () => ({ ManagerAgentDialog: () => null }))
+vi.mock('@/routes/manager/manager-memory', () => ({ MemoryDialog: () => null }))
+vi.mock('./use-workspace-workflows', () => ({
+  useWorkspaceWorkflows: () => ({ groups: [], loading: false }),
+  resolveWorkspaceProjects: () => [],
+}))
+
+afterEach(() => {
+  cleanup()
+  vi.clearAllMocks()
+})
+
+describe('WorkspaceSettingsPage (no Checks row guard)', () => {
+  for (const phone of [false, true] as const) {
+    it(`never renders the Checks row, Check now button, or check interval select (${phone ? 'phone' : 'desktop'})`, () => {
+      const workspace = managerFixture({ id: 'ws1', name: 'Delivery', cronMinutes: 15 })
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/ws/ws1/settings']}>
+            <NewViewPhoneProvider value={phone}>
+              <WorkspaceSettingsPage workspace={workspace} />
+            </NewViewPhoneProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+
+      expect(screen.queryByText('Checks')).toBeNull()
+      expect(screen.queryByRole('button', { name: /Check now/i })).toBeNull()
+      expect(screen.queryByLabelText(/Check every/i)).toBeNull()
+      expect(document.getElementById('checks')).toBeNull()
+    })
+  }
+})
+
+describe('WorkspaceSettingsPage Add repo (item-5b4756)', () => {
+  it('offers Add repo under Projects, opening the folder, clone and new-project choices', async () => {
+    const workspace = managerFixture({ id: 'ws1', name: 'Delivery' })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/ws/ws1/settings']}>
+          <WorkspaceSettingsPage workspace={workspace} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const button = document.querySelector<HTMLButtonElement>('#projects [data-slot="nv-settings-add-repo"]')
+    expect(button?.textContent).toBe('Add repo')
+    fireEvent.pointerDown(button!, { button: 0, ctrlKey: false })
+    expect(await screen.findByText('Add a repo to Delivery')).toBeTruthy()
+    for (const slot of ['add-project-local', 'add-project-clone', 'add-project-create']) {
+      expect(document.querySelector(`[data-slot="${slot}"]`)).not.toBeNull()
+    }
+  })
+})

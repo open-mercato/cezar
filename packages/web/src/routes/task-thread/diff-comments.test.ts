@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   cleanAssetLabel,
   foreignEntries,
+  parseQuoteReview,
   holdsBareQuote,
   isAssetComment,
   QUOTE_EXCERPT_MAX,
@@ -36,6 +37,12 @@ describe('diff comments', () => {
   it('round-trips through the stored JSON and drops anything malformed', () => {
     const stored = JSON.stringify([A, { id: 'x', path: 'p', side: 'left', line: 1, body: 'b' }, null, 'junk', B])
     expect(parseDiffComments(stored)).toEqual([A, B])
+  })
+
+  it('keeps the GitHub source of a thread added to the chat, and drops a malformed one', () => {
+    const github = { ...A, id: 'g', github: { author: 'ada', url: 'https://github.com/o/r/pull/1#discussion_r1' } }
+    const broken = { ...B, github: { author: 3 } }
+    expect(parseDiffComments(JSON.stringify([github, broken]))).toEqual([github, B])
   })
 
   it('reads an empty, non-JSON or non-array text as no comments', () => {
@@ -330,6 +337,12 @@ describe('reply quote comments', () => {
     expect(foreignEntries(text)).toEqual([future])
     expect(parseDiffComments(text)).toEqual([A, Q])
     expect(foreignEntries('not json')).toEqual([])
+  })
+
+  it('reads a quotes-only review for a chat without diffs, and nothing else', () => {
+    expect(parseQuoteReview(`hi\n\n${formatDiffComments([Q])}`)?.items).toMatchObject([{ quote: true, body: Q.body }])
+    expect(parseQuoteReview(formatDiffComments([A, Q]))).toBeUndefined()
+    expect(parseQuoteReview('just text')).toBeUndefined()
   })
 
   it('is neither a line nor an asset comment', () => {

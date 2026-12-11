@@ -1,0 +1,307 @@
+import { QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
+import { createQueryClient } from '@/api/query-client'
+import type { ManagerSummary, Routine as ReadModelRoutine, WorkflowsResponse } from '@open-mercato/cezar-api-client'
+
+import { createGoal } from '@/api/goals'
+import { toast } from '@/components/ui/toaster'
+
+import { RoutineSheet, everyChoices } from './routine-detail'
+import { routineFromReadModel, type Routine, type RoutineActions, type WorkspaceRoutines } from './routines-source'
+
+vi.mock('./goals-source', () => ({ useWorkspaceGoals: () => ({ goals: [{ id: 'daily', title: 'Daily notes', done: false }] }) }))
+vi.mock('@/api/goals', async (importOriginal) => ({ ...(await importOriginal<object>()), createGoal: vi.fn(async () => ({ goal: { id: 'g-new', title: 'New' } })) }))
+vi.mock('@/components/ui/toaster', async (importOriginal) => ({ ...(await importOriginal<object>()), toast: vi.fn() }))
+vi.mock('@/api/queries', async (importOriginal) => ({ ...(await importOriginal<object>()), useProjects: () => ({ data: { projects: [] } }) }))
+vi.mock('./routines-source', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  projectWorkflows: vi.fn(async () => ({
+    workflows: [
+      { name: 'quick-task', description: 'One step', steps: [], capabilities: {} },
+      { name: 'triage', description: 'Sort issues', steps: [], capabilities: {} },
+    ],
+  }) as unknown as WorkflowsResponse),
+}))
+
+const workspace = { id: 'm1', name: 'Personal', jobs: [{ id: 'j1', name: 'Check', prompt: 'check my PRs', everyMinutes: 240, enabled: true }], connectedProjectIds: ['notes', 'site'] } as unknown as ManagerSummary
+const names = new Map([['notes', 'notes'], ['site', 'site']])
+const WEEK = { runs: 0, done: 0, nothing: 0, cancelled: 0, failed: 0, running: 0, queued: 0 }
+
+const brief = (extra: Partial<ReadModelRoutine> = {}) => routineFromReadModel({
+  id: 'automation:notes:a1',
+  source: { kind: 'automation', projectId: 'notes', automationId: 'a1', automationKind: 'schedule' },
+  managerId: 'm1',
+  goalId: 'daily',
+  name: 'Daily notes brief',
+  enabled: true,
+  pausedWithGoal: false,
+  trigger: { kind: 'schedule', schedules: [{ type: 'daily', hour: 7, minute: 45 }], label: 'every day at 07:45' },
+  target: { kind: 'run-task', projectId: 'notes', workflow: 'quick-task', prompt: 'Summarise yesterday’s notes into three bullets.' },
+  // The read model already answers a goal routine with no saved report as `every` (summary).
+  reportMode: 'every',
+  runs: [],
+  week: WEEK,
+  ...extra,
+} as ReadModelRoutine, workspace, names)
+
+const job = () => brief({
+  id: 'job:j1',
+  source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' },
+  trigger: { kind: 'interval', everyMinutes: 240, label: 'every 4 hours' },
+  target: { kind: 'ask-manager', prompt: 'check my PRs' },
+})
+
+function mockActions(): RoutineActions {
+  return {
+    busy: false,
+    setOn: vi.fn(async () => {}),
+    runNow: vi.fn(async () => {}),
+    remove: vi.fn(async () => {}),
+    createJob: vi.fn(async () => 'job:x'),
+    createAutomation: vi.fn(async () => 'automation:notes:x'),
+    setGoal: vi.fn(async () => {}),
+    setReport: vi.fn(async () => {}),
+    edit: vi.fn(async () => {}),
+    moveToProject: vi.fn(async () => 'automation:site:b9'),
+  }
+}
+
+// Radix Select scrolls its item into view; jsdom has none.
+beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
+
+/** The cockpit's Select (not native): read the offered labels, or pick one. */
+async function optionsOf(label: string): Promise<string[]> {
+  fireEvent.click(screen.getByLabelText(label))
+  const labels = (await screen.findAllByRole('option')).map((option) => option.textContent ?? '')
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
+  return labels
+}
+async function pick(label: string, option: string) {
+  fireEvent.click(screen.getByLabelText(label))
+  fireEvent.click(await screen.findByRole('option', { name: option }))
+  await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
+}
+
+function open(routine: Routine, actions = mockActions(), onOpen = vi.fn(), selected: string = routine.id) {
+  const data: WorkspaceRoutines = { routines: [routine], loading: false, automationsOff: false, projects: [{ id: 'notes', name: 'notes' }, { id: 'site', name: 'site' }] }
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter>
+        <RoutineSheet workspace={workspace} data={data} actions={actions} selected={selected} goalId={null} attention={null} onClose={() => {}} onOpen={onOpen} onShowOverlap={() => {}} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  return { actions, onOpen, chip: (slot: string) => document.querySelector(`[data-slot="${slot}"]`) as HTMLElement }
+}
+
+describe('routine sheet: every chip of the sentence is editable', () => {
+  afterEach(cleanup)
+
+  it('reads a goal routine with no saved report as a summary', () => {
+    const { chip } = open(brief())
+    expect(chip('routine-chip-report').textContent).toBe('a summary of every run')
+    fireEvent.click(chip('routine-chip-report'))
+    expect(screen.getByRole('button', { name: /^Summary/ }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('picks days and time, saving each settled change', async () => {
+    const { actions, chip } = open(brief())
+    expect(chip('routine-chip-when').textContent).toBe('Every day at 07:45')
+    fireEvent.click(chip('routine-chip-when'))
+    fireEvent.click(screen.getByRole('button', { name: 'Weekdays' }))
+    expect(actions.edit).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { when: { k: 'weekdays', at: '07:45' } })
+    const time = screen.getByLabelText('Time')
+    fireEvent.change(time, { target: { value: '08:30' } })
+    expect(actions.edit).toHaveBeenCalledTimes(1)
+    fireEvent.blur(time)
+    expect(actions.edit).toHaveBeenLastCalledWith(expect.anything(), { when: { k: 'weekdays', at: '08:30' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Weekly' }))
+    await pick('Day', 'Friday')
+    expect(actions.edit).toHaveBeenLastCalledWith(expect.anything(), { when: { k: 'weekly', day: 5, at: '08:30' } })
+  })
+
+  it('picks one of the project’s workflows', async () => {
+    const { actions, chip } = open(brief())
+    fireEvent.click(chip('routine-chip-workflow'))
+    await waitFor(async () => expect(await optionsOf('Workflow')).toEqual(['quick-task · One step', 'triage · Sort issues']))
+    await pick('Workflow', 'triage · Sort issues')
+    expect(actions.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { workflow: 'triage' })
+  })
+
+  it('moves it to another of the workspace’s projects and follows it there', async () => {
+    const { actions, chip, onOpen } = open(brief())
+    fireEvent.click(chip('routine-chip-project'))
+    expect(await optionsOf('Project')).toEqual(['notes', 'site'])
+    await pick('Project', 'site')
+    expect(actions.moveToProject).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), 'site')
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith('automation:site:b9'))
+  })
+
+  it('changes how it reports through the row’s report save', () => {
+    const { actions, chip } = open(brief())
+    fireEvent.click(chip('routine-chip-report'))
+    fireEvent.click(screen.getByRole('button', { name: /^Silent/ }))
+    expect(actions.setReport).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), 'silent')
+    fireEvent.click(screen.getByRole('button', { name: /^Failures only/ }))
+    expect(actions.setReport).toHaveBeenLastCalledWith(expect.anything(), 'fail')
+  })
+
+  it('shows the whole prompt and saves an edit', () => {
+    const { actions, chip } = open(brief())
+    fireEvent.click(chip('routine-chip-prompt'))
+    const box = screen.getByLabelText('What should the task do each time?') as HTMLTextAreaElement
+    expect(box.value).toBe('Summarise yesterday’s notes into three bullets.')
+    const save = within(document.querySelector('[data-slot="routine-part-editor"]') as HTMLElement).getByRole('button', { name: 'Save' })
+    expect((save as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(box, { target: { value: 'Summarise yesterday’s notes into five bullets.' } })
+    fireEvent.click(save)
+    expect(actions.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), { prompt: 'Summarise yesterday’s notes into five bullets.' })
+  })
+
+  it('edits a manager job’s interval and prompt; its answers always post', async () => {
+    const { actions, chip } = open(job())
+    expect(chip('routine-chip-workflow')).toBeNull()
+    expect(chip('routine-chip-report').tagName).toBe('SPAN')
+    fireEvent.click(chip('routine-chip-when'))
+    expect((screen.getByRole('button', { name: 'Daily' }) as HTMLButtonElement).disabled).toBe(true)
+    await pick('How often', 'hour')
+    expect(actions.edit).toHaveBeenCalledWith(expect.objectContaining({ id: 'job:j1' }), { when: { k: 'every', minutes: 60 } })
+    fireEvent.click(chip('routine-chip-prompt'))
+    fireEvent.change(screen.getByLabelText('What should the manager do each time?'), { target: { value: 'check my PRs and issues' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(actions.edit).toHaveBeenLastCalledWith(expect.anything(), { prompt: 'check my PRs and issues' })
+  })
+
+  it('leaves a GitHub-event routine’s trigger to the automation editor', () => {
+    const { chip } = open(brief({
+      source: { kind: 'automation', projectId: 'notes', automationId: 'a1', automationKind: 'github' },
+      trigger: { kind: 'github-event', events: ['issue.opened'], label: 'when an issue is opened' },
+    } as Partial<ReadModelRoutine>))
+    expect(chip('routine-chip-when').tagName).toBe('SPAN')
+    expect(chip('routine-chip-workflow').tagName).toBe('BUTTON')
+  })
+
+  it('offers the workspace itself for a routine that serves no goal, and moves it back there', async () => {
+    const { actions } = open(brief({ goalId: null }))
+    expect(screen.getByLabelText('The goal it serves').textContent).toContain('The workspace itself')
+    expect(await optionsOf('The goal it serves')).toEqual(['Daily notes', 'The workspace itself', 'A new recurring goal for it'])
+    cleanup()
+    const moved = open(brief())
+    await pick('The goal it serves', 'The workspace itself')
+    await waitFor(() => expect(moved.actions.setGoal).toHaveBeenCalledWith(expect.objectContaining({ id: 'automation:notes:a1' }), null))
+    expect(actions.setGoal).not.toHaveBeenCalled()
+  })
+
+  it('names a stored interval the picker does not offer (every week) instead of showing another', async () => {
+    expect(everyChoices([60, 240], 10080)).toEqual([60, 240, 10080])
+    expect(everyChoices([60, 240], 60)).toEqual([60, 240])
+    const { chip } = open(brief({ id: 'job:j1', source: { kind: 'manager-job', managerId: 'm1', jobId: 'j1' }, trigger: { kind: 'interval', everyMinutes: 10080, label: 'every 7 days' }, target: { kind: 'ask-manager', prompt: 'weekly' } }))
+    fireEvent.click(chip('routine-chip-when'))
+    expect(screen.getByLabelText('How often').textContent).toContain('7 days')
+  })
+})
+
+describe('routine sheet: the Runs log', () => {
+  afterEach(cleanup)
+
+  // A GitHub poll every 15 minutes: each tick a "nothing to do" and an already-handled PR #16.
+  const pr = { kind: 'pr' as const, label: 'PR #16', projectId: 'notes', number: 16, url: 'https://github.com/acme/notes/pull/16' }
+  const at = (minutes: number) => new Date(Date.parse('2026-12-01T22:09:00Z') - minutes * 60_000).toISOString()
+  const ticks = Array.from({ length: 6 }, (_, tick) => [
+    { id: `log:n${tick}`, at: at(tick * 15), outcome: 'nothing' as const, summary: 'Scheduled check completed.', destination: { kind: 'none' as const, label: 'Nothing to do' } },
+    { id: `log:d${tick}`, at: at(tick * 15), outcome: 'nothing' as const, summary: 'A durable receipt already exists for this automation and event.', destination: pr },
+  ]).flat()
+  const launched = { id: 'run:r1', at: at(200), outcome: 'done' as const, summary: 'Reviewed the checkout PR', destination: { kind: 'task' as const, label: 'Task · review', projectId: 'notes', runId: 'r1' } }
+  const polling = () => brief({ runs: [...ticks, launched], week: { ...WEEK, runs: 13, done: 1, nothing: 12 } })
+  const rows = () => [...document.querySelectorAll('[data-slot="routine-runs"] button[aria-expanded]')].filter((row) => row.getAttribute('aria-label') !== 'What the dots mean').map((row) => row.getAttribute('aria-label'))
+
+  it('lists only the run that did something and folds the quiet checks into one line', () => {
+    open(polling())
+    const runs = document.querySelector('[data-slot="routine-runs"]') as HTMLElement
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).toContain('Reviewed the checkout PR')
+    // 6 no-match ticks + PR #16 once.
+    const fold = runs.querySelectorAll('[data-slot="routine-quiet-checks"]')
+    expect(fold).toHaveLength(1)
+    expect(fold[0]!.textContent).toMatch(/^7 quiet checks · last /)
+    expect(runs.textContent).toContain('This week, 13 runs: 1 did something · 12 quiet checks')
+    expect(runs.textContent).not.toMatch(/durable receipt/i)
+  })
+
+  it('shows the quiet checks on request, the handled PR once and in plain words', () => {
+    open(polling())
+    const toggle = screen.getByRole('button', { name: 'Show quiet checks' })
+    fireEvent.click(toggle)
+    expect(screen.getByRole('button', { name: 'Hide quiet checks' }).getAttribute('aria-pressed')).toBe('true')
+    expect(document.querySelector('[data-slot="routine-quiet-checks"]')).toBeNull()
+    expect(rows()).toHaveLength(8)
+    expect(rows().filter((label) => label?.includes('Already handled · PR #16'))).toHaveLength(1)
+    const runs = document.querySelector('[data-slot="routine-runs"]') as HTMLElement
+    expect(runs.textContent).not.toMatch(/durable receipt/i)
+  })
+
+  it('labels a run started by hand as Manual, at the top of the log', () => {
+    const manual = { id: 'run:r2', at: at(0), outcome: 'done' as const, summary: 'Checked by hand', destination: { kind: 'none' as const, label: 'Here' }, manual: true }
+    open(brief({ runs: [manual, launched] as ReadModelRoutine['runs'], week: { ...WEEK, runs: 2, done: 2 } }))
+    expect(rows()[0]).toMatch(/· Manual · Checked by hand$/)
+    expect(rows()[1]).not.toContain('Manual')
+    expect(document.querySelectorAll('[data-slot="routine-run-manual"]')).toHaveLength(1)
+  })
+
+  it('offers Run now on a manager job and starts it', async () => {
+    const { actions } = open(job())
+    const button = document.querySelector('[data-slot="run-now-button"]') as HTMLButtonElement
+    expect(button.textContent).toBe('Run now')
+    fireEvent.click(button)
+    await waitFor(() => expect(actions.runNow).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(button.textContent).toBe('Started'))
+  })
+
+  it('Run it again on a job queued behind the manager\'s turn says it is queued, not started (#2616)', async () => {
+    const actions = { ...mockActions(), runNow: vi.fn(async () => ({ queued: true })) }
+    const routine = job()
+    const data: WorkspaceRoutines = { routines: [routine], loading: false, automationsOff: false, projects: [] }
+    const attention = { tone: 'bad' as const, short: 'Last run failed', text: 'boom', fix: { label: 'Run it again', action: 'run-now' as const } }
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter>
+          <RoutineSheet workspace={workspace} data={data} actions={actions} selected={routine.id} goalId={null} attention={attention} onClose={() => {}} onOpen={() => {}} onShowOverlap={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Run it again' }))
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Queued: it runs when the manager’s current turn ends.'))
+  })
+
+  it('offers no toggle when every run did something', () => {
+    open(brief({ runs: [launched], week: { ...WEEK, runs: 1, done: 1 } }))
+    expect(screen.queryByRole('button', { name: /quiet checks/ })).toBeNull()
+    expect(rows()).toHaveLength(1)
+  })
+})
+
+describe('new routine', () => {
+  afterEach(cleanup)
+
+  it('retries only the filing after a failed link, never adding the routine twice', async () => {
+    const actions = mockActions()
+    vi.mocked(actions.setGoal).mockRejectedValueOnce(new Error('Goal link failed.'))
+    const onOpen = vi.fn()
+    vi.mocked(createGoal).mockClear()
+    open(brief(), actions, onOpen, 'new')
+    fireEvent.change(screen.getByLabelText('What should the manager do each time?'), { target: { value: 'check my PRs' } })
+    fireEvent.click(document.querySelector('[data-slot="routine-create"]')!)
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/Added the routine, but could not file it.*Goal link failed/))
+    expect(onOpen).not.toHaveBeenCalled()
+    fireEvent.click(document.querySelector('[data-slot="routine-create"]')!)
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith('job:x'))
+    expect(actions.createJob).toHaveBeenCalledTimes(1)
+    expect(createGoal).toHaveBeenCalledTimes(1)
+    expect(actions.setGoal).toHaveBeenCalledTimes(2)
+    expect(actions.setGoal).toHaveBeenLastCalledWith({ id: 'job:x', goalId: null, source: { kind: 'job', job: { id: 'x' } } }, 'g-new')
+  })
+})

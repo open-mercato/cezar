@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { reviewRunPrPin } from '@open-mercato/cezar-contract';
 import type { AgentEvent, AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
 import { prCheckoutDir, RunStore } from '../runs/store.ts';
 import { buildClaudeArgs } from '../core/claude-cli-runner.ts';
@@ -404,6 +405,16 @@ describe('a read-only workflow', { timeout: 30_000 }, () => {
     expect(contV2.userPrompt).toContain(v2Sha);
     expect(contV2.userPrompt).toContain(prTree);
     expect(contV2.userPrompt).toContain(join(prDir, 'pr-1.diff'));
+    expect(reviewRunPrPin(store.getRun(id)!)).toMatchObject({ number: 1, headSha: v2Sha });
+    const settledStatus = store.getRun(id)!.status;
+    store.updateRun(id, { status: 'waiting' });
+    store.recordTaskAsk(id, {
+      requestId: 'refreshed-review', askedAt: new Date().toISOString(),
+      questions: [{ header: 'Publish', question: 'Approve the review?', options: [{ label: 'Approve' }, { label: 'Discard' }] }],
+      preview: { kind: 'review', body: 'Fresh review.' },
+    });
+    expect(store.getRun(id)?.asks?.at(-1)?.preview?.reviewHeadSha).toBe(v2Sha);
+    store.updateRun(id, { status: settledStatus });
 
     // Another push, then a --fresh Continue: fresh context has no prior steps, so it must still get the new head and paths.
     const v3Sha = await pushPrHead(origin, { 'a.txt': 'one\nv3\n' }, 1);
@@ -428,6 +439,7 @@ describe('a read-only workflow', { timeout: 30_000 }, () => {
     const contPr2 = captured.launches[beforePr2]!.spec;
     expect(contPr2.userPrompt).toContain(pr2Sha);
     expect(contPr2.userPrompt).toContain(join(prDir, 'pr-2.diff'));
+    expect(reviewRunPrPin(store.getRun(id)!)).toMatchObject({ number: 1, headSha: v3Sha });
   });
 
   it('exports the PR on Continue for a legacy built-in review-pr record predating github.pr-checkout', async () => {

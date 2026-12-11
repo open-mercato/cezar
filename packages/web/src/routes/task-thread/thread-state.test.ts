@@ -454,6 +454,31 @@ describe('reduceThread — mixed v1+v2 files (the dedup rule)', () => {
     expect(kinds(turns[0]!.items)).toEqual(['tool', 'message'])
     expect((turns[0]!.items[1] as UiMessageItem).text).toBe('All done.')
   })
+
+  // #2310 strips `CEZ:ASK-CLOSE` from the v1 twin only; the reply rendered twice (run 619ccfa2).
+  it('matches a v1 twin against a v2 message that still carries CEZ:ASK-CLOSE before CEZ:DONE', () => {
+    const { turns } = reduceThread([
+      line(1, 'turn.started', { turnId: 'turn_1' }),
+      line(2, 'item.completed', {
+        item: { kind: 'message', id: 'item_1', role: 'assistant', text: 'PR opened.\n\nCEZ:ASK-CLOSE agents-md-pr answered: PR opened\nCEZ:DONE' },
+      }),
+      line(3, 'text', { text: 'PR opened.' }),
+    ])
+    expect(kinds(turns[0]!.items)).toEqual(['message'])
+    expect((turns[0]!.items[0] as UiMessageItem).text).toBe('PR opened.')
+  })
+
+  it('matches a v1 twin when CEZ:ASK-CLOSE precedes a new CEZ:ASK card', () => {
+    const ask = '{"id":"next","questions":[{"header":"Next","question":"Which way?","multiSelect":false,"options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}]}'
+    const { turns } = reduceThread([
+      line(1, 'turn.started', { turnId: 'turn_1' }),
+      line(2, 'item.completed', {
+        item: { kind: 'message', id: 'item_1', role: 'assistant', text: `Analysis.\n\nCEZ:ASK-CLOSE old-card superseded\nCEZ:ASK ${ask}` },
+      }),
+      line(3, 'text', { text: 'Analysis.' }),
+    ])
+    expect(kinds(turns[0]!.items)).toEqual(['message'])
+  })
 })
 
 describe('reduceThread — legacy per-delta transcripts (codex/opencode runs recorded before v1 text coalescing)', () => {
@@ -1180,6 +1205,14 @@ describe('reduceThread — AskUser cards (#473)', () => {
     ).toBe(false)
   })
 
+  it('drops a corrupt ask.requested preview instead of keeping invalid fields', () => {
+    const ask = allItems([
+      line(1, 'ask.requested', { ...ASK, preview: { kind: 'review', prUrl: 42 } }),
+    ]).find((i) => i.kind === 'ask')
+    expect(ask).toMatchObject({ kind: 'ask', id: 'ask_1' })
+    expect(ask).not.toHaveProperty('preview')
+  })
+
   it('strips a CEZ:ASK marker from a v2 assistant message when its turn holds the ask card', () => {
     const markerJson = JSON.stringify({ questions: ASK.questions })
     const msg = allItems([
@@ -1189,6 +1222,16 @@ describe('reduceThread — AskUser cards (#473)', () => {
       line(2, 'ask.requested', ASK),
     ]).find((i) => i.kind === 'message') as { text: string } | undefined
     expect(msg?.text).toBe('Pick one.')
+  })
+
+  it('strips stacked and broken card lines while keeping a prose mention', () => {
+    const card = (id: string) => `CEZ:ASK ${JSON.stringify({ id, questions: ASK.questions })}`
+    const raw = `As CEZ:ASK {"id":"x"} rules say, two cards follow.\n\n${card('a')}\nCEZ:ASK {broken\n${card('b')}`
+    const msg = allItems([
+      line(1, 'item.completed', { item: { kind: 'message', id: 'm1', role: 'assistant', text: raw } }),
+      line(2, 'ask.requested', ASK),
+    ]).find((i) => i.kind === 'message') as { text: string } | undefined
+    expect(msg?.text).toBe('As CEZ:ASK {"id":"x"} rules say, two cards follow.')
   })
 
   it('suppresses a complete provisional marker during the active turn', () => {
@@ -1204,21 +1247,14 @@ describe('reduceThread — AskUser cards (#473)', () => {
     expect(msg?.text).toBe('Pick one.')
   })
 
-  // Regression (blank-question bug): a marker whose card never materialized —
-  // invalid payload, or the session died before turn-end emitted ask.requested —
-  // must stay visible. The card is the only other place the questions exist;
-  // stripping without it deletes the agent's question from the thread entirely.
-  it('keeps a CEZ:ASK marker visible when no ask card landed in the turn', () => {
-    const raw = 'Zanim pójdziemy dalej, trzy pytania:\n\nCEZ:ASK {"questions":[]}'
-    const msg = allItems([
-      line(1, 'item.completed', {
-        item: { kind: 'message', id: 'm1', role: 'assistant', text: raw },
-      }),
-    ]).find((i) => i.kind === 'message') as { text: string } | undefined
-    expect(msg?.text).toBe(raw)
+  it('hides a legacy v1 ask with no structured event and keeps adjacent prose and code', () => {
+    // A fence with real code stays literal; one that only wraps a directive would go (item-c466d0).
+    const raw = 'Before.\n\n```text\n# declare it\nCEZ:PR=2616\n```\n\nCEZ:ASK {"questions":[]}\nAfter.'
+    const msg = allItems([line(1, 'text', { text: raw })]).find((i) => i.kind === 'message')
+    expect(msg).toMatchObject({ text: 'Before.\n\n```text\n# declare it\nCEZ:PR=2616\n```\n\nAfter.' })
   })
 
-  it('restores a hard-invalid marker when the active turn settles without a card', () => {
+  it('keeps the raw marker hidden when the active turn settles without a card', () => {
     const raw = 'Pick one.\n\nCEZ:ASK {"questions":[]}'
     const events = [
       line(1, 'item.completed', {
@@ -1232,21 +1268,20 @@ describe('reduceThread — AskUser cards (#473)', () => {
       (item) => item.kind === 'message',
     ) as { text: string } | undefined
     expect(active?.text).toBe('Pick one.')
-    expect(settled?.text).toBe(raw)
+    expect(settled?.text).toBe('Pick one.')
   })
 
-  it("an ask card in ANOTHER turn does not license stripping this turn's marker", () => {
-    const raw = 'Second turn question:\n\nCEZ:ASK {"questions":[]}'
+  it('keeps a prior turn’s ask card when the current turn streams a partial directive', () => {
     const { turns } = reduceThread([
       line(1, 'text', { text: 'options' }),
       line(2, 'ask.requested', ASK),
       line(3, 'user-message', { text: 'Library: date-fns', imageCount: 0 }),
-      line(4, 'item.completed', {
-        item: { kind: 'message', id: 'm2', role: 'assistant', text: raw },
+      line(4, 'item.updated', {
+        item: { kind: 'message', id: 'm2', role: 'assistant', text: 'Second turn.\n\nCEZ:AS' },
       }),
-    ])
-    const msg = turns.at(-1)!.items.find((i) => i.kind === 'message') as { text: string } | undefined
-    expect(msg?.text).toBe(raw)
+    ], { activeTurn: true })
+    expect(turns[0]!.items).toContainEqual(expect.objectContaining({ kind: 'ask', id: ASK.requestId }))
+    expect(turns.at(-1)!.items.find((i) => i.kind === 'message')).toMatchObject({ text: 'Second turn.' })
   })
 })
 

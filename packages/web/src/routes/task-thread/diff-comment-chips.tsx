@@ -1,5 +1,6 @@
 import { FileIcon, MousePointerClickIcon, TextQuoteIcon, XIcon } from 'lucide-react'
 
+import { GithubIcon } from '@/components/icons'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Link } from '@/lib/project-router'
 
@@ -53,7 +54,7 @@ export function DiffCommentChips({
         const label = `${name} ${span}`
         // Spoken: the side in words (`−4` and `+4` must not sound alike) and never the body —
         // a 4000-character note read out on every chip. The body is the tooltip.
-        const where = linesLabel(comment)
+        const where = comment.github ? `${linesLabel(comment)}, GitHub review by ${comment.github.author}` : linesLabel(comment)
         return (
           <Tooltip key={comment.id}>
             <TooltipTrigger asChild>
@@ -62,7 +63,7 @@ export function DiffCommentChips({
                 className="flex h-8 max-w-[260px] items-center overflow-hidden rounded-md border border-border bg-muted/40 text-xs text-foreground"
               >
                 <span aria-hidden="true" className="flex h-full items-center border-r border-border px-2 text-muted-foreground">
-                  <FileIcon className="size-3.5" />
+                  {comment.github ? <GithubIcon className="size-3.5" /> : <FileIcon className="size-3.5" />}
                 </span>
                 {onOpen ? (
                   <button
@@ -90,7 +91,7 @@ export function DiffCommentChips({
                 )}
                 <button
                   type="button"
-                  aria-label={`Remove comment on ${name} ${where}`}
+                  aria-label={`Remove ${comment.github ? 'GitHub review comment' : 'comment'} on ${name} ${where}`}
                   onClick={() => onRemove(comment.id)}
                   className="flex h-full items-center px-1.5 text-soft-foreground hover:bg-muted hover:text-foreground"
                 >
@@ -167,6 +168,18 @@ function AssetCommentChip({
         </div>
       </TooltipContent>
     </Tooltip>
+  )
+}
+
+/** Reply quotes only — a chat with no diff or assets to comment on (the manager). */
+export function QuoteChips({ comments, onRemove }: { comments: readonly QuoteComment[]; onRemove: (id: string) => void }) {
+  if (comments.length === 0) return null
+  return (
+    <TooltipProvider delayDuration={300}>
+      {comments.map((comment) => (
+        <QuoteCommentChip key={comment.id} comment={comment} onRemove={onRemove} />
+      ))}
+    </TooltipProvider>
   )
 }
 

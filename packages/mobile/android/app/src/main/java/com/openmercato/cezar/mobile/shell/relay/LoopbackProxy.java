@@ -62,7 +62,7 @@ public final class LoopbackProxy implements Closeable {
             "host", "origin", "cookie", "authorization", "x-cezar-runtime-handoff", "forwarded", "x-real-ip", "user-agent", "expect",
             "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"));
     private static final Set<String> DROPPED_RESPONSE = new HashSet<>(Arrays.asList(
-            "set-cookie", "www-authenticate",
+            "set-cookie", "www-authenticate", "x-cezar-forge-not-delivered",
             "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"));
 
     private final Tunnel tunnel;
@@ -135,8 +135,14 @@ public final class LoopbackProxy implements Closeable {
 
     /** The 502 for a request this proxy cannot deliver (RELAY_PROTOCOL.md § 10.1), with its reason when known. */
     private void unreachable(OutputStream out) throws IOException {
+        unreachable(out, false);
+    }
+
+    private void unreachable(OutputStream out, boolean beforeOpen) throws IOException {
         Why source = why;
-        plain(out, 502, source == null ? null : unreachableHeaders(source.reason(), source.computer()), true);
+        Unreachable reason = source == null ? null : source.reason();
+        String marker = beforeOpen && reason == Unreachable.PEER_OFFLINE ? "x-cezar-forge-not-delivered: 1\r\n" : "";
+        plain(out, 502, reason == null ? null : unreachableHeaders(reason, source.computer()) + marker, true);
     }
 
     /** Told once when the shell served from the cache turned out stale: the page should load again. */
@@ -369,7 +375,7 @@ public final class LoopbackProxy implements Closeable {
     private boolean exchange(Socket socket, InputStream in, OutputStream out, ProxyRequest request) throws IOException {
         BundleCache.Kind kind = cache == null ? BundleCache.Kind.NONE
                 : BundleCache.kindOf(request.method, request.target, request.header("sec-fetch-dest"), request.header("accept"));
-        if (kind != BundleCache.Kind.NONE) {
+        if (kind != BundleCache.Kind.NONE && BundleCache.mayReuse(request.headers)) {
             BundleCache.Entry hit = cache.get(kind, request.target);
             if (hit != null) {
                 // The shell paints at once; a newer one is fetched behind it, once the session is up.
@@ -381,7 +387,7 @@ public final class LoopbackProxy implements Closeable {
         if (session == null) {
             // Background or closed: the page is not on screen. Otherwise no session came up in time.
             if (closed || !serving) plain(out, 503, "retry-after: 1\r\n", true);
-            else unreachable(out);
+            else unreachable(out, true);
             return false;
         }
         TunnelStream stream;

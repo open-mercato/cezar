@@ -45,9 +45,16 @@ export const capabilitiesSchema = z.object({
    * `true` means the task's Preview tab may offer Design Mode (spec
    * `.ai/specs/2026-10-09-design-mode.md`): click an element of the task's app and send a note
    * about it to the agent. It needs a second loopback listener that re-serves the app with a picker
-   * injected, so it exists only on a LOCAL cockpit, and `CEZ_DESIGN_MODE=0` turns it off there too.
+   * injected, so it exists on a LOCAL cockpit (or a hosted one that opted in with `CEZ_DESIGN_MODE=hosted`),
+   * and `CEZ_DESIGN_MODE=0` turns it off.
    */
   designMode: z.boolean(),
+  /**
+   * How Design Mode's picker reaches the app (spec `.ai/specs/2026-11-28-hosted-design-mode.md`):
+   * `mirror` is the local loopback re-serve; `host` means the hosting ingress injects it. Absent
+   * when `designMode` is false, and optional so an older server still parses.
+   */
+  designPicker: z.enum(['mirror', 'host']).optional(),
   followups: z.boolean(),
   /**
    * `true` means this cockpit has the project workspace (#1608): `/p/:id/workspace?preview=<url>`
@@ -103,6 +110,9 @@ export const capabilitiesSchema = z.object({
   tokenUsageMetrics: z.boolean(),
   /** Current backend-reported-cost presentation policy. */
   costMetrics: z.boolean(),
+  /** `CEZ_TRIAL=1`: this cockpit runs on a throwaway copy of the user's data (TRY-ON-MY-DATA.md);
+   *  the cockpit shows a trial banner. Sent only when true. */
+  trial: z.literal(true).optional(),
 });
 export type Capabilities = z.infer<typeof capabilitiesSchema>;
 
@@ -166,6 +176,16 @@ export const healthResponseSchema = z.object({
   instanceId: z.string().optional(),
   /** Absent where `statfs` is unavailable or fails. */
   disk: diskInfoSchema.optional(),
+  /**
+   * The builds behind this process and on disk now (item-c8c69a), so the health push can raise
+   * "New version ready" / "Restart to update" on an idle cockpit. Mirrors the `x-cezar-build`,
+   * `x-cezar-disk-build` and `x-cezar-server-disk` headers. Absent when none is known (tsx dev).
+   */
+  build: z.object({
+    web: z.string().nullable(),
+    diskWeb: z.string().nullable(),
+    server: z.enum(['same', 'changed']).nullable(),
+  }).optional(),
   /**
    * What waits on the user, counts only — sent to an authenticated reader alone (a phone through
    * the relay, or a hosted cockpit) and absent in local mode, where health is CORS-open. Absent
