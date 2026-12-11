@@ -4535,6 +4535,54 @@ describe('ManagerEngine', () => {
         expect(store.message(id, splitCard.id)).toMatchObject({ status: 'dismissed', result: 'Goal merged' });
       });
 
+      it('goal cleanup keeps a goal with a queued message, refuses a done target, and dismisses its pending proposal cards', async () => {
+        const { goals, engine, id } = await setup();
+        const at = '2026-12-11T09:00:00.000Z';
+        const keep = goals.create(id, { title: 'Example goal A' }, at);
+        const busy = goals.create(id, { title: 'Example goal B' }, at);
+        const other = goals.create(id, { title: 'Example goal C' }, at);
+        const done = goals.create(id, { title: 'Example goal D' }, at);
+        goals.merge(id, done.id, keep.id, at);
+        expect(goals.get(id, done.id)?.status).toBe('done');
+        expect(await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge', goalIds: [busy.id], targetGoalId: done.id, goalId: done.id },
+        })).toMatchObject({ status: 409 });
+
+        // Another goal's turn holds the queue, so a message to `busy` waits behind it.
+        backend.scripts.push({ hold: true }, say('Other reply'), say('Busy reply'));
+        engine.sendGoalMessage(id, other.id, 'Working on C');
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+        engine.sendGoalMessage(id, busy.id, 'Please look at B');
+        const queued = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [busy.id], targetGoalId: keep.id, goalId: keep.id },
+        });
+        const queuedId = 'actionId' in queued ? queued.actionId : '';
+        await engine.decide(id, queuedId, 'approve');
+        expect(store.message(id, queuedId)).toMatchObject({ status: 'failed', result: expect.stringContaining('has a message waiting for a reply') });
+        expect(goals.get(id, busy.id)).toBeDefined();
+        backend.open[0]?.finish();
+        await settled(engine);
+
+        const proposalCard = {
+          id: 'proposal-on-busy',
+          seq: store.nextSeq(id),
+          at,
+          kind: 'action' as const,
+          action: { type: 'goal-proposal' as const, proposalKind: 'add-to-goal' as const, goalId: busy.id, title: 'More for B', text: 'More for B' },
+          reason: 'test',
+          status: 'pending' as const,
+        };
+        store.persistMessage(id, proposalCard);
+        const later = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [busy.id], targetGoalId: keep.id, goalId: keep.id },
+        });
+        const laterId = 'actionId' in later ? later.actionId : '';
+        await engine.decide(id, laterId, 'approve');
+        expect(store.message(id, laterId)).toMatchObject({ status: 'done' });
+        expect(goals.get(id, busy.id)).toBeUndefined();
+        expect(store.message(id, proposalCard.id)).toMatchObject({ status: 'dismissed', result: 'Goal merged' });
+      });
+
       it('approving a new-goal proposal enqueues its kickoff as seeded so direct workspace chat runs ahead of it', async () => {
         const { engine, id } = await setup();
         backend.scripts.push({ hold: true }, say('Direct workspace reply'), say('Seeded goal reply'));

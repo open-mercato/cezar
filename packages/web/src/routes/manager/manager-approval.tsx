@@ -98,6 +98,15 @@ const CLEANUP_GOALS_COPY: Record<'merge' | 'merge-and-delete' | 'delete', { titl
   },
 }
 
+function CleanupGoalFacts({ action }: { action: Extract<ManagerActionRequest, { type: 'cleanup-goals' }> }) {
+  return (
+    <>
+      {action.targetGoalTitle || action.targetGoalId ? <Fact label="Keep">{action.targetGoalTitle ?? action.targetGoalId}</Fact> : null}
+      <Fact label={action.mode === 'delete' ? 'Delete' : 'Goals'}>{(action.goalTitles ?? action.goalIds).slice(0, 5).join(', ')}{action.goalIds.length > 5 ? ` (+${action.goalIds.length - 5} more)` : ''}</Fact>
+    </>
+  )
+}
+
 function sheetCopyFor(action: ManagerActionRequest): { title: string; confirm: string; effect: string } {
   if (action.type === 'cleanup-goals') return CLEANUP_GOALS_COPY[action.mode]
   return SHEET_COPY[action.type] ?? UNKNOWN_ACTION_COPY
@@ -227,14 +236,7 @@ function CardFacts({ action, projectName, origin, observedMerge }: { action: Man
       </>
     )
   }
-  if (action.type === 'cleanup-goals') {
-    return (
-      <>
-        {action.targetGoalTitle || action.targetGoalId ? <Fact label="Keep">{action.targetGoalTitle ?? action.targetGoalId}</Fact> : null}
-        <Fact label={action.mode === 'delete' ? 'Delete' : 'Goals'}>{(action.goalTitles ?? action.goalIds).slice(0, 5).join(', ')}{action.goalIds.length > 5 ? ` (+${action.goalIds.length - 5} more)` : ''}</Fact>
-      </>
-    )
-  }
+  if (action.type === 'cleanup-goals') return <CleanupGoalFacts action={action} />
   return (
     <>
       <Fact label="Project">{projectName ?? action.projectId}</Fact>
@@ -338,12 +340,7 @@ function ActionFacts({ action }: { action: ManagerActionRequest }) {
         </>
       )
     case 'cleanup-goals':
-      return (
-        <>
-          {action.targetGoalTitle || action.targetGoalId ? <Fact label="Keep">{action.targetGoalTitle ?? action.targetGoalId}</Fact> : null}
-          <Fact label={action.mode === 'delete' ? 'Delete' : 'Goals'}>{(action.goalTitles ?? action.goalIds).slice(0, 5).join(', ')}{action.goalIds.length > 5 ? ` (+${action.goalIds.length - 5} more)` : ''}</Fact>
-        </>
-      )
+      return <CleanupGoalFacts action={action} />
   }
 }
 

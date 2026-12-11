@@ -2108,19 +2108,24 @@ export class ManagerEngine {
         const reason = error instanceof Error ? error.message : String(error);
         console.warn(`[cezar] manager ${id}: ${reason}`);
         if (item.kind === 'chat' && !turn.replied && !runtime.deleted && this.deps.store.get(id)) {
-          const goalId = turn.goalId ?? item.goalId;
-          const goalsStore = this.deps.goalsStore;
-          const errorText = `Couldn’t run the manager: ${reason}`.slice(0, 500);
-          if (goalId && goalsStore?.get(id, goalId)) {
-            const replyBase = turn.replyMessage?.goalId === goalId
-              ? { id: turn.replyMessage.id, seq: turn.replyMessage.seq, at: turn.replyMessage.at }
-              : { id: randomUUID(), seq: goalsStore.nextSeq(id, goalId), at: this.iso() };
-            this.publishGoal(id, goalId, { ...replyBase, kind: 'assistant', turn: 'chat', sourceTasks: turn.sourceTasks ?? [], text: '', streaming: false, commands: [], error: errorText }, true);
-          } else if (!goalId) {
-            const replyBase = turn.replyMessage && !turn.replyMessage.goalId
-              ? { id: turn.replyMessage.id, seq: turn.replyMessage.seq, at: turn.replyMessage.at }
-              : { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso() };
-            this.publish(id, { ...replyBase, kind: 'assistant', turn: 'chat', sourceTasks: turn.sourceTasks ?? [], text: '', streaming: false, commands: [], error: errorText }, true);
+          // The error reply must never throw itself: that would turn a logged failure into an unhandled rejection.
+          try {
+            const goalId = turn.goalId ?? item.goalId;
+            const goalsStore = this.deps.goalsStore;
+            const errorText = `Couldn’t run the manager: ${reason}`.slice(0, 500);
+            if (goalId && goalsStore?.get(id, goalId)) {
+              const replyBase = turn.replyMessage?.goalId === goalId
+                ? { id: turn.replyMessage.id, seq: turn.replyMessage.seq, at: turn.replyMessage.at }
+                : { id: randomUUID(), seq: goalsStore.nextSeq(id, goalId), at: this.iso() };
+              this.publishGoal(id, goalId, { ...replyBase, kind: 'assistant', turn: 'chat', sourceTasks: turn.sourceTasks ?? [], text: '', streaming: false, commands: [], error: errorText }, true);
+            } else if (!goalId) {
+              const replyBase = turn.replyMessage && !turn.replyMessage.goalId
+                ? { id: turn.replyMessage.id, seq: turn.replyMessage.seq, at: turn.replyMessage.at }
+                : { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso() };
+              this.publish(id, { ...replyBase, kind: 'assistant', turn: 'chat', sourceTasks: turn.sourceTasks ?? [], text: '', streaming: false, commands: [], error: errorText }, true);
+            }
+          } catch (publishError) {
+            console.warn(`[cezar] manager ${id}: could not post the error reply: ${publishError instanceof Error ? publishError.message : String(publishError)}`);
           }
           turn.replied = true;
         }
@@ -5349,6 +5354,7 @@ export class ManagerEngine {
     const needsTarget = action.mode === 'merge' || action.mode === 'merge-and-delete';
     const target = action.targetGoalId ? goals.get(id, action.targetGoalId) : undefined;
     if (needsTarget && !target) return { error: action.targetGoalId ? 'Target goal not found.' : 'Merge cleanup requires --into <targetGoalId>.', status: action.targetGoalId ? 404 : 400 };
+    if (target?.status === 'done') return { error: `Target goal “${target.title}” is done: reopen it or pick an open goal.`, status: 409 };
     const titles: string[] = [];
     for (const gid of uniqueIds) {
       if (target && gid === target.id) return { error: 'Cannot merge or delete the target goal itself.', status: 400 };
@@ -5384,18 +5390,23 @@ export class ManagerEngine {
     const needsTarget = action.mode === 'merge' || action.mode === 'merge-and-delete';
     const target = action.targetGoalId ? goals.get(id, action.targetGoalId) : undefined;
     if (needsTarget && !target) return { ok: false, result: 'Target goal is no longer there.' };
+    if (target?.status === 'done') return { ok: false, result: `“${target.title}” is done now: reopen it to merge into it.` };
     const dismissPendingGoalCards = (fromId: string, reason: string) => {
       const pendingCompletion = goals.pendingCompletion(id, fromId);
       if (pendingCompletion) this.settleGoalCompletion(id, fromId, pendingCompletion, 'dismissed', reason);
       for (const message of this.deps.store.messages(id)) {
         if (message.kind !== 'action' || message.status !== 'pending') continue;
-        if ((message.action.type === 'split' || message.action.type === 'handoff') && message.action.goalId === fromId) {
-          this.settleAction(id, message, 'dismissed', reason);
-        }
+        const { action: pending } = message;
+        const raisedThere = (pending.type === 'split' || pending.type === 'handoff' || pending.type === 'goal-proposal') && pending.goalId === fromId;
+        const cleanupThere = pending.type === 'cleanup-goals' && (pending.goalId === fromId || pending.targetGoalId === fromId);
+        if (raisedThere || cleanupThere) this.settleAction(id, message, 'dismissed', reason);
       }
     };
-    const activeTurn = this.runtimes.get(id)?.active;
+    const runtime = this.runtimes.get(id);
+    const activeTurn = runtime?.active;
     const runningGoalId = activeTurn && !activeTurn.stopped ? activeTurn.goalId : undefined;
+    // A queued message for a goal about to go would be dropped unanswered when its turn finds no goal.
+    const queuedGoalIds = new Set((runtime?.queue ?? []).flatMap((item) => (item.kind === 'chat' && item.goalId ? [item.goalId] : [])));
     let mergedCount = 0;
     let deletedCount = 0;
     let movedTasks = 0;
@@ -5409,6 +5420,10 @@ export class ManagerEngine {
       if (!goal || isQuickTasksGoal(goal)) continue;
       if (runningGoalId === fromId) {
         blockedReasons.push(`“${goal.title}” has a turn running right now`);
+        continue;
+      }
+      if (queuedGoalIds.has(fromId)) {
+        blockedReasons.push(`“${goal.title}” has a message waiting for a reply`);
         continue;
       }
       if (action.mode === 'merge-and-delete' && target) {

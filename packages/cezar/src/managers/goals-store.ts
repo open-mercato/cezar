@@ -47,6 +47,7 @@ import {
   removeMemoryEntry,
   renderMemory,
   setMemoryEntry,
+  type MemoryFile,
   type MemoryInstructionSource,
   type MemoryRefusal,
 } from './memory.ts';
@@ -80,7 +81,7 @@ function mergeGoalRow(row: GoalRow): Record<string, unknown> {
   return { ...extras, ...row.goal };
 }
 
-/** The schema caps (`goalSchema`): a write past them would make the goal unreadable. */
+/** Files cezar owns in a goal folder; anything else is the user's or the agent's, carried by merge-and-delete. */
 const INTERNAL_GOAL_FILES = new Set([
   'chat.ndjson',
   'session.json',
@@ -129,6 +130,69 @@ function entriesEqual(a: string, b: string): boolean {
   return false;
 }
 
+/**
+ * A merged-in chat message as history only: an open question it asked closes, and its review
+ * receipt is dropped, so it never reopens as a decision in the target goal's reply line.
+ */
+function archivedCopy(message: ManagerMessage, id: string, seq: number, at: string): ManagerMessage {
+  if (message.kind !== 'assistant') return { ...message, id, seq };
+  const { reviewPublishReceipt: _receipt, ...rest } = message;
+  const openAsk = rest.ask !== undefined && rest.askAnswer === undefined && rest.askClosed === undefined;
+  return { ...rest, id, seq, streaming: false, ...(openAsk ? { askClosed: { reason: 'ended' as const, at, detail: 'Goal merged' } } : {}) };
+}
+
+/** The source's ticks and dismissals merged under the target's: the target's own answer for a row wins. */
+function carriedChecklistMarks(from: GoalChecklist | undefined, into: GoalChecklist | undefined): Pick<GoalChecklist, 'ticked' | 'tickedAt' | 'dismissed'> {
+  const out: Pick<GoalChecklist, 'ticked' | 'tickedAt' | 'dismissed'> = {};
+  for (const key of ['ticked', 'tickedAt', 'dismissed'] as const) {
+    const merged = { ...(from?.[key] ?? {}), ...(into?.[key] ?? {}) };
+    if (Object.keys(merged).length > 0) Object.assign(out, { [key]: merged });
+  }
+  return out;
+}
+
+/** The source's memory as it would land in the target: one planner for the dry run and the merge, so they cannot drift. */
+function planMemoryCarry(
+  target: MemoryFile,
+  fromEntries: readonly MemoryFile['entries'][number][],
+  fromGoalId: string,
+  at: string,
+): { file: MemoryFile; moved: number; unmoved: number } {
+  let file = target;
+  let moved = 0;
+  let unmoved = 0;
+  const existingKeys = new Set(file.entries.map((entry) => entry.key));
+  const suffix = fromGoalId.replace(/[^a-z0-9-]/gi, '').slice(0, 12) || 'merged';
+  for (const entry of fromEntries) {
+    const norm = normalizedMemoryText(entry.text);
+    const alreadyPresent = file.entries.some((existing) =>
+      norm ? normalizedMemoryText(existing.text) === norm : existing.text.trim() === entry.text.trim(),
+    );
+    if (alreadyPresent) continue;
+    let key = entry.key;
+    if (existingKeys.has(key)) {
+      key = `${entry.key.slice(0, 44)}-from-${suffix}`.slice(0, 64);
+      let n = 2;
+      while (existingKeys.has(key)) {
+        key = `${entry.key.slice(0, 40)}-m${n}`.slice(0, 64);
+        n += 1;
+      }
+    }
+    const source = entry.source === 'user' ? 'user' : 'manager';
+    const next = setMemoryEntry(file, key, { kind: entry.kind, text: entry.text, ...(entry.why ? { why: entry.why } : {}) }, at, source, []);
+    // Never persist a refusal's pendingOverflow compaction token into the target as a merge side effect.
+    if ('error' in next) {
+      unmoved += 1;
+      continue;
+    }
+    file = next;
+    existingKeys.add(key);
+    moved += 1;
+  }
+  return { file, moved, unmoved };
+}
+
+/** The schema caps (`goalSchema`): a write past them would make the goal unreadable. */
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
 export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
@@ -584,7 +648,6 @@ export class GoalsStore {
     return updated;
   }
 
-  /** Merge `fromGoalId` into `targetGoalId`: move all tasks and routines, mark `fromGoalId` done, and note both chats. */
   /** Reasons a goal is not empty (cannot be directly deleted without merging first). */
   nonEmptyReasons(managerId: string, goalId: string): string[] {
     const goal = this.get(managerId, goalId);
@@ -595,6 +658,8 @@ export class GoalsStore {
     if ((goal.checklist?.mine ?? []).length > 0) reasons.push('checklist items');
     if (this.memory(managerId, goalId).entries.length > 0) reasons.push('memory');
     if (extraGoalFiles(this.goalDir(managerId, goalId)).length > 0) reasons.push('files');
+    // A handoff links this goal to another workspace's goal; deleting it would leave that link dangling.
+    if ((goal.handoffs ?? []).length > 0 || goal.handedFrom) reasons.push('handoffs');
     const messages = this.allMessages(managerId, goalId);
     const userCount = messages.filter((message) => message.kind === 'user').length;
     const assistantCount = messages.filter((message) => message.kind === 'assistant').length;
@@ -628,45 +693,17 @@ export class GoalsStore {
     if (intoItems + fromItems > GOAL_CHECKLIST_ITEMS_MAX) {
       return { ok: false, reason: 'target goal cannot fit all checklist items' };
     }
+    if ((from.handoffs ?? []).length > 0 || from.handedFrom) {
+      return { ok: false, reason: `“${from.title}” is linked to another workspace by a handoff` };
+    }
     const fromMem = this.memory(managerId, fromGoalId).entries;
-    if (fromMem.length > 0) {
-      let simFile = this.memoryFile(managerId, targetGoalId);
-      const existingKeys = new Set(simFile.entries.map((entry) => entry.key));
-      const suffix = fromGoalId.replace(/[^a-z0-9-]/gi, '').slice(0, 12) || 'merged';
-      for (const entry of fromMem) {
-        const norm = normalizedMemoryText(entry.text);
-        const alreadyPresent = simFile.entries.some((existing) =>
-          norm ? normalizedMemoryText(existing.text) === norm : existing.text.trim() === entry.text.trim(),
-        );
-        if (alreadyPresent) continue;
-        let key = entry.key;
-        if (existingKeys.has(key)) {
-          key = `${entry.key.slice(0, 44)}-from-${suffix}`.slice(0, 64);
-          let n = 2;
-          while (existingKeys.has(key)) {
-            key = `${entry.key.slice(0, 40)}-m${n}`.slice(0, 64);
-            n += 1;
-          }
-        }
-        const source = entry.source === 'user' ? 'user' : 'manager';
-        const next = setMemoryEntry(
-          simFile,
-          key,
-          { kind: entry.kind, text: entry.text, ...(entry.why ? { why: entry.why } : {}) },
-          at,
-          source,
-          [],
-        );
-        if ('error' in next) {
-          return { ok: false, reason: 'target memory could not fit all entries' };
-        }
-        simFile = next;
-        existingKeys.add(key);
-      }
+    if (fromMem.length > 0 && planMemoryCarry(this.memoryFile(managerId, targetGoalId), fromMem, fromGoalId, at).unmoved > 0) {
+      return { ok: false, reason: 'target memory could not fit all entries' };
     }
     return { ok: true };
   }
 
+  /** Merge `fromGoalId` into `targetGoalId`: move tasks, routines and checklist items, mark `fromGoalId` done, and note both chats. */
   merge(
     managerId: string,
     fromGoalId: string,
@@ -699,46 +736,10 @@ export class GoalsStore {
     if (opts.carryContents) {
       const fromMem = this.memory(managerId, fromGoalId).entries;
       if (fromMem.length > 0) {
-        let targetMemFile = this.memoryFile(managerId, targetGoalId);
-        const existingKeys = new Set(targetMemFile.entries.map((entry) => entry.key));
-        const suffix = fromGoalId.replace(/[^a-z0-9-]/gi, '').slice(0, 12) || 'merged';
-        const targetDir = this.goalDir(managerId, targetGoalId);
-        let targetChanged = false;
-        for (const entry of fromMem) {
-          const norm = normalizedMemoryText(entry.text);
-          const alreadyPresent = targetMemFile.entries.some((existing) =>
-            norm ? normalizedMemoryText(existing.text) === norm : existing.text.trim() === entry.text.trim(),
-          );
-          if (alreadyPresent) continue;
-          let key = entry.key;
-          if (existingKeys.has(key)) {
-            key = `${entry.key.slice(0, 44)}-from-${suffix}`.slice(0, 64);
-            let n = 2;
-            while (existingKeys.has(key)) {
-              key = `${entry.key.slice(0, 40)}-m${n}`.slice(0, 64);
-              n += 1;
-            }
-          }
-          const source = entry.source === 'user' ? 'user' : 'manager';
-          const next = setMemoryEntry(
-            targetMemFile,
-            key,
-            { kind: entry.kind, text: entry.text, ...(entry.why ? { why: entry.why } : {}) },
-            at,
-            source,
-            [],
-          );
-          // Never persist a refusal's pendingOverflow compaction token into the target as a merge side effect.
-          if ('error' in next) {
-            unmovedMemory += 1;
-            continue;
-          }
-          targetMemFile = next;
-          existingKeys.add(key);
-          movedMemory += 1;
-          targetChanged = true;
-        }
-        if (targetChanged) persistMemoryResult(targetDir, targetMemFile);
+        const planned = planMemoryCarry(this.memoryFile(managerId, targetGoalId), fromMem, fromGoalId, at);
+        movedMemory = planned.moved;
+        unmovedMemory = planned.unmoved;
+        if (planned.moved > 0) persistMemoryResult(this.goalDir(managerId, targetGoalId), planned.file);
       }
 
       const fromDir = this.goalDir(managerId, fromGoalId);
@@ -789,12 +790,7 @@ export class GoalsStore {
         for (const message of carried) {
           const carriedId = `merged-chat:${fromGoalId}:${message.id}`;
           if (existingIds.has(carriedId)) continue;
-          this.persistMessage(managerId, targetGoalId, {
-            ...message,
-            id: carriedId,
-            seq,
-            ...(message.kind === 'assistant' ? { streaming: false } : {}),
-          });
+          this.persistMessage(managerId, targetGoalId, archivedCopy(message, carriedId, seq, at));
           existingIds.add(carriedId);
           seq += 1;
           movedMessages += 1;
@@ -851,10 +847,13 @@ export class GoalsStore {
         } else leftChecklist.push(item);
       }
       const nextProjects = [...new Set([...(into.projects ?? []), ...(from.projects ?? [])])];
+      // Merge-and-delete deletes the source, so its ticks and dismissals on the moved rows come along (target's own win).
+      const carriedMarks = opts.carryContents ? carriedChecklistMarks(from.checklist, into.checklist) : {};
+      const targetChecklist = { ...into.checklist, ...carriedMarks, ...(nextChecklist.length > 0 ? { mine: nextChecklist } : {}) };
       target = {
         ...into,
         ...(nextProjects.length > 0 ? { projects: nextProjects } : {}),
-        ...(nextChecklist.length > 0 ? { checklist: { ...into.checklist, mine: nextChecklist } } : {}),
+        ...(Object.keys(targetChecklist).length > 0 ? { checklist: targetChecklist } : {}),
         taskRefs: nextTasks,
         routineRefs: nextRoutines,
         updatedAt: at,

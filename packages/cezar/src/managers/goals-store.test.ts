@@ -653,6 +653,45 @@ describe('GoalsStore', () => {
     expect(store.nonEmptyReasons('m1', empty.id)).toEqual(expect.arrayContaining(['checklist items', 'chat history', 'memory', 'files']));
   });
 
+  it('merge with carryContents archives an open question closed, drops its review receipt, and carries the source ticks', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const target = store.create('m1', { title: 'Example goal A' }, at);
+    const source = store.create('m1', { title: 'Example goal B' }, at);
+    store.update('m1', target.id, { checklist: { ticked: { 'task:p1/shared': false } } }, at);
+    store.update('m1', source.id, { checklist: { ticked: { 'task:p1/r1': true, 'task:p1/shared': true }, dismissed: { 'gap-1': true } } }, at);
+    const ask = { questions: [{ header: 'Pick', question: 'Which one?', options: [{ label: 'A' }, { label: 'B' }] }] };
+    store.persistMessage('m1', source.id, { id: 'open', seq: 0, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Which one?', streaming: false, commands: [], ask, reviewPublishReceipt: { status: 'discarded' } });
+    store.persistMessage('m1', source.id, { id: 'answered', seq: 1, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Pick again?', streaming: false, commands: [], ask, askAnswer: 'A' });
+
+    store.merge('m1', source.id, target.id, '2026-12-01T11:00:00.000Z', { carryContents: true });
+
+    const carried = store.allMessages('m1', target.id);
+    const open = carried.find((message) => message.id === `merged-chat:${source.id}:open`);
+    expect(open).toMatchObject({ kind: 'assistant', ask, askClosed: { reason: 'ended', detail: 'Goal merged' } });
+    expect(open).not.toHaveProperty('reviewPublishReceipt');
+    const answered = carried.find((message) => message.id === `merged-chat:${source.id}:answered`);
+    expect(answered).toMatchObject({ askAnswer: 'A' });
+    expect(answered).not.toHaveProperty('askClosed');
+    // The target's own answer for a row wins; the source's other ticks and dismissals come along.
+    expect(store.get('m1', target.id)?.checklist).toMatchObject({
+      ticked: { 'task:p1/r1': true, 'task:p1/shared': false },
+      dismissed: { 'gap-1': true },
+    });
+  });
+
+  it('a goal linked by a handoff is never empty and is refused by merge-and-delete', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const target = store.create('m1', { title: 'Example goal A' }, at);
+    const source = store.create('m1', { title: 'Example goal B' }, at);
+    expect(store.canMergeAndDelete('m1', source.id, target.id, at)).toEqual({ ok: true });
+    store.linkHandoff('m1', source.id, { handoff: { workspaceId: 'w2', workspaceName: 'Other', goalId: 'g-other', goalTitle: 'Fix there', projectId: 'p1', runId: 'r1', at } }, at);
+    expect(store.nonEmptyReasons('m1', source.id)).toContain('handoffs');
+    expect(store.canMergeAndDelete('m1', source.id, target.id, at)).toEqual({ ok: false, reason: '“Example goal B” is linked to another workspace by a handoff' });
+    const handed = store.create('m1', { title: 'Handed here' }, at);
+    store.linkHandoff('m1', handed.id, { handedFrom: { workspaceId: 'w2', workspaceName: 'Other', goalId: 'g-other', goalTitle: 'Asked there' } }, at);
+    expect(store.nonEmptyReasons('m1', handed.id)).toContain('handoffs');
+  });
+
   it('merge with carryContents is retry-safe after a mid-merge disk error without duplicating chat or files', () => {
     const at = '2026-12-01T10:00:00.000Z';
     const target = store.create('m1', { title: 'Retry target' }, at);
