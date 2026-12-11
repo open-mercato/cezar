@@ -218,6 +218,8 @@ export type ManagerRefusal = { error: string; status: 400 | 403 | 404 | 409 | 50
 
 type LoopbackRequest = (path: string, init?: RequestInit) => Response | Promise<Response>;
 
+type MergePrRef = { projectId: string; number: number };
+
 /** `POST /workspace/managers/:id/actions`'s answer (`managerProposeActionResponseSchema`). */
 type ProposeResult = {
   actionId: string; status: ManagerActionStatus; replaced?: string[]; alsoWaitingIn?: string[]; updated?: true; surfaced?: true;
@@ -5898,7 +5900,7 @@ export class ManagerEngine {
     let fallback: { outcome: 'fallback'; result: string } | undefined;
     if (action.type === 'merge-pr') {
       const sources = this.actionSources(action, input.reason ?? '', scope.source?.runs() ?? []);
-      const mode = this.mergeModeFor(scope.manager, sources, action.goalId);
+      const mode = this.mergeModeFor(scope.manager, sources, action);
       if (mode === 'off') {
         return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
       }
@@ -6075,28 +6077,34 @@ export class ManagerEngine {
   }
 
   /** Whether merge proposals are off for a card: its goal's setting, or the workspace's when no goal holds its task. */
-  private mergeProposalsOff(manager: Manager, sources: readonly ManagerTaskSource[], goalId?: string): boolean {
-    return this.mergeModeFor(manager, sources, goalId) === 'off';
+  private mergeProposalsOff(manager: Manager, sources: readonly ManagerTaskSource[], pr?: MergePrRef): boolean {
+    return this.mergeModeFor(manager, sources, pr) === 'off';
   }
 
   /** Whether an automatic merge may go past a missing review: the goal's explicit setting, else the workspace's. */
-  private mergeWithoutReviewFor(manager: Manager | undefined, sources: readonly ManagerTaskSource[], goalId?: string): boolean {
+  private mergeWithoutReviewFor(manager: Manager | undefined, sources: readonly ManagerTaskSource[], pr?: MergePrRef): boolean {
     if (!manager) return false;
-    const goal = this.mergeSettingsGoal(manager.id, sources, goalId);
+    const goal = this.mergeSettingsGoal(manager.id, sources, pr);
     return goal?.settings?.mergeWithoutReview ?? manager.mergeWithoutReview ?? false;
   }
 
   /** A merge's mode: its goal's setting, or the workspace's when no goal holds its task. */
-  private mergeModeFor(manager: Manager, sources: readonly ManagerTaskSource[], goalId?: string): MergeProposalsMode {
-    const goal = this.mergeSettingsGoal(manager.id, sources, goalId);
+  private mergeModeFor(manager: Manager, sources: readonly ManagerTaskSource[], pr?: MergePrRef): MergeProposalsMode {
+    const goal = this.mergeSettingsGoal(manager.id, sources, pr);
     return goal ? effectiveMergeProposals(manager, goal) : (manager.mergeProposals ?? 'card');
   }
 
-  /** The goal whose merge settings govern a card: the one holding its task wins over the thread it is homed in (#2780). */
-  private mergeSettingsGoal(managerId: string, sources: readonly ManagerTaskSource[], goalId?: string): Goal | undefined {
+  /**
+   * The goal whose merge settings govern a PR, from server-side facts only: the goal holding its task,
+   * else the one goal whose checklist names it as fixed. A card's `goalId` only homes it (#2780).
+   */
+  private mergeSettingsGoal(managerId: string, sources: readonly ManagerTaskSource[], pr?: MergePrRef): Goal | undefined {
     const goals = this.deps.goalsStore?.list(managerId) ?? [];
-    return goals.find((candidate) => candidate.taskRefs.some((ref) => sources.some((source) => source.projectId === ref.projectId && source.runId === ref.runId)))
-      ?? (goalId ? goals.find((candidate) => candidate.id === goalId) : undefined);
+    const owner = goals.find((candidate) => candidate.taskRefs.some((ref) => sources.some((source) => source.projectId === ref.projectId && source.runId === ref.runId)));
+    if (owner || !pr) return owner;
+    const listed = goals.filter((candidate) => candidate.checklist?.mine?.some((item) =>
+      item.fixedIn?.goalPr?.projectId === pr.projectId && item.fixedIn.goalPr.number === pr.number));
+    return listed.length === 1 ? listed[0] : undefined;
   }
 
   /**
@@ -6109,7 +6117,7 @@ export class ManagerEngine {
     const withdrawn: string[] = [];
     for (const message of this.deps.store.messages(id)) {
       if (message.kind !== 'action' || message.status !== 'pending' || message.action.type !== 'merge-pr') continue;
-      if (!this.mergeProposalsOff(manager, message.sourceTasks ?? [], message.action.goalId)) continue;
+      if (!this.mergeProposalsOff(manager, message.sourceTasks ?? [], message.action)) continue;
       this.settleAction(id, message, 'dismissed', MERGE_PROPOSALS_OFF_RESULT);
       withdrawn.push(message.id);
     }
@@ -6130,14 +6138,14 @@ export class ManagerEngine {
     if (!manager) return;
     const cards = this.deps.store.messages(id).filter((message): message is Extract<ManagerMessage, { kind: 'action' }> =>
       message.kind === 'action' && message.status === 'pending' && message.action.type === 'merge-pr'
-      && this.mergeModeFor(manager, message.sourceTasks ?? [], message.action.goalId) === 'auto');
+      && this.mergeModeFor(manager, message.sourceTasks ?? [], message.action) === 'auto');
     for (const card of cards) {
       const current = this.deps.store.message(id, card.id);
       if (current?.kind !== 'action' || current.status !== 'pending' || current.action.type !== 'merge-pr') continue;
       // Read again per card: the user may switch away from automatic merges mid-batch.
       const sources = current.sourceTasks ?? [];
       const fresh = this.deps.store.get(id);
-      if (!fresh || this.mergeModeFor(fresh, sources, current.action.goalId) !== 'auto') continue;
+      if (!fresh || this.mergeModeFor(fresh, sources, current.action) !== 'auto') continue;
       // New commits nobody judged: only an approval or a deliberate merge call merges this card now.
       if (current.autoMergeHeld) continue;
       const action = current.action;
@@ -6164,7 +6172,7 @@ export class ManagerEngine {
         continue;
       }
       const why = outcome.result.replace(/[.\s]+$/, '');
-      const mode = this.mergeModeFor(after, sources, action.goalId);
+      const mode = this.mergeModeFor(after, sources, action);
       // Turned off while it ran: withdrawn like every other card of that switch, never left running.
       if (mode === 'off') {
         this.settleAction(id, current, 'dismissed', MERGE_PROPOSALS_OFF_RESULT);
@@ -6539,13 +6547,13 @@ export class ManagerEngine {
     };
     if (this.deps.merge) {
       // A review is bypassed only where the user's setting allows merging without one, never for being an admin.
-      const admin = auto !== undefined && this.mergeWithoutReviewFor(this.deps.store.get(id), auto.sources, action.goalId);
+      const admin = auto !== undefined && this.mergeWithoutReviewFor(this.deps.store.get(id), auto.sources, action);
       const merged = await this.deps.merge(action.projectId, action.number, { ...input, ...(admin ? { admin: true } : {}), ...(userApproved ? { userApproved: true } : {}) }, () => {
         const owner = this.deps.store.get(id);
         return !!owner && (owner.projects === 'all' || owner.projects.includes(action.projectId)) && !accessRefusal(owner, action)
           // Switched away from automatic merges, or from merging without a review, meanwhile: it stops here.
-          && (auto === undefined || this.mergeModeFor(owner, auto.sources, action.goalId) === 'auto')
-          && (!admin || this.mergeWithoutReviewFor(owner, auto?.sources ?? [], action.goalId));
+          && (auto === undefined || this.mergeModeFor(owner, auto.sources, action) === 'auto')
+          && (!admin || this.mergeWithoutReviewFor(owner, auto?.sources ?? [], action));
       });
       if (!('outcome' in merged)) return { ok: false, result: said(merged.code, merged.error), ...moved(merged.code) };
       return settled(merged.outcome, 'bypassed' in merged && merged.bypassed === true, 'bypassedRules' in merged ? merged.bypassedRules : undefined, 'mergeCommitSha' in merged ? merged.mergeCommitSha : undefined);

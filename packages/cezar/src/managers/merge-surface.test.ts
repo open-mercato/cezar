@@ -207,4 +207,43 @@ describe('merge proposal re-homing and re-surfacing', () => {
     expect(refused).toMatchObject({ status: 409, error: expect.stringContaining('merge proposals are off') });
     expect(store.messages(id).filter((m) => m.kind === 'action')).toHaveLength(0);
   });
+
+  it("never takes merge policy from a card's goalId: a goal-less PR homed in an automatic goal still waits on its card", async () => {
+    const { engine, store, goalsStore, mergeCalls, id, goalB } = await setup();
+    goalsStore.update(id, goalB.id, { settings: { mergeProposals: 'auto', mergeWithoutReview: true } }, new Date(clock).toISOString());
+
+    const proposed = await engine.propose(id, {
+      action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalB.id },
+    });
+    if ('error' in proposed) throw new Error(proposed.error);
+    expect(proposed).toEqual({ actionId: proposed.actionId, status: 'pending' });
+    expect(mergeCalls).toEqual([]);
+    expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending', action: { goalId: goalB.id } });
+  });
+
+  it("keeps an owning goal's card mode when the PR is homed in an automatic goal's thread", async () => {
+    const run = { id: 'run-a', task: 'Fix it', status: 'review', createdAt: new Date(clock).toISOString(), pullRequestUrl: 'https://github.com/example-org/demo/pull/42' } as unknown as RunRecord;
+    const { engine, goalsStore, mergeCalls, id, goalA, goalB } = await setup([run]);
+    const at = new Date(clock).toISOString();
+    goalsStore.linkTask(id, goalA.id, { projectId: 'demo', runId: 'run-a' }, at);
+    goalsStore.update(id, goalA.id, { settings: { mergeProposals: 'card' } }, at);
+    goalsStore.update(id, goalB.id, { settings: { mergeProposals: 'auto' } }, at);
+
+    const proposed = await engine.propose(id, {
+      action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: goalB.id },
+    });
+    if ('error' in proposed) throw new Error(proposed.error);
+    expect(proposed.status).toBe('pending');
+    expect(mergeCalls).toEqual([]);
+  });
+
+  it('drops a goalId naming no goal of this workspace', async () => {
+    const { engine, store, id } = await setup();
+    const proposed = await engine.propose(id, {
+      action: { type: 'merge-pr', projectId: 'demo', number: 42, method: 'squash', goalId: 'no-such-goal' },
+    });
+    if ('error' in proposed) throw new Error(proposed.error);
+    const card = store.message(id, proposed.actionId);
+    expect(card?.kind === 'action' && card.action.type === 'merge-pr' ? card.action.goalId : 'missing').toBeUndefined();
+  });
 });
