@@ -1,4 +1,4 @@
-import { hashKey, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { hashKey, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { mergeProviderStatusResponse } from '@/lib/provider-status'
@@ -496,6 +496,9 @@ export const workspaceQueryKeys = {
   /** The cross-project task index behind ⌘K. Workspace-led for the same reason the registry is:
    *  it answers for every project at once, so no scope owns it. */
   runsIndex: ['workspace', 'runs-index'] as const,
+  /** The All tasks view's pages and tab counts: their own prefix, so the run stream's ⌘K
+   *  invalidation never refetches every loaded page (see `refreshAllTasks`). */
+  allTasks: ['workspace', 'all-tasks'] as const,
   /** `~/.cezar/secrets/workspace.json` via `GET /api/v1/workspace/secrets` — metadata only. */
   secrets: ['workspace', 'secrets'] as const,
   /** `~/.cezar/ui-state.json` via `GET/PUT /api/workspace/ui-state` (step 2.7) — cross-project
@@ -1385,13 +1388,18 @@ export function useRuns<TData = ApiRun[]>(select?: (runs: ApiRun[]) => TData) {
  * open, and re-opening it seconds later should not re-ask the whole workspace. The active
  * project's rows come from `useRuns()` anyway, so the live half of the list is never this stale.
  */
+const allTasksPagesKey = [...workspaceQueryKeys.allTasks, 'pages'] as const
+const allTasksCountsKey = [...workspaceQueryKeys.allTasks, 'counts'] as const
+/** The run stream refreshes All tasks at most this often; a click refreshes it at once. */
+export const ALL_TASKS_REFRESH_MS = 10_000
+
 /**
  * The All tasks view's pages (spec all-tasks Variant A): newest activity first, filtered and
- * counted on the server. Keyed under `runsIndex`, so the run stream's invalidation refreshes it.
+ * counted on the server. `refreshAllTasks` keeps it fresh without refetching older pages.
  */
 export function useRunsIndexPages(query: Omit<RunsIndexQuery, 'before' | 'paged'>, enabled = true) {
   return useInfiniteQuery({
-    queryKey: [...workspaceQueryKeys.runsIndex, 'paged', query] as const,
+    queryKey: [...allTasksPagesKey, query] as const,
     queryFn: ({ pageParam, signal }) => getRunsIndexPage({ ...query, ...(pageParam ? { before: pageParam } : {}) }, { signal }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => (page.hasMore && page.nextCursor ? page.nextCursor : undefined),
@@ -1400,15 +1408,55 @@ export function useRunsIndexPages(query: Omit<RunsIndexQuery, 'before' | 'paged'
   })
 }
 
-/** Tab counts only (sidebar All tasks row): one row's page, the counts ride along. */
+/** Tab counts only (sidebar All tasks row): `view=counts` ships no rows, places or accounts. */
 export function useRunsIndexCounts(enabled = true) {
   return useQuery({
-    queryKey: [...workspaceQueryKeys.runsIndex, 'counts'] as const,
-    queryFn: ({ signal }) => getRunsIndexPage({ limit: '1' }, { signal }),
+    queryKey: allTasksCountsKey,
+    queryFn: ({ signal }) => getRunsIndexPage({ view: 'counts' }, { signal }),
     select: (page) => page.counts,
     enabled,
     staleTime: 30_000,
   })
+}
+
+/**
+ * Refresh what All tasks shows now: the counts, and only the FIRST page of each open list (later
+ * pages keep their rows; a row that moved up is drawn once, from the fresh page). Pages nobody
+ * shows are only marked stale.
+ */
+export async function refreshAllTasks(queryClient: QueryClient): Promise<void> {
+  void queryClient.invalidateQueries({ queryKey: allTasksCountsKey })
+  void queryClient.invalidateQueries({ queryKey: allTasksPagesKey, refetchType: 'none' })
+  const active = queryClient.getQueryCache().findAll({ queryKey: allTasksPagesKey, type: 'active' })
+  await Promise.allSettled(active.map(async ({ queryKey }) => {
+    const query = queryKey[3] as Omit<RunsIndexQuery, 'before' | 'paged'>
+    const fresh = await getRunsIndexPage(query)
+    queryClient.setQueryData<InfiniteData<RunsIndexResponse, string | undefined>>(queryKey, (data) =>
+      data && data.pages.length > 0 ? { ...data, pages: [fresh, ...data.pages.slice(1)] } : data)
+  }))
+}
+
+/** `refreshAllTasks` at most once per `ALL_TASKS_REFRESH_MS`, the last call trailing. */
+export function createAllTasksRefresher(queryClient: QueryClient, intervalMs = ALL_TASKS_REFRESH_MS, now = Date.now) {
+  let last = -Infinity
+  let trailing: ReturnType<typeof setTimeout> | undefined
+  const run = () => {
+    trailing = undefined
+    last = now()
+    void refreshAllTasks(queryClient)
+  }
+  return {
+    poke() {
+      if (trailing !== undefined) return
+      const wait = last + intervalMs - now()
+      if (wait <= 0) run()
+      else trailing = setTimeout(run, wait)
+    },
+    cancel() {
+      clearTimeout(trailing)
+      trailing = undefined
+    },
+  }
 }
 
 export function useRunsIndex(

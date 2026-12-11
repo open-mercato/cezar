@@ -1,4 +1,4 @@
-import type { GoalSummary, RunIndexEntry, RunsIndexQuery, RunsIndexTab } from '@open-mercato/cezar-api-client'
+import type { GoalSummary, RunIndexEntry, RunsIndexQuery, RunsIndexResponse, RunsIndexTab } from '@open-mercato/cezar-api-client'
 import { taskStateText } from '@open-mercato/cezar-api-client'
 import { useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, ChevronDownIcon, ListChecksIcon, SearchIcon, XIcon } from 'lucide-react'
@@ -6,7 +6,7 @@ import * as React from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
 import { bulkRunAction, continueProjectRun } from '@/api/client'
-import { rememberReferenceStatuses, useProjects, useRunsIndexPages, workspaceQueryKeys } from '@/api/queries'
+import { refreshAllTasks, rememberReferenceStatuses, useProjects, useRunsIndexPages } from '@/api/queries'
 import { CenteredState } from '@/components/centered-state'
 import { TaskReferenceChip } from '@/components/reference-conflict-action'
 import { ReferenceStatusProvider } from '@/components/reference-status'
@@ -34,20 +34,25 @@ import {
   needsYou,
   PR_STATE_TEXT,
   runKey,
+  treeNeedsYou,
   type CiState,
   type CodeChange,
   type TaskNode,
 } from './all-tasks-model'
+import { CANCEL_UNDO_MS, scheduleCancel, undoCancel, useCancelledKeys } from './all-tasks-cancels'
 import { GoalIcon } from './goal-icon'
 import { NewViewPage, useNewViewPhone } from './new-view-shell'
 import { ALL_TASKS_FROM_PARAM, goalPath, newViewTaskPath } from './paths'
+import { liveTaskNote } from './phone-tasks-model'
+import { TaskHandOffButton } from './task-hand-off'
 import { useWorkspaceIndex } from './workspace-index'
 
 const ALL_TASKS_PARAMS = { tab: 'tab', q: 'q', workspace: 'ws', goal: 'goal', project: 'project', from: ALL_TASKS_FROM_PARAM } as const
 const PAGE_SIZE = '40'
 const STRIP_SIZE = '8'
-/** Cancel waits this long so its Undo can take it back (design: "Cancel offers Undo"). */
-const CANCEL_UNDO_MS = 5_000
+
+/** Workspace task slots, for a queued row's "Waits for a free slot (4 of 4 busy)". */
+const SlotsContext = React.createContext<RunsIndexResponse['slots']>(undefined)
 
 type Row = TaskNode['children'][number] | TaskNode
 
@@ -81,6 +86,8 @@ export function AllTasksPage() {
       if (value) next.set(param, value)
       else next.delete(param)
     }
+    // "All goals" names the goal you came from; once the workspace filter changes it no longer holds.
+    if ('workspace' in patch && !('from' in patch)) next.delete(ALL_TASKS_PARAMS.from)
     setSearch(next, { replace: true })
   }
 
@@ -105,9 +112,11 @@ export function AllTasksPage() {
 
   const pages = main.data?.pages
   const counts = pages?.[0]?.counts
+  const slots = pages?.[0]?.slots
   const statuses = React.useMemo(() => mergeStatuses([...(pages ?? []), ...(strip.data?.pages ?? [])]), [pages, strip.data])
   React.useEffect(() => { rememberReferenceStatuses(statuses) }, [statuses])
   const projectNames = React.useMemo(() => new Map((projects.data?.projects ?? []).map((project) => [project.id, project.name])), [projects.data])
+  const repoBases = React.useMemo(() => new Map((projects.data?.projects ?? []).flatMap((project) => (project.repoUrl ? [[project.id, project.repoUrl] as const] : []))), [projects.data])
   const goalById = React.useMemo(() => {
     const map = new Map<string, GoalSummary>()
     for (const list of index.goals.values()) for (const goal of list) map.set(goal.id, goal)
@@ -117,21 +126,18 @@ export function AllTasksPage() {
   const runs = React.useMemo(() => (pages ?? []).flatMap((page) => page.runs), [pages])
   const nodes = React.useMemo(() => buildTaskNodes(runs, { tab, q, projectNames }), [runs, tab, q, projectNames])
   const stripNodes = React.useMemo(
-    () => (tab === 'all' ? buildTaskNodes((strip.data?.pages ?? []).flatMap((page) => page.runs), { tab: 'needs', q, projectNames }).filter((node) => needsYou(node.state)) : []),
+    () => (tab === 'all' ? buildTaskNodes((strip.data?.pages ?? []).flatMap((page) => page.runs), { tab: 'needs', q, projectNames }).filter(treeNeedsYou) : []),
     [strip.data, tab, q, projectNames],
   )
   const stripKeys = new Set(stripNodes.map((node) => node.key))
   const listNodes = tab === 'all' ? nodes.filter((node) => !stripKeys.has(node.key)) : nodes
-  const codeRows = React.useMemo(() => (tab === 'code' ? runs.map((run) => codeChangeOf(run, statuses)) : []), [tab, runs, statuses])
+  const codeRows = React.useMemo(() => (tab === 'code' ? runs.map((run) => codeChangeOf(run, statuses, repoBases.get(run.projectId))) : []), [tab, runs, statuses, repoBases])
 
-  const actions = useRowActions(() => void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.runsIndex }))
-  const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(new Set())
-  const toggle = (key: string) => setExpanded((current) => {
-    const next = new Set(current)
-    if (next.has(key)) next.delete(key)
-    else next.add(key)
-    return next
-  })
+  const actions = useRowActions(() => void refreshAllTasks(queryClient))
+  // A tree's open state the user chose; otherwise a tree opens when a search or tab matched a child.
+  const [overrides, setOverrides] = React.useState<ReadonlyMap<string, boolean>>(new Map())
+  const isOpen = (node: TaskNode) => overrides.get(node.key) ?? node.forcedOpen
+  const toggle = (node: TaskNode) => setOverrides((current) => new Map(current).set(node.key, !isOpen(node)))
   const [peek, setPeek] = React.useState<RunIndexEntry>()
   const parentTitle = (run: RunIndexEntry) => {
     const parentId = run.dispatch?.parentRunId
@@ -200,6 +206,8 @@ export function AllTasksPage() {
 
   const loading = main.isPending
   const empty = !loading && (tab === 'code' ? codeRows.length === 0 : listNodes.length === 0 && stripNodes.length === 0)
+  // Top-level rows only: a dispatch child rides inside its tree.
+  const shownCount = tab === 'code' ? codeRows.length : listNodes.length + stripNodes.length
 
   return (
     <NewViewPage
@@ -217,7 +225,7 @@ export function AllTasksPage() {
               type="button"
               aria-pressed={tab === candidate.id}
               data-slot={`all-tasks-tab-${candidate.id}`}
-              onClick={() => { update({ tab: candidate.id === 'all' ? undefined : candidate.id }); setExpanded(new Set()) }}
+              onClick={() => { update({ tab: candidate.id === 'all' ? undefined : candidate.id }); setOverrides(new Map()) }}
               className={cn('-mb-px shrink-0 border-b-2 px-2.5 py-1.5 text-ui whitespace-nowrap', tab === candidate.id ? 'border-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground')}
             >
               {candidate.label} <span className="text-meta tabular-nums text-muted-foreground">{counts ? counts[candidate.id] : ''}</span>
@@ -246,6 +254,7 @@ export function AllTasksPage() {
         onClear={() => update({ workspace: undefined, goal: undefined, project: undefined })}
       />
       <ReferenceStatusProvider requests={referenceRequests}>
+        <SlotsContext.Provider value={slots}>
         <LiveNowProvider intervalMs={30_000}>
           <div data-slot="all-tasks-list" className="mt-1 flex flex-col">
             {loading ? <SkeletonRows count={8} /> : null}
@@ -263,7 +272,7 @@ export function AllTasksPage() {
               <section data-slot="all-tasks-needs" aria-label="Needs you">
                 <DayHeading label="Needs you" count={counts?.needs ?? stripNodes.length} />
                 {stripNodes.map((node) => (
-                  <TaskTree key={node.key} node={node} open={node.forcedOpen || expanded.has(node.key)} onToggle={() => toggle(node.key)} phone={phone} goalById={goalById} projectNames={projectNames} actions={actions} onPeek={setPeek} hideGoal={false} />
+                  <TaskTree key={node.key} node={node} open={isOpen(node)} onToggle={() => toggle(node)} phone={phone} goalById={goalById} projectNames={projectNames} actions={actions} onPeek={setPeek} hideGoal={false} />
                 ))}
                 {(counts?.needs ?? 0) > stripNodes.length ? (
                   <button type="button" className="px-2 py-1 text-label text-muted-foreground hover:text-foreground" onClick={() => update({ tab: 'needs' })}>
@@ -283,7 +292,7 @@ export function AllTasksPage() {
                   <section key={day} aria-label={day}>
                     <DayHeading label={day} />
                     {items.map((node) => (
-                      <TaskTree key={node.key} node={node} open={node.forcedOpen || expanded.has(node.key)} onToggle={() => toggle(node.key)} phone={phone} goalById={goalById} projectNames={projectNames} actions={actions} onPeek={setPeek} hideGoal={false} />
+                      <TaskTree key={node.key} node={node} open={isOpen(node)} onToggle={() => toggle(node)} phone={phone} goalById={goalById} projectNames={projectNames} actions={actions} onPeek={setPeek} hideGoal={false} />
                     ))}
                   </section>
                 ))}
@@ -295,11 +304,14 @@ export function AllTasksPage() {
                   </button>
                 )}
               </div>
-            ) : !loading && runs.length > Number(PAGE_SIZE) ? (
-              <p className="py-3 text-center text-label text-muted-foreground">That's everything</p>
+            ) : !loading && !empty ? (
+              <p data-slot="all-tasks-end" className="py-3 text-center text-label text-muted-foreground">
+                That's everything · {shownCount} {tab === 'code' ? 'change' : 'task'}{shownCount === 1 ? '' : 's'}
+              </p>
             ) : null}
           </div>
         </LiveNowProvider>
+        </SlotsContext.Provider>
         <TaskPeek run={peek} phone={phone} goalById={goalById} projectNames={projectNames} parentTitle={peek ? parentTitle(peek) : undefined} actions={actions} onClose={() => setPeek(undefined)} />
       </ReferenceStatusProvider>
     </NewViewPage>
@@ -331,43 +343,22 @@ export interface RowActions {
   retry: (run: RunIndexEntry) => void
 }
 
-/** Cancel waits out its Undo before it reaches the server; Retry reopens the run's own session. */
+/**
+ * Cancel waits out its Undo before it reaches the server (`all-tasks-cancels.ts`, which keeps the
+ * wait alive when the page unmounts); Retry reopens a failed run's own session, as the task page's
+ * Retry does.
+ */
 export function useRowActions(refresh: () => void, send = bulkRunAction, reopen = continueProjectRun): RowActions {
-  const [cancelled, setCancelled] = React.useState<ReadonlySet<string>>(new Set())
-  const timers = React.useRef(new Map<string, ReturnType<typeof setTimeout>>())
-  React.useEffect(() => () => {
-    for (const timer of timers.current.values()) clearTimeout(timer)
-  }, [])
-  const drop = (key: string) => setCancelled((current) => {
-    const next = new Set(current)
-    next.delete(key)
-    return next
-  })
+  const cancelled = useCancelledKeys()
   const cancel = (run: RunIndexEntry) => {
-    const key = runKey(run)
-    const title = runTitle(run)
-    setCancelled((current) => new Set(current).add(key))
-    const timer = setTimeout(() => {
-      timers.current.delete(key)
-      void send('cancel', [run.id], run.projectId)
-        .then(refresh)
-        .catch((error: unknown) => {
-          toast(`Could not cancel “${title}”: ${error instanceof Error ? error.message : String(error)}`, { tone: 'danger' })
-        })
-        .finally(() => drop(key))
-    }, CANCEL_UNDO_MS)
-    timers.current.set(key, timer)
-    toast(`Cancelled “${title}”`, {
-      durationMs: CANCEL_UNDO_MS,
-      action: {
-        label: 'Undo',
-        onClick: () => {
-          clearTimeout(timers.current.get(key))
-          timers.current.delete(key)
-          drop(key)
-        },
+    const key = scheduleCancel(run, {
+      send,
+      onSettled: (outcome, title) => {
+        if (!outcome.ok) toast(`Could not cancel “${title}”: ${outcome.message}`, { tone: 'danger' })
+        refresh()
       },
     })
+    toast(`Cancelled “${runTitle(run)}”`, { durationMs: CANCEL_UNDO_MS, action: { label: 'Undo', onClick: () => undoCancel(key) } })
   }
   const retry = (run: RunIndexEntry) => {
     const title = runTitle(run)
@@ -381,20 +372,23 @@ export function useRowActions(refresh: () => void, send = bulkRunAction, reopen 
   return { cancelled, cancel, retry }
 }
 
-type ActionKind = 'answer' | 'cancel' | 'retry' | 'again' | 'open'
+type ActionKind = 'answer' | 'cancel' | 'retry' | 'continue' | 'open'
 
-/** What a row offers (design `actions()`): one primary, plus Open. */
+/**
+ * What a row offers (design `actions()`): one primary, plus Open. Retry is for a failed task
+ * only; a finished one continues from its task page, where the composer takes the next message.
+ */
 export function rowActionKinds(state: Row['state']): { kind: ActionKind; primary: boolean }[] {
   const out: { kind: ActionKind; primary: boolean }[] = []
   if (state === 'waiting_on_you') out.push({ kind: 'answer', primary: true })
   if (state === 'failed') out.push({ kind: 'retry', primary: true })
   if (state === 'in_progress' || state === 'queued') out.push({ kind: 'cancel', primary: false })
-  if (state === 'done' || state === 'cancelled' || state === 'closed_after_inactivity') out.push({ kind: 'again', primary: false })
+  if (state === 'done' || state === 'cancelled' || state === 'closed_after_inactivity') out.push({ kind: 'continue', primary: false })
   out.push({ kind: 'open', primary: out.length === 0 })
   return out
 }
 
-const ACTION_LABEL: Record<ActionKind, string> = { answer: 'Answer', cancel: 'Cancel', retry: 'Retry', again: 'Run again', open: 'Open' }
+const ACTION_LABEL: Record<ActionKind, string> = { answer: 'Answer', cancel: 'Cancel', retry: 'Retry', continue: 'Continue', open: 'Open' }
 
 // ---- rows ------------------------------------------------------------------------------------
 
@@ -417,12 +411,14 @@ function GoalTag({ run, goalById, projectNames }: Pick<RowContext, 'goalById' | 
 }
 
 function StatusText({ run, state }: { run: RunIndexEntry; state: Row['state'] }) {
+  const slots = React.useContext(SlotsContext)
+  if (state === 'queued') return <><span data-slot="all-tasks-queued">{liveTaskNote({ run, state }, slots)}</span> · <RelativeAge at={run.lastActivityAt} /></>
   if (state === 'in_progress') {
     const agent = agentLine(run)
     return (
       <>
         {agent ? <span data-slot="all-tasks-agent" className="text-soft-foreground">{agent} </span> : null}
-        {run.currentStep?.name ?? 'Running'} · <RelativeAge at={run.lastActivityAt} />
+        <span data-slot="all-tasks-step">{liveTaskNote({ run, state }, slots)}</span> · <RelativeAge at={run.lastActivityAt} />
       </>
     )
   }
@@ -440,17 +436,25 @@ function TaskTree({ node, open, onToggle, actions, hideGoal, ...context }: RowCo
   actions: RowActions
   hideGoal: boolean
 }) {
-  const children = node.forcedOpen && open ? node.childHits : node.children
+  // A tree a match opened shows the matching children first; "Show all" reveals the rest.
+  const [showAll, setShowAll] = React.useState(false)
+  const onlyHits = node.forcedOpen && !showAll && node.childHits.length > 0 && node.childHits.length < node.children.length
+  const children = onlyHits ? node.childHits : node.children
   return (
     <div data-slot="all-tasks-tree">
       <TaskRow {...context} run={node.run} state={node.state} actions={actions} hideGoal={hideGoal} kids={node.children.length} open={open} onToggle={onToggle} />
       {open && node.children.length > 0 ? (
         <div data-slot="all-tasks-children" className="mb-1 ml-5 flex flex-col border-l border-border pl-2">
-          {(children.length ? children : node.children).map((child) => (
+          {children.map((child) => (
             <div key={runKey(child.run)} style={{ paddingLeft: `${(child.depth - 1) * 12}px` }}>
               <TaskRow {...context} run={child.run} state={child.state} actions={actions} hideGoal child />
             </div>
           ))}
+          {onlyHits ? (
+            <button type="button" data-slot="all-tasks-show-all" onClick={() => setShowAll(true)} className="self-start px-2 py-1 text-label text-muted-foreground hover:text-foreground">
+              Show all {node.children.length} dispatched tasks
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -473,8 +477,8 @@ function TaskRow({ run, state: rawState, actions, hideGoal, child = false, kids 
   const reference = taskReference(run)
   const act = (kind: ActionKind) => {
     if (kind === 'cancel') actions.cancel(run)
-    else if (kind === 'retry' || kind === 'again') actions.retry(run)
-    else if (kind === 'answer') void navigate(newViewTaskPath(run.projectId, run.id))
+    else if (kind === 'retry') actions.retry(run)
+    else if (kind === 'answer' || kind === 'continue') void navigate(newViewTaskPath(run.projectId, run.id))
     else onPeek(run)
   }
   return (
@@ -583,7 +587,7 @@ function TaskPeek({ run, phone, goalById, projectNames, parentTitle, actions, on
   const project = projectNames.get(shown.projectId) ?? shown.projectId
   const agent = agentLine(shown)
   const go = (to: string) => { onClose(); void navigate(to, { state: { from: `${location.pathname}${location.search}` } }) }
-  const kinds = rowActionKinds(state).filter(({ kind }) => kind !== 'open')
+  const kinds = rowActionKinds(state).filter(({ kind }) => kind === 'cancel' || kind === 'retry')
   const fields: [string, React.ReactNode][] = [
     ['Status', <StatusText run={shown} state={state} />],
     ['Goal', shown.goal ? <span className="inline-flex items-center gap-1"><GoalIcon kind={goalById.get(shown.goal.id)?.kind} color={goalById.get(shown.goal.id)?.color} className="size-3" />{shown.goal.title}</span> : 'Not in a goal'],
@@ -611,9 +615,9 @@ function TaskPeek({ run, phone, goalById, projectNames, parentTitle, actions, on
         </dl>
         <div className={cn('mt-auto flex gap-2', phone && 'flex-col')}>
           <Button type="button" data-slot="all-tasks-peek-open" onClick={() => go(newViewTaskPath(shown.projectId, shown.id))}>
-            {state === 'waiting_on_you' ? 'Answer the question' : 'Open task'}
+            {state === 'waiting_on_you' ? 'Answer the question' : state === 'done' || state === 'cancelled' || state === 'closed_after_inactivity' ? 'Open to continue' : 'Open task'}
           </Button>
-          {kinds.filter(({ kind }) => kind !== 'answer').map(({ kind }) => (
+          {kinds.map(({ kind }) => (
             <Button
               key={kind}
               type="button"
@@ -629,6 +633,7 @@ function TaskPeek({ run, phone, goalById, projectNames, parentTitle, actions, on
               {kind === 'cancel' ? 'Cancel task' : ACTION_LABEL[kind]}
             </Button>
           ))}
+          <TaskHandOffButton projectId={shown.projectId} runId={shown.id} />
         </div>
       </SheetContent>
     </Sheet>

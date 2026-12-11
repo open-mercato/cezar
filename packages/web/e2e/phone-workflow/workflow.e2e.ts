@@ -66,12 +66,15 @@ test('daily workspace flow at the phone and desktop sizes', async ({ app, browse
   await expect(screen.getByRole('link', /Checks running/)).toHaveCount(0)
   await evidence(app, browser, 'phone-for-you-390x844')
 
-  // Tasks: the running step, then the queue with the busy slots.
+  // Tasks opens All tasks; its Running tab shows the running step, Queued the busy slots.
   await tab(/^Tasks/).tap()
-  await expect(browser).toHaveURL('/w/running')
-  await expect(screen.getByText(/^Running checks · /)).toBeVisible()
+  await expect(browser).toHaveURL('/w/tasks')
+  await screen.getByRole('button', /^Running/).tap()
+  await expect(browser).toHaveURL('/w/tasks?tab=running')
+  await expect(screen.getByText(/Running checks · /)).toBeVisible()
   await evidence(app, browser, 'phone-tasks-running-390x844')
   await screen.getByRole('button', /^Queued/).tap()
+  await expect(browser).toHaveURL('/w/tasks?tab=queued')
   await expect(screen.getByText('Waits for a free slot (4 of 4 busy)')).toBeVisible()
   await evidence(app, browser, 'phone-tasks-queued-390x844')
 

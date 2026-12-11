@@ -24,6 +24,12 @@ export const isAllTasksTab = (value: string | null): value is RunsIndexTab =>
 
 export const runKey = (run: Pick<RunIndexEntry, 'projectId' | 'id'>) => `${run.projectId}/${run.id}`
 
+/** Milliseconds for an ISO time, so offsets and precision compare by instant, not by text. */
+const at = (iso: string) => {
+  const ms = Date.parse(iso)
+  return Number.isFinite(ms) ? ms : 0
+}
+
 export interface TaskNode {
   run: RunIndexEntry
   state: TaskState
@@ -99,22 +105,26 @@ export function buildTaskNodes(
     const node = nodes.get(top)
     if (!node || node.children.some((existing) => runKey(existing.run) === runKey(child.run))) continue
     node.children.push(child)
-    if (child.run.lastActivityAt > node.lastAt) node.lastAt = child.run.lastActivityAt
+    if (at(child.run.lastActivityAt) > at(node.lastAt)) node.lastAt = child.run.lastActivityAt
   }
   const narrowing = tab !== 'all' && tab !== 'code'
   for (const node of nodes.values()) {
-    node.children.sort((a, b) => a.run.lastActivityAt.localeCompare(b.run.lastActivityAt))
+    node.children.sort((a, b) => at(a.run.lastActivityAt) - at(b.run.lastActivityAt))
     if (!narrowing && !q.trim()) continue
     const stateTab = tab === 'code' ? 'all' : tab
     node.childHits = node.children.filter((child) => matchesTab(child.state, stateTab) && matchesSearch(child.run, q, projectNames.get(child.run.projectId)))
     const selfHit = matchesTab(node.state, stateTab) && matchesSearch(node.run, q, projectNames.get(node.run.projectId))
     node.forcedOpen = node.childHits.length > 0 && (!selfHit || Boolean(q.trim()) || narrowing)
   }
-  return [...nodes.values()].sort((a, b) => b.lastAt.localeCompare(a.lastAt) || b.key.localeCompare(a.key))
+  return [...nodes.values()].sort((a, b) => at(b.lastAt) - at(a.lastAt) || b.key.localeCompare(a.key))
 }
 
 /** "Needs you" rows: waiting on the user, or failed. */
 export const needsYou = (state: TaskState) => state === 'waiting_on_you' || state === 'failed'
+
+/** The strip lifts a tree when its lead or any dispatch child needs the user. */
+export const treeNeedsYou = (node: Pick<TaskNode, 'state' | 'children'>) =>
+  needsYou(node.state) || node.children.some((child) => needsYou(child.state))
 
 /** Today, Yesterday, a weekday within the week, else a date (design `dayLabel`). */
 export function dayLabel(at: string, now: Date = new Date()): string {
@@ -186,12 +196,17 @@ export interface CodeChange {
 
 type Statuses = RunsIndexResponse['referenceStatuses']
 
-/** One Code changes row per PR (or branch with changes); the server already deduplicated PRs. */
-export function codeChangeOf(run: RunIndexEntry, statuses: Statuses): CodeChange {
-  const reference = taskReference(run)
-  const number = reference?.kind === 'PR' ? reference.number : run.prNumber
+/**
+ * One Code changes row per PR (or branch with changes); the server already deduplicated PRs.
+ * `taskReference` with the project's repo applies the #854/#819 checks, so a number that names
+ * another repository's PR never gets this project's status.
+ */
+export function codeChangeOf(run: RunIndexEntry, statuses: Statuses, repoBase?: string): CodeChange {
+  const reference = taskReference(run, repoBase)
+  const number = reference?.kind === 'PR' ? reference.number : undefined
   if (number === undefined) return { run }
-  const known = statuses[run.projectId]
+  const elsewhere = Boolean(repoBase && reference?.url && !reference.url.startsWith(`${repoBase.replace(/\/+$/, '')}/`))
+  const known = elsewhere ? undefined : statuses[run.projectId]
   const status = known?.prs[number]
   const pr = prStateOf(status) ?? (run.prEnded ? undefined : 'open')
   const ci = pr === 'merged' || pr === 'closed' ? undefined : ciStateOf(known?.prChecks?.[number], status)

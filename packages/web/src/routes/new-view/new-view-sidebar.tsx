@@ -200,7 +200,7 @@ function ForYouNavRow({ current, onNavigate }: { current: boolean; onNavigate?: 
 }
 
 /** All tasks (design all-tasks Variant A): every workspace's tasks, with running and waiting counts. */
-function AllTasksNavRow({ current, onNavigate }: { current: boolean; onNavigate?: (() => void) | undefined }) {
+export function AllTasksNavRow({ current, onNavigate }: { current: boolean; onNavigate?: (() => void) | undefined }) {
   const counts = useRunsIndexCounts().data
   const running = counts?.running ?? 0
   const waiting = counts?.needs ?? 0
