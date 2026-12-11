@@ -203,6 +203,20 @@ describe('new goal start opening brief and workingGoalIds', () => {
     finish[3]?.('Looking at the retry queue.');
   });
 
+  it('never asks for the opening reply on a checklist removal turn', async () => {
+    const { engine: eng, goals, manager, runs, turns, finish } = await setup();
+    runs.push({ id: 'run-item-1', title: 'Check the fixture', task: 'Check the fixture', workflow: 'quick-task', status: 'running', createdAt: at, steps: [], tokensUsed: 0, archived: false } as unknown as RunRecord);
+    const goal = goals.create(manager.id, { title: 'Verify the callback', kind: 'once' }, at);
+    const added = goals.addChecklistItem(manager.id, goal.id, { title: 'Check the fixture', addedBy: 'user', task: { projectId: 'demo', runId: 'run-item-1' } }, at);
+    if (!added || 'error' in added) throw new Error('checklist fixture unavailable');
+    expect(goals.allMessages(manager.id, goal.id).some((m) => m.kind === 'assistant')).toBe(false);
+    const request = await eng.requestGoalItemRemoval(manager.id, goal.id, added.item.id);
+    if ('error' in request) throw new Error(request.error);
+    await vi.waitFor(() => expect(turns.length).toBe(1));
+    expect(turns[0]?.userPrompt).not.toContain('opening reply for a newly started goal');
+    finish[0]?.('Removed the item.');
+  });
+
   it('says the split-out task moved here under its own title, without repeating the split notice', async () => {
     const { engine: eng, goals, store, manager, runs } = await setup();
     runs.push({ id: 'run-split-1', title: 'Tune the search index', task: 'Tune the search index', workflow: 'quick-task', status: 'running', createdAt: at, steps: [], tokensUsed: 0, archived: false } as unknown as RunRecord);

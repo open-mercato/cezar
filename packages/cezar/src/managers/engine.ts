@@ -5693,7 +5693,7 @@ export class ManagerEngine {
   }
 
   /** An approved split: a new goal, or the target goal, takes the task (or the message) over. */
-  private async performSplit(id: string, action: SplitAction, choice: ManagerSplitChoice | undefined): Promise<{ ok: boolean; result: string }> {
+  private performSplit(id: string, action: SplitAction, choice: ManagerSplitChoice | undefined, sources: readonly ManagerProjectSource[] | undefined): { ok: boolean; result: string } {
     const goals = this.deps.goalsStore;
     const from = goals?.get(id, action.goalId);
     if (!goals || !from) return { ok: false, result: 'That goal is gone.' };
@@ -5713,10 +5713,7 @@ export class ManagerEngine {
       if (!linked || 'error' in linked) return { ok: false, result: linked ? linked.error : 'That goal is gone.' };
       if (how === 'own-goal') {
         // The moved run's own title: `action.title` names the new goal (#2779 review).
-        const manager = this.deps.store.get(id);
-        const runTitle = manager
-          ? (await this.sources(manager)).find((source) => source.id === action.projectId)?.runs().find((run) => run.id === action.runId)?.title?.trim()
-          : undefined;
+        const runTitle = sources?.find((source) => source.id === action.projectId)?.runs().find((run) => run.id === action.runId)?.title?.trim();
         const startedTasks = [{ projectId: action.projectId, runId: action.runId, ...(runTitle ? { title: runTitle.slice(0, 200) } : {}) }];
         this.publishGoal(id, to.id, {
           id: openingBriefId(),
@@ -6388,7 +6385,9 @@ export class ManagerEngine {
     const projectId = actionProject(message.action);
     let outcome: MergeAttempt & { action?: GoalProposalAction | HandoffAction };
     try {
-      const connected = projectId === undefined || (await this.sources(manager)).some((source) => source.id === projectId);
+      // A split reads its moved run's title from these, so it loads them too.
+      const sources = projectId !== undefined || (message.action.type === 'split' && message.action.runId !== undefined) ? await this.sources(manager) : undefined;
+      const connected = projectId === undefined || Boolean(sources?.some((source) => source.id === projectId));
       // Read fresh: access may have been lowered while the card waited.
       const refused = accessRefusal(this.deps.store.get(id) ?? manager, message.action);
       // Neither can succeed on a Retry: the card closes with the reason (#2763).
@@ -6396,7 +6395,7 @@ export class ManagerEngine {
         ? { ok: false, final: true, result: `This manager is no longer connected to ${projectId}.` }
         : refused
           ? { ok: false, final: true, result: refused }
-          : message.action.type === 'split' ? await this.performSplit(id, message.action, choice)
+          : message.action.type === 'split' ? this.performSplit(id, message.action, choice, sources)
             : message.action.type === 'goal-proposal' ? await this.performGoalProposal(id, message.action, proposalChoice)
               : message.action.type === 'handoff' ? await this.performHandoff(id, message.action)
                 : message.action.type === 'cleanup-goals' ? this.performCleanupGoals(id, message.action)
