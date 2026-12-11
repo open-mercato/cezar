@@ -4887,6 +4887,8 @@ export class RunManager {
     this.store.updateRun(runId, {
       ...(patch.error !== undefined ? { error: patch.error } : {}),
       status: 'waiting', activity: undefined, finishedAt: undefined, currentStepId: undefined,
+      // The dead session's unanswered ask is not answerable any more (#2296); the park is the only wait.
+      askParked: undefined, attentionRequest: undefined,
       idleClosedAt: parked.at, parked,
     });
     this.store.appendEvent(runId, {
