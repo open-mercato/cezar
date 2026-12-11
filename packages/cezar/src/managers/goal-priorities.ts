@@ -194,6 +194,8 @@ export function goalChecklistPriorities(
 }
 
 /** Goal-chat context stays descriptive. Priority changes do not authorize any action. */
+const PROMPT_DONE_ITEMS_SHOWN = 20;
+
 export function formatGoalChecklistContext(
   goal: Goal,
   priorities?: readonly GoalChecklistPriorityItem[],
@@ -202,5 +204,10 @@ export function formatGoalChecklistContext(
   if (items.length === 0) return undefined;
   const heading = goal.checklistOrder ? 'Checklist (open items in priority order, highest first)' : 'Checklist';
   const describe = (item: GoalChecklistPriorityItem) => `${item.id} ${item.done ? (item.doneBy === 'landed' ? '(done, work landed)' : item.doneBy === 'goal-pr' ? '(done, in goal PR)' : '(done)') : '(open)'} ${item.title}${item.task ? ` [[task:${item.task.projectId}/${item.task.runId}]]` : ''}${item.finalRole ? ` (final: ${item.finalRole})` : ''}`;
-  return `${heading}: ${items.map(describe).join('; ')}. For work the user requested, take the highest-priority open item first and work down the list. Follow the existing authorization rules for any action.`;
+  // Goals hold any number of items: every open one is listed, only the newest done ones (the rest stay in `goal item list`).
+  const done = items.filter((item) => item.done);
+  const hidden = new Set(done.slice(0, Math.max(0, done.length - PROMPT_DONE_ITEMS_SHOWN)));
+  const listed = items.filter((item) => !hidden.has(item)).map(describe);
+  if (hidden.size > 0) listed.push(`${hidden.size} older done ${hidden.size === 1 ? 'item' : 'items'} not shown (cez-manager goal item list)`);
+  return `${heading}: ${listed.join('; ')}. For work the user requested, take the highest-priority open item first and work down the list. Follow the existing authorization rules for any action.`;
 }

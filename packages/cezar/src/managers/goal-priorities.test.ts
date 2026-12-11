@@ -21,6 +21,18 @@ describe('goal priority context', () => {
     expect(context).toContain('in-pr (done, in goal PR) Pushed; landed (done, work landed) Merged');
   });
 
+  it('lists every open item and collapses only older done items past the prompt budget', () => {
+    const goal = { id: 'g', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [], createdAt: 'x', updatedAt: 'x' } satisfies Goal;
+    const open = Array.from({ length: 150 }, (_, i) => ({ id: `open-${i}`, title: `Open ${i}`, done: false }));
+    const done = Array.from({ length: 30 }, (_, i) => ({ id: `done-${i}`, title: `Done ${i}`, done: true }));
+    const context = formatGoalChecklistContext(goal, [...open, ...done])!;
+    for (let i = 0; i < 150; i += 1) expect(context).toContain(`open-${i} (open) Open ${i};`);
+    expect(context).not.toContain('done-9 ');
+    expect(context).toContain('done-10 (done) Done 10');
+    expect(context).toContain('done-29 (done) Done 29');
+    expect(context).toContain('10 older done items not shown');
+  });
+
   it('joins live rows by id and lists the open priorities in the order of the user’s checklist', () => {
     const runsByProject = new Map([['p', new Map([
       ['pr', run('pr', '#7: Implement checkout', { pullRequestUrl: 'https://github.com/o/r/pull/7' })],

@@ -204,8 +204,6 @@ export const isOpeningBriefId = (id: string): boolean => id.startsWith('opening-
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
 export const GOAL_LINKS_FULL = { error: 'goal link limit reached', status: 409 } as const;
-export const GOAL_CHECKLIST_ITEMS_MAX = 100;
-export const GOAL_CHECKLIST_FULL = { error: `a goal holds at most ${GOAL_CHECKLIST_ITEMS_MAX} checklist items: remove a finished one first`, status: 409 } as const;
 type ChecklistPlacementError = { error: string; status: 400 | 409 };
 type OpenChecklistRows = (goal: Goal) => ReadonlySet<string>;
 
@@ -697,11 +695,6 @@ export class GoalsStore {
     if (into.routineRefs.length + addedRoutines > GOAL_ROUTINE_REFS_MAX) {
       return { ok: false, reason: 'target goal cannot fit all routines' };
     }
-    const intoItems = into.checklist?.mine?.length ?? 0;
-    const fromItems = from.checklist?.mine?.length ?? 0;
-    if (intoItems + fromItems > GOAL_CHECKLIST_ITEMS_MAX) {
-      return { ok: false, reason: 'target goal cannot fit all checklist items' };
-    }
     if ((from.handoffs ?? []).length > 0 || from.handedFrom) {
       return { ok: false, reason: `“${from.title}” is linked to another workspace by a handoff` };
     }
@@ -845,15 +838,12 @@ export class GoalsStore {
       const fromItems = from.checklist?.mine ?? [];
       const existingChecklist = new Set(intoItems.map((item) => item.id));
       const nextChecklist = [...intoItems];
-      const leftChecklist: GoalChecklistUserItem[] = [];
       for (const item of fromItems) {
-        if (nextChecklist.length < GOAL_CHECKLIST_ITEMS_MAX) {
-          let nextId = item.id;
-          while (existingChecklist.has(nextId)) nextId = `item-${randomUUID().slice(0, 6)}`;
-          existingChecklist.add(nextId);
-          nextChecklist.push(nextId === item.id ? item : { ...item, id: nextId });
-          movedChecklistItems += 1;
-        } else leftChecklist.push(item);
+        let nextId = item.id;
+        while (existingChecklist.has(nextId)) nextId = `item-${randomUUID().slice(0, 6)}`;
+        existingChecklist.add(nextId);
+        nextChecklist.push(nextId === item.id ? item : { ...item, id: nextId });
+        movedChecklistItems += 1;
       }
       const nextProjects = [...new Set([...(into.projects ?? []), ...(from.projects ?? [])])];
       // Merge-and-delete deletes the source, so its ticks and dismissals on the moved rows come along (target's own win).
@@ -871,10 +861,7 @@ export class GoalsStore {
       let nextFromChecklist: GoalChecklist | undefined;
       if (from.checklist) {
         const { mine: _oldMine, ...restChecklist } = from.checklist;
-        const rebuilt: GoalChecklist = {
-          ...restChecklist,
-          ...(leftChecklist.length > 0 ? { mine: leftChecklist } : {}),
-        };
+        const rebuilt: GoalChecklist = restChecklist;
         if (Object.keys(rebuilt).length > 0) nextFromChecklist = rebuilt;
       }
       const { checklist: _discardChecklist, ...fromWithoutChecklist } = fromBase;
@@ -969,15 +956,15 @@ export class GoalsStore {
     return full ? GOAL_LINKS_FULL : target;
   }
 
-  /** Adds a checklist item (`checklist.mine`), the user's or the manager's; refused past the schema cap. */
+  /** Adds a checklist item (`checklist.mine`), the user's or the manager's. A goal holds any number of items. */
   addChecklistItem(
     managerId: string,
     goalId: string,
     input: Omit<AddGoalChecklistItemInput, 'placement'>,
     at: string,
     options?: { finalRole?: GoalChecklistFinalRole; placement?: { key: string; target: GoalChecklistPlacement; openRows: OpenChecklistRows } },
-  ): { goal: Goal; item: GoalChecklistUserItem } | ChecklistPlacementError | typeof GOAL_CHECKLIST_FULL | undefined {
-    let result: { goal: Goal; item: GoalChecklistUserItem } | ChecklistPlacementError | typeof GOAL_CHECKLIST_FULL | undefined;
+  ): { goal: Goal; item: GoalChecklistUserItem } | ChecklistPlacementError | undefined {
+    let result: { goal: Goal; item: GoalChecklistUserItem } | ChecklistPlacementError | undefined;
     this.mutate(managerId, (goals) =>
       goals.map((goal) => {
         if (goal.id !== goalId) return goal;
@@ -990,10 +977,6 @@ export class GoalsStore {
         }
         if (placement && goal.status === 'done') {
           result = { error: 'a done goal has no open checklist to reorder', status: 409 };
-          return goal;
-        }
-        if (mine.length >= GOAL_CHECKLIST_ITEMS_MAX) {
-          result = GOAL_CHECKLIST_FULL;
           return goal;
         }
         const taken = new Set(mine.map((item) => item.id));

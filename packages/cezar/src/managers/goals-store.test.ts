@@ -523,12 +523,18 @@ describe('GoalsStore', () => {
     expect(store.migrateRoutineChecklist(first, [], '2026-11-26T10:00:00.000Z').routineChecklistHistory).toEqual(first.routineChecklistHistory);
   });
 
-  it('refuses a checklist item past the cap instead of writing an unreadable goal', () => {
+  it('adds a 101st checklist item and more: a goal holds any number of items', () => {
     const goal = store.create('m1', { title: 'Ship it' }, '2026-12-01T10:00:00Z');
-    store.update('m1', goal.id, { checklist: { mine: Array.from({ length: 100 }, (_, i) => ({ id: `mine:${i}`, title: `Item ${i}`, done: false })) } }, '2026-12-01T10:01:00Z');
-    const refused = store.addChecklistItem('m1', goal.id, { title: 'One more' }, '2026-12-01T10:02:00Z');
-    expect(refused).toMatchObject({ status: 409 });
-    expect(store.get('m1', goal.id)?.checklist?.mine).toHaveLength(100);
+    store.update('m1', goal.id, { checklist: { mine: Array.from({ length: 100 }, (_, i) => ({ id: `mine:${i}`, title: `Item ${i}`, done: i % 2 === 0 })) } }, '2026-12-01T10:01:00Z');
+    for (let i = 100; i < 250; i += 1) {
+      const added = store.addChecklistItem('m1', goal.id, { title: `Item ${i}` }, '2026-12-01T10:02:00Z');
+      expect(added).toMatchObject({ item: { title: `Item ${i}`, done: false } });
+    }
+    expect(store.get('m1', goal.id)?.checklist?.mine).toHaveLength(250);
+    // Survives a reload: the stored file still parses with every item.
+    const mine = new GoalsStore(() => {}).get('m1', goal.id)?.checklist?.mine ?? [];
+    expect(mine).toHaveLength(250);
+    expect(mine.at(-1)?.title).toBe('Item 249');
   });
 
   it('plain merge preserves source checklist metadata and leaves chat, memory and files on the done goal', () => {
@@ -622,16 +628,18 @@ describe('GoalsStore', () => {
     expect(fullMemResult?.unmovedMemory).toBe(1);
     expect(readMemory(store.goalDir('m1', fullMemTarget.id))?.pendingOverflow).toBeUndefined();
 
-    // When target is already at the checklist cap, overflow items stay on the source goal.
-    const fullTarget = store.create('m1', { title: 'Full target' }, at);
-    const overflowSource = store.create('m1', { title: 'Overflow source' }, at);
-    store.update('m1', fullTarget.id, {
+    // A target with 100+ items still takes every source item: there is no checklist cap.
+    const bigTarget = store.create('m1', { title: 'Big target' }, at);
+    const bigSource = store.create('m1', { title: 'Big source' }, at);
+    store.update('m1', bigTarget.id, {
       checklist: { mine: Array.from({ length: 100 }, (_, i) => ({ id: `t-${i}`, title: `T ${i}`, done: false })) },
     }, at);
-    store.addChecklistItem('m1', overflowSource.id, { title: 'Overflow item' }, at);
-    const capped = store.merge('m1', overflowSource.id, fullTarget.id, '2026-12-01T12:00:00.000Z');
-    expect(capped?.movedChecklistItems).toBe(0);
-    expect(capped?.merged.checklist?.mine?.map((item) => item.title)).toEqual(['Overflow item']);
+    store.addChecklistItem('m1', bigSource.id, { title: 'Extra item' }, at);
+    expect(store.canMergeAndDelete('m1', bigSource.id, bigTarget.id, at)).toEqual({ ok: true });
+    const moved = store.merge('m1', bigSource.id, bigTarget.id, '2026-12-01T12:00:00.000Z');
+    expect(moved?.movedChecklistItems).toBe(1);
+    expect(moved?.merged.checklist?.mine).toBeUndefined();
+    expect(store.get('m1', bigTarget.id)?.checklist?.mine).toHaveLength(101);
   });
 
   it('nonEmptyReasons detects chat history, memory, files, and finished or open checklist items while ignoring tmp/lock files', () => {
