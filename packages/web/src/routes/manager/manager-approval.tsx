@@ -84,7 +84,7 @@ const CLEANUP_GOALS_COPY: Record<'merge' | 'merge-and-delete' | 'delete', { titl
   merge: {
     title: 'Merge these goals?',
     confirm: 'Merge goals',
-    effect: 'Moves tasks, routines, checklist items, chat history, memory and files into the target goal. The duplicate goals stay as Done; nothing is deleted.',
+    effect: 'Moves tasks, routines and checklist items into the target goal. The duplicate goals stay as Done with their chat, memory and files; nothing is deleted.',
   },
   'merge-and-delete': {
     title: 'Merge and delete these goals?',

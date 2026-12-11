@@ -531,7 +531,23 @@ describe('GoalsStore', () => {
     expect(store.get('m1', goal.id)?.checklist?.mine).toHaveLength(100);
   });
 
-  it('merge preserves source checklist metadata, re-ids colliding items, respects the cap, and carries chat/memory/files', () => {
+  it('plain merge preserves source checklist metadata and leaves chat, memory and files on the done goal', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const target = store.create('m1', { title: 'Plain target' }, at);
+    const source = store.create('m1', { title: 'Plain source' }, at);
+    store.setMemory('m1', source.id, 'rule-1', { kind: 'decision', text: 'Source only rule', source: 'user' }, at);
+    store.persistMessage('m1', source.id, { id: 'u1', seq: 0, at, kind: 'user', sourceTasks: [], text: 'Source only chat' });
+    writeFileSync(join(store.goalDir('m1', source.id), 'source-note.txt'), 'stays on source');
+
+    const result = store.merge('m1', source.id, target.id, '2026-12-01T11:00:00.000Z');
+    expect(result).toMatchObject({ movedMemory: 0, unmovedMemory: 0, movedMessages: 0, movedFiles: 0 });
+    expect(store.memory('m1', target.id).entries).toEqual([]);
+    expect(store.allMessages('m1', target.id).some((m) => m.kind === 'user')).toBe(false);
+    expect(existsSync(join(store.goalDir('m1', target.id), 'source-note.txt'))).toBe(false);
+    expect(existsSync(join(store.goalDir('m1', source.id), 'source-note.txt'))).toBe(true);
+  });
+
+  it('merge with carryContents preserves checklist metadata, re-ids collisions, carries chat/memory/files, ignores tmp/lock, and handles memory collisions & full targets without pendingOverflow', () => {
     const at = '2026-12-01T10:00:00.000Z';
     const target = store.create('m1', { title: 'Example goal A' }, at);
     const source = store.create('m1', { title: 'Example goal B' }, at);
@@ -551,15 +567,19 @@ describe('GoalsStore', () => {
       },
     }, at);
     store.setMemory('m1', target.id, 'rule-1', { kind: 'decision', text: 'Target rule', source: 'user' }, at);
+    store.setMemory('m1', target.id, 'dup-text-key', { kind: 'decision', text: 'Same text under another key', source: 'user' }, at);
     store.setMemory('m1', source.id, 'rule-1', { kind: 'decision', text: 'Source rule', source: 'user' }, at);
+    // Duplicate text under a different key in source must be treated as already moved, not a blocker.
+    store.setMemory('m1', source.id, 'other-key', { kind: 'decision', text: 'Same text under another key', source: 'user' }, at);
     store.persistMessage('m1', source.id, { id: 'u1', seq: 0, at, kind: 'user', sourceTasks: [], text: 'First user note' });
     store.persistMessage('m1', source.id, { id: 'a1', seq: 1, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Manager reply', streaming: false, commands: [] });
-    const extraPath = join(store.goalDir('m1', source.id), 'attachment-note.txt');
-    writeFileSync(extraPath, 'saved file content');
+    writeFileSync(join(store.goalDir('m1', source.id), 'attachment-note.txt'), 'saved file content');
+    writeFileSync(join(store.goalDir('m1', source.id), 'chat.ndjson.tmp'), 'leftover temp');
+    writeFileSync(join(store.goalDir('m1', source.id), 'lease.lock'), 'leftover lock');
 
-    const result = store.merge('m1', source.id, target.id, '2026-12-01T11:00:00.000Z');
+    const result = store.merge('m1', source.id, target.id, '2026-12-01T11:00:00.000Z', { carryContents: true });
     expect(result).toBeDefined();
-    expect(result).toMatchObject({ movedChecklistItems: 2, movedMemory: 1, movedMessages: 2, movedFiles: 1 });
+    expect(result).toMatchObject({ movedChecklistItems: 2, movedMemory: 1, unmovedMemory: 0, movedMessages: 2, movedFiles: 1 });
 
     // Source keeps its non-mine checklist metadata (gaps, ticked, tickedAt, dismissed).
     expect(result!.merged.checklist).toEqual({
@@ -573,8 +593,8 @@ describe('GoalsStore', () => {
     expect(targetMine.map((item) => item.title)).toEqual(['Target item', 'Source colliding item', 'Source unique item']);
     expect(new Set(targetMine.map((item) => item.id)).size).toBe(3);
 
-    // Memory, chat history, extra files, and quiet summary note all landed in target.
-    expect(store.memory('m1', target.id).entries.map((entry) => entry.text)).toEqual(expect.arrayContaining(['Target rule', 'Source rule']));
+    // Memory, chat history, extra files (excluding tmp/lock), and quiet summary note all landed in target.
+    expect(store.memory('m1', target.id).entries.map((entry) => entry.text)).toEqual(expect.arrayContaining(['Target rule', 'Source rule', 'Same text under another key']));
     const targetMsgs = store.allMessages('m1', target.id);
     expect(targetMsgs.some((m) => m.kind === 'notice' && m.text.includes('Archived chat merged from “Example goal B”'))).toBe(true);
     expect(targetMsgs.some((m) => m.kind === 'user' && m.text === 'First user note')).toBe(true);
@@ -584,6 +604,24 @@ describe('GoalsStore', () => {
       text: expect.stringContaining('2 checklist items, 1 memory entry, 2 chat messages, 1 file moved here.'),
     });
     expect(existsSync(join(store.goalDir('m1', target.id), 'attachment-note.txt'))).toBe(true);
+    expect(existsSync(join(store.goalDir('m1', target.id), 'chat.ndjson.tmp'))).toBe(false);
+    expect(existsSync(join(store.goalDir('m1', target.id), 'lease.lock'))).toBe(false);
+
+    // When target memory is full, unmovedMemory is reported and NO pendingOverflow token is written to target.
+    const fullMemTarget = store.create('m1', { title: 'Full memory target' }, at);
+    const fullMemSource = store.create('m1', { title: 'Full memory source' }, at);
+    const filler = Array.from({ length: 30 }, (_, i) => ({
+      key: `k-${i}`,
+      kind: 'decision' as const,
+      text: `Rule number ${i} with enough text to occupy the memory budget cleanly ${'x'.repeat(180)}`,
+      updatedAt: at,
+      source: 'user' as const,
+    }));
+    writeMemory(store.goalDir('m1', fullMemTarget.id), { entries: filler });
+    store.setMemory('m1', fullMemSource.id, 'extra-rule', { kind: 'decision', text: `Unfitting rule ${'y'.repeat(200)}`, source: 'user' }, at);
+    const fullMemResult = store.merge('m1', fullMemSource.id, fullMemTarget.id, '2026-12-01T11:30:00.000Z', { carryContents: true });
+    expect(fullMemResult?.unmovedMemory).toBe(1);
+    expect(readMemory(store.goalDir('m1', fullMemTarget.id))?.pendingOverflow).toBeUndefined();
 
     // When target is already at the checklist cap, overflow items stay on the source goal.
     const fullTarget = store.create('m1', { title: 'Full target' }, at);
@@ -597,12 +635,14 @@ describe('GoalsStore', () => {
     expect(capped?.merged.checklist?.mine?.map((item) => item.title)).toEqual(['Overflow item']);
   });
 
-  it('nonEmptyReasons detects chat history, memory, files, and open checklist items', () => {
+  it('nonEmptyReasons detects chat history, memory, files, and open checklist items while ignoring tmp/lock files', () => {
     const at = '2026-12-01T10:00:00.000Z';
     const empty = store.create('m1', { title: 'Truly empty' }, at);
     expect(store.nonEmptyReasons('m1', empty.id)).toEqual([]);
-    // A single kickoff user message with no reply still counts as empty.
+    // A single kickoff user message with no reply and leftover tmp/lock files still counts as empty.
     store.persistMessage('m1', empty.id, { id: 'k1', seq: 0, at, kind: 'user', sourceTasks: [], text: 'Kickoff' });
+    writeFileSync(join(store.goalDir('m1', empty.id), 'memory.json.tmp'), 'temp');
+    writeFileSync(join(store.goalDir('m1', empty.id), 'goal.lock'), 'lock');
     expect(store.nonEmptyReasons('m1', empty.id)).toEqual([]);
     // Adding an assistant reply, memory, or extra file makes it non-empty.
     store.persistMessage('m1', empty.id, { id: 'a1', seq: 1, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Reply', streaming: false, commands: [] });

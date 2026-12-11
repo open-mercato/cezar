@@ -5390,12 +5390,14 @@ export class ManagerEngine {
     let movedRoutines = 0;
     let movedItems = 0;
     let skippedNonEmpty = 0;
+    let skippedUnmovedMemory = 0;
     for (const fromId of action.goalIds) {
       if (target && fromId === target.id) continue;
       const goal = goals.get(id, fromId);
       if (!goal || isQuickTasksGoal(goal)) continue;
+      let unmovedMemory = 0;
       if (needsTarget && target) {
-        const merged = goals.merge(id, fromId, target.id, at);
+        const merged = goals.merge(id, fromId, target.id, at, { carryContents: action.mode === 'merge-and-delete' });
         if (!merged) continue;
         const pending = goals.pendingCompletion(id, fromId);
         if (pending) this.settleGoalCompletion(id, fromId, pending, 'dismissed', 'Goal merged');
@@ -5403,6 +5405,7 @@ export class ManagerEngine {
         movedTasks += merged.movedTasks;
         movedRoutines += merged.movedRoutines;
         movedItems += merged.movedChecklistItems;
+        unmovedMemory = merged.unmovedMemory;
       }
       if (action.mode === 'delete') {
         if (goals.nonEmptyReasons(id, fromId).length > 0) {
@@ -5413,7 +5416,11 @@ export class ManagerEngine {
       } else if (action.mode === 'merge-and-delete') {
         const current = goals.get(id, fromId);
         if (!current) continue;
-        // Chat, memory and files were carried into target by merge(); keep the source if any item hit a cap.
+        // Chat, memory and files were carried into target by merge(); keep the source if any item or memory could not move.
+        if (unmovedMemory > 0) {
+          skippedUnmovedMemory += 1;
+          continue;
+        }
         if (current.taskRefs.length > 0 || current.routineRefs.length > 0 || (current.checklist?.mine ?? []).length > 0) {
           skippedNonEmpty += 1;
           continue;
@@ -5427,6 +5434,7 @@ export class ManagerEngine {
     if (movedRoutines > 0) parts.push(`moved ${movedRoutines} ${movedRoutines === 1 ? 'routine' : 'routines'}`);
     if (movedItems > 0) parts.push(`moved ${movedItems} checklist ${movedItems === 1 ? 'item' : 'items'}`);
     if (deletedCount > 0) parts.push(`deleted ${deletedCount} empty ${deletedCount === 1 ? 'goal' : 'goals'}`);
+    if (skippedUnmovedMemory > 0) parts.push(`kept ${skippedUnmovedMemory} ${skippedUnmovedMemory === 1 ? 'goal' : 'goals'} because target memory could not fit all entries`);
     if (skippedNonEmpty > 0) parts.push(`kept ${skippedNonEmpty} non-empty ${skippedNonEmpty === 1 ? 'goal' : 'goals'}`);
     if (parts.length === 0) return { ok: false, result: 'No matching goals remained to clean up.' };
     return { ok: true, result: parts.join(', ') };

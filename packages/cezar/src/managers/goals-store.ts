@@ -93,11 +93,16 @@ const INTERNAL_GOAL_FILES = new Set([
 function extraGoalFiles(dir: string): string[] {
   if (!existsSync(dir)) return [];
   try {
-    return readdirSync(dir).filter((entry) => !INTERNAL_GOAL_FILES.has(entry));
+    return readdirSync(dir).filter(
+      (entry) => !INTERNAL_GOAL_FILES.has(entry) && !/\.(?:tmp|lock)$/i.test(entry) && !entry.includes('.tmp.'),
+    );
   } catch {
     return [];
   }
 }
+
+const normalizedMemoryText = (text: string): string =>
+  text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 
 export const GOAL_TASK_REFS_MAX = 2000;
 export const GOAL_ROUTINE_REFS_MAX = 500;
@@ -577,6 +582,7 @@ export class GoalsStore {
     fromGoalId: string,
     targetGoalId: string,
     at: string,
+    opts: { carryContents?: boolean } = {},
   ): {
     merged: Goal;
     target: Goal;
@@ -584,6 +590,7 @@ export class GoalsStore {
     movedRoutines: number;
     movedChecklistItems: number;
     movedMemory: number;
+    unmovedMemory: number;
     movedMessages: number;
     movedFiles: number;
   } | undefined {
@@ -669,75 +676,92 @@ export class GoalsStore {
     });
     if (!merged || !target) return undefined;
 
-    // Carry memory entries into target so deleting a merged goal never loses goal memory.
+    // Only merge-and-delete carries chat, memory and files; plain merge leaves them on the done source goal.
     let movedMemory = 0;
-    const fromMem = this.memory(managerId, fromGoalId).entries;
-    if (fromMem.length > 0) {
-      const targetMem = this.memory(managerId, targetGoalId).entries;
-      const existingKeys = new Set(targetMem.map((entry) => entry.key));
-      const suffix = fromGoalId.replace(/[^a-z0-9-]/gi, '').slice(0, 12) || 'merged';
-      for (const entry of fromMem) {
-        const exactMatch = targetMem.find((existing) => existing.key === entry.key && existing.text === entry.text);
-        if (exactMatch) continue;
-        let key = entry.key;
-        if (existingKeys.has(key)) {
-          key = `${entry.key.slice(0, 44)}-from-${suffix}`.slice(0, 64);
-          let n = 2;
-          while (existingKeys.has(key)) {
-            key = `${entry.key.slice(0, 40)}-m${n}`.slice(0, 64);
-            n += 1;
+    let unmovedMemory = 0;
+    let movedFiles = 0;
+    let movedMessages = 0;
+
+    if (opts.carryContents) {
+      const fromMem = this.memory(managerId, fromGoalId).entries;
+      if (fromMem.length > 0) {
+        let targetMemFile = this.memoryFile(managerId, targetGoalId);
+        const existingKeys = new Set(targetMemFile.entries.map((entry) => entry.key));
+        const suffix = fromGoalId.replace(/[^a-z0-9-]/gi, '').slice(0, 12) || 'merged';
+        const targetDir = this.goalDir(managerId, targetGoalId);
+        let targetChanged = false;
+        for (const entry of fromMem) {
+          const norm = normalizedMemoryText(entry.text);
+          const alreadyPresent = targetMemFile.entries.some((existing) =>
+            norm ? normalizedMemoryText(existing.text) === norm : existing.text.trim() === entry.text.trim(),
+          );
+          if (alreadyPresent) continue;
+          let key = entry.key;
+          if (existingKeys.has(key)) {
+            key = `${entry.key.slice(0, 44)}-from-${suffix}`.slice(0, 64);
+            let n = 2;
+            while (existingKeys.has(key)) {
+              key = `${entry.key.slice(0, 40)}-m${n}`.slice(0, 64);
+              n += 1;
+            }
           }
-        }
-        const saved = this.setMemory(managerId, targetGoalId, key, {
-          kind: entry.kind,
-          text: entry.text,
-          source: entry.source === 'user' ? 'user' : 'manager',
-          ...(entry.why ? { why: entry.why } : {}),
-        }, at);
-        if (!('error' in saved)) {
+          const source = entry.source === 'user' ? 'user' : 'manager';
+          const next = setMemoryEntry(
+            targetMemFile,
+            key,
+            { kind: entry.kind, text: entry.text, ...(entry.why ? { why: entry.why } : {}) },
+            at,
+            source,
+            [],
+          );
+          // Never persist a refusal's pendingOverflow compaction token into the target as a merge side effect.
+          if ('error' in next) {
+            unmovedMemory += 1;
+            continue;
+          }
+          targetMemFile = next;
           existingKeys.add(key);
           movedMemory += 1;
+          targetChanged = true;
+        }
+        if (targetChanged) persistMemoryResult(targetDir, targetMemFile);
+      }
+
+      const fromDir = this.goalDir(managerId, fromGoalId);
+      const toDir = this.goalDir(managerId, targetGoalId);
+      const extras = extraGoalFiles(fromDir);
+      if (extras.length > 0) {
+        this.ensureDir(toDir);
+        for (const name of extras) {
+          let dest = join(toDir, name);
+          let n = 2;
+          while (existsSync(dest)) {
+            dest = join(toDir, `${name}-${n}`);
+            n += 1;
+          }
+          cpSync(join(fromDir, name), dest, { recursive: true });
+          movedFiles += 1;
         }
       }
-    }
 
-    // Carry any non-internal files from the source goal directory into the target goal directory.
-    let movedFiles = 0;
-    const fromDir = this.goalDir(managerId, fromGoalId);
-    const toDir = this.goalDir(managerId, targetGoalId);
-    const extras = extraGoalFiles(fromDir);
-    if (extras.length > 0) {
-      this.ensureDir(toDir);
-      for (const name of extras) {
-        let dest = join(toDir, name);
-        let n = 2;
-        while (existsSync(dest)) {
-          dest = join(toDir, `${name}-${n}`);
-          n += 1;
+      const carried = this.allMessages(managerId, fromGoalId).filter((message) => {
+        if (message.kind === 'user') return Boolean(message.text.trim() || message.attachments?.length);
+        if (message.kind === 'assistant') return Boolean(!message.streaming && (message.text.trim() || message.error));
+        return false;
+      });
+      if (carried.length > 0) {
+        this.appendQuietNote(managerId, target.id, `Archived chat merged from “${merged.title}”:`, at);
+        let seq = this.nextSeq(managerId, target.id);
+        for (const message of carried) {
+          this.persistMessage(managerId, target.id, {
+            ...message,
+            id: randomUUID(),
+            seq,
+            ...(message.kind === 'assistant' ? { streaming: false } : {}),
+          });
+          seq += 1;
+          movedMessages += 1;
         }
-        cpSync(join(fromDir, name), dest, { recursive: true });
-        movedFiles += 1;
-      }
-    }
-
-    // Carry user/assistant chat history into the target goal under an explicit marker.
-    let movedMessages = 0;
-    const carried = this.allMessages(managerId, fromGoalId).filter((message) => {
-      if (message.kind === 'user') return Boolean(message.text.trim() || message.attachments?.length);
-      if (message.kind === 'assistant') return Boolean(!message.streaming && (message.text.trim() || message.error));
-      return false;
-    });
-    if (carried.length > 0) {
-      this.appendQuietNote(managerId, target.id, `Archived chat merged from “${merged.title}”:`, at);
-      for (const message of carried) {
-        const seq = this.nextSeq(managerId, target.id);
-        this.persistMessage(managerId, target.id, {
-          ...message,
-          id: randomUUID(),
-          seq,
-          ...(message.kind === 'assistant' ? { streaming: false } : {}),
-        });
-        movedMessages += 1;
       }
     }
 
@@ -756,7 +780,7 @@ export class GoalsStore {
       `“${merged.title}” merged in: ${movedParts.join(', ')} moved here.`,
       at,
     );
-    return { merged, target, movedTasks, movedRoutines, movedChecklistItems, movedMemory, movedMessages, movedFiles };
+    return { merged, target, movedTasks, movedRoutines, movedChecklistItems, movedMemory, unmovedMemory, movedMessages, movedFiles };
   }
 
   remove(managerId: string, goalId: string): boolean {

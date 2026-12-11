@@ -4420,6 +4420,35 @@ describe('ManagerEngine', () => {
         expect(await engine.propose(id, {
           action: { type: 'cleanup-goals', mode: 'delete', goalIds: [withChat.id], goalId: keep.id },
         })).toMatchObject({ status: 409, error: expect.stringContaining('chat history') });
+
+        // Plain merge mode keeps the source as done and does NOT copy its chat/memory into the target.
+        const plainDup = goals.create(id, { title: 'Example goal E' }, at);
+        goals.setMemory(id, plainDup.id, 'mem-e', { kind: 'decision', text: 'Stays on E', source: 'user' }, at);
+        const plainProposed = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge', goalIds: [plainDup.id], targetGoalId: keep.id, goalId: keep.id },
+        });
+        const plainActionId = 'actionId' in plainProposed ? plainProposed.actionId : '';
+        await engine.decide(id, plainActionId, 'approve');
+        expect(goals.get(id, plainDup.id)).toMatchObject({ status: 'done' });
+        expect(goals.memory(id, keep.id).entries.some((entry) => entry.text === 'Stays on E')).toBe(false);
+
+        // Merge-and-delete keeps the source if target memory is full instead of deleting unmoved memory.
+        const fullTarget = goals.create(id, { title: 'Full memory keep' }, at);
+        const blockedDup = goals.create(id, { title: 'Blocked dup' }, at);
+        for (let i = 0; i < 30; i += 1) {
+          goals.setMemory(id, fullTarget.id, `k-${i}`, { kind: 'decision', text: `Rule ${i} ${'a'.repeat(180)}`, source: 'user' }, at);
+        }
+        goals.setMemory(id, blockedDup.id, 'extra', { kind: 'decision', text: `Cannot fit ${'b'.repeat(200)}`, source: 'user' }, at);
+        const blockedProposed = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [blockedDup.id], targetGoalId: fullTarget.id, goalId: fullTarget.id },
+        });
+        const blockedActionId = 'actionId' in blockedProposed ? blockedProposed.actionId : '';
+        await engine.decide(id, blockedActionId, 'approve');
+        expect(goals.get(id, blockedDup.id)).toBeDefined();
+        expect(store.message(id, blockedActionId)).toMatchObject({
+          status: 'done',
+          result: expect.stringContaining('target memory could not fit all entries'),
+        });
       });
 
       it('approving a new-goal proposal enqueues its kickoff as seeded so direct workspace chat runs ahead of it', async () => {
