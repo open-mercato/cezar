@@ -11089,6 +11089,7 @@ export function createAppParts(deps: ServerDeps) {
     memoryInstructions: (manager, goal) => managerEngine.memoryInstructions(manager, goal),
     proposeGoalCompletion: (managerId, goalId, evidence, token) => managerEngine.proposeGoalCompletion(managerId, goalId, evidence, token),
     settleGoalCompletion: (managerId, goalId, message, status, result) => managerEngine.settleGoalCompletion(managerId, goalId, message, status, result),
+    mergeGoal: (managerId, fromGoalId, targetGoalId, at, opts) => managerEngine.mergeGoal(managerId, fromGoalId, targetGoalId, at, opts),
   });
 
   const newViewRuns = newViewRunRoutes({

@@ -5380,6 +5380,43 @@ export class ManagerEngine {
     };
   }
 
+  private dismissPendingGoalCards(id: string, goalId: string, reason: string): void {
+    const goals = this.deps.goalsStore;
+    if (goals) {
+      const pendingCompletion = goals.pendingCompletion(id, goalId);
+      if (pendingCompletion) this.settleGoalCompletion(id, goalId, pendingCompletion, 'dismissed', reason);
+    }
+    for (const message of this.deps.store.messages(id)) {
+      if (message.kind !== 'action' || message.status !== 'pending') continue;
+      const { action: pending } = message;
+      const raisedThere = (pending.type === 'split' || pending.type === 'handoff' || pending.type === 'goal-proposal') && pending.goalId === goalId;
+      const cleanupThere = pending.type === 'cleanup-goals' && (pending.goalId === goalId || pending.targetGoalId === goalId);
+      if (raisedThere || cleanupThere) this.settleAction(id, message, 'dismissed', reason);
+    }
+  }
+
+  private dropQueuedGoalTurns(id: string, goalId: string): void {
+    const runtime = this.runtimes.get(id);
+    if (!runtime) return;
+    runtime.queue = runtime.queue.filter((item) => !((item.kind === 'chat' || item.kind === 'followup') && item.goalId === goalId));
+  }
+
+  /** Merges `fromGoalId` into `targetGoalId` and dismisses pending completion/split/handoff/proposal/cleanup cards on the source. */
+  mergeGoal(
+    id: string,
+    fromGoalId: string,
+    targetGoalId: string,
+    at = this.iso(),
+    opts?: { carryContents?: boolean },
+  ) {
+    const goals = this.deps.goalsStore;
+    if (!goals) return undefined;
+    const merged = goals.merge(id, fromGoalId, targetGoalId, at, opts);
+    if (!merged) return undefined;
+    this.dismissPendingGoalCards(id, fromGoalId, 'Goal merged');
+    return merged;
+  }
+
   private performCleanupGoals(
     id: string,
     action: Extract<ManagerActionRequest, { type: 'cleanup-goals' }>,
@@ -5391,22 +5428,11 @@ export class ManagerEngine {
     const target = action.targetGoalId ? goals.get(id, action.targetGoalId) : undefined;
     if (needsTarget && !target) return { ok: false, result: 'Target goal is no longer there.' };
     if (target?.status === 'done') return { ok: false, result: `“${target.title}” is done now: reopen it to merge into it.` };
-    const dismissPendingGoalCards = (fromId: string, reason: string) => {
-      const pendingCompletion = goals.pendingCompletion(id, fromId);
-      if (pendingCompletion) this.settleGoalCompletion(id, fromId, pendingCompletion, 'dismissed', reason);
-      for (const message of this.deps.store.messages(id)) {
-        if (message.kind !== 'action' || message.status !== 'pending') continue;
-        const { action: pending } = message;
-        const raisedThere = (pending.type === 'split' || pending.type === 'handoff' || pending.type === 'goal-proposal') && pending.goalId === fromId;
-        const cleanupThere = pending.type === 'cleanup-goals' && (pending.goalId === fromId || pending.targetGoalId === fromId);
-        if (raisedThere || cleanupThere) this.settleAction(id, message, 'dismissed', reason);
-      }
-    };
     const runtime = this.runtimes.get(id);
     const activeTurn = runtime?.active;
     const runningGoalId = activeTurn && !activeTurn.stopped ? activeTurn.goalId : undefined;
-    // A queued message for a goal about to go would be dropped unanswered when its turn finds no goal.
-    const queuedGoalIds = new Set((runtime?.queue ?? []).flatMap((item) => (item.kind === 'chat' && item.goalId ? [item.goalId] : [])));
+    // A user-authored queued message for a goal about to go would be dropped unanswered; seeded kickoffs and followups are dropped on removal.
+    const queuedGoalIds = new Set((runtime?.queue ?? []).flatMap((item) => (item.kind === 'chat' && !item.seeded && item.goalId ? [item.goalId] : [])));
     let mergedCount = 0;
     let deletedCount = 0;
     let movedTasks = 0;
@@ -5433,20 +5459,21 @@ export class ManagerEngine {
           blockedReasons.push(check.reason);
           continue;
         }
-        const merged = goals.merge(id, fromId, target.id, at, { carryContents: true });
+        const merged = this.mergeGoal(id, fromId, target.id, at, { carryContents: true });
         if (!merged) continue;
-        dismissPendingGoalCards(fromId, 'Goal merged');
         mergedCount += 1;
         movedTasks += merged.movedTasks;
         movedRoutines += merged.movedRoutines;
         movedItems += merged.movedChecklistItems;
-        if (goals.remove(id, fromId)) deletedCount += 1;
+        if (goals.remove(id, fromId)) {
+          this.dropQueuedGoalTurns(id, fromId);
+          deletedCount += 1;
+        }
         continue;
       }
       if (action.mode === 'merge' && target) {
-        const merged = goals.merge(id, fromId, target.id, at);
+        const merged = this.mergeGoal(id, fromId, target.id, at);
         if (!merged) continue;
-        dismissPendingGoalCards(fromId, 'Goal merged');
         mergedCount += 1;
         movedTasks += merged.movedTasks;
         movedRoutines += merged.movedRoutines;
@@ -5458,8 +5485,11 @@ export class ManagerEngine {
           skippedNonEmpty += 1;
           continue;
         }
-        dismissPendingGoalCards(fromId, 'Goal deleted');
-        if (goals.remove(id, fromId)) deletedCount += 1;
+        this.dismissPendingGoalCards(id, fromId, 'Goal deleted');
+        if (goals.remove(id, fromId)) {
+          this.dropQueuedGoalTurns(id, fromId);
+          deletedCount += 1;
+        }
       }
     }
     const parts: string[] = [];

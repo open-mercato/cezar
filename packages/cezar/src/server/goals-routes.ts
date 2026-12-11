@@ -119,6 +119,7 @@ export interface GoalsRoutesDeps {
   memoryInstructions?: ManagerEngine['memoryInstructions'];
   proposeGoalCompletion?: ManagerEngine['proposeGoalCompletion'];
   settleGoalCompletion?: ManagerEngine['settleGoalCompletion'];
+  mergeGoal?: ManagerEngine['mergeGoal'];
   /** Blind publish cards in a goal's thread take the drafts their task already stored (#2616). */
   withStoredDrafts?: (managerId: string, messages: readonly ManagerMessage[]) => Promise<ManagerMessage[]>;
   reconcileReviewAsks?: (managerId: string, goalId: string, messages: readonly ManagerMessage[]) => Promise<Map<string, ManagerMessage>>;
@@ -644,10 +645,14 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         const manager = deps.managerStore.get(id);
         if (!manager) return c.json(MANAGER_NOT_FOUND, 404);
         if (goalId === targetGoalId) return c.json({ error: 'cannot merge a goal into itself' }, 400);
-        const result = deps.goalsStore.merge(id, goalId, targetGoalId, iso());
+        const result = deps.mergeGoal
+          ? deps.mergeGoal(id, goalId, targetGoalId, iso())
+          : deps.goalsStore.merge(id, goalId, targetGoalId, iso());
         if (!result) return c.json(GOAL_NOT_FOUND, 404);
-        const pending = deps.goalsStore.pendingCompletion(id, goalId);
-        if (pending) deps.settleGoalCompletion?.(id, goalId, pending, 'dismissed', 'Goal merged');
+        if (!deps.mergeGoal) {
+          const pending = deps.goalsStore.pendingCompletion(id, goalId);
+          if (pending) deps.settleGoalCompletion?.(id, goalId, pending, 'dismissed', 'Goal merged');
+        }
         const sources = await deps.projectSources(manager);
         const runs = runsMapOf(sources);
         const body: MergeGoalResponse = {

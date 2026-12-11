@@ -4533,6 +4533,25 @@ describe('ManagerEngine', () => {
         expect(store.message(id, afterFinishId)).toMatchObject({ status: 'done' });
         expect(goals.get(id, runningSource.id)).toBeUndefined();
         expect(store.message(id, splitCard.id)).toMatchObject({ status: 'dismissed', result: 'Goal merged' });
+
+        // Drops queued turns for a source goal that is removed while another turn is active.
+        const queuedSource = goals.create(id, { title: 'Queued source' }, at);
+        const specsBefore = backend.specs.length;
+        const openBefore = backend.open.length;
+        backend.scripts.push({ hold: true }, say('Should never run for deleted goal'));
+        engine.send(id, 'Unrelated active workspace turn');
+        await vi.waitFor(() => expect(backend.open).toHaveLength(openBefore + 1));
+        engine.sendGoalMessage(id, queuedSource.id, 'Queued kickoff for deleted goal', undefined, [], undefined, false, undefined, true);
+        const dropQueued = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [queuedSource.id], targetGoalId: keep.id, goalId: keep.id },
+        });
+        const dropQueuedId = 'actionId' in dropQueued ? dropQueued.actionId : '';
+        await engine.decide(id, dropQueuedId, 'approve');
+        expect(goals.get(id, queuedSource.id)).toBeUndefined();
+        backend.open.at(-1)?.finish();
+        await settled(engine);
+        expect(backend.specs.slice(specsBefore)).toHaveLength(1);
+        expect(backend.specs.slice(specsBefore)[0]?.userPrompt).toContain('Unrelated active workspace turn');
       });
 
       it('goal cleanup keeps a goal with a queued message, refuses a done target, and dismisses its pending proposal cards', async () => {
