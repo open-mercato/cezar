@@ -1560,6 +1560,11 @@ export function __clearChecksCacheForTests(): void {
   checksCache.clear();
 }
 
+/** Test hook — warm one PR's checks glyph, as a checks hydration would have. */
+export function __seedChecksCacheForTests(repoRoot: string, number: number, glyph: ChecksGlyph): void {
+  checksCache.set(`${repoRoot}\0${number}`, { at: Date.now(), glyph });
+}
+
 /**
  * Lazy checks glyphs for the given PR numbers (route-facing). Resolves the repo handle once,
  * serves fresh cache entries, queries only the misses, and degrades to `{ available: false,

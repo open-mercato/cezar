@@ -127,27 +127,44 @@ export function isPagedRunsIndexQuery(query: RunsIndexQuery): boolean {
     query.project !== undefined ||
     query.workspace !== undefined ||
     query.q !== undefined ||
-    query.archived !== undefined
+    query.archived !== undefined ||
+    query.view !== undefined
   );
 }
 
-function primaryPrNumber(run: RunIndexEntry): number | undefined {
-  if (run.prRefs && run.prRefs.length > 0) return run.prRefs[0]!.number;
-  if (run.markerRefs?.pr !== undefined) return run.markerRefs.pr;
-  if (run.prNumber !== undefined) return run.prNumber;
-  if (run.pullRequestUrl) {
-    const match = /\/pull\/(\d+)\/?$/.exec(run.pullRequestUrl);
-    if (match?.[1]) return Number(match[1]);
+/** True when a referenced-PR candidate places `number` in another repository (#854, #819). */
+function namesNumberElsewhere(candidates: readonly string[] | undefined, number: number, repoBase: string): boolean {
+  const prefix = `${repoBase.toLowerCase()}/`;
+  return (candidates ?? []).some((url) => url.endsWith(`/${number}`) && !url.toLowerCase().startsWith(prefix));
+}
+
+const PR_URL = /^(https?:\/\/[^?#]+?)\/pull\/(\d+)\/?$/i;
+
+/**
+ * The task's own pull request and the repository it lives in, on the cockpit's `taskReference()`
+ * evidence rule: a bare `prNumber` another repository's candidate names is not this task's PR.
+ * `repo` keys de-duplication, so two projects on the same repository fold one PR into one row.
+ */
+export function primaryPr(run: RunIndexEntry, repoBase?: string): { number: number; repo: string } | undefined {
+  const fromUrl = (url: string | undefined) => {
+    const match = url ? PR_URL.exec(url) : null;
+    return match ? { number: Number(match[2]), repo: match[1]!.toLowerCase() } : undefined;
+  };
+  const fallbackRepo = (repoBase ?? `project:${run.projectId}`).toLowerCase();
+  const firstRef = run.prRefs?.[0];
+  if (firstRef) return fromUrl(firstRef.url) ?? { number: firstRef.number, repo: fallbackRepo };
+  const created = fromUrl(run.pullRequestUrl);
+  if (created) return created;
+  if (run.markerRefs?.pr !== undefined) return { number: run.markerRefs.pr, repo: fallbackRepo };
+  if (run.prNumber !== undefined && !(repoBase && namesNumberElsewhere(run.referencedPrCandidates, run.prNumber, repoBase))) {
+    return { number: run.prNumber, repo: fallbackRepo };
   }
   return undefined;
 }
 
-export function isCodeChangeEntry(run: RunIndexEntry): boolean {
-  if (primaryPrNumber(run) !== undefined) return true;
-  if (run.branch && run.diffStat && (run.diffStat.files > 0 || run.diffStat.adds > 0 || run.diffStat.dels > 0)) {
-    return true;
-  }
-  return false;
+export function isCodeChangeEntry(run: RunIndexEntry, repoBase?: string): boolean {
+  if (primaryPr(run, repoBase) !== undefined) return true;
+  return Boolean(run.branch && run.diffStat && (run.diffStat.files > 0 || run.diffStat.adds > 0 || run.diffStat.dels > 0));
 }
 
 function effectiveTaskState(run: RunIndexEntry): TaskState {
@@ -178,11 +195,11 @@ function matchesTabState(run: RunIndexEntry, tab: Exclude<RunsIndexTab, 'code'>)
   return true;
 }
 
-function matchesSearch(run: RunIndexEntry, q: string, projectNames: ReadonlyMap<string, string>): boolean {
+function matchesSearch(run: RunIndexEntry, q: string, projectNames: ReadonlyMap<string, string>, repoBases: ReadonlyMap<string, string>): boolean {
   if (!q) return true;
   const needle = q.toLowerCase();
   const bare = needle.replace(/^#/, '');
-  const prNum = primaryPrNumber(run);
+  const prNum = primaryPr(run, repoBases.get(run.projectId))?.number;
   const fields: Array<string | undefined> = [
     run.titleSummary,
     run.title,
@@ -235,12 +252,14 @@ export function queryRunsIndex(
   allRuns: readonly RunIndexEntry[],
   query: RunsIndexQuery,
   projectNames: ReadonlyMap<string, string>,
+  repoBases: ReadonlyMap<string, string> = new Map(),
 ): PagedRunsIndexResult {
   const includeArchived = query.archived === '1';
   const workspaces = parseCsvSet(query.workspace);
   const goals = parseCsvSet(query.goal);
   const projects = parseCsvSet(query.project);
   const q = (query.q ?? '').trim();
+  const search = (run: RunIndexEntry) => matchesSearch(run, q, projectNames, repoBases);
   const tab: RunsIndexTab = query.state ?? 'all';
   const rawLimit = query.limit ? Number(query.limit) : DEFAULT_PAGE_LIMIT;
   const limit = Math.max(1, Math.min(MAX_PAGE_LIMIT, Number.isFinite(rawLimit) ? rawLimit : DEFAULT_PAGE_LIMIT));
@@ -304,35 +323,39 @@ export function queryRunsIndex(
 
   const filterNodesForTab = (t: Exclude<RunsIndexTab, 'code'>): TreeNode[] =>
     allNodes.filter((node) => {
-      const selfHit = matchesTabState(node.run, t) && matchesSearch(node.run, q, projectNames);
+      const selfHit = matchesTabState(node.run, t) && search(node.run);
       if (selfHit) return true;
-      return node.children.some((child) => matchesTabState(child, t) && matchesSearch(child, q, projectNames));
+      return node.children.some((child) => matchesTabState(child, t) && search(child));
     });
 
-  // Code changes rows: one row per unique PR (by projectId + prNumber) or branch with changes.
+  // Code changes rows: one row per pull request (its repository and number) or branch with changes.
   const codeCandidates = scoped
-    .filter((run) => isCodeChangeEntry(run) && matchesSearch(run, q, projectNames))
+    .filter((run) => isCodeChangeEntry(run, repoBases.get(run.projectId)) && search(run))
     .sort((a, b) => compareItemDesc(a.lastActivityAt, taskKey(a.projectId, a.id), b.lastActivityAt, taskKey(b.projectId, b.id)));
   const seenPrKeys = new Set<string>();
   const codeItems: RunIndexEntry[] = [];
   for (const run of codeCandidates) {
-    const prNum = primaryPrNumber(run);
-    if (prNum !== undefined) {
-      const prKey = `${run.projectId}#${prNum}`;
+    const pr = primaryPr(run, repoBases.get(run.projectId));
+    if (pr !== undefined) {
+      const prKey = `${pr.repo}#${pr.number}`;
       if (seenPrKeys.has(prKey)) continue;
       seenPrKeys.add(prKey);
     }
     codeItems.push(run);
   }
 
+  // `all` counts rows (trees); the state tabs count TASKS, children included, so a lead with three
+  // running children reads as three running.
+  const tasksIn = (t: Exclude<RunsIndexTab, 'code' | 'all'>) => scoped.filter((run) => matchesTabState(run, t) && search(run)).length;
   const counts: RunsIndexCounts = {
     all: filterNodesForTab('all').length,
-    needs: filterNodesForTab('needs').length,
-    running: filterNodesForTab('running').length,
-    queued: filterNodesForTab('queued').length,
-    failed: filterNodesForTab('failed').length,
+    needs: tasksIn('needs'),
+    running: tasksIn('running'),
+    queued: tasksIn('queued'),
+    failed: tasksIn('failed'),
     code: codeItems.length,
   };
+  if (query.view === 'counts') return { runs: [], counts, nextCursor: null, hasMore: false };
 
   if (tab === 'code') {
     const afterCursor = cursor

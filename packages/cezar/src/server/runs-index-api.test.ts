@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunsIndexResponse } from '@open-mercato/cezar-contract';
@@ -10,7 +11,10 @@ import { ProjectContexts } from './project-context.ts';
 import { apiRequest } from './loopback-request.testkit.ts';
 import { createApp, type ServerDeps } from './server.ts';
 import { WorkspaceSemaphore } from '../workspace/semaphore.ts';
-import { __seedRefStatusCacheForTests } from './forge/github.ts';
+import { __clearChecksCacheForTests, __clearRefStatusCacheForTests, __seedChecksCacheForTests, __seedRefStatusCacheForTests } from './forge/github.ts';
+import { GoalsStore } from '../managers/goals-store.ts';
+import { ManagerStore } from '../managers/store.ts';
+import type { Manager } from '@open-mercato/cezar-contract';
 
 /**
  * `GET /api/v1/workspace/runs-index` — the ⌘K palette's cross-project task finder.
@@ -631,6 +635,121 @@ describe('workspace runs index API', () => {
         prs: { 40: 'ready', 42: 'merged' },
         issues: { 12: 'completed' },
       });
+    });
+  });
+
+  describe('paged mode (All tasks view)', () => {
+    const query = async (path: string): Promise<RunsIndexResponse> => {
+      const res = await apiRequest(makeApp(), `/api/v1/workspace/runs-index${path}`);
+      expect(res.status).toBe(200);
+      return (await res.json()) as RunsIndexResponse;
+    };
+    /** One synthetic workspace with one goal holding `lead`, and a Work account for Claude. */
+    const seedPlaces = (projectId: string) => {
+      const at = '2026-12-01T08:00:00.000Z';
+      const manager = { id: 'w1', name: 'Acme product', instructions: '', avatar: 0, projects: [projectId], cronMinutes: 0, mergeProposals: 'chip', jobs: [], createdAt: at, updatedAt: at } as unknown as Manager;
+      new ManagerStore(() => {}).mutate(() => [manager]);
+      const goals = new GoalsStore(() => {});
+      const goal = goals.create('w1', { title: 'Faster checkout' }, at);
+      goals.linkTask('w1', goal.id, { projectId, runId: 'lead' }, at);
+      writeFileSync(join(home, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [{ id: 'work', provider: 'claude', configDir: join(home, 'claude-work'), label: 'Work', addedAt: at }],
+      }));
+      return goal;
+    };
+    const seedTree = async () => {
+      await registerProject(repoRoot);
+      const other = await registerProject(otherRoot);
+      seedColdProject(otherRoot, [
+        storedRun({ id: 'lead', title: 'Lead task', createdAt: '2026-07-14T10:00:00Z', runner: 'claude-cli', agentProfile: 'work', prNumber: 41 }),
+        storedRun({ id: 'kid', title: 'Child task', createdAt: '2026-07-14T10:05:00Z', status: 'waiting', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }),
+        storedRun({ id: 'kid-2', title: 'Second child', createdAt: '2026-07-14T10:06:00Z', status: 'waiting', dispatch: { rootRunId: 'lead', parentRunId: 'lead' } }),
+        storedRun({ id: 'loose', title: 'Loose task', createdAt: '2026-07-14T09:00:00Z' }),
+      ]);
+      return other;
+    };
+
+    afterEach(() => {
+      __clearRefStatusCacheForTests();
+      __clearChecksCacheForTests();
+    });
+
+    it('labels rows with their goal, workspace and agent account, children inheriting the goal', async () => {
+      const other = await seedTree();
+      const goal = seedPlaces(other.id);
+      const body = await query('?paged=1');
+      const byId = new Map(body.runs.map((run) => [run.id, run]));
+      expect(byId.get('lead')).toMatchObject({ goal: { id: goal.id, title: 'Faster checkout' }, workspace: { id: 'w1', name: 'Acme product' }, agentProfile: 'work', agentProfileName: 'Work' });
+      expect(byId.get('kid')).toMatchObject({ goal: { id: goal.id }, workspace: { id: 'w1' } });
+      expect(byId.get('loose')?.goal).toBeUndefined();
+      expect(byId.get('loose')?.workspace).toEqual({ id: 'w1', name: 'Acme product' });
+      // Tabs count tasks, children included: two waiting children read as two that need you.
+      expect(body.counts).toMatchObject({ all: 2, needs: 2 });
+      expect((await query(`?goal=${goal.id}`)).runs.map((run) => run.id)).toEqual(['lead', 'kid', 'kid-2']);
+      expect((await query('?workspace=w1')).counts?.all).toBe(2);
+    });
+
+    it('answers counts alone without rows or labels', async () => {
+      const other = await seedTree();
+      seedPlaces(other.id);
+      const body = await query('?view=counts');
+      expect(body.runs).toEqual([]);
+      expect(body.counts).toMatchObject({ all: 2, needs: 2, code: 1 });
+    });
+
+    it('reads no manager state with managers off', async () => {
+      const other = await seedTree();
+      seedPlaces(other.id);
+      const saved = process.env.CEZ_MANAGERS;
+      process.env.CEZ_MANAGERS = '0';
+      try {
+        const body = await query('?paged=1');
+        expect(body.runs.some((run) => run.goal || run.workspace)).toBe(false);
+      } finally {
+        if (saved === undefined) delete process.env.CEZ_MANAGERS;
+        else process.env.CEZ_MANAGERS = saved;
+      }
+    });
+
+    it('ships the CI rollup per PR, from the status cache or else the checks cache', async () => {
+      const other = await seedTree();
+      seedPlaces(other.id);
+      __seedRefStatusCacheForTests(realpathSync(otherRoot), [[41, { kind: 'pr', status: 'checks-failing', checks: 'failing' }]]);
+      let body = await query('?paged=1');
+      expect(body.referenceStatuses[other.id]).toEqual({ prs: { 41: 'checks-failing' }, issues: {}, prChecks: { 41: 'failing' } });
+
+      __clearRefStatusCacheForTests();
+      __seedChecksCacheForTests(realpathSync(otherRoot), 41, 'pending');
+      body = await query('?paged=1');
+      expect(body.referenceStatuses[other.id]).toEqual({ prs: {}, issues: {}, prChecks: { 41: 'pending' } });
+    });
+
+    it('keeps the unfiltered ⌘K answer exactly as before, managers and CI present', async () => {
+      const other = await seedTree();
+      seedPlaces(other.id);
+      __seedRefStatusCacheForTests(realpathSync(otherRoot), [[41, { kind: 'pr', status: 'merged', checks: 'passing' }]]);
+      const body = await getIndex();
+      expect(Object.keys(body).sort()).toEqual(['perProjectLimit', 'referenceStatuses', 'runs', 'truncated']);
+      for (const run of body.runs) {
+        for (const key of ['goal', 'workspace', 'runner', 'agentProfile', 'agentProfileName']) expect(Object.keys(run), key).not.toContain(key);
+      }
+      expect(body.referenceStatuses[other.id]).toEqual({ prs: { 41: 'merged' }, issues: {} });
+    });
+
+    it('folds one PR into one Code changes row and refuses a number another repository owns', async () => {
+      execFileSync('git', ['init', '-q', otherRoot]);
+      execFileSync('git', ['-C', otherRoot, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git']);
+      execFileSync('git', ['-C', otherRoot, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init']);
+      await registerProject(repoRoot);
+      await registerProject(otherRoot);
+      seedColdProject(otherRoot, [
+        storedRun({ id: 'a', title: 'Opened it', createdAt: '2026-07-14T10:00:00Z', pullRequestUrl: 'https://github.com/acme/shop/pull/7' }),
+        storedRun({ id: 'b', title: 'Reviewed it', createdAt: '2026-07-14T09:00:00Z', prRefs: [{ number: 7, url: 'https://github.com/acme/shop/pull/7', origin: 'derived' }] }),
+        storedRun({ id: 'c', title: 'Elsewhere', createdAt: '2026-07-14T08:00:00Z', prNumber: 9, referencedPrCandidates: ['https://github.com/other/repo/pull/9'] }),
+      ]);
+      const body = await query('?state=code');
+      expect(body.runs.map((run) => run.id)).toEqual(['a']);
     });
   });
 });
