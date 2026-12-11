@@ -5648,7 +5648,12 @@ export class ManagerEngine {
       if (mode === 'off') {
         return { error: `merge proposals are off here: don't propose merging #${action.number}, the pull request shows as ready to merge`, status: 409 };
       }
-      if (mode === 'auto') {
+      // Only a PR a task here opened or declared merges on its own: anyone else's waits on the card.
+      if (mode === 'auto' && sources.length === 0) {
+        const why = `#${action.number} did not come from a task in this workspace, so it needs your approval`;
+        this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `Couldn’t merge #${action.number} automatically: ${why}. It waits for your approval on its merge card.` }, true);
+        fallback = { outcome: 'fallback', result: why };
+      } else if (mode === 'auto') {
         const auto = await this.autoMerge(id, action, input.reason, sources);
         if (!('fallback' in auto)) return auto;
         fallback = { outcome: 'fallback', result: auto.fallback };

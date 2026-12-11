@@ -4604,9 +4604,23 @@ describe('ManagerEngine', () => {
       const pr = 'https://github.com/fixture-owner/fixture-repo/pull/7';
       const notices = (id: string) => store.messages(id).filter((message) => message.kind === 'notice').map((message) => message.kind === 'notice' ? message.text : '');
 
+      // Auto-merge covers only PRs a task of this workspace opened or declared.
+      const own = { id: 'r1', title: 'r1', status: 'done', workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0, pullRequestUrl: pr } as unknown as RunRecord;
+      const ownProjects = async () => [{ ...connected, runs: () => [own] }];
+
+      it('a pull request from no task here never merges on its own', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>();
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        expect(await engine.propose(id, { action: merge })).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback', result: expect.stringContaining('did not come from a task in this workspace') } });
+        expect(executor).not.toHaveBeenCalled();
+        expect(notices(id)[0]).toMatch(/^Couldn’t merge #7 automatically: #7 did not come from a task/);
+      });
+
       it('merges at once as the user, with the admin bypass allowed, and posts the result', async () => {
         const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => ({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash', bypassed: true }));
-        const engine = makeEngine({ merge: executor });
+        const engine = makeEngine({ merge: executor, projects: ownProjects });
         const id = await create(engine);
         await engine.update(id, { mergeProposals: 'auto' });
         const proposed = await engine.propose(id, { action: merge, reason: 'green' });
@@ -4620,7 +4634,7 @@ describe('ManagerEngine', () => {
 
       it('falls back to the merge card with GitHub’s reason when it cannot merge', async () => {
         const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => ({ merged: false, status: 409, error: 'Checks are still running.', code: 'blocked' }));
-        const engine = makeEngine({ merge: executor });
+        const engine = makeEngine({ merge: executor, projects: ownProjects });
         const id = await create(engine);
         await engine.update(id, { mergeProposals: 'auto' });
         const proposed = await engine.propose(id, { action: merge });
@@ -4635,7 +4649,7 @@ describe('ManagerEngine', () => {
       });
 
       it('a gh failure or exception ends in a card, never a stuck merge', async () => {
-        const engine = makeEngine({ merge: async () => { throw new Error('gh timed out'); } });
+        const engine = makeEngine({ merge: async () => { throw new Error('gh timed out'); }, projects: ownProjects });
         const id = await create(engine);
         await engine.update(id, { mergeProposals: 'auto' });
         expect(await engine.propose(id, { action: merge })).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback', result: 'gh timed out' } });
@@ -4644,9 +4658,8 @@ describe('ManagerEngine', () => {
 
       it('a goal that keeps cards overrides the workspace’s automatic merges', async () => {
         const goals = new GoalsStore(() => {});
-        const run = { id: 'r1', title: 'r1', status: 'done', workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0, pullRequestUrl: pr } as unknown as RunRecord;
         const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>();
-        const engine = makeEngine({ merge: executor, goalsStore: goals, projects: async () => [{ ...connected, runs: () => [run] }] });
+        const engine = makeEngine({ merge: executor, goalsStore: goals, projects: ownProjects });
         const id = await create(engine);
         await engine.update(id, { mergeProposals: 'auto' });
         const goal = goals.create(id, { title: 'Careful', settings: { mergeProposals: 'card' } }, '2026-12-01T10:00:00.000Z');

@@ -86,7 +86,7 @@ function stub(options: {
         headRefOid, state: forgeState(), mergeCommit: merged ? { oid: mergeCommit } : null,
       };
     }
-    if (args.at(-1) === 'statusCheckRollup') return { statusCheckRollup: options.checks ? [{ name: 'build', status: options.checks }] : [] };
+    if (args.at(-1) === 'statusCheckRollup') return { statusCheckRollup: options.checks ? [{ name: 'build', state: options.checks }] : [] };
     return { ...pr, headRefOid: options.freshHeadMoved ? nextHead : headRefOid, state: forgeState() };
   });
 }
@@ -130,14 +130,17 @@ describe('human GitHub merge executor', () => {
   describe('admin bypass (automatic merges)', () => {
     const adminReads = () => command.mock.calls.map(([args]) => args).filter((args) => args.some((arg: string) => arg.includes('viewerCanMergeAsAdmin')));
 
+    // A missing review reads BLOCKED on GitHub; `build` passed unless a case says otherwise.
+    const blocked = { review: 'REVIEW_REQUIRED', mergeStateStatus: 'BLOCKED', checks: 'SUCCESS' } as const;
+
     it('merges with --admin when a missing review is the only blocker and GitHub says the user may bypass it', async () => {
-      stub({ review: 'REVIEW_REQUIRED', admin: true });
+      stub({ ...blocked, admin: true, required: true });
       await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ outcome: 'merged', bypassed: true });
       expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', head, '--admin']]);
     });
 
     it('refuses without a write when the user cannot bypass the review', async () => {
-      stub({ review: 'REVIEW_REQUIRED', admin: false });
+      stub({ ...blocked, admin: false });
       await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({
         status: 409, error: 'A required review is missing and your GitHub account cannot bypass it.',
       });
@@ -145,15 +148,22 @@ describe('human GitHub merge executor', () => {
       expect(writes()).toEqual([]);
     });
 
-    it('never bypasses running checks, and does not ask about admin rights then', async () => {
-      stub({ review: 'REVIEW_REQUIRED', admin: true, checks: 'IN_PROGRESS' });
-      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ status: 409, error: 'Checks are still running.' });
+    it.each([
+      ['checks running', { checks: 'IN_PROGRESS' }, 'Checks or GitHub mergeability are still pending.'],
+      ['a required check that has not reported', { checks: undefined, required: true }, 'Checks or GitHub mergeability are still pending.'],
+      ['unreadable branch rules', { rulesUnreadable: true }, 'GitHub could not confirm review and branch-protection requirements.'],
+      ['a branch behind its base', { mergeStateStatus: 'BEHIND' }, 'The branch is behind its base and must be updated first.'],
+      ['an unstable merge state', { mergeStateStatus: 'UNSTABLE' }, 'Checks or GitHub mergeability are still pending.'],
+      ['no CI at all', { checks: undefined }, 'No check has passed on this pull request.'],
+    ] as const)('never bypasses the review past %s, and does not ask about admin rights then', async (_name, options, error) => {
+      stub({ ...blocked, admin: true, ...options });
+      await expect(createGithubDriver(root, ref).mergePR!(42, { ...input, admin: true })).resolves.toMatchObject({ status: 409, error });
       expect(adminReads()).toEqual([]);
       expect(writes()).toEqual([]);
     });
 
     it('a card’s merge never asks for the bypass', async () => {
-      stub({ review: 'REVIEW_REQUIRED', admin: true });
+      stub({ ...blocked, admin: true });
       await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 409, error: 'A required review is missing.' });
       expect(adminReads()).toEqual([]);
       expect(writes()).toEqual([]);

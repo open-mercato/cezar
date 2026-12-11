@@ -3778,6 +3778,8 @@ export function normalizeMergeState(
   },
   checkTier: { tier: ForgePrMergeState['checksTier']; reason?: string } = { tier: 'detailed' },
   queued = false,
+  /** The ladder with the review rung removed: what an `--admin` merge past a missing review would still face. */
+  skipReviews = false,
 ): ForgePrMergeState {
   const pr = mergePrSchema.parse(raw);
   const policy = repoMergePolicySchema.parse(policyRaw);
@@ -3844,7 +3846,7 @@ export function normalizeMergeState(
   } else if (checks.some((check) => check.state === 'failing')) {
     eligibility = 'blocked';
     blockers.push({ code: 'checks-failing', message: 'One or more checks are failing.' });
-  } else if (reviewDecision === 'changes-requested' || reviewDecision === 'review-required') {
+  } else if (!skipReviews && (reviewDecision === 'changes-requested' || reviewDecision === 'review-required')) {
     eligibility = 'blocked';
     blockers.push({ code: 'reviews', message: reviewDecision === 'changes-requested' ? 'Changes were requested.' : 'A required review is missing.' });
   } else if (checkTier.tier === 'none') {
@@ -3854,7 +3856,7 @@ export function normalizeMergeState(
       code: 'checks-unknown',
       message: 'This token cannot read the checks on this pull request.',
     });
-  } else if (reviewDecision === 'unknown' || !requirements.readable) {
+  } else if ((reviewDecision === 'unknown' && !skipReviews) || !requirements.readable) {
     eligibility = 'unknown';
     blockers.push({
       code: 'rules-unknown',
@@ -3866,9 +3868,13 @@ export function normalizeMergeState(
     || pr.mergeStateStatus?.toUpperCase() === 'UNSTABLE') {
     eligibility = 'pending';
     blockers.push({ code: 'pending', message: 'Checks or GitHub mergeability are still pending.' });
+  } else if (skipReviews && pr.mergeStateStatus?.toUpperCase() === 'BEHIND') {
+    eligibility = 'blocked';
+    blockers.push({ code: 'behind', message: 'The branch is behind its base and must be updated first.' });
   } else if (
     mergeable !== 'mergeable' ||
-    !['CLEAN', 'HAS_HOOKS'].includes(pr.mergeStateStatus?.toUpperCase() ?? '') ||
+    // A missing review reads BLOCKED: the one state `--admin` may pass, never BEHIND, DIRTY or UNSTABLE.
+    !['CLEAN', 'HAS_HOOKS', ...(skipReviews ? ['BLOCKED'] : [])].includes(pr.mergeStateStatus?.toUpperCase() ?? '') ||
     methods.length === 0
   ) {
     eligibility = 'unknown';
@@ -4152,16 +4158,16 @@ export async function fetchPrMergeState(
     // Queue membership and a terminal PR state are still readable if access to merge methods is
     // lost. An ejected PR can show its new state with merging disabled until policy is readable.
     if ('error' in policyOut && !queued && !wasQueued && !terminal) throw policyOut.error;
-    const value: ForgePrMergeStateResult = {
-      available: true,
-      mergeState: normalizeMergeState(
-        { ...parsedPr, statusCheckRollup: checks.rollup },
-        'out' in policyOut ? JSON.parse(policyOut.out) : {},
-        requirements,
-        { tier: checks.tier, ...(checks.reason ? { reason: checks.reason } : {}) },
-        queued,
-      ),
-    };
+    const ladder = (skipReviews: boolean) => normalizeMergeState(
+      { ...parsedPr, statusCheckRollup: checks.rollup },
+      'out' in policyOut ? JSON.parse(policyOut.out) : {},
+      requirements,
+      { tier: checks.tier, ...(checks.reason ? { reason: checks.reason } : {}) },
+      queued,
+      skipReviews,
+    );
+    const value: ForgePrMergeStateResult = { available: true, mergeState: ladder(false) };
+    if (value.mergeState.reviewDecision === 'review-required') withoutReview.set(value.mergeState, ladder(true));
     const closed = value.mergeState.state;
     if (exact && wasQueued && !queued) {
       if (closed !== 'open') mergeQueueCache.delete(key);
@@ -4338,15 +4344,16 @@ function mergeCliRefusal(error: unknown): ForgeMergeRefusal | undefined {
   return undefined;
 }
 
-/**
- * Why a review-blocked PR must still not be merged with `--admin`. The eligibility ladder stops at
- * the review blocker, so the checks are read again here: `--admin` would bypass them too.
- */
+/** A review-blocked merge state's ladder without the review rung (`fetchPrMergeState`), for the `--admin` bypass. */
+const withoutReview = new WeakMap<ForgePrMergeState, ForgePrMergeState>();
+
+/** Why a review-blocked PR must still not be merged with `--admin`, which would bypass everything else too. */
 function bypassHold(state: ForgePrMergeState): string | undefined {
-  if (state.mergeable !== 'mergeable') return 'GitHub has not confirmed the branch merges cleanly yet.';
-  if (state.checksTier !== 'detailed') return 'GitHub could not read every check on this pull request.';
-  if (state.checks.some((check) => check.state === 'pending')) return 'Checks are still running.';
-  if (state.checks.some((check) => check.state !== 'passing')) return 'One or more checks are failing.';
+  const rest = withoutReview.get(state);
+  if (!rest) return 'GitHub could not confirm every other merge requirement.';
+  if (!rest.canMerge) return rest.blockers[0]?.message ?? 'GitHub could not confirm every other merge requirement.';
+  // A repository with no CI has nothing proving the change works: never bypass a review there.
+  if (!rest.checks.some((check) => check.state === 'passing')) return 'No check has passed on this pull request.';
   return undefined;
 }
 
