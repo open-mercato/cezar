@@ -9,8 +9,8 @@ import { shortAge } from '@/lib/format'
 import { inlineReferenceText } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 
-import { NewViewPage } from './new-view-shell'
-import { workspaceGoalsPath } from './paths'
+import { NewViewPage, useNewViewPhone } from './new-view-shell'
+import { workspaceHomePath } from './paths'
 import { goalTaskCounts, goalTodoRows, NEW_VIEW_PHONE_TASKS } from './phone-tasks-model'
 import { TodoRowLink } from './todos-page'
 import { checklistTasksOf } from './todos-model'
@@ -23,6 +23,7 @@ import { useWorkspaceIndex } from './workspace-index'
  */
 export function GoalTodoPage({ workspace, goalId }: { workspace: ManagerSummary; goalId: string }) {
   const index = useWorkspaceIndex()
+  const phone = useNewViewPhone()
   const runs = useRunsIndex().data?.runs
   const [doneOpen, setDoneOpen] = React.useState(false)
   const goal = index.goals.get(workspace.id)?.find((candidate) => candidate.id === goalId)
@@ -33,7 +34,7 @@ export function GoalTodoPage({ workspace, goalId }: { workspace: ManagerSummary;
   if (index.loading) return <ScreenLoading label="Loading the checklist…" />
   if (!goal) {
     return (
-      <NewViewPage title="Checklist" back={{ to: workspaceGoalsPath(workspace.id), label: workspace.name }} slot="new-view-goal-todo">
+      <NewViewPage title="Checklist" back={{ to: workspaceHomePath(workspace.id, phone), label: workspace.name }} slot="new-view-goal-todo">
         <Empty title="This goal is gone" text="It was deleted, or the link is from another computer." slot="goal-todo-missing" />
       </NewViewPage>
     )

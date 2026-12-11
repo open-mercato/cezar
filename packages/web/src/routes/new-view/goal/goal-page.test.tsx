@@ -706,7 +706,11 @@ describe('GoalPage on a phone', () => {
       </QueryClientProvider>,
     )
     expect(screen.getByText('The task view')).toBeTruthy()
-    const title = phone ? screen.getByRole('link', { name: 'Back to the goal’s chat' }) : screen.getByRole('link', { name: 'Ship it' })
+    // The Back link names where it goes: the goals list on a phone, the goal's chat on desktop.
+    const back = screen.getByRole('link', { name: phone ? 'Back to goals' : 'Back to the goal’s chat' })
+    expect(back.getAttribute('href')).toBe(phone ? '/ws/ws/goals' : '/ws/ws/goals/g1')
+    expect(screen.queryByRole('link', { name: phone ? 'Back to the goal’s chat' : 'Back to goals' })).toBeNull()
+    const title = phone ? back : screen.getByRole('link', { name: 'Ship it' })
     expect(Boolean(title.closest('h1'))).toBe(!phone)
     expect(title.getAttribute('href')).toBe(phone ? '/ws/ws/goals' : '/ws/ws/goals/g1')
     fireEvent.click(title)

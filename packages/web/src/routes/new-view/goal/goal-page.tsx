@@ -1295,7 +1295,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                 backTo={phone ? workspaceGoalsPath(manager.id) : taskFrom ?? goalHref}
                 {...(taskOrigin
                   ? { backText: taskOrigin.list.kind === 'rail' ? 'Back to Tasks' : taskOrigin.list.kind === 'tasks' ? 'Back to all tasks' : 'Back to done items', onBack: () => void navigate(-1) }
-                  : taskFrom ? { backText: backLabel(taskFrom) } : {})}
+                  : phone ? { backText: 'Back to goals' } : taskFrom ? { backText: backLabel(taskFrom) } : {})}
                 otherGoals={otherActiveGoals}
                 onMoveToGoal={doMoveTask}
                 moving={moveTask.isPending}
