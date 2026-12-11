@@ -169,7 +169,7 @@ const ASKED: ApiRun = { ...RUN, status: 'waiting', diffStat: { adds: 42, dels: 8
 ] }
 
 describe('the new view’s simple task header', () => {
-  it('keeps the title, the dot, the branch, Stop, Open in… and ⋯; drops workflow, step count, ±, + Tag, the state pill and the tab row', async () => {
+  it('keeps the title, the dot, the branch, Open in… and ⋯; drops Stop (the composer has it), workflow, step count, ±, + Tag, the state pill and the tab row', async () => {
     run = ASKED
     renderNewView()
     const bar = await header()
@@ -177,7 +177,7 @@ describe('the new view’s simple task header', () => {
     expect(bar.getByText('Unified send button')).toBeTruthy()
     expect(document.querySelector('[data-slot="run-status-dot"]')).not.toBeNull()
     expect(bar.getByRole('button', { name: 'Copy branch name cez/abc12345' })).toBeTruthy()
-    expect(bar.getByRole('button', { name: /^Stop/ })).toBeTruthy()
+    expect(bar.queryByRole('button', { name: /^Stop/ })).toBeNull()
     const root = document.querySelector<HTMLElement>('[data-slot="run-header"]')!
     expect(root.querySelector('[data-slot="run-meta"]')).toBeNull()
     expect(root.querySelector('[data-slot="step-tally"]')).toBeNull()

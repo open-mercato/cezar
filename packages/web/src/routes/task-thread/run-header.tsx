@@ -559,11 +559,12 @@ function HeaderActions({
   return (
     <>
       {/* Desktop only: a phone's line 1 is the title and the ⋯, which carries all of this. */}
+      {/* The new view stops from the chat composer's Stop, so the header has none. */}
       <span data-slot="run-primary-actions" className="hidden items-center gap-2 md:flex">
         {GitSlot ? <GitSlot run={run} git={git} /> : null}
         {primary?.kind === 'git' ? (
           <GitActions action={primary.action} pending={git.pending} variant="primary" onAction={git.onAction} />
-        ) : primary && (!newView || primary.kind !== 'open-pr') ? (
+        ) : primary && (!newView || (primary.kind !== 'open-pr' && primary.kind !== 'stop')) ? (
           <Button
             size="sm"
             variant={primary.kind === 'stop' ? 'outline' : 'primary'}
@@ -578,7 +579,7 @@ function HeaderActions({
         ) : null}
         {secondary?.kind === 'git' ? (
           <GitActions action={secondary.action} pending={git.pending} onAction={git.onAction} />
-        ) : secondary && (!newView || secondary.kind !== 'continue') ? (
+        ) : secondary && (!newView || (secondary.kind !== 'continue' && secondary.kind !== 'stop')) ? (
           <Button
             size="sm"
             variant="outline"
