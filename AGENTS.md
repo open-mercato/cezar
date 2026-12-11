@@ -253,7 +253,7 @@ npm run design -- GithubMergeBox --widths 375,768,1280 --themes dark,light --she
 npm run design -- GithubMergeBox --shot-dir merge-box-cells
 ```
 
-- **One component per run, own port**: `packages/web/design/cli.mjs` filters Vite to the requested component, binds an OS-assigned free loopback port (`127.0.0.1`, `strictPort: true`, `server.open: false`), and uses a per-process `cacheDir` in `os.tmpdir()` so parallel worktree agents never collide.
+- **One component per run, own port**: `packages/web/design/cli.mjs` filters Vite to the requested component, binds an OS-assigned free loopback port (`127.0.0.1`, `strictPort: true`, `server.open: false`), and uses a stable per-worktree, per-component `cacheDir` (`node_modules/.vite-design/<component>`) with `optimizeDeps.entries` pinned to `design/index.html` so parallel worktree agents never collide and restarts reuse warm deps.
 - **Headless screenshots & PR descriptions**: `--sheet <png>` and `--shot-dir <dir>` capture every `scenario × theme × width` cell on one headless `playwright-core` page, stitch contact sheets via `sharp`, and resolve relative paths under `$CEZ_ARTIFACTS_DIR` when set (visible in the cockpit's Assets view). When changing UI components, capture a contact sheet and attach or describe it in the PR body.
 - **Synthetic data only**: keep scenario fixtures synthetic and never include real workspace names, task titles, or messages. Production `vite build` excludes `packages/web/design/` and `*.scenarios.tsx` (`packages/web/src/design-mode-exclusion.test.ts`).
 

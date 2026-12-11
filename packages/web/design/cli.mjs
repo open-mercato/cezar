@@ -1,13 +1,10 @@
 #!/usr/bin/env node
-import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer as createNetServer } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { createServer as createViteServer } from 'vite'
 
 import { captureDesignScreenshots, resolveOptionalThemes, resolveOptionalWidths } from './screenshot.ts'
-import { createDesignViteConfig, findScenarioFiles, matchScenarioFiles, parsePort } from './vite.design.config.ts'
+import { createDesignViteConfig, defaultDesignCacheDir, findScenarioFiles, matchScenarioFiles, parsePort } from './vite.design.config.ts'
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -63,7 +60,7 @@ if (requestedPort === null) {
   process.exit(1)
 }
 const port = requestedPort ?? (await getFreePort())
-const cacheDir = mkdtempSync(join(tmpdir(), 'cezar-design-vite-'))
+const cacheDir = defaultDesignCacheDir(component)
 
 const server = await createViteServer(
   createDesignViteConfig({ component, port, cacheDir }),
@@ -101,7 +98,6 @@ if (values['shot-dir'] || values.sheet) {
     }
   } finally {
     await server.close().catch(() => {})
-    rmSync(cacheDir, { recursive: true, force: true })
   }
   process.exit(0)
 }
@@ -111,7 +107,6 @@ const shutdown = async () => {
   if (closing) return
   closing = true
   await server.close().catch(() => {})
-  rmSync(cacheDir, { recursive: true, force: true })
   process.exit(0)
 }
 process.on('SIGINT', () => void shutdown())

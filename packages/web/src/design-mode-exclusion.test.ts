@@ -6,23 +6,24 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { describe, expect, it } from 'vitest'
 
-import { createDesignViteConfig, matchScenarioFiles, parsePort } from '../design/vite.design.config'
+import { createDesignViteConfig, defaultDesignCacheDir, matchScenarioFiles, parsePort } from '../design/vite.design.config'
 import prodConfig from '../vite.config'
 
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 describe('design mode config and production exclusion', () => {
-  it('pins loopback host, strictPort, open: false, and isolated cacheDir', () => {
+  it('pins loopback host, strictPort, open: false, optimizeDeps entry, and per-worktree cacheDir', () => {
     const cfg = createDesignViteConfig({
       component: 'GithubMergeBox',
       port: 45123,
-      cacheDir: '/tmp/cezar-design-test-cache',
     })
     expect(cfg.server?.host).toBe('127.0.0.1')
     expect(cfg.server?.port).toBe(45123)
     expect(cfg.server?.strictPort).toBe(true)
     expect(cfg.server?.open).toBe(false)
-    expect(cfg.cacheDir).toBe('/tmp/cezar-design-test-cache')
+    expect(cfg.cacheDir).toBe(defaultDesignCacheDir('GithubMergeBox'))
+    expect(cfg.cacheDir).toContain('node_modules/.vite-design/githubmergebox')
+    expect(cfg.optimizeDeps?.entries).toEqual([resolve(webDir, 'design/index.html')])
   })
 
   it('accepts only integer --port values in 1–65535', () => {

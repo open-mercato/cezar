@@ -8,6 +8,7 @@ import { type InlineConfig, type Plugin } from 'vite'
 const designDir = dirname(fileURLToPath(import.meta.url))
 const appDir = resolve(designDir, '..')
 const packagesDir = resolve(appDir, '..')
+const repoRoot = resolve(packagesDir, '..')
 const srcDir = resolve(appDir, 'src')
 
 export function findScenarioFiles(dir: string = srcDir): string[] {
@@ -29,6 +30,11 @@ export function parsePort(raw: string): number | null {
 
 function normalizeName(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+export function defaultDesignCacheDir(component?: string): string {
+  const slug = component ? normalizeName(component) || 'all' : 'all'
+  return resolve(repoRoot, 'node_modules', '.vite-design', slug)
 }
 
 export function matchScenarioFiles(files: readonly string[], filter?: string, baseDir: string = srcDir): string[] {
@@ -66,12 +72,16 @@ function designEntriesPlugin(filter?: string): Plugin {
   }
 }
 
-export function createDesignViteConfig(opts: { component?: string; port: number; cacheDir: string }): InlineConfig {
+export function createDesignViteConfig(opts: { component?: string; port: number; cacheDir?: string }): InlineConfig {
   return {
     configFile: false,
     root: appDir,
     base: '/',
-    cacheDir: opts.cacheDir,
+    cacheDir: opts.cacheDir ?? defaultDesignCacheDir(opts.component),
+    // Crawl ONLY the design shell so Vite never pre-bundles unrelated cockpit routes or heavy deps.
+    optimizeDeps: {
+      entries: [resolve(designDir, 'index.html')],
+    },
     plugins: [react(), tailwindcss(), designEntriesPlugin(opts.component)],
     resolve: {
       alias: {
