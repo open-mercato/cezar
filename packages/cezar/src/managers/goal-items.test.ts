@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { goalItemWorkSchema, type Goal, type GoalChecklistUserItem } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { applyDetectedFixes, childLandedInParent, clearChildLandedCache, createLimiter, dedupeGoalChecklist, detectFixedItems, itemWorkOf, type GitRunner } from './goal-items.ts';
+import { applyDetectedFixes, childLandedInParent, clearChildLandedCache, createFairLimiter, dedupeGoalChecklist, detectFixedItems, itemWorkOf, type GitRunner } from './goal-items.ts';
 import { goalChecklistPriorities } from './goal-priorities.ts';
 import type { GoalPrContext } from './goal-prs.ts';
 import { withLandedChecklist } from './routines.ts';
@@ -206,6 +206,16 @@ describe('childLandedInParent against a real repository', () => {
     git('branch', 'cez/child', tip);
     // A fresh check finds no commit the child made, so the old "landed" must not come back.
     expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', countingGit().runner, 60_000)).toEqual({ landed: false });
+  });
+
+  it('reads no reflog for a deleted child branch: a missing tip is "not landed" already', async () => {
+    const counted = countingGit();
+    expect(await childLandedInParent(repo, 'cez/gone', 'cez/lead', counted.runner, 0)).toEqual({ landed: false });
+    expect(counted.commands()).toEqual(['rev-parse', 'rev-parse']);
+    const listed = countingGit();
+    const refs = new Map([['refs/heads/cez/lead', git('rev-parse', 'cez/lead')]]);
+    expect(await childLandedInParent(repo, 'cez/gone', 'cez/lead', listed.runner, 0, 'x', async () => refs)).toEqual({ landed: false });
+    expect(listed.commands()).toEqual([]);
   });
 
   it('reads both tips from the shared ref list, and falls back to rev-parse without one', async () => {
@@ -440,9 +450,9 @@ describe('childLandedInParent against a real repository', () => {
   });
 });
 
-describe('createLimiter', () => {
+describe('createFairLimiter', () => {
   it('runs at most its limit at once and answers each call with its own result, in order', async () => {
-    const limit = createLimiter(2);
+    const limit = createFairLimiter(2)({});
     let active = 0;
     let peak = 0;
     const releases: Array<() => void> = [];
@@ -460,6 +470,41 @@ describe('createLimiter', () => {
       releases.splice(releases.length - 1, 1)[0]!();
     }
     expect(await results).toEqual([0, 10, 20, 30, 40]);
+    expect(peak).toBe(2);
+  });
+
+  it('gives a caller who arrives behind a long backlog the next free slot, within the same total', async () => {
+    const limit = createFairLimiter(2);
+    const list = limit({});
+    const page = limit({});
+    const started: string[] = [];
+    const releases = new Map<string, () => void>();
+    let active = 0;
+    let peak = 0;
+    const task = (name: string) => async () => {
+      started.push(name);
+      peak = Math.max(peak, ++active);
+      await new Promise<void>((resolve) => releases.set(name, resolve));
+      active--;
+    };
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const all = [...Array.from({ length: 6 }, (_, n) => list(task(`list-${n}`))), page(task('page'))];
+    await settle();
+    expect(started).toEqual(['list-0', 'list-1']);
+    releases.get('list-0')!();
+    await settle();
+    // First come, first served would start list-2 here; the page's turn comes first.
+    expect(started).toEqual(['list-0', 'list-1', 'page']);
+    // Drain the rest: every task runs once, never more than two at a time.
+    while (releases.size) {
+      for (const [name, release] of releases) {
+        releases.delete(name);
+        release();
+      }
+      await settle();
+    }
+    await Promise.all(all);
+    expect(started.slice(3)).toEqual(['list-2', 'list-3', 'list-4', 'list-5']);
     expect(peak).toBe(2);
   });
 });

@@ -249,15 +249,18 @@ describe('GoalPage layout (item-937413)', () => {
 })
 
 describe('GoalPage while its detail still loads', () => {
-  const page = () => render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+  afterEach(() => { mocks.tasks = null })
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } })
+  const tree = () => (
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
         <Routes>
           <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
         </Routes>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
+  const page = () => render(tree())
 
   it('draws the header and chat from the workspace list, with the checklist as a skeleton', () => {
     mocks.phone = false
@@ -271,14 +274,21 @@ describe('GoalPage while its detail still loads', () => {
     expect(screen.queryByRole('status', { name: 'Loading goal…' })).toBeNull()
   })
 
-  it('offers no starter prompts and shows placeholders until it knows which tasks run', () => {
+  it('offers no starter prompts and shows placeholders until it knows which tasks run, then offers them', () => {
     mocks.phone = false
     mocks.detailPending = true
-    page()
+    mocks.tasks = []
+    const view = page()
     expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeNull()
     expect(document.querySelector('[data-slot="goal-starter-chip"]')).toBeNull()
     expect(document.querySelector('[data-slot="goal-tasks-loading"]')).toBeTruthy()
     expect(document.querySelector('[data-slot="goal-tasks-count-loading"]')).toBeTruthy()
+    // The detail lands with nothing running: the same page now offers the starters.
+    mocks.detailPending = false
+    view.rerender(tree())
+    expect(document.querySelector('[data-slot="goal-tasks-loading"]')).toBeNull()
+    expect(document.querySelector('[data-slot="goal-waiting-empty"]')).toBeTruthy()
+    expect(document.querySelectorAll('[data-slot="goal-starter-chip"]').length).toBeGreaterThan(0)
   })
 
   it('does not save the panel choice as if the goal had no tasks', () => {

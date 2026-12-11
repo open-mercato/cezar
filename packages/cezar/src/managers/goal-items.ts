@@ -211,26 +211,56 @@ const byTips = new Map<string, { landed: boolean; sha?: string }>();
 /** Fix checks at once across every goal read (were serial: 14s for 80 tasks). */
 const FIX_CHECK_CONCURRENCY = 8;
 
-/** Runs at most `limit` of the functions it is given at once; each call answers its own result. */
-export function createLimiter(limit: number): <R>(fn: () => Promise<R>) => Promise<R> {
+/**
+ * At most `limit` functions at once in total. A freed slot goes to the waiting caller with the
+ * fewest running (earliest waiter on a tie), so one goal page never queues behind a whole goal
+ * list's backlog. `limit(caller)(fn)` answers `fn`'s result.
+ */
+export function createFairLimiter(limit: number): (caller: object) => <R>(fn: () => Promise<R>) => Promise<R> {
   let active = 0;
-  const waiting: Array<() => void> = [];
-  return async (fn) => {
-    if (active < limit) active++;
-    else await new Promise<void>((resolve) => waiting.push(resolve));
+  const running = new Map<object, number>();
+  const waiting = new Map<object, Array<() => void>>();
+  const start = (caller: object) => running.set(caller, (running.get(caller) ?? 0) + 1);
+  const release = (caller: object) => {
+    const left = running.get(caller)! - 1;
+    if (left) running.set(caller, left);
+    else running.delete(caller);
+    let next: object | undefined;
+    for (const candidate of waiting.keys()) {
+      if (next === undefined || (running.get(candidate) ?? 0) < (running.get(next) ?? 0)) next = candidate;
+    }
+    if (next === undefined) {
+      active--;
+      return;
+    }
+    const queue = waiting.get(next)!;
+    const resolve = queue.shift()!;
+    if (!queue.length) waiting.delete(next);
+    start(next);
+    resolve();
+  };
+  return (caller) => async (fn) => {
+    if (active < limit) {
+      active++;
+      start(caller);
+    } else {
+      // `release` hands this caller the slot and counts it as running.
+      await new Promise<void>((resolve) => {
+        const queue = waiting.get(caller);
+        if (queue) queue.push(resolve);
+        else waiting.set(caller, [resolve]);
+      });
+    }
     try {
       return await fn();
     } finally {
-      // Hand the slot straight to the next waiter, or give it back.
-      const next = waiting.shift();
-      if (next) next();
-      else active--;
+      release(caller);
     }
   };
 }
 
 /** Shared by the goal list (every goal at once) and the goal page, so git never runs wider than this. */
-const fixChecks = createLimiter(FIX_CHECK_CONCURRENCY);
+const fixChecks = createFairLimiter(FIX_CHECK_CONCURRENCY);
 
 const TEST_DIR_RE = /(?:^|\/)(?:__tests__|__snapshots__|tests?)\//;
 const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go|rs|rb)$|_spec\.rb$)/;
@@ -361,11 +391,11 @@ async function landedCheck(
     return result;
   };
   const known = await tips?.(cwd);
-  const [childTip, parentTip, reflog] = await Promise.all([
-    known ? known.get(childRef) : commitAt(cwd, childRef, tracked),
-    known ? known.get(parentRef) : commitAt(cwd, parentRef, tracked),
-    readReflog(cwd, childRef, tracked),
-  ]);
+  const [childTip, parentTip] = known
+    ? [known.get(childRef), known.get(parentRef)]
+    : await Promise.all([commitAt(cwd, childRef, tracked), commitAt(cwd, parentRef, tracked)]);
+  // A missing tip is "not landed" already: no reflog to read.
+  const reflog = childTip && parentTip ? await readReflog(cwd, childRef, tracked) : { ok: false, stdout: '' };
   // The child's provenance is its reflog: a recreated branch or a pruned log reads as a new key.
   const tipsKey = childTip && parentTip && reflog.ok
     ? `${key}\0${childTip}\0${parentTip}\0${createHash('sha1').update(reflog.stdout).digest('hex')}`
@@ -434,6 +464,8 @@ export async function detectFixedItems(
   cwdOf: (projectId: string) => string | undefined,
   git: GitRunner = runGit,
   context?: GoalPrContext,
+  /** Who takes turns for git slots: one goal read (the goal list passes one for all its goals). */
+  caller: object = {},
 ): Promise<FixedItem[]> {
   const goalPr = goalPrOf(goal, runsByProject, context);
   const openGoalPr = goalPr && goalPr.status !== 'merged' && goalPr.status !== 'closed' ? goalPr : undefined;
@@ -478,7 +510,7 @@ export async function detectFixedItems(
     const result = await childLandedInParent(cwd, branch, parentBranch, git, undefined, run.createdAt, tips);
     if (result.landed) return { itemId: item.id, runId: run.id, ...(result.sha ? { sha: result.sha } : {}) };
   };
-  const found = await Promise.all((goal.checklist?.mine ?? []).map((item) => fixChecks(() => check(item))));
+  const found = await Promise.all((goal.checklist?.mine ?? []).map((item) => fixChecks(caller)(() => check(item))));
   return found.filter((fix): fix is FixedItem => fix !== undefined);
 }
 
@@ -597,9 +629,10 @@ export async function applyDetectedFixes(
   at: string,
   context?: GoalPrContext,
   git: GitRunner = runGit,
+  caller: object = {},
 ): Promise<Goal> {
   let changed = false;
-  for (const fix of await detectFixedItems(goal, runsByProject, cwdOf, git, context)) {
+  for (const fix of await detectFixedItems(goal, runsByProject, cwdOf, git, context, caller)) {
     changed = (fix.clear
       ? goalsStore.clearItemFixed(managerId, goal.id, fix.itemId, fix.runId, at)
       : goalsStore.markItemFixed(managerId, goal.id, fix.itemId, { ...(fix.sha ? { sha: fix.sha } : {}), at: fix.at ?? at, ...(fix.goalPr ? { goalPr: fix.goalPr } : {}) }, fix.runId, at)) || changed;
