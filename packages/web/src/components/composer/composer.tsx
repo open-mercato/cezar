@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowUpIcon, CheckIcon, MicIcon, PaperclipIcon, PlusIcon, SquareIcon, XIcon } from 'lucide-react'
+import { CheckIcon, MicIcon, PaperclipIcon, PlusIcon, SquareIcon, XIcon } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -20,9 +20,9 @@ import { putUiState } from '@/api/client'
 import { queryKeys, useSkills, useUiState } from '@/api/queries'
 import type { AttachmentEntry } from '@open-mercato/cezar-api-client'
 import { Kbd } from '@/components/kbd'
+import { SendButton } from '@/components/send-button'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
-import { Spinner } from '@/components/ui/spinner'
 import { Command, CommandItem, CommandList } from '@/components/ui/command'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -747,28 +747,22 @@ export function Composer({
   const sendDisabled =
     disabled || submitDisabled || !hasDraft
   const sendButtonElement = (
-    <Button
-      type="button"
-      size={sendLabel ? "sm" : "icon-sm"}
-      variant={compact ? 'contrast' : undefined}
+    <SendButton
       aria-label={sendAriaLabel}
-      aria-busy={busy || undefined}
+      busy={busy}
       data-queued={queued || undefined}
       disabled={sendDisabled}
       className={cn(
-        compact ? 'h-10 w-auto gap-1.5 rounded-full px-4 pointer-coarse:max-md:h-11 md:size-8 md:rounded-md md:px-0' : sendLabel ? 'h-8 pointer-coarse:max-md:h-11' : 'size-8 pointer-coarse:max-md:size-11',
-        // The default half-opacity lime (or inverse) wash nearly vanished on a light card; a
-        // neutral fill with full-strength muted ink keeps the disabled control legible.
-        'disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]',
+        compact && 'h-10 w-auto gap-1.5 rounded-full px-4 pointer-coarse:max-md:h-11 md:size-8 md:rounded-md md:px-0',
       )}
       onClick={() => {
         submitDraft()
         refocusField()
       }}
     >
-      {busy ? <Spinner className="text-current" /> : <ArrowUpIcon aria-hidden="true" />}{sendLabel}
+      {sendLabel}
       {compact ? <span className="md:hidden">Send</span> : null}
-    </Button>
+    </SendButton>
   )
   // The chord goes in the tooltip, not on the button — the way GitHub and Linear show it. A
   // phone's Enter is a newline, so a hardware keyboard there sends with the chord.
@@ -1258,15 +1252,7 @@ function DictationBar({
       >
         <CheckIcon aria-hidden="true" />
       </Button>
-      <Button
-        type="button"
-        size="icon-sm"
-        aria-label="Insert transcription and send"
-        className="size-8"
-        onClick={onInsertAndSend}
-      >
-        <ArrowUpIcon aria-hidden="true" />
-      </Button>
+      <SendButton aria-label="Insert transcription and send" onClick={onInsertAndSend} />
     </div>
   )
 }

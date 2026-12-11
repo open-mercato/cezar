@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { reviewReceiptError } from '@/api/review-receipts'
-import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-react'
+import { ExternalLinkIcon, GitMergeIcon, SettingsIcon } from 'lucide-react'
 import { useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type TouchEvent } from 'react'
 import { Link } from 'react-router'
 
@@ -8,6 +8,7 @@ import { updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
 import { updateGoalReviewReceipt, useGoalMessages } from '@/api/goals'
 import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
+import { SendButton } from '@/components/send-button'
 import { readChatDraft, useChatDraft } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
@@ -134,9 +135,7 @@ function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = fals
         }}
         className="max-h-40 min-h-8 flex-1 resize-none bg-transparent py-1.5 text-body outline-none placeholder:text-soft-foreground field-sizing-content"
       />
-      <Button type="button" size="icon-sm" variant="ghost" aria-label="Send" disabled={busy || locked || !text.trim()} onClick={send}>
-        <SendIcon aria-hidden="true" />
-      </Button>
+      <SendButton busy={busy} disabled={busy || locked || !text.trim()} onClick={send} />
     </div>
   )
 }

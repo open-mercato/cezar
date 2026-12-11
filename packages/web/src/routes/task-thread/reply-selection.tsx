@@ -1,4 +1,4 @@
-import { ArrowUpIcon, MessageSquarePlusIcon, ReplyIcon } from 'lucide-react'
+import { MessageSquarePlusIcon, ReplyIcon } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -11,10 +11,10 @@ import {
 import { createPortal } from 'react-dom'
 
 import type { ComposerHandle } from '@/components/composer/composer'
+import { SendButton } from '@/components/send-button'
 import { Kbd } from '@/components/kbd'
 import { toast } from '@/components/ui/toaster'
 import { isApplePlatform } from '@/lib/keybindings'
-import { cn } from '@/lib/utils'
 
 import { holdsBareQuote, trimBlankEdges, type NewQuoteComment, type ReviewComment } from './diff-comments'
 
@@ -445,18 +445,7 @@ function ReplyBox({
           aria-label="Your comment"
           className="field-sizing-content max-h-40 min-h-8 flex-1 resize-none bg-transparent px-1 py-1.5 text-sm outline-none placeholder:text-soft-foreground"
         />
-        <button
-          type="button"
-          aria-label="Add comment"
-          onClick={onSubmit}
-          disabled={body.trim() === ''}
-          className={cn(
-            'flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground',
-            'hover:bg-primary/90 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50',
-          )}
-        >
-          <ArrowUpIcon aria-hidden="true" className="size-4" />
-        </button>
+        <SendButton aria-label="Add comment" onClick={onSubmit} disabled={body.trim() === ''} />
       </div>
     </div>
   )
