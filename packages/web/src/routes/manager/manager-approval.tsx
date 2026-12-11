@@ -80,6 +80,38 @@ const SHEET_COPY: Record<string, { title: string; confirm: string; effect: strin
   handoff: { title: 'Hand this fix over?', confirm: 'Hand it over', effect: 'It starts there as a new goal with one task, linked back to this goal.' },
 }
 
+const CLEANUP_GOALS_COPY: Record<'merge' | 'merge-and-delete' | 'delete', { title: string; confirm: string; effect: string }> = {
+  merge: {
+    title: 'Merge these goals?',
+    confirm: 'Merge goals',
+    effect: 'Moves tasks, routines and checklist items into the target goal. The duplicate goals stay as Done with their chat, memory and files; nothing is deleted.',
+  },
+  'merge-and-delete': {
+    title: 'Merge and delete these goals?',
+    confirm: 'Merge and delete',
+    effect: 'Moves tasks, routines, checklist items, chat history, memory and files into the target goal, then permanently deletes the duplicate goal folders.',
+  },
+  delete: {
+    title: 'Delete empty goals?',
+    confirm: 'Delete empty goals',
+    effect: 'Permanently deletes these empty goals and their folders. Only goals with no tasks, routines, checklist items, memory, files or chat conversation can be deleted.',
+  },
+}
+
+function CleanupGoalFacts({ action }: { action: Extract<ManagerActionRequest, { type: 'cleanup-goals' }> }) {
+  return (
+    <>
+      {action.targetGoalTitle || action.targetGoalId ? <Fact label="Keep">{action.targetGoalTitle ?? action.targetGoalId}</Fact> : null}
+      <Fact label={action.mode === 'delete' ? 'Delete' : 'Goals'}>{(action.goalTitles ?? action.goalIds).slice(0, 5).join(', ')}{action.goalIds.length > 5 ? ` (+${action.goalIds.length - 5} more)` : ''}</Fact>
+    </>
+  )
+}
+
+function sheetCopyFor(action: ManagerActionRequest): { title: string; confirm: string; effect: string } {
+  if (action.type === 'cleanup-goals') return CLEANUP_GOALS_COPY[action.mode]
+  return SHEET_COPY[action.type] ?? UNKNOWN_ACTION_COPY
+}
+
 const UNKNOWN_ACTION_COPY = { title: 'Approve this action?', confirm: 'Approve', effect: 'This version of the cockpit cannot describe it.' }
 
 const SHORT_SHA = 12
@@ -204,6 +236,7 @@ function CardFacts({ action, projectName, origin, observedMerge }: { action: Man
       </>
     )
   }
+  if (action.type === 'cleanup-goals') return <CleanupGoalFacts action={action} />
   return (
     <>
       <Fact label="Project">{projectName ?? action.projectId}</Fact>
@@ -306,6 +339,8 @@ function ActionFacts({ action }: { action: ManagerActionRequest }) {
           <Fact label="Tool"><code className="font-mono text-xs">{action.tool}</code></Fact>
         </>
       )
+    case 'cleanup-goals':
+      return <CleanupGoalFacts action={action} />
   }
 }
 
@@ -340,7 +375,7 @@ function ActionSheet({
   onCloseAutoFocus: (event: Event) => void
 }) {
   const { action, status } = message
-  const copy = SHEET_COPY[action.type] ?? UNKNOWN_ACTION_COPY
+  const copy = sheetCopyFor(action)
   const detail = actionDetail(action)
   // Decided elsewhere while this was open: the facts stay readable, but nothing is left to approve.
   const pending = status === 'pending'

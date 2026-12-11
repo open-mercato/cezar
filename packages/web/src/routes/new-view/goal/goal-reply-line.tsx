@@ -56,6 +56,7 @@ export function replyLabel(decision: Decision): string {
   if (decision.action.type === 'split') return 'Belongs elsewhere?'
   if (decision.action.type === 'handoff') return 'Needs your call'
   if (decision.action.type === 'complete-goal') return 'Goal completion'
+  if (decision.action.type === 'cleanup-goals') return 'Clean up goals'
   return 'Needs your approval'
 }
 
@@ -66,6 +67,7 @@ export function replyPlaceholder(decision: Decision): string {
   if (decision.action.type === 'split') return 'Or say where it goes…'
   if (decision.action.type === 'handoff') return 'Or say what to do instead…'
   if (decision.action.type === 'complete-goal') return 'Or say what is still missing…'
+  if (decision.action.type === 'cleanup-goals') return 'Or say what to keep instead…'
   return 'Or say what you want instead…'
 }
 

@@ -63,8 +63,9 @@ export function selectGoalDecisions(tasks: readonly GoalTask[], goalMessages: re
   const superseded = supersededAskIds(all)
   const mine = (message: ManagerMessage): message is Decision => {
     if (pendingAction(message)) {
-      // A split or a handoff names the goal it was raised in.
+      // A split, handoff or goal cleanup names the goal it was raised in.
       if (message.action.type === 'split' || message.action.type === 'handoff') return message.action.goalId === goalId
+      if (message.action.type === 'cleanup-goals') return message.action.goalId === goalId || message.action.targetGoalId === goalId
       return message.action.type === 'merge-pr' && prs.has(`${message.action.projectId}#${message.action.number}`)
     }
     if (message.kind !== 'assistant' || !heldReview(message, settling) && (!openAsk(message) || superseded.has(message.id))) return false

@@ -4312,6 +4312,344 @@ describe('ManagerEngine', () => {
         expect(backend.specs).toHaveLength(1);
         expect(await engine.propose(id, { action: { type: 'goal-proposal', proposalKind: 'complete-goal', goalId: checkout.id, title: 'x' } })).toMatchObject({ status: 400 });
       });
+
+      it('a multi-line pasted chat via Do something creates at most one new goal with the full text intact', async () => {
+        const { goals, engine, id } = await setup();
+        const beforeCount = goals.list(id).length;
+        const pasted = [
+          'Example multi-line request:',
+          '',
+          'Alice — 10:00 AM',
+          'We want a new export pipeline for quarterly reports.',
+          'It should be configurable via an environment variable.',
+          '',
+          'Bob — 10:05 AM',
+          'Sounds good, I can pick this up next week.',
+        ].join('\n');
+        backend.scripts.push(say('Tracked.'));
+        await engine.sendUserMessage(id, pasted, [], undefined, { propose: true, decide: { always: true } });
+        const created = goals.list(id).slice(beforeCount);
+        expect(created).toHaveLength(1);
+        expect(created[0]).toMatchObject({ title: 'Example multi-line request:', purpose: pasted });
+        await settled(engine);
+        expect(backend.specs).toHaveLength(1);
+      });
+
+      it('refuses to create a second new goal for the same sourceMessageId', async () => {
+        const { goals, engine, id } = await setup();
+        const beforeCount = goals.list(id).length;
+        const sourceMessageId = 'src-dup-1';
+        const firstId = 'proposal-dup-1';
+        const secondId = 'proposal-dup-2';
+        const makeCard = (cardId: string, title: string, segment: number) => ({
+          id: cardId,
+          seq: store.nextSeq(id),
+          at: '2026-12-11T08:34:02.784Z',
+          kind: 'action' as const,
+          action: { type: 'goal-proposal' as const, proposalKind: 'new-goal' as const, sourceMessageId, title, text: title, segment },
+          reason: 'test',
+          status: 'pending' as const,
+        });
+        store.persistMessage(id, makeCard(firstId, 'First goal title', 0));
+        store.persistMessage(id, makeCard(secondId, 'Second goal title', 1));
+        backend.scripts.push(say('Started first goal.'));
+        await engine.decide(id, firstId, 'approve', {}, false, undefined, 'new-goal');
+        await engine.decide(id, secondId, 'approve', {}, false, undefined, 'new-goal');
+        expect(goals.list(id)).toHaveLength(beforeCount + 1);
+        expect(store.message(id, secondId)).toMatchObject({ status: 'failed', result: expect.stringContaining('Already created goal') });
+        await settled(engine);
+        expect(backend.specs).toHaveLength(1);
+      });
+
+      it('direct workspace chat messages run ahead of queued auto-seeded goal kickoffs', async () => {
+        const { goals, engine, id } = await setup();
+        const g1 = goals.create(id, { title: 'Goal one' }, '2026-12-11T08:34:02.810Z');
+        const g2 = goals.create(id, { title: 'Goal two' }, '2026-12-11T08:34:02.820Z');
+        const g3 = goals.create(id, { title: 'Goal three' }, '2026-12-11T08:34:02.830Z');
+        backend.scripts.push({ hold: true }, say('Workspace reply'), say('Goal two reply'), say('Goal three reply'));
+        engine.sendGoalMessage(id, g1.id, 'Seeded goal 1', undefined, [], undefined, false, undefined, undefined, true);
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+        engine.sendGoalMessage(id, g2.id, 'Seeded goal 2', undefined, [], undefined, false, undefined, undefined, true);
+        engine.sendGoalMessage(id, g3.id, 'Seeded goal 3', undefined, [], undefined, false, undefined, undefined, true);
+        // User writes directly in workspace chat while seeded goal kickoffs are queued.
+        engine.send(id, 'Clean up those goals');
+        backend.open[0]?.finish();
+        await settled(engine);
+        expect(backend.specs).toHaveLength(4);
+        // Turn 0 = g1 (already running), Turn 1 = direct workspace chat (jumped ahead of g2 and g3!).
+        expect(backend.specs[1]?.userPrompt).toContain('Clean up those goals');
+        expect(assistants(id).at(-1)).toMatchObject({ streaming: false, text: 'Workspace reply' });
+      });
+
+      it('publishes a clear error in workspace chat when runTurn fails unexpectedly instead of silence', async () => {
+        const { engine, id } = await setup();
+        const spy = vi.spyOn(engine as unknown as { chainPlan: () => Promise<unknown> }, 'chainPlan')
+          .mockRejectedValueOnce(new Error('account store unreadable'));
+        try {
+          engine.send(id, 'Hello manager');
+          await settled(engine);
+        } finally {
+          spy.mockRestore();
+        }
+        expect(assistants(id).at(-1)).toMatchObject({
+          streaming: false,
+          turn: 'chat',
+          error: 'Couldn’t run the manager: account store unreadable',
+        });
+      });
+
+      it('proposes and executes goal cleanup (merge tasks & checklist items, delete empty duplicates) only after user approval', async () => {
+        const { goals, engine, id } = await setup();
+        const at = '2026-12-11T09:00:00.000Z';
+        const keep = goals.create(id, { title: 'Example goal A' }, at);
+        const dup1 = goals.create(id, { title: 'Example goal B' }, at);
+        const dup2 = goals.create(id, { title: 'Example goal C' }, at);
+        goals.linkTask(id, dup1.id, { projectId: 'alpha', runId: 'run-1' }, at);
+        goals.addChecklistItem(id, dup1.id, { title: 'Checklist item from B' }, at);
+        // Refuses deleting a non-empty goal directly without merging.
+        expect(await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'delete', goalIds: [dup1.id], goalId: keep.id },
+        })).toMatchObject({ status: 409 });
+
+        // Proposing merge-and-delete creates a pending card and changes nothing until approved.
+        const proposed = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [dup1.id, dup2.id], targetGoalId: keep.id, goalId: keep.id },
+          reason: 'Consolidate duplicate goals',
+        });
+        expect('actionId' in proposed && proposed.status).toBe('pending');
+        expect(goals.get(id, dup1.id)).toBeDefined();
+        expect(goals.get(id, dup2.id)).toBeDefined();
+        expect(goals.get(id, keep.id)?.taskRefs).toHaveLength(0);
+
+        const actionId = 'actionId' in proposed ? proposed.actionId : '';
+        await engine.decide(id, actionId, 'approve');
+        expect(goals.get(id, dup1.id)).toBeUndefined();
+        expect(goals.get(id, dup2.id)).toBeUndefined();
+        const kept = goals.get(id, keep.id)!;
+        expect(kept.taskRefs).toMatchObject([{ projectId: 'alpha', runId: 'run-1' }]);
+        expect(kept.checklist?.mine?.map((item) => item.title)).toEqual(['Checklist item from B']);
+        expect(store.message(id, actionId)).toMatchObject({
+          status: 'done',
+          result: expect.stringContaining('Merged 2 goals into “Example goal A”'),
+        });
+
+        // Direct delete also refuses a goal that has chat conversation or memory.
+        const withChat = goals.create(id, { title: 'Example goal D' }, at);
+        goals.persistMessage(id, withChat.id, { id: 'u-1', seq: 0, at, kind: 'user', sourceTasks: [], text: 'First' });
+        goals.persistMessage(id, withChat.id, { id: 'a-1', seq: 1, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Reply', streaming: false, commands: [] });
+        expect(await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'delete', goalIds: [withChat.id], goalId: keep.id },
+        })).toMatchObject({ status: 409, error: expect.stringContaining('chat history') });
+
+        // Plain merge mode keeps the source as done and does NOT copy its chat/memory into the target.
+        const plainDup = goals.create(id, { title: 'Example goal E' }, at);
+        goals.setMemory(id, plainDup.id, 'mem-e', { kind: 'decision', text: 'Stays on E', source: 'user' }, at);
+        const plainProposed = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge', goalIds: [plainDup.id], targetGoalId: keep.id, goalId: keep.id },
+        });
+        const plainActionId = 'actionId' in plainProposed ? plainProposed.actionId : '';
+        await engine.decide(id, plainActionId, 'approve');
+        expect(goals.get(id, plainDup.id)).toMatchObject({ status: 'done' });
+        expect(goals.memory(id, keep.id).entries.some((entry) => entry.text === 'Stays on E')).toBe(false);
+
+        // Direct delete also refuses a goal with finished checklist items so their history isn't dropped.
+        const withFinishedItem = goals.create(id, { title: 'Example goal F' }, at);
+        goals.update(id, withFinishedItem.id, { checklist: { mine: [{ id: 'fin-1', title: 'Done item', done: true, doneAt: at }] } }, at);
+        expect(await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'delete', goalIds: [withFinishedItem.id], goalId: keep.id },
+        })).toMatchObject({ status: 409, error: expect.stringContaining('checklist items') });
+
+        // Merge-and-delete dry-run refuses when target memory is full, leaving target & source byte-identical;
+        // freeing space and retrying succeeds with exactly one copy of chat, memory, and files.
+        const fullTarget = goals.create(id, { title: 'Full memory keep' }, at);
+        const blockedDup = goals.create(id, { title: 'Blocked dup' }, at);
+        for (let i = 0; i < 30; i += 1) {
+          goals.setMemory(id, fullTarget.id, `k-${i}`, { kind: 'decision', text: `Rule ${i} ${'a'.repeat(180)}`, source: 'user' }, at);
+        }
+        goals.setMemory(id, blockedDup.id, 'extra', { kind: 'decision', text: `Cannot fit ${'b'.repeat(200)}`, source: 'user' }, at);
+        goals.persistMessage(id, blockedDup.id, { id: 'bd-u1', seq: 0, at, kind: 'user', sourceTasks: [], text: 'Carried chat note' });
+        writeFileSync(join(goals.goalDir(id, blockedDup.id), 'saved.txt'), 'payload');
+
+        const readBytes = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : null);
+        const targetMemPath = join(goals.goalDir(id, fullTarget.id), 'memory.json');
+        const targetChatPath = join(goals.goalDir(id, fullTarget.id), 'chat.ndjson');
+        const sourceChatPath = join(goals.goalDir(id, blockedDup.id), 'chat.ndjson');
+        const beforeTargetMem = readBytes(targetMemPath);
+        const beforeTargetChat = readBytes(targetChatPath);
+        const beforeSourceChat = readBytes(sourceChatPath);
+        const beforeTargetGoal = JSON.stringify(goals.get(id, fullTarget.id));
+        const beforeSourceGoal = JSON.stringify(goals.get(id, blockedDup.id));
+
+        const blockedProposed = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [blockedDup.id], targetGoalId: fullTarget.id, goalId: fullTarget.id },
+        });
+        const blockedActionId = 'actionId' in blockedProposed ? blockedProposed.actionId : '';
+        await engine.decide(id, blockedActionId, 'approve');
+        expect(store.message(id, blockedActionId)).toMatchObject({
+          status: 'failed',
+          result: expect.stringContaining('target memory could not fit all entries'),
+        });
+        // Both target and source stayed byte-identical.
+        expect(readBytes(targetMemPath)).toBe(beforeTargetMem);
+        expect(readBytes(targetChatPath)).toBe(beforeTargetChat);
+        expect(readBytes(sourceChatPath)).toBe(beforeSourceChat);
+        expect(JSON.stringify(goals.get(id, fullTarget.id))).toBe(beforeTargetGoal);
+        expect(JSON.stringify(goals.get(id, blockedDup.id))).toBe(beforeSourceGoal);
+        expect(existsSync(join(goals.goalDir(id, fullTarget.id), 'saved.txt'))).toBe(false);
+
+        // Free space in target memory and retry: succeeds with exactly one copy of chat, memory, and file.
+        goals.removeMemory(id, fullTarget.id, 'k-0');
+        goals.removeMemory(id, fullTarget.id, 'k-1');
+        const retryProposed = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [blockedDup.id], targetGoalId: fullTarget.id, goalId: fullTarget.id },
+        });
+        const retryActionId = 'actionId' in retryProposed ? retryProposed.actionId : '';
+        await engine.decide(id, retryActionId, 'approve');
+        expect(store.message(id, retryActionId)).toMatchObject({ status: 'done' });
+        expect(goals.get(id, blockedDup.id)).toBeUndefined();
+        const mergedTargetMsgs = goals.allMessages(id, fullTarget.id);
+        expect(mergedTargetMsgs.filter((m) => m.kind === 'notice' && m.text.includes('Archived chat merged from “Blocked dup”'))).toHaveLength(1);
+        expect(mergedTargetMsgs.filter((m) => m.kind === 'user' && m.text === 'Carried chat note')).toHaveLength(1);
+        expect(existsSync(join(goals.goalDir(id, fullTarget.id), 'saved.txt'))).toBe(true);
+        expect(existsSync(join(goals.goalDir(id, fullTarget.id), 'saved.txt-2'))).toBe(false);
+
+        // Dismisses pending split/handoff cards on the source goal before deleting it,
+        // and refuses while the source goal has a running turn.
+        const runningSource = goals.create(id, { title: 'Running source' }, at);
+        const splitCard = {
+          id: 'split-on-source',
+          seq: store.nextSeq(id),
+          at,
+          kind: 'action' as const,
+          action: { type: 'split' as const, goalId: runningSource.id, goalTitle: runningSource.title, title: 'Sub-work', text: 'Sub-work' },
+          reason: 'belongs elsewhere',
+          status: 'pending' as const,
+        };
+        store.persistMessage(id, splitCard);
+        backend.scripts.push({ hold: true });
+        engine.sendGoalMessage(id, runningSource.id, 'Still working');
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+
+        const whileRunning = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [runningSource.id], targetGoalId: keep.id, goalId: keep.id },
+        });
+        const whileRunningId = 'actionId' in whileRunning ? whileRunning.actionId : '';
+        await engine.decide(id, whileRunningId, 'approve');
+        expect(store.message(id, whileRunningId)).toMatchObject({
+          status: 'failed',
+          result: expect.stringContaining('has a turn running right now'),
+        });
+        expect(goals.get(id, runningSource.id)).toBeDefined();
+        expect(store.message(id, splitCard.id)).toMatchObject({ status: 'pending' });
+
+        // Once the turn finishes, merge-and-delete dismisses the pending split card and removes the source.
+        backend.open[0]?.finish();
+        await settled(engine);
+        const afterFinish = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [runningSource.id], targetGoalId: keep.id, goalId: keep.id },
+        });
+        const afterFinishId = 'actionId' in afterFinish ? afterFinish.actionId : '';
+        await engine.decide(id, afterFinishId, 'approve');
+        expect(store.message(id, afterFinishId)).toMatchObject({ status: 'done' });
+        expect(goals.get(id, runningSource.id)).toBeUndefined();
+        expect(store.message(id, splitCard.id)).toMatchObject({ status: 'dismissed', result: 'Goal merged' });
+
+        // Drops queued turns for a source goal that is removed while another turn is active.
+        const queuedSource = goals.create(id, { title: 'Queued source' }, at);
+        const specsBefore = backend.specs.length;
+        const openBefore = backend.open.length;
+        backend.scripts.push({ hold: true }, say('Should never run for deleted goal'));
+        engine.send(id, 'Unrelated active workspace turn');
+        await vi.waitFor(() => expect(backend.open).toHaveLength(openBefore + 1));
+        engine.sendGoalMessage(id, queuedSource.id, 'Queued kickoff for deleted goal', undefined, [], undefined, false, undefined, undefined, true);
+        const dropQueued = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [queuedSource.id], targetGoalId: keep.id, goalId: keep.id },
+        });
+        const dropQueuedId = 'actionId' in dropQueued ? dropQueued.actionId : '';
+        await engine.decide(id, dropQueuedId, 'approve');
+        expect(goals.get(id, queuedSource.id)).toBeUndefined();
+        backend.open.at(-1)?.finish();
+        await settled(engine);
+        expect(backend.specs.slice(specsBefore)).toHaveLength(1);
+        expect(backend.specs.slice(specsBefore)[0]?.userPrompt).toContain('Unrelated active workspace turn');
+      });
+
+      it('goal cleanup keeps a goal with a queued message, refuses a done target, and dismisses its pending proposal cards', async () => {
+        const { goals, engine, id } = await setup();
+        const at = '2026-12-11T09:00:00.000Z';
+        const keep = goals.create(id, { title: 'Example goal A' }, at);
+        const busy = goals.create(id, { title: 'Example goal B' }, at);
+        const other = goals.create(id, { title: 'Example goal C' }, at);
+        const done = goals.create(id, { title: 'Example goal D' }, at);
+        goals.merge(id, done.id, keep.id, at);
+        expect(goals.get(id, done.id)?.status).toBe('done');
+        expect(await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge', goalIds: [busy.id], targetGoalId: done.id, goalId: done.id },
+        })).toMatchObject({ status: 409 });
+
+        // Another goal's turn holds the queue, so a message to `busy` waits behind it.
+        backend.scripts.push({ hold: true }, say('Other reply'), say('Busy reply'));
+        engine.sendGoalMessage(id, other.id, 'Working on C');
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+        engine.sendGoalMessage(id, busy.id, 'Please look at B');
+        const queued = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [busy.id], targetGoalId: keep.id, goalId: keep.id },
+        });
+        const queuedId = 'actionId' in queued ? queued.actionId : '';
+        await engine.decide(id, queuedId, 'approve');
+        expect(store.message(id, queuedId)).toMatchObject({ status: 'failed', result: expect.stringContaining('has a message waiting for a reply') });
+        expect(goals.get(id, busy.id)).toBeDefined();
+        backend.open[0]?.finish();
+        await settled(engine);
+
+        const proposalCard = {
+          id: 'proposal-on-busy',
+          seq: store.nextSeq(id),
+          at,
+          kind: 'action' as const,
+          action: { type: 'goal-proposal' as const, proposalKind: 'add-to-goal' as const, goalId: busy.id, title: 'More for B', text: 'More for B' },
+          reason: 'test',
+          status: 'pending' as const,
+        };
+        store.persistMessage(id, proposalCard);
+        const later = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [busy.id], targetGoalId: keep.id, goalId: keep.id },
+        });
+        const laterId = 'actionId' in later ? later.actionId : '';
+        await engine.decide(id, laterId, 'approve');
+        expect(store.message(id, laterId)).toMatchObject({ status: 'done' });
+        expect(goals.get(id, busy.id)).toBeUndefined();
+        expect(store.message(id, proposalCard.id)).toMatchObject({ status: 'dismissed', result: 'Goal merged' });
+      });
+
+      it('approving a new-goal proposal enqueues its kickoff as seeded so direct workspace chat runs ahead of it', async () => {
+        const { engine, id } = await setup();
+        backend.scripts.push({ hold: true }, say('Direct workspace reply'), say('Seeded goal reply'));
+        engine.send(id, 'First active turn');
+        await vi.waitFor(() => expect(backend.open).toHaveLength(1));
+
+        // Approve a new-goal proposal while a turn is active: its kickoff must be queued as seeded.
+        const proposalCard = {
+          id: 'prop-seeded-1',
+          seq: store.nextSeq(id),
+          at: '2026-12-11T09:00:00.000Z',
+          kind: 'action' as const,
+          action: { type: 'goal-proposal' as const, proposalKind: 'new-goal' as const, sourceMessageId: 'src-seeded-1', title: 'Example seeded goal', text: 'Seeded goal kickoff text' },
+          reason: 'test',
+          status: 'pending' as const,
+        };
+        store.persistMessage(id, proposalCard);
+        await engine.decide(id, proposalCard.id, 'approve', {}, false, undefined, 'new-goal');
+
+        // User sends a direct message in workspace chat after the proposal was approved.
+        engine.send(id, 'Direct workspace follow-up');
+        backend.open[0]?.finish();
+        await settled(engine);
+
+        expect(backend.specs).toHaveLength(3);
+        expect(backend.specs[1]?.userPrompt).toContain('Direct workspace follow-up');
+        expect(backend.specs[2]?.userPrompt).toContain('Seeded goal kickoff text');
+      });
     });
 
     it('a goal turn hears the split check only when the topic words flag it (AI-SORTING §3)', async () => {
