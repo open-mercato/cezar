@@ -12,22 +12,34 @@ export const reopenedNotice = (title: string) => `I reopened “${title}”: it 
 
 /**
  * The user's own tick, never a claim that work landed: a stored item is `doneBy: 'user'`, a derived
- * row (gap, PR, task, routine) a `checklist.ticked` override. `null`: no such item; `'too-long'`: an
- * id the tick map cannot hold.
+ * row (gap, PR, task, routine) a `checklist.ticked` override. `changed: false` when it already was
+ * so (a repeated click). `null`: no such item; `'too-long'`: an id the tick map cannot hold.
  */
-export function tickGoalItem(store: GoalsStore, managerId: string, goalId: string, itemId: string, done: boolean, at: string): Goal | null | 'too-long' | undefined {
+export function tickGoalItem(store: GoalsStore, managerId: string, goalId: string, itemId: string, done: boolean, at: string):
+  { goal: Goal; changed: boolean } | null | 'too-long' | undefined {
   const goal = store.get(managerId, goalId);
   if (!goal) return undefined;
-  if (goal.checklist?.mine?.some((item) => item.id === itemId)) {
-    return store.updateChecklistItem(managerId, goalId, itemId, done ? { done: true, by: 'user' } : { done: false }, at)?.goal ?? null;
+  const stored = goal.checklist?.mine?.find((item) => item.id === itemId);
+  if (stored) {
+    if (stored.done === done) return { goal, changed: false };
+    const updated = store.updateChecklistItem(managerId, goalId, itemId, done ? { done: true, by: 'user' } : { done: false }, at);
+    return updated ? { goal: updated.goal, changed: true } : null;
   }
   if (itemId.length > TICK_ID_MAX) return 'too-long';
   const { tickedAt: _tickedAt, mine: _mine, ...rest } = goal.checklist ?? {};
+  if ((rest.ticked?.[itemId] === true) === done) return { goal, changed: false };
   const ticked = { ...rest.ticked };
   if (done) ticked[itemId] = true;
-  else if (ticked[itemId] === true) delete ticked[itemId];
-  else return goal;
-  return store.update(managerId, goalId, { checklist: { ...rest, ticked } }, at) ?? undefined;
+  else delete ticked[itemId];
+  const updated = store.update(managerId, goalId, { checklist: { ...rest, ticked } }, at);
+  return updated ? { goal: updated, changed: true } : undefined;
+}
+
+/** Still ticked when the notice is due: a PATCH untick or a DELETE in the window means no notice. */
+export function isGoalItemTicked(store: GoalsStore, managerId: string, goalId: string, itemId: string): boolean {
+  const checklist = store.get(managerId, goalId)?.checklist;
+  const stored = checklist?.mine?.find((item) => item.id === itemId);
+  return stored ? stored.done : checklist?.ticked?.[itemId] === true;
 }
 
 /** Mark as done's goal-chat notices waiting out the Undo window, one per item. */

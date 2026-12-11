@@ -86,7 +86,7 @@ import type { GoalRoutineReconciler } from '../managers/goal-routine-reconcile.t
 import { goalChecklistPriorities, reorderableGoalChecklistIds } from '../managers/goal-priorities.ts';
 import { cachedGoalPrContext, loadGoalPrContext, type GoalPrContext, type GoalRunsByProject } from '../managers/goal-prs.ts';
 import { readGoalItemRemovals } from '../managers/goal-item-removal.ts';
-import { GoalItemDoneNotices, markedDoneNotice, reopenedNotice, tickGoalItem } from '../managers/goal-item-done.ts';
+import { GoalItemDoneNotices, isGoalItemTicked, markedDoneNotice, reopenedNotice, tickGoalItem } from '../managers/goal-item-done.ts';
 import { GoalsStore } from '../managers/goals-store.ts';
 import { WorkspaceReorg } from '../managers/reorg.ts';
 import {
@@ -108,6 +108,8 @@ import { jsonZodValidator, paramZodValidator, queryZodValidator } from './valida
 
 export interface GoalsRoutesDeps {
   requireManagers: (c: Context, next: Next) => Promise<Response | void>;
+  /** Server teardown: Mark as done's pending notices are cleared with it. */
+  onDispose?: (cleanup: () => void) => void;
   /** Skipped cards (item-cfec0d): left out of a goal's open cards and its banner. */
   attentionSkips?: Pick<AttentionSkipStore, 'snapshot'>;
   managerStore: ManagerStore;
@@ -281,6 +283,7 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
       workspaceDecisions(manager.id), skippedIn(manager.id));
   const sendReceipts = new MessageReceipts<GoalMessageResponse>();
   const doneNotices = new GoalItemDoneNotices();
+  deps.onDispose?.(() => doneNotices.dispose());
   // Said as the user about the item, so the manager reads it on its turn; a paused workspace holds it.
   const sayAboutItem = async (manager: Manager, goalId: string, text: string, aboutItem: GoalMessageAboutItem) => {
     if (!deps.goalsStore.get(manager.id, goalId)) return;
@@ -994,12 +997,17 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (updated === undefined) return c.json(GOAL_NOT_FOUND, 404);
         if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
         if (updated === 'too-long') return c.json({ error: 'this checklist row cannot be ticked' }, 400);
-        doneNotices.schedule(id, goalId, itemId, async () => {
-          const current = deps.managerStore.get(id);
-          if (current) await sayAboutItem(current, goalId, markedDoneNotice(title), { id: itemId, title });
-        });
+        // Already done (a repeated click): the manager was or will be told once.
+        if (updated.changed) {
+          doneNotices.schedule(id, goalId, itemId, async () => {
+            const current = deps.managerStore.get(id);
+            if (current && isGoalItemTicked(deps.goalsStore, id, goalId, itemId)) {
+              await sayAboutItem(current, goalId, markedDoneNotice(title), { id: itemId, title });
+            }
+          });
+        }
         const sources = await deps.projectSources(manager);
-        const body: GoalResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated, sources) };
+        const body: GoalResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, sources) };
         return c.json(body);
       },
     )
@@ -1021,9 +1029,10 @@ export function goalsRoutinesRoutes(deps: GoalsRoutesDeps) {
         if (updated === null) return c.json(ITEM_NOT_FOUND, 404);
         if (updated === 'too-long') return c.json({ error: 'this checklist row cannot be ticked' }, 400);
         const undone = doneNotices.cancel(id, goalId, itemId);
-        if (!undone) await sayAboutItem(manager, goalId, reopenedNotice(title), { id: itemId, title });
+        // Already open (a double-clicked Undo, a second Reopen): nothing new to tell.
+        if (updated.changed && !undone) await sayAboutItem(manager, goalId, reopenedNotice(title), { id: itemId, title });
         const sources = await deps.projectSources(manager);
-        const body: GoalItemReopenResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated, sources), undone };
+        const body: GoalItemReopenResponse = { goal: summarize(manager, deps.goalsStore.get(id, goalId) ?? updated.goal, sources), undone };
         return c.json(body);
       },
     )

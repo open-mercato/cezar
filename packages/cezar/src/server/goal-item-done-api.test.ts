@@ -133,6 +133,56 @@ describe('goal item mark-done', () => {
     expect(((await reopened.json()) as GoalItemReopenResponse).goal.checklist?.ticked ?? {}).toEqual({});
   });
 
+  const markDone = () => request(goalPath(`/items/${itemId}/mark-done`), { body: { title } });
+  const reopen = async () => ((await (await request(goalPath(`/items/${itemId}/reopen`), { body: { title } })).json()) as GoalItemReopenResponse);
+
+  it('a double-clicked Undo posts nothing', async () => {
+    expect((await markDone()).status).toBe(200);
+    expect((await reopen()).undone).toBe(true);
+    expect((await reopen()).undone).toBe(false);
+    await vi.advanceTimersByTimeAsync(GOAL_ITEM_DONE_NOTICE_MS * 2);
+    expect(await userTexts()).toEqual([]);
+  });
+
+  it('reopening twice after the notice posts one reopen notice', async () => {
+    expect((await markDone()).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(GOAL_ITEM_DONE_NOTICE_MS + 100);
+    await reopen();
+    await reopen();
+    expect(await userTexts()).toEqual([markedDoneNotice(title), reopenedNotice(title)]);
+  });
+
+  it('marking an item that is already done posts no second notice', async () => {
+    expect((await markDone()).status).toBe(200);
+    expect((await markDone()).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(GOAL_ITEM_DONE_NOTICE_MS + 100);
+    expect((await markDone()).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(GOAL_ITEM_DONE_NOTICE_MS * 2);
+    expect(await userTexts()).toEqual([markedDoneNotice(title)]);
+  });
+
+  it('skips the notice when the item was unticked through PATCH in the window', async () => {
+    expect((await markDone()).status).toBe(200);
+    expect((await request(goalPath(`/items/${itemId}`), { method: 'PATCH', body: { done: false } })).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(GOAL_ITEM_DONE_NOTICE_MS * 2);
+    expect(await userTexts()).toEqual([]);
+  });
+
+  it('skips the notice when the item was deleted in the window', async () => {
+    expect((await markDone()).status).toBe(200);
+    expect((await request(goalPath(`/items/${itemId}`), { method: 'DELETE' })).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(GOAL_ITEM_DONE_NOTICE_MS * 2);
+    expect(await userTexts()).toEqual([]);
+  });
+
+  it('clears a pending notice on server teardown', async () => {
+    expect((await markDone()).status).toBe(200);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    for (const fn of dispose.reverse()) await fn();
+    dispose = [];
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('refuses a manager turn and an unknown goal', async () => {
     expect((await request(goalPath(`/items/${itemId}/mark-done`), { body: { title }, token: 'any-turn-token' })).status).toBe(403);
     expect((await request(goalPath(`/items/${itemId}/reopen`), { body: { title }, token: 'any-turn-token' })).status).toBe(403);
