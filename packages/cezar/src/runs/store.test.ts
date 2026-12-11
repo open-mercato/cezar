@@ -2935,7 +2935,7 @@ describe('RunStore — janitor cost once its answer is settled (#540)', () => {
     expect({ ...store.getRun(run.id), lastSeq: before?.lastSeq }).toEqual(before);
   });
 
-  it('skips the haystack once both candidate working sets are capped, even without a created PR', () => {
+  it('keeps scanning at both caps while no PR was created (#2773)', () => {
     const store = RunStore.open(dataDir);
     const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
     for (let n = 1; n <= 8; n += 1) {
@@ -2951,8 +2951,9 @@ describe('RunStore — janitor cost once its answer is settled (#540)', () => {
 
     store.appendEvent(run.id, { type: 'text', text: `new ${issue(9)} and https://github.com/o/r/pull/9` });
 
-    expect(trackPrs).not.toHaveBeenCalled();
-    expect(trackIssues).not.toHaveBeenCalled();
+    expect(trackPrs).toHaveBeenCalled();
+    expect(trackIssues).toHaveBeenCalled();
+    expect(store.getRun(run.id)?.referencedPrCandidates).toHaveLength(8);
   });
 
   it('keeps seeding issueNumber while a resolved issue has none, even at the cap', () => {
@@ -3195,3 +3196,93 @@ describe('RunStore — index lock failures', () => {
     expect(existsSync(leftover)).toBe(false);
   });
 });
+<<<<<<< HEAD
+=======
+
+describe('step tool-policy persistence', () => {
+  it('round-trips effective grants while keeping older steps without a policy readable', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-step-policy-'));
+    try {
+      const store = RunStore.open(dir);
+      const record = store.createRun({ title: 'restricted', workflow: 'nested', task: 'read', steps: [{ id: 'nested::read', name: 'Read', kind: 'agent' }] });
+      const policy = { allowedTools: ['Read', 'Bash'], bashAllowlist: ['gh pr diff'], enforceReadOnly: true };
+      store.updateStep(record.id, 'nested::read', { toolPolicy: policy });
+      store.flush();
+      const reopened = RunStore.open(dir);
+      expect(reopened.getRun(record.id)?.steps[0]?.toolPolicy).toEqual(policy);
+      reopened.flush();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps a run whose stored policy carries a key from a newer cezar, dropping only that key', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-step-policy-'));
+    try {
+      const step = { id: 'read', name: 'Read', kind: 'agent', status: 'done', iterations: 1, tokensUsed: 0, toolPolicy: { allowedTools: ['Read'], futureKey: true } };
+      writeFileSync(join(dir, 'runs.json'), JSON.stringify([{ ...LEGACY_RUN, steps: [step] }]), 'utf8');
+      const store = RunStore.open(dir);
+      expect(store.getRun(LEGACY_RUN.id)?.steps[0]?.toolPolicy).toEqual({ allowedTools: ['Read'] });
+      store.flush();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('declared PR past the candidate cap (#2773)', () => {
+  let dataDir: string;
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'cez-pr-cap-'));
+  });
+  afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
+
+  const pr = (n: number, repo = 'o/r') => `https://github.com/${repo}/pull/${n}`;
+
+  function surveyedRun() {
+    const store = RunStore.open(dataDir);
+    const run = store.createRun({ title: 't', workflow: 'w', task: 'task', steps: [] });
+    for (let n = 1; n <= 8; n += 1) store.appendEvent(run.id, { type: 'text', text: `see ${pr(n)}` });
+    return { store, run };
+  }
+
+  const marker = (store: RunStore, id: string) => store.getRun(id)?.prRefs?.find((r) => r.origin === 'marker');
+
+  it('resolves a URL printed before the declaration', () => {
+    const { store, run } = surveyedRun();
+    store.appendEvent(run.id, { type: 'tool-result', result: pr(99) });
+    store.appendEvent(run.id, { type: 'text', text: `see ${pr(100)}` });
+
+    store.applyMarkerRefs(run.id, { pr: 99 });
+
+    expect(store.getRun(run.id)?.referencedPullRequestUrl).toBe(pr(99));
+    expect(marker(store, run.id)?.url).toBe(pr(99));
+    expect(store.getRun(run.id)?.pullRequestUrl).toBeUndefined();
+  });
+
+  it('resolves a URL printed after the declaration', () => {
+    const { store, run } = surveyedRun();
+    store.applyMarkerRefs(run.id, { pr: 99 });
+
+    store.appendEvent(run.id, { type: 'text', text: `see ${pr(99)}` });
+
+    expect(store.getRun(run.id)?.referencedPullRequestUrl).toBe(pr(99));
+    expect(marker(store, run.id)?.url).toBe(pr(99));
+  });
+
+  it('keeps the survey guard without a declaration', () => {
+    const { store, run } = surveyedRun();
+    store.appendEvent(run.id, { type: 'text', text: `see ${pr(99)}` });
+
+    expect(store.getRun(run.id)?.referencedPrCandidates).toHaveLength(8);
+    expect(store.getRun(run.id)?.referencedPullRequestUrl).toBeUndefined();
+  });
+
+  it('drops a marker URL once the repo handle proves it foreign', () => {
+    const { store, run } = surveyedRun();
+    store.appendEvent(run.id, { type: 'text', text: `see ${pr(99, 'x/other')}` });
+    store.applyMarkerRefs(run.id, { pr: 99 });
+
+    store.setRepoHandle({ owner: 'o', name: 'r' });
+
+    expect(store.getRun(run.id)?.referencedPullRequestUrl).toBeUndefined();
+    expect(marker(store, run.id)?.url).toBeUndefined();
+  });
+});
+>>>>>>> b4c0200 (fix(runs): keep a declared PR URL past the referenced-candidate cap (#2773) (#2775))
