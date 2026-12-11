@@ -12,10 +12,11 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const DURATIONS = fileURLToPath(new URL('ci-test-durations.json', import.meta.url));
 
-// Seconds. A file missing from the durations list (under 1 s in the last full run) is assumed at
-// DEFAULT; every file also pays OVERHEAD for import, environment and transform (measured average).
-export const DEFAULT = 0.2;
-export const OVERHEAD = 0.6;
+// Seconds, as measured under WORKERS workers per runner. A file missing from the durations list
+// (under 1 s in the last full run) is assumed at DEFAULT; every file also pays OVERHEAD for
+// import, environment and transform (the measured average per file).
+export const DEFAULT = 0.3;
+export const OVERHEAD = 1.2;
 // Vitest workers per runner (ubuntu-latest has 4 vCPUs) and the wall time one shard aims for.
 export const WORKERS = 4;
 export const TARGET = 60;
