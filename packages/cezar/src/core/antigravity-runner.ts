@@ -232,7 +232,8 @@ export class AntigravityRunner implements AgentRunner {
           if ((frame as { event?: unknown } | null)?.event === 'result') {
             turnInFlight = false;
             emit({ type: 'turn-end' });
-            if (opts.autoEndAfterFirstTurn && open && !autoEndTimer) {
+            // `!turnInFlight`: a `turn-end` listener may have started the next turn already.
+            if (opts.autoEndAfterFirstTurn && open && !turnInFlight && !autoEndTimer) {
               autoEndTimer = setTimeout(end, AUTO_END_DELAY_MS);
               autoEndTimer.unref?.();
             }
@@ -283,6 +284,10 @@ export class AntigravityRunner implements AgentRunner {
       pid: child.pid,
       get open() {
         return open;
+      },
+      // agy does not steer: a mid-turn frame becomes a turn of its own, so the engine holds it.
+      get acceptsMessages() {
+        return open && !turnInFlight;
       },
     };
     this.lastSession = session;

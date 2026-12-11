@@ -1799,6 +1799,17 @@ interface PreparedUserMessage {
   prCheckoutNote?: string;
 }
 
+/** A message `deferMessage` holds until a session can take it. */
+interface DeferredMessage {
+  id: string;
+  createdAt: string;
+  content: PastedContent[];
+  /** Already in the thread (accepted, then refused after preparing): not recorded or previewed twice. */
+  prepared?: PreparedUserMessage;
+  /** Written by cezar (a child's report): no bubble, no preview. */
+  engine?: { onDelivered?: () => void };
+}
+
 interface TaskSkillPreparation {
   installed: string[];
   missingShared: string[];
@@ -1897,7 +1908,7 @@ export class RunManager {
   private readonly queuedImageSeq = new Map<string, number>();
   /** Messages that landed in the dequeue → session-open gap (#472), flushed as
    *  ordinary follow-up turns the moment the session opens. In-memory only. */
-  private readonly deferredMessages = new Map<string, PastedContent[][]>();
+  private readonly deferredMessages = new Map<string, DeferredMessage[]>();
   /** Armed usage-limit resumes, keyed by run id (spec
    *  2026-08-03-auto-resume-after-usage-limit). The DEADLINE itself lives on the record
    *  (`autoResumeAt`) — this map holds only the process-local timer, so a restart rebuilds it
@@ -3601,29 +3612,34 @@ export class RunManager {
     };
     if (stoppedBy) return undelivered(stoppedBy);
     if (this.isQueued(runId)) {
-      for (const content of pending) {
+      for (const { content, engine } of pending) {
         const run = this.store.getRun(runId);
         const refusal = run ? queuedStackRefusal(this.dataDir, run, content) : 'the task is gone';
         if (refusal || !this.enqueueMessage(runId, content)) undelivered(refusal ?? 'the task already started', 1);
+        else engine?.onDelivered?.();
       }
       return;
     }
-    const blocks = pending.flat();
-    const text = pending.map(messageText).filter((t) => t.trim()).join('\n\n');
+    const blocks = pending.flatMap((message) => message.content);
+    const text = pending.map((message) => messageText(message.content)).filter((t) => t.trim()).join('\n\n');
     const refusal = continuePromptRefusal(text, blocks);
     if (refusal) return undelivered(refusal);
     const resumed = this.continueRun(runId, { text, images: blocks.filter((b) => b.type !== 'text') });
-    if (!resumed.ok) undelivered(resumed.error ?? 'continue could not start');
+    if (!resumed.ok) return undelivered(resumed.error ?? 'continue could not start');
+    // Acked before the continuation builds its opening prompt, which would otherwise repeat a report.
+    for (const message of pending) message.engine?.onDelivered?.();
   }
 
   /**
    * The one writer of `deferredMessages`. A marker file mirrors how many are held, so a restart —
    * which loses the buffer itself — can still say so on the run (`noteDeferredLostInRestart`).
+   * The record carries a redacted preview of the user's held messages for the cockpit.
    */
-  private setDeferred(runId: string, pending: PastedContent[][] | undefined): void {
+  private setDeferred(runId: string, pending: DeferredMessage[] | undefined): void {
     const marker = join(this.dataDir, 'runs', `${runId}${DEFERRED_MARKER_SUFFIX}`);
     if (pending?.length) {
       this.deferredMessages.set(runId, pending);
+      this.previewDeferred(runId, pending);
       try {
         mkdirSync(dirname(marker), { recursive: true });
         writeFileSync(marker, String(pending.length));
@@ -3633,6 +3649,7 @@ export class RunManager {
       return;
     }
     if (!this.deferredMessages.delete(runId)) return;
+    this.previewDeferred(runId, []);
     try {
       rmSync(marker, { force: true });
     } catch {
@@ -3640,8 +3657,27 @@ export class RunManager {
     }
   }
 
+  private previewDeferred(runId: string, pending: DeferredMessage[]): void {
+    const run = this.store.getRun(runId);
+    if (!run) return;
+    const preview = pending
+      .filter((message) => !message.engine && !message.prepared)
+      .map(({ id, createdAt, content }) => ({
+        id,
+        text: this.store.redactRunText(runId, messageText(content)),
+        imageCount: content.filter((block) => block.type === 'image').length,
+        createdAt,
+      }));
+    if (!preview.length && run.deferredMessages === undefined) return;
+    this.store.updateRun(runId, { deferredMessages: preview.length ? preview : undefined });
+  }
+
   /** Startup: messages a previous process held for a session that never reopened are gone. */
   private noteDeferredLostInRestart(): void {
+    // The buffer died with the previous process, so no preview of it may survive either.
+    for (const run of this.store.listRuns()) {
+      if (run.deferredMessages) this.store.updateRun(run.id, { deferredMessages: undefined });
+    }
     let names: string[];
     try {
       names = readdirSync(join(this.dataDir, 'runs')).filter((name) => name.endsWith(DEFERRED_MARKER_SUFFIX));
@@ -4606,7 +4642,7 @@ export class RunManager {
         this.ackPendingReport(parentId, child.id, at);
         return;
       }
-      if (this.deferMessage(parentId, blocks)) return;
+      if (this.deferMessage(parentId, blocks, {}, { engine: { onDelivered: () => this.ackPendingReport(parentId, child.id, at) } })) return;
       // `cancelled` is deliberately NOT continuable from a child's report: nothing a child says may
       // restart a task a human cancelled.
       // An idle park has no session to deliver into; a report reopens it like a message would.
@@ -6712,7 +6748,12 @@ export class RunManager {
    * The buffer lives on the manager rather than the `ActiveRun` because the
    * `ActiveRun` does not exist yet for part of this window.
    */
-  deferMessage(runId: string, content: PastedContent[], options: SendMessageOptions = {}): boolean {
+  deferMessage(
+    runId: string,
+    content: PastedContent[],
+    options: SendMessageOptions = {},
+    held: Pick<DeferredMessage, 'prepared' | 'engine'> = {},
+  ): boolean {
     // The window spans two sub-states: `starting` (no `ActiveRun` yet) and the
     // longer stretch where the `ActiveRun` exists but the backend is still being
     // spawned. `execute()` deletes the run from `starting` as soon as it builds
@@ -6729,28 +6770,76 @@ export class RunManager {
     // through the settle tail, but `dropActive` resumes with the message (telemetry 2a1bd85a).
     const sessionGap = state !== undefined && !state.cancelled && !state.session?.open
       && (!this.waiting.has(runId) || state.turnSettled === true) && !this.lifecycle.isBlocked(runId);
-    // A one-shot turn (Cursor print mode) is busy, not closed: hold the message for its end, which
-    // resumes the run with it (`redeliverDeferred`). Without this a busy Cursor task 409'd it.
-    const busyOneShot = state !== undefined && !state.cancelled && state.session?.open === true
-      && state.session.acceptsMessages === false && !this.lifecycle.isBlocked(runId);
+    // A backend that cannot steer is busy, not closed: hold the message for its turn's end, where
+    // `flushDeferred` makes it the next turn. A one-shot one (Cursor) resumes with it instead
+    // (`redeliverDeferred`).
+    const busyTurn = state !== undefined && !state.cancelled && state.session?.open === true
+      && this.holdsForTurnEnd(state) && !this.lifecycle.isBlocked(runId);
     const switching = (state?.switchingAgent || this.cancelledStarting.has(runId)) && this.store.getRun(runId)?.status === 'queued';
-    if (!startingUp && !sessionGap && !switching && !busyOneShot) return false;
-    this.setDeferred(runId, [...(this.deferredMessages.get(runId) ?? []), content]);
+    if (!startingUp && !sessionGap && !switching && !busyTurn) return false;
+    const message = { id: randomUUID(), createdAt: new Date().toISOString(), content, ...held };
+    this.setDeferred(runId, [...(this.deferredMessages.get(runId) ?? []), message]);
     // Accepted is the reply's moment; the later flush must not count it twice.
     if (!options.replyNoted && (options.userReply || options.askRequestId)) this.noteAskReply(runId, messageText(content), options.askRequestId);
     return true;
   }
 
-  /** Deliver anything `deferMessage` buffered, once the session is live. */
-  private flushDeferred(runId: string): void {
+  /**
+   * A backend that cannot steer (`acceptsMessages` defined) takes one message per turn, so one
+   * still being prepared makes it busy too: a second would be refused after the first starts.
+   */
+  private holdsForTurnEnd(state: ActiveRun): boolean {
+    const accepts = state.session?.acceptsMessages;
+    return accepts === false || (accepts === true && state.skillMessageDelivery !== undefined);
+  }
+
+  /** Deliver what `deferMessage` buffered. True when at least one message reached the session. */
+  private flushDeferred(runId: string): boolean {
     const pending = this.deferredMessages.get(runId);
-    if (!pending?.length) return;
-    // Re-buffer whatever the session refused rather than dropping it. `sendMessage`
-    // answers false when the session is not open yet — and silently losing a message
-    // here would be precisely the failure `deferMessage` exists to prevent. Anything
-    // left over is retried by the next session that opens on this run.
-    const unsent = pending.filter((content) => !this.sendMessage(runId, content, { replyNoted: true }));
+    if (!pending?.length) return false;
+    // Re-buffer whatever the session refused rather than dropping it: losing a message here is
+    // the failure `deferMessage` exists to prevent. The next turn-end or session retries it.
+    const unsent: DeferredMessage[] = [];
+    let delivered = false;
+    for (const [at, message] of pending.entries()) {
+      const sent = message.engine
+        ? this.deliverMessage(runId, message.content, false)
+        : message.prepared
+          ? this.deliverMessage(runId, message.content, true, message.prepared)
+          : this.sendMessage(runId, message.content, { replyNoted: true });
+      if (!sent) {
+        unsent.push(message);
+        continue;
+      }
+      delivered = true;
+      message.engine?.onDelivered?.();
+      // This one is still being prepared: without steering, the rest wait for its turn to end.
+      // A steering backend chains them behind it instead, which keeps their order.
+      const state = this.active.get(runId);
+      if (state?.skillMessageDelivery && state.session?.acceptsMessages !== undefined) {
+        unsent.push(...pending.slice(at + 1));
+        break;
+      }
+    }
     this.setDeferred(runId, unsent);
+    return delivered;
+  }
+
+  /**
+   * Both turn-end handlers: a held message becomes the next turn BEFORE any close or park, so
+   * this turn's `CEZ:DONE` (written without having seen it) cannot end the session under it.
+   */
+  private continueWithDeferred(runId: string, sessionOpen: boolean, beforeDelivery: () => void): boolean {
+    if (!sessionOpen || !this.deferredMessages.get(runId)?.length) return false;
+    if (this.active.get(runId)?.session?.acceptsMessages === false) return false;
+    beforeDelivery();
+    if (!this.flushDeferred(runId)) return false;
+    // This turn did complete — see the twin note on `autoResumeAttempts` further down.
+    if (this.store.getRun(runId)?.autoResumeAttempts !== undefined) {
+      this.store.updateRun(runId, { autoResumeAttempts: undefined, autoResumeReason: undefined, autoResumeWindowOpen: undefined });
+    }
+    appendHandoffHeartbeat(this.dataDir, runId, 'turn complete — delivering queued message');
+    return true;
   }
 
   /**
@@ -6819,6 +6908,8 @@ export class RunManager {
     // A one-shot turn cannot take it: refuse BEFORE the bubble, so `deferMessage` holds it for the
     // turn's end instead of the thread showing a message nothing delivered (live run 78b662fd).
     if (state.session.acceptsMessages === false) return false;
+    // A prepared message is the delivery in progress itself; anything else waits behind it.
+    if (!preparedUserMessage && this.holdsForTurnEnd(state)) return false;
     // Acceptance and execution are separate when an in-place task has yielded the repository
     // lease. Persist the user's message at acceptance time so the thread acknowledges it at once,
     // even if another task holds the tree for minutes. The prepared payload travels through the
@@ -6856,7 +6947,9 @@ export class RunManager {
         if (this.deliverMessage(runId, content, userAuthored, prepared, answering)) return;
         // The session closed while we waited: keep the message the way the ladder would.
         // `sendMessage` already recorded the reply when this was accepted.
-        if (!this.enqueueMessage(runId, content)) this.deferMessage(runId, content, { replyNoted: true });
+        if (!this.enqueueMessage(runId, content)) {
+          this.deferMessage(runId, content, { replyNoted: true }, userAuthored ? { prepared } : { engine: {} });
+        }
       });
       return true;
     }
@@ -6898,18 +6991,30 @@ export class RunManager {
             const latest = this.store.getRun(runId);
             message.prCheckoutNote = latest ? (await this.refreshPrCheckout(runId, state, latest, text, true)) ?? '' : '';
           }
-          if (stillLive() && !this.disposed && this.deliverMessage(runId, content, userAuthored, message, answering)) return;
+          if (stillLive() && !this.disposed) {
+            if (this.deliverMessage(runId, content, userAuthored, message, answering)) return;
+            // Another turn started while this one was preparing: hold it for that turn's end.
+            if (state.session?.acceptsMessages === false && this.deferMessage(runId, content, { replyNoted: true }, { prepared: message })) return;
+          }
         }
         if (this.disposed || !this.store.getRun(runId)) return;
         // The message is already in the thread. A replacement session has a new owner and may
         // have been closed by Finish, so retry only on an explicit user action.
         this.store.appendEvent(runId, { type: 'lifecycle', message: 'the session closed while preparing the message. Continue the task to retry it.' });
       }).catch(() => {
+        // Without steering a turn-end may have skipped its park for this message: send it
+        // unprepared rather than leave the run `running` with nothing to wake it.
+        const unprepared = { ...message, skills: message.skills ?? NO_TASK_SKILLS, prCheckoutNote: message.prCheckoutNote ?? '' };
+        if (this.active.get(runId) === state && state.session?.acceptsMessages === true
+          && this.deliverMessage(runId, content, userAuthored, unprepared, answering)) return;
         this.store.appendEvent(runId, { type: 'lifecycle', message: 'a message could not be delivered after preparing its context' });
       });
       state.skillMessageDelivery = delivery;
       void delivery.then(() => {
-        if (state.skillMessageDelivery === delivery) state.skillMessageDelivery = undefined;
+        if (state.skillMessageDelivery !== delivery) return;
+        state.skillMessageDelivery = undefined;
+        // Preparation failed and no turn started: nothing else would release what queued behind it.
+        if (this.active.get(runId) === state && state.session?.open && state.session.acceptsMessages === true) this.flushDeferred(runId);
       });
       return true;
     }
@@ -7962,6 +8067,8 @@ export class RunManager {
           state.askPark = undefined;
           if (this.store.getRun(runId)?.askParked) this.store.updateRun(runId, { askParked: undefined });
         }
+        // Recorded first: the park that would have is skipped, and the next turn is told it is open.
+        if (this.continueWithDeferred(runId, Boolean(sessionOpen), () => { if (ask) this.recordAsk(runId, sink, ask); })) return;
         if (done) {
           // Goal achieved (agent contract, #347) — same as in runAgentStep.
           const close = () => {
@@ -10704,6 +10811,8 @@ export class RunManager {
         turnText = '';
         turnHadToolCall = false;
         for (const note of askNotes) emit({ type: 'note', stepId: step.id, ...note });
+        // Recorded first: the park that would have is skipped, and the next turn is told it is open.
+        if (this.continueWithDeferred(runId, Boolean(sessionOpen), () => { if (ask) this.recordAsk(runId, sink, ask); })) return;
         if (done) {
           // Goal achieved (agent contract, #347): close the session instead
           // of parking at `waiting` — the run completes and frees its slot.
@@ -11744,7 +11853,9 @@ export class RunManager {
           close();
           return outcome;
         }
-        if (!this.deliverMessage(runId, [{ type: 'text', text: this.store.redactRunText(runId, landFailurePrompt(outcome)) }], false)) {
+        const retry: PastedContent[] = [{ type: 'text', text: this.store.redactRunText(runId, landFailurePrompt(outcome)) }];
+        // A turn started while landing (no steering): hold the failure for its end, never close under it.
+        if (!this.deliverMessage(runId, retry, false) && !(state.session?.open && this.deferMessage(runId, retry, {}, { engine: {} }))) {
           close();
           return outcome;
         }
@@ -12677,7 +12788,7 @@ export class RunManager {
   private tellParentChildStalled(parentId: string, child: RunRecord, minutes: number): void {
     const text = `Child task "${child.title}" (${child.id}) ${stalledNeedsYouNote(minutes)}`;
     const blocks: PastedContent[] = [{ type: 'text', text }];
-    if (this.deliverMessage(parentId, blocks, false) || this.enqueueMessage(parentId, blocks) || this.deferMessage(parentId, blocks)) return;
+    if (this.deliverMessage(parentId, blocks, false) || this.enqueueMessage(parentId, blocks) || this.deferMessage(parentId, blocks, {}, { engine: {} })) return;
     const parent = this.store.getRun(parentId);
     if (parent && (['done', 'failed', 'review'].includes(parent.status) || isIdleParked(parent)) && this.continueRun(parentId, { text }, true).ok) return;
     const rootRunId = child.dispatch?.rootRunId ?? parent?.dispatch?.rootRunId;

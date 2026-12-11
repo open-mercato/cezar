@@ -237,6 +237,16 @@ export const queuedMessageSchema = z.object({
 });
 export type QueuedMessage = z.infer<typeof queuedMessageSchema>;
 
+/** A message sent while the agent was busy, held until its turn ends. A preview only: the
+ *  attachments themselves are never on the record. */
+export const deferredMessageSchema = z.object({
+  id: z.string(),
+  text: z.string(),
+  imageCount: z.number().int().min(0),
+  createdAt: z.string(),
+});
+export type DeferredMessage = z.infer<typeof deferredMessageSchema>;
+
 /** One aggregated sample of a run's live process tree (`src/core/process-usage.ts`). */
 export const processUsageSchema = z.object({
   /** Sum of `%cpu` across the tree — can exceed 100 on multi-core work. */
@@ -285,6 +295,8 @@ export const runRecordSchema = z.object({
   /** Prompt messages stacked onto the run while it waited for a free agent slot (#472). Folded
    *  into the prompt at dequeue — never delivered as their own turns. Absent on pre-#472 runs. */
   queuedMessages: z.array(queuedMessageSchema).optional(),
+  /** Messages held for the running turn to end, oldest first. Absent when there are none. */
+  deferredMessages: z.array(deferredMessageSchema).optional(),
   /** URLs of the attachments on the initial task prompt (#image-display) — images and, since
    *  #950, files. One list, one numbering space; branch on `isImageAttachmentName`. */
   taskImages: z.array(z.string()).optional(),
@@ -793,6 +805,7 @@ const workspaceRunEventOmitted = {
   task: true,
   systemPrompt: true,
   queuedMessages: true,
+  deferredMessages: true,
   steps: true,
   workflowDef: true,
 } as const;
