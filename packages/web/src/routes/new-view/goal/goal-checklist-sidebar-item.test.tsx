@@ -129,14 +129,13 @@ describe('ChecklistSidebarItem', () => {
     const props = { item: waiting, expanded: false, onExpand: vi.fn(), onRequestRemoval: vi.fn(), detail: null, startingGap: false }
     const { container, rerender } = render(<ChecklistSidebarItem {...props} />, { wrapper: MemoryRouter })
     expect(container.querySelector('[data-slot="checklist-item-attention"]')!.textContent).toBe('Awaiting you')
-    // The visible line is read in browse mode; the description repeats nothing it says.
-    const title = screen.getByRole('button', { name: item.title })
-    expect(title.hasAttribute('aria-describedby')).toBe(false)
+    // Focus reads the description, browse mode the visible line: each hears the status once.
+    expect(screen.getByRole('button', { name: item.title, description: 'Awaiting you' })).toBeTruthy()
 
     rerender(<ChecklistSidebarItem {...props} running />)
     expect(container.querySelector('[data-slot="checklist-item-attention"]')!.textContent).toBe('Awaiting you')
     expect(screen.getByText('Awaiting you', { selector: '[data-slot="checklist-item-attention"] span' }).hasAttribute('aria-hidden')).toBe(false)
-    expect(screen.getByRole('button', { name: item.title, description: 'Work is running' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: item.title, description: 'Awaiting you · work is running' })).toBeTruthy()
 
     rerender(<ChecklistSidebarItem {...props} item={{ ...waiting, done: true }} />)
     expect(container.querySelector('[data-slot="checklist-item-attention"]')).toBeNull()

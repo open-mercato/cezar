@@ -36,9 +36,9 @@ export const CHECKLIST_GRIP_GUTTER = 16
 /**
  * A straight drag on the overlaid grip leaves every row's box, so a pointer still over the
  * rows or their grip gutter falls back to the nearest row. Anywhere else it hits nothing and
- * the release cancels, as before. The bounds are the union of dnd-kit's droppable rects, which
- * it re-measures on scroll, so an auto-scroll mid-drag never leaves them stale. A keyboard
- * drag has no pointer and keeps the nearest row.
+ * the release cancels, as before. The bounds are the union of the same droppable rects
+ * `pointerWithin` tests, so the two always agree. A keyboard drag has no pointer and keeps
+ * the nearest row.
  */
 export const checklistCollision: CollisionDetection = (args) => {
   const pointer = args.pointerCoordinates

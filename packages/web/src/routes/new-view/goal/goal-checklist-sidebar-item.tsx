@@ -101,9 +101,9 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
   // With no status circle, the visible "Awaiting you" line is the only mark of a row that needs the user.
   const awaiting = !item.done && status.state === 'waiting_on_you'
   const awaitingDuringWork = working && awaiting
-  // The description says only what the row does not show: the visible "Awaiting you" line is
-  // read in browse mode, where aria-describedby is skipped, so it is never announced twice.
-  const statusLabel = awaitingDuringWork ? 'Work is running' : awaiting ? undefined : working ? 'Working' : status.label
+  // Focus (Tab, a buttons list) reads only the description; browse mode reads only the visible
+  // "Awaiting you" line. Each path hears the status once.
+  const statusLabel = awaitingDuringWork ? 'Awaiting you · work is running' : working ? 'Working' : status.label
   const due = !item.done ? item.routine?.due : undefined
   const sourceHref = !item.done ? item.sourceHref : undefined
   // A brief's item says when it is due instead of a bare "Open".
@@ -138,7 +138,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
               {orderControl}
             </span>
           ) : null}
-          {statusLabel ? <span id={statusId} hidden>{statusLabel}</span> : null}
+          <span id={statusId} hidden>{statusLabel}</span>
           {marked ? (
             // A button can't hold the chips' own links: it stays the title's overlay, the chips sit above it.
             <div className={cn('relative min-w-0 flex-1 text-ui leading-5 text-foreground', item.done && 'text-muted-foreground line-through')}>
@@ -146,7 +146,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
                 type="button"
                 aria-expanded={expanded}
                 aria-controls={expanded ? detailId : undefined}
-                aria-describedby={statusLabel ? statusId : undefined}
+                aria-describedby={statusId}
                 aria-label={plainTitle}
                 data-slot="checklist-item-expand"
                 {...(onToggleReordering ? press : { onClick: onExpand })}
@@ -162,7 +162,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
               type="button"
               aria-expanded={expanded}
               aria-controls={expanded ? detailId : undefined}
-              aria-describedby={statusLabel ? statusId : undefined}
+              aria-describedby={statusId}
               data-slot="checklist-item-expand"
               {...(onToggleReordering ? press : { onClick: onExpand })}
               title={plainTitle}
