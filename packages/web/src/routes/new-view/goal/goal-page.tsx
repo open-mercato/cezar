@@ -94,7 +94,7 @@ export const goalSettingsHref = (workspaceId: string, goalId: string, section?: 
 const NONE_WITHDRAWN: ReadonlySet<string> = new Set()
 const NO_SUCCESSOR = (): string | undefined => undefined
 /** A merge being run: shown in the reply line, never counted in its pager (#2763). */
-const mergeRunning = (decision: Decision): boolean => decision.kind === 'action' && decision.status === 'running'
+export const mergeRunning = (decision: Decision): boolean => decision.kind === 'action' && decision.action.type === 'merge-pr' && decision.status === 'running'
 
 /**
  * The reply line's pager over the cards on show. A merge being run is shown, not counted (it is no

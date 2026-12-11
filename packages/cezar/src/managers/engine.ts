@@ -376,7 +376,7 @@ const firstLine = (text: string | undefined, limit: number): string | undefined 
 type PendingFollowup = ManagerState['followups'][number];
 
 /** An action's outcome; `final`: a merge refusal no Retry can change (disconnected, access lowered, stale head). */
-type MergeAttempt = { ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome; final?: boolean };
+type MergeAttempt = { ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome; final?: boolean; bypassed?: boolean };
 
 /** By event identity, never text: the same task waiting again mid-turn reads the same and is still news. */
 const withoutHeard = (pending: PendingFollowup[], heard: PendingFollowup[]): PendingFollowup[] => {
@@ -6158,7 +6158,7 @@ export class ManagerEngine {
     const number = message.action.number;
     if (outcome.ok || outcome.dismissed) {
       // A bypass result names check runs a fork's workflow controls: the notes get cezar's own words (#2763).
-      const note = outcome.result.includes('bypassed branch rules') ? `Merged #${number} as admin, past the branch rules named on its card` : undefined;
+      const note = outcome.bypassed === true ? `Merged #${number} as admin, past the branch rules named on its card` : undefined;
       this.settleAction(id, { ...message, ...(outcome.mergeOutcome ? { mergeOutcome: outcome.mergeOutcome } : {}) }, outcome.dismissed ? 'dismissed' : 'done', outcome.result, note);
       this.mergeLine(id, message, `${outcome.result}.`, { settled: true, ...(note ? { quoted: outcome.result } : {}) });
       return { ok: true as const };
@@ -6369,7 +6369,7 @@ export class ManagerEngine {
       if (mergeOutcome === 'already-merged') return { ok: true, dismissed: true, mergeOutcome, result: `#${action.number} was already merged` };
       if (!userApproved) return { ok: true, mergeOutcome, result: bypassed ? `Merged #${action.number} as admin (required review bypassed)` : `Merged #${action.number}` };
       const commit = mergeCommitSha ? `, merge commit ${mergeCommitSha.slice(0, 7)}` : '';
-      return { ok: true, mergeOutcome, result: bypassed ? `Merged #${action.number} (bypassed branch rules: ${bypassedRules ?? 'GitHub reported the merge as blocked'}${commit})` : `Merged #${action.number}${commit ? ` (${commit.slice(2)})` : ''}` };
+      return { ok: true, mergeOutcome, ...(bypassed ? { bypassed: true } : {}), result: bypassed ? `Merged #${action.number} (bypassed branch rules: ${bypassedRules ?? 'GitHub reported the merge as blocked'}${commit})` : `Merged #${action.number}${commit ? ` (${commit.slice(2)})` : ''}` };
     };
     const prState = body.mergeState.state;
     if (prState === 'merged') return settled('already-merged');
