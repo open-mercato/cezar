@@ -37,6 +37,7 @@ import {
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
 import { assertCezarHomeWriteIsSandboxed, managersDir } from '../paths.ts';
 import { atomicWriteJsonSync } from '../workspace/config.ts';
+import { dedupeGoalChecklist } from './goal-items.ts';
 import type { GoalRunsByProject } from './goal-prs.ts';
 import { observedTickChecks, readRoutinePrEnds, recordTickHistory, savedTickChecks, withRoutineChecklistIds, type RoutinePrCheck } from './goal-tick-history.ts';
 import {
@@ -363,7 +364,7 @@ export class GoalsStore {
       if (typeof entry !== 'object' || entry === null) return [];
       const result = goalSchema.safeParse(entry);
       if (!result.success) this.warnOnce(`[cezar] ${path}: skipped an invalid goal entry`);
-      return [{ raw: entry as Record<string, unknown>, ...(result.success ? { goal: result.data } : {}) }];
+      return [{ raw: entry as Record<string, unknown>, ...(result.success ? { goal: dedupeGoalChecklist(result.data) } : {}) }];
     });
     return { file: { version: 1, ...file }, rows, corrupt: false };
   }

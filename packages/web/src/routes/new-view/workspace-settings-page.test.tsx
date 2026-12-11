@@ -82,8 +82,8 @@ describe('WorkspaceSettingsPage Add repo (item-5b4756)', () => {
 })
 
 describe('WorkspaceSettingsPage Merges', () => {
-  const renderWith = (mergeProposals?: 'card' | 'chip' | 'off' | 'auto') => {
-    const workspace = managerFixture({ id: 'ws1', name: 'Delivery', ...(mergeProposals ? { mergeProposals } : {}) })
+  const renderWith = (mergeProposals?: 'card' | 'chip' | 'off' | 'auto', mergeWithoutReview?: boolean) => {
+    const workspace = managerFixture({ id: 'ws1', name: 'Delivery', ...(mergeProposals ? { mergeProposals } : {}), ...(mergeWithoutReview !== undefined ? { mergeWithoutReview } : {}) })
     render(
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter initialEntries={['/ws/ws1/settings']}>
@@ -101,6 +101,17 @@ describe('WorkspaceSettingsPage Merges', () => {
     expect(radios.find((radio) => radio.checked)?.value).toBe('card')
     fireEvent.click(screen.getByRole('radio', { name: /Merge automatically/ }))
     expect(updateMutate).toHaveBeenCalledWith({ mergeProposals: 'auto' }, expect.anything())
+  })
+
+  it('offers merging without a review only under Merge automatically, off by default', () => {
+    renderWith('card')
+    expect(document.querySelector('[data-slot="merge-without-review"]')).toBeNull()
+    cleanup()
+    renderWith('auto')
+    const box = screen.getByRole('checkbox', { name: /Merge without a review approval/ }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    expect(updateMutate).toHaveBeenCalledWith({ mergeWithoutReview: true }, expect.anything())
   })
 
   it.each([['chip', 'card'], ['auto', 'auto'], ['off', 'off']] as const)('shows a stored %s as %s', (stored, shown) => {

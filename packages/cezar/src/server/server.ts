@@ -201,6 +201,7 @@ import {
   githubReviewReplyParamsSchema,
   githubListQuerySchema,
   githubMergeInputSchema,
+  githubPrMergeStateQuerySchema,
   githubReviewThreadsQuerySchema,
 } from '@open-mercato/cezar-contract';
 // A contract VALUE, like `workspaceUiStateSchema` in workspace/migrations.ts — the request
@@ -8735,13 +8736,18 @@ export function createAppParts(deps: ServerDeps) {
     .get(
       '/github/prs/:number/merge-state',
       paramZodValidator(mergeNumberParams, { message: 'invalid pull request number' }),
-      queryZodValidator(refreshQuery),
+      queryZodValidator(githubPrMergeStateQuerySchema, { message: 'invalid merge-state query' }),
       async (c) => {
         const { root: repoRoot } = c.get('project');
         const parsed = { data: c.req.valid('param') };
+        const query = c.req.valid('query');
         const forge = await mergeForge(repoRoot);
         if (!forge?.prMergeState) return c.json({ available: false, reason: 'GitHub merge state is unavailable' });
-        return c.json(await forge.prMergeState(parsed.data.number, { refresh: c.req.valid('query').refresh === '1' }));
+        const state = await forge.prMergeState(parsed.data.number, { refresh: query.refresh === '1' });
+        // A merge card's pinned head: how many commits landed since, for its warning.
+        if (!state.available || !query.since || state.mergeState.headSha.toLowerCase() === query.since.toLowerCase()) return c.json(state);
+        const since = await forge.commitsSince?.(query.since, state.mergeState.headSha);
+        return c.json({ ...state, ...(since && 'newCommits' in since ? { newCommits: since.newCommits } : {}), ...(since && 'rewritten' in since ? { rewritten: true as const } : {}) });
       },
     )
 

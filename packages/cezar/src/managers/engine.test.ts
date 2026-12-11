@@ -5032,6 +5032,286 @@ describe('ManagerEngine', () => {
       const pr = 'https://github.com/fixture-owner/fixture-repo/pull/7';
       const notices = (id: string) => store.messages(id).filter((message) => message.kind === 'notice').map((message) => message.kind === 'notice' ? message.text : '');
 
+
+      it('switching to automatic merges the cards already waiting, and explains the one GitHub blocks', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async (_project, number) => number === 7
+          ? { outcome: 'merged', merged: true, number, url: pr, method: 'squash' }
+          : { merged: false, status: 409, error: 'Checks are still running.', code: 'pending' });
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        const ready = await engine.propose(id, { action: merge });
+        const blocked = await engine.propose(id, { action: { ...merge, number: 8 } });
+        if (!('actionId' in ready) || !('actionId' in blocked)) throw new Error('not proposed');
+        expect(executor).not.toHaveBeenCalled();
+        await engine.update(id, { mergeProposals: 'auto' });
+        await engine.pendingAutoMerges;
+        expect(store.message(id, ready.actionId)).toMatchObject({ status: 'done', mergeOutcome: 'merged', result: 'Merged #7 automatically' });
+        expect(store.message(id, blocked.actionId)).toMatchObject({ status: 'pending' });
+        expect(notices(id)).toContain('Couldn’t merge #8 automatically: Checks are still running. It still waits for your approval on its merge card.');
+        expect(executor.mock.calls.map((call) => [call[1], call[2].admin])).toEqual([[7, undefined], [8, undefined]]);
+        // The blocked card still merges the ordinary way when the user approves it.
+        executor.mockResolvedValueOnce({ outcome: 'merged', merged: true, number: 8, url: pr, method: 'squash' });
+        await engine.decide(id, blocked.actionId, 'approve');
+        expect(store.message(id, blocked.actionId)).toMatchObject({ status: 'done' });
+      });
+
+      it('a card waiting on CI merges by itself on a later watch check, saying why only once', async () => {
+        let ciDone = false;
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async (_project, number) => ciDone
+          ? { outcome: 'merged', merged: true, number, url: pr, method: 'squash' }
+          : { merged: false, status: 409, error: 'Checks or GitHub mergeability are still pending.', code: 'pending' });
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        await engine.pendingAutoMerges;
+        const proposed = await engine.propose(id, { action: merge });
+        expect(proposed).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback' } });
+        if ('error' in proposed) throw proposed;
+        const watch = async () => {
+          store.updateState(id, (current) => ({ ...current, lastCheckAt: '2026-01-01T00:00:00.000Z' }));
+          engine.tick();
+          await settled(engine);
+        };
+        await watch();
+        await watch();
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending' });
+        expect(notices(id).filter((text) => text.startsWith('Couldn’t merge #7'))).toHaveLength(1);
+        ciDone = true;
+        await watch();
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'done', result: 'Merged #7 automatically' });
+      });
+
+      it('an automatic merge refused on a moved head neither merges nor closes, and watch checks stop retrying it', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () =>
+          ({ merged: false, status: 409, error: 'The pull request head changed. Review the new commits before merging.', code: 'stale-head' }));
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        const proposed = await engine.propose(id, { action: merge });
+        if (!('actionId' in proposed)) throw new Error('not proposed');
+        expect(store.message(id, proposed.actionId)).toMatchObject({ action: { headSha: 'sha-at-proposal' } });
+        await engine.update(id, { mergeProposals: 'auto' });
+        await engine.pendingAutoMerges;
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending', autoMergeHeld: true, action: { headSha: 'sha-pushed-later' } });
+        expect(store.message(id, proposed.actionId)).not.toHaveProperty('mergeError');
+        // Never told to the user as something to do.
+        expect(notices(id)).toEqual(['#7 got new commits since it was proposed. Its card now points at the new head and waits for an approval or the next merge run.']);
+        const turns = backend.specs.length;
+        await watchOf(engine, id)();
+        await watchOf(engine, id)();
+        expect(executor).toHaveBeenCalledTimes(1);
+        expect(backend.specs).toHaveLength(turns);
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending' });
+      });
+
+      it('a goal switched to automatic merges its waiting card, the workspace’s stay', async () => {
+        const goals = new GoalsStore(() => {});
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async (_project, number) => ({ outcome: 'merged', merged: true, number, url: pr, method: 'squash' }));
+        const engine = makeEngine({ merge: executor, goalsStore: goals, projects: ownProjects });
+        const id = await create(engine);
+        const goal = goals.create(id, { title: 'Synthetic goal' }, '2026-12-01T10:00:00.000Z');
+        goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'r1' }, '2026-12-01T10:00:00.000Z');
+        const inGoal = await engine.propose(id, { action: merge });
+        const loose = await engine.propose(id, { action: { ...merge, number: 8 } });
+        if (!('actionId' in inGoal) || !('actionId' in loose)) throw new Error('not proposed');
+        goals.update(id, goal.id, { settings: { mergeProposals: 'auto' } }, '2026-12-01T10:00:00.000Z');
+        engine.withdrawMergeProposals(id);
+        await engine.pendingAutoMerges;
+        expect(store.message(id, inGoal.actionId)).toMatchObject({ status: 'done', result: 'Merged #7 automatically' });
+        expect(store.message(id, loose.actionId)).toMatchObject({ status: 'pending' });
+        expect(executor).toHaveBeenCalledTimes(1);
+      });
+      const pending = { merged: false, status: 409, error: 'Checks or GitHub mergeability are still pending.', code: 'pending' } as const;
+      const watchOf = (engine: ManagerEngine, id: string) => async () => {
+        store.updateState(id, (current) => ({ ...current, lastCheckAt: '2026-01-01T00:00:00.000Z' }));
+        engine.tick();
+        await settled(engine);
+      };
+
+      it('a goal may allow merging without a review where the workspace does not', async () => {
+        const goals = new GoalsStore(() => {});
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => ({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash' }));
+        const engine = makeEngine({ merge: executor, goalsStore: goals, projects: ownProjects });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        const goal = goals.create(id, { title: 'Synthetic goal', settings: { mergeWithoutReview: true } }, '2026-12-01T10:00:00.000Z');
+        goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'r1' }, '2026-12-01T10:00:00.000Z');
+        await engine.propose(id, { action: merge });
+        await engine.propose(id, { action: { ...merge, number: 8 } });
+        expect(executor.mock.calls.map((call) => [call[1], call[2].admin])).toEqual([[7, true], [8, undefined]]);
+      });
+
+      it('a waiting card whose goal asks first is not merged when the workspace turns automatic', async () => {
+        const goals = new GoalsStore(() => {});
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => ({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash' }));
+        const engine = makeEngine({ merge: executor, goalsStore: goals, projects: ownProjects });
+        const id = await create(engine);
+        const goal = goals.create(id, { title: 'Careful', settings: { mergeProposals: 'card' } }, '2026-12-01T10:00:00.000Z');
+        goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'r1' }, '2026-12-01T10:00:00.000Z');
+        const proposed = await engine.propose(id, { action: merge });
+        if (!('actionId' in proposed)) throw new Error('not proposed');
+        await engine.update(id, { mergeProposals: 'auto' });
+        await engine.pendingAutoMerges;
+        await watchOf(engine, id)();
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending' });
+        expect(executor).not.toHaveBeenCalled();
+      });
+
+      it('watch retries stop once merges go back to asking first, and a switch to off withdraws the card', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => pending);
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        const proposed = await engine.propose(id, { action: merge });
+        if (!('actionId' in proposed)) throw new Error('not proposed');
+        const watch = watchOf(engine, id);
+        const turns = backend.specs.length;
+        await watch();
+        expect(executor).toHaveBeenCalledTimes(2);
+        // A retry on a watch check is no model turn.
+        expect(backend.specs).toHaveLength(turns);
+        await engine.update(id, { mergeProposals: 'card' });
+        await engine.pendingAutoMerges;
+        await watch();
+        expect(executor).toHaveBeenCalledTimes(2);
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending' });
+        await engine.update(id, { mergeProposals: 'off' });
+        await engine.pendingAutoMerges;
+        await watch();
+        expect(executor).toHaveBeenCalledTimes(2);
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'dismissed' });
+      });
+
+      it.each([
+        ['asking first', 'card', 'pending'],
+        ['off', 'off', 'dismissed'],
+      ] as const)('switching to %s mid-batch stops the merge in flight and every one after it', async (_name, mode, status) => {
+        let engine!: ManagerEngine;
+        let id = '';
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async (_project, number, _input, authorize) => {
+          await engine.update(id, { mergeProposals: mode });
+          return !authorize()
+            ? { merged: false, status: 409, error: 'This merge is no longer authorized.', code: 'blocked' }
+            : { outcome: 'merged', merged: true, number, url: pr, method: 'squash' };
+        });
+        engine = makeEngine({ merge: executor });
+        id = await create(engine);
+        const first = await engine.propose(id, { action: merge });
+        const second = await engine.propose(id, { action: { ...merge, number: 8 } });
+        if (!('actionId' in first) || !('actionId' in second)) throw new Error('not proposed');
+        await engine.update(id, { mergeProposals: 'auto' });
+        await engine.pendingAutoMerges;
+        expect(executor).toHaveBeenCalledTimes(1);
+        expect(store.message(id, first.actionId)).toMatchObject({ status });
+        expect(store.message(id, second.actionId)).toMatchObject({ status });
+        expect(notices(id).filter((text) => text.startsWith('Couldn’t merge'))).toEqual([]);
+      });
+
+      it.each([
+        ['merges go back to asking first', { mergeProposals: 'card' }],
+        ['merging without a review is unticked', { mergeWithoutReview: false }],
+      ] as const)('a merge already under way stops at the write when %s, and its card waits', async (_name, change) => {
+        let engine!: ManagerEngine;
+        let id = '';
+        const merged = vi.fn();
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async (_project, number, input, stillApproved) => {
+          expect(input.admin).toBe(true);
+          await engine.update(id, change);
+          if (!stillApproved()) return { merged: false, status: 409, error: 'The merge is no longer approved.', code: 'blocked' };
+          merged();
+          return { outcome: 'merged', merged: true, number, url: pr, method: 'squash' };
+        });
+        engine = makeEngine({ merge: executor });
+        id = await create(engine);
+        const proposed = await engine.propose(id, { action: merge });
+        if (!('actionId' in proposed)) throw new Error('not proposed');
+        await engine.update(id, { mergeProposals: 'auto', mergeWithoutReview: true });
+        await engine.pendingAutoMerges;
+        expect(executor).toHaveBeenCalledTimes(1);
+        expect(merged).not.toHaveBeenCalled();
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending' });
+      });
+
+      it('a card held on a moved head merges on a deliberate merge call, never on a watch check', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => pending);
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        const proposed = await engine.propose(id, { action: merge });
+        if (!('actionId' in proposed)) throw new Error('not proposed');
+        executor.mockResolvedValueOnce({ merged: false, status: 409, code: 'stale-head', error: 'The pull request head changed. Review the new commits before merging.' });
+        const watch = watchOf(engine, id);
+        await watch();
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending', autoMergeHeld: true, action: { headSha: 'sha-pushed-later' } });
+        executor.mockResolvedValue({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash' });
+        await watch();
+        expect(executor).toHaveBeenCalledTimes(2);
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending' });
+        // The manager merges it on purpose (a re-review, "merge what's ready"): that merges the new head.
+        expect(await engine.propose(id, { action: merge })).toMatchObject({ status: 'done', autoMerge: { outcome: 'merged' } });
+        expect(executor).toHaveBeenCalledTimes(3);
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'dismissed' });
+      });
+
+      it('a deliberate merge call that reuses a held card releases it, so a later watch check merges it', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => pending);
+        // The proposal read the old head; every read after the push sees the new one.
+        let pushed = false;
+        const engine = makeEngine({
+          merge: executor,
+          request: async (path) => {
+            if (path.includes('/merge-state')) {
+              const headSha = pushed || path.endsWith('?refresh=1') ? 'sha-pushed-later' : 'sha-at-proposal';
+              return Response.json({ available: true, mergeState: { title: 'Ship', state: 'open', headSha, defaultMethod: 'squash', methods: ['squash'] } });
+            }
+            if (path.startsWith('/api/v1/models?')) return Response.json({ models: [] });
+            return Response.json({ ok: true });
+          },
+        });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        const proposed = await engine.propose(id, { action: merge });
+        if (!('actionId' in proposed)) throw new Error('not proposed');
+        executor.mockResolvedValueOnce({ merged: false, status: 409, code: 'stale-head', error: 'The pull request head changed. Review the new commits before merging.' });
+        const watch = watchOf(engine, id);
+        await watch();
+        expect(store.message(id, proposed.actionId)).toMatchObject({ autoMergeHeld: true, action: { headSha: 'sha-pushed-later' } });
+        pushed = true;
+        // The manager merges it on purpose while CI still runs: the same card, now judged at its head.
+        expect(await engine.propose(id, { action: merge })).toMatchObject({ actionId: proposed.actionId, status: 'pending' });
+        expect(store.message(id, proposed.actionId)).not.toHaveProperty('autoMergeHeld');
+        executor.mockResolvedValue({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash' });
+        await watch();
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'done', result: 'Merged #7 automatically' });
+      });
+
+      it('a card held on a moved head merges when the user approves it', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () =>
+          ({ merged: false, status: 409, code: 'stale-head', error: 'The pull request head changed. Review the new commits before merging.' }));
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        const proposed = await engine.propose(id, { action: merge });
+        if (!('actionId' in proposed)) throw new Error('not proposed');
+        await engine.update(id, { mergeProposals: 'auto' });
+        await engine.pendingAutoMerges;
+        executor.mockResolvedValue({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash' });
+        expect(await engine.decide(id, proposed.actionId, 'approve')).toEqual({ ok: true });
+        expect(executor.mock.calls.at(-1)?.[2]).toMatchObject({ userApproved: true, expectedHeadSha: 'sha-pushed-later' });
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'done' });
+      });
+
+      it('a repeated merge call that reuses the waiting card says its reason once', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => pending);
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        await engine.propose(id, { action: merge });
+        // Switched on with no batch run yet (as after a restart): the next merge call reuses the card.
+        store.update(id, (manager) => ({ ...manager, mergeProposals: 'auto' }));
+        expect(await engine.propose(id, { action: merge })).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback' } });
+        const before = notices(id).length;
+        await watchOf(engine, id)();
+        expect(notices(id)).toHaveLength(before);
+      });
+
       // A task that opened #7: the goal tests file it under a goal.
       const own = { id: 'r1', title: 'r1', status: 'done', workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0, pullRequestUrl: pr } as unknown as RunRecord;
       const ownProjects = async () => [{ ...connected, runs: () => [own] }];
@@ -5046,7 +5326,8 @@ describe('ManagerEngine', () => {
         const id = await create(engine);
         await engine.update(id, { mergeProposals: 'auto' });
         expect(await engine.propose(id, { action: merge })).toMatchObject({ status: 'done', autoMerge: { outcome: 'merged', result: 'Merged #7 automatically' } });
-        expect(executor.mock.calls[0]?.[2]).toMatchObject({ admin: true });
+        // Being an admin is no reason to bypass a review: only the setting is.
+        expect(executor.mock.calls[0]?.[2]).not.toHaveProperty('admin');
       });
 
       it('refuses a second merge call while the first is still merging', async () => {
@@ -5076,11 +5357,11 @@ describe('ManagerEngine', () => {
         expect(executor).toHaveBeenCalledTimes(1);
       });
 
-      it('merges at once as the user, with the admin bypass allowed, and posts the result', async () => {
+      it('merges at once as the user, with the review bypass the setting allows, and posts the result', async () => {
         const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => ({ outcome: 'merged', merged: true, number: 7, url: pr, method: 'squash', bypassed: true }));
         const engine = makeEngine({ merge: executor, projects: ownProjects });
         const id = await create(engine);
-        await engine.update(id, { mergeProposals: 'auto' });
+        await engine.update(id, { mergeProposals: 'auto', mergeWithoutReview: true });
         const proposed = await engine.propose(id, { action: merge, reason: 'green' });
         expect(proposed).toMatchObject({ status: 'done', autoMerge: { outcome: 'merged', result: 'Merged #7 automatically as admin (required review bypassed)' } });
         expect(executor).toHaveBeenCalledTimes(1);
@@ -5135,14 +5416,15 @@ describe('ManagerEngine', () => {
         expect(store.state(id).followups.at(-1)?.line).not.toContain('quoted as data');
       });
 
-      it('a stale head from the executor closes the card', async () => {
+      it('an approved merge is never closed on a moved head: a push mid-merge leaves Retry, with nothing to review', async () => {
         const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => ({ merged: false, status: 409, code: 'stale-head', error: 'The pull request head changed. Review the new commits before merging.' }));
         const engine = makeEngine({ merge: executor, projects: ownProjects });
         const id = await create(engine);
         const proposed = await engine.propose(id, { action: merge });
         if ('error' in proposed) throw proposed;
-        expect(await engine.decide(id, proposed.actionId, 'approve')).toMatchObject({ status: 409 });
-        expect(actions(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('head changed') });
+        await engine.decide(id, proposed.actionId, 'approve');
+        expect(executor.mock.calls[0]?.[2]).toMatchObject({ userApproved: true });
+        expect(actions(id)[0]).toMatchObject({ status: 'pending', mergeError: { reason: 'New commits landed while it merged. Retry merges the current head.' } });
       });
 
       it('never bypasses branch rules beyond the guarded review for an unattended merge', async () => {
@@ -5502,7 +5784,7 @@ describe('ManagerEngine', () => {
       expect(turns.has(second.actionId)).toBe(true);
     });
 
-    it('a stale head closes the card instead of offering a Retry that cannot work', async () => {
+    it('an approved merge refused on a moved head keeps its card with Retry', async () => {
       const engine = makeEngine({
         request: async (path) => path.endsWith('/merge')
           ? Response.json({ error: 'The pull request head changed. Review the new commits before merging.', code: 'stale-head' }, { status: 409 })
@@ -5511,9 +5793,8 @@ describe('ManagerEngine', () => {
       const id = await create(engine);
       const proposed = await engine.propose(id, { action: merge });
       if ('error' in proposed) throw proposed;
-      expect(await engine.decide(id, proposed.actionId, 'approve')).toMatchObject({ status: 409 });
-      expect(actions(id)[0]).toMatchObject({ status: 'failed' });
-      expect(actions(id)[0]).not.toHaveProperty('mergeError');
+      await engine.decide(id, proposed.actionId, 'approve');
+      expect(actions(id)[0]).toMatchObject({ status: 'pending', mergeError: { reason: 'New commits landed while it merged. Retry merges the current head.' } });
     });
 
     it('rejecting a refused card clears its refusal', async () => {

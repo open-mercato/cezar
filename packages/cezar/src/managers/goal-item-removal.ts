@@ -8,6 +8,7 @@ import type { RunRecord } from '../runs/store.ts';
 import type { ManagerRefusal } from './engine.ts';
 import { goalRoutineReads } from './goal-routine-reads.ts';
 import { projectGoalRoutineWork } from './goal-routine-checklist.ts';
+import { goalItemWork } from './goal-items.ts';
 import { cachedGoalPrContext } from './goal-prs.ts';
 import type { GoalsStore } from './goals-store.ts';
 import { goalRunRefs, resolveGoalTasks, withLandedChecklist } from './routines.ts';
@@ -67,6 +68,16 @@ function readItem(goal: Goal, itemId: string, scope: Scope, store: GoalsStore, f
     `pr:${task.projectId}#${task.prNumber}` === itemId);
   const first = group[0];
   if (first) {
+    if (!finishing) {
+      const work = goalItemWork(shown, runs, context);
+      const prKey = `${first.projectId}#${first.prNumber}`;
+      const coveredByOpenMine = (shown.checklist?.mine ?? []).some((item) =>
+        !item.done && !checklist?.dismissed?.[item.id] && (
+          (item.task && group.some((task) => taskKey(task) === taskKey(item.task!))) ||
+          (work?.[item.id]?.prs ?? []).some((pr) => `${pr.projectId}#${pr.number}` === prKey)
+        ));
+      if (coveredByOpenMine) return undefined;
+    }
     const isReview = (task: typeof first) => /review/i.test(task.workflow) || /^(re-?)?review\b/i.test(task.title.trim());
     const main = group.find((task) => !isReview(task) && !/^fix review\b/i.test(task.title.trim()))
       ?? group.find((task) => !isReview(task))

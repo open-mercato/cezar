@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { applyGoalChange, goalQueryKeys } from '@/api/goals'
 
 import type { GoalSummary, GoalTask } from './goal-data'
-import { deriveItemLinks, deriveWhatsLeftItems, GoalWhatsLeftControl, itemStatusText } from './goal-whats-left'
+import { caughtUpLine, deriveItemLinks, deriveWhatsLeftItems, GoalWhatsLeftControl, itemStatusText } from './goal-whats-left'
 
 const mocks = vi.hoisted(() => ({
   updateGoal: vi.fn(),
@@ -223,6 +223,65 @@ describe('deriveWhatsLeftItems: item-linked children', () => {
     const kid = task({ runId: 'kid', prNumber: 31, taskState: 'in_progress', viaItem: true, items: [{ id: 'a', title: 'Fix the header' }] })
     expect(deriveWhatsLeftItems(goal, [kid]).map((item) => item.id)).toEqual(['a'])
   })
+
+  it('attaches the PR and merge gate to the linked open item instead of adding a duplicate pr: item', () => {
+    const goal = baseGoal({
+      checklist: {
+        mine: [{ id: 'item-a', title: 'Fix shipping estimates', done: false, task: { projectId: 'shop', runId: 'r-linked' } }],
+      },
+    })
+    const linked = task({
+      runId: 'r-linked',
+      title: 'Fix shipping estimates',
+      prNumber: 301,
+      prUrl: 'https://github.com/acme/shop/pull/301',
+      prStatus: 'ready',
+      taskState: 'done',
+    })
+    const standalone = task({
+      runId: 'r-standalone',
+      title: 'Add tax rounding tests',
+      prNumber: 302,
+      prUrl: 'https://github.com/acme/shop/pull/302',
+      prStatus: 'open',
+      taskState: 'in_progress',
+    })
+    const mergeLinks = new Map([['shop#301', '/ws/ws/goals/g1#decision-merge-301']])
+    const items = deriveWhatsLeftItems(goal, [linked, standalone], mergeLinks, { workspaceId: 'ws', goalId: 'g1' })
+    expect(items.map((item) => item.id)).toEqual(['pr:shop#302', 'item-a'])
+    expect(items.find((item) => item.id === 'item-a')).toMatchObject({
+      pr: { projectId: 'shop', number: 301, url: 'https://github.com/acme/shop/pull/301' },
+      href: '/ws/ws/goals/g1#decision-merge-301',
+      decisionHref: '/ws/ws/goals/g1#decision-merge-301',
+      sub: 'Ready to merge · in the chat',
+    })
+    expect(items.find((item) => item.id === 'pr:shop#302')).toMatchObject({
+      finalRole: 'merge',
+      pr: { projectId: 'shop', number: 302 },
+    })
+  })
+
+  it('does not add a duplicate pr: item when an open item already shows that PR chip via itemWork', () => {
+    const goal = baseGoal({
+      checklist: {
+        mine: [{ id: 'item-b', title: 'Improve retry backoff', done: false, task: { projectId: 'shop', runId: 'r-child' } }],
+      },
+      itemWork: {
+        'item-b': { state: 'working', prs: [{ projectId: 'shop', number: 305, url: 'https://github.com/acme/shop/pull/305' }] },
+      },
+    })
+    const reviewer = task({
+      runId: 'r-review',
+      title: 'Review PR #305',
+      workflow: 'review',
+      prNumber: 305,
+      prUrl: 'https://github.com/acme/shop/pull/305',
+      prStatus: 'open',
+    })
+    const items = deriveWhatsLeftItems(goal, [reviewer])
+    expect(items.map((item) => item.id)).toEqual(['item-b'])
+    expect(items[0]?.pr).toMatchObject({ projectId: 'shop', number: 305 })
+  })
 })
 
 describe('GoalWhatsLeftControl', () => {
@@ -241,6 +300,16 @@ describe('GoalWhatsLeftControl', () => {
   it('keeps "All caught up" on a recurring goal no routine serves: no runs will fill its checklist', () => {
     renderControl({ goal: baseGoal({ kind: 'ongoing' }), tasks: [] })
     expect(document.querySelector('[data-slot="goal-whats-left-trigger"]')?.textContent).toBe('All caught up')
+  })
+
+  it('formats "All caught up · next run …" for routine headers', () => {
+    const now = new Date(2026, 11, 10, 15, 0)
+    expect(caughtUpLine(undefined, now)).toBe('All caught up')
+    const time = (at: Date) => at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    const tonight = new Date(2026, 11, 10, 18, 30)
+    expect(caughtUpLine(tonight.toISOString(), now)).toBe(`All caught up · next run at ${time(tonight)}`)
+    const tomorrow = new Date(2026, 11, 11, 9, 0)
+    expect(caughtUpLine(tomorrow.toISOString(), now)).toBe(`All caught up · next run tomorrow at ${time(tomorrow)}`)
   })
 
   it.each([

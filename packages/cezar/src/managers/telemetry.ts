@@ -84,6 +84,7 @@ const FIELD_OF: Record<Exclude<keyof UpdateManagerInput, 'quickPrompts' | 'clear
   connectors: 'connectors',
   confirm: 'confirm',
   mergeProposals: 'confirm',
+  mergeWithoutReview: 'confirm',
   autonomy: 'confirm',
 };
 

@@ -653,6 +653,29 @@ describe('GoalsStore', () => {
     expect(store.nonEmptyReasons('m1', empty.id)).toEqual(expect.arrayContaining(['checklist items', 'chat history', 'memory', 'files']));
   });
 
+  it('removes pure duplicate PR checklist items on load while keeping user-added items', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const goal = store.create('m1', { title: 'Synthetic load dedupe' }, at);
+    const task = { projectId: 'p1', runId: 'r-dup' };
+    const goalsPath = join(home, 'managers', 'm1', 'goals.json');
+    const raw = JSON.parse(readFileSync(goalsPath, 'utf8'));
+    raw.goals = raw.goals.map((entry: Record<string, unknown>) => entry.id === goal.id ? {
+      ...entry,
+      checklist: {
+        mine: [
+          { id: 'item-real', title: 'Fix order summary', done: false, task, addedBy: 'user' },
+          { id: 'pr:p1#91', title: 'Fix order summary', done: false, task, finalRole: 'merge', addedBy: 'manager' },
+          { id: 'item-user-dup', title: 'Double-check PR 91', done: false, task, addedBy: 'user' },
+          { id: 'pr:p1#92', title: 'Standalone PR', done: false, finalRole: 'merge', addedBy: 'manager' },
+        ],
+      },
+    } : entry);
+    writeFileSync(goalsPath, JSON.stringify(raw, null, 2));
+
+    const loaded = store.get('m1', goal.id);
+    expect(loaded?.checklist?.mine?.map((item) => item.id)).toEqual(['item-real', 'item-user-dup', 'pr:p1#92']);
+  });
+
   it('merge with carryContents archives an open question closed, drops its review receipt, and carries the source ticks', () => {
     const at = '2026-12-01T10:00:00.000Z';
     const target = store.create('m1', { title: 'Example goal A' }, at);
