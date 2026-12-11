@@ -164,6 +164,12 @@ the history into every call.
 
 ### 2.2 Short sessions by default
 
+> **2026-12-11:** goal threads (added after this spec) resumed their transcript with no rule at all,
+> and their follow-up turns started at ~196k tokens of context on average. They now follow the same
+> rule, with the resume meta kept in the goal's `session.json`. A resumed goal turn also drops the
+> goal guidance it already saw and replaces an unchanged goal context with one line; done checklist
+> items past the last ten and linked tasks past the newest twenty are counted, not listed.
+
 * **The rule.** A manager turn resumes its session only when all three hold:
   * the last request was **under 55 minutes ago**, so the cache is still warm (it lasts 1 hour);
   * the context after the last turn is **under 120k tokens**;

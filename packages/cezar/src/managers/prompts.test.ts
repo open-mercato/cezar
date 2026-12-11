@@ -179,6 +179,18 @@ describe('goal checklist items', () => {
     expect(managerSystemPrompt(manager(''), [])).toContain('ask with cez-manager propose-split first');
   });
 
+  it('lists only the newest linked tasks and counts the older ones', () => {
+    const goal: Goal = {
+      id: 'g1', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', routineRefs: [],
+      taskRefs: Array.from({ length: 25 }, (_, index) => ({ projectId: 'p1', runId: `r${index}`, linkedAt: '2026-12-01T00:00:00.000Z' })),
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const prompt = goalChatPrompt(goal, 'How far along?');
+    expect(prompt).toContain('Linked tasks (the newest 20; 5 older ones: cez-manager tasks): [[task:p1/r5]]');
+    expect(prompt).toContain('[[task:p1/r24]]');
+    expect(prompt).not.toContain('[[task:p1/r4]]');
+  });
+
   it('says an item ticked because its task landed is done', () => {
     const goal: Goal = {
       id: 'g1', managerId: 'm', title: 'Ship', kind: 'once', status: 'active', taskRefs: [], routineRefs: [],

@@ -118,6 +118,7 @@ describe('ManagerEngine', () => {
       costVisible: () => true,
       runnerFor: () => backend.runner,
       retryDelayMs: 0,
+      followupCoalesceMs: 2_000,
       request: async (path, init) => {
         requests.push({ path, method: init?.method ?? 'GET', ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}) });
         if (path.includes('/merge-state')) {
@@ -3080,6 +3081,56 @@ describe('ManagerEngine', () => {
       expect(cold.userPrompt).toContain('You: On it.');
       expect(cold.userPrompt).toContain('cez-manager history');
       expect(store.state(id).sessions.chat).toMatchObject({ turns: 1 });
+    });
+
+    it('a goal thread follows the same rule: warm resumes, idle hour or 100k context starts over', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ now: () => clock, goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Ship the drafts view' }, '2026-11-21T07:00:00.000Z');
+      const goalTurn = async (text: string, answer: Script) => {
+        backend.scripts.push(answer);
+        engine.sendGoalMessage(id, goal.id, text);
+        await settled(engine);
+        return backend.specs.at(-1)!;
+      };
+      expect((await goalTurn('first', reply('One.'))).resume).toBeUndefined();
+      clock += 10 * 60_000;
+      expect((await goalTurn('second', reply('Two.', 120_000))).resume).toBe(true);
+      expect(goals.session(id, goal.id).meta).toMatchObject({ turns: 2, contextTokens: 120_000 });
+      clock += 60_000;
+      const big = await goalTurn('third', reply('Three.'));
+      expect(big.resume).toBeUndefined();
+      expect(big.userPrompt).toContain('This is a new session');
+      clock += 56 * 60_000;
+      expect((await goalTurn('fourth', reply('Four.'))).resume).toBeUndefined();
+    });
+
+    it('a resumed goal turn drops the guidance it already saw and sends the goal context again only when it changed', async () => {
+      const goals = new GoalsStore(() => {});
+      const engine = makeEngine({ now: () => clock, goalsStore: goals });
+      const id = await create(engine, 0);
+      const goal = goals.create(id, { title: 'Ship the drafts view' }, '2026-11-21T07:00:00.000Z');
+      const goalTurn = async (text: string) => {
+        backend.scripts.push(reply('ok'));
+        engine.sendGoalMessage(id, goal.id, text);
+        await settled(engine);
+        clock += 60_000;
+        return backend.specs.at(-1)!.userPrompt ?? '';
+      };
+      const first = await goalTurn('first');
+      expect(first).toContain('When the user raises a new problem in this chat');
+      expect(first).toContain('Goal: Ship the drafts view (id: ');
+      const same = await goalTurn('second');
+      expect(same).not.toContain('When the user raises a new problem in this chat');
+      expect(same).toContain(`Goal: Ship the drafts view (id: ${goal.id}, unchanged since your previous turn`);
+      expect(same).toContain('second');
+      goals.addChecklistItem(id, goal.id, { title: 'Phone row' }, '2026-11-21T08:30:00.000Z');
+      const changed = await goalTurn('third');
+      expect(changed).toContain('(open) Phone row');
+      expect(changed).not.toContain('unchanged since your previous turn');
+      expect(changed).not.toContain('When the user raises a new problem in this chat');
+      expect(await goalTurn('fourth')).toContain('unchanged since your previous turn');
     });
 
     it('in a trial copy, never resumes a session that came with the copy, only one the trial started (TRY-ON-MY-DATA.md)', async () => {

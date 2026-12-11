@@ -61,6 +61,19 @@ describe('goal priority context', () => {
     ]));
   });
 
+  it('lists every open item but only the last ten done ones, counting the rest', () => {
+    const mine = Array.from({ length: 14 }, (_, index) => ({ id: `item-${index}`, title: `Step ${index}`, done: index < 13 }));
+    const goal: Goal = {
+      id: 'g', managerId: 'm', title: 'Release checkout', kind: 'once', status: 'active', createdAt: at, updatedAt: at,
+      taskRefs: [], routineRefs: [], checklist: { mine },
+    };
+    const context = formatGoalChecklistContext(goal, mine) ?? '';
+    expect(context).toContain('item-13 (open) Step 13');
+    expect(context).not.toContain('item-2 (done)');
+    expect(context).toContain('item-3 (done) Step 3');
+    expect(context).toContain('and 3 more done items (cez-manager goal item list shows them)');
+  });
+
   it('defaults to ordinary work, verify and audit, review, then real PR merge rows', () => {
     const goal: Goal = {
       id: 'g', managerId: 'm', title: 'Release checkout', kind: 'once', status: 'active', createdAt: at, updatedAt: at,
