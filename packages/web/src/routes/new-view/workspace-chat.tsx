@@ -299,16 +299,15 @@ export function WorkspaceChat({ workspace }: { workspace: ManagerSummary }) {
     const node = box.current
     if (!node) return
     settle(tail)
-    if (linkedMessageId) {
+    // Land once per link click; later messages follow the tail as usual.
+    const mark = linkedMessageId ? `${location.key}:${linkedMessageId}:${messageSeek}` : null
+    if (linkedMessageId && messageMark.current !== mark) {
       const row = node.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(linkedMessageId)}"]`)
       if (row) {
+        messageMark.current = mark
         scrollWithin(node, row)
         sync()
-        const mark = `${location.key}:${linkedMessageId}:${messageSeek}`
-        if (messageMark.current !== mark) {
-          messageMark.current = mark
-          highlightChatMessage(row)
-        }
+        highlightChatMessage(row)
         return
       }
     }

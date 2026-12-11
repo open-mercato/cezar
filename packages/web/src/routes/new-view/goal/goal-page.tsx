@@ -306,16 +306,18 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
     const target = hash.startsWith(DECISION_HASH)
       ? node.querySelector<HTMLElement>(`[id="${CSS.escape(safeDecode(hash.slice(1)))}"]`)
       : messageId ? node.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`) : null
-    if (target && !target.hidden) {
+    // A message link lands once per click; after that new messages follow the tail as usual.
+    const mark = `${locationKey}:${messageId ?? ''}:${seekTick}`
+    const landed = messageId !== null && highlighted.current === mark
+    if (target && !target.hidden && !landed) {
       // Only the transcript scrolls: scrollIntoView would also move the page's clipped boxes (item-fd376e).
       scrollWithin(node, target)
       sync()
-      const mark = `${locationKey}:${messageId ?? ''}:${seekTick}`
-      if (messageId && highlighted.current !== mark) {
+      if (messageId) {
         highlighted.current = mark
         highlightChatMessage(target)
       }
-    } else if (!messageId && (follow || returning)) node.scrollTop = node.scrollHeight
+    } else if ((!messageId || landed) && (follow || returning)) node.scrollTop = node.scrollHeight
   }, [tail, settle, sync, hash, visible, scrollPosition, jumpToEnd, locationKey, seekTick])
   // The task page's "your messages" control (item-131d7d): your messages and the questions asked you.
   const navItems = useMemo(() => {

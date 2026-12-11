@@ -21,6 +21,9 @@ vi.mock('@/api/managers', () => ({
   useManagers: () => ({ data: { managers: [] } }),
 }))
 
+const scroll = vi.hoisted(() => ({ within: vi.fn() }))
+vi.mock('@/lib/scroll-within', () => ({ scrollWithin: scroll.within }))
+
 import { chatDraftKey, readChatDraft } from '@/lib/chat-drafts'
 import { NewViewPhoneProvider } from './new-view-shell'
 import { outcomeOf, outcomesOf, WORKSPACE_CHAT_HINT, WorkspaceChat } from './workspace-chat'
@@ -114,6 +117,15 @@ describe('the workspace chat page', () => {
     const row = document.querySelector('[data-message-id="m1"]')!
     expect(row.textContent).toContain('The totals drift on retry')
     expect(row.className).toContain('ring-2')
+  })
+
+  it('lands on a linked message once, then a new message does not pull the reader back to it', () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    scroll.within.mockClear()
+    const chat = renderChat([user('m1', 1, 'The totals drift on retry')], workspace, undefined, '/ws/delivery/chat#message-m1')
+    expect(scroll.within).toHaveBeenCalledTimes(1)
+    chat.rerenderWith([user('m1', 1, 'The totals drift on retry'), user('m2', 2, 'A follow-up question')])
+    expect(scroll.within).toHaveBeenCalledTimes(1)
   })
 
   it('opens the exact linked phone proposal when it arrives after the other questions', () => {

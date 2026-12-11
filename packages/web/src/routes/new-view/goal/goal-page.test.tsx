@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { actionMessage, assistantMessage, managerFixture, userMessage } from '@/routes/manager/manager-fixtures'
 import { ApiError } from '@/api/client'
+import { scrollWithin } from '@/lib/scroll-within'
 import type { ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import type { GoalSummary, GoalTask } from './goal-data'
@@ -40,6 +41,10 @@ const tasks: GoalTask[] = [{
   lastActivityAt: '2026-11-10T10:00:00.000Z', createdAt: '2026-11-01T10:00:00.000Z',
 }]
 
+vi.mock('@/lib/scroll-within', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/scroll-within')>()
+  return { ...actual, scrollWithin: vi.fn(actual.scrollWithin) }
+})
 vi.mock('../new-view-shell', () => ({
   useNewViewPhone: () => mocks.phone,
   NewViewPage: ({ title, subtitle, leading, actions, children, hideHeader }: { title?: ReactNode; subtitle?: ReactNode; leading?: ReactNode; actions?: ReactNode; children?: ReactNode; hideHeader?: boolean }) => <div>{hideHeader ? null : <><span data-slot="page-leading">{leading}</span><h1>{title}</h1>{subtitle}{actions}</>}{children}</div>,
@@ -1012,6 +1017,16 @@ describe('goal decision links', () => {
     expect(row.className).toContain('ring-2')
     // scrollIntoView also scrolls the shell's clipped boxes, which shifted the whole app.
     expect(HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  it('lands on a linked chat message once, then a new message does not pull the reader back to it', () => {
+    vi.mocked(scrollWithin).mockClear()
+    mocks.messages = [{ id: 'u1', seq: 1, at: '2026-12-03T08:00:00.000Z', kind: 'user', text: 'A synthetic question.' }]
+    const view = render(page('#message-u1'))
+    expect(scrollWithin).toHaveBeenCalledTimes(1)
+    mocks.messages = [...mocks.messages, { id: 'u2', seq: 2, at: '2026-12-03T08:01:00.000Z', kind: 'user', text: 'A follow-up.' }]
+    view.rerender(page('#message-u1'))
+    expect(scrollWithin).toHaveBeenCalledTimes(1)
   })
 
   it('waits for a late card and advances normally when that card closes', () => {
