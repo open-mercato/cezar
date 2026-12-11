@@ -6478,8 +6478,9 @@ export class ManagerEngine {
       const merged = await this.deps.merge(action.projectId, action.number, { ...input, ...(admin ? { admin: true } : {}), ...(userApproved ? { userApproved: true } : {}) }, () => {
         const owner = this.deps.store.get(id);
         return !!owner && (owner.projects === 'all' || owner.projects.includes(action.projectId)) && !accessRefusal(owner, action)
-          // Switched away from automatic merges meanwhile: the automatic merge stops here.
-          && (auto === undefined || this.mergeModeFor(owner, auto.sources) === 'auto');
+          // Switched away from automatic merges, or from merging without a review, meanwhile: it stops here.
+          && (auto === undefined || this.mergeModeFor(owner, auto.sources) === 'auto')
+          && (!admin || this.mergeWithoutReviewFor(owner, auto?.sources ?? []));
       });
       if (!('outcome' in merged)) return { ok: false, result: merged.error, ...(merged.code === 'stale-head' ? { final: true } : {}) };
       return settled(merged.outcome, 'bypassed' in merged && merged.bypassed === true, 'bypassedRules' in merged ? merged.bypassedRules : undefined, 'mergeCommitSha' in merged ? merged.mergeCommitSha : undefined);

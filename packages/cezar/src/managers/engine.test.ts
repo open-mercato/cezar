@@ -5201,6 +5201,31 @@ describe('ManagerEngine', () => {
         expect(notices(id).filter((text) => text.startsWith('Couldn’t merge'))).toEqual([]);
       });
 
+      it.each([
+        ['merges go back to asking first', { mergeProposals: 'card' }],
+        ['merging without a review is unticked', { mergeWithoutReview: false }],
+      ] as const)('a merge already under way stops at the write when %s, and its card waits', async (_name, change) => {
+        let engine!: ManagerEngine;
+        let id = '';
+        const merged = vi.fn();
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async (_project, number, input, stillApproved) => {
+          expect(input.admin).toBe(true);
+          await engine.update(id, change);
+          if (!stillApproved()) return { merged: false, status: 409, error: 'The merge is no longer approved.', code: 'blocked' };
+          merged();
+          return { outcome: 'merged', merged: true, number, url: pr, method: 'squash' };
+        });
+        engine = makeEngine({ merge: executor });
+        id = await create(engine);
+        const proposed = await engine.propose(id, { action: merge });
+        if (!('actionId' in proposed)) throw new Error('not proposed');
+        await engine.update(id, { mergeProposals: 'auto', mergeWithoutReview: true });
+        await engine.pendingAutoMerges;
+        expect(executor).toHaveBeenCalledTimes(1);
+        expect(merged).not.toHaveBeenCalled();
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending' });
+      });
+
       it('a stale head on a watch retry closes the card instead of retrying every check', async () => {
         const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async () => pending);
         const engine = makeEngine({ merge: executor });
