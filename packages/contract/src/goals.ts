@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { goalItemRemovalIdSchema, goalItemRemovalSchema } from './goal-item-removal.ts';
 import {
   goalCompletionEvidenceSchema,
+  goalMessageAboutItemSchema,
   managerMemoryKeySchema,
   managerMessageSchema,
   type ManagerMessage,
@@ -678,6 +679,8 @@ export const sendGoalMessageInputSchema = z.object({
   // Sent to a paused workspace: stored and held for Resume, never resuming it (item-7d3375).
   hold: z.literal(true).optional(),
   taskDefaults: sayTaskDefaultsSchema.optional(),
+  // A checklist row's Ask for status or Mark as done notice: the message links to that item.
+  aboutItem: goalMessageAboutItemSchema.optional(),
 }).refine((input) => input.text !== '' || (input.images?.length ?? 0) > 0, {
   message: 'write a message or attach a file',
   path: ['text'],

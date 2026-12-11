@@ -30,6 +30,7 @@ import {
   type ManagerConnectorsResponse,
   type ManagerCreateTaskInput,
   type SayTaskDefaults,
+  type GoalMessageAboutItem,
   type ManagerFollowTaskInput,
   type ManagerFollowTaskResponse,
   type ManagerGoalTaskInput,
@@ -1564,6 +1565,7 @@ export class ManagerEngine {
 
   async sendGoalUserMessage(
     id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], fromAgent = false, hold = false, taskDefaults?: SayTaskDefaults,
+    aboutItem?: GoalMessageAboutItem,
   ): Promise<GoalMessageResponse | ManagerRefusal> {
     if (!this.deps.store.get(id)) return { error: 'manager not found', status: 404 };
     if (!this.deps.goalsStore?.get(id, goalId)) return { error: 'goal not found', status: 404 };
@@ -1573,7 +1575,7 @@ export class ManagerEngine {
     // A goal chat message goes to its manager as conversation (item-61b916); only a routing card's answer routes.
     const routed = fromAgent || askId === undefined ? undefined : await this.workChat.route({ workspaceId: id, goalId }, text, attachments, askId);
     if (routed) return routed;
-    const sent = this.sendGoalMessage(id, goalId, text, askId, attachments, undefined, hold, fromAgent ? undefined : cleanTaskDefaults(taskDefaults));
+    const sent = this.sendGoalMessage(id, goalId, text, askId, attachments, undefined, hold, fromAgent ? undefined : cleanTaskDefaults(taskDefaults), fromAgent ? undefined : aboutItem);
     return 'kind' in sent ? { message: sent } : sent;
   }
 
@@ -1680,7 +1682,7 @@ export class ManagerEngine {
    * goal as context. Neither the user message nor the manager's reply is written to the Classic
    * manager chat; live `manager-message` / `manager-delta` events carry `goalId`.
    */
-  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults): ManagerMessage | ManagerRefusal {
+  sendGoalMessage(id: string, goalId: string, text: string, askId?: string, attachments: AttachmentInput[] = [], reviewResultInstruction?: string, hold = false, taskDefaults?: SayTaskDefaults, aboutItem?: GoalMessageAboutItem): ManagerMessage | ManagerRefusal {
     const manager = this.deps.store.get(id);
     if (!manager) return { error: 'manager not found', status: 404 };
     const goalsStore = this.deps.goalsStore;
@@ -1710,13 +1712,16 @@ export class ManagerEngine {
         ...(reviewResultInstruction ? { reviewReceiptAnswer: true as const } : {}),
         ...(files.length > 0 ? { attachments: files.map((file) => file.saved) } : {}),
         ...(taskDefaults ? { taskDefaults } : {}),
+        ...(aboutItem ? { aboutItem } : {}),
       },
       true,
     );
     const images: ContentBlock[] = attachments.flatMap((attachment) => (isImageMediaType(attachment.mediaType)
       ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: attachment.mediaType, data: attachment.data } }]
       : []));
-    const turnText = [reviewResultInstruction, text, taskDefaultsNote(taskDefaults)].filter(Boolean).join('\n\n');
+    // The user sees the item's title; the turn also gets its id (`cez-manager goal item …`).
+    const itemNote = aboutItem && `(Checklist item ${aboutItem.id}.)`;
+    const turnText = [reviewResultInstruction, text, itemNote, taskDefaultsNote(taskDefaults)].filter(Boolean).join('\n\n');
     this.enqueue(id, { kind: 'chat', goalId, text: turnText, images, paths: files.map((file) => file.path), messageIds: [messageId], ...(hold ? { held: true as const } : {}) });
     return written;
   }

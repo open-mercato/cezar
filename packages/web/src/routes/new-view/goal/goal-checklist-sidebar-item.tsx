@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import { ManagerReferenceText } from '@/routes/manager/manager-reference'
 import { goalChecklistDueState, type GoalChecklistDueState, type GoalRoutineItem, type TaskState } from '@open-mercato/cezar-api-client'
 
+import type { ChecklistItemActions } from './goal-checklist-item-actions'
 import { GoalChecklistRemovalControl } from './goal-checklist-removal'
 import { ChecklistGripIcon, localDay } from './goal-checklist-order'
 import { REVIEW_NOT_POSTED_TEXT } from './goal-item-next-step'
@@ -78,11 +79,12 @@ function checklistStatus(item: WhatsLeftItem): { state: TaskState; label: string
   return { state: 'queued', label: 'Open' }
 }
 
-export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemoval, detail, onStartGap, startingGap, chips, orderControl, running, reordering, onToggleReordering, highlighted }: {
+export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemoval, actions, detail, onStartGap, startingGap, chips, orderControl, running, reordering, onToggleReordering, highlighted }: {
   item: WhatsLeftItem
   expanded: boolean
   onExpand: () => void
   onRequestRemoval: (item: WhatsLeftItem) => Promise<unknown>
+  actions?: ChecklistItemActions | undefined
   detail: ReactNode
   onStartGap?: (() => void) | undefined
   startingGap: boolean
@@ -180,7 +182,7 @@ export function ChecklistSidebarItem({ item, expanded, onExpand, onRequestRemova
             </button>
           )}
           <div className="relative z-10 flex shrink-0 items-center gap-0.5">
-            <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} {...(reordering ? { reordering } : {})} onToggleReordering={onToggleReordering} />
+            <GoalChecklistRemovalControl item={item} onRequest={onRequestRemoval} actions={actions} {...(reordering ? { reordering } : {})} onToggleReordering={onToggleReordering} />
           </div>
         </div>
         {routineLabel || awaitingDuringWork || due || sourceHref ? (
