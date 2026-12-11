@@ -542,12 +542,13 @@ export class GoalsStore {
     fromGoalId: string,
     targetGoalId: string,
     at: string,
-  ): { merged: Goal; target: Goal; movedTasks: number; movedRoutines: number } | undefined {
+  ): { merged: Goal; target: Goal; movedTasks: number; movedRoutines: number; movedChecklistItems: number } | undefined {
     if (fromGoalId === targetGoalId) return undefined;
     let merged: Goal | undefined;
     let target: Goal | undefined;
     let movedTasks = 0;
     let movedRoutines = 0;
+    let movedChecklistItems = 0;
     this.mutate(managerId, (goals) => {
       const from = goals.find((g) => g.id === fromGoalId);
       const into = goals.find((g) => g.id === targetGoalId);
@@ -577,34 +578,54 @@ export class GoalsStore {
           movedRoutines += 1;
         } else leftRoutines.push(ref);
       }
+      const intoItems = into.checklist?.mine ?? [];
+      const fromItems = from.checklist?.mine ?? [];
+      const existingChecklist = new Set(intoItems.map((item) => item.id));
+      const nextChecklist = [...intoItems];
+      const leftChecklist: GoalChecklistUserItem[] = [];
+      for (const item of fromItems) {
+        if (existingChecklist.has(item.id)) continue;
+        if (nextChecklist.length < GOAL_CHECKLIST_ITEMS_MAX) {
+          existingChecklist.add(item.id);
+          nextChecklist.push(item);
+          movedChecklistItems += 1;
+        } else leftChecklist.push(item);
+      }
       const nextProjects = [...new Set([...(into.projects ?? []), ...(from.projects ?? [])])];
       target = {
         ...into,
         ...(nextProjects.length > 0 ? { projects: nextProjects } : {}),
+        ...(nextChecklist.length > 0 ? { checklist: { ...into.checklist, mine: nextChecklist } } : {}),
         taskRefs: nextTasks,
         routineRefs: nextRoutines,
         updatedAt: at,
       };
-      const { pausedAt: _pausedAt, ...fromBase } = from;
+      const { pausedAt: _pausedAt, checklist: _fromChecklist, ...fromBase } = from;
       merged = {
         ...fromBase,
         status: 'done',
         doneAt: at,
         taskRefs: leftTasks,
         routineRefs: leftRoutines,
+        ...(leftChecklist.length > 0 ? { checklist: { ...from.checklist, mine: leftChecklist } } : {}),
         updatedAt: at,
       };
       return goals.map((g) => (g.id === fromGoalId ? merged! : g.id === targetGoalId ? target! : g));
     });
     if (!merged || !target) return undefined;
     this.appendQuietNote(managerId, merged.id, `Merged into “${target.title}”.`, at);
+    const movedParts = [
+      `${movedTasks} ${movedTasks === 1 ? 'task' : 'tasks'}`,
+      ...(movedRoutines ? [`${movedRoutines} ${movedRoutines === 1 ? 'routine' : 'routines'}`] : []),
+      ...(movedChecklistItems ? [`${movedChecklistItems} checklist ${movedChecklistItems === 1 ? 'item' : 'items'}`] : []),
+    ];
     this.appendQuietNote(
       managerId,
       target.id,
-      `“${merged.title}” merged in: ${movedTasks} ${movedTasks === 1 ? 'task' : 'tasks'}${movedRoutines ? ` and ${movedRoutines} ${movedRoutines === 1 ? 'routine' : 'routines'}` : ''} moved here.`,
+      `“${merged.title}” merged in: ${movedParts.join(', ')} moved here.`,
       at,
     );
-    return { merged, target, movedTasks, movedRoutines };
+    return { merged, target, movedTasks, movedRoutines, movedChecklistItems };
   }
 
   remove(managerId: string, goalId: string): boolean {

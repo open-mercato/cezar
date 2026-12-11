@@ -640,6 +640,22 @@ export const managerActionRequestSchema = z.discriminatedUnion('type', [
     /** Set when `resultGoalId` is in another workspace (a `pass-to-workspace` pick). */
     resultWorkspaceId: managerIdSchema.optional(),
   }),
+  /**
+   * Consolidating or removing duplicate/empty goals from a goal or workspace chat.
+   * Always requires user confirmation on a card before modifying or deleting goals.
+   */
+  z.object({
+    type: z.literal('cleanup-goals'),
+    mode: z.enum(['merge', 'merge-and-delete', 'delete']),
+    /** Goal thread where the cleanup was proposed (so the confirmation card appears in that goal chat). */
+    goalId: splitGoalId.optional(),
+    /** Source/duplicate goals to merge and/or remove. */
+    goalIds: z.array(splitGoalId).min(1).max(100),
+    goalTitles: z.array(z.string().max(160)).max(100).optional(),
+    /** Target goal that receives tasks, routines and checklist items (required for 'merge' and 'merge-and-delete'). */
+    targetGoalId: splitGoalId.optional(),
+    targetGoalTitle: z.string().max(160).optional(),
+  }),
 ]);
 export type ManagerActionRequest = z.infer<typeof managerActionRequestSchema>;
 

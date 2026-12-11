@@ -78,6 +78,7 @@ const SHEET_COPY: Record<string, { title: string; confirm: string; effect: strin
   'add-job': { title: 'Add this job?', confirm: 'Add job', effect: 'It runs unattended on this interval until you remove it.' },
   'connector-call': { title: 'Make this call?', confirm: 'Make call', effect: 'cezar makes exactly this call with these arguments, and nothing else.' },
   handoff: { title: 'Hand this fix over?', confirm: 'Hand it over', effect: 'It starts there as a new goal with one task, linked back to this goal.' },
+  'cleanup-goals': { title: 'Clean up duplicate goals?', confirm: 'Confirm cleanup', effect: 'Moves tasks, routines and checklist items into the target goal and removes empty duplicates.' },
 }
 
 const UNKNOWN_ACTION_COPY = { title: 'Approve this action?', confirm: 'Approve', effect: 'This version of the cockpit cannot describe it.' }
@@ -204,6 +205,14 @@ function CardFacts({ action, projectName, origin, observedMerge }: { action: Man
       </>
     )
   }
+  if (action.type === 'cleanup-goals') {
+    return (
+      <>
+        {action.targetGoalTitle || action.targetGoalId ? <Fact label="Keep">{action.targetGoalTitle ?? action.targetGoalId}</Fact> : null}
+        <Fact label={action.mode === 'delete' ? 'Delete' : 'Goals'}>{(action.goalTitles ?? action.goalIds).slice(0, 5).join(', ')}{action.goalIds.length > 5 ? ` (+${action.goalIds.length - 5} more)` : ''}</Fact>
+      </>
+    )
+  }
   return (
     <>
       <Fact label="Project">{projectName ?? action.projectId}</Fact>
@@ -304,6 +313,13 @@ function ActionFacts({ action }: { action: ManagerActionRequest }) {
         <>
           <Fact label="Connector">{action.connectorName ?? action.connector}</Fact>
           <Fact label="Tool"><code className="font-mono text-xs">{action.tool}</code></Fact>
+        </>
+      )
+    case 'cleanup-goals':
+      return (
+        <>
+          {action.targetGoalTitle || action.targetGoalId ? <Fact label="Keep">{action.targetGoalTitle ?? action.targetGoalId}</Fact> : null}
+          <Fact label={action.mode === 'delete' ? 'Delete' : 'Goals'}>{(action.goalTitles ?? action.goalIds).slice(0, 5).join(', ')}{action.goalIds.length > 5 ? ` (+${action.goalIds.length - 5} more)` : ''}</Fact>
         </>
       )
   }

@@ -5311,6 +5311,7 @@ export class ManagerEngine {
   /** Checked against the forge now, so a card never offers a merge that was already impossible. */
   private async stampAction(id: string, action: ManagerActionRequest): Promise<ManagerActionRequest | ManagerRefusal> {
     if (action.type === 'add-job' || action.type === 'goal-proposal' || action.type === 'complete-goal') return action;
+    if (action.type === 'cleanup-goals') return this.stampCleanupGoals(id, action);
     if (action.type === 'split') return this.stampSplit(id, action);
     if (action.type === 'handoff') {
       const manager = this.deps.store.get(id);
@@ -5337,6 +5338,94 @@ export class ManagerEngine {
     if (automation.enabled) return { error: 'that automation is already enabled', status: 409 };
     const { id: _id, revision: _revision, enabled: _enabled, createdAt: _createdAt, updatedAt: _updatedAt, ...definition } = automation;
     return { ...action, name: automation.name.slice(0, 1000), revision: automation.revision, summary: clipSummary(JSON.stringify(definition)) };
+  }
+
+  private stampCleanupGoals(
+    id: string,
+    action: Extract<ManagerActionRequest, { type: 'cleanup-goals' }>,
+  ): Extract<ManagerActionRequest, { type: 'cleanup-goals' }> | ManagerRefusal {
+    const goals = this.deps.goalsStore;
+    if (!goals) return { error: 'Goals are not available here.', status: 409 };
+    const uniqueIds = [...new Set(action.goalIds)];
+    if (uniqueIds.length === 0) return { error: 'Name at least one goal to clean up.', status: 400 };
+    const needsTarget = action.mode === 'merge' || action.mode === 'merge-and-delete';
+    const target = action.targetGoalId ? goals.get(id, action.targetGoalId) : undefined;
+    if (needsTarget && !target) return { error: action.targetGoalId ? 'Target goal not found.' : 'Merge cleanup requires --into <targetGoalId>.', status: action.targetGoalId ? 404 : 400 };
+    const titles: string[] = [];
+    for (const gid of uniqueIds) {
+      if (target && gid === target.id) return { error: 'Cannot merge or delete the target goal itself.', status: 400 };
+      const goal = goals.get(id, gid);
+      if (!goal) return { error: `Goal ${gid} not found.`, status: 404 };
+      if (isQuickTasksGoal(goal)) return { error: 'Quick tasks cannot be merged or deleted.', status: 409 };
+      if (action.mode === 'delete') {
+        const hasOpenItems = (goal.checklist?.mine ?? []).some((item) => !item.doneAt);
+        if (goal.taskRefs.length > 0 || goal.routineRefs.length > 0 || hasOpenItems) {
+          return { error: `Goal “${goal.title}” is not empty: use merge-and-delete to move its work into another goal first.`, status: 409 };
+        }
+      }
+      titles.push(goal.title.slice(0, 160));
+    }
+    const activeGoalId = this.runtimes.get(id)?.active?.goalId;
+    const goalId = action.goalId ?? activeGoalId ?? target?.id;
+    return {
+      ...action,
+      goalIds: uniqueIds,
+      goalTitles: titles,
+      ...(goalId ? { goalId } : {}),
+      ...(target ? { targetGoalId: target.id, targetGoalTitle: target.title.slice(0, 160) } : {}),
+    };
+  }
+
+  private performCleanupGoals(
+    id: string,
+    action: Extract<ManagerActionRequest, { type: 'cleanup-goals' }>,
+  ): { ok: boolean; result: string } {
+    const goals = this.deps.goalsStore;
+    if (!goals) return { ok: false, result: 'Goals are not available here.' };
+    const at = this.iso();
+    const needsTarget = action.mode === 'merge' || action.mode === 'merge-and-delete';
+    const target = action.targetGoalId ? goals.get(id, action.targetGoalId) : undefined;
+    if (needsTarget && !target) return { ok: false, result: 'Target goal is no longer there.' };
+    let mergedCount = 0;
+    let deletedCount = 0;
+    let movedTasks = 0;
+    let movedRoutines = 0;
+    let movedItems = 0;
+    let skippedNonEmpty = 0;
+    for (const fromId of action.goalIds) {
+      if (target && fromId === target.id) continue;
+      const goal = goals.get(id, fromId);
+      if (!goal || isQuickTasksGoal(goal)) continue;
+      if (needsTarget && target) {
+        const merged = goals.merge(id, fromId, target.id, at);
+        if (!merged) continue;
+        const pending = goals.pendingCompletion(id, fromId);
+        if (pending) this.settleGoalCompletion(id, fromId, pending, 'dismissed', 'Goal merged');
+        mergedCount += 1;
+        movedTasks += merged.movedTasks;
+        movedRoutines += merged.movedRoutines;
+        movedItems += merged.movedChecklistItems;
+      }
+      if (action.mode === 'delete' || action.mode === 'merge-and-delete') {
+        const current = goals.get(id, fromId);
+        if (!current) continue;
+        const hasOpenItems = (current.checklist?.mine ?? []).some((item) => !item.doneAt);
+        if (current.taskRefs.length > 0 || current.routineRefs.length > 0 || hasOpenItems) {
+          skippedNonEmpty += 1;
+          continue;
+        }
+        if (goals.remove(id, fromId)) deletedCount += 1;
+      }
+    }
+    const parts: string[] = [];
+    if (mergedCount > 0 && target) parts.push(`Merged ${mergedCount} ${mergedCount === 1 ? 'goal' : 'goals'} into “${target.title}”`);
+    if (movedTasks > 0) parts.push(`moved ${movedTasks} ${movedTasks === 1 ? 'task' : 'tasks'}`);
+    if (movedRoutines > 0) parts.push(`moved ${movedRoutines} ${movedRoutines === 1 ? 'routine' : 'routines'}`);
+    if (movedItems > 0) parts.push(`moved ${movedItems} checklist ${movedItems === 1 ? 'item' : 'items'}`);
+    if (deletedCount > 0) parts.push(`deleted ${deletedCount} empty ${deletedCount === 1 ? 'goal' : 'goals'}`);
+    if (skippedNonEmpty > 0) parts.push(`kept ${skippedNonEmpty} non-empty ${skippedNonEmpty === 1 ? 'goal' : 'goals'}`);
+    if (parts.length === 0) return { ok: false, result: 'No matching goals remained to clean up.' };
+    return { ok: true, result: parts.join(', ') };
   }
 
   /** The goal's open split card, if any: one at a time per goal, like any question in the reply line. */
@@ -5950,7 +6039,8 @@ export class ManagerEngine {
           : message.action.type === 'split' ? this.performSplit(id, message.action, choice)
             : message.action.type === 'goal-proposal' ? await this.performGoalProposal(id, message.action, proposalChoice)
               : message.action.type === 'handoff' ? await this.performHandoff(id, message.action)
-              : await this.perform(id, message.action, mergeMethod);
+                : message.action.type === 'cleanup-goals' ? this.performCleanupGoals(id, message.action)
+                : await this.perform(id, message.action, mergeMethod);
     } catch (cause) {
       // `running` has no other exit but a restart.
       outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
@@ -6054,7 +6144,7 @@ export class ManagerEngine {
     }
   }
 
-  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' }>, mergeMethod?: GithubMergeMethod, admin = false): Promise<{ ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome }> {
+  private async perform(id: string, action: Exclude<ManagerActionRequest, SplitAction | GoalProposalAction | HandoffAction | { type: 'complete-goal' | 'cleanup-goals' }>, mergeMethod?: GithubMergeMethod, admin = false): Promise<{ ok: boolean; result: string; dismissed?: boolean; mergeOutcome?: GithubMergeOutcome }> {
     if (action.type === 'connector-call') return this.callConnector(id, action);
     if (action.type === 'add-job') {
       // Counted from now: an approved job must not fire seconds after the click.
@@ -6242,6 +6332,7 @@ const actionKey = (action: ManagerActionRequest): string => {
   if (action.type === 'goal-proposal') return `goal-proposal:${action.sourceMessageId ?? ''}:${action.segment ?? 0}:${action.proposalKind}:${action.goalId ?? ''}`;
   if (action.type === 'handoff') return `handoff:${action.goalId}:${action.workspaceId ?? ''}`;
   if (action.type === 'complete-goal') return `complete-goal:${action.goalTitle}`;
+  if (action.type === 'cleanup-goals') return `cleanup-goals:${action.mode}:${action.targetGoalId ?? ''}:${[...action.goalIds].sort().join(',')}`;
   return `job:${action.name}:${action.everyMinutes}:${action.prompt}`;
 };
 
@@ -6271,6 +6362,13 @@ export const describeAction = (action: ManagerActionRequest): string => {
   if (action.type === 'goal-proposal') return `Workspace chat proposal for “${action.title}”`;
   if (action.type === 'handoff') return `Handing “${action.title}” to ${action.workspaceName ?? action.workspaceId ?? 'another workspace'}`;
   if (action.type === 'complete-goal') return `Marking “${action.goalTitle}” done`;
+  if (action.type === 'cleanup-goals') {
+    const n = action.goalIds.length;
+    const noun = `${n} ${n === 1 ? 'goal' : 'goals'}`;
+    if (action.mode === 'delete') return `Deleting ${noun}`;
+    const target = action.targetGoalTitle ? `“${action.targetGoalTitle}”` : action.targetGoalId ?? 'target goal';
+    return action.mode === 'merge-and-delete' ? `Merging and deleting ${noun} into ${target}` : `Merging ${noun} into ${target}`;
+  }
   return `Adding job ${action.name}`;
 };
 

@@ -4377,6 +4377,42 @@ describe('ManagerEngine', () => {
           error: 'Couldn’t run the manager: account store unreadable',
         });
       });
+
+      it('proposes and executes goal cleanup (merge tasks & checklist items, delete empty duplicates) only after user approval', async () => {
+        const { goals, engine, id } = await setup();
+        const at = '2026-12-11T09:00:00.000Z';
+        const keep = goals.create(id, { title: 'Example goal A' }, at);
+        const dup1 = goals.create(id, { title: 'Example goal B' }, at);
+        const dup2 = goals.create(id, { title: 'Example goal C' }, at);
+        goals.linkTask(id, dup1.id, { projectId: 'alpha', runId: 'run-1' }, at);
+        goals.addChecklistItem(id, dup1.id, { title: 'Checklist item from B' }, at);
+        // Refuses deleting a non-empty goal directly without merging.
+        expect(await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'delete', goalIds: [dup1.id], goalId: keep.id },
+        })).toMatchObject({ status: 409 });
+
+        // Proposing merge-and-delete creates a pending card and changes nothing until approved.
+        const proposed = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [dup1.id, dup2.id], targetGoalId: keep.id, goalId: keep.id },
+          reason: 'Consolidate duplicate goals',
+        });
+        expect('actionId' in proposed && proposed.status).toBe('pending');
+        expect(goals.get(id, dup1.id)).toBeDefined();
+        expect(goals.get(id, dup2.id)).toBeDefined();
+        expect(goals.get(id, keep.id)?.taskRefs).toHaveLength(0);
+
+        const actionId = 'actionId' in proposed ? proposed.actionId : '';
+        await engine.decide(id, actionId, 'approve');
+        expect(goals.get(id, dup1.id)).toBeUndefined();
+        expect(goals.get(id, dup2.id)).toBeUndefined();
+        const kept = goals.get(id, keep.id)!;
+        expect(kept.taskRefs).toMatchObject([{ projectId: 'alpha', runId: 'run-1' }]);
+        expect(kept.checklist?.mine?.map((item) => item.title)).toEqual(['Checklist item from B']);
+        expect(store.message(id, actionId)).toMatchObject({
+          status: 'done',
+          result: expect.stringContaining('Merged 2 goals into “Example goal A”'),
+        });
+      });
     });
 
     it('a goal turn hears the split check only when the topic words flag it (AI-SORTING §3)', async () => {

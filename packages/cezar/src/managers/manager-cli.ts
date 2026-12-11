@@ -106,6 +106,8 @@ const USAGE = `cez manager — the tools of a cezar manager's agent (CEZ_MANAGER
                                                  tint the goal's icon: ${GOAL_COLORS.join(', ')}
   cez manager goal propose-completion (--evidence "…" | --file <path>)
                                                  show the evidence and ask the user to mark this goal done
+  cez manager goal propose-cleanup --mode merge|merge-and-delete|delete --goals <id1,id2,…> [--into <goal id>] [--reason "…"]
+                                                 ask the user to merge duplicate goals and/or delete empty ones
   cez manager rename "<role>"                    a short role the user recognizes it by
   cez manager memory list|show|compact|set|remove [--goal <id> | --workspace] …
                                                  read or edit the rules the manager remembers
@@ -296,7 +298,7 @@ in the goal chat). A repeat for the same goal and workspace updates the waiting 
   --task <run>       the task that found it, shown as "See what I found" (--task-project when it is
                      not in --project)
   --reason "…"       why, in one line: shown on the card`,
-  goal: `cez manager goal create | list | link | unlink | item | color | propose-completion   (each takes --help)
+  goal: `cez manager goal create | list | link | unlink | item | color | propose-completion | propose-cleanup   (each takes --help)
 
 The workspace's goals, the tasks filed under them, and each goal's checklist.`,
   'goal item': `cez manager goal item add [--goal <id>] [--task <projectId>/<runId>] [--from-message <id>|last] ${CHECKLIST_ADD_PLACEMENT} "<short title>"
@@ -342,6 +344,13 @@ The user's message shows a link to the new goal.
 
 From this goal's chat, show how its completion criteria were met (up to 2000 characters).
 Include the observed result and its source. Only the user can mark the goal done.`,
+  'goal propose-cleanup': `cez manager goal propose-cleanup --mode merge|merge-and-delete|delete --goals <id1,id2,…> [--into <goal id>] [--reason "…"]
+
+Asks the user on a confirmation card to consolidate duplicate goals and/or delete empty ones.
+  --mode <m>         merge (keep duplicates as done), merge-and-delete (merge then delete now-empty goals), or delete (already-empty goals only)
+  --goals <ids>      comma-separated goal ids to merge and/or delete
+  --into <goal id>   target goal that receives tasks, routines and checklist items (required for merge and merge-and-delete; defaults to this goal chat when omitted)
+  --reason "…"       short explanation shown on the card`,
   'goal link': `cez manager goal link --goal <id> [--project <id>] <run>
 
 Files an existing task under a goal, so it shows in that goal's Tasks. A task belongs to one goal:
@@ -931,6 +940,32 @@ export async function runManagerCommand(
             body: { evidence },
           });
           io.log(`Completion proposal ${actionId} waits for the user's decision in this goal's reply box.`);
+          return 0;
+        }
+        if (sub === 'propose-cleanup') {
+          const { values } = parse('goal propose-cleanup', goalArgs, {
+            mode: { type: 'string' },
+            goals: { type: 'string' },
+            into: { type: 'string' },
+            reason: { type: 'string' },
+          });
+          const usage = 'usage: cez manager goal propose-cleanup --mode merge|merge-and-delete|delete --goals <id1,id2,…> [--into <goal id>] [--reason "…"]';
+          const mode = values.mode;
+          if (mode !== 'merge' && mode !== 'merge-and-delete' && mode !== 'delete') fail(`--mode must be merge, merge-and-delete, or delete. ${usage}`);
+          const goalIds = (values.goals ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
+          if (goalIds.length === 0) fail(`name at least one goal id with --goals. ${usage}`);
+          const targetGoalId = mode === 'delete' ? undefined : (values.into?.trim() || env.CEZ_GOAL_ID);
+          if (mode !== 'delete' && !targetGoalId) fail(`name the target goal with --into <goal id>. ${usage}`);
+          await propose({
+            action: {
+              type: 'cleanup-goals',
+              mode,
+              goalIds,
+              ...(targetGoalId ? { targetGoalId } : {}),
+              ...(env.CEZ_GOAL_ID ? { goalId: env.CEZ_GOAL_ID } : {}),
+            },
+            ...(values.reason?.trim() ? { reason: values.reason.trim() } : {}),
+          }, `goal cleanup (${mode}, ${goalIds.length} ${goalIds.length === 1 ? 'goal' : 'goals'})`);
           return 0;
         }
         const goals = async () => (await call<GoalListResponse>('/goals')).goals;

@@ -233,6 +233,26 @@ describe('cez manager', () => {
     expect(watch.errors.at(-1)).toContain('read-only');
   });
 
+  it('goal propose-cleanup posts a cleanup-goals confirmation card using CEZ_GOAL_ID as default target', async () => {
+    const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
+    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method, ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}) });
+      if (String(url).includes('/messages')) return Response.json({ messages: [] });
+      return Response.json({ actionId: 'act-clean', status: 'pending' }, { status: 201 });
+    }) as typeof fetch;
+    const { run, errors } = harness({ CEZ_GOAL_ID: 'example-goal-a' }, {}, [], { fetch: fetcher });
+    expect(await run('goal', 'propose-cleanup', '--mode', 'merge-and-delete', '--goals', 'example-goal-b,example-goal-c', '--reason', 'Consolidate duplicates')).toBe(0);
+    expect(calls.at(-1)).toMatchObject({
+      method: 'POST',
+      body: {
+        action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: ['example-goal-b', 'example-goal-c'], targetGoalId: 'example-goal-a', goalId: 'example-goal-a' },
+        reason: 'Consolidate duplicates',
+      },
+    });
+    expect(await run('goal', 'propose-cleanup', '--mode', 'invalid', '--goals', 'example-goal-b')).toBe(1);
+    expect(errors.at(-1)).toContain('--mode must be');
+  });
+
   it('in a goal chat turn on the user\'s message, goal link|unlink keep that goal\'s task there without --approved', async () => {
     const runId = 'ab12cd34-0000-4000-8000-000000000001';
     const tasks = [{ runId, title: 'Shell', status: 'running', workflow: 'w', childCount: 0 }, { runId: 'ee000000-0000-4000-8000-000000000002', title: 'Other', status: 'running', workflow: 'w', childCount: 0 }];

@@ -151,6 +151,13 @@ export function actionTitle(action: ManagerActionRequest): string {
     case 'goal-proposal': return goalProposalQuestion(action)
     case 'handoff': return handoffQuestion(action)
     case 'complete-goal': return `“${action.goalTitle}” looks reached. Mark it as done?`
+    case 'cleanup-goals': {
+      const n = action.goalIds.length
+      const noun = `${n} ${n === 1 ? 'goal' : 'goals'}`
+      if (action.mode === 'delete') return `Delete ${n} empty ${n === 1 ? 'goal' : 'goals'}?`
+      const target = action.targetGoalTitle ? `“${action.targetGoalTitle}”` : action.targetGoalId ?? 'the target goal'
+      return action.mode === 'merge-and-delete' ? `Merge and delete ${noun} into ${target}?` : `Merge ${noun} into ${target}?`
+    }
   }
 }
 
