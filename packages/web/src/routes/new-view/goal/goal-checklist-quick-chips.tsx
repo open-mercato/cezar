@@ -5,6 +5,7 @@ import { ReferenceChip } from '@/components/reference-chip'
 import { inlineReferenceText } from '@/lib/managers'
 import { cn } from '@/lib/utils'
 
+import { ChecklistDiffSignal } from './goal-checklist-sidebar-item'
 import type { GoalTask } from './goal-data'
 import { goalPrKey } from './goal-tasks'
 import type { ItemPr, WhatsLeftItem } from './goal-whats-left'
@@ -61,8 +62,10 @@ export function ChecklistPrChip({ pr, status, title, compact = false }: {
   )
 }
 
-export function ChecklistQuickChips({ title, pr, prStatus, remaining, expanded, detailId, onShowAll }: {
+export function ChecklistQuickChips({ title, pr, prStatus, remaining, expanded, detailId, onShowAll, diff }: {
   title: string
+  /** The item's task's changed lines, when known. */
+  diff?: { adds: number; dels: number } | undefined
   pr: ItemPr | undefined
   prStatus: ReferenceStatus | undefined
   remaining: number
@@ -70,9 +73,10 @@ export function ChecklistQuickChips({ title, pr, prStatus, remaining, expanded, 
   detailId: string
   onShowAll: () => void
 }) {
-  if (!pr && remaining === 0) return null
+  if (!pr && remaining === 0 && !diff) return null
   return (
     <div data-slot="goal-checklist-quick-chips" className="relative z-10 ml-(--checklist-title-indent) flex min-w-0 flex-nowrap items-center gap-1">
+      {diff ? <ChecklistDiffSignal adds={diff.adds} dels={diff.dels} /> : null}
       {pr ? <ChecklistPrChip pr={pr} status={prStatus} title={title} compact /> : null}
       {remaining > 0 ? (
         <button
