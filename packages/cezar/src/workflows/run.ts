@@ -1821,6 +1821,9 @@ const NO_TASK_SKILLS: TaskSkillPreparation = { installed: [], missingShared: [],
  * subject, so the always-on flushes are not mistaken for the opt-in timer.
  * The user's working tree is never touched.
  */
+/** What `continueRun` read before marking the run `queued` (#2216). */
+type SettledBefore = Pick<RunRecord, 'status' | 'error' | 'finishedAt' | 'currentStepId'>;
+
 export class RunManager {
   readonly lifecycle: WorktreeLifecycleCoordinator;
 
@@ -7283,7 +7286,9 @@ export class RunManager {
       // The record already reads settled, but the turn-end autosave is still unwinding: take the
       // Continue now and start it from `dropActive`, the way Finish does (telemetry 77117b95).
       const unwinding = this.active.get(runId);
-      const resumable = run !== undefined && CONTINUABLE_STATUSES.includes(run.status) && run.steps.some((s) => s.sessionId);
+      // A Continue still preparing reads `queued` (#2216): a repeat click folds into it as before.
+      const preparing = this.starting.has(runId) && run?.status === 'queued';
+      const resumable = run !== undefined && (CONTINUABLE_STATUSES.includes(run.status) || preparing) && run.steps.some((s) => s.sessionId);
       // A Continue already owns the run (queued behind this teardown, or starting): a follow-up is
       // one more message for that session, not a second Continue (77117b95). An empty one already
       // happened; an engine override cannot be folded in, so it is still refused.
@@ -7498,21 +7503,35 @@ export class RunManager {
     // Same window as a dequeued continuation: live (and cancellable) before `runContinuation`
     // registers it in `active`.
     this.starting.add(runId);
+    // #2216: preparation (worktree restore, lifecycle gate) awaits before `runContinuation` writes
+    // `running`; a dequeued continuation reads `queued` through the same window, so this one does too.
+    const settledBefore: SettledBefore = { status: run.status, error: run.error, finishedAt: run.finishedAt, currentStepId: run.currentStepId };
+    this.store.updateRun(runId, { status: 'queued', error: undefined, finishedAt: undefined, currentStepId: undefined });
     this.launchContinuation(runId, {
       stepId, sessionId: resume ? sessionStep?.sessionId : undefined, backend: targetRunner, prompt, images, ...fresh,
-    });
+    }, false, settledBefore);
     return { ok: true };
   }
 
-  private launchContinuation(runId: string, opening: PendingContinuation, queued = false): void {
+  private launchContinuation(
+    runId: string,
+    opening: PendingContinuation,
+    queued = false,
+    settledBefore?: SettledBefore,
+  ): void {
     const ownerToken = Symbol('run-owner');
     this.openingContinuations.set(runId, opening);
     const hydrated = queued ? this.hydrateQueuedContinuation(runId, opening) : undefined;
     void outsideRelayScope(() => this.runContinuation(
       runId, opening.stepId, opening.sessionId, opening.backend, hydrated?.prompt ?? opening.prompt, opening.images,
-      hydrated?.persistedImages, hydrated?.persistedAttachments, ownerToken, opening.freshContext === true,
+      hydrated?.persistedImages, hydrated?.persistedAttachments, ownerToken, opening.freshContext === true, settledBefore,
     )).catch((err: unknown) => {
-      this.failOwnedContinuation(runId, ownerToken, err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      this.failOwnedContinuation(runId, ownerToken, message);
+      // Preparation threw before an owner registered: do not strand the run on `queued` (#2216).
+      if (!this.active.has(runId) && !this.cancelledStarting.has(runId) && this.store.getRun(runId)?.status === 'queued') {
+        this.publishRunFailure(runId, { status: 'failed', error: `continue crashed: ${message}`, finishedAt: new Date().toISOString() });
+      }
       if (!this.abandonCancelledStart(runId)) this.starting.delete(runId);
     }).finally(() => {
       // Dropping the old owner can start the successor before this callback runs.
@@ -7620,6 +7639,8 @@ export class RunManager {
     persistedAttachments: PersistedAttachment[] = [],
     effectiveOwnerToken = Symbol('run-owner'),
     freshContext = false,
+    /** Status/error the record read before `continueRun` marked it `queued` — the handoff context quotes them. */
+    settledBefore?: SettledBefore,
   ): Promise<void> {
     // Continuation runs in the task's worktree when it still exists (spec
     // 006) — the resumed session sees exactly what the original run left.
@@ -7662,7 +7683,7 @@ export class RunManager {
     // portable context from Cezar's durable record + redacted event stream before this new turn's
     // user-message is appended. This works even when the interrupted agent never wrote HANDOFF.md.
     const portableContext = record && sessionId === undefined && !freshContext
-      ? freshContinuationContext(record, this.store.readEvents(runId), this.attachmentsDir(runId))
+      ? freshContinuationContext(settledBefore ? { ...record, ...settledBefore } : record, this.store.readEvents(runId), this.attachmentsDir(runId))
       : undefined;
     // The record is mutated in place below; a missing-session fallback needs it as it was.
     const recordBeforeTurn = record && sessionId !== undefined
@@ -7717,8 +7738,9 @@ export class RunManager {
     if (state.cancelled) { this.dropActive(runId, state); return; }
     // Show the Continue as running and the message in the thread BEFORE any wait for the tree, so
     // a held message is never invisible (#2396). Keep the settled state for a Stop during the wait.
-    const settledRun = record && {
-      status: record.status, error: record.error, finishedAt: record.finishedAt, currentStepId: record.currentStepId,
+    const settledSrc = record && (settledBefore ? { ...record, ...settledBefore } : record);
+    const settledRun = settledSrc && {
+      status: settledSrc.status, error: settledSrc.error, finishedAt: settledSrc.finishedAt, currentStepId: settledSrc.currentStepId,
       activity: record.activity, graphState: record.graphState, agentSwitch: record.agentSwitch,
     };
     const settledStep = record?.steps.find((step) => step.id === stepId);
