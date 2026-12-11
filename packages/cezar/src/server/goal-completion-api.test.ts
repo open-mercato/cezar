@@ -178,7 +178,7 @@ describe('goal completion proposal', () => {
     const open = Array.from({ length: 75 }, (_, i) => `Open item ${i}`);
     expect((await api(path('/done'), { openChecklistItems: open })).status).toBe(200);
     expect((await detail()).goal.status).toBe('done');
-    expect((await messages()).some((message) => message.text?.includes('75 items still open') && message.text.includes('Open item 74'))).toBe(true);
+    expect((await messages()).some((message) => 'text' in message && typeof message.text === 'string' && message.text.includes('75 items still open') && message.text.includes('Open item 74'))).toBe(true);
   });
 
   it('merging a goal via the merge route dismisses pending completion and split cards on the source', async () => {
