@@ -105,7 +105,7 @@ import { mentionsSkill, PROVISION_SKILL_DIRS, provisionSkills, skillClosure } fr
 import { seedAgentConfigLocalLayer } from '../agent-config/seed.ts';
 import { readAgentModelProvider, readAgentModelSettings } from '../agent-config/models.ts';
 import { antigravityModelIds, closestAntigravityEffort, resolveAntigravityEffort } from '../core/antigravity-effort.ts';
-import { loadConfig, type CezConfig } from '../config.ts';
+import { loadConfig, resolveTaskFinish, type CezConfig } from '../config.ts';
 import { bypassPermissionsBlocked } from '../bypass-permissions.ts';
 import { isLifecycleConfigTracked } from '../worktree-lifecycle/config.ts';
 import { generateCommitMessage } from './commit-message.ts';
@@ -9436,6 +9436,14 @@ export class RunManager {
 
     switch (node.type) {
       case 'gate.human': {
+        // "When a task finishes" (spec 2026-12-11-chat-first-task-view §3): `draft-pr`/`pr` skip
+        // the question before a PR node. A gate re-asked with a note (failed instructions) still asks.
+        const finish = opensPr && !gateNote ? await resolveTaskFinish(this.repoRoot).catch(() => 'stop' as const) : 'stop';
+        if (finish !== 'stop') {
+          outputs.set(node.id, { comment: `auto: ${finish}`, ...(finish === 'pr' ? { pr: 'ready' } : {}) });
+          note(`approved — "When a task finishes" is set to open a ${finish === 'pr' ? 'PR' : 'draft PR'}`);
+          return 'approve';
+        }
         const header = node.name ?? 'Approval';
         const options = [GATE_APPROVE, ...(opensPr ? [GATE_FULL_PR] : []), GATE_REJECT].map((label) => ({ label }));
         const question = gateCardText(render(node.message), gateNote);

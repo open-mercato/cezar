@@ -95,6 +95,28 @@ describe('managerSystemPrompt and the manager goal', () => {
   });
 });
 
+describe('managerSystemPrompt and "When a task finishes" (spec 2026-12-11 §3)', () => {
+  it('stop (the default) adds nothing: no note on the project, no PR rule', () => {
+    const plain = managerSystemPrompt(manager(''), [{ id: 'p1', name: 'One', access: 'write' }]);
+    const stop = managerSystemPrompt(manager(''), [{ id: 'p1', name: 'One', access: 'write', taskFinish: 'stop' }]);
+    expect(stop).toBe(plain);
+    expect(plain).toContain('- p1 (One)\n');
+    expect(plain).not.toContain('when a task finishes');
+  });
+
+  it('draft-pr / pr mark the project and tell the manager not to ask about a PR', () => {
+    const prompt = managerSystemPrompt(manager(''), [
+      { id: 'p1', name: 'One', access: 'write', taskFinish: 'draft-pr' },
+      { id: 'p2', name: 'Two', access: 'write', taskFinish: 'pr' },
+      { id: 'p3', name: 'Three', access: 'write', taskFinish: 'stop' },
+    ]);
+    expect(prompt).toContain('- p1 (One, opens a draft PR when a task finishes)');
+    expect(prompt).toContain('- p2 (Two, opens a PR when a task finishes)');
+    expect(prompt).toContain('- p3 (Three)');
+    expect(prompt).toContain('never ask the user whether to open a PR for such a task');
+  });
+});
+
 describe('managerSystemPrompt and publishing questions', () => {
   it('shows what would be posted, inherits a relayed preview and passes the kept subset on', () => {
     const prompt = managerSystemPrompt(manager(''), []);
