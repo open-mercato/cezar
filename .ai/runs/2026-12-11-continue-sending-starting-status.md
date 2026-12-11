@@ -56,6 +56,7 @@ When a user sends a follow-up message to a settled task (`done`, `review`, `fail
 - **Step 3.2:** Normalize PR body and labels, run `om-auto-review-pr` autofix pass, post summary comment, and mark PR ready.
 
 ## Progress
+PR: #2752
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -72,5 +73,5 @@ When a user sends a follow-up message to a settled task (`done`, `review`, `fail
 
 ### Phase 3: Validation, review, and PR finalization
 
-- [ ] 3.1 Run full validation gate
-- [ ] 3.2 Run code review pass and finalize PR
+- [x] 3.1 Run full validation gate — 807b2ee9a
+- [x] 3.2 Run code review pass and finalize PR — 807b2ee9a
