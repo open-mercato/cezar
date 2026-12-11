@@ -816,6 +816,8 @@ export class ManagerEngine {
   private recoveryTimer?: NodeJS.Timeout;
   /** Managers `recover` could not lease: swept by whichever lease this process takes first. */
   private readonly unrecovered = new Set<string>();
+  /** Why a waiting card's last automatic merge was blocked, by card id: its notice is posted once per reason. */
+  private readonly autoMergeBlocked = new Map<string, string>();
   /** Automatic merges in flight, by manager, project and PR: a repeat call is refused, never run twice. */
   private readonly autoMerging = new Set<string>();
   private started = false;
@@ -2184,6 +2186,8 @@ export class ManagerEngine {
       if (!snapshot || !store.get(id)) return;
       this.collapseDuplicateCards(id);
       await this.dismissStaleMerges(id, snapshot);
+      // A card GitHub blocked (CI still running) merges by itself once it turns ready: no model call.
+      await this.mergeWaitingCards(id);
       await this.dismissStaleEnables(id, snapshot);
       const { fresh, kept } = gateAttention(snapshot, store.state(id).reported);
       this.pushWaitingTasks(id, fresh);
@@ -5932,6 +5936,7 @@ export class ManagerEngine {
     this.emitChange(id);
     // An approval always waits on the user, so it never needs the agent's judgement.
     this.alert(id, message, askVisibleText(`Needs your approval: ${describeAction(action)}`), 'approval');
+    if (fallback) this.autoMergeBlocked.set(message.id, fallback.result);
     return { actionId: message.id, status: 'pending', ...(replaced.length ? { replaced } : {}), ...(alsoWaitingIn.length ? { alsoWaitingIn } : {}), ...(fallback ? { autoMerge: fallback } : {}) };
   }
 
@@ -6092,7 +6097,11 @@ export class ManagerEngine {
       }
       this.publish(id, { ...current, status: 'pending' }, true);
       const why = outcome.result.replace(/[.\s]+$/, '');
-      this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `Couldn’t merge #${action.number} automatically: ${why}. It still waits for your approval on its merge card.` }, true);
+      // Retried on every watch check: say it once per reason, not once per check.
+      if (this.autoMergeBlocked.get(card.id) !== why) {
+        this.autoMergeBlocked.set(card.id, why);
+        this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `Couldn’t merge #${action.number} automatically: ${why}. It still waits for your approval on its merge card.` }, true);
+      }
       this.emitChange(id);
     }
   }

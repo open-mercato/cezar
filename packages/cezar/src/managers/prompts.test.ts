@@ -64,6 +64,16 @@ describe('managerSystemPrompt and the manager goal', () => {
     expect(auto).not.toContain('PROPOSES a merge');
   });
 
+  it('makes "merge what is ready" merge, resolve conflicts and explain the rest in one turn', () => {
+    for (const mergeProposals of ['card', 'auto'] as const) {
+      const prompt = managerSystemPrompt({ ...manager(''), mergeProposals }, []);
+      expect(prompt).toContain('When the user asks to merge what is ready (or anything like it), finish it in this same turn');
+      expect(prompt).toContain('For each conflicting one, resolve the conflicts now: continue its existing fix task with `task say`, or start one with `task create`');
+      expect(prompt).toContain('A pull request that only lacks a review approval goes through the command too');
+      expect(prompt).toContain('Never just list pull requests that already have cards');
+    }
+  });
+
   it('routes agent changes and retries in place to the agent selection commands', () => {
     const prompt = managerSystemPrompt(manager(''), []);
     expect(prompt).toContain('use `cez-manager task switch`. Do not cancel and recreate it.');

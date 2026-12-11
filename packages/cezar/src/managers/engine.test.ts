@@ -5056,6 +5056,32 @@ describe('ManagerEngine', () => {
         expect(store.message(id, blocked.actionId)).toMatchObject({ status: 'done' });
       });
 
+      it('a card waiting on CI merges by itself on a later watch check, saying why only once', async () => {
+        let ciDone = false;
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async (_project, number) => ciDone
+          ? { outcome: 'merged', merged: true, number, url: pr, method: 'squash' }
+          : { merged: false, status: 409, error: 'Checks or GitHub mergeability are still pending.', code: 'pending' });
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        await engine.update(id, { mergeProposals: 'auto' });
+        await engine.pendingAutoMerges;
+        const proposed = await engine.propose(id, { action: merge });
+        expect(proposed).toMatchObject({ status: 'pending', autoMerge: { outcome: 'fallback' } });
+        if ('error' in proposed) throw proposed;
+        const watch = async () => {
+          store.updateState(id, (current) => ({ ...current, lastCheckAt: '2026-01-01T00:00:00.000Z' }));
+          engine.tick();
+          await settled(engine);
+        };
+        await watch();
+        await watch();
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'pending' });
+        expect(notices(id).filter((text) => text.startsWith('Couldn’t merge #7'))).toHaveLength(1);
+        ciDone = true;
+        await watch();
+        expect(store.message(id, proposed.actionId)).toMatchObject({ status: 'done', result: 'Merged #7 automatically' });
+      });
+
       it('a goal switched to automatic merges its waiting card, the workspace’s stay', async () => {
         const goals = new GoalsStore(() => {});
         const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async (_project, number) => ({ outcome: 'merged', merged: true, number, url: pr, method: 'squash' }));

@@ -3837,6 +3837,10 @@ export function normalizeMergeState(
         : methods[0] ?? null;
   const blockers: ForgePrMergeState['blockers'] = [];
   let eligibility: ForgePrMergeState['eligibility'] = 'ready';
+  // GitHub lets a PR merge past a pending or failing check it does not require; one whose
+  // requiredness is unknown (`null`) still counts, and a review bypass counts every check.
+  const counts = (check: ForgePrCheck) => skipReviews || check.required !== false;
+  const status = pr.mergeStateStatus?.toUpperCase() ?? '';
   if (state !== 'open') {
     eligibility = 'terminal';
     blockers.push({ code: 'terminal', message: state === 'merged' ? 'This pull request is merged.' : 'This pull request is closed.' });
@@ -3851,7 +3855,7 @@ export function normalizeMergeState(
   } else if (requirements.queueRequired) {
     eligibility = 'blocked';
     blockers.push({ code: 'merge-queue', message: 'GitHub requires its merge queue for this branch.' });
-  } else if (checks.some((check) => check.state === 'failing')) {
+  } else if (checks.some((check) => check.state === 'failing' && counts(check))) {
     eligibility = 'blocked';
     blockers.push({ code: 'checks-failing', message: 'One or more checks are failing.' });
   } else if (!skipReviews && (reviewDecision === 'changes-requested' || reviewDecision === 'review-required')) {
@@ -3870,10 +3874,11 @@ export function normalizeMergeState(
       code: 'rules-unknown',
       message: 'GitHub could not confirm review and branch-protection requirements.',
     });
-  } else if (checks.some((check) => check.state === 'pending')
+  } else if (checks.some((check) => check.state === 'pending' && counts(check))
     || requirements.requiredChecks.some((name) => checkTier.tier === 'detailed' && !checks.some((check) => check.name === name && check.state === 'passing'))
     || (checkTier.tier === 'aggregate' && requirements.requiredChecks.length > 0 && !checks.some((check) => check.state === 'passing'))
-    || pr.mergeStateStatus?.toUpperCase() === 'UNSTABLE') {
+    // UNSTABLE: some check is not passing. That blocks only when it is one that counts (always for a bypass).
+    || (status === 'UNSTABLE' && (skipReviews || checks.some((check) => counts(check) && check.state !== 'passing')))) {
     eligibility = 'pending';
     blockers.push({ code: 'pending', message: 'Checks or GitHub mergeability are still pending.' });
   } else if (skipReviews && pr.mergeStateStatus?.toUpperCase() === 'BEHIND') {
@@ -3883,7 +3888,7 @@ export function normalizeMergeState(
     mergeable !== 'mergeable' ||
     // A missing review reads BLOCKED: the one state `--admin` may pass, never BEHIND, DIRTY or UNSTABLE.
     // BLOCKED can hide other branch rules too; `unmetBypassRules` reads those before any bypass.
-    !['CLEAN', 'HAS_HOOKS', ...(skipReviews ? ['BLOCKED'] : [])].includes(pr.mergeStateStatus?.toUpperCase() ?? '') ||
+    !['CLEAN', 'HAS_HOOKS', ...(skipReviews ? ['BLOCKED'] : ['UNSTABLE'])].includes(status) ||
     methods.length === 0
   ) {
     eligibility = 'unknown';

@@ -158,6 +158,27 @@ describe('human GitHub merge executor', () => {
       expect(writes()).toEqual([['pr', 'merge', target, '--squash', '--match-head-commit', head]]);
     });
 
+    it.each([
+      ['still running', { status: 'IN_PROGRESS' }],
+      ['failing', { status: 'COMPLETED', conclusion: 'FAILURE' }],
+    ])('merges past a check GitHub does not require that is %s', async (_name, optional) => {
+      stub({
+        requiredContexts: ['build'], mergeStateStatus: 'UNSTABLE',
+        rollup: [{ name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'optional-extra', ...optional }],
+      });
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ outcome: 'merged' });
+    });
+
+    // One ready, one conflicting and one CI-pending pull request, as "merge what's ready" meets them.
+    it.each([
+      ['ready', {}, { outcome: 'merged' }],
+      ['conflicting', { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }, { status: 409, code: 'blocked', error: 'Conflicts must be resolved before merging.' }],
+      ['waiting on required CI', { requiredContexts: ['build'], rollup: [{ name: 'build', status: 'IN_PROGRESS' }], mergeStateStatus: 'BLOCKED' }, { status: 409, code: 'pending' }],
+    ])('a %s pull request', async (_name, options, outcome) => {
+      stub(options as Parameters<typeof stub>[0]);
+      await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject(outcome);
+    });
+
     it('still waits on a required status context that has not reported', async () => {
       stub({ requiredContexts: ['license/agreement'], rollup: [{ __typename: 'StatusContext', context: 'license/agreement', state: 'PENDING' }] });
       await expect(createGithubDriver(root, ref).mergePR!(42, input)).resolves.toMatchObject({ status: 409, code: 'pending' });
