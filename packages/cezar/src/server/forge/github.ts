@@ -4459,40 +4459,6 @@ async function readBranchRules(repoRoot: string, repoRef: GithubRepoRef, base: s
   return { protection, rules };
 }
 
-const RULE_NAMES: Record<string, string> = {
-  required_signatures: 'signed commits', required_linear_history: 'linear history', required_deployments: 'required deployments',
-  update: 'update restrictions', merge_queue: 'merge queue', code_scanning: 'code scanning results', workflows: 'required workflows',
-};
-
-/**
- * The rules besides reviews, checks and "behind" that an `--admin` merge skips on this base branch, so
- * the result names them ("signed commits", "resolved conversations"…). `undefined` when GitHub cannot list them.
- */
-async function adminSkippedRules(repoRoot: string, repoRef: GithubRepoRef, base: string, method: ForgeMergeMethod): Promise<string[] | undefined> {
-  try {
-    const { protection, rules } = await readBranchRules(repoRoot, repoRef, base);
-    const names: string[] = [];
-    if (protection.required_signatures?.enabled) names.push('signed commits');
-    if (protection.required_conversation_resolution?.enabled) names.push('resolved conversations');
-    if (protection.required_linear_history?.enabled && method === 'merge') names.push('linear history');
-    if (protection.lock_branch?.enabled) names.push('locked branch');
-    for (const rule of rules) {
-      if (rule.type === 'pull_request') {
-        const params = rule.parameters ?? {};
-        if (params.required_review_thread_resolution === true) names.push('resolved conversations');
-        const methods = params.allowed_merge_methods;
-        if (methods !== undefined && methods !== null && (!Array.isArray(methods) || !methods.includes(method))) names.push('allowed merge methods');
-        continue;
-      }
-      if (BYPASS_SAFE_RULES.has(rule.type) || (rule.type === 'required_linear_history' && method !== 'merge')) continue;
-      names.push(RULE_NAMES[rule.type] ?? `the “${rule.type.replaceAll('_', ' ')}” rule`);
-    }
-    return names;
-  } catch {
-    return undefined;
-  }
-}
-
 async function unmetBypassRules(repoRoot: string, repoRef: GithubRepoRef, base: string, method: ForgeMergeMethod): Promise<string | undefined> {
   const refuse = (what: string) => `The base branch requires ${what}, which a review bypass would skip.`;
   try {
@@ -4657,7 +4623,8 @@ async function mergePullRequest(
       const ruleBlocked = current.blockers.length > 0 && current.blockers.every(({ code }) => BRANCH_RULE_BLOCKERS.has(code));
       const userMay = input.userApproved === true && !current.canMerge && ruleBlocked;
       // A forced retry checks the fresh state again: a queue, a draft or a closed PR is never bypassed (#2763).
-      const forcedOk = forced !== undefined && input.userApproved === true && (current.canMerge || ruleBlocked);
+      // A fresh read that says mergeable merges plainly: nothing is bypassed, nothing reported as such (#2763).
+      const forcedOk = forced !== undefined && input.userApproved === true && !current.canMerge && ruleBlocked;
       const bypass = autoBypass || forcedOk;
       if (!current.canMerge && !bypass && !userMay) {
         const error = reviewBlocked
@@ -4674,13 +4641,13 @@ async function mergePullRequest(
       let bypassedRules: string | undefined;
       if (autoBypass) bypassedRules = 'review required';
       else if (forcedOk && forced) {
-        const skipped = await adminSkippedRules(repoRoot, repoRef, current.baseRef, input.method);
+        // Only rules GitHub reported unmet: the read state and the refusal's own words, never merely configured ones.
         const read = branchRuleParts(current);
         // GitHub's generic words add nothing once the read names the same rule ("check failing: build").
         const said = forced.filter((name) => !(name === 'required checks' && read.some((part) => /check/.test(part)))
           && !(name === 'review required' && read.some((part) => /review|changes requested/.test(part))));
-        const names = [...new Set([...read, ...said, ...(skipped ?? [])])];
-        bypassedRules = `${names.length > 0 ? names.join('; ') : 'branch rules GitHub did not name'}${skipped === undefined ? ' (GitHub could not list every other branch rule)' : ''}`;
+        const names = [...new Set([...read, ...said])];
+        bypassedRules = names.length > 0 ? names.join('; ') : 'branch rules GitHub did not name';
       }
       const temp = `${path}.${randomUUID()}.tmp`;
       try {
@@ -4715,7 +4682,7 @@ async function mergePullRequest(
             return perform(retries + 1, forced);
           }
           // Refused on a known branch rule: retry once as admin when GitHub says the user may bypass it.
-          const ruleNames = input.userApproved === true && !bypass && refusal.code === 'github-blocked' ? ruleRefusalNames(refusal.error) : undefined;
+          const ruleNames = input.userApproved === true && !bypass && forced === undefined && refusal.code === 'github-blocked' ? ruleRefusalNames(refusal.error) : undefined;
           if (ruleNames) {
             const permission = await adminPermission(repoRoot, repoRef, number);
             if (permission === 'yes') return perform(retries, ruleNames);

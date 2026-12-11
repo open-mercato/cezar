@@ -862,6 +862,24 @@ describe('merge proposal card (#2616 item-168879)', () => {
     expect(document.querySelector('[data-slot="goal-merge-error"]')).toBeNull()
   })
 
+  it('a running merge says how many cards wait behind it and keeps ‹ › to reach them (#2763)', () => {
+    const client = createQueryClient()
+    const onNext = vi.fn()
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <GoalScopeContext.Provider value={{ workspaceId: 'ws', goalId: 'g1' }}>
+            <GoalReplyLine decision={{ ...merge, status: 'running' } as unknown as Decision} position={1} total={2} waiting={2} movable tasks={[]} ownerId="ws" onDecide={vi.fn()} onAnswerSplit={vi.fn()} onAnswerAsk={vi.fn()} onSend={vi.fn()} onPrev={vi.fn()} onNext={onNext} />
+          </GoalScopeContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(document.body.textContent).toContain('2 more waiting')
+    expect(document.body.textContent).not.toContain('1 of 2')
+    fireEvent.click(screen.getByRole('button', { name: /next/i }))
+    expect(onNext).toHaveBeenCalled()
+  })
+
   it('a running merge keeps its card in the reply line', () => {
     const tasks = [{ projectId: 'p', runId: 'r1', prNumber: 42 }] as unknown as Parameters<typeof selectGoalDecisions>[0]
     expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'running' } as never], 'card').map((decision) => decision.id)).toEqual(['merge-1'])

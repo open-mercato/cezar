@@ -88,7 +88,7 @@ function stub(options: {
       await options.beforeWrite?.();
       if (options.queuedAfterDispatch) queued = true;
       if (options.failure) throw Object.assign(new Error('Command failed: gh pr merge'), { stderr: options.failure, code: 1 });
-      if (options.policyBlocks && !args.includes('--admin')) {
+      if (options.policyBlocks && !args.includes('--admin') && pr.mergeStateStatus !== 'CLEAN') {
         if (options.afterRefusal) Object.assign(pr, options.afterRefusal);
         throw Object.assign(new Error('Command failed: gh pr merge'), { code: 1, stderr: `X Pull request fixture-owner/fixture-repo#42 is not mergeable: ${options.policyMessage ?? 'the base branch policy prohibits the merge.'}` });
       }
@@ -232,6 +232,17 @@ describe('human GitHub merge executor', () => {
       ]);
     });
 
+    it('merges without --admin when the fresh read says mergeable, and reports nothing bypassed', async () => {
+      stub({ ...blocked, admin: true, afterRefusal: { reviewDecision: 'APPROVED', mergeStateStatus: 'CLEAN' } });
+      const result = await createGithubDriver(root, ref).mergePR!(42, approved);
+      expect(result).toMatchObject({ outcome: 'merged' });
+      expect(result).not.toHaveProperty('bypassed');
+      expect(writes()).toEqual([
+        ['pr', 'merge', target, '--squash', '--match-head-commit', head],
+        ['pr', 'merge', target, '--squash', '--match-head-commit', head],
+      ]);
+    });
+
     it('does not repeat a rule GitHub named in its own words', async () => {
       stub({ mergeStateStatus: 'BLOCKED', checks: 'FAILURE', admin: true, policyBlocks: true, policyMessage: 'Required status check "build" is failing.' });
       await expect(createGithubDriver(root, ref).mergePR!(42, approved)).resolves.toMatchObject({ outcome: 'merged', bypassedRules: 'check failing: build' });
@@ -244,11 +255,11 @@ describe('human GitHub merge executor', () => {
 
     it.each([
       ['pending checks', { checks: 'IN_PROGRESS' }, 'review required; check pending: build'],
-      // `--admin` passes every rule on the branch: the result names each one GitHub lists (#2763).
-      ['required signed commits, which the user chose to pass', { protection: { required_signatures: { enabled: true } } }, 'review required; signed commits'],
-      ['resolved conversations, linear history and a lock', { protection: { required_conversation_resolution: { enabled: true }, lock_branch: { enabled: true } }, ruleTypes: ['required_deployments'] }, 'review required; resolved conversations; locked branch; required deployments'],
+      // Only rules GitHub reported unmet are named: a rule merely configured on the branch is not (#2763).
+      ['a branch that also requires signed commits, all signed', { protection: { required_signatures: { enabled: true } } }, 'review required'],
+      ['signed commits GitHub named as unmet', { policyMessage: 'Commits must have verified signatures.' }, 'review required; signed commits'],
       ['a branch behind its base', { review: 'APPROVED', mergeStateStatus: 'BEHIND', policyMessage: 'the head branch is not up to date with the base branch.' }, 'branch is behind its base'],
-      ['unreadable branch rules', { rulesUnreadable: true }, 'review required (GitHub could not list every other branch rule)'],
+      ['unreadable branch rules', { rulesUnreadable: true }, 'review required'],
       ['an unread check rollup', { aggregate: true, required: true }, 'review required'],
       ['a merge state GitHub cannot confirm', { review: 'APPROVED', mergeStateStatus: 'UNKNOWN' }, 'branch rules GitHub did not name'],
     ] as const)('bypasses %s too', async (_name, options, rules) => {

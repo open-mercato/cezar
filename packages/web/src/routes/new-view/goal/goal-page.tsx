@@ -97,6 +97,21 @@ const NO_SUCCESSOR = (): string | undefined => undefined
 const mergeRunning = (decision: Decision): boolean => decision.kind === 'action' && decision.status === 'running'
 
 /**
+ * The reply line's pager over the cards on show. A merge being run is shown, not counted (it is no
+ * longer a question): its line says how many still wait instead, and ‹ › reach every card on show (#2763).
+ */
+export function replyPager(shown: readonly Decision[], index: number, answered: number) {
+  const counted = shown.filter((entry) => !mergeRunning(entry)).length
+  const current = shown[index]
+  return {
+    position: answered + shown.slice(0, index).filter((entry) => !mergeRunning(entry)).length + 1,
+    total: answered + counted,
+    waiting: current && mergeRunning(current) ? counted : undefined,
+    movable: shown.length > 1,
+  }
+}
+
+/**
  * How many decisions were settled while the page was open, so "2 of 2" survives the first answer.
  * One `withdrawn` (merge proposals switched off) was never answered: it leaves the count too.
  */
@@ -1059,9 +1074,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   key={inQuestionStack ? replying.id : cursor.key ?? replying.id}
                   draftKey={chatDraftKey.goalQuestion(chat.key, inQuestionStack ? replying.id : cursor.key ?? replying.id)}
                   decision={replying}
-                  // A merge being run is shown, not counted: it is no longer a question (#2763).
-                  position={inQuestionStack || mergeRunning(replying) ? 1 : answered + shown.slice(0, cursor.index).filter((entry) => !mergeRunning(entry)).length + 1}
-                  total={inQuestionStack || mergeRunning(replying) ? 1 : answered + shown.filter((entry) => !mergeRunning(entry)).length}
+                  {...(inQuestionStack ? { position: 1, total: 1, movable: false } : replyPager(shown, cursor.index, answered))}
                   onPrev={inQuestionStack ? undefined : cursor.prev}
                   onNext={inQuestionStack ? undefined : cursor.next}
                   tasks={tasks}

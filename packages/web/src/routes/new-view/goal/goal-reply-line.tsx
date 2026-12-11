@@ -594,10 +594,14 @@ function FoldedBar({ decision, label, onUnfold }: { decision: Decision; label: s
  * question and the manager's reason, its choices, and your own words in its input. Nothing is
  * stacked on it; the stream keeps a quiet "Asked you" marker where it was asked.
  */
-export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext, draftKey, completion }: {
+export function GoalReplyLine({ decision, position, total, waiting, movable, tasks, ownerId, onDecide, onAnswerSplit, onAnswerAsk, onSkipAsk, onSend, onPrev, onNext, draftKey, completion }: {
   decision: Decision
   position: number
   total: number
+  /** A merge being run is not counted (#2763): its line says how many cards still wait behind it instead. */
+  waiting?: number | undefined
+  /** Whether another card is there to move to; defaults to `total > 1`. */
+  movable?: boolean | undefined
   /** Move through the open questions (‹ ›, ←/→, a swipe); moving on keeps this one open. */
   onPrev?: (() => void) | undefined
   onNext?: (() => void) | undefined
@@ -617,9 +621,9 @@ export function GoalReplyLine({ decision, position, total, tasks, ownerId, onDec
 }) {
   const scope = useContext(GoalScopeContext)
   const receipt = decision.kind === 'assistant' ? decision.reviewPublishReceipt : undefined
-  const label = `${replyLabel(decision)}${total > 1 ? ` · ${position} of ${total}` : ''}`
+  const label = `${replyLabel(decision)}${waiting !== undefined ? (waiting > 0 ? ` · ${waiting} more waiting` : '') : total > 1 ? ` · ${position} of ${total}` : ''}`
   const box = useRef<HTMLDivElement>(null)
-  const canMove = Boolean(onPrev && onNext) && total > 1
+  const canMove = Boolean(onPrev && onNext) && (movable ?? total > 1)
   const prev = () => onPrev?.()
   const next = () => onNext?.()
   useQuestionKeys(box, canMove, prev, next)
