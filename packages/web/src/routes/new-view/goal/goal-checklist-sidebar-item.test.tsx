@@ -116,10 +116,12 @@ describe('ChecklistSidebarItem', () => {
     expect(slot.className).toContain('absolute')
     // WCAG 2.5.8: a 24px hit target, overlaid so the title never moves.
     expect(slot.className).toContain('size-6')
+    // The 24px hit target fills the 16px scroller gutter, clear of the title.
+    expect(slot.className).toContain('-left-4')
     // The row's hover zone covers the grip gutter, so a pointer arriving from the left reveals it.
     const row = handle.closest(`[data-slot="whats-left-item-${item.id}"]`)!
-    expect(row.className).toContain('before:-left-3')
-    expect(row.className).toContain('before:w-3')
+    expect(row.className).toContain('before:-left-4')
+    expect(row.className).toContain('before:w-4')
   })
 
   it('shows "Awaiting you" on a row waiting on the user, with or without running work', () => {
@@ -127,10 +129,12 @@ describe('ChecklistSidebarItem', () => {
     const props = { item: waiting, expanded: false, onExpand: vi.fn(), onRequestRemoval: vi.fn(), detail: null, startingGap: false }
     const { container, rerender } = render(<ChecklistSidebarItem {...props} />, { wrapper: MemoryRouter })
     expect(container.querySelector('[data-slot="checklist-item-attention"]')!.textContent).toBe('Awaiting you')
+    // Focus reads the description, browse mode the visible line: each hears the status once.
     expect(screen.getByRole('button', { name: item.title, description: 'Awaiting you' })).toBeTruthy()
 
     rerender(<ChecklistSidebarItem {...props} running />)
     expect(container.querySelector('[data-slot="checklist-item-attention"]')!.textContent).toBe('Awaiting you')
+    expect(screen.getByText('Awaiting you', { selector: '[data-slot="checklist-item-attention"] span' }).hasAttribute('aria-hidden')).toBe(false)
     expect(screen.getByRole('button', { name: item.title, description: 'Awaiting you · work is running' })).toBeTruthy()
 
     rerender(<ChecklistSidebarItem {...props} item={{ ...waiting, done: true }} />)
@@ -147,7 +151,7 @@ describe('ChecklistSidebarItem', () => {
       startingGap={false}
       running
     />, { wrapper: MemoryRouter })
-    expect(container.querySelector('[data-slot="checklist-item-title"]')!.classList.contains('checklist-shimmer')).toBe(true)
+    expect(container.querySelector('[data-slot="checklist-item-title"]')!.classList.contains('shimmer')).toBe(true)
     expect(screen.getByRole('button', { name: item.title, description: 'Working' })).toBeTruthy()
 
     rerender(<ChecklistSidebarItem
