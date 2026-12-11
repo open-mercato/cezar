@@ -25,6 +25,7 @@ import { Input } from '@/components/ui/input'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { toast } from '@/components/ui/toaster'
 import { reopenSkippedCard, skipCard } from '@/api/attention-skips'
+import { scrollWithin } from '@/lib/scroll-within'
 import { cn } from '@/lib/utils'
 import { ManagerAvatar } from '@/routes/manager/manager-avatar'
 import { useDismissStaleMerges, type DecideAction } from '@/routes/manager/manager-approval'
@@ -209,7 +210,8 @@ function GoalChat({ box, manager, goal, messages, loading = false, decisions, me
       ? node.querySelector<HTMLElement>(`[id="${CSS.escape(safeDecode(hash.slice(1)))}"]`)
       : messageId ? node.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`) : null
     if (target && !target.hidden) {
-      target.scrollIntoView({ block: 'center' })
+      // Only the transcript scrolls: scrollIntoView would also move the page's clipped boxes (item-fd376e).
+      scrollWithin(node, target)
       if (messageId) {
         const ring = ['rounded-xl', 'ring-2', 'ring-primary/50', 'ring-offset-4', 'ring-offset-background']
         target.classList.add(...ring)
@@ -1023,7 +1025,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       <GoalPrStatusesContext.Provider value={taskView.prStatuses}>
       {/* The rail's PR chips read conflicts and the status card from here, as the tasks list's do. */}
       <ReferenceStatusProvider requests={taskView.tasks.flatMap((task) => (task.prNumber !== undefined ? [{ projectId: task.projectId, kind: 'PR' as const, number: task.prNumber }] : []))}>
-      <div ref={goalLayout} data-slot="goal-page" className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-hidden" onClickCapture={rememberListScroll} onScrollCapture={rememberListScroll}>
+      <div ref={goalLayout} data-slot="goal-page" className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-clip" onClickCapture={rememberListScroll} onScrollCapture={rememberListScroll}>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {retainedList ? (
               <div hidden={Boolean(openTask)} className="flex min-h-0 flex-1 flex-col">

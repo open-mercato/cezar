@@ -66,7 +66,9 @@ export function createChecklistItemActions({ client, managerId, goalId, paused, 
         client.setQueryData<ManagerMessagesResponse>(goalQueryKeys.messages(managerId, goalId), (response) =>
           response ? { ...response, messages: [...response.messages.filter((m) => m.id !== message.id), message] } : response)
         void client.invalidateQueries({ queryKey: goalQueryKeys.messages(managerId, goalId), exact: true })
-        navigate(`${goalPath(managerId, goalId)}#message-${encodeURIComponent(message.id)}`)
+        // Back to the chat (the phone's checklist is a list over it); your own message pins it to the end.
+        // No `#message-` anchor: it kept re-centering on every streamed reply.
+        navigate(goalPath(managerId, goalId))
       } catch (cause) {
         failed('Could not ask for status')(cause)
       }

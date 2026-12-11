@@ -217,7 +217,9 @@ describe('GoalPage layout (item-937413)', () => {
     const layout = document.querySelector('[data-slot="goal-page"]') as HTMLElement
     // Its own stacking context: the rail's z-10 chips can never paint over the header.
     expect(layout.className).toContain('isolate')
-    expect(layout.className).toContain('overflow-hidden')
+    // Clipped, never a hidden scroll box that scrollIntoView could move (item-fd376e).
+    expect(layout.className).toContain('overflow-clip')
+    expect(layout.className).not.toContain('overflow-hidden')
   })
 })
 
@@ -845,6 +847,14 @@ describe('goal decision links', () => {
     expect(screen.getByText('Needs your answer · 3 of 3')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Next question' }))
     expect(selected()).toBe('q1')
+  })
+
+  it('scrolls only the transcript to a linked chat message, never the page around it (item-fd376e)', () => {
+    mocks.messages = [{ id: 'u1', seq: 1, at: '2026-12-03T08:00:00.000Z', kind: 'user', text: 'A synthetic question.' }]
+    render(page('#message-u1'))
+    expect(document.querySelector('[data-message-id="u1"]')).toBeTruthy()
+    // scrollIntoView also scrolls the shell's clipped boxes, which shifted the whole app.
+    expect(HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled()
   })
 
   it('waits for a late card and advances normally when that card closes', () => {
