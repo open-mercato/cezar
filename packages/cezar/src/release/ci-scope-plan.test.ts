@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 // every shard (green and untested) or pays for runners a small PR does not need.
 
 const root = new URL('../../../../', import.meta.url);
-type Shard = { shard: number; of: number; seconds: number; files: string };
+type Shard = { shard: number; of: number; seconds: number; files: string[] };
 const { planShards, parseDurations, DEFAULT, OVERHEAD, WORKERS, TARGET, MAX_SHARDS } = (await import(
   new URL('scripts/ci-plan-tests.mjs', root).href
 )) as {
@@ -18,7 +18,7 @@ const { planShards, parseDurations, DEFAULT, OVERHEAD, WORKERS, TARGET, MAX_SHAR
   MAX_SHARDS: number;
 };
 const files = (n: number, prefix = 'packages/web/src/x') => Array.from({ length: n }, (_, i) => `${prefix}${i}.test.ts`);
-const listed = (shards: Shard[]) => shards.flatMap((s) => s.files.split(' ').filter(Boolean));
+const listed = (shards: Shard[]) => shards.flatMap((s) => s.files);
 
 describe('ci unit-test plan', () => {
   it('plans nothing for no files', () => {
@@ -47,8 +47,13 @@ describe('ci unit-test plan', () => {
     expect(listed(shards).sort()).toEqual([...all].sort());
     const loads = shards.map((s) => s.seconds);
     expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(80 + OVERHEAD + 1);
-    const heavy = shards.filter((s) => [all[0], all[1], all[2]].some((f) => s.files.split(' ').includes(f!)));
+    const heavy = shards.filter((s) => [all[0], all[1], all[2]].some((f) => s.files.includes(f!)));
     expect(new Set(heavy.map((s) => s.shard)).size).toBe(3);
+  });
+
+  it('refuses paths that are not plain test files', () => {
+    for (const bad of ['packages/web/src/a b.test.ts', 'packages/web/src/x.ts', "packages/web/src/x'.test.ts", 'packages/web/src/$(x).test.ts'])
+      expect(() => planShards([bad]), bad).toThrow(/not a plain test file path/);
   });
 
   it('parses per-file durations from a vitest log and keeps the committed list valid', () => {

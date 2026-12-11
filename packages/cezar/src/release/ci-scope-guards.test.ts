@@ -13,7 +13,10 @@ const { TREE_GUARDS } = (await import(new URL('scripts/ci-scope.mjs', new URL('.
 };
 
 const TEST_ROOTS = ['packages/cezar/src', 'packages/api-client/src', 'packages/contract/src', 'packages/web/src', 'packages/desktop/scripts'];
-const ANCHORED = /import\.meta\.(url|dirname|glob)|__dirname/;
+// Anchored at the test's own location, or at the working directory vitest runs in.
+const ANCHORED = /import\.meta\.(url|dirname|glob)|__dirname|process\.cwd\(\)/;
+// `?raw`, `?inline` and `?url` imports: vite loads the file, vitest's `related` graph cannot see it.
+const QUERY_IMPORT = /(?:from\s*|import\s*\(\s*|import\s+)['"`][^'"`]+\?(raw|inline|url)['"`]|query:\s*['"`]\?(raw|inline|url)['"`]/;
 const READS = /\b(readFileSync|readFile|readdirSync|readdir|globSync|glob|createReadStream)\(|import\.meta\.glob\s*(<[^>]*>)?\(/;
 const STARTS = /new URL\(\s*['"`][^'"`]*\.(ts|tsx|mts|mjs)['"`]\s*,\s*import\.meta\.url\s*\)|'src',\s*'index\.ts'/;
 const SOURCE_LITERAL = /['"`][^'"`\s]*\.(ts|tsx|mts|mjs)['"`]/;
@@ -104,6 +107,11 @@ const NOT_SOURCE_READERS = new Set([
   'packages/cezar/src/webhooks/transport-retry-after.test.ts',
   'packages/cezar/src/workflows/check-step.test.ts',
   'packages/cezar/src/workspace/heavy-slots.test.ts',
+  // Use `process.cwd()` only as a value (a spawn cwd, a redaction sample); read temp files.
+  'packages/cezar/src/core/antigravity-runner.test.ts',
+  'packages/cezar/src/core/codex-app-server-transport.test.ts',
+  'packages/cezar/src/core/codex-restricted-pipeline.test.ts',
+  'packages/cezar/src/telemetry.test.ts',
   'packages/cezar/src/core/child-kill-guard.test.ts',
   'packages/cezar/src/crash-logging.test.ts',
   'packages/cezar/src/workflows/check-process.test.ts',
@@ -121,7 +129,7 @@ const readers = TEST_ROOTS.flatMap((dir) => walk(join(root, dir)))
   .map((path) => relative(root, path).split('\\').join('/'))
   .filter((path) => {
     const text = readFileSync(join(root, path), 'utf8');
-    return ANCHORED.test(text) && (READS.test(text) || STARTS.test(text) || joinsSourcePath(text));
+    return QUERY_IMPORT.test(text) || (ANCHORED.test(text) && (READS.test(text) || STARTS.test(text) || joinsSourcePath(text)));
   });
 
 describe('ci scope tree guards', () => {
@@ -130,6 +138,7 @@ describe('ci scope tree guards', () => {
       'packages/web/src/design-guardian.test.ts',
       'packages/cezar/src/control-lines.guard.test.ts',
       'packages/cezar/src/core/runner-union.test.ts',
+      'packages/web/src/dashboard-loading.test.ts',
     ]));
   });
 

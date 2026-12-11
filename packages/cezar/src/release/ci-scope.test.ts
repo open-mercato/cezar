@@ -9,15 +9,16 @@ import { parse } from 'yaml';
 
 const root = new URL('../../../../', import.meta.url);
 const script = fileURLToPath(new URL('scripts/ci-scope.mjs', root));
-type Scope = { code: boolean; tests: 'none' | 'related' | 'full'; platform: boolean; related: string[] };
-const { DOCS_ONLY, TREE_GUARDS, DATA_READERS, RELATED_CAP, decideScope, suitesNeeded } = (await import(
+type Scope = { code: boolean; tests: 'none' | 'related' | 'full'; platform: boolean; package: boolean; related: string[] };
+const { DOCS_ONLY, TREE_GUARDS, DATA_READERS, RELATED_CAP, decideScope, suitesNeeded, platformSensitiveFiles } = (await import(
   new URL('scripts/ci-scope.mjs', root).href
 )) as {
   DOCS_ONLY: string[];
   TREE_GUARDS: Record<string, string[]>;
   DATA_READERS: Record<string, string[]>;
   RELATED_CAP: number;
-  decideScope: (lines: string[]) => Scope;
+  decideScope: (lines: string[], options?: { platformFiles?: Set<string> }) => Scope;
+  platformSensitiveFiles: (root: string) => Set<string>;
   suitesNeeded: (paths: string[]) => boolean;
 };
 const load = (rel: string) => parse(readFileSync(new URL(rel, root), 'utf8')) as Record<string, any>;
@@ -48,11 +49,13 @@ describe('ci scope', () => {
 
   it('prints GITHUB_OUTPUT lines', () => {
     const run = (input: string) => execFileSync('node', [script], { input, encoding: 'utf8' }).trim();
-    expect(run('.ai/specs/x.md\n')).toBe('code=false\ntests=none\nplatform=false\nrelated<<CI_SCOPE_EOF\nCI_SCOPE_EOF');
-    expect(run('M\tpackage.json\n')).toContain('code=true\ntests=full\nplatform=true');
+    expect(run('.ai/specs/x.md\n')).toBe('code=false\ntests=none\nplatform=false\npackage=false\nrelated<<CI_SCOPE_EOF\nCI_SCOPE_EOF');
+    expect(run('M\tpackage.json\n')).toContain('code=true\ntests=full\nplatform=true\npackage=true');
+    // The CLI derives the OS-branching modules the platform suites reach.
+    expect(run('M\tpackages/cezar/src/runtime/process-identity.ts\n')).toContain('platform=true\npackage=true');
     expect(run('')).toContain('tests=full');
     const related = run('M\tpackages/web/src/lib/x.ts\n');
-    expect(related).toContain('tests=related\nplatform=false\nrelated<<CI_SCOPE_EOF\n');
+    expect(related).toContain('tests=related\nplatform=false\npackage=false\nrelated<<CI_SCOPE_EOF\n');
     expect(related).toContain('\npackages/web/src/lib/x.ts\n');
   });
 
@@ -77,6 +80,8 @@ describe('ci scope', () => {
     ]));
     expect(decideScope(['packages/cezar/src/index.ts']).related).toContain('packages/cezar/src/api-origin.test.ts');
     expect(decideScope(['packages/cezar/src/git-worktree.ts']).related).toContain('packages/cezar/src/git-worktree-skill-links.test.ts');
+    // `?raw` imports are invisible to `vitest related`.
+    expect(decideScope(['packages/web/src/routes.tsx']).related).toContain('packages/web/src/dashboard-loading.test.ts');
   });
 
   it('names only tests and paths that exist', () => {
@@ -99,6 +104,27 @@ describe('ci scope', () => {
       'alias-cezar/package.json',
     ]) expect(decideScope([path]).platform, path).toBe(true);
     expect(decideScope(['package-lock.json']).platform).toBe(true);
+    for (const path of ['packages/cezar/src/runtime/process-identity.ts', 'packages/cezar/src/core/process-launch.ts', 'packages/cezar/src/core/secret-redaction.ts'])
+      expect(decideScope([path]).platform, path).toBe(true);
+  });
+
+  it('derives the OS-branching modules the platform suites reach', () => {
+    const files = platformSensitiveFiles(fileURLToPath(root));
+    for (const path of ['packages/cezar/src/runtime/process-identity.ts', 'packages/cezar/src/core/process-launch.ts', 'packages/cezar/src/webhooks/platform.ts'])
+      expect(files.has(path), path).toBe(true);
+    for (const path of files) expect(existsSync(new URL(path, root)), path).toBe(true);
+    expect([...files].some((path) => path.includes('.test.'))).toBe(false);
+    const run = decideScope(['packages/cezar/src/workflows/x.ts'], { platformFiles: new Set(['packages/cezar/src/workflows/x.ts']) });
+    expect(run).toMatchObject({ platform: true, package: true });
+  });
+
+  it('runs the packaged CLI legs for platform, boot and packaging paths only', () => {
+    for (const path of ['packages/cezar/src/index.ts', 'packages/cezar/src/server/node-adapter.ts', 'packages/cezar/src/self-update/installer.ts'])
+      expect(decideScope([path]), path).toMatchObject({ platform: false, package: true });
+    for (const path of ['packages/cezar/src/webhooks/outbox.ts', 'packages/cezar/package.json'])
+      expect(decideScope([path]).package, path).toBe(true);
+    for (const path of ['packages/cezar/src/managers/x.ts', 'packages/web/src/x.tsx', 'packages/cezar/src/server/goals-routes.ts'])
+      expect(decideScope([path]).package, path).toBe(false);
   });
 
   it('maps data files to the tests that read them, and skips prose no test reads', () => {
@@ -140,6 +166,17 @@ describe('ci scope', () => {
     expect(decideScope(many).tests).toBe('full');
   });
 
+  it('typechecks in CI exactly what `npm run typecheck` does, minus the server build', () => {
+    const scripts = (JSON.parse(readFileSync(new URL('package.json', root), 'utf8')) as { scripts: Record<string, string> }).scripts;
+    const steps = (script: string) => script.split('&&').map((step) => step.trim());
+    expect(scripts['typecheck:web']).toBe('npm run build:server && npm run typecheck -w @open-mercato/cezar-web');
+    const expected = steps(scripts.typecheck!).flatMap((step) => (step === 'npm run typecheck:web' ? steps(scripts['typecheck:web']!).slice(1) : [step]));
+    expect(steps(scripts['typecheck:ci']!)).toEqual(expected);
+    const verify = load('.github/workflows/ci.yml').jobs.verify.steps;
+    expect(verify.some((s: any) => s.run === 'npm run typecheck:ci')).toBe(true);
+    expect(verify.findIndex((s: any) => s.run === 'npm run build')).toBeLessThan(verify.findIndex((s: any) => s.run === 'npm run typecheck:ci'));
+  });
+
   it('keeps codeql.yml paths-ignore equal to the docs-only set', () => {
     const ignored = load('.github/workflows/codeql.yml').on.pull_request['paths-ignore'];
     expect(ignored).toEqual(DOCS_ONLY.map((prefix) => `${prefix}**`));
@@ -154,6 +191,11 @@ describe('ci scope', () => {
     expect(jobs.plan.steps.some((s: any) => String(s.run).includes('node scripts/ci-plan-tests.mjs plan'))).toBe(true);
     expect(jobs.unit.needs).toBe('plan');
     expect(jobs.unit.strategy.matrix).toContain('needs.plan.outputs.matrix');
+    // Exact paths through the planner, never substring filters or word splitting.
+    const runStep = jobs.unit.steps.find((s: any) => String(s.run).includes('ci-plan-tests.mjs run'));
+    expect(runStep.env.FILES).toBe('${{ toJSON(matrix.files) }}');
+    expect(jobs['packaged-cli'].if).toBe("needs.scope.outputs.package == 'true'");
+    expect(jobs.scope.outputs.package).toContain('steps.diff.outputs.package');
     // The required names: a matrix job skipped whole reports under its unexpanded name, so the
     // summary runs unless the run was cancelled and fails on a failed scope, plan or shard.
     expect(jobs.vitest.name).toBe('Server and cockpit unit suites (${{ matrix.shard }}/3)');
@@ -166,10 +208,13 @@ describe('ci scope', () => {
     expect(load('.github/workflows/ci.yml').on.pull_request.types).toContain('ready_for_review');
   });
 
-  it('sums the run up in one check that a superseded, cancelled run skips', () => {
+  it('sums the run up in one check: cancelled fails unless a newer commit superseded the run', () => {
     const { jobs } = load('.github/workflows/ci.yml');
-    expect(jobs['ci-ok'].if).toBe('${{ !cancelled() }}');
-    expect(jobs['ci-ok'].needs).toEqual(expect.arrayContaining(['scope', 'plan', 'unit', 'vitest', 'verify', 'webhooks-cross-platform']));
+    expect(jobs['ci-ok'].if).toBe('always()');
+    expect(jobs['ci-ok'].needs).toEqual(expect.arrayContaining(['scope', 'plan', 'unit', 'vitest', 'verify', 'webhooks-cross-platform', 'packaged-cli']));
+    const script = String(jobs['ci-ok'].steps[0].run);
+    expect(script).toContain('cancelled) cancelled=true');
+    expect(script).toContain('"$head" != "$SHA"');
     expect(jobs['publish-snapshot'].if).toContain('!cancelled()');
   });
 });

@@ -5,7 +5,8 @@
 //   platform=true|false    the cross-platform webhook/worktree job runs
 //   related<<…             the files handed to `vitest related` when tests=related
 // Any doubt falls toward running more: an unknown path, a deletion or a shared root runs it all.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Root `*.md` is NOT here: `bc-route-inventory.test.ts` reads BACKWARD_COMPATIBILITY.md.
@@ -72,6 +73,8 @@ export const TREE_GUARDS = {
   'packages/cezar/src/workspace/home-safety-isolation.test.ts': [`${CEZAR}workspace/`, `${CEZAR}paths.ts`],
   // Cockpit sweeps over source text.
   'packages/web/src/design-guardian.test.ts': [WEB, 'packages/web/e2e/'],
+  // `?raw` imports: vitest's graph does not follow them to the file on disk.
+  'packages/web/src/dashboard-loading.test.ts': [`${WEB}routes.tsx`],
   'packages/web/src/components/kit-contract.test.ts': [`${WEB}components/`],
   'packages/web/src/routes/automations/design-sweep.test.ts': [
     `${WEB}routes/automations/`,
@@ -123,18 +126,72 @@ const NO_TESTS = [/^docs\/(?!site\/).+\.md$/, /^docs\/site\//, /^[^/]+\.md$/, /^
 // import edge leads to them, so they run the whole suite.
 const FIXTURES = [/(^|\/)(__fixtures__|fixtures|test-fixtures)\//, /\.testkit\.[^/]+$/];
 
-// The cross-platform job tests webhook ownership, worktree removal, Windows handoff pipes, test
-// home isolation and the installed package: a PR runs it only when one of those changes.
+// The cross-platform job tests webhook ownership, worktree removal, Windows handoff pipes and test
+// home isolation: a PR runs it when one of those changes, when a module they reach branches on the
+// OS (`platformSensitiveFiles`, derived from their import graph), or when packaging changes.
 const PLATFORM = [
   /^packages\/cezar\/src\/webhooks\//,
   /^packages\/cezar\/src\/git-worktree/,
   /^packages\/cezar\/src\/handoff/,
   /^packages\/cezar\/src\/workspace\/home-safety/,
   /^packages\/cezar\/src\/paths\.ts$/,
+  /^packages\/cezar\/src\/runtime\//,
+  /^packages\/cezar\/src\/core\/process-launch\.ts$/,
+  /^packages\/cezar\/src\/core\/secret-redaction\.ts$/,
   /^packages\/cezar\/(package\.json|bin\/|scripts\/|test\/)/,
   /^packages\/(api-client|contract)\/package\.json$/,
   /^alias-cezar/,
 ];
+
+// The packaged-CLI legs (macOS, Windows) install the release tarball and boot it: they also run for
+// the CLI entry, its boot and lock path, the HTTP adapter, the static UI and self-update. Any other
+// server change is covered on Linux by `verify`, and on every OS by the full run after merge.
+const PACKAGE = [
+  /^packages\/cezar\/src\/index\.ts$/,
+  /^packages\/cezar\/src\/server\/(node-adapter|static-ui)/,
+  /^packages\/cezar\/src\/self-update\//,
+];
+
+// The suites the cross-platform job runs, the seeds of `platformSensitiveFiles`.
+export const PLATFORM_SUITES = [
+  /^packages\/cezar\/src\/webhooks\/.+\.test\.ts$/,
+  /^packages\/cezar\/src\/git-worktree-remove\.test\.ts$/,
+  /^packages\/cezar\/src\/handoff-cli\.test\.ts$/,
+  /^packages\/cezar\/src\/workspace\/home-safety[^/]*\.test\.ts$/,
+];
+const OS_BRANCH = /process\.platform|\bplatform\(\)|['"](win32|darwin)['"]|powershell|\\\\\.\\pipe/i;
+const IMPORT = /(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|import\s+['"]([^'"]+)['"]/g;
+const PACKAGE_ENTRY = {
+  '@open-mercato/cezar-contract': 'packages/contract/src/index.ts',
+  '@open-mercato/cezar-api-client': 'packages/api-client/src/index.ts',
+};
+
+/** Source files the platform suites reach through static imports that branch on the OS. */
+export function platformSensitiveFiles(root) {
+  const isFile = (path) => existsSync(join(root, path)) && statSync(join(root, path)).isFile();
+  const resolveImport = (from, spec) => {
+    if (PACKAGE_ENTRY[spec]) return PACKAGE_ENTRY[spec];
+    if (!spec.startsWith('.')) return null;
+    const base = join(dirname(from), spec.replace(/\?.*$/, ''));
+    return [base, base.replace(/\.js$/, '.ts'), `${base}.ts`, `${base}.tsx`, join(base, 'index.ts')].find(isFile) ?? null;
+  };
+  const walk = (dir) => readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    return entry.isDirectory() ? walk(path) : [path];
+  });
+  const seen = new Set();
+  const stack = walk('packages/cezar/src').filter((path) => PLATFORM_SUITES.some((re) => re.test(path)));
+  while (stack.length > 0) {
+    const file = stack.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    for (const m of readFileSync(join(root, file), 'utf8').matchAll(IMPORT)) {
+      const next = resolveImport(file, m[1] ?? m[2] ?? m[3]);
+      if (next && !seen.has(next)) stack.push(next);
+    }
+  }
+  return new Set([...seen].filter((path) => !path.includes('.test.') && OS_BRANCH.test(readFileSync(join(root, path), 'utf8'))).map((path) => relative('.', path)));
+}
 
 // Past this many source files a related run walks as much as the full suite does.
 export const RELATED_CAP = 300;
@@ -147,19 +204,21 @@ function parseLine(line) {
 }
 
 /** The scope a PR owes; no paths at all is the full run. */
-export function decideScope(lines) {
+export function decideScope(lines, { platformFiles = new Set() } = {}) {
   const changed = lines.filter((line) => line.trim()).map(parseLine);
-  const full = { code: true, tests: 'full', platform: true, related: [] };
+  const full = { code: true, tests: 'full', platform: true, package: true, related: [] };
   if (changed.length === 0) return full;
   let code = false;
   let platform = false;
+  let packaged = false;
   let runsTests = false;
   const related = new Set();
   for (const [status, path] of changed) {
     // A quoted path (non-ASCII under core.quotePath) matches nothing below: it runs everything.
     if (DOCS_ONLY.some((prefix) => path.startsWith(prefix))) continue;
     code = true;
-    if (PLATFORM.some((re) => re.test(path))) platform = true;
+    if (PLATFORM.some((re) => re.test(path)) || platformFiles.has(path)) platform = packaged = true;
+    if (PACKAGE.some((re) => re.test(path))) packaged = true;
     for (const [test, reads] of Object.entries(TREE_GUARDS)) {
       if (!reads.some((prefix) => path.startsWith(prefix))) continue;
       related.add(test);
@@ -178,8 +237,8 @@ export function decideScope(lines) {
     runsTests = true;
   }
   if (related.size > RELATED_CAP) return full;
-  if (!runsTests) return { code, tests: 'none', platform, related: [] };
-  return { code, tests: 'related', platform, related: [...related].sort() };
+  if (!runsTests) return { code, tests: 'none', platform, package: packaged, related: [] };
+  return { code, tests: 'related', platform, package: packaged, related: [...related].sort() };
 }
 
 /** `true` when any changed path can reach a suite; no paths at all is `true`. */
@@ -188,11 +247,13 @@ export function suitesNeeded(paths) {
 }
 
 export function formatOutput(scope) {
-  const out = [`code=${scope.code}`, `tests=${scope.tests}`, `platform=${scope.platform}`];
+  const out = [`code=${scope.code}`, `tests=${scope.tests}`, `platform=${scope.platform}`, `package=${scope.package}`];
   out.push('related<<CI_SCOPE_EOF', ...scope.related, 'CI_SCOPE_EOF');
   return out.join('\n');
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  console.log(formatOutput(decideScope(readFileSync(0, 'utf8').split('\n'))));
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const platformFiles = platformSensitiveFiles(root);
+  console.log(formatOutput(decideScope(readFileSync(0, 'utf8').split('\n'), { platformFiles })));
 }

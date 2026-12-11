@@ -40,6 +40,7 @@ jobs:
       code: ${{ steps.diff.outputs.code }}
       tests: ${{ steps.diff.outputs.tests }}
       platform: ${{ steps.diff.outputs.platform }}
+      package: ${{ steps.diff.outputs.package }}
       related: ${{ steps.diff.outputs.related }}
 
     steps:
@@ -56,7 +57,7 @@ jobs:
           FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
           REPLAY: ${{ inputs.changed-files }}
         run: |
-          full() { printf 'code=true\ntests=full\nplatform=true\n' >> "$GITHUB_OUTPUT"; }
+          full() { printf 'code=true\ntests=full\nplatform=true\npackage=true\n' >> "$GITHUB_OUTPUT"; }
           if [ "$EVENT" = "workflow_dispatch" ] && [ -n "$REPLAY" ]; then
             files=$(printf '%s\n' "$REPLAY" | tr ' ' '\n' | sed '/^$/d')
           elif [ "$EVENT" = "pull_request" ] && [ "$FULL_LABEL" != "true" ]; then
@@ -119,7 +120,7 @@ jobs:
     strategy:
       fail-fast: false
       # The fallback only keeps the expression valid when `plan` was skipped and `if` already said no.
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix || '{"include":[{"shard":0,"of":0,"files":""}]}') }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix || '{"include":[{"shard":0,"of":0,"files":[]}]}') }}
 
     steps:
       - name: Check out repository
@@ -134,13 +135,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # One worker per vCPU: the root config's cap of 2 is for a busy development machine.
+      # Exactly the planned paths (no substring filters) as a JSON array, and a failure when vitest
+      # finds fewer. One worker per vCPU: the root config's cap of 2 is for a development machine.
       - name: Run the shard's test files
         env:
-          FILES: ${{ matrix.files }}
-        run: |
-          read -ra files <<< "$FILES"
-          npm test -- --maxWorkers="$(nproc)" "${files[@]}"
+          FILES: ${{ toJSON(matrix.files) }}
+        run: MAX_WORKERS="$(nproc)" node scripts/ci-plan-tests.mjs run
 
   # The three names branch protection requires on `main` and release lines, kept as a summary of
   # `plan` and `unit`: skipped (docs, prose) passes, a failed or missing plan or shard fails.
@@ -196,13 +196,9 @@ jobs:
       - name: Build application
         run: npm run build
 
+      # `typecheck:ci` is `typecheck` minus the server build; ci-scope.test.ts keeps them in step.
       - name: Typecheck
-        run: |
-          npm run typecheck:contract
-          npm run typecheck:client
-          npm run typecheck:server
-          npm run typecheck -w @open-mercato/cezar-web
-          npm run typecheck:release
+        run: npm run typecheck:ci
 
       - name: Run unit tests
         run: npm run test:unit
@@ -221,10 +217,9 @@ jobs:
           (cd alias-cezar && npm pack --dry-run --ignore-scripts)
           (cd alias-cezar-run && npm pack --dry-run --ignore-scripts)
 
-  # Exercise filesystem ownership/recovery on every supported OS, and build and test the
-  # installed release package on macOS and Windows (Linux does that in `verify`). A PR runs it
-  # only when webhook, worktree, handoff or packaging code changes (`platform`, ci-scope.mjs).
-  # The Windows webhook suite (serial, ~3 min) is split in two and runs beside the package legs.
+  # Exercise filesystem ownership/recovery on every supported OS. A PR runs it only when webhook,
+  # worktree, handoff or home-isolation code changes, or a module those suites reach branches on
+  # the OS (`platform`, ci-scope.mjs). The Windows webhook suite (serial, ~3 min) runs in halves.
   webhooks-cross-platform:
     name: ${{ matrix.name }}
     needs: scope
@@ -236,12 +231,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Webhook ownership on ubuntu-latest, os: ubuntu-latest, part: suite }
-          - { name: Webhook ownership on macos-latest, os: macos-latest, part: suite }
-          - { name: Webhook ownership on windows-latest (1/2), os: windows-latest, part: suite, shard: 1 }
-          - { name: Webhook ownership on windows-latest (2/2), os: windows-latest, part: suite, shard: 2 }
-          - { name: Packaged CLI on macos-latest, os: macos-latest, part: package }
-          - { name: Packaged CLI on windows-latest, os: windows-latest, part: package }
+          - { name: Webhook ownership on ubuntu-latest, os: ubuntu-latest }
+          - { name: Webhook ownership on macos-latest, os: macos-latest }
+          - { name: Webhook ownership on windows-latest (1/2), os: windows-latest, shard: 1 }
+          - { name: Webhook ownership on windows-latest (2/2), os: windows-latest, shard: 2 }
 
     steps:
       - name: Check out repository
@@ -257,33 +250,58 @@ jobs:
         run: npm ci
 
       - name: Run the webhook suite
-        if: matrix.part == 'suite' && runner.os != 'Windows'
+        if: runner.os != 'Windows'
         run: npm test -- packages/cezar/src/webhooks
 
       - name: Run the worktree cleanup suite on Windows
-        if: matrix.part == 'suite' && runner.os == 'Windows' && matrix.shard == 1
+        if: runner.os == 'Windows' && matrix.shard == 1
         run: npm test -- packages/cezar/src/git-worktree-remove.test.ts
 
       - name: Test handoff over Windows named pipes
-        if: matrix.part == 'suite' && runner.os == 'Windows' && matrix.shard == 1
+        if: runner.os == 'Windows' && matrix.shard == 1
         run: npm test -- packages/cezar/src/handoff-cli.test.ts
 
       # A cold Windows PowerShell probe is intentionally fail-closed and expensive. Serial files
       # avoid a worker-start stampede while the first successful probe populates its process cache.
       - name: Run the webhook suite on Windows
-        if: matrix.part == 'suite' && runner.os == 'Windows'
+        if: runner.os == 'Windows'
         run: npm test -- packages/cezar/src/webhooks --shard=${{ matrix.shard }}/2 --no-file-parallelism --testTimeout=180000 --hookTimeout=30000
 
       - name: Verify test home isolation
-        if: matrix.part == 'suite' && (runner.os != 'Windows' || matrix.shard == 2)
+        if: runner.os != 'Windows' || matrix.shard == 2
         run: npm test -- packages/cezar/src/workspace/home-safety --no-file-parallelism
 
+  # Build, pack, install and boot the release package on macOS and Windows (Linux does it in
+  # `verify`). A PR runs it for the platform paths above plus the CLI entry, boot and lock path,
+  # HTTP adapter, static UI and self-update (`package`, ci-scope.mjs); full runs always.
+  packaged-cli:
+    name: Packaged CLI on ${{ matrix.os }}
+    needs: scope
+    if: needs.scope.outputs.package == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
       - name: Build application
-        if: matrix.part == 'package'
         run: npm run build
 
       - name: Run packaged CLI E2E tests
-        if: matrix.part == 'package'
         run: npm run test:package
 
   # npm preview publishing (spec .ai/specs/2026-07-18-npm-preview-publish.md, #482).
@@ -295,13 +313,14 @@ jobs:
   # script degrades to a loud dry run, so this job stays green on unconfigured forks.
   publish-snapshot:
     name: Publish npm snapshot
-    needs: [scope, verify, vitest, webhooks-cross-platform]
-    # `!cancelled()` and the results: the cross-platform job may be skipped by scope.
+    needs: [scope, verify, vitest, webhooks-cross-platform, packaged-cli]
+    # `!cancelled()` and the results: the cross-platform jobs may be skipped by scope.
     if: >-
       !cancelled() &&
       needs.scope.outputs.code == 'true' &&
       needs.verify.result == 'success' && needs.vitest.result == 'success' &&
       contains(fromJSON('["success", "skipped"]'), needs.webhooks-cross-platform.result) &&
+      contains(fromJSON('["success", "skipped"]'), needs.packaged-cli.result) &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/develop') ||
        (github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository))
@@ -396,21 +415,47 @@ jobs:
               await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
             }
 
-  # One check that sums the run up, whatever scope skipped: skipped is fine, a failure is not.
-  # `!cancelled()`: a run a newer push superseded skips this job instead of marking its commit
-  # red. Branch protection can require this one name instead of each job's.
+  # One check that sums the run up, whatever scope skipped: skipped is fine, a failure is not, and
+  # a cancelled job fails too, unless a newer commit superseded this run (its head moved on): a
+  # push that cancels the old run leaves the old commit unmarked, a manual cancel stays red.
+  # Branch protection can require this one name instead of each job's.
   ci-ok:
     name: CI ok
-    needs: [scope, plan, unit, vitest, verify, webhooks-cross-platform]
-    if: ${{ !cancelled() }}
+    needs: [scope, plan, unit, vitest, verify, webhooks-cross-platform, packaged-cli]
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Check every job passed or was skipped
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BRANCH: ${{ github.ref_name }}
         run: |
           echo "$RESULTS"
+          cancelled=false
           for result in $RESULTS; do
-            case "$result" in success|skipped) ;; *) exit 1 ;; esac
+            case "$result" in
+              success|skipped) ;;
+              cancelled) cancelled=true ;;
+              *) exit 1 ;;
+            esac
           done
+          [ "$cancelled" = true ] || exit 0
+          if [ -n "$PR" ]; then
+            head=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha) || head=''
+          else
+            head=$(gh api "repos/$REPO/commits/$BRANCH" --jq .sha) || head=''
+          fi
+          if [ -n "$head" ] && [ "$head" != "$SHA" ]; then
+            echo "Cancelled because $head superseded $SHA; not marking this commit failed."
+            exit 0
+          fi
+          echo "A needed job was cancelled and nothing newer superseded this run."
+          exit 1
