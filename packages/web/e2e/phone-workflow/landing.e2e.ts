@@ -21,7 +21,7 @@ test('a workspace with no manager shows an empty state with a way on', async ({ 
   await expect(screen.getByText('No manager here')).toBeVisible()
   await expect(screen.getByRole('link', 'Open a workspace')).toBeVisible()
   // The state's own New workspace sits beside Open a workspace (the desktop sidebar has another).
-  expect(await browser.evaluate(() => [...document.querySelectorAll('a')].find((a) => a.textContent === 'Open a workspace')?.parentElement?.textContent)).toBe('Open a workspaceNew workspace')
+  expect(await browser.evaluate(() => [...document.querySelectorAll('a')].find((a) => a.textContent === 'Open a workspace')?.parentElement?.textContent ?? '')).toBe('Open a workspaceNew workspace')
 })
 
 test('sub-pages lead back to the chat', async ({ app, browser, screen }) => {

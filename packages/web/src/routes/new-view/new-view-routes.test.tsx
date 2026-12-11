@@ -65,6 +65,16 @@ describe('a workspace opens its manager chat', () => {
     expect(screen.getByRole('link', { name: 'Settings for Sample Workspace' }).getAttribute('href')).toBe('/ws/ws-alpha/settings')
   })
 
+  it('leaves the workspace menu and settings out of the phone chat header', async () => {
+    mocks.phone = true
+    const { container } = renderAt('/ws/ws-alpha/chat')
+    await screen.findByText('Sample Workspace')
+    const route = container.querySelector('[data-slot="chat-route"]')!
+    expect(route.getAttribute('data-back')).toBe('/w')
+    expect(route.querySelector('[data-slot="more-menu"]')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Settings for Sample Workspace' })).toBeNull()
+  })
+
   it('shows a calm empty state with a way to open or create a manager when the workspace has none', async () => {
     renderAt('/ws/ws-missing')
     expect(await screen.findByText('No manager here')).toBeTruthy()
