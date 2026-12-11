@@ -147,10 +147,12 @@ function MergeButtons({ decision, task, onDecide }: { decision: Action & { actio
   const [method, setMethod] = useState<NonNullable<typeof decision.action.method>>()
   const selectedMethod = method ?? decision.action.method
   const [clicked, setBusy] = useState<'approve' | 'reject' | false>(false)
-  const [refused, setError] = useState<string>()
+  const [failed, setError] = useState<{ verdict: 'approve' | 'reject'; reason: string }>()
   // Another tab (or a reload) mid-merge still shows it running.
   const busy = clicked || (decision.status === 'running' ? 'approve' : false)
-  const error = refused ?? decision.mergeError?.reason
+  // GitHub's refusal is the server's: it wins over a local error, which only covers what the card never stored (#2763).
+  const error = decision.mergeError?.reason ?? (failed?.verdict === 'approve' ? failed.reason : undefined)
+  const rejectFailed = failed?.verdict === 'reject' ? failed.reason : undefined
   const inFlight = useRef(false)
   const decide = (verdict: 'approve' | 'reject') => {
     if (inFlight.current) return
@@ -161,7 +163,8 @@ function MergeButtons({ decision, task, onDecide }: { decision: Action & { actio
     void onDecide(decision.id, verdict, verdict === 'approve' && selectedMethod ? mergeChoice(decision.action, selectedMethod) : undefined)
       .catch((failure: unknown) => {
         const reason = errorText(failure)
-        setError(reason)
+        // "Already running": another tab started this merge, which may well succeed; it is no refusal.
+        if (!/already running/i.test(reason)) setError({ verdict, reason })
         toast(reason, { tone: 'danger' })
       })
       .finally(() => {
@@ -186,7 +189,8 @@ function MergeButtons({ decision, task, onDecide }: { decision: Action & { actio
       </div>
       {!selectedMethod ? <p data-slot="goal-merge-method-hint" className="text-meta text-muted-foreground">Choose a merge method first.</p> : null}
       {busy === 'approve' ? <p role="status" data-slot="goal-merge-running" className="text-meta text-muted-foreground">Merging on GitHub as you…</p>
-        : error ? <p role="alert" data-slot="goal-merge-error" className="break-words text-label text-danger">Not merged: {error}</p> : null}
+        : error ? <p role="alert" data-slot="goal-merge-error" className="break-words text-label text-danger">Not merged: {error}</p>
+          : rejectFailed ? <p role="alert" data-slot="goal-merge-reject-error" className="break-words text-label text-danger">Couldn’t close the card: {rejectFailed}</p> : null}
     </div>
   )
 }

@@ -255,12 +255,25 @@ describe('ActionCard', () => {
   })
 
   it('writes a refusal on the card, and clears it on the next try', async () => {
-    const onDecide = vi.fn<DecideAction>().mockRejectedValueOnce(new Error('this action is already running')).mockReturnValue(new Promise(() => {}))
+    const onDecide = vi.fn<DecideAction>().mockRejectedValueOnce(new Error('this action is already rejected')).mockReturnValue(new Promise(() => {}))
     renderCard(actionMessage(1), onDecide)
     fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
-    expect((await screen.findByRole('alert')).textContent).toContain('this action is already running')
+    expect((await screen.findByRole('alert')).textContent).toContain('this action is already rejected')
     fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('a merge already running in another tab is no refusal; GitHub’s stored reason wins (#2763)', async () => {
+    const onDecide = vi.fn<DecideAction>().mockRejectedValueOnce(new Error('this action is already running')).mockRejectedValueOnce(new Error('local words'))
+    const { rerender } = renderCard(actionMessage(1), onDecide)
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Don’t merge' }) as HTMLButtonElement).disabled).toBe(false))
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('local words')
+    rerender(actionMessage(1, { mergeError: { reason: 'Blocked: review required.', at: '2026-12-04T08:01:00.000Z' } } as never))
+    expect(screen.getByRole('alert').textContent).toContain('Blocked: review required.')
   })
 
   it('replaces the buttons with the outcome once decided', () => {

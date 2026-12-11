@@ -498,7 +498,8 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
       focusCard()
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
-      setRefusal(reason)
+      // "Already running": another tab started it, which is no refusal (#2763).
+      if (!/already running/i.test(reason)) setRefusal(reason)
       toast(reason, { tone: 'danger' })
     } finally {
       inFlight.current = false
@@ -580,10 +581,11 @@ export function ActionCard({ origin, message, onDecide }: { origin: ManagerOrigi
           </p>
         )}
       </div>
-      {(refusal ?? message.mergeError?.reason) && message.status === 'pending' ? (
+      {/* GitHub's stored refusal wins over a local error (#2763). */}
+      {(message.mergeError?.reason ?? refusal) && message.status === 'pending' ? (
         <p role="alert" data-slot="manager-action-refusal" className="flex items-start gap-1.5 text-sm text-danger">
           <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-          {refusal ?? message.mergeError?.reason}
+          {message.mergeError?.reason ?? refusal}
         </p>
       ) : null}
       <ActionSheet

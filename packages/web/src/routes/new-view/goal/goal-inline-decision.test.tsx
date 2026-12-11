@@ -119,6 +119,27 @@ describe('a merge as one line', () => {
   })
 })
 
+describe('a merge line’s outcome wording (#2763)', () => {
+  const show = (decision: Partial<typeof merge>) => render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter>
+        <MergeLine decision={{ ...merge, ...decision }} task={task} settingsHref="/settings#merges" />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  it.each([
+    ['Merged #212 automatically', 'Merged automatically'],
+    ['Merged #212 (bypassed branch rules: review required, merge commit abc1234)', 'Merged (bypassed branch rules: review required, merge commit abc1234)'],
+  ])('reads %j as %j beside the PR chip', (result, text) => {
+    show({ status: 'done', result })
+    expect(screen.getByText(text)).toBeTruthy()
+  })
+  it('shows a stored refusal on a pending line', () => {
+    show({ status: 'pending', mergeError: { reason: 'Merge conflict: resolve the conflicts before merging.', at: '2026-12-04T08:01:00.000Z' } } as never)
+    expect(document.querySelector('[data-slot="goal-merge-error-line"]')?.textContent).toBe('· Merge conflict: resolve the conflicts before merging.')
+  })
+})
+
 describe('selectGoalMerges', () => {
   it('keeps the goal’s pull requests’ merge cards once, the later read winning', () => {
     const other = { ...merge, id: 'a2', action: { ...merge.action, number: 999 } }

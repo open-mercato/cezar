@@ -835,6 +835,33 @@ describe('merge proposal card (#2616 item-168879)', () => {
     expect(document.querySelector('[data-slot="goal-merge-running"]')?.textContent).toBe('Merging on GitHub as you…')
   })
 
+  it('GitHub’s stored refusal wins over the local error text (#2763)', async () => {
+    const onDecide = vi.fn().mockRejectedValueOnce(new Error('Blocked: review required.'))
+    const { rerender } = renderLine(merge, onDecide)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Not merged: Blocked: review required.')
+    rerender({ ...merge, mergeError: { reason: 'Blocked: review required; check failing: build.', at: '2026-12-04T08:01:00.000Z' } } as unknown as Decision)
+    expect(screen.getByRole('alert').textContent).toBe('Not merged: Blocked: review required; check failing: build.')
+  })
+
+  it('a failed Don’t merge never reads as a merge refusal', async () => {
+    const onDecide = vi.fn().mockRejectedValueOnce(new Error('network down'))
+    renderLine(merge, onDecide)
+    fireEvent.click(screen.getByRole('button', { name: 'Don’t merge' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Couldn’t close the card: network down')
+    expect(screen.queryByRole('button', { name: 'Retry merge' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy()
+  })
+
+  it('a merge already running in another tab is not shown as a refusal', async () => {
+    const onDecide = vi.fn().mockRejectedValueOnce(new Error('this action is already running'))
+    renderLine(merge, onDecide)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve and merge' }))
+    await waitFor(() => expect(onDecide).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve and merge' })).toBeTruthy())
+    expect(document.querySelector('[data-slot="goal-merge-error"]')).toBeNull()
+  })
+
   it('a running merge keeps its card in the reply line', () => {
     const tasks = [{ projectId: 'p', runId: 'r1', prNumber: 42 }] as unknown as Parameters<typeof selectGoalDecisions>[0]
     expect(selectGoalDecisions(tasks, [], [{ ...merge, status: 'running' } as never], 'card').map((decision) => decision.id)).toEqual(['merge-1'])

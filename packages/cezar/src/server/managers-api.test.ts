@@ -562,10 +562,29 @@ describe('the managers routes', () => {
     }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
     expect(await decided.json()).toEqual({ ok: true });
     const { messages } = (await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; result?: string }> };
-    expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'done', result: 'Merged #128' });
+    expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'done', result: 'Merged #128 (merge commit abcdef0)' });
 
     const again = await runInRelayScope({ deviceId: 'fixture' }, approve);
     expect(again.status).toBe(409);
+  });
+
+  it('answers 409 with GitHub’s reason when the approved merge is refused (#2763)', async () => {
+    const { id, connectedProjectIds } = await createManager();
+    const [projectId] = connectedProjectIds;
+    const proposed = await request(`${BASE}/${id}/actions`, { method: 'POST', body: { action: { type: 'merge-pr', projectId, number: 129 } } });
+    const { actionId } = (await proposed.json()) as { actionId: string };
+    // Access lowered while the card waited: the merge is refused, and no Retry could change that.
+    expect((await request(`${BASE}/${id}`, { method: 'PATCH', body: { access: 'read' } })).status).toBe(200);
+    const decided = await app.request(`${BASE}/${id}/actions/${actionId}/decision`, {
+      method: 'POST',
+      headers: { ...JSON_HEADERS, origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' },
+      body: JSON.stringify({ decision: 'approve', mergeMethod: 'rebase' }),
+    }, { incoming: { socket: { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' } } });
+    expect(decided.status).toBe(409);
+    expect(await decided.json()).toEqual({ error: expect.any(String) });
+    const { messages } = (await (await request(`${BASE}/${id}/messages`)).json()) as { messages: Array<{ id: string; status?: string; kind: string; text?: string }> };
+    expect(messages.find((message) => message.id === actionId)).toMatchObject({ status: 'failed' });
+    expect(messages.some((message) => message.kind === 'notice' && message.text?.startsWith('Couldn’t merge #129'))).toBe(true);
   });
 
   it('a forged decision from another origin never reaches the engine', async () => {

@@ -93,6 +93,8 @@ export const goalSettingsHref = (workspaceId: string, goalId: string, section?: 
 
 const NONE_WITHDRAWN: ReadonlySet<string> = new Set()
 const NO_SUCCESSOR = (): string | undefined => undefined
+/** A merge being run: shown in the reply line, never counted in its pager (#2763). */
+const mergeRunning = (decision: Decision): boolean => decision.kind === 'action' && decision.status === 'running'
 
 /**
  * How many decisions were settled while the page was open, so "2 of 2" survives the first answer.
@@ -1057,8 +1059,9 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   key={inQuestionStack ? replying.id : cursor.key ?? replying.id}
                   draftKey={chatDraftKey.goalQuestion(chat.key, inQuestionStack ? replying.id : cursor.key ?? replying.id)}
                   decision={replying}
-                  position={inQuestionStack ? 1 : answered + cursor.index + 1}
-                  total={inQuestionStack ? 1 : answered + shown.length}
+                  // A merge being run is shown, not counted: it is no longer a question (#2763).
+                  position={inQuestionStack || mergeRunning(replying) ? 1 : answered + shown.slice(0, cursor.index).filter((entry) => !mergeRunning(entry)).length + 1}
+                  total={inQuestionStack || mergeRunning(replying) ? 1 : answered + shown.filter((entry) => !mergeRunning(entry)).length}
                   onPrev={inQuestionStack ? undefined : cursor.prev}
                   onNext={inQuestionStack ? undefined : cursor.next}
                   tasks={tasks}

@@ -4353,6 +4353,11 @@ const checkNames = (checks: readonly { name: string }[]) =>
 
 /** The branch rules a merge is blocked on, in plain words: "review required; check failing: build". */
 export function branchRuleReasons(state: ForgePrMergeState): string {
+  const parts = branchRuleParts(state);
+  return parts.length > 0 ? parts.join('; ') : 'GitHub reports the merge as blocked';
+}
+
+function branchRuleParts(state: ForgePrMergeState): string[] {
   const parts: string[] = [];
   if (state.reviewDecision === 'review-required') parts.push('review required');
   if (state.reviewDecision === 'changes-requested') parts.push('changes requested');
@@ -4361,19 +4366,52 @@ export function branchRuleReasons(state: ForgePrMergeState): string {
   const pending = state.checks.filter((check) => check.state === 'pending');
   if (pending.length > 0) parts.push(`${pending.some((check) => check.required === true) ? 'required check' : 'check'} pending: ${checkNames(pending)}`);
   if (state.blockers.some((blocker) => blocker.code === 'behind')) parts.push('branch is behind its base');
-  return parts.length > 0 ? parts.join('; ') : 'GitHub reports the merge as blocked';
+  return parts;
 }
 
-/** GitHub's refusal in plain words: "Blocked: review required", "Merge conflict: …". */
+/** Every blocker GitHub reports, in plain words: "Blocked: review required.", "Merge conflict: …". */
 export function mergeBlockedReason(state: ForgePrMergeState): string {
-  const blocker = state.blockers[0];
-  if (blocker?.code === 'conflicts') return 'Merge conflict: resolve the conflicts before merging.';
-  if (blocker?.code === 'draft') return 'Draft: mark the pull request ready for review before merging.';
-  if (blocker && BRANCH_RULE_BLOCKERS.has(blocker.code)) return `Blocked: ${branchRuleReasons(state)}.`;
-  return blocker?.message ?? 'The pull request is not eligible to merge.';
+  const parts: string[] = [];
+  let rules = false;
+  for (const blocker of state.blockers) {
+    if (blocker.code === 'conflicts') parts.push('Merge conflict: resolve the conflicts before merging.');
+    else if (blocker.code === 'draft') parts.push('Draft: mark the pull request ready for review before merging.');
+    else if (BRANCH_RULE_BLOCKERS.has(blocker.code)) {
+      if (!rules) parts.push(`Blocked: ${branchRuleReasons(state)}.`);
+      rules = true;
+    } else parts.push(blocker.message);
+  }
+  return parts.join(' ') || 'The pull request is not eligible to merge.';
 }
 
 const NO_BYPASS = 'Your GitHub account cannot bypass branch rules here.';
+const PERMISSION_UNKNOWN = 'GitHub could not confirm whether your account may bypass branch rules. Try again.';
+
+/**
+ * `gh pr merge` refusals that are branch rules, and the rule each names (undefined: unnamed policy).
+ * Only these retry with `--admin`; anything else ("Base branch was modified", a conflict) is final (#2763).
+ */
+const RULE_REFUSALS: ReadonlyArray<readonly [RegExp, string | undefined]> = [
+  [/base branch policy prohibits the merge/i, undefined],
+  [/approving reviews?|reviews? (?:is |are )?required|review required|changes (?:were )?requested/i, 'review required'],
+  [/required status checks?|status checks? (?:is |are )?(?:expected|failing|pending|required)/i, 'required checks'],
+  [/verified signatures|signed commits|required signatures/i, 'signed commits'],
+  [/conversations? (?:must be |to be )?resolved|unresolved (?:review )?(?:conversations?|threads?)/i, 'resolved conversations'],
+  [/linear history/i, 'linear history'],
+  [/required deployments?|deployments? (?:must|to) succeed/i, 'required deployments'],
+  [/(?:must be|not) up[- ]to[- ]date|out[- ]of[- ]date with the base|branch is behind/i, 'branch is behind its base'],
+  [/repository rule violations?/i, 'repository rules'],
+  [/protected branch (?:rules?|hook)/i, undefined],
+];
+const NEVER_BYPASSED = /conflict|cannot be cleanly created|\bdraft\b|merge queue|is closed|was modified|head (?:branch|commit) (?:was |has (?:been )?)?(?:modified|changed)/i;
+
+/** The rules a refusal names, `[]` for an unnamed policy, or `undefined` when it is not a branch-rule refusal. */
+export function ruleRefusalNames(text: string): string[] | undefined {
+  if (NEVER_BYPASSED.test(text)) return undefined;
+  const hits = RULE_REFUSALS.filter(([pattern]) => pattern.test(text));
+  if (hits.length === 0) return undefined;
+  return [...new Set(hits.flatMap(([, name]) => (name ? [name] : [])))];
+}
 
 /** A review-blocked merge state's ladder without the review rung (`fetchPrMergeState`), for the `--admin` bypass. */
 const withoutReview = new WeakMap<ForgePrMergeState, ForgePrMergeState>();
@@ -4405,21 +4443,60 @@ const bypassProtectionSchema = z.object({
  * reviews, checks and the merge queue. Any other rule on the base branch (signed commits, resolved
  * conversations, deployments, a locked branch…) refuses the bypass, as does a read that fails.
  */
-async function unmetBypassRules(repoRoot: string, repoRef: GithubRepoRef, base: string, method: ForgeMergeMethod): Promise<string | undefined> {
+async function readBranchRules(repoRoot: string, repoRef: GithubRepoRef, base: string) {
   const repo = `repos/${repoRef.owner}/${repoRef.repo}`;
   const pinnedHost = ['--hostname', repoRef.host ?? GITHUB_COM];
+  const [protection, rules] = await Promise.all([
+    gh(repoRoot, ['api', `${repo}/branches/${encodeURIComponent(base)}/protection`, ...pinnedHost], 10_000)
+      .then((out) => bypassProtectionSchema.parse(JSON.parse(out)))
+      .catch((err: unknown) => {
+        if (protectionAbsent(err)) return {} as z.infer<typeof bypassProtectionSchema>;
+        throw err;
+      }),
+    gh(repoRoot, ['api', `${repo}/rules/branches/${encodeURIComponent(base)}?per_page=100`, ...pinnedHost], 10_000)
+      .then((out) => rulesetRulesSchema.parse(JSON.parse(out))),
+  ]);
+  return { protection, rules };
+}
+
+const RULE_NAMES: Record<string, string> = {
+  required_signatures: 'signed commits', required_linear_history: 'linear history', required_deployments: 'required deployments',
+  update: 'update restrictions', merge_queue: 'merge queue', code_scanning: 'code scanning results', workflows: 'required workflows',
+};
+
+/**
+ * The rules besides reviews, checks and "behind" that an `--admin` merge skips on this base branch, so
+ * the result names them ("signed commits", "resolved conversations"…). `undefined` when GitHub cannot list them.
+ */
+async function adminSkippedRules(repoRoot: string, repoRef: GithubRepoRef, base: string, method: ForgeMergeMethod): Promise<string[] | undefined> {
+  try {
+    const { protection, rules } = await readBranchRules(repoRoot, repoRef, base);
+    const names: string[] = [];
+    if (protection.required_signatures?.enabled) names.push('signed commits');
+    if (protection.required_conversation_resolution?.enabled) names.push('resolved conversations');
+    if (protection.required_linear_history?.enabled && method === 'merge') names.push('linear history');
+    if (protection.lock_branch?.enabled) names.push('locked branch');
+    for (const rule of rules) {
+      if (rule.type === 'pull_request') {
+        const params = rule.parameters ?? {};
+        if (params.required_review_thread_resolution === true) names.push('resolved conversations');
+        const methods = params.allowed_merge_methods;
+        if (methods !== undefined && methods !== null && (!Array.isArray(methods) || !methods.includes(method))) names.push('allowed merge methods');
+        continue;
+      }
+      if (BYPASS_SAFE_RULES.has(rule.type) || (rule.type === 'required_linear_history' && method !== 'merge')) continue;
+      names.push(RULE_NAMES[rule.type] ?? `the “${rule.type.replaceAll('_', ' ')}” rule`);
+    }
+    return names;
+  } catch {
+    return undefined;
+  }
+}
+
+async function unmetBypassRules(repoRoot: string, repoRef: GithubRepoRef, base: string, method: ForgeMergeMethod): Promise<string | undefined> {
   const refuse = (what: string) => `The base branch requires ${what}, which a review bypass would skip.`;
   try {
-    const [protection, rules] = await Promise.all([
-      gh(repoRoot, ['api', `${repo}/branches/${encodeURIComponent(base)}/protection`, ...pinnedHost], 10_000)
-        .then((out) => bypassProtectionSchema.parse(JSON.parse(out)))
-        .catch((err: unknown) => {
-          if (protectionAbsent(err)) return {} as z.infer<typeof bypassProtectionSchema>;
-          throw err;
-        }),
-      gh(repoRoot, ['api', `${repo}/rules/branches/${encodeURIComponent(base)}?per_page=100`, ...pinnedHost], 10_000)
-        .then((out) => rulesetRulesSchema.parse(JSON.parse(out))),
-    ]);
+    const { protection, rules } = await readBranchRules(repoRoot, repoRef, base);
     if (protection.required_signatures?.enabled) return refuse('signed commits');
     if (protection.required_conversation_resolution?.enabled) return refuse('resolved conversations');
     if (protection.lock_branch?.enabled) return 'The base branch is locked.';
@@ -4444,17 +4521,26 @@ const adminMergeSchema = z.object({
 
 /** GitHub's own answer to "may this user bypass branch protection here" (admin or a bypass allowance). False on any doubt. */
 async function viewerCanMergeAsAdmin(repoRoot: string, repoRef: GithubRepoRef | null, number: number): Promise<boolean> {
-  if (!repoRef) return false;
+  return (await adminPermission(repoRoot, repoRef, number)) === 'yes';
+}
+
+/** The same answer, telling "no" from a lookup that failed (network, GraphQL), which the user can retry. */
+async function adminPermission(repoRoot: string, repoRef: GithubRepoRef | null, number: number): Promise<'yes' | 'no' | 'unknown'> {
+  if (!repoRef) return 'no';
+  let out: string;
   try {
-    const out = await gh(repoRoot, [
+    out = await gh(repoRoot, [
       'api', 'graphql', '--hostname', repoRef.host ?? GITHUB_COM,
       '-f', 'query=query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){viewerCanMergeAsAdmin}}}',
       '-f', `owner=${repoRef.owner}`, '-f', `repo=${repoRef.repo}`, '-F', `number=${number}`,
     ], 10_000);
-    return adminMergeSchema.parse(JSON.parse(out)).data.repository?.pullRequest?.viewerCanMergeAsAdmin === true;
   } catch {
-    return false;
+    return 'unknown';
   }
+  const parsed = adminMergeSchema.safeParse((() => { try { return JSON.parse(out); } catch { return undefined; } })());
+  // A GraphQL error answers with no pull request: that is a failed lookup, not a "no".
+  const answer = parsed.success ? parsed.data.data.repository?.pullRequest?.viewerCanMergeAsAdmin : undefined;
+  return answer === undefined || answer === null ? 'unknown' : answer ? 'yes' : 'no';
 }
 
 async function mergePullRequest(
@@ -4523,7 +4609,8 @@ async function mergePullRequest(
       }
     };
 
-    const perform = async (retries = 0, forceAdmin = false): Promise<ForgeMergeResult> => {
+    /** `forced`: GitHub refused on branch rules (the ones it named) and the user may bypass them: retry with `--admin`. */
+    const perform = async (retries = 0, forced?: string[]): Promise<ForgeMergeResult> => {
       if (!dryRun) {
         const claimed = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'ENOENT') throw error;
@@ -4567,10 +4654,11 @@ async function mergePullRequest(
       const held = reviewBlocked ? bypassHold(current) ?? await unmetBypassRules(repoRoot, repoRef, current.baseRef, input.method) : undefined;
       const autoBypass = reviewBlocked && !held && await viewerCanMergeAsAdmin(repoRoot, repoRef, number);
       // The user approved this merge: branch rules alone never stop it, gh runs and GitHub decides (#2760).
-      const userMay = input.userApproved === true && !current.canMerge
-        && current.blockers.length > 0 && current.blockers.every(({ code }) => BRANCH_RULE_BLOCKERS.has(code));
-      const bypass = autoBypass || (forceAdmin && input.userApproved === true);
-      const bypassedRules = bypass ? (autoBypass ? 'review required' : branchRuleReasons(current)) : undefined;
+      const ruleBlocked = current.blockers.length > 0 && current.blockers.every(({ code }) => BRANCH_RULE_BLOCKERS.has(code));
+      const userMay = input.userApproved === true && !current.canMerge && ruleBlocked;
+      // A forced retry checks the fresh state again: a queue, a draft or a closed PR is never bypassed (#2763).
+      const forcedOk = forced !== undefined && input.userApproved === true && (current.canMerge || ruleBlocked);
+      const bypass = autoBypass || forcedOk;
       if (!current.canMerge && !bypass && !userMay) {
         const error = reviewBlocked
           ? held ?? 'A required review is missing and your GitHub account cannot bypass it.'
@@ -4578,12 +4666,17 @@ async function mergePullRequest(
         return { merged: false, status: 409, error, code: current.blockers.find(({ code }) => code === 'merge-queue')?.code ?? current.eligibility, current };
       }
       if (dryRun) {
-        if (userMay && !bypass && !await viewerCanMergeAsAdmin(repoRoot, repoRef, number)) {
-          return { merged: false, status: 409, code: 'github-blocked', error: `${mergeBlockedReason(current)} ${NO_BYPASS}`, current };
-        }
+        // A dry run never asks GitHub: the mock user may bypass what the mock state blocks.
         evictGithubProjectCaches(repoRoot);
-        const rules = bypassedRules ?? (userMay ? branchRuleReasons(current) : undefined);
+        const rules = autoBypass ? 'review required' : userMay || forcedOk ? branchRuleReasons(current) : undefined;
         return { outcome: 'merged', merged: true, number, url: current.url, method: input.method, mergeCommitSha: 'abcdef0123456789abcdef0123456789abcdef01', ...(rules ? { bypassed: true as const, bypassedRules: rules } : {}) };
+      }
+      let bypassedRules: string | undefined;
+      if (autoBypass) bypassedRules = 'review required';
+      else if (forcedOk && forced) {
+        const skipped = await adminSkippedRules(repoRoot, repoRef, current.baseRef, input.method);
+        const names = [...new Set([...branchRuleParts(current), ...forced, ...(skipped ?? [])])];
+        bypassedRules = `${names.length > 0 ? names.join('; ') : 'branch rules GitHub did not name'}${skipped === undefined ? ' (GitHub could not list every other branch rule)' : ''}`;
       }
       const temp = `${path}.${randomUUID()}.tmp`;
       try {
@@ -4615,13 +4708,17 @@ async function mergePullRequest(
           await releaseClaim();
           if (retries < 2 && (mergeConnectionFailure.test(stderr) || mergeRateLimited.test(stderr))) {
             await delay(500 * 2 ** retries);
-            return perform(retries + 1, forceAdmin);
+            return perform(retries + 1, forced);
           }
-          // Refused on branch rules: retry once as admin when GitHub says the user may bypass them.
-          const ruleRefusal = refusal.code === 'github-blocked' && !/conflict|cannot be cleanly created|draft/i.test(refusal.error);
-          if (input.userApproved === true && !bypass && ruleRefusal) {
-            if (await viewerCanMergeAsAdmin(repoRoot, repoRef, number)) return perform(retries, true);
-            return { ...refusal, error: `${userMay ? mergeBlockedReason(current) : `GitHub refused the merge: ${refusal.error.replace(/[.\s]+$/, '')}.`} ${NO_BYPASS}`, current };
+          // Refused on a known branch rule: retry once as admin when GitHub says the user may bypass it.
+          const ruleNames = input.userApproved === true && !bypass && refusal.code === 'github-blocked' ? ruleRefusalNames(refusal.error) : undefined;
+          if (ruleNames) {
+            const permission = await adminPermission(repoRoot, repoRef, number);
+            if (permission === 'yes') return perform(retries, ruleNames);
+            const said = userMay ? mergeBlockedReason(current) : `GitHub refused the merge: ${refusal.error.replace(/[.\s]+$/, '')}.`;
+            return permission === 'unknown'
+              ? { ...refusal, code: 'permission-unknown', error: `${said} ${PERMISSION_UNKNOWN}`, current }
+              : { ...refusal, error: `${said} ${NO_BYPASS}`, current };
           }
           return refusal;
         }

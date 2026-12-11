@@ -197,8 +197,10 @@ export function MergeLine({ decision, task, settingsHref }: { decision: MergeAct
   const chip = <ReferenceChip reference={{ kind: 'PR', number, ...(task?.prUrl ? { url: task.prUrl } : {}) }} taskTitle={title ?? `#${number}`} projectId={projectId} />
   const pending = decision.status === 'pending'
   const queued = decision.mergeOutcome === 'queued'
+  // The chip already says "#7": a done line reads "Merged automatically", "Merged (bypassed …)" (#2763).
+  const merged = decision.status === 'done' ? `Merged${decision.result?.replace(/^Merged #\d+/, '') ?? ''}` : undefined
   const text = pending ? 'Ready to merge' : queued ? 'Queued to merge'
-    : decision.mergeOutcome === 'already-merged' ? 'Already merged' : MERGE_OUTCOME[decision.status] ?? decision.result ?? 'Closed'
+    : decision.mergeOutcome === 'already-merged' ? 'Already merged' : merged ?? MERGE_OUTCOME[decision.status] ?? decision.result ?? 'Closed'
   return (
     <p data-slot={pending ? 'goal-merge-ready' : 'goal-merge-outcome'} data-decision={decision.id} className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
       {pending || queued ? <GitMergeIcon aria-hidden="true" className="size-3.5" /> : decision.status === 'done' || decision.mergeOutcome === 'already-merged' ? <CheckCircle2Icon aria-hidden="true" className="size-3.5 text-success" /> : <XIcon aria-hidden="true" className="size-3.5" />}
