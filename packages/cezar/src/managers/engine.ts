@@ -1398,7 +1398,7 @@ export class ManagerEngine {
     // failed re-runs on the new one, in a fresh session (the session key follows the account).
     if ((current.agentProfile !== updated.agentProfile || current.runner !== updated.runner) && !updated.inactive) this.retryAuthFailedChat(id);
     for (const field of changedSettingFields(current, updated)) this.deps.telemetry?.track('manager_settings_changed', field, ctx);
-    if (current.mergeProposals !== updated.mergeProposals && updated.mergeProposals === 'off') this.withdrawMergeProposals(id);
+    if (current.mergeProposals !== updated.mergeProposals) this.withdrawMergeProposals(id);
     if (JSON.stringify(current.projects) !== JSON.stringify(updated.projects)) {
       const names = (await this.sources(updated)).map((source) => source.name);
       this.addNotice(id, names.length > 0 ? `Connected to ${names.join(', ')}` : 'No projects connected');
@@ -6048,7 +6048,53 @@ export class ManagerEngine {
       this.settleAction(id, message, 'dismissed', MERGE_PROPOSALS_OFF_RESULT);
       withdrawn.push(message.id);
     }
+    // Merges just turned automatic: the cards already waiting merge now too, in the background.
+    this.pendingAutoMerges = this.pendingAutoMerges.then(() => this.mergeWaitingCards(id)).catch(() => undefined);
     return withdrawn;
+  }
+
+  /** Background merges of waiting cards; tests await it. */
+  pendingAutoMerges: Promise<void> = Promise.resolve();
+
+  /**
+   * Each waiting merge card now under Merge automatically goes through the automatic merge, one at a
+   * time with its proposal's head and method. A card GitHub blocks stays waiting, with one line why.
+   */
+  private async mergeWaitingCards(id: string): Promise<void> {
+    const manager = this.deps.store.get(id);
+    if (!manager) return;
+    const cards = this.deps.store.messages(id).filter((message): message is Extract<ManagerMessage, { kind: 'action' }> =>
+      message.kind === 'action' && message.status === 'pending' && message.action.type === 'merge-pr'
+      && this.mergeModeFor(manager, message.sourceTasks ?? []) === 'auto');
+    for (const card of cards) {
+      const current = this.deps.store.message(id, card.id);
+      if (current?.kind !== 'action' || current.status !== 'pending' || current.action.type !== 'merge-pr') continue;
+      const action = current.action;
+      const key = `${id}\0${action.projectId}\0${action.number}`;
+      if (this.autoMerging.has(key)) continue;
+      this.autoMerging.add(key);
+      // `running` keeps a click from merging it a second time meanwhile.
+      this.publish(id, { ...current, status: 'running' }, true);
+      let outcome: Awaited<ReturnType<ManagerEngine['perform']>>;
+      try {
+        outcome = await this.perform(id, action, undefined, true);
+      } catch (cause) {
+        outcome = { ok: false, result: cause instanceof Error ? cause.message : String(cause) };
+      } finally {
+        this.autoMerging.delete(key);
+      }
+      if (!this.deps.store.get(id)) return;
+      if (outcome.ok || outcome.dismissed) {
+        const result = outcome.result.replace(/^Merged #(\d+)/, 'Merged #$1 automatically');
+        this.settleAction(id, { ...current, ...(outcome.mergeOutcome ? { mergeOutcome: outcome.mergeOutcome } : {}) }, outcome.ok && !outcome.dismissed ? 'done' : 'dismissed', result);
+        if (outcome.ok) this.managerActed(id, { prs: [{ projectId: action.projectId, number: action.number }] }, `you merged #${action.number} automatically since`);
+        continue;
+      }
+      this.publish(id, { ...current, status: 'pending' }, true);
+      const why = outcome.result.replace(/[.\s]+$/, '');
+      this.publish(id, { id: randomUUID(), seq: this.deps.store.nextSeq(id), at: this.iso(), kind: 'notice', text: `Couldn’t merge #${action.number} automatically: ${why}. It still waits for your approval on its merge card.` }, true);
+      this.emitChange(id);
+    }
   }
 
   /** Cards stored before one-per-PR (or written by two cockpits at once): the newest stays waiting. */

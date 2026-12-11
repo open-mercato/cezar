@@ -286,13 +286,21 @@ const ghPrViewSchema = z.object({
   statusCheckRollup: ghStatusCheckRollup,
 });
 
+// A classic commit status (`StatusContext`) names itself `context` and links `targetUrl`, a check run
+// `name`/`detailsUrl`: read as one shape, a required status context was never found and read as pending.
 const mergeCheckSchema = z.object({
-  name: z.string().default('Check'),
+  name: z.string().nullish(),
+  context: z.string().nullish(),
   state: z.string().nullish(),
   status: z.string().nullish(),
   conclusion: z.string().nullish(),
   detailsUrl: z.string().nullish(),
-});
+  targetUrl: z.string().nullish(),
+}).transform(({ name, context, detailsUrl, targetUrl, ...rest }) => ({
+  ...rest,
+  name: name || context || 'Check',
+  ...(detailsUrl ?? targetUrl ? { detailsUrl: detailsUrl ?? targetUrl } : {}),
+}));
 const mergePrSchema = z.object({
   number: z.number(),
   title: z.string(),
@@ -4084,6 +4092,15 @@ export function __clearMergeStateCacheForTests(): void {
   mergeQueueCache.clear();
 }
 
+const MERGEABILITY_RETRIES = 2;
+let mergeabilityRetryMs = 1_000;
+/** Test hook: the lazy-mergeability re-read waits this long between reads. */
+export function __setMergeabilityRetryMsForTests(ms: number): void {
+  mergeabilityRetryMs = ms;
+}
+const mergeabilityUnknown = (pr: { mergeable?: string | null; mergeStateStatus?: string | null }) =>
+  (pr.mergeable ?? 'UNKNOWN').toUpperCase() === 'UNKNOWN' || (pr.mergeStateStatus ?? 'UNKNOWN').toUpperCase() === 'UNKNOWN';
+
 /** Exported for unit tests (#969): the split-call behaviour is only observable end to end. */
 export async function fetchPrMergeState(
   repoRoot: string,
@@ -4125,11 +4142,17 @@ export async function fetchPrMergeState(
     // along here, and on a token that cannot read its contexts `gh` exits 1 with empty stdout,
     // taking `mergeable`, `mergeStateStatus` and `reviewDecision` down with it even though the same
     // token reads all three. The check detail now has its own call, and its own way to degrade.
-    const prOut = await gh(repoRoot, [
+    const readPr = async () => mergePrSchema.parse(JSON.parse(await gh(repoRoot, [
       'pr', 'view', String(number), '--repo', `${repoRef.host ?? GITHUB_COM}/${repoRef.owner}/${repoRef.repo}`, '--json',
       'number,title,url,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision',
-    ]);
-    const parsedPr = mergePrSchema.parse(JSON.parse(prOut));
+    ])));
+    let parsedPr = await readPr();
+    // GitHub computes mergeability lazily: the first read after a push often says UNKNOWN. A fresh
+    // read (a merge, a manager's check) asks again a bounded number of times instead of stalling.
+    for (let attempt = 0; refresh && parsedPr.state === 'OPEN' && mergeabilityUnknown(parsedPr) && attempt < MERGEABILITY_RETRIES; attempt += 1) {
+      await delay(mergeabilityRetryMs);
+      parsedPr = await readPr();
+    }
     const [policyOut, requirements, checks] = await Promise.all([
       gh(repoRoot, ['api', `repos/${repoRef.owner}/${repoRef.repo}`, '--hostname', repoRef.host ?? GITHUB_COM])
         .then((out) => ({ out })).catch((error: unknown) => ({ error })),

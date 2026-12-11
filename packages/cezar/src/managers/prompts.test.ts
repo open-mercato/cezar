@@ -48,9 +48,10 @@ describe('managerSystemPrompt and the manager goal', () => {
     const all = managerSystemPrompt({ ...manager(GOAL), autonomy: 'all', notifyMode: 'everything' }, []);
     expect(all).toContain('as far as the project access and approval rules below allow.');
     expect(all).toContain('Mark each substantive update, including routine progress.');
-    expect(all).toContain('A merge needs the user to approve its card, unless a goal set its Merges to automatic');
+    expect(all).toContain('A merge needs the user to approve its card, unless Merges is automatic for the workspace or the goal');
+    expect(all).toContain('The setting is read on every call, so when the user says they switched merges to automatic, run `cez-manager merge`');
     expect(all).toContain('An enabled automation or a new job only happens when the user approves');
-    expect(all).toContain('PROPOSES a merge, or MERGES it now in a goal whose Merges is automatic');
+    expect(all).toContain('PROPOSES a merge, or MERGES it now when Merges is automatic for the workspace or the goal');
     const legacy = managerSystemPrompt(manager(''), []);
     expect(legacy).not.toContain('Autonomy:');
     expect(legacy).toContain('Routine progress, and anything they can read later, stays unmarked.');

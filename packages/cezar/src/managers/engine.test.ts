@@ -5033,6 +5033,46 @@ describe('ManagerEngine', () => {
       const notices = (id: string) => store.messages(id).filter((message) => message.kind === 'notice').map((message) => message.kind === 'notice' ? message.text : '');
 
       // A task that opened #7: the goal tests file it under a goal.
+
+      it('switching to automatic merges the cards already waiting, and explains the one GitHub blocks', async () => {
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async (_project, number) => number === 7
+          ? { outcome: 'merged', merged: true, number, url: pr, method: 'squash' }
+          : { merged: false, status: 409, error: 'Checks are still running.', code: 'pending' });
+        const engine = makeEngine({ merge: executor });
+        const id = await create(engine);
+        const ready = await engine.propose(id, { action: merge });
+        const blocked = await engine.propose(id, { action: { ...merge, number: 8 } });
+        if (!('actionId' in ready) || !('actionId' in blocked)) throw new Error('not proposed');
+        expect(executor).not.toHaveBeenCalled();
+        await engine.update(id, { mergeProposals: 'auto' });
+        await engine.pendingAutoMerges;
+        expect(store.message(id, ready.actionId)).toMatchObject({ status: 'done', mergeOutcome: 'merged', result: 'Merged #7 automatically' });
+        expect(store.message(id, blocked.actionId)).toMatchObject({ status: 'pending' });
+        expect(notices(id)).toContain('Couldn’t merge #8 automatically: Checks are still running. It still waits for your approval on its merge card.');
+        expect(executor.mock.calls.map((call) => [call[1], call[2].admin])).toEqual([[7, true], [8, true]]);
+        // The blocked card still merges the ordinary way when the user approves it.
+        executor.mockResolvedValueOnce({ outcome: 'merged', merged: true, number: 8, url: pr, method: 'squash' });
+        await engine.decide(id, blocked.actionId, 'approve');
+        expect(store.message(id, blocked.actionId)).toMatchObject({ status: 'done' });
+      });
+
+      it('a goal switched to automatic merges its waiting card, the workspace’s stay', async () => {
+        const goals = new GoalsStore(() => {});
+        const executor = vi.fn<NonNullable<ManagerEngineDeps['merge']>>(async (_project, number) => ({ outcome: 'merged', merged: true, number, url: pr, method: 'squash' }));
+        const engine = makeEngine({ merge: executor, goalsStore: goals, projects: ownProjects });
+        const id = await create(engine);
+        const goal = goals.create(id, { title: 'Synthetic goal' }, '2026-12-01T10:00:00.000Z');
+        goals.linkTask(id, goal.id, { projectId: 'alpha', runId: 'r1' }, '2026-12-01T10:00:00.000Z');
+        const inGoal = await engine.propose(id, { action: merge });
+        const loose = await engine.propose(id, { action: { ...merge, number: 8 } });
+        if (!('actionId' in inGoal) || !('actionId' in loose)) throw new Error('not proposed');
+        goals.update(id, goal.id, { settings: { mergeProposals: 'auto' } }, '2026-12-01T10:00:00.000Z');
+        engine.withdrawMergeProposals(id);
+        await engine.pendingAutoMerges;
+        expect(store.message(id, inGoal.actionId)).toMatchObject({ status: 'done', result: 'Merged #7 automatically' });
+        expect(store.message(id, loose.actionId)).toMatchObject({ status: 'pending' });
+        expect(executor).toHaveBeenCalledTimes(1);
+      });
       const own = { id: 'r1', title: 'r1', status: 'done', workflow: 'quick-task', createdAt: '2026-12-01T10:00:00.000Z', steps: [], tokensUsed: 0, pullRequestUrl: pr } as unknown as RunRecord;
       const ownProjects = async () => [{ ...connected, runs: () => [own] }];
 
