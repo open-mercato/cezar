@@ -4,7 +4,13 @@ import { parseArgs } from 'node:util'
 import { createServer as createViteServer } from 'vite'
 
 import { captureDesignScreenshots, resolveOptionalScenarios, resolveOptionalThemes, resolveOptionalWidths } from './screenshot.ts'
-import { createDesignViteConfig, defaultDesignCacheDir, findScenarioFiles, matchScenarioFiles, parsePort } from './vite.design.config.ts'
+import {
+  acquireDesignCacheDir,
+  createDesignViteConfig,
+  findScenarioFiles,
+  matchScenarioFiles,
+  parsePort,
+} from './vite.design.config.ts'
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -62,12 +68,19 @@ if (requestedPort === null) {
   process.exit(1)
 }
 const port = requestedPort ?? (await getFreePort())
-const cacheDir = defaultDesignCacheDir(component)
+const cache = acquireDesignCacheDir(component)
+process.on('exit', () => cache.release())
 
-const server = await createViteServer(
-  createDesignViteConfig({ component, port, cacheDir }),
-)
-await server.listen()
+let server
+try {
+  server = await createViteServer(
+    createDesignViteConfig({ component, port, cacheDir: cache.cacheDir }),
+  )
+  await server.listen()
+} catch (error) {
+  cache.release()
+  throw error
+}
 const readyMs = Math.round(performance.now() - t0)
 
 const baseUrl = `http://127.0.0.1:${port}`
@@ -105,6 +118,7 @@ if (values['shot-dir'] || values.sheet) {
     )
   } finally {
     await server.close().catch(() => {})
+    cache.release()
   }
   process.exit(0)
 }
@@ -114,6 +128,7 @@ const shutdown = async () => {
   if (closing) return
   closing = true
   await server.close().catch(() => {})
+  cache.release()
   process.exit(0)
 }
 process.on('SIGINT', () => void shutdown())

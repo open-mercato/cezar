@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,6 +7,7 @@ import { build } from 'vite'
 import { describe, expect, it } from 'vitest'
 
 import {
+  acquireDesignCacheDir,
   createDesignViteConfig,
   defaultDesignCacheDir,
   LOOPBACK_ORIGIN_RE,
@@ -40,6 +41,34 @@ describe('design mode config and production exclusion', () => {
     expect(parsePort('45123')).toBe(45123)
     expect(parsePort(' 8080 ')).toBe(8080)
     for (const bad of ['abc', '0', '65536', '-1', '80.5', '']) expect(parsePort(bad)).toBeNull()
+  })
+
+  it('locks the warm cacheDir, falls back to ephemeral when held, and reclaims stale locks', () => {
+    const warmDir = mkdtempSync(join(tmpdir(), 'cezar-design-warm-'))
+    try {
+      const first = acquireDesignCacheDir('GithubMergeBox', { warmDir, isPidAlive: () => true })
+      expect(first.ephemeral).toBe(false)
+      expect(first.cacheDir).toBe(warmDir)
+      expect(existsSync(join(warmDir, '.lock'))).toBe(true)
+
+      // Held by live PID -> ephemeral fallback, cleaned up on release
+      const second = acquireDesignCacheDir('GithubMergeBox', { warmDir, isPidAlive: () => true })
+      expect(second.ephemeral).toBe(true)
+      expect(second.cacheDir).not.toBe(warmDir)
+      expect(existsSync(second.cacheDir)).toBe(true)
+      second.release()
+      expect(existsSync(second.cacheDir)).toBe(false)
+
+      // Dead PID -> stale lock is reclaimed
+      const third = acquireDesignCacheDir('GithubMergeBox', { warmDir, isPidAlive: () => false })
+      expect(third.ephemeral).toBe(false)
+      expect(third.cacheDir).toBe(warmDir)
+      third.release()
+      expect(existsSync(join(warmDir, '.lock'))).toBe(false)
+      first.release()
+    } finally {
+      rmSync(warmDir, { recursive: true, force: true })
+    }
   })
 
   it('matches scenario files by path and by readFileSync component: fallback', () => {

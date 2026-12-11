@@ -1,5 +1,6 @@
-import { readdirSync, readFileSync } from 'node:fs'
-import { dirname, relative, resolve } from 'node:path'
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
@@ -35,6 +36,103 @@ function normalizeName(s: string): string {
 export function defaultDesignCacheDir(component?: string): string {
   const slug = component ? normalizeName(component) || 'all' : 'all'
   return resolve(repoRoot, 'node_modules', '.vite-design', slug)
+}
+
+function defaultIsPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+export interface AcquiredDesignCacheDir {
+  cacheDir: string
+  ephemeral: boolean
+  release: () => void
+}
+
+/**
+ * Acquire an exclusive non-blocking lock on the warm per-worktree cache dir.
+ * Reclaims stale locks left by dead PIDs; falls back to an ephemeral temp dir
+ * (removed on release) when another live process holds the warm cache.
+ */
+export function acquireDesignCacheDir(
+  component?: string,
+  opts?: { warmDir?: string; isPidAlive?: (pid: number) => boolean },
+): AcquiredDesignCacheDir {
+  const warmDir = opts?.warmDir ?? defaultDesignCacheDir(component)
+  const isPidAlive = opts?.isPidAlive ?? defaultIsPidAlive
+  mkdirSync(warmDir, { recursive: true })
+  const lockPath = join(warmDir, '.lock')
+
+  const tryCreateLock = (): boolean => {
+    try {
+      const fd = openSync(lockPath, 'wx')
+      try {
+        writeFileSync(fd, `${process.pid}\n`)
+      } finally {
+        closeSync(fd)
+      }
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+      throw error
+    }
+  }
+
+  let locked = tryCreateLock()
+  if (!locked) {
+    let holderPid = Number.NaN
+    try {
+      holderPid = Number(readFileSync(lockPath, 'utf8').trim())
+    } catch {
+      // Lock disappeared or unreadable; fall through to reclaim attempt.
+    }
+    if (!isPidAlive(holderPid)) {
+      try {
+        unlinkSync(lockPath)
+      } catch {
+        // Another process may have already removed/replaced it.
+      }
+      locked = tryCreateLock()
+    }
+  }
+
+  if (locked) {
+    let released = false
+    return {
+      cacheDir: warmDir,
+      ephemeral: false,
+      release: () => {
+        if (released) return
+        released = true
+        try {
+          rmSync(lockPath, { force: true })
+        } catch {
+          // Best-effort cleanup.
+        }
+      },
+    }
+  }
+
+  const ephemeralDir = mkdtempSync(join(tmpdir(), 'cezar-design-vite-'))
+  let released = false
+  return {
+    cacheDir: ephemeralDir,
+    ephemeral: true,
+    release: () => {
+      if (released) return
+      released = true
+      try {
+        rmSync(ephemeralDir, { recursive: true, force: true })
+      } catch {
+        // Best-effort cleanup.
+      }
+    },
+  }
 }
 
 export function matchScenarioFiles(files: readonly string[], filter?: string, baseDir: string = srcDir): string[] {

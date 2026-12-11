@@ -142,7 +142,13 @@ function drainBootQueue() {
   }
 }
 
-function enqueueIframeBoot(onStart: () => void): () => void {
+export function resetIframeBootQueue(): void {
+  activeIframeBoots = 0
+  warmedUp = false
+  bootQueue.length = 0
+}
+
+export function enqueueIframeBoot(onStart: () => void): (didFinish: boolean) => void {
   let started = false
   let released = false
   const run = () => {
@@ -152,11 +158,11 @@ function enqueueIframeBoot(onStart: () => void): () => void {
   bootQueue.push(run)
   drainBootQueue()
 
-  return () => {
+  return (didFinish: boolean) => {
     if (released) return
     released = true
     if (started) {
-      warmedUp = true
+      if (didFinish) warmedUp = true
       activeIframeBoots = Math.max(0, activeIframeBoots - 1)
       drainBootQueue()
     } else {
@@ -182,7 +188,7 @@ function AutoIframe({
   const [mounted, setMounted] = useState(false)
   const [height, setHeight] = useState(220)
   const [sized, setSized] = useState(false)
-  const releaseRef = useRef<(() => void) | null>(null)
+  const releaseRef = useRef<((didFinish: boolean) => void) | null>(null)
 
   useEffect(() => {
     if (visible) return
@@ -209,14 +215,14 @@ function AutoIframe({
     let fallbackTimer: ReturnType<typeof setTimeout> | undefined
     const release = enqueueIframeBoot(() => {
       setMounted(true)
-      fallbackTimer = setTimeout(() => releaseRef.current?.(), 5000)
+      fallbackTimer = setTimeout(() => releaseRef.current?.(true), 5000)
     })
-    releaseRef.current = () => {
+    releaseRef.current = (didFinish: boolean) => {
       if (fallbackTimer) clearTimeout(fallbackTimer)
-      release()
+      release(didFinish)
     }
     return () => {
-      releaseRef.current?.()
+      releaseRef.current?.(false)
       releaseRef.current = null
     }
   }, [visible])
@@ -227,7 +233,7 @@ function AutoIframe({
       if (e.data?.type === 'cez-design-height' && e.data?.id === frameId && typeof e.data.height === 'number') {
         setHeight(Math.max(80, Math.ceil(e.data.height) + 2))
         setSized(true)
-        releaseRef.current?.()
+        releaseRef.current?.(true)
       }
     }
     window.addEventListener('message', onMsg)
