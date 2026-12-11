@@ -1,11 +1,13 @@
 import { queueWaitLabel } from '@/lib/queue-wait-label'
-import { MessageSquareTextIcon, SearchXIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { queryScope } from '@open-mercato/cezar-api-client'
+import { useQuery } from '@tanstack/react-query'
+import { LoaderCircleIcon, MessageSquareTextIcon, SearchXIcon } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { useLocation, useParams } from 'react-router'
 
 import { Link, useActiveProjectId } from '@/lib/project-router'
 
-import { ApiError } from '@/api/client'
+import { ApiError, getRunUserMessages } from '@/api/client'
 import {
   useEditQueuedMessage,
   useMarkRunSeen,
@@ -45,7 +47,8 @@ import { useDraft } from './thread-draft'
 import { useDiffComments } from './diff-comments'
 import { ReplySelection, useReplyQuoteActions } from './reply-selection'
 import { TaskComposer, TaskDock } from './task-composer'
-import { WorkingIndicator } from './thread-items'
+import { UserBubble, WorkingIndicator } from './thread-items'
+import { serverDeferredMessages, useHasHeldMessages, usePendingMessages } from './pending-messages'
 import { useContinueAction } from './follow-up-engine'
 import { useDeliverPrompt } from './deliver-prompt'
 import { AgentsDock } from './agents-dock'
@@ -317,6 +320,35 @@ export function ThreadView({
     [queued, patchRunAsync, editQueuedAsync, removeQueuedAsync],
   )
 
+  // Sends the transcript does not hold yet, drawn under it until theirs lands (#2668): the ones
+  // the server holds itself, then this tab's own.
+  const serverDeferred = useMemo(() => serverDeferredMessages(run), [run])
+  const heldIndex = useQuery({
+    queryKey: ['run-user-messages', queryScope(), run.id],
+    queryFn: ({ signal }) => getRunUserMessages(run.id, { signal }),
+    // Returning to a long turn: the held message's own turn may be older than the loaded page.
+    enabled: useHasHeldMessages(run.id),
+    staleTime: 0,
+    refetchOnMount: 'always',
+  })
+  const pendingMessages = usePendingMessages(run.id, thread.turns, {
+    lastSeq: thread.lastSeq, status: run.status, server: serverDeferred,
+    indexed: heldIndex.data?.messages, indexPending: heldIndex.isFetching,
+  })
+  const queuedLabel = run.status === 'running' ? 'Queued — waiting for current turn…' : 'Queued — waiting for the session…'
+  const pendingBubbles = [
+    ...serverDeferred.map((message) => ({
+      key: message.id, text: message.text, imageCount: message.imageCount, accepted: true, label: queuedLabel,
+    })),
+    ...pendingMessages.map((message) => ({
+      key: message.id,
+      text: message.text,
+      imageCount: message.attachmentCount,
+      accepted: message.accepted,
+      label: !message.accepted ? 'Sending…' : message.deferred ? queuedLabel : 'Sent — waiting for the session…',
+    })),
+  ]
+  const pendingSignature = pendingBubbles.map((bubble) => `${bubble.key}:${bubble.label}`).join('|')
   const sections = useMemo(() => mainTranscriptSections(run, thread), [run, thread])
   const artifacts = useRunArtifacts(run.id).data?.artifacts
   const rows = useMemo(
@@ -381,6 +413,11 @@ export function ThreadView({
   })
   // "Your messages" (spec 2026-11-17-my-message-navigation): the jump pill grows into ▲ · 💬 · ▼.
   const myMessages = useThreadMyMessages({ runId: run.id, sections, rowKeys: rows.map(({ key }) => key), history, scroll })
+  // Pending bubbles sit outside the rows the scroller observes, so tell it when they change.
+  const { restickIfStuck } = scroll
+  useLayoutEffect(() => {
+    if (pendingSignature !== '') restickIfStuck()
+  }, [pendingSignature, restickIfStuck])
   // The iOS keyboard lifts the dock via `--kb`; once it settles, a pinned reader re-pins
   // (research §7: re-run scrollToEnd after the viewport settles).
   useKeyboardInsetVar(scroll.restickIfStuck)
@@ -451,7 +488,12 @@ export function ThreadView({
           rowModels={rows}
         />
 
-        {thread.turns.length === 0 ? (
+        {pendingBubbles.map(({ key, ...bubble }) => (
+          <PendingUserBubble key={key} {...bubble} />
+        ))}
+
+        {/* A queued run keeps its placeholder: a send there only joins the queued stack. */}
+        {thread.turns.length === 0 && (run.status === 'queued' || pendingBubbles.length === 0) ? (
           run.status === 'queued' ? (
             <QueuedPlaceholder run={run} />
           ) : (
@@ -488,8 +530,8 @@ export function ThreadView({
                 onContinue={hasContinuation ? () => deliverPrompt('', []) : undefined}
                 blockedReason={continueBlockedReason}
               />
-              {isHttpUrl(taskPrUrl(run)) ? (
-                <a data-slot="pr-link" href={taskPrUrl(run)} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline-offset-2 hover:underline">
+              {isHttpUrl(taskPrUrl(run, repoUrl)) ? (
+                <a data-slot="pr-link" href={taskPrUrl(run, repoUrl)} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline-offset-2 hover:underline">
                   PR ↗
                 </a>
               ) : null}
@@ -644,7 +686,7 @@ export function ThreadView({
             SAME continuation choice as the composer's pills — one hook owns both renderings, so a
             pick here is exactly what the next submission sends. */}
         {!lifecycleGate ? (
-          <div data-slot="session-usage" className="flex justify-end px-1">
+          <div data-slot="session-usage" className="flex justify-end px-1 max-md:group-has-[[data-composer-resting]]/dock:hidden">
             <RunUsage
               run={run}
               continuationEngine={continuable ? continueAction.pills : undefined}
@@ -660,12 +702,31 @@ export function ThreadView({
   )
 }
 
+/** A sent message the transcript does not hold yet: the user's bubble, dimmed, with its state.
+ *  A flex column, because `UserBubble` aligns itself with `self-end`. */
+function PendingUserBubble({ text, imageCount, accepted, label }: {
+  text: string
+  imageCount: number
+  accepted: boolean
+  label: string
+}) {
+  return (
+    <div data-slot="pending-user-message" data-accepted={accepted} className="flex flex-col items-end gap-1 opacity-70">
+      <UserBubble text={text} imageCount={imageCount} />
+      <div role="status" className="flex items-center gap-1.5 px-1 text-xs text-soft-foreground">
+        <LoaderCircleIcon aria-hidden className="size-3 shrink-0 animate-spin" />
+        <span>{label}</span>
+      </div>
+    </div>
+  )
+}
+
 function ThreadComposer(props: Omit<ComponentProps<typeof TaskComposer>, 'draft'>) {
   const draft = useDraft(props.run.id, 'composer')
   return <TaskComposer {...props} draft={draft} />
 }
 
-// Hint text wraps in its own column so End session stays one tappable line beside it.
+// On a phone the hint text wraps in its own column so End session stays one tappable line beside it.
 const HINT_ROW = 'flex items-center gap-2 px-1 text-xs text-muted-foreground'
 const HINT_TEXT = 'min-w-0 flex-1 wrap-anywhere'
 

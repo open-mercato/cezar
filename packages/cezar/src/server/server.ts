@@ -188,6 +188,7 @@ import {
   type GroupVariant,
   type PickVariantResponse,
   type RunIndexEntry,
+  type AutomationTaskTag,
   type RunTag,
   type RunsIndexResponse,
   type StarCountPayload,
@@ -233,7 +234,7 @@ import {
   updateProjectInputSchema,
 } from '@open-mercato/cezar-contract';
 import { dispatchInputSchema, dispatchReportSchema } from '@open-mercato/cezar-contract';
-import { dispatchCredentialRefusal } from '../dispatch/engine.ts';
+import { childrenOf, dispatchCredentialRefusal } from '../dispatch/engine.ts';
 import { phoneDeviceParamSchema, phonePairingParamSchema, renamePhoneInputSchema, setComputerNameInputSchema, setPhonePushGrantInputSchema, setRelayAccountInputSchema, setRelayAddressInputSchema, setRelayKeepAwakeInputSchema, testRelayAddressInputSchema, type PhonePairingEvent, type PhonePushState, type PhoneSignalEvent, type RelayAccountError } from '@open-mercato/cezar-contract';
 import { detectEnvironment } from '../core/backend-detect.ts';
 import { LatestVersions } from '../core/agent-cli-versions.ts';
@@ -405,7 +406,7 @@ import { enforceWorktreeRetention, isIdleReclaimable, previewConfiguredReclaim, 
 import { inUseRefusal, worktreeInUse, worktreeInUseAfterStop } from '../worktree-in-use.ts';
 import { worktreeLifecycleRoutes, lifecycleError } from './worktree-lifecycle.ts';
 import { runTagsRoutes, taskTagError, taskTagsWorkspaceRoutes } from './task-tags.ts';
-import { resolveTagRefs, TaskTagError } from '../workspace/task-tags.ts';
+import { automationTagsForSave, resolveTagRefs, TaskTagError } from '../workspace/task-tags.ts';
 import { readLifecycleConfigOrDefault, readLifecycleConfigRaw, lifecycleConfigFromRaw, withLifecycleConfigLock, applyLifecycleConfigUpdate, isLifecycleConfigTracked, LifecycleConfigError, TRACKED_CONFIG_ERROR } from '../worktree-lifecycle/config.ts';
 import { atomicLifecycleWrite, LifecycleStoreError } from '../worktree-lifecycle/store.ts';
 import { validateLifecycleCommand } from '../worktree-lifecycle/templates.ts';
@@ -432,6 +433,7 @@ import {
 import { gatedSkillsRepos, loadConfig, resolveArchivedTaskDeleteDays, resolveWorktreeIdleDays, resolveWorktreeRetention, type CezConfig } from '../config.ts';
 import { DEFAULT_RESPONSE_STYLE, DEFAULT_WORK_STYLE } from '../core/global-instructions.ts';
 import { BYPASS_PERMISSIONS_HOSTED, bypassPermissionsBlocked } from '../bypass-permissions.ts';
+import { worktreeDiscardBlocked } from '../worktree-discard.ts';
 import { findConfigFile } from '../agent-config/catalog.ts';
 import { readConfigFile, statConfigPath, writeConfigFile } from '../agent-config/files.ts';
 import { type AgentModelDefaults, readAgentModelDefaults } from '../agent-config/models.ts';
@@ -5303,6 +5305,12 @@ export function createAppParts(deps: ServerDeps) {
     return runs;
   };
 
+  // A definition stores `{id, name}`, resolved while the user saves (spec 2026-11-23-automation-task-tags).
+  const withSavedAutomationTags = async <T extends { tags?: AutomationTaskTag[] }>(task: T, root: string): Promise<T> => {
+    const { tags: refs, ...rest } = task;
+    const tags = await automationTagsForSave(refs, root);
+    return (tags ? { ...rest, tags } : rest) as T;
+  };
   /** An account named on save is checked like `POST /runs` checks one: the user just picked it, so
    *  a stale id is a 400. At launch a since-deleted id falls back to the default, as any stored
    *  reference does. */
@@ -5362,13 +5370,21 @@ export function createAppParts(deps: ServerDeps) {
         if (!resolved.preview.available) return c.json({ error: resolved.preview.message }, 400);
         if (resolved.preview.previewRevision !== input.previewRevision || !lease.isValid()) return c.json({ error: 'Settings or reset time changed. Check the preview again.' }, 409);
         if ((input.task.variants ?? 1) > 1 && !await getRepoInfo(project.root)) return c.json({ error: 'Parallel variants need a git repository.' }, 400);
-        // Task tags stay off automation definitions (spec 2026-11-23-task-tags § 5), so a scheduled
-        // start does not carry them; tag the task once it runs.
-        const { task, images: _images, todoId: _todoId, variants, tags: _tags, ...fields } = input.task;
+        const { task, images: _images, todoId: _todoId, variants, tags: tagRefs, ...fields } = input.task;
+        // Resolved now, while the user is here; the launch then resolves `{id, name}` fail-open
+        // like any automation's (spec 2026-11-23-automation-task-tags).
+        let tags: AutomationTaskTag[] = [];
+        if (tagRefs && tagRefs.length > 0) {
+          try {
+            tags = (await resolveTagRefs(tagRefs, project.root)).tags.map((tag) => ({ id: tag.id, name: tag.name }));
+          } catch (error) {
+            return taskTagError(c, error);
+          }
+        }
         const automation = store.create({
           name: task.trim().replace(/\s+/g, ' ').slice(0, 100), kind: 'schedule', enabled: true,
           schedule: resolved.schedule!,
-          task: { ...fields, prompt: task, variants: (variants ?? 1) as 1 | 2 | 3 },
+          task: { ...fields, prompt: task, variants: (variants ?? 1) as 1 | 2 | 3, ...(tags.length > 0 ? { tags } : {}) },
           deferredStart: { origin: 'composer', reason: input.start.kind, notBefore: resolved.preview.notBefore,
             timeZone: resolved.preview.timeZone, binding: resolved.binding!, creationKey: input.idempotencyKey,
             requestDigest, status: 'pending', runIds: [] },
@@ -5494,6 +5510,11 @@ export function createAppParts(deps: ServerDeps) {
       const { enable, ...input } = parsed.data;
       if (input.report && !managerStore.get(input.report.managerId)) return c.json({ error: `manager not found: ${input.report.managerId}` }, 400);
       try {
+        input.task = await withSavedAutomationTags(input.task, c.get('project').root);
+      } catch (error) {
+        return taskTagError(c, error);
+      }
+      try {
         const automation = automationStore.create(
           { ...input, kind, enabled: enable === true },
           undefined,
@@ -5567,6 +5588,11 @@ export function createAppParts(deps: ServerDeps) {
       const accountIssue = await automationAccountIssue(c.get('project').root, parsed.data.task);
       if (accountIssue) return c.json({ error: accountIssue }, 400);
       const { expectedRevision, ...input } = parsed.data;
+      try {
+        input.task = await withSavedAutomationTags(input.task, c.get('project').root);
+      } catch (error) {
+        return taskTagError(c, error);
+      }
       try {
         // Match the scanner's checkpoint identity: association and effective event selection.
         // Prompt and eligibility-filter edits keep progress so events since the last poll survive.
@@ -6008,17 +6034,52 @@ export function createAppParts(deps: ServerDeps) {
     return c.body(body, 200, artifactHeaders(artifact, artifactsCdnEnabled(), artifactsBaseUrl(c.req.url)));
   };
 
-  /** Archive one run (the single route's `archived: true` path, and bulk archive's). */
+  /** Archive one run and any unarchived dispatched descendants (the single route's `archived: true` path, and bulk archive's). */
   const archiveRun = (project: ProjectContext, id: string): RunRecord | undefined => {
     const { store, manager } = project;
-    // Archiving also retires any pending usage-limit resume, but that rule belongs to `setArchived`.
-    const retiresQuestion = store.getRun(id)?.awaitingAnswerSince !== undefined;
-    const run = store.setArchived(id, true);
-    if (!run) return undefined;
-    stopTaskProcesses(id);
-    manager.reclaimWorktreesOf([id]);
-    if (retiresQuestion) manager.notifyQuestionRetired?.(id);
-    return run;
+    if (!store.getRun(id)) return undefined;
+
+    // Collect unarchived descendants deepest-first with a cycle guard before mutating,
+    // so archiving a parent never leaves orphaned subtasks to pop up as top-level rows.
+    const runs = store.listRuns();
+    const descendantIds: string[] = [];
+    const seen = new Set<string>([id]);
+    const collectDescendants = (parentId: string) => {
+      for (const child of childrenOf(runs, parentId)) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        collectDescendants(child.id);
+        if (!child.archived) descendantIds.push(child.id);
+      }
+    };
+    collectDescendants(id);
+
+    const archiveOne = (targetId: string): { run: RunRecord; retiredQuestion: boolean } | undefined => {
+      // Archiving also retires any pending usage-limit resume, but that rule belongs to `setArchived`.
+      const retiredQuestion = store.getRun(targetId)?.awaitingAnswerSince !== undefined;
+      const run = store.setArchived(targetId, true);
+      if (!run) return undefined;
+      if (!manager.isActive?.(targetId)) stopTaskProcesses(targetId);
+      return { run, retiredQuestion };
+    };
+
+    const reclaimedIds: string[] = [];
+    const retiredQuestionIds: string[] = [];
+    for (const childId of descendantIds) {
+      const outcome = archiveOne(childId);
+      if (!outcome) continue;
+      reclaimedIds.push(childId);
+      if (outcome.retiredQuestion) retiredQuestionIds.push(childId);
+    }
+
+    const rootOutcome = archiveOne(id);
+    if (!rootOutcome) return undefined;
+    reclaimedIds.unshift(id);
+    if (rootOutcome.retiredQuestion) retiredQuestionIds.unshift(id);
+
+    manager.reclaimWorktreesOf?.(reclaimedIds);
+    for (const qId of retiredQuestionIds) manager.notifyQuestionRetired?.(qId);
+    return rootOutcome.run;
   };
 
   /** `DELETE /runs/:id` without the HTTP: refuses an active or unknown run; throws a lifecycle error. */
@@ -7839,7 +7900,8 @@ export function createAppParts(deps: ServerDeps) {
           : await previewReclaim(repoRoot, store, targets, { explicit: true, lifecycle: manager.lifecycle });
         return c.json({ reclaimed, dryRun: true });
       }
-      // "Reclaim now" is the user's own ask: no grace period; never-reclaim and content checks hold.
+      // "Reclaim now" is the user's own ask: no grace period; never-reclaim holds, and content checks
+      // hold unless the project discards local changes (finished trees only).
       const reclaimed = targets === null
         ? await enforceWorktreeRetention(repoRoot, store, { ...opts, graceMs: 0 })
         : await reclaimSelectedWorktrees(repoRoot, store, targets, { ...opts, explicit: true });
@@ -9129,6 +9191,8 @@ export function createAppParts(deps: ServerDeps) {
       worktreeRetention: config.worktreeRetention,
       worktreeIdleDays: await resolveWorktreeIdleDays(repoRoot),
       worktreeIdleDaysOwn: config.worktreeIdleDays !== undefined,
+      worktreeDiscardLocalChanges: config.worktreeDiscardLocalChanges === true,
+      worktreeDiscardLocalChangesBlocked: await worktreeDiscardBlocked(repoRoot, config),
       archivedTaskDeleteDays: await resolveArchivedTaskDeleteDays(repoRoot),
       archivedTaskDeleteDaysOwn: config.archivedTaskDeleteDays !== undefined,
       ...(lifecycle.configured ? { worktreeLifecycle: lifecycle.config, worktreeLifecycleRevision: lifecycle.revision! } : {}),
@@ -9234,6 +9298,10 @@ export function createAppParts(deps: ServerDeps) {
             if (parsed.data.worktreeIdleDays === null) delete raw.worktreeIdleDays;
             else raw.worktreeIdleDays = parsed.data.worktreeIdleDays;
           }
+          if (parsed.data.worktreeDiscardLocalChanges !== undefined) {
+            if (parsed.data.worktreeDiscardLocalChanges) raw.worktreeDiscardLocalChanges = true;
+            else delete raw.worktreeDiscardLocalChanges;
+          }
           if (parsed.data.archivedTaskDeleteDays !== undefined) {
             if (parsed.data.archivedTaskDeleteDays === null) delete raw.archivedTaskDeleteDays;
             else raw.archivedTaskDeleteDays = parsed.data.archivedTaskDeleteDays;
@@ -9318,7 +9386,7 @@ export function createAppParts(deps: ServerDeps) {
           await save(false);
         }
         // A new keep-limit applies now, not at the next finished task (#2003).
-        if (parsed.data.worktreeRetention !== undefined || parsed.data.worktreeIdleDays !== undefined || parsed.data.archivedTaskDeleteDays !== undefined) c.get('project').manager.scheduleRetention();
+        if (parsed.data.worktreeRetention !== undefined || parsed.data.worktreeIdleDays !== undefined || parsed.data.archivedTaskDeleteDays !== undefined || parsed.data.worktreeDiscardLocalChanges !== undefined) c.get('project').manager.scheduleRetention();
         return c.json(await configAnswer(repoRoot, await loadConfig(repoRoot)));
       } catch (error) { return lifecycleError(c, error); }
     });

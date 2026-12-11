@@ -224,6 +224,11 @@ export const runRecordSchema = z.object({
    *  deliberately NOT in `redactPatch`'s field list — scrubbing it would corrupt
    *  the run the same way scrubbing `task` would. */
   queuedMessages: z.array(queuedMessageSchema).optional(),
+  /** Redacted preview of the messages `RunManager` holds for a busy turn. The buffer itself is
+   *  in memory, so startup clears this. */
+  deferredMessages: z
+    .array(z.object({ id: z.string(), text: z.string(), imageCount: z.number().int().min(0), createdAt: z.string() }))
+    .optional(),
   /** URLs of images attached to the initial task prompt, for the thread's first bubble
    *  (#image-display) — persisted like agent screenshots, served from `/images/`. */
   taskImages: z.array(z.string()).optional(),
@@ -716,6 +721,8 @@ const CREATED_PR_RE =
 /** Referenced-tier working-set cap (spec 2026-07-16-pr-autodiscovery): past
  *  this many distinct PRs the conversation is a survey, not a subject. */
 const MAX_PR_CANDIDATES = 8;
+/** Newest PR URLs the cap turned away, kept only to resolve a later declaration (#2773). */
+const MAX_PR_OVERFLOW = 32;
 /** Enough for any command line or path; a longer tool input is file content, not a reference. */
 const MAX_TOOL_INPUT_HAYSTACK_CHARS = 8_192;
 
@@ -1423,6 +1430,7 @@ export class RunStore extends EventEmitter {
   }
   /** The backend of each run's latest session (`session.started`), naming its agent errors. */
   private sessionBackends = new Map<string, string>();
+  private prOverflow = new Map<string, Set<string>>();
   /** Local snapshot at open/last successful save, for merging only our subsequent changes. */
   private persisted = new Map<string, string>();
   /** Records preserved unread — see `SalvagedRecord`. Keyed like `runs`; an id is in one or the other. */
@@ -1548,6 +1556,10 @@ export class RunStore extends EventEmitter {
       run.referencedPullRequestUrl &&
       !isRepoScopedRef(run.referencedPullRequestUrl, run.task, this.repoHandle)
     ) {
+      // The marker ref took this URL from the referenced tier; it is just as foreign there.
+      for (const ref of run.prRefs ?? []) {
+        if (ref.origin === 'marker' && ref.url === run.referencedPullRequestUrl) delete ref.url;
+      }
       run.referencedPullRequestUrl = undefined;
       changed = true;
     }
@@ -2320,8 +2332,8 @@ export class RunStore extends EventEmitter {
    */
   private janitorSettled(run: RunRecord): boolean {
     return (
-      (run.pullRequestUrl !== undefined ||
-        (run.referencedPrCandidates?.length ?? 0) >= MAX_PR_CANDIDATES) &&
+      // A capped PR set stays open: a later `CEZ:PR` may name a URL printed after it (#2773).
+      run.pullRequestUrl !== undefined &&
       (run.referencedIssueCandidates?.length ?? 0) >= MAX_PR_CANDIDATES &&
       !(run.markerRefs?.issue === undefined && run.referencedIssueUrl && run.issueNumber === undefined)
     );
@@ -2336,19 +2348,35 @@ export class RunStore extends EventEmitter {
   private trackReferencedPrs(run: RunRecord, haystack: string): boolean {
     const seen = new Set(run.referencedPrCandidates ?? []);
     const before = seen.size;
-    for (const match of haystack.matchAll(new RegExp(PR_URL_RE.source, 'g'))) {
-      if (seen.size >= MAX_PR_CANDIDATES) break;
-      seen.add(match[0]);
+    const declared = referencedPrDeclaration(run);
+    for (const [url] of haystack.matchAll(new RegExp(PR_URL_RE.source, 'g'))) {
+      if (seen.has(url)) continue;
+      // The declared number owns the answer, so admitting it cannot widen the survey guard.
+      if (seen.size < MAX_PR_CANDIDATES || (declared !== undefined && refUrlNumber(url) === declared)) {
+        seen.add(url);
+      } else {
+        this.rememberPrOverflow(run.id, url);
+      }
     }
     if (seen.size === before) return false;
     run.referencedPrCandidates = [...seen];
     run.referencedPullRequestUrl = resolveReferencedRef(
       run.referencedPrCandidates,
       run.task,
-      referencedPrDeclaration(run),
+      declared,
       this.repoHandle,
     );
+    const ref = run.prRefs?.find((r) => r.number === declared && !r.url);
+    if (ref && run.referencedPullRequestUrl) ref.url = run.referencedPullRequestUrl;
     return true;
+  }
+
+  private rememberPrOverflow(runId: string, url: string): void {
+    const overflow = this.prOverflow.get(runId) ?? new Set<string>();
+    overflow.delete(url);
+    overflow.add(url);
+    if (overflow.size > MAX_PR_OVERFLOW) overflow.delete(overflow.values().next().value!);
+    this.prOverflow.set(runId, overflow);
   }
 
   /**
@@ -2418,20 +2446,28 @@ export class RunStore extends EventEmitter {
       ...(refs.pr !== undefined ? { pr: refs.pr } : {}),
       ...(refs.issue !== undefined ? { issue: refs.issue } : {}),
     };
-    // `prNumber` remains a compatibility projection; the ordered list decides which association
-    // is primary, while `referencedPullRequestUrl` retains its existing marker semantics below.
-    if (refs.pr !== undefined) this.recordPrRef(runId, { number: refs.pr, origin: 'marker' });
     if (refs.issue !== undefined) {
       run.issueNumber = refs.issue;
       delete run.referencedIssueNumberSeeded;
     }
     if (run.markerRefs.pr !== undefined) {
+      const declared = referencedPrDeclaration(run);
+      const dropped = [...(this.prOverflow.get(runId) ?? [])].filter((url) => refUrlNumber(url) === declared);
+      if (dropped.length > 0) {
+        run.referencedPrCandidates = [...new Set([...(run.referencedPrCandidates ?? []), ...dropped])];
+      }
       run.referencedPullRequestUrl = resolveReferencedRef(
         run.referencedPrCandidates ?? [],
         run.task,
-        referencedPrDeclaration(run),
+        declared,
         this.repoHandle,
       );
+    }
+    // `prNumber` remains a compatibility projection; the ordered list decides which association
+    // is primary, while `referencedPullRequestUrl` retains its existing marker semantics.
+    if (refs.pr !== undefined) {
+      const url = refUrlNumber(run.referencedPullRequestUrl) === refs.pr ? run.referencedPullRequestUrl : undefined;
+      this.recordPrRef(runId, { number: refs.pr, ...(url ? { url } : {}), origin: 'marker' });
     }
     if (run.markerRefs.issue !== undefined) {
       run.referencedIssueUrl = resolveReferencedRef(
@@ -2735,6 +2771,7 @@ export class RunStore extends EventEmitter {
     this.forgotten.add(id);
     if (this.runs.has(id)) this.observeLifecycle(id, undefined);
     this.sessionBackends.delete(id);
+    this.prOverflow.delete(id);
     this.persisted.delete(id);
     const existed = this.runs.delete(id);
     if (existed) this.emit('deleted', id);

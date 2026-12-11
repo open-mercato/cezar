@@ -107,12 +107,13 @@ The example below is part of an optional project configuration. `reviewGate` is 
 
 ## Worktree disk limits
 
-Each task worktree is a full checkout. Reclaiming one removes the directory only; the branch stays and Continue restores it. A worktree with uncommitted changes is never reclaimed.
+Each task worktree is a full checkout. Reclaiming one removes the directory only; the branch stays and Continue restores it. A worktree with uncommitted changes is never reclaimed, unless `worktreeDiscardLocalChanges` is on.
 
 | Key | File | Default | Meaning |
 | --- | --- | --- | --- |
 | `worktreeRetention` | project | 10 | Keep the last N done, failed or cancelled worktrees. `0` = unlimited. |
 | `worktreeIdleDays` | project | inherits | Reclaim a worktree of a task in review, waiting, done, failed or cancelled after N days without activity. `0` = off. Unset inherits the global default. |
+| `worktreeDiscardLocalChanges` | project | `false` | Dangerous: reclaiming a done, failed or cancelled task's worktree also discards its uncommitted, untracked and ignored files. Ignored when the config file is tracked by git. |
 | `resources.worktreeIdleDaysDefault` | global | 7 | Age limit for projects that set none. |
 | `resources.worktreeRemoveGraceHours` | global | 24 | Wait after a task last did anything before automatic worktree removal; 0 = immediate. |
 | `resources.diskGuard.minFreePercent` | global | 10 | The guard acts below the smaller of this percentage and `minFreeGb` of free space. `0` = off. |

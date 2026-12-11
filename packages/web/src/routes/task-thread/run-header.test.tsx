@@ -203,28 +203,44 @@ describe('collapse header — the minimalist view short of full screen', () => {
 
   afterEach(() => localStorage.removeItem('cez:run-header-collapsed'))
 
-  it('folds the meta row away on desktop, keeps the title and tabs, and remembers it in this browser', () => {
+  it('folds the meta row and rail away; desktop keeps the tabs, a phone folds them too; remembered in this browser', () => {
     stubFetch()
     renderHeader(run('done'))
     const toggle = screen.getByRole('button', { name: 'Collapse header' })
-    // Desktop only: a phone has its own disclosure for these lines.
-    expect(toggle.className).toContain('md:inline-flex')
-    expect(toggle.className).toContain('hidden')
+    // Every width: on a phone it is what gives the conversation the screen.
+    expect(toggle.className).not.toContain('hidden')
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    expect(details().className).not.toContain('md:hidden')
+    expect(details().className).not.toContain('hidden')
     expect(details().querySelector('[data-slot="run-meta"]')).not.toBeNull()
+    const tabs = () => document.querySelector('[data-slot="run-tabs"]') as HTMLElement
+    expect(tabs().className).not.toContain('max-md:hidden')
 
     fireEvent.click(toggle)
     expect(screen.getByRole('button', { name: 'Expand header' }).getAttribute('aria-expanded')).toBe('false')
-    expect(details().className).toContain('md:hidden')
-    // The title row and the view tabs stay.
+    expect(details().className.split(' ')).toContain('hidden')
+    // The title row stays; the tabs stay on desktop and fold on a phone.
     expect(document.querySelector('[data-slot="run-title-row"]')).not.toBeNull()
-    expect(document.querySelector('[data-slot="run-tabs"]')).not.toBeNull()
+    expect(tabs().className).toContain('max-md:hidden')
+    expect(tabs().className).not.toMatch(/(^|\s)hidden(\s|$)/)
     expect(localStorage.getItem('cez:run-header-collapsed')).toBe('1')
 
     fireEvent.click(screen.getByRole('button', { name: 'Expand header' }))
-    expect(details().className).not.toContain('md:hidden')
+    expect(details().className).not.toContain('hidden')
+    expect(tabs().className).not.toContain('max-md:hidden')
     expect(localStorage.getItem('cez:run-header-collapsed')).toBeNull()
+  })
+
+  it('the phone details disclosure lives on the meta line and opens the desktop-only parts', () => {
+    stubFetch()
+    renderHeader(run('done', { branch: 'cez/r1' }))
+    const more = screen.getByRole('button', { name: 'Show run details' })
+    expect(more.closest('[data-slot="run-meta"]')).not.toBeNull()
+    expect(more.className).toContain('md:hidden')
+    fireEvent.click(more)
+    const less = screen.getByRole('button', { name: 'Hide run details' })
+    expect(less.getAttribute('aria-expanded')).toBe('true')
+    // The answer is per run and module-wide: close it so later cases start closed.
+    fireEvent.click(less)
   })
 
   it('puts the tag editor last on the wrapping meta line, never in the clipped title row', () => {
@@ -253,7 +269,7 @@ describe('collapse header — the minimalist view short of full screen', () => {
     renderHeader(run('done'))
     const menu = await openMenu()
     fireEvent.click(menu.getByRole('menuitem', { name: /Tags…/ }))
-    await waitFor(() => expect(details().className).not.toContain('md:hidden'))
+    await waitFor(() => expect(details().className).not.toContain('hidden'))
   })
 
   it('opens folded when this browser folded it last time', () => {
@@ -261,7 +277,7 @@ describe('collapse header — the minimalist view short of full screen', () => {
     stubFetch()
     renderHeader(run('done'))
     expect(screen.getByRole('button', { name: 'Expand header' })).toBeTruthy()
-    expect(details().className).toContain('md:hidden')
+    expect(details().className.split(' ')).toContain('hidden')
   })
 })
 
@@ -586,17 +602,19 @@ describe('the ⋯ menu is the palette\'s command list', () => {
     expect(row.querySelector('[data-slot="dropdown-menu-shortcut"]')?.textContent).toBe('/')
   })
 
-  it('keeps an unavailable row, greyed out with its reason', async () => {
+  it('keeps Delete greyed with its reason while running, and offers Archive (running) without blocking', async () => {
     stubFetch()
     renderHeader(run('running'))
     const menu = await openMenu()
-    const archive = menu.getByRole('menuitem', { name: 'Archive' })
-    expect(archive.getAttribute('data-disabled')).not.toBeNull()
+    const archive = menu.getByRole('menuitem', { name: 'Archive (running)' })
+    expect(archive.getAttribute('data-disabled')).toBeNull()
+    expect(detailOf(archive)).toBe('Keeps running in the background; frees its worktree once finished')
+    const del = menu.getByRole('menuitem', { name: 'Delete…' })
+    expect(del.getAttribute('data-disabled')).not.toBeNull()
     // Shown, not a `title`: a disabled item takes no pointer, so a title never appears.
-    expect(detailOf(archive)).toBe('Stop the task first')
-    expect(archive.getAttribute('title')).toBeNull()
-    expect(document.getElementById(archive.getAttribute('aria-describedby')!)?.textContent).toBe('Stop the task first')
-    expect(menu.getByRole('menuitem', { name: 'Delete…' }).getAttribute('data-disabled')).not.toBeNull()
+    expect(detailOf(del)).toBe('Stop the task first')
+    expect(del.getAttribute('title')).toBeNull()
+    expect(document.getElementById(del.getAttribute('aria-describedby')!)?.textContent).toBe('Stop the task first')
   })
 
   it('Rename… opens the title\'s own editor', async () => {
@@ -2762,6 +2780,7 @@ describe('the facts line reads cleanly on both sides of the breakpoint', () => {
         .map((node) => node.textContent?.trim())
     // The tag editor closes the line on both breakpoints (its "Tag" add button when untagged).
     expect(reads('desktop')).toEqual(['quick-task', '·', '1 of 1 done', '·', 'cez/r1', '·', '+1 −0', '·', 'Tag'])
-    expect(reads('phone')).toEqual(['Needs review', '·', '1 of 1 done', '·', '+1 −0', '·', 'Tag'])
+    // A phone's "More" opens the desktop-only parts (#765), just before the tags.
+    expect(reads('phone')).toEqual(['Needs review', '·', '1 of 1 done', '·', '+1 −0', '·', 'More', '·', 'Tag'])
   })
 })

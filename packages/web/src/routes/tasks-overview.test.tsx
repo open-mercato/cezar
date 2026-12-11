@@ -1187,9 +1187,9 @@ describe('TasksOverview — mobile cards and FAB', () => {
     expect(location()).toBe('/tasks/c1')
   })
 
-  it('lets Manager own mobile task creation while retaining the capability fallback', () => {
+  it('keeps the New task FAB when Manager is available', () => {
     renderOverview({ runs: [run()], managersAvailable: true })
-    expect(document.querySelector('[data-slot="new-task-fab"]')).toBeNull()
+    expect(document.querySelector('[data-slot="new-task-fab"]')?.getAttribute('href')).toBe('/new')
   })
 
   it('gives a phone card title its own full-width line under the status pill and age', () => {

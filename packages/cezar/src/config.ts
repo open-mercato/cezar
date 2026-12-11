@@ -49,6 +49,9 @@ export const configSchema = z.object({
   /** Age retention: reclaim a non-active task's worktree after N days without activity (branch
    *  kept); 0 = off. Absent = the workspace's `resources.worktreeIdleDaysDefault` (7). */
   worktreeIdleDays: z.number().int().min(0).max(365).optional().catch(undefined),
+  /** Opt-in, dangerous: a finished task's worktree is removed even with uncommitted, untracked or
+   *  ignored files, which are lost. Not honored from a git-tracked file (`worktree-discard.ts`). */
+  worktreeDiscardLocalChanges: z.boolean().optional().catch(undefined),
   /** Delete archived tasks after N days; 0 = never. Absent = the workspace's
    *  `resources.archivedTaskDeleteDaysDefault` (90). */
   archivedTaskDeleteDays: z.number().int().min(0).max(3650).optional().catch(undefined),

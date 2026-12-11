@@ -498,6 +498,10 @@ export const configResponseSchema = z.object({
   worktreeIdleDays: z.number(),
   /** True when the repo sets its own `worktreeIdleDays` (false = inherits the workspace default). */
   worktreeIdleDaysOwn: z.boolean(),
+  /** Opt-in: removing a finished task's worktree also discards its uncommitted and ignored files. */
+  worktreeDiscardLocalChanges: z.boolean(),
+  /** Why `worktreeDiscardLocalChanges` is not honored here (a git-tracked config.json, or git could not tell), or null. */
+  worktreeDiscardLocalChangesBlocked: z.string().nullable(),
   /** Delete archived tasks after N days; 0 = never. Effective value: the repo's own, else the
    *  workspace default. */
   archivedTaskDeleteDays: z.number(),
@@ -568,6 +572,8 @@ export const setConfigInputSchema = z.object({
   worktreeRetention: z.number().int().min(0).max(1000).nullable().optional(),
   /** Age retention in days (0 = off); null clears back to the workspace default. */
   worktreeIdleDays: z.number().int().min(0).max(365).nullable().optional(),
+  /** null or false turns it off. */
+  worktreeDiscardLocalChanges: z.boolean().nullable().optional(),
   /** Archived-task lifetime in days (0 = never); null clears back to the workspace default. */
   archivedTaskDeleteDays: z.number().int().min(0).max(3650).nullable().optional(),
   /** null clears the key back to the env-default behavior. */

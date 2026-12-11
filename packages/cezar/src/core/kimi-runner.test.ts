@@ -174,6 +174,24 @@ describe('a KimiRunner session over the ACP mock', () => {
     expect(result.text).toContain('Investigating: first');
     expect(result.text).toContain('Investigating: second');
   });
+  it('takes no message while handshaking, mid-turn or settling usage, and takes one again at turn-end', async () => {
+    const seen: Array<[string, boolean]> = [];
+    const session = new KimiRunner({ bin: MOCK }).startSession(
+      { userPrompt: 'first', cwd: dir, timeoutMs: 20_000, env: { KIMI_CODE_HOME: join(dir, 'kimi-home') } },
+      (event) => {
+        if (event.type !== 'session' && event.type !== 'token-usage' && event.type !== 'turn-end') return;
+        seen.push([event.type, session.acceptsMessages!]);
+        if (event.type !== 'turn-end') return;
+        if (seen.filter(([type]) => type === 'turn-end').length === 2) return session.end();
+        session.sendMessage([{ type: 'text', text: 'second' }]);
+        seen.push(['sent', session.acceptsMessages!]);
+      },
+    );
+    expect(session.acceptsMessages).toBe(false);
+    await session.result;
+    expect(seen.filter(([type]) => type !== 'turn-end').every(([, accepts]) => !accepts)).toBe(true);
+    expect(seen.filter(([type]) => type === 'turn-end')).toEqual([['turn-end', true], ['turn-end', true]]);
+  });
 });
 
 /**

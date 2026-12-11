@@ -275,6 +275,20 @@ describe('gemini runner helpers', () => {
     expect(buildGeminiArgs({ model: 'gemini-2.5-flash' })).toEqual(['--acp', '--model', 'gemini-2.5-flash', '--approval-mode', 'yolo']);
   });
 
+  it('takes no message while handshaking or mid-turn, and takes one again at turn-end', async () => {
+    const seen: Array<[string, boolean]> = [];
+    const session = new GeminiAcpRunner({ bin: MOCK }).startSession({ userPrompt: 'first', cwd }, (event) => {
+      if (event.type !== 'session' && event.type !== 'turn-end') return;
+      seen.push([event.type, session.acceptsMessages!]);
+      if (event.type !== 'turn-end') return;
+      if (seen.filter(([type]) => type === 'turn-end').length === 2) return session.end();
+      session.sendMessage([{ type: 'text', text: 'second' }]);
+      seen.push(['sent', session.acceptsMessages!]);
+    });
+    expect(session.acceptsMessages).toBe(false);
+    await session.result;
+    expect(seen).toEqual([['session', false], ['turn-end', true], ['sent', false], ['turn-end', true]]);
+  });
   it('passes existing additionalDirectories as --include-directories, skipping missing ones and capping at 5 (#1919)', () => {
     const dirs = Array.from({ length: 7 }, (_, i) => mkdtempSync(join(tmpdir(), `cez-gemini-dir-${i}-`)));
     expect(buildGeminiArgs({ additionalDirectories: [dirs[0]!, join(dirs[0]!, 'missing')] })).toEqual([
