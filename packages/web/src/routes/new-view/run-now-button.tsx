@@ -24,11 +24,13 @@ export function phaseOfError(routine: Pick<Routine, 'source'>, error: unknown): 
  * Run now, the same in the routine sheet, a Routines row and the goal rail: a click starts the
  * routine as its schedule would; its progress and any trouble show inline, never as a toast.
  */
-export function RunNowButton({ routine, actions, variant = 'row', className }: {
+export function RunNowButton({ routine, actions, variant = 'row', className, idleLabel }: {
   routine: Routine
   actions: Pick<RoutineActions, 'runNow'>
   variant?: 'row' | 'sheet'
   className?: string
+  /** The resting label instead of Run now (the goal panel's Run again after a failure). */
+  idleLabel?: string
 }) {
   const [phase, setPhase] = useState<RunNowPhase>({ k: 'idle' })
   const live = hasLiveRun(routine)
@@ -48,7 +50,8 @@ export function RunNowButton({ routine, actions, variant = 'row', className }: {
     return () => window.clearTimeout(timer)
   }, [phase.k, live])
   if (routine.pending) return null
-  const view = runNowView(phase, live)
+  const shownView = runNowView(phase, live)
+  const view = idleLabel && shownView.label === 'Run now' ? { ...shownView, label: idleLabel } : shownView
   const start = async () => {
     setPhase({ k: 'starting' })
     try {

@@ -15,7 +15,7 @@ import { taskState } from '@/lib/task-state'
 import { runTitle } from '@/lib/task-groups'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { cn, isHttpUrl } from '@/lib/utils'
-import type { ManagerSummary, ProjectsResponse, ReferenceStatus } from '@open-mercato/cezar-api-client'
+import { isQuickTasksGoal, type ManagerSummary, type ProjectsResponse, type ReferenceStatus } from '@open-mercato/cezar-api-client'
 
 import { classifyNewViewPrTask, continueExistingPrRun, findExistingPrRun } from '../pr-task-reuse'
 import { useNewViewPhone } from '../new-view-shell'
@@ -35,6 +35,8 @@ import {
   deriveWhatsLeftItems,
   emptyChecklist,
   fallbackWork,
+  isRoutineGoal,
+  ROUTINE_EMPTY_CHECKLIST,
   type ItemPr,
   type ItemWorker,
   type WhatsLeftItem,
@@ -292,6 +294,7 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
 }) {
   const checklist = useGoalChecklist({ manager, goal, view, mergeLinks, scope })
   const { openItems, doneItems } = checklist
+  const emptyRoutine = openItems.length === 0 && doneItems.length === 0 && isRoutineGoal(goal) && !isQuickTasksGoal(goal)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const phone = useNewViewPhone()
   const coarsePointer = useMediaQuery('(pointer: coarse)')
@@ -463,9 +466,10 @@ export function GoalChecklistSection({ manager, goal, view, mergeLinks, scope, m
         ) : null}
       </div>
       {/* A routine goal says what is left for the user, from the same rows (item-226b11). */}
-      {goal.routineCount > 0 || goal.routineItems?.length ? <GoalNeedsYouLine items={openItems} goal={goal} scope={scope} /> : null}
+      {/* Before its first follow-up a routine goal says where they will land, not "All caught up". */}
+      {emptyRoutine ? null : goal.routineCount > 0 || goal.routineItems?.length ? <GoalNeedsYouLine items={openItems} goal={goal} scope={scope} /> : null}
       {openItems.length === 0 && doneItems.length === 0 ? (
-        <p className="px-2 py-1 text-meta text-muted-foreground">Nothing on the checklist yet.</p>
+        <p data-slot="goal-checklist-empty" className="px-2 py-1 text-meta text-muted-foreground">{emptyRoutine ? `${ROUTINE_EMPTY_CHECKLIST}.` : 'Nothing on the checklist yet.'}</p>
       ) : null}
       {openItems.length ? (
         <GoalChecklistOrderList

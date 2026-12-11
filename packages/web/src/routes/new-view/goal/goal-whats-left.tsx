@@ -345,6 +345,9 @@ export function emptyChecklist(current?: GoalChecklist): GoalChecklist {
 }
 
 /** A recurring or routine goal: it keeps running, so its Mark done lives in the ⋯ menu (item-e188be). */
+/** A routine goal's empty checklist: its runs fill it, so "All caught up" would claim too much. */
+export const ROUTINE_EMPTY_CHECKLIST = 'Runs add their follow-ups here'
+
 export function isRoutineGoal(goal: Pick<GoalSummary, 'kind' | 'routineCount' | 'routineItems'>): boolean {
   return goal.kind === 'ongoing' || goal.routineCount > 0 || !!goal.routineItems?.length
 }
