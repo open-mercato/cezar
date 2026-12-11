@@ -80,6 +80,7 @@ import {
 } from './run-actions'
 import { GitActions } from '../task-git/git-toolbar'
 import { useRunGitStep } from '../task-git/run-git-step'
+import { useHeaderGitSlot } from '../task-git/header-git-slot'
 import { ImpactChip } from '../task-assets/impact-chip'
 import { RunConfirmDialog } from './run-confirm-dialog'
 import { TaskWorktreeRemovalDialog } from './task-worktree-removal'
@@ -488,8 +489,12 @@ function HeaderActions({
     'remove-worktree': actions.removeWorktree.isPending,
   }
 
-  const primary = primaryRunAction(run, { git: git.action, ...(prUrl ? { prUrl } : {}), changesShowing })
-  const secondary = secondaryRunAction(run, primary, git.action)
+  // A surface that paints the git step itself (the new view's header button) takes it out of the
+  // primary/secondary pair; unset, the header is unchanged.
+  const GitSlot = useHeaderGitSlot()
+  const headerGit = GitSlot ? null : git.action
+  const primary = primaryRunAction(run, { git: headerGit, ...(prUrl ? { prUrl } : {}), changesShowing })
+  const secondary = secondaryRunAction(run, primary, headerGit)
   // The composer when a Chat column shows one; else bring the chat up (the workspace) or go there.
   const toComposer = (fromMenu = false) => {
     const bridge = taskWorkspaceFor(run.id)
@@ -545,6 +550,7 @@ function HeaderActions({
     <>
       {/* Desktop only: a phone's line 1 is the title and the ⋯, which carries all of this. */}
       <span data-slot="run-primary-actions" className="hidden items-center gap-2 md:flex">
+        {GitSlot ? <GitSlot run={run} git={git} /> : null}
         {primary?.kind === 'git' ? (
           <GitActions action={primary.action} pending={git.pending} variant="primary" onAction={git.onAction} />
         ) : primary && (!newView || primary.kind !== 'open-pr') ? (

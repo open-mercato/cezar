@@ -8,7 +8,7 @@ import {
   TerminalIcon,
 } from 'lucide-react'
 import { hasWorkflowGraph } from '@/lib/has-workflow-graph'
-import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { useLocation, useNavigationType, useParams } from 'react-router'
 
 import { ManagerBackLink } from '@/routes/manager/manager-back-link'
@@ -101,7 +101,11 @@ const GraphColumn = lazy(() =>
  * else. `/changes`, `/files`, `/commits`, `/graph`, `/preview`, `/assets` and `/terminal` render this route with `view`
  * set, which opens that view as a card and leaves every saved layout alone (§5.3).
  */
-export function TaskWorkspaceRoute({ view }: { view?: ViewId }) {
+/** Another arrangement of the same views (the new view's chat-first task page, spec
+ *  2026-12-11-chat-first-task-view § 2). Classic passes none and gets the workspace below. */
+export type TaskArrangement = ComponentType<{ run: ApiRun; deepLinkView?: ViewId; onMarkedUnread: (runId: string) => void }>
+
+export function TaskWorkspaceRoute({ view, arrangement: Arrangement }: { view?: ViewId; arrangement?: TaskArrangement }) {
   const { id } = useParams<{ id: string }>()
   const run = useRun(id)
 
@@ -155,6 +159,7 @@ export function TaskWorkspaceRoute({ view }: { view?: ViewId }) {
     )
   }
 
+  if (Arrangement) return <Arrangement run={run.data} deepLinkView={view} onMarkedUnread={suppressAutoReadFor} />
   return <WorkspaceView run={run.data} deepLinkView={view} onMarkedUnread={suppressAutoReadFor} />
 }
 

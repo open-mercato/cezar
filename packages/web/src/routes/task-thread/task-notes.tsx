@@ -83,7 +83,7 @@ function NotesHeader({ run }: { run: ApiRun }) {
 
 const noop = () => {}
 
-function NotesBody({ runId }: { runId: string }) {
+export function NotesBody({ runId }: { runId: string }) {
   const handoff = useRunHandoff(runId)
   return (
     <div data-slot="notes-panel" className={cn('leading-[1.65]', THREAD_PROSE_MEASURE)}>
