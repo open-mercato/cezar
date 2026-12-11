@@ -293,6 +293,8 @@ type AskFormProps = {
   newerCardHref?: string | undefined
   /** Quiet actions beside the card's own (a stack's Skip): in the publish action bar, else their own row. */
   extraActions?: ReactNode
+  /** Several questions: show one, and move on to the next as it is answered (the new view). */
+  oneAtATime?: boolean
 }
 
 /** The next step a publish refusal names (Redo review, Open newer card, Retry): never a bare dead end. */
@@ -359,6 +361,7 @@ function AskFormBody({
   rereviewAskId,
   newerCardHref,
   extraActions,
+  oneAtATime = false,
   transition,
   draftsUpdatedState,
   onDraftsChanged,
@@ -672,6 +675,14 @@ function AskFormBody({
   const answerOf = (index: number) => selections[index] ?? EMPTY_ANSWER
   const answered = (index: number) => isAnswered(answerOf(index))
   const allAnswered = questions.every((_, index) => answered(index))
+  // One question at a time: a pick moves on to the next unanswered one; Back returns.
+  const stepped = oneAtATime && !publish && questions.length > 1
+  const [stepAt, setStep] = useState(() => Math.max(0, questions.findIndex((_, index) => !isAnswered(selections[index] ?? EMPTY_ANSWER))))
+  const step = Math.min(stepAt, questions.length - 1)
+  const nextUnanswered = (from: number, picks: AskSelections) => {
+    const after = questions.findIndex((_, index) => index > from && !isAnswered(picks[index] ?? EMPTY_ANSWER))
+    return after >= 0 ? after : questions.findIndex((_, index) => !isAnswered(picks[index] ?? EMPTY_ANSWER))
+  }
   // Named only once the user has started answering: a fresh card listing every header would be
   // noise, but a half-answered one is exactly where a missed question hides off-screen.
   const unanswered = questions.some((_, index) => answered(index))
@@ -746,8 +757,16 @@ function AskFormBody({
       />
       {ask.preview && (publish || !phone) ? reviseLine : null}
       {ask.preview && !publish && !phone ? previewBlock : null}
+      {stepped ? (
+        <div data-slot="ask-step" className="mb-2 flex items-center gap-2 text-meta text-muted-foreground">
+          <span aria-live="polite">Question {step + 1} of {questions.length}</span>
+          {step > 0 ? (
+            <button type="button" data-slot="ask-step-back" className="underline-offset-2 hover:text-foreground hover:underline" onClick={() => setStep(step - 1)}>Back</button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex flex-col gap-4">
-        {questions.map((question, index) => (
+        {questions.map((question, index) => stepped && index !== step ? null : (
           <AskQuestionBlock
             key={question.id ?? index}
             question={question}
@@ -756,7 +775,14 @@ function AskFormBody({
             {...(publish ? { fixed: null, extrasBelow: true } : {})}
             answer={answerOf(index)}
             onChange={(answer) => {
-              if (!blocked) setQuestion(index, answer)
+              if (blocked) return
+              setQuestion(index, answer)
+              // A pick (not typing in Other…) on a single-select question moves on.
+              const picked = (answer.labels.length > 0 || answer.moreInfo === true) && !answer.other && question.multiSelect !== true
+              if (stepped && picked) {
+                const next = nextUnanswered(index, { ...selections, [index]: answer })
+                if (next >= 0) setStep(next)
+              }
             }}
             onSubmit={(value) => {
               if (!blocked && isAnswered(value)) void answer(withKept(formatAnswer(question, value), [value]))
@@ -773,6 +799,20 @@ function AskFormBody({
       ) : (
         // Wraps as a whole under the button on a phone rather than as a ragged column beside it.
         <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+          {stepped && !allAnswered ? (
+            <Button
+              size="sm"
+              data-slot="ask-step-next"
+              disabled={delivery.isPending || blocked || !answered(step)}
+              className="pointer-coarse:min-h-11 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]"
+              onClick={() => {
+                const next = nextUnanswered(step, selections)
+                if (next >= 0) setStep(next)
+              }}
+            >
+              Next
+            </Button>
+          ) : (
           <Button
             size="sm"
             disabled={delivery.isPending || blocked || !allAnswered}
@@ -782,6 +822,7 @@ function AskFormBody({
           >
             {resuming ? 'Send answer & reopen' : 'Send answer'}
           </Button>
+          )}
           {/* The slot names the resume state, so a selector for it can never match the ordinary
               "pick one or more" hint a live run shows. */}
           <span
@@ -790,13 +831,13 @@ function AskFormBody({
           >
             {resuming
               ? 'the session has ended — sending reopens it'
-              : `${questions.length > 1 ? 'answer each question' : 'pick one or more'}${composerBelow ? ' — or type a reply below' : ''}`}
+              : `${stepped ? (allAnswered ? 'every question answered' : 'pick an answer') : questions.length > 1 ? 'answer each question' : 'pick one or more'}${composerBelow ? ' — or type a reply below' : ''}`}
           </span>
         </div>
       )}
       {/* Send stays disabled until every question has a pick; say which ones lack it, since a
           long card scrolls its earlier questions out of sight (#1247). */}
-      {!oneTap && unanswered.length > 0 ? (
+      {!oneTap && !stepped && unanswered.length > 0 ? (
         <p data-slot="ask-unanswered" className="mt-2 text-meta text-muted-foreground">
           unanswered: {unanswered.join(', ')}
         </p>

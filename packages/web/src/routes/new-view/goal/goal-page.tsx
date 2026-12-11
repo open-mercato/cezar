@@ -961,10 +961,11 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     }
   }
   // A question goes back where it was asked, by its ask id: the goal's chat, or the workspace chat.
-  const answerAsk = async (question: Extract<ManagerMessage, { kind: 'assistant' }>, text: string) => {
+  const answerAsk = async (question: Extract<ManagerMessage, { kind: 'assistant' }>, text: string, attachments: AttachmentEntry[] = []) => {
+    const images = attachments.length > 0 ? attachments : undefined
     const result = goalMessages.some((message) => message.id === question.id)
-      ? await sendToGoal(text, undefined, question.id)
-      : await sendManagerMessage(manager.id, text, undefined, question.id)
+      ? await sendToGoal(text, undefined, question.id, attachments)
+      : await sendManagerMessage(manager.id, text, images, question.id)
     if (phone) refreshPhoneQuestions(queryClient, manager.id)
     return result
   }
@@ -1302,7 +1303,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   }}
                   onAnswerAsk={answerAsk}
                   onSkipAsk={(decision) => skipDecision(decision)}
-                  onSend={(text) => sendToGoal(text, replying)}
+                  onSend={(text, attachments) => sendToGoal(text, replying, undefined, attachments)}
                   {...(isGoalCompletion(replying) ? {
                     completion: {
                       openItems: completionOpenItems,

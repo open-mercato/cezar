@@ -180,7 +180,7 @@ describe('the reply line for the rest', () => {
     expect(screen.getByText('Ship the summary step alone?')).toBeTruthy()
     fireEvent.change(screen.getByPlaceholderText('Or answer in your own words…'), { target: { value: 'Yes, alone' } })
     fireEvent.keyDown(screen.getByPlaceholderText('Or answer in your own words…'), { key: 'Enter' })
-    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(ask, 'Yes, alone'))
+    await waitFor(() => expect(onAnswerAsk).toHaveBeenCalledWith(ask, 'Yes, alone', []))
   })
 
   it('leaves a quiet marker in the stream', () => {

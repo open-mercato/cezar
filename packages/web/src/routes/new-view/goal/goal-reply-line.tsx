@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { reviewReceiptError } from '@/api/review-receipts'
-import { ExternalLinkIcon, GitMergeIcon, SendIcon, SettingsIcon } from 'lucide-react'
+import { ExternalLinkIcon, GitMergeIcon, SettingsIcon } from 'lucide-react'
 import { useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type TouchEvent } from 'react'
 import { Link } from 'react-router'
 
@@ -8,7 +8,8 @@ import { updateManagerReviewReceipt, useManagerChat } from '@/api/managers'
 import { updateGoalReviewReceipt, useGoalMessages } from '@/api/goals'
 import { answerQuestion, settleQuestion, useQuestions } from '@/api/questions'
 import { ChatMessageBody } from '@/components/chat/chat-message-body'
-import { readChatDraft, useChatDraft } from '@/components/composer/held-draft'
+import { Composer } from '@/components/composer/composer'
+import { useChatDraft } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Button } from '@/components/ui/button'
@@ -21,7 +22,7 @@ import { AskForm, otherAnswerText } from '@/routes/task-thread/ask-card'
 import { AskStatusSlotContext } from '@/routes/task-thread/ask-revision'
 import { forgetAskPicks } from '@/routes/task-thread/ask-selections'
 import { hasPublishDrafts } from '@/routes/task-thread/draft-selection'
-import { newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewPublishChoice, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
+import { newerAskCardId, parseQuestionKey, REVIEW_CHAT_REQUIRED, reviewPublishChoice, type AttachmentEntry, type ManagerMessage, type QuestionItem, type QuestionPreview } from '@open-mercato/cezar-api-client'
 import { useReviseMark } from '@/routes/task-thread/publish-revise'
 
 import { newViewTaskPath, workspaceSettingsPath } from '../paths'
@@ -94,51 +95,36 @@ export function AskedLine({ decision, held = false }: { decision: Decision; held
 /** The reply line's own input: your words answer the question (prototype `.compose.in`). */
 type Draft = readonly [string, (text: string) => void]
 
-function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = false }: {
+/** The card's own-words box: the chat's composer, so a pasted or dropped image goes with the answer. */
+function ReplyInput({ placeholder, label, onSend, draftKey, draft, locked = false, images = true }: {
   placeholder: string
   label: string
-  onSend: (text: string) => Promise<unknown>
+  onSend: (text: string, attachments: AttachmentEntry[]) => Promise<unknown>
   draftKey: string | undefined
   /** The card's words, held above the input so they move with it between the card and its folded bar. */
   draft?: Draft | undefined
   locked?: boolean
+  /** Off where the answer goes somewhere that cannot carry images. */
+  images?: boolean
 }) {
   const own = useChatDraft(draft ? undefined : draftKey)
   const [text, setText] = draft ?? own
-  const latest = useRef(text)
-  latest.current = text
-  const [busy, setBusy] = useState(false)
-  const send = () => {
-    const value = text.trim()
-    if (!value || busy || locked) return
-    setBusy(true)
-    void onSend(value)
-      .then(() => {
-        const saved = draftKey === undefined ? latest.current : readChatDraft(draftKey)
-        if (latest.current === text && (saved === text || saved === '')) setText('')
-      })
-      .catch((error: unknown) => toast(errorText(error), { tone: 'danger' }))
-      .finally(() => setBusy(false))
-  }
   return (
-    <div data-slot="goal-reply-input" className="flex items-end gap-2 rounded-[10px] bg-background py-1 pr-1.5 pl-3">
-      <textarea
-        rows={1}
+    <div data-slot="goal-reply-input">
+      <Composer
+        compact
+        dictation={false}
+        attachments={images}
         value={text}
-        aria-label={label}
+        onValueChange={setText}
+        {...(draftKey ? { draftKey } : {})}
+        onSubmit={(value, attachments) => onSend(value, attachments)}
+        submitDisabled={locked}
         placeholder={placeholder}
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-            event.preventDefault()
-            send()
-          }
-        }}
-        className="max-h-40 min-h-8 flex-1 resize-none bg-transparent py-1.5 text-body outline-none placeholder:text-soft-foreground field-sizing-content"
+        ariaLabel={label}
+        sendShortcut="↵"
+        sendHint={false}
       />
-      <Button type="button" size="icon-sm" variant="ghost" aria-label="Send" disabled={busy || locked || !text.trim()} onClick={send}>
-        <SendIcon aria-hidden="true" />
-      </Button>
     </div>
   )
 }
@@ -337,6 +323,7 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
             {safe.length === 0 ? <p data-slot="goal-blind-question" className="mb-1.5 text-body"><ManagerReferenceText text={ask.questions.map((question) => question.question).join(' ')} /></p> : null}
             {safe.length > 0 ? (
               <AskForm
+                oneAtATime
                 ask={{ id: decision.id, questions: safe, ...(ask.prEnded ? { prEnded: ask.prEnded } : {}) }}
                 ownerId={ownerId}
                 delivery={deliver((text) => answerDecision(decision, text))}
@@ -354,7 +341,8 @@ function BlindAsk({ decision, ask, ownerId, onAnswerAsk: answerAsk, onAskManager
           draft={draft}
           placeholder="Or answer in your own words…"
           label="Answer: Needs your answer"
-          onSend={answerReasked}
+          images={false}
+          onSend={(text) => answerReasked(text)}
         />
       )}
     </>
@@ -523,6 +511,7 @@ function PublishAsk({ decision, ownerId, card, task, taskCard, draftMessageId, r
   return (
     <ManagerAskText ask={shown}>
       <AskForm
+        oneAtATime
         ask={{
           id: via ? via.cardId ?? via.key : shown.id ?? decision.id,
           questions: shown.questions,
@@ -612,11 +601,11 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
   onDecide: DecideAction
   onAnswerSplit: (actionId: string, answer: SplitAnswer) => Promise<unknown>
   /** A question's answer, delivered where it was asked (its workspace chat or the goal's). */
-  onAnswerAsk: (question: Assistant, text: string) => Promise<unknown>
+  onAnswerAsk: (question: Assistant, text: string, attachments?: AttachmentEntry[]) => Promise<unknown>
   /** Not now (item-cfec0d): the card leaves the stack, kept skipped until reopened. Any card type. */
   onSkipAsk?: ((decision: Decision) => void | Promise<unknown>) | undefined
   /** Free words for an approval: the goal's chat (a merge reply also sends it back). */
-  onSend: (text: string) => Promise<unknown>
+  onSend: (text: string, attachments?: AttachmentEntry[]) => Promise<unknown>
   draftKey?: string
   completion?: GoalCompletionReply
 }) {
@@ -646,10 +635,13 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
   let question: ReactNode = null
   let evidence: ReactNode = null
   let buttons: ReactNode = null
-  let send: (text: string) => Promise<unknown> = onSend
+  type Send = (text: string, attachments?: AttachmentEntry[]) => Promise<unknown>
+  let send: Send = onSend
   let input: ReactNode = undefined
   // What the folded bar's input sends: the card's free-text answer, as its "Other…" would.
-  let freeSend: ((text: string) => Promise<unknown>) | undefined
+  let freeSend: Send | undefined
+  // The blind card's answers go through paths that carry no images.
+  let freeImages = true
   if (decision.kind === 'assistant' && decision.ask) {
     const ask = decision.ask
     // Answered in words: the card's picks are spent too, so a reload never brings them back.
@@ -657,9 +649,9 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
       forgetAskPicks(ownerId, { id: decision.id, questions: ask.questions })
       return result
     })
-    send = (text) => spent(onAnswerAsk(decision, text))
+    send = (text, attachments) => spent(onAnswerAsk(decision, text, attachments))
     const only = ask.questions.length === 1 && !hasPublishDrafts(ask.preview) ? ask.questions[0] : undefined
-    freeSend = only ? (text) => send(otherAnswerText(only, text)) : send
+    freeSend = only ? (text, attachments) => send(otherAnswerText(only, text), attachments) : send
     // A card asked before previews existed: never a lock, only its blind picks wait (#2616).
     if (receipt && scope) {
       buttons = <GoalReviewReceipt decision={decision} showNext />
@@ -668,6 +660,7 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
     } else if (publishesBlind(ask)) {
       buttons = <BlindAsk decision={decision} ask={ask} ownerId={ownerId} onAnswerAsk={onAnswerAsk} onAskManager={onSend} onSkip={onSkipAsk} draftKey={draftKey} draft={draft} folded={folded} freeSend={blindSend} />
       input = null
+      freeImages = false
       freeSend = (text) => {
         const answer = blindSend.current
         return answer ? spent(answer(text)) : Promise.reject(new Error('Open the question to answer it'))
@@ -710,6 +703,7 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
       if (completion) {
         buttons = <GoalCompletionButtons {...completion} />
         send = (remaining) => completion.decide({ decision: 'reject', remaining })
+        freeImages = false
       } else {
         input = null
       }
@@ -730,7 +724,7 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
             {/* The reply line stays while folded: words typed here answer the card (item-42de31). */}
             {freeSend ? (
               <div data-slot="goal-reply-folded-input" className="px-3.5 pb-2.5">
-                <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} />
+                <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={freeSend} locked={locked} images={freeImages} />
               </div>
             ) : null}
           </>
@@ -774,7 +768,7 @@ export function GoalReplyLine({ decision, position, total, waiting, movable, tas
           {input === null ? buttons : (
             <>
               <div className="mb-2.5 flex flex-wrap items-center gap-2">{buttons}{decision.kind === 'action' && onSkipAsk ? <SkipAsk decision={decision} onSkip={onSkipAsk} /> : null}</div>
-              {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} />}
+              {folded ? null : <ReplyInput draftKey={draftKey} draft={draft} placeholder={replyPlaceholder(decision)} label={`Answer: ${replyLabel(decision)}`} onSend={send} locked={locked} images={freeImages} />}
             </>
           )}
         </AskStatusSlotContext.Provider>

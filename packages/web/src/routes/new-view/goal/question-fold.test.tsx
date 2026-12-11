@@ -98,6 +98,9 @@ describe('folding the phone question card (item-f45f3b)', () => {
     renderLine(ask('q1'))
     const pick = () => screen.getByRole('button', { name: /Command palette/ })
     fireEvent.click(pick())
+    // One question at a time: the pick moved on to the next one.
+    expect(screen.getByText('Should N open the composer?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(pick().getAttribute('aria-pressed')).toBe('true')
     fold()
     fireEvent.click(unfoldBar())
@@ -156,7 +159,7 @@ describe('the folded card keeps its reply line (item-42de31)', () => {
     expect(screen.getAllByRole('textbox', { name: 'Answer: Needs your answer' })).toHaveLength(1)
     fireEvent.change(foldedBox(), { target: { value: 'Neither,\n a sheet' } })
     await act(async () => fireEvent.keyDown(foldedBox(), { key: 'Enter' }))
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Variant: Neither, a sheet')
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Variant: Neither, a sheet', [])
     expect(foldedBox().value).toBe('')
   })
 
@@ -166,7 +169,7 @@ describe('the folded card keeps its reply line (item-42de31)', () => {
     fold()
     fireEvent.change(foldedBox(), { target: { value: 'Build both, no shortcut' } })
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Build both, no shortcut')
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: 'q1' }), 'Build both, no shortcut', [])
   })
 
   it('half-typed words move with the box between the bar and the open card', () => {
@@ -189,6 +192,8 @@ describe('picks survive a reload (item-42de31)', () => {
     fireEvent.click(pick())
     reload(first.view)
     renderLine(ask('q1'), phone)
+    // It reopens on the first unanswered question.
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(pick().getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('button', { name: /Centered modal/ }).getAttribute('aria-pressed')).toBe('false')
   })
@@ -200,6 +205,7 @@ describe('picks survive a reload (item-42de31)', () => {
     reload(first.view)
     renderLine(ask('q1'))
     fireEvent.click(unfoldBar())
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(pick().getAttribute('aria-pressed')).toBe('true')
   })
 
@@ -223,5 +229,19 @@ describe('picks survive a reload (item-42de31)', () => {
     reload(first.view)
     renderLine(ask('q1'), false)
     expect(pick().getAttribute('aria-pressed')).toBe('false')
+  })
+})
+
+describe('one question at a time (new view)', () => {
+  it('shows one question, moves on with each pick, and sends once all are answered', () => {
+    renderLine(ask('q1'), false)
+    expect(screen.getByText('Question 1 of 2')).toBeTruthy()
+    expect(screen.queryByText('Should N open the composer?')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Send answer/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Command palette/ }))
+    expect(screen.getByText('Question 2 of 2')).toBeTruthy()
+    expect(screen.queryByText('Which desktop Say something variant should be built?')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /No shortcut/ }))
+    expect((screen.getByRole('button', { name: /Send answer/ }) as HTMLButtonElement).disabled).toBe(false)
   })
 })
