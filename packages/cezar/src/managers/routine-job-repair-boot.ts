@@ -22,7 +22,7 @@ export async function bootRepairLooseJobs(
       at: opts.at ?? new Date().toISOString(),
     });
   } catch (err) {
-    warn(`could not record the one-time routine link repair, it will run again next boot: ${String(err)}`);
+    warn(`one-time routine link repair failed, it will run again next boot: ${String(err)}`);
     return undefined;
   }
 }

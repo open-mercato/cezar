@@ -62,7 +62,7 @@ describe('bootRepairLooseJobs (real workspace UI state)', () => {
     const warn = vi.fn();
     const markDone = () => Promise.reject(new Error('read-only home'));
     await expect(bootRepairLooseJobs(managerStore, goalsStore, { at: NOW, warn, markDone })).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('read-only home'));
+    expect(warn).toHaveBeenCalledWith('one-time routine link repair failed, it will run again next boot: Error: read-only home');
     expect(uiState()[ROUTINE_JOB_REPAIR_KEY]).toBeUndefined();
   });
 });
