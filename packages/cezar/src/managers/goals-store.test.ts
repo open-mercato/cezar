@@ -635,7 +635,7 @@ describe('GoalsStore', () => {
     expect(capped?.merged.checklist?.mine?.map((item) => item.title)).toEqual(['Overflow item']);
   });
 
-  it('nonEmptyReasons detects chat history, memory, files, and open checklist items while ignoring tmp/lock files', () => {
+  it('nonEmptyReasons detects chat history, memory, files, and finished or open checklist items while ignoring tmp/lock files', () => {
     const at = '2026-12-01T10:00:00.000Z';
     const empty = store.create('m1', { title: 'Truly empty' }, at);
     expect(store.nonEmptyReasons('m1', empty.id)).toEqual([]);
@@ -644,10 +644,13 @@ describe('GoalsStore', () => {
     writeFileSync(join(store.goalDir('m1', empty.id), 'memory.json.tmp'), 'temp');
     writeFileSync(join(store.goalDir('m1', empty.id), 'goal.lock'), 'lock');
     expect(store.nonEmptyReasons('m1', empty.id)).toEqual([]);
+    // A finished checklist item still counts as non-empty so delete cannot drop its history.
+    store.update('m1', empty.id, { checklist: { mine: [{ id: 'done-1', title: 'Finished item', done: true, doneAt: at }] } }, at);
+    expect(store.nonEmptyReasons('m1', empty.id)).toEqual(['checklist items']);
     // Adding an assistant reply, memory, or extra file makes it non-empty.
     store.persistMessage('m1', empty.id, { id: 'a1', seq: 1, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Reply', streaming: false, commands: [] });
     store.setMemory('m1', empty.id, 'k', { kind: 'decision', text: 'Remember this', source: 'user' }, at);
     writeFileSync(join(store.goalDir('m1', empty.id), 'notes.txt'), 'data');
-    expect(store.nonEmptyReasons('m1', empty.id)).toEqual(expect.arrayContaining(['chat history', 'memory', 'files']));
+    expect(store.nonEmptyReasons('m1', empty.id)).toEqual(expect.arrayContaining(['checklist items', 'chat history', 'memory', 'files']));
   });
 });

@@ -567,7 +567,7 @@ export class GoalsStore {
     const reasons: string[] = [];
     if (goal.taskRefs.length > 0) reasons.push('tasks');
     if (goal.routineRefs.length > 0) reasons.push('routines');
-    if ((goal.checklist?.mine ?? []).some((item) => !item.doneAt)) reasons.push('open checklist items');
+    if ((goal.checklist?.mine ?? []).length > 0) reasons.push('checklist items');
     if (this.memory(managerId, goalId).entries.length > 0) reasons.push('memory');
     if (extraGoalFiles(this.goalDir(managerId, goalId)).length > 0) reasons.push('files');
     const messages = this.allMessages(managerId, goalId);
@@ -575,6 +575,71 @@ export class GoalsStore {
     const assistantCount = messages.filter((message) => message.kind === 'assistant').length;
     if (userCount > 1 || assistantCount > 0) reasons.push('chat history');
     return reasons;
+  }
+
+  /** Dry-run capacity check before merge-and-delete so a blocked target is left byte-identical. */
+  canMergeAndDelete(
+    managerId: string,
+    fromGoalId: string,
+    targetGoalId: string,
+    at: string,
+  ): { ok: true } | { ok: false; reason: string } {
+    if (fromGoalId === targetGoalId) return { ok: false, reason: 'cannot merge a goal into itself' };
+    const from = this.get(managerId, fromGoalId);
+    const into = this.get(managerId, targetGoalId);
+    if (!from || !into) return { ok: false, reason: 'goal not found' };
+    const existingTasks = new Set(into.taskRefs.map((r) => `${r.projectId}/${r.runId}`));
+    const addedTasks = from.taskRefs.filter((r) => !existingTasks.has(`${r.projectId}/${r.runId}`)).length;
+    if (into.taskRefs.length + addedTasks > GOAL_TASK_REFS_MAX) {
+      return { ok: false, reason: 'target goal cannot fit all tasks' };
+    }
+    const existingRoutines = new Set(into.routineRefs.map((r) => routineIdOf(r)));
+    const addedRoutines = from.routineRefs.filter((r) => !existingRoutines.has(routineIdOf(r))).length;
+    if (into.routineRefs.length + addedRoutines > GOAL_ROUTINE_REFS_MAX) {
+      return { ok: false, reason: 'target goal cannot fit all routines' };
+    }
+    const intoItems = into.checklist?.mine?.length ?? 0;
+    const fromItems = from.checklist?.mine?.length ?? 0;
+    if (intoItems + fromItems > GOAL_CHECKLIST_ITEMS_MAX) {
+      return { ok: false, reason: 'target goal cannot fit all checklist items' };
+    }
+    const fromMem = this.memory(managerId, fromGoalId).entries;
+    if (fromMem.length > 0) {
+      let simFile = this.memoryFile(managerId, targetGoalId);
+      const existingKeys = new Set(simFile.entries.map((entry) => entry.key));
+      const suffix = fromGoalId.replace(/[^a-z0-9-]/gi, '').slice(0, 12) || 'merged';
+      for (const entry of fromMem) {
+        const norm = normalizedMemoryText(entry.text);
+        const alreadyPresent = simFile.entries.some((existing) =>
+          norm ? normalizedMemoryText(existing.text) === norm : existing.text.trim() === entry.text.trim(),
+        );
+        if (alreadyPresent) continue;
+        let key = entry.key;
+        if (existingKeys.has(key)) {
+          key = `${entry.key.slice(0, 44)}-from-${suffix}`.slice(0, 64);
+          let n = 2;
+          while (existingKeys.has(key)) {
+            key = `${entry.key.slice(0, 40)}-m${n}`.slice(0, 64);
+            n += 1;
+          }
+        }
+        const source = entry.source === 'user' ? 'user' : 'manager';
+        const next = setMemoryEntry(
+          simFile,
+          key,
+          { kind: entry.kind, text: entry.text, ...(entry.why ? { why: entry.why } : {}) },
+          at,
+          source,
+          [],
+        );
+        if ('error' in next) {
+          return { ok: false, reason: 'target memory could not fit all entries' };
+        }
+        simFile = next;
+        existingKeys.add(key);
+      }
+    }
+    return { ok: true };
   }
 
   merge(

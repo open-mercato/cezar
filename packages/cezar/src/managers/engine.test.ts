@@ -4432,23 +4432,66 @@ describe('ManagerEngine', () => {
         expect(goals.get(id, plainDup.id)).toMatchObject({ status: 'done' });
         expect(goals.memory(id, keep.id).entries.some((entry) => entry.text === 'Stays on E')).toBe(false);
 
-        // Merge-and-delete keeps the source if target memory is full instead of deleting unmoved memory.
+        // Direct delete also refuses a goal with finished checklist items so their history isn't dropped.
+        const withFinishedItem = goals.create(id, { title: 'Example goal F' }, at);
+        goals.update(id, withFinishedItem.id, { checklist: { mine: [{ id: 'fin-1', title: 'Done item', done: true, doneAt: at }] } }, at);
+        expect(await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'delete', goalIds: [withFinishedItem.id], goalId: keep.id },
+        })).toMatchObject({ status: 409, error: expect.stringContaining('checklist items') });
+
+        // Merge-and-delete dry-run refuses when target memory is full, leaving target & source byte-identical;
+        // freeing space and retrying succeeds with exactly one copy of chat, memory, and files.
         const fullTarget = goals.create(id, { title: 'Full memory keep' }, at);
         const blockedDup = goals.create(id, { title: 'Blocked dup' }, at);
         for (let i = 0; i < 30; i += 1) {
           goals.setMemory(id, fullTarget.id, `k-${i}`, { kind: 'decision', text: `Rule ${i} ${'a'.repeat(180)}`, source: 'user' }, at);
         }
         goals.setMemory(id, blockedDup.id, 'extra', { kind: 'decision', text: `Cannot fit ${'b'.repeat(200)}`, source: 'user' }, at);
+        goals.persistMessage(id, blockedDup.id, { id: 'bd-u1', seq: 0, at, kind: 'user', sourceTasks: [], text: 'Carried chat note' });
+        writeFileSync(join(goals.goalDir(id, blockedDup.id), 'saved.txt'), 'payload');
+
+        const readBytes = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : null);
+        const targetMemPath = join(goals.goalDir(id, fullTarget.id), 'memory.json');
+        const targetChatPath = join(goals.goalDir(id, fullTarget.id), 'chat.ndjson');
+        const sourceChatPath = join(goals.goalDir(id, blockedDup.id), 'chat.ndjson');
+        const beforeTargetMem = readBytes(targetMemPath);
+        const beforeTargetChat = readBytes(targetChatPath);
+        const beforeSourceChat = readBytes(sourceChatPath);
+        const beforeTargetGoal = JSON.stringify(goals.get(id, fullTarget.id));
+        const beforeSourceGoal = JSON.stringify(goals.get(id, blockedDup.id));
+
         const blockedProposed = await engine.propose(id, {
           action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [blockedDup.id], targetGoalId: fullTarget.id, goalId: fullTarget.id },
         });
         const blockedActionId = 'actionId' in blockedProposed ? blockedProposed.actionId : '';
         await engine.decide(id, blockedActionId, 'approve');
-        expect(goals.get(id, blockedDup.id)).toBeDefined();
         expect(store.message(id, blockedActionId)).toMatchObject({
-          status: 'done',
+          status: 'failed',
           result: expect.stringContaining('target memory could not fit all entries'),
         });
+        // Both target and source stayed byte-identical.
+        expect(readBytes(targetMemPath)).toBe(beforeTargetMem);
+        expect(readBytes(targetChatPath)).toBe(beforeTargetChat);
+        expect(readBytes(sourceChatPath)).toBe(beforeSourceChat);
+        expect(JSON.stringify(goals.get(id, fullTarget.id))).toBe(beforeTargetGoal);
+        expect(JSON.stringify(goals.get(id, blockedDup.id))).toBe(beforeSourceGoal);
+        expect(existsSync(join(goals.goalDir(id, fullTarget.id), 'saved.txt'))).toBe(false);
+
+        // Free space in target memory and retry: succeeds with exactly one copy of chat, memory, and file.
+        goals.removeMemory(id, fullTarget.id, 'k-0');
+        goals.removeMemory(id, fullTarget.id, 'k-1');
+        const retryProposed = await engine.propose(id, {
+          action: { type: 'cleanup-goals', mode: 'merge-and-delete', goalIds: [blockedDup.id], targetGoalId: fullTarget.id, goalId: fullTarget.id },
+        });
+        const retryActionId = 'actionId' in retryProposed ? retryProposed.actionId : '';
+        await engine.decide(id, retryActionId, 'approve');
+        expect(store.message(id, retryActionId)).toMatchObject({ status: 'done' });
+        expect(goals.get(id, blockedDup.id)).toBeUndefined();
+        const mergedTargetMsgs = goals.allMessages(id, fullTarget.id);
+        expect(mergedTargetMsgs.filter((m) => m.kind === 'notice' && m.text.includes('Archived chat merged from “Blocked dup”'))).toHaveLength(1);
+        expect(mergedTargetMsgs.filter((m) => m.kind === 'user' && m.text === 'Carried chat note')).toHaveLength(1);
+        expect(existsSync(join(goals.goalDir(id, fullTarget.id), 'saved.txt'))).toBe(true);
+        expect(existsSync(join(goals.goalDir(id, fullTarget.id), 'saved.txt-2'))).toBe(false);
       });
 
       it('approving a new-goal proposal enqueues its kickoff as seeded so direct workspace chat runs ahead of it', async () => {

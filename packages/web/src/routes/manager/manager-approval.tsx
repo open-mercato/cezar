@@ -94,7 +94,7 @@ const CLEANUP_GOALS_COPY: Record<'merge' | 'merge-and-delete' | 'delete', { titl
   delete: {
     title: 'Delete empty goals?',
     confirm: 'Delete empty goals',
-    effect: 'Permanently deletes these empty goals and their folders. Only goals with no tasks, routines, open checklist items, memory, files or chat conversation can be deleted.',
+    effect: 'Permanently deletes these empty goals and their folders. Only goals with no tasks, routines, checklist items, memory, files or chat conversation can be deleted.',
   },
 }
 
