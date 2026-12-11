@@ -195,6 +195,11 @@ const BRANCH_RE = /^[A-Za-z0-9._/-]{1,200}$/;
 const COMMIT_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const CHECK_TTL_MS = 30_000;
 const checked = new Map<string, { at: number; sha?: string; landed: boolean }>();
+const inFlight = new Map<string, Promise<{ landed: boolean; sha?: string }>>();
+/** Answers keyed by both branch tips: outlives the TTL, since a check costs up to eight git calls. */
+const byTips = new Map<string, { landed: boolean; sha?: string }>();
+/** Items whose git checks run at once on a goal read (was one after another: 14s for 80 tasks). */
+const FIX_CHECK_CONCURRENCY = 8;
 
 const TEST_DIR_RE = /(?:^|\/)(?:__tests__|__snapshots__|tests?)\//;
 const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go|rs|rb)$|_spec\.rb$)/;
@@ -284,6 +289,7 @@ export async function childLandedInParent(
   git: GitRunner = runGit,
   now = Date.now(),
   createdAt?: string,
+  tips?: BranchTips,
 ): Promise<{ landed: boolean; sha?: string }> {
   const childRef = headRef(child);
   const parentRef = headRef(parent);
@@ -291,14 +297,43 @@ export async function childLandedInParent(
   const key = `${cwd}\0${child}\0${parent}\0${createdAt ?? ''}`;
   const hit = checked.get(key);
   if (hit && now - hit.at < CHECK_TTL_MS) return hit;
+  // The goal list and the goal page often ask at once: share one check.
+  const running = inFlight.get(key);
+  if (running) return running;
+  const check = landedCheck(cwd, childRef, parentRef, key, git, now, createdAt, tips)
+    .finally(() => inFlight.delete(key));
+  inFlight.set(key, check);
+  return check;
+}
+
+async function landedCheck(
+  cwd: string,
+  childRef: string,
+  parentRef: string,
+  key: string,
+  git: GitRunner,
+  now: number,
+  createdAt?: string,
+  tips?: BranchTips,
+): Promise<{ landed: boolean; sha?: string }> {
+  const known = await tips?.(cwd);
+  const [childTip, parentTip] = known
+    ? [known.get(childRef), known.get(parentRef)]
+    : await Promise.all([commitAt(cwd, childRef, git), commitAt(cwd, parentRef, git)]);
+  const tipsKey = childTip && parentTip ? `${key}\0${childTip}\0${parentTip}` : undefined;
   const remember = (result: { landed: boolean; sha?: string }) => {
     checked.set(key, { at: now, ...result });
     if (checked.size > 500) checked.delete(checked.keys().next().value!);
+    if (tipsKey) {
+      byTips.set(tipsKey, result);
+      if (byTips.size > 1000) byTips.delete(byTips.keys().next().value!);
+    }
     return result;
   };
-  const childTip = await commitAt(cwd, childRef, git);
-  const parentTip = await commitAt(cwd, parentRef, git);
   if (!childTip || !parentTip) return remember({ landed: false });
+  // Neither tip moved: the commits behind them, and so the answer, are the same.
+  const same = byTips.get(tipsKey!);
+  if (same) return remember(same);
   const ancestor = await git(cwd, ['merge-base', '--is-ancestor', childTip, parentTip]);
   if (ancestor.ok) {
     const merges = await git(cwd, ['rev-list', '--first-parent', '--merges', '--ancestry-path', '--reverse', `${childTip}..${parentTip}`]);
@@ -321,6 +356,7 @@ export async function childLandedInParent(
 /** Test seam: forget cached checks. */
 export function clearChildLandedCache(): void {
   checked.clear();
+  byTips.clear();
   trailers.clear();
 }
 
@@ -349,52 +385,89 @@ export async function detectFixedItems(
   git: GitRunner = runGit,
   context?: GoalPrContext,
 ): Promise<FixedItem[]> {
-  const found: FixedItem[] = [];
   const goalPr = goalPrOf(goal, runsByProject, context);
   const openGoalPr = goalPr && goalPr.status !== 'merged' && goalPr.status !== 'closed' ? goalPr : undefined;
-  for (const item of goal.checklist?.mine ?? []) {
-    if (!item.task || item.done || item.reopened) continue;
+  const tips = branchTips(git);
+  const check = async (item: GoalChecklistUserItem): Promise<FixedItem | undefined> => {
+    if (!item.task || item.done || item.reopened) return;
     const runs = runsByProject.get(item.task.projectId);
     const run = runs?.get(item.task.runId);
     const source = context?.get(item.task.projectId);
-    if (!run || !canFixChecklistItem(run)) continue;
+    if (!run || !canFixChecklistItem(run)) return;
     if (item.fixedIn) {
       // Re-check only what the old rule stamped from the lead's own commits.
-      if (!item.fixedIn.goalPr || !openGoalPr || run.id !== openGoalPr.runId || !isGoalPrRef(openGoalPr, item.fixedIn.goalPr)) continue;
+      if (!item.fixedIn.goalPr || !openGoalPr || run.id !== openGoalPr.runId || !isGoalPrRef(openGoalPr, item.fixedIn.goalPr)) return;
       const gate = goalChecklistFinalRole(item);
       const proof = gate === 'review' || gate === 'merge' ? undefined : await goalItemTrailer(cwdOf(item.task.projectId), openGoalPr.pushedSha, goal.id, item.id, git);
       // `null`: git could not tell, so keep the stamp until it can.
-      if (proof === undefined) found.push({ itemId: item.id, runId: run.id, clear: true });
-      continue;
+      if (proof === undefined) return { itemId: item.id, runId: run.id, clear: true };
+      return;
     }
     if (openGoalPr && itemFlowsIntoGoalPr(item, openGoalPr, runsByProject, context)) {
       const gate = goalChecklistFinalRole(item);
-      if (gate === 'review' || gate === 'merge') continue;
-      const fix = await pushedIntoGoalPr(goal.id, item.id, run, runs, source, cwdOf(item.task.projectId), openGoalPr, git);
-      if (fix) found.push(fix);
-      continue;
+      if (gate === 'review' || gate === 'merge') return;
+      return pushedIntoGoalPr(goal.id, item.id, run, runs, source, cwdOf(item.task.projectId), openGoalPr, git);
     }
-    if (!run.dispatch?.parentRunId) continue;
+    if (!run.dispatch?.parentRunId) return;
     const branch = goalRunBranch(run, source);
     const cwd = cwdOf(item.task.projectId);
-    if (!branch || !cwd) continue;
+    if (!branch || !cwd) return;
     const owned = ownedGoalPrs(run, source, runs)[0];
     if (owned) {
       const ref = headRef(branch);
-      if (owned.status !== 'merged' || !owned.endedAt || !owned.headSha || !COMMIT_RE.test(owned.headSha) || !ref) continue;
+      if (owned.status !== 'merged' || !owned.endedAt || !owned.headSha || !COMMIT_RE.test(owned.headSha) || !ref) return;
       if (await childFixingWork(cwd, ref, owned.headSha, git, run.createdAt)) {
-        found.push({ itemId: item.id, runId: run.id, at: owned.endedAt });
+        return { itemId: item.id, runId: run.id, at: owned.endedAt };
       }
-      continue;
+      return;
     }
-    if (deriveTaskState(run) !== 'done') continue;
+    if (deriveTaskState(run) !== 'done') return;
     const parent = runs?.get(run.dispatch.parentRunId);
     const parentBranch = parent && goalRunBranch(parent, source);
-    if (!parentBranch) continue;
-    const result = await childLandedInParent(cwd, branch, parentBranch, git, undefined, run.createdAt);
-    if (result.landed) found.push({ itemId: item.id, runId: run.id, ...(result.sha ? { sha: result.sha } : {}) });
-  }
-  return found;
+    if (!parentBranch) return;
+    const result = await childLandedInParent(cwd, branch, parentBranch, git, undefined, run.createdAt, tips);
+    if (result.landed) return { itemId: item.id, runId: run.id, ...(result.sha ? { sha: result.sha } : {}) };
+  };
+  const found = await mapLimit(goal.checklist?.mine ?? [], FIX_CHECK_CONCURRENCY, check);
+  return found.filter((fix): fix is FixedItem => fix !== undefined);
+}
+
+/** Every local branch tip of a repository, read once per goal read (`refs/heads/<name>` → sha). */
+export type BranchTips = (cwd: string) => Promise<ReadonlyMap<string, string> | undefined>;
+
+function branchTips(git: GitRunner): BranchTips {
+  const reads = new Map<string, Promise<ReadonlyMap<string, string> | undefined>>();
+  return (cwd) => {
+    let read = reads.get(cwd);
+    if (!read) {
+      read = git(cwd, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/']).then((result) => {
+        if (!result.ok) return undefined;
+        const map = new Map<string, string>();
+        for (const line of result.stdout.split('\n')) {
+          const space = line.indexOf(' ');
+          const sha = line.slice(0, space);
+          if (space > 0 && COMMIT_RE.test(sha)) map.set(line.slice(space + 1), sha);
+        }
+        return map;
+      });
+      reads.set(cwd, read);
+    }
+    return read;
+  };
+}
+
+/** `fn` over `items` with at most `limit` in flight; results in input order. */
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 }
 
 function isGoalPrRef(goalPr: { projectId: string; number: number }, ref: { projectId: string; number: number }): boolean {
@@ -445,19 +518,34 @@ async function goalItemTrailer(cwd: string | undefined, head: string | undefined
   const key = `${cwd}\0${head}`;
   let values = trailers.get(key);
   if (!values) {
-    const log = await git(cwd, ['log', '--regexp-ignore-case', '--extended-regexp', '--grep=^Goal-Item:', `-n${TRAILER_SCAN}`, '--format=%H%x1f%B%x1e', head, '--']);
-    if (!log.ok) return null;
-    values = new Map();
-    for (const record of log.stdout.split('\x1e')) {
-      const [sha, body = ''] = record.trim().split('\x1f', 2);
-      if (!sha || !COMMIT_RE.test(sha)) continue;
-      // Newest first: the last write is the oldest commit naming the item.
-      for (const match of body.matchAll(/^Goal-Item:[ \t]*(\S+)[ \t]*$/gim)) values.set(match[1]!, sha);
+    // Items checked at once share one log read of the same head.
+    let read = trailerReads.get(key);
+    if (!read) {
+      read = readTrailers(cwd, head, git).finally(() => trailerReads.delete(key));
+      trailerReads.set(key, read);
     }
+    const loaded = await read;
+    if (!loaded) return null;
+    values = loaded;
     trailers.set(key, values);
     if (trailers.size > 200) trailers.delete(trailers.keys().next().value!);
   }
   return values.get(`${goalId}/${itemId}`) ?? values.get(itemId);
+}
+
+const trailerReads = new Map<string, Promise<Map<string, string> | null>>();
+
+async function readTrailers(cwd: string, head: string, git: GitRunner): Promise<Map<string, string> | null> {
+  const log = await git(cwd, ['log', '--regexp-ignore-case', '--extended-regexp', '--grep=^Goal-Item:', `-n${TRAILER_SCAN}`, '--format=%H%x1f%B%x1e', head, '--']);
+  if (!log.ok) return null;
+  const values = new Map<string, string>();
+  for (const record of log.stdout.split('\x1e')) {
+    const [sha, body = ''] = record.trim().split('\x1f', 2);
+    if (!sha || !COMMIT_RE.test(sha)) continue;
+    // Newest first: the last write is the oldest commit naming the item.
+    for (const match of body.matchAll(/^Goal-Item:[ \t]*(\S+)[ \t]*$/gim)) values.set(match[1]!, sha);
+  }
+  return values;
 }
 
 /**

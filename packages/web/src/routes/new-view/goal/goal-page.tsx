@@ -17,7 +17,7 @@ import { insertMarkdownQuote } from '@/components/composer/composer-text'
 import { BackToDraft, chatDraftKey, HeldQuestionsHint, useChatComposer } from '@/components/composer/held-draft'
 import { ReferenceChip } from '@/components/reference-chip'
 import { ReferenceStatusProvider } from '@/components/reference-status'
-import { LinesSkeleton, LoadingState, ScreenLoading } from '@/components/loading-state'
+import { LinesSkeleton, LoadingState } from '@/components/loading-state'
 import { OpeningQuestion } from '@/components/open-feedback'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -76,6 +76,7 @@ import { useQuestionCursor } from './question-nav'
 import { highlightChatMessage, SEEK_CHAT_MESSAGE } from './chat-message-href'
 import { GoalChecklistSection } from './goal-checklist-section'
 import { useSeekGoalMessage } from './goal-message-seek'
+import { GoalChecklistSkeleton, GoalPageSkeleton } from './goal-page-skeleton'
 import { GoalPrStatusesContext, useGoalTasks } from './goal-tasks'
 import { deriveWhatsLeftItems, GoalWhatsLeftControl, isRoutineGoal } from './goal-whats-left'
 import { GoalCompletionHistory, isGoalCompletion } from './goal-completion'
@@ -521,7 +522,10 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const projectsQuery = useProjects()
   const origin = useMemo(() => ({ id: manager.id, name: manager.name }), [manager.id, manager.name])
   const detail = useGoalDetail(manager.id, goalId)
-  const goal = detail.data?.goal
+  const { goals: workspaceGoals } = useGoalList(manager.id)
+  // Until the detail answers, the workspace list's copy draws the header and chat; the panel waits.
+  const detailLoading = detail.isPending
+  const goal = detail.data?.goal ?? (detailLoading ? workspaceGoals.find((listed) => listed.id === goalId) : undefined)
   const connected = useChatProjects(goal?.projects?.length ? goal.projects : manager.connectedProjectIds)
   const rawTasks = useMemo(() => detail.data?.tasks ?? [], [detail.data])
   // One source for the rail, the full list and the header's "N left" (`useGoalTasks`).
@@ -597,7 +601,6 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
   const mergeGoal = useMergeGoal(manager.id, goalId)
   const moveTask = useMoveGoalTask(manager.id)
   const moveToWorkspace = useMoveGoalToWorkspace(manager.id, goalId)
-  const { goals: workspaceGoals } = useGoalList(manager.id)
   const otherActiveGoals = useMemo(
     () => workspaceGoals.filter((g) => g.status !== 'done' && g.id !== goalId).map((g) => ({ id: g.id, title: g.title })),
     [workspaceGoals, goalId],
@@ -796,7 +799,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
     }
   }, [chat.key, held])
 
-  if (detail.isPending) return <ScreenLoading label="Loading goal…" />
+  if (detailLoading && !goal) return <GoalPageSkeleton back={back} panel={!phone} />
   const missingGoal = detail.isError && detail.error instanceof ApiError && detail.error.status === 404
   if (detail.isError && !missingGoal) {
     return (
@@ -1155,7 +1158,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
         <span data-slot="goal-done-pill" className="rounded-full bg-muted px-2.5 py-0.5 text-meta text-muted-foreground">
           Done{goal.doneAt ? ` ${new Date(goal.doneAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : ''}
         </span>
-      ) : (
+      ) : detailLoading ? null : (
         <GoalWhatsLeftControl
           goal={goal}
           view={taskView}
@@ -1190,7 +1193,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
       onToggleAll={toggleAllTasks}
       onHide={phone ? undefined : () => setPanel(false)}
       routines={<GoalRoutines manager={manager} goalId={goalId} />}
-      checklist={
+      checklist={detailLoading ? <GoalChecklistSkeleton /> : (
         <GoalChecklistSection
           {...checklistProps}
           onShowDone={toggleDone}
@@ -1200,7 +1203,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
           markingDone={markDone.isPending}
           {...(phone && !done && !routineGoal ? { onMarkDone: doMarkDone } : {})}
         />
-      }
+      )}
       className={phone ? 'min-h-0 min-w-0 flex-1' : 'w-80 shrink-0 border-l border-border'}
     />
   )
@@ -1266,7 +1269,7 @@ export function GoalPage({ manager, workspaces = [], goalId, back, settingsOpen 
                   <AllTasksView tasks={tasks} initialFilter={retainedList.filter} mergeLinks={mergeLinks} onClose={closeList} />
                 ) : (
                   <GoalTaskListOriginContext.Provider value={doneTaskLinkState}>
-                    <GoalChecklistSection {...checklistProps} mode="done" onClose={closeDone} {...(phone ? { onShowDone: closeDone } : {})} {...(focusItem ? { focusItem } : {})} />
+                    {detailLoading ? <GoalChecklistSkeleton /> : <GoalChecklistSection {...checklistProps} mode="done" onClose={closeDone} {...(phone ? { onShowDone: closeDone } : {})} {...(focusItem ? { focusItem } : {})} />}
                   </GoalTaskListOriginContext.Provider>
                 )}
               </div>

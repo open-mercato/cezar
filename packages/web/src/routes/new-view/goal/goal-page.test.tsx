@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => ({
   tasks: null as GoalTask[] | null,
   send: vi.fn(async (): Promise<unknown> => ({})),
   detailError: null as ApiError | null,
+  detailPending: false,
+  listGoals: undefined as GoalSummary[] | undefined,
   refetch: vi.fn(),
   skipped: [] as unknown[],
   messagesPending: false,
@@ -51,8 +53,8 @@ vi.mock('../new-view-shell', () => ({
 }))
 vi.mock('./goal-data', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useGoalList: () => ({ goals: [goal, otherGoal], available: true, loading: false, error: null }),
-  useGoalDetail: () => ({
+  useGoalList: () => ({ goals: mocks.listGoals ?? [goal, otherGoal], available: true, loading: false, error: null }),
+  useGoalDetail: () => mocks.detailPending ? { isPending: true, isError: false, error: null, isFetching: true, refetch: mocks.refetch, data: undefined } : ({
     isPending: false,
     isError: Boolean(mocks.detailError),
     error: mocks.detailError,
@@ -152,6 +154,8 @@ afterEach(() => {
   mocks.decisions = []
   mocks.messages = []
   mocks.detailError = null
+  mocks.detailPending = false
+  mocks.listGoals = undefined
   mocks.skipped = []
   mocks.messagesPending = false
   mocks.goalRoutine = false
@@ -241,6 +245,39 @@ describe('GoalPage layout (item-937413)', () => {
     // Clipped, never a hidden scroll box that scrollIntoView could move (item-fd376e).
     expect(layout.className).toContain('overflow-clip')
     expect(layout.className).not.toContain('overflow-hidden')
+  })
+})
+
+describe('GoalPage while its detail still loads', () => {
+  const page = () => render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+      <MemoryRouter initialEntries={['/ws/ws/goals/g1']}>
+        <Routes>
+          <Route path="/ws/:workspaceId/goals/:goalId" element={<GoalPage manager={managerFixture({ id: 'ws' })} goalId="g1" back={{ to: '/ws/ws', label: 'Back' }} />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+
+  it('draws the header and chat from the workspace list, with the checklist as a skeleton', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    page()
+    expect(screen.getByRole('heading', { name: 'Ship it' })).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-transcript"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-composer"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-checklist-loading"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-checklist"]')).toBeNull()
+    expect(screen.queryByRole('status', { name: 'Loading goal…' })).toBeNull()
+  })
+
+  it('sketches the whole page, never a lone spinner, before the list knows the goal', () => {
+    mocks.phone = false
+    mocks.detailPending = true
+    mocks.listGoals = []
+    page()
+    expect(document.querySelector('[data-slot="goal-page-skeleton"]')).toBeTruthy()
+    expect(document.querySelector('[data-slot="goal-checklist-loading"]')).toBeTruthy()
   })
 })
 

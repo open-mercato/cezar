@@ -138,6 +138,33 @@ describe('childLandedInParent against a real repository', () => {
     expect(await childLandedInParent(repo, '--evil', 'cez/lead')).toEqual({ landed: false });
   });
 
+  it('reuses an answer past its TTL while neither tip moves, and checks again once one does', async () => {
+    const calls: string[][] = [];
+    const counted = async (cwd: string, args: string[]) => {
+      calls.push(args);
+      try {
+        return { ok: true, stdout: execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 5_000 }) };
+      } catch (error) {
+        return { ok: false, stdout: String((error as { stdout?: unknown }).stdout ?? '') };
+      }
+    };
+    git('checkout', '-q', 'cez/child');
+    commitFile('b.txt');
+    git('checkout', '-q', 'cez/lead');
+    const [first, again] = await Promise.all([
+      childLandedInParent(repo, 'cez/child', 'cez/lead', counted, 0),
+      childLandedInParent(repo, 'cez/child', 'cez/lead', counted, 0),
+    ]);
+    expect([first, again]).toEqual([{ landed: false }, { landed: false }]);
+    const firstCheck = calls.length;
+    expect(firstCheck).toBeGreaterThan(2);
+    calls.length = 0;
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', counted, 60_000)).toEqual({ landed: false });
+    expect(calls.map(([command]) => command)).toEqual(['rev-parse', 'rev-parse']);
+    git('merge', '-q', '--no-ff', '-m', 'merge child', 'cez/child');
+    expect(await childLandedInParent(repo, 'cez/child', 'cez/lead', counted, 120_000)).toEqual({ landed: true, sha: git('rev-parse', 'HEAD') });
+  });
+
   it('detects the fixed items of finished children only', async () => {
     git('checkout', '-q', 'cez/child');
     writeFileSync(join(repo, 'b.txt'), 'b\n');
