@@ -250,6 +250,7 @@ describe('deriveWhatsLeftItems: item-linked children', () => {
     const items = deriveWhatsLeftItems(goal, [linked, standalone], mergeLinks, { workspaceId: 'ws', goalId: 'g1' })
     expect(items.map((item) => item.id)).toEqual(['pr:shop#302', 'item-a'])
     expect(items.find((item) => item.id === 'item-a')).toMatchObject({
+      finalRole: 'merge',
       pr: { projectId: 'shop', number: 301, url: 'https://github.com/acme/shop/pull/301' },
       href: '/ws/ws/goals/g1#decision-merge-301',
       decisionHref: '/ws/ws/goals/g1#decision-merge-301',
@@ -259,6 +260,32 @@ describe('deriveWhatsLeftItems: item-linked children', () => {
       finalRole: 'merge',
       pr: { projectId: 'shop', number: 302 },
     })
+  })
+
+  it('keeps the standalone pr: row when only a review run is linked to the PR, before and after merge', () => {
+    const goal = baseGoal({
+      checklist: {
+        mine: [{ id: 'item-rev', title: 'Check invoice export', done: false, task: { projectId: 'shop', runId: 'r-rev' } }],
+      },
+    })
+    const openReview = task({
+      runId: 'r-rev',
+      title: 'Review PR #310',
+      workflow: 'review-pr',
+      prNumber: 310,
+      prUrl: 'https://github.com/acme/shop/pull/310',
+      prStatus: 'open',
+      taskState: 'in_progress',
+    })
+    expect(deriveWhatsLeftItems(goal, [openReview]).map(({ id, done }) => [id, done])).toEqual([
+      ['pr:shop#310', false],
+      ['item-rev', false],
+    ])
+    const mergedReview = { ...openReview, prStatus: 'merged' as const, prEndedAt: '2026-12-02T10:00:00.000Z', taskState: 'done' as const }
+    expect(deriveWhatsLeftItems(goal, [mergedReview]).map(({ id, done }) => [id, done])).toEqual([
+      ['pr:shop#310', true],
+      ['item-rev', false],
+    ])
   })
 
   it('does not add a duplicate pr: item when an open item already shows that PR chip via itemWork', () => {

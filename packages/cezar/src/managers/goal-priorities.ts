@@ -11,7 +11,7 @@ import {
   type TaskState,
 } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { goalItemWork } from './goal-items.ts';
+import { canFixChecklistItem, goalItemWork } from './goal-items.ts';
 import { cachedGoalPrContext, type GoalPrContext } from './goal-prs.ts';
 import { resolveGoalTasks, withLandedChecklist } from './routines.ts';
 
@@ -34,30 +34,48 @@ function checklistRows(
   tasks: readonly GoalTaskEntry[],
   routineItems: readonly GoalRoutineItem[] = [],
   itemWork?: Readonly<Record<string, GoalItemWork>>,
+  runsByProject?: RunsByProject,
 ): GoalChecklistPriorityItem[] {
   const ticked = goal.checklist?.ticked ?? {};
   const dismissed = goal.checklist?.dismissed ?? {};
   const mine = goal.checklist?.mine ?? [];
   const byRun = new Map(tasks.map((task) => [taskKey(task), task]));
-  const openMineTasks = new Set<string>();
-  const openMinePrs = new Set<string>();
+  const canImplement = (ref: { projectId: string; runId: string }) => {
+    const run = runsByProject?.get(ref.projectId)?.get(ref.runId);
+    if (run) return canFixChecklistItem(run);
+    const entry = byRun.get(taskKey(ref));
+    return entry !== undefined && !isReview(entry);
+  };
+  const addId = (map: Map<string, string[]>, key: string, id: string) => {
+    const list = map.get(key);
+    if (list) list.push(id);
+    else map.set(key, [id]);
+  };
+  const openMineByTask = new Map<string, string[]>();
+  const openMineByPr = new Map<string, string[]>();
   const allMineTasks = new Set<string>();
-  const allMinePrs = new Set<string>();
+  const allEligibleMineTasks = new Set<string>();
+  const allEligibleMinePrs = new Set<string>();
   for (const item of mine) {
     if (dismissed[item.id]) continue;
+    if (item.task) allMineTasks.add(taskKey(item.task));
+    const gate = goalChecklistFinalRole(item);
+    const eligible = gate !== 'review' && gate !== 'verify' && item.doneBy !== 'goal-pr' && !item.fixedIn?.goalPr &&
+      item.task !== undefined && canImplement(item.task);
+    if (!eligible) continue;
+    const linkedRun = runsByProject?.get(item.task!.projectId)?.get(item.task!.runId);
     const prs = new Set<string>();
-    for (const pr of itemWork?.[item.id]?.prs ?? []) prs.add(`${pr.projectId}#${pr.number}`);
-    const linked = item.task ? byRun.get(taskKey(item.task)) : undefined;
-    if (linked?.prNumber !== undefined) prs.add(`${linked.projectId}#${linked.prNumber}`);
-    if (item.fixedIn?.goalPr) prs.add(`${item.fixedIn.goalPr.projectId}#${item.fixedIn.goalPr.number}`);
-    if (item.task) {
-      const key = taskKey(item.task);
-      allMineTasks.add(key);
-      if (!item.done) openMineTasks.add(key);
+    if (!linkedRun?.dispatch?.parentRunId) {
+      for (const pr of itemWork?.[item.id]?.prs ?? []) prs.add(`${pr.projectId}#${pr.number}`);
     }
-    for (const key of prs) {
-      allMinePrs.add(key);
-      if (!item.done) openMinePrs.add(key);
+    const linked = byRun.get(taskKey(item.task!));
+    if (linked?.prNumber !== undefined && !linked.viaItem) prs.add(`${linked.projectId}#${linked.prNumber}`);
+    const key = taskKey(item.task!);
+    allEligibleMineTasks.add(key);
+    if (!item.done) addId(openMineByTask, key, item.id);
+    for (const prKey of prs) {
+      allEligibleMinePrs.add(prKey);
+      if (!item.done) addId(openMineByPr, prKey, item.id);
     }
   }
   const openRoutineTasks = new Set<string>();
@@ -91,6 +109,7 @@ function checklistRows(
     groups.set(id, group);
   }
 
+  const mergeGateTakeovers = new Set<string>();
   const rows: GoalChecklistPriorityItem[] = [];
   for (const [id, group] of groups) {
     const main = group.find((task) => !isReview(task) && !fixTitle.test(task.title.trim()))
@@ -102,9 +121,16 @@ function checklistRows(
     const prKey = `${main.projectId}#${main.prNumber}`;
     const derivedDone = status === 'merged';
     const done = ticked[id] ?? derivedDone;
-    if (openMinePrs.has(prKey) || group.some((task) => openMineTasks.has(taskKey(task)))) continue;
+    const matchedOpenMine = new Set<string>([
+      ...(openMineByPr.get(prKey) ?? []),
+      ...group.flatMap((task) => openMineByTask.get(taskKey(task)) ?? []),
+    ]);
+    if (matchedOpenMine.size > 0) {
+      for (const mineId of matchedOpenMine) mergeGateTakeovers.add(mineId);
+      continue;
+    }
     if (openRoutinePrs.has(prKey) || group.some((task) => openRoutineTasks.has(taskKey(task)))) continue;
-    if (done && (allMinePrs.has(prKey) || group.some((task) => allMineTasks.has(taskKey(task))) || allRoutinePrs.has(prKey))) continue;
+    if (done && (allEligibleMinePrs.has(prKey) || group.some((task) => allEligibleMineTasks.has(taskKey(task))) || allRoutinePrs.has(prKey))) continue;
     const title = goalPrChecklistTitle(goal.title, main, group);
     rows.push({ id, title, done, kind: 'pr', finalRole: 'merge', task: { projectId: main.projectId, runId: main.runId } });
   }
@@ -132,6 +158,7 @@ function checklistRows(
   });
   return allRows.map((row) => {
     if (row.kind === 'pr' || row.kind === 'task') return row;
+    if (mergeGateTakeovers.has(row.id)) return { ...row, finalRole: 'merge' as const };
     const finalRole = goalChecklistFinalRole(row);
     return finalRole ? { ...row, finalRole } : row;
   });
@@ -150,7 +177,7 @@ export function goalChecklistPriorities(
   const context = source.prContext ?? (source.projectRoots && cachedGoalPrContext(source.projectRoots));
   const shown = withLandedChecklist(goal, runs, context);
   const itemWork = goalItemWork(shown, runs, context);
-  const rows = checklistRows(shown, source.tasks ?? resolveGoalTasks(shown, runs, context), source.routineItems, itemWork);
+  const rows = checklistRows(shown, source.tasks ?? resolveGoalTasks(shown, runs, context), source.routineItems, itemWork, runs);
   return [
     ...sortGoalChecklistItems(rows.filter((item) => !item.done), goal.checklistOrder),
     ...rows.filter((item) => item.done && item.kind === undefined),

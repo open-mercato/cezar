@@ -100,7 +100,7 @@ describe('goal priority context', () => {
       ['standalone-pr', run('standalone-pr', 'Clean up webhook retries', { pullRequestUrl: 'https://github.com/o/r/pull/52' })],
     ])]]);
     expect(goalChecklistPriorities(goal, runsByProject).map(({ id, finalRole }) => [id, finalRole])).toEqual([
-      ['item-linked', undefined],
+      ['item-linked', 'merge'],
       ['pr:p#52', 'merge'],
     ]);
     expect(reorderableGoalChecklistIds(goal, runsByProject)).toEqual(new Set(['item-linked', 'pr:p#52']));
