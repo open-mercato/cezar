@@ -5569,7 +5569,8 @@ export class RunManager {
     const plan = until !== undefined && this.accountStore
       ? this.limitReroutePlan(run, this.accountStore, new Set(), defaultRunner) : undefined;
     // Out of limits on every one of them, or some are only busy (running their cap, an API-key or
-    // resume hold): those free up at no known time, so the card must not call them limited.
+    // resume hold): those free up at no known time, so the card must not call them limited. An
+    // account that cannot take the task at all (signed out, refused) is left out of the wait.
     let spread: { anyAccount: true } | { othersBusy: true } | undefined;
     if (plan && until !== undefined) {
       const limited = plan.candidates.filter((candidate) => holds.deadline.has(candidateKey(candidate)));
@@ -5577,7 +5578,15 @@ export class RunManager {
         const at = holds.deadlines?.get(candidateKey(candidate));
         if (at !== undefined && at < until) until = at;
       }
-      spread = limited.length === plan.candidates.length ? { anyAccount: true } : { othersBusy: true };
+      const policy = run.fallbackPolicy as AgentFallbackPolicy;
+      const maxRunning = policy.source === 'manager' ? currentManagerRouting(policy)?.maxRunning : undefined;
+      const load = maxRunning !== undefined ? this.semaphore.accountLoad() : undefined;
+      const busy = plan.candidates.some((candidate) => {
+        const candidateId = candidateKey(candidate);
+        return !holds.deadline.has(candidateId) && (holds.inFlight.has(candidateId) || this.lastEndpointHolds.has(candidateId)
+          || (maxRunning !== undefined && (load?.get(candidateId) ?? 0) >= maxRunning));
+      });
+      spread = busy ? { othersBusy: true } : limited.length > 0 ? { anyAccount: true } : undefined;
       // That reset may not be this project's own hold: wake the queue for it.
       this.armHoldExpiry(until);
     }
@@ -5685,6 +5694,8 @@ export class RunManager {
 
   /** Refusals already noted per queued task, so a held queue does not repeat them every pump. */
   private readonly rerouteRefusals = new Map<string, Set<string>>();
+  /** API-key holds the last sweep read, for the card's synchronous "busy" wording. */
+  private lastEndpointHolds: ReadonlyMap<string, ApiKeyHold> = new Map();
 
   /**
    * A queued task whose account is out of usage limits moves at once to an allowed account with
@@ -5699,7 +5710,11 @@ export class RunManager {
     if (!run || this.starting.has(id) || this.active.has(id)) return false;
     const defaultRunner = projectConfig?.defaultRunner ?? 'claude';
     const plan = this.limitReroutePlan(run, accounts, holds.deadline, defaultRunner, load);
-    if (!plan || !holds.deadline.has(plan.own)) return false;
+    if (!plan || !holds.deadline.has(plan.own)) {
+      // The limit episode is over: a later one notes its refusals again.
+      if (!holds.deadline.has(runAccountKey(run, defaultRunner, { store: accounts, repoRoot: this.repoRoot }))) this.rerouteRefusals.delete(id);
+      return false;
+    }
     const policy = run.fallbackPolicy as AgentFallbackPolicy;
     const routing = policy.source === 'manager' ? currentManagerRouting(policy) : undefined;
     const ownRunner = plan.own.slice(0, plan.own.indexOf(':'));
@@ -5778,6 +5793,8 @@ export class RunManager {
   /** Route Manager tasks first, then publish the common eligibility result for the sweep. */
   private async refreshQueueAccountWaits(holds: AccountHolds, forced: boolean): Promise<ReadonlyMap<string, QueueAccountWait | undefined>> {
     const waiting = new Map<string, QueueAccountWait | undefined>();
+    // A task that left the queue (started, cancelled, deleted) forgets its noted refusals.
+    for (const id of [...this.rerouteRefusals.keys()]) if (!this.queue.includes(id)) this.rerouteRefusals.delete(id);
     if (this.queue.length === 0) {
       this.queueAccountWaits = waiting;
       return waiting;
@@ -5794,6 +5811,7 @@ export class RunManager {
         ? loadConfig(this.repoRoot) : undefined,
     ]);
     if (this.disposed) return waiting;
+    this.lastEndpointHolds = endpointHolds;
     const previousWaits = this.queueAccountWaits;
     this.queueAccountWaits = waiting;
     const defaultRunner = projectConfig?.defaultRunner ?? 'claude';
