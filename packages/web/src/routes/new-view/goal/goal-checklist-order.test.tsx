@@ -1,9 +1,10 @@
 import { StrictMode } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
+import type { ClientRect, CollisionDetection } from '@dnd-kit/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { GoalChecklistOrderList } from './goal-checklist-order'
+import { checklistCollision, GoalChecklistOrderList } from './goal-checklist-order'
 import { ChecklistSidebarItem } from './goal-checklist-sidebar-item'
 import { ChecklistQuickChips } from './goal-checklist-quick-chips'
 import type { WhatsLeftItem } from './goal-whats-left'
@@ -44,8 +45,9 @@ describe('goal checklist reorder controls', () => {
     renderOrder(false)
     const [first, second] = screen.getAllByRole('button', { name: /^Reorder/ })
     expect(first?.getAttribute('aria-label')).toBe('Reorder Check the release')
-    expect(second?.getAttribute('aria-label')).toBe('Reorder Document the risks, work is running')
-    expect(second?.getAttribute('title')).toContain('Work is running')
+    // The grip no longer reports live work; the title carries it (shimmer + description).
+    expect(second?.getAttribute('aria-label')).toBe('Reorder Document the risks')
+    expect(second?.getAttribute('title')).not.toContain('Work is running')
     expect(second?.getAttribute('aria-keyshortcuts')).toBe('Space ArrowUp ArrowDown')
     fireEvent.keyDown(second!, { key: 'ArrowUp' })
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledWith({ order: ['gap:docs', 'task:shop/one'] }))
@@ -55,7 +57,7 @@ describe('goal checklist reorder controls', () => {
   it('offers accessible phone moves with the boundary action disabled', async () => {
     renderOrder(true, ['missing', 'gap:docs'])
     const [first] = screen.getAllByRole('button', { name: /^Reorder/ })
-    expect(first?.getAttribute('aria-label')).toBe('Reorder Document the risks, work is running')
+    expect(first?.getAttribute('aria-label')).toBe('Reorder Document the risks')
     fireEvent.click(first!)
     expect(screen.getByRole('menuitem', { name: 'Move up' }).getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move down' }))
@@ -72,7 +74,7 @@ describe('goal checklist reorder controls', () => {
     const urgent = { id: 'item-urgent', title: 'Restore checkout' }
     renderOrder(false, [urgent.id, 'task:shop/one', 'gap:docs'], [...rows, urgent])
     expect(screen.getAllByRole('button', { name: /^Reorder/ }).map((button) => button.getAttribute('aria-label'))).toEqual([
-      'Reorder Restore checkout', 'Reorder Check the release', 'Reorder Document the risks, work is running',
+      'Reorder Restore checkout', 'Reorder Check the release', 'Reorder Document the risks',
     ])
   })
 
@@ -138,5 +140,37 @@ describe('goal checklist reorder controls', () => {
     expect([...container.querySelectorAll('[data-slot="checklist-item-title"]')].map((node) => node.textContent)).toEqual([
       'plugin debug mode', 'Document the risks',
     ])
+  })
+})
+
+describe('checklist drop collision', () => {
+  const rect = (top: number): ClientRect => ({ top, bottom: top + 30, left: 100, right: 400, width: 300, height: 30 })
+  const rows = new Map([['one', rect(0)], ['two', rect(30)]])
+  const list: ClientRect = { top: 0, bottom: 60, left: 100, right: 400, width: 300, height: 60 }
+  const collide = checklistCollision(() => list)
+  const at = (x: number, y: number | null) => collide({
+    active: { id: 'one' },
+    collisionRect: rect(y ?? 40),
+    droppableRects: rows,
+    droppableContainers: [...rows.keys()].map((id) => ({ id })),
+    pointerCoordinates: y === null ? null : { x, y },
+  } as unknown as Parameters<CollisionDetection>[0]).map((hit) => hit.id)
+
+  it('takes the row under the pointer', () => {
+    expect(at(200, 45)).toEqual(['two'])
+  })
+
+  it('falls back to the nearest row while the pointer is in the grip gutter left of the rows', () => {
+    expect(at(92, 50)).toEqual(['two', 'one'])
+  })
+
+  it('hits nothing outside the list and its gutter, so the release cancels', () => {
+    expect(at(80, 50)).toEqual([])
+    expect(at(200, 200)).toEqual([])
+    expect(at(500, 10)).toEqual([])
+  })
+
+  it('keeps the nearest row for a keyboard drag, which has no pointer', () => {
+    expect(at(0, null)[0]).toBe('two')
   })
 })

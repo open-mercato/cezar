@@ -579,6 +579,38 @@
   }
 }
 
+/* A goal checklist row whose task is working (goal-checklist-sidebar-item): a neutral "thinking"
+ * sweep, a lighter band moving across muted gray text; reduced motion gets a static gray. */
+.checklist-shimmer {
+  --checklist-shimmer-highlight: var(--foreground);
+  background: linear-gradient(
+    90deg,
+    var(--muted-foreground) 35%,
+    var(--checklist-shimmer-highlight) 50%,
+    var(--muted-foreground) 65%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2.4s linear infinite;
+}
+/* On white a white band would erase the text: light mode sweeps a pale gray instead. */
+.light .checklist-shimmer {
+  --checklist-shimmer-highlight: color-mix(in oklab, var(--muted-foreground) 40%, var(--background));
+}
+/* A reference chip is its own positioned layer the text-clipped fill does not reach: keep its text opaque. */
+.checklist-shimmer [data-slot='manager-inline-reference'] {
+  color: var(--foreground);
+}
+@media (prefers-reduced-motion: reduce) {
+  .checklist-shimmer {
+    animation: none;
+    background: none;
+    color: var(--muted-foreground);
+  }
+}
+
 /* ---------- thread markdown (mockup `.msg-assist`) ----------
  * Chat-scale typography for assistant messages. Streamdown ships document-scale utility
  * classes on its elements (text-2xl headings, prose paddings); these rules are deliberately

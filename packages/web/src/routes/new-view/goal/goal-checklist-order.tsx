@@ -1,4 +1,4 @@
-import { closestCenter, DndContext, KeyboardSensor, PointerSensor, pointerWithin, useSensor, useSensors } from '@dnd-kit/core'
+import { closestCenter, DndContext, type ClientRect, type CollisionDetection, KeyboardSensor, PointerSensor, pointerWithin, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { ArrowDownIcon, ArrowUpIcon, GripVerticalIcon } from 'lucide-react'
@@ -28,6 +28,27 @@ export function dueFirst<T extends OpenRow>(items: readonly T[], order: readonly
   const urgent = items.filter((item) => rank(item) < 2)
     .sort((a, b) => rank(a) - rank(b) || a.routine!.due!.localeCompare(b.routine!.due!))
   return [...urgent, ...items.filter((item) => rank(item) === 2)]
+}
+
+/** The desktop grip overlays this much of the gutter left of the rows (`-left-3`). */
+export const CHECKLIST_GRIP_GUTTER = 12
+
+/**
+ * A straight drag on the overlaid grip leaves every row's box, so a pointer still over the
+ * list or its grip gutter falls back to the nearest row. Anywhere else it hits nothing and
+ * the release cancels, as before. A keyboard drag has no pointer and keeps the nearest row.
+ */
+export function checklistCollision(listRect: () => ClientRect | null | undefined): CollisionDetection {
+  return (args) => {
+    const pointer = args.pointerCoordinates
+    if (!pointer) return closestCenter(args)
+    const within = pointerWithin(args)
+    if (within.length) return within
+    const list = listRect()
+    if (!list) return []
+    const inside = pointer.x >= list.left - CHECKLIST_GRIP_GUTTER && pointer.x <= list.right && pointer.y >= list.top && pointer.y <= list.bottom
+    return inside ? closestCenter(args) : []
+  }
 }
 
 export function useGoalChecklistOrder<T extends OpenRow>(
@@ -66,11 +87,7 @@ export function useGoalChecklistOrder<T extends OpenRow>(
   return { items, ids, move, pending: write.isPending, announcement, error: write.error }
 }
 
-export function ChecklistGripIcon() {
-  return <GripVerticalIcon aria-hidden="true" className="size-4 [--animate-pulse:pulse_3s_ease-in-out_infinite] motion-safe:group-data-[checklist-working]/checklist-row:animate-pulse" />
-}
-
-/** The open list puts the reorder control in the row's status slot. */
+/** The open list hands each row its reorder control; the row decides where it sits. */
 export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, items, savedOrder, className, touch = false, reordering = false, isRunning, renderRow }: {
   managerId: string
   goalId: string
@@ -84,6 +101,8 @@ export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, i
 }) {
   const order = useGoalChecklistOrder(managerId, goalId, items, savedOrder)
   const id = useId()
+  const listRef = useRef<HTMLDivElement>(null)
+  const [collision] = useState(() => checklistCollision(() => listRef.current?.getBoundingClientRect()))
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -94,13 +113,13 @@ export function GoalChecklistOrderList<T extends OpenRow>({ managerId, goalId, i
     <DndContext
       id={id}
       sensors={sensors}
-      collisionDetection={(args) => args.pointerCoordinates ? pointerWithin(args) : closestCenter(args)}
+      collisionDetection={collision}
       onDragEnd={({ active, over }) => {
         if (over) void order.move(String(active.id), order.ids.indexOf(String(over.id)))
       }}
     >
       <SortableContext items={order.ids} strategy={verticalListSortingStrategy}>
-        <div className={className} data-slot="whats-left-open">
+        <div ref={listRef} className={className} data-slot="whats-left-open">
           {order.items.map((item, index) => (
             <SortableChecklistRow key={item.id} item={item} index={index} count={order.ids.length} pending={order.pending} touch={touch} canReorder={canReorder} running={isRunning(item)} move={order.move} renderRow={renderRow} />
           ))}
@@ -142,10 +161,10 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
       type="button"
       variant="ghost"
       size="icon-sm"
-      aria-label={`Reorder ${item.title}${running ? ', work is running' : ''}`}
+      aria-label={`Reorder ${item.title}`}
       aria-keyshortcuts={touch ? 'Space Enter' : 'Space ArrowUp ArrowDown'}
-      title={running ? `Work is running · ${reorderHint}` : reorderHint}
-      className="size-full cursor-grab touch-none text-muted-foreground opacity-[var(--checklist-grip-opacity,1)] [pointer-events:var(--checklist-grip-events,auto)] active:cursor-grabbing group-data-[checklist-working]/checklist-row:text-violet"
+      title={reorderHint}
+      className="size-full cursor-grab focus-visible:ring-inset touch-none text-muted-foreground opacity-[var(--checklist-grip-opacity,1)] transition-opacity [pointer-events:var(--checklist-grip-events,auto)] active:cursor-grabbing"
       data-slot="goal-checklist-order-handle"
       onClick={touch ? () => setMenuOpen((open) => !open) : undefined}
       onKeyDown={(event) => {
@@ -165,7 +184,7 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
         void move(item.id, index + (event.key === 'ArrowUp' ? -1 : 1))
       }}
     >
-      <ChecklistGripIcon />
+      <GripVerticalIcon aria-hidden="true" className="size-4" />
     </Button>
   )
   const control = !canReorder ? undefined : touch ? (
@@ -192,6 +211,7 @@ function SortableChecklistRow<T extends OpenRow>({ item, index, count, pending, 
     <div
       ref={setNodeRef}
       data-slot="goal-checklist-sortable-row"
+      data-checklist-dragging={isDragging || undefined}
       // Idle rows must not keep a transform: identity translate3d still promotes a layer
       // that can retain the previous title after React updates the span.
       style={dragging ? { transform: CSS.Transform.toString(transform), transition } : undefined}

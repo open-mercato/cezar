@@ -188,8 +188,8 @@ describe('GoalChecklistSection', () => {
     })
     expect(screen.getByRole('button', { name: 'Confirm the release', description: 'Working' })).toBeTruthy()
     expect(screen.queryByRole('img', { name: 'Working' })).toBeNull()
-    const glyph = document.querySelector('[data-slot="goal-checklist-working-indicator"] svg')
-    expect(glyph?.getAttribute('class')).toContain('motion-safe:')
+    expect(document.querySelector('[data-slot="goal-checklist-working-indicator"]')).toBeNull()
+    expect(document.querySelector('[data-slot="whats-left-item-confirm"] [data-slot="checklist-item-title"]')!.classList.contains('checklist-shimmer')).toBe(true)
     expect(screen.queryByRole('button', { name: /^Reorder/ })).toBeNull()
   })
 
@@ -204,7 +204,8 @@ describe('GoalChecklistSection', () => {
       }),
       tasks: [settled, worker],
     })
-    expect(screen.getByRole('button', { name: 'Reorder Check the links, work is running' }).getAttribute('title')).toContain('Work is running')
+    expect(screen.getByRole('button', { name: 'Reorder Check the links' }).getAttribute('title')).not.toContain('Work is running')
+    expect(screen.getByRole('button', { name: 'Check the links' }).querySelector('[data-slot="checklist-item-title"]')!.classList.contains('checklist-shimmer')).toBe(true)
     const confirmation = within(document.querySelector('[data-slot="whats-left-item-confirm"]')!)
     expect(confirmation.getByText('Awaiting you').hidden).toBe(false)
     expect(confirmation.getByRole('button', { name: 'Confirm the release', description: 'Awaiting you · work is running' })).toBeTruthy()
@@ -347,8 +348,8 @@ describe('GoalChecklistSection', () => {
     expect(message.textContent).toBe('Raised in the chat')
 
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
-    fireEvent.click(row.querySelector('[data-slot="goal-checklist-working-indicator"]')!)
-    expect(expand.getAttribute('aria-expanded')).toBe('true')
+    expect(row.querySelector('[data-slot="goal-checklist-working-indicator"]')).toBeNull()
+    expect(row.querySelector('[data-slot="checklist-item-title"]')!.classList.contains('checklist-shimmer')).toBe(true)
     expect(mocks.updateItem).not.toHaveBeenCalled()
     fireEvent.click(removalAction('Drafts card blocks the view'))
     expect(screen.getByText('Work may already have started on it.')).toBeTruthy()
@@ -406,7 +407,8 @@ describe('GoalChecklistSection', () => {
       }),
     })
     expect(screen.getByRole('link', { name: 'Open the pull request for Badge overlaps — Merged' }).getAttribute('href')).toBe(url)
-    expect(screen.getByRole('img', { name: 'Open' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Badge overlaps', description: 'Open' })).toBeTruthy()
+    expect(screen.queryByRole('img', { name: 'Open' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
     expect(document.querySelector('[data-slot="goal-checklist-preview-prs"]')?.querySelectorAll(`a[href="${url}"]`)).toHaveLength(1)
   })
@@ -499,7 +501,8 @@ describe('GoalChecklistSection', () => {
     expect(pr.classList.contains(tone)).toBe(true)
     expect(screen.queryByRole('link', { name: 'Tasks in shop' })).toBeNull()
     expect(screen.queryByText('Re-review PR #2641 after CI')).toBeNull()
-    expect(screen.getByRole('img', { name: mode === 'done' ? 'Done' : 'Awaiting you' })).toBeTruthy()
+    if (mode === 'done') expect(screen.getByRole('img', { name: 'Done' })).toBeTruthy()
+    else expect(screen.getByRole('button', { name: title, description: 'Awaiting you' })).toBeTruthy()
     if (mode === 'done') {
       expect(primary.getAttribute('href')).toBe('/ws/ws/goals/g1/tasks/shop/lead/changes')
       // Done rows carry no task fold (item-416b02): the row links its lead task only.
@@ -527,7 +530,7 @@ describe('GoalChecklistSection', () => {
     expect(chip.querySelector('.lucide-circle-minus')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Badge overlaps' }))
     expect(within(screen.getByRole('link', { name: 'Open the pull request for #42 (Badge overlaps) — Closed' })).getByText('#42')).toBeTruthy()
-    expect(screen.getByRole('img', { name: 'Open' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Badge overlaps', description: 'Open' })).toBeTruthy()
   })
 
   it('keeps forge closure in Done history with a neutral status and the exact PR', () => {
@@ -577,7 +580,8 @@ describe('GoalChecklistSection', () => {
       tasks: [task({ taskState: 'waiting_on_you', title: 'Fix checkout crash' })],
     })
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
-    fireEvent.click(screen.getByRole('img', { name: 'Awaiting you' }))
+    expect(screen.getByRole('button', { name: 'Fix checkout crash', description: 'Awaiting you' })).toBeTruthy()
+    expect(screen.queryByRole('img', { name: 'Awaiting you' })).toBeNull()
     expect(mocks.updateGoal).not.toHaveBeenCalled()
     fireEvent.click(removalAction('Drop old feature flag'))
     expect(mocks.updateGoal).not.toHaveBeenCalled()
