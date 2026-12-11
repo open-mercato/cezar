@@ -66,6 +66,10 @@ The created tier always wins. Both fields are additive and optional — old
     winner whose `owner/repo` is not the project's own resolves only when the
     **task prompt** names that `owner/repo` (a pasted URL does inherently).
     Otherwise → unset.
+  - **Amendment — the cap yields to a declared number (#2773).** A
+    `CEZ:PR=<n>` URL is admitted past the 8. The newest 32 URLs the cap turned
+    away are kept in memory (not across a restart) so a later declaration can
+    still resolve one; without a declaration the cap holds.
   - **Amendment — the resolution is repo-scoped (#945).** The rules above were
     text-scoped but never repo-scoped: `PR_URL_RE` matches *any*
     `github.com/<owner>/<repo>/pull/N`, so "exactly one distinct candidate"
