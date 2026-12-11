@@ -113,6 +113,8 @@ export interface ComposerProps {
   /** The key that sends on desktop (plain Enter), shown in the send button's tooltip; a phone
    *  shows the hardware-keyboard chord instead. */
   sendShortcut?: string
+  /** Show the send key as a keycap beside Send; the new view keeps it in the tooltip only. */
+  sendHint?: boolean
   /**
    * While the host's work is running, a Stop button sits where send does. With an empty box it is
    * the only button (an empty box over a working agent offers to stop it); once there is something
@@ -222,6 +224,7 @@ export function Composer({
   sendAriaLabel = 'Send',
   sendLabel,
   sendShortcut,
+  sendHint: showSendHint = true,
   stop,
   disabled = false,
   submitDisabled = false,
@@ -866,7 +869,7 @@ export function Composer({
     />
   )
   // The chord beside Send (`⌘↵` in the mockup): a hint for a keyboard, so a phone keeps it out.
-  const sendHint = shortcutShown ? (
+  const sendHint = shortcutShown && showSendHint ? (
     <Kbd data-slot="composer-send-hint" className="shrink-0 max-md:hidden">{shortcutShown}</Kbd>
   ) : null
   // Stop stays on screen for as long as the agent works — typing a message adds Send

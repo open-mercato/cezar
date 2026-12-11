@@ -172,6 +172,7 @@ function Composer({ placeholder, label, onSend, compact = false, hint, chat, hel
         placeholder={placeholder}
         ariaLabel={label}
         sendShortcut="↵"
+        sendHint={false}
       />
       {held}
       {hint ? (

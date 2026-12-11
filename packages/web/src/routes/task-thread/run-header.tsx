@@ -603,7 +603,7 @@ function HeaderActions({
         <DropdownMenuContent
           align="end"
           data-slot="run-actions-menu"
-          className="min-w-56"
+          className="w-72 max-w-[calc(100vw-2rem)]"
           onCloseAutoFocus={(event) => {
             if (!focusElsewhere.current) return
             focusElsewhere.current = false
@@ -643,8 +643,8 @@ function shortcutOf(command: TaskCommand, bindings: ReadonlyMap<string, string>)
 function MenuCommand({ command, pending, shortcut }: { command: TaskCommand; pending: boolean; shortcut: string | undefined }) {
   const blocked = command.unavailable !== undefined
   const detail = command.unavailable ?? (command.detail ? (
-    // `title` reveals a command the menu's width truncates.
-    <span className={cn('block truncate', command.detail.mono && 'font-mono')} title={command.detail.text}>
+    // A command line truncates (its `title` shows it whole); prose wraps in the fixed-width menu.
+    <span className={cn('block', command.detail.mono ? 'truncate font-mono' : 'text-pretty')} title={command.detail.text}>
       {command.detail.text}
     </span>
   ) : undefined)

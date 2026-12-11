@@ -636,6 +636,7 @@ export function ThreadView({
 
         {!lifecycleGate ? <ThreadComposer
           key={run.id}
+          {...(chatStyle ? { sendHint: false } : {})}
           composerRef={composer}
           run={run}
           diffComments={diffComments}

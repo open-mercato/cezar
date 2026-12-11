@@ -45,6 +45,7 @@ export function TaskComposer({
   onSendingChange,
   onOpenComment,
   composerRef,
+  sendHint,
 }: {
   run: ApiRun
   draft: Draft
@@ -57,6 +58,8 @@ export function TaskComposer({
   /** Passed to the chips — see `DiffCommentChips.onOpen`. */
   onOpenComment?: (comment: DiffComment) => void
   composerRef?: Ref<ComposerHandle> | undefined
+  /** False in the new view: no ↵ keycap beside Send. */
+  sendHint?: boolean | undefined
 }) {
   // The legacy session-open rule (web/app.js `updateDetail`): the composer can deliver while the
   // engine owns a live session — running queues the message, waiting answers it. A queued run's
@@ -172,6 +175,7 @@ export function TaskComposer({
         allowEmptySubmit={continuable || hasDiffComments}
         sendAriaLabel={continuable ? 'Continue' : 'Send'}
         sendShortcut="↵"
+        {...(sendHint === false ? { sendHint: false } : {})}
         stop={stoppable ? { label: 'Stop the run', onStop: stopRun.request, pending: stopRun.pending } : undefined}
         placeholder={
           queued ? 'Add to the prompt — sent when the run starts…'
