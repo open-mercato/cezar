@@ -52,13 +52,13 @@ const proposal = (seq: number, sourceMessageId: string, extra: object = {}) => (
 
 const workspace = { id: 'delivery', name: 'Delivery', connectedProjectIds: [] } as unknown as ManagerSummary
 
-function renderChat(messages: ManagerMessage[], initial: ManagerSummary = workspace, phoneLink?: string) {
+function renderChat(messages: ManagerMessage[], initial: ManagerSummary = workspace, phoneLink?: string, entry?: string) {
   api.messages = messages
   let shown = initial
   const client = createQueryClient()
   const tree = () => (
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={phoneLink ? [phoneLink] : undefined}>
+      <MemoryRouter initialEntries={entry ? [entry] : phoneLink ? [phoneLink] : undefined}>
         <NewViewPhoneProvider value={Boolean(phoneLink)}>
           <WorkspaceChat workspace={shown} />
         </NewViewPhoneProvider>
@@ -108,6 +108,14 @@ describe('outcomeOf', () => {
 })
 
 describe('the workspace chat page', () => {
+  it('scrolls a message link onto that row and highlights it, on a wide layout too', () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    renderChat([user('m1', 1, 'The totals drift on retry')], workspace, undefined, '/ws/delivery/chat#message-m1')
+    const row = document.querySelector('[data-message-id="m1"]')!
+    expect(row.textContent).toContain('The totals drift on retry')
+    expect(row.className).toContain('ring-2')
+  })
+
   it('opens the exact linked phone proposal when it arrives after the other questions', () => {
     const first = proposal(2, 'u1')
     const second = proposal(4, 'u3', { action: { ...('action' in first ? first.action : {}), goalTitle: 'Improve paper samples' } })

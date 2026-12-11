@@ -1007,7 +1007,9 @@ describe('goal decision links', () => {
   it('scrolls only the transcript to a linked chat message, never the page around it (item-fd376e)', () => {
     mocks.messages = [{ id: 'u1', seq: 1, at: '2026-12-03T08:00:00.000Z', kind: 'user', text: 'A synthetic question.' }]
     render(page('#message-u1'))
-    expect(document.querySelector('[data-message-id="u1"]')).toBeTruthy()
+    const row = document.querySelector('[data-message-id="u1"]')!
+    expect(row).toBeTruthy()
+    expect(row.className).toContain('ring-2')
     // scrollIntoView also scrolls the shell's clipped boxes, which shifted the whole app.
     expect(HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled()
   })
