@@ -657,8 +657,8 @@ describe('GoalsStore', () => {
     const at = '2026-12-01T10:00:00.000Z';
     const target = store.create('m1', { title: 'Example goal A' }, at);
     const source = store.create('m1', { title: 'Example goal B' }, at);
-    store.update('m1', target.id, { checklist: { ticked: { 'task:p1/shared': false } } }, at);
-    store.update('m1', source.id, { checklist: { ticked: { 'task:p1/r1': true, 'task:p1/shared': true }, dismissed: { 'gap-1': true } } }, at);
+    store.update('m1', target.id, { checklist: { ticked: { 'task:p1/shared': false }, mine: [{ id: 'own-item', title: 'Target row', done: false }] } }, at);
+    store.update('m1', source.id, { checklist: { ticked: { 'task:p1/r1': true, 'task:p1/shared': true, 'own-item': true }, dismissed: { 'gap-1': true } } }, at);
     const ask = { questions: [{ header: 'Pick', question: 'Which one?', options: [{ label: 'A' }, { label: 'B' }] }] };
     store.persistMessage('m1', source.id, { id: 'open', seq: 0, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Which one?', streaming: false, commands: [], ask, reviewPublishReceipt: { status: 'discarded' } });
     store.persistMessage('m1', source.id, { id: 'answered', seq: 1, at, kind: 'assistant', turn: 'chat', sourceTasks: [], text: 'Pick again?', streaming: false, commands: [], ask, askAnswer: 'A' });
@@ -677,6 +677,8 @@ describe('GoalsStore', () => {
       ticked: { 'task:p1/r1': true, 'task:p1/shared': false },
       dismissed: { 'gap-1': true },
     });
+    // A source mark keyed like one of the target's own items never lands on the target's row.
+    expect(store.get('m1', target.id)?.checklist?.ticked).not.toHaveProperty('own-item');
   });
 
   it('a goal linked by a handoff is never empty and is refused by merge-and-delete', () => {

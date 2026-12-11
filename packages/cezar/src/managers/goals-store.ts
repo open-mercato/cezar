@@ -144,8 +144,11 @@ function archivedCopy(message: ManagerMessage, id: string, seq: number, at: stri
 /** The source's ticks and dismissals merged under the target's: the target's own answer for a row wins. */
 function carriedChecklistMarks(from: GoalChecklist | undefined, into: GoalChecklist | undefined): Pick<GoalChecklist, 'ticked' | 'tickedAt' | 'dismissed'> {
   const out: Pick<GoalChecklist, 'ticked' | 'tickedAt' | 'dismissed'> = {};
+  const targetItems = new Set((into?.mine ?? []).map((item) => item.id));
   for (const key of ['ticked', 'tickedAt', 'dismissed'] as const) {
-    const merged = { ...(from?.[key] ?? {}), ...(into?.[key] ?? {}) };
+    // A source key equal to one of the target's own item ids names the target's row, never the source's.
+    const fromMarks = Object.fromEntries(Object.entries(from?.[key] ?? {}).filter(([row]) => !targetItems.has(row)));
+    const merged = { ...fromMarks, ...(into?.[key] ?? {}) };
     if (Object.keys(merged).length > 0) Object.assign(out, { [key]: merged });
   }
   return out;
