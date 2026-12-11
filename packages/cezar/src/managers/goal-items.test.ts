@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { goalItemWorkSchema, type Goal, type GoalChecklistUserItem } from '@open-mercato/cezar-contract';
 import type { RunRecord } from '../runs/store.ts';
-import { applyDetectedFixes, childLandedInParent, clearChildLandedCache, detectFixedItems, itemWorkOf } from './goal-items.ts';
+import { applyDetectedFixes, childLandedInParent, clearChildLandedCache, dedupeGoalChecklist, detectFixedItems, itemWorkOf } from './goal-items.ts';
 import type { GoalPrContext } from './goal-prs.ts';
 import { withLandedChecklist } from './routines.ts';
 
@@ -563,5 +563,52 @@ describe('a goal shipped as one PR ticks items once their work is pushed into it
     expect(ticks(goal, runs, context)).toEqual([['review-gate', false, undefined], ['merge-gate', false, undefined]]);
     // The merge gate ticks only on the real merge.
     expect(ticks(goal, runs, contextOf({ status: 'merged', headSha: head }))).toEqual([['review-gate', false, undefined], ['merge-gate', true, 'landed']]);
+  });
+});
+
+describe('dedupeGoalChecklist', () => {
+  const at = '2026-12-01T10:00:00Z';
+  const baseGoal = (overrides: Partial<Goal> = {}): Goal => ({
+    id: 'g-syn', managerId: 'm1', title: 'Synthetic release', kind: 'once', status: 'active',
+    taskRefs: [], routineRefs: [], createdAt: at, updatedAt: at, ...overrides,
+  });
+
+  it('merges a pure duplicate pr: item into the open item carrying the same PR and keeps order', () => {
+    const task = { projectId: 'p1', runId: 'r1' };
+    const runs = new Map([['p1', new Map([
+      ['r1', run({ id: 'r1', pullRequestUrl: 'https://github.com/acme/repo/pull/77' })],
+    ])]]);
+    const goal = baseGoal({
+      checklistOrder: ['pr:p1#77', 'item-other'],
+      checklist: {
+        mine: [
+          { id: 'item-work', title: 'Fix billing export', done: false, task, addedBy: 'user' },
+          { id: 'pr:p1#77', title: 'Fix billing export', done: false, finalRole: 'merge', addedBy: 'manager' },
+          { id: 'item-other', title: 'Update release notes', done: false, addedBy: 'user' },
+        ],
+      },
+    });
+    const deduped = dedupeGoalChecklist(goal, runs);
+    expect(deduped.checklist?.mine?.map((entry) => entry.id)).toEqual(['item-work', 'item-other']);
+    expect(deduped.checklistOrder).toEqual(['item-work', 'item-other']);
+  });
+
+  it('keeps any item the user added by hand and keeps standalone PR items with no matching item', () => {
+    const task = { projectId: 'p1', runId: 'r1' };
+    const runs = new Map([['p1', new Map([
+      ['r1', run({ id: 'r1', pullRequestUrl: 'https://github.com/acme/repo/pull/88' })],
+      ['r2', run({ id: 'r2', pullRequestUrl: 'https://github.com/acme/repo/pull/89' })],
+    ])]]);
+    const goal = baseGoal({
+      checklist: {
+        mine: [
+          { id: 'item-work', title: 'Refactor ledger', done: false, task, addedBy: 'user' },
+          { id: 'item-hand', title: 'Merge PR 88 after QA', done: false, task, addedBy: 'user' },
+          { id: 'pr:p1#89', title: 'Unrelated PR', done: false, finalRole: 'merge', task: { projectId: 'p1', runId: 'r2' }, addedBy: 'manager' },
+        ],
+      },
+    });
+    const deduped = dedupeGoalChecklist(goal, runs);
+    expect(deduped.checklist?.mine?.map((entry) => entry.id)).toEqual(['item-work', 'item-hand', 'pr:p1#89']);
   });
 });
